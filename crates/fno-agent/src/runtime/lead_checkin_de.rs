@@ -173,7 +173,7 @@ pub(crate) struct EscRow {
     pub(crate) state: Option<Value>,
 }
 
-/// The `fno doctor footprint --json` payload.
+/// The `fno doctor footprint --json --cause-only` payload.
 #[derive(Deserialize, Default)]
 pub(crate) struct FootprintPayload {
     #[serde(default, deserialize_with = "opt_struct")]
@@ -199,10 +199,50 @@ pub(crate) struct GatePayload {
     pub(crate) rows: Vec<GateRow>,
     #[serde(default, deserialize_with = "opt_map_lenient")]
     pub(crate) lanes: Option<BTreeMap<String, Lane>>,
-    #[serde(default, deserialize_with = "opt_string")]
-    pub(crate) cap_clause: Option<String>,
     #[serde(default, deserialize_with = "opt_u64")]
     pub(crate) yours: Option<u64>,
+    #[serde(default, deserialize_with = "opt_u64")]
+    pub(crate) slots: Option<u64>,
+    #[serde(default, deserialize_with = "opt_u64")]
+    pub(crate) headroom: Option<u64>,
+    #[serde(default, deserialize_with = "opt_string")]
+    pub(crate) headroom_note: Option<String>,
+    #[serde(default, deserialize_with = "opt_u64")]
+    pub(crate) effective: Option<u64>,
+    #[serde(default, deserialize_with = "opt_u64")]
+    pub(crate) effective_ceiling: Option<u64>,
+    #[serde(default, deserialize_with = "opt_u64")]
+    pub(crate) leads: Option<u64>,
+    #[serde(default, deserialize_with = "vec_lenient")]
+    pub(crate) slot_rows: Vec<SlotRow>,
+    #[serde(default, deserialize_with = "opt_struct")]
+    pub(crate) dropped: Option<SlotsDropped>,
+}
+
+/// One held worker slot: a registry row, or a reservation that has no row.
+#[derive(Deserialize, Default)]
+pub(crate) struct SlotRow {
+    #[serde(default, deserialize_with = "opt_string")]
+    pub(crate) kind: Option<String>,
+    #[serde(default, deserialize_with = "opt_string")]
+    pub(crate) name: Option<String>,
+    #[serde(default, deserialize_with = "opt_string")]
+    pub(crate) node: Option<String>,
+}
+
+/// The live-status rows the gate left out of the count. Present only when it
+/// read the registry.
+#[derive(Deserialize, Default)]
+pub(crate) struct SlotsDropped {
+    #[serde(default, deserialize_with = "opt_u64")]
+    pub(crate) reported_done: Option<u64>,
+}
+
+/// The rendered slot lines, off the capacity reading.
+#[derive(Deserialize, Default)]
+pub(crate) struct SlotLines {
+    #[serde(default, deserialize_with = "vec_lenient")]
+    pub(crate) slot_lines: Vec<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -450,6 +490,25 @@ pub(crate) struct AttentionPayload {
 pub(crate) struct PromptParkedPayload {
     #[serde(default, deserialize_with = "opt_value_present")]
     pub(crate) rows: Option<Value>,
+    #[serde(default, deserialize_with = "opt_bool")]
+    pub(crate) server_reachable: Option<bool>,
+    #[serde(default, deserialize_with = "opt_bool")]
+    pub(crate) thread_reachable: Option<bool>,
+    #[serde(default, deserialize_with = "opt_bool")]
+    pub(crate) codex_reachable: Option<bool>,
+    #[serde(default, deserialize_with = "opt_vec_string")]
+    pub(crate) unread: Option<Vec<String>>,
+}
+
+/// One `prompt_parked` row's holder and which read produced it - the
+/// exit-detection gate a holder must clear is the one its own source owes
+/// (pane, thread or codex), never a blanket flag.
+#[derive(Deserialize, Default)]
+pub(crate) struct ParkedRowSource {
+    #[serde(default, deserialize_with = "opt_string")]
+    pub(crate) holder: Option<String>,
+    #[serde(default, deserialize_with = "opt_string")]
+    pub(crate) source: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -465,6 +524,8 @@ pub(crate) struct PostureReading {
 pub(crate) struct BlueprintTail {
     #[serde(default)]
     pub(crate) plan_ready: Option<Value>,
+    #[serde(default)]
+    pub(crate) skips: Vec<Value>,
 }
 
 /// The team reading, as the render reads it. `anomalies` rows are a union:
@@ -620,6 +681,18 @@ pub(crate) struct BeatData {
     pub(crate) blueprint_running: Option<u64>,
     #[serde(default, deserialize_with = "opt_u64")]
     pub(crate) blueprint_target_ready: Option<u64>,
+}
+
+/// The id lists a beat stamps for dispatchable nodes. The numeric mirror above
+/// cannot read them, so the wake arm reads them here.
+#[derive(Deserialize, Default)]
+pub(crate) struct DispatchableTail {
+    #[serde(default, rename = "blueprint_starts")]
+    pub(crate) starts: Option<Value>,
+    #[serde(default, rename = "blueprint_target_ready")]
+    pub(crate) target_ready: Option<Value>,
+    #[serde(default, rename = "blueprint_plan_ready")]
+    pub(crate) plan_ready: Option<Value>,
 }
 
 /// The held reading's tail, as the park stamp reads it.

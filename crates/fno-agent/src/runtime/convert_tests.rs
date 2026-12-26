@@ -91,7 +91,7 @@ fn a_keeper_hosted_pane_plans_a_rebind_that_keeps_the_child() {
 fn a_landed_handoff_with_an_unflipped_row_resumes_instead_of_refusing() {
     // The hand-off releases the pane, so the pane listing stops naming
     // the child. The keeper is still live on the thread lane. Refusing
-    // here points the operator at `fno agent resume`, which starts a
+    // here points the operator at `fno agent session resume`, which starts a
     // SECOND writer over a child that never stopped.
     let entry = pane_row("pi", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", 77);
     let mut moved = keeper(77, entry.harness_session_id.as_deref().unwrap(), &entry.cwd);
@@ -194,7 +194,7 @@ fn a_keeper_lane_pane_with_no_keeper_refuses_and_names_the_remedy() {
         &[],
     ));
     assert!(text.contains("no live keeper"), "{text}");
-    assert!(text.contains("fno agent resume"), "{text}");
+    assert!(text.contains("fno agent session resume"), "{text}");
 }
 
 #[test]

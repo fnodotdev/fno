@@ -150,10 +150,7 @@ pub fn spawn_receipt_identity(proc_stdout: &str) -> String {
 /// missing key stamps null and any read failure degrades to nulls with one
 /// warning.
 pub fn territory_stamp(node_id: &str) -> (Option<Value>, Option<Value>) {
-    let Ok(exe) = std::env::current_exe() else {
-        eprintln!("advance: WARNING: territory verdict unreadable for {node_id}: no binary");
-        return (None, None);
-    };
+    let exe = crate::agent_binary::resolve();
     let argv = vec![
         "territory-verdict".to_string(),
         "--node".to_string(),
@@ -237,11 +234,7 @@ pub fn node_model(
         "plan_difficulty": Value::Null,
         "provider": provider.unwrap_or("claude"),
     });
-    let Ok(exe) = std::env::current_exe() else {
-        return explicit
-            .map(str::to_string)
-            .or_else(|| task_model.map(str::to_string));
-    };
+    let exe = crate::agent_binary::resolve();
     let argv = vec![
         "route-slot".to_string(),
         serde_json::to_string(&payload).unwrap_or_default(),
@@ -589,7 +582,7 @@ pub(crate) fn exec_agents_spawn(
     exec_agents(&["spawn"], args, env, clear_env, 600)
 }
 
-/// Exec `fno agents <subcommand...> <args>` under a `secs` bound. The one place
+/// Exec `fno agent <subcommand...> <args>` under a `secs` bound. The one place
 /// the dispatch family reaches the front door, so the seam count holds.
 pub(crate) fn exec_agents(
     subcommand: &[&str],
@@ -600,7 +593,7 @@ pub(crate) fn exec_agents(
 ) -> std::io::Result<std::process::Output> {
     let exe = crate::scrape::fno_bin();
     let mut cmd = std::process::Command::new(&exe);
-    cmd.arg("agents");
+    cmd.arg("agent");
     cmd.args(subcommand);
     cmd.args(args);
     if clear_env {
@@ -638,15 +631,10 @@ fn unsafe_short_address(token: &str, harness: Option<&str>) -> bool {
 /// its note, with the blueprint floor read from the node's own config (the
 /// lean default when unreadable).
 fn command_answer_for(node: &Value, cfg_root: &str) -> Result<(Option<String>, String), String> {
-    let floor = crate::agents_config::config_lookup(
-        std::path::Path::new(cfg_root),
-        &["dispatch", "blueprint_floor"],
+    crate::backlog_ready::effective_command_with_floor(
+        node,
+        &crate::backlog_ready::blueprint_floor_for(std::path::Path::new(cfg_root)),
     )
-    .and_then(|v| v.as_str().map(str::to_string))
-    .map(|s| s.trim().to_string())
-    .filter(|s| !s.is_empty())
-    .unwrap_or_else(|| crate::backlog_ready::DEFAULT_BLUEPRINT_FLOOR.to_string());
-    crate::backlog_ready::effective_command_with_floor(node, &floor)
 }
 
 /// The shared project id lane ids derive from: config project.id, else the
@@ -1159,12 +1147,8 @@ fn reuse_planner(
         "--json",
     ]
     .map(str::to_string);
-    let self_bin = std::env::current_exe()
-        .ok()
-        .filter(|exe| exe.file_stem().is_some_and(|stem| stem == "fno-agent"))
-        .map(|exe| exe.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "fno-agent".to_string());
-    let out = super::advance::bounded_command_env(Path::new(&self_bin), &argv, 600, &[]);
+    let self_bin = crate::agent_binary::resolve();
+    let out = super::advance::bounded_command_env(&self_bin, &argv, 600, &[]);
     let receipt = out
         .as_ref()
         .ok()
@@ -1194,7 +1178,7 @@ fn reuse_planner(
         .unwrap_or("retask unanswered");
     if receipt["cleared"] == true {
         let worker = receipt["registry_name"].as_str().unwrap_or(&candidate.name);
-        let argv = ["agents", "rm", worker, "--force"].map(str::to_string);
+        let argv = ["agent", "session", "rm", worker, "--force"].map(str::to_string);
         let reaped = super::advance::bounded_command_env(
             Path::new(&crate::scrape::fno_bin()),
             &argv,
@@ -1204,7 +1188,7 @@ fn reuse_planner(
         .map(|o| o.code == 0)
         .unwrap_or(false);
         if !reaped {
-            return Err(SpawnOutcome::Failed(SpawnFailure::general(format!("retask of {worker} onto {node} refused after clear: {reason}; reap failed; resume handle {}; run fno agent rm {worker} --force",candidate.harness_session_id.as_deref().unwrap_or("unknown")))));
+            return Err(SpawnOutcome::Failed(SpawnFailure::general(format!("retask of {worker} onto {node} refused after clear: {reason}; reap failed; resume handle {}; run fno agent session rm {worker} --force",candidate.harness_session_id.as_deref().unwrap_or("unknown")))));
         }
     } else if out.is_err() || receipt.is_null() {
         return Err(SpawnOutcome::Failed(SpawnFailure::general(format!(

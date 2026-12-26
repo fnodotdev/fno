@@ -71,6 +71,27 @@ pub fn unfinished(stderr: &str) -> Option<String> {
     open.last().map(|name| name.to_string())
 }
 
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub struct FinishedStep {
+    pub name: String,
+    pub seconds: f64,
+}
+
+pub fn finished(stderr: &str) -> Vec<FinishedStep> {
+    stderr
+        .lines()
+        .filter_map(|line| {
+            let rest = line.strip_prefix("authorized-merge: step ")?;
+            let (name, elapsed) = rest.rsplit_once(" took ")?;
+            let seconds: f64 = elapsed.strip_suffix('s')?.parse().ok()?;
+            (seconds.is_finite() && seconds >= 0.0).then(|| FinishedStep {
+                name: name.to_owned(),
+                seconds,
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 #[path = "step_timer_tests.rs"]
 mod tests;

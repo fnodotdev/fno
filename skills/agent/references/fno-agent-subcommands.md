@@ -26,7 +26,7 @@ So "declutter the human `--help`" only touches the handful of *Python-registered
 | `stop` | yes | Terminate a worker (confirm). |
 | `watch` / `list` / `logs` | yes | Observe. |
 | `whoami` | yes | This session's registered mesh identity. |
-| `register` | raw (via `/fno-me`) | Join THIS hand-started session to the roster under its canonical bare `<shortid>` handle, so peers can `fno agent mail send` to it. The write-side counterpart of `whoami`. |
+| `register` | raw (via `/fno-me`) | Join THIS hand-started session to the roster under its canonical bare `<shortid>` handle, so peers can `fno mail send` to it. The write-side counterpart of `whoami`. |
 | `status` | raw | Daemon liveness + per-agent state. |
 | `rm` / `restart` / `resume` / `attach` | raw | Registry / session admin. |
 | `top` | raw | Live agent-activity view. |
@@ -52,7 +52,7 @@ The three **(typer, hidden)** subcommands are the only machine subcommands that 
 | Subcommand | State |
 |------|-------|
 | `subscribe` | Streams registry state transitions and pane exits. The surviving half of the pub/sub avenue for the MCP-route comms channel. |
-| ~~`register-channel` / `unregister-channel` / `push-channel`~~ | **Removed.** The CLI wrappers had no caller in any language, and the sidecar that actually registers channels (the native `fno-agent-worker --mcp-exec sidecar`) never went through them. `fno agent <command>` refuses each by name; the table lives in `cli/src/fno/tombstones.toml`. |
+| ~~`register-channel` / `unregister-channel` / `push-channel`~~ | **Removed.** The CLI wrappers had no caller in any language, and the sidecar that actually registers channels (the native `fno agent internal runtime worker --mcp-exec sidecar`) never went through them. `fno agent <command>` refuses each by name; the table lives in `cli/src/fno/tombstones.toml`. |
 
 A subcommand with zero shell call sites is *not-yet-wired*, not dead.
 Cutting requires proving no shell call site **and** no internal dispatch **and** no forward intent.
@@ -64,7 +64,7 @@ The `channel.*` daemon RPCs (`protocol.rs`, `daemon.rs`) are untouched, so rewir
 Agent-to-agent mail is a protocol, not a transport the caller reasons about. It has exactly two halves:
 
 - **Inbound is self-addressed.** A message lands as `<fno_mail from="H" id="X">body`. `H` is the sender's full session id or, for an unregistered sender, its canonical handle. `X` is the message id, the ONE string its `mail drain-self` cursor also reads.
-- **Reply by id.** Run `fno agent mail reply --to X "..."`. The CLI resolves the sender off the bus. The outbound envelope auto-stamps the *invoking* session's own handle and real model from its transcript store. The reply is itself self-addressed.
+- **Reply by id.** Run `fno mail reply --to X "..."`. The CLI resolves the sender off the bus. The outbound envelope auto-stamps the *invoking* session's own handle and real model from its transcript store. The reply is itself self-addressed.
 
 **Resolution ladder** (`discover.resolve_or_suggest`, one scan serving match + suggestions):
 

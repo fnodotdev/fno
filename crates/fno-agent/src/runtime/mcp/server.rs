@@ -207,7 +207,7 @@ async fn sidecar_forward_loop(
                 "sidecar unavailable ({reason}); external pokes will not be delivered \
                  until the sidecar comes back. Recover by restarting the Claude Code \
                  session, or launch the sidecar manually with \
-                 `fno-agent-worker --mcp-exec sidecar`."
+                 `fno agent internal runtime worker --mcp-exec sidecar`."
             ));
             return;
         }

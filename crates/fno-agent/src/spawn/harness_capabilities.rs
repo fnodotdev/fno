@@ -161,7 +161,7 @@ const FEATURE_KEYS: [&str; 11] = [
 /// The four states a feature claim may DECLARE. `native` means a wired lane
 /// exists TODAY: the harness's own surface where it exposes one, otherwise a
 /// lane fno hosts itself - opencode ships no attach command and `fno agent
-/// attach` still lands, through the daemon-kept portal. Exposure and
+/// session attach` still lands, through the daemon-kept portal. Exposure and
 /// reachability are different answers, and conflating them is the defect
 /// this dimension exists to delete. `capable` is the load-bearing third
 /// state: real on the harness, and fno has NO wired arm for it - the
@@ -376,6 +376,13 @@ pub struct HarnessCapabilities {
     /// time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub models: Option<Vec<String>>,
+    /// The row's lead-spawn frontier model: the final tier of the lead pin
+    /// when no config key and no predecessor row answers (config team key,
+    /// then config default, then predecessor, then this). A row without the
+    /// key keeps `None` and the spawn runs lane-default. Refuses when not a
+    /// member of this row's `models` list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead_model: Option<String>,
     /// The composer's `--` flag picker: this harness's launch flags,
     /// captured once off its own `--help` (chip- and door-owned flags left
     /// out). Each entry is the flag spelling plus ` <value>` when the flag
@@ -384,6 +391,11 @@ pub struct HarnessCapabilities {
     /// list still works as a verbatim pill.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_flags: Option<Vec<String>>,
+    /// The composer's `+` attach row: the form the first message carries a
+    /// file or an image in. Absent means the row is not offered. Not the
+    /// session-attach feature (`features.attach`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub composer_attach: Option<AttachForms>,
     /// The composer read-back (pane send --harness <name>): the marker that
     /// names the composer as still holding the payload, the markers that
     /// report it queued, the keys that clear a resident payload, and the
@@ -485,13 +497,27 @@ pub struct HarnessCapabilities {
     /// audit-only fact.
     #[serde(default)]
     pub hooks: BTreeMap<String, HookJob>,
-    /// The pane-to-thread lifecycle move (`fno agent resume <name>
+    /// The pane-to-thread lifecycle move (`fno agent session resume <name>
     /// --substrate thread`), one stanza per harness. ABSENT reads
     /// `unsupported` at the accessor with a named refusal - absence is the
     /// default-off, never a guess - so only rows that measured a conversion
     /// carry one.
     #[serde(default)]
     pub conversion: Option<ConversionRow>,
+}
+
+/// One harness's attach forms: `mention` (` @<path>` in the message),
+/// `path` (the bare path in the message), or a `--flag` riding argv.
+/// `reason` is the refusal the composer shows for a kind with no form.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AttachForms {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -866,6 +892,10 @@ pub struct PermissionResponse {
     pub supported: bool,
     pub rule_ids: Vec<String>,
     pub keys: Vec<String>,
+    /// The substrates the keys answer on. Empty is every one; a harness whose
+    /// threads answer over a protocol names `pane`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub substrates: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -1643,6 +1673,17 @@ fn validate_row(harness: &str, caps: &HarnessCapabilities) -> Result<(), Contrac
                 &format!("bad keys for {action}"),
             ));
         }
+        if let Some(unknown) = response
+            .substrates
+            .iter()
+            .find(|s| !matches!(s.as_str(), "pane" | "thread" | "headless"))
+        {
+            return Err(field_error(
+                harness,
+                "permission_response",
+                &format!("{action} names unknown substrate {unknown:?}"),
+            ));
+        }
         if response.supported
             && (response.keys.is_empty() || response.rule_ids.iter().any(String::is_empty))
         {
@@ -1792,6 +1833,17 @@ fn validate_row(harness: &str, caps: &HarnessCapabilities) -> Result<(), Contrac
     }
     if !FRESH_REVIEW.contains(&caps.fresh_review.as_str()) {
         return Err(field_error(harness, "fresh_review", "unknown member"));
+    }
+    // A lead pin that names a model the row's own roster does not carry
+    // would hand a lead spawn a model id the harness cannot launch.
+    if let (Some(lead), Some(roster)) = (&caps.lead_model, &caps.models) {
+        if !roster.contains(lead) {
+            return Err(field_error(
+                harness,
+                "lead_model",
+                "not a member of this row's models list",
+            ));
+        }
     }
     // Only an `extension` row may name an artifact: a `native` row
     // closes its loop through a shell hook and a `none` row closes it
@@ -1945,25 +1997,12 @@ pub(crate) fn field_error(harness: &str, field: &str, detail: &str) -> ContractE
     ContractError(format!("harness {harness:?} field {field:?}: {detail}"))
 }
 
-/// Compose a form's `pre_exec` with its rendered argv:
-/// `sh -c '<pre_exec>; exec <argv>'`.
-///
-/// The shape is load-bearing three ways. `exec` replaces the shell, so the
-/// pane's child is the harness itself and no fno process sits between the
-/// terminal and it - the exec-versus-proxy property this lane is measured on.
-/// `;` rather than `&&` lets a failed pre-exec still run the attach, which
-/// produces the more specific of the two errors. And both errors surface in
-/// the pane the operator is already looking at.
-///
-/// MIRRORED in `fno::agents_view::AttachForm::render` (the mux viewport's
-/// door). `fno` cannot link this crate, so the two are pinned by
-/// `attach_argv_matches_the_mux_renderer` rather than shared.
+/// `argv` behind its form's declared `pre_exec`, or alone when it has none.
 fn with_pre_exec(form: &ResumeForm, argv: Vec<String>) -> Vec<String> {
     if form.pre_exec.is_empty() {
         return argv;
     }
-    let script = format!("{}; exec {}", sh_join(&form.pre_exec), sh_join(&argv));
-    vec!["sh".to_string(), "-c".to_string(), script]
+    pre_exec_argv(&form.pre_exec, &argv)
 }
 
 fn sh_join(tokens: &[String]) -> String {
@@ -2034,6 +2073,23 @@ pub fn render_session_argv_raw(
     HarnessContract::packaged()?.render_session_argv_raw(harness, lane, session_id)
 }
 
+/// The one `sh -c '<pre>; exec <argv>'`, for this crate and the mux.
+///
+/// `exec` replaces the shell, so the pane's child is the harness itself and no
+/// fno process sits between the terminal and it. `;` and not `&&`, so a failed
+/// `pre` still runs the harness, which prints the more specific error. A codex
+/// pane that resumes a saved thread also loads the thread first.
+pub fn pre_exec_argv(pre: &[String], argv: &[String]) -> Vec<String> {
+    let mut script = sh_join(pre);
+    if let Some(load) = crate::codex_profile::load_command(argv) {
+        script.push_str("; ");
+        script.push_str(&sh_join(&load));
+    }
+    script.push_str("; exec ");
+    script.push_str(&sh_join(argv));
+    vec!["sh".to_string(), "-c".to_string(), script]
+}
+
 /// Compose a lane's declared `pre_exec` ahead of a (raw-rendered, spliced)
 /// argv.
 pub fn compose_pre_exec(
@@ -2046,8 +2102,7 @@ pub fn compose_pre_exec(
     if pre.is_empty() {
         return Ok(argv);
     }
-    let script = format!("{}; exec {}", sh_join(&pre), sh_join(&argv));
-    Ok(vec!["sh".to_string(), "-c".to_string(), script])
+    Ok(pre_exec_argv(&pre, &argv))
 }
 
 pub fn render_session_argv_with_ids(

@@ -58,7 +58,7 @@ pub struct Heartbeat {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Terminal {
-    /// `done`, `budget`, `refused`, `interrupted` or `error`.
+    /// `done`, `budget`, `refused`, `interrupted`, `stopped` or `error`.
     pub state: String,
     pub reason: String,
     pub turns: u64,

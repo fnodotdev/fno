@@ -20,8 +20,9 @@ def front_dev_binary() -> Optional[Path]:
 
 
 def worker_dev_binary() -> Optional[Path]:
-    """The runtime worker built in THIS checkout: the front spawns it for the
-    law door (`--law-exec`), so tests pin it the same way."""
+    """The image that carries the worker lane, built in THIS checkout: the
+    front spawns it for the law door (`--law-exec`), so tests pin it the
+    same way."""
     repo_root = Path(__file__).resolve().parents[3]
-    base = repo_root / "crates" / "fno-agent" / "target"
-    return newest_runnable([base / p / "fno-agent-worker" for p in ("release", "debug")])
+    base = repo_root / "crates" / "fno" / "target"
+    return newest_runnable([base / p / "fno" for p in ("release", "debug")])

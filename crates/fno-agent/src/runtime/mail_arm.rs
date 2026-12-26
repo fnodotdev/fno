@@ -74,7 +74,7 @@ pub fn maybe_tick(arm: &Arm) {
     }
     let flag = Arc::clone(&arm.in_flight);
     tokio::task::spawn_blocking(move || {
-        let _gate = crate::daemon::SweepGate(flag);
+        let _gate = crate::runtime::arm_pass::Gate::new(flag, "mail_arm", interval);
         match beat(&remote) {
             Ok(outcome) => {
                 if outcome.delivered + outcome.flushed + outcome.expired as usize > 0 {
@@ -662,6 +662,7 @@ fn ask_style_door(argv: &[String], payload: &str) -> Option<std::process::Output
         .stderr(std::process::Stdio::piped())
         .spawn()
         .ok()?;
+    crate::runtime::arm_pass::note_launch();
     let payload = payload.to_string();
     let mut pipe = child.stdin.take();
     std::thread::spawn(move || {

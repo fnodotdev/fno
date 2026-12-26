@@ -34,7 +34,7 @@ export FNO_MUX_DIR="$MUX_DIR"
 export FNO_BIN="$MUX_BIN"
 export CARGO_HOME="$CARGO_HOME_TEST"
 export FNO_AGENT_HOME="$AGENTS_HOME"
-export FNO_AGENT_DAEMON_BIN="$REPO_ROOT/crates/fno-agent/target/debug/fno-agent-daemon"
+export FNO_AGENT_DAEMON_BIN="$REPO_ROOT/crates/fno/target/debug/fno"
 export PATH="$CARGO_HOME_TEST/bin:$PATH"
 SESSION="f2ae-$$"
 export SESSION
@@ -84,7 +84,7 @@ fi
 SIDECAR="$MUX_DIR/$SESSION.ver"
 printf '57\n' >"$SIDECAR"
 RESTART_RC=0
-RESTART_OUTPUT="$("$MUX_BIN" agents restart --json 2>&1)" || RESTART_RC=$?
+RESTART_OUTPUT="$("$MUX_BIN" restart --json 2>&1)" || RESTART_RC=$?
 printf '%s\n' "$RESTART_OUTPUT"
 # A spared stale-wire server is a reported FAILURE, not success: the command
 # must exit 1 so exit-code automation sees the fleet is still skewed (the

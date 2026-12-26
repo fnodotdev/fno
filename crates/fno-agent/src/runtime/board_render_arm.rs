@@ -85,7 +85,7 @@ fn maybe_tick_with(
     let flag = Arc::clone(&arm.in_flight);
     let state = Arc::clone(&arm.state);
     tokio::task::spawn_blocking(move || {
-        let _gate = crate::daemon::SweepGate(flag);
+        let _gate = crate::runtime::arm_pass::Gate::new(flag, "board_render_arm", interval);
         // The graph resolves here, once, on the blocking thread: tests pass
         // their own path through emit_one, so no test depends on process
         // env another test module may flip mid-run.

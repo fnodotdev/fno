@@ -450,22 +450,36 @@ pub fn scan_projection(tail: &[String]) -> Value {
     })
 }
 
-/// The `agents.naming.worker` name of a node-driven or `/target` spawn, with
-/// the `-2`..`-5` suffix loop the deleted leg ran. Any failure returns None
-/// and the caller refuses with a named line: a spawn with no node slug and no
-/// prompt has nothing to name a worker from, and it never launches under an
-/// invented one.
+/// Mint a worker name and try the `-2`..`-5` suffixes on collisions.
 fn mint_node_name(
     cwd: &Path,
     node: Option<&str>,
     seed: Option<&str>,
     slug_flag: Option<&str>,
+    harness: Option<&str>,
     existing: &HashSet<String>,
 ) -> Option<String> {
-    if node.filter(|n| !n.is_empty()).is_none() && seed.filter(|s| !s.is_empty()).is_none() {
-        return None;
-    }
-    let name = crate::naming::worker_mint(node, seed, slug_flag, cwd).1?;
+    let name = if node.filter(|n| !n.trim().is_empty()).is_none()
+        && seed.filter(|s| !s.trim().is_empty()).is_none()
+    {
+        let harness = crate::naming::slug_component(harness, 20);
+        let folder = crate::naming::slug_component(cwd.file_name().and_then(|n| n.to_str()), 30);
+        format!(
+            "{}-{}",
+            if harness.is_empty() {
+                "agent"
+            } else {
+                &harness
+            },
+            if folder.is_empty() {
+                "workspace"
+            } else {
+                &folder
+            }
+        )
+    } else {
+        crate::naming::worker_mint(node, seed, slug_flag, cwd).1?
+    };
     for n in 1..=5 {
         let candidate = if n == 1 {
             name.clone()
@@ -663,11 +677,21 @@ pub fn normalize(
     let toks = if !hand_off && !named {
         let names: HashSet<String> = existing_names.cloned().unwrap_or_default();
         let seed = seed_of(head);
+        let spawn_cwd = flag_value(head, &["--cwd", "-c"]);
+        let node = flag_value(head, &["--node"]);
+        let naming_cwd = if node.as_deref().is_none_or(|s| s.trim().is_empty())
+            && seed.as_deref().is_none_or(|s| s.trim().is_empty())
+        {
+            spawn_cwd.as_deref().map(Path::new).unwrap_or(cwd)
+        } else {
+            cwd
+        };
         let minted = mint_node_name(
-            cwd,
-            flag_value(head, &["--node"]).as_deref(),
+            naming_cwd,
+            node.as_deref(),
             seed.as_deref(),
             flag_value(head, &["--slug"]).as_deref(),
+            dispatch_harness(head).as_deref(),
             &names,
         );
         // A promoted spawn makes a lead, and a lead carries a person name.
@@ -891,6 +915,9 @@ pub struct Admission {
     pub exit: Option<i32>,
     pub stdout: Option<Value>,
     pub take_over: Option<String>,
+    /// The basis string the compose answered for the model pin it applied;
+    /// `None` for a plain spawn or a refusal.
+    pub model_basis: Option<String>,
     pub events: Vec<Value>,
 }
 
@@ -904,6 +931,7 @@ impl Admission {
             exit: Some(2),
             stdout: None,
             take_over: None,
+            model_basis: None,
             events: Vec::new(),
         }
     }
@@ -1032,12 +1060,12 @@ fn node_seed_rewrite(args: &[String]) -> Result<(Vec<String>, Option<String>), S
 
     // The named-node pass: the row's lifecycle facts ride the same decide.
     let row = crate::spawn_compose::graph_row_for(&node);
-    let (effective_command, derive_error) = match &row {
-        Some(r) => match crate::backlog_ready::effective_command(r) {
-            Ok((command, _note)) => (command, None),
-            Err(e) => (None, Some(e)),
+    let (effective_command, effective_note, derive_error) = match &row {
+        Some(r) => match crate::backlog_ready::effective_command_for_row(r) {
+            Ok((command, note)) => (command, Some(note), None),
+            Err(e) => (None, None, Some(e)),
         },
-        None => (None, None),
+        None => (None, None, None),
     };
     let stored = row
         .as_ref()
@@ -1051,6 +1079,7 @@ fn node_seed_rewrite(args: &[String]) -> Result<(Vec<String>, Option<String>), S
         "node": node,
         "row_found": row.is_some(),
         "effective_command": effective_command,
+        "effective_note": effective_note,
         "stored_command": stored,
         "derive_error": derive_error,
         "node_source": node_source,
@@ -1099,7 +1128,12 @@ fn verbose_requested(argv: &[String]) -> bool {
 /// `existing_names` are the registry's live agent names (the caller loads the
 /// registry once for its own collision check and passes the names here, so
 /// admission never reads the registry twice).
-pub fn admit(args: &[String], cwd: &Path, existing_names: &HashSet<String>) -> Admission {
+pub fn admit(
+    args: &[String],
+    cwd: &Path,
+    existing_names: &HashSet<String>,
+    home: &crate::paths::AgentsHome,
+) -> Admission {
     let mut stderr: Vec<String> = Vec::new();
     if args.first().map(String::as_str) != Some("spawn") {
         return pass_through(args);
@@ -1141,6 +1175,7 @@ pub fn admit(args: &[String], cwd: &Path, existing_names: &HashSet<String>) -> A
             exit: Some(code),
             stdout: None,
             take_over: None,
+            model_basis: None,
             events: Vec::new(),
         };
     }
@@ -1148,9 +1183,23 @@ pub fn admit(args: &[String], cwd: &Path, existing_names: &HashSet<String>) -> A
     let out_tail = &out[1..];
     stderr.extend(super::agent_skills_warn::warning(out_tail, cwd));
 
-    // 4. The compose: gather + compose in-process, apply the answer exactly
-    //    where the deleted transport applied it.
-    let scan = scan_projection(out_tail);
+    compose_admission(out, stderr, node_command, cwd, home)
+}
+
+/// Step 4 and 5 of admission: run the compose on the normalized argv and
+/// apply the answer where the deleted transport applied it. A compose exit
+/// refuses with that code; the take-over reason re-injects as a flag so the
+/// parse reads the legal shape (the deleted `_with_seam_marker` did this at
+/// the exec); the footnote once-rewrite and the headroom account pick run on
+/// the composed argv, exactly where the seam ran them.
+fn compose_admission(
+    out: &[String],
+    mut stderr: Vec<String>,
+    node_command: Option<String>,
+    cwd: &Path,
+    home: &crate::paths::AgentsHome,
+) -> Admission {
+    let scan = scan_projection(out.get(1..).unwrap_or(&[]));
     let facts = json!({
         "role_resolves": Value::Null,
         "role_protected": scan
@@ -1160,6 +1209,7 @@ pub fn admit(args: &[String], cwd: &Path, existing_names: &HashSet<String>) -> A
             .filter(|r| PROTECTED_ROLES.contains(&r.as_str())),
     });
     let env_node = std::env::var("FNO_NODE").ok().filter(|v| !v.is_empty());
+    let (predecessor_model, predecessor_harness, role_scope) = predecessor_tiers(out, home);
     let payload = json!({
         "argv": out,
         "node_command": node_command,
@@ -1168,22 +1218,26 @@ pub fn admit(args: &[String], cwd: &Path, existing_names: &HashSet<String>) -> A
         "scan": scan,
         "facts": facts,
         "verbose": verbose_requested(out),
+        "predecessor_model": predecessor_model,
+        "predecessor_harness": predecessor_harness,
+        "role_scope": role_scope,
     });
     let inputs = crate::spawn_compose::gather(&payload, cwd);
     let answer = crate::spawn_compose::compose(&inputs);
     stderr.extend(answer.stderr.clone());
     if answer.exit != 0 {
         return Admission {
-            argv: out.clone(),
+            argv: out.to_vec(),
             stderr,
             exit: Some(answer.exit),
             stdout: answer.stdout.clone(),
             take_over: None,
+            model_basis: None,
             events: answer.events.clone(),
         };
     }
     let mut argv: Vec<String> = if answer.argv.is_empty() {
-        out.clone()
+        out.to_vec()
     } else {
         answer.argv.clone()
     };
@@ -1194,8 +1248,7 @@ pub fn admit(args: &[String], cwd: &Path, existing_names: &HashSet<String>) -> A
         argv.insert(1, format!("--take-over={}", answer.take_over));
     }
 
-    // 5. The footnote once-rewrite, then the headroom account pick: the pick
-    //    runs on the composed argv, exactly where the seam ran it.
+    // The footnote once-rewrite, then the headroom account pick.
     let argv = footnote_headless_as_once(&argv);
     let argv = pick_account_arg(&argv, cwd);
 
@@ -1205,8 +1258,45 @@ pub fn admit(args: &[String], cwd: &Path, existing_names: &HashSet<String>) -> A
         exit: None,
         stdout: None,
         take_over: (!answer.take_over.is_empty()).then(|| answer.take_over.clone()),
+        model_basis: answer.model_basis.clone(),
         events: answer.events.clone(),
     }
+}
+
+/// The lead pin's predecessor tier inputs: the calling session's own registry
+/// row, read the way the promote door reads it. Only a lead spawn pays the
+/// read; the hand-off spawn's team scope is the calling row's role_scope, so
+/// a `--hand-off` can hit a team key before the default rung.
+fn predecessor_tiers(
+    argv: &[String],
+    home: &crate::paths::AgentsHome,
+) -> (Option<String>, Option<String>, Option<String>) {
+    let calling = if crate::spawn_compose::argv_has_team(argv)
+        || crate::spawn_compose::argv_has_hand_off(argv)
+    {
+        match crate::spawn_promote::calling_row(home) {
+            crate::spawn_promote::Calling::Agent(row, _) => Some(*row),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let model = calling.as_ref().and_then(|row| {
+        row.model
+            .as_deref()
+            .filter(|m| !m.is_empty())
+            .or_else(|| row.requested_model.as_deref().filter(|m| !m.is_empty()))
+            .map(str::to_string)
+    });
+    let harness = calling
+        .as_ref()
+        .and_then(|row| row.harness.as_deref().filter(|h| !h.is_empty()))
+        .map(str::to_string);
+    let scope = calling
+        .as_ref()
+        .and_then(|row| row.role_scope.as_deref().filter(|s| !s.is_empty()))
+        .map(str::to_string);
+    (model, harness, scope)
 }
 
 /// The protected roles whose spawns the compose facts name
@@ -1221,6 +1311,7 @@ fn pass_through(args: &[String]) -> Admission {
         exit: None,
         stdout: None,
         take_over: None,
+        model_basis: None,
         events: Vec::new(),
     }
 }

@@ -1,1 +1,1 @@
-{"pr":7,"outcome":"held","reason":"merge serialized: held by peer-merge (live at last poll; waited 120s); retry","strategy":"none"}
+{"pr":7,"outcome":"held","reason":"merge serialized: held by peer-merge (live at last poll; waited 120s); retry","strategy":"none","merge_door_build":{"git_rev":"5e005738787b110908a71114f9bfe1d5ea120044","crates_rev":"5e005738787b110908a71114f9bfe1d5ea120044","dirty":true}}

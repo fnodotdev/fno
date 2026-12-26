@@ -24,7 +24,7 @@ pub fn run(args: &[String]) -> i32 {
         args
     };
     let Some(name) = args.first() else {
-        eprintln!("usage: fno-agent state path <target-state|run-log|events|plans|inbox|leads|scratchpad|status-sinks|worktree-log|escalations|questions|plans-dirs|plan-dir|plan-path|migrate|dir|mint-id|settings-read>");
+        eprintln!("usage: fno-agent state path <target-state|run-log|events|plans|inbox|leads|scratchpad|status-sinks|worktree-log|escalations|questions|plans-dirs|plan-dir|plan-path|migrate|trust-copy|dir|mint-id|settings-read>");
         return 2;
     };
     // `plans-dirs` is not a single-path accessor: it answers with one dir per
@@ -35,6 +35,9 @@ pub fn run(args: &[String]) -> i32 {
     // it answers a receipt, not a path (state_layout.rs).
     if name == "plans-dirs" {
         return crate::plans_dirs::run(&args[1..]);
+    }
+    if name == "trust-copy" {
+        return crate::trust_copy::run(args.get(1..).unwrap_or_default());
     }
     if name == "migrate" {
         return crate::state_layout::run_migrate_cli(&args[1..]);
@@ -227,25 +230,17 @@ pub(crate) fn resolve(name: &str, cwd: &std::path::Path) -> Option<PathBuf> {
             return Some(PathBuf::from(v));
         }
     }
-    let space = space_dir(cwd);
-    let wt = worktree_space_dir(cwd);
+    let space = || space_dir(cwd);
     match name {
-        "target-state" => {
-            let path = wt.join("target-state.md");
-            if path.exists() {
-                return Some(path);
-            }
-            let legacy = worktree_repo_root(cwd).join(".fno").join("target-state.md");
-            Some(if legacy.exists() { legacy } else { path })
-        }
-        "run-log" => Some(wt.join("run-log.jsonl")),
+        "target-state" => Some(target_state_in(&worktree_space_dir(cwd), cwd)),
+        "run-log" => Some(worktree_space_dir(cwd).join("run-log.jsonl")),
         "events" => Some(crate::paths::events_path(cwd)),
-        "plans" => Some(space.join("plans")),
-        "inbox" => Some(space.join("inbox")),
-        "leads" => Some(space.join("leads")),
-        "scratchpad" => Some(wt.join("scratchpad")),
-        "status-sinks" => Some(space.join("status-sinks")),
-        "worktree-log" => Some(space.join("worktree-log.jsonl")),
+        "plans" => Some(space().join("plans")),
+        "inbox" => Some(space().join("inbox")),
+        "leads" => Some(space().join("leads")),
+        "scratchpad" => Some(worktree_space_dir(cwd).join("scratchpad")),
+        "status-sinks" => Some(space().join("status-sinks")),
+        "worktree-log" => Some(space().join("worktree-log.jsonl")),
         // Rust-owned: the escalation notes directory (crate::escalation).
         // Nothing in Python reads it, so there is no Python accessor to mirror.
         "escalations" => Some(crate::escalation::dir(cwd)),
@@ -258,6 +253,21 @@ pub(crate) fn resolve(name: &str, cwd: &std::path::Path) -> Option<PathBuf> {
                 .unwrap_or_else(|| crate::escalation::questions_dir(cwd)),
         ),
         _ => None,
+    }
+}
+
+/// The manifest of the checkout at `cwd`, whose space folder is `space`: the
+/// one there, else the pre-space one in the checkout when only that exists.
+pub(crate) fn target_state_in(space: &std::path::Path, cwd: &std::path::Path) -> PathBuf {
+    let path = space.join("target-state.md");
+    if path.exists() {
+        return path;
+    }
+    let legacy = worktree_repo_root(cwd).join(".fno").join("target-state.md");
+    if legacy.exists() {
+        legacy
+    } else {
+        path
     }
 }
 

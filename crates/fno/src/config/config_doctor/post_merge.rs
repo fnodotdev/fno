@@ -73,9 +73,8 @@ impl Verdict {
 /// The repo the oracle reports on: the git toplevel of the cwd, else the cwd.
 pub fn repo_root() -> PathBuf {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    if let Ok(out) = std::process::Command::new("git")
+    if let Ok(out) = fno_proto::git::git_in(&cwd)
         .args(["rev-parse", "--show-toplevel"])
-        .current_dir(&cwd)
         .output_bounded(LOCAL_SECS)
     {
         let line = String::from_utf8_lossy(&out.stdout).trim().to_string();

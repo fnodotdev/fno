@@ -141,8 +141,8 @@ pub(super) fn escalate_to_human(
         "question"
     };
     let displayed = crate::operator_notice::notify_operator(
-        &format!("fno agent mail: {label} from {sender}"),
-        &format!("{one_line} - run `fno agent mail drain-self`"),
+        &format!("fno mail: {label} from {sender}"),
+        &format!("{one_line} - run `fno mail admin drain-self`"),
         None,
     );
     if displayed {

@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# List the sub-crates (fno-mail, fno-proto) whose manifest version is not on
-# crates.io yet, one "<name> <version>" line each. An empty list means every
-# sub-crate version on the tree is published.
+# List the sub-crates (fno-mail, fno-proto, fno-agent) whose manifest
+# version is not on crates.io yet, one "<name> <version>" line each. An
+# empty list means every sub-crate version on the tree is published.
 #
 # release.yml reads this list. A non-empty list marks the day's rc as a
 # required patch release: the stable click is the only door that publishes
-# the sub-crates together with fno-agent and fno at matching pins, so a
-# bumped sub-crate waits on that click. The cadence stays one candidate per
+# the sub-crates together with fno at matching pins, so a bumped sub-crate
+# waits on that click. The cadence stays one candidate per
 # day; the list only marks the candidate, it never cuts one.
 #
 # Usage: pending-subcrates.sh [<sha>]   (no sha: the working tree)
@@ -27,7 +27,7 @@ manifest() {
   fi
 }
 
-for name in fno-mail fno-proto; do
+for name in fno-mail fno-proto fno-agent; do
   ver="$(manifest "$name" | perl -ne 'if(/^version = "(.*)"/){print $1; exit}')"
   if [ -z "$ver" ]; then
     echo "pending-subcrates: cannot read the version of crates/${name}/Cargo.toml" >&2

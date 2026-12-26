@@ -62,6 +62,24 @@ pub(crate) fn row_liveness_indexed(
     row_liveness_with_indexed(entry, sockets, None, family1_truth_state)
 }
 
+static RECORD_DIRS: crate::stamp_cache::StampCache<Vec<std::path::PathBuf>> =
+    crate::stamp_cache::StampCache::new();
+
+/// The `<pid>.json` records of one sessions dir, sorted. The dir holds them
+/// beside session transcripts (measured 2026-09-21: 12,851 .md files beside
+/// 22 records), and the holder check runs per registry row, so the listing
+/// is cached by dir mtime and filtered before any path is built.
+fn record_paths(dir: &std::path::Path) -> Option<Vec<std::path::PathBuf>> {
+    let mut paths: Vec<std::path::PathBuf> = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter(|e| e.file_name().to_str().is_some_and(|n| n.ends_with(".json")))
+        .map(|e| e.path())
+        .collect();
+    paths.sort();
+    Some(paths)
+}
+
 /// Which live claude process holds `session_id`, read from claude's own
 /// per-process records (one `<pid>.json` per running process under each
 /// root's sessions dir, removed on clean exit). `create_ms` answers the
@@ -89,19 +107,11 @@ pub(crate) fn session_record_holder(
         if first_dir.is_empty() {
             first_dir = dir.display().to_string();
         }
-        let Ok(rd) = std::fs::read_dir(dir) else {
+        let Some(paths) = RECORD_DIRS.get_or_read(dir, record_paths) else {
             continue;
         };
         dirs_read += 1;
-        let mut paths: Vec<std::path::PathBuf> = rd.flatten().map(|e| e.path()).collect();
-        paths.sort();
         for path in paths {
-            // The dir holds these records plus session transcripts
-            // (measured 2026-09-21: 12,851 .md files beside 22 records).
-            // Skip everything else before reading.
-            if path.extension().and_then(|e| e.to_str()) != Some("json") {
-                continue;
-            }
             let Ok(raw) = std::fs::read_to_string(&path) else {
                 continue;
             };

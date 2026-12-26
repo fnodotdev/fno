@@ -1,7 +1,7 @@
 //! What work is stuck: a command process running far past its own deadline, and
 //! a single-flight lock whose holder pid is gone. One module answers "is any
 //! work stuck on this machine" for the three readers that page or print it
-//! (`fno agent status`, arm_watch, the lead check-in), so a hung `backlog
+//! (`fno agent session status`, arm_watch, the lead check-in), so a hung `backlog
 //! advance` can never again run 3h29m with the only signal a banner nobody
 //! sees.
 //!
@@ -35,8 +35,10 @@ pub(crate) const DEAD_HOLDER_GRACE_S: i64 = 300;
 /// a missing exclusion shape is fixable from the page alone.
 const ARGV_CAP: usize = 120;
 
-/// The argv tokens that mark a long-lived shape: not hung, by design.
-const LONG_LIVED_TOKENS: [&str; 3] = ["daemon", "attach", "mux"];
+/// The argv tokens that mark a long-lived shape: not hung, by design. The
+/// lane prefix covers the folded runtime lanes (`agent internal runtime
+/// daemon|worker`), whose daemon and keepers run for days by design.
+const LONG_LIVED_TOKENS: [&str; 4] = ["daemon", "attach", "mux", "runtime"];
 
 /// One stuck thing, self-describing. `key` is the dedupe token part the
 /// arm_watch tick folds it into; `line` is the only text a reader prints.
@@ -477,7 +479,7 @@ fn unix_now() -> u64 {
         .unwrap_or(0)
 }
 
-/// The `fno agent status` JSON shape: the two finding lists, or one error.
+/// The `fno agent session status` JSON shape: the two finding lists, or one error.
 pub fn status_value(cwd: &Path) -> Value {
     match collect(cwd) {
         Ok(findings) => {
@@ -507,7 +509,7 @@ pub fn status_value(cwd: &Path) -> Value {
     }
 }
 
-/// The `fno agent status` stuck-work object, read once into typed fields.
+/// The `fno agent session status` stuck-work object, read once into typed fields.
 #[derive(serde::Deserialize, Default)]
 struct StuckStatus {
     error: Option<String>,

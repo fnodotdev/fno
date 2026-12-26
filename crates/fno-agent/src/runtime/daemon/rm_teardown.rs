@@ -1,4 +1,4 @@
-//! The process-end legs `fno agent rm` owns since (law d-81c6da7e:
+//! The process-end legs `fno agent session rm` owns since (law d-81c6da7e:
 //! remove needs no prior stop).
 //!
 //! Two legs moved out of daemon.rs so the lifecycle commands share them: the
@@ -24,7 +24,13 @@ pub(crate) async fn end_codex_thread_confirmed(
     ctx: &Ctx,
     entry: &RegistryEntry,
 ) -> Result<String, String> {
-    if !ctx.codex_threads.lock().await.contains_key(&entry.name) {
+    let hosted = ctx.codex_threads.lock().await.get(&entry.name).cloned();
+    // A dropped connection with an approval pending means codex still runs the
+    // turn, so a dead handle must reattach before it can end anything.
+    let reaches = hosted.is_some_and(|handle| {
+        !handle.is_gone() || !crate::codex_approval::is_waiting(&ctx.home, &entry.name)
+    });
+    if !reaches {
         super::codex_thread_resume::ensure_codex_thread_handle(ctx, entry)
             .await
             .map_err(|reason| {
@@ -76,6 +82,7 @@ pub(crate) async fn end_codex_thread(ctx: &Ctx, name: &str) -> Result<String, St
         return Err(interrupt_report);
     }
     ctx.codex_threads.lock().await.remove(name);
+    crate::codex_approval::abandon(&ctx.home, name);
     Ok(interrupt_report)
 }
 
@@ -103,6 +110,7 @@ pub(crate) async fn codex_rm_refusal(
         // with it: ensure_codex_thread_handle hands a respawned row the
         // stale actor when the name matches.
         ctx.codex_threads.lock().await.remove(&name);
+        crate::codex_approval::abandon(&ctx.home, &name);
     }
     None
 }
@@ -193,7 +201,7 @@ pub(crate) struct StopLegResult {
     pub(crate) snapshot: crate::claude_roster::ClaudeAgentsSnapshot,
 }
 
-/// The stop leg `fno agent rm` runs for a stored-live claude background
+/// The stop leg `fno agent session rm` runs for a stored-live claude background
 /// thread (law d-81c6da7e: rm runs the one exception's stop itself), moved
 /// out of daemon.rs under the file budget with the glm escalation, gate
 /// and short-id resolution included. `Ok(None)` is the gate answering no.

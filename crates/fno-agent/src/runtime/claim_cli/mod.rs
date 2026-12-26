@@ -9,6 +9,7 @@
 
 pub mod acquire;
 pub mod adopt_flags;
+mod grant_role;
 pub mod help;
 pub mod list;
 pub mod main_red;
@@ -262,6 +263,7 @@ pub fn stamp_do_on_acquire(key: &str, claim: &crate::claims::ClaimRecord, holder
         None,
         None,
         None,
+        None,
     ) {
         Ok(r) => r,
         Err(e) => {
@@ -309,6 +311,7 @@ pub fn stamp_do_on_release(key: &str, claim: &crate::claims::ClaimRecord, holder
         effort.as_deref(),
         Some(&started),
         Some(&ended),
+        None,
         None,
         None,
     ) {

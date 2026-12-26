@@ -171,19 +171,30 @@ impl Fake {
 const START: f64 = 1_800_000_000.0 - 3600.0;
 
 #[test]
-fn a_real_fno_binary_is_not_claimed_by_the_name_arm() {
-    // `fno-agent-daemon` runs at PPID 1 in this repo right now. A bare
-    // fno-prefix test claims it, and `--reap` then kills the daemon.
-    // Requiring a genuine rename is what stops that.
-    let daemon = proc_row(
-        2,
-        "/Users/x/.cargo/bin/fno-agent-daemon",
-        "fno-agent-daemon",
-        Some("/elsewhere"),
-        501,
-        START,
-        0.0,
-    );
+fn the_daemon_lane_at_ppid_1_is_not_a_finding() {
+    // The daemon lane runs detached at PPID 1 by design. A bare fno-argv0
+    // match would claim every fno process, and `--reap` would kill the
+    // fleet. Requiring the nested lane argv is what stops that.
+    let daemon = Row {
+        pid: 2,
+        ppid: 1,
+        uid: Some(501),
+        start_time: START,
+        cpu_seconds: 0.0,
+        exe_name: "fno".into(),
+        argv: [
+            "/Users/x/.cargo/bin/fno",
+            "agent",
+            "internal",
+            "runtime",
+            "daemon",
+            "--serve",
+        ]
+        .iter()
+        .map(|a| a.to_string())
+        .collect(),
+        cwd: Some("/elsewhere".into()),
+    };
     assert!(!daemon.was_renamed());
     assert_eq!(attribute(&daemon, &["/repo".to_string()]), None);
 }

@@ -298,3 +298,154 @@ fn x0d87_live_replacement_pr_holds_the_early_allow() {
         "no stamp row while a live PR row is open; events: {events}"
     );
 }
+
+#[test]
+fn deferred_stop_requires_another_author_and_only_closed_prs() {
+    let restore_home = std::env::var_os("FNO_HOME").unwrap_or_default();
+    let restore_state = std::env::var_os("FNO_STATE_DIR").unwrap_or_default();
+    for (author, prs, allow) in [
+        (serde_json::json!("lead"), serde_json::json!([]), true),
+        (serde_json::json!("remoteless"), serde_json::json!([]), true),
+        (serde_json::json!("dirty"), serde_json::json!([]), false),
+        (serde_json::json!("unpushed"), serde_json::json!([]), false),
+        (
+            serde_json::json!("lead"),
+            serde_json::json!([{"number":42,"merge_status":"closed"}]),
+            true,
+        ),
+        (
+            serde_json::json!("read-closed"),
+            serde_json::json!([{"number":42,"url":"https://github.com/acme/widget/pull/42"}]),
+            true,
+        ),
+        (
+            serde_json::json!("no-harness"),
+            serde_json::json!([]),
+            false,
+        ),
+        (serde_json::json!(null), serde_json::json!([]), false),
+        (serde_json::json!(""), serde_json::json!([]), false),
+        (serde_json::json!("  "), serde_json::json!([]), false),
+        (serde_json::json!(17), serde_json::json!([]), false),
+        (serde_json::json!("worker"), serde_json::json!([]), false),
+        (
+            serde_json::json!("lead"),
+            serde_json::json!([{"number":42,"merge_status":"open"}]),
+            false,
+        ),
+        (
+            serde_json::json!("lead"),
+            serde_json::json!([{"number":42,"merge_status":"merged"}]),
+            false,
+        ),
+        (
+            serde_json::json!("lead"),
+            serde_json::json!([{"number":42}]),
+            false,
+        ),
+        (serde_json::json!("lead"), serde_json::json!([{}]), false),
+        (
+            serde_json::json!("lead"),
+            serde_json::json!([{"number":42,"merge_status":"closed"},{"number":43,"merge_status":"open","history":true}]),
+            false,
+        ),
+    ] {
+        let row = serde_json::json!({
+            "id":"x-park", "slug":"x-park", "title":"parked", "type":"bug",
+            "status":"deferred", "deferred_at":"2026-06-05T00:00:00Z",
+            "deferred_reason":"waiting", "deferred_by":author, "additional_prs":prs
+        });
+        let (tmp, manifest, transcript) = stamped_rig("x-park", "worker", row);
+        if author != "no-harness" {
+            let text = fs::read_to_string(&manifest).unwrap().replace(
+                "session_id: worker\n",
+                "session_id: worker\nharness_session_id: worker\n",
+            );
+            fs::write(&manifest, text).unwrap();
+        }
+        let gh = make_script(
+            tmp.path(),
+            "gh",
+            if author == "read-closed" {
+                r#"case "$*" in
+*search/issues*) echo '{"items":[]}' ;;
+*) echo '{"state":"CLOSED","number":42}' ;;
+esac"#
+            } else {
+                "exit 1"
+            },
+        );
+        let git_script = if author == "dirty" {
+            r#"case "$*" in
+*ls-files*) ;;
+*) echo dirty ;;
+esac"#
+        } else {
+            r#"case "$*" in
+*porcelain*) ;;
+*) echo unpushed ;;
+esac"#
+        };
+        let remoteless_script = r#"case "$*" in
+*remote.origin.url*) exit 1 ;;
+*porcelain*) ;;
+*) echo local-head ;;
+esac"#;
+        let git = make_script(
+            tmp.path(),
+            "git",
+            if author == "remoteless" {
+                remoteless_script
+            } else if author == "dirty" || author == "unpushed" {
+                git_script
+            } else {
+                r#"case "$*" in
+  *"@{push}"*) exit 1 ;;
+  *remote.origin.url*) echo "https://example.test/acme/widget" ;;
+  *porcelain*|*rev-list*) ;;
+  *) echo deadbeefdeadbeefdeadbeefdeadbeef00000001 ;;
+esac"#
+            },
+        );
+        let gh_arg = format!("--gh-bin={}", gh.display());
+        let git_arg = format!("--git-bin={}", git.display());
+        let args = [
+            "loop-check",
+            "--state",
+            manifest.to_str().unwrap(),
+            "--transcript",
+            transcript.to_str().unwrap(),
+            "--cwd",
+            tmp.path().to_str().unwrap(),
+            "--now",
+            "2026-06-05T00:30:00Z",
+            gh_arg.as_str(),
+            git_arg.as_str(),
+        ];
+        let (_, decision) = fire(&args);
+        if author == "dirty" {
+            assert!(decision.message.contains("open no PR"));
+            let mut args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+            let now_index = args.iter().position(|s| s == "--now").unwrap() + 1;
+            for minute in [35, 40, 45, 50] {
+                *args.get_mut(now_index).unwrap() = format!("2026-06-05T00:{minute}:00Z");
+                let (_, next) = fire(&args.iter().map(String::as_str).collect::<Vec<_>>());
+                if minute == 50 {
+                    assert_eq!(next.termination_reason.as_deref(), Some("NoProgress"));
+                }
+            }
+        }
+        assert_eq!(
+            decision.decision == "allow",
+            allow,
+            "author={author} prs={prs}: {}",
+            decision.message
+        );
+        if allow {
+            assert_eq!(decision.termination_reason.as_deref(), Some("DoneAdvisory"));
+            assert!(decision.message.contains("deferred by another session"));
+        }
+    }
+    std::env::set_var("FNO_HOME", restore_home);
+    std::env::set_var("FNO_STATE_DIR", restore_state);
+}

@@ -40,7 +40,7 @@
 //! observed the launch). A name
 //! pattern or a transcript mention is exactly how a hand-started session
 //! acquires a phantom node, so weak provenance keeps. An adopted registry
-//! row is a healer's or `fno agent adopt`'s note about a session, not
+//! row is a healer's or `fno agent registry adopt`'s note about a session, not
 //! work fno itself spawned, so it does not shield its listed session; when
 //! this sweep removes that session, the registry sweep's `origin_corpse`
 //! exit retires the row on the next pass. A session with no marker at all
@@ -230,6 +230,41 @@ pub fn render(summary: &RosterReapSummary, json_out: bool, dry_run: bool) -> Str
     out
 }
 
+/// The two route-settings anchors a saved `--settings` path can name.
+/// Two writers keep the dirs apart: the spawn floor files under the state
+/// root's route-settings dir, and the model-env scrub twins live under
+/// the agents home's. A path under either names fno's own launcher. The
+/// state root resolves the way the spawn floor's own writer does, minus
+/// the project cwd a daemon sweep does not carry.
+fn route_settings_anchor_dirs(home: &crate::paths::AgentsHome) -> Vec<std::path::PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(state) = crate::agents_config::state_dir(std::path::Path::new(".")) {
+        if let Some(dir) = crate::state_layout::place_dir(&state, "route-settings") {
+            dirs.push(dir);
+        }
+    }
+    dirs.push(home.root().join("route-settings"));
+    dirs
+}
+
+/// Seconds since the newest of `paths` was written, `None` when none stats.
+fn newest_mtime_age(paths: Option<&[PathBuf]>, now: i64) -> Option<i64> {
+    paths?
+        .iter()
+        .filter_map(|p| std::fs::metadata(p).ok()?.modified().ok())
+        .max()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|t| now.saturating_sub(t.as_secs() as i64))
+}
+
+/// An adopted row with no role level mints no ownership: a healer or
+/// `fno agent registry adopt` wrote the row ABOUT a session, and the session's own
+/// gates judge it. One predicate for both readers, the owned-set builder
+/// and the stopped-copy basis.
+fn adopted_unpromoted(e: &RegistryEntry) -> bool {
+    e.origin.as_deref() == Some("adopted") && e.role_level.is_none()
+}
+
 /// The roster-side sweep. Every I/O seam is injected so a test stages the
 /// world; production wiring is [`roster_reap`].
 #[cfg(test)]
@@ -246,6 +281,7 @@ pub(crate) fn run(
     age_many: &dyn Fn(&[&RegistryEntry]) -> HashMap<String, Option<i64>>,
     now: i64,
     remove: &dyn Fn(&RegistryEntry) -> CascadeOutcome,
+    job_settings: &dyn Fn(&ClaudeAgentRow) -> Option<String>,
 ) -> RosterReapSummary {
     run_with_scope_workers(
         home,
@@ -260,6 +296,7 @@ pub(crate) fn run(
         age_many,
         now,
         remove,
+        job_settings,
     )
 }
 
@@ -275,9 +312,11 @@ pub(crate) fn run_with_scope_workers(
     read_graph: &dyn Fn() -> Option<GraphRead>,
     transcripts: &dyn Fn(&RegistryEntry) -> Option<Vec<PathBuf>>,
     age_many: &dyn Fn(&[&RegistryEntry]) -> HashMap<String, Option<i64>>,
-    _now: i64,
+    now: i64,
     remove: &dyn Fn(&RegistryEntry) -> CascadeOutcome,
+    job_settings: &dyn Fn(&ClaudeAgentRow) -> Option<String>,
 ) -> RosterReapSummary {
+    let route_settings_dirs = route_settings_anchor_dirs(home);
     let mut summary = RosterReapSummary::default();
     let rows: Vec<ClaudeAgentRow> = match roster {
         ClaudeAgentsSnapshot::Known { rows, .. } => rows.clone(),
@@ -324,28 +363,50 @@ pub(crate) fn run_with_scope_workers(
     }
     let rows: Vec<ClaudeAgentRow> = unique;
     summary.enumerated = rows.len();
-    let graph = read_graph();
-    // An adopted row is a fact a healer or `fno agent adopt` wrote ABOUT a
+    // The listing's own session-id -> harness-state read: the stopped-copy
+    // name mark judges the ORIGINAL's liveness from the same listing the
+    // copy came from, so a name shared with a stopped original keeps.
+    let roster_states: HashMap<String, String> = rows
+        .iter()
+        .filter_map(|r| {
+            let sid = r.session_id.as_deref().filter(|s| !s.is_empty())?;
+            let state = r.state.as_deref()?;
+            Some((sid.to_string(), state.to_string()))
+        })
+        .collect();
+    let mut graph = read_graph();
+    let mut extra_read = crate::additional_prs::gh_pr_state_reader();
+    // An adopted row is a fact a healer or `fno agent registry adopt` wrote ABOUT a
     // session, not work fno itself spawned: the registry sweep keeps the row
     // while the session is listed, so here it stops shielding and this
     // sweep's own gates judge the session. Removing the session is the
     // first tick; the registry sweep's `origin_corpse` exit retires the row
     // on the next pass. Every other entry still shields, including an
     // entry with no origin.
-    let owned: BTreeSet<String> = registry
-        .iter()
-        .filter(|e| !(e.origin.as_deref() == Some("adopted") && e.role_level.is_none()))
+    // Ids own outright. A name or alias is a label (D1051), so it owns a
+    // listed session only when its row names no session or names this one:
+    // a name another session's row carries shields nothing here.
+    let owners = || registry.iter().filter(|e| !adopted_unpromoted(e));
+    let owned_ids: BTreeSet<String> = owners()
         .flat_map(|e| {
-            e.aliases
-                .iter()
-                .map(String::as_str)
-                .chain([e.name.as_str()])
-                .chain([e.short_id.as_str()])
-                .chain(e.harness_session_id.as_deref().into_iter())
+            [e.short_id.as_str()]
+                .into_iter()
+                .chain(e.harness_session_id.as_deref())
+                .filter(|id| !id.is_empty())
                 .map(str::to_string)
                 .collect::<Vec<String>>()
         })
         .collect();
+    let mut name_owners: HashMap<String, Vec<Option<String>>> = HashMap::new();
+    for e in owners() {
+        let sid = e.harness_session_id.clone().filter(|s| !s.is_empty());
+        for label in e.aliases.iter().chain([&e.name]) {
+            name_owners
+                .entry(label.clone())
+                .or_default()
+                .push(sid.clone());
+        }
+    }
     // Pass one: every gate up to the quiet gate, judged per row; the rows
     // that survive it become the batch's age candidates.
     struct Candidate {
@@ -358,6 +419,8 @@ pub(crate) fn run_with_scope_workers(
         class: &'static str,
         grace: i64,
         early_fire: bool,
+        hits: Option<Vec<PathBuf>>,
+        started_at_ms: Option<i64>,
     }
     let mut candidates: Vec<Candidate> = Vec::new();
     let mut lead_roles = crate::lead_state::ManifestRoleCache::new();
@@ -367,13 +430,34 @@ pub(crate) fn run_with_scope_workers(
             .clone()
             .or_else(|| row.name.clone())
             .unwrap_or_else(|| row.short_id.clone());
-        // An owned row is the registry sweep's business.
-        let owned_match = owned.contains(&row.short_id)
+        // An owned row is the registry sweep's business. A stopped row
+        // owned ONLY BY NAME is the stopped-copy population: a stopped
+        // twin of an fno row keeps nothing by that name alone - the
+        // sweep's own gates and the stopped-copy marks judge it below.
+        // Id-owned (short id or session id) and every non-stopped row
+        // keep as before.
+        let id_owned = owned_ids.contains(&row.short_id)
             || row
                 .session_id
                 .as_deref()
-                .is_some_and(|sid| owned.contains(sid))
-            || row.name.as_deref().is_some_and(|n| owned.contains(n));
+                .is_some_and(|sid| owned_ids.contains(sid));
+        let name_owned = row
+            .name
+            .as_deref()
+            .and_then(|n| name_owners.get(n))
+            .is_some_and(|sids| {
+                sids.iter()
+                    .any(|owner| match (owner, row.session_id.as_deref()) {
+                        (Some(owner), Some(sid)) => owner == sid,
+                        _ => true,
+                    })
+            });
+        let stopped_copy = row.state.as_deref() == Some("stopped");
+        let owned_match = if stopped_copy && name_owned && !id_owned {
+            false
+        } else {
+            id_owned || name_owned
+        };
         if owned_match {
             summary.kept_owned += 1;
             summary.kept.push(judgement_class(
@@ -452,6 +536,8 @@ pub(crate) fn run_with_scope_workers(
                     class: "fleet",
                     grace: grace_secs,
                     early_fire: false,
+                    hits: None,
+                    started_at_ms: row.started_at_ms,
                 });
             } else {
                 summary.kept.push(judgement_class(
@@ -467,7 +553,7 @@ pub(crate) fn run_with_scope_workers(
             }
             continue;
         }
-        let Some(graph) = &graph else {
+        let Some(graph) = graph.as_mut() else {
             summary.kept.push(judgement_class(
                 &ident,
                 None,
@@ -478,8 +564,50 @@ pub(crate) fn run_with_scope_workers(
             continue;
         };
         let hits = transcripts(&entry);
+        // A session whose own tail waits on a person keeps, as the registry
+        // sweep's WaitingOnUser keep does, up to the same cap.
+        if let Some(finding) = crate::reap_evidence::tail_finding(hits.as_deref(), "claude")
+            .filter(crate::reap_evidence::finding_waits_on_user)
+        {
+            let quiet = newest_mtime_age(hits.as_deref(), now);
+            if quiet.is_none_or(|age| age < crate::gc::WAITING_ON_USER_CAP_SECS) {
+                summary.kept.push(judgement_class(
+                    &ident,
+                    None,
+                    format!("waiting on user: transcript tail reads {}", finding.word),
+                    false,
+                    "owned",
+                ));
+                continue;
+            }
+        }
         let sid = entry.harness_session_id.as_deref().unwrap_or("").trim();
-        let verdict = provenance_verdict(&entry, sid, graph, hits.as_deref(), None);
+        let mut verdict = provenance_verdict(&entry, sid, graph, hits.as_deref(), None);
+        // An additional PR with no recorded merge holds a done node until one
+        // GitHub read per extra settles it; an apply run stamps the answer so
+        // every other reader stops holding too.
+        while let Some(crate::gc_sweep::ProvenanceHold::PrStateContradicts { node: held, .. }) =
+            verdict.hold.clone()
+        {
+            let unsettled = graph
+                .pr_state
+                .get(&held)
+                .is_some_and(|(_, _, open)| *open > 0);
+            if !unsettled
+                || !crate::additional_prs::settle_node_extras(
+                    home,
+                    &held,
+                    &mut extra_read,
+                    !dry_run,
+                )
+            {
+                break;
+            }
+            if let Some(state) = graph.pr_state.get_mut(&held) {
+                state.2 = 0;
+            }
+            verdict = provenance_verdict(&entry, sid, graph, hits.as_deref(), None);
+        }
         let node = verdict.route.node.clone();
         // A hold (conflict or PR contradiction) names itself, and stays a
         // keep at every scope: contested truth is not a scope question.
@@ -533,24 +661,41 @@ pub(crate) fn run_with_scope_workers(
             verdict.route.source,
             Some(crate::node_route::NodeSource::Sessions)
         );
+        // Mark one of the stopped-copy pair, consulted wherever any other
+        // ownership marker is: the saved job replays a `--settings` file
+        // under one of fno's route-settings dirs (the spawn floor's under
+        // the state root, or the model-env scrub's under the agents
+        // home), a launch flag only fno's own launcher writes. The prefix
+        // reads path components, so a sibling directory shares nothing.
+        let route_settings_mark = job_settings(row).is_some_and(|saved| {
+            route_settings_dirs
+                .iter()
+                .any(|dir| std::path::Path::new(&saved).starts_with(dir))
+        });
         let ownership_marker = || {
-            entry
-                .harness_session_id
-                .as_deref()
-                .filter(|s| !s.is_empty())
-                .is_some_and(|sid| {
-                    crate::receipt::reap_receipt_path_for(home, entry.harness_name(), sid).exists()
-                        || crate::launch_record::claimed_edge(home.root(), sid)
-                            .is_some_and(|record| !record.launcher_session.is_empty())
-                })
+            route_settings_mark
+                || entry
+                    .harness_session_id
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .is_some_and(|sid| {
+                        crate::receipt::reap_receipt_path_for(home, entry.harness_name(), sid)
+                            .exists()
+                            || crate::launch_record::claimed_edge(home.root(), sid)
+                                .is_some_and(|record| !record.launcher_session.is_empty())
+                    })
         };
         let marker_class = if strong_source || ownership_marker() {
             "fleet"
         } else {
             "unmarked"
         };
+        // An open execute row on an unfinished node makes the session a
+        // worker, never a planner whose finished plan retires it.
         if let WorkState::Open { .. } = &verdict.work {
-            if strong_source {
+            if strong_source
+                && !crate::gc_sweep::executing_unfinished(graph, &sid.to_ascii_lowercase())
+            {
                 if let Some(signals) = crate::planning_lane::signals(graph, sid, &entry.name) {
                     if !signals.assignments.is_empty() {
                         if let Some((planning_node, planning_status)) =
@@ -588,6 +733,8 @@ pub(crate) fn run_with_scope_workers(
                             class: "fleet",
                             grace: crate::gc::PLANNING_IDLE_RETIRE_SECS,
                             early_fire: false,
+                            hits: hits.clone(),
+                            started_at_ms: row.started_at_ms,
                         });
                         continue;
                     }
@@ -618,6 +765,40 @@ pub(crate) fn run_with_scope_workers(
                 }
             }
             _ => None,
+        };
+        // Mark two of the stopped-copy pair, judged only where no
+        // provenance answered: the row's name belongs to a fno registry
+        // row whose OWN session is listed and non-terminal - a stopped
+        // twin of a session still running. An original that is itself
+        // stopped keeps: a mass stop is indistinguishable from a paused
+        // original by name alone. An adopted, unpromoted row owns
+        // nothing, so it mints no mark, mirroring the keep above.
+        let stopped_copy_basis = || -> Option<String> {
+            if terminal != Some("stopped") {
+                return None;
+            }
+            if route_settings_mark {
+                return Some("stopped copy: route-settings launch mark".to_string());
+            }
+            let name = row.name.as_deref()?;
+            for e in registry {
+                if adopted_unpromoted(e) {
+                    continue;
+                }
+                if e.name != name && !e.aliases.iter().any(|a| a == name) {
+                    continue;
+                }
+                let Some(orig) = e.harness_session_id.as_deref().filter(|s| !s.is_empty()) else {
+                    continue;
+                };
+                if roster_states
+                    .get(orig)
+                    .is_some_and(|st| !crate::claude_roster::is_terminal_roster_state(st))
+                {
+                    return Some(format!("stopped copy: name matches live fno row {name}"));
+                }
+            }
+            None
         };
         let basis: String = match &verdict.work {
             WorkState::AllDone { nodes } => {
@@ -691,14 +872,17 @@ pub(crate) fn run_with_scope_workers(
                 // The registry sweep's decision with the roster's own
                 // witness: a harness state of `done` is the row's own
                 // finished report, so with a receipt marker it falls to the
-                // quiet gate every other state takes below. Without the
-                // marker - and for `stopped` and `failed`, which are not
-                // that report - the row keeps.
+                // quiet gate every other state takes below. A `stopped`
+                // row keeps too unless a stopped-copy mark names it (the
+                // saved route-settings launch flag, or a name shared with
+                // a live fno row); `failed` and the unmarked rest keep.
                 if terminal == Some("done") && ownership_marker() {
                     format!(
                         "no provenance; harness state {state} is the row's own finished report",
                         state = terminal.unwrap_or_default()
                     )
+                } else if let Some(basis) = stopped_copy_basis() {
+                    basis
                 } else {
                     summary.kept.push(judgement(
                         &ident,
@@ -725,6 +909,8 @@ pub(crate) fn run_with_scope_workers(
             class,
             grace: grace_secs,
             early_fire: true,
+            hits,
+            started_at_ms: row.started_at_ms,
         });
     }
 
@@ -742,13 +928,38 @@ pub(crate) fn run_with_scope_workers(
         let node = c.node.clone();
         let basis = c.basis.clone();
         let class = c.class;
-        let age = ages
+        let probed_age = ages
             .get(&crate::gc::row_handle(&c.entry))
             .copied()
             .flatten();
+        // A terminal row the probe left unanswered still has two clocks: its
+        // transcript file's mtime, else, with no transcript at all, the
+        // listing's start time once that is past the grace.
+        let fallback = || -> Option<(i64, String)> {
+            c.terminal.as_ref()?;
+            if let Some(age) = newest_mtime_age(c.hits.as_deref(), now) {
+                return Some((age, format!("transcript file written {age}s ago")));
+            }
+            if c.hits.as_ref().is_some_and(|h| !h.is_empty()) {
+                return None;
+            }
+            let age = now - c.started_at_ms? / 1000;
+            (age > c.grace).then(|| (age, format!("no transcript; listed start {age}s ago")))
+        };
+        let (age, clock) = match probed_age {
+            Some(age) => (Some(age), None),
+            None => match fallback() {
+                Some((age, clock)) => (Some(age), Some(clock)),
+                None => (None, None),
+            },
+        };
         if age.is_some() {
             summary.answered += 1;
         }
+        let basis = match clock {
+            Some(clock) => format!("{basis}; {clock}"),
+            None => basis,
+        };
         let pid_gone = c.pid.is_some_and(crate::daemon::pid_is_gone);
         let pid_dead = c.pid.is_none() || pid_gone;
         match age {
@@ -913,7 +1124,7 @@ pub fn roster_reap(
     scope: crate::agents_config::RosterScope,
     dry_run: bool,
 ) -> RosterReapSummary {
-    let roster = crate::claude_roster::read_all_agents_union();
+    let roster = crate::claude_roster::read_all_agents_union_fresh();
     let registry = match crate::state::load_registry(&home.registry_json()) {
         Ok(registry) => registry,
         Err(e) => {
@@ -936,6 +1147,26 @@ pub fn roster_reap(
     // The blueprinter record store is deleted, so no recorded scope workers
     // exist and the sweep's blueprinter leg matches nothing.
     let scope_workers = BTreeMap::new();
+    // The saved `--settings` reader for the stopped-copy arm: the job's
+    // own state.json under the jobs root its roster account resolves to
+    // (an isolated account's config dir, else the ambient jobs dir). The
+    // same read the revive path makes before respawning a saved job.
+    let account_dirs = crate::claude_roster::isolated_account_dirs();
+    let job_settings = |row: &ClaudeAgentRow| -> Option<String> {
+        let state = match row.account.as_deref() {
+            Some(id) => {
+                let dir = account_dirs
+                    .iter()
+                    .find(|(aid, _)| aid == id)
+                    .map(|(_, dir)| dir)?;
+                dir.join("jobs").join(&row.short_id).join("state.json")
+            }
+            None => crate::scratch::default_jobs_dir()?
+                .join(&row.short_id)
+                .join("state.json"),
+        };
+        crate::reentry::saved_job_settings(&state)
+    };
     run_with_scope_workers(
         home,
         grace_secs,
@@ -949,6 +1180,7 @@ pub fn roster_reap(
         &crate::gc::probe_entry_ages,
         crate::daemon::now_epoch_secs(),
         &crate::gc_native::apply_active_surface_removal,
+        &job_settings,
     )
 }
 

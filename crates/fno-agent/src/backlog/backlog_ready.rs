@@ -35,8 +35,6 @@ const VALID_STATUSES: &[&str] = &[
     "ready",
 ];
 const EPIC_TERMINAL_EXCEPT_DONE: &[&str] = &["superseded", "deferred"];
-const ROLLUP_TYPES: &[&str] = &["feature", "task"];
-const CLOSED_STATUSES: &[&str] = &["done", "superseded", "deferred"];
 /// The rungs the autonomous drain must NOT pick up (ladder.UNSELECTABLE_RUNGS).
 const UNSELECTABLE_RUNGS: &[&str] = &["idea", "design"];
 /// Default staleness window when config is missing or unparseable
@@ -667,20 +665,26 @@ fn has_tag(entry: &Value, tag: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// The ported lifecycle table (`harness_map.resolve_effective_command`):
-/// `(command, note)` per node row, or a refusal string. Order: refusals fire
-/// BEFORE the declared command; a declared target-family command WINS and is
-/// returned as declared; an out-of-family command abstains (`None`) to declared
-/// precedence, so the command still routes through the allowlist-checked
-/// `command` rung. The word "reconciled" never appears.
-pub fn effective_command(entry: &Value) -> Result<(Option<String>, String), String> {
-    effective_command_with_floor(entry, DEFAULT_BLUEPRINT_FLOOR)
+/// The operator's `dispatch.blueprint_floor` for the project rooted at `root`:
+/// trimmed, and the lean default when unset, blank or unreadable. Every site
+/// that asks which command a node runs reads the floor through here.
+pub fn blueprint_floor_for(root: &std::path::Path) -> String {
+    crate::agents_config::config_lookup(root, &["dispatch", "blueprint_floor"])
+        .and_then(|v| v.as_str().map(|s| s.trim().to_string()))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| DEFAULT_BLUEPRINT_FLOOR.to_string())
 }
 
-/// [`effective_command`] with the operator's blueprint floor. `floor` reads
-/// "high" (lean default), "medium" (pre-lean: blueprint for medium and up),
-/// "low" (blueprint every plan-less node), or "never" (target everything);
-/// any other value degrades to the default.
+/// The lifecycle table's answer under the floor configured at the row's own
+/// project checkout, the current directory when the row names none.
+pub fn effective_command_for_row(entry: &Value) -> Result<(Option<String>, String), String> {
+    let root = crate::backlog::settings::node_row_checkout(entry)
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    effective_command_with_floor(entry, &blueprint_floor_for(&root))
+}
+
 /// The lifecycle table's refusal, as a typed error rather than a string
 /// (rust-style R6): the rung and difficulty that answered nothing, plus the
 /// plan path when the unreadable-rung case could name one.
@@ -798,6 +802,16 @@ fn lifecycle_answer(entry: &Value, floor: &str) -> Result<(&'static str, String)
     }
 }
 
+/// The ported lifecycle table (`harness_map.resolve_effective_command`):
+/// `(command, note)` per node row, or a refusal string. Order: refusals fire
+/// BEFORE the declared command; a declared target-family command WINS and is
+/// returned as declared; an out-of-family command abstains (`None`) to declared
+/// precedence, so the command still routes through the allowlist-checked
+/// `command` rung. The word "reconciled" never appears.
+/// The table under the operator's blueprint floor. `floor` reads
+/// "high" (lean default), "medium" (pre-lean: blueprint for medium and up),
+/// "low" (blueprint every plan-less node), or "never" (target everything);
+/// any other value degrades to the default.
 pub fn effective_command_with_floor(
     entry: &Value,
     floor: &str,
@@ -876,7 +890,7 @@ pub(crate) fn is_cold_dispatchable(e: &Value) -> bool {
     get_str(e, "status") == Some("idea") && plan_rung(e) == "none"
 }
 
-/// The ported lifecycle table ([`effective_command`]) answers a planless node
+/// The ported lifecycle table ([`effective_command_with_floor`]) answers a planless node
 /// only from these bands, trimmed and lowercased; any other value refuses.
 fn has_intake_difficulty(e: &Value) -> bool {
     matches!(
@@ -1119,13 +1133,37 @@ pub(crate) struct HoldVerdictReceipt {
     pub exempt: String,
 }
 
+/// A row by id. The owned map and the shared-rows view both answer, so a
+/// daemon sweep walks holds without copying the graph.
+pub(crate) trait RowLookup {
+    fn row(&self, id: &str) -> Option<&Value>;
+}
+
+impl RowLookup for BTreeMap<String, Value> {
+    fn row(&self, id: &str) -> Option<&Value> {
+        self.get(id)
+    }
+}
+
+impl RowLookup for BTreeMap<&str, &Value> {
+    fn row(&self, id: &str) -> Option<&Value> {
+        self.get(id).copied()
+    }
+}
+
+impl RowLookup for crate::graph_store::RowsById {
+    fn row(&self, id: &str) -> Option<&Value> {
+        self.get(id)
+    }
+}
+
 /// Find a hold on a node, its parents, or its contained delivery owner
 /// (`ladder.dispatch_hold_verdict`): bounded BFS, enqueue-time dedup, first
 /// non-ABSENT verdict wins. A hold whose `exempt` list names the entry's id
 /// does not bind the entry; the walk goes on to the next ancestor.
 pub(crate) fn hold_verdict_receipt(
     entry: &Value,
-    by_id: &BTreeMap<String, Value>,
+    by_id: &impl RowLookup,
 ) -> Option<HoldVerdictReceipt> {
     if !is_dict(entry) {
         return None;
@@ -1179,7 +1217,7 @@ pub(crate) fn hold_verdict_receipt(
         for relation in ["contained_in", "parent"] {
             if let Some(related) = get_str(&current, relation) {
                 if !related.is_empty() && !seen.contains(related) && !enqueued.contains(related) {
-                    if let Some(ancestor) = by_id.get(related).filter(|a| is_dict(a)) {
+                    if let Some(ancestor) = by_id.row(related).filter(|a| is_dict(a)) {
                         enqueued.insert(related.to_string());
                         queue.push(ancestor.clone());
                     }
@@ -1547,50 +1585,17 @@ fn find_node<'a>(entries: &'a [Value], node_id: &str) -> Option<&'a Value> {
 // Rollup orphans (rollup.orphan_ids)
 // ---------------------------------------------------------------------------
 
-fn has_epic_ancestor(entry: &Value, by_id: &BTreeMap<String, Value>) -> bool {
-    let mut seen: BTreeSet<String> = BTreeSet::new();
-    let mut current = get_str(entry, "parent").map(str::to_string);
-    while let Some(id) = current {
-        if seen.contains(&id) {
-            break;
-        }
-        seen.insert(id.clone());
-        let Some(parent) = by_id.get(&id) else {
-            return false;
-        };
-        if get_str(parent, "type") == Some("epic") {
-            return true;
-        }
-        current = get_str(parent, "parent").map(str::to_string);
-    }
-    false
-}
-
-fn is_orphan(entry: &Value, by_id: &BTreeMap<String, Value>) -> bool {
-    if !get_str(entry, "type")
-        .map(|t| ROLLUP_TYPES.contains(&t))
-        .unwrap_or(false)
-    {
-        return false;
-    }
-    if truthy(entry.get("orphan_ok")) {
-        return false;
-    }
-    if get_str(entry, "status")
-        .map(|s| CLOSED_STATUSES.contains(&s))
-        .unwrap_or(false)
-    {
-        return false;
-    }
-    !has_epic_ancestor(entry, by_id)
-}
-
 pub(crate) fn orphan_ids(entries: &[Value], by_id: &BTreeMap<String, Value>) -> BTreeSet<String> {
     entries
         .iter()
         .filter(|e| is_dict(e))
         .filter_map(|e| entry_id(e))
-        .filter(|id| by_id.get(*id).map(|e| is_orphan(e, by_id)).unwrap_or(false))
+        .filter(|id| {
+            by_id
+                .get(*id)
+                .map(|e| super::autolink::is_orphan(e, by_id))
+                .unwrap_or(false)
+        })
         .map(str::to_string)
         .collect()
 }
@@ -2065,6 +2070,23 @@ struct SelectCtx<'a> {
     by_id: &'a BTreeMap<String, Value>,
 }
 
+/// Copies of the rows a stored `idea` or `design` hides although their plan may
+/// have moved to ready with no graph write. Each rides the cascade as ready.
+/// The selection guard, the last filter, opens the plan and drops the row
+/// unless the plan agrees, so only a row about to be picked costs a read.
+fn unproven_rows(entries: &[Value], admitted: impl Fn(&Value) -> bool) -> Vec<Value> {
+    let hidden = |e: &&Value| {
+        matches!(get_str(e, "status"), Some("idea" | "design"))
+            && !admitted(e)
+            && crate::graph_store::plan_settles(e)
+    };
+    let mut rows: Vec<Value> = entries.iter().filter(hidden).cloned().collect();
+    for row in rows.iter_mut().filter_map(Value::as_object_mut) {
+        row.insert("status".into(), "ready".into());
+    }
+    rows
+}
+
 /// The decision, in one call: admit, narrow through the cascade, rank.
 ///
 /// Returns survivors as dispatch summaries plus per-node drops. `next`'s
@@ -2112,16 +2134,16 @@ pub fn select(entries: &[Value], opts: &ReadyOpts) -> Result<ReadyReply, NoSuchP
     if opts.include_deferred {
         allowed.insert("deferred");
     }
+    let admitted = |e: &Value| {
+        get_str(e, "status").is_some_and(|s| allowed.contains(s)) || is_cold_dispatchable(e)
+    };
+    let unproven = unproven_rows(entries, admitted);
+    let unproven_ids: BTreeSet<&str> = unproven.iter().filter_map(entry_id).collect();
     let candidates: Vec<&Value> = entries
         .iter()
         .filter(|e| is_dict(e))
-        .filter(|e| {
-            (get_str(e, "status")
-                .map(|s| allowed.contains(s))
-                .unwrap_or(false)
-                || is_cold_dispatchable(e))
-                && !truthy(e.get("completed_at"))
-        })
+        .filter(|e| admitted(e) && !truthy(e.get("completed_at")))
+        .chain(&unproven)
         .collect();
 
     // The cascade, in its shipped order, with first-filter attribution.
@@ -2158,9 +2180,15 @@ pub fn select(entries: &[Value], opts: &ReadyOpts) -> Result<ReadyReply, NoSuchP
         };
         let mut kept = Vec::new();
         for e in survivors {
+            let unproven = entry_id(e).is_some_and(|id| unproven_ids.contains(id));
+            if unproven && filter == FILTER_SELECTION_GUARD && plan_rung(e) == "unreadable" {
+                continue;
+            }
             match drops_for_filter(filter, e, &ctx, effective_project.as_deref()) {
                 Some(reason) => {
-                    if let Some(id) = entry_id(e) {
+                    // The stored word already kept an unproven row out, so its
+                    // drop is not news.
+                    if let Some(id) = entry_id(e).filter(|_| !unproven) {
                         drops.push(Drop {
                             id: id.to_string(),
                             filter: filter.to_string(),

@@ -8,6 +8,7 @@
 //! Rust client's own check (`spawn_payload_command_notice`) reads the node's
 //! graph row and the blueprint floor, then asks `decide` for the answer.
 
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -185,6 +186,11 @@ fn derive_from_seed(payload: &Value, seed: Option<String>, rows: &[Value]) -> Va
             let named = rows
                 .iter()
                 .any(|r| r.get("id").and_then(Value::as_str) == Some(id));
+            if named {
+                if let Some(refusal) = target_scope_refusal(Some(&text), id, rows) {
+                    return refusal;
+                }
+            }
             if !named {
                 // A derived name with no row proceeds exactly as before the
                 // derivation existed; the flag carries the receipt.
@@ -216,6 +222,26 @@ fn argv_of(payload: &Value) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+fn target_scope_refusal(seed: Option<&str>, node: &str, rows: &[Value]) -> Option<Value> {
+    let command = seed?
+        .split_whitespace()
+        .next()
+        .and_then(parse_command_token)
+        .map(|(command, _)| command)?;
+    if command != "target" {
+        return None;
+    }
+    #[derive(Deserialize)]
+    struct NodeId {
+        id: String,
+    }
+    let row = rows
+        .iter()
+        .find(|row| NodeId::deserialize(*row).is_ok_and(|entry| entry.id == node))?;
+    crate::backlog::audience::scoping_refusal(row, "target start")
+        .map(|message| json!({"action": "refuse", "message": message}))
 }
 
 /// Whether the argv pins the one-shot headless lane: the long spelling, the
@@ -322,6 +348,10 @@ fn decide_in(payload: &Value, rows: &[Value]) -> Value {
 
     let seed = seed_text(payload);
 
+    if let Some(refusal) = target_scope_refusal(seed.as_deref(), &node, rows) {
+        return refusal;
+    }
+
     // 1b. The nodeless arm: the seed names the node, so derive it; the row
     //     check rides the store rows, and a name with no row answers the
     //     receipt so the spawn proceeds exactly as before.
@@ -415,6 +445,15 @@ fn decide_in(payload: &Value, rows: &[Value]) -> Value {
                 if format!("/{first}") == node_command {
                     return json!({"action": "pass"});
                 }
+                // A build worker never starts on a node that owes a plan: the
+                // table answered /blueprint, so the plan comes first.
+                if first == "target" && node_command == "/blueprint" {
+                    let note = payload
+                        .pointer("/effective_note")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    return json!({"action": "refuse", "message": owes_plan_message(&node, note)});
+                }
                 let notice = if from_payload {
                     format!("{node} derives {node_command}; running /{first} as named")
                 } else {
@@ -452,6 +491,22 @@ fn decide_in(payload: &Value, rows: &[Value]) -> Value {
         }
         _ => json!({"action": "profile", "verb": word}),
     }
+}
+
+/// The refusal for a build worker named on a node whose table answer is
+/// /blueprint: the plan step comes first, with the recorded override named.
+pub(crate) fn owes_plan_message(node: &str, note: &str) -> String {
+    let why = if note.is_empty() {
+        String::new()
+    } else {
+        format!(" ({note})")
+    };
+    format!(
+        "{node} owes a plan{why}; a build worker does not start on it. \
+         From a lead session run `/fno:blueprint subagent {node}`, then \
+         `fno agent spawn \"/fno:target {node}\"`. To build it unplanned on purpose: \
+         fno backlog update {node} dispatch_command=/fno:target"
+    )
 }
 
 /// The notice for a payload whose family command differs from the command its
@@ -508,10 +563,7 @@ pub fn spawn_payload_command_notice(params: &Value, cwd: &Path) -> Option<String
         .map(std::path::PathBuf::from)
         .filter(|p| p.is_dir())
         .unwrap_or_else(|| cwd.to_path_buf());
-    let floor = crate::agents_config::config_lookup(&project, &["dispatch", "blueprint_floor"])
-        .and_then(|v| v.as_str().map(|s| s.trim().to_string()))
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| crate::backlog_ready::DEFAULT_BLUEPRINT_FLOOR.to_string());
+    let floor = crate::backlog_ready::blueprint_floor_for(&project);
     payload_command_notice(
         seed,
         flag_node,

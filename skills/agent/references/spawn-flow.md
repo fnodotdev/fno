@@ -254,7 +254,7 @@ and clears `yolo`, so the yolo caveat alone would go silent - the helper instead
 caveats on the effective `bypassPermissions` mode (whether it came from `--yolo` or
 an explicit `--permission-mode`).
 
-It emits `confirm_required` (0|1), `caveat` (0|1), `caveat_text`, a `warn` line, and `reason`. `config.agents.confirm` (`always|auto|never`, default `auto`) is repurposed as an opt-in to confirm free lanes for cautious users. Only `always` confirms. `auto` (default) and `never` skip. Failed or invalid reads use the no-confirm default because free lanes have nothing to gate. The helper prints an `fno doctor update` hint. Do not re-derive this. The logic lives in the helper. The table it implements:
+It emits `confirm_required` (0|1), `caveat` (0|1), `caveat_text`, a `warn` line, and `reason`. `config.agents.confirm` (`always|auto|never`, default `auto`) is repurposed as an opt-in to confirm free lanes for cautious users. Only `always` confirms. `auto` (default) and `never` skip. Failed or invalid reads use the no-confirm default because free lanes have nothing to gate. The helper prints an `fno update` hint. Do not re-derive this. The logic lives in the helper. The table it implements:
 
 | Condition | Result |
 |---|---|
@@ -347,7 +347,7 @@ Read `spawn.sh`'s single outcome line and relay it faithfully:
 - `result=launched ... mode=spawn ...` -> an autonomously seeded handoff worker
   launched through the provider's spawn lane. The default Rust substrate is a
   drivable pane; this is not a one-shot reply or a refuse-to-stop loop.
-- `result=launched ... mode=seed ...` -> a verbatim free-text seed is running in a provider-native pane (the opening turn was sent as-is). Give `fno mux attach <session>` (the receipt's `hint=`) for live interaction and `fno agent mail send` for asynchronous follow-up.
+- `result=launched ... mode=seed ...` -> a verbatim free-text seed is running in a provider-native pane (the opening turn was sent as-is). Give `fno mux attach <session>` (the receipt's `hint=`) for live interaction and `fno mail send` for asynchronous follow-up.
 - `result=launched ... mode=interactive ...` -> a drivable `--as pane` session for a `-i` launch. Give `fno mux attach <session>` (the receipt's `hint=`). No proactive push fires on a wait.
 - `result=replied ...` (an explicit `headless` substrate one-shot) -> the one-shot returned its
   answer synchronously; the **reply follows the outcome line** and IS the

@@ -757,10 +757,10 @@ fn detail_field_rows() {
         .iter()
         .position(|a| {
             matches!(a, feed_detail::FeedAction::Resume { line, name: Some(n) }
-                if line == "fno agent resume t-d145" && n == "t-d145")
+                if line == "fno agent session resume t-d145" && n == "t-d145")
         })
         .expect("the named resume row exists");
-    assert_eq!(values[i], "fno agent resume t-d145");
+    assert_eq!(values[i], "fno agent session resume t-d145");
     let revival_rows = popup_rows(&popup)
         .into_iter()
         .filter(|(l, _)| l.as_deref() == Some("revival"))
@@ -775,7 +775,9 @@ fn detail_field_rows() {
         "a gone row reads its revival form"
     );
     assert!(
-        values.iter().all(|v| v != "fno agent resume t-d145"),
+        values
+            .iter()
+            .all(|v| v != "fno agent session resume t-d145"),
         "no fno command when the row is gone: {values:?}"
     );
 

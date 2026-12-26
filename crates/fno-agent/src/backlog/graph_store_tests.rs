@@ -492,3 +492,56 @@ fn settle_prunes_rewires_and_holds_blocked_by_edges() {
         .unwrap()
         .contains("superseded by ab-done2"));
 }
+
+#[test]
+fn an_epic_with_unchanged_blocked_children_keeps_one_status_across_both_derivations() {
+    let status_of = |rows: &[Value], at: usize| {
+        rows.get(at)
+            .and_then(RowFacts::of)
+            .and_then(|f| f.status().as_str().map(str::to_string))
+    };
+    let mut rows = vec![
+        json!({"id": "epic", "type": "epic", "parent": null}),
+        json!({"id": "blocker", "parent": null, "status": "idea"}),
+        json!({"id": "kid", "parent": "epic", "status": "blocked",
+               "blocked_by": ["blocker"]}),
+        json!({"id": "done-kid", "parent": "epic",
+               "completed_at": "2026-01-01T00:00:00+00:00"}),
+    ];
+    recompute_statuses_with_plan_rungs(&mut rows, None);
+    let without_rungs = (status_of(&rows, 0), status_of(&rows, 2));
+    recompute_statuses_with_plan_rungs(&mut rows, Some(&BTreeMap::new()));
+    let with_rungs = (status_of(&rows, 0), status_of(&rows, 2));
+    recompute_statuses_with_plan_rungs(&mut rows, None);
+    let again = (status_of(&rows, 0), status_of(&rows, 2));
+    assert_eq!(without_rungs, with_rungs, "the two derivations disagree");
+    assert_eq!(
+        with_rungs, again,
+        "the status moved on a pass that changed nothing"
+    );
+    assert_eq!(without_rungs.1.as_deref(), Some("blocked"));
+
+    // Once the blocker is done, the rung derivation releases the leaf.
+    *rows.get_mut(1).unwrap() = json!({"id": "blocker", "parent": null,
+                                       "completed_at": "2026-01-01T00:00:00+00:00"});
+    recompute_statuses_with_plan_rungs(&mut rows, Some(&BTreeMap::new()));
+    assert_eq!(status_of(&rows, 2).as_deref(), Some("idea"));
+}
+
+/// A daemon sweep's id view answers rows out of the shared Arc, never a
+/// copy. A repeated id answers its last row, and an empty id is not
+/// indexed, as the watchdog map did; the old pr_nudge map held empty ids.
+#[test]
+fn rows_by_id_answers_from_the_shared_rows() {
+    let rows = std::sync::Arc::new(vec![
+        json!({"id": "x-a", "status": "ready"}),
+        json!({"id": "", "status": "ready"}),
+        json!({"id": "x-a", "status": "done"}),
+        json!("not a row"),
+    ]);
+    let view = RowsById::new(rows.clone());
+    assert!(std::ptr::eq(view.get("x-a").unwrap(), rows.get(2).unwrap()));
+    assert!(view.get("").is_none());
+    assert!(view.get("x-missing").is_none());
+    assert_eq!(std::sync::Arc::strong_count(&rows), 2);
+}

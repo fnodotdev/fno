@@ -183,6 +183,7 @@ if [[ "$(cat "${FNO_STATE_DIR:-$HOME/.fno}/install/channel" 2>/dev/null)" == "bi
     shim_sweep || exit 1
     wire_and_setup "$FNO_BINARY_DIR/fno"
     finish_success
+    next_steps
     exit 0
   fi
 fi

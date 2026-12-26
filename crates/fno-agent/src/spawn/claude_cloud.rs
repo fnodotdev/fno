@@ -453,7 +453,7 @@ pub fn dispatch_claude_cloud(
             return AskOutcome {
                 stdout: String::new(),
                 stderr: format!(
-                    "agent {} already exists; use 'fno agent rm {}' first or pick \
+                    "agent {} already exists; use 'fno agent session rm {}' first or pick \
                      another name. The cloud session {cloud_id} was already created \
                      and is not registered.\n",
                     crate::claude_ask::py_repr(name),
@@ -685,7 +685,12 @@ pub fn client_spawn_arm(
         eprint!("{}", outcome.stderr);
     }
     if !outcome.stdout.is_empty() {
-        print!("{}", outcome.stdout);
+        // A cloud session never reads this machine's config: no model to name.
+        let model = crate::receipt_model::ReceiptModel {
+            model: None,
+            basis: "lane-default".into(),
+        };
+        print!("{}", model.stamp_line(&outcome.stdout));
     }
     Some(outcome.exit_code)
 }

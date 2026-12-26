@@ -25,7 +25,7 @@ Not for: using fno. Start at the [docs home](../README.md).
 ## Release and measure
 
 - [Distribution](../distribution.md): packaging and release.
-- [Evals](../evals.md), [product qualification](../guides/product-qualification.md), [measuring overhead](../guides/measuring-fno-overhead.md), and the [task-to-PR demo](../guides/task-to-verified-pr-demo.md).
+- [Evals](../evals.md), [product qualification](../guides/product-qualification.md), and the [task-to-PR demo](../guides/task-to-verified-pr-demo.md).
 - [test-audit/](../test-audit/): the test-cut campaign ledgers.
 
 ## Where a new doc goes

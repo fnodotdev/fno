@@ -351,9 +351,7 @@ pub fn tick_pages(
             // its frontmatter; the live item's title is already clean, so
             // the index serves it instead of the stored words.
             let title = match open_by_id.get(page.front.question_id.as_str()) {
-                Some(item) if !item.title.trim().is_empty() => {
-                    attention_file::page_title(&item.title)
-                }
+                Some(item) if !item.title.trim().is_empty() => attention_file::index_title(item),
                 _ => attention_file::unescape_text(&page.front.title),
             };
             open_entries.push(IndexEntry {
@@ -373,7 +371,7 @@ pub fn tick_pages(
         open_entries.push(IndexEntry {
             stem: stem.clone(),
             id: item.id.clone(),
-            title: numbered(&item.id, attention_file::page_title(&item.title)),
+            title: numbered(&item.id, attention_file::index_title(item)),
             kind: item.kind.clone(),
             blocks: item.blocks.clone(),
             lead: routing.lead.clone().unwrap_or_else(|| "none".to_string()),
@@ -1120,8 +1118,7 @@ fn bounce_not_ready(items: &[AttentionItem], dir: &Path, deadline: std::time::In
         // The command rebuilds per attempt: the bounded helper consumes it.
         let build_cmd = || {
             let mut cmd = crate::loop_dispatch::fno_cmd("fno");
-            cmd.args(["agents", "mail", "send", asker, body]);
-            cmd.args(["--from-name", "fno/questions"]);
+            cmd.args(bounce_args(asker, body));
             cmd
         };
         // ETXTBSY keeps its spawn retry: a binary swap mid-beat must not
@@ -1136,6 +1133,20 @@ fn bounce_not_ready(items: &[AttentionItem], dir: &Path, deadline: std::time::In
             Ok(out) if out.status.success()
         )
     })
+}
+
+fn bounce_args<'a>(asker: &'a str, body: &'a str) -> [&'a str; 8] {
+    let from = "fno/questions";
+    [
+        "mail",
+        "send",
+        asker,
+        body,
+        "--from-name",
+        from,
+        "--origin",
+        "scheduler",
+    ]
 }
 
 /// [`bounce_not_ready`] with the send injected, so a test counts sends
@@ -1314,7 +1325,7 @@ pub fn maybe_tick(arm: &Arm, home: crate::paths::AgentsHome) {
     let stage = Arc::clone(&arm.stage);
     let cwd = arm.config_cwd.clone();
     tokio::task::spawn_blocking(move || {
-        let _gate = crate::daemon::SweepGate(flag);
+        let _gate = crate::runtime::arm_pass::Gate::new(flag, "attention_arm", interval);
         let started = std::time::Instant::now();
         let mark = |name: &'static str| {
             *stage.lock().unwrap_or_else(|e| e.into_inner()) = Some((name, started));
@@ -1580,23 +1591,27 @@ static PROJECTION: Mutex<Option<(Vec<String>, Vec<AttentionItem>, Vec<String>)>>
 /// escalation note's mtime, the operator lane's length and mtime. `None`
 /// when a journal holds bytes its store has not ingested, or a store cannot
 /// be read: then only a full read answers.
-fn inputs_mark(fno_dir: &Path, cwd: &Path) -> Option<Vec<String>> {
-    let stamp = |path: &Path| {
-        std::fs::metadata(path).ok().map(|m| {
-            let mtime = m
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map_or(0, |d| d.as_nanos());
-            format!("{}:{}", m.len(), mtime)
+pub(crate) fn inputs_mark(fno_dir: &Path, cwd: &Path) -> Option<Vec<String>> {
+    let mut mark: Vec<String> = journal_seqs(fno_dir, cwd)?
+        .into_iter()
+        .map(|(store, seq)| match seq {
+            Some(seq) => format!("j:{}:{seq}", store.display()),
+            None => format!("j:{}:absent", store.display()),
         })
-    };
-    let mut mark = Vec::new();
+        .collect();
+    mark.extend(page_stamps(cwd));
+    Some(mark)
+}
+
+/// Each question store and its committed seq, `None` for a store that is not
+/// there yet.
+pub(crate) fn journal_seqs(fno_dir: &Path, cwd: &Path) -> Option<Vec<(PathBuf, Option<i64>)>> {
+    let mut seqs = Vec::new();
     for journal in crate::needs::question_journals(fno_dir, cwd) {
         let live = crate::event_store::live_journal(&journal);
         let store = crate::event_store::store_path(&live);
         if !live.exists() && !store.exists() {
-            mark.push(format!("j:{}:absent", live.display()));
+            seqs.push((store, None));
             continue;
         }
         // A store with no raw journal beside it has no bytes left to ingest.
@@ -1604,23 +1619,42 @@ fn inputs_mark(fno_dir: &Path, cwd: &Path) -> Option<Vec<String>> {
             return None;
         }
         let seq = crate::event_store::max_seq(&live).ok()?;
-        mark.push(format!("j:{}:{seq}", live.display()));
+        seqs.push((store, Some(seq)));
     }
+    Some(seqs)
+}
+
+/// A file's length and mtime, empty when it is not there.
+pub(crate) fn file_stamp(path: &Path) -> String {
+    let Ok(m) = std::fs::metadata(path) else {
+        return String::new();
+    };
+    let mtime = m
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos());
+    format!("{}:{}", m.len(), mtime)
+}
+
+/// The escalation notes and the operator lane, one stamp for each file.
+pub(crate) fn page_stamps(cwd: &Path) -> Vec<String> {
+    let mut mark = Vec::new();
     let notes = crate::escalation::dir(cwd);
     if let Ok(entries) = std::fs::read_dir(&notes) {
         let mut names: Vec<String> = entries
             .flatten()
             .map(|e| {
                 let path = e.path();
-                format!("n:{}:{}", path.display(), stamp(&path).unwrap_or_default())
+                format!("n:{}:{}", path.display(), file_stamp(&path))
             })
             .collect();
         names.sort();
         mark.extend(names);
     }
     let lane = crate::org_board::scope::operator_lane_path(cwd);
-    mark.push(format!("l:{}", stamp(&lane).unwrap_or_default()));
-    Some(mark)
+    mark.push(format!("l:{}", file_stamp(&lane)));
+    mark
 }
 
 fn attach_registry_reach(items: &mut [AttentionItem]) {
@@ -1899,6 +1933,7 @@ impl SinkIo for RealIo {
     fn clear(&mut self, id: &str, answer_text: &str) -> Result<String, String> {
         let mut cmd = crate::loop_dispatch::fno_cmd("fno");
         cmd.args(["inbox", "outstanding", "clear", id, "--answer", answer_text]);
+        cmd.arg(crate::outstanding_cmds::UNPROVEN_FLAG);
         // A kill past ATTENTION_CLEAR_TIMEOUT_S reads as a nonzero status,
         // so it lands in the caller's bounded retry (AC4-ERR) instead of
         // parking the tick on one wedged Python clear.
@@ -1933,6 +1968,18 @@ pub(crate) fn last_line(text: &str) -> String {
         .to_string()
 }
 
+/// What a lane proves about the answer it records.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Lane {
+    /// The user answered in this process, so the decision is trusted. The
+    /// operating system refuses `trust/` to a sandboxed worker here.
+    Proven,
+    /// This process read the answer from somewhere a worker can write.
+    Unproven,
+    /// Another machine took the answer and records its decision.
+    Elsewhere,
+}
+
 /// The shared durable half of every answer lane: the first-answer-wins check
 /// against the home's `questions.jsonl`, then the `attention_answer` append.
 /// Both the file arm and the `needs --answer` door call this, so the two
@@ -1940,7 +1987,8 @@ pub(crate) fn last_line(text: &str) -> String {
 /// store receives the row; the answer carrier passes the machine's own so an
 /// applied peer answer lands where the local fold reads it. Returns
 /// `(receipt, superseded)`. A failed append fails the caller, so no settle
-/// state ever marks a row that did not land.
+/// state ever marks a row that did not land. The decision records as
+/// unproven; a lane that proves the user calls [`append_answer_row_stamped`].
 pub(crate) fn append_answer_row(
     home: &crate::paths::AgentsHome,
     item_id: &str,
@@ -1955,30 +2003,40 @@ pub(crate) fn append_answer_row(
         item_id,
         sink,
         answer,
+        None,
         authority,
         mapped_by,
         attested_by,
         None,
-        true,
+        Lane::Unproven,
     )
 }
 
 /// [`append_answer_row`] with the answering login. A row from the command
 /// page carries `email`, and `person` is that login, since an invite has no
 /// other name. Without a login the row keeps the machine's own person.
+/// `notes` is free text that rides beside a `FileAnswer::Option` pick and
+/// lands in the row's `words`; the other arms ignore it.
 pub(crate) fn append_answer_row_stamped(
     home: &crate::paths::AgentsHome,
     item_id: &str,
     sink: &str,
     answer: &crate::attention_file::FileAnswer,
+    notes: Option<&str>,
     authority: &str,
     mapped_by: &str,
     attested_by: &str,
     email: Option<&str>,
-    mint_law_row: bool,
+    lane: Lane,
 ) -> Result<(String, bool), String> {
     let (option, words, done) = match answer {
-        crate::attention_file::FileAnswer::Option(n) => (Some(*n as i64), String::new(), false),
+        // Notes ride only with FileAnswer::Option; every other arm ignores
+        // the parameter.
+        crate::attention_file::FileAnswer::Option(n) => (
+            Some(*n as i64),
+            notes.unwrap_or_default().to_string(),
+            false,
+        ),
         crate::attention_file::FileAnswer::Words(w) => (None, w.clone(), false),
         crate::attention_file::FileAnswer::Done => (None, String::new(), true),
         crate::attention_file::FileAnswer::Delegate => (
@@ -1994,32 +2052,8 @@ pub(crate) fn append_answer_row_stamped(
     // First answer wins across writers: an earlier unsuperseded row for
     // this item makes this one a superseded marker that changes nothing.
     let path = crate::provider_cap::questions_path(home);
-    // First-answer-wins is check-and-append: two lanes racing both read an
-    // empty journal and both append unsuperseded rows. The per-agent flock
-    // serializes the whole critical section across processes.
-    let _lock = crate::agent_lock::AgentLock::acquire(
-        home,
-        "attention-answer",
-        std::time::Duration::from_secs(5),
-    )
-    .map_err(|_| "another answer writer holds the lock; retry".to_string())?;
-    let already_won = crate::event_store::journal_text(&path, &[])
-        .lines()
-        .any(|line| {
-            serde_json::from_str::<serde_json::Value>(line)
-                .ok()
-                .is_some_and(|v| {
-                    v.get("type").and_then(serde_json::Value::as_str) == Some("attention_answer")
-                        && v.get("data")
-                            .and_then(|d| d.get("item_id"))
-                            .and_then(serde_json::Value::as_str)
-                            == Some(item_id)
-                        && v.get("data")
-                            .and_then(|d| d.get("superseded"))
-                            .and_then(serde_json::Value::as_bool)
-                            != Some(true)
-                })
-        });
+    let _lock = lock_answers(home)?;
+    let already_won = answer_stands(&path, item_id);
     let receipt = match (answer, already_won) {
         (crate::attention_file::FileAnswer::Option(n), false) => {
             format!("Recorded: option {n} ({sink})")
@@ -2056,6 +2090,11 @@ pub(crate) fn append_answer_row_stamped(
         )),
     );
     fields.insert("decision_id".into(), serde_json::Value::Null);
+    if sink == "remote" {
+        if let Some(device) = attested_by.strip_prefix("device:") {
+            fields.insert("device".into(), serde_json::Value::from(device));
+        }
+    }
     if let Some(login) = email {
         fields.insert("email".into(), serde_json::Value::from(login));
         fields.insert("person".into(), serde_json::Value::from(login));
@@ -2066,14 +2105,14 @@ pub(crate) fn append_answer_row_stamped(
     crate::events::EventEmitter::new(&path, "daemon")
         .emit_fields("attention_answer", fields)
         .map_err(|e| format!("answer row for {item_id}: {e}"))?;
-    // A user answer is a ruling: mint the operator law row the clear door
-    // writes for file-lane settles. The answer row is the durable half, so
+    // An answer is a decision: mint the row the clear door writes for
+    // file-lane settles. The answer row is the durable half, so
     // the mint is best effort: the door's live_decision read resumes rather
     // than minting a second row when the file lane clears later. The lane
     // that RECEIVES a peer answer never mints: the machine where the answer
     // was given owns the ruling, and the decisions share delivers its row,
     // so a second mint would double-record one answer as two decisions.
-    if mint_law_row
+    if lane != Lane::Elsewhere
         && !already_won
         && matches!(
             answer,
@@ -2081,26 +2120,96 @@ pub(crate) fn append_answer_row_stamped(
                 | crate::attention_file::FileAnswer::Words(_)
         )
     {
-        if let Err(e) = mint_answer_law_row(home, item_id, answer, attested_by, email) {
+        if let Err(e) = mint_answer_law_row(
+            home,
+            item_id,
+            answer,
+            notes,
+            attested_by,
+            email,
+            lane == Lane::Proven,
+        ) {
             eprintln!("fno-agent attention: decision row for {item_id}: {e}");
         }
     }
     Ok((receipt, already_won))
 }
 
-/// Mint the operator law row a user answer deserves: the clear door stamps
-/// `operator` authority for every user-lane answer, but only the file arm's
-/// settle path ever reached that door, so a board answer left no row for
-/// `fno backlog decisions --lane user` to recover. Best effort: the answer
+/// First-answer-wins is check-and-append: two lanes racing both read an
+/// empty journal and both append unsuperseded rows. The per-agent flock
+/// serializes the whole critical section across processes.
+pub(crate) fn lock_answers(
+    home: &crate::paths::AgentsHome,
+) -> Result<crate::agent_lock::AgentLock, &'static str> {
+    crate::agent_lock::AgentLock::acquire(
+        home,
+        "attention-answer",
+        std::time::Duration::from_secs(5),
+    )
+    .map_err(|_| "another answer writer holds the lock; retry")
+}
+
+/// Whether an unsuperseded answer row already stands for `item_id`.
+fn answer_stands(questions: &Path, item_id: &str) -> bool {
+    crate::event_store::journal_text(questions, &["attention_answer"])
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .any(|v| {
+            v.pointer("/type").and_then(Value::as_str) == Some("attention_answer")
+                && v.pointer("/data/item_id").and_then(Value::as_str) == Some(item_id)
+                && v.pointer("/data/superseded").and_then(Value::as_bool) != Some(true)
+        })
+}
+
+/// Record what this machine sends to the machine that asked: the user's chat
+/// answer, or a withdrawal. The row is written `superseded`, so every reader
+/// that folds answers skips it. A daemon that predates the relay skips it too,
+/// so a chat answer or a withdrawal can never travel as the user's own
+/// board answer. Returns `false` when an answer or the same kind of relay
+/// already stands, and then writes nothing.
+pub(crate) fn append_relay_row(
+    home: &crate::paths::AgentsHome,
+    item_id: &str,
+    relay: &crate::question_bus::Relay,
+) -> Result<bool, crate::backlog::api::ApiError> {
+    let failed = crate::backlog::api::ApiError;
+    let path = crate::provider_cap::questions_path(home);
+    let _lock = lock_answers(home).map_err(|e| failed(e.to_string()))?;
+    let stands = answer_stands(&path, item_id)
+        || crate::question_bus::relays(&path, item_id)
+            .iter()
+            .any(|earlier| earlier.outranks(relay));
+    if stands {
+        return Ok(false);
+    }
+    let body = serde_json::to_value(relay).map_err(|e| failed(e.to_string()))?;
+    let mut fields = serde_json::Map::new();
+    fields.insert("item_id".into(), Value::from(item_id));
+    fields.insert("sink".into(), Value::from("terminal"));
+    fields.insert("authority".into(), Value::from(relay.authority()));
+    fields.insert("mapped_by".into(), Value::from("question_clear"));
+    fields.insert("superseded".into(), Value::from(true));
+    fields.insert("relay".into(), body);
+    crate::events::EventEmitter::new(&path, "daemon")
+        .emit_fields("attention_answer", fields)
+        .map_err(|e| failed(format!("relay row for {item_id}: {e}")))?;
+    Ok(true)
+}
+
+/// Mint the decision row an answer deserves: `operator` law from a lane that
+/// proves the user, `unproven` from any other. Best effort: the answer
 /// row above is the durable half; the door's live_decision read never mints
 /// a second row for the same question, so the file lane's later clear is a
-/// no-op resume.
+/// no-op resume. `notes` rides beside an option pick and renders after the
+/// option text in the ruling.
 fn mint_answer_law_row(
     home: &crate::paths::AgentsHome,
     item_id: &str,
     answer: &crate::attention_file::FileAnswer,
+    notes: Option<&str>,
     attested_by: &str,
     email: Option<&str>,
+    proven: bool,
 ) -> Result<(), String> {
     let index = crate::provider_cap::questions_path(home);
     let (mut asked, closed) = crate::question_intake::question_rows(&index);
@@ -2111,13 +2220,20 @@ fn mint_answer_law_row(
         .remove(item_id)
         .ok_or("no operator_question row names this id")?;
     let text = match answer {
-        crate::attention_file::FileAnswer::Option(n) => question["data"]["options"]
-            .as_array()
-            .and_then(|opts| opts.get(n.saturating_sub(1) as usize))
-            .and_then(|o| o.get("text"))
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .unwrap_or_else(|| format!("option {n}")),
+        crate::attention_file::FileAnswer::Option(n) => {
+            let text = question
+                .pointer("/data/options")
+                .and_then(Value::as_array)
+                .and_then(|opts| opts.get(n.saturating_sub(1) as usize))
+                .and_then(|o| o.get("text"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("option {n}"));
+            match notes.filter(|w| !w.is_empty()) {
+                Some(w) => format!("{text} - notes: {w}"),
+                None => text,
+            }
+        }
         crate::attention_file::FileAnswer::Words(w) => w.clone(),
         _ => return Ok(()),
     };
@@ -2142,8 +2258,10 @@ fn mint_answer_law_row(
         }),
         closed_by: None,
         closed_via_succession: None,
+        ground: None,
         caller: None,
         home: Some(home.clone()),
+        proven,
         journal_path: crate::paths::events_path(&cwd),
         index_path: index,
         decisions_path: crate::decision_index::default_state_path("decisions.jsonl"),

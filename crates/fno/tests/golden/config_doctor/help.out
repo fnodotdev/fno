@@ -11,6 +11,7 @@ Usage: fno config doctor [OPTIONS]
   the rung it asserts).
 
 Options:
+  --paths       Print resolved paths; actions: emit-shell, shell-stub, verify, handoff.
   --post-merge  Report this repo's post-merge config readiness (read-only).
   --review      Report whether every config.review.reviewers entry can actually
                 run in this session (read-only). Diagnostic twin of the refusal

@@ -8,14 +8,19 @@ mod app_state;
 mod boxdraw;
 mod chat;
 mod control;
+mod diff_view;
+mod feedback;
 mod find;
 mod first_run;
 mod goto;
 mod grid;
+mod hosts;
 mod hq;
+mod hq_page;
 mod inbox;
 pub mod keys;
 pub(crate) mod launch;
+mod left_footer;
 mod left_pane;
 pub mod link;
 mod mods;
@@ -25,6 +30,7 @@ mod orchestration;
 pub mod palette;
 mod pane_seam;
 mod pr_sheet;
+mod right_pane;
 mod settings;
 mod sheet;
 mod shot;
@@ -35,6 +41,7 @@ mod tabs;
 mod ui;
 mod update;
 mod window;
+mod window_state;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -50,6 +57,7 @@ const PROBE_BUDGET: Duration = Duration::from_secs(5);
 const CHAT_PROBE_IDLE: Duration = Duration::from_secs(2);
 
 pub struct Options {
+    pub remote: Option<String>,
     pub session: Option<String>,
     /// None reads `app.font` from the global config, then the default.
     pub font: Option<String>,
@@ -95,6 +103,8 @@ pub struct ShotOptions {
     pub mode: Option<MainView>,
     /// Open the answer sheet on the newest question once the board lands.
     pub sheet: bool,
+    /// Open the connect-a-host step once the board lands. Shot-only.
+    pub hosts: bool,
     /// The empty-pane state: the chat pane shows its start view no matter
     /// what the world's focus carries. The start-view shots set it.
     pub empty_chat: bool,
@@ -115,13 +125,49 @@ pub struct ShotOptions {
     pub harness: Option<String>,
     /// The first-run state the frame paints.
     pub first_run: Option<FirstRunShot>,
+    /// Seat the diff view's demo state before the frame. Shot-only.
+    pub diff: bool,
     /// The Settings panel state the frame paints.
     pub settings: Option<SettingsShot>,
     /// The update card the frame paints.
     pub update: Option<UpdateShot>,
+    /// The window's size in points.
+    pub size: (f32, f32),
+    /// The HQ state the frame opens, through the click that opens it.
+    pub hq: Option<HqShot>,
+    /// Paint a sample fleet of this many agents instead of the world's.
+    pub agents: Option<usize>,
     /// Keys typed into the focused pane before the capture, a script
     /// where `\n` is Enter. Needs `own_world`.
     pub keys: Option<String>,
+    /// The chat composer's last-send state the frame seeds, keyed to the
+    /// shown chat. Shot-only.
+    pub mail: Option<MailShot>,
+}
+
+/// The --shot-mail values: the chat composer's mail-send states.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum MailShot {
+    Sending,
+    Sent,
+    /// A delivered paste fallback: mail was refused, but the pane got it.
+    Pasted,
+    Refused,
+}
+
+/// The `--shot-hq` states.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum HqShot {
+    /// The Projects map.
+    Map,
+    /// The map with one agent's detail open.
+    Agent,
+    Machines,
+    Subway,
+    /// The Work page with a plan open, or its list in one pane.
+    Work,
+    /// The Work page with a question open.
+    WorkQuestion,
 }
 
 /// The --shot-update values.
@@ -136,6 +182,12 @@ pub enum UpdateShot {
 /// The `--shot-ui` states.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum UiShot {
+    RemoteHosts,
+    RemoteCode,
+    RemoteChat,
+    RemoteTerminal,
+    RemoteOldServer,
+    RemoteReconnect,
     RowMenu,
     RowMenuNode,
     TabRename,
@@ -168,6 +220,8 @@ pub enum SettingsShot {
     Add,
     /// The Add field submitted with a host already listed: the inline refusal.
     AddRefused,
+    /// The panel on its Updates section: the version row and its reason.
+    Updates,
 }
 
 /// The find-bar states `--shot-find` paints.
@@ -281,6 +335,8 @@ fn widened_path(path: &str, home: &str) -> String {
     let wanted = [
         format!("{home}/.local/bin"),
         format!("{home}/.fno/install/bin"),
+        format!("{home}/.bun/bin"),
+        format!("{home}/.opencode/bin"),
         "/opt/homebrew/bin".to_string(),
         "/usr/local/bin".to_string(),
     ];
@@ -295,6 +351,12 @@ fn widened_path(path: &str, home: &str) -> String {
         }
     }
     dirs.join(":")
+}
+
+/// The footer draws the computer mark instead of the globe: the icon
+/// variant shot door.
+pub fn set_computer_icon() {
+    left_footer::draw_computer(true);
 }
 
 /// Run the app (or the headless probe) and return the process exit code.
@@ -324,17 +386,47 @@ pub fn run(opts: Options) -> i32 {
             draft: shot.draft,
             harness: shot.harness,
             first_run: shot.first_run,
+            diff: shot.diff,
             settings: shot.settings,
+            hosts: shot.hosts,
             update: shot.update,
+            size: shot.size,
+            hq: shot.hq,
+            agents: shot.agents,
             keys: shot.keys,
+            mail: shot.mail,
         });
     }
+    run_window(opts)
+}
+
+fn run_window(opts: Options) -> i32 {
     if let Some(home) = std::env::var_os("HOME").and_then(|h| h.into_string().ok()) {
         let path = std::env::var("PATH").unwrap_or_default();
         std::env::set_var("PATH", widened_path(&path, &home));
     }
     let session = resolve_session(opts.session.as_deref(), env_server().as_deref());
     let restored = app_state::state_path().and_then(|p| app_state::load(&p));
+    let explicit_remote = opts.remote.is_some();
+    let remote = restored_remote(
+        opts.remote,
+        opts.session.as_deref(),
+        opts.probe,
+        restored.as_ref(),
+    );
+    let (target, startup_error) = match launch_target(
+        remote,
+        explicit_remote,
+        opts.session.as_deref(),
+        &session,
+        restored.as_ref(),
+    ) {
+        Ok(selected) => selected,
+        Err(error) => {
+            eprintln!("fno-app: {error}");
+            return 1;
+        }
+    };
     let pinned = match opts.chat.as_deref().map(chat::resolve_key) {
         Some(None) => {
             eprintln!(
@@ -345,7 +437,13 @@ pub fn run(opts: Options) -> i32 {
         }
         // An explicit --chat beats the saved stream.
         Some(key) => key,
-        None => restored.as_ref().and_then(|s| s.pinned.clone()),
+        None => saved_pin(
+            restored.as_ref(),
+            startup_error
+                .as_ref()
+                .map(|(name, _)| name.as_str())
+                .or_else(|| target.remote_name()),
+        ),
     };
     // The launch ladder: flag, then config, then the saved view, then Chat.
     let config = global_config_raw();
@@ -356,12 +454,100 @@ pub fn run(opts: Options) -> i32 {
         restored.as_ref().map(|s| s.view),
         config.as_ref(),
     );
+    let view = launch_view(
+        view,
+        target.remote_name().is_some() || startup_error.is_some(),
+    );
+    if let Some((name, error)) = startup_error {
+        window::run_error(name, error, view, pinned, font, font_size, restored);
+        return 0;
+    }
+    if opts.probe && target.remote_name().is_some() {
+        return match pinned {
+            Some(key) if opts.chat.is_some() => chat::probe_target(&target, key, CHAT_PROBE_IDLE),
+            _ => link::probe_target(&target, PROBE_BUDGET).0,
+        };
+    }
     match (opts.probe, pinned) {
         (true, Some(key)) => return chat::probe(&session, key, CHAT_PROBE_IDLE),
         (true, None) => return probe(&session),
-        (false, pinned) => window::run(session, view, pinned, font, font_size, restored),
+        (false, pinned) => window::run(target, view, pinned, font, font_size, restored),
     }
     0
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+struct LaunchTargetError(String);
+
+type LaunchTarget = (link::Target, Option<(String, String)>);
+
+fn launch_target(
+    remote: Option<String>,
+    explicit: bool,
+    requested_session: Option<&str>,
+    local_session: &str,
+    saved: Option<&app_state::AppState>,
+) -> Result<LaunchTarget, LaunchTargetError> {
+    let Some(name) = remote else {
+        return Ok((link::Target::local(local_session), None));
+    };
+    let selected = hosts::host_store()
+        .load()
+        .map_err(|e| e.to_string())
+        .and_then(|hosts| {
+            hosts
+                .into_iter()
+                .find(|host| host.name == name)
+                .ok_or_else(|| format!("paired host {name} was not found"))
+        });
+    match selected {
+        Ok(host) => {
+            let session = requested_session
+                .map(str::to_owned)
+                .or_else(|| {
+                    saved
+                        .filter(|s| s.remote_host.as_deref() == Some(name.as_str()))
+                        .and_then(|s| s.remote_session.clone())
+                })
+                .unwrap_or_else(|| host.session.clone());
+            Ok((link::Target::Remote { host, session }, None))
+        }
+        Err(error) if explicit => Err(LaunchTargetError(error)),
+        Err(error) => Ok((link::Target::local(local_session), Some((name, error)))),
+    }
+}
+
+fn launch_view(view: MainView, remote: bool) -> MainView {
+    if remote && !matches!(view, MainView::Chat | MainView::Terminal) {
+        MainView::Chat
+    } else {
+        view
+    }
+}
+
+fn saved_pin(
+    saved: Option<&app_state::AppState>,
+    remote: Option<&str>,
+) -> Option<fno::proto::chat_event::SessionKey> {
+    saved
+        .filter(|state| state.remote_host.as_deref() == remote)
+        .and_then(|state| state.pinned.clone())
+}
+
+fn restored_remote(
+    explicit: Option<String>,
+    session: Option<&str>,
+    probe: bool,
+    saved: Option<&app_state::AppState>,
+) -> Option<String> {
+    explicit.or_else(|| {
+        if session.is_none() && !probe {
+            saved.and_then(|state| state.remote_host.clone())
+        } else {
+            None
+        }
+    })
 }
 
 /// `--probe`: the attach line, then `agents=<n> questions=<m> seats=<k>`
@@ -398,14 +584,52 @@ fn probe(session: &str) -> i32 {
 
 #[cfg(test)]
 mod path_tests {
-    use super::widened_path;
+    use super::{app_state, launch_view, restored_remote, saved_pin, widened_path};
+
+    #[test]
+    fn remote_probe_is_local_unless_explicitly_named() {
+        let mut saved: app_state::AppState = serde_json::from_value(serde_json::json!({
+            "version": app_state::STATE_VERSION, "remote_host": "saved-host", "remote_session": "nightly",
+            "view": "Chat", "bounds": {"mode":"windowed","x":0.0,"y":0.0,"w":1200.0,"h":800.0},
+            "pinned": null
+        })).expect("saved target");
+        saved.pinned = Some(fno::proto::chat_event::SessionKey {
+            harness: "codex".into(),
+            session_id: "remote-session".into(),
+            subagent: None,
+        });
+        assert_eq!(saved_pin(Some(&saved), Some("saved-host")), saved.pinned);
+        assert_eq!(saved_pin(Some(&saved), Some("different-host")), None);
+        assert_eq!(saved_pin(Some(&saved), None), None);
+        for view in [
+            crate::MainView::Orchestration,
+            crate::MainView::Mods,
+            crate::MainView::Inbox,
+        ] {
+            assert_eq!(launch_view(view, true), crate::MainView::Chat);
+            assert_eq!(launch_view(view, false), view);
+        }
+        assert_eq!(restored_remote(None, None, true, Some(&saved)), None);
+        assert_eq!(
+            restored_remote(Some("chosen".into()), None, true, Some(&saved)),
+            Some("chosen".into())
+        );
+        assert_eq!(
+            restored_remote(None, None, false, Some(&saved)),
+            Some("saved-host".into())
+        );
+        assert_eq!(
+            restored_remote(None, Some("local"), false, Some(&saved)),
+            None
+        );
+    }
 
     #[test]
     fn widened_path_adds_the_install_dirs_once() {
         let path = widened_path("/usr/bin:/bin", "/Users/u");
         assert_eq!(
             path,
-            "/usr/bin:/bin:/Users/u/.local/bin:/Users/u/.fno/install/bin:/opt/homebrew/bin:/usr/local/bin"
+            "/usr/bin:/bin:/Users/u/.local/bin:/Users/u/.fno/install/bin:/Users/u/.bun/bin:/Users/u/.opencode/bin:/opt/homebrew/bin:/usr/local/bin"
         );
         assert_eq!(widened_path(&path, "/Users/u"), path);
     }

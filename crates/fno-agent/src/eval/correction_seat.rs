@@ -74,8 +74,12 @@ pub(crate) fn seat_reading(
     skills: &[String],
     roster: &Roster,
     now: &str,
+    subagent: bool,
 ) -> Reading {
     let at = || Some(now.to_string());
+    if subagent {
+        return Reading::with_basis("subagent".to_string(), at(), "path");
+    }
     if let Some(level) = roster.held.get(session) {
         return Reading::with_basis(format!("lead:L{level}"), at(), "registry");
     }
@@ -132,7 +136,7 @@ pub(crate) fn seat_pass(journal: &Path, roster: &Roster, now: i64) -> Result<usi
             .filter_map(Value::as_str)
             .map(str::to_string)
             .collect();
-        let seat = seat_reading(session, &skills, roster, &stamp);
+        let seat = seat_reading(session, &skills, roster, &stamp, false);
         if seat.value.is_none() {
             continue;
         }

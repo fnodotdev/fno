@@ -1,4 +1,39 @@
 use super::*;
+use crate::prove_it_verdicts::VerdictRows;
+
+/// A verdict read with no open FAIL on any node.
+fn no_fails() -> SharedVerdicts<'static> {
+    fn none() -> VerdictRows {
+        Ok(Vec::new())
+    }
+    SharedVerdicts::new(&none)
+}
+
+#[test]
+fn a_sweep_reads_the_verdicts_once_and_still_holds_the_failed_node() {
+    let dir = tempfile::tempdir().unwrap();
+    let plan = dir.path().join("plan.md");
+    std::fs::write(&plan, "---\ntitle: t\n---\nbody\n").unwrap();
+    let reads = std::cell::Cell::new(0);
+    let read = || -> VerdictRows {
+        reads.set(reads.get() + 1);
+        Ok(vec![serde_json::json!({
+            "node": "ab-failed", "open": true, "report": "r.md", "claim": "it works",
+        })])
+    };
+    let verdicts = SharedVerdicts::new(&read);
+    let judge = |id: &str| {
+        let node = serde_json::json!({
+            "id": id, "status": "in_progress", "plan_path": plan.to_string_lossy(),
+        });
+        resolve_promise_in_sweep(&node, None, &verdicts)
+    };
+    assert!(judge("ab-clean").satisfied());
+    let held = judge("ab-failed").reason.unwrap_or_default();
+    assert!(held.contains("prove-it FAIL"), "{held}");
+    assert!(judge("ab-other").satisfied());
+    assert_eq!(reads.get(), 1);
+}
 
 #[test]
 fn plan_promise_gate_reads_or_fails_closed() {
@@ -48,6 +83,111 @@ fn plan_promise_gate_reads_or_fails_closed() {
     assert!(reason.contains("Malformed frontmatter"), "{reason}");
 }
 
+#[test]
+fn the_promise_gate_finds_a_dangling_plan_by_name_in_the_project_plans_folder() {
+    // The same fault, and the same remedy, as the merge gate's architect
+    // reader: a node's bound plan_path names a path only the writing
+    // machine has, but every plan lands under one `plans/` folder.
+    let dir = tempfile::tempdir().unwrap();
+    let plans = dir.path().join("plans");
+    std::fs::create_dir_all(dir.path().join(".claude")).unwrap();
+    std::fs::create_dir_all(&plans).unwrap();
+    std::fs::write(
+        dir.path().join(".claude/settings.local.json"),
+        serde_json::to_vec(&serde_json::json!({"plansDirectory": plans.to_string_lossy()}))
+            .unwrap(),
+    )
+    .unwrap();
+    std::fs::write(plans.join("x-ac99.md"), "---\ntitle: t\n---\nbody\n").unwrap();
+    let node = serde_json::json!({
+        "id": "ab-1234abcd",
+        "status": "in_progress",
+        "plan_path": "/Users/other-machine/.fno/spaces/foo/plans/x-ac99.md",
+    });
+    let v = resolve_promise_evidence(&node, dir.path().to_str(), &[], None);
+    assert!(v.satisfied(), "{:?}", v.reason);
+}
+
+#[test]
+fn the_fallback_anchors_at_the_nodes_local_project_root_not_its_foreign_recorded_cwd() {
+    // The close door forwards the node's RECORDED cwd (the writing
+    // machine's own path) as `cwd` verbatim (done_rich.rs). Anchoring the
+    // plans-folder lookup at that string directly asks a foreign path for
+    // a local answer; `gate_cwd_for`'s project remap must answer instead.
+    let _guard = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let local_root = tempfile::tempdir().unwrap();
+    let plans = local_root.path().join("plans");
+    std::fs::create_dir_all(local_root.path().join(".claude")).unwrap();
+    std::fs::create_dir_all(&plans).unwrap();
+    std::fs::write(
+        local_root.path().join(".claude/settings.local.json"),
+        serde_json::to_vec(&serde_json::json!({"plansDirectory": plans.to_string_lossy()}))
+            .unwrap(),
+    )
+    .unwrap();
+    std::fs::write(plans.join("x-ac99.md"), "---\ntitle: t\n---\nbody\n").unwrap();
+
+    let cfg_dir = tempfile::tempdir().unwrap();
+    let cfg = cfg_dir.path().join("settings.yaml");
+    std::fs::write(
+        &cfg,
+        format!(
+            "work:\n  projects:\n    fno-promise-test:\n      path: {}\n",
+            local_root.path().display()
+        ),
+    )
+    .unwrap();
+    let prior = std::env::var_os("FNO_CONFIG");
+    std::env::set_var("FNO_CONFIG", &cfg);
+
+    let foreign_cwd = "/Users/other-machine/code/fnodotdev/fno";
+    let node = serde_json::json!({
+        "id": "ab-1234abcd",
+        "status": "in_progress",
+        "project": "fno-promise-test",
+        "cwd": foreign_cwd,
+        "plan_path": "/Users/other-machine/.fno/spaces/foo/plans/x-ac99.md",
+    });
+    let v = resolve_promise_evidence(&node, Some(foreign_cwd), &[], None);
+
+    match prior {
+        Some(val) => std::env::set_var("FNO_CONFIG", val),
+        None => std::env::remove_var("FNO_CONFIG"),
+    }
+    assert!(v.satisfied(), "{:?}", v.reason);
+}
+
+#[test]
+fn close_probes_run_against_the_plan_found_by_name_not_the_dangling_literal_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let plans = dir.path().join("plans");
+    std::fs::create_dir_all(dir.path().join(".claude")).unwrap();
+    std::fs::create_dir_all(&plans).unwrap();
+    std::fs::write(
+        dir.path().join(".claude/settings.local.json"),
+        serde_json::to_vec(&serde_json::json!({"plansDirectory": plans.to_string_lossy()}))
+            .unwrap(),
+    )
+    .unwrap();
+    // Condition B hands decide_probe_run the resolved path, never the
+    // literal: fed the dangling path instead, the probe runner cannot
+    // read it and the close refuses.
+    std::fs::write(
+        plans.join("x-ac99.md"),
+        "---\ntitle: t\nclose_probes:\n  - \"echo probe-passed\"\n---\n\n# doc\n",
+    )
+    .unwrap();
+    let node = serde_json::json!({
+        "id": "ab-1234abcd",
+        "status": "in_progress",
+        "plan_path": "/Users/other-machine/.fno/spaces/foo/plans/x-ac99.md",
+    });
+    let v = resolve_promise_evidence(&node, dir.path().to_str(), &[], None);
+    assert!(v.satisfied(), "{:?}", v.reason);
+}
+
 fn verdict(outcome: PromiseOutcome) -> PromiseVerdict {
     PromiseVerdict {
         outcome,
@@ -86,7 +226,7 @@ fn split_hold_keeps_the_node_open_until_every_listed_pr_merges() {
         "pr_url": "https://github.com/owner/repo/pull/3658",
         "additional_prs": [{"number": 3708}],
     });
-    let v = resolve_promise_evidence_with(&node, None, &[], None, &|pr, _, _| {
+    let v = resolve_promise_evidence_with(&node, None, &[], None, &no_fails(), &|pr, _, _| {
         if pr == 3658 {
             Ok(("MERGED".into(), None))
         } else {
@@ -102,7 +242,7 @@ fn split_hold_keeps_the_node_open_until_every_listed_pr_merges() {
 
     // A PR closed unmerged beside a merged sibling is superseded (a stack
     // collapsed into one PR): the hold lifts.
-    let v = resolve_promise_evidence_with(&node, None, &[], None, &|pr, _, _| {
+    let v = resolve_promise_evidence_with(&node, None, &[], None, &no_fails(), &|pr, _, _| {
         if pr == 3658 {
             Ok(("MERGED".into(), None))
         } else {
@@ -112,7 +252,7 @@ fn split_hold_keeps_the_node_open_until_every_listed_pr_merges() {
     assert!(v.satisfied(), "{:?}", v.reason);
 
     // Nothing merged: closed PRs still hold, the split is not delivered.
-    let v = resolve_promise_evidence_with(&node, None, &[], None, &|_, _, _| {
+    let v = resolve_promise_evidence_with(&node, None, &[], None, &no_fails(), &|_, _, _| {
         Ok(("CLOSED".into(), None))
     });
     assert!(!v.satisfied());
@@ -120,7 +260,7 @@ fn split_hold_keeps_the_node_open_until_every_listed_pr_merges() {
 
     // Every listed PR merged: the hold lifts, and the plan-less node
     // closes with no other condition firing.
-    let v = resolve_promise_evidence_with(&node, None, &[], None, &|_, _, _| {
+    let v = resolve_promise_evidence_with(&node, None, &[], None, &no_fails(), &|_, _, _| {
         Ok(("MERGED".into(), None))
     });
     assert!(v.satisfied(), "{:?}", v.reason);
@@ -153,13 +293,17 @@ fn named_repo_fills_a_urlless_split_before_the_hold_reads() {
         "pr_number": 3658,
         "additional_prs": [{"number": 3708}],
     });
-    let v =
-        resolve_promise_evidence_with(&node, None, &[], Some("fork/widget"), &|_pr, repo, _cwd| {
-            match repo {
-                Some("fork/widget") => Ok(("MERGED".into(), None)),
-                _ => Err(PrReadError::new("PR not found in that repo", "not_found")),
-            }
-        });
+    let v = resolve_promise_evidence_with(
+        &node,
+        None,
+        &[],
+        Some("fork/widget"),
+        &no_fails(),
+        &|_pr, repo, _cwd| match repo {
+            Some("fork/widget") => Ok(("MERGED".into(), None)),
+            _ => Err(PrReadError::new("PR not found in that repo", "not_found")),
+        },
+    );
     assert!(v.satisfied(), "{:?}", v.reason);
 }
 
@@ -186,6 +330,32 @@ fn split_with_a_foreign_org_docs_pr_reads_that_org_as_recorded() {
             "note": "docs",
         }],
     });
-    let v = resolve_promise_evidence_with(&node, None, &[], None, &gh);
+    let v = resolve_promise_evidence_with(&node, None, &[], None, &no_fails(), &gh);
     assert!(v.satisfied(), "{:?}", v.reason);
+}
+
+#[test]
+fn merged_delivery_settled_finds_a_dangling_plan_by_name_in_the_plans_folder() {
+    // The gc-sweep reaper's own side of the same delivery rule the close
+    // gate runs: it must not disagree with the close gate about whether a
+    // node bound on another machine can be read here.
+    let dir = tempfile::tempdir().unwrap();
+    let plans = dir.path().join("plans");
+    std::fs::create_dir_all(dir.path().join(".claude")).unwrap();
+    std::fs::create_dir_all(&plans).unwrap();
+    std::fs::write(
+        dir.path().join(".claude/settings.local.json"),
+        serde_json::to_vec(&serde_json::json!({"plansDirectory": plans.to_string_lossy()}))
+            .unwrap(),
+    )
+    .unwrap();
+    std::fs::write(plans.join("x-ac99.md"), "---\ntitle: t\n---\nbody\n").unwrap();
+    assert!(
+        merged_delivery_settled(
+            1,
+            Some("/Users/other-machine/.fno/spaces/foo/plans/x-ac99.md"),
+            dir.path().to_str(),
+        ),
+        "a plan found by name must settle a single-ship promise on its recorded merge"
+    );
 }

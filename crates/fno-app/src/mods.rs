@@ -1,4 +1,4 @@
-//! Mods mode: the mods and layouts `fno config plugins ls --json`
+//! Mods mode: the mods and layouts `fno config plugin ls --json`
 //! lists, split into what you have (Installed) and what you could add
 //! (Available), each with its preview image and rendered recipe, plus an
 //! install row and the published gallery. A panel shows state, never a
@@ -13,7 +13,10 @@
 //! so the consent card and its prompt stay the CLI's: the app never installs
 //! on its own.
 
-use std::collections::HashSet;
+mod claude;
+mod harness;
+
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Sender};
 
@@ -39,6 +42,7 @@ type Rows = Vec<(String, Component)>;
 
 /// Work for the plugins thread.
 pub(super) enum Ask {
+    Claude(claude::Work),
     Installed,
     Gallery,
     Recipe(String),
@@ -46,9 +50,9 @@ pub(super) enum Ask {
     /// resolved view path).
     View(String),
     Switch(String, bool),
-    /// Uninstall a pack through `fno config plugins remove`.
+    /// Uninstall a pack through `fno config plugin remove`.
     Remove(String),
-    /// Run `fno config plugins <args>` in a pane split beside `anchor` on
+    /// Run `fno config plugin <args>` in a pane split beside `anchor` on
     /// `server`, and wait for the launcher to answer.
     Pane {
         args: Vec<String>,
@@ -60,6 +64,7 @@ pub(super) enum Ask {
 
 /// What the plugins thread read or did.
 pub(super) enum Reply {
+    Claude(claude::Answer),
     Installed(Result<Rows, ReadFailed>),
     Gallery(Result<Vec<Published>, ReadFailed>),
     Recipe(String, Result<String, ReadFailed>),
@@ -88,8 +93,24 @@ pub(super) fn start() -> std::io::Result<(Sender<Ask>, UnboundedReceiver<Reply>)
         .spawn(move || {
             for ask in ask_rx {
                 let reply = match ask {
+                    // Each harness call runs on its own thread, so a slow one
+                    // holds neither the others nor the mod reads.
+                    Ask::Claude(work) => {
+                        let sender = out.clone();
+                        let failed = work.clone();
+                        let started = std::thread::Builder::new()
+                            .name("fno-app-harness".into())
+                            .spawn(move || {
+                                // A failed send means the page is gone.
+                                drop(sender.send(Reply::Claude(claude::perform(work))));
+                            });
+                        match started {
+                            Ok(_) => continue,
+                            Err(e) => Reply::Claude(claude::start_failed(failed, e.to_string())),
+                        }
+                    }
                     Ask::Installed => {
-                        Reply::Installed(feed::parse_installed(feed::fno_json(&feed::LS)))
+                        Reply::Installed(feed::parse_installed(feed::fno_read_json(&feed::LS)))
                     }
                     Ask::Gallery => Reply::Gallery(feed::read_gallery()),
                     Ask::Recipe(path) => {
@@ -148,6 +169,7 @@ enum Gallery {
 /// A click in the view.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Act {
+    Claude(claude::Click),
     Select(String),
     /// Turn `pack/mod` on (`true`) or off (`false`).
     Set(String, bool),
@@ -158,7 +180,7 @@ pub(super) enum Act {
     CancelUrl,
     /// Drop the armed confirm; the URL field stays.
     CancelConfirm,
-    /// Show `pack/mod` in a pane through `fno config plugins open`.
+    /// Show `pack/mod` in a pane through `fno config plugin open`.
     Open(String),
     Install,
     Browse,
@@ -171,6 +193,7 @@ pub(super) enum Act {
 /// (`fno::ui_usage`). One constant per control, never a label.
 fn click_id(act: &Act) -> &'static str {
     match act {
+        Act::Claude(_) => "mod_claude",
         Act::Select(_) => "mod_select",
         Act::Set(_, true) => "mod_add",
         Act::Set(_, false) => "mod_off",
@@ -191,6 +214,7 @@ fn click_id(act: &Act) -> &'static str {
 /// switches still out and the install pane being watched.
 #[derive(Default)]
 pub(super) struct Page {
+    claude: claude::Page,
     rows: Rows,
     error: Option<ReadFailed>,
     read: bool,
@@ -205,6 +229,9 @@ pub(super) struct Page {
     pending: HashSet<String>,
     watch: Watch,
     asks: Option<Sender<Ask>>,
+    /// The session panel's view mod cards, by view path: `None` while the
+    /// read is out.
+    panel: HashMap<String, Option<Result<View, ReadFailed>>>,
 }
 
 /// The install pane, followed so the list re-reads when it closes.
@@ -270,6 +297,55 @@ impl Page {
         self.asks.as_ref().is_some_and(|a| a.send(ask).is_ok())
     }
 
+    /// Installed, enabled view mods as `(target, title)`: what the session
+    /// panel's "+ panel" row offers.
+    pub(super) fn view_mods(&self) -> Vec<(String, String)> {
+        self.rows
+            .iter()
+            .filter(|(_, c)| c.enabled && c.view.as_deref().is_some_and(|v| !v.is_empty()))
+            .map(|(p, c)| (target(p, c), c.title.clone()))
+            .collect()
+    }
+
+    /// Ask once for the view a panel card shows, reading the installed
+    /// rows first when no read has landed.
+    pub(super) fn want_panel_view(&mut self, want: &str) {
+        if !self.read {
+            self.read();
+            return;
+        }
+        let path = self
+            .rows
+            .iter()
+            .find(|(p, c)| target(p, c) == want)
+            .and_then(|(_, c)| c.view.clone())
+            .filter(|v| !v.is_empty());
+        let Some(path) = path else { return };
+        if !self.panel.contains_key(&path) && self.ask(Ask::View(path.clone())) {
+            self.panel.insert(path, None);
+        }
+    }
+
+    /// A panel card's title and view; no view while its read is out.
+    pub(super) fn panel_view(
+        &self,
+        want: &str,
+    ) -> (Option<String>, Option<Result<&View, ReadFailed>>) {
+        let Some((_, c)) = self.rows.iter().find(|(p, c)| target(p, c) == want) else {
+            let gone = self
+                .read
+                .then(|| Err(ReadFailed("not installed".to_string())));
+            return (None, gone);
+        };
+        let view = c
+            .view
+            .as_ref()
+            .and_then(|path| self.panel.get(path))
+            .and_then(Option::as_ref)
+            .map(|r| r.as_ref().map_err(Clone::clone));
+        (Some(c.title.clone()), view)
+    }
+
     /// Read the installed rows, unless a read is already out.
     pub(super) fn read(&mut self) {
         if !self.reading && self.ask(Ask::Installed) {
@@ -277,10 +353,17 @@ impl Page {
         }
     }
 
+    fn can_show_everything_in_use(&self) -> bool {
+        self.read && self.error.is_none() && self.gallery == Gallery::Idle
+    }
+
     /// Store what the plugins thread sent.
     pub(super) fn apply(&mut self, reply: Reply) -> Landed {
         let mut landed = Landed::default();
         match reply {
+            Reply::Claude(answer) => {
+                self.claude.apply(answer);
+            }
             Reply::Installed(read) => {
                 self.reading = false;
                 self.read = true;
@@ -301,6 +384,9 @@ impl Page {
                 }
             }
             Reply::View(path, view) => {
+                if let Some(slot) = self.panel.get_mut(&path) {
+                    *slot = Some(view.clone());
+                }
                 // Same drop rule as the recipe: a reply for a row the user
                 // already left is dropped.
                 if self
@@ -493,6 +579,7 @@ impl Page {
 pub(super) fn act(root: &mut Root, act: Act, cx: &mut Context<Root>) {
     fno::ui_usage::click("app", click_id(&act));
     match act {
+        Act::Claude(click) => claude::act(root, click),
         Act::Select(t) => root.ext.select(t),
         Act::Set(t, on) => root.ext.press(t, on),
         Act::Uninstall(pack) => {
@@ -560,6 +647,9 @@ fn pane(root: &mut Root, args: Vec<String>, what: String, install: bool) {
 
 /// A key in the view. True when the page took it.
 pub(super) fn key(root: &mut Root, key: &Key, cx: &mut Context<Root>) -> bool {
+    if root.ext.claude.section != 0 {
+        return claude::key(root, key, cx);
+    }
     if root.ext.url.is_some() {
         let text = key.key_char.filter(|_| !key.ctrl && !key.cmd);
         match root.ext.edit(key.key, text) {
@@ -596,6 +686,11 @@ pub(super) fn key(root: &mut Root, key: &Key, cx: &mut Context<Root>) -> bool {
 
 /// A paste while the view shows goes to the URL field, or nowhere.
 pub(super) fn paste(root: &mut Root, text: &str, cx: &mut Context<Root>) {
+    if root.ext.claude.section == 1 {
+        root.ext.claude.install.edit("", Some(text));
+        cx.notify();
+        return;
+    }
     if root.ext.url.is_some() {
         root.ext.edit("", Some(text));
         cx.notify();
@@ -854,7 +949,7 @@ fn list(root: &Root, cx: &mut Context<Root>) -> Div {
     }
     if have == order.len() {
         out = out.child(ui::section("Available", &p).px_3());
-        if page.read && page.gallery == Gallery::Idle {
+        if page.can_show_everything_in_use() {
             out = out.child(ui::quiet("Everything installed is in use", &p).px_3());
         }
     }
@@ -1111,11 +1206,28 @@ fn detail(root: &Root, cx: &mut Context<Root>) -> Div {
 }
 
 /// One declared block, drawn with the recipe prose's own font and sizes.
-fn view_block(block: &DeclaredBlock, p: &Palette) -> Div {
+/// Prose (Text, List, KeyValue) wraps: a failed live read pushes its
+/// failure message as a Text block (plugins_feed.rs:212), and truncating
+/// would drop its content. Table rows stay single-line and truncate, the
+/// way a grid row should.
+pub(super) fn view_block(block: &DeclaredBlock, p: &Palette) -> Div {
     let prose = |line: String| {
         ui::text(line, Role::Body, p)
             .font_family(ui::PROSE)
             .text_size(px(13.0))
+    };
+    // The row wrapper keeps truncate's own bounds inside the block column,
+    // and the styling lives on the inner div so the recipe font and size
+    // survive.
+    let table_row = |line: String| {
+        div().flex().flex_row().w_full().min_w_0().child(
+            ui::role(div(), Role::Body, p)
+                .w_full()
+                .truncate()
+                .font_family(ui::PROSE)
+                .text_size(px(13.0))
+                .child(line),
+        )
     };
     match block {
         DeclaredBlock::Heading { text } => ui::text(text.clone(), Role::Heading, p),
@@ -1130,7 +1242,11 @@ fn view_block(block: &DeclaredBlock, p: &Palette) -> Div {
         DeclaredBlock::Table { columns, rows, .. } => {
             let mut out = div().flex().flex_col();
             let header: Vec<String> = columns.iter().map(|c| c.title.clone()).collect();
-            out = out.child(ui::text(header.join("   "), Role::Meta, p));
+            out = out.child(div().flex().flex_row().w_full().min_w_0().child(ui::clamp(
+                header.join("   "),
+                Role::Meta,
+                p,
+            )));
             for row in rows {
                 let cells: Vec<String> = columns
                     .iter()
@@ -1140,7 +1256,7 @@ fn view_block(block: &DeclaredBlock, p: &Palette) -> Div {
                             .unwrap_or_default()
                     })
                     .collect();
-                out = out.child(prose(cells.join("   ")));
+                out = out.child(table_row(cells.join("   ")));
             }
             out
         }
@@ -1158,6 +1274,25 @@ fn view_block(block: &DeclaredBlock, p: &Palette) -> Div {
 /// its own and set apart by space alone. The bottom pad keeps the last row
 /// whole above the window edge.
 pub(super) fn render(root: &Root, cx: &mut Context<Root>) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .child(claude::sections(root, cx))
+        .child(if root.ext.claude.section == 0 {
+            render_fno(root, cx)
+        } else {
+            claude::render(root, cx)
+        })
+}
+
+pub(super) fn seed_claude_shot(page: &mut Page, state: &str) {
+    claude::seed(page, state);
+}
+
+fn render_fno(root: &Root, cx: &mut Context<Root>) -> Div {
     let column = |id: &'static str| -> Stateful<Div> {
         div()
             .id(id)
@@ -1351,7 +1486,7 @@ mod tests {
     fn a_failed_read_keeps_the_last_good_rows() {
         let (mut page, _rx) = page();
         page.apply(Reply::Installed(Err(ReadFailed(
-            "`fno config plugins ls --json` exited 1: boom".into(),
+            "`fno config plugin ls --json` exited 1: boom".into(),
         ))));
         assert_eq!(page.rows.len(), 7);
         assert!(page
@@ -1362,6 +1497,34 @@ mod tests {
             Ok(LISTING.to_vec()),
         )));
         assert!(page.error.is_none());
+    }
+
+    #[test]
+    fn a_timed_out_installed_read_leaves_reading_and_keeps_the_error() {
+        let (mut page, _rx) = page();
+        page.reading = true;
+        page.apply(Reply::Installed(Err(ReadFailed(
+            "fno config plugin ls --json gave no answer in 1s".into(),
+        ))));
+        assert!(!page.reading);
+        assert!(page.read);
+        assert_eq!(
+            page.error.as_ref().map(|error| error.0.as_str()),
+            Some("fno config plugin ls --json gave no answer in 1s")
+        );
+    }
+
+    #[test]
+    fn everything_in_use_requires_a_successful_installed_read() {
+        let (tx, _rx) = channel();
+        let mut page = Page::new(tx);
+        page.apply(Reply::Installed(Ok(Vec::new())));
+        assert!(page.can_show_everything_in_use());
+
+        page.apply(Reply::Installed(Err(ReadFailed("list failed".into()))));
+        assert!(page.read);
+        assert!(page.error.is_some());
+        assert!(!page.can_show_everything_in_use());
     }
 
     #[test]

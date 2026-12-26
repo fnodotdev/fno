@@ -25,6 +25,12 @@ fail() { echo "  FAIL: $*"; FAIL=$((FAIL + 1)); }
 
 TMP="$(mktemp -d -t canon-doc-XXXXXX)"
 trap 'rm -rf "$TMP"' EXIT
+
+# Every resolve writes a diagnostic line (postcompact_log_resolution); pin it
+# to a scratch file so this suite never touches the real user's
+# ~/.fno/hook-logs.
+export FNO_POSTCOMPACT_SID_LOG="$TMP/sid-resolve.jsonl"
+
 SID="c35abbca-bd2d-4407-8365-cf468baa7eea"
 DOC="$TMP/canon.md"
 
@@ -344,7 +350,7 @@ fi
 PROSE_OUT="$(printf '{"trigger":"manual","custom_instructions":"focus on the auth module"}' \
   | env -u CLAUDE_CODE_SESSION_ID CLAUDE_CODE_SESSION_ID="$SID" PATH="/usr/bin:/bin" bash "$HOOK" 2>/dev/null)"
 PROSE_RC=$?
-# Prose is not a .md path -> falls back to `fno config paths handoff`, which is absent
+# Prose is not a .md path -> falls back to `fno config doctor --paths handoff`, which is absent
 # on this restricted PATH -> DOC_PATH empty -> emit nothing, exit 0.
 if [[ "$PROSE_RC" == "0" && -z "$PROSE_OUT" ]]; then
   pass "prose custom_instructions not treated as a path (degrades clean)"
@@ -414,7 +420,7 @@ case "$*" in
   *"do pr list"*)
     echo '[]'
     ;;
-  *"config paths handoff"*)
+  *"config doctor --paths handoff"*)
     echo "${CANON_PATH_OUT:?}"
     ;;
   *)
@@ -576,6 +582,34 @@ if grep -q "Unsure whether the blocked_child queue drains fairly" "$HANDWRITTEN_
   pass "hand-written team-only headings bind by label, not ordinal position"
 else
   fail "hand-written team headings lost or misplaced by the refire"
+fi
+
+UNHEADED_DOC="$TMP/unheaded-canon.md"
+cat > "$UNHEADED_DOC" <<'DOC'
+# Canon doc: fixture
+## Workarounds in force (session)
+<!-- fno:session -->
+Owned workaround.
+<!-- /fno:session -->
+<!-- fno:session -->
+Unheaded note one.
+<!-- /fno:session -->
+<!-- fno:session -->
+Unheaded note two.
+<!-- /fno:session -->
+DOC
+printf '{"trigger":"manual","custom_instructions":"%s"}' "$UNHEADED_DOC" \
+  | env PATH="$FAKE_BIN:$PATH" CLAUDE_CODE_SESSION_ID="$SID" bash "$HOOK" >/dev/null 2>&1
+UNHEADED_BEFORE="$(wc -c < "$UNHEADED_DOC" | tr -d ' ')"
+printf '{"trigger":"manual","custom_instructions":"%s"}' "$UNHEADED_DOC" \
+  | env PATH="$FAKE_BIN:$PATH" CLAUDE_CODE_SESSION_ID="$SID" bash "$HOOK" >/dev/null 2>&1
+UNHEADED_AFTER="$(wc -c < "$UNHEADED_DOC" | tr -d ' ')"
+if [[ "$UNHEADED_BEFORE" == "$UNHEADED_AFTER" ]] \
+  && [[ "$(grep -c 'Unheaded note one\.' "$UNHEADED_DOC")" == 1 ]] \
+  && [[ "$(grep -c 'Unheaded note two\.' "$UNHEADED_DOC")" == 1 ]]; then
+  pass "unheaded session blocks survive repeated refresh once each"
+else
+  fail "unheaded session blocks duplicated on refresh"
 fi
 
 # ---------------------------------------------------------------------------

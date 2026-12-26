@@ -35,7 +35,7 @@ fn a_thread_prompt_mails_the_spawner_and_its_lead_once_after_five_minutes() {
     let snap = ClaudeAgentsSnapshot::known(vec![busy, parked.clone()]);
     let sent: std::cell::RefCell<Vec<(String, String)>> = Default::default();
     let mut deliver = |argv: &[String], _: &str| {
-        sent.borrow_mut().push((argv[8].clone(), argv[9].clone()));
+        sent.borrow_mut().push((argv[7].clone(), argv[8].clone()));
         (0, "accepted-new-turn".into(), String::new())
     };
     let t0 = 1_000_000;
@@ -43,7 +43,7 @@ fn a_thread_prompt_mails_the_spawner_and_its_lead_once_after_five_minutes() {
     run_pass_with(&home, t0 + PARK_AFTER_MS - 1, &snap, &mut deliver).unwrap();
     assert!(sent.borrow().is_empty(), "a fresh prompt is no news");
     let mut lead_down = |argv: &[String], _: &str| {
-        if argv[8] == lead {
+        if argv[7] == lead {
             (1, String::new(), "transport unavailable".to_string())
         } else {
             deliver(argv, "")
@@ -87,6 +87,21 @@ fn a_thread_prompt_mails_the_spawner_and_its_lead_once_after_five_minutes() {
     let live = ClaudeAgentRow::new("ed2495bd", Some("working")).with_pid(Some(1));
     let snap = ClaudeAgentsSnapshot::known(vec![live, dead]);
     assert!(observe(&home, t0, &snap).unwrap().is_empty());
+}
+
+#[test]
+fn the_notice_names_the_asked_command_its_options_and_the_auto_deny() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = AgentsHome::at(temp.path().join("agents"));
+    let snap = ClaudeAgentsSnapshot::known(vec![waiting_row("30d6ff6a", "sid", "t-probe")]);
+    let mut w = observe(&home, 1_000_000, &snap).unwrap().remove(0);
+    let screen = "──────\n Bash command\n╌╌╌╌\n rm -rf /w/sub\n╌╌╌╌\n Do you want to proceed?\n ❯ 1. Yes\n   2. No";
+    w.menu = crate::thread_dialog::read_menu(screen);
+    let text = notice(&w, 1_000_000 + PARK_AFTER_MS);
+    assert!(text.contains("'rm -rf /w/sub'"), "{text}");
+    assert!(text.contains("1. Yes | 2. No"), "{text}");
+    assert!(text.contains("denied at 30m"), "{text}");
+    assert!(!text.contains("Nothing answers it"), "{text}");
 }
 
 #[test]

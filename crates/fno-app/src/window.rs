@@ -13,10 +13,9 @@ use std::time::{Duration, Instant};
 use gpui::{
     actions, canvas, div, font, point, prelude::*, px, rgb, rgba, size, AnyView, App, Bounds,
     ClipboardEntry, ClipboardItem, Context, ElementInputHandler, Entity, EntityInputHandler,
-    FocusHandle, Global, InputHandler, KeyBinding, KeyDownEvent, Menu, MenuItem,
-    ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    Point, ScrollEvent, Size, Subscription, Task, TitlebarOptions, UTF16Selection, Window,
-    WindowBounds, WindowOptions,
+    FocusHandle, InputHandler, KeyBinding, KeyDownEvent, Menu, MenuItem, ModifiersChangedEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent, Size,
+    Subscription, Task, TitlebarOptions, UTF16Selection, Window, WindowOptions,
 };
 
 use serde::{Deserialize, Serialize};
@@ -39,13 +38,32 @@ use super::link::{Event, Layout, Link};
 use super::mouse::{self, Hit};
 use super::mux_modes::{self, MenuAct, MenuKey, Step};
 use super::palette::Palette;
-use super::{find, left_pane, mods, orchestration, pane_seam, pr_sheet, settings, sheet, tabs, ui};
+use super::window_state::{initial_window_bounds, persist_window_state, record_ui_state, UiState};
+use super::{
+    find, hosts, left_pane, mods, orchestration, pane_seam, pr_sheet, right_pane, settings, sheet,
+    tabs, ui,
+};
 use fno::app_api::web_hq::Board;
 use fno::proto::chat_event::SessionKey;
 use fno::proto::{self, ClientMsg, Command, Frame, MouseEvent, MouseKind};
 use fno::tree::Rect;
 
-actions!(fno_app, [KeyboardShortcuts, GoTo, OpenSettings]);
+mod hq_shot;
+#[cfg(test)]
+mod key_tests;
+#[cfg(test)]
+mod reconnect_tests;
+#[cfg(test)]
+mod remote_tests;
+#[cfg(test)]
+mod shot_mail_tests;
+#[cfg(test)]
+mod watch_input_tests;
+
+mod attach;
+mod chat_attach;
+
+actions!(fno_app, [KeyboardShortcuts, GoTo, OpenSettings, ShowHosts]);
 
 /// What fills the main area.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum, Serialize, Deserialize)]
@@ -56,10 +74,12 @@ pub enum MainView {
     Terminal,
     /// The command center board.
     Orchestration,
-    /// The mods and layouts from `fno config plugins ls`.
+    /// The mods and layouts from `fno config plugin ls`.
     Mods,
     /// The navigation for questions and decisions: Open and Answered.
     Inbox,
+    /// One session's working diff with its line comments.
+    Diff,
 }
 
 /// What a click or a key in the left pane, the strip, the board or the
@@ -68,10 +88,6 @@ pub enum MainView {
 pub enum Action {
     Send(Command),
     Notice(String),
-    Answer {
-        id: String,
-        option: u32,
-    },
     /// Open the answer sheet on one question.
     OpenAnswer(String),
     /// Close the answer sheet without answering.
@@ -82,6 +98,8 @@ pub enum Action {
     /// picked choice.
     SubmitAnswer,
     Show(MainView),
+    /// A click on an HQ page.
+    Hq(super::hq_page::Act),
     /// Open the inline field that names a new workspace.
     NewWorkspace,
     /// Open one workspace's context menu (a right-click on its header).
@@ -125,6 +143,9 @@ pub enum Action {
     CloseSheet,
     Copy(String),
     SendChat,
+    AttachChat,
+    RemoveChatFile(usize),
+    RemoveChatImage,
     /// Move the open question's pick to one row.
     PickChoice(usize),
     /// Answer the open question with the picked row.
@@ -142,6 +163,13 @@ pub enum Action {
     RestartForUpdate,
     /// The update card's Later or Dismiss: drop the card.
     DismissUpdate,
+    /// Open the focused session's working diff in the main column.
+    OpenDiff,
+    /// Open the one-line comment field on a diff line click: the path,
+    /// the line no, whether the line is a deleted one.
+    CommentLine(String, u64, bool),
+    /// The diff view's footer button: deliver the queued batch.
+    SendFeedback,
 }
 
 /// The stable control id a click's [`Action`] ships to the usage events arm
@@ -150,7 +178,7 @@ fn click_id(action: &Action) -> &'static str {
     match action {
         Action::Send(_) => "send_command",
         Action::Notice(_) => "notice",
-        Action::Answer { .. } => "answer",
+        Action::Hq(_) => "hq_page",
         Action::OpenAnswer(_) => "open_answer",
         Action::CloseAnswer => "close_answer",
         Action::PickAnswer(_) => "pick_answer",
@@ -178,6 +206,9 @@ fn click_id(action: &Action) -> &'static str {
         Action::CloseSheet => "close_sheet",
         Action::Copy(_) => "copy",
         Action::SendChat => "send_chat",
+        Action::AttachChat => "attach_chat",
+        Action::RemoveChatFile(_) => "remove_chat_file",
+        Action::RemoveChatImage => "remove_chat_image",
         Action::PickChoice(_) => "pick_choice",
         Action::AnswerChoice => "answer_choice",
         Action::SubmitLaunch => "submit_launch",
@@ -186,6 +217,9 @@ fn click_id(action: &Action) -> &'static str {
         Action::OpenLaunch(_) => "open_launch",
         Action::RestartForUpdate => "restart_for_update",
         Action::DismissUpdate => "dismiss_update",
+        Action::OpenDiff => "open_diff",
+        Action::SendFeedback => "send_feedback",
+        Action::CommentLine(_, _, _) => "diff_comment_line",
     }
 }
 
@@ -216,7 +250,20 @@ pub enum MailState {
     Sending,
     /// The porcelain's own verdict line.
     Sent(String),
+    /// A paste fallback with no confirmed delivery: neither error nor receipt.
+    Pasted(String),
     Refused(String),
+}
+
+/// One session's chat composer send through the mail door: its state, and
+/// (only meaningful while `state` is `Sending`) the text a definite
+/// refusal falls back to pasting. Keyed by session on `Root` rather than
+/// held on `Chat`, so a park, a restore, or a verdict for a backgrounded
+/// chat all read and update the same entry.
+pub struct PendingMail {
+    pub state: MailState,
+    pub text: String,
+    pub harness: String,
 }
 
 /// A menu action runs a local `fno-agent` state command; past this it is killed
@@ -257,11 +304,11 @@ pub(super) struct SquadField {
 
 pub struct Root {
     pub(super) main: MainView,
-    link: Option<Link>,
+    pub(super) link: Option<Link>,
     pub(super) layout: Layout,
     frames: HashMap<u64, Arc<Frame>>,
     panes: HashMap<u64, Entity<PaneView>>,
-    modes: Modes,
+    pub(super) modes: Modes,
     /// The mux's own key scanner: claims the prefix (Ctrl+B by default)
     /// before any pane input, the same layer the terminal client claims it.
     scanner: fno::ui::keys::Scanner,
@@ -279,6 +326,7 @@ pub struct Root {
     /// The empty-pane shot: sync_chat never hands the pane a session, so
     /// the start view holds for the frame.
     shot_empty_chat: bool,
+    pub(super) shot_mail: Option<crate::MailShot>,
     pub(super) closed: Option<String>,
     /// The no-server offer: set when the attach found no socket listening.
     pub(super) offer: Option<crate::first_run::Offer>,
@@ -294,6 +342,8 @@ pub struct Root {
     /// The content size (rows, cols) last sent to the server.
     sent_size: (u16, u16),
     pub(super) board: Board,
+    /// What the HQ pages remember: the page, the open agent, the open item.
+    pub(super) hq: super::hq_page::State,
     pub(super) poller: Option<Poller>,
     /// The terminal area's bounds at the last paint, for mouse hit tests.
     area: Rc<Cell<Bounds<Pixels>>>,
@@ -311,6 +361,9 @@ pub struct Root {
     /// The composer's draft and its send state.
     pub(super) board_draft: Draft,
     pub(super) mail: Option<MailState>,
+    /// Every session's chat composer send through the mail door, by its
+    /// own session key.
+    pub(super) chat_mail: HashMap<SessionKey, PendingMail>,
     /// The persisted fold keys (workspace cwds, or names when the cwd is
     /// empty); absence means open.
     pub(super) folds: HashSet<String>,
@@ -318,8 +371,6 @@ pub struct Root {
     pub(super) group_by: GroupBy,
     /// The pane widths the user dragged; the constants are the defaults.
     pub(super) left_w: f32,
-    pub(super) board_next_w: f32,
-    pub(super) board_feed_w: f32,
     /// The inline workspace-name field: it names a new workspace, or
     /// renames the workspace it carries.
     pub(super) squad_field: Option<SquadField>,
@@ -345,6 +396,10 @@ pub struct Root {
     /// so only the newest toast's expiry clears it.
     question_toast: Option<(String, u64)>,
     question_toast_gen: u64,
+    /// Whether a shot holds the arrival toast for the capture. A diff
+    /// shot's frame is the diff itself, so it does not hold one: the held
+    /// toast would cover the demo content the shot exists to show.
+    shot_holds_question_toast: bool,
     /// The update card: a staged build waiting for Restart, or the notes of
     /// the build this launch just installed (shown once).
     update_card: Option<UpdateCard>,
@@ -377,8 +432,15 @@ pub struct Root {
     /// The launch composer: retained state, open flag, id mint, and the
     /// row the last launch named. Esc closes and keeps the draft.
     pub(super) launch: launch::Panel,
+    /// The session panel at the right edge (⌥⌘B).
+    pub(super) right: right_pane::Panel,
+    _right: Option<Task<()>>,
+    /// The diff view in the main column; None while closed.
+    pub(super) diff: Option<crate::diff_view::DiffView>,
+    pub(super) _diff: Option<Task<()>>,
     /// The Settings panel (cmd-,): rows, query, page; None while closed.
     pub(super) settings: Option<settings::SettingsState>,
+    pub(super) hosts: Option<hosts::HostsState>,
     /// The remote-hosts probe states the door filled: the configured name
     /// to its newest HostState. Lives on the Root so it survives the panel.
     pub(super) host_states: HashMap<String, fno::app_api::client::remote_hosts::HostState>,
@@ -388,6 +450,10 @@ pub struct Root {
     pub(super) font_want: (String, f32),
     /// The mux session this window attached to; panes open on it.
     pub(super) session: String,
+    pub(super) target: crate::link::Target,
+    target_generation: u64,
+    retry_attempt: usize,
+    pub(super) _retry: Option<Task<()>>,
     pub(super) ext: mods::Page,
     /// One SF Mono advance at the body size, measured each frame.
     pub(super) adv: Pixels,
@@ -436,9 +502,9 @@ fn wire_window(root: &mut Root, window: &mut Window, cx: &mut Context<Root>) {
     }));
 }
 
-fn grid_size(viewport: Size<Pixels>, cell: Size<Pixels>, left_w: f32) -> (u16, u16) {
+fn grid_size(viewport: Size<Pixels>, cell: Size<Pixels>, left_w: f32, right: Pixels) -> (u16, u16) {
     let height = viewport.height - px(ui::TITLE_H) - px(super::statusbar::BAR_H);
-    let width = viewport.width - px(left_w);
+    let width = viewport.width - px(left_w) - right;
     let rows = ((height / cell.height).floor() - 1.0).max(1.0);
     let cols = ((width / cell.width).floor() - 1.0).max(1.0);
     (
@@ -462,7 +528,8 @@ struct WindowPrelude {
 }
 
 fn window_prelude(left_w: f32, metrics: &Metrics, window: &Window) -> WindowPrelude {
-    let sent_size = grid_size(window.viewport_size(), metrics.cell, left_w);
+    // The panel's column joins at the first paint, which resends the size.
+    let sent_size = grid_size(window.viewport_size(), metrics.cell, left_w, px(0.0));
     let light = super::palette::appearance_is_light(window.appearance());
     let font_want = (
         metrics.font.family.to_string(),
@@ -487,33 +554,18 @@ impl Root {
         folds: HashSet<String>,
         group_by: GroupBy,
         left_w: Option<f32>,
-        board_next_w: Option<f32>,
-        board_feed_w: Option<f32>,
         metrics: Metrics,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         Self::new_with_link(
-            session,
-            main,
-            pinned,
-            folds,
-            group_by,
-            left_w,
-            board_next_w,
-            board_feed_w,
-            metrics,
-            None,
-            window,
-            cx,
+            session, main, pinned, folds, group_by, left_w, metrics, None, window, cx,
         )
     }
 
     /// The shot path's constructor: `prewarmed` hands a link already
     /// connected and drained to the world's first layout, so the one
     /// frame gpui paints synchronously at open carries the world's data.
-    // One struct literal; shorter means regrouping Root's fields.
-    #[allow(clippy::too_many_lines)]
     fn new_with_link(
         session: String,
         main: MainView,
@@ -521,21 +573,48 @@ impl Root {
         folds: HashSet<String>,
         group_by: GroupBy,
         left_w: Option<f32>,
-        board_next_w: Option<f32>,
-        board_feed_w: Option<f32>,
         metrics: Metrics,
         prewarmed: Option<super::link::WarmedLink>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         Self::write_pid_file(&session);
+        let mut root = Self::unstarted(
+            session.clone(),
+            main,
+            pinned,
+            folds,
+            group_by,
+            left_w,
+            metrics,
+            window,
+            cx,
+        );
+        let sent_size = root.sent_size;
+        Self::start(&mut root, &session, sent_size, prewarmed, window, cx);
+        root
+    }
+
+    /// The root built but not started: no session, link, poll or plugin
+    /// yet. The window's key tests drive this one.
+    // One struct literal; shorter means regrouping Root's fields.
+    #[allow(clippy::too_many_lines)]
+    fn unstarted(
+        session: String,
+        main: MainView,
+        pinned: Option<SessionKey>,
+        folds: HashSet<String>,
+        group_by: GroupBy,
+        left_w: Option<f32>,
+        metrics: Metrics,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         // A drag from an earlier run resumes where it left off; the
         // constants stand in when the state file carries no widths.
         let left_w = left_w.unwrap_or(pane_seam::default_width(pane_seam::SeamKind::LeftPane));
-        let board_next_w = board_next_w.unwrap_or(orchestration::NEXT_W);
-        let board_feed_w = board_feed_w.unwrap_or(orchestration::QUESTIONS_W);
         let prelude = window_prelude(left_w, &metrics, window);
-        let mut root = Root {
+        Root {
             main,
             link: None,
             layout: Layout::default(),
@@ -549,6 +628,7 @@ impl Root {
             shot: false,
             frame_count: 0,
             shot_empty_chat: false,
+            shot_mail: None,
             closed: None,
             offer: None,
             first_run: false,
@@ -557,6 +637,7 @@ impl Root {
             focus: cx.focus_handle(),
             sent_size: prelude.sent_size,
             board: Board::default(),
+            hq: Default::default(),
             poller: None,
             area: Rc::new(Cell::new(Bounds::default())),
             drag: None,
@@ -567,17 +648,21 @@ impl Root {
             answers: HashMap::new(),
             board_draft: Default::default(),
             mail: None,
+            chat_mail: HashMap::new(),
             folds,
             group_by,
             left_w,
-            board_next_w,
-            board_feed_w,
             squad_field: None,
             workspace_menu: None,
             workspace_confirm: None,
+            hosts: None,
             light: prelude.light,
             theme_cwd: prelude.theme_cwd,
-            session: session.clone(),
+            target: crate::link::Target::local(&session),
+            target_generation: 0,
+            retry_attempt: 0,
+            _retry: None,
+            session,
             ext: mods::Page::default(),
             adv: px(ui::BODY * 0.6),
             width: px(1360.0),
@@ -589,6 +674,7 @@ impl Root {
             answer: None,
             question_toast: None,
             question_toast_gen: 0,
+            shot_holds_question_toast: true,
             update_card: None,
             held_update: None,
             seen_questions: HashSet::new(),
@@ -602,6 +688,10 @@ impl Root {
             row_menu: None,
             peek: None,
             launch: launch::Panel::default(),
+            right: right_pane::Panel::default(),
+            _right: None,
+            diff: None,
+            _diff: None,
             settings: None,
             host_states: HashMap::new(),
             font_want: prelude.font_want,
@@ -623,16 +713,7 @@ impl Root {
             // app; the activation observer only reports changes, so the
             // first read happens here.
             window_active: window.is_window_active(),
-        };
-        Self::start(
-            &mut root,
-            &session,
-            prelude.sent_size,
-            prewarmed,
-            window,
-            cx,
-        );
-        root
+        }
     }
 
     /// The theme folder, its palette, and the startup notice. The key layer
@@ -658,11 +739,21 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        wire_window(root, window, cx);
+        Self::start_services(root, session, window, cx);
         Self::attach_link(root, session, sent_size, prewarmed, cx);
+    }
+
+    fn start_services(root: &mut Root, session: &str, window: &mut Window, cx: &mut Context<Self>) {
+        Self::write_pid_file(session);
+        wire_window(root, window, cx);
         root.wire_alerts(cx);
-        root.start_board_poll(cx);
-        root.start_plugins(cx);
+        Self::start_usage_poll(cx);
+        if root.watching_host().is_none() {
+            root.start_board_poll(cx);
+            root.start_plugins(cx);
+        }
+        root._right = Some(right_pane::start(cx));
+        super::left_footer::prime();
         // The control channel: the drain loop applies rows through the
         // same paths clicks ride (focus, view switch, quit).
         crate::control::spawn_poll(session.to_string(), cx);
@@ -684,93 +775,6 @@ impl Root {
             )
             .ok();
         }
-    }
-
-    /// Connect the root to its session: a prewarmed link adopts the
-    /// stream the shot world already drained; otherwise the root
-    /// connects fresh, and a refusal lands in the notice, not a panic.
-    fn attach_link(
-        root: &mut Root,
-        session: &str,
-        sent_size: (u16, u16),
-        prewarmed: Option<super::link::WarmedLink>,
-        cx: &mut Context<Self>,
-    ) {
-        match prewarmed {
-            Some(warm) => {
-                root.link = Some(warm.link);
-                root.send(ClientMsg::PaneInset {
-                    rows: mouse::INSET.0,
-                    cols: mouse::INSET.1,
-                });
-                root.spawn_reader(warm.early, warm.rest, cx);
-            }
-            None => match Link::connect(session, sent_size.0, sent_size.1) {
-                Ok((link, rx)) => {
-                    root.link = Some(link);
-                    root.send(ClientMsg::PaneInset {
-                        rows: mouse::INSET.0,
-                        cols: mouse::INSET.1,
-                    });
-                    root.spawn_reader(Vec::new(), rx, cx);
-                }
-                Err(e) => {
-                    if crate::first_run::offers_start(&e) {
-                        root.offer = Some(crate::first_run::Offer::Ask);
-                    } else {
-                        root.closed = Some(e.to_string());
-                    }
-                }
-            },
-        }
-    }
-
-    /// The main pane while no server answers: the offer card.
-    fn offer_view(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let offer = self.offer.unwrap_or(crate::first_run::Offer::Ask);
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .child(crate::first_run::offer_card(self, offer, cx))
-            .into_any_element()
-    }
-
-    /// The offer's answer: spawn the server off the UI thread, then attach
-    /// as a fresh launch would. A refusal lands in the closed notice and
-    /// the card asks again.
-    pub(super) fn start_mux(&mut self, cx: &mut Context<Self>) {
-        if self.offer != Some(crate::first_run::Offer::Ask) {
-            return;
-        }
-        self.offer = Some(crate::first_run::Offer::Starting);
-        cx.notify();
-        let session = self.session.clone();
-        cx.spawn(async move |this, cx| {
-            let started = {
-                let session = session.clone();
-                cx.background_executor()
-                    .spawn(async move { fno::app_api::start_server(&session) })
-                    .await
-            };
-            this.update(cx, |root, cx| {
-                match started {
-                    Ok(()) => {
-                        root.offer = None;
-                        let sent = root.sent_size;
-                        Self::attach_link(root, &session, sent, None, cx);
-                    }
-                    Err(e) => {
-                        root.offer = Some(crate::first_run::Offer::Ask);
-                        root.closed = Some(e.to_string());
-                    }
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
     }
 
     /// The attention signals: notification taps land here and the task
@@ -830,8 +834,7 @@ impl Root {
 
     /// The board poll: fleet, questions and seats arrive here.
     fn start_board_poll(&mut self, cx: &mut Context<Self>) {
-        Self::start_usage_poll(cx);
-        match Poller::start() {
+        match Poller::start(self.hq.gate(self.main)) {
             Ok((poller, mut rx)) => {
                 self.poller = Some(poller);
                 self._hq = Some(cx.spawn(async move |this, cx| {
@@ -844,31 +847,6 @@ impl Root {
             }
             Err(e) => self.notice = Some(format!("the board poll did not start: {e}")),
         }
-    }
-
-    /// Adopt the link's event stream: apply the pre-drained events first,
-    /// then spawn the reader task over the live receiver. One body for
-    /// the cold path and the shot's warmed path, so the two cannot drift.
-    fn spawn_reader(
-        &mut self,
-        early: Vec<Event>,
-        mut rx: tokio::sync::mpsc::UnboundedReceiver<Event>,
-        cx: &mut Context<Self>,
-    ) {
-        if !early.is_empty() {
-            self.apply(early, cx);
-        }
-        self._reader = Some(cx.spawn(async move |this, cx| {
-            while let Some(first) = rx.recv().await {
-                let mut batch = vec![first];
-                while let Ok(more) = rx.try_recv() {
-                    batch.push(more);
-                }
-                if this.update(cx, |root, cx| root.apply(batch, cx)).is_err() {
-                    break;
-                }
-            }
-        }));
     }
 
     /// The control-channel rows the poll loop drained: one path per row,
@@ -921,33 +899,16 @@ impl Root {
                     let now = fno::app_api::digest_overlay::now_secs();
                     // The lookup reads the same rows the pane paints, so a
                     // focus naming the launched row's task label resolves.
-                    let streamed = match self.main {
-                        MainView::Chat => self.chat.key.as_ref().map(|k| k.session_id.as_str()),
-                        _ => None,
-                    };
-                    let launched = self
-                        .launch
-                        .show
-                        .as_deref()
-                        .zip(self.launch.show_task.as_deref());
-                    let hit = super::left_pane::rows(
-                        &self.layout,
-                        &self.board,
-                        now,
-                        &self.folds,
-                        self.group_by,
-                        streamed,
-                        launched,
-                    )
-                    .into_iter()
-                    .find_map(|r| match r {
-                        super::left_pane::Row::Item {
-                            label,
-                            action: Some(a),
-                            ..
-                        } if label == *agent => Some(a),
-                        _ => None,
-                    });
+                    let hit = super::left_pane::window_rows(self, now)
+                        .into_iter()
+                        .find_map(|r| match r {
+                            super::left_pane::Row::Item {
+                                label,
+                                action: Some(a),
+                                ..
+                            } if label == *agent => Some(a),
+                            _ => None,
+                        });
                     match hit {
                         Some(a) => self.act(a, cx),
                         None => {
@@ -973,6 +934,7 @@ impl Root {
                             let did = root.ext.apply(reply);
                             if did.terminal {
                                 root.main = MainView::Terminal;
+                                root.hq.shown(root.main);
                             }
                             if let Some(text) = did.notice {
                                 root.say_as(text, did.failed, cx);
@@ -986,15 +948,6 @@ impl Root {
                 }));
             }
             Err(e) => self.notice = Some(format!("The plugins read did not start: {e}")),
-        }
-    }
-
-    pub(super) fn send(&mut self, msg: ClientMsg) {
-        if let Some(link) = &self.link {
-            if let Err(e) = link.send(&msg) {
-                self.closed = Some(e.to_string());
-                self.link = None;
-            }
         }
     }
 
@@ -1145,6 +1098,11 @@ impl Root {
     /// even before the timer does. The shot holds it: the capture wants
     /// the surface in frame, not a timed one.
     fn say_question(&mut self, id: String, cx: &mut Context<Self>) {
+        // A diff shot raises no toast at all: its frame is the diff, and
+        // even a held one would sit over the lines the shot shows.
+        if self.shot && (!self.shot_holds_question_toast || self.main == MainView::Mods) {
+            return;
+        }
         self.question_toast_gen += 1;
         let gen = self.question_toast_gen;
         self.question_toast = Some((id, gen));
@@ -1168,6 +1126,9 @@ impl Root {
     /// the board live, so a dropped question hides it at once.
     /// The Inbox lists the question itself, so it never toasts there.
     fn question_toast_card(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        if self.watching_host().is_some() {
+            return None;
+        }
         self.question_toast
             .as_ref()
             .filter(|_| self.main != MainView::Inbox)
@@ -1229,7 +1190,44 @@ impl Root {
             })
     }
 
+    // Dispatch over every pane action; each arm is three lines of glue.
+    #[allow(clippy::too_many_lines)]
     pub(super) fn act(&mut self, action: Action, cx: &mut Context<Self>) {
+        if self.watching_host().is_some() {
+            if let Action::Send(Command::FocusPane(id)) = &action {
+                self.pinned = None;
+                self.layout.focus = *id;
+                self.sync_chat(cx);
+                cx.notify();
+                return;
+            }
+            if let Action::Send(Command::AttachAgent { id, .. }) = &action {
+                self.pinned = self
+                    .layout
+                    .agents
+                    .iter()
+                    .find(|row| row.reach_key() == *id)
+                    .and_then(|row| {
+                        Some(SessionKey {
+                            harness: row.harness.clone()?,
+                            session_id: row.harness_session_id.clone()?,
+                            subagent: None,
+                        })
+                    });
+                self.main = MainView::Chat;
+                self.sync_chat(cx);
+                cx.notify();
+                return;
+            }
+            if !attach::remote_action_allowed(&action) {
+                self.say(
+                    "This window only watches the remote host. HQ, Inbox and Mods are unavailable."
+                        .into(),
+                    cx,
+                );
+                return;
+            }
+        }
         fno::ui_usage::click("app", click_id(&action));
         // Any other click ends an in-tab rename without sending it.
         if self.rename.as_ref().is_some_and(|r| r.inline) {
@@ -1241,23 +1239,11 @@ impl Root {
                 // terminal keep their view and follow the new focus.
                 if self.main == MainView::Orchestration {
                     self.main = MainView::Chat;
+                    self.hq.shown(self.main);
                 }
                 self.send(ClientMsg::Command(cmd));
             }
             Action::Notice(text) => self.say(text, cx),
-            Action::Answer { id, option } => match &self.poller {
-                // A row already sent or answered takes no second click; a
-                // refused one takes a retry.
-                Some(_) if answer::in_flight_or_done(self.answers.get(&id)) => {}
-                Some(poller) => {
-                    if poller.answer(id.clone(), fno::needs_overlay::AnswerPick::Option(option)) {
-                        self.answers.insert(id, AnswerState::Sending(option));
-                    } else {
-                        self.say("the board poll stopped: cannot answer".into(), cx);
-                    }
-                }
-                None => self.say("no board poll: cannot answer".into(), cx),
-            },
             Action::OpenAnswer(id) => {
                 // The sheet answers what the toast announced.
                 if self.question_toast.as_ref().is_some_and(|(t, _)| *t == id) {
@@ -1274,6 +1260,7 @@ impl Root {
             }
             Action::SubmitAnswer => answer::submit(self, cx),
             Action::Show(view) => self.show(view, cx),
+            Action::Hq(act) => super::hq_page::act(self, act, cx),
             Action::NewWorkspace
             | Action::ToggleWorkspace(_)
             | Action::ToggleElsewhere
@@ -1311,6 +1298,15 @@ impl Root {
                 self.say(format!("copied {n} characters"), cx);
             }
             Action::SendChat => self.submit_chat(cx),
+            Action::AttachChat => self.pick_chat_attachment(cx),
+            Action::RemoveChatFile(index) => {
+                self.chat.draft.remove_file(index);
+                self.chat_moved(cx);
+            }
+            Action::RemoveChatImage => {
+                self.chat.draft.take_attachment();
+                self.chat_moved(cx);
+            }
             Action::PickChoice(i) => {
                 // A second click on the picked row answers with it.
                 if self.chat.pick == i {
@@ -1321,7 +1317,13 @@ impl Root {
             }
             Action::AnswerChoice => self.answer_choice(cx),
             Action::SubmitLaunch => self.submit_launch(cx),
-            Action::Reconnect => self.open_chat(cx),
+            Action::Reconnect => {
+                if self.watching_host().is_some() && self.link.is_none() {
+                    self.switch_target(self.target.clone(), cx);
+                } else {
+                    self.open_chat(cx);
+                }
+            }
             Action::Mail(text) => match &self.poller {
                 Some(poller) => {
                     if poller.mail(text) {
@@ -1334,7 +1336,27 @@ impl Root {
                 None => self.say("no board poll: cannot mail".into(), cx),
             },
             Action::OpenLaunch(kind) => self.open_launch(kind, cx),
+            Action::SendFeedback => self.send_feedback(cx),
+            Action::OpenDiff => match right_pane::diff_target(self) {
+                Some((key, cwd)) => crate::diff_view::open(self, key, cwd, cx),
+                None => self.say("no pane hosts this session: nothing to read".into(), cx),
+            },
+            Action::CommentLine(path, no, deleted) => {
+                if let Some(v) = self.diff.as_mut() {
+                    v.open_line = Some((path, no, deleted));
+                    v.draft = Draft::default();
+                }
+            }
         }
+        cx.notify();
+    }
+
+    /// A session panel click, or ⌥⌘B. Kept out of `act` so every panel
+    /// action persists the window state in one place.
+    pub(super) fn act_panel(&mut self, act: right_pane::PanelAct, cx: &mut Context<Self>) {
+        fno::ui_usage::click("app", act.click_id());
+        right_pane::act(self, act);
+        record_ui_state(self, cx);
         cx.notify();
     }
 
@@ -1457,6 +1479,9 @@ impl Root {
     /// Open the composer over whatever view shows. A fresh open re-reads
     /// the harness catalog; a reopened one keeps its picks and draft.
     pub(super) fn open_launch(&mut self, kind: Option<launch::Kind>, cx: &mut Context<Self>) {
+        if self.refuse_remote_action(cx) {
+            return;
+        }
         if !self.launch.open {
             self.launch.state.refresh_harnesses();
         }
@@ -1488,6 +1513,9 @@ impl Root {
     /// launch), then the panel's in-place refusals, then the door. The
     /// draft stays until the verdict lands.
     fn submit_launch(&mut self, cx: &mut Context<Self>) {
+        if self.refuse_remote_action(cx) {
+            return;
+        }
         if let Some(path) = launch::typed_project(&self.launch.state.draft) {
             self.add_project_path(path, cx);
             return;
@@ -1504,7 +1532,7 @@ impl Root {
                 return;
             }
         }
-        if let Some(link) = &self.link {
+        if self.link.is_some() {
             if let Some(why) = self.launch.state.block() {
                 self.launch.state.phase = launch::Phase::Refused(why);
                 cx.notify();
@@ -1513,10 +1541,7 @@ impl Root {
             let req = self.launch.state.request(self.launch.next_id);
             self.launch.next_id += 1;
             self.launch.state.phase = launch::Phase::Starting;
-            if let Err(e) = link.send(&ClientMsg::AgentLaunch(req)) {
-                self.closed = Some(e.to_string());
-                self.link = None;
-            }
+            self.send(ClientMsg::AgentLaunch(req));
             cx.notify();
             return;
         }
@@ -1567,6 +1592,7 @@ impl Root {
     fn on_alert_click(&mut self, pane: u64, cx: &mut Context<Self>) {
         cx.activate(true);
         self.main = MainView::Chat;
+        self.hq.shown(self.main);
         let row = self
             .layout
             .agents
@@ -1585,8 +1611,21 @@ impl Root {
         cx.notify();
     }
 
-    fn show(&mut self, view: MainView, cx: &mut Context<Self>) {
+    pub(super) fn show(&mut self, view: MainView, cx: &mut Context<Self>) {
+        if self.watching_host().is_some()
+            && matches!(
+                view,
+                MainView::Orchestration | MainView::Inbox | MainView::Mods | MainView::Diff
+            )
+        {
+            self.say(
+                "HQ, Inbox and Mods are unavailable while watching a remote host.".into(),
+                cx,
+            );
+            return;
+        }
         self.main = view;
+        self.hq.shown(view);
         if view == MainView::Mods {
             self.ext.read();
         }
@@ -1626,6 +1665,10 @@ impl Root {
         }
         let project = self.chat_project(key.as_ref());
         self.chat.switch(key, &project);
+        self.seed_shot_mail_if_ready();
+        if self.watching_host().is_some() {
+            self.chat.skills.clear();
+        }
         self.open_chat(cx);
         // The shown conversation changed: chat find re-scans the new rows.
         self.find_rescan(cx);
@@ -1634,35 +1677,7 @@ impl Root {
 
     /// (Re)open the shown session's stream from the next unread event.
     fn open_chat(&mut self, cx: &mut Context<Self>) {
-        self._chat = None;
-        self.chat.stream = None;
-        self.chat.closed = None;
-        self.chat.opened_at = std::time::Instant::now();
-        let Some(key) = self.chat.key.clone() else {
-            return;
-        };
-        match chat::open(&self.session, key, self.chat.conv.events) {
-            Ok((stream, mut rx)) => {
-                self.chat.stream = Some(stream);
-                self._chat = Some(cx.spawn(async move |this, cx| {
-                    while let Some(first) = rx.recv().await {
-                        let mut batch = vec![first];
-                        while let Ok(more) = rx.try_recv() {
-                            batch.push(more);
-                        }
-                        if this.update(cx, |root, cx| root.on_chat(batch, cx)).is_err() {
-                            break;
-                        }
-                    }
-                }));
-                // An empty session sends nothing; repaint once its wait is up.
-                self._chat_wait = Some(cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(chat::EMPTY_AFTER).await;
-                    let _ = this.update(cx, |_, cx| cx.notify());
-                }));
-            }
-            Err(e) => self.chat.closed = Some(chat::Closed::Failed(e.to_string())),
-        }
+        self.open_chat_async(cx);
     }
 
     fn on_chat(&mut self, batch: Vec<chat::Msg>, cx: &mut Context<Self>) {
@@ -1671,99 +1686,6 @@ impl Root {
         // the current match by identity.
         self.find_rescan(cx);
         cx.notify();
-    }
-
-    /// Send the draft as the TUI reply path does: a paste addressed to the
-    /// session's own pane, then Enter to that same pane once the harness has
-    /// taken it. Focus moving in between changes nothing.
-    fn submit_chat(&mut self, cx: &mut Context<Self>) {
-        if self.chat.closed.is_some() {
-            return;
-        }
-        let attach_now = self.chat.draft.attachment().cloned();
-        if self.chat.draft.text().trim().is_empty() && attach_now.is_none() {
-            return;
-        }
-        let target = self
-            .chat
-            .key
-            .as_ref()
-            .and_then(|key| chat::target_pane(self, key));
-        let (Some((pane, identity)), Some(link)) = (target, self.link.clone()) else {
-            self.say(
-                "no pane on screen hosts this session: open its pane to send".into(),
-                cx,
-            );
-            return;
-        };
-        let attachment = self.chat.draft.take_attachment();
-        let mut text = self.chat.draft.take();
-        // Unbracketed, each newline would type Enter and submit early.
-        if !self.modes.bracketed_paste {
-            text = text.replace('\n', " ");
-        }
-        let harness = self
-            .chat
-            .key
-            .as_ref()
-            .map(|k| k.harness.clone())
-            .unwrap_or_default();
-        let id = self.chat.next_request;
-        let mut next = id + 1;
-        self.chat.next_request += if attachment.is_some() { 3 } else { 2 };
-        let input = |request_id, bytes| {
-            ClientMsg::PaneInput(proto::pane_input::PaneInputRequest {
-                request_id,
-                pane,
-                expected_identity: identity.clone(),
-                bytes,
-            })
-        };
-        if !text.is_empty() {
-            self.send(input(id, keys::paste(&text, self.modes)));
-        }
-        // The image rides as a keystroke, never as pane bytes: the clipboard
-        // is restored on the main thread first, so the user's next copy never
-        // clobbers it mid-send. The stroke precedes Enter with its own settle,
-        // so the harness reads the clipboard before the submit lands.
-        let stroke = match (attachment.as_ref(), Self::image_paste_key(&harness)) {
-            (Some(att), Some(bytes)) => {
-                let image = gpui::Image::from_bytes(att.format, (*att.bytes).clone());
-                cx.write_to_clipboard(ClipboardItem::new_image(&image));
-                let msg = input(next, bytes.to_vec());
-                next += 1;
-                Some(msg)
-            }
-            (Some(_), None) => {
-                self.say(
-                    format!("no verified image paste for {harness}; the text went alone"),
-                    cx,
-                );
-                None
-            }
-            (None, _) => None,
-        };
-        // Enter only when a turn exists to submit: text typed, or an image
-        // pasted onto the harness. An image-only draft on a harness with no
-        // verified stroke sends nothing, so a bare Enter never submits the
-        // pane's stale input.
-        let enter = (!text.is_empty() || stroke.is_some()).then(|| input(next, b"\r".to_vec()));
-        cx.spawn(async move |_, cx| {
-            cx.background_executor().timer(chat::SUBMIT_SETTLE).await;
-            if let Some(msg) = stroke {
-                if link.send(&msg).is_err() {
-                    return; // the link died: an Enter would type into a dead pane
-                }
-                cx.background_executor().timer(chat::SUBMIT_SETTLE).await;
-            }
-            if let Some(enter) = enter {
-                link.send(&enter).ok();
-            }
-        })
-        .detach();
-        if !text.is_empty() {
-            self.chat.pending.push(text);
-        }
     }
 
     /// Answer the open question with the picked row. Where the mux already
@@ -1846,6 +1768,9 @@ impl Root {
     /// and the send re-puts it and types the harness's image-paste keystroke
     /// (submit_chat).
     fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
+        if self.refuse_remote_action(cx) {
+            return;
+        }
         let item = cx.read_from_clipboard();
         let Some(text) = item.as_ref().and_then(|i| i.text()) else {
             if self.main == MainView::Chat {
@@ -1867,6 +1792,7 @@ impl Root {
                         return;
                     }
                     self.chat.draft.attach(Attachment {
+                        path: None,
                         format: image.format,
                         bytes: image.bytes.into(),
                     });
@@ -1894,21 +1820,18 @@ impl Root {
                 self.chat.draft.replace_selection(&text);
                 self.chat_moved(cx);
             }
+            MainView::Diff => {
+                if let Some(v) = self.diff.as_mut() {
+                    if v.open_line.is_some() {
+                        v.draft.replace_selection(&text);
+                        cx.notify();
+                    }
+                }
+            }
             _ => {
                 let bytes = keys::paste(&text, self.modes);
                 self.send(ClientMsg::Input(bytes));
             }
-        }
-    }
-
-    /// The keystroke each harness TUI reads the clipboard image with, where
-    /// verified. All three read Ctrl+V: claude's `chat:imagePaste`, and
-    /// codex (0.166.0) plus opencode measured live on 2026-11-18 in a tmux
-    /// probe: the byte inserts the clipboard image into their composers.
-    fn image_paste_key(harness: &str) -> Option<&'static [u8]> {
-        match harness {
-            "claude" | "codex" | "opencode" => Some(b"\x16"),
-            _ => None,
         }
     }
 
@@ -1917,6 +1840,9 @@ impl Root {
     }
 
     fn on_hq(&mut self, reply: Reply, cx: &mut Context<Self>) {
+        if self.watching_host().is_some() {
+            return;
+        }
         match reply {
             Reply::Board(board) => {
                 // Arrival: an id the seen set has not met. The first read
@@ -1992,6 +1918,7 @@ impl Root {
                 });
                 self.say(text, cx);
             }
+            Reply::ChatMailed { to, outcome } => self.on_chat_mailed(to, outcome, cx),
         }
         cx.notify();
     }
@@ -2065,8 +1992,13 @@ impl Root {
             if let Some(key) = launch::stream_key(&self.layout.agents, &name) {
                 self.launch.show = None;
                 self.pinned = Some(key.clone());
-                let project = self.chat_project(Some(&key));
-                self.chat.switch(Some(key), &project);
+                // Already-open stays open: a switch here would reset the
+                // conversation's scroll, pending list and stream for
+                // nothing, the same already-shown guard `sync_chat` keeps.
+                if Some(&key) != self.chat.key.as_ref() {
+                    let project = self.chat_project(Some(&key));
+                    self.chat.switch(Some(key), &project);
+                }
                 self.open_chat(cx);
             }
         }
@@ -2094,14 +2026,31 @@ impl Root {
                     newest.insert(id, frame);
                 }
                 Event::Layout(mut l) => {
+                    if self.shot {
+                        let pin = self.pinned.as_ref().or(self.chat.key.as_ref());
+                        if let Some(key) = pin {
+                            right_pane::demo_seat(&mut l.agents, &key.session_id);
+                        }
+                    }
                     pr_sheet::demo_stamp(&mut l.agents);
+                    if self.watching_host().is_some()
+                        && (self.frames.contains_key(&self.layout.focus)
+                            || l.agents
+                                .iter()
+                                .any(|a| a.pane_id == Some(self.layout.focus)))
+                    {
+                        l.focus = self.layout.focus;
+                    }
                     self.layout = l;
                     self.launch.state.refresh_projects(&self.layout);
                     self.steer_launch(cx);
                     self.on_layout_alerts(cx);
                     // A Finder launch has cwd `/`: the project's `mux.theme`
                     // pin is read from the active session's own directory.
-                    if let Some(dir) = super::palette::project_dir(&self.layout) {
+                    if let Some(dir) = (self.watching_host().is_none())
+                        .then(|| super::palette::project_dir(&self.layout))
+                        .flatten()
+                    {
                         if dir != self.theme_cwd {
                             self.theme_cwd = dir;
                             self.restyle(cx);
@@ -2154,6 +2103,9 @@ impl Root {
                 Event::Closed(reason) => {
                     self.closed = Some(reason);
                     self.link = None;
+                    if self.watching_host().is_some() {
+                        self.retry_target(cx);
+                    }
                     self.find = None;
                     if let Some(b) = self.alerts.closed() {
                         alerts::set_badge(b);
@@ -2163,6 +2115,15 @@ impl Root {
                 Event::Launch(u) => self.apply_launch_update(u, cx),
             }
         }
+        self.apply_frames(newest, relayout, cx);
+    }
+
+    fn apply_frames(
+        &mut self,
+        newest: HashMap<u64, Frame>,
+        relayout: bool,
+        cx: &mut Context<Self>,
+    ) {
         for (id, frame) in newest {
             let frame = Arc::new(frame);
             self.frames.insert(id, frame.clone());
@@ -2176,7 +2137,18 @@ impl Root {
         if relayout {
             let live: Vec<u64> = self.layout.panes.iter().map(|(id, _)| *id).collect();
             self.panes.retain(|id, _| live.contains(id));
-            self.frames.retain(|id, _| live.contains(id));
+            if self.watching_host().is_none() {
+                self.frames.retain(|id, _| live.contains(id));
+            } else {
+                self.frames.retain(|id, _| {
+                    live.contains(id)
+                        || self
+                            .layout
+                            .agents
+                            .iter()
+                            .any(|row| row.pane_id == Some(*id))
+                });
+            }
             self.ext.layout(&live);
             self.sync_panes(cx);
             self.sync_chat(cx);
@@ -2451,6 +2423,9 @@ impl Root {
 
     /// A double-click on a tab: its name becomes a field in the tab itself.
     pub(super) fn rename_tab(&mut self, tab: u64, cx: &mut Context<Self>) {
+        if self.refuse_remote_action(cx) {
+            return;
+        }
         match mux_modes::Rename::open_tab(&self.layout, tab) {
             Some(rename) => {
                 self.rename = Some(rename);
@@ -2462,6 +2437,9 @@ impl Root {
 
     /// prefix+`,`: the rename prompt for the active tab.
     fn rename_open(&mut self, cx: &mut Context<Self>) {
+        if self.refuse_remote_action(cx) {
+            return;
+        }
         match mux_modes::Rename::open(&self.layout) {
             Some(rename) => {
                 self.rename = Some(rename);
@@ -2484,6 +2462,9 @@ impl Root {
 
     /// Run one row-menu item and close the menu.
     pub(super) fn row_menu_run(&mut self, at: usize, cx: &mut Context<Self>) {
+        if self.refuse_remote_action(cx) {
+            return;
+        }
         let item = self
             .row_menu
             .take()
@@ -2548,6 +2529,9 @@ impl Root {
     /// config off the UI loop, then open a workspace for it unless one already
     /// roots there.
     pub(super) fn add_project_path(&mut self, path: String, cx: &mut Context<Self>) {
+        if self.refuse_remote_action(cx) {
+            return;
+        }
         let typed =
             launch::typed_project(&self.launch.state.draft).as_deref() == Some(path.as_str());
         let rooted = self.layout.squads.iter().any(|s| s.canonical_cwd == path);
@@ -2586,6 +2570,9 @@ impl Root {
 
     /// Run `fno-agent` off the UI loop and say how it ended.
     fn run_agent_tool(&mut self, argv: Vec<String>, done: String, cx: &mut Context<Self>) {
+        if self.refuse_remote_action(cx) {
+            return;
+        }
         let bin = fno::app_api::digest_overlay::fno_agent_bin();
         cx.spawn(async move |this, cx| {
             let out = cx
@@ -2618,7 +2605,7 @@ impl Root {
         let now = fno::app_api::digest_overlay::now_secs();
         match mux_modes::next_waiting(&self.layout.agents, self.layout.focus, now) {
             Some((pane, name, at, of)) => {
-                self.send(ClientMsg::Command(Command::FocusPane(pane)));
+                self.act(Action::Send(Command::FocusPane(pane)), cx);
                 self.say(format!("{name} ({at} of {of} waiting)"), cx);
             }
             None => {
@@ -2657,6 +2644,12 @@ impl Root {
                 }
                 MenuKey::Swallow => {}
             }
+            return true;
+        }
+        if self.rename.is_some() && self.watching_host().is_some() {
+            self.rename = None;
+            self.refuse_remote_action(cx);
+            cx.stop_propagation();
             return true;
         }
         if let Some(r) = self.rename.as_mut() {
@@ -2746,7 +2739,7 @@ impl Root {
     }
 
     /// The caret moved or the text changed: repaint and scroll the caret in.
-    fn chat_moved(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn chat_moved(&mut self, cx: &mut Context<Self>) {
         self.chat.field.reveal.set(true);
         // The draft lives here, not in the pane, until submit_chat pastes
         // it: while text sits unsent, the hint opens the pane's USER draft
@@ -3347,6 +3340,10 @@ impl Root {
             cx.notify();
             return;
         }
+        // The connect-a-host step closes on Esc the same way.
+        if self.hosts_key(&key, cx) {
+            return;
+        }
         // The answer sheet is modal the same way: esc closes, enter
         // submits, the editing keys and text land in its draft. A cmd or
         // ctrl key falls through, so the shortcuts keep running under it.
@@ -3367,16 +3364,7 @@ impl Root {
         if self.find_takes(&key, cx) {
             return;
         }
-        if self.main == MainView::Chat {
-            self.chat_key(&key, window, cx);
-            return;
-        }
-        if self.main == MainView::Orchestration {
-            orchestration::key(self, &key, cx);
-            return;
-        }
-        if self.main == MainView::Mods && mods::key(self, &key, cx) {
-            cx.stop_propagation();
+        if self.view_key(&key, window, cx) {
             return;
         }
         if self.main == MainView::Terminal {
@@ -3402,8 +3390,9 @@ impl Root {
         }
     }
 
-    /// The Settings panel takes every key while it shows; a cmd key closes it
-    /// and runs as today (the key sheet's grammar). True when it took the key.
+    /// The Settings panel's keys while it shows: escape and the panel's
+    /// rows take theirs, a cmd key closes the panel and falls through.
+    /// True when the key was taken.
     fn settings_key(&mut self, key: &Key, cx: &mut Context<Self>) -> bool {
         if self.settings.is_none() {
             return false;
@@ -3411,6 +3400,8 @@ impl Root {
         if key.cmd {
             self.settings = None;
             cx.notify();
+            // The cmd key falls through to the shortcut, as the inline
+            // form did: closing the panel does not take the key.
             return false;
         }
         let ev = self.settings.as_mut().and_then(|st| settings::key(st, key));
@@ -3435,11 +3426,47 @@ impl Root {
         true
     }
 
+    /// The focused view's typing: chat, the board room, mods. True when
+    /// the view took the key.
+    fn view_key(&mut self, key: &Key, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.main == MainView::Chat {
+            if self.watching_host().is_some()
+                && key.key == "escape"
+                && self.chat.sheet.take().is_some()
+            {
+                cx.notify();
+                return true;
+            }
+            if self.refuse_remote_action(cx) {
+                return true;
+            }
+            self.chat_key(key, window, cx);
+            return true;
+        }
+        if self.main == MainView::Orchestration {
+            orchestration::key(self, key, cx);
+            return true;
+        }
+        if self.main == MainView::Diff {
+            crate::diff_view::key(self, key, cx);
+            return true;
+        }
+        if self.main == MainView::Mods && mods::key(self, key, cx) {
+            cx.stop_propagation();
+            return true;
+        }
+        false
+    }
+
     /// One encoded keystroke through the mux scanner: the prefix claims its
     /// chords before any pane input, exactly like the terminal client's
     /// scan loop. A pending prefix announces itself once; a held chord
     /// candidate or tab number arms the quiet-window flush.
     fn mux_key(&mut self, bytes: Vec<u8>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.watching_host().is_some() {
+            self.say("This app only watches the remote host.".into(), cx);
+            return;
+        }
         let was_pending = self.scanner.prefix_pending();
         for event in self.scanner.scan(&bytes, Instant::now()) {
             self.mux_event(event, &bytes, window, cx);
@@ -3666,6 +3693,7 @@ impl Root {
             }
             Shortcut::Find => self.find_open(cx),
             Shortcut::FindStep { older } => self.find_step(older, cx),
+            Shortcut::TogglePanel => self.act_panel(right_pane::PanelAct::Toggle, cx),
         }
     }
 
@@ -3673,11 +3701,15 @@ impl Root {
     /// find bar, then the mods sheet, the chat draft, the board composer,
     /// or the focused pane.
     fn paste(&mut self, cx: &mut Context<Self>) {
+        if self.refuse_remote_action(cx) {
+            return;
+        }
         let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) else {
             return;
         };
         // The open answer sheet takes the paste into its draft.
-        if let Some(s) = self.answer.as_mut() {
+        let sheet = answer::takes_keys(self);
+        if let Some(s) = self.answer.as_mut().filter(|_| sheet) {
             s.draft.replace_selection(&text);
             cx.notify();
             return;
@@ -3709,6 +3741,14 @@ impl Root {
             MainView::Orchestration => {
                 self.board_draft.replace_selection(&text);
                 cx.notify();
+            }
+            MainView::Diff => {
+                if let Some(v) = self.diff.as_mut() {
+                    if v.open_line.is_some() {
+                        v.draft.replace_selection(&text);
+                        cx.notify();
+                    }
+                }
             }
             _ => {
                 let bytes = keys::paste(&text, self.modes);
@@ -3806,8 +3846,6 @@ impl Root {
     fn set_pane_width(&mut self, kind: pane_seam::SeamKind, w: f32) {
         match kind {
             pane_seam::SeamKind::LeftPane => self.left_w = w,
-            pane_seam::SeamKind::BoardNext => self.board_next_w = w,
-            pane_seam::SeamKind::BoardFeed => self.board_feed_w = w,
         }
     }
 
@@ -3849,8 +3887,6 @@ impl Root {
         }
         let start_w = match kind {
             pane_seam::SeamKind::LeftPane => self.left_w,
-            pane_seam::SeamKind::BoardNext => self.board_next_w,
-            pane_seam::SeamKind::BoardFeed => self.board_feed_w,
         };
         self.edge_drag = Some(pane_seam::EdgeDrag {
             kind,
@@ -3956,8 +3992,50 @@ impl Root {
         }
     }
 
+    fn terminal_metrics(&self) -> Metrics {
+        let mut metrics = self.metrics.clone();
+        if self.watching_host().is_some() {
+            if let Some(frame) = self.frames.get(&self.layout.focus) {
+                let bounds = self.area.get();
+                let scale = (f32::from(bounds.size.width)
+                    / (f32::from(metrics.cell.width) * (f32::from(frame.cols) + 1.0)))
+                    .min(
+                        f32::from(bounds.size.height)
+                            / (f32::from(metrics.cell.height) * (f32::from(frame.rows) + 1.0)),
+                    )
+                    .clamp(0.1, 1.0);
+                metrics.cell.width = metrics.cell.width * scale;
+                metrics.cell.height = metrics.cell.height * scale;
+                metrics.font_size = metrics.font_size * scale;
+            }
+        }
+        metrics
+    }
+
+    fn terminal_rects(&self) -> Vec<(u64, Rect)> {
+        if self.watching_host().is_some() {
+            self.frames
+                .get(&self.layout.focus)
+                .map(|frame| {
+                    vec![(
+                        self.layout.focus,
+                        Rect {
+                            x: 0,
+                            y: 0,
+                            cols: frame.cols,
+                            rows: frame.rows,
+                        },
+                    )]
+                })
+                .unwrap_or_default()
+        } else {
+            self.layout.panes.clone()
+        }
+    }
+
     fn terminal(&mut self, cx: &mut Context<Self>) -> gpui::Div {
-        let (cw, ch) = (self.metrics.cell.width, self.metrics.cell.height);
+        let metrics = self.terminal_metrics();
+        let (cw, ch) = (metrics.cell.width, metrics.cell.height);
         let area = self.area.clone();
         let focus = self.focus.clone();
         let me = cx.entity();
@@ -3981,10 +4059,11 @@ impl Root {
                 .absolute()
                 .size_full(),
             );
-        let rects = self.layout.panes.clone();
+        let rects = self.terminal_rects();
         let rects_len = rects.len();
         for (id, rect) in rects {
             let view = self.pane_view(id, cx);
+            view.update(cx, |pane, _| pane.metrics = metrics.clone());
             let p = self.palette;
             // The grid starts half a cell in, and the server leaves one cell
             // between rects: a split's divider is one hairline down the middle
@@ -4019,7 +4098,11 @@ impl Root {
             // sits half the inset in from each side.
             let (padx, pady) = mouse::pad((f32::from(cw), f32::from(ch)));
             let (padx, pady) = (px(padx), px(pady));
-            let grid = mouse::inset(rect);
+            let grid = if self.watching_host().is_some() {
+                rect
+            } else {
+                mouse::inset(rect)
+            };
             let (gw, gh) = (cw * grid.cols as f32, ch * grid.rows as f32);
             let place = |d: gpui::Div| d.absolute().left(x + padx).top(y + pady).w(gw).h(gh);
             out =
@@ -4210,6 +4293,10 @@ impl EntityInputHandler for Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.watching_host().is_some() && self.hosts.is_none() {
+            self.say("This app only watches the remote host.".into(), cx);
+            return;
+        }
         // The palette's query owns the keyboard while it shows.
         if self.goto.is_some() {
             return;
@@ -4259,6 +4346,9 @@ impl EntityInputHandler for Root {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.watching_host().is_some() {
+            return;
+        }
         // The palette's query owns the keyboard while it shows.
         if self.goto.is_some() {
             return;
@@ -4429,9 +4519,20 @@ fn mono_view(view: impl IntoElement + Styled) -> gpui::AnyElement {
         .into_any_element()
 }
 
-impl Render for Root {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let size_now = grid_size(window.viewport_size(), self.metrics.cell, self.left_w);
+impl Root {
+    fn prepare_render(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The panel narrows the grid only where it shares the row with it.
+        let right = if right_pane::mounted(self) && self.main == MainView::Terminal {
+            px(right_pane::WIDTH)
+        } else {
+            px(0.0)
+        };
+        let size_now = grid_size(
+            window.viewport_size(),
+            self.metrics.cell,
+            self.left_w,
+            right,
+        );
         if size_now != self.sent_size && self.link.is_some() {
             self.sent_size = size_now;
             self.send(ClientMsg::Resize {
@@ -4442,6 +4543,58 @@ impl Render for Root {
         self.adv = ui::advance(window, ui::BODY);
         self.apply_font_want(window, cx);
         self.width = window.viewport_size().width;
+    }
+}
+
+impl Root {
+    fn remote_status(&self, page: gpui::Div, cx: &mut Context<Self>) -> gpui::Div {
+        page.children(
+            self.watching_host()
+                .filter(|_| self.main == MainView::Terminal)
+                .map(|host| {
+                    ui::text(
+                        format!("Watching {host}. You can look, not type."),
+                        ui::Role::Hint,
+                        &self.palette,
+                    )
+                    .px_4()
+                    .py_2()
+                }),
+        )
+        .child(super::statusbar::render(self))
+        .when(
+            self.watching_host().is_some() && self.closed.is_some(),
+            |page| {
+                page.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_4()
+                        .py_3()
+                        .child(self.closed.clone().unwrap_or_default())
+                        .when(self._retry.is_none(), |row| {
+                            row.child(
+                                ui::button(
+                                    "remote-reconnect",
+                                    "Reconnect",
+                                    ui::Button::Primary,
+                                    &self.palette,
+                                )
+                                .on_click(
+                                    cx.listener(|root, _, _, cx| root.act(Action::Reconnect, cx)),
+                                ),
+                            )
+                        }),
+                )
+            },
+        )
+    }
+}
+
+impl Render for Root {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.prepare_render(window, cx);
 
         let main = match self.main {
             _ if self.offer.is_some() => self.offer_view(cx),
@@ -4450,6 +4603,7 @@ impl Render for Root {
             MainView::Orchestration => mono_view(orchestration::render(self, cx)),
             MainView::Mods => mono_view(mods::render(self, cx)),
             MainView::Inbox => mono_view(crate::inbox::render(self, cx)),
+            MainView::Diff => mono_view(crate::diff_view::render(self, cx)),
         };
         // The bar floats over the target view's top right; find_gc keeps the
         // target and the view in step, so a live bar always sits over its
@@ -4479,6 +4633,7 @@ impl Render for Root {
             .on_action(cx.listener(Self::toggle_sheet))
             .on_action(cx.listener(Self::toggle_goto))
             .on_action(cx.listener(Self::toggle_settings))
+            .on_action(cx.listener(Self::show_hosts))
             // A click on a row, a tab or a view name lands on no focusable
             // element and would leave the window with no key focus.
             .on_any_mouse_down(cx.listener(|root, _, window, cx| window.focus(&root.focus, cx)))
@@ -4511,9 +4666,12 @@ impl Render for Root {
                             .children(toast)
                             .children(qtoast)
                             .children(utoast),
-                    ),
-            )
-            .child(super::statusbar::render(self));
+                    )
+                    .when(right_pane::mounted(self), |d| {
+                        d.child(right_pane::render(self, cx))
+                    }),
+            );
+        let page = self.remote_status(page, cx);
         self.overlays(page, window, cx)
     }
 }
@@ -4528,7 +4686,11 @@ impl Root {
         // covers that bar, where the toast is the only visible signal.
         let bar_shows_reason =
             self.main == MainView::Chat && self.chat.closed.is_some() && self.chat.sheet.is_none();
-        let (status, status_color) = match (&self.closed, &self.notice) {
+        let closed = self
+            .closed
+            .as_ref()
+            .filter(|_| self.watching_host().is_none());
+        let (status, status_color) = match (closed, &self.notice) {
             (Some(c), _) if !bar_shows_reason => (Some(c.clone()), self.palette.error),
             (_, n) if bar_shows_reason && !self.notice_failed => (n.clone(), self.palette.muted),
             (_, n) if self.notice_failed => (n.clone(), self.palette.error),
@@ -4570,7 +4732,7 @@ impl Root {
                 .as_ref()
                 .map(|s| pr_sheet::render(s, self, cx)),
         )
-        .when(self.answer.is_some(), |d| d.child(answer::render(self, cx)))
+        .when(answer::covers(self), |d| d.child(answer::render(self, cx)))
         .when(self.goto.is_some(), |d| d.child(goto::render(self, cx)))
         .children(self.row_menu.as_ref().map(|m| m.view(self, cx)))
         .children(
@@ -4596,240 +4758,40 @@ impl Root {
         .when(self.settings.is_some(), |d| {
             d.child(settings::render(self, cx))
         })
+        .when(self.hosts.is_some(), |d| d.child(hosts::render(self, cx)))
         .when(self.workspace_confirm.is_some(), |d| {
             d.child(left_pane::confirm_sheet(self, cx))
         })
     }
 }
 
-/// The UI state the exit paths persist. The mutation sites below keep it
-/// current, and both quit paths, the quit shortcut and the red close
-/// button, write it beside the window's live frame to the state file.
-struct UiState {
-    view: MainView,
-    folds: HashSet<String>,
-    group_by: GroupBy,
-    left_w: f32,
-    board_next_w: f32,
-    board_feed_w: f32,
-    chat_key: Option<SessionKey>,
-    path: Option<PathBuf>,
-}
-
-impl Global for UiState {}
-
-/// Copy the live UI state into the global the exit paths read.
-fn record_ui_state(root: &Root, cx: &mut App) {
-    // The global is set when the window opens in the attach path, and
-    // every mutation site runs after that. The shot window sets none,
-    // so its chat mutations skip the snapshot: nothing persists a
-    // shot's state.
-    if cx.try_global::<UiState>().is_none() {
-        return;
-    }
-    let ui = cx.global_mut::<UiState>();
-    ui.view = root.main;
-    ui.folds = root.folds.clone();
-    ui.group_by = root.group_by;
-    ui.left_w = root.left_w;
-    ui.board_next_w = root.board_next_w;
-    ui.board_feed_w = root.board_feed_w;
-    ui.chat_key = root.chat.key.clone();
-}
-
-/// Write the state file from the global plus the window's live frame.
-/// Best-effort: a failed write never blocks quitting.
-fn persist_window_state(window: &Window, cx: &mut App) {
-    let Some(ui) = cx.try_global::<UiState>() else {
-        return;
-    };
-    let Some(path) = ui.path.as_ref() else {
-        return;
-    };
-    let (mode, bounds) = match window.window_bounds() {
-        WindowBounds::Windowed(b) => (super::app_state::SavedMode::Windowed, b),
-        WindowBounds::Maximized(b) => (super::app_state::SavedMode::Maximized, b),
-        WindowBounds::Fullscreen(b) => (super::app_state::SavedMode::Fullscreen, b),
-    };
-    let state = super::app_state::AppState {
-        version: super::app_state::STATE_VERSION,
-        view: ui.view,
-        bounds: super::app_state::SavedBounds {
-            mode,
-            x: f32::from(bounds.origin.x),
-            y: f32::from(bounds.origin.y),
-            w: f32::from(bounds.size.width),
-            h: f32::from(bounds.size.height),
-        },
-        pinned: ui.chat_key.clone(),
-        folds: ui.folds.clone(),
-        group_by: ui.group_by,
-        left_w: Some(ui.left_w),
-        board_next_w: Some(ui.board_next_w),
-        board_feed_w: Some(ui.board_feed_w),
-    };
-    if let Err(e) = super::app_state::save(path, &state) {
-        eprintln!("fno-app: window state save failed: {e}");
-    }
-}
-
-/// The frame the window opens at: the saved frame when it still intersects
-/// a display, else the centered default. A monitor unplugged since the last
-/// quit cannot park the window off-screen.
-fn initial_window_bounds(
-    restored: Option<&super::app_state::AppState>,
-    cx: &mut App,
-) -> WindowBounds {
-    let displays: Vec<(f32, f32, f32, f32)> = cx
-        .displays()
-        .iter()
-        .map(|d| {
-            let b = d.bounds();
-            (
-                f32::from(b.origin.x),
-                f32::from(b.origin.y),
-                f32::from(b.size.width),
-                f32::from(b.size.height),
-            )
-        })
-        .collect();
-    let restored_frame =
-        restored.and_then(|s| super::app_state::clamp_to_displays(&s.bounds, &displays));
-    let bounds = match restored_frame {
-        Some(b) => Bounds {
-            origin: point(px(b.x), px(b.y)),
-            size: size(px(b.w), px(b.h)),
-        },
-        None => Bounds::centered(None, size(px(1360.0), px(840.0)), cx),
-    };
-    match restored_frame.map(|b| b.mode) {
-        Some(super::app_state::SavedMode::Maximized) => WindowBounds::Maximized(bounds),
-        Some(super::app_state::SavedMode::Fullscreen) => WindowBounds::Fullscreen(bounds),
-        _ => WindowBounds::Windowed(bounds),
-    }
-}
-
 /// Open the window and run the app until it quits.
-pub fn run(
-    session: String,
-    main: MainView,
-    pinned: Option<SessionKey>,
-    family: String,
-    font_size: f32,
-    restored: Option<super::app_state::AppState>,
-) {
-    gpui_platform::application().run(move |cx: &mut App| {
-        cx.bind_keys([KeyBinding::new(keys::SHEET_KEY, KeyboardShortcuts, None)]);
-        cx.bind_keys([KeyBinding::new(keys::GOTO_KEY, GoTo, None)]);
-        cx.bind_keys([KeyBinding::new(keys::SETTINGS_KEY, OpenSettings, None)]);
-        // The first menu is the app menu; Help lists the keys.
-        cx.set_menus(vec![
-            Menu {
-                name: "fno".into(),
-                items: vec![MenuItem::action("Settings…", OpenSettings)],
-                disabled: false,
-            },
-            Menu {
-                name: "Help".into(),
-                items: vec![
-                    MenuItem::action("Go to…", GoTo),
-                    MenuItem::action("Keyboard Shortcuts", KeyboardShortcuts),
-                ],
-                disabled: false,
-            },
-        ]);
-        let window_bounds = initial_window_bounds(restored.as_ref(), cx);
-        // The fold a quit left behind seeds the left pane; the exit paths
-        // read the rest from the UiState global.
-        let folds = restored
-            .as_ref()
-            .map(|s| s.folds.clone())
-            .unwrap_or_default();
-        let group_by = restored.as_ref().map(|s| s.group_by).unwrap_or_default();
-        // The widths a previous run dragged; the constants stand in when the
-        // state file carries none.
-        let left_w = restored.as_ref().and_then(|s| s.left_w);
-        let board_next_w = restored.as_ref().and_then(|s| s.board_next_w);
-        let board_feed_w = restored.as_ref().and_then(|s| s.board_feed_w);
-        // Where the exit paths write; a HOME-less environment saves nothing.
-        let state_path = super::app_state::state_path();
-        let first_run = restored.is_none();
-        let opened = cx.open_window(
-            WindowOptions {
-                window_bounds: Some(window_bounds),
-                // The content runs under the title bar; the traffic lights
-                // sit over the left pane, which pads its top for them.
-                titlebar: Some(TitlebarOptions {
-                    title: Some("fno".into()),
-                    appears_transparent: true,
-                    traffic_light_position: Some(point(px(12.0), px(12.0))),
-                }),
-                ..Default::default()
-            },
-            move |window, cx| {
-                let font = font(family);
-                let font_size = px(font_size);
-                let text = window.text_system();
-                let id = text.resolve_font(&font);
-                let width = text
-                    .advance(id, font_size, 'm')
-                    .map(|s| s.width)
-                    .unwrap_or(font_size * 0.6);
-                // Snap the cell to whole device pixels, so cell edges never
-                // land between pixels and drift across a wide row.
-                let scale = window.scale_factor();
-                let snap = |v: Pixels| px((f32::from(v) * scale).round() / scale);
-                let metrics = Metrics {
-                    font,
-                    font_size,
-                    cell: size(snap(width), snap(font_size * 1.25)),
-                };
-                cx.new(|cx| {
-                    let mut root = Root::new(
-                        session,
-                        main,
-                        pinned.clone(),
-                        folds.clone(),
-                        group_by,
-                        left_w,
-                        board_next_w,
-                        board_feed_w,
-                        metrics,
-                        window,
-                        cx,
-                    );
-                    // The exit paths read this snapshot; the mutation sites
-                    // keep it current while the window lives.
-                    cx.set_global(UiState {
-                        view: main,
-                        folds,
-                        group_by,
-                        left_w: root.left_w,
-                        board_next_w: root.board_next_w,
-                        board_feed_w: root.board_feed_w,
-                        chat_key: pinned,
-                        path: state_path,
-                    });
-                    window.on_window_should_close(cx, |window, cx| {
-                        persist_window_state(window, cx);
-                        true
-                    });
-                    root.first_run = first_run;
-                    window.focus(&root.focus, cx);
-                    root.start_update(cx);
-                    root
-                })
-            },
-        );
-        if let Err(e) = opened {
-            eprintln!("fno-app: cannot open a window: {e}");
-            cx.quit();
-            return;
-        }
-        cx.on_window_closed(|cx, _| cx.quit()).detach();
-        cx.activate(true);
-    });
+/// The app's key bindings and menus: the first menu is the app menu; Help
+/// lists the keys.
+fn install_menus(cx: &mut App) {
+    cx.bind_keys([KeyBinding::new(keys::SHEET_KEY, KeyboardShortcuts, None)]);
+    cx.bind_keys([KeyBinding::new(keys::GOTO_KEY, GoTo, None)]);
+    cx.bind_keys([KeyBinding::new(keys::SETTINGS_KEY, OpenSettings, None)]);
+    cx.set_menus(vec![
+        Menu {
+            name: "fno".into(),
+            items: vec![MenuItem::action("Settings…", OpenSettings)],
+            disabled: false,
+        },
+        Menu {
+            name: "Help".into(),
+            items: vec![
+                MenuItem::action("Go to…", GoTo),
+                MenuItem::action("Keyboard Shortcuts", KeyboardShortcuts),
+            ],
+            disabled: false,
+        },
+    ]);
 }
+
+pub use launch_window::{run, run_error};
+
+mod launch_window;
 
 /// The --shot-settings script on a built root: the panel opens through
 /// its real path, then the script drives it; the refusal shot submits
@@ -4882,6 +4844,7 @@ pub(super) fn root_for_shot(
     font_size: f32,
     find: Option<crate::FindShot>,
     settings: Option<crate::SettingsShot>,
+    hosts: bool,
     update: Option<crate::UpdateShot>,
     empty_chat: bool,
     cmd: bool,
@@ -4889,6 +4852,9 @@ pub(super) fn root_for_shot(
     draft: Option<String>,
     harness: Option<String>,
     first_run: Option<crate::FirstRunShot>,
+    diff: bool,
+    agents: Option<usize>,
+    mail: Option<crate::MailShot>,
     window: &mut Window,
     cx: &mut App,
 ) -> gpui::Entity<Root> {
@@ -4915,8 +4881,6 @@ pub(super) fn root_for_shot(
             HashSet::new(),
             GroupBy::Workspaces,
             None,
-            None,
-            None,
             metrics,
             warmed,
             window,
@@ -4928,7 +4892,11 @@ pub(super) fn root_for_shot(
         // The warmed driver attach carried a stub grid, not this window's:
         // an unequal size makes the first render send the real Resize.
         root.sent_size = (0, 0);
-        root.toast_on_first_read = true;
+        // The toast would cover the detail HQ opens at the right.
+        root.toast_on_first_read = mode != MainView::Orchestration;
+        if let Some(count) = agents {
+            root.sample_fleet(count);
+        }
         root.sheet_on_first_read = sheet;
         root.update_card = update.map(|u| match u {
             crate::UpdateShot::Ready => UpdateCard::Ready(super::update::Ready {
@@ -4941,6 +4909,11 @@ pub(super) fn root_for_shot(
                 notes: "The app now checks for new releases in the background and downloads a signed build. When one is ready, a card offers Restart.".to_string(),
             },
         });
+        if root.main == MainView::Chat && !empty_chat {
+            for name in ["design-notes.pdf", "screenshot.png", "report.csv", "draft.txt", "archive.zip", "A very long attachment name that wraps beyond the composer width.pdf"] {
+                root.chat.draft.attach(Attachment::file(std::path::PathBuf::from(name)));
+            }
+        }
         root.first_run = first_run == Some(crate::FirstRunShot::KeyCard);
         if empty_chat {
             root.shot_empty_chat = true;
@@ -4960,6 +4933,11 @@ pub(super) fn root_for_shot(
                 root.chat.draft.replace_selection(&text);
             }
         }
+        root.shot_mail = mail;
+        root.shot_holds_question_toast = !diff;
+        if diff {
+            crate::diff_view::demo(root, &session);
+        }
     });
     if let Some(find) = find {
         root.update(cx, |root, cx| {
@@ -4974,6 +4952,9 @@ pub(super) fn root_for_shot(
     }
     if let Some(shot) = settings {
         apply_settings_shot(&root, shot, window, cx);
+    }
+    if hosts {
+        root.update(cx, |root, cx| root.open_hosts(cx));
     }
     // The shot window never activates, and the board poll pauses while
     // the window is inactive; the shot needs every feed settled before

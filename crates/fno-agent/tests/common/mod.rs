@@ -52,7 +52,146 @@ pub fn python_executable() -> PathBuf {
 // short /tmp tree; the live `~/.fno/agents` is never touched.
 // -------------------------------------------------------------------------
 
-pub const DAEMON_BIN: &str = env!("CARGO_BIN_EXE_fno-agent-daemon");
+// -------------------------------------------------------------------------
+// Lane child plumbing (one-binary fold, wave 4): the standalone daemon and
+// worker bins are gone, so a test that needs a real lane process re-executes
+// the test binary itself. The child runs one dispatch test
+// (`lane_child_entry`, declared in every file that spawns lanes); the
+// dispatch reads its argv from the environment - a lane flag could collide
+// with a harness flag, so the argv never rides the harness command line -
+// and hands it to the entry function, which owns the process and exits on
+// every path (worker_main's `version` arm returns; that path exits 0 both
+// as a bin and here, with the harness summary appended).
+// -------------------------------------------------------------------------
+
+/// Set only on a re-exec'd lane child; names the entry to run.
+pub const LANE_CHILD_ENTRY_ENV: &str = "FNO_TEST_LANE_CHILD_ENTRY";
+
+/// The lane's argv, unit-separated. The trailing separator the shim writes
+/// (and an empty value) both read back as an empty argv.
+pub const LANE_CHILD_ARGV_ENV: &str = "FNO_TEST_LANE_CHILD_ARGV";
+
+/// Child-side dispatch: the lane role and argv when this process was
+/// re-exec'd as a lane child. Called by each spawning file's
+/// `lane_child_entry` test; a normal test run carries no gate, so the test
+/// returns without touching a lane.
+pub fn lane_child_entry_dispatch() -> Option<(String, Vec<String>)> {
+    let which = std::env::var(LANE_CHILD_ENTRY_ENV).ok()?;
+    let raw = std::env::var(LANE_CHILD_ARGV_ENV).unwrap_or_default();
+    let argv: Vec<String> = if raw.is_empty() {
+        Vec::new()
+    } else {
+        raw.strip_suffix('\u{1f}')
+            .unwrap_or(&raw)
+            .split('\u{1f}')
+            .map(str::to_string)
+            .collect()
+    };
+    Some((which, argv))
+}
+
+/// The gate env pairs for a lane child, for callers that build their own
+/// Command or env_clear after the helper: the pty and law-exec sites.
+pub fn lane_child_envs(which: &str, lane_argv: &[&str]) -> Vec<(&'static str, String)> {
+    vec![
+        (LANE_CHILD_ENTRY_ENV, which.to_string()),
+        (LANE_CHILD_ARGV_ENV, lane_argv.join("\u{1f}")),
+    ]
+}
+
+/// A Command that runs this test binary as the lane child directly. For
+/// spawns the test builds itself. Pins that library code resolves need
+/// `write_lane_shim` instead: the library appends its own lane argv to the
+/// resolved binary, and the harness would refuse those as unknown flags.
+pub const LANE_CHILD_ARGS: [&str; 4] = [
+    "--exact",
+    "lane_child_entry",
+    "--test-threads=2",
+    "--nocapture",
+];
+
+pub fn lane_child_command(which: &str, argv: &[&str]) -> std::process::Command {
+    let mut cmd =
+        std::process::Command::new(std::env::current_exe().expect("test binary resolves"));
+    cmd.args(LANE_CHILD_ARGS)
+        .env(LANE_CHILD_ENTRY_ENV, which)
+        .env(LANE_CHILD_ARGV_ENV, argv.join("\u{1f}"));
+    cmd
+}
+
+/// A lane child whose process row reads as the lane it runs: argv0 is the
+/// image name and the nested lane prefix rides the harness command line, so
+/// a ps walk (`lane::is_lane_process`) recognizes the child. The lane's own
+/// flags ride after the libtest `--`, which demotes them to filters; the
+/// gate env stays the dispatch's source of truth.
+pub fn lane_child_command_in_lane_shape(
+    which: &str,
+    lane: fno_agent::lane::Lane,
+    argv: &[&str],
+) -> std::process::Command {
+    let mut cmd =
+        std::process::Command::new(std::env::current_exe().expect("test binary resolves"));
+    let mut args: Vec<&str> = lane.lane_argv().to_vec();
+    args.extend(LANE_CHILD_ARGS);
+    args.push("--");
+    args.extend_from_slice(argv);
+    cmd.args(&args);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.arg0(fno_agent::lane::IMAGE_NAME);
+    }
+    cmd.env(LANE_CHILD_ENTRY_ENV, which)
+        .env(LANE_CHILD_ARGV_ENV, argv.join("\u{1f}"));
+    cmd
+}
+
+/// The shim script a test pins (`FNO_AGENT_DAEMON_BIN` /
+/// `FNO_AGENT_WORKER_BIN`) so a library-resolved lane spawn lands in this
+/// test binary's dispatch: the script forwards "$@" through the env (octal
+/// 037, the unit separator, parses under every POSIX printf) and execs the
+/// dispatch test.
+pub fn write_lane_shim(dir: &Path, which: &str) -> PathBuf {
+    fs::create_dir_all(dir).expect("shim dir creates");
+    let self_bin = std::env::current_exe().expect("test binary resolves");
+    let body = format!(
+        "# Test lane shim ({which}): wave 4 deleted the standalone daemon/worker\n\
+         # bins; this forwards the caller's argv through the env into a re-exec\n\
+         # of the test binary's lane_child_entry dispatch. See tests/common/mod.rs.\n\
+         # A resolver launch appends the nested routing prefix before the lane's\n\
+         # own flags; consume it here, the way the fno router does, so the body\n\
+         # sees its own flags alone.\n\
+         if [ \"$1\" = agent ] && [ \"$2\" = internal ] && [ \"$3\" = runtime ] \\\n\
+             && [ \"$4\" = {which} ]; then shift 4; fi\n\
+         argv=''\n\
+         if [ \"$#\" -gt 0 ]; then argv=\"$(printf '%s\\037' \"$@\")\"; fi\n\
+         exec /usr/bin/env {entry}='{which}' {argv_env}=\"$argv\" \\\n\
+             '{self_bin}' {harness}\n",
+        entry = LANE_CHILD_ENTRY_ENV,
+        argv_env = LANE_CHILD_ARGV_ENV,
+        self_bin = self_bin.display(),
+        harness = LANE_CHILD_ARGS.join(" "),
+    );
+    make_script(dir, &format!("lane-shim-{which}"), &body)
+}
+
+/// The harness preamble a lane child prints before the lane body's first
+/// stdout write: `\nrunning 1 test\n` (libtest write_run_start; with
+/// `--test-threads=2` the test name prints only after the result, and the
+/// lane body exits the process before any summary). A parser that reads a
+/// lane child's stdout strips it first.
+pub fn lane_child_stdout(raw: &[u8]) -> Vec<u8> {
+    let rest = raw.strip_prefix(b"\nrunning 1 test\n").unwrap_or(raw);
+    // The lane body's writes all precede the harness's own result lines
+    // (the body runs, then libtest prints), so the per-test line cuts the
+    // tail exactly.
+    let body = std::str::from_utf8(rest)
+        .ok()
+        .and_then(|s| s.find("\ntest lane_child_entry ... "))
+        .and_then(|cut| rest.get(..cut))
+        .unwrap_or(rest);
+    body.to_vec()
+}
 
 /// Short home root (Unix-socket `sun_path` is ~104 bytes), pid+counter keyed
 /// so parallel tests never share a tree. The `fnoec` prefix is disjoint from
@@ -216,7 +355,9 @@ pub fn start_daemon(home: &fno_agent::paths::AgentsHome) -> DaemonChild {
     // A file, not a pipe: no reader thread for a chatty child.
     let stderr =
         fs::File::create(home.root().join("daemon.stderr")).expect("daemon.stderr creates");
-    let mut cmd = std::process::Command::new(DAEMON_BIN);
+    // Wave 4 deleted the standalone daemon bin: the child is this test
+    // binary re-exec'd into its lane_child_entry dispatch.
+    let mut cmd = lane_child_command("daemon", &[]);
     cmd.env("FNO_AGENT_HOME", home.root())
         .env("HOME", home.root())
         .envs(fno_agent::test_run::self_owner_env())
@@ -473,8 +614,8 @@ pub fn assert_golden(subject: &str, label: &str, rust: &Golden, oracle: Option<G
 
 /// True when the two streams match, modulo the merge-door build stamp: the
 /// stdout build line peels off the rust side, and two streams that both
-/// parse as JSON compare as values after the `merge_door_build` stamp drops
-/// from each side. The goldens predate the stamp and cannot pin a rev.
+/// parse as JSON compare as values after the build stamp and elapsed timing
+/// fields drop from each side. The goldens cannot pin a revision or runtime.
 fn streams_match_modulo_build_stamp(g: &str, r_raw: &str) -> bool {
     let r = strip_merge_door_build_line(r_raw).unwrap_or(r_raw);
     if g == r {
@@ -488,6 +629,14 @@ fn streams_match_modulo_build_stamp(g: &str, r_raw: &str) -> bool {
             for side in [&mut gv, &mut rv] {
                 if let Some(o) = side.as_object_mut() {
                     o.remove("merge_door_build");
+                    if o.contains_key("pr")
+                        && o.contains_key("outcome")
+                        && o.contains_key("strategy")
+                    {
+                        o.remove("stage_seconds");
+                        o.remove("decide_steps");
+                        o.remove("step_seconds");
+                    }
                 }
             }
             gv == rv

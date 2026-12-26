@@ -1,4 +1,4 @@
-//! `fno config plugins <command>`: `ls`, `inspect`, `verify`, `gallery` and
+//! `fno config plugin <command>`: `ls`, `inspect`, `verify`, `gallery` and
 //! `open` read; `activate`, `deactivate`, `install`, `enable` and
 //! `disable` write. Every command emits a
 //! versioned `--json` envelope, on failure paths too, so the skill layer and
@@ -15,10 +15,10 @@ use crate::roles::{context, registry::default_role_root};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
-const GROUP: &str = "fno config plugins";
+const GROUP: &str = "fno config plugin";
 const RESPONSE_VERSION: u64 = 1;
 
-const GROUP_HELP: &str = "Usage: fno config plugins [OPTIONS] COMMAND [ARGS]...
+const GROUP_HELP: &str = "Usage: fno config plugin [OPTIONS] COMMAND [ARGS]...
 
   Install, verify, activate, and inspect function packs.
 
@@ -33,7 +33,7 @@ Commands:
   deactivate  Remove only the definition paths this pack's receipt recorded.
   ls          List installed packs with version, activation state, and...
   inspect     Print a pack's manifest with declarations labeled as...
-  install     Install a pack from a git URL behind the consent card.
+  install     Install a pack from a git URL; a harness name installs the local checkout.
   remove      Uninstall a pack: delete its URL install and its record...
   enable     Switch on a pack, or one of its mods or layouts.
   disable     Switch off a pack, or one of its mods or layouts.
@@ -82,7 +82,7 @@ const COMMANDS: [Command; 11] = [
     },
     Command {
         name: "install",
-        summary: "Install a pack from a git URL behind the consent card.",
+        summary: "Install a pack from a git URL; a harness name installs the local checkout.",
         argument: Some(("URL", "A git URL the pack's repo clones from.")),
     },
     Command {
@@ -191,7 +191,7 @@ pub fn run(args: &[String]) -> i32 {
         let arg = args[i].as_str();
         match arg {
             "--json" | "-J" => json_flag = true,
-            "--help" => {
+            "--help" | "-h" => {
                 print!("{GROUP_HELP}");
                 return 0;
             }
@@ -232,7 +232,7 @@ pub fn run(args: &[String]) -> i32 {
         match arg {
             "--" => options_done = true,
             "--json" | "-J" => json = true,
-            "--help" => {
+            "--help" | "-h" => {
                 print!("{}", command_help(command));
                 return 0;
             }
@@ -245,6 +245,13 @@ pub fn run(args: &[String]) -> i32 {
             }
             a => positional.push(a),
         }
+    }
+    if command.name == "install"
+        && positional
+            .first()
+            .is_some_and(|word| crate::provider::KNOWN_HARNESSES.contains(word))
+    {
+        return usage_error(&usage_line(command), GROUP, "A harness name selects fno config plugin install HARNESS (local checkout); a pack requires fno config plugin install <git-url>.");
     }
     let wanted = usize::from(command.argument.is_some());
     if positional.len() < wanted {
@@ -617,7 +624,7 @@ fn remove(ctx: &Ctx, pack_id: &str) -> i32 {
     }
     if registry.receipt_for(pack_id).is_some() {
         return ctx.error(&format!(
-            "pack '{pack_id}' is active; run `fno config plugins deactivate {pack_id}` first"
+            "pack '{pack_id}' is active; run `fno config plugin deactivate {pack_id}` first"
         ));
     }
     let dir = manifest_path.parent().unwrap_or(Path::new(""));

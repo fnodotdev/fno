@@ -7,7 +7,7 @@
 //! review coverage, optional reviews, the preview receipt) lands with the
 //! door; the golden contract never sees it.
 
-use super::{generic_ci_rollup, has_settled_marker, verdict_for};
+use super::{generic_ci_rollup, has_settled_marker, is_ci_required_row, verdict_for};
 use serde_json::{json, Map, Value};
 
 /// The pure composer: every input arrives resolved, the payload and its
@@ -54,16 +54,12 @@ pub(crate) fn compose_payload(inputs: &ComposeInputs) -> (i32, Value, Vec<String
     let generic_rollup = generic_ci_rollup(&rollup);
     let (verdict, code, counts) = verdict_for(&generic_rollup);
     let green = verdict == "green";
-    let is_terminal = matches!(
-        inputs
-            .pr_json
-            .get("state")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_uppercase()
-            .as_str(),
-        "MERGED" | "CLOSED"
-    );
+    let pr_state_raw = inputs
+        .pr_json
+        .get("state")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let is_terminal = matches!(pr_state_raw.to_uppercase().as_str(), "MERGED" | "CLOSED");
 
     let prior_failures_known = |payload: &Value| -> Map<String, Value> {
         let mut known = Map::new();
@@ -264,6 +260,16 @@ pub(crate) fn compose_payload(inputs: &ComposeInputs) -> (i32, Value, Vec<String
     if !inputs.ci_unmeasured.is_null() {
         payload.insert("ci_unmeasured".into(), inputs.ci_unmeasured.clone());
     }
+    // A hold-only red: the pr-hold label fails the ci-required aggregate and
+    // every other row passes. The verdict word and exit code stay the CI read
+    // (a watcher must not wake on a held PR); these two fields say what the
+    // red is, and the line prints them.
+    if verdict == "red" && !is_terminal {
+        if let Some(reason) = hold_only_red_reason(&generic_rollup, &inputs.receipt) {
+            payload.insert("code_verdict".into(), json!("green"));
+            payload.insert("ci_hold".into(), json!(reason));
+        }
+    }
     // The run identity the cache row records, so its settled serve can
     // detect a same-head re-fire. Absent on a read with no run identity;
     // goldens stay byte-identical.
@@ -333,6 +339,27 @@ pub(crate) fn compose_payload(inputs: &ComposeInputs) -> (i32, Value, Vec<String
     payload.insert("merge_decision".into(), receipt.clone());
     payload.insert("ready".into(), json!(blocker_words.is_empty()));
     payload.insert("ready_blockers".into(), json!(blocker_words));
+    // The terse receipt: approval mirrors review_coverage.coverage (already
+    // computed above, terminal- and foreign-checkout-adjusted), and
+    // next_action is the one mechanical step this read authorizes - never a
+    // second copy of the rule, so a change here cannot drift from `ready`.
+    payload.insert(
+        "approval".into(),
+        crate::lenient_de::parse::<super::de::CoverageWordTail>(&coverage)
+            .coverage
+            .map(|c| json!(c))
+            .unwrap_or(Value::Null),
+    );
+    payload.insert(
+        "next_action".into(),
+        json!(next_action(
+            &inputs.pr,
+            is_terminal,
+            pr_state_raw,
+            &blocker_words,
+            &receipt,
+        )),
+    );
     // The evals gate rides beside the verdict, the way platform_incident
     // does: present only when the daemon posted the status, so the golden
     // payloads without a gate row stay untouched. A red gate is not a red
@@ -471,6 +498,27 @@ pub(crate) fn apply_expect_head(
     Some(note)
 }
 
+/// The hold's reason when the red is the pr-hold label alone: every failing
+/// latest row is the ci-required aggregate, the rollup minus that row reads
+/// green, and the receipt carries the `pr_hold` blocker. None otherwise, so a
+/// real failing row beside the hold stays a bare red.
+fn hold_only_red_reason(generic_rollup: &[Value], receipt: &Value) -> Option<String> {
+    let reason = crate::lenient_de::parse::<super::de::ReceiptBlockersTail>(receipt)
+        .blockers
+        .into_iter()
+        .find(|b| b.code.as_deref() == Some("pr_hold"))
+        .map(|b| b.detail.unwrap_or_else(|| "pr_hold".to_string()))?;
+    let code_rows: Vec<Value> = generic_rollup
+        .iter()
+        .filter(|c| !is_ci_required_row(c))
+        .cloned()
+        .collect();
+    if code_rows.len() == generic_rollup.len() {
+        return None;
+    }
+    (verdict_for(&code_rows).0 == "green").then_some(reason)
+}
+
 /// One human line for the payload; the fleet greps stderr for
 /// `"settled": true` on this command, so stdout stays the machine contract.
 pub(crate) fn verdict_line(payload: &Value) -> String {
@@ -567,6 +615,14 @@ pub(crate) fn verdict_line(payload: &Value) -> String {
         .get("verdict")
         .and_then(Value::as_str)
         .unwrap_or("unknown");
+    let verdict = if crate::lenient_de::parse::<super::de::CiHoldTail>(payload)
+        .ci_hold
+        .is_some()
+    {
+        format!("{verdict}(code green, HELD by pr-hold)")
+    } else {
+        verdict.to_string()
+    };
     let head12 = &head[..head.len().min(12)];
     let ready = if payload.get("ready").and_then(Value::as_bool) == Some(true) {
         "ready"
@@ -577,6 +633,98 @@ pub(crate) fn verdict_line(payload: &Value) -> String {
     format!(
         "{pr_slot} {state} {verdict} {settled_slot} {mergeable_slot} {ready} @ {head12}{coverage_at}{history_slot} - {clause_full}{fail_slot}"
     )
+}
+
+/// The one mechanical next step this read authorizes. Keyed off
+/// `blocker_words` (the same list `ready_blockers` reports, receipt codes
+/// plus the CI word `verdict_for` adds when CI itself is not green), never
+/// off the receipt's own `blockers` array alone - a receipt can read
+/// `authorized` with an empty array while CI is still settling (the
+/// 2026-11-10 in-flight-rerun shape), and next_action must not say "merge"
+/// there. A word with no matching receipt entry falls back to the same
+/// wording the CI-only blockers already carry elsewhere in this file, so
+/// the two paths never say two different things about the same code.
+/// Unknown is the one class no retry or operator fix answers (the
+/// instrument could not answer; never a verdict) - its next_action names
+/// the reference instead of guessing, which is the refusal Ship reads
+/// before it opens that same long guidance itself.
+fn next_action(
+    pr: &str,
+    is_terminal: bool,
+    pr_state: &str,
+    blocker_words: &[String],
+    receipt: &Value,
+) -> String {
+    if is_terminal {
+        return format!("none: PR {pr} is already {pr_state}");
+    }
+    if blocker_words.is_empty() {
+        return format!("fno do pr merge {pr}");
+    }
+    let receipt_blockers =
+        crate::lenient_de::parse::<super::de::ReceiptBlockersTail>(receipt).blockers;
+    let entry_for = |code: &str| -> (String, String) {
+        receipt_blockers
+            .iter()
+            .find(|b| b.code.as_deref() == Some(code))
+            .map(|b| {
+                (
+                    b.class.clone().unwrap_or_else(|| "held".to_string()),
+                    b.detail.clone().unwrap_or_else(|| code.to_string()),
+                )
+            })
+            .unwrap_or_else(|| {
+                let detail = match code {
+                    "ci_red" => "CI is red",
+                    "ci_pending" => "CI is unsettled",
+                    _ => code,
+                };
+                ("held".to_string(), detail.to_string())
+            })
+    };
+    let entries: Vec<(String, String, String)> = blocker_words
+        .iter()
+        .map(|code| {
+            let (class, detail) = entry_for(code);
+            (code.clone(), class, detail)
+        })
+        .collect();
+    if let Some((_, _, detail)) = entries.iter().find(|(_, class, _)| class == "unknown") {
+        return format!("open skills/ship/references/check.md: {detail}");
+    }
+    if let Some((_, _, detail)) = entries
+        .iter()
+        .find(|(code, class, _)| clears_by_fix(code, class))
+    {
+        return format!("fix: {detail}");
+    }
+    format!("held: {}", entries[0].2)
+}
+
+/// Which word names the one next action: `fix`, for a blocker the PR's own
+/// author clears by editing code, pushing, rebasing, or running the one
+/// named command; `held`, for one only a person, a freeze, or time itself
+/// clears. The gate's class is the default (refused clears, held waits),
+/// but a few held-class codes are author-clearable despite the class: a
+/// missing Docs line, a red merge result, every shape of red CI, and a
+/// missing or uncovered review - `review_coverage_uncovered`'s own detail
+/// already names the command (`/fno:review --comment` or the approve
+/// command), and `review_not_posted` self-clears on the next
+/// `fno do pr publish-review` a push already triggers. A review already
+/// running (`review_in_flight`) is not on this list: the author's part is
+/// done, and only the reviewer's own clock finishes it. The word follows
+/// who clears the code, not the class alone.
+fn clears_by_fix(code: &str, class: &str) -> bool {
+    const AUTHOR_CLEARABLE_DESPITE_HELD: &[&str] = &[
+        "docs_line_missing",
+        "red_merge_result",
+        "ci_red",
+        "ci_cancelled_retrigger",
+        "commit_status_red",
+        "review_coverage_uncovered",
+        "review_not_posted",
+    ];
+    class == "refused" || AUTHOR_CLEARABLE_DESPITE_HELD.contains(&code)
 }
 
 /// The finished-PR-has-no-lander report: ready with zero blockers, green,

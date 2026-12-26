@@ -18,13 +18,6 @@ gate, layered so each builds on the previous.
 
 ## Bug 1: gate-time `has_ui` derivation
 
-`scripts/lib/gate-audit.sh` re-derives `has_ui` from the session's git
-changeset at promise time (when the files actually exist), using the locked
-surface globs. Only a `false` value is upgraded; an explicit `has_ui: true`
-is left alone. The derivation is a safe no-op when `REPO_ROOT` is not a git
-repo. This restores the browser gate for UI changesets and feeds the
-frontend-craft gate its "frontend touched" signal.
-
 The single source of truth for the globs is the native executor-route door
 `crates/fno-agent/src/spawn/executor_route.rs` (the worker-family port deleted
 the Python leg): `is_frontend_surface_path()` / `any_frontend_surface()`
@@ -42,12 +35,6 @@ routes to `/impeccable` on the inline path too, making the gate satisfiable
 rather than a deadlock.
 
 ## Bug 3: the config-gated frontend-craft gate
-
-`scripts/lib/frontend-craft-gate.sh` provides a pure decision function plus
-config/presence resolvers; `gate-audit.sh` calls them at promise time. The
-gate is **path-independent**: it does not care whether frontend work ran via
-`/execute waves`, inline `/execute`, or substitution, only whether frontend surfaces
-were touched and the craft pass ran.
 
 ```
 config.gates.frontend_craft: off | warn | block   # default: warn
@@ -90,16 +77,4 @@ so the gate stays a no-op for installs that never added a craft executor.
 
 ## Follow-up
 
-The v1 gate is two-factor (state boolean + session-scoped artifact). The
-provenance third factor (a nonce-bound `phase_transition` event, matching
-the other gates' forgery resistance) is deferred. `fno gate set` already
-emits that event, so the follow-up is adding `frontend_craft` to the
-`PROVENANCE_CHECKS` loop behind the gate's mode-aware disposition (so a
-`warn`-mode miss never hard-blocks via the generic provenance loop).
-
-## Tests
-
-- `tests/lib/test_frontend_surface.sh` - dual-mode locked matcher
-- `tests/lib/test_infer_has_ui.sh` - has_ui from a changeset
-- `tests/lib/test_resolve_plan_executor.sh` - inline-path resolution
-- `tests/lib/test_frontend_craft_gate.sh` - decision matrix, config, presence, changeset detection
+The gate booleans and phase verifiers described here were removed in the control-plane collapse. The executor-route matcher remains in use.

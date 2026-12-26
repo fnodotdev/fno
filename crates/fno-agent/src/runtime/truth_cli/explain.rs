@@ -1,4 +1,4 @@
-//! `fno agent truth --explain`: the same state, plus each reading it came from.
+//! `fno agent fleet truth --explain`: the same state, plus each reading it came from.
 
 use super::{evidence, humanize_age, nonempty, py_str};
 use serde_json::Value;

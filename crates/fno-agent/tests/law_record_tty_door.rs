@@ -13,11 +13,24 @@ use portable_pty::{native_pty_system, CommandBuilder, PtySize};
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use tempfile::TempDir;
 
-fn worker_bin() -> &'static str {
-    env!("CARGO_BIN_EXE_fno-agent-worker")
+mod common;
+
+/// The lane bodies this file spawns now ride a re-exec of the test binary
+/// itself (the bins are gone); the dispatch gate keeps it a no-op in a
+/// normal run. See tests/common/mod.rs.
+#[test]
+fn lane_child_entry() {
+    let Some((which, argv)) = common::lane_child_entry_dispatch() else {
+        return;
+    };
+    match which.as_str() {
+        "daemon" => fno_agent::entry::daemon_main(argv),
+        "worker" => fno_agent::entry::worker_main(argv),
+        other => panic!("unknown lane child role: {other}"),
+    }
 }
 
 struct Fixture(TempDir);
@@ -108,7 +121,7 @@ fn spawn_attended(fixture: &Fixture, request: &str) -> (i32, String) {
         })
         .expect("openpty");
     let mut reader = pair.master.try_clone_reader().expect("pty reader");
-    let mut command = CommandBuilder::new(worker_bin());
+    let mut command = CommandBuilder::new(common::write_lane_shim(&fixture.home(), "worker"));
     command.arg("--law-exec-arg");
     command.arg(request);
     command.env_clear();
@@ -131,17 +144,19 @@ fn spawn_attended(fixture: &Fixture, request: &str) -> (i32, String) {
 /// The piped transport: what a daemon or an agent lane sends, and what the
 /// front door used to send for every `set`.
 fn spawn_piped(fixture: &Fixture, request: &str) -> (i32, String, String) {
-    let mut cmd = Command::new(worker_bin());
-    cmd.arg("--law-exec")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    let mut cmd = common::lane_child_command("worker", &["--law-exec"]);
     cmd.env_clear();
     for (key, value) in fno_agent::test_run::self_owner_env() {
         cmd.env(key, value);
     }
     cmd.env("HOME", fixture.root());
     cmd.env("FNO_AGENT_HOME", fixture.home());
+    for (key, value) in common::lane_child_envs("worker", &["--law-exec"]) {
+        cmd.env(key, &value);
+    }
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     cmd.current_dir(fixture.root());
     let mut child = cmd.spawn().expect("spawn worker");
     child
@@ -153,7 +168,7 @@ fn spawn_piped(fixture: &Fixture, request: &str) -> (i32, String, String) {
     let out = child.wait_with_output().expect("worker exits");
     (
         out.status.code().unwrap_or(1),
-        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&common::lane_child_stdout(&out.stdout)).into_owned(),
         String::from_utf8_lossy(&out.stderr).into_owned(),
     )
 }

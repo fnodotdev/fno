@@ -1044,7 +1044,7 @@ def _new_scope(fno: str, repo: Path, env: dict[str, str], title: str, *, parent:
 def _register_exact_session(fno: str, repo: Path, env: dict[str, str], session_id: str) -> str:
     identity_env = env.copy()
     identity_env["CODEX_THREAD_ID"] = session_id
-    result = _run([fno, "agents", "register", "--json"], env=identity_env, cwd=repo)
+    result = _run([fno, "agent", "registry", "register", "--json"], env=identity_env, cwd=repo)
     if result.returncode:
         raise RuntimeError(f"private Codex registration refused: {result.stderr.strip()}")
     receipt = _json_object(result, "private Codex registration")
@@ -1168,7 +1168,7 @@ def _run_journey(root: Path) -> Path:
 
     rollout_path, rollout_offset = _rollout_snapshot(Path(env["CODEX_HOME"]), thread_id)
     team_name = _register_exact_session(fno, repo, env, thread_id)
-    init = _run([fno, "agents", "org", "init", "--scope", scope, "--harness-session-id", thread_id], env=env, cwd=repo)
+    init = _run([fno, "agent", "hq", "init", "--scope", scope, "--harness-session-id", thread_id], env=env, cwd=repo)
     if init.returncode:
         raise RuntimeError(f"private lead init refused: {init.stderr.strip() or init.stdout.strip()}")
     match = re.search(r"(?:lead|org|lead): manifest written: (.+)", init.stdout)
@@ -1185,7 +1185,7 @@ def _run_journey(root: Path) -> Path:
         method="thread/goal/get", expected_action="goal_get",
     )
     manifest_before_retry = hashlib.sha256(manifest.read_bytes()).hexdigest()
-    refused_retry = _run([fno, "agents", "org", "init", "--scope", scope, "--harness-session-id", thread_id], env=env, cwd=repo)
+    refused_retry = _run([fno, "agent", "hq", "init", "--scope", scope, "--harness-session-id", thread_id], env=env, cwd=repo)
     retry_unchanged = hashlib.sha256(manifest.read_bytes()).hexdigest() == manifest_before_retry
     if refused_retry.returncode == 0:
         raise RuntimeError("parser-rejected: repeated lead init unexpectedly replaced the team")

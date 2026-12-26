@@ -1334,6 +1334,14 @@ fn undriven_rows(
                 if prs.numbers.contains(&n) {
                     continue;
                 }
+                if prs.rows.iter().any(|row| {
+                    row["number"].as_i64() == Some(n)
+                        && row["ready_blockers"].as_array().is_some_and(|blockers| {
+                            blockers.iter().any(|blocker| blocker == "pr_hold")
+                        })
+                }) {
+                    continue;
+                }
                 // Applied whatever `autonomous_merge` says: an unread gate is
                 // not evidence of a driverless PR.
                 if prs.gate_unread.contains(&n) {
@@ -1556,7 +1564,7 @@ fn failed_verdict_rows(
     if inputs.outstanding.is_ok() && outstanding.get("verdicts").is_none() {
         warnings.push(
             "the outstanding read carries no verdicts leg; the installed fno Python is \
-             older than this binary (fno doctor update)"
+             older than this binary (fno update)"
                 .to_string(),
         );
     }
@@ -1564,7 +1572,7 @@ fn failed_verdict_rows(
 }
 
 fn needs_rows(inputs: &BoardInputs, scoping: &mut BoardScope<'_>) -> Vec<Value> {
-    // `fno agent needs` emits operator questions in the same list; the queue
+    // `fno agent fleet needs` emits operator questions in the same list; the queue
     // above already carries them, so this one drops the kind.
     inputs
         .needs
@@ -1612,6 +1620,10 @@ fn stranded_rows(ctx: &BoardCtx<'_>, scoping: &mut BoardScope<'_>) -> (bool, Vec
             .rows()
             .into_iter()
             .filter(|row| {
+                // A repository that gave no answer.
+                if s_str(row, "unread").is_some() {
+                    return true;
+                }
                 let dirty = row.get("dirty").and_then(Value::as_i64).unwrap_or(0);
                 let unpushed = row.get("unpushed").and_then(Value::as_i64).unwrap_or(0);
                 if dirty <= 0 && unpushed <= 0 {
@@ -1854,7 +1866,7 @@ fn planning_queues(inputs: &BoardInputs, rows: PlanningRows) -> Vec<Queue> {
         ),
         queue(
             "stalled_holder",
-            format!("{SRC_CLAIMS} + {SRC_DRIVERS} + fno backlog get <id> + fno agent peek <worker>"),
+            format!("{SRC_CLAIMS} + {SRC_DRIVERS} + fno backlog get <id> + fno agent session peek <worker>"),
             &stalled_read(inputs),
             rows.stalled,
             true,

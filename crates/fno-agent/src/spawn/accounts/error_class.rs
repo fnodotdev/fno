@@ -1,9 +1,10 @@
 //! The provider error taxonomy: one call's outcome (HTTP status and body, or
 //! a CLI exit code and stderr) classed into a closed [`ErrorClass`] set, the
 //! cooldown rule it earns ([`classify_error`]) and the reset time its body
-//! names ([`reset_epoch_from`]). Ported from
-//! `fno.adapters.providers.error_taxonomy`; the parity cases live in
-//! `tests/accounts_error_class_parity.rs`.
+//! names ([`reset_epoch_from`]). Ported from the deleted
+//! `fno.adapters.providers.error_taxonomy`; its recorded parity cases live in
+//! `tests/golden/accounts_error_class/`, frozen as the contract and consumed
+//! by `tests/accounts_error_class_parity.rs`.
 //!
 //! Every function takes the observation time as `now` instead of reading the
 //! clock, so a replay over recorded refusals bounds its stamps by the event's

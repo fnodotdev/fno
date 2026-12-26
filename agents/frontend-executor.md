@@ -234,7 +234,8 @@ Do NOT apply the rename autonomously.
 
 ```bash
 fno backlog new \
-  --title "frontend-executor latent: <short>" \
+  "frontend-executor latent: <short>" \
+  --audience internal --why "repair a latent frontend defect" --parent <epic-id> \
   --priority p3 \
   --domain code \
   --details "<file:line> - <one-sentence rationale>"
@@ -245,7 +246,8 @@ occurs, fold remaining findings into a single "see deferred_findings" node:
 
 ```bash
 fno backlog new \
-  --title "frontend-executor latent: overflow batch (see deferred_findings)" \
+  "frontend-executor latent: overflow batch (see deferred_findings)" \
+  --audience internal --why "repair a latent frontend defect" --parent <epic-id> \
   --priority p3 \
   --domain code \
   --details "Multiple latent findings in task ${TASK_ID}; see scratchpad for full list"

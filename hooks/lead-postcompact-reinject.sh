@@ -89,6 +89,8 @@ TEAM_SCOPE="$(printf '%s' "$MY_ROW" | jq -r '.role_scope // empty' 2>/dev/null)"
 # stays inline: it is computed here and exists in no file.
 CONTEXT="## You are still the lead
 
+Session: ${SID}. Confirm it matches your current harness session before acting on this block.
+
 Team: level ${TEAM_LEVEL:-?} over ${TEAM_SCOPE:-?}. Confirm with \`fno whoami\`. Read every file below in full before your first lever.
 
 Read this file: ${BRIEF}"
@@ -96,7 +98,8 @@ Read this file: ${BRIEF}"
 # The canon doc the PreCompact hook wrote, then this team's FAQ entries. Both
 # degrade to no line: no resolvable doc, no FAQ entry, never a failed hook.
 if [[ -n "$TEAM_SCOPE" ]]; then
-    CANON_PATH="$(fno config paths handoff --scope "$TEAM_SCOPE" 2>/dev/null || true)"
+# retired-ok: fallback supports the preceding binary release
+    CANON_PATH="$(fno config doctor --paths handoff --scope "$TEAM_SCOPE" 2>/dev/null || fno config paths handoff --scope "$TEAM_SCOPE" 2>/dev/null || true)"
     if [[ -n "$CANON_PATH" && -f "$CANON_PATH" ]]; then
         # The opener rotates like a spinner word, picked by the doc's recall
         # word, so the line never reads as boilerplate the lead skims past.

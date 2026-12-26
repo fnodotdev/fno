@@ -1,6 +1,6 @@
 //! The serve's bounded pr-status sweep. The row assembly notes each PR
 //! row's (cwd, pr) key; this task refreshes those keys through the shared
-//! `fno do pr status` door at the door's own TTL, at most
+//! `fno-agent do pr status` door at the door's own TTL, at most
 //! [`READS_PER_TICK`] reads per [`TICK`], run sequentially, so the daemon
 //! adds no gh path the fleet's coalescing cache does not already gate
 //! (crates/fno-agent/src/gate/gh_poller.rs is the one-caller-per-account
@@ -266,10 +266,11 @@ struct DoorReview {
 }
 
 async fn read_door(cwd: &str, pr: u64) -> Option<PrStatusFact> {
-    let exe = std::env::current_exe().ok()?;
+    // The door's own binary, not `fno`: the front door would exec it again,
+    // and each exec of a non-Apple binary waits on syspolicyd.
     let out = tokio::time::timeout(
         DOOR_BOUND,
-        tokio::process::Command::new(exe)
+        tokio::process::Command::new(crate::digest_overlay::fno_agent_bin())
             .args(["do", "pr", "status", &pr.to_string()])
             .current_dir(cwd)
             .stdin(std::process::Stdio::null())

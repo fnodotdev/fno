@@ -282,10 +282,9 @@ post):
 - `config.review.peer_identity` is set (the distinct machine-account login),
 - `config.review.peer_token_env` names an env var holding that account's PAT.
 
-Then hand the relayed provider output to the posting helper, which posts the
-body verbatim as a COMMENTED review under the identity and each P1 as an inline
-blocking comment with the exact badge loop-check reads, idempotently per
-PR-head, failing loud on any `gh` error:
+Then hand the relayed provider output to the posting helper. It posts a COMMENTED review under the identity and each P1 as an inline blocking comment with the exact badge loop-check reads. It posts once per PR head and fails loud on any `gh` error.
+
+The body is verbatim only on a repo that GitHub names private. A failed visibility read counts as not private. There, a body line posts only with every `path:line` it cites on a line this PR changed. An older finding shows as a count, and an older P1 gets no inline comment. The helper prints the lines it kept back in your session. File each older finding as a node with the command in [single-lane.md](single-lane.md) (Provenance). Never paste those lines on the PR. Run the helper from a checkout at the PR head, and pass each `--p1` path in full. If the age of a finding has no proof, it refuses.
 
 ```bash
 # $REVIEW_FILE holds the verbatim provider output from step 3.
@@ -335,10 +334,7 @@ review, or whose post to GitHub failed, must be reported, not papered over.
    load (fail-early for the dominant claude author) and loop-check's gate-time
    guard holds the gate for any same-model author - this RESOLVE refusal
    is the earliest, advisory layer.
-4. **Advisory by default; explicit evidence carrier for gating.** Bare `/review peer` is advisory.
-   `--attest` gates identity-free peers through a strictly validated, head-pinned local verdict and requires no GitHub identity.
-   `--post` is the legacy explicit-identity carrier: it posts under `peer_identity`, and loop-check matches that login.
-   Both modes preserve provider output verbatim and fail loud rather than mark the gate met when validation or delivery fails.
+4. **Advisory by default, explicit evidence carrier for gating.** Bare `/review peer` is advisory. `--attest` gates identity-free peers through a strictly validated, head-pinned local verdict and requires no GitHub identity. `--post` is the legacy explicit-identity carrier: it posts under `peer_identity`, and loop-check matches that login. Both modes relay provider output verbatim in your session. If validation or delivery fails, both fail loud and never mark the gate met. On a PR that is not private, `--post` shows only the split in step 7.
 
 ## Multi-CLI
 

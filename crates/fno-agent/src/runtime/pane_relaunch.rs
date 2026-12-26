@@ -235,6 +235,8 @@ pub(crate) fn build_resume_argv_tokens_split(
         // so it goes right after the binary, ahead of the grant, as in the
         // Python twin.
         argv.splice(1..1, crate::codex_ask::hook_trust_flag());
+        argv.splice(1..1, crate::codex_ask::lean_worker_flags());
+        argv.splice(1..1, crate::spawn::codex_blank_slate::plugin_off_for_user());
     }
     Some(argv)
 }
@@ -274,6 +276,30 @@ pub(crate) fn print_relaunch_command(
             .join(" ");
         println!("cd {} && exec {}", shlex_quote(cwd), quoted);
     }
+}
+
+/// `cwd`, or for a pinned codex pane the folder of its session: the row that the
+/// caller read only shows one, see [`crate::launch_access::folder`].
+fn pinned_folder(
+    harness: &str,
+    session_id: &str,
+    cwd: Option<String>,
+    pin_cd: bool,
+) -> Result<Option<String>, i32> {
+    let Some(shown) = cwd
+        .as_deref()
+        .filter(|_| pin_cd && harness.as_harness() == Harness::Codex)
+    else {
+        return Ok(cwd);
+    };
+    let folder = crate::launch_access::folder(session_id, shown).map_err(|why| {
+        eprintln!(
+            "resume-argv: the folder of codex session {session_id} is unread ({why}); resume it \
+             with `fno agent session resume <row> --cwd <path>`"
+        );
+        crate::reentry::REENTRY_REFUSED_EXIT
+    })?;
+    Ok(Some(folder))
 }
 
 /// The `fno-agent resume-argv` command: render one harness's
@@ -352,11 +378,11 @@ pub fn run_resume_argv(rest: &[String]) -> i32 {
                     Err(reason) => Some(format!(
                         "{name} was launched on a codex route and it cannot be carried \
                          through this door ({reason}); resume it with \
-                         `fno agent resume {name}`, which restores the route"
+                         `fno agent session resume {name}`, which restores the route"
                     )),
                     Ok(Some((provider, _))) => Some(format!(
                         "{name} runs on codex route {provider}; resume it with \
-                         `fno agent resume {name}`, which restores the route"
+                         `fno agent session resume {name}`, which restores the route"
                     )),
                     Ok(None) => None,
                 };
@@ -367,6 +393,10 @@ pub fn run_resume_argv(rest: &[String]) -> i32 {
             }
         }
     }
+    let cwd = match pinned_folder(harness, session_id, cwd, pin_cd) {
+        Ok(cwd) => cwd,
+        Err(code) => return code,
+    };
     match build_resume_argv_split(harness, session_id, cwd.as_deref(), pin_cd) {
         Some(argv) => {
             if json {

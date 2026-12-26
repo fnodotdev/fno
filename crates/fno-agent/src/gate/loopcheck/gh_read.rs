@@ -450,9 +450,9 @@ pub(super) fn probe_graphql_quota(gh_bin: &str, cwd: &Path) -> Option<GraphqlQuo
     // a failed probe must never fabricate an exhaustion verdict.
     //
     // The probe is pinned to the user channel: it resolves the REAL gh
-    // binary (the proxy shim on PATH would inject the App token for a
-    // repo-scoped `api rate_limit`, and the reading would be the
-    // installation bucket's) and skips the injector. An App-bucket reading
+    // binary (an fno shim an older install left on PATH would inject the
+    // App token for a repo-scoped `api rate_limit`, and the reading would be
+    // the installation bucket's) and skips the injector. An App-bucket reading
     // stamped into the ledger's shared core reading once held the gate at
     // "core: 0 left" while the user bucket sat at 4386/5000, so every
     // rate_limit observation must be the user token's by construction.

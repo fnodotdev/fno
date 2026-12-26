@@ -6,7 +6,7 @@
 # unique markers through each child, the same live child across viewer
 # detachment, doctor diagnostics naming missing components as advisory, and a
 # full-component control leg. Erroring sentinels for the optional backends
-# (python3, uv, fno-agent, fno-agent-worker) fail visibly if anything calls
+# (python3, uv, fno-agent) fail visibly if anything calls
 # them. Never claims reboot or server-kill survival.
 #
 # Emits WORKSPACE_STANDALONE_PASS only when every leg passes. Never touches a
@@ -73,7 +73,7 @@ trap cleanup EXIT
 # Erroring sentinels for every optional backend. One direct invocation is the
 # POSITIVE CONTROL for the log itself: if the log never records a real call,
 # a later "log is empty" would be vacuous.
-for name in python3 uv fno-agent fno-agent-worker fno-agent-daemon; do
+for name in python3 uv fno-agent; do
   cat > "$SENT/$name" <<'EOF'
 #!/bin/sh
 printf 'sentinel invoked: %s %s\n' "$(basename "$0")" "$*" >> "$FNO_SENTINEL_LOG"
@@ -161,7 +161,7 @@ VIEWER_PID=$!
 sleep 3
 # Match the viewer client's own argv ($FNO immediately followed by
 # --session), never the pane's own session flag: every pane keeper is
-# ALSO launched with "--session $S1" in its argv (fno-agent-worker --pane
+# ALSO launched with "--session $S1" in its argv (fno agent internal runtime worker --pane
 # --sock ... --session $S1 --pane-key ...), so a bare "session $S1" pattern
 # reaps the keepers this very check exists to prove survive.
 VIEWER_PATTERN="$FNO --session $S1"
@@ -200,7 +200,6 @@ step "leg 2: doctor names missing backends, exit stays 0 (components=none)"
   # strict PATH.
   export PATH="/usr/bin:/bin"
   export FNO_AGENT_BIN="/nonexistent/fno-agent"
-  export FNO_AGENT_WORKER="/nonexistent/fno-agent-worker"
   export FNO_AGENT_FRONT="/nonexistent/fno-agent"
   cd "$TMP_ROOT/work"
   OUT=$("$FNO" mux doctor 2>/dev/null)
@@ -209,15 +208,16 @@ step "leg 2: doctor names missing backends, exit stays 0 (components=none)"
   [ "$RC" = "0" ] || fail "doctor exited $RC with missing optional backends"
   echo "$OUT" | grep -q "optional component fno-agent: warn - fno-agent not found" \
     || fail "doctor does not name the missing runtime"
-  echo "$OUT" | grep -q "optional component fno-agent-worker: warn - fno-agent-worker not found" \
-    || fail "doctor does not name the missing worker"
 ) || fail "leg 2 failed"
 
 # ── Leg 3: full-component control ───────────────────────────────────────────
 step "leg 3: full-component control (components=full)"
 export PATH="/usr/bin:/bin"
 export FNO_AGENT_BIN="$REPO_ROOT/crates/fno-agent/target/debug/fno-agent"
-export FNO_AGENT_WORKER="$REPO_ROOT/crates/fno-agent/target/debug/fno-agent-worker"
+# The worker pin stays for the control journey below: the S2 server inherits
+# it, so its keepers spawn the image's worker lane, whose argv the keeper-reap
+# awk matches. The doctor carries no worker row to assert on anymore.
+export FNO_AGENT_WORKER="$REPO_ROOT/crates/fno/target/debug/fno"
 (
   cd "$TMP_ROOT/work"
   OUT=$("$FNO" mux doctor --json 2>/dev/null)
@@ -226,8 +226,6 @@ export FNO_AGENT_WORKER="$REPO_ROOT/crates/fno-agent/target/debug/fno-agent-work
     || fail "doctor --json carries no dependencies array"
   echo "$OUT" | jq -e '.dependencies[] | select(.component == "fno-agent" and .availability == "available")' >/dev/null \
     || fail "the control fixture does not see the real runtime as available"
-  echo "$OUT" | jq -e '.dependencies[] | select(.component == "fno-agent-worker" and .availability == "available")' >/dev/null \
-    || fail "the control fixture does not see the real worker as available"
 ) || fail "leg 3 doctor failed"
 
 # The control journey: the same pane mechanics with real components present.

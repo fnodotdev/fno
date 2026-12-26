@@ -67,14 +67,14 @@ assert_eq()       { [[ "$2" == "$3" ]] && ok "$1" || bad "$1 (expected='$3' actu
 # file for `target/debug/fno-agent` when it selects the harness's cargo build
 # step, and a split spelling selects the harness without its build.
 FRONT_BIN="$REPO_ROOT/crates/fno/target/debug/fno"
-WORKER_BIN="$REPO_ROOT/crates/fno-agent/target/debug/fno-agent-worker"
+WORKER_BIN="$REPO_ROOT/crates/fno/target/debug/fno"
 AGENTS_BIN="$REPO_ROOT/crates/fno-agent/target/debug/fno-agent"
 if [ ! -x "$FRONT_BIN" ] || [ ! -x "$WORKER_BIN" ] || [ ! -x "$AGENTS_BIN" ]; then
   # NOT a skip, and deliberately not exit 0: this file is the only thing that
   # pins the hook's behaviour, so a silent pass is worth less than a red run.
   echo "FAIL: this suite needs the checkout builds:" >&2
   echo "      $FRONT_BIN" >&2
-  echo "      $AGENTS_BIN (and fno-agent-worker)" >&2
+  echo "      $AGENTS_BIN (and the worker-lane image: $WORKER_BIN)" >&2
   echo "      Fix: (cd crates/fno && cargo build --bin fno) && (cd crates/fno-agent && cargo build --bins)" >&2
   exit 1
 fi
@@ -85,7 +85,7 @@ chmod +x "$BINDIR/fno"
 export PATH="$BINDIR:$PATH"
 
 # x-1b75: registry-json now dispatches through the Rust client (no Python leg
-# left), so `fno agent registry-json` must resolve THIS checkout's binary, not
+# left), so `fno agent internal registry json` must resolve THIS checkout's binary, not
 # a stale one elsewhere on PATH. The "auto" runtime's installed-binary search
 # (rust_binary.resolve_installed_binary) deliberately excludes the cargo dev
 # target and would otherwise pick up whatever `fno-agent` a developer machine
@@ -139,7 +139,7 @@ export FNO_REPO_ROOT="$SBX"
 # writes is the ledger the sweep clears.
 export FNO_SPACES_DIR="$SBX/.fno/spaces"
 # Ambient harness identity is a FIXTURE, not something inherited. The hook asks
-# `fno agent mail send --to-self`, which derives its recipient from these markers, so a
+# `fno mail send --to-self`, which derives its recipient from these markers, so a
 # developer machine leaked the REAL session id in and CI (which has none) took a
 # different branch than the local run: the local pass was environment-dependent.
 # Pin the primary hook identity to the fixture Claude session. Record the real
@@ -270,7 +270,18 @@ run_hook() {  # run_hook <payload> ; sets OUT, RC
 # shellcheck source=scripts/lib/store-bin.sh
 source "$REPO_ROOT/scripts/lib/store-bin.sh"
 
-events_has() { "$ROWS_BIN" doctor event rows --events "$SBX/.fno/events.jsonl" 2>/dev/null | jq -r '.[]' 2>/dev/null | grep -q "\"type\":\"$1\""; }
+# The sandbox's own project journal, where the nudge writer lands. The smoke
+# runner pins FNO_EVENTS_PATH to a journal outside this sandbox, and the
+# resolver honors that pin while the writer does not.
+project_journal() {
+  local journal
+  journal=$(cd "$1" && env -u FNO_EVENTS_PATH "$AGENTS_BIN" state path events)
+  # clear_events deletes a journal's store, so it must be the sandbox's own.
+  [[ "$journal" == "$SBX"/* ]] || { echo "FAIL: project journal escaped its sandbox: $journal" >&2; return 1; }
+  printf '%s\n' "$journal"
+}
+JOURNAL=$(project_journal "$SBX") || exit 1
+events_has() { "$ROWS_BIN" doctor event rows --events "${2:-$JOURNAL}" 2>/dev/null | jq -r '.[]' 2>/dev/null | grep -q "\"type\":\"$1\""; }
 
 # Clear the journal AND the physical store. The state-root layout relocates
 # events.db to db/events.db (docs/state-root-layout.tsv), so a legacy-path rm
@@ -278,9 +289,9 @@ events_has() { "$ROWS_BIN" doctor event rows --events "$SBX/.fno/events.jsonl" 2
 # control below inherits them. --store-path-only answers the routed path as
 # pure path math, so it works with the journal already removed.
 clear_events() {
-  rm -f "$SBX/.fno/events.jsonl" "$SBX/.fno/events.db" 2>/dev/null
+  rm -f "$JOURNAL" "$SBX/.fno/events.db" 2>/dev/null
   local store
-  store=$("$ROWS_BIN" doctor event rows --events "$SBX/.fno/events.jsonl" --store-path-only 2>/dev/null | jq -r '.store // empty')
+  store=$("$ROWS_BIN" doctor event rows --events "$JOURNAL" --store-path-only 2>/dev/null | jq -r '.store // empty')
   if [ -n "$store" ]; then
     rm -f "$store" "$store-wal" "$store-shm" 2>/dev/null
   fi
@@ -336,6 +347,17 @@ assert_absent "AC7: below trigger no block" "$OUT" '"decision":"block"'
 write_transcript "$SBX/t.jsonl" 600000
 run_hook "$(payload "$SBX/t.jsonl")"
 assert_contains "AC7: next band blocks again" "$OUT" '60% used'
+
+# a compact (reading back under the trigger) frees the latches: the next climb
+# nudges again at a band that already fired, and a stop inside it stays quiet
+write_transcript "$SBX/t.jsonl" 90000
+run_hook "$(payload "$SBX/t.jsonl")"
+assert_absent "AC7: below trigger after a compact asks nothing" "$OUT" '"decision":"block"'
+write_transcript "$SBX/t.jsonl" 500000
+run_hook "$(payload "$SBX/t.jsonl")"
+assert_contains "AC7: re-climb nudges again" "$OUT" '50% used'
+run_hook "$(payload "$SBX/t.jsonl")"
+assert_absent "AC7: same band after the re-climb stays latched" "$OUT" '"decision":"block"'
 
 # === AC17: every-session context nudge (unpromoted) ============================
 # The probe ran for every session at the old role gate and was discarded; now
@@ -566,7 +588,10 @@ assert_contains "AC26: refusal NAMES the foreign pid" "$OUT" "$FPID"
 assert_contains "AC26: refusal names the owning row" "$OUT" 't-foreign-probe'
 assert_contains "AC26: refusal is a refusal" "$OUT" 'REFUSED'
 assert_absent "AC26: refusal never advises a commit" "$OUT" 'commit it now'
-events_has context_flush_refused && ok "AC26: context_flush_refused event emitted" || bad "AC26: no context_flush_refused event"
+# The hook ran inside FLUSH_REPO, a repo of its own, so its row is in that
+# repo's journal and not in the sandbox's.
+FLUSH_JOURNAL=$(project_journal "$FLUSH_REPO") || exit 1
+events_has context_flush_refused "$FLUSH_JOURNAL" && ok "AC26: context_flush_refused event emitted" || bad "AC26: no context_flush_refused event"
 
 # Latch separation: the refusal touched the FOREIGN latch and left the flush
 # latch unconsumed, so the real nudge can still fire once the writer leaves.
@@ -669,7 +694,7 @@ assert_contains "gate: no path -> names the operator" "$OUT" 'ask your operator 
 # The needle is the PRESCRIPTION, not the substring: this branch legitimately
 # quotes the `--to-self --raw --check` command it ran, so a bare '--to-self --raw'
 # needle fails on the diagnostic rather than on advice to self-inject.
-assert_absent   "gate: no path -> prescribes no self-inject" "$OUT" "fno agent mail send '/compact <brief-path>' --to-self --raw"
+assert_absent   "gate: no path -> prescribes no self-inject" "$OUT" "fno mail send '/compact <brief-path>' --to-self --raw"
 # The reason a session must not read as a liveness verdict, stated where it is read.
 assert_contains "gate: miss is not a death claim" "$OUT" 'NOT a claim that you are dead'
 
@@ -699,13 +724,13 @@ unshim() { export FNO_AGENT_BIN="$AGENTS_BIN"; rm -rf "$SHIMDIR"; }
 check_shim 'injectable: control.sock (a paste can still refuse a busy prompt)' 0
 run_hook "$(payload "$SBX/t.jsonl")"
 unshim
-assert_contains "gate: path -> prescribes the front door" "$OUT" "fno agent mail send '/compact <brief-path>' --to-self --raw"
+assert_contains "gate: path -> prescribes the front door" "$OUT" "fno mail send '/compact <brief-path>' --to-self --raw"
 assert_absent   "gate: path -> no operator fallback"      "$OUT" 'ask your operator to type'
 # A path is not a landing, and the text must not promise one.
 assert_contains "gate: path is not a landing" "$OUT" 'A path is not a landing'
 
 # unmeasurable: the check could not resolve at all, so the hook must claim NEITHER
-# verdict. This is the live case until the next `fno doctor update`: the probe shells the
+# verdict. This is the live case until the next `fno update`: the probe shells the
 # DEPLOYED fno-agent binary, and one too old to carry --probe answers
 # 'unmeasurable: probe-unavailable'.
 #

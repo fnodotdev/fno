@@ -218,6 +218,115 @@ pub(crate) fn rung_up<'a>(teams: &'a [Team], lead: &Team) -> Vec<&'a Team> {
         .collect()
 }
 
+/// The time a rung holder has past its next beat to answer a row before the
+/// row climbs: a beat row lands at the start of the beat, and the answer
+/// comes during it.
+pub(crate) const BEAT_GRACE_SECS: i64 = 600;
+
+/// What the records say about a row's holder: no live team holds its
+/// session, or a live lead whose newest beat (if any) is known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HolderBeat {
+    Gone,
+    Live(Option<i64>),
+}
+
+/// Whether a row that reached its holder at `arrived` has gone unanswered
+/// past the holder's next beat. The clock is the first beat after arrival,
+/// capped at one check-in interval, so a holder that never beats still
+/// climbs; a holder that is gone has missed its beat already. Each case
+/// adds [`BEAT_GRACE_SECS`].
+pub(crate) fn unanswered(arrived: i64, holder: HolderBeat, interval: i64, now: i64) -> bool {
+    let clock = match holder {
+        HolderBeat::Gone => arrived,
+        HolderBeat::Live(Some(beat)) if beat > arrived => beat.min(arrived + interval),
+        HolderBeat::Live(_) => arrived + interval,
+    };
+    now >= clock + BEAT_GRACE_SECS
+}
+
+/// A row held below the user rung, as the climb reads it.
+pub(crate) struct Held<'a> {
+    pub(crate) node: Option<&'a str>,
+    /// The session holding the row now.
+    pub(crate) holder: &'a str,
+    /// The scope the holder held it for, so a successor takes it over.
+    pub(crate) scope: Option<&'a str>,
+    /// Sessions the row never goes to: the asker and the rungs it left.
+    pub(crate) skip: &'a [&'a str],
+}
+
+/// Where an unanswered row goes next.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Climb {
+    /// The live holder of the gone holder's scope takes the rung over.
+    Successor(Owner),
+    /// The nearest live lead above the holder.
+    Up(Owner),
+    /// The holder is the top lead: the row stays with it.
+    Stay,
+    /// No live lead is left to hold it.
+    User,
+}
+
+/// The one climb rule both ladders read: from the holder's team to the
+/// nearest live team above it (a team whose territory holds the node first),
+/// then on up to the lowest level number, then the user. A holder that is
+/// gone hands the row to its scope's successor; with none, the node's lead
+/// or the nearest lead above it takes it. A gap in the levels is no stop: the next live level
+/// above takes it.
+pub(crate) fn climb(held: &Held, w: &World) -> Climb {
+    let open = |t: &&Team| {
+        t.holder_session
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty() && s != held.holder && !held.skip.contains(&s))
+    };
+    let live = w
+        .teams
+        .iter()
+        .find(|t| t.holder_session.as_deref() == Some(held.holder));
+    if live.is_none() {
+        if let Some(next) = held
+            .scope
+            .and_then(|scope| w.teams.iter().filter(open).find(|t| t.scope == scope))
+        {
+            return Climb::Successor(owner_of(Rung::NodeLead, next));
+        }
+    }
+    // A gone holder's level is unknown: the node's lead itself may take the
+    // row, so its level is the ceiling and not a bound.
+    let ceiling = match live {
+        Some(t) => i64::from(t.level) - 1,
+        None => held
+            .node
+            .and_then(|n| node_lead(n, w))
+            .map_or(i64::MAX, |t| i64::from(t.level)),
+    };
+    let holds = |t: &Team| {
+        held.node.is_some_and(|n| {
+            crate::territory::compile_territory(&t.scope, &w.entries, &w.projects)
+                .is_ok_and(|(_, ids)| ids.contains(n))
+        })
+    };
+    let up = w
+        .teams
+        .iter()
+        .filter(open)
+        .filter(|t| i64::from(t.level) <= ceiling)
+        .max_by_key(|t| (holds(t), t.level));
+    if let Some(team) = up {
+        return Climb::Up(owner_of(Rung::HigherUp, team));
+    }
+    if live.is_some() {
+        return Climb::Stay;
+    }
+    match w.teams.iter().filter(open).min_by_key(|t| t.level) {
+        Some(top) => Climb::Up(owner_of(Rung::HigherUp, top)),
+        None => Climb::User,
+    }
+}
+
 fn owner_of(rung: Rung, team: &Team) -> Owner {
     Owner {
         rung,

@@ -97,7 +97,7 @@ pub fn run(args: &[String]) -> i32 {
         );
     }
     println!();
-    println!("to answer one: fno agent mail reply --to <id> --body \"...\"");
+    println!("to answer one: fno mail reply --to <id> --body \"...\"");
     0
 }
 

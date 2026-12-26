@@ -90,6 +90,7 @@ pub enum When {
     ModelsPending,
     NeedsKey,
     JoinGiven,
+    Macos,
 }
 
 impl When {
@@ -109,6 +110,7 @@ impl When {
                         .any(|h| env_for(&state.detect, h).is_none())
             }
             When::JoinGiven => state.join,
+            When::Macos => crate::setup_services::macos(),
         }
     }
 }
@@ -182,7 +184,7 @@ pub const SCREENS: [Screen; 20] = [
     },
     Screen {
         id: "services",
-        when: When::Always,
+        when: When::Macos,
         stops: [false, true, true],
     },
     Screen {
@@ -342,6 +344,10 @@ pub enum Probe {
 /// script and the report can key on it.
 pub trait Prompter {
     fn confirm(&mut self, screen: &'static str, prompt: &str, default: bool) -> Conf;
+    /// A confirm with no Enter default, for doors that must never turn on
+    /// from a bare Enter: telemetry rides a literal y or n, and Enter
+    /// answers nothing until one arrives.
+    fn confirm_explicit(&mut self, screen: &'static str, prompt: &str) -> Conf;
     fn select(
         &mut self,
         screen: &'static str,
@@ -392,6 +398,29 @@ fn confirm_flow(
 ) -> Flow<bool> {
     loop {
         match pr.confirm(screen, prompt, default) {
+            Conf::Yes => return Flow::Answered(true),
+            Conf::No => return Flow::Answered(false),
+            Conf::Cancel => return Flow::Cancel,
+            Conf::Back => {
+                if state.back_allowed() {
+                    return Flow::Back;
+                }
+                pr.note(screen, "Setup already wrote changes. You cannot go back.");
+            }
+        }
+    }
+}
+
+/// The shared confirm loop for explicit doors: no Enter default exists, so
+/// the only way through is the answer itself.
+fn explicit_flow(
+    state: &State,
+    pr: &mut dyn Prompter,
+    screen: &'static str,
+    prompt: &str,
+) -> Flow<bool> {
+    loop {
+        match pr.confirm_explicit(screen, prompt) {
             Conf::Yes => return Flow::Answered(true),
             Conf::No => return Flow::Answered(false),
             Conf::Cancel => return Flow::Cancel,
@@ -532,6 +561,18 @@ pub fn step(state: &mut State, pr: &mut dyn Prompter, pb: &mut dyn Probes) -> Ne
         }
         Outcome::Back => {
             state.trail.pop();
+            // A shown screen can still be silent under the running preset
+            // (stops=false): landing there would bounce the person right
+            // back past it. Pop past every silent screen so Back always
+            // lands on one that actually asks.
+            while let Some(last) = state.trail.last() {
+                match SCREENS.iter().find(|s| s.id == *last) {
+                    Some(s) if asks(s, state) => break,
+                    _ => {
+                        state.trail.pop();
+                    }
+                }
+            }
             if let Some(last) = state.trail.last() {
                 if let Some(pos) = SCREENS.iter().position(|s| s.id == *last) {
                     state.index = pos;
@@ -680,15 +721,13 @@ fn harness_options(detect: &Detect) -> Vec<Opt> {
     HARNESS_LIST
         .iter()
         .map(|h| {
-            let by = detect
-                .harnesses
-                .iter()
-                .find(|f| f.name == h.name)
-                .map(|f| f.by)
-                .unwrap_or("not looked for");
+            let label = match detect.harnesses.iter().find(|f| f.name == h.name) {
+                Some(f) => format!("{} (found {})", h.label, f.by),
+                None => format!("{} (not found)", h.label),
+            };
             Opt {
                 name: h.name,
-                label: format!("{} (found {})", h.label, by),
+                label,
             }
         })
         .collect()
@@ -727,11 +766,15 @@ fn screen_harnesses(
     pb: &mut dyn Probes,
     stops: bool,
 ) -> Outcome {
+    let mut rejected: Vec<&'static str> = Vec::new();
+    let mut force_ask = false;
     loop {
         let options = harness_options(&state.detect);
         let labels: Vec<&str> = options.iter().map(|o| o.label.as_str()).collect();
-        let defaults = harness_defaults(state, &options);
-        let idxs = if !stops {
+        let mut defaults = harness_defaults(state, &options);
+        defaults.retain(|i| options.get(*i).is_some_and(|o| !rejected.contains(&o.name)));
+        let ask = stops || force_ask;
+        let idxs = if !ask {
             defaults
         } else {
             match ticks_flow(
@@ -774,6 +817,26 @@ fn screen_harnesses(
                     queue.pop_front();
                 }
                 Probe::Fail(reason) => {
+                    let installed = state.detect.harnesses.iter().any(|f| f.name == h);
+                    // An installed harness can fail its check
+                    // without being missing: a login prompt or a slow first
+                    // launch. Dropping it here would remove a working
+                    // harness. Keep it with a note when the failure class is
+                    // one the install status vouches for.
+                    if installed && (reason.starts_with("auth") || reason.starts_with("timeout")) {
+                        state
+                            .checks
+                            .push((h, format!("pass-with-note:{reason}"), 0));
+                        passing.push(h);
+                        queue.pop_front();
+                        pr.note(
+                            "harnesses",
+                            &format!(
+                                "{h} is installed; its check could not run ({reason}). Setup keeps it and goes on."
+                            ),
+                        );
+                        continue;
+                    }
                     state.checks.push((h, format!("fail:{reason}"), 0));
                     let mut opts: Vec<&str> = vec!["Retry", "Pick another", "Skip this one"];
                     if passing.is_empty() {
@@ -796,6 +859,7 @@ fn screen_harnesses(
                     match pick {
                         0 => {} // probe the same harness again
                         1 => {
+                            rejected.push(h);
                             picked_another = true;
                             break;
                         }
@@ -814,9 +878,13 @@ fn screen_harnesses(
             "harnesses",
             Answer::Picked(passing.iter().map(|h| h.to_string()).collect()),
         );
-        if !picked_another {
-            return Outcome::Forward;
+        if picked_another {
+            // Never commit the pre-rejection picks; re-ask without the rejected names.
+            state.answers.remove("harnesses");
+            force_ask = true;
+            continue;
         }
+        return Outcome::Forward;
     }
 }
 
@@ -1196,57 +1264,6 @@ fn screen_review_merge(state: &mut State, pr: &mut dyn Prompter, stops: bool) ->
 const REVIEW_LANE_OPTIONS: [&str; 3] = ["code-review", "declare", "chatgpt-codex-connector"];
 const REVIEW_BOT_LOGIN: &str = "chatgpt-codex-connector";
 
-/// The skills the target loop can reach mid-run; mirrors the toolbag table
-/// in skills/target/references/toolbag.md.
-const LOOP_SKILL_OPTIONS: [&str; 16] = [
-    "fix",
-    "tdd",
-    "test-audit",
-    "think",
-    "verify-footnotes",
-    "design-critic",
-    "blueprint",
-    "execute",
-    "review",
-    "ship",
-    "ship-docs",
-    "triage",
-    "law",
-    "harness-commands",
-    "setup",
-    "using-fno",
-];
-
-/// The shipped skills a person can name as favorites; mirrors the `skills/`
-/// directory of the plugin this binary ships in.
-const FAVORITE_SKILL_OPTIONS: [&str; 25] = [
-    "agent",
-    "blueprint",
-    "design-critic",
-    "dnd",
-    "execute",
-    "fix",
-    "fno-me",
-    "groom",
-    "growth-launch",
-    "harness-commands",
-    "law",
-    "lead",
-    "mail",
-    "persona-review",
-    "review",
-    "setup",
-    "ship",
-    "ship-docs",
-    "target",
-    "tdd",
-    "test-audit",
-    "think",
-    "triage",
-    "using-fno",
-    "verify-footnotes",
-];
-
 /// A list of strings as the config writer reads it: a TOML array literal.
 /// The apply pass passes the text to `fno config set`, whose coercion reads
 /// the array form first (setup_run `proposal_token`).
@@ -1259,7 +1276,7 @@ fn toml_array(values: &[String]) -> String {
 }
 
 /// The working-style interview: how the person works, asked once the
-/// machine probing is done. Four asks, all pick-based - the pure flow has
+/// machine probing is done. Two asks, both pick-based - the pure flow has
 /// no free-text prompter method, and the review-lane ask must only offer
 /// names the validated writer resolves anyway. Under a preset that does
 /// not stop here, the safe defaults apply without a prompt: the first
@@ -1271,12 +1288,19 @@ fn screen_interview(state: &mut State, pr: &mut dyn Prompter, stops: bool) -> Ou
     // safe answer.
     let auto_lane = picked.first().cloned().unwrap_or_default();
     let lanes: Vec<String> = if picked.is_empty() {
-        HARNESS_LIST.iter().map(|h| h.name.to_string()).collect()
+        let found = state.detect.harnesses.iter();
+        found.map(|f| f.name.to_string()).collect()
     } else {
         picked
     };
     let lane = if !stops {
         auto_lane
+    } else if lanes.is_empty() {
+        pr.note(
+            "interview",
+            "Setup found no harness, so it sets no default lane. Install one, or let setup look at this machine. Then run `fno config setup run` again.",
+        );
+        String::new()
     } else {
         let opts: Vec<&str> = lanes.iter().map(|s| s.as_str()).collect();
         let prompt = "Which harness lane should spawned agents default to?";
@@ -1311,38 +1335,6 @@ fn screen_interview(state: &mut State, pr: &mut dyn Prompter, stops: bool) -> Ou
     state
         .answers
         .insert("interview-review", Answer::Picked(review_names));
-
-    let favorite_names = match interview_ticks(
-        state,
-        pr,
-        stops,
-        "Which of the shipped skills are your favorites?",
-        &FAVORITE_SKILL_OPTIONS,
-        "interview-favorites",
-    ) {
-        Flow::Answered(v) => v,
-        Flow::Back => return Outcome::Back,
-        Flow::Cancel => return Outcome::Cancel,
-    };
-    state
-        .answers
-        .insert("interview-favorites", Answer::Picked(favorite_names));
-
-    let loop_names = match interview_ticks(
-        state,
-        pr,
-        stops,
-        "Which skills should the target loop reach for by name?",
-        &LOOP_SKILL_OPTIONS,
-        "interview-loop",
-    ) {
-        Flow::Answered(v) => v,
-        Flow::Back => return Outcome::Back,
-        Flow::Cancel => return Outcome::Cancel,
-    };
-    state
-        .answers
-        .insert("interview-loop", Answer::Picked(loop_names));
 
     Outcome::Forward
 }
@@ -1453,14 +1445,15 @@ fn screen_claude_auto_mode(state: &mut State, pr: &mut dyn Prompter) -> Outcome 
 
 /// The opt-in daily usage report. Every preset answers no; a yes here only
 /// names `fno doctor telemetry on` as the next step, which shows the report
-/// and asks at the terminal before anything is recorded.
+/// and asks at the terminal before anything is recorded. The ask rides the
+/// explicit door: a bare Enter answers nothing, so telemetry never turns on
+/// without a literal y.
 fn screen_usage_report(state: &mut State, pr: &mut dyn Prompter) -> Outcome {
-    match confirm_flow(
+    match explicit_flow(
         state,
         pr,
         "usage-report",
         "Send fno a daily usage report? Counts and identifiers only; you see the exact report before you say yes.",
-        false,
     ) {
         Flow::Answered(true) => {
             state.answers.insert("usage-report", Answer::Yes);
@@ -1831,24 +1824,6 @@ pub fn pending(state: &State) -> Vec<Proposal> {
             ));
         }
     }
-    for (key, answer_key, reason) in [
-        (
-            "user.favorite_skills",
-            "interview-favorites",
-            "the skills this run marked as favorites",
-        ),
-        (
-            "target.loop_skills",
-            "interview-loop",
-            "the skills this run expects the target loop to reach for",
-        ),
-    ] {
-        if let Some(Answer::Picked(picked)) = state.answers.get(answer_key) {
-            if !picked.is_empty() {
-                rows.push(interview_row(key, toml_array(picked), reason));
-            }
-        }
-    }
     if let Some(Answer::Picked(picked)) = state.answers.get("services") {
         for id in picked {
             let (id, key) = match id.as_str() {
@@ -1902,7 +1877,7 @@ pub fn row_line(row: &Proposal) -> String {
         "groom-agent" => "Run the backlog groom in the background".to_string(),
         "messaging" => format!("Set up messaging: {}", row.value),
         "projects" => "Register this checkout as a project".to_string(),
-        "usage-report" => "Send the daily usage report".to_string(),
+        "usage-report" => "Ask about the daily usage report at the terminal".to_string(),
         other => format!("Run the {other} step"),
     }
 }

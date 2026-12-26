@@ -21,16 +21,59 @@ fn base() -> Value {
 // --- AC1-HP --------------------------------------------------------- //
 
 #[test]
-fn disagreeing_family_command_warns_and_proceeds() {
+fn a_build_worker_on_a_node_that_owes_a_plan_is_refused_with_the_architect_step() {
     let mut p = base().clone();
     p["argv"] = json!(["spawn", "w", "/fno:target x-1", "--node", "x-1"]);
     p["seed_index"] = json!(2);
     p["seed_form"] = json!("positional");
     let out = Value::Object(decide_map(p));
+    assert_eq!(
+        out.pointer("/action").and_then(Value::as_str),
+        Some("refuse")
+    );
+    let msg = out.pointer("/message").and_then(Value::as_str).unwrap();
+    assert!(msg.contains("/fno:blueprint subagent x-1"), "{msg}");
+    assert!(msg.contains("dispatch_command=/fno:target"), "{msg}");
+}
+
+#[test]
+fn an_unscoped_target_seed_refuses_even_when_it_matches_the_derived_command() {
+    let mut p = base();
+    p.as_object_mut().unwrap().extend([
+        ("effective_command".into(), json!("/target")),
+        ("stored_command".into(), json!("/target")),
+        (
+            "argv".into(),
+            json!(["spawn", "w", "/fno:target x-1", "--node", "x-1"]),
+        ),
+        ("seed_index".into(), json!(2)),
+        ("seed_form".into(), json!("positional")),
+    ]);
+    let rows = [json!({"id":"x-1", "audience":"customers"})];
+    let out = decide_in(&p, &rows);
+    assert_eq!(out.get("action").and_then(Value::as_str), Some("refuse"));
+    let message = out.get("message").and_then(Value::as_str).unwrap();
+    assert!(message.contains("done_means=<text>"));
+    assert!(message.contains("customer:<persona>"));
+}
+
+#[test]
+fn a_node_that_derives_target_admits_a_blueprint_payload_with_a_notice() {
+    let mut p = base();
+    p.as_object_mut().unwrap().extend([
+        ("effective_command".to_string(), json!("/target")),
+        ("stored_command".to_string(), json!("/target")),
+        (
+            "argv".to_string(),
+            json!(["spawn", "w", "/fno:blueprint x-1", "--node", "x-1"]),
+        ),
+        ("seed_index".to_string(), json!(2)),
+        ("seed_form".to_string(), json!("positional")),
+    ]);
+    let out = Value::Object(decide_map(p));
     assert_eq!(out.pointer("/action").and_then(Value::as_str), Some("pass"));
-    let msg = out.pointer("/notice").and_then(Value::as_str).unwrap();
-    assert!(msg.contains("/target"), "{msg}");
-    assert!(msg.contains("/blueprint"), "{msg}");
+    let notice = out.pointer("/notice").and_then(Value::as_str).unwrap();
+    assert!(notice.contains("/blueprint"));
 }
 
 // --- AC2-EDGE ------------------------------------------------------- //
@@ -247,15 +290,15 @@ fn an_unmapped_project_keeps_the_stored_cwd() {
 
 #[test]
 fn a_payload_command_the_node_does_not_derive_warns_and_proceeds() {
-    let row = json!({"id": "x-aaaa", "dispatch_command": "/blueprint", "difficulty": "high"});
-    let msg = payload_command_notice("$fno:target x-aaaa", None, false, Some(&row), "high")
-        .expect("a /target payload on a /blueprint node names the mismatch");
+    let row = json!({"id": "x-aaaa", "dispatch_command": "/target", "difficulty": "low"});
+    let msg = payload_command_notice("$fno:blueprint x-aaaa", None, false, Some(&row), "high")
+        .expect("a /blueprint payload on a /target node names the mismatch");
     assert!(
-        msg.contains("x-aaaa derives /blueprint; running /target as named"),
+        msg.contains("x-aaaa derives /target; running /blueprint as named"),
         "{msg}"
     );
     let flagged = payload_command_notice(
-        "$fno:target x-aaaa",
+        "$fno:blueprint x-aaaa",
         Some("x-aaaa"),
         false,
         Some(&row),
@@ -263,8 +306,14 @@ fn a_payload_command_the_node_does_not_derive_warns_and_proceeds() {
     )
     .expect("--node names it too");
     assert!(
-        flagged.contains("--node x-aaaa derives /blueprint"),
+        flagged.contains("--node x-aaaa derives /target"),
         "{flagged}"
+    );
+    let owes_plan = json!({"id": "x-aaaa", "dispatch_command": "/blueprint", "difficulty": "high"});
+    assert_eq!(
+        payload_command_notice("$fno:target x-aaaa", None, false, Some(&owes_plan), "high"),
+        None,
+        "a refused build payload is the door's to answer, not a notice"
     );
 }
 

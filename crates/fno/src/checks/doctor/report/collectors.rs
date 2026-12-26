@@ -45,15 +45,7 @@ impl Report {
         let deployed_config_keys = deployed_config_keys();
         let source_config_keys = source_config_keys(src.as_deref());
         let components = component_convergence(src.as_deref(), &rust, &probes);
-        let component_statuses: Vec<(String, String)> = components
-            .iter()
-            .filter_map(|c| {
-                Some((
-                    c.get("component")?.as_str()?.to_string(),
-                    c.get("status")?.as_str()?.to_string(),
-                ))
-            })
-            .collect();
+        let component_statuses = component_statuses(&components);
 
         let mut head = verdict(
             source_resolved,
@@ -80,6 +72,12 @@ impl Report {
                 map.insert(k, v);
             }
             map.insert("daemon_drift".into(), daemon_drift_warning());
+            map.insert("index_lock".into(), index_lock_warning());
+            map.insert(
+                "unfinished_restart".into(),
+                json!(fno_agent::paths::AgentsHome::from_env_opt()
+                    .and_then(|home| fno_agent::restart_run::unfinished_restart(&home))),
+            );
             map.insert(
                 "mux_server_stale".into(),
                 Value::Array(probes.or_empty_vec("mux_server_stale")),
@@ -90,7 +88,12 @@ impl Report {
             );
             map.insert("orphan_files".into(), Value::Array(orphan_report()));
             map.insert("pr_watch".into(), pr_watch_liveness());
-            map.insert("control_plane_arms".into(), control_plane_arms_report());
+            let status = agent_status();
+            map.insert(
+                "control_plane_arms".into(),
+                control_plane_arms_report(&status),
+            );
+            map.insert("background_band".into(), background_band_report(&status));
             map.insert("web_bridge".into(), web_bridge_report());
             map.insert("fd_limit".into(), fd_limit_report());
             map.insert("dead_letter".into(), dead_letter_report());
@@ -109,6 +112,10 @@ impl Report {
             );
             map.insert("launch_agents".into(), launch_agent_failures());
             map.insert("disk_free".into(), disk_free_report());
+            map.insert(
+                "build_cap".into(),
+                json!(fno_agent::cargo_build_owners::cap_warning()),
+            );
             map.insert("git_version".into(), git_version_report());
             let plugin_cache = plugin_cache_report(&probes);
             let armed_manifests = auto_merge_armed_manifests();
@@ -225,8 +232,7 @@ fn component_convergence(src: Option<&Path>, rust: &Value, probes: &Probes) -> V
         .parent()
         .unwrap_or(Path::new("/"))
         .join("crates/fno-agent");
-    let argv: Vec<String> = vec![
-        verdict_bin.clone(),
+    let mut argv: Vec<String> = vec![
         "component-verdict".into(),
         "--bindir".into(),
         bindir.to_string_lossy().into_owned(),
@@ -235,9 +241,18 @@ fn component_convergence(src: Option<&Path>, rust: &Value, probes: &Probes) -> V
         "--agents-dir".into(),
         agents_dir.to_string_lossy().into_owned(),
         "--include-mux".into(),
+        "--include-app".into(),
     ];
-    let output = match bounded_output(Command::new(&verdict_bin).args(argv.iter().skip(1)), 30) {
-        Ok(o) if o.status.code() == Some(0) => o,
+    let run = |argv: &[String]| bounded_output(Command::new(&verdict_bin).args(argv), 30).ok();
+    let mut output = run(&argv);
+    // A deployed fno-agent older than the fno-app row refuses
+    // `--include-app` with exit 2. Its other rows still answer without it.
+    if output.as_ref().is_some_and(|o| o.status.code() == Some(2)) {
+        argv.pop();
+        output = run(&argv);
+    }
+    let output = match output {
+        Some(o) if o.status.code() == Some(0) => o,
         _ => return unknown_components(),
     };
     let parsed: Value = match serde_json::from_str(&String::from_utf8_lossy(&output.stdout)) {
@@ -251,7 +266,7 @@ fn component_convergence(src: Option<&Path>, rust: &Value, probes: &Probes) -> V
 }
 
 fn unknown_components() -> Vec<Value> {
-    ["fno", "fno-agent", "fno-agent-daemon", "fno-agent-worker"]
+    ["fno", "fno-agent"]
         .iter()
         .map(|c| {
             json!({
@@ -276,9 +291,7 @@ fn deployed_config_keys() -> Option<Vec<String>> {
 fn source_config_keys(source: Option<&Path>) -> Option<Vec<String>> {
     let source = source?;
     let output = bounded_output(
-        Command::new("git").args([
-            "-C",
-            &source.to_string_lossy(),
+        fno_proto::git::git_at(source).args([
             "show",
             "HEAD:./crates/fno/src/config/config_cli/model/fields.json",
         ]),
@@ -306,6 +319,25 @@ fn source_config_keys(source: Option<&Path>) -> Option<Vec<String>> {
 // ---------------------------------------------------------------------------
 // Advisory collectors
 // ---------------------------------------------------------------------------
+
+fn component_statuses(components: &[Value]) -> Vec<(String, String)> {
+    components
+        .iter()
+        .filter_map(|c| {
+            Some((
+                c.get("component")?.as_str()?.to_string(),
+                c.get("status")?.as_str()?.to_string(),
+            ))
+        })
+        .collect()
+}
+
+fn index_lock_warning() -> Value {
+    fno_agent::runtime::index_lock::lock_path(&canonical_repo_root())
+        .filter(|p| p.symlink_metadata().is_ok())
+        .map(|p| json!(p))
+        .unwrap_or(Value::Null)
+}
 
 fn daemon_drift_warning() -> Value {
     let Some(binary) = resolve_installed_binary() else {
@@ -356,48 +388,28 @@ pub(crate) fn fmt_age(seconds: i64) -> String {
     format!("{}h", seconds / 3600)
 }
 
-/// The gh proxy shim report: does the shim exist and parse as an fno
-/// wrapper, and does the first `gh` on PATH resolve to it. Guard diet
-/// (law d-9d4e95e5) wants plain gh on every caller's PATH to run the
-/// transparent proxy; doctor sees this process's PATH and names the export
-/// that puts the shim dir ahead.
+/// The gh shim report. fno never replaces gh (D3925), so any fno shim left
+/// on this process's PATH or in the state root by an older install is
+/// named for removal; `clear` means plain gh is the real GitHub CLI.
 fn gh_proxy_report() -> Vec<(String, Value)> {
-    let shim_dir = crate::gh_proxy::proxy_dir();
-    let shim = shim_dir.as_ref().map(|d| d.join("gh"));
-    let shim_live = shim
-        .as_ref()
-        .is_some_and(|p| crate::gh_proxy::is_wrapper(p));
-    let first = which("gh");
-    let first_is_shim = first
-        .as_ref()
-        .is_some_and(|p| crate::gh_proxy::is_wrapper(Path::new(p)));
-    let first_dangling = first
-        .as_ref()
-        .is_some_and(|p| crate::gh_proxy::is_dangling(Path::new(p)));
-    let state = if first_is_shim && first_dangling {
-        "dangling"
-    } else if first_is_shim {
-        "active"
-    } else if shim_live {
-        "shadowed"
-    } else if shim.is_some() {
-        "stale-shim"
+    let path = std::env::var("PATH").unwrap_or_default();
+    let shims = crate::gh_proxy::shims_in(&path, crate::gh_proxy::proxy_dir().as_deref());
+    let state = if shims.is_empty() {
+        "clear"
     } else {
-        "not-installed"
+        "shim-present"
     };
     vec![
         (
             "gh_proxy_shim".into(),
-            s(shim
-                .as_ref()
-                .map(|p| p.to_string_lossy().into_owned())
-                .as_deref()
-                .map(Value::from)
+            s(shims
+                .first()
+                .map(|p| Value::from(p.to_string_lossy().into_owned()))
                 .as_ref()),
         ),
         (
             "path_gh".into(),
-            s(first.as_deref().map(Value::from).as_ref()),
+            s(which("gh").as_deref().map(Value::from).as_ref()),
         ),
         ("gh_proxy".into(), Value::String(state.into())),
     ]
@@ -491,21 +503,47 @@ fn pr_watch_liveness() -> Value {
     })
 }
 
-fn control_plane_arms_report() -> Value {
+/// The one `status --json` read that the arms and the band sections share, or
+/// the reason it has no answer.
+enum AgentStatus {
+    Read(Value),
+    Unknown(String),
+}
+
+fn agent_status() -> AgentStatus {
     let Some(binary) = resolve_binary() else {
-        return json!({"red": [], "unknown_reason": "fno-agent binary not found"});
+        return AgentStatus::Unknown("fno-agent binary not found".into());
     };
     let out = match bounded_output(Command::new(&binary).args(["status", "--json"]), 15) {
         Ok(o) => o,
-        Err(e) => return json!({"red": [], "unknown_reason": format!("read failed: {e}")}),
+        Err(e) => return AgentStatus::Unknown(format!("read failed: {e}")),
     };
-    let payload: Value = if out.stdout.is_empty() {
-        Value::Null
-    } else {
-        match serde_json::from_str(String::from_utf8_lossy(&out.stdout).trim()) {
-            Ok(v) => v,
-            Err(e) => return json!({"red": [], "unknown_reason": format!("read failed: {e}")}),
-        }
+    if out.stdout.is_empty() {
+        return AgentStatus::Read(Value::Null);
+    }
+    match serde_json::from_str(String::from_utf8_lossy(&out.stdout).trim()) {
+        Ok(v) => AgentStatus::Read(v),
+        Err(e) => AgentStatus::Unknown(format!("read failed: {e}")),
+    }
+}
+
+/// The fleet processes in the macOS background band, as fno-agent names them.
+/// An older fno-agent carries no such field.
+fn background_band_report(status: &AgentStatus) -> Value {
+    let reason: &str = match status {
+        AgentStatus::Read(payload) => match payload.pointer("/background_band") {
+            Some(band) if band.is_object() => return band.clone(),
+            _ => "status payload carries no background_band",
+        },
+        AgentStatus::Unknown(reason) => reason,
+    };
+    json!({"rows": [], "unreadable": 0, "unknown_reason": reason})
+}
+
+fn control_plane_arms_report(status: &AgentStatus) -> Value {
+    let payload = match status {
+        AgentStatus::Read(payload) => payload,
+        AgentStatus::Unknown(reason) => return json!({"red": [], "unknown_reason": reason}),
     };
     let dead_sinks: Vec<Value> = payload
         .get("stuck_work")
@@ -522,6 +560,33 @@ fn control_plane_arms_report() -> Value {
     };
     let red: Vec<Value> = attention.into_iter().filter(|a| a.is_object()).collect();
     json!({"red": red, "unknown_reason": null, "dead_sinks": dead_sinks})
+}
+
+/// Whether the open-file limit is a real blocker. `healthy` (`RLIM_INFINITY`)
+/// never counts as low. On macOS, a low soft limit alone is enough - fno
+/// gives no self-raise there, and `launchd_soft` (when readable) is a second
+/// way the same ceiling shows up. Off macOS, each of fno's two process entry
+/// points raises the soft limit toward the hard limit once, for its whole
+/// process (`fno-agent::spawn::subprocess_ask::raise_nofile_cap_for_children`,
+/// called once each from `fno-agent`'s own `main` and from `fno`'s `main`,
+/// where the real daemon runs), so a low soft limit blocks nothing as long
+/// as the hard limit allows the raise; only a hard limit at or under the
+/// floor is unraisable and a real blocker.
+fn fd_low_verdict(
+    soft: u64,
+    hard: u64,
+    launchd_soft: Option<u64>,
+    floor: u64,
+    macos: bool,
+) -> bool {
+    const RLIM_INFINITY: u64 = u64::MAX;
+    let healthy = RLIM_INFINITY;
+    if macos {
+        (soft != healthy && soft <= floor)
+            || launchd_soft.is_some_and(|l| l != healthy && l <= floor)
+    } else {
+        soft != healthy && soft <= floor && hard != healthy && hard <= floor
+    }
 }
 
 fn fd_limit_report() -> Value {
@@ -565,17 +630,13 @@ fn fd_limit_report() -> Value {
             }
         }
     }
-    let as_u64 = |v: &Value| v.as_u64();
-    let healthy = RLIM_INFINITY;
-    let mut low = false;
-    if soft != healthy && soft <= floor {
-        low = true;
-    }
-    if let Some(l) = as_u64(&launchd_soft) {
-        if l != healthy && l <= floor {
-            low = true;
-        }
-    }
+    let low = fd_low_verdict(
+        soft,
+        hard,
+        launchd_soft.as_u64(),
+        floor,
+        cfg!(target_os = "macos"),
+    );
     json!({
         "soft": soft,
         "hard": if hard == RLIM_INFINITY { Value::String("unlimited".into()) } else { Value::from(hard) },
@@ -679,6 +740,11 @@ pub(crate) fn project_events_path() -> PathBuf {
     space_dir().join("events.jsonl")
 }
 
+/// The agents home's journal: the daemon's rows and the mail receipts.
+pub(crate) fn agents_events_path() -> PathBuf {
+    crate::agents_view::runtime_home().join("events.jsonl")
+}
+
 /// `fno.paths.global_events_json()`: the retired root journal family's
 /// anchor and stray-hunt root, a read-only resident the writers abandoned
 /// for the routed store. It resolves without the root fence the same way
@@ -711,12 +777,8 @@ fn canonical_repo_root() -> PathBuf {
         return std::fs::canonicalize(&pin).unwrap_or(pin);
     }
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    if let Some(gitdir) = crate::git_paths::common_dir(&cwd) {
-        if let Some(parent) = gitdir.parent() {
-            if !parent.as_os_str().is_empty() {
-                return parent.to_path_buf();
-            }
-        }
+    if let Some(root) = fno_agent::runtime::index_lock::canonical_root(&cwd) {
+        return root;
     }
     cwd
 }
@@ -1224,12 +1286,7 @@ fn git_checkout_identity(path: &Path) -> Option<(PathBuf, PathBuf)> {
 
 fn git_common_dir(path: &Path) -> Option<String> {
     let out = bounded_output(
-        Command::new("git").args([
-            "-C",
-            &path.to_string_lossy(),
-            "rev-parse",
-            "--git-common-dir",
-        ]),
+        fno_proto::git::git_at(path).args(["rev-parse", "--git-common-dir"]),
         10,
     )
     .ok()?;
@@ -1265,9 +1322,46 @@ pub(crate) fn session_start_bytes_line(preamble_line: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::canonical_repo_root;
+    use super::fd_low_verdict;
     use super::git_checkout_identity;
     use crate::process_admission::{OutputBounded, LOCAL_SECS};
     use std::path::PathBuf;
+
+    const RLIM_INFINITY: u64 = u64::MAX;
+
+    #[test]
+    fn linux_low_soft_with_raisable_hard_is_not_a_blocker() {
+        // fno raises the soft limit toward the hard limit for the workers it
+        // starts, so a raisable hard limit means the low soft limit here
+        // blocks nothing.
+        assert!(!fd_low_verdict(1024, 65536, None, 1024, false));
+    }
+
+    #[test]
+    fn linux_low_soft_with_low_hard_is_a_blocker() {
+        assert!(fd_low_verdict(1024, 1024, None, 1024, false));
+    }
+
+    #[test]
+    fn linux_healthy_hard_is_never_a_blocker_even_at_the_floor() {
+        assert!(!fd_low_verdict(1024, RLIM_INFINITY, None, 1024, false));
+    }
+
+    #[test]
+    fn macos_low_soft_is_a_blocker_regardless_of_hard() {
+        assert!(fd_low_verdict(1024, 65536, None, 1024, true));
+    }
+
+    #[test]
+    fn macos_low_launchd_soft_is_a_blocker_even_with_a_healthy_process_soft() {
+        assert!(fd_low_verdict(RLIM_INFINITY, 65536, Some(1024), 1024, true));
+    }
+
+    #[test]
+    fn healthy_soft_above_the_floor_is_never_a_blocker_on_either_os() {
+        assert!(!fd_low_verdict(65536, 65536, None, 1024, false));
+        assert!(!fd_low_verdict(65536, 65536, None, 1024, true));
+    }
 
     /// The preamble collector's foreign-checkout refusal builds on one
     /// mechanism (the deleted test_doctor_does_not_execute_a_foreign_

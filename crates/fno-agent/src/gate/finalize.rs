@@ -56,6 +56,7 @@ use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::finalize_run_summary;
 use crate::loopcheck::{emit_to_both, now_rfc3339_utc, TerminationReason};
 use crate::run_outcome::classify_legacy;
+use fno_proto::git::Tree;
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -378,6 +379,30 @@ fn prior_finalize_ship(project_events: &Path, session_id: &str) -> Option<bool> 
     seen
 }
 
+const AWAITS_RULING: &str = "DoneAwaitingRuling";
+
+/// Whether every finalize this session completed only recorded a wait on a
+/// ruling.
+fn awaited_rulings_only(project_events: &Path, session_id: &str) -> bool {
+    let rows = crate::event_store::query_events(
+        project_events,
+        &crate::event_store::EventQuery {
+            types: vec!["session_finalized".to_string()],
+            session_id: Some(session_id.to_string()),
+            ..Default::default()
+        },
+    )
+    .unwrap_or_default();
+    rows.iter()
+        .filter_map(|row| serde_json::from_str::<Value>(&row.line).ok())
+        .filter(|row| row.pointer("/data/session_id").and_then(Value::as_str) == Some(session_id))
+        .all(|row| {
+            row.pointer("/data/termination_reason")
+                .and_then(Value::as_str)
+                == Some(AWAITS_RULING)
+        })
+}
+
 /// The newest claim-releasing termination this session already finalized,
 /// if any. The post-terminal stop allow reads it: once a completed finalize
 /// carries a reason that releases the claim (DonePRGreen / DoneAdvisory /
@@ -509,6 +534,16 @@ pub fn run_finalize(args: &[String]) -> i32 {
         // its do stamp - the same "correct wiring, missing coverage" failure this
         // backstop exists to fix. Ledger, stamps and handoff are idempotent;
         // the run_summary emit and push are deduped by run and reason.
+        // A wait on a ruling is no end of the run: the session worked on after
+        // it. Its real end still saves the work, files the help and asks the
+        // open question. The ledger row is the one thing already written.
+        Some(false)
+            if !ship
+                && reason != AWAITS_RULING
+                && awaited_rulings_only(&project_events, &session_id) =>
+        {
+            skip_ledger = true;
+        }
         Some(false) if !ship && !predicates.do_stamp_terminal => {
             eprintln!(
                 "finalize: session {session_id} ledger already recorded (non-ship); early-return"
@@ -778,7 +813,13 @@ pub fn run_finalize(args: &[String]) -> i32 {
             .as_deref()
             .and_then(extract_operator_question);
         if let Some(q) = question {
-            if !session_already_filed(&cwd, &session_id) {
+            // An ask records the harness session id, or the run id when it
+            // could not prove one.
+            let ids: Vec<&str> = std::iter::once(session_id.as_str())
+                .chain(m.harness_session_id.as_deref())
+                .collect();
+            let store = crate::outstanding::sources(&cwd).questions;
+            if !session_already_filed(&store, &ids) {
                 outstanding_filed = file_outstanding_question(&cwd, &q, m.graph_node_id.as_deref());
             }
         }
@@ -801,7 +842,11 @@ pub fn run_finalize(args: &[String]) -> i32 {
     // so the marker waits for the merge. An unreadable read keeps the
     // session (kept beats stranded). Read only for the sessions that could
     // ever be marked: a spawn worker not driven by the loop library.
-    let open_pr = if agent_self && !driver_lib {
+    let open_pr = if reason == AWAITS_RULING {
+        // The session is parked on a person and wakes on the answer, so its
+        // process is not a finished worker's.
+        Some("parked on a person".to_string())
+    } else if agent_self && !driver_lib {
         crate::terminal_stop::open_pr_label(
             &crate::paths::AgentsHome::from_env(),
             m.graph_node_id.as_deref(),
@@ -881,20 +926,6 @@ pub fn run_finalize(args: &[String]) -> i32 {
     // deliberately not returned into `failed`.
     if !delivery_ship {
         stamp_node_pr(&cwd, m.graph_node_id.as_deref());
-        // ── round-review backstop ─────────────────────────────────────
-        // A create flow that died between `gh pr create` and its
-        // publish-review step still owes the PR its pre-PR review.
-        // Idempotent by marker inside publish_round; log-only, never fatal.
-        // Reads the caller-pinned journal: events_path() migrates the
-        // checkout journal on read, and a backstop must not re-home the
-        // session's rows mid-finalize.
-        let round = round_review_backstop(&cwd, &project_events);
-        if round.status != "skipped" {
-            eprintln!(
-                "finalize: review round: {} ({})",
-                round.status, round.reason
-            );
-        }
     }
 
     // ── guarded do-provenance backstop ────────────────────────────
@@ -978,7 +1009,7 @@ pub fn run_finalize(args: &[String]) -> i32 {
         "postmortem_path": postmortem_path,
         "terminal_stop_marked": terminal_stop_marked,
         "graph_node_id": m.graph_node_id,
-        // Re-homed from `fno agent worker ship`'s return dict: the fact now
+        // Re-homed from `fno agent workspace worker ship`'s return dict: the fact now
         // belongs to the terminal that authorized it, not to PR creation.
         "auto_merge_armed": auto_merge_armed,
         // Provenance: `unknown` when the manifest predates the field,
@@ -1650,11 +1681,16 @@ pub(crate) fn repo_identity_from_remote_url(url: &str) -> Option<String> {
     crate::repo_identity::repo_identity_from_remote_url(url)
 }
 
+fn origin_url(cwd: &Path) -> Option<String> {
+    crate::paths::configured_origin_url(cwd)
+        .or_else(|| git_capture(cwd, &["config", "--get", "remote.origin.url"]))
+}
+
 /// `host/owner/repo` for `cwd` - stable across worktrees and clones, and unique
 /// across repos. Best-effort: any git failure or missing remote returns None,
 /// and the caller then omits the field so no reader can claim the event.
 pub(crate) fn repo_identity_from_git_remote(cwd: &Path) -> Option<String> {
-    let url = git_capture(cwd, &["config", "--get", "remote.origin.url"])?;
+    let url = origin_url(cwd)?;
     repo_identity_from_remote_url(&url)
 }
 
@@ -1662,7 +1698,7 @@ pub(crate) fn repo_identity_from_git_remote(cwd: &Path) -> Option<String> {
 /// Best-effort: any git failure or missing remote returns None so the caller
 /// falls through to the basename.
 pub(crate) fn slug_from_git_remote(cwd: &Path) -> Option<String> {
-    let url = git_capture(cwd, &["config", "--get", "remote.origin.url"])?;
+    let url = origin_url(cwd)?;
     slug_from_remote_url(&url)
 }
 
@@ -1838,7 +1874,7 @@ fn stamp_node_pr(cwd: &Path, node: Option<&str>) {
 
 /// Whether this terminal fire should arm GitHub's native auto-merge.
 ///
-/// Auto-merge used to be armed by `fno agent worker ship` at PR-CREATION time, gated
+/// Auto-merge used to be armed by `fno agent workspace worker ship` at PR-CREATION time, gated
 /// only on the manifest's posture. That pre-authorized a merge before any gate
 /// had run: from the moment `--auto` is set GitHub owns the timing and fires the
 /// instant ITS OWN branch protections pass, so footnote is no longer in the
@@ -2023,9 +2059,8 @@ fn coverage_satisfied_in_latest_event(cwd: &Path) -> bool {
     let content = crate::event_store::journal_text(&path, &["review_coverage"]);
     // Pin to the current HEAD: a coverage event for a prior commit doesn't
     // describe what finalize is about to arm. (finding 2.)
-    let head = std::process::Command::new("git")
+    let head = fno_proto::git::git_in(cwd)
         .args(["rev-parse", "HEAD"])
-        .current_dir(cwd)
         .output_bounded(LOCAL_SECS)
         .ok()
         .filter(|o| o.status.success())
@@ -2269,7 +2304,7 @@ fn do_stamp_args(
 /// tests can assert `--stamp-do` without a subprocess.
 fn cancel_release_args(key: &str, holder: &str) -> Vec<String> {
     vec![
-        "agents".to_string(),
+        "agent".to_string(),
         "claim".to_string(),
         "release".to_string(),
         key.to_string(),
@@ -2377,11 +2412,11 @@ fn parse_utc_epoch(ts: &str) -> Option<i64> {
 
 /// Run `git <args>` in cwd, returning trimmed stdout on success.
 pub(crate) fn git_capture(cwd: &Path, args: &[&str]) -> Option<String> {
-    let out = Command::new("git")
-        .args(args)
-        .current_dir(cwd)
-        .output_bounded(LOCAL_SECS)
-        .ok()?;
+    capture(fno_proto::git::git_in(cwd), args)
+}
+
+fn capture(mut git: Command, args: &[&str]) -> Option<String> {
+    let out = git.args(args).output_bounded(LOCAL_SECS).ok()?;
     if !out.status.success() {
         return None;
     }
@@ -2400,14 +2435,13 @@ pub(crate) fn git_capture(cwd: &Path, args: &[&str]) -> Option<String> {
 /// branch rescue, its branch name; `None` on a clean tree / non-git dir /
 /// commit failure.
 ///
-/// `git add -A` is deliberate here, unlike the stale-base-rebase case this
-/// repo otherwise warns off `-A` for (AGENTS.md pitfalls corpus): this is the
+/// The save takes new untracked files as well as modifications: this is the
 /// SAME worker's own in-flight work, not a merge in progress (checked below,
-/// not assumed), and only `-A` reliably captures new untracked files alongside
-/// modifications - the exact shape of the measured near-miss (950 insertions,
-/// 11 files, none staged).
+/// not assumed). Build and package folders stay out, and so does a pile of
+/// files over the limit ([`super::wip_stage`]).
 fn commit_wip_if_dirty(cwd: &Path, reason: &str, session_id: &str) -> Option<WipRescue> {
-    if !cwd.join(".git").exists() {
+    let tree = &Tree::at(cwd);
+    if tree.project().is_none() && !cwd.join(".git").exists() {
         return None; // not a git worktree at all
     }
     // Refuse to touch a tree mid-merge/mid-rebase/mid-cherry-pick: `git add -A`
@@ -2424,11 +2458,11 @@ fn commit_wip_if_dirty(cwd: &Path, reason: &str, session_id: &str) -> Option<Wip
     ]
     .iter()
     .any(|marker| {
-        // `--git-path` prints a path relative to the git invocation's cwd
-        // (the worktree, via `current_dir(cwd)` inside `git_capture`), so
-        // it must be re-joined onto `cwd` before checking existence - this
-        // process's own cwd is unrelated.
-        git_capture(cwd, &["rev-parse", "--git-path", marker]).is_some_and(|p| cwd.join(p).exists())
+        // `--git-path` can print a path relative to the worktree, so it must
+        // be re-joined onto `cwd` before checking existence - this process's
+        // own cwd is unrelated.
+        capture(tree.git(), &["rev-parse", "--git-path", marker])
+            .is_some_and(|p| cwd.join(p).exists())
     });
     if in_progress {
         eprintln!("finalize: worktree is mid-merge/rebase; skipping WIP rescue commit ({reason})");
@@ -2441,26 +2475,58 @@ fn commit_wip_if_dirty(cwd: &Path, reason: &str, session_id: &str) -> Option<Wip
         eprintln!("finalize: worktree is sandbox {id}'s clone source; no WIP commit ({reason})");
         return None;
     }
-    let status = git_capture(cwd, &["status", "--porcelain"])?;
+    let status = capture(tree.git(), &["status", "--porcelain"])?;
     if status.trim().is_empty() {
         return None; // clean tree, nothing to rescue
     }
-    let files: Vec<&str> = status.lines().collect();
-    let shown: Vec<&str> = files.iter().take(20).copied().collect();
-    let mut landed = shown.join("; ");
-    if files.len() > shown.len() {
-        landed.push_str(&format!("; +{} more", files.len() - shown.len()));
-    }
 
-    let head_branch = git_capture(cwd, &["symbolic-ref", "--quiet", "--short", "HEAD"]);
-    let on_default = head_branch
-        .as_deref()
-        .is_some_and(|b| b == crate::canonical_check::default_branch(cwd));
-    if crate::canonical_check::is_canonical_checkout(cwd) || head_branch.is_none() || on_default {
-        rescue_wip_to_branch(cwd, reason, session_id, &landed)
+    let head_branch = capture(tree.git(), &["symbolic-ref", "--quiet", "--short", "HEAD"]);
+    let on_default = head_branch.as_deref().is_some_and(|b| {
+        b == crate::canonical_check::default_branch(tree.project().unwrap_or(cwd))
+    });
+    let is_canonical =
+        tree.project().is_none() && crate::canonical_check::is_canonical_checkout(cwd);
+    if is_canonical || head_branch.is_none() || on_default {
+        rescue_wip_to_branch(tree, reason, session_id)
     } else {
-        commit_wip_in_place(cwd, reason, &landed)
+        commit_wip_in_place(tree, reason)
     }
+}
+
+/// Stage the save and write its message. None when git fails, or when every
+/// changed file is one the save leaves out.
+fn stage_wip(tree: &Tree, index: Option<&Path>, reason: &str) -> Option<String> {
+    let Some(staged) = super::wip_stage::stage(tree, index) else {
+        eprintln!("finalize: WIP staging failed; leaving worktree dirty");
+        return None;
+    };
+    if let Some(left_out) = &staged.left_out {
+        eprintln!("finalize: WIP save: {left_out}");
+    }
+    if staged.landed.is_empty() {
+        eprintln!("finalize: no WIP commit: nothing else to save ({reason})");
+        return None;
+    }
+    let mut landed = staged
+        .landed
+        .iter()
+        .take(20)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("; ");
+    if staged.landed.len() > 20 {
+        landed.push_str(&format!("; +{} more", staged.landed.len() - 20));
+    }
+    let left_out = staged
+        .left_out
+        .map_or(String::new(), |n| format!("\n\n{n}"));
+    Some(format!(
+        "WIP: session terminated ({reason}) with uncommitted work\n\n\
+         Auto-committed by the terminal WIP-commit gate so a killed \
+         worker never loses in-flight work. Not reviewed, not tested - treat \
+         as a checkpoint, not a finished change.\n\n\
+         Landed:\n{landed}{left_out}"
+    ))
 }
 
 /// The rescue's outcome: the WIP commit sha and, when the work was rescued to
@@ -2478,74 +2544,45 @@ fn branch_token(raw: &str) -> String {
         .collect()
 }
 
-/// Run git against a temporary index: a branch rescue must capture untracked
-/// files without staging anything in the real index.
-fn git_with_temp_index(cwd: &Path, index: &Path, args: &[&str]) -> Option<String> {
-    let out = Command::new("git")
-        .args(args)
-        .current_dir(cwd)
-        .env("GIT_INDEX_FILE", index)
-        .output_bounded(LOCAL_SECS)
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    Some(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
-}
-
 /// Write the rescue to a `wip/` branch via `commit-tree`, leaving HEAD, the
 /// index and the working tree untouched. The commit-tree path also bypasses
 /// hooks and signing config - the same failure modes the in-place path
 /// retries around - and the unsigned `-c commit.gpgsign=false` retry is kept
 /// for parity anyway.
-fn rescue_wip_to_branch(
-    cwd: &Path,
-    reason: &str,
-    session_id: &str,
-    landed: &str,
-) -> Option<WipRescue> {
+fn rescue_wip_to_branch(tree: &Tree, reason: &str, session_id: &str) -> Option<WipRescue> {
     let session = branch_token(session_id);
     let reason_token = branch_token(reason);
-    let parent = git_capture(cwd, &["rev-parse", "--verify", "-q", "HEAD"]);
+    let parent = capture(tree.git(), &["rev-parse", "--verify", "-q", "HEAD"]);
     let index_path = std::env::temp_dir().join(format!(
         "fno-wip-index-{}-{}.idx",
         branch_token(&format!("{session_id}-{reason}")),
         std::process::id()
     ));
-    let message = format!(
-        "WIP: session terminated ({reason}) with uncommitted work\n\n\
-         Auto-committed by the terminal WIP-commit gate so a killed \
-         worker never loses in-flight work. Not reviewed, not tested - treat \
-         as a checkpoint, not a finished change.\n\n\
-         Landed:\n{landed}"
-    );
+    // A branch rescue must capture untracked files without staging anything in
+    // the real index.
+    let on_index = |args: &[&str]| capture(tree.git_on_index(&index_path), args);
     let outcome = (|| -> Option<(String, String)> {
         // The provisional commit only NAMES the branch; the branch itself
         // points at the final commit whose message carries that name.
-        if parent.is_some()
-            && git_with_temp_index(cwd, &index_path, &["read-tree", "HEAD"]).is_none()
-        {
+        if parent.is_some() && on_index(&["read-tree", "HEAD"]).is_none() {
             eprintln!("finalize: WIP rescue read-tree failed");
             return None;
         }
-        if git_with_temp_index(cwd, &index_path, &["add", "-A"]).is_none() {
-            eprintln!("finalize: WIP rescue git add failed");
-            return None;
-        }
-        let Some(tree) = git_with_temp_index(cwd, &index_path, &["write-tree"]) else {
+        let message = stage_wip(tree, Some(&index_path), reason)?;
+        let Some(saved) = on_index(&["write-tree"]) else {
             eprintln!("finalize: WIP rescue write-tree failed");
             return None;
         };
         let commit_tree = |msg: &str| -> Option<String> {
-            let mut args: Vec<&str> = vec!["commit-tree", &tree];
+            let mut args: Vec<&str> = vec!["commit-tree", &saved];
             if let Some(p) = parent.as_deref() {
                 args.extend(["-p", p]);
             }
             args.extend(["-m", msg]);
-            git_with_temp_index(cwd, &index_path, &args).or_else(|| {
+            on_index(&args).or_else(|| {
                 let mut retry: Vec<&str> = vec!["-c", "commit.gpgsign=false"];
                 retry.extend(args);
-                git_with_temp_index(cwd, &index_path, &retry)
+                on_index(&retry)
             })
         };
         let Some(provisional) = commit_tree(&message) else {
@@ -2560,7 +2597,7 @@ fn rescue_wip_to_branch(
             eprintln!("finalize: WIP rescue commit-tree failed");
             return None;
         };
-        if git_capture(cwd, &["branch", &name, &sha]).is_none() {
+        if capture(tree.git(), &["branch", &name, &sha]).is_none() {
             eprintln!("finalize: WIP rescue branch {name} create failed");
             return None;
         }
@@ -2570,7 +2607,7 @@ fn rescue_wip_to_branch(
     let (sha, name) = outcome?;
     eprintln!(
         "finalize: rescued uncommitted work to branch {name}; {} left unmoved ({reason})",
-        cwd.display()
+        tree.dir().display()
     );
     Some(WipRescue {
         sha,
@@ -2578,57 +2615,70 @@ fn rescue_wip_to_branch(
     })
 }
 
+/// A folder name that git refuses in a ref, with each odd byte as a dash. The
+/// post-commit hook applies the same rule.
+fn ref_safe(name: &str) -> String {
+    name.bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-' => char::from(byte),
+            _ => '-',
+        })
+        .collect()
+}
+
+/// The salvage ref of the worktree folder `name`.
+pub(crate) fn salvage_ref(cwd: &Path, name: &str) -> String {
+    let salvage = format!("refs/fno/salvage/{name}");
+    match git_capture(cwd, &["check-ref-format", &salvage]) {
+        Some(_) => salvage,
+        None => format!("refs/fno/salvage/{}", ref_safe(name)),
+    }
+}
+
+/// The ref the post-commit hook would have written: it keeps the commit from
+/// git's cleanup and names it for a later recovery.
+fn keep_salvage_ref(tree: &Tree, sha: &str) {
+    let Some(top) = tree.top() else {
+        return;
+    };
+    let Some(name) = top.dir().file_name().and_then(|name| name.to_str()) else {
+        return;
+    };
+    let salvage = salvage_ref(tree.project().unwrap_or(tree.dir()), name);
+    let update = [
+        "-c",
+        crate::git_paths::NO_HOOKS,
+        "update-ref",
+        &salvage,
+        sha,
+    ];
+    if capture(tree.git(), &update).is_none() {
+        eprintln!("finalize: could not write {salvage}; the WIP commit is on the branch only");
+    }
+}
+
 /// Today's in-place WIP commit, kept for a linked worktree on a named feature
 /// branch - the one branch a session owns, where committing is safe.
-fn commit_wip_in_place(cwd: &Path, reason: &str, landed: &str) -> Option<WipRescue> {
-    let message = format!(
-        "WIP: session terminated ({reason}) with uncommitted work\n\n\
-         Auto-committed by the terminal WIP-commit gate so a killed \
-         worker never loses in-flight work. Not reviewed, not tested - treat \
-         as a checkpoint, not a finished change.\n\n\
-         Landed:\n{landed}"
-    );
-    let add_ok = Command::new("git")
-        .current_dir(cwd)
-        .args(["add", "-A"])
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
-    if !add_ok {
-        eprintln!("finalize: WIP git add failed; leaving worktree dirty");
-        return None;
-    }
-    // Try the repo's own commit hooks + signing config first; a hook
-    // rejection or an unavailable gpg key must never be the reason in-flight
-    // work is lost, so fall back to skipping both rather than leaving the
-    // tree uncommitted. This rescue commit is clearly labeled WIP, never
-    // mistaken for an authored, reviewed change.
-    let committed = Command::new("git")
-        .current_dir(cwd)
-        .args(["commit", "-q", "-m", &message])
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
-        || Command::new("git")
-            .current_dir(cwd)
-            .args([
-                "commit",
-                "-q",
-                "--no-verify",
-                "-c",
-                "commit.gpgsign=false",
-                "-m",
-                &message,
-            ])
+fn commit_wip_in_place(tree: &Tree, reason: &str) -> Option<WipRescue> {
+    let message = stage_wip(tree, None, reason)?;
+    // Nobody is present, so no hook runs. A signing key that is not available
+    // must never cost the work, so the second try goes unsigned.
+    let commit = |config: &[&str]| {
+        tree.git()
+            .args(["-c", crate::git_paths::NO_HOOKS])
+            .args(config)
+            .args(["commit", "-q", "-m", &message])
             .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
+            .is_ok_and(|status| status.success())
+    };
+    let committed = commit(&[]) || commit(&["-c", "commit.gpgsign=false"]);
     if !committed {
         eprintln!("finalize: WIP git commit failed");
         return None;
     }
-    match git_capture(cwd, &["rev-parse", "HEAD"]) {
+    match capture(tree.git(), &["rev-parse", "HEAD"]) {
         Some(sha) => {
+            keep_salvage_ref(tree, &sha);
             eprintln!("finalize: WIP commit {sha} saved uncommitted work ({reason})");
             Some(WipRescue { sha, branch: None })
         }
@@ -2679,26 +2729,24 @@ fn extract_operator_question(text: &str) -> Option<String> {
     }
 }
 
-/// Has this session already filed an open question? Read via the same `fno
-/// inbox outstanding --json` an operator would run, so dedup can never drift
-/// from what is actually on record (never re-derived state).
-fn session_already_filed(cwd: &Path, session_id: &str) -> bool {
-    let out = match Command::new(crate::scrape::fno_bin())
-        .current_dir(cwd)
-        .args(["inbox", "outstanding", "--json"])
-        .output_bounded(LOCAL_SECS)
-    {
-        Ok(o) if o.status.success() => o,
-        _ => return false, // unreadable -> fail toward filing, never toward silence
-    };
-    let Ok(v) = serde_json::from_slice::<Value>(&out.stdout) else {
-        return false;
-    };
-    v.get("questions")
-        .and_then(|q| q.as_array())
-        .is_some_and(|qs| {
-            qs.iter()
-                .any(|q| q.get("session_id").and_then(|s| s.as_str()) == Some(session_id))
+/// Has the session `ids` name already filed an open question? Read from the
+/// question store and not from the user's board, which leaves out each row a
+/// lead holds. An unreadable store reads as none, so the question files. A
+/// `blocker:` row or a permission ask is the machine's own raise about this
+/// session and carries none of its words, so it never stands in for the
+/// session's question.
+fn session_already_filed(store: &Path, ids: &[&str]) -> bool {
+    let (asked, closed) = crate::question_intake::question_rows(store);
+    asked
+        .iter()
+        .filter(|(qid, _)| !closed.contains(*qid))
+        .any(|(_, row)| {
+            let text = |path: &str| row.pointer(path).and_then(Value::as_str);
+            text("/data/session_id").is_some_and(|id| !id.is_empty() && ids.contains(&id))
+                && !text("/data/subject").is_some_and(|s| {
+                    s.starts_with(crate::question_ladder::BLOCKER_SUBJECT)
+                        || s.contains(crate::thread_permission::SUBJECT_MARK)
+                })
         })
 }
 
@@ -2917,19 +2965,6 @@ fn last_assistant_text(transcript: &Path) -> Option<String> {
         }
     }
     None
-}
-
-/// The round-review read for finalize: the caller-pinned journal only.
-/// `events_path` would migrate the checkout journal on read and re-home
-/// the session's rows mid-finalize; a finalize backstop scans for an
-/// unposted round without mutating path state as a side effect.
-fn round_review_backstop(cwd: &Path, journal: &Path) -> crate::publish_review::RoundAnswer {
-    let payload = serde_json::json!({ "cwd": cwd.to_string_lossy() });
-    crate::publish_review::publish_round(
-        &payload,
-        &crate::publish_review::GhReal,
-        &[journal.to_path_buf()],
-    )
 }
 
 // ── unit tests (process-free) ────────────────────────────────────────────────

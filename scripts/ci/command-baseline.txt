@@ -315,3 +315,4 @@ update
 version
 whoami cost
 whoami ledger
+config setup

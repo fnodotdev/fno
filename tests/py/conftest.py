@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from _bins import find_dev_binary, resolve_binary
+from _bins import find_dev_binary, front_dev_binary, resolve_binary
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -225,7 +225,7 @@ def _door_binary_from_this_checkout(monkeypatch):
             monkeypatch.setenv("FNO_AGENT_BIN", str(found))
     pinned_worker = (os.environ.get("FNO_AGENT_WORKER") or "").strip()
     if not (pinned_worker and Path(pinned_worker).is_file()):
-        worker = find_dev_binary("fno-agent-worker")
+        worker = front_dev_binary()
         if worker is not None:
             monkeypatch.setenv("FNO_AGENT_WORKER", str(worker))
 

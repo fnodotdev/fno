@@ -660,7 +660,7 @@ pub fn run(cfg: KeeperConfig) -> Result<(), String> {
                     child_pid.signal(libc::SIGKILL);
                 }
                 eprintln!(
-                "fno-agent-worker: test_keeper_reaped child_pid={child_pid} owner_pid={owner_pid} owner_birth={owner_birth}"
+                "worker: test_keeper_reaped child_pid={child_pid} owner_pid={owner_pid} owner_birth={owner_birth}"
             );
             },
         );
@@ -799,7 +799,7 @@ pub fn run(cfg: KeeperConfig) -> Result<(), String> {
                 let finish = |reason: &str| {
                     let _ = writeln!(
                         std::io::stderr(),
-                        "fno-agent-worker: keeper_orphaned sock={} reason={reason} child_pid={child_pid}",
+                        "worker: keeper_orphaned sock={} reason={reason} child_pid={child_pid}",
                         sock.display()
                     );
                     if child_pid == 0 {
@@ -925,7 +925,7 @@ fn serve_client(
             match decode(&buf) {
                 Decode::NeedMore => break,
                 Decode::Violation(reason) => {
-                    eprintln!("fno-agent-worker: keeper client: {reason}; dropping it");
+                    eprintln!("worker: keeper client: {reason}; dropping it");
                     return;
                 }
                 Decode::Frame(frame, used) => {

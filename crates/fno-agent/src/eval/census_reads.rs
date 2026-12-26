@@ -56,16 +56,16 @@ fn run_distress_verdicts(args: &[String]) -> i32 {
     let raw = match args {
         [flag, value] if flag == "--sessions" => value,
         _ => {
-            eprintln!("usage: fno agent distress-verdicts --sessions JSON");
+            eprintln!("usage: fno agent loop distress verdicts --sessions JSON");
             return 2;
         }
     };
     let Ok(parsed) = serde_json::from_str::<Value>(raw) else {
-        eprintln!("fno agent distress-verdicts: --sessions must be JSON");
+        eprintln!("fno agent loop distress verdicts: --sessions must be JSON");
         return 2;
     };
     let Some(ids) = parsed.as_array() else {
-        eprintln!("fno agent distress-verdicts: --sessions must be a JSON array");
+        eprintln!("fno agent loop distress verdicts: --sessions must be a JSON array");
         return 2;
     };
     let sessions: Vec<String> = ids
@@ -96,7 +96,7 @@ fn run_gate_status() -> i32 {
 /// tree holds more than one distinct session.
 fn run_codex_session_for_pid(args: &[String]) -> i32 {
     let Some(pid) = args.first().and_then(|p| p.parse::<u32>().ok()) else {
-        eprintln!("usage: fno agent codex-session-for-pid PID");
+        eprintln!("usage: fno agent internal session codex-for-pid PID");
         return 2;
     };
     match crate::pane_spawn::codex::rollout_session_id_for_tree(pid) {
@@ -184,7 +184,7 @@ fn run_spawn_guard(args: &[String]) -> i32 {
     let parsed = match parse_guard_args(args) {
         Ok(parsed) => parsed,
         Err(message) => {
-            eprintln!("fno agent spawn-guard: {message}");
+            eprintln!("fno agent admit guard: {message}");
             return 2;
         }
     };

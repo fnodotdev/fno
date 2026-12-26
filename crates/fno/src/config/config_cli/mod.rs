@@ -35,10 +35,11 @@ pub enum Door {
     History(Vec<OsString>),
     BuildDir(Vec<OsString>),
     Budget(Vec<OsString>),
-    StatusSinks(Vec<OsString>),
+    /// The `config remote` group: enable, status, pair, devices, revoke,
+    /// sinks.
+    Remote(Vec<OsString>),
     ActiveBacklog(Vec<OsString>),
     PluginInstall(Vec<OsString>),
-    PluginGroup(Vec<OsString>),
     Doctor(Vec<OsString>),
     Set(Vec<OsString>),
     /// `unset` and its `rm` alias; the command names the usage line.
@@ -52,10 +53,9 @@ pub fn run(door: Door) -> i32 {
         Door::History(rest) => history::run(&rest),
         Door::BuildDir(rest) => leaves::run_build_dir(&rest),
         Door::Budget(rest) => leaves::run_budget(&rest),
-        Door::StatusSinks(rest) => leaves::run_status_sinks(&rest),
+        Door::Remote(rest) => crate::remote::run(&rest),
         Door::ActiveBacklog(rest) => leaves::run_active_backlog(&rest),
         Door::PluginInstall(rest) => plugin_install::run(&rest),
-        Door::PluginGroup(rest) => plugin_install::run_group(&rest),
         Door::Doctor(rest) => crate::config_doctor::run(&rest),
         Door::Set(rest) => write::set::run(&rest),
         Door::Unset(command, rest) => write::unset::run(command, &rest),
@@ -76,7 +76,7 @@ pub fn classify(args: &[OsString]) -> Option<Door> {
             // `config_defaults::classify`; reaching here means the argv is
             // the plain read, whatever flags ride along.
             let _ = rest;
-            Some(Door::Get(args[2..].to_vec()))
+            Some(Door::Get(args.get(2..).unwrap_or_default().to_vec()))
         }
         ["config", "history", rest @ ..] => Some(Door::History(
             rest.iter().map(|w| OsString::from(*w)).collect(),
@@ -87,20 +87,25 @@ pub fn classify(args: &[OsString]) -> Option<Door> {
         ["config", "assert-subagent-budget", rest @ ..] => Some(Door::Budget(
             rest.iter().map(|w| OsString::from(*w)).collect(),
         )),
-        ["config", "status-sinks", rest @ ..] => Some(Door::StatusSinks(
+        ["config", "remote", rest @ ..] => Some(Door::Remote(
             rest.iter().map(|w| OsString::from(*w)).collect(),
         )),
-        ["config", "active-backlog", ..] => Some(Door::ActiveBacklog(
+        ["backlog", "active", ..] => Some(Door::ActiveBacklog(
             args.get(2..).unwrap_or_default().to_vec(),
         )),
-        ["config", "plugin", "install", ..] => Some(Door::PluginInstall(args[3..].to_vec())),
-        ["config", "plugin", rest @ ..] => Some(Door::PluginGroup(
-            rest.iter().map(|w| OsString::from(*w)).collect(),
+        ["config", "plugin", "install", ..]
+            if plugin_install::is_dev_install(args.get(3..).unwrap_or_default()) =>
+        {
+            Some(Door::PluginInstall(
+                args.get(3..).unwrap_or_default().to_vec(),
+            ))
+        }
+        ["config", "doctor", ..] => Some(Door::Doctor(args.get(2..).unwrap_or_default().to_vec())),
+        ["config", "set", ..] => Some(Door::Set(args.get(2..).unwrap_or_default().to_vec())),
+        ["config", "unset", ..] => Some(Door::Unset(
+            "unset",
+            args.get(2..).unwrap_or_default().to_vec(),
         )),
-        ["config", "doctor", ..] => Some(Door::Doctor(args[2..].to_vec())),
-        ["config", "set", ..] => Some(Door::Set(args[2..].to_vec())),
-        ["config", "unset", ..] => Some(Door::Unset("unset", args[2..].to_vec())),
-        ["config", "rm", ..] => Some(Door::Unset("rm", args[2..].to_vec())),
         _ => None,
     }
 }
@@ -118,9 +123,8 @@ pub fn repo_root() -> PathBuf {
         }
     }
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    if let Ok(out) = std::process::Command::new("git")
+    if let Ok(out) = fno_proto::git::git_in(&cwd)
         .args(["rev-parse", "--show-toplevel"])
-        .current_dir(&cwd)
         .output_bounded(LOCAL_SECS)
     {
         if out.status.success() {
@@ -136,9 +140,8 @@ pub fn repo_root() -> PathBuf {
 /// `fno.paths.resolve_canonical_repo_root`: the main working tree from
 /// `git worktree list`, for project-level config lookup only.
 pub fn canonical_repo_root(worktree: &Path) -> PathBuf {
-    let out = std::process::Command::new("git")
+    let out = fno_proto::git::git_in(worktree)
         .args(["worktree", "list", "--porcelain"])
-        .current_dir(worktree)
         .output_bounded(LOCAL_SECS);
     if let Ok(out) = out {
         if out.status.success() {
@@ -789,11 +792,11 @@ mod tests {
             Some(Door::BuildDir(_))
         ));
         assert!(matches!(
-            classify(&os(&["config", "status-sinks", "--json"])),
-            Some(Door::StatusSinks(_))
+            classify(&os(&["config", "remote", "sinks", "--json"])),
+            Some(Door::Remote(rest)) if rest == os(&["sinks", "--json"])
         ));
         assert!(matches!(
-            classify(&os(&["config", "active-backlog", "-h"])),
+            classify(&os(&["backlog", "active", "-h"])),
             Some(Door::ActiveBacklog(_))
         ));
         assert!(matches!(
@@ -818,10 +821,7 @@ mod tests {
             classify(&os(&["config", "set", "a.b", "1"])),
             Some(Door::Set(_))
         ));
-        assert!(matches!(
-            classify(&os(&["config", "rm", "a.b"])),
-            Some(Door::Unset("rm", _))
-        ));
+        assert!(classify(&os(&["config", "rm", "a.b"])).is_none());
         // The bare group and unknown leaves forward.
         assert_eq!(classify(&os(&["config"])), None);
         assert_eq!(classify(&os(&["config", "no-such-leaf"])), None);

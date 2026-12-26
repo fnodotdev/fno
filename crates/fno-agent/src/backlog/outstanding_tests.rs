@@ -82,6 +82,7 @@ fn the_json_contract_keeps_every_key_in_order_and_names_each_root() {
         verdicts_error: None,
         escalations: Vec::new(),
         queued: Vec::new(),
+        blockers_with_no_lead: 0,
     };
     let expected = concat!(
         r#"{"roots":{"carveouts":{"scope":"project","root":"/r"},"questions":{"scope":"machine","store":"/q"},"#,
@@ -103,6 +104,14 @@ fn a_missing_store_reads_empty_and_an_unreadable_one_is_a_failed_read() {
     let o = collect(&src, Ok(Vec::new())).unwrap();
     assert!(o.empty(), "no ledger, no index, no lane reads as nothing");
     assert_eq!(render(&o, &ctx()), "");
+
+    // Blockers that wait for a lead reach the user as one count and no row.
+    let led = Outstanding {
+        blockers_with_no_lead: 2,
+        ..Default::default()
+    };
+    let text = render(&led, &ctx());
+    assert!(text.contains("2 worker blockers waiting"), "{text}");
 
     std::fs::create_dir_all(&src.questions).unwrap();
     let err = collect(&src, Ok(Vec::new())).unwrap_err();
@@ -298,4 +307,45 @@ fn the_session_env_tier_answers_the_current_claude_marker_first() {
             Some("22222222-old".to_string())
         );
     }
+}
+
+#[test]
+fn project_roots_hold_every_folder_a_row_names_and_fall_back_to_this_root() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = |name: &str| {
+        let path = tmp.path().join(name);
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    };
+    let src = Sources {
+        graph: dir("db").join("graph.db"),
+        ..sources(tmp.path())
+    };
+    let own = crate::paths::resolve_loose(&src.root);
+    let (shared, origin, raw) = (dir("shared"), dir("origin"), dir("raw"));
+    let node = |id: &str, cwd: &Path, source_cwd: Option<&Path>| {
+        serde_json::json!({"id": id, "slug": id, "title": id, "type": "feature",
+            "status": "idea", "priority": "p2", "cwd": cwd, "source_cwd": source_cwd})
+    };
+    crate::graph_store::seed_rows(
+        &src.graph,
+        &[
+            node("x-0001", &shared, None),
+            node("x-0002", &shared, Some(&origin)),
+            node("x-0003", &tmp.path().join("gone"), None),
+            // No slug, title or type: the store carries it as a raw row.
+            serde_json::json!({"id": "x-0004", "cwd": raw}),
+        ],
+    )
+    .unwrap();
+    let expected: BTreeSet<PathBuf> = [own.clone(), shared, origin, raw].into();
+    let roots: BTreeSet<PathBuf> = capture_project_roots(&src).into_iter().collect();
+    assert_eq!(roots, expected);
+
+    let broken = Sources {
+        graph: tmp.path().join("broken/db/graph.db"),
+        ..sources(tmp.path())
+    };
+    write(&broken.graph, "not a database, and long enough to say so");
+    assert_eq!(capture_project_roots(&broken), vec![own]);
 }

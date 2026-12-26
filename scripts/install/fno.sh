@@ -9,7 +9,7 @@
 # installs the release binaries; no Python and no uv are involved:
 #
 #   1. pick this machine's release tarball (fno-agent-<platform>.tar.gz, the
-#      four binaries: fno, fno-agent, fno-agent-daemon, fno-agent-worker),
+#      pair: fno, fno-agent),
 #   2. fetch it and its .sha256 from the GitHub release, and verify the sum
 #      (a mismatch names both digests and touches nothing),
 #   3. unpack it to a staging dir and run the staged `fno update --adopt`:
@@ -59,6 +59,15 @@ say()  { printf 'fno: %s\n' "$*" >&2; }
 die()  { printf 'fno: %s\n' "$*" >&2; exit "${2:-1}"; }
 
 have() { command -v "$1" >/dev/null 2>&1; }
+
+# fno does nothing without one of these on PATH already or installed next.
+# The full wired set (crates/fno/src/setup/setup_autowire.rs HARNESS_LIST):
+# claude, gemini, codex, opencode, pi, omp, agy, footnote. The notice below
+# still only suggests the three most people reach for first.
+have_agent_cli() {
+	have claude || have gemini || have codex || have opencode \
+		|| have pi || have omp || have agy || have footnote
+}
 
 # fetch_to <url> <file>: download over HTTPS, preferring curl, else wget.
 # A github.com release download sends a bearer token when GH_TOKEN or
@@ -243,12 +252,43 @@ install_tarball() {
 # over the old one, then the channel marker reads binary.
 place_binaries() {
 	mkdir -p "$FNO_BIN" "$FNO_LINK_DIR" || return 1
-	for _b in fno fno-agent fno-agent-daemon fno-agent-worker; do
+	for _b in fno fno-agent; do
 		[ -x "$1/$_b" ] || { say "the tarball carries no $_b."; return 1; }
 		cp "$1/$_b" "$FNO_BIN/.$_b.new" && chmod 755 "$FNO_BIN/.$_b.new" && mv -f "$FNO_BIN/.$_b.new" "$FNO_BIN/$_b" || return 1
 		ln -sf "$FNO_BIN/$_b" "$FNO_LINK_DIR/.$_b.new" && mv -f "$FNO_LINK_DIR/.$_b.new" "$FNO_LINK_DIR/$_b" || return 1
 	done
 	printf 'binary\n' >"$FNO_STATE/install/channel"
+}
+
+# latest_version: the newest stable release's version, or nothing when it
+# cannot be read. FNO_LATEST_VERSION overrides the lookup (offline machines,
+# the smoke test). The release redirect costs no API quota.
+latest_version() {
+	if [ -n "${FNO_LATEST_VERSION:-}" ]; then
+		printf '%s\n' "$FNO_LATEST_VERSION"
+		return 0
+	fi
+	if have curl; then
+		_final=$(curl -fsSL --max-time 30 -o /dev/null -w '%{url_effective}' "https://github.com/$FNO_RELEASE_REPO/releases/latest" 2>/dev/null) || return 0
+		case "$_final" in
+			*/releases/tag/*) _t=${_final##*/} ;;
+			*) return 0 ;;
+		esac
+		_t=${_t#v}
+		case "$_t" in
+			[0-9]*) printf '%s\n' "$_t" ;;
+		esac
+	fi
+}
+
+# installed_version: the version the installed front door reports.
+installed_version() {
+	"$FNO_BIN/fno" version --json 2>/dev/null | sed -n -E 's/.*"package"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' | head -n 1
+}
+
+# version_older <a> <b>: true when a is strictly older than b.
+version_older() {
+	[ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n 1)" = "$1" ]
 }
 
 # Prove the installed binaries answer before declaring success.
@@ -305,9 +345,20 @@ wizard_pending() {
 }
 
 # The one run-once setup (config + wiring), best effort. The install stays
-# quick for a person: setup waits for their first `fno`.
+# quick for a person: setup waits for their first `fno`. This is also the
+# installer's one and only "next:" line - report_success names what got
+# installed, this names what to do about it, so the two are never printed
+# twice or at odds. The no-agent-CLI notice below is informational, not a
+# stop: fno still has config and gh/jq/git checks to run with or without
+# one, so it never skips the rest of this function.
 run_setup_once() {
-	[ -n "${FNO_NO_WIRE:-}" ] && return 0
+	if ! have_agent_cli; then
+		say "fno needs an agent CLI to do anything: install Claude Code (https://claude.com/download), Codex (https://developers.openai.com/codex/cli) or opencode (https://opencode.ai)."
+	fi
+	if [ -n "${FNO_NO_WIRE:-}" ]; then
+		say "next: run 'fno --help' to get started."
+		return 0
+	fi
 	_yes=""
 	[ -n "${FNO_YES:-}" ] && _yes="--yes"
 	if wizard_pending; then
@@ -316,6 +367,9 @@ run_setup_once() {
 	fi
 	if _out=$("$FNO_BIN/fno" config setup run --once $_yes --json 2>&1); then
 		printf '%s\n' "$_out"
+		say "next: run 'fno --help' to get started."
+	else
+		say "next: run 'fno config setup run --once --yes' by hand, then 'fno --help'."
 	fi
 }
 
@@ -335,14 +389,21 @@ shell_profile() {
 }
 
 # --- success report --------------------------------------------------------
+# Reports what got installed and wired. The one "next:" line that follows
+# it is run_setup_once's job, never this function's - two functions both
+# naming "the next step" is how the old script ended up printing two (or
+# three) competing lines back to back.
 report_success() {
 	[ -n "${FNO_VERIFIED_VERSION:-}" ] || FNO_VERIFIED_VERSION="(version unreadable)"
-	say "installed fno $FNO_VERIFIED_VERSION into $FNO_BIN."
+	if [ -n "${FNO_KEPT_INSTALL:-}" ]; then
+		say "kept fno $FNO_VERIFIED_VERSION in $FNO_BIN; nothing was installed."
+	else
+		say "installed fno $FNO_VERIFIED_VERSION into $FNO_BIN."
+	fi
 	shim_sweep || :
 	case ":${PATH:-}:" in
 		*":$FNO_LINK_DIR:"*)
 			wire_harnesses
-			say "done. run 'fno --help' for the CLI."
 			return 0
 			;;
 	esac
@@ -351,7 +412,6 @@ report_success() {
 		say "add it for this and future shells, e.g.:"
 		say "    export PATH=\"$FNO_LINK_DIR:\$PATH\""
 		wire_harnesses
-		say "done. run 'fno --help' once $FNO_LINK_DIR is on PATH."
 		return 0
 	fi
 	_profile=$(shell_profile)
@@ -366,7 +426,6 @@ report_success() {
 	say "restart your shell, or run this to use fno now:"
 	say "    export PATH=\"$FNO_LINK_DIR:\$PATH\""
 	wire_harnesses
-	say "done. run 'fno --help' to get started."
 }
 
 # --- main ------------------------------------------------------------------
@@ -400,16 +459,34 @@ main() {
 
 	detect_channel
 
-	# Idempotency: a working binary install and no explicit pin is a no-op
-	# success, never a redundant download. `fno update` updates it.
+	# Idempotency: a working binary install at the latest stable release, and
+	# no explicit pin, is a no-op success with no download. An older stable
+	# install falls through and upgrades. An unreadable latest keeps the
+	# install and says so. Nightly and rc channels never compare to stable.
 	if [ -z "${FNO_INSTALL_TARBALL:-}" ] && [ "${FNO_VERSION+x}" != x ] \
 		&& [ "$(cat "$FNO_STATE/install/channel" 2>/dev/null)" = binary ] \
 		&& [ -x "$FNO_BIN/fno" ] && "$FNO_BIN/fno" version --json >/dev/null 2>&1; then
-		say "fno is already installed at $FNO_BIN - nothing to do (fno update updates it)."
-		verify_install
-		report_success
-		run_setup_once
-		return 0
+		_have=$(installed_version)
+		_have=${_have:-unknown}
+		_latest=""
+		case "$FNO_CHANNEL" in
+			nightly | rc) ;;
+			*) _latest=$(latest_version) ;;
+		esac
+		if [ -n "$_latest" ] && [ "$_have" != unknown ] && version_older "$_have" "$_latest"; then
+			say "fno $_have is installed; the latest is $_latest. Upgrading."
+		else
+			if [ -n "$_latest" ]; then
+				say "fno $_have is already installed at $FNO_BIN; the latest is $_latest. Nothing to do (fno update updates it)."
+			else
+				say "fno $_have is already installed at $FNO_BIN; the latest release could not be read. Nothing to do (fno update updates it)."
+			fi
+			FNO_KEPT_INSTALL=1
+			verify_install
+			report_success
+			run_setup_once
+			return 0
+		fi
 	fi
 
 	if [ -n "${FNO_INSTALL_TARBALL:-}" ]; then

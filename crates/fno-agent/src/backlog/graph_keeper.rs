@@ -729,7 +729,7 @@ pub fn run(cfg: KeeperConfig) -> Result<(), String> {
             "fno-store-test-owner",
             move || {
                 eprintln!(
-                "fno-agent-worker: test_keeper_reaped graph_keeper owner_pid={owner_pid} owner_birth={owner_birth}"
+                "store keeper: test_keeper_reaped graph_keeper owner_pid={owner_pid} owner_birth={owner_birth}"
             );
                 shutdown.store(1, Ordering::SeqCst);
             },
@@ -1399,8 +1399,8 @@ fn handle_write_status(state: &StoreState, params: &Value) -> Result<Value, Stor
 }
 
 /// The board mode's reply over `entries`: shared by the `ready` op and the
-/// `rows` op's `board_claimed` option, so one load serves both answers.
-fn board_reply(
+/// board rows read, so one load serves both answers.
+pub(crate) fn board_reply(
     entries: &[Value],
     claimed: &std::collections::BTreeSet<String>,
     now_ms: i64,
@@ -1555,7 +1555,7 @@ fn overlay_work_claim_statuses(entries: &mut [Value]) {
         return;
     };
     for entry in entries.iter_mut() {
-        let Some(id) = entry.get("id").and_then(Value::as_str) else {
+        let Some(id) = RowFacts::id_of(entry) else {
             continue;
         };
         let Some(claim) = claims.get(id) else {
@@ -1610,6 +1610,7 @@ fn row_query(params: &Value) -> Result<crate::backlog::RowQuery, StoreError> {
             .and_then(Value::as_bool)
             .unwrap_or(true),
         with_blockers: true,
+        raw: false,
     })
 }
 
@@ -1638,9 +1639,7 @@ fn query_entries(
 fn project_fields(rows: &mut [Value], fields: Option<&[String]>) {
     if let Some(fields) = fields {
         for row in rows {
-            if let Some(object) = row.as_object_mut() {
-                object.retain(|key, _| fields.contains(key));
-            }
+            super::keep_fields(row, fields);
         }
     }
 }
@@ -2241,6 +2240,7 @@ fn apply_op_impl(entries: &mut Vec<Value>, name: &str, p: &Value) -> Result<Valu
                 ended_at,
                 observed,
                 merge_grant,
+                None,
             )?;
             let (found, added) = session_append(entries, node_id, row)?;
             Ok(json!({"found": found, "added": added}))
@@ -2432,6 +2432,7 @@ pub(crate) fn session_row(
     ended_at: Option<&str>,
     observed: Option<Value>,
     merge_grant: Option<&Value>,
+    extras: Option<&Value>,
 ) -> Result<Value, StoreError> {
     const SESSION_PHASES: &[&str] = &["think", "blueprint", "execute", "review", "ship"];
     const STR_MAX: usize = 200;
@@ -2553,6 +2554,51 @@ pub(crate) fn session_row(
             Some(Value::Object(grant))
         }
     };
+    // Free-form facts a writer pins beside the known columns (the blueprint
+    // close stamps lane, holder_kind and plan_sha256). Shape-validated like
+    // merge_grant, but the key set stays open: the column is the room for
+    // future facts, so a new writer must not need a keeper change first.
+    let extras = match extras {
+        None => None,
+        Some(x) => {
+            const EXTRAS_MAX_KEYS: usize = 16;
+            let obj = x.as_object().ok_or_else(|| {
+                StoreError::Invalid("extras must be a mapping when provided".into())
+            })?;
+            if obj.len() > EXTRAS_MAX_KEYS {
+                return Err(StoreError::Invalid(format!(
+                    "extras exceeds {EXTRAS_MAX_KEYS} keys"
+                )));
+            }
+            let mut cleaned = Map::new();
+            for (k, v) in obj {
+                if k.is_empty() || k.len() > 64 {
+                    return Err(StoreError::Invalid(format!(
+                        "extras key must be 1..=64 chars, got {k:?}"
+                    )));
+                }
+                match v {
+                    Value::String(s) => {
+                        if s.len() > STR_MAX {
+                            return Err(StoreError::Invalid(format!(
+                                "extras.{k} exceeds {STR_MAX} chars"
+                            )));
+                        }
+                        cleaned.insert(k.clone(), Value::String(s.clone()));
+                    }
+                    Value::Null => {
+                        cleaned.insert(k.clone(), Value::Null);
+                    }
+                    _ => {
+                        return Err(StoreError::Invalid(format!(
+                            "extras.{k} must be a string or null"
+                        )));
+                    }
+                }
+            }
+            Some(Value::Object(cleaned))
+        }
+    };
     let mut row = Map::new();
     row.insert("phase".into(), Value::String(phase.to_string()));
     row.insert("harness".into(), Value::String(harness.to_string()));
@@ -2572,12 +2618,15 @@ pub(crate) fn session_row(
     if let Some(g) = grant {
         row.insert("merge_grant".into(), g);
     }
+    if let Some(x) = extras {
+        row.insert("extras".into(), x);
+    }
     Ok(Value::Object(row))
 }
 
 /// The append half of store.append_session_record: idempotent on
 /// (session_id, phase); a duplicate fills only timestamps it left open, and
-/// observed_model is the one field the LATEST stamp owns. The harness is not
+/// observed_model and extras are the fields the LATEST stamp owns. The harness is not
 /// part of the key: one session on one phase is one row, whatever harness
 /// spelling a writer carried (the shape check above already refuses a
 /// provably wrong one).
@@ -2621,9 +2670,10 @@ pub(crate) fn session_append(
 
 /// The fill-if-absent write one matched row takes from a re-stamp: the four
 /// keys fill only when absent (merge_grant is among them so a re-stamp cannot
-/// rewrite a recorded refusal into a grant in place), and observed_model
-/// merges. Shared by `session_append` and `session_fill_open` so the two
-/// cannot drift.
+/// rewrite a recorded refusal into a grant in place), observed_model merges,
+/// and extras is stamp-owned: a fresh map replaces the prior one outright so
+/// a re-blueprint refreshes the plan hash instead of leaving a stale one.
+/// Shared by `session_append` and `session_fill_open` so the two cannot drift.
 fn fill_prior_row(prior: &mut Value, row: &Value) {
     for key in ["ended_at", "started_at", "effort", "merge_grant"] {
         if let Some(v) = row.get(key) {
@@ -2641,6 +2691,14 @@ fn fill_prior_row(prior: &mut Value, row: &Value) {
             .as_object_mut()
             .unwrap()
             .insert("observed_model".to_string(), merged);
+    }
+    if let Some(v) = row.get("extras") {
+        if !v.is_null() {
+            prior
+                .as_object_mut()
+                .unwrap()
+                .insert("extras".to_string(), v.clone());
+        }
     }
 }
 
@@ -3139,6 +3197,13 @@ fn handle_api(state: &StoreState, params: &Value) -> Result<Value, StoreError> {
     let store = crate::backlog::api::Store::new(&state.graph);
     if matches!(op, "node" | "nodes" | "rows") {
         let _gate = state.gate.read().unwrap_or_else(|e| e.into_inner());
+        if let Some(read) = crate::backlog::board_rows::BoardRows::of(params) {
+            let mut text = Vec::new();
+            return read
+                .write_result(&state.graph, crate::claims::now_ms(), &mut text)
+                .and_then(|_| Ok(serde_json::from_slice(&text)?))
+                .map_err(|error| sqlite_unreadable(state, error.to_string()));
+        }
         let mut query = row_query(params)?;
         if op == "node" {
             query.filter.id_in = Some(vec![param_str(params, "id")?.into()]);
@@ -3279,20 +3344,10 @@ fn api_read_op(
         "rows" => {
             let mut served = rows.to_vec();
             crate::node_reading::attach_reading(&mut served);
-            let mut reply = json!({
+            Ok(json!({
                 "rows": project(served),
                 "version": api::version(store)?,
-            });
-            // `board_claimed` opts in to the board facts over these same
-            // rows, so a reader that wants both loads the graph once.
-            if let Value::Array(ids) = &params["board_claimed"] {
-                let claimed = ids.iter().filter_map(Value::as_str).map(str::to_string);
-                let board = board_reply(rows, &claimed.collect(), crate::claims::now_ms());
-                if let Some(obj) = reply.as_object_mut() {
-                    obj.insert("board".into(), board);
-                }
-            }
-            Ok(reply)
+            }))
         }
         _ => unreachable!("handle_api routes node/nodes/rows here"),
     }

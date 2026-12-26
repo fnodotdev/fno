@@ -1,7 +1,7 @@
 # SAMPLE routing inventory. NO CODE PATH READS THIS FILE.
 # It documents the shape of the [routing] block in your config.toml.
 # Copy rows you want into ~/.fno/config.toml (or .fno/config.toml) and edit them.
-# `fno config route init` appends this whole sample, commented out, to your global config.
+# `fno config accounts route init` appends this whole sample, commented out, to your global config.
 #
 # Nothing is authoritative until YOU declare it: a fresh install with no [routing]
 # block routes nothing from the grid and records `grid=no-inventory-declared`.

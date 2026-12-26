@@ -1,4 +1,4 @@
-//! `fno agent mail unread`, answered in process: the cursor-bounded unread
+//! `fno mail unread`, answered in process: the cursor-bounded unread
 //! listing over the bus log. The listing rules are `bus_read`, the copy of the
 //! module fno-agent's own leaf and drain share, so the two cannot disagree.
 //! `--mine` reads the session transcript and the You-thread store, which only
@@ -116,6 +116,6 @@ fn list(name: &str, json_out: bool) -> i32 {
         );
     }
     println!();
-    println!("to answer one: fno agent mail reply --to <id> --body \"...\"");
+    println!("to answer one: fno mail reply --to <id> --body \"...\"");
     0
 }

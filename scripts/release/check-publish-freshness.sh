@@ -16,7 +16,7 @@ cd "$(git rev-parse --show-toplevel)"
 
 UA="fno-release (https://crates.io)"
 SELF_VERSIONED="fno-mail fno-proto fno-agent"
-DEPENDENCIES_OF_FNO="fno-mail fno-proto"
+DEPENDENCIES_OF_FNO="fno-mail fno-proto fno-agent"
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT

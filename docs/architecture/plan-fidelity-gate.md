@@ -14,7 +14,7 @@ The gate era is over. `fno do target init` on a plan-less code node now states i
 
 ### The enumerated_scope predicate
 
-`enumerated_scope` lives in `cli/src/fno/target/denominator.py`. It is a narrow, high-precision predicate over a node's title and details. It fires on an ordinal run like `(1)…(2)` or a numbered list. It fires on a cardinal 2-10 governing a plural noun within three tokens. It fires on `both X and Y`. `derive_deliverables` in the same module turns the same reads into the count init stamps.
+`enumerated_scope` lives in `crates/fno-agent/src/gate/target_denominator.rs`. It is a narrow, high-precision predicate over a node's title and details. It fires on an ordinal run like `(1)…(2)` or a numbered list. It fires on a cardinal 2-10 governing a plural noun within three tokens. It fires on `both X and Y`. `derive_deliverables` in the same module turns the same reads into the count init stamps.
 
 It gates nothing on its own. It feeds the `target_denominator` event's `enumerated` flag and the derivation.
 
@@ -51,9 +51,13 @@ Every read fails closed. An unreadable body, a missing script, or a timeout refu
 
 The specimen is PR 1599. Its plan said one PR and no new nodes. It shipped five tracked exclusions under `## Explicitly not in this PR`, a heading the script did not match until this change.
 
+### The shortfall leg's live reading on 2026-12-14
+
+The gate's planned leg joins ledger rows that read as planned to their deliveries. `is_planned_row` (`crates/fno-agent/src/eval/scoreboard/views.rs`) keys on a run type of think or plan, or a phases_completed list holding only those phases. The run-row store is `db/events.db` in the state root. A live read on 2026-12-14 folded 2,802 ledger rows and found zero planned among them. All 3,951 stored run rows carry the type execution, and every phases list mixes build phases in. The leg joined nothing, so it refused nothing in practice. Every refusal so far came from the delivery side, which reads each shipped PR against its plan. The blueprint-close stamp (2026-12) arms a re-key: it pins lane, holder kind and plan hash on the session row at close. Retiring the leg or re-keying it to that stamp is a gate semantic ruling, filed through the ask door. This doc records the reading and makes no change.
+
 ## Carveout severity, stamped by provenance
 
-`fno backlog carveout add` gained a `severity` field, one of `critical`, `high`, `medium`, or `low`. It is plumbed to `RawItem.severity`. The existing `severity_to_priority` in `retro/classify.py` maps it to `p0..p3`. The routing already existed. Only the field was missing.
+`fno backlog carveout add` gained a `severity` field, one of `critical`, `high`, `medium`, or `low`. It is plumbed to `RawItem.severity`. The existing `severity_to_priority` in `crates/fno-agent/src/eval/retro/classify.rs` maps it to `p0..p3`. The routing already existed. Only the field was missing.
 
 A carveout created to satisfy the fidelity gate is, by construction, a planned deliverable that went unbuilt. The gate stamps that severity from provenance. The filer cannot pick it and cannot downgrade it. `--severity` stays available for hand-filed carveouts. It defaults to today's `p3` behavior.
 

@@ -17,9 +17,7 @@
 
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::Value;
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// The share of the budget at which the simplicity rule prints.
 const WARN_PCT: u64 = 70;
@@ -30,11 +28,9 @@ pub fn run(_args: &[String]) -> i32 {
     if let Some(line) = budget_line(&payload) {
         let context = serde_json::to_string(&line).unwrap_or_default();
         if !context.is_empty() {
-            let mut stdout = std::io::stdout().lock();
-            let _ = writeln!(
-                stdout,
+            super::emit_line(&format!(
                 "{{\"hookSpecificOutput\":{{\"hookEventName\":\"PostToolUse\",\"additionalContext\":{context}}}}}"
-            );
+            ));
         }
     }
     0
@@ -223,9 +219,8 @@ fn branch_numstat(cwd: &Path) -> Option<(u64, u64)> {
 }
 
 pub(super) fn git_out(cwd: &Path, args: &[&str]) -> String {
-    Command::new("git")
+    fno_proto::git::git_in(cwd)
         .args(args)
-        .current_dir(cwd)
         .output_bounded(LOCAL_SECS)
         .map(|o| {
             if o.status.success() {

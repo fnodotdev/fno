@@ -117,6 +117,12 @@ pub(crate) fn emit_human(rep: &Value, src: Option<&Path>, err: bool, cargo_prese
     emit_binary_rev(&view, err);
     emit_components(&view, err);
     emit_daemon_drift(&view, err);
+    if let Some(path) = &view.index_lock {
+        emit(err, &format!("Git index lock: {path}; writes may be blocked. The daemon removes empty locks after 10 minutes only when lsof confirms no holder; otherwise inspect the owning process."));
+    }
+    if let Some(line) = &view.unfinished_restart {
+        emit(err, &format!("fno doctor: {line}"));
+    }
     emit_mux_front_door(&view, err);
     emit_gh_proxy(&view, err);
     emit_stale_servers(&view, err);
@@ -124,6 +130,9 @@ pub(crate) fn emit_human(rep: &Value, src: Option<&Path>, err: bool, cargo_prese
     emit_orphans(&view, err);
     emit_pr_watch(&view, err);
     emit_control_plane_arms(&view, err);
+    for line in background_band_lines(view.background_band.as_ref()) {
+        emit(err, &line);
+    }
     emit_web_bridge(rep, err);
     emit_observer_unavailable(&view, err);
     emit_fd_limit(&view, err);
@@ -139,6 +148,7 @@ pub(crate) fn emit_human(rep: &Value, src: Option<&Path>, err: bool, cargo_prese
     emit_optout_residue(&view, err);
     emit_plugin_cache(&view, err);
     emit_codex_dual(&view, err);
+    emit_codex_refused_hooks(&view, err);
     emit_pre_push(&view, err);
     emit_plugin_hooks(&view, err);
     emit_codex_foreign(&view, err);
@@ -207,13 +217,13 @@ fn emit_status_stale(view: &de::DoctorReport, src: Option<&Path>, err: bool) {
         }
         emit(
             err,
-            &format!("{msg} Run `fno doctor update` (or `fno doctor --fix`)."),
+            &format!("{msg} Run `fno update` (or `fno doctor --fix`)."),
         );
         return;
     }
     if marker_stale {
         emit(err, &format!(
-            "fno doctor: installed fno is behind {src_label} (installed rev {} != source {}). Run `fno doctor update` (or `fno doctor --fix`).",
+            "fno doctor: installed fno is behind {src_label} (installed rev {} != source {}). Run `fno update` (or `fno doctor --fix`).",
             view.installed_rev.as_deref().unwrap_or("None"),
             view.source_rev.as_deref().unwrap_or("None")
         ));
@@ -223,12 +233,12 @@ fn emit_status_stale(view: &de::DoctorReport, src: Option<&Path>, err: bool) {
     let rs = view.rust_source_rev.as_deref();
     if let (Some(ri), Some(rs)) = (ri, rs) {
         emit(err, &format!(
-            "fno doctor: rust bins STALE (installed {} != source {}). Run fno doctor update (or fno doctor --fix).",
+            "fno doctor: rust bins STALE (installed {} != source {}). Run fno update (or fno doctor --fix).",
             short12(ri), short12(rs)
         ));
         return;
     }
-    emit(err, "fno doctor: rust bins STALE (a deployed component does not match the source build). Run fno doctor update (or fno doctor --fix); the component lines below name which one.");
+    emit(err, "fno doctor: rust bins STALE (a deployed component does not match the source build). Run fno update (or fno doctor --fix); the component lines below name which one.");
 }
 
 fn emit_status_unknown(src: Option<&Path>, err: bool) {
@@ -265,7 +275,7 @@ fn emit_rust_binary(view: &de::DoctorReport, err: bool, cargo_present: bool) {
         let rs = view.rust_source_rev.as_deref().unwrap_or_default();
         let label = bin.unwrap_or("(cargo-installed)");
         emit(err, &format!(
-            "fno doctor: rust fno-agent binary: {label} rust bins STALE (installed {} != source {}). Run fno doctor update (or fno doctor --fix).",
+            "fno doctor: rust fno-agent binary: {label} rust bins STALE (installed {} != source {}). Run fno update (or fno doctor --fix).",
             short12(ri), short12(rs)
         ));
         return;
@@ -292,7 +302,7 @@ fn emit_rust_binary(view: &de::DoctorReport, err: bool, cargo_present: bool) {
     }
     if ri.is_none() {
         emit(err, &format!(
-            "fno doctor: rust fno-agent binary: {label} rust revision unknown (binary does not self-report a crates/ rev; rebuild via fno doctor update)."
+            "fno doctor: rust fno-agent binary: {label} rust revision unknown (binary does not self-report a crates/ rev; rebuild via fno update)."
         ));
         return;
     }
@@ -383,49 +393,17 @@ fn emit_daemon_drift(view: &de::DoctorReport, err: bool) {
     }
 }
 
-/// The gh proxy shim line, the read-side of guard diet: plain `gh` on
-/// every caller's PATH should resolve to the transparent proxy shim, so a
-/// read carries the App token and a stale answer costs an ETag revalida-
-/// tion instead of core quota. Shadowed is the mac1 finding: the shim
-/// exists but a raw gh resolves first.
+/// The gh shim line: fno never replaces gh, so a shim an older install
+/// left behind is named with the command that removes it.
 fn emit_gh_proxy(view: &de::DoctorReport, err: bool) {
-    let shim = view.gh_proxy_shim.as_deref();
-    let path_gh = view.path_gh.as_deref();
-    match view.gh_proxy.as_deref() {
-        Some("dangling") => emit(
+    if view.gh_proxy.as_deref() == Some("shim-present") {
+        emit(
             err,
             &format!(
-                "fno doctor: gh proxy: {} execs a binary that is gone; every plain gh call fails until it is restored. Run `fno doctor update` to re-point or remove the shim.",
-                path_gh.unwrap_or("?")
+                "fno doctor: gh: fno shim at {} stands in for the real GitHub CLI; fno never replaces gh. Run `fno update` to remove it. fno's wrapper runs by name: `fno-agent gh`.",
+                view.gh_proxy_shim.as_deref().unwrap_or("?")
             ),
-        ),
-        Some("active") => emit(
-            err,
-            &format!(
-                "fno doctor: gh proxy: {} resolves first on PATH (active); plain gh reads carry the App token.",
-                shim.unwrap_or("?")
-            ),
-        ),
-        Some("shadowed") => emit(
-            err,
-            &format!(
-                "fno doctor: gh proxy: shim at {} is shadowed by {}; plain gh skips it. Put the shim dir ahead: export PATH=\"<shim-dir>:$PATH\".",
-                shim.unwrap_or("?"),
-                path_gh.unwrap_or("nothing on PATH")
-            ),
-        ),
-        Some("stale-shim") => emit(
-            err,
-            &format!(
-                "fno doctor: gh proxy: {} is not an fno wrapper; a raw gh or a stale copy sits in the shim dir. Run `fno doctor update` to install or refresh the shim.",
-                shim.unwrap_or("?")
-            ),
-        ),
-        Some("not-installed") => emit(
-            err,
-            "fno doctor: gh proxy: shim not installed; plain gh runs raw. Run `fno doctor update`; it installs the proxy shim beside your own gh, or at the fno state root when the first gh is a system binary.",
-        ),
-        _ => {}
+        );
     }
 }
 
@@ -440,7 +418,7 @@ fn emit_mux_front_door(view: &de::DoctorReport, err: bool) {
         ),
         Some("not-installed") => emit(
             err,
-            "fno doctor: mux front door: crates/fno not cargo-installed; bare `fno` will not launch the mux. Run `fno doctor update` (or cargo install --path crates/fno).",
+            "fno doctor: mux front door: crates/fno not cargo-installed; bare `fno` will not launch the mux. Run `fno update` (or cargo install --path crates/fno).",
         ),
         Some("shadowed") => emit(
             err,
@@ -458,7 +436,7 @@ fn emit_stale_servers(view: &de::DoctorReport, err: bool) {
     for _sess in view.mux_server_stale.iter().flatten() {
         emit(
             err,
-            "fno doctor: mux server below the wire compatibility floor; run `fno agent restart` to cut it over (auto-heals pane-less servers; add `--mux` to also end servers with live panes).",
+            "fno doctor: mux server below the wire compatibility floor; run `fno restart` to cut it over (auto-heals pane-less servers; add `--mux` to also end servers with live panes).",
         );
     }
 }
@@ -528,6 +506,66 @@ fn emit_pr_watch(view: &de::DoctorReport, err: bool) {
     }
 }
 
+/// One line per fleet process in the macOS background band, and the count that
+/// could not be read. A clean fleet prints nothing.
+fn background_band_lines(band: Option<&de::BandSection>) -> Vec<String> {
+    let Some(band) = band else {
+        return Vec::new();
+    };
+    let mut lines: Vec<String> = band
+        .rows
+        .iter()
+        .flatten()
+        .map(|row| {
+            format!(
+                "fno doctor: pid {} ({}, {}) is in the macOS background band and gets almost no processor time. Cause: {}. Fix: {}",
+                row.pid.unwrap_or(0),
+                row.kind.as_deref().unwrap_or("?"),
+                row.command.as_deref().unwrap_or("?"),
+                row.cause.as_deref().unwrap_or("unknown"),
+                row.remedy.as_deref().unwrap_or("unknown"),
+            )
+        })
+        .collect();
+    if let Some(count) = band.unreadable.filter(|count| *count > 0) {
+        lines.push(format!(
+            "fno doctor: the priority of {count} fleet process(es) could not be read, so the background band is unmeasured for them."
+        ));
+    }
+    lines
+}
+
+/// The cause and its hint, from the end of a row that this reader could not
+/// judge. A daemon that is down gives every one of its rows the same cause.
+fn shared_cause(arm: &de::ArmRow) -> Option<&str> {
+    let unread = ["daemon_down", "daemon_unread", "pass_unread"];
+    let cause = arm
+        .cause
+        .as_deref()
+        .filter(|cause| unread.contains(cause))?;
+    let (_, tail) = arm
+        .line
+        .as_deref()?
+        .rsplit_once(&format!(" cause={cause}"))?;
+    Some(tail.trim())
+}
+
+/// One line for each shared cause, with the number of rows it covers.
+fn unread_arm_lines(arms: &[&de::ArmRow]) -> Vec<String> {
+    let mut causes: std::collections::BTreeMap<(&str, &str), usize> = Default::default();
+    for arm in arms {
+        if let (Some(cause), Some(tail)) = (arm.cause.as_deref(), shared_cause(arm)) {
+            *causes.entry((cause, tail)).or_default() += 1;
+        }
+    }
+    causes
+        .into_iter()
+        .map(|((cause, tail), count)| {
+            format!("fno doctor: {count} control-plane arm(s) read UNKNOWN cause={cause} {tail}")
+        })
+        .collect()
+}
+
 fn emit_control_plane_arms(view: &de::DoctorReport, err: bool) {
     let cpa = view.control_plane_arms.as_ref();
     if let Some(reason) = cpa.and_then(|c| c.unknown_reason.as_deref()) {
@@ -538,7 +576,12 @@ fn emit_control_plane_arms(view: &de::DoctorReport, err: bool) {
             ),
         );
     }
-    for arm in cpa.and_then(|c| c.red.as_deref()).into_iter().flatten() {
+    let red = cpa.and_then(|c| c.red.as_deref()).unwrap_or_default();
+    let (unread, red): (Vec<_>, Vec<_>) = red.iter().partition(|arm| shared_cause(arm).is_some());
+    for line in unread_arm_lines(&unread) {
+        emit(err, &line);
+    }
+    for arm in red {
         if let Some(line) = arm.line.as_deref() {
             emit(err, &format!("fno doctor: control-plane arm {line}"));
         } else if arm.producer_evidence.as_deref() == Some("unobserved") {
@@ -622,6 +665,21 @@ fn emit_observer_unavailable(view: &de::DoctorReport, err: bool) {
     if !standing {
         return;
     }
+    let detail = pw.and_then(|p| p.detail.as_deref()).unwrap_or_default();
+    if !cfg!(target_os = "macos") {
+        // The PR watcher's only schedule is a macOS launchd agent (no cron
+        // fallback exists for it, unlike `groom`): off macOS there is no
+        // fix to name, so naming one (`fno config set pr_watch.enabled
+        // true`) would send the person to a command that changes a config
+        // key and starts nothing.
+        emit(
+            err,
+            &format!(
+                "fno doctor: observer_unavailable - auto_merge.grant=dispatch is standing, but the PR watcher is {verdict} ({detail}); recorded grants will not execute. The PR watcher's schedule exists on macOS only."
+            ),
+        );
+        return;
+    }
     let fix = pw
         .and_then(|p| p.fix.as_deref())
         .filter(|f| !f.is_empty())
@@ -629,8 +687,7 @@ fn emit_observer_unavailable(view: &de::DoctorReport, err: bool) {
     emit(
         err,
         &format!(
-            "fno doctor: observer_unavailable - auto_merge.grant=dispatch is standing, but the PR watcher is {verdict} ({}); recorded grants will not execute. Run `{fix}`, then verify with `fno do pr watch status`.",
-            pw.and_then(|p| p.detail.as_deref()).unwrap_or_default()
+            "fno doctor: observer_unavailable - auto_merge.grant=dispatch is standing, but the PR watcher is {verdict} ({detail}); recorded grants will not execute. Run `{fix}`, then verify with `fno do pr watch status`."
         ),
     );
 }
@@ -645,6 +702,32 @@ fn emit_fd_limit(view: &de::DoctorReport, err: bool) {
         .map(|v| v.to_string())
         .unwrap_or_else(|| "null".into());
     let floor = fd.and_then(|f| f.threshold).unwrap_or(1024);
+    if !cfg!(target_os = "macos") {
+        // Off macOS, `verdict == "low"` only fires when the hard limit is
+        // also at or under the floor (see `fd_low_verdict` in
+        // `collectors.rs`): fno already raises a raisable soft limit for
+        // the workers it starts, so reaching here means the hard limit
+        // itself needs raising, which fno cannot do for the user.
+        let hard = fd
+            .and_then(|f| f.hard.as_ref())
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| "null".into());
+        emit(
+            err,
+            &format!(
+                "fno doctor: open-file limit is {soft} soft / {hard} hard in THIS process (floor {floor})."
+            ),
+        );
+        emit(
+            err,
+            "The hard limit is at or under the floor, so fno cannot raise it for the workers it starts.",
+        );
+        emit(
+            err,
+            "Raise the hard limit: add `<user> hard nofile 65536` to /etc/security/limits.conf (or a file under /etc/security/limits.d/), then log in again. A systemd unit instead sets `LimitNOFILE=65536`.",
+        );
+        return;
+    }
     let launchd = fd.and_then(|f| f.launchd_soft.as_ref());
     if launchd.is_none() {
         emit(
@@ -952,7 +1035,7 @@ fn emit_launch_agents(view: &de::DoctorReport, err: bool) {
         let remedy = if label == crate::setup_services::pr_watcher_label() {
             "run `fno do pr watch refresh`"
         } else {
-            "re-run `fno doctor update` if the entry point moved"
+            "re-run `fno update` if the entry point moved"
         };
         let exit_code = entry.exit.as_ref();
         let exit_text = exit_code
@@ -989,35 +1072,39 @@ fn emit_silent_switches(view: &de::DoctorReport, err: bool) {
 }
 
 fn emit_silent_finding(f: &de::SilentFinding, err: bool) {
+    for line in silent_finding_lines(f) {
+        emit(err, &line);
+    }
+}
+
+fn silent_finding_lines(f: &de::SilentFinding) -> Vec<String> {
     let sw = f.switch.as_deref().unwrap_or_default();
     let cmd = f.command.as_deref().unwrap_or_default();
     let count = f.count.as_ref().map(Value::to_string).unwrap_or_default();
     let label = f.count_label.as_deref().unwrap_or_default();
-    if f.direction.as_deref() == Some("inaction") {
-        let clause = if count.is_empty() {
-            " (idle)".to_string()
-        } else {
-            format!(" but {count} {label} waiting")
-        };
-        emit(
-            err,
-            &format!(
-                "fno doctor: {sw} is OFF{clause}; nothing is happening. Run `{cmd}` to enable."
-            ),
-        );
-    } else {
-        let clause = if count.is_empty() {
-            String::new()
-        } else {
-            format!(" ({count} {label})")
-        };
-        emit(err, &format!(
-            "fno doctor: {sw} is ARMED{clause}; a green PR can merge unattended. Run `{cmd}` to disarm."
-        ));
-    }
-    if let Some(cause) = f.cause.as_deref() {
-        emit(err, &format!("  cause: {cause}"));
-    }
+    let line = match f.direction.as_deref() {
+        Some("dead") => {
+            format!("fno doctor: {sw} is set and does nothing. Run `{cmd}` to remove it.")
+        }
+        Some("inaction") => {
+            let clause = if count.is_empty() {
+                " (idle)".to_string()
+            } else {
+                format!(" but {count} {label} waiting")
+            };
+            format!("fno doctor: {sw} is OFF{clause}; nothing is happening. Run `{cmd}` to enable.")
+        }
+        _ => {
+            let clause = if count.is_empty() {
+                String::new()
+            } else {
+                format!(" ({count} {label})")
+            };
+            format!("fno doctor: {sw} is ARMED{clause}; a green PR can merge unattended. Run `{cmd}` to disarm.")
+        }
+    };
+    let cause = f.cause.as_deref().map(|cause| format!("  cause: {cause}"));
+    std::iter::once(line).chain(cause).collect()
 }
 
 fn emit_review_gap(view: &de::DoctorReport, err: bool) {
@@ -1204,6 +1291,28 @@ fn emit_plugin_hooks(view: &de::DoctorReport, err: bool) {
     }
 }
 
+/// Codex workers run with no fno guard and no stop hook in this state, so the
+/// plain report says it, not only `--codex-hooks`.
+fn emit_codex_refused_hooks(view: &de::DoctorReport, err: bool) {
+    let trust = view
+        .harness_surface
+        .as_ref()
+        .and_then(|s| s.codex_plugin_hooks.as_ref());
+    if let Some(line) = trust.and_then(refused_hooks_line) {
+        emit(err, &line);
+    }
+}
+
+fn refused_hooks_line(trust: &de::PluginHooksTrust) -> Option<String> {
+    (trust.status.as_deref() == Some("untrusted")).then(|| {
+        format!(
+            "fno doctor: codex hooks: plugin-hook trust: {} of {} fno hooks codex would refuse; fix: `fno doctor --codex-hooks --fix`.",
+            trust.not_trusted.unwrap_or(0),
+            trust.checked.unwrap_or(0)
+        )
+    })
+}
+
 fn emit_codex_foreign(view: &de::DoctorReport, err: bool) {
     let foreign = view
         .harness_surface
@@ -1220,10 +1329,17 @@ fn emit_codex_foreign(view: &de::DoctorReport, err: bool) {
 
 fn emit_codex_app_server(view: &de::DoctorReport, err: bool) {
     let cas = view.codex_app_server.as_ref();
+    for line in cas
+        .into_iter()
+        .flat_map(|c| [c.login_lost.as_deref(), c.sandbox_note.as_deref()])
+        .flatten()
+    {
+        emit(err, &format!("fno doctor: {line}"));
+    }
     if cas.and_then(|c| c.present) != Some(true) {
         emit(
             err,
-            "fno doctor: codex app-server daemon not running (no daemon listening on its control socket); live mail to codex sessions demotes to durable. Start it BEFORE the codex TUI: `codex app-server daemon start` (or `codex app-server daemon bootstrap` for durable SSH-driven use). A session launched before the daemon cannot receive live mail without a restart."
+            "fno doctor: codex app-server daemon not running (no daemon listening on its control socket); live mail to codex sessions demotes to durable. Start it BEFORE the codex TUI: `codex app-server daemon start`, in a terminal on the desktop: a server started over ssh cannot read the keychain, so its workers have no GitHub login. A session launched before the daemon cannot receive live mail without a restart."
         );
     }
 }
@@ -1279,14 +1395,11 @@ pub(crate) fn emit_codex_hooks_report(result: &Value, err: bool) {
                     plugin_hooks.trusted.unwrap_or(0)
                 ),
             ),
-            Some("untrusted") => emit(
-                err,
-                &format!(
-                    "fno doctor: codex hooks: plugin-hook trust: {} of {} fno hooks codex would refuse; fix: `fno doctor --codex-hooks --fix`.",
-                    plugin_hooks.not_trusted.unwrap_or(0),
-                    plugin_hooks.checked.unwrap_or(0)
-                ),
-            ),
+            Some("untrusted") => {
+                if let Some(line) = refused_hooks_line(plugin_hooks) {
+                    emit(err, &line);
+                }
+            }
             _ => emit(
                 err,
                 &format!(
@@ -1382,6 +1495,58 @@ pub(crate) fn emit_codex_bind_report(result: &Value) {
         emit(
             false,
             &format!("fno doctor: codex bind: FAILED codex={version}: {error}"),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arms_that_share_an_unread_cause_print_one_line() {
+        let row = |arm: &str, cause: &str| {
+            let line = format!("{arm} UNKNOWN 5s ago cause={cause} (daemon not running)");
+            de::parse::<de::ArmRow>(&serde_json::json!({"cause": cause, "line": line}))
+        };
+        let down = [row("reap", "daemon_down"), row("evals", "daemon_down")];
+        let lines = unread_arm_lines(&down.iter().collect::<Vec<_>>());
+        assert_eq!(
+            lines,
+            ["fno doctor: 2 control-plane arm(s) read UNKNOWN cause=daemon_down (daemon not running)"]
+        );
+        assert!(shared_cause(&row("scrape", "pass_late")).is_none());
+    }
+
+    #[test]
+    fn background_band_lines_name_each_process_and_the_unread_count() {
+        let view = de::parse::<de::DoctorReport>(&serde_json::json!({"background_band": {
+            "rows": [{"pid": 7, "command": "claude", "kind": "worker",
+                "cause": "fno lowered it (user answer)", "remedy": "taskpolicy -B -p 7"}],
+            "unreadable": 2,
+        }}));
+        let lines = background_band_lines(view.background_band.as_ref());
+        let [row, unread] = lines.as_slice() else {
+            panic!("one row and one count: {lines:?}");
+        };
+        assert!(row.contains("pid 7 (worker, claude)"), "{row}");
+        assert!(row.contains("Cause: fno lowered it (user answer). Fix: taskpolicy -B -p 7"));
+        assert!(unread.contains("2 fleet process(es) could not be read"));
+        assert!(background_band_lines(None).is_empty());
+    }
+
+    #[test]
+    fn a_dead_switch_is_never_called_armed() {
+        let dead = de::parse::<de::SilentFinding>(&serde_json::json!({
+            "direction": "dead", "switch": "git config a.b",
+            "command": "git config --unset-all a.b", "cause": "nothing reads it",
+        }));
+        assert_eq!(
+            silent_finding_lines(&dead),
+            [
+                "fno doctor: git config a.b is set and does nothing. Run `git config --unset-all a.b` to remove it.",
+                "  cause: nothing reads it",
+            ]
         );
     }
 }

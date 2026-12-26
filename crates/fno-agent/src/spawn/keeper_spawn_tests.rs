@@ -16,6 +16,10 @@ fn fake_worker_bin() -> &'static str {
     "/bin/echo"
 }
 
+fn test_worker_launch() -> crate::lane::LaneLaunch {
+    crate::lane::LaneLaunch::for_image(PathBuf::from(fake_worker_bin()), crate::lane::Lane::Worker)
+}
+
 fn no_launch() -> impl Fn(&LaunchSpec) -> Result<u32, String> {
     |_spec| panic!("nothing should launch on this path")
 }
@@ -50,7 +54,7 @@ fn a_thread_spawn_launches_proves_and_pastes() {
         probe: &|s: &Path| crate::daemon::probe_keeper_socket(s, Duration::from_millis(500)),
         launch: &|_spec| Ok(4242),
         kill: &|_pid| {},
-        worker_bin: Path::new(fake_worker_bin()),
+        worker_launch: test_worker_launch(),
     };
     let params = json!({"substrate": "thread"});
     let outcome = dispatch_with(
@@ -112,7 +116,7 @@ fn an_agy_bare_create_identifies_by_pid() {
         probe: &|s: &Path| crate::daemon::probe_keeper_socket(s, Duration::from_millis(500)),
         launch: &|_spec| Ok(4242),
         kill: &|_pid| {},
-        worker_bin: Path::new(fake_worker_bin()),
+        worker_launch: test_worker_launch(),
     };
     let params = json!({"substrate": "thread"});
     let outcome = dispatch_with(
@@ -148,7 +152,7 @@ fn a_name_that_never_lands_keeps_no_keeper() {
         probe: &|_s| KeeperProbe::NoListener,
         launch: &|_spec| Ok(4242),
         kill: &|pid: u32| killed_ref.lock().unwrap().push(pid),
-        worker_bin: Path::new(fake_worker_bin()),
+        worker_launch: test_worker_launch(),
     };
     let params = json!({"substrate": "thread"});
     let outcome = dispatch_with(
@@ -223,7 +227,7 @@ fn a_name_that_never_lands_keeps_no_keeper() {
             Ok(4242)
         },
         kill: &|pid: u32| killed_ref.lock().unwrap().push(pid),
-        worker_bin: Path::new(fake_worker_bin()),
+        worker_launch: test_worker_launch(),
     };
     let outcome = dispatch_with(
         &home,
@@ -276,7 +280,7 @@ fn a_spawn_takes_over_the_row_the_session_hook_registered_first() {
             Ok(4242)
         },
         kill: &|_pid| {},
-        worker_bin: Path::new(fake_worker_bin()),
+        worker_launch: test_worker_launch(),
     };
     let params = json!({"substrate": "thread"});
     let outcome = dispatch_with(
@@ -311,7 +315,7 @@ fn headless_and_once_refuse_with_the_rows_own_line() {
         probe: &|_s| KeeperProbe::NoListener,
         launch: &no_launch(),
         kill: &|_pid| {},
-        worker_bin: Path::new(fake_worker_bin()),
+        worker_launch: test_worker_launch(),
     };
     let params = json!({"substrate": "headless"});
     let outcome = dispatch_with(

@@ -322,6 +322,19 @@ pub enum JobListing {
 }
 
 impl JobListing {
+    fn from_snapshot(
+        snapshot: &crate::claude_roster::ClaudeAgentsSnapshot,
+        short_id: &str,
+    ) -> Self {
+        if let Some(row) = snapshot.find(short_id) {
+            Self::Listed(row.state.clone())
+        } else if snapshot.is_known() {
+            Self::Unlisted
+        } else {
+            Self::Unread
+        }
+    }
+
     /// Listed in a state that is not done, stopped or failed.
     pub fn is_running(&self) -> bool {
         matches!(self, Self::Listed(Some(state))
@@ -392,19 +405,35 @@ impl ClaudeHome {
     /// What `claude agents --json --all`, read under `config_dir`, says
     /// about one job. The listing is the only source of job state; the files
     /// under `jobs/` are Claude's own.
-    pub fn listed_job(&self, short_id: &str, config_dir: Option<&Path>) -> JobListing {
-        let snapshot = match &self.listing {
+    fn agents_snapshot(
+        &self,
+        config_dir: Option<&Path>,
+    ) -> crate::claude_roster::ClaudeAgentsSnapshot {
+        match &self.listing {
             Some(listing) => listing.clone(),
             None => crate::claude_roster::read_all_agents_in(config_dir),
-        };
-        if let Some(row) = snapshot.find(short_id) {
-            return JobListing::Listed(row.state.clone());
         }
-        if snapshot.is_known() && snapshot.warning_text().is_empty() {
-            JobListing::Unlisted
-        } else {
-            JobListing::Unread
-        }
+    }
+
+    pub(crate) fn resolve_job(
+        &self,
+        session_id: &str,
+        fallback: &str,
+        config_dir: Option<&Path>,
+    ) -> (String, JobListing) {
+        let snapshot = self.agents_snapshot(config_dir);
+        let short = snapshot
+            .job_for_session(session_id)
+            .map(|job| job.short_id.as_str())
+            .unwrap_or(fallback);
+        (
+            short.to_string(),
+            JobListing::from_snapshot(&snapshot, short),
+        )
+    }
+
+    pub fn listed_job(&self, short_id: &str, config_dir: Option<&Path>) -> JobListing {
+        JobListing::from_snapshot(&self.agents_snapshot(config_dir), short_id)
     }
 
     /// Add account roots AFTER `at`. HOME's root stays first and is never
@@ -472,6 +501,13 @@ impl ClaudeHome {
     pub fn project_dirs(&self) -> Vec<PathBuf> {
         let mut out = vec![self.projects_dir()];
         out.extend(self.extra_roots.iter().map(|r| r.join("projects")));
+        out
+    }
+
+    /// Every root's `jobs` dir, `<home>/.claude` first.
+    pub(crate) fn jobs_roots(&self) -> Vec<PathBuf> {
+        let mut out = vec![self.home.join(".claude").join("jobs")];
+        out.extend(self.extra_roots.iter().map(|r| r.join("jobs")));
         out
     }
 
@@ -844,6 +880,12 @@ pub struct HarnessFlags<'a> {
     /// resolves its rules at the seam with the role; this is the plain
     /// unrouted path's carrier.
     pub role: Option<&'a str>,
+    /// The basis string the compose answered for the model pin it applied
+    /// (`agents.leads.<scope>`, `agents.leads.default`, `predecessor`,
+    /// `capabilities <harness>`); `None` for a plain spawn, a typed-model
+    /// spawn, or a routed one. The receipt and the row print it only when
+    /// the pinned model actually landed.
+    pub model_basis: Option<&'a str>,
 }
 
 /// The value a fenced passthrough gives one flag (`--flag V`, `--flag=V`, or
@@ -863,6 +905,18 @@ pub fn passthrough_value<'t>(
         }
     }
     found.filter(|v| !v.is_empty())
+}
+
+/// `--disallowedTools` for a claude thread, bg or headless worker: nobody is
+/// there to answer an `AskUserQuestion` prompt, so every such spawn denies
+/// the tool, beside any tool the caller already named with `--deny-tools`.
+/// An attended pane never calls this - it is routed before the client-side
+/// spawn this feeds, so it keeps the tool.
+pub fn deny_ask_user_question(harness_args: &[String]) -> String {
+    match passthrough_value(harness_args, "--deny-tools", None) {
+        Some(existing) => format!("{existing},AskUserQuestion"),
+        None => "AskUserQuestion".to_string(),
+    }
 }
 
 /// The mode a claude row records for its resume to replay: the spawn's resolved
@@ -1004,13 +1058,30 @@ pub fn build_argv(
 }
 
 /// The claude session's own plugin root when it names a real plugin, else the
-/// machine pointer. `CODEX_PLUGIN_ROOT` is never read: its stage drops trees a
-/// claude hook reads.
-pub(crate) fn claude_plugin_root() -> Option<std::path::PathBuf> {
-    std::env::var_os("CLAUDE_PLUGIN_ROOT")
-        .map(std::path::PathBuf::from)
-        .filter(|root| root.join(".claude-plugin").join("plugin.json").is_file())
-        .or_else(crate::runtime::whoami::plugin_root_from_pointer)
+/// machine pointer, else the install stage. `CODEX_PLUGIN_ROOT` is never read:
+/// its stage drops trees a claude hook reads. Codex exports
+/// `CLAUDE_PLUGIN_ROOT` to its hooks and its session start can prime the
+/// pointer, so either can name Codex's cached bundle, which is refused.
+pub(crate) fn claude_plugin_root() -> Option<PathBuf> {
+    use crate::runtime::whoami;
+    claude_root_from(
+        [
+            std::env::var_os("CLAUDE_PLUGIN_ROOT")
+                .filter(|root| !root.is_empty())
+                .map(PathBuf::from),
+            whoami::plugin_root_from_pointer(),
+            whoami::plugin_root_from_stage(),
+        ],
+        &crate::codex_converge::codex_home(),
+    )
+}
+
+/// The first candidate that is a real plugin outside Codex's plugin cache.
+fn claude_root_from(candidates: [Option<PathBuf>; 3], codex_home: &Path) -> Option<PathBuf> {
+    candidates.into_iter().flatten().find(|root| {
+        root.join(".claude-plugin").join("plugin.json").is_file()
+            && !crate::codex_converge::in_plugin_cache(root, codex_home)
+    })
 }
 
 /// The flags that start a worker with the fno plugin and the project's own
@@ -1810,7 +1881,7 @@ fn scan_stdout_for_short_id<R: BufRead>(mut reader: R) -> ShortIdScan {
 /// session reads from its settings `env`. The daemon fork drops the spawning
 /// process env, so `claim_names_current_session` can only see these two
 /// carriers when the settings file hands them over.
-pub(crate) fn worker_identity_env(name: &str) -> Vec<(&'static str, String)> {
+pub(crate) fn worker_identity_env(name: &str, cwd: &Path) -> Vec<(&'static str, String)> {
     let mut pairs = Vec::new();
     if !name.trim().is_empty() {
         pairs.push(("FNO_WORKER_NAME", name.trim().to_string()));
@@ -1820,6 +1891,7 @@ pub(crate) fn worker_identity_env(name: &str) -> Vec<(&'static str, String)> {
             pairs.push(("FNO_NODE_CLAIM_HOLDER", holder));
         }
     }
+    pairs.extend(super::git_identity::pairs_for(cwd));
     pairs
 }
 
@@ -1827,7 +1899,7 @@ pub(crate) fn worker_identity_env(name: &str) -> Vec<(&'static str, String)> {
 /// failure warns and the spawn goes on:
 /// the worker then falls back to the registry rungs, as before.
 fn carry_worker_identity(argv: &mut Vec<String>, name: &str, cwd: &Path) {
-    let pairs = worker_identity_env(name);
+    let pairs = worker_identity_env(name, cwd);
     if pairs.is_empty() {
         return;
     }
@@ -2413,7 +2485,7 @@ const DEFAULT_SPAWN_TIMEOUT: Duration = Duration::from_secs(120);
 /// How recent an inside-leg report must be for a worker to count as "provably
 /// live" when a follow-up fails to route. A bg `/target` worker reports
 /// at least per turn, but a long turn can leave a multi-minute gap, so the
-/// window is generous; `fno agent reconcile` (the `claude logs` probe) is the
+/// window is generous; `fno agent registry reconcile` (the `claude logs` probe) is the
 /// eventual authority that orphans a genuinely dead worker. ponytail: a fixed
 /// ceiling, not config -- reconcile is the backstop.
 const PROVABLY_LIVE_WINDOW_SECS: u64 = 3600;
@@ -2423,7 +2495,7 @@ const PROVABLY_LIVE_WINDOW_SECS: u64 = 3600;
 /// against the CURRENT row under the registry lock at stamp time -- not a
 /// pre-ask snapshot -- so a report that landed during a long ask is not missed
 /// (codex P2). A live row must NOT be stamped orphaned; that would mislead
-/// `fno agent list`. reconcile's `claude logs` probe orphans a truly dead one.
+/// `fno agent session list`. reconcile's `claude logs` probe orphans a truly dead one.
 fn is_provably_live_report(
     inside_leg: Option<&crate::state::InsideLegReport>,
     now_secs: u64,
@@ -2646,7 +2718,7 @@ pub fn validate_spawn_inputs(name: &str, from_name: &str) -> Result<(), String> 
 use crate::agent_lock::{holder_note, AgentLock};
 use crate::spawn_gate_admission::AnswerCaller;
 
-/// Stable fno-side log path for `fno agent logs <name>`, keyed on the
+/// Stable fno-side log path for `fno agent session logs <name>`, keyed on the
 /// session id so a reused name never inherits an earlier agent's log. The
 /// row's `log_path` field is what readers follow.
 fn derive_log_path(home: &AgentsHome, session_id: &str) -> PathBuf {
@@ -2725,7 +2797,7 @@ fn answer_thread_prompt(
     // A key typed at a worker with no prompt showing becomes a stray turn,
     // so the agents listing must name the wait (the same predicate the
     // prompt-wait watch reads).
-    let showing = crate::claude_roster::read_all_agents_union()
+    let showing = crate::claude_roster::read_all_agents_union_fresh()
         .find(&short)
         .and_then(|row| row.waiting_for.clone())
         .map(|w| w.to_ascii_lowercase().contains("permission"))
@@ -3175,10 +3247,19 @@ pub fn dispatch_claude_spawn(
             json_string_ascii(r.provider),
             json_string_ascii(r.model)
         ),
-        (None, Some(m)) => format!(
-            ", \"model\": {}, \"model_basis\": \"requested\"",
-            json_string_ascii(m)
-        ),
+        (None, Some(m)) => match flags.model_basis {
+            // The compose pinned this model; the receipt names the tier
+            // that chose it, never `requested` - the caller typed nothing.
+            Some(basis) => format!(
+                ", \"model\": {}, \"model_basis\": {}",
+                json_string_ascii(m),
+                json_string_ascii(basis)
+            ),
+            None => format!(
+                ", \"model\": {}, \"model_basis\": \"requested\"",
+                json_string_ascii(m)
+            ),
+        },
         (None, None) => ", \"model_basis\": \"lane-default\"".to_string(),
     };
     // append the effective launch dir on the default canonical move
@@ -3216,8 +3297,9 @@ fn push_output_format(argv: &mut Vec<String>, output_format: Option<&str>) {
     }
 }
 
-/// Set to `1` by the front door's `fno agent spawn --mux`: the headless run
-/// keeps a registry row, so it shows in the mux while it runs.
+/// Set to `1` by the front door's `fno agent spawn --mux`: the headless run's
+/// registry row keeps a sideline place in the mux while it runs. Every
+/// headless run has a row; this only says a person asked to watch it.
 pub const SHOW_ROW_ENV: &str = "FNO_SPAWN_SHOW_ROW";
 
 /// Whether a reporting child's row is one a person asked to watch
@@ -3278,10 +3360,10 @@ pub(crate) fn hand_typed_print_run(harness: Option<&str>) -> bool {
 ///
 /// Unlike [`dispatch_claude_spawn`] (the detached `--bg` thread, which returns a
 /// short-id receipt), this runs `claude -p` SYNCHRONOUSLY to completion, prints
-/// the model's reply to stdout, and exits - no registry row, no short-id, no
-/// driveable pane. The child's SessionStart report would mint a row from its
-/// `FNO_AGENT_SELF`, so the child carries [`crate::session_report::NO_ROW_ENV`]
-/// unless [`SHOW_ROW_ENV`] opts in. `claude` never *defaults* to `-p`; this is
+/// the model's reply to stdout, and exits - no short-id, no driveable pane. The
+/// run keeps a registry row from the child's first second to its exit, so the
+/// fleet counts the worker; [`SHOW_ROW_ENV`] only decides whether the row also
+/// holds a sideline place. `claude` never *defaults* to `-p`; this is
 /// the one lane that shells it (Locked Decision 4). `ask` and the relay claude hop keep `--bg`.
 ///
 /// A headless run cannot answer permission prompts, so it always passes
@@ -3401,15 +3483,13 @@ pub fn dispatch_claude_headless(
         cmd.env(BLANK_SLATE_ENV.0, BLANK_SLATE_ENV.1);
     }
     crate::claims::stamp_command_env(&mut cmd, Some(name), "claude", None);
+    crate::spawn::git_identity::stamp(&mut cmd);
     cmd.env("FNO_AGENT_FROM", from_name);
     // The one-shot identity every consumer keys on.
     cmd.env("FNO_AGENT_SUBSTRATE", "headless");
-    // No row unless the caller opted in to watch: the opt-in is this spawn's
-    // alone, so the child never passes it on to a spawn of its own.
-    let keep_row = std::env::var(SHOW_ROW_ENV).ok().as_deref() == Some("1");
-    if !keep_row {
-        cmd.env(crate::session_report::NO_ROW_ENV, name);
-    }
+    // The watch opt-in is this spawn's alone, so the child never passes it on
+    // to a spawn of its own.
+    let watch_row = std::env::var(SHOW_ROW_ENV).ok().as_deref() == Some("1");
     cmd.env_remove(SHOW_ROW_ENV);
     // A `[sandbox] provider = "devcontainer"` spawn runs this lane in the sandbox.
     let mut cmd = crate::sandbox_launch::sandboxed(cmd);
@@ -3448,16 +3528,18 @@ pub fn dispatch_claude_headless(
         Err(e) => return AskOutcome::err(e.to_string(), 127),
     };
     // Stamp the row before the wait, so it exists from the first moment
-    // and carries the pid; without --mux the run keeps no row.
-    if keep_row {
-        crate::runtime::headless_row::stamp_spawn(
-            home,
-            name,
-            "claude",
-            &cwd.to_string_lossy(),
-            child.id(),
-        );
-    }
+    // and carries the pid.
+    crate::runtime::headless_row::stamp_spawn(
+        home,
+        name,
+        "claude",
+        &cwd.to_string_lossy(),
+        child.id(),
+        watch_row,
+    );
+    // If this lane dies before the wait returns, the daemon speaks for it.
+    let child_pid = child.id();
+    crate::runtime::headless_exit_watch::arm(home, name, from_name, child_pid);
 
     // Drain stdout/stderr on their own threads so a filling pipe can never
     // deadlock the bounded wait below (we can't use wait_with_output: it blocks
@@ -3498,28 +3580,33 @@ pub fn dispatch_claude_headless(
     // the --bg launch timeout); with no --timeout the wait is unbounded, as the
     // user asked for no bound. The reader threads above keep the pipes drained.
     // `wait_result` is Some(exit_code) on a real exit, None on a timeout kill.
-    let wait_result: Result<Option<i32>, String> = if let Some(limit) = timeout {
-        let deadline = Instant::now() + limit;
-        loop {
-            match child.try_wait() {
-                Ok(Some(st)) => break Ok(Some(st.code().unwrap_or(1))),
-                Ok(None) => {
-                    if Instant::now() >= deadline {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        break Ok(None);
+    let wait_result: std::io::Result<Option<std::process::ExitStatus>> =
+        if let Some(limit) = timeout {
+            let deadline = Instant::now() + limit;
+            loop {
+                match child.try_wait() {
+                    Ok(Some(st)) => break Ok(Some(st)),
+                    Ok(None) => {
+                        if Instant::now() >= deadline {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            break Ok(None);
+                        }
+                        std::thread::sleep(Duration::from_millis(50));
                     }
-                    std::thread::sleep(Duration::from_millis(50));
+                    Err(e) => break Err(e),
                 }
-                Err(e) => break Err(format!("claude -p wait failed: {}", e)),
             }
-        }
-    } else {
-        child
-            .wait()
-            .map(|st| Some(st.code().unwrap_or(1)))
-            .map_err(|e| format!("claude -p wait failed: {}", e))
+        } else {
+            child.wait().map(Some)
+        };
+    use crate::runtime::headless_exit_notice::{self as exit_notice, HeadlessExit};
+    let exit = match &wait_result {
+        Ok(Some(status)) => Some(HeadlessExit::from_status(*status)),
+        Ok(None) => Some(HeadlessExit::TimedOut),
+        Err(_) => None,
     };
+    let wait_result = wait_result.map(|status| status.map(|st| st.code().unwrap_or(1)));
 
     // Collect output by JOINING the reader/writer threads ONLY on a clean exit.
     // On a timeout-kill we must NOT join: SIGKILL'ing `claude` does not reap a
@@ -3538,7 +3625,7 @@ pub fn dispatch_claude_headless(
         Err(_) => None,        // child state unknown; the sweep settles it
     };
     let outcome = match wait_result {
-        Err(msg) => AskOutcome::err(msg, 1),
+        Err(e) => AskOutcome::err(format!("claude -p wait failed: {e}"), 1),
         Ok(None) => AskOutcome::err(
             format!(
                 "claude -p timed out after {:.1}s",
@@ -3569,8 +3656,10 @@ pub fn dispatch_claude_headless(
     // to produce a code (a timeout kill reads Failed under 124). On a wait
     // ERROR the child's state is unknown, so `observed` is None and no exit
     // stamp rides: the sweep settles the row instead.
-    if keep_row {
-        crate::runtime::headless_row::stamp_exit(home, name, observed);
+    crate::runtime::headless_row::stamp_exit(home, name, observed);
+    if let Some(exit) = exit {
+        exit_notice::notify(from_name, name, exit, &outcome.stdout, &outcome.stderr);
+        crate::runtime::headless_exit_watch::disarm(home, name, child_pid);
     }
     outcome
 }
@@ -3604,7 +3693,7 @@ fn followup(
             return AskOutcome::err(
                 format!(
                     "registry entry {} has no short id on file; cannot follow up. Recover the \
-                     short id from the harness if it can still name the session; 'fno agent rm {}' \
+                     short id from the harness if it can still name the session; 'fno agent session rm {}' \
                      drops the row and its route bindings, so run it to recreate, not to clear this \
                      refusal.",
                     py_repr(name), name
@@ -3748,23 +3837,23 @@ fn followup(
             );
             let hint = match reason {
                 OrphanReason::SocketNull => format!(
-                    ". Run 'claude attach {}' to wake the session, or 'fno agent rm {}' to remove",
+                    ". Run 'claude attach {}' to wake the session, or 'fno agent session rm {}' to remove",
                     short_id, name
                 ),
-                OrphanReason::NotFound => format!(". Run 'fno agent rm {}' to clear the stale entry", name),
+                OrphanReason::NotFound => format!(". Run 'fno agent session rm {}' to clear the stale entry", name),
                 OrphanReason::LivenessFailed => format!(
-                    ". Socket exists but is unresponsive; try 'claude attach {}' or 'fno agent rm {}'",
+                    ". Socket exists but is unresponsive; try 'claude attach {}' or 'fno agent session rm {}'",
                     short_id, name
                 ),
                 // Unreachable here: RosterLiveInjectFailed always routes to the
                 // no-stamp routing-gap branch above. Kept for exhaustiveness with
                 // the same defensive inspect hint Python's dispatch.py `else` uses.
                 OrphanReason::RosterLiveInjectFailed => format!(
-                    ". Inspect with 'fno agent logs {}' or remove via 'fno agent rm {}'",
+                    ". Inspect with 'fno agent session logs {}' or remove via 'fno agent session rm {}'",
                     name, name
                 ),
                 OrphanReason::TruthLiveInjectFailed => format!(
-                    ". Inspect with 'fno agent logs {}' before removing",
+                    ". Inspect with 'fno agent session logs {}' before removing",
                     name
                 ),
             };
@@ -3813,7 +3902,7 @@ fn followup(
             );
             AskOutcome::err(
                 format!(
-                    "message sent but no reply within {}s. Try 'fno agent logs {}' to read the transcript.",
+                    "message sent but no reply within {}s. Try 'fno agent session logs {}' to read the transcript.",
                     elapsed_sec as u64, name
                 ),
                 15,
@@ -4064,9 +4153,11 @@ fn create(
         // dropped (receipt named it, row read None), the exact
         // presence-discarded half of the predicate.
         model: model.filter(|m| !m.is_empty()).map(str::to_string),
+        // A compose pin names its tier; every other stamped model stays the
+        // caller's own request.
         model_basis: model
             .filter(|m| !m.is_empty())
-            .map(|_| "requested".to_string()),
+            .map(|_| flags.model_basis.unwrap_or("requested").to_string()),
         effort: None,
         // v23: the request beside the effect. Only a route names a vendor,
         // so the provider request is the route's or None; model and effort
@@ -4179,7 +4270,7 @@ fn create(
             return AskOutcome {
                 stdout: String::new(),
                 stderr: format!(
-                    "{}agent {} already exists (registered concurrently); supervisor session {} is orphaned (registry not updated). Adopt it with `fno agent adopt {}`, then `fno agent rm` if you want it gone.\n",
+                    "{}agent {} already exists (registered concurrently); supervisor session {} is orphaned (registry not updated). Adopt it with `fno agent registry adopt {}`, then `fno agent session rm` if you want it gone.\n",
                     pre_stderr,
                     py_repr(name),
                     short_id,
@@ -4202,7 +4293,7 @@ fn create(
             return AskOutcome {
                 stdout: String::new(),
                 stderr: format!(
-                    "{}registry write failed. supervisor session {} is orphaned (registry not updated). Adopt it with `fno agent adopt {}`, then `fno agent rm` if you want it gone.\n",
+                    "{}registry write failed. supervisor session {} is orphaned (registry not updated). Adopt it with `fno agent registry adopt {}`, then `fno agent session rm` if you want it gone.\n",
                     pre_stderr, short_id, short_id
                 ),
                 exit_code: 12,

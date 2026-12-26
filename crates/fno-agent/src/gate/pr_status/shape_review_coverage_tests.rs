@@ -38,6 +38,21 @@ fn row(
 
 #[test]
 fn stale_verdict_inside_the_tiled_chain_stays_covered() {
+    {
+        let shaped = shape_review_coverage(
+            &row("stale", "c3", Some((true, vec!["c9"])), None),
+            None,
+            false,
+        );
+        assert_eq!(shaped["coverage"], "uncovered");
+    }
+
+    {
+        let shaped = shape_review_coverage(&row("stale", "c3", None, None), None, false);
+        assert_eq!(shaped["coverage"], "uncovered");
+        assert_eq!(shaped["review_state"], "unreviewed");
+    }
+
     let shaped = shape_review_coverage(
         &row("stale", "c3", Some((true, vec!["c3"])), None),
         None,
@@ -46,23 +61,6 @@ fn stale_verdict_inside_the_tiled_chain_stays_covered() {
     assert_eq!(shaped["coverage"], "covered");
     assert_eq!(shaped["review_state"], "reviewed");
     assert_eq!(shaped["reviewed_count"], 1);
-}
-
-#[test]
-fn stale_verdict_without_tiling_reads_uncovered() {
-    let shaped = shape_review_coverage(&row("stale", "c3", None, None), None, false);
-    assert_eq!(shaped["coverage"], "uncovered");
-    assert_eq!(shaped["review_state"], "unreviewed");
-}
-
-#[test]
-fn verdict_outside_the_chain_is_not_rescued() {
-    let shaped = shape_review_coverage(
-        &row("stale", "c3", Some((true, vec!["c9"])), None),
-        None,
-        false,
-    );
-    assert_eq!(shaped["coverage"], "uncovered");
 }
 
 #[test]
@@ -90,4 +88,21 @@ fn every_golden_table_row_derives_its_expected_word() {
         };
         assert_eq!(shaped["review_state"], *expected, "{}", row["name"]);
     }
+}
+
+#[test]
+fn a_same_number_coverage_row_of_another_repo_is_skipped() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project.jsonl");
+    let global = dir.path().join("global.jsonl");
+    let mut inputs =
+        resolve_review_inputs(dir.path(), Some(&project), Some(&global), None, None, None);
+    inputs.repo_slug = "github.com/Docs/Repo".into();
+    std::fs::write(&project, concat!(
+        "{\"type\":\"review_coverage\",\"ts\":\"1\",\"data\":{\"pr\":469,\"repo\":\"github.com/Docs/Repo\",\"coverage\":\"uncovered\"}}\n",
+        "{\"type\":\"review_coverage\",\"ts\":\"2\",\"data\":{\"pr\":469,\"repo\":\"github.com/Code/Repo\",\"coverage\":\"covered\"}}\n",
+    )).unwrap();
+    std::fs::write(&global, "{\"type\":\"review_coverage\",\"ts\":\"3\",\"data\":{\"pr\":469,\"coverage\":\"covered\"}}\n").unwrap();
+    let (row, _) = latest_coverage_row(dir.path(), &inputs, 469);
+    assert_eq!(row.unwrap().pointer("/coverage"), Some(&json!("uncovered")));
 }

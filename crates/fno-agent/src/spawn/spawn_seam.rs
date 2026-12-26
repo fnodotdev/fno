@@ -3,8 +3,9 @@
 //! node seed rewrite, normalization, the compose and the account pick), then
 //! the duties the Python front door ran around it before it exec'd this
 //! client: the codex git-grant refusal, the loop gate, the worker
-//! writable-dir export, the codex sandbox probe, the worktree-policy pin and
-//! the ambient identity scrub. A non-spawn argv passes through untouched.
+//! writable-dir export, the codex sandbox probe, the codex GitHub-login check,
+//! the worktree-policy pin and the ambient identity scrub. A non-spawn argv
+//! passes through untouched.
 
 use crate::harness::{AsHarness, Harness};
 use std::collections::HashSet;
@@ -28,6 +29,9 @@ pub struct SpawnTiming {
     gate_ms: u64,
     guard_ms: u64,
     queued_ms: u64,
+    /// The basis string the compose answered for this spawn's model pin, if
+    /// it pinned one. The lane receipt and the registry row read it.
+    model_basis: Option<String>,
 }
 
 impl SpawnTiming {
@@ -38,6 +42,7 @@ impl SpawnTiming {
             gate_ms: 0,
             guard_ms: 0,
             queued_ms: 0,
+            model_basis: None,
         })
     }
 
@@ -54,6 +59,17 @@ impl SpawnTiming {
         self.guard_ms = self.guard_ms.saturating_add(duration_ms(guard));
     }
 
+    /// The basis string the compose answered for this spawn's model pin, if
+    /// it pinned one. The caller carries it to the lane's receipt and row
+    /// write.
+    pub fn record_model_basis(&mut self, basis: Option<String>) {
+        self.model_basis = basis;
+    }
+
+    pub fn model_basis(&self) -> Option<&str> {
+        self.model_basis.as_deref()
+    }
+
     pub fn client_stage_ms(&self) -> serde_json::Value {
         serde_json::json!({
             "seam": self.seam_ms,
@@ -68,11 +84,23 @@ fn duration_ms(duration: Duration) -> u64 {
     duration.as_millis().try_into().unwrap_or(u64::MAX)
 }
 
-/// Admit one argv. `Ok` is the argv to parse; `Err` is the exit code of a
+/// The seam's answer for one spawn argv: the argv to parse, and the basis
+/// string the compose answered for the model pin it applied, if any. A
+/// non-spawn argv carries no basis.
+pub struct SpawnAdmitted {
+    pub argv: Vec<String>,
+    pub model_basis: Option<String>,
+}
+
+/// Admit one argv. `Ok` is the admitted spawn (the argv to parse plus the
+/// model-pin basis the compose answered); `Err` is the exit code of a
 /// refusal whose lines are already printed.
-pub fn admit_spawn(args: Vec<String>) -> Result<Vec<String>, i32> {
+pub fn admit_spawn(args: Vec<String>) -> Result<SpawnAdmitted, i32> {
     if args.first().map(String::as_str) != Some("spawn") {
-        return Ok(args);
+        return Ok(SpawnAdmitted {
+            argv: args,
+            model_basis: None,
+        });
     }
     // The positional boundary reads the CALLER's raw spelling, at the seam's
     // front, before any rewrite: resolve_prompt_file splices --message=<text>
@@ -82,7 +110,10 @@ pub fn admit_spawn(args: Vec<String>) -> Result<Vec<String>, i32> {
     // prompt-file resolve, normalize and the parse unchanged.
     let Some(tail) = args.get(1..) else {
         // ["spawn"] alone: nothing to rewrite.
-        return Ok(args);
+        return Ok(SpawnAdmitted {
+            argv: args,
+            model_basis: None,
+        });
     };
     // The + spelling folds before the boundary reads the line, so the
     // boundary, the parse and the daemon vocabulary answer one grammar
@@ -128,25 +159,7 @@ pub fn admit_spawn(args: Vec<String>) -> Result<Vec<String>, i32> {
     let typed = flag_value(&args[1..], &["--name"]).is_some();
     // `--print` launches nothing, so it reserves nothing.
     let print = has_flag(&args[1..], "", &["--print"]);
-    let admitted = loop {
-        let admitted = crate::spawn_admission::admit(&args, &here, &names);
-        let Some(name) = reservable_name(&admitted, print) else {
-            break admitted;
-        };
-        match reserve_name(&name, None) {
-            Ok(()) => break admitted,
-            // A minted name another spawn holds: mint the next suffix. The
-            // mint gives up past `-5`, and that refusal ends the loop.
-            Err(_) if !typed && names.insert(name.clone()) => continue,
-            Err(holder) => {
-                eprintln!(
-                    "fno agent spawn: the name {name} is reserved by {holder}, a spawn still \
-                     inside its launch window; pass another --name or wait for that spawn"
-                );
-                return Err(2);
-            }
-        }
-    };
+    let admitted = admit_and_reserve(&args, &here, &mut names, &home, print, typed)?;
     for line in &admitted.stderr {
         eprintln!("{line}");
     }
@@ -156,16 +169,9 @@ pub fn admit_spawn(args: Vec<String>) -> Result<Vec<String>, i32> {
     if let Some(code) = admitted.exit {
         return Err(code);
     }
-    for event in &admitted.events {
-        let fields: Vec<(&str, serde_json::Value)> = event
-            .as_object()
-            .into_iter()
-            .flatten()
-            .map(|(k, v)| (k.as_str(), v.clone()))
-            .collect();
-        crate::claude_ask::emit_event(&home.events_jsonl(), "model_vendor_mismatch", &fields);
-    }
+    emit_model_events(&home, &admitted.events);
     let argv = admitted.argv;
+    let model_basis = admitted.model_basis;
     if let Some(refusal) = gate_seed(&argv)
         .and_then(|seed| crate::capability_leaves::loop_refusal(&spawn_harness(&argv), &seed, None))
     {
@@ -173,8 +179,11 @@ pub fn admit_spawn(args: Vec<String>) -> Result<Vec<String>, i32> {
         return Err(2);
     }
 
+    refuse_codex_without_github_login(&argv)?;
+    let argv = home_codex_target(argv, &here, print)?;
     let cwd = spawn_cwd(&argv, &here);
     export_worker_dirs(&cwd);
+    note_codex_limits(&argv, &cwd);
     refuse_codex_unreachable_tools(&argv, &cwd)?;
     pin_worktree_policy(&argv, &here);
     // The harness inference reads the live environment, which loses the markers
@@ -185,7 +194,51 @@ pub fn admit_spawn(args: Vec<String>) -> Result<Vec<String>, i32> {
         argv.splice(1..1, ["--harness".to_string(), harness]);
     }
     crate::claims::take_caller_identity(&crate::pane_spawn::env_wrap::AMBIENT_IDENTITY_ENV);
-    Ok(argv)
+    Ok(SpawnAdmitted { argv, model_basis })
+}
+
+/// Admit, then reserve the spawn's name. A minted name another spawn holds
+/// mints the next suffix; the mint gives up past `-5`, and that refusal ends
+/// the spawn with code 2.
+fn admit_and_reserve(
+    args: &[String],
+    here: &Path,
+    names: &mut HashSet<String>,
+    home: &crate::paths::AgentsHome,
+    print: bool,
+    typed: bool,
+) -> Result<crate::spawn_admission::Admission, i32> {
+    loop {
+        let admitted = crate::spawn_admission::admit(args, here, names, home);
+        let Some(name) = reservable_name(&admitted, print) else {
+            return Ok(admitted);
+        };
+        match reserve_name(&name, None) {
+            Ok(()) => return Ok(admitted),
+            Err(_) if !typed && names.insert(name.clone()) => continue,
+            Err(holder) => {
+                eprintln!(
+                    "fno agent spawn: the name {name} is reserved by {holder}, a spawn still \
+                     inside its launch window; pass another --name or wait for that spawn"
+                );
+                return Err(2);
+            }
+        }
+    }
+}
+
+/// The compose's model_vendor_mismatch events replay verbatim to the
+/// session's events file.
+fn emit_model_events(home: &crate::paths::AgentsHome, events: &[serde_json::Value]) {
+    for event in events {
+        let fields: Vec<(&str, serde_json::Value)> = event
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(k, v)| (k.as_str(), v.clone()))
+            .collect();
+        crate::claude_ask::emit_event(&home.events_jsonl(), "model_vendor_mismatch", &fields);
+    }
 }
 
 /// The name an admitted spawn must reserve. A refusal carries an empty argv,
@@ -410,12 +463,49 @@ fn is_codex_code_payload(args: &[String]) -> bool {
     false
 }
 
-/// A codex code spawn that will run under a bounded sandbox. A bypass
-/// posture, a promoted spawn and the headless lane run with full access, so
-/// neither the git grant nor the probe applies to them.
+fn is_headless(args: &[String]) -> bool {
+    has_flag(args, "", &["--once"])
+        || flag_value(args.get(1..).unwrap_or_default(), &["--substrate"])
+            .is_some_and(|s| s.trim().to_lowercase() == "headless")
+}
+
+/// A codex code worker hosted by this machine's shared server. The headless
+/// lane runs in the caller's session, `--machine` names another host, and
+/// `--print` launches nothing.
+fn is_hosted_codex_code_spawn(args: &[String]) -> bool {
+    spawn_harness(args).as_harness() == Harness::Codex
+        && is_codex_code_payload(args)
+        && !is_headless(args)
+        && !has_flag(args, "", &["--print"])
+        && flag_value(args.get(1..).unwrap_or_default(), &["--machine"]).is_none()
+}
+
+/// A code worker on a shared server with no GitHub login builds a change it
+/// can never push. It refuses before any row, in every posture.
+fn refuse_codex_without_github_login(args: &[String]) -> Result<(), i32> {
+    if !is_hosted_codex_code_spawn(args) {
+        return Ok(());
+    }
+    match crate::codex_daemon_login::code_spawn_refusal() {
+        None => Ok(()),
+        Some(line) => {
+            eprintln!("sandbox-probe: {line} No worker launched, node stays dispatchable");
+            Err(EXIT_SANDBOX_UNREACHABLE)
+        }
+    }
+}
+
+/// A codex code spawn that will run under a bounded sandbox.
 fn is_bounded_codex_code_spawn(args: &[String]) -> bool {
+    is_bounded_codex_spawn(args) && is_codex_code_payload(args)
+}
+
+/// A codex spawn that will run under a bounded sandbox. A bypass posture, a
+/// promoted spawn runs with full access. The headless lane reads its posture
+/// later, from config, and its argv builder prints the line itself.
+fn is_bounded_codex_spawn(args: &[String]) -> bool {
     let tail = &args[1..];
-    if spawn_harness(args).as_harness() != Harness::Codex || !is_codex_code_payload(args) {
+    if spawn_harness(args).as_harness() != Harness::Codex {
         return false;
     }
     if has_flag(
@@ -431,10 +521,7 @@ fn is_bounded_codex_code_spawn(args: &[String]) -> bool {
     if promoted {
         return false;
     }
-    let headless = has_flag(args, "", &["--once"])
-        || flag_value(tail, &["--substrate"])
-            .is_some_and(|s| s.trim().to_lowercase() == "headless");
-    if headless {
+    if is_headless(args) {
         return false;
     }
     let sandbox = flag_value(tail, &["--permission-mode"]).unwrap_or_default();
@@ -464,6 +551,89 @@ fn refuse_codex_without_git_grant(args: &[String], here: &Path) -> Result<(), i3
     Err(2)
 }
 
+/// Give a bounded codex pane its node's worktree before it starts, because its
+/// sandbox cannot add one. The thread lane does the same in the daemon.
+fn home_codex_target(args: Vec<String>, here: &Path, print: bool) -> Result<Vec<String>, i32> {
+    if print || !is_pane_to_home(&args) || !crate::codex_profile::supported() {
+        return Ok(args);
+    }
+    let tail = args.get(1..).unwrap_or_default();
+    let node = flag_value(tail, &["--node"]);
+    let seed = gate_seed(&args).unwrap_or_default();
+    let cwd = spawn_cwd(&args, here);
+    // A node of another repo gets its folder later, from its own row.
+    if !node.as_deref().is_some_and(|node| is_node_of(node, &cwd)) {
+        return Ok(args);
+    }
+    let home = crate::launch_workdir::target_workdir(&cwd, node.as_deref(), &seed, "codex")
+        .map_err(|reason| {
+            eprintln!("fno agent spawn: {reason}");
+            2
+        })?;
+    Ok(if home == cwd {
+        args
+    } else {
+        with_cwd(args, &home)
+    })
+}
+
+/// A bounded codex pane on this machine whose caller did not ask to stay.
+fn is_pane_to_home(args: &[String]) -> bool {
+    let tail = args.get(1..).unwrap_or_default();
+    flag_value(tail, &["--as"]).as_deref() == Some("pane")
+        && flag_value(tail, &["--machine"]).is_none()
+        && !has_flag(tail, "", &["--here", "--in-place"])
+        && is_bounded_codex_spawn(args)
+}
+
+/// Whether the node's own checkout is the repo that `cwd` is in.
+fn is_node_of(node: &str, cwd: &Path) -> bool {
+    crate::spawn_compose::graph_row_for(node)
+        .and_then(|row| crate::backlog::settings::node_row_checkout(&row))
+        .is_some_and(|checkout| is_same_repo(Path::new(&checkout), cwd))
+}
+
+fn is_same_repo(one: &Path, other: &Path) -> bool {
+    let repo = crate::paths::canonical_repo_root(one);
+    repo.is_some() && repo == crate::paths::canonical_repo_root(other)
+}
+
+/// `args` with its `--cwd` set to `cwd`, whatever spelling it had.
+fn with_cwd(args: Vec<String>, cwd: &Path) -> Vec<String> {
+    let mut out = Vec::with_capacity(args.len() + 2);
+    let mut tokens = args.into_iter();
+    out.extend(tokens.next());
+    out.extend(["--cwd".to_string(), cwd.to_string_lossy().into_owned()]);
+    while let Some(token) = tokens.next() {
+        match token.as_str() {
+            "--cwd" | "-c" => drop(tokens.next()),
+            _ if token.starts_with("--cwd=") => {}
+            "--" => {
+                out.push(token);
+                out.extend(tokens.by_ref());
+            }
+            _ => out.push(token),
+        }
+    }
+    out
+}
+
+/// Say what a bounded codex worker can or cannot do in this folder, when it
+/// differs from the normal case.
+fn note_codex_limits(args: &[String], cwd: &Path) {
+    if !is_bounded_codex_spawn(args) {
+        return;
+    }
+    let older = crate::codex_profile::older_setting_note(cwd);
+    let limits = match older {
+        Some(_) => Vec::new(),
+        None => crate::codex_profile::repo_notes(cwd),
+    };
+    for note in older.into_iter().chain(limits) {
+        eprintln!("sandbox-probe: {note}");
+    }
+}
+
 /// A bounded codex code spawn whose sandbox blocks a tool it needs refuses
 /// before any row. An unjudged sandbox launches with a named caveat.
 fn refuse_codex_unreachable_tools(args: &[String], cwd: &Path) -> Result<(), i32> {
@@ -472,6 +642,14 @@ fn refuse_codex_unreachable_tools(args: &[String], cwd: &Path) -> Result<(), i32
     }
     let mode = flag_value(&args[1..], &["--permission-mode"]);
     let probe = crate::sandbox_probe::probe_codex_sandbox(cwd, mode.as_deref(), &[]);
+    if probe.verdict == crate::sandbox_probe::VERDICT_OPEN {
+        eprintln!(
+            "sandbox-probe: the bounded codex sandbox is open ({}); no worker launched. Update \
+             codex, or dispatch unsandboxed with --yolo",
+            probe.note
+        );
+        return Err(EXIT_SANDBOX_UNREACHABLE);
+    }
     if probe.verdict == "unknown" {
         eprintln!(
             "sandbox-probe: could not judge the codex sandbox ({}); launching unprobed",
@@ -495,28 +673,267 @@ fn refuse_codex_unreachable_tools(args: &[String], cwd: &Path) -> Result<(), i32
     Err(EXIT_SANDBOX_UNREACHABLE)
 }
 
-/// The write grants a worker spawned at `cwd` needs: the state root, the
-/// claim store's root, the two registry directories, this spawn's plan
-/// directory, and the vault slice beside that plans directory (the parent
-/// that carries `decision-log.md` and the backlog docs). Absolute,
-/// deduplicated, existing only, in that order.
-pub fn worker_writable_dirs(cwd: &Path) -> Vec<String> {
-    let mut roots: Vec<PathBuf> = Vec::new();
-    roots.extend(crate::agents_config::state_dir(cwd));
-    roots.extend(
-        crate::claims_root::global_claims_dir().and_then(|d| d.parent().map(Path::to_path_buf)),
-    );
-    let home = crate::paths::AgentsHome::from_env();
-    for dir in [
-        home.registry_json().parent().map(Path::to_path_buf),
-        crate::agents_config::state_dir(cwd).map(|s| s.join("agents")),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        if !roots.iter().any(|root| dir.starts_with(root)) {
-            roots.push(dir);
+/// The state-root folders a bounded worker's own commands write, named one by
+/// one. A folder not listed stays refused, so a new one starts closed. The
+/// root is never granted: it holds the config, the installed hooks and the
+/// device keys the worker's gates trust.
+const WORKER_STATE_DIRS: &[&str] = &[
+    "db",
+    "spaces",
+    "worktrees",
+    "state/announce-cursors",
+    "state/claim-aux",
+    "state/flight",
+    "state/locks",
+    "state/push-stamps",
+    "state/retro-pending",
+    "state/review-invocations",
+];
+
+/// The same list for the agents home, which holds `remote/`.
+const WORKER_AGENTS_DIRS: &[&str] = &["conditions", "friction", "locks"];
+
+/// Whether codex takes a file as a writable path. On Linux it mounts each one
+/// as a folder, and then one file among them fails every command.
+const TAKES_FILES: bool = cfg!(target_os = "macos");
+
+/// The agents journal store and the files SQLite makes beside it. The store
+/// sits in the agents home itself, so it is granted by file, where
+/// [`TAKES_FILES`] allows one.
+const WORKER_AGENTS_FILES: &[&str] = &[
+    "events.db",
+    "events.db-wal",
+    "events.db-shm",
+    "events.db.lost.jsonl",
+];
+
+/// What no grant may reach, whatever a symlink or a configured path says.
+const PROTECTED_STATE: &[&str] = &[
+    "config.toml",
+    "settings.yaml",
+    ".env",
+    "install",
+    "state/git-protection.json",
+    "trust",
+];
+
+/// The same for the agents home. A worker that replaces the socket answers
+/// for the daemon.
+const PROTECTED_AGENTS: &[&str] = &[
+    "fleet-stop.json",
+    "main",
+    "machine_key.pk8",
+    "machine_pins.json",
+    "remote",
+    "sandboxed.sock",
+    "supervisor.sock",
+    "user_cert.txt",
+];
+
+/// The state roots and agents homes one worker's grants are cut from.
+struct WorkerState {
+    states: Vec<PathBuf>,
+    agents: Vec<PathBuf>,
+}
+
+impl WorkerState {
+    /// Every root a worker at `cwd` writes: the state root, the claims
+    /// store's root (the same layout, beside its claims folder), and the
+    /// agents home when it is configured elsewhere.
+    fn at(cwd: &Path) -> Self {
+        let mut states: Vec<PathBuf> = crate::agents_config::state_dir(cwd).into_iter().collect();
+        states.extend(
+            crate::claims_root::global_claims_dir().and_then(|d| d.parent().map(Path::to_path_buf)),
+        );
+        let mut found = Self::of(states);
+        found.agents.extend(
+            crate::paths::AgentsHome::from_env()
+                .registry_json()
+                .parent()
+                .map(Path::to_path_buf),
+        );
+        found
+    }
+
+    fn of(states: Vec<PathBuf>) -> Self {
+        let agents = states.iter().map(|state| state.join("agents")).collect();
+        Self { states, agents }
+    }
+
+    /// The named folders, created when their root exists. A folder an
+    /// unmigrated root still keeps at its old name is granted there: an
+    /// empty new folder would hide it from every reader.
+    fn dirs(&self) -> Vec<PathBuf> {
+        let mut dirs = Vec::new();
+        for state in self.states.iter().filter(|state| state.is_dir()) {
+            dirs.extend(
+                WORKER_STATE_DIRS
+                    .iter()
+                    .map(|name| match name.strip_prefix("state/") {
+                        Some(old) => crate::state_layout::place(state, old),
+                        None => state.join(name),
+                    }),
+            );
         }
+        for agents in self.agents.iter().filter(|agents| agents.is_dir()) {
+            dirs.extend(WORKER_AGENTS_DIRS.iter().map(|name| agents.join(name)));
+        }
+        for dir in &dirs {
+            if let Err(error) = std::fs::create_dir_all(dir) {
+                eprintln!("worker grant: cannot make {}: {error}", dir.display());
+            }
+        }
+        dirs
+    }
+
+    /// The agents journal files, also one that is not there yet. A symlink is
+    /// never named.
+    fn files(&self) -> Vec<String> {
+        let mut files: Vec<String> = Vec::new();
+        if !TAKES_FILES {
+            return files;
+        }
+        for agents in self.agents.iter().filter_map(|a| a.canonicalize().ok()) {
+            for name in WORKER_AGENTS_FILES {
+                let file = agents.join(name);
+                let named = std::fs::symlink_metadata(&file).map_or(true, |meta| meta.is_file());
+                let token = file.to_string_lossy().into_owned();
+                if named && !files.contains(&token) {
+                    files.push(token);
+                }
+            }
+        }
+        files
+    }
+
+    /// Each protected path, as spelled under its real root and as resolved.
+    fn protected(&self) -> Vec<PathBuf> {
+        let under = |root: &PathBuf, names: &[&str]| -> Vec<PathBuf> {
+            let real = root.canonicalize().unwrap_or_else(|_| root.clone());
+            names
+                .iter()
+                .flat_map(|name| [Some(real.join(name)), real.join(name).canonicalize().ok()])
+                .flatten()
+                .collect()
+        };
+        let mut paths: Vec<PathBuf> = Vec::new();
+        for state in &self.states {
+            paths.extend(under(state, PROTECTED_STATE));
+        }
+        for agents in &self.agents {
+            paths.extend(under(agents, PROTECTED_AGENTS));
+        }
+        paths
+    }
+
+    /// The candidates a worker may write: resolved, real folders, each once,
+    /// and none that holds or sits inside a protected path.
+    fn admit(&self, candidates: Vec<PathBuf>) -> Vec<String> {
+        let protected = self.protected();
+        let mut out: Vec<String> = Vec::new();
+        for resolved in candidates.iter().filter_map(|c| c.canonicalize().ok()) {
+            if !resolved.is_dir() {
+                continue;
+            }
+            if let Some(hit) = protected
+                .iter()
+                .find(|p| p.starts_with(&resolved) || resolved.starts_with(p))
+            {
+                eprintln!(
+                    "worker grant withheld: {} reaches {}",
+                    resolved.display(),
+                    hit.display()
+                );
+                continue;
+            }
+            let token = resolved.to_string_lossy().into_owned();
+            if !out.contains(&token) {
+                out.push(token);
+            }
+        }
+        out
+    }
+
+    /// `roots` with each one that reaches a protected path from inside a
+    /// state root replaced by the named grants. A recorded thread can still
+    /// name a file where codex takes none, and that one is left out.
+    fn narrow(&self, roots: Vec<String>) -> Vec<String> {
+        let protected = self.protected();
+        let states: Vec<PathBuf> = self
+            .states
+            .iter()
+            .filter_map(|state| state.canonicalize().ok())
+            .collect();
+        let mut out: Vec<String> = Vec::new();
+        for root in roots {
+            let real = Path::new(&root)
+                .canonicalize()
+                .unwrap_or_else(|_| PathBuf::from(&root));
+            if !TAKES_FILES && real.is_file() {
+                continue;
+            }
+            let wide = states.iter().any(|state| real.starts_with(state))
+                && protected.iter().any(|path| path.starts_with(&real));
+            let named = if wide {
+                let mut named = self.admit(self.dirs());
+                named.extend(self.files());
+                named
+            } else {
+                vec![root]
+            };
+            for grant in named {
+                if !out.contains(&grant) {
+                    out.push(grant);
+                }
+            }
+        }
+        out
+    }
+}
+
+/// The grants a live thread already carries, cut to the named list. A row
+/// recorded before the list, and the policy echoed from its last turn, both
+/// still name the whole state root.
+pub(crate) fn narrow_state_roots(roots: Vec<String>) -> Vec<String> {
+    match crate::agents_config::state_dir(Path::new("/")) {
+        Some(state) => WorkerState::of(vec![state]).narrow(roots),
+        None => roots,
+    }
+}
+
+/// The state roots a worker in `cwd` has grants in.
+pub(crate) fn worker_state_roots(cwd: &Path) -> Vec<PathBuf> {
+    WorkerState::at(cwd).states
+}
+
+/// The state that no grant reaches, as far as it is inside `top`.
+pub(crate) fn protected_in(cwd: &Path, top: &Path) -> Vec<PathBuf> {
+    let mut paths = WorkerState::at(cwd).protected();
+    paths.retain(|path| path.starts_with(top));
+    paths
+}
+
+/// [`narrow_state_roots`] for the state roots of a worker in `cwd`.
+pub(crate) fn narrow_roots_at(cwd: &Path, roots: &[String]) -> Vec<String> {
+    WorkerState::at(cwd).narrow(roots.to_vec())
+}
+
+/// The agents journal files, for the harness lanes that take a file grant.
+pub(crate) fn worker_writable_files(cwd: &Path) -> Vec<String> {
+    WorkerState::at(cwd).files()
+}
+
+/// The write grants a worker spawned at `cwd` needs: the named state-root
+/// and agents-home folders, the cache, this spawn's plan directory, and the
+/// vault slice beside that plans directory (the parent that carries
+/// `decision-log.md` and the backlog docs). Absolute, deduplicated, existing
+/// only, in that order.
+pub fn worker_writable_dirs(cwd: &Path) -> Vec<String> {
+    let state = WorkerState::at(cwd);
+    let mut roots = state.dirs();
+    let cache = crate::paths_cli::cache_home(cwd);
+    if std::fs::create_dir_all(&cache).is_ok() {
+        roots.push(cache);
     }
     if let Some(plans) = crate::plans_path::plans_content_dir(cwd) {
         roots.push(plans.clone());
@@ -543,20 +960,7 @@ pub fn worker_writable_dirs(cwd: &Path) -> Vec<String> {
             }
         }
     }
-    let mut out: Vec<String> = Vec::new();
-    for cand in roots {
-        let Ok(resolved) = cand.canonicalize() else {
-            continue;
-        };
-        if !resolved.is_dir() {
-            continue;
-        }
-        let token = resolved.to_string_lossy().into_owned();
-        if !out.contains(&token) {
-            out.push(token);
-        }
-    }
-    out
+    state.admit(roots)
 }
 
 /// Publish the grants for the worker argv builders. An empty set CLEARS the

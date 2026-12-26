@@ -265,7 +265,7 @@ const SECRET_SHAPES: &str = concat!(
     "|AKIA[0-9A-Z]{16}",
     "|xox[abprs]-[A-Za-z0-9-]{10,}",
     "|bearer\\s+\\S{16,}",
-    "|((?:password|passwd|secret|token|api[_-]?key)\\s*[=:]\\s*)(\\S+)",
+    "|((?:password|passwd|pass|secret|token|api[_-]?key|auth(?:orization)?|credential|private[_-]?key)[\"']?\\s*[=:]\\s*[\"']?)(\\S+)",
     "|([a-z][a-z0-9+.-]*://[^\\s:/@]*:)([^\\s@/]+)@",
     "|[A-Za-z0-9+/_=-]{40,}",
     ")"

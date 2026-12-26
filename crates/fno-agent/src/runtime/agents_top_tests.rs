@@ -95,6 +95,45 @@ fn the_census_dedups_the_roster_and_keeps_each_liveness_arm() {
     assert!(c.live_registry_names.contains("sorrel"));
 }
 
+/// A headless one-shot nobody asked to watch (`watch` false) is a worker: the
+/// row the lane stamps at spawn is counted while its pid lives, and the exit
+/// stamp takes it out. The check-in workers line counts this same list.
+#[test]
+fn an_unwatched_headless_row_is_counted_until_its_exit_stamp() {
+    let dir = std::env::temp_dir().join(format!(
+        "fno-top-headless-{}-{}",
+        std::process::id(),
+        crate::claims::now_ms()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let home = crate::paths::AgentsHome::at(&dir);
+    // A live pid: the registry refuses a row whose pid has no start time.
+    let me = std::process::id();
+    crate::runtime::headless_row::stamp_spawn(&home, "t-once-1", "claude", "/w", me, false);
+    let state = |pid: u32, _: Option<u64>| Some(pid == me);
+    let census_names = || {
+        let rows = crate::state::load_registry(&home.registry_json())
+            .unwrap()
+            .entries;
+        let c = census(
+            &[],
+            &rows,
+            &state,
+            &|_| false,
+            &HashSet::new(),
+            chrono::Utc::now(),
+        );
+        (
+            c.workers.iter().map(|w| w.name.clone()).collect::<Vec<_>>(),
+            rows.iter().all(|r| !r.watch),
+        )
+    };
+    assert_eq!(census_names(), (vec!["t-once-1".to_string()], true));
+    crate::runtime::headless_row::stamp_exit(&home, "t-once-1", Some(0));
+    assert_eq!(census_names(), (Vec::<String>::new(), true));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// AC7-HP and AC8-ERR: a read worker shows its trailing refusals and its
 /// last turn; a worker with no reading carries unmeasured keys, renders `-`,
 /// and shifts no other column.

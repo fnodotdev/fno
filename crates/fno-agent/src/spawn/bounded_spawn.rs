@@ -93,9 +93,7 @@ pub(crate) fn spawn_bounded_auth(
     auth: AppAuth,
     env: &[(&str, &str)],
 ) -> Result<(std::process::Child, bool), std::io::ErrorKind> {
-    let mut cmd = crate::pr_status::quota::helper_command(bin);
-    cmd.args(args);
-    cmd.current_dir(cwd);
+    let mut cmd = crate::pr_status::quota::helper_command(bin, args, cwd);
     cmd.envs(env.iter().copied());
     let injected = match auth {
         AppAuth::Default => crate::github_app::inject(&mut cmd, bin),
@@ -116,6 +114,9 @@ pub(crate) fn spawn_bounded_command(
 
     let mut attempt = 0;
     loop {
+        if crate::bounded_cmd::push_deadline_expired() {
+            return Err(std::io::ErrorKind::TimedOut);
+        }
         let spawned = cmd
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -130,7 +131,7 @@ pub(crate) fn spawn_bounded_command(
                 if attempt >= SPAWN_ATTEMPTS {
                     return Err(e.kind());
                 }
-                std::thread::sleep(RETRY_PAUSE);
+                std::thread::sleep(crate::bounded_cmd::push_deadline_remaining(RETRY_PAUSE));
             }
         }
     }

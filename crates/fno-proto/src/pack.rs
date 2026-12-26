@@ -2,7 +2,7 @@
 //!
 //! A mod is one panel a host draws. It declares exactly one render path: a
 //! `run` argv (a command mod, which runs the pack's own program), a `feed`
-//! (an `fno` read argv whose JSON rows `fno config plugins open` draws as
+//! (an `fno` read argv whose JSON rows `fno config plugin open` draws as
 //! a table, so no pack program runs), `native` (the id of a view the host
 //! already paints), or `view` (a pack-relative path to a JSON file of
 //! blocks the desktop app draws; nothing runs). A layout is a whole-window
@@ -163,12 +163,14 @@ pub enum Block {
 /// code, so its argv must be a known read: an allowlist of command prefixes,
 /// never "any fno command", which would let a data-only mod write state on
 /// every redraw.
-pub const FEED_READS: [&[&str]; 8] = [
+pub const FEED_READS: [&[&str]; 10] = [
     &["fno", "backlog", "board"],
     &["fno", "backlog", "list"],
     &["fno", "backlog", "get"],
     &["fno", "backlog", "find"],
     &["fno", "do", "pr", "status"],
+    &["fno", "config", "plugin", "ls"],
+    &["fno", "config", "plugin", "gallery"],
     &["fno", "config", "plugins", "ls"],
     &["fno", "config", "plugins", "gallery"],
     &["fno-agent", "review-summary"],

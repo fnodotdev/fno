@@ -176,7 +176,7 @@ FNR == 1 { inblk = 0; prev = "" }
   # 5. a mutating fno command whose failure is swallowed. A trailing comment must
   # not defeat the anchor - `... || true   # best effort` is the same hazard.
   if (line ~ /\|\|[ \t]*true[ \t]*(#.*)?$/ &&
-      line ~ /fno (backlog (idea|advance|reconcile|update|done|rank|capture add|session add|batch)|retro run|carveout (add|resolve)|plan reconcile-status|pr sync-canonical|skill-diff|worktree archive|state set|agents (stop|rm))/)
+      line ~ /fno (backlog (idea|advance|reconcile|update|done|rank|capture add|session add|batch)|retro run|carveout (add|resolve)|plan reconcile-status|pr sync-canonical|skill-diff|worktree archive|state set|agents (stop|rm)|agent session (stop|rm))/)
     report("fno-mutation-swallowed", \
       "best-effort mutation must be visible: command || { echo \"...failed\" >&2; FAILURES+=(\"<command>\"); }")
 

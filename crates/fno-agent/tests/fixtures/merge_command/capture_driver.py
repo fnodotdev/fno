@@ -49,14 +49,12 @@ STRIP_VARS = [
     "GIT_WORK_TREE",
 ]
 
-# Answers every merge/hold case can rely on. pr-worktree refusal 3 with "no
-# local worktree" is the transport's own not-found dialect. There is no
-# default gh api/api-jq answer: delete_branch_on_merge defaults True, so
-# every merged case reaches the remote-delete read, but its api/api-jq
-# shapes collide with the coverage REST read, so merged cases opt the
-# delete off in config and the cleanup-partial case carries the delete leg.
+# Answers every merge/hold case can rely on. The worktree resolve answers
+# in process since the hop cut, so there is no pr-worktree child answer:
+# a case that needs the resolve to fail designs it at the gh boundary.
+# There is no default gh api shape answer: merged cases reach the
+# remote-delete read at that shape and each designs its own delete leg.
 DEFAULT_ANSWERS = {
-    "pr-worktree": {"exit": 3, "stderr": "no local worktree for pr"},
     "claim-acquire": {
         "json": {
             "claim": {
@@ -72,6 +70,22 @@ DEFAULT_ANSWERS = {
     },
     "claim-release": {"json": {"released": True}},
     "claim-status": {"json": {"state": "free"}},
+}
+
+# The in-process worktree resolve opens the merge flow's first gh api read
+# (pulls/{n}), so every merge case that proceeds past it needs that read
+# answered. This per-call default supplies the PR payload; a case designs
+# its own resolve outcome by declaring api-1 itself.
+DEFAULT_GH_MERGE_ANSWERS = {
+    "api-1": {
+        "json": {
+            "number": 7,
+            "head": {"ref": "feature/patch"},
+            "base": {"ref": "main"},
+            "html_url": "https://github.com/acme/widget/pull/7",
+            "state": "open"
+        }
+    }
 }
 
 DEFAULT_FRONT_ANSWERS = {
@@ -510,6 +524,11 @@ def build_case(root_path, case, index):
         (answers_dir / ("gh-%s.json" % shape)).write_text(
             json.dumps(answer, sort_keys=True) + "\n"
         )
+    if case.get("entry") == "merge" and "api-1" not in gh_map:
+        for shape, answer in DEFAULT_GH_MERGE_ANSWERS.items():
+            (answers_dir / ("gh-%s.json" % shape)).write_text(
+                json.dumps(answer, sort_keys=True) + "\n"
+            )
     for op, answer in DEFAULT_FRONT_ANSWERS.items():
         (answers_dir / ("front-%s.json" % op)).write_text(
             json.dumps(answer, sort_keys=True) + "\n"

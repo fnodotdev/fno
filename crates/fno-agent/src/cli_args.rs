@@ -43,7 +43,7 @@ pub struct RestartArgs {
     /// Lift a `--hold` and start the daemon
     #[arg(long, conflicts_with_all = ["force", "mux", "if_drifted", "if_down", "keepers_only"])]
     pub release: bool,
-    /// Internal: run ONLY the stale-store-keeper cycle and print the keepers summary; never restarts the daemon or mux servers. The post-mux pass `fno agent restart --mux` drives after each kill.
+    /// Internal: run ONLY the stale-store-keeper cycle and print the keepers summary; never restarts the daemon or mux servers. The post-mux pass `fno restart --mux` drives after each kill.
     #[arg(long)]
     pub keepers_only: bool,
     #[command(flatten)]

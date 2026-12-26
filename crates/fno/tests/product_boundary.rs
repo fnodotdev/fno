@@ -1,7 +1,8 @@
 //! The product boundary, proven against the real manifests and the real
-//! resolvers: the compile edge stays dev-only, the mux never links the
-//! runtime, and a requested graph operation without its worker produces the
-//! classified refusal naming the component and the repair.
+//! resolvers: the mux links the runtime on one twin-pinned edge, the
+//! runtime never links the mux back, and a requested graph operation
+//! without its worker produces the classified refusal naming the component
+//! and the repair.
 
 // Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
 #![allow(clippy::disallowed_methods)]
@@ -22,9 +23,14 @@ fn repo_root() -> PathBuf {
 }
 
 /// Run `cargo metadata --no-deps --offline` for one manifest and return the
-/// named package's dependencies as (name, kind) pairs. kind is None for a
-/// normal dependency, Some("dev") for dev, Some("build") for build.
-fn package_deps(manifest: &Path, package: &str) -> Vec<(String, Option<String>)> {
+/// named package's dependency rows as (name, kind, version-req) plus its own
+/// version. kind is None for a normal dependency, Some("dev") for dev,
+/// Some("build") for build. The version rides along because one call must
+/// prove a pin: the requirer's req has to equal the requirer's own release.
+fn package_manifest_facts(
+    manifest: &Path,
+    package: &str,
+) -> (Vec<(String, Option<String>, String)>, String) {
     let output = std::process::Command::new("cargo")
         .args([
             "metadata",
@@ -55,51 +61,59 @@ fn package_deps(manifest: &Path, package: &str) -> Vec<(String, Option<String>)>
         .find(|p| p["name"] == package)
         .unwrap_or_else(|| panic!("package {package} appears in its own metadata"));
     let deps = pkg["dependencies"].as_array().expect("dependencies array");
-    deps.iter()
+    let rows = deps
+        .iter()
         .map(|d| {
             (
                 d["name"].as_str().unwrap_or_default().to_string(),
                 d["kind"].as_str().map(str::to_string),
+                d["req"].as_str().unwrap_or_default().to_string(),
             )
         })
-        .collect()
+        .collect();
+    let version = pkg["version"].as_str().unwrap_or_default().to_string();
+    (rows, version)
 }
 
 #[test]
-fn fno_agent_links_fno_only_as_a_dev_dependency() {
+fn the_runtime_never_links_the_mux() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let manifest = repo_root().join("crates/fno-agent/Cargo.toml");
-    let deps = package_deps(&manifest, "fno-agent");
-    let fno_links: Vec<Option<String>> = deps
-        .iter()
-        .filter(|(name, _)| name == "fno")
-        .map(|(_, kind)| kind.clone())
-        .collect();
+    let (deps, _) = package_manifest_facts(&manifest, "fno-agent");
+    let mux_links: Vec<&(String, Option<String>, String)> =
+        deps.iter().filter(|(name, _, _)| name == "fno").collect();
     assert!(
-        !fno_links.is_empty(),
-        "positive control: the dev edge is present in the manifest"
+        mux_links.is_empty(),
+        "the runtime crate carries no dependency on the mux crate at all: {mux_links:?}"
     );
-    for kind in &fno_links {
-        assert_eq!(
-            kind.as_deref(),
-            Some("dev"),
-            "fno-agent links fno only as a dev dependency"
-        );
-    }
 }
 
 #[test]
-fn the_mux_never_links_the_runtime() {
+fn the_mux_links_the_runtime_on_a_twin_pinned_edge() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let manifest = repo_root().join("crates/fno/Cargo.toml");
-    let deps = package_deps(&manifest, "fno");
-    let runtime_links: Vec<&(String, Option<String>)> = deps
+    let runtime_manifest = repo_root().join("crates/fno-agent/Cargo.toml");
+    let mux_manifest = repo_root().join("crates/fno/Cargo.toml");
+    let (_, runtime_version) = package_manifest_facts(&runtime_manifest, "fno-agent");
+    let (mux_deps, _) = package_manifest_facts(&mux_manifest, "fno");
+    let edges: Vec<&(String, Option<String>, String)> = mux_deps
         .iter()
-        .filter(|(name, _)| name == "fno-agent")
+        .filter(|(name, _, _)| name == "fno-agent")
         .collect();
-    assert!(
-        runtime_links.is_empty(),
-        "the mux crate carries no dependency on fno-agent at all: {runtime_links:?}"
+    assert_eq!(
+        edges.len(),
+        1,
+        "the mux carries exactly one edge into the runtime: {edges:?}"
+    );
+    let (_, kind, req) = edges.first().expect("length asserted above");
+    assert_eq!(
+        kind.as_deref(),
+        None,
+        "the edge is a real dependency, not dev or build"
+    );
+    assert_eq!(
+        req.trim_start_matches('^'),
+        runtime_version.as_str(),
+        "the mux rides the runtime's own release: the twin pin moves in lockstep"
     );
 }
 
@@ -114,7 +128,7 @@ fn a_requested_graph_operation_without_its_worker_names_component_and_repair() {
     // must name the component and the repair, never an anonymous IO error.
     // Sanitizing PATH too: an installed worker on the test machine's PATH
     // would satisfy the resolver and turn this refusal into a success.
-    std::env::set_var(var, "/nonexistent/fno-agent-worker");
+    std::env::set_var(var, "/nonexistent/fno");
     std::env::set_var("PATH", "/nonexistent");
     let result = fno::store_client::call(&graph, "begin", serde_json::json!({}));
     match saved {
@@ -133,9 +147,6 @@ fn a_requested_graph_operation_without_its_worker_names_component_and_repair() {
         "no lane reached the store: {err:?}"
     );
     let err = err.to_string();
-    assert!(
-        err.contains("fno-agent-worker"),
-        "names the component: {err}"
-    );
+    assert!(err.contains("worker lane"), "names the component: {err}");
     assert!(err.contains("FNO_AGENT_WORKER"), "names the repair: {err}");
 }

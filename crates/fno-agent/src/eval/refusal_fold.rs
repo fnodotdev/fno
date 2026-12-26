@@ -65,6 +65,7 @@ fn group_pairs<'a>(
         };
         let text = |key: &str| data.get(key).and_then(Value::as_str).unwrap_or_default();
         if text("corrected_by") != "machine"
+            || data.pointer("/seat/value").and_then(Value::as_str) == Some("subagent")
             || text("kind") != "refused"
             || text("refusal_bucket") == "timeout"
             || text("command").trim().is_empty()
@@ -139,6 +140,9 @@ fn file_nodes(
     {
         return Ok(0);
     }
+    let parent = crate::agents_config::config_lookup(&cwd, &["friction", "refusal_fold", "parent"])
+        .and_then(|v| v.as_str().map(str::to_string))
+        .filter(|s| !s.trim().is_empty());
     let nodes = crate::evals_arm::origin_key_rows(graph, PREFIX)?;
     let mut held = BTreeSet::new();
     let mut completed = BTreeMap::<String, i64>::new();
@@ -242,6 +246,11 @@ fn file_nodes(
         if let Some(repo) = repo {
             cmd.current_dir(repo);
         }
+        let mut parent_args: Vec<&str> = Vec::new();
+        if let Some(p) = parent.as_deref() {
+            parent_args.push("--parent");
+            parent_args.push(p);
+        }
         cmd.args([
             "backlog",
             "idea",
@@ -261,6 +270,10 @@ fn file_nodes(
             "--details",
             &details,
         ])
+        .args(&parent_args)
+        .args(crate::backlog::create_cli::machine_filing_args(
+            "Repair repeated filing refusals",
+        ))
         .stdin(Stdio::null());
         let out = crate::bounded_cmd::output_with_timeout_result(cmd, 30)
             .map_err(|e| format!("refusal fold idea {key}: {e}"))?;
@@ -363,7 +376,7 @@ pub fn maybe_tick(arm: &Arm, home: crate::paths::AgentsHome) {
     }
     let flag = Arc::clone(&arm.in_flight);
     tokio::task::spawn_blocking(move || {
-        let _gate = crate::daemon::SweepGate(flag);
+        let _gate = crate::runtime::arm_pass::Gate::new(flag, "refusal_fold", DAILY);
         let Some(state) = home.root().parent().map(Path::to_path_buf) else {
             return;
         };

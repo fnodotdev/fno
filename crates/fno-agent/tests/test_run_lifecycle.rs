@@ -1293,6 +1293,45 @@ fn agent_compile_refusal_declared_why_and_human_lane_at_the_compile_door() {
         "the repro grant never admits cargo test: {:?}",
         String::from_utf8_lossy(&still_refused.stderr)
     );
+
+    // The grant lapses mid-build: the cargo it admitted keeps building its
+    // last crate (the fno lib crate in the field), a cargo started after the
+    // lapse refuses.
+    rusqlite::Connection::open(root.join(".fno/db/graph.db"))
+        .unwrap()
+        .execute(
+            "UPDATE claims SET expires_at = ?1 WHERE key = 'build:repro'",
+            [fno_agent::claims::now_ms() - 1],
+        )
+        .unwrap();
+    let last_crate = build_admit(&root, granted_build.id(), &tree)
+        .env("FNO_EVENTS_PATH", &journal)
+        .env("FNO_AGENT_HOME", &home)
+        .output()
+        .expect("run the lapsed-grant build-admit");
+    assert!(
+        last_crate.status.success(),
+        "a cargo started inside the grant builds to its end: {:?}",
+        String::from_utf8_lossy(&last_crate.stderr)
+    );
+    // Linux reads a create time up to a second early: start the late cargo
+    // clear of the lapse.
+    std::thread::sleep(Duration::from_millis(1500));
+    let mut late_build = Command::new(&shim_path).arg("build").spawn().unwrap();
+    wait_visible(late_build.id(), "build");
+    let late = build_admit(&root, late_build.id(), &tree)
+        .env("FNO_EVENTS_PATH", &journal)
+        .env("FNO_AGENT_HOME", &home)
+        .output()
+        .expect("run the after-lapse build-admit");
+    assert_eq!(
+        late.status.code(),
+        Some(86),
+        "a cargo started after the grant lapsed refuses: {:?}",
+        String::from_utf8_lossy(&late.stderr)
+    );
+    let _ = late_build.kill();
+    let _ = late_build.wait();
     let _ = granted_build.kill();
     let _ = granted_build.wait();
 

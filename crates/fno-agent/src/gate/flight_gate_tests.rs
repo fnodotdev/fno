@@ -55,3 +55,31 @@ fn the_held_receipt_names_the_expiry() {
         .expect("expires must be an ISO string when the lease has a TTL");
     assert!(expires.ends_with('Z'));
 }
+
+#[test]
+fn a_dead_holder_gives_way_at_once_and_another_machines_holder_does_not() {
+    let td = TempDir::new().unwrap();
+    let root = Some(td.path());
+    let key = "flight:test-dead";
+    let mut child = std::process::Command::new("true").spawn().unwrap();
+    let pid = child.id();
+    child.wait().unwrap();
+    let opts = |pid: Option<u32>| claims::AcquireOpts {
+        pid,
+        ttl_ms: Some(FLIGHT_TTL_MS),
+        root: Some(td.path().to_path_buf()),
+        ..Default::default()
+    };
+    let took = |outcome| matches!(outcome, AcquireOutcome::Acquired(_));
+    assert!(took(claims::acquire(key, "killed", opts(Some(pid)))));
+    let mut elsewhere = claims::status(key, root).1.unwrap();
+
+    assert!(took(acquire_from_the_dead(key, "next", opts(None))));
+    assert!(!took(acquire_from_the_dead(key, "third", opts(None))));
+
+    // The same pid, dead here, under a claim another machine wrote.
+    elsewhere.machine_id = Some("another-machine".into());
+    elsewhere.host = "another-host".into();
+    crate::claim_store::seed_at_path(&claims::claim_path(key, root).unwrap(), &elsewhere);
+    assert!(!took(acquire_from_the_dead(key, "next", opts(None))));
+}

@@ -60,6 +60,9 @@ pub const EXIT_SPAWN_FAILED: i32 = 1;
 /// The per-agent lock timeout (`hold_agent_lock`'s default 30s) surfacing
 /// through `dispatch.py`'s handler: `DispatchAskError(..., exit_code=11)`.
 pub const EXIT_LOCK_TIMEOUT: i32 = 11;
+/// An automated (`--bounded-placement`) pane the mux refused at the tab cap.
+/// No pane exists, so the client may spawn the same worker as a thread.
+pub const EXIT_PANE_TAB_FULL: i32 = 96;
 /// `_run_mux`'s FileNotFoundError/OSError exits: the front door could not be
 /// The shell's command-not-found code, shared with heal's missing-`gh` exit: one allocation name for the one convention (`spawn_gate.rs:45`).
 pub const EXIT_CMD_NOT_FOUND: i32 = 127;
@@ -142,6 +145,11 @@ pub struct PaneContext {
     /// cross-host relay): the mint stamps it, because the child's own adopt
     /// ambient-captures nothing over an ssh hop.
     pub spawned_by_session: Option<String>,
+    /// The basis string the compose answered for the model pin it applied
+    /// (`agents.leads.<scope>`, `agents.leads.default`, `predecessor`,
+    /// `capabilities <harness>`); `None` for a plain spawn. The row stamps it
+    /// beside the pinned model the fence carried.
+    pub model_basis: Option<String>,
 }
 
 impl PaneContext {
@@ -171,6 +179,7 @@ impl PaneContext {
             promoted: false,
             account_env: Map::new(),
             spawned_by_session: None,
+            model_basis: None,
         }
     }
 
@@ -259,6 +268,7 @@ impl PaneContext {
                 .cloned()
                 .unwrap_or_default(),
             spawned_by_session: opt_str("spawned_by_session"),
+            model_basis: None,
         })
     }
 }
@@ -292,8 +302,8 @@ pub enum ArmBind {
         reason: String,
     },
     /// The pane was confirmed dead before any id bound (the arm's death
-    /// oracle saw it absent from a non-empty listing): the row records the
-    /// failure the Python leg records, never a still-spawning pane.
+    /// oracle saw it absent from a non-empty listing): the spawn fails with
+    /// the reason and writes no registry row.
     Died {
         reason: String,
     },
@@ -323,6 +333,8 @@ pub struct PaneFacts {
     /// it there for the same reason: a sibling pane starting during the lock
     /// wait must not widen the bind oracle's candidate window).
     pub spawn_started_ms: i64,
+    /// The worker starts under the bounded codex profile.
+    pub fenced: bool,
 }
 
 /// One harness's pane arm.
@@ -386,7 +398,17 @@ pub fn pane_refusal_for(provider: &str) -> Option<String> {
 /// ambient identity markers before the exec, so the inference half can only
 /// fire on a DIRECT binary call; a routed explicit-pane spawn without -H
 /// resolves to claude. Pass -H when the invoking seat is not claude.
-pub fn run_pane_spawn(home: &AgentsHome, params: &Value, name: &str, _args: &[String]) -> i32 {
+pub fn run_pane_spawn(
+    home: &AgentsHome,
+    params: &Value,
+    name: &str,
+    _args: &[String],
+    model_basis: Option<String>,
+) -> i32 {
+    let node = crate::spawn::spawn_gate_command::opt_str_of(params, "node");
+    if let Err(code) = crate::spawn_gate::incident_launch_gate(name, "pane", node.as_deref()) {
+        return code;
+    }
     let mut params = params.clone();
     let provider = params
         .get("provider")
@@ -421,7 +443,10 @@ pub fn run_pane_spawn(home: &AgentsHome, params: &Value, name: &str, _args: &[St
         Ok(Some(applied)) => params["account_env"] = Value::Object(applied.env),
     }
     let ctx = match PaneContext::from_params(&params) {
-        Some(ctx) => ctx,
+        Some(mut ctx) => {
+            ctx.model_basis = model_basis;
+            ctx
+        }
         None => {
             eprintln!("run_pane_spawn reached with a non-pane substrate");
             return EXIT_REFUSAL;
@@ -621,9 +646,19 @@ fn spawn_pane(home: &AgentsHome, ctx: &PaneContext, name: &str, arm: &dyn PaneAr
                 }
             }
             Err(detail) => {
+                let fall_back = ctx.bounded_placement && is_tab_cap_refusal(&detail);
+                let line = if fall_back {
+                    format!("fno agent spawn: tab cap reached ({detail}); falling back to a thread")
+                } else {
+                    pane_run_failure_line(&session, &detail)
+                };
                 return refuse(&PaneRefusal {
-                    line: pane_run_failure_line(&session, &detail),
-                    exit_code: EXIT_SPAWN_FAILED,
+                    line,
+                    exit_code: if fall_back {
+                        EXIT_PANE_TAB_FULL
+                    } else {
+                        EXIT_SPAWN_FAILED
+                    },
                     after_pane: None,
                 });
             }
@@ -652,6 +687,7 @@ fn spawn_pane(home: &AgentsHome, ctx: &PaneContext, name: &str, arm: &dyn PaneAr
         pane_id,
         child_pid,
         spawn_started_ms,
+        fenced: crate::codex_profile::argv_is_fenced(&plan.wrapped),
     };
 
     let bind = match arm.bind_and_seed(ctx, &pane, &plan) {
@@ -659,21 +695,23 @@ fn spawn_pane(home: &AgentsHome, ctx: &PaneContext, name: &str, arm: &dyn PaneAr
         Err(refusal) => return refuse(&refusal),
     };
 
-    if let Err(exc) = write_pane_row(
-        home,
-        name,
-        ctx,
-        &pane,
-        &bind,
-        replacing,
-        &spawn_trigger,
-        plan.delivered_seed.as_deref(),
-    ) {
-        return refuse(&PaneRefusal {
-            line: format!("registry row write failed: {exc}"),
-            exit_code: 12,
-            after_pane: Some(pane),
-        });
+    if should_write_pane_row(&bind) {
+        if let Err(exc) = write_pane_row(
+            home,
+            name,
+            ctx,
+            &pane,
+            &bind,
+            replacing,
+            &spawn_trigger,
+            plan.delivered_seed.as_deref(),
+        ) {
+            return refuse(&PaneRefusal {
+                line: format!("registry row write failed: {exc}"),
+                exit_code: 12,
+                after_pane: Some(pane),
+            });
+        }
     }
 
     // The spawn-time late-bind pass: one more chance for a bind that landed
@@ -694,12 +732,21 @@ fn spawn_pane(home: &AgentsHome, ctx: &PaneContext, name: &str, arm: &dyn PaneAr
         }
     }
 
+    if let ArmBind::Died { reason } = &bind {
+        eprintln!("agent {name} failed during harness boot: {reason}");
+        return EXIT_SPAWN_FAILED;
+    }
+
     let receipt = PaneReceipt::new(name, ctx, &pane, &bind);
     println!("{}", receipt.to_json());
     // The unfiltered channel: the plain twin rides stderr even when a filter
     // rewrites or truncates stdout, so the spawn name survives.
     eprintln!("{}", receipt.plain_line());
     0
+}
+
+fn should_write_pane_row(bind: &ArmBind) -> bool {
+    !matches!(bind, ArmBind::Died { .. })
 }
 
 fn refuse(refusal: &PaneRefusal) -> i32 {
@@ -950,6 +997,12 @@ pub fn pane_run_env() -> Vec<(String, String)> {
         }
     }
     env
+}
+
+/// The mux server's tab-layout cap refusal (`admit_tab`), not a fleet or
+/// runaway refusal: only the tab cap has a lane left to try.
+pub fn is_tab_cap_refusal(detail: &str) -> bool {
+    detail.contains("process admission refused") && detail.contains("scope=tab")
 }
 
 /// The failed-`pane run` line: non-zero exit means no pane was created, so
@@ -1263,6 +1316,20 @@ pub fn write_pane_row(
         .route
         .as_deref()
         .and_then(|route| requested_model(route, &ctx.cwd));
+    // A compose pin's model rides the fence the route never names; the row
+    // records it with the tier that chose it, or it reads null while the
+    // pane runs that model.
+    let pinned = ctx
+        .model_basis
+        .as_deref()
+        .filter(|_| requested.is_none())
+        .and_then(|_| crate::claude_ask::passthrough_value(&ctx.passthrough, "--model", Some("-m")))
+        .filter(|m| !m.is_empty())
+        .map(str::to_string);
+    let basis = requested
+        .as_ref()
+        .map(|_| "requested".to_string())
+        .or_else(|| pinned.clone().and(ctx.model_basis.clone()));
     let entry = RegistryEntry {
         name: name.to_string(),
         harness: Some(ctx.provider.clone()),
@@ -1271,8 +1338,10 @@ pub fn write_pane_row(
         provider: (ctx.provider == "opencode")
             .then(|| opencode_pane_vendor(&ctx.passthrough))
             .flatten(),
-        model: requested.clone(),
-        model_basis: requested.map(|_| "requested".to_string()),
+        // A compose pin's model rides the fence the route never names; the
+        // row records it with the tier that chose it.
+        model: requested.or(pinned),
+        model_basis: basis,
         effort: None,
         requested_model: None,
         requested_provider: None,
@@ -1281,6 +1350,9 @@ pub fn write_pane_row(
         requested_permission_mode: (ctx.provider.as_harness() == Harness::Claude)
             .then(|| crate::claude_ask::recorded_permission_mode(None, &ctx.passthrough))
             .flatten(),
+        turn_policy_source: pane
+            .fenced
+            .then(|| crate::codex_profile::IN_ROW.to_string()),
         spawn_payload: delivered_seed
             .filter(|s| !s.is_empty())
             .map(str::to_string)
@@ -1331,7 +1403,7 @@ struct DeclaredLaneModel {
 /// `None` for an absent route, a `--role` resolution, or an unknown name:
 /// the row stays model-less and consult lane resolution answers from what
 /// the config declares.
-fn requested_model(route: &str, cwd: &Path) -> Option<String> {
+pub(crate) fn requested_model(route: &str, cwd: &Path) -> Option<String> {
     if let Some((_provider, model)) = crate::spawn_route::parse_target(route) {
         return Some(model);
     }
@@ -1431,7 +1503,7 @@ fn race_checked_append(
 fn race_refusal_line(name: &str) -> String {
     format!(
         "agent {} was reclaimable when checked but is not now (a concurrent writer changed its \
-         status or claimed the spare); nothing was updated - re-run, or 'fno agent rm {name}' first",
+         status or claimed the spare); nothing was updated - re-run, or 'fno agent session rm {name}' first",
         py_repr(name)
     )
 }
@@ -1599,11 +1671,23 @@ impl PaneReceipt {
             }
             ArmBind::NotApplicable => {}
         }
+        crate::receipt_model::resolve(
+            &ctx.provider,
+            &ctx.passthrough,
+            ctx.route.as_deref(),
+            &ctx.cwd,
+            ctx.model_basis.as_deref(),
+            &ctx.account_env
+                .iter()
+                .filter_map(|(key, value)| Some((key.as_str(), value.as_str()?)))
+                .collect::<Vec<_>>(),
+        )
+        .stamp(&mut obj);
         PaneReceipt {
             obj,
             plain: format!(
-                "spawn receipt: {name} {status_word} (pane {} in {}) - read: fno mux pane read {name}",
-                pane.pane_id, pane.session
+                "spawn receipt: {name} {status_word} (pane {} in {}) - read: fno mux pane read {}",
+                pane.pane_id, pane.session, pane.pane_id
             ),
         }
     }
@@ -1630,3 +1714,22 @@ impl PaneReceipt {
 #[cfg(test)]
 #[path = "requested_model_tests.rs"]
 mod requested_model_tests;
+
+#[cfg(test)]
+#[path = "tab_cap_tests.rs"]
+mod tab_cap_tests;
+
+#[cfg(test)]
+mod boot_death_tests {
+    use super::{should_write_pane_row, ArmBind};
+
+    #[test]
+    fn boot_death_does_not_leave_a_registry_row() {
+        assert!(!should_write_pane_row(&ArmBind::Died {
+            reason: "pane exited".into(),
+        }));
+        assert!(should_write_pane_row(&ArmBind::Unbound {
+            reason: "still starting".into(),
+        }));
+    }
+}

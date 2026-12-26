@@ -226,8 +226,16 @@ static ACTIVE: OnceLock<(SandboxPlan, PathBuf)> = OnceLock::new();
 /// path to its argv (a plugin dir) skips it there: the guest refuses host
 /// paths and loads its own plugin from the image.
 pub(crate) fn armed() -> bool {
+    #[cfg(test)]
+    if ARMED.get() {
+        return true;
+    }
     ACTIVE.get().is_some()
 }
+
+// A test arms its own thread, because `ACTIVE` stays set for the process.
+#[cfg(test)]
+thread_local!(pub(crate) static ARMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
 
 /// The spawn's second sandbox leg, after the gate: ask the daemon for the
 /// plan and arm [`sandboxed`]. The daemon reads the policy with its own env;
@@ -287,16 +295,15 @@ pub fn arm(home: &crate::paths::AgentsHome, cwd: &Path) -> Result<(), (i32, Stri
 /// is sync inside the client's runtime, so the async start runs on a scoped
 /// thread with its own runtime.
 fn start_daemon(home: &crate::paths::AgentsHome) -> std::io::Result<()> {
+    let lane = crate::client::daemon_lane()
+        .ok_or_else(|| std::io::Error::other("no fno image found for the daemon lane"))?;
     std::thread::scope(|s| {
         s.spawn(|| {
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()?;
-            rt.block_on(crate::client::ensure_daemon(
-                home,
-                &crate::client::resolve_daemon_bin(),
-            ))
-            .map_err(|e| std::io::Error::other(e.to_string()))
+            rt.block_on(crate::client::ensure_daemon(home, &lane))
+                .map_err(|e| std::io::Error::other(e.to_string()))
         })
         .join()
         .unwrap_or_else(|_| Err(std::io::Error::other("the daemon start thread panicked")))
@@ -378,9 +385,7 @@ pub fn sandboxed(cmd: Command) -> Command {
         engine_host: plan.host.clone(),
         argv,
     };
-    let exe = std::env::current_exe()
-        .map(|p| p.display().to_string())
-        .unwrap_or_else(|_| "fno-agent".to_string());
+    let exe = crate::agent_binary::resolve().display().to_string();
     let wrapped = args.to_argv(&exe);
     let mut out = Command::new(&exe);
     out.args(wrapped.get(1..).unwrap_or(&[]));

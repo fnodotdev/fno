@@ -1,7 +1,7 @@
 //! The discovered-live-sessions lane: host-local sessions the fno registry does
 //! not own, unioned from every harness store and classified by the one truth
 //! reader. Robustness is the contract: a malformed, mid-write or vanished file
-//! is skipped, and any failure leaves `fno agent list` an empty lane.
+//! is skipped, and any failure leaves `fno agent session list` an empty lane.
 
 pub mod aliases;
 pub mod sources;
@@ -455,7 +455,9 @@ pub fn run_discovered_json(args: &[String]) -> i32 {
     while index < args.len() {
         let flag = args[index].as_str();
         let Some(value) = args.get(index + 1) else {
-            eprintln!("usage: fno agent discovered-json [--cwd PATH] [--harness NAME]");
+            eprintln!(
+                "usage: fno agent internal session discovered-json [--cwd PATH] [--harness NAME]"
+            );
             return 2;
         };
         match flag {
@@ -471,7 +473,7 @@ pub fn run_discovered_json(args: &[String]) -> i32 {
                 }
             }
             _ => {
-                eprintln!("usage: fno agent discovered-json [--cwd PATH] [--harness NAME]");
+                eprintln!("usage: fno agent internal session discovered-json [--cwd PATH] [--harness NAME]");
                 return 2;
             }
         }

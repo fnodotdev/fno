@@ -107,20 +107,20 @@ pub(super) fn reviewer_invocation_for(
     Some((inv, sc))
 }
 
-/// Documentation is `*.md` anywhere and anything under `docs/`. Plan files are
-/// markdown, so the `.md` rule covers them; the `internal/` vault is gitignored
-/// and never appears in a diff. A config file, a lockfile, and a shell script
-/// all count as code.
+/// Documentation is `.md` or `.mdx` anywhere plus anything under `docs/`.
+/// The extension arm reads the docs gate's own definition (`is_doc_file`) so
+/// the two classifiers cannot drift. Plan files are markdown, so the extension
+/// rule covers them; the `internal/` vault is gitignored and never appears in
+/// a diff. A config file, a lockfile, and a shell script all count as code.
 pub(crate) fn is_documentation_path(path: &str) -> bool {
-    // A single leading "./" is stripped once; trim_start_matches would also strip
-    // a char set and lstrip a literal-repeated run, diverging from the Python
-    // mirror (and mangling ".github"). The two classifiers must agree exactly.
+    // One literal "./" prefix comes off, once: a repeated pattern strip
+    // (trim_start_matches) would eat into dotfile names like ".github".
     let trimmed = path.trim();
     let p = trimmed.strip_prefix("./").unwrap_or(trimmed);
     if p.is_empty() {
         return false;
     }
-    p.ends_with(".md") || p.starts_with("docs/")
+    crate::gate::docs_gate::is_doc_file(p) || p.starts_with("docs/")
 }
 
 /// The self-review FLOOR policy on the author harness. `None` answers

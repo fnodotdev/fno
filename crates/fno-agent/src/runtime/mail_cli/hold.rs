@@ -45,7 +45,7 @@ fn self_identity_or_exit() -> Option<(String, String)> {
 const HOLD_WRITER: &str = "hold_verb"; // verb-wording: allow (event writer enum value)
 
 const HOLD_USAGE: &str =
-    "usage: fno agent mail admin hold (--on | --for <minutes> | --minutes <minutes> | --off | --status)
+    "usage: fno mail admin hold (--on | --for <minutes> | --minutes <minutes> | --off | --status)
   --on         do-not-disturb until the hold ceiling (mail.hold.max_minutes)
   --for N      do-not-disturb for N wall-clock minutes
   --minutes N  do-not-disturb until N quiet minutes pass
@@ -315,7 +315,13 @@ pub(crate) fn release(session_id: &str, held_for_s: i64) -> Value {
             merged.push(m.clone());
         }
     }
-    let merged = dedupe_keep_order_by_id(merged);
+    let mut merged = dedupe_keep_order_by_id(merged);
+    if let Some(present) = crate::mail_control_drain::model_present_mail_ids(
+        &crate::claude_drive::claude_projects_dir(),
+        &drain_id,
+    ) {
+        merged.retain(|m| !present.contains(&str_field(m, "id", "?")));
+    }
     let held_count = merged.len();
 
     let mut miss_reason: Option<String> = None;
@@ -510,15 +516,7 @@ fn register_session_row(
 /// as `mail-inject` with the framed payload on stdin. Success is exit 0; a
 /// clean failure surfaces the inject outcome's own reason when it prints one.
 fn deliver_live(session_id: &str, framed: &str) -> (bool, Option<String>) {
-    let exe = match std::env::current_exe() {
-        Ok(p) => p,
-        Err(e) => {
-            return (
-                false,
-                Some(truncate_160(format!("deliver-raised:OSError: {e}"))),
-            )
-        }
-    };
+    let exe = crate::agent_binary::resolve();
     let mut child = match Command::new(exe)
         .args(["mail-inject", "--session", session_id])
         .stdin(Stdio::piped())

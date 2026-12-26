@@ -114,34 +114,36 @@ fn env_for_oauth(record: &Record, root: &Path) -> BTreeMap<String, String> {
     BTreeMap::from([(key.to_string(), dir.display().to_string())])
 }
 
-/// `dispatch._env_for_api_key`: a route record takes the routed env for its
-/// `provider/model` (resolved against `route_cwd`'s config); any other
-/// record resolves every env reference, never returning a partial map.
+/// `dispatch._env_for_api_key`: Claude route records take the routed env for
+/// their `provider/model`; other records resolve their env references without
+/// asking the Claude router to resolve a different harness's provider.
 fn env_for_api_key(
     record: &Record,
     route_cwd: &Path,
     src: &Sources<'_>,
 ) -> Result<BTreeMap<String, String>, EnvError> {
-    if let Some(route) = record.route.as_deref().filter(|r| !r.is_empty()) {
-        let refuse = |why: &str| {
-            unavailable(format!(
-                "Cannot resolve route '{route}' for account '{}': {why}",
-                record.id
-            ))
-        };
-        let (provider, model) = crate::spawn_route::parse_target(route)
-            .ok_or_else(|| refuse("malformed provider/model"))?;
-        let ctx = RouteCtx::Peer(provider.clone());
-        return match crate::provider_route::claude_route(
-            route_cwd,
-            &provider,
-            &model,
-            &ctx,
-            src.env_get,
-        ) {
-            ClaudeRoute::Routed { env, .. } => Ok(env),
-            ClaudeRoute::Skipped { .. } => Err(refuse("route unavailable")),
-        };
+    if record.harness.as_harness() == Harness::Claude {
+        if let Some(route) = record.route.as_deref().filter(|r| !r.is_empty()) {
+            let refuse = |why: &str| {
+                unavailable(format!(
+                    "Cannot resolve route '{route}' for account '{}': {why}",
+                    record.id
+                ))
+            };
+            let (provider, model) = crate::spawn_route::parse_target(route)
+                .ok_or_else(|| refuse("malformed provider/model"))?;
+            let ctx = RouteCtx::Peer(provider.clone());
+            return match crate::provider_route::claude_route(
+                route_cwd,
+                &provider,
+                &model,
+                &ctx,
+                src.env_get,
+            ) {
+                ClaudeRoute::Routed { env, .. } => Ok(env),
+                ClaudeRoute::Skipped { .. } => Err(refuse("route unavailable")),
+            };
+        }
     }
     let mut resolved = BTreeMap::new();
     for (key, raw) in record.env.iter().flatten() {

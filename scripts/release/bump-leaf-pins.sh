@@ -2,10 +2,10 @@
 # Ride published leaf versions onto their dependents (the leaf door's pin
 # follow). After publish-crates.sh --leaves uploads a leaf
 # crate outside an fno release, the dependents' pin lines must move: fno's
-# and fno-agent's fno-mail and fno-proto lines. When fno-agent's own
-# manifest moved, its version bumps by one patch in the same commit: the
-# freshness gate counts a manifest change as a tree change and would refuse
-# the next PR otherwise.
+# and fno-agent's fno-mail and fno-proto lines, and fno's fno-agent line.
+# When fno-agent's own manifest moved, its version bumps by one patch in
+# the same commit: the freshness gate counts a manifest change as a tree
+# change and would refuse the next PR otherwise.
 #
 # Posture mirrors release.yml's catalog-pin step: a bot branch cut from the
 # default branch, stacked-base-guard stamped by the step, plain commits
@@ -27,7 +27,7 @@ cd "$root"
 UA="${UA:-fno-release (https://github.com/fnodotdev/fno)}"
 default_branch="${DEFAULT_BRANCH:-main}"
 repo="${GITHUB_REPOSITORY:-${REPO_SLUG:-}}"
-leaves="${LEAVES:-fno-mail fno-proto}"
+leaves="${LEAVES:-fno-mail fno-proto fno-agent}"
 dependents="${DEPENDENTS:-fno fno-agent}"
 
 probe() { curl -s -o /dev/null -w '%{http_code}' -A "$UA" "https://crates.io/api/v1/crates/$1/$2"; }

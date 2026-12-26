@@ -13,7 +13,11 @@ fn login_shell_shapes_match() {
     ]));
     assert!(!is_login_shell(&[]));
     assert!(!is_login_shell(&[
-        "/usr/libexec/fno-agent-worker",
+        "/usr/libexec/fno",
+        "agent",
+        "internal",
+        "runtime",
+        "worker",
         "--pane"
     ]));
 }

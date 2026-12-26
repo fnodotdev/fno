@@ -69,17 +69,10 @@ runs:
       shell: bash
       run: rustup toolchain install 1.94.1 --component rustfmt --profile minimal --no-self-update
 
-    - name: Cache Cargo registry + build artifacts (journey tests)
-      uses: actions/cache@v4
+    - name: Restore compiled dependencies
+      uses: ./.github/actions/cargo-deps
       with:
-        path: |
-          ~/.cargo/registry
-          ~/.cargo/git
-          crates/fno-agent/target
-          crates/fno/target
-        key: ${{ runner.os }}-cargo-journey-${{ hashFiles('crates/fno-agent/Cargo.lock', 'crates/fno/Cargo.lock') }}
-        restore-keys: |
-          ${{ runner.os }}-cargo-journey-
+        name: debug-classic
 
     - name: Build the fno-agent front (journey tests)
       # Journey tests and the command-surface checks read the binary by

@@ -11,6 +11,23 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+mod common;
+
+/// The lane bodies this file spawns now ride a re-exec of the test binary
+/// itself (the bins are gone); the dispatch gate keeps it a no-op in a
+/// normal run. See tests/common/mod.rs.
+#[test]
+fn lane_child_entry() {
+    let Some((which, argv)) = common::lane_child_entry_dispatch() else {
+        return;
+    };
+    match which.as_str() {
+        "daemon" => fno_agent::entry::daemon_main(argv),
+        "worker" => fno_agent::entry::worker_main(argv),
+        other => panic!("unknown lane child role: {other}"),
+    }
+}
+
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/muse")
@@ -212,9 +229,11 @@ fn live_echo_thread_takes_mail_and_a_stop() {
     };
     let tmp = tempfile::tempdir().unwrap();
     std::env::set_var("FNO_AGENT_HOME", tmp.path().join("agents"));
+    // The bins are gone: the pin hands the resolver the lane shim, which
+    // re-execs this test binary's dispatch gate (tests/common/mod.rs).
     std::env::set_var(
         "FNO_AGENT_WORKER_BIN",
-        env!("CARGO_BIN_EXE_fno-agent-worker"),
+        common::write_lane_shim(tmp.path(), "worker"),
     );
     std::env::set_var("FNO_MUSE_BIN", &muse);
     let home = fno_agent::paths::AgentsHome::from_env();

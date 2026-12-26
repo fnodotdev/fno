@@ -151,7 +151,7 @@ INTERNAL_TEXT_CONTROLS = {"agents spawn": 20, "do": 20, "backlog next": 6}
 # Both scored zero and sat in the dead set until an independent whole-repo walk
 # contradicted it. They are controls now: a tokenizer change that loses this
 # shape emits no candidate list instead of a wrong one.
-#   scripts/lib/eval-sweep-throttle.sh   status="$("$fno_cmd" do loops status
+#   scripts/lib/eval-sweep-throttle.sh   status="$("$fno_cmd" agent loop control status
 # is the third shape: the binary lives in a VARIABLE, resolved at runtime.
 SUBSTITUTION_CONTROLS = {
     "glued-binary": {"agents": 1},

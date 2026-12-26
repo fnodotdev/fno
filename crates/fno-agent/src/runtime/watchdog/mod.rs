@@ -15,6 +15,8 @@ pub mod cli;
 pub mod keeper;
 pub mod outage;
 pub mod recoverable;
+pub(crate) mod restart;
+pub mod stranded;
 pub mod sweep;
 pub mod tail;
 pub mod tick;
@@ -42,11 +44,15 @@ pub(crate) const RECOVERABLE: &str = "recoverable";
 pub(crate) const KEEPER: &str = "keeper";
 pub(crate) const CONTENDED: &str = "contended";
 pub(crate) const POLLING_SETTLED: &str = "polling_settled";
-/// Open node, spawn row, no role, quiet past the drive threshold. Driven like WAKE.
-pub(crate) const SILENCE: &str = "silence";
 /// A past-ceiling row whose evidence says finished work; it never enters the
 /// needs-human ask it could never age out of.
 pub(crate) const SPENT: &str = "spent";
+/// A claude row whose tail ends in a quota refusal that names no reset, with no
+/// provider quorum to open a cap lane. Nothing else owns it, so it is moved.
+pub(crate) const STRANDED: &str = "stranded";
+
+/// Silence after a reset-less terminal 429 before the row reads stranded.
+pub(crate) const STRANDED_AFTER_S: f64 = 600.0;
 
 /// Every verdict word, sorted. `--only` validates against this list.
 pub(crate) const VERDICTS: [&str; 12] = [
@@ -57,9 +63,9 @@ pub(crate) const VERDICTS: [&str; 12] = [
     POLLING_SETTLED,
     RECOVERABLE,
     SANDBOX_BLOCKED,
-    SILENCE,
     SPENT,
     STALE,
+    STRANDED,
     UNCLAIMED,
     WAKE,
 ];
@@ -202,6 +208,16 @@ pub(crate) fn rate_limit_window(
     ("none", None, String::new())
 }
 
+/// The session's newest assistant record is a provider refusal the harness
+/// flagged, with no assistant turn after it. Structural, so a turn that merely
+/// discusses rate limits never reads as one; the text must still classify as a
+/// quota refusal on its leading clause.
+fn tail_ends_in_quota_refusal(facts: &TailFacts) -> bool {
+    facts.api_error_text.as_deref().is_some_and(|text| {
+        crate::recovery_sweep::classify_worker_refusal(None, Some(text), None).is_some()
+    })
+}
+
 fn tail_word(facts: &TailFacts, age_s: Option<f64>) -> String {
     crate::session_truth::classify_tail(
         facts.last_role.as_deref(),
@@ -288,8 +304,8 @@ pub(crate) fn branch_commit_count(cwd: &str) -> Option<i64> {
     if cwd.is_empty() {
         return None;
     }
-    let out = std::process::Command::new("git")
-        .args(["-C", cwd, "rev-list", "--count", "origin/main..HEAD"])
+    let out = fno_proto::git::git_at(cwd)
+        .args(["rev-list", "--count", "origin/main..HEAD"])
         .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {
@@ -453,7 +469,6 @@ fn verdict_one(
     now_s: f64,
     in_quorum_breaker: bool,
     peers: &[String],
-    silence_after_s: Option<f64>,
 ) -> Verdict {
     if facts.is_none() && GHOST_STATES.contains(&row.state.as_str()) {
         if row.substrate.as_deref() == Some("cloud") {
@@ -492,41 +507,6 @@ fn verdict_one(
     }
 
     let facts_epoch = facts.and_then(|f| f.last_event_epoch);
-    if let (Some(after), Some(epoch)) = (silence_after_s, facts_epoch) {
-        if (now_s - epoch).max(0.0) > after {
-            let node_state = match row.node.as_deref().filter(|n| !n.is_empty()) {
-                Some(node) => match (seams.node_state_for)(node) {
-                    Ok(state) => state,
-                    Err(_) => {
-                        return verdict_of(
-                            row,
-                            LEAVE,
-                            "graph unreadable, silence verdict refused".to_string(),
-                            "none",
-                        )
-                    }
-                },
-                None => None,
-            };
-            let node_open = node_state.is_some_and(|n| {
-                let status = node_status(&n);
-                status != "done" && status != "superseded"
-            });
-            if node_open {
-                return verdict_of(
-                    row,
-                    SILENCE,
-                    format!(
-                        "open node {}, transcript quiet {}m",
-                        row.node.as_deref().unwrap_or(""),
-                        mins(now_s, Some(epoch)).unwrap_or(0)
-                    ),
-                    "drive",
-                );
-            }
-        }
-    }
-
     let (window, reset_epoch, stamp) = match facts {
         Some(f) => rate_limit_window(&f.records, now_s),
         None => ("none", None, String::new()),
@@ -577,6 +557,22 @@ fn verdict_one(
             );
         };
         if window == "unknown" {
+            if !in_quorum_breaker
+                && stamp.is_empty()
+                && row.agent.as_harness() == Harness::Claude
+                && tail_ends_in_quota_refusal(f)
+                && facts_age_s.is_some_and(|age| age >= STRANDED_AFTER_S)
+            {
+                return verdict_of(
+                    row,
+                    STRANDED,
+                    format!(
+                        "terminal 429 naming no reset, {}m silent, no provider quorum",
+                        mins(now_s, Some(epoch)).unwrap_or(0)
+                    ),
+                    "reroute",
+                );
+            }
             let named = if stamp.is_empty() {
                 "no stamp"
             } else {
@@ -642,16 +638,14 @@ fn verdict_one(
     verdict_of(row, LEAVE, basis, "none")
 }
 
-/// One verdict per row, in table precedence (ghost, contended, silence, stale,
+/// One verdict per row, in table precedence (ghost, contended, stale,
 /// sandbox-blocked, wake, leave). Each basis names the measurement that decided
-/// it, so a reader can falsify the call. `silence_after_s` is None (disabled)
-/// unless a caller arms it.
+/// it, so a reader can falsify the call.
 pub(crate) fn verdicts(
     rows: &[FleetRow],
     seams: &Seams<'_>,
     now_s: f64,
     provider_outages: Option<&Value>,
-    silence_after_s: Option<f64>,
 ) -> Vec<Verdict> {
     let mut facts_by_row: BTreeMap<&str, Option<TailFacts>> = BTreeMap::new();
     for row in rows {
@@ -710,7 +704,6 @@ pub(crate) fn verdicts(
             now_s,
             quorum_row_ids.contains(&row.row_id),
             &peers,
-            silence_after_s,
         );
         if verdict.verdict == LEAVE {
             if let Some(f) = facts {

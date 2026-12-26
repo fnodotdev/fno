@@ -1,7 +1,8 @@
 //! The keeper-rebind strategy: the child never stops.
 //!
-//! A keeper-lane pane's PTY already lives in a `fno-agent-worker --pane`
-//! process, which is the same binary a thread keeper runs on. The two lanes
+//! A keeper-lane pane's PTY already lives in a
+//! `fno agent internal runtime worker --pane` process, the same image the
+//! thread keeper runs on. The two lanes
 //! differ in exactly two ways: which directory the socket sits in, and
 //! whether the mux server holds the subscriber seat. So the conversion is a
 //! rename plus a seat release plus a row flip, with no relaunch anywhere.

@@ -1,4 +1,4 @@
-//! Client side of `fno agent logs <name> --follow` for codex/gemini
+//! Client side of `fno agent session logs <name> --follow` for codex/gemini
 //! (Category C /).
 //!
 //! The caller has already printed the initial `--tail` block (client-side file
@@ -8,7 +8,7 @@
 //! Exit is always 0 on a clean stop, matching Python's `read_logs` follow path
 //! (which returns `EXIT_OK` on `KeyboardInterrupt` and on rotation/truncation).
 
-use crate::client::{ensure_daemon, resolve_daemon_bin};
+use crate::client::{daemon_lane, ensure_daemon};
 use crate::paths::AgentsHome;
 use crate::protocol::{read_response, write_request, Request, ResponsePayload};
 use futures_util::{SinkExt, StreamExt};
@@ -32,22 +32,28 @@ pub async fn follow(
     name: &str,
     sigint: Option<tokio::signal::unix::Signal>,
 ) -> i32 {
-    let daemon_bin = resolve_daemon_bin();
-    if let Err(e) = ensure_daemon(home, &daemon_bin).await {
-        eprintln!("fno agent logs: daemon not running: {e}");
+    let daemon_lane = match daemon_lane() {
+        Some(lane) => lane,
+        None => {
+            eprintln!("fno agent session logs: daemon not running: no fno image found");
+            return 1;
+        }
+    };
+    if let Err(e) = ensure_daemon(home, &daemon_lane).await {
+        eprintln!("fno agent session logs: daemon not running: {e}");
         return 1;
     }
 
     let mut conn = match UnixStream::connect(crate::client::client_sock(home)).await {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("fno agent logs: cannot reach daemon: {e}");
+            eprintln!("fno agent session logs: cannot reach daemon: {e}");
             return 1;
         }
     };
     let req = Request::new(1, "agent.logs", json!({"name": name}));
     if let Err(e) = write_request(&mut conn, &req).await {
-        eprintln!("fno agent logs: follow request failed: {e}");
+        eprintln!("fno agent session logs: follow request failed: {e}");
         return 1;
     }
     // The ACK is bounded like every other client read (review): a
@@ -58,27 +64,27 @@ pub async fn follow(
     let ack = match tokio::time::timeout(deadline, read_response(&mut conn)).await {
         Ok(Ok(r)) => r,
         Ok(Err(e)) => {
-            eprintln!("fno agent logs: no follow ack: {e}");
+            eprintln!("fno agent session logs: no follow ack: {e}");
             return 1;
         }
         Err(_elapsed) => {
             eprintln!(
-                "fno agent logs: daemon accepted the connection but sent no follow ack within \
-                 {deadline:?} - it is either wedged or still working; `fno agent restart \
+                "fno agent session logs: daemon accepted the connection but sent no follow ack within \
+                 {deadline:?} - it is either wedged or still working; `fno restart \
                  --force` recovers a wedged holder"
             );
             return 1;
         }
     };
     if let ResponsePayload::Err(err) = ack.payload {
-        eprintln!("fno agent logs: {}", err.message);
+        eprintln!("fno agent session logs: {}", err.message);
         return 1;
     }
 
     let ws = match tokio_tungstenite::client_async("ws://localhost/logs", conn).await {
         Ok((ws, _resp)) => ws,
         Err(e) => {
-            eprintln!("fno agent logs: follow upgrade failed: {e}");
+            eprintln!("fno agent session logs: follow upgrade failed: {e}");
             return 1;
         }
     };

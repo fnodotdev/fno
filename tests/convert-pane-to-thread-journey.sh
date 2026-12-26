@@ -18,16 +18,16 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MUX_BIN="${FNO_MUX_BIN:-$REPO_ROOT/crates/fno/target/debug/fno}"
-WORKER_BIN="${FNO_AGENT_WORKER_BIN:-$REPO_ROOT/crates/fno-agent/target/debug/fno-agent-worker}"
+WORKER_BIN="${FNO_AGENT_WORKER_BIN:-$REPO_ROOT/crates/fno/target/debug/fno}"
 AGENTS_BIN="${FNO_AGENT_BIN:-$REPO_ROOT/crates/fno-agent/target/debug/fno-agent}"
-DAEMON_BIN="${FNO_AGENT_DAEMON_BIN:-$REPO_ROOT/crates/fno-agent/target/debug/fno-agent-daemon}"
+DAEMON_BIN="${FNO_AGENT_DAEMON_BIN:-$REPO_ROOT/crates/fno/target/debug/fno}"
 if [[ ! -x "$MUX_BIN" || ! -x "$WORKER_BIN" || ! -x "$AGENTS_BIN" || ! -x "$DAEMON_BIN" ]]; then
     if [[ -n "${FNO_MUX_BIN:-}" || -n "${FNO_AGENT_WORKER_BIN:-}" || -n "${FNO_AGENT_BIN:-}" ]]; then
         echo "FAIL: explicit binaries are not executable" >&2
         exit 1
     fi
     echo "[setup] building both crates" >&2
-    cargo build --manifest-path "$REPO_ROOT/crates/fno-agent/Cargo.toml" --bin fno-agent-worker --bin fno-agent --bin fno-agent-daemon
+    cargo build --manifest-path "$REPO_ROOT/crates/fno-agent/Cargo.toml" --bin fno-agent
     cargo build --manifest-path "$REPO_ROOT/crates/fno/Cargo.toml" --bin fno
 fi
 
@@ -41,7 +41,7 @@ export FNO_AGENT_HOME="$TMP_DIR/agents"
 mkdir -p "$FNO_AGENT_HOME"
 export FNO_AGENT_WORKER_BIN="$WORKER_BIN"
 # The CI smoke sandbox stages FNO_AGENT_BIN as a sandbox client with no
-# sibling daemon; the client would resolve a split triad and refuse the dry
+# sibling daemon; the client would resolve a split pair and refuse the dry
 # run. Name the daemon this checkout built, the lever the refusal itself
 # sanctions.
 export FNO_AGENT_DAEMON_BIN="$DAEMON_BIN"
@@ -94,7 +94,7 @@ for r in rows:
     ps -axo pid=,command= | python3 -c '
 import subprocess, sys
 needle = sys.argv[1]
-needles = ("fno-agent-worker", "stubbin")
+needles = ("agent internal runtime worker", "stubbin")
 for ln in sys.stdin:
     pid, _, rest = ln.strip().partition(" ")
     if "ps -axo" in ln or "python3 -c" in ln:

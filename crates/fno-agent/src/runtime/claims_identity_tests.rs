@@ -74,7 +74,11 @@ fn scrub_identity_env_removes_every_identity_name_and_keeps_routing() {
             "{name} was not scrubbed"
         );
     }
-    for key in TERMINAL_HOST_ENV_KEYS {
+    for key in TERMINAL_HOST_ENV_KEYS
+        .iter()
+        .copied()
+        .chain(["FNO_NO_JOIN"])
+    {
         assert!(
             envs.iter()
                 .any(|(name, value)| name.as_str() == key && value.is_none()),

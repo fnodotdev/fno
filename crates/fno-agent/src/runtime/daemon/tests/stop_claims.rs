@@ -84,7 +84,7 @@ async fn a_stopped_false_response_releases_nothing() {
         GONE_PID,
         None,
     );
-    let ctx = test_ctx(home.clone(), PathBuf::from("fno-agent-worker"));
+    let ctx = test_ctx(home.clone(), PathBuf::from("fno"));
     let request = Request::new(1, "agent.stop", json!({"name": "w1"}));
     let mut response = Response::ok(1, json!({"stopped": false, "backend": "codex-thread"}));
     attach_stopped_claims_release(&ctx, &request, "stop", &mut response).await;
@@ -126,7 +126,7 @@ async fn a_confirmed_stop_releases_the_stopped_holders_dead_claims() {
         GONE_PID,
         None,
     );
-    let ctx = test_ctx(home.clone(), PathBuf::from("fno-agent-worker"));
+    let ctx = test_ctx(home.clone(), PathBuf::from("fno"));
     let request = Request::new(1, "agent.stop", json!({"name": "w1"}));
     let mut response = Response::ok(1, json!({"stopped": true, "short_id": "aaabbb22"}));
     attach_stopped_claims_release(&ctx, &request, "stop", &mut response).await;

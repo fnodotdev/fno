@@ -43,19 +43,21 @@ The internal review is the configured inline lane: one head-pinned reviewer by d
 
 ## How you know it is done
 
-The run ends at the PR, not at a merge. A stop hook reads three facts: the PR exists, CI is green, and review had its rounds. [How done is decided](guides/how-done-is-decided.md) explains each read.
+The run ends at the PR, not at a merge. A stop hook checks that CI passed on the latest commit and that the required review is complete. It also runs any check the plan names. A green CI result alone does not end the run. [How done is decided](guides/how-done-is-decided.md) explains each check.
 
 Target merges on its own only with `config.auto_merge.enabled` (default `false`). Otherwise it stops and the merge is yours.
 
 ## Drive it step by step instead
 
-When you want to approve the design and the plan before any code:
+To read the findings and the plan before any code, run the steps yourself:
 
 ```
-/fno:think "health check endpoint"     # explore the design space, approve a direction
-/fno:blueprint "health check endpoint"  # turn it into an executable plan
-/fno:target path/to/plan.md             # execute the plan end to end
+/fno:think "where does a health check endpoint belong?"   # writes findings to one file, prints its path
+/fno:blueprint <path>                                     # adds the plan to that file
+/fno:target <path>                                        # builds the plan and opens the PR
 ```
+
+Use the path that think prints in both later steps.
 
 ## Fix a broken run
 

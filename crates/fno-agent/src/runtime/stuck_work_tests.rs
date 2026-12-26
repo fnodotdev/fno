@@ -63,6 +63,25 @@ fn hung_advance_is_a_finding() {
     assert!(f.line.ends_with("(over 1800s)"), "{}", f.line);
 }
 
+// The folded lanes run for days by design: the runtime lane prefix in
+// their argv excludes a long-lived daemon or keeper from the hang read,
+// the same shapes the standalone bins never matched by basename.
+#[test]
+fn lane_processes_are_never_hung_commands() {
+    let shapes = [
+        "fno agent internal runtime worker --pane w1 -- claude --bg",
+        "fno agent internal runtime daemon --home /x",
+    ];
+    for args in shapes {
+        let f = hung_command_core(49755, 86_400, args, 1_800_000_000, None);
+        assert!(
+            f.is_none(),
+            "{args} classified as a hang: {:?}",
+            f.map(|x| x.line)
+        );
+    }
+}
+
 // The daily baseline runs over an hour by design: output progress, not
 // age, decides an evals run. A fresh main.log clears it; a stale one
 // names the stall; no signal falls back to the age floor.

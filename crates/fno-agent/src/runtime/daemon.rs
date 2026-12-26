@@ -11,9 +11,11 @@
 //! Wave 6. The handlers here are deliberately the minimum that makes the daemon
 //! a working supervisor end-to-end.
 
+use super::daemon_read_rpc::rpc as read_rpc;
 use crate::events::EventEmitter;
 pub use crate::gc::{gc_sweep, gc_sweep_dry_run};
 use crate::harness::{AsHarness, Harness};
+use crate::lane::{runtime_lane, Lane, LaneLaunch, IMAGE_NAME};
 use crate::paths::{self, AgentsHome};
 use crate::protocol::{
     read_request, write_request, write_response, ErrorCode, Namespace, Request, Response,
@@ -41,7 +43,7 @@ mod rm_refusal_detail;
 mod rm_teardown;
 pub(crate) mod roster_death;
 mod stop_by_session;
-mod stop_refusal_detail;
+pub mod stop_refusal_detail;
 pub(crate) mod store_socket_sweep;
 pub(crate) mod worktree_sweep;
 pub(crate) use self::blocking_bound::directory_bytes;
@@ -94,10 +96,11 @@ impl DaemonState {
 #[derive(Debug, Clone)]
 pub struct DaemonOptions {
     pub idle_exit: Duration,
-    /// Path to the `fno-agent-worker` binary. Resolved from the daemon's own
-    /// executable directory by default; overridable via `FNO_AGENT_WORKER_BIN`
-    /// (tests point this at the cargo-built binary).
-    pub worker_bin: PathBuf,
+    /// The worker lane the daemon launches for stream workers: the fno with the
+    /// nested `agent internal runtime worker` argv. Resolved once at
+    /// construction; `FNO_AGENT_WORKER_BIN` names the image directly (tests
+    /// point this at the cargo-built binary).
+    pub worker_launch: LaneLaunch,
     /// Run one bounded reconcile sweep on daemon startup, CONCURRENTLY with the
     /// accept loop (Architecture B, plan; concurrency per).
     /// It used to complete before the daemon served anything, which on a large
@@ -124,7 +127,7 @@ impl Default for DaemonOptions {
     fn default() -> Self {
         DaemonOptions {
             idle_exit: Duration::from_secs(1800),
-            worker_bin: resolve_worker_bin(),
+            worker_launch: worker_lane_default(),
             reconcile_on_start: true,
             agents_config_cwd: PathBuf::from("."),
             notify_on_blocked: true,
@@ -133,15 +136,12 @@ impl Default for DaemonOptions {
     }
 }
 
-pub(crate) fn resolve_worker_bin() -> PathBuf {
-    if let Some(v) = std::env::var_os("FNO_AGENT_WORKER_BIN") {
-        return PathBuf::from(v);
-    }
-    // Side-by-side with the daemon binary.
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.join("fno-agent-worker")))
-        .unwrap_or_else(|| PathBuf::from("fno-agent-worker"))
+/// The worker lane for [`DaemonOptions::default`]. The shared resolver first; a
+/// machine with no resolvable lane still constructs (the options struct must be
+/// total), falling back to the legacy bare spelling for PATH lookup.
+fn worker_lane_default() -> LaneLaunch {
+    runtime_lane(Lane::Worker)
+        .unwrap_or_else(|| LaneLaunch::for_image(PathBuf::from(IMAGE_NAME), Lane::Worker))
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -514,7 +514,7 @@ pub(crate) const CASCADE_TIMEOUT: Duration = Duration::from_secs(15);
 /// calls this after its registry reap; explicit `rm` uses the detailed outcome
 /// before its registry write so a failure stays retryable.
 ///
-/// claude: `claude rm <short_id>` - the same surface `fno agent rm` shells
+/// claude: `claude rm <short_id>` - the same surface `fno agent session rm` shells
 /// out to, bounded here by CASCADE_TIMEOUT, when `claude agents --json --all`
 /// still sees the row or that list is unreadable. codex: drop the session's
 /// entry from `~/.codex/session_index.jsonl`
@@ -731,9 +731,8 @@ pub(crate) fn rm_take_worktree(entry: &state::RegistryEntry) -> Option<PruneOutc
         crate::worktree::init_lock::release_stale(cwd);
         // Run git FROM the worktree (the daemon's cwd is usually no repo);
         // git allows a forced self-removal from inside the leaf.
-        let mut cmd = std::process::Command::new("git");
-        cmd.current_dir(cwd)
-            .args(["worktree", "remove", "--force", cwd]);
+        let mut cmd = fno_proto::git::git_in(cwd);
+        cmd.args(["worktree", "remove", "--force", cwd]);
         output_with_timeout(cmd, RM_SUBPROCESS_TIMEOUT_SECS)
             .ok_or_else(|| "the removal timed out".to_string())
             .and_then(|out| {
@@ -1085,7 +1084,7 @@ pub async fn bind_supervisor_socket(
     // stale -- with one exception the lock cannot see. A daemon from a PREVIOUS
     // build holds this socket and knows nothing about the lockfile, so the lock
     // reads free while a live listener serves. Unlinking there recreates the
-    // exact defect this guard removes, once at every `fno doctor update`.
+    // exact defect this guard removes, once at every `fno update`.
     //
     // So keep a connect probe as a BELT on top of the lock, never instead of
     // it. It is only ever reached when no lock-aware daemon holds the
@@ -1111,7 +1110,7 @@ pub async fn bind_supervisor_socket(
     }
     let _ = std::fs::remove_file(&sock);
 
-    let listener = match UnixListener::bind(&sock) {
+    let listener = match connection::bind_main(home) {
         Ok(l) => l,
         Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
             // Defensive: should be unreachable while we hold the lock.
@@ -1209,14 +1208,12 @@ pub async fn run(home: AgentsHome, opts: DaemonOptions) -> Result<(), DaemonErro
         Ok(pair) => pair,
         Err(DaemonError::AlreadyRunning(sock)) => {
             // Race loser: the winner serves. Say so, or a clean exit reads as a dead daemon.
-            eprintln!(
-                "fno-agent-daemon: another daemon serves {}; exiting",
-                sock.display()
-            );
+            eprintln!("daemon: another daemon serves {}; exiting", sock.display());
             return Ok(());
         }
         Err(e) => return Err(e),
     };
+    let doors = connection::Doors::open(listener, &home);
     crate::truth_probe::start_daemon_warm(&home);
     let sock_path = home.supervisor_sock();
     let bound_ino = std::fs::metadata(&sock_path).ok().map(|m| m.ino());
@@ -1434,21 +1431,10 @@ pub async fn run(home: AgentsHome, opts: DaemonOptions) -> Result<(), DaemonErro
     // `daemon_exited` can tell an abnormal ending from a graceful one.
     let exit_reason: &str = loop {
         tokio::select! {
-            accepted = listener.accept() => {
-                if let Ok((stream, _)) = accepted {
+            accepted = doors.accept() => {
+                if let Ok((stream, door)) = accepted {
                     last_activity = Instant::now();
-                    // Serve each connection in its own task so a slow or hung
-                    // client cannot block the accept loop, SIGTERM, or other
-                    // clients (Gemini high). Shared state is advisory-lock
-                    // protected, so concurrent handling is safe.
-                    let ctx = Arc::clone(&ctx);
-                    let admission = Arc::clone(&request_admission);
-                    let live = Arc::clone(&live_conns);
-                    live.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    tokio::spawn(async move {
-                        connection::serve_connection(ctx, admission, stream).await;
-                        live.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-                    });
+                    connection::serve(&ctx, &request_admission, &live_conns, stream, door);
                 }
             }
             _ = sigterm.recv() => {
@@ -1517,7 +1503,7 @@ pub async fn run(home: AgentsHome, opts: DaemonOptions) -> Result<(), DaemonErro
                         let verdict = Arc::clone(&idle_probe_verdict);
                         let probe_activity = last_activity;
                         tokio::task::spawn_blocking(move || {
-                            let _gate = SweepGate(flag);
+                            let _gate = crate::runtime::arm_pass::Gate::new(flag, "idle_probe", std::time::Duration::from_secs(30));
                             let no_worker = crate::quiet_retire::no_live_worker(&home);
                             // mtime AFTER the reads: a registry write that
                             // raced the probe is caught by the change.
@@ -1587,7 +1573,7 @@ pub async fn run(home: AgentsHome, opts: DaemonOptions) -> Result<(), DaemonErro
         .map(|ino| socket_inode_matches(&sock_path, ino))
         .unwrap_or(true);
     if still_ours {
-        let _ = std::fs::remove_file(&sock_path);
+        connection::remove_sockets(&ctx.home);
     }
     crate::quiet_retire::log_exit(exit_reason);
     emit_state(&ctx.emitter, DaemonState::Exited);
@@ -1600,7 +1586,7 @@ pub async fn run(home: AgentsHome, opts: DaemonOptions) -> Result<(), DaemonErro
 
 /// Daemon-wide context passed to handlers.
 pub(super) struct Ctx {
-    home: AgentsHome,
+    pub(super) home: AgentsHome,
     emitter: EventEmitter,
     opts: DaemonOptions,
     started_at: Instant,
@@ -1638,6 +1624,7 @@ type CodexThreadHandle = Arc<crate::codex_thread::CodexThreadActor>;
 
 use crate::codex_thread::InterruptOutcome;
 
+mod codex_thread_ask;
 mod codex_thread_lane;
 mod codex_thread_resume;
 mod connection;
@@ -1647,7 +1634,9 @@ pub(crate) mod sandbox_host;
 mod status;
 mod thread_row_status;
 use codex_thread_lane::{lane_name_collision_verdict, spawn_codex_thread_lane};
-use codex_thread_resume::{ensure_codex_thread_handle, schedule_codex_thread_recovery};
+use codex_thread_resume::{
+    ensure_codex_thread_handle, handle_reopen_thread, schedule_codex_thread_recovery,
+};
 pub(crate) use report::{find_uuid_backfill_row, UuidBackfill};
 use report::{flush_buffered_inside_leg, handle_report};
 pub(crate) use thread_row_status::notify_transition;
@@ -1657,23 +1646,6 @@ use thread_row_status::{
 
 fn emit_state(emitter: &EventEmitter, state: DaemonState) {
     let _ = emitter.emit("daemon_state", &json!({"state": state.as_str()}));
-}
-
-/// Clears a one-in-flight sweep gate on drop.
-///
-/// Every sweep below sets its gate, then runs off-loop and clears the gate as
-/// the closure's last statement. A PANICKING sweep never reaches that
-/// statement: the panic is captured by a `JoinHandle` the spawner immediately
-/// drops, so the gate stays latched and that sweep is silently disabled for the
-/// daemon's whole life. `gc_sweep` and the scrape sweep both shell out and
-/// parse the output, so this is not hypothetical. A guard clears the gate on
-/// the unwind path too.
-pub(crate) struct SweepGate(pub(crate) Arc<std::sync::atomic::AtomicBool>);
-
-impl Drop for SweepGate {
-    fn drop(&mut self) {
-        self.0.store(false, std::sync::atomic::Ordering::SeqCst);
-    }
 }
 
 /// Run a synchronous (flock + CPU, no socket I/O) handler on the blocking pool
@@ -1803,6 +1775,7 @@ pub(super) async fn dispatch_agent(ctx: &Arc<Ctx>, req: &Request) -> Response {
         Some("spawn") => handle_spawn(ctx, req).await,
         Some("ask") => handle_ask(ctx, req).await,
         Some("review-start") => handle_review_start(ctx, req).await,
+        Some("reopen_thread") => handle_reopen_thread(ctx, req).await,
         Some("switchboard") | Some("switchboard_v2") => handle_switchboard(ctx, req).await,
         Some("stop") => handle_stop(ctx, req).await,
         Some("rm") => rm::handle_rm(ctx, req).await,
@@ -1818,9 +1791,8 @@ pub(super) async fn dispatch_agent(ctx: &Arc<Ctx>, req: &Request) -> Response {
             run_blocking(ctx, req, sandbox_host::handle_sandbox_plan).await
         }
         Some("truth") => run_blocking(ctx, req, crate::truth_probe::truth_rpc).await,
-        // Probe readings and the rule set, each built once per TTL or store
-        // change and served over the socket, never once per client or call.
-        Some("gate-probe") => run_blocking(ctx, req, crate::spawn_gate_probe::gate_probe_rpc).await,
+        // Cached read requests are served by the daemon rather than per-call children.
+        Some("gate-probe" | "lanes" | "needs") => run_blocking(ctx, req, read_rpc).await,
         Some("rule-set") => run_blocking(ctx, req, crate::rules_source::rule_set_rpc).await,
         Some("reconcile") => run_blocking(ctx, req, handle_reconcile).await,
         // Label rename: the registry transaction under the flock, off-loop.
@@ -2346,7 +2318,8 @@ async fn spawn_claude_stream_lane(
         &holder,
         &child_argv,
     );
-    let mut cmd = std::process::Command::new(&ctx.opts.worker_bin);
+    let mut cmd = std::process::Command::new(&ctx.opts.worker_launch.image);
+    cmd.args(ctx.opts.worker_launch.lane_argv);
     cmd.args(&worker_args);
     cmd.process_group(0);
     let child = match cmd.spawn() {
@@ -2816,11 +2789,12 @@ async fn handle_ask(ctx: &Ctx, req: &Request) -> Response {
             };
         }
     };
-    if entry.status == AgentStatus::Orphaned {
+    // A codex thread is still on disk, so its lane below opens it again.
+    if entry.status == AgentStatus::Orphaned && !is_codex_thread_entry(&entry) {
         return Response::err(
             req.id,
             ErrorCode::InvalidStatus,
-            format!("agent {name} is orphaned; use `fno agent reconcile` or `rm`"),
+            format!("agent {name} is orphaned; use `fno agent registry reconcile` or `rm`"),
         );
     }
 
@@ -2845,60 +2819,7 @@ async fn handle_ask(ctx: &Ctx, req: &Request) -> Response {
                 );
             }
         } else {
-            let handle = match ensure_codex_thread_handle(ctx, &entry).await {
-                Ok(handle) => handle,
-                Err(error) => return Response::err(req.id, ErrorCode::InvalidStatus, error),
-            };
-            // Submit + bounded wait: while a turn is driving this STEERS into
-            // it instead of queueing behind a whole 600s turn, and a turn
-            // longer than the bound answers `in_flight` (reply: null) with the
-            // turn id - the old shape held a lock past the client's 120s
-            // RESPONSE_DEADLINE and the ask failed silently while the daemon
-            // kept driving. The reply is never lost: it persists in the
-            // rollout and surfaces via `agent_ask_done` when the turn ends.
-            let submitted = match handle.submit(message).await {
-                Ok(reply_rx) => reply_rx,
-                Err(error) => return Response::err(req.id, ErrorCode::InvalidStatus, error),
-            };
-            let turn = match tokio::time::timeout(crate::codex_thread::ask_wait(), submitted).await
-            {
-                Ok(Ok(Ok(receipt))) => receipt,
-                Ok(Ok(Err(error))) => {
-                    return Response::err(req.id, ErrorCode::Internal, error);
-                }
-                Ok(Err(_)) => {
-                    return Response::err(
-                        req.id,
-                        ErrorCode::Internal,
-                        "codex thread actor is gone",
-                    );
-                }
-                Err(_) => {
-                    return Response::ok(
-                        req.id,
-                        json!({
-                            "reply": null,
-                            "backend": "codex-thread",
-                            "turn_id": handle.current_turn_id(),
-                            "status": "in_flight",
-                            "harness_session_id": entry.harness_session_id,
-                        }),
-                    );
-                }
-            };
-            // The registry bump + agent_ask_done event fire from the actor's
-            // on-done hook now, not here: an in_flight ask returns before the
-            // turn ends, so this path only formats the answer.
-            return Response::ok(
-                req.id,
-                json!({
-                    "reply": turn.text,
-                    "backend": "codex-thread",
-                    "turn_id": turn.turn_id,
-                    "status": turn.status,
-                    "harness_session_id": entry.harness_session_id,
-                }),
-            );
+            return codex_thread_ask::ask_codex_thread(ctx, req, &entry, message).await;
         }
     }
 
@@ -3332,82 +3253,6 @@ fn switchboard_identity_matches(entry: &RegistryEntry, identity: &Value) -> bool
     )
 }
 
-/// Drive a mail body into a hosted codex thread through its actor. Delivered
-/// means ACCEPTED (start/steer ack carries the turn id); the reply itself
-/// surfaces later via `agent_ask_done`. Any acceptance failure demotes to the
-/// durable path the same way the claude stream lane's drive failures do.
-async fn deliver_to_codex_thread(
-    ctx: &Ctx,
-    req: &Request,
-    to_entry: &RegistryEntry,
-    from: &str,
-    body: &str,
-    timeout_ms: u64,
-) -> Response {
-    let to = to_entry.name.clone();
-    let handle = match ensure_codex_thread_handle(ctx, to_entry).await {
-        Ok(handle) => handle,
-        Err(error) => {
-            return Response::ok(
-                req.id,
-                json!({"delivered": false, "reason": format!("codex thread unavailable: {error}")}),
-            )
-        }
-    };
-    let (accept_tx, accept_rx) = tokio::sync::oneshot::channel();
-    if let Err(error) = handle
-        .submit_with_accept(body.to_string(), Some(accept_tx))
-        .await
-    {
-        return Response::ok(req.id, json!({"delivered": false, "reason": error}));
-    }
-    // Acceptance is a start/steer ack (milliseconds in practice); the caller's
-    // timeout_ms is the outer backstop, same shape as the claude drive bound.
-    let outcome = match tokio::time::timeout(Duration::from_millis(timeout_ms), accept_rx).await {
-        Ok(Ok(Ok(turn_id))) => Ok(turn_id),
-        Ok(Ok(Err(reason))) => Err(reason),
-        Ok(Err(_)) => Err("codex thread actor dropped the acceptance".into()),
-        Err(_) => Err("turn acceptance timed out".into()),
-    };
-    match outcome {
-        Ok(turn_id) => {
-            let _ = ctx.emitter.emit(
-                "agent_deliver_injected",
-                &json!({
-                    "name": to,
-                    "from_name": from,
-                    "provider": "codex",
-                    "transport": "switchboard",
-                    "turn_id": turn_id,
-                }),
-            );
-            Response::ok(
-                req.id,
-                json!({
-                    "delivered": true,
-                    "identity_verified": true,
-                    "transport": "switchboard",
-                    "turn_id": turn_id,
-                    "reply": null,
-                }),
-            )
-        }
-        Err(reason) => {
-            let _ = ctx.emitter.emit(
-                "agent_deliver_demoted",
-                &json!({
-                    "name": to,
-                    "from_name": from,
-                    "provider": "codex",
-                    "transport": "switchboard",
-                    "reason": reason,
-                }),
-            );
-            Response::ok(req.id, json!({"delivered": false, "reason": reason}))
-        }
-    }
-}
-
 async fn handle_switchboard(ctx: &Ctx, req: &Request) -> Response {
     let to = match req.params.get("to").and_then(|v| v.as_str()) {
         Some(s) => s.to_string(),
@@ -3485,16 +3330,6 @@ async fn handle_switchboard(ctx: &Ctx, req: &Request) -> Response {
             req.id,
             json!({"delivered": false, "reason": "recipient-identity-changed"}),
         );
-    }
-
-    // A codex hosted thread is driven through its actor: submit the
-    // body and answer delivered on ACCEPTANCE - the protocol's own receipt
-    // (turn/start ack when idle, steer ack when driving) - never a whole-turn
-    // wait. The claude stream lane below waits out the turn because it mirrors
-    // B's reply; a codex thread's reply surfaces later via `agent_ask_done`,
-    // so there is nothing to mirror here.
-    if is_codex_thread_entry(&to_entry) {
-        return deliver_to_codex_thread(ctx, req, &to_entry, &from, &body, timeout_ms).await;
     }
 
     // B must be a held stream-json thread. A non-claude peer (PTY lane) or a
@@ -4104,7 +3939,7 @@ async fn handle_rm_with(
     // it listed. Anything less keeps refusing, and `--force` remains the only
     // escape. One death verdict for the whole gate, shared with the reaper: a
     // merge cleanup whose stop cleared on it must not be refused by the very
-    // next `fno agent rm`.
+    // next `fno agent session rm`.
     let mut provably_gone = claude_agents
         .as_ref()
         .is_some_and(|snapshot| row_death_reason(&entry, snapshot).is_some())
@@ -4144,7 +3979,6 @@ async fn handle_rm_with(
         let row = harness_row_id
             .clone()
             .unwrap_or_else(|| "(no harness row id)".into());
-        let roster_known = claude_agents.as_ref().is_some_and(|snap| snap.is_known());
         let warnings = claude_agents
             .as_ref()
             .map(|snapshot| snapshot.warning_text())
@@ -4158,7 +3992,6 @@ async fn handle_rm_with(
             &name,
             &row,
             harness_row_id.is_none(),
-            roster_known,
             row_present,
             &warnings,
         );
@@ -4322,7 +4155,7 @@ async fn handle_rm_with(
             ErrorCode::Internal,
             format!(
                 "agent {name}: resolved to a row the registry does not hold; nothing was removed. \
-                 Re-read it with `fno agent list --json` and rm by the exact `name` field."
+                 Re-read it with `fno agent session list --json` and rm by the exact `name` field."
             ),
         );
     }
@@ -4446,7 +4279,7 @@ const RECONCILE_SWEEP_BUDGET: Duration = Duration::from_secs(5);
 
 /// Publish one inside-leg completion event for a row that is about to be marked
 /// `Exited` (ordered exit teardown, E3.3 / AC-X2-4). Emitted BEFORE the registry
-/// write clears [`RegistryEntry::inside_leg`], so `fno agent list` / waiters
+/// write clears [`RegistryEntry::inside_leg`], so `fno agent session list` / waiters
 /// observe the final state before the badge goes blank. A no-op for a row with
 /// no report (a normal exit, nothing to tear down).
 fn emit_inside_leg_completion(emitter: &EventEmitter, e: &RegistryEntry) {
@@ -5475,7 +5308,7 @@ fn handle_push_to_channel(ctx: &Ctx, req: &Request) -> Response {
 }
 
 /// The machine-stable reason for a delivery failure, matching the shape the
-/// shelled `fno agent mcp send` used to surface (its stderr tail).
+/// shelled `fno mail admin mcp send` used to surface (its stderr tail).
 fn reason_of(e: &crate::mcp::client::ClientError) -> String {
     match e {
         crate::mcp::client::ClientError::Sidecar { reason } => reason.clone(),

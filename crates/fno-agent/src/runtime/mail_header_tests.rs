@@ -380,8 +380,16 @@ fn held_release_folds_repeats_and_the_validator_counts_through_folds() {
     };
     let out = render_held_release_at(&release, now, str::to_string);
     assert!(out.starts_with("4 held messages"), "{out}");
-    let fold = "`fno-lead-wake x3, newest 112m`";
+    let fold = "`fno-lead-wake x3, newest 112m, ids fmail-0123456789ab,fmail-111111111111,fmail-222222222222`";
     assert!(out.contains(fold), "{out}");
+    assert_eq!(
+        held_release_fold_ids(fold),
+        vec![
+            "fmail-0123456789ab",
+            "fmail-111111111111",
+            "fmail-222222222222"
+        ]
+    );
     assert!(
         out.contains("`@henry · fmail-cccccccccccc`\nthe one line that mattered\n"),
         "{out}"

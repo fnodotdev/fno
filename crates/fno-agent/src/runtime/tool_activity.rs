@@ -305,8 +305,9 @@ pub(crate) fn maybe_scan(
     *last = Instant::now();
     let flag = std::sync::Arc::clone(in_flight);
     tokio::task::spawn_blocking(move || {
+        let _gate =
+            crate::runtime::arm_pass::Gate::new(flag.clone(), "tool_activity", SCAN_CADENCE);
         scan_pass(&home);
-        flag.store(false, Ordering::SeqCst);
     });
 }
 

@@ -157,7 +157,7 @@ pub fn maybe_tick(arm: &Arm) {
     // SweepGate releases the one-in-flight flag on drop, so a panic in the
     // probe or the save cannot wedge the arm shut (the daemon loop's rule).
     tokio::task::spawn_blocking(move || {
-        let _gate = crate::daemon::SweepGate(flag);
+        let _gate = crate::runtime::arm_pass::Gate::new(flag, "battery_save", interval);
         let reading = probe();
         if episode_take(&episode, reading) {
             let saved = save_state();

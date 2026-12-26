@@ -107,6 +107,31 @@ fn the_row_map_wires_claude_and_codex() {
     assert_eq!(decide(&claude, &ev("PreCompact", json!({}))), None);
 }
 
+/// omp parks blocked on tool_approval_requested (pushed as Notification) and
+/// reads working again at tool_approval_resolved (pushed as PostToolUse); pi
+/// has no approval event, so its row stays unwired for blocked.
+#[test]
+fn omp_blocks_on_its_approval_event_and_pi_does_not() {
+    let omp = job("omp");
+    assert_eq!(omp.blocked, "Notification");
+    let parked = decide(
+        &omp,
+        &adapter::normalize(
+            "omp",
+            "Notification",
+            &json!({"session_id": "s", "tool_name": "bash", "message": "approval requested: bash"}),
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        (parked.state, parked.reason.as_str()),
+        ("blocked", "approval requested: bash")
+    );
+    let resolved = decide(&omp, &ev("PostToolUse", json!({"tool_name": "bash"}))).unwrap();
+    assert_eq!(resolved.state, "working");
+    assert!(crate::harness_capabilities::session_state_names_no_blocked_producer("pi"));
+}
+
 // --- the transition gate (the 120 s record) ---
 
 fn runtime_dir(tag: &str) -> PathBuf {

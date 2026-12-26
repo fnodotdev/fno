@@ -891,7 +891,9 @@ fn group_by_axes_build_labelled_bands_with_rollups() {
     w1.spawned_by_session = Some("sess-lead".into());
     w1.cwd_base = Some("footnote".into());
     let mut w2 = agent_row("w2", 6, Some(AgentBadge::Blocked), false);
-    w2.cwd_base = Some("other".into());
+    // A linked worktree: the cwd band names its repo, not the worktree folder.
+    w2.cwd_base = Some("x-91b3".into());
+    w2.project_root = Some("/code/other".into());
     let mut v = wide_view(vec![lead, w1, w2]);
 
     v.agent_group = AgentGroup::Team;

@@ -9,6 +9,7 @@
 use crate::backlog::row_facts::RowFacts;
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::harness::{AsHarness, Harness};
+use sha2::{Digest, Sha256};
 use std::cell::RefCell;
 use std::path::PathBuf;
 
@@ -176,7 +177,7 @@ pub(crate) fn observe_model(harness: &str, session_id: &str) -> Value {
 /// then each configured isolated account's. A pinned
 /// `FNO_CLAUDE_PROJECTS_DIR` is the only root, so a fixture never picks up an
 /// ambient sibling.
-fn claude_transcript_roots() -> Vec<PathBuf> {
+pub(crate) fn claude_transcript_roots() -> Vec<PathBuf> {
     let mut roots = crate::claude_drive::claude_projects_dirs();
     if std::env::var_os(crate::claude_drive::PROJECTS_DIR_ENV).is_none() {
         roots.extend(
@@ -635,6 +636,25 @@ pass --harness/--session-id or run inside a session."
         }
     }
     let ended_at = now_utc_stamp();
+    let env_holder = std::env::var("FNO_NODE_CLAIM_HOLDER")
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let extras = if phase == "blueprint" {
+        let node_row = rows
+            .iter()
+            .find(|r| RowFacts::id_of(r) == Some(node_id.as_str()));
+        Some(blueprint_extras(
+            &claim_holder,
+            blueprint_held,
+            &env_holder,
+            &s,
+            claim.as_ref(),
+            node_row,
+        ))
+    } else {
+        None
+    };
     let row = match crate::graph_keeper::session_row(
         &phase,
         &h,
@@ -644,6 +664,7 @@ pass --harness/--session-id or run inside a session."
         Some(&ended_at),
         Some(observe_model(&h, &s)),
         None,
+        extras.as_ref(),
     ) {
         Ok(row) => row,
         Err(e) => {
@@ -701,10 +722,6 @@ pass --harness/--session-id or run inside a session."
 '{launch_command}' is not a plugin-qualified command."
         );
     }
-    let env_holder = std::env::var("FNO_NODE_CLAIM_HOLDER")
-        .unwrap_or_default()
-        .trim()
-        .to_string();
     if env_holder.starts_with(HANDOVER_HOLDER_PREFIX) {
         release_into(&receipt, &claim_key, &env_holder, root.as_deref());
     } else if blueprint_held {
@@ -724,6 +741,53 @@ pass --harness/--session-id or run inside a session."
     0
 }
 
+/// The extras a blueprint close pins on its session row: how the run was
+/// held (lane), what kind of claim holder that was, and the plan file's
+/// SHA256 at close (the plans dir is unversioned, so the hash is the only
+/// edit-after-close signal). Every field the close cannot prove reads as a
+/// named state, never a guess: lane `unknown`, holder kind null, hash null.
+/// A subagent shares its parent's session id, so its close looks identical
+/// to an inline one and records `unknown` like any other unprovable arm.
+fn blueprint_extras(
+    claim_holder: &str,
+    blueprint_held: bool,
+    env_holder: &str,
+    sid: &str,
+    claim: Option<&crate::claims::ClaimRecord>,
+    node: Option<&Value>,
+) -> Value {
+    let handover = env_holder.starts_with(HANDOVER_HOLDER_PREFIX)
+        || own_handover_claim(sid, claim)
+            .map(|holder| holder == claim_holder)
+            .unwrap_or(false);
+    let lane = if blueprint_held {
+        "inline"
+    } else if handover {
+        "spawned"
+    } else if claim_holder.strip_prefix("target-session:") == Some(sid) {
+        "target"
+    } else {
+        "unknown"
+    };
+    let holder_kind = claim_holder
+        .split_once(':')
+        .map(|(prefix, _)| format!("{prefix}:"))
+        .map(Value::String)
+        .unwrap_or(Value::Null);
+    let plan_sha256 = node
+        .and_then(RowFacts::of)
+        .and_then(|n| n.plan_path().as_str())
+        .filter(|p| !p.is_empty())
+        .and_then(|p| std::fs::read(p).ok())
+        .map(|bytes| Value::String(format!("{:x}", Sha256::digest(&bytes))))
+        .unwrap_or(Value::Null);
+    json!({
+        "lane": lane,
+        "holder_kind": holder_kind,
+        "plan_sha256": plan_sha256,
+    })
+}
+
 /// Node ids carrying `pr_number`, optionally narrowed to one repo slug
 /// (pr_number is not unique across repos; the url carries the slug). The
 /// matching is the keeper's own: primary or additional_prs by number, the
@@ -738,7 +802,7 @@ fn find_nodes_for_pr(rows: &[Value], pr: i64, repo: Option<&str>) -> Vec<String>
 /// Best-effort `owner/repo` for this checkout: git origin, parsed. None on
 /// every failure; the caller degrades to unscoped resolution.
 pub(crate) fn resolve_current_repo_slug() -> Option<String> {
-    let out = std::process::Command::new("git")
+    let out = fno_proto::git::git_in(".")
         .args(["remote", "get-url", "origin"])
         .output_bounded(LOCAL_SECS)
         .ok()?;
@@ -1148,6 +1212,7 @@ fn stamp_row(
         ended_at,
         Some(observe_model(h, s)),
         None,
+        None,
     ) {
         Ok(row) => row,
         Err(e) => {
@@ -1361,7 +1426,12 @@ fn run_reap_open(args: &[String]) -> i32 {
     if resolved.is_none() {
         // The death-cascade form: every node holding an open row settles.
         if !found {
-            eprintln!("session reap-open: no open row carries that identity on any node.");
+            eprintln!(
+                "session reap-open: no open row carries that identity on any node.\n\
+Command: fno backlog session reap-open --phase {phase} --harness {} --session-id {}",
+                harness.trim(),
+                session_id.trim(),
+            );
             return 1;
         }
         if json_out {

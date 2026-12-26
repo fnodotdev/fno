@@ -76,7 +76,7 @@ Pick by the question being asked. A human coming back to a session wants `codex 
 
 Codex's features row claims `spawn = native`: fno's own launch arm for the thread lane is wired and journey-proven. The claim is evidence of a working driver, never an aspiration, and the seat derives from it rather than from a stored boolean.
 
-The claim was measured wrong in both directions before the shared-daemon move. The seat was granted to make a codex thread survive mux death, and a private app-server did survive that. It was a child of `fno-agent-daemon`, so it did not obviously survive THAT daemon's death, and the durability was narrower than advertised. Against the shared daemon the thread survives both, because neither process owns it.
+The claim was measured wrong in both directions before the shared-daemon move. The seat was granted to make a codex thread survive mux death, and a private app-server did survive that. It was a child of the daemon, so it did not obviously survive THAT daemon's death, and the durability was narrower than advertised. Against the shared daemon the thread survives both, because neither process owns it.
 
 That is now a promise the implementation keeps rather than one it overstates.
 
@@ -102,7 +102,7 @@ The transcript half and the resume half are both on disk. What is missing is an 
 
 A private `codex app-server` child speaks newline-delimited JSON on stdin and stdout. The shared `codex app-server daemon` listens at `$CODEX_HOME/app-server-control/app-server-control.sock` and carries the same frames as WebSocket text, using the standard HTTP Upgrade handshake at `ws://localhost/rpc`. A bare NDJSON write to that socket, with no upgrade, closes the connection: transport, not protocol, is the whole difference between the two lanes.
 
-**The driver takes the shared daemon, and the reason is not durability.** `crates/fno-agent/src/runtime/codex_thread.rs` calls `ensure_codex_daemon()`, connects through `codex_inject::connect_app_server`, and holds no child process. It used to fork a private app-server per worker as a child of `fno-agent-daemon`. On 2026-08-28 that left eight `codex app-server` processes parented to `fno-agent-daemon` beside one shared daemon holding the socket.
+**The driver takes the shared daemon, and the reason is not durability.** `crates/fno-agent/src/runtime/codex_thread.rs` calls `ensure_codex_daemon()`, connects through `codex_inject::connect_app_server`, and holds no child process. It used to fork a private app-server per worker as a child of the daemon. On 2026-08-28 that left eight `codex app-server` processes parented to the daemon beside the one shared daemon holding the socket.
 
 A private app-server owns no control socket. `codex agents`, `codex resume`, `codex fork`, `codex queue`, `codex archive` and Remote Control are all scoped to the shared one. `codex agents --help` says so in its own words: "Browse all agent sessions on the shared local app-server daemon." So a private child forfeits every vendor command at once, including every command the vendor ships next. The only symptom is that a thing the operator expects to work does not.
 
@@ -116,7 +116,7 @@ sh -c 'codex app-server daemon start; exec codex resume <session-id> --remote un
 
 The frames the driver reads drive turns. They never paint a screen. Read that as a hard boundary rather than a preference. A screenshot cannot tell an exec from a proxy, and the process tree can:
 
-- No `codex app-server` has `fno-agent-daemon` as its parent. Read every hit's parent positively. Never count app-servers: a count of one is also what a broken daemon plus one orphan looks like.
+- No `codex app-server` has the daemon lane (`fno agent internal runtime daemon`) as its parent. Read every hit's parent positively. Never count app-servers: a count of one is also what a broken daemon plus one orphan looks like.
 - No `fno` process READS OR WRITES the bytes between a viewer terminal and `codex`. In the mux viewport the pane's own process is `codex`, with no children. The composed `exec` is load-bearing. It replaces the shell, so the pane's child is `codex` itself with no fno process in between. Using a semicolon matters too. `&&` skips the attach after a failed pre-exec. On failure, the attach still runs and shows its error in the pane.
 
 A change that reads frames here to draw something has rebuilt the rendering layer this lane deleted, merely relocated into a pane. Both doors read ONE declaration now: the contract's `interactive_attach` row, overridable per harness. `fno` never links `fno-agent`. The test `attach_argv_matches_the_mux_renderer` links both crates and pins the two doors byte-identical for every harness the contract declares.
@@ -147,6 +147,19 @@ Three facts a future change is likely to get wrong, all measured:
 - **A bare `codex resume <id>` auto-attaches to a running daemon.** The marker: absent from `thread/loaded/list` before the resume, present after. Measured 2026-08-29 on 0.149.1. So `--remote unix://` is not what reaches the daemon. It is the assertion that the daemon is there. Against a daemon that is DOWN, the flag fails by name. A bare resume instead runs a private in-process app-server against a copy of the rollout. It hands back a session that looks correct.
 - **`thread/resume` resolves a session BY its rollout, and `thread/start` writes none.** A turnless thread cannot be opened. That is why a seedless codex spawn takes one warmup turn (`WARMUP_SEED` in `daemon.rs`). It is also why a thread row with no session id on file refuses by naming the rollout. The vendor's bare "no rollout found for thread id" never passes through.
 - **Detaching kills nothing.** The thread lives in the shared daemon. Closing the pane or exiting `codex resume` ends a viewer, not a worker.
+
+### A server born over SSH has no GitHub login
+
+macOS opens the login keychain only to processes of the desktop login session. When the first `codex` command after a reboot comes in over SSH, the shared server starts in launchd's `Background` session. Every thread it hosts then fails `gh` and `git push`, while a desktop shell passes. Measured 2026-12-22 on codex 0.180.0: `launchctl managername` run by the server read `Background`, `security show-keychain-info` exited 36, and `gh auth status` exited 1 with the sandbox off. The same binary started from the desktop read `Aqua` and passed.
+
+`crates/fno-agent/src/spawn/codex_daemon_login.rs` asks the live server through `command/exec`. It reads no token. What fno does with the answer:
+
+- A Codex code spawn on such a server refuses with exit 85 before any row, and the node stays dispatchable. Headless, `--machine` and seedless spawns pass.
+- One `fleet_task` alert reaches the board, whatever the number of workers. The next healthy read closes it. `fno doctor` prints the same line.
+- A worker already on the server reads that line after a failed GitHub call. It is told to file no question.
+- fno refuses to start a server from outside the desktop login, unless the caller itself reaches a GitHub login there.
+
+**When no Codex turn is running, the repair is `fno restart` in a terminal on the Mac's desktop.** It runs `codex app-server daemon bootstrap`, not `restart`. A restart keeps the vendor's updater process, and that updater starts the next server in its own SSH session at the next codex release. Bootstrap replaces both. The new server answers before it has loaded its saved threads back, so the check for lost threads waits up to 30 s. An active turn refuses the swap. A shell outside the desktop login holds it and says where to run.
 
 ### The daemon is ensured at every use, not once at spawn
 
@@ -180,7 +193,7 @@ Every duty a thread driver owes has a named RPC:
 | file-change approval | `item/fileChange/requestApproval` | server-to-client request for a file change started by `turn/start` |
 | permission approval | `item/permissions/requestApproval` | response carries a granted `permissions` profile and `scope` |
 
-Also present: `thread/fork`, `thread/rollback`, `thread/compact/start`, `thread/archive`, `threadSection/*`, `hooks/list`, `model/list`.
+Also present: `thread/fork`, `thread/rollback`, `thread/compact/start`, `thread/archive`, `threadSection/*`, hooks/list, `model/list`.
 
 `turn/steer`'s `expectedTurnId` is worth dwelling on. A keystroke into a pane cannot assert which turn it steers. A driver can.
 
@@ -200,13 +213,48 @@ With no response, a second `item/commandExecution/requestApproval` (server id 5)
 
 The vendor protocol declares file-change and additional-permissions approval requests in `app-server-protocol/src/protocol/common.rs:1882-1915`. Only command-execution approval was measured live. The response types are in `protocol/v2/item.rs:1684-1785` and `protocol/v2/permissions.rs:773-800`.
 
-The FNO user-path spawn was refused before launch: `fno agent spawn --name x89f1-approval-repro -H codex --as thread --cwd /tmp --permission-mode=read-only:on-request ...` returned `the codex thread lane has no carrier for --permission-mode; add --as pane`. No FNO worker hang was measured. The follow-up implementation adds the thread approval path and missing posture carrier.
+Measured again on codex-cli 0.177.4 on 2026-12-18, with the same client shape:
 
-`ActorCtx::route_frame` at `crates/fno-agent/src/runtime/codex_thread.rs:2166-2177` stores every inbound frame with an integer `id` as a response and has no server-request branch. This probe did not create an in-flight fno request with id 4. The build node's regression test must cover that collision.
+| Question | Answer |
+|---|---|
+| Which ids does the server use? | Small integers from 0. The first three requests carried 0, 1 and 2, the range fno's own requests use. |
+| Does a pending request survive a reconnect? | Yes. A new connection that sent `thread/resume` got the same request again, with the same id and `itemId`. |
+| What does `decline` do? | The server resolves the request and the turn goes on. The model said the command did not run, and the turn read `completed`. On 0.167.0 the turn read `interrupted`. |
+| What does `cancel` do? | The server resolves the request and ends the turn as `interrupted`. |
+| Is `turn/steer` taken while a request is pending? | Yes, acked at once. A note sent this way and then a `decline` reached the model together. It followed the note and did not retry. |
+
+### How fno answers
+
+`crates/fno-agent/src/runtime/codex_approval.rs` is the transport. A frame with both an `id` and a `method` is a server request. It never fills the response slot of a request fno sent, whatever its id. The thread actor holds it and asks the ladder in `thread_permission.rs`.
+
+A thread started under an approval policy that asks (`--permission-mode read-only:on-request`) holds every request for a person, because that policy is the user's own rule. A thread on the default `never` policy does not ask. If a request still arrives there, because a viewer changed the policy, the ladder decides it.
+
+A held request shows in three places. The lead check-in prints a `WAITING ON APPROVAL` line from the record `<agents home>/codex-approvals/<thread id>.json`. The outstanding question carries the thread, turn, item, whole request and available decisions as its evidence. An attached codex viewer shows its own prompt. When any client answers, the record clears and the question closes. A worker with no node gets no question, since the intake needs one, so the check-in line carries it alone.
+
+Each of those lines prints the command that answers that one request: `fno mail ask <name> --answer <word> --approval <token>`. The token is a digest of the request and of everything it shows. A grant with no token, a spent token or a token of another request is refused, and the refusal lists what is pending. The receipt prints what was approved. A `deny` with no token goes to the request that has waited longest.
+
+The request is shown on one line as a JSON string. A newline, a control character or a bidirectional mark shows as its escape. So does every mark the question pages drop, such as a backtick, `**` or a second space. After the command come the permissions, the network target, the working directory, every field this build does not know, and the agent's reason. A line over 200 characters is cut. The cut says so and prints the `jq` command that reads all of it from the record.
+
+If a request does not say what it allows, fno refuses a grant. A file-change request names only its item, so fno shows the files and diffs of the `item/started` frame before it. With no such frame it takes only `deny`. So does a `writeStdin` request, because it does not carry the text. A request of another type, or one that does not parse, shows in the check-in the same way. Its denial is a JSON-RPC error, which was not measured live.
+
+When the connection drops, the record and the question stay. The daemon reattaches a thread with a pending request within 30 seconds, codex repeats the request, and the same token still answers it. After a daemon restart fno reattaches a thread with a pending request however old it is, so its window still ends in a denial.
+
+The receipt says what fno sent and that codex resolved the request. Codex does not say whose answer it took, so the receipt does not claim a grant.
+
+
+| Word | Response | Refused when |
+|---|---|---|
+| `allow_once` | `accept` | the server did not offer it |
+| `allow_always` | `acceptForSession` | the server did not offer it. It never becomes an exec-policy amendment, which writes a rule. |
+| `deny` | a steer with the reason and who denied it, then `decline` | never. The response type always admits `decline`, offered or not. |
+
+Only the user at their terminal grants. An agent can deny. After `agents.thread_permission.hold_minutes` (default 30) fno denies the request with a note. A permissions request takes `allow_once` (the asked profile, for this turn) and `deny` (an empty profile). Those two response shapes come from the vendor types and were not measured live.
+
+The viewer pane of a codex thread is never scraped for a prompt and never gets a key. The `permission_response` keys in `harness_capabilities.toml` name `substrates = ["pane"]`.
 
 ## The sandbox carrier, measured rather than read
 
-A thread worker needs the fno state root writable or it cannot claim a node, deliver mail, or spawn a peer. Every other codex lane grants that as argv. This lane builds no argv, so the grant has to be a protocol field, and which field is not a thing the docs settle.
+A thread worker needs [named folders of the state root](coordination.md#what-a-worker-can-write) writable or it cannot claim a node or deliver mail. Every other codex lane grants that as argv. This lane builds no argv, so the grant has to be a protocol field, and which field is not a thing the docs settle.
 
 Measured against the live app-server on 2026-08-28, codex-cli 0.149.1. The docs and the code disagreed going in, so the daemon's own answers are recorded here verbatim.
 
@@ -278,12 +326,12 @@ Stopping a worker interrupts its in-flight turn and closes its connection. It do
 
 ## The alternative lane, and why it is a fallback
 
-`codex exec resume <full-id> --json` chains one turn at a time from a given cwd. It works and it carries context. `cli/src/fno/agents/harnesses/codex.py` already spawns it. `harness_capabilities.toml` already declares the `headless_resume` form.
+`codex exec resume <full-id> --json` chains one turn at a time from a given cwd. It works and it carries context. `crates/fno-agent/src/spawn/codex_ask.rs` already spawns it. `harness_capabilities.toml` already declares the `headless_resume` form.
 
 Its ceiling is structural, not a matter of polish.
 
 - **No turn id.** Its `turn.started` event carries no identifier. So `turn/steer`'s precondition cannot be formed, and `turn/interrupt` has nothing to name. Steering and interruption are inexpressible, not merely unimplemented.
-- **No `--sandbox` and no `--add-dir` on the resume path.** `-c/--config` is the only carrier. `cli/src/fno/agents/writable_dirs.py` builds this argv in both runtimes.
+- **No `--sandbox` and no `--add-dir` on the resume path.** `-c/--config` is the only carrier. `crates/fno-agent/src/spawn/pane_spawn/codex.rs` builds this argv.
 - **One process per turn.** A held connection pays boot once. This pays it every turn. Measured on one thread with matched prompts, per-turn overhead was roughly 10 to 11 seconds against 0.20 seconds.
 - **No timestamps and no duration.** A driver cannot attribute latency. Items surface only on completion, so partial output is unobservable.
 
@@ -295,7 +343,7 @@ The journey shape `opencode_serve.rs` established, kept here as the standing bar
 
 1. Spawn a codex worker with `--as thread`. Assert the registry row carries `harness=codex`, a full `harness_session_id`, and `substrate=thread`. When either identity field is missing, refuse by name.
 2. Drive one real turn that writes a file in the worker's own worktree, not the canonical checkout. Assert the file lands on the correct branch.
-3. Kill the mux server. Assert the row survives and the thread is still resumable. Against the shared daemon this holds by construction, and so does killing `fno-agent-daemon`.
+3. Kill the mux server. Assert the row survives and the thread is still resumable. Against the shared daemon this holds by construction, and so does killing the daemon lane.
 4. Resume from a cold process. Assert a second turn quotes a fact introduced in the first. A recalled token is the positive marker. A non-empty reply is not.
 5. Assert `review/start` on that thread returns a `reviewThreadId`. The worker is then reviewable and cannot fall through to self-attestation.
 6. Assert that selection materialises a viewport inside a stated budget.
@@ -318,6 +366,6 @@ The order is fixed. Acquire the provider-daemon lock. Re-read readiness under it
 
 Then, and only then, run the vendor restart with the resolved `CODEX_HOME`. Verify after. The recorded incarnation must have changed. Initialize must answer. Both version readers must agree the daemon now equals the installed CLI. Every snapshot id must re-read with the same cwd. The config bytes must be unchanged. Every check passing makes the receipt `upgraded`. Any failure makes it `failed` with the missing ids named. Never a success-shaped line on failure. Never a blind retry.
 
-`fno agent session restart` runs the transaction as one more component in its own receipt. A current daemon is reused. A stale but unsafe daemon is reported and held, and does not fail the command, because nothing was mutated. A post-restart verification failure DOES fail the command.
+`fno restart` runs the transaction as one more component in its own receipt. A current daemon is reused. A stale but unsafe daemon is reported and held, and does not fail the command, because nothing was mutated. A post-restart verification failure DOES fail the command.
 
 Tests run against `codex_fake_daemon` plus a fake `codex` CLI (`FNO_CODEX_BIN`) that models the vendor commands in `crates/fno-agent/tests/codex_daemon_upgrade.rs`. The live two-version journey is wave 11's operator acceptance, never a probe against the fleet's real daemon.

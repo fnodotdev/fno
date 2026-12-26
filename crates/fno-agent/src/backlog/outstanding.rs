@@ -135,6 +135,9 @@ pub struct Outstanding {
     pub escalations: Vec<String>,
     /// Asks waiting in the outbox for a number, by title. No id answers them.
     pub queued: Vec<String>,
+    /// Worker blockers that wait for a lead to be live. The user answers none
+    /// of them, so they show as one count.
+    pub blockers_with_no_lead: usize,
 }
 
 impl Outstanding {
@@ -142,6 +145,7 @@ impl Outstanding {
         self.carveout_total == 0
             && self.questions.is_empty()
             && self.queued.is_empty()
+            && self.blockers_with_no_lead == 0
             && self.captures.is_empty()
             && self.lane.is_empty()
             && self.verdicts.is_empty()
@@ -213,6 +217,15 @@ impl Outstanding {
         }
         if let Some(map) = out.as_object_mut().filter(|_| !self.queued.is_empty()) {
             map.insert("queued".into(), json!(self.queued));
+        }
+        if let Some(map) = out
+            .as_object_mut()
+            .filter(|_| self.blockers_with_no_lead > 0)
+        {
+            map.insert(
+                "blockers_with_no_lead".into(),
+                json!(self.blockers_with_no_lead),
+            );
         }
         out
     }
@@ -572,12 +585,10 @@ fn resolve_liveness(questions: &[Question], budget: Duration) -> HashMap<String,
 pub(crate) fn capture_project_roots(src: &Sources) -> Vec<PathBuf> {
     let mut roots: BTreeSet<PathBuf> = BTreeSet::new();
     roots.insert(crate::paths::resolve_loose(&src.root));
-    let mut locations: Vec<Value> = Vec::new();
+    let mut dirs: Vec<String> = Vec::new();
     if src.backend == "graph" {
-        if src.graph.exists() {
-            if let Ok(rows) = crate::graph_store::read_rows(&src.graph) {
-                locations = rows;
-            }
+        if crate::backlog::database_path(&src.graph).exists() {
+            dirs = crate::graph_store::read_node_dirs(&src.graph).unwrap_or_default();
         }
     } else if let Ok(dir) = std::fs::read_dir(&src.sidecar_dir) {
         for entry in dir.flatten() {
@@ -589,23 +600,20 @@ pub(crate) fn capture_project_roots(src: &Sources) -> Vec<PathBuf> {
                 .ok()
                 .and_then(|t| serde_json::from_str::<Value>(&t).ok())
             {
-                locations.push(v);
+                let named =
+                    ["/cwd", "/source_cwd"].map(|key| v.pointer(key).and_then(Value::as_str));
+                dirs.extend(named.into_iter().flatten().map(str::to_string));
             }
         }
     }
-    for row in &locations {
-        for key in ["cwd", "source_cwd"] {
-            if let Some(raw) = row.get(key).and_then(Value::as_str) {
-                let p = PathBuf::from(raw);
-                if !raw.is_empty() && p.is_dir() {
-                    let abs = if p.is_absolute() {
-                        p
-                    } else {
-                        std::env::current_dir().unwrap_or_default().join(p)
-                    };
-                    roots.insert(abs);
-                }
-            }
+    for dir in dirs.iter().filter(|dir| !dir.is_empty()) {
+        let p = PathBuf::from(dir);
+        if p.is_dir() {
+            roots.insert(if p.is_absolute() {
+                p
+            } else {
+                std::env::current_dir().unwrap_or_default().join(p)
+            });
         }
     }
     roots.into_iter().collect()
@@ -810,6 +818,7 @@ pub fn collect(src: &Sources, verdicts: Result<Vec<Value>, String>) -> Result<Ou
             .into_iter()
             .map(|waiting| waiting.title)
             .collect(),
+        blockers_with_no_lead: crate::question_ladder::blockers_with_no_lead(&src.questions),
         questions,
     })
 }
@@ -980,6 +989,14 @@ pub fn render(o: &Outstanding, ctx: &RenderCtx) -> String {
         for title in o.queued.iter().take(RENDER_CAP) {
             lines.push(format!("  {}", one_line(title, 100).0));
         }
+        lines.push(String::new());
+    }
+
+    if o.blockers_with_no_lead > 0 {
+        lines.push(format!(
+            "{} waiting for the next live lead. Nothing for you to answer.",
+            plural(o.blockers_with_no_lead as u64, "worker blocker")
+        ));
         lines.push(String::new());
     }
 
@@ -1189,6 +1206,10 @@ fn render_questions(o: &Outstanding, ctx: &RenderCtx, lines: &mut Vec<String>) {
     lines.push("  Answer with: fno inbox outstanding clear <id> --answer \"...\"".to_string());
     lines.push(
         "  An agent relaying the user's chat answer adds: --authority chat_attested --quote \"<their words>\""
+            .to_string(),
+    );
+    lines.push(
+        "  A lead withdraws a stale row with: --duplicate-of <id>, or --expired --evidence \"<what you checked>\""
             .to_string(),
     );
     if body_trimmed {

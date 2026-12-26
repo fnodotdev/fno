@@ -12,8 +12,24 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
+mod common;
+
+/// The lane bodies this file spawns now ride a re-exec of the test binary
+/// itself (the bins are gone); the dispatch gate keeps it a no-op in a
+/// normal run. See tests/common/mod.rs.
+#[test]
+fn lane_child_entry() {
+    let Some((which, argv)) = common::lane_child_entry_dispatch() else {
+        return;
+    };
+    match which.as_str() {
+        "daemon" => fno_agent::entry::daemon_main(argv),
+        "worker" => fno_agent::entry::worker_main(argv),
+        other => panic!("unknown lane child role: {other}"),
+    }
+}
+
 const CLIENT: &str = env!("CARGO_BIN_EXE_fno-agent");
-const DAEMON: &str = env!("CARGO_BIN_EXE_fno-agent-daemon");
 
 fn codex_available() -> bool {
     std::env::var("FNO_JOURNEY_CODEX").ok().as_deref() == Some("1")
@@ -126,7 +142,14 @@ fn codex_thread_journey_earns_capability() {
             "FNO_AGENT_HOME".into(),
             agents_home.to_string_lossy().into(),
         ),
-        ("FNO_AGENT_DAEMON_BIN".into(), DAEMON.into()),
+        (
+            "FNO_AGENT_DAEMON_BIN".into(),
+            // The bins are gone: the pin hands the resolver the lane shim,
+            // which re-execs this test binary's dispatch gate.
+            common::write_lane_shim(temp.path(), "daemon")
+                .to_string_lossy()
+                .into(),
+        ),
         ("FNO_MUX_DIR".into(), mux_dir.to_string_lossy().into()),
         (
             "FNO_CLAIMS_ROOT".into(),
@@ -270,7 +293,14 @@ fn codex_thread_followup_ask_steers_or_reports_in_flight() {
             "FNO_AGENT_HOME".into(),
             agents_home.to_string_lossy().into(),
         ),
-        ("FNO_AGENT_DAEMON_BIN".into(), DAEMON.into()),
+        (
+            "FNO_AGENT_DAEMON_BIN".into(),
+            // The bins are gone: the pin hands the resolver the lane shim,
+            // which re-execs this test binary's dispatch gate.
+            common::write_lane_shim(temp.path(), "daemon")
+                .to_string_lossy()
+                .into(),
+        ),
         ("FNO_MUX_DIR".into(), mux_dir.to_string_lossy().into()),
         (
             "FNO_CLAIMS_ROOT".into(),
@@ -342,7 +372,14 @@ fn codex_thread_stop_mid_turn_interrupts() {
             "FNO_AGENT_HOME".into(),
             agents_home.to_string_lossy().into(),
         ),
-        ("FNO_AGENT_DAEMON_BIN".into(), DAEMON.into()),
+        (
+            "FNO_AGENT_DAEMON_BIN".into(),
+            // The bins are gone: the pin hands the resolver the lane shim,
+            // which re-execs this test binary's dispatch gate.
+            common::write_lane_shim(temp.path(), "daemon")
+                .to_string_lossy()
+                .into(),
+        ),
         (
             "FNO_CLAIMS_ROOT".into(),
             temp.path().join("claims").to_string_lossy().into(),

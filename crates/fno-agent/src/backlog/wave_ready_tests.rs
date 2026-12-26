@@ -96,3 +96,18 @@ fn product_md_staleness_and_constraints_section() {
         "\n## Project Constraints\n\n- solo founder\n- no new deps"
     );
 }
+
+#[test]
+fn wave_start_preserves_execution_state_and_replaces_only_frontmatter_position() {
+    let original = "---\nplan: example.md\ncurrent_wave: 1\n---\n# Tasks\n- [x] 1.1: complete\n";
+    let updated = stamp_state_wave(original, 2);
+    assert_eq!(
+        updated,
+        "---\nplan: example.md\ncurrent_wave: 2\n---\n# Tasks\n- [x] 1.1: complete\n"
+    );
+    assert_eq!(stamp_state_wave(&updated, 2), updated);
+    assert_eq!(
+        stamp_state_wave("# Tasks\n", 1),
+        "---\ncurrent_wave: 1\n---\n# Tasks\n"
+    );
+}

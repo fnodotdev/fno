@@ -193,7 +193,7 @@ fn the_pr_hold_row_reads_held_and_disarms_on_record() {
     assert_eq!(
         hold_read_args("o/r", 7),
         vec![
-            "backlog".to_string(),
+            "inbox".to_string(),
             "decisions".to_string(),
             "pr-hold:o/r#7".to_string(),
             "--json".to_string(),
@@ -246,7 +246,7 @@ fn the_pr_hold_row_reads_held_and_disarms_on_record() {
     assert_eq!(
         held(Some(&specimen(
             "do not merge this pull request: merging the 0.1.0 bump before a \
-                 0.1.0 release lets fno doctor update build 0.1.0 from main"
+                 0.1.0 release lets fno update build 0.1.0 from main"
         ))),
         Ok(Some("d-aa7a5d91".to_string()))
     );
@@ -288,6 +288,41 @@ fn the_pr_hold_row_reads_held_and_disarms_on_record() {
         ))),
         Ok(Some("d-aa7a5d91".to_string()))
     );
+
+    // The setter decides who a wait on the hold is for.
+    let set = |lane: &str, lifecycle: &str| {
+        live_hold_of(
+            serde_json::json!({"decisions": [{
+                "decision": HOLD_DECISION, "lifecycle": lifecycle, "decision_id": "d-1",
+                "lane": lane, "decided_by": "c94993f1",
+                "session_provenance": {"session_id": "s-lead", "harness": "claude"}}]})
+            .to_string()
+            .as_bytes(),
+        )
+    };
+    let hold = |setter| {
+        Some(LiveHold {
+            id: "d-1".into(),
+            setter,
+        })
+    };
+    assert_eq!(
+        set("agent", "live"),
+        hold(HoldSetter::Agent("s-lead".into()))
+    );
+    assert_eq!(set("user", "live"), hold(HoldSetter::User));
+    assert_eq!(set("agent", "retracted"), None);
+    // The card about a hold lives as long as the hold that it names.
+    let stands = |lifecycle: &str, damaged: u64, id: &str| {
+        let payload = serde_json::json!({"damaged": damaged, "decisions": [{
+            "decision": HOLD_DECISION, "lifecycle": lifecycle, "decision_id": "d-1"}]});
+        hold_stands_in(payload.to_string().as_bytes(), id)
+    };
+    assert_eq!(stands("live", 0, "d-1"), Some(true));
+    assert_eq!(stands("superseded", 0, "d-1"), Some(false));
+    assert_eq!(stands("live", 0, "d-2"), Some(false), "a new hold");
+    assert_eq!(stands("superseded", 1, "d-1"), None, "a damaged store");
+    assert_eq!(hold_stands_in(b"not json", "d-1"), None);
 
     // Recording a hold row at any authority disarms, drafts and
     // labels: five gh calls (the autoMergeRequest read, then the
@@ -333,6 +368,7 @@ fn the_pr_hold_row_reads_held_and_disarms_on_record() {
         "pr-hold:fnodotdev/fno#7",
         HOLD_DECISION,
         Some("operator"),
+        false,
     );
     assert_eq!(*seen.borrow(), 5);
     assert!(
@@ -348,11 +384,12 @@ fn the_pr_hold_row_reads_held_and_disarms_on_record() {
         "pr-hold:fnodotdev/fno#8",
         "do not merge this pull request: waits on the user's look",
         Some("role"),
+        false,
     );
     assert_eq!(*seen.borrow(), 5);
     assert!(out.is_some_and(|s| s.contains("converted fnodotdev/fno#8 to draft")));
     *seen.borrow_mut() = 0;
-    let out = after_record_with(&gh, "pr-hold:o/r#8", HOLD_DECISION, Some("agent"));
+    let out = after_record_with(&gh, "pr-hold:o/r#8", HOLD_DECISION, Some("agent"), false);
     assert_eq!(*seen.borrow(), 5);
     assert!(out.is_some_and(|s| s.contains("converted o/r#8 to draft")));
     // The armed claim stays honest in the other two arms: an unarmed
@@ -360,13 +397,25 @@ fn the_pr_hold_row_reads_held_and_disarms_on_record() {
     // auto-merge line, and a read that cannot answer stays silent.
     // Both still disarm, draft and label, five calls each.
     *seen.borrow_mut() = 0;
-    let out = after_record_with(&gh, "pr-hold:o/r#12", HOLD_DECISION, Some("operator"));
+    let out = after_record_with(
+        &gh,
+        "pr-hold:o/r#12",
+        HOLD_DECISION,
+        Some("operator"),
+        false,
+    );
     assert_eq!(*seen.borrow(), 5);
     assert!(
         out.is_some_and(|s| s.contains("converted o/r#12 to draft") && !s.contains("auto-merge"))
     );
     *seen.borrow_mut() = 0;
-    let out = after_record_with(&gh, "pr-hold:o/r#13", HOLD_DECISION, Some("operator"));
+    let out = after_record_with(
+        &gh,
+        "pr-hold:o/r#13",
+        HOLD_DECISION,
+        Some("operator"),
+        false,
+    );
     assert_eq!(*seen.borrow(), 5);
     assert!(
         out.is_some_and(|s| s.contains("converted o/r#13 to draft") && !s.contains("auto-merge"))
@@ -374,7 +423,13 @@ fn the_pr_hold_row_reads_held_and_disarms_on_record() {
     // A gh warning appended to a successful read must not hide an armed
     // auto-merge: the payload is the brace span, warnings ride after it.
     *seen.borrow_mut() = 0;
-    let out = after_record_with(&gh, "pr-hold:o/r#14", HOLD_DECISION, Some("operator"));
+    let out = after_record_with(
+        &gh,
+        "pr-hold:o/r#14",
+        HOLD_DECISION,
+        Some("operator"),
+        false,
+    );
     assert_eq!(*seen.borrow(), 5);
     assert!(out
         .is_some_and(|s| s.contains("disabled an armed auto-merge")
@@ -384,7 +439,7 @@ fn the_pr_hold_row_reads_held_and_disarms_on_record() {
     // third call and its stub failure skips the ci-required rerun. A
     // reasoned release fires the same three.
     *seen.borrow_mut() = 0;
-    let out = after_record_with(&gh, "pr-hold:o/r#9", "release", Some("operator"));
+    let out = after_record_with(&gh, "pr-hold:o/r#9", "release", Some("operator"), false);
     assert_eq!(*seen.borrow(), 3);
     assert!(out.is_some_and(|s| s.contains("marked o/r#9 ready")));
     let out = after_record_with(
@@ -392,26 +447,35 @@ fn the_pr_hold_row_reads_held_and_disarms_on_record() {
         "pr-hold:o/r#9",
         "release: the look landed",
         Some("operator"),
+        false,
     );
     assert_eq!(*seen.borrow(), 6);
     assert!(out.is_some_and(|s| s.contains("marked o/r#9 ready")));
-    assert!(after_record_with(&gh, "pr-hold:o/r#7", "release", Some("agent")).is_none());
+    assert!(after_record_with(&gh, "pr-hold:o/r#7", "release", Some("agent"), false).is_none());
     // A queued release runs no gh call: it releases only once recorded.
     assert!(after_queue_with(&gh, "pr-hold:o/r#9", "release", Some("operator")).is_none());
     assert!(after_record_with(
         &gh,
         "node-subject-that-is-not-a-hold",
         HOLD_DECISION,
-        Some("operator")
+        Some("operator"),
+        false
     )
     .is_none());
     assert_eq!(*seen.borrow(), 6);
+    // An agent release that supersedes this PR's own hold row acts: the
+    // door already refused any supersession the agent could not make, so
+    // the gate reads the hold released and the label must follow. One that
+    // names no hold here (false above) touches nothing.
+    let out = after_record_with(&gh, "pr-hold:o/r#7", "release", Some("agent"), true);
+    assert!(out.is_some_and(|s| s.contains("removed pr-hold from o/r#7")));
     // A gh failure still returns the manual lines.
     let out = after_record_with(
         &|_| Err("spawn failed".to_string()),
         "pr-hold:o/r#9",
         HOLD_DECISION,
         Some("operator"),
+        false,
     );
     assert!(out
         .unwrap()

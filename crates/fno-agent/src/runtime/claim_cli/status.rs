@@ -387,7 +387,7 @@ fn roster_verdict_line(
             .join(", ");
         return format!(
             "{state}, no positively-live worker; {} row(s) unmeasured, \
-             never live: {rendered}. Confirm with: fno agent peek {}",
+             never live: {rendered}. Confirm with: fno agent session peek {}",
             unmeasurable.len(),
             unmeasurable[0].name
         );
@@ -437,7 +437,7 @@ fn roster_verdict_line(
         if !candidates.is_empty() {
             return format!(
                 "{scanned}; {} unresolved row's worktree names this node: {}. \
-                 Confirm with: fno agent peek {}",
+                 Confirm with: fno agent session peek {}",
                 candidates.len(),
                 candidates.join(", "),
                 candidates[0]

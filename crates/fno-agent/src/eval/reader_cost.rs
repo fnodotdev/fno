@@ -81,14 +81,7 @@ pub fn cpu_split_ns(_pid: u32) -> Option<(u64, u64)> {
 
 /// Program basenames whose rows are the fleet's own readers; the class is
 /// the basename plus the first two non-flag argv tokens.
-const FNO_PROGRAMS: [&str; 6] = [
-    "fno",
-    "fno-agent",
-    "fno-agent-daemon",
-    "fno-agent-worker",
-    "fno-gh-proxy",
-    "macmon",
-];
+const FNO_PROGRAMS: [&str; 4] = ["fno", "fno-agent", "fno-gh-proxy", "macmon"];
 
 /// Build tools fold to one class.
 const BUILD_TOOLS: [&str; 4] = ["rustc", "cargo", "cc", "ld"];

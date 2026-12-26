@@ -447,6 +447,7 @@ pub(crate) fn make_claude_plan(ctx: &PaneContext) -> Result<ArmPlan, PaneRefusal
     let mut overlay = overlay_for(ctx, route);
     overlay.extend(crate::accounts::launch::pane_stamp());
     overlay.push((BLANK_SLATE_ENV.0.to_string(), BLANK_SLATE_ENV.1.to_string()));
+    overlay.extend(crate::spawn::git_identity::overlay_for(&ctx.cwd));
     let seed_prov = seed_provenance_env(&seed);
     let qos_argv = qos_wrap_for(ctx, argv);
     let wrapped = mesh_env_wrapper(

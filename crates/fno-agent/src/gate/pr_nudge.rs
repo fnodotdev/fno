@@ -18,7 +18,6 @@
 //! like a merge order: the row pauses, and a held PR gets no "drive it to
 //! merge" nudge, because the hold forbids exactly that.
 
-use crate::backlog::row_facts::RowFacts;
 #[allow(unused_imports)]
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::events::EventEmitter;
@@ -73,6 +72,17 @@ pub struct LadderState {
     /// does not re-arm it, and only a read that shows the hold gone clears it.
     #[serde(default)]
     pub authority_escalated: bool,
+    /// A drive nudge went out while the PR read settled green and open. A
+    /// green PR the nudged session still has not merged needs a merger, not
+    /// a second nudge.
+    #[serde(default)]
+    pub green_nudged: bool,
+    /// The one ask for a green PR that a drive nudge did not move. Sticky
+    /// like `authority_escalated`: the session's reply to the nudge does not
+    /// re-arm it, and only a read that shows the PR no longer settled green
+    /// and open clears it.
+    #[serde(default)]
+    pub green_escalated: bool,
 }
 
 /// What this pass does with one open-PR row.
@@ -133,7 +143,7 @@ pub fn decide(input: &NudgeInput) -> (NudgeAction, LadderState) {
     if let (Some(activity), Some(nudged)) = (input.last_activity_at, input.state.last_nudge_at) {
         if activity > nudged {
             input.state.attempts = 0;
-            if !input.state.authority_escalated {
+            if !input.state.authority_escalated && !input.state.green_escalated {
                 input.state.escalated = false;
             }
             input.state.undelivered = 0;
@@ -189,6 +199,19 @@ pub fn decide(input: &NudgeInput) -> (NudgeAction, LadderState) {
     }
     if input.merge_refused || parked {
         return (NudgeAction::Pause, state);
+    }
+    // 3b. Green after a drive nudge: the PR is settled green and open and
+    // the session was already told to drive it. A second nudge repeats an
+    // order it answered without acting, so the merger gets one ask and the
+    // ladder then waits, whatever the session replies.
+    if input.settled_green_open && input.state.green_nudged {
+        if input.state.green_escalated {
+            return (NudgeAction::Wait, state);
+        }
+        let mut state = state;
+        state.escalated = true;
+        state.green_escalated = true;
+        return (NudgeAction::Escalate, state);
     }
     // 4. Escalate: the budget is spent and the operator has not heard yet.
     // After this fires once - or after a resume refused for a new holder -
@@ -296,10 +319,16 @@ fn production_run(argv: &[String], cwd: &str) -> (i32, String, String) {
 /// spawns. Tests stage their own runner, so the seam stays theirs.
 fn ladder_run(argv: &[String], cwd: &str) -> (i32, String, String) {
     if argv.len() > 4 && argv[2] == "pr" && argv[3] == "status" {
-        let payload = serde_json::json!({
-            "cwd": cwd,
-            "pr": argv[4].parse::<u64>().unwrap_or(0),
-        });
+        let pr = argv.get(4).and_then(|n| n.parse::<u64>().ok()).unwrap_or(0);
+        // The ladder runs every sweep pass; the pr_idle beat already
+        // refreshes each open PR's row. Reuse that row while it is younger
+        // than the beat, so a PR costs one live walk per beat, not two.
+        if let Some(answer) =
+            crate::pr_status::cache::serve_within(cwd, pr, crate::pr_idle::INTERVAL.as_secs())
+        {
+            return answer;
+        }
+        let payload = serde_json::json!({"cwd": cwd, "pr": pr});
         return crate::pr_status::cache::run_door("status-read", &payload);
     }
     production_run(argv, cwd)
@@ -333,7 +362,7 @@ struct SweepReads {
     /// `None`: neither decision leg is readable.
     decisions: Option<crate::decision_index::Index>,
     /// `None`: the graph is unreadable, so every row reads held.
-    graph_by_id: Option<std::collections::BTreeMap<String, Value>>,
+    graph_by_id: Option<crate::graph_store::RowsById>,
     /// Sessions a lead stopped with no activity since.
     stopped: std::collections::HashSet<String>,
 }
@@ -343,7 +372,7 @@ impl SweepReads {
         let graph = crate::gc_sweep::read_graph_rows(home);
         Self {
             decisions: live_decisions(home, graph.as_ref().map(|rows| rows.as_slice())),
-            graph_by_id: graph.as_ref().map(|rows| rows_by_id(rows)),
+            graph_by_id: graph.map(crate::graph_store::RowsById::new),
             stopped: crate::gc_sweep::lead_stopped_sessions(home),
         }
     }
@@ -376,7 +405,7 @@ fn paused_work_hold(row: &OpenPrRow, reads: &SweepReads) -> bool {
 
 fn paused_node(
     node: &str,
-    by_id: Option<&std::collections::BTreeMap<String, Value>>,
+    by_id: Option<&crate::graph_store::RowsById>,
     rulings: &[Value],
 ) -> bool {
     by_id
@@ -406,17 +435,12 @@ fn node_dispatch_hold_rows(node: &str, entries: Option<&[Value]>) -> bool {
     node_dispatch_hold_by_id(node, entries.map(rows_by_id).as_ref())
 }
 
-fn rows_by_id(entries: &[Value]) -> std::collections::BTreeMap<String, Value> {
-    entries
-        .iter()
-        .filter_map(|e| RowFacts::id_of(e).map(|id| (id.to_string(), e.clone())))
-        .collect()
+#[cfg(test)]
+fn rows_by_id(entries: &[Value]) -> crate::graph_store::RowsById {
+    crate::graph_store::RowsById::new(std::sync::Arc::new(entries.to_vec()))
 }
 
-fn node_dispatch_hold_by_id(
-    node: &str,
-    by_id: Option<&std::collections::BTreeMap<String, Value>>,
-) -> bool {
+fn node_dispatch_hold_by_id(node: &str, by_id: Option<&crate::graph_store::RowsById>) -> bool {
     let Some(by_id) = by_id else {
         return true;
     };
@@ -528,6 +552,8 @@ pub fn apply(
                 outside_pr_escalation_text(&marker, &row, &why)
             } else if state.authority_escalated {
                 authority_escalation_text(&marker, &row)
+            } else if state.green_escalated {
+                green_escalation_text(&marker, &row)
             } else {
                 escalation_text(&marker, &row.session_id, state.undelivered)
             };
@@ -537,7 +563,7 @@ pub fn apply(
                 &key,
                 &row.cwd,
                 &text,
-                Some(&format!("fno agent resume {}", row.session_id)),
+                Some(&format!("fno agent session resume {}", row.session_id)),
                 Some(&row.node),
             ) {
                 eprintln!("pr-nudge: task refused: {e}");
@@ -563,6 +589,7 @@ pub fn apply(
             // the one status read happened - for a PR row. A dead-worker
             // row carries no PR, so there is no status to read and no
             // actionable gate: the node's open work is the whole message.
+            let green_open = status.as_ref().is_some_and(settled_green_open);
             let text = match row.pr {
                 Some(_) => {
                     let status = status.expect("mail and resume rungs imply a due row");
@@ -578,7 +605,8 @@ pub fn apply(
             };
             let mut resume_argv = vec![
                 "fno".to_string(),
-                "agents".to_string(),
+                "agent".to_string(),
+                "session".to_string(),
                 "resume".to_string(),
                 row.session_id.clone(),
                 "--message".to_string(),
@@ -594,7 +622,6 @@ pub fn apply(
             let (code, stdout, landed, fallback) = if action == NudgeAction::Mail {
                 let argv = vec![
                     "fno".to_string(),
-                    "agents".to_string(),
                     "mail".to_string(),
                     "send".to_string(),
                     "--from-name".to_string(),
@@ -663,6 +690,9 @@ pub fn apply(
                 state.undelivered += 1;
             }
             state.last_nudge_at = Some(now);
+            if green_open && landed {
+                state.green_nudged = true;
+            }
             save_state(home, &row.session_id, &state);
             let receipt_line = crate::mail_inject::mail_send_receipt(&stdout);
             let receipt = if receipt_line.is_empty() {
@@ -756,7 +786,19 @@ fn authority_escalation_text(marker: &str, row: &OpenPrRow) -> String {
         "{marker}, session {sid}: PR #{pr} is green and settled, and the merge \
          authority refuses it (no merge grant on this session). Nudges cannot \
          clear that, so none will be sent. To let it merge, rule on the head: \
-         `fno backlog decide 'merge-grant:<repo>#{pr}@<head>' <ruling>`.",
+         `fno inbox decide 'merge-grant:<repo>#{pr}@<head>' <ruling>`.",
+        sid = row.session_id,
+    )
+}
+
+/// The one ask for a green PR a drive nudge did not move: it names the merge
+/// command, so whoever rules on it merges or holds in one step.
+fn green_escalation_text(marker: &str, row: &OpenPrRow) -> String {
+    let pr = row.pr.map(|n| n.to_string()).unwrap_or_default();
+    format!(
+        "{marker}, session {sid}: PR #{pr} is green and settled, and a drive nudge \
+         did not merge it. No more nudges will be sent. Merge it with \
+         `fno do pr merge {pr}`, or record a hold.",
         sid = row.session_id,
     )
 }
@@ -811,7 +853,7 @@ fn escalation_text(marker: &str, sid: &str, undelivered: u32) -> String {
     };
     format!(
         "{marker}, session {sid}: {MAX_ATTEMPTS} nudges drew no activity{note}. \
-         The row is kept. Resume it with `fno agent resume {sid}`, \
+         The row is kept. Resume it with `fno agent session resume {sid}`, \
          or record a merge order."
     )
 }
@@ -884,6 +926,14 @@ fn actionable_nudge_status(status: &Result<Value, i32>) -> bool {
 /// remaining gate is a person's verdict rather than this worker's next
 /// push. A red payload never parks; the red-head rung owns that wake.
 /// The draft bit rides the same tail, so one parse feeds both park inputs.
+fn settled_green_open(status: &Result<Value, i32>) -> bool {
+    park_tail(status).is_some_and(|t| {
+        t.settled == Some(true)
+            && t.verdict.as_deref() == Some("green")
+            && t.pr_state.as_deref() == Some("OPEN")
+    })
+}
+
 fn park_tail(status: &Result<Value, i32>) -> Option<crate::pr_status::de::StatusParkTail> {
     let payload = status.as_ref().ok()?;
     serde_json::from_value(payload.clone()).ok()
@@ -1371,11 +1421,16 @@ fn decide_with_read(
         }
         let tail = park_tail(&s);
         input.pr_draft = tail.as_ref().and_then(|t| t.draft).unwrap_or(false);
-        input.settled_green_open = tail.is_some_and(|t| {
-            t.settled == Some(true)
-                && t.verdict.as_deref() == Some("green")
-                && t.pr_state.as_deref() == Some("OPEN")
-        });
+        input.settled_green_open = settled_green_open(&s);
+        // A good read that no longer shows a settled green open PR (a push
+        // moved the head, or it merged) re-arms the green rung.
+        if s.is_ok() && !input.settled_green_open {
+            input.state.green_nudged = false;
+            if input.state.green_escalated {
+                input.state.green_escalated = false;
+                input.state.escalated = false;
+            }
+        }
         status = Some(s);
     }
     let (action, state) = decide(&input);
@@ -1643,6 +1698,27 @@ mod tests {
             ..park_input(false, false, true)
         };
         assert_eq!(decide(&stopped).0, NudgeAction::Resume);
+
+        // A green PR the session was already nudged to drive: one ask, then
+        // the ladder waits, and the session's reply never re-arms it.
+        let nudged = LadderState {
+            green_nudged: true,
+            last_nudge_at: Some(1_000),
+            ..LadderState::default()
+        };
+        let green = |state: LadderState, activity: Option<i64>| crate::pr_nudge::NudgeInput {
+            state,
+            last_activity_at: activity,
+            ..park_input(false, false, true)
+        };
+        let (first, state) = decide(&green(nudged, None));
+        assert_eq!(first, NudgeAction::Escalate);
+        assert!(state.escalated && state.green_escalated);
+        let replied = LadderState {
+            last_nudge_at: Some(1_000),
+            ..state
+        };
+        assert_eq!(decide(&green(replied, Some(1_800))).0, NudgeAction::Wait);
     }
 
     /// The status payload the real command writes to stdout whatever the exit
@@ -1706,10 +1782,10 @@ mod tests {
         assert_eq!(text_runner_calls.len(), 2);
         assert!(text_runner_calls[0].contains(&"do".to_string()));
         let mail = &text_runner_calls[1];
-        assert_eq!(mail[1], "agents");
-        assert_eq!(mail[3], "send");
+        assert_eq!(mail[1], "mail");
+        assert_eq!(mail[2], "send");
         assert_eq!(
-            mail.get(4..8).unwrap_or(&[]),
+            mail.get(3..7).unwrap_or(&[]),
             &[
                 "--from-name".to_string(),
                 "fno/pr-nudge".to_string(),
@@ -1717,7 +1793,7 @@ mod tests {
                 "scheduler".to_string(),
             ][..]
         );
-        let mail_text = mail.get(9).map(String::as_str).unwrap_or("");
+        let mail_text = mail.get(8).map(String::as_str).unwrap_or("");
         assert!(mail_text.starts_with("Automatic retry from the fno daemon pr-nudge arm"));
         assert!(mail_text.contains("PR #1943"));
         assert!(mail_text.contains("green settled @ 0123456789ab"));
@@ -1757,13 +1833,13 @@ mod tests {
             &mut runner,
         );
         let resume = resume_argv.expect("settled status should resume a stopped row");
-        assert!(resume[5].starts_with("Automatic retry from the fno daemon pr-nudge arm"));
-        assert!(!resume[5].contains("<fno_mail"));
+        assert!(resume[6].starts_with("Automatic retry from the fno daemon pr-nudge arm"));
+        assert!(!resume[6].contains("<fno_mail"));
         assert_eq!(&resume[resume.len() - 2..], &["--from-name", NUDGE_SENDER]);
         let _ = std::fs::remove_dir_all(std::env::temp_dir().join("fno-pn-resume"));
 
         // AC3-HP: a pr: None row due for a nudge runs exactly one
-        // `fno agent resume <sid> --message continue: node ...` and
+        // `fno agent session resume <sid> --message continue: node ...` and
         // never runs `fno do pr status`. The event carries pr: null.
         let mut calls: Vec<Vec<String>> = Vec::new();
         let mut runner = |argv: &[String], _cwd: &str| -> (i32, String, String) {
@@ -1785,12 +1861,11 @@ mod tests {
             &mut runner,
         );
         assert_eq!(calls.len(), 1, "one resume, no status read: {calls:?}");
-        assert_eq!(calls[0][1], "agents");
-        assert_eq!(calls[0][2], "resume");
-        assert_eq!(calls[0][3], r.session_id);
-        assert_eq!(calls[0][4], "--message");
-        assert_eq!(&calls[0][6..8], &["--from-name", NUDGE_SENDER]);
-        let text = &calls[0][5];
+        assert_eq!(&calls[0][1..4], &["agent", "session", "resume"]);
+        assert_eq!(calls[0][4], r.session_id);
+        assert_eq!(calls[0][5], "--message");
+        assert_eq!(&calls[0][7..9], &["--from-name", NUDGE_SENDER]);
+        let text = &calls[0][6];
         assert!(text.contains("node x-node is in_progress"));
         // /tmp/wt is not a git checkout, so the canonical read takes the
         // safe side: the nudge must commit nothing there and route the
@@ -2053,7 +2128,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(home.root().to_path_buf());
 
         let r = row(false);
-        let stderr_line = "fno agent resume: t-x (9a879b3b) is 'Working'; \
+        let stderr_line = "fno agent session resume: t-x (9a879b3b) is 'Working'; \
                            it was not woken and the message was NOT delivered.";
         let mut runner = |argv: &[String], _cwd: &str| -> (i32, String, String) {
             if argv.contains(&"do".to_string()) {
@@ -2104,7 +2179,7 @@ mod tests {
                 (
                     16,
                     String::new(),
-                    "fno agent resume: refused: the second-writer gate holds\n".into(),
+                    "fno agent session resume: refused: the second-writer gate holds\n".into(),
                 )
             } else {
                 (0, String::new(), String::new())
@@ -2128,7 +2203,7 @@ mod tests {
         assert_eq!(ev["data"]["resume_exit"], serde_json::json!(16));
         assert_eq!(
             ev["data"]["resume_reason"],
-            "fno agent resume: refused: the second-writer gate holds"
+            "fno agent session resume: refused: the second-writer gate holds"
         );
         let _ = std::fs::remove_dir_all(home.root().to_path_buf());
 

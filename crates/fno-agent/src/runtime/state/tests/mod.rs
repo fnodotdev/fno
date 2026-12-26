@@ -520,7 +520,7 @@ fn update_registry_respects_writer_floor_and_preserves_unknown_fields() {
         }
         other => panic!("expected WriterTooOld, got {other:?}"),
     }
-    assert!(error.to_string().contains("fno doctor update"));
+    assert!(error.to_string().contains("fno update"));
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&crate::registry_store::read_raw(&path)).unwrap(),
         serde_json::from_str::<serde_json::Value>(&breaking).unwrap()
@@ -1012,7 +1012,7 @@ fn current_owner_session_reads_the_reown_owner_and_falls_back_to_the_birth_edge(
         spawn_provenance: Some(crate::spawn_contract::SpawnProvenance {
             origin: crate::spawn_contract::SpawnOrigin::NonSession {
                 source: crate::spawn_contract::NonSessionSource::Daemon {
-                    exe: "fno-agent-daemon".into(),
+                    exe: "fno".into(),
                     arm: "active-backlog".into(),
                     cause: "ab".into(),
                 },

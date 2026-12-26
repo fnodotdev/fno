@@ -170,6 +170,7 @@ pub fn dispatch_grok_once(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     crate::claims::stamp_command_env(&mut command, Some(name), "grok", Some(&session_id));
+    crate::spawn::git_identity::stamp(&mut command);
     // The one-shot identity every consumer keys on.
     command.env("FNO_AGENT_SUBSTRATE", "headless");
     unsafe {

@@ -88,7 +88,6 @@ fn oversized_kernel_never_allows_progressive_content() {
     assert_eq!(remaining.len(), 2);
 }
 
-// The bank's regression-context-pitfalls-reachable task grades this test.
 // An empty corpus is valid: entries age out, and kernels then carry none.
 #[test]
 fn required_pitfalls_reachable_for_every_harness() {

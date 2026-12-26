@@ -267,6 +267,8 @@
 #      attributes to the parent repo's project, and naming the `.claude`
 #      segment is how it tells that layout from the fno-managed and conductor
 #      ones. Comparison only; footnote stores nothing there.
+#      runtime/worktree/policy.rs names the harness-native base, so that the
+#      sandbox of a codex worker can keep it read-only.
 #      archive-worktree.sh's salvage step skips the same
 #      shape for the same reason: copying a setup-written link would copy a
 #      slice of the canonical checkout through it.
@@ -419,6 +421,10 @@ crates/fno-agent/src/runtime/claude_drive.rs
 crates/fno-agent/src/runtime/claude_roster.rs
 crates/fno-agent/src/runtime/whoami.rs
 crates/fno-agent/src/backlog/plans_path.rs
+# receipt_model.rs reads the project's own Claude settings files to name the model a
+# worker will run on; it reads that tree and writes no footnote state there.
+crates/fno-agent/src/spawn/receipt_model.rs
+crates/fno-agent/src/spawn/receipt_model_tests.rs
 # plan_carry.rs tests build a per-project Claude settings fixture (the same
 # Claude's-own-config class as plans_path.rs); footnote state never lands there.
 crates/fno-agent/src/backlog/plan_carry.rs
@@ -467,7 +473,7 @@ crates/fno-agent/src/runtime/session_start_bytes.rs
 crates/fno-agent/src/runtime/state.rs
 crates/fno-agent/src/runtime/stream_worker.rs
 crates/fno-agent/src/gate/test_run.rs
-crates/fno-agent/src/runtime/worktree/ensure.rs
+crates/fno-agent/src/runtime/worktree/policy.rs
 crates/fno-agent/src/runtime/worktree/status.rs
 crates/fno-agent/src/runtime/worktree_reapable.rs
 crates/fno-agent/src/bin/client.rs
@@ -519,6 +525,12 @@ crates/fno-agent/src/runtime/session_start_bytes_tests.rs
 crates/fno-agent/src/spawn/occupancy_classify_tests.rs
 crates/fno-agent/src/spawn/project_sandbox_tests.rs
 crates/fno-agent/src/spawn/spawn_promote_tests.rs
+# merge_architect_tests.rs and promise_tests.rs build a synthetic
+# `.claude/settings.local.json` fixture (`plans_fixture()`) to pin
+# `plansDirectory` deterministically for the shared plan-lookup tests; no
+# footnote state is written there.
+crates/fno-agent/src/gate/merge_architect_tests.rs
+crates/fno-agent/src/backlog/promise_tests.rs
 EOF
 )
 

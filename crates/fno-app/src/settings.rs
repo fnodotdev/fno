@@ -134,7 +134,7 @@ pub(crate) fn build_rows(
         ("Alerts", alerts_rows(config)),
         ("Machines", machine_rows(machines, config, host_states)),
         ("Keys", key_rows()),
-        ("Updates", updates_rows()),
+        ("Updates", updates_rows(super::update::bundled())),
     ]
 }
 
@@ -512,15 +512,21 @@ fn key_rows() -> Vec<Row> {
         .collect()
 }
 
-/// The Updates section: the plan's Deletable disposition ships it as one
-/// version row.
-fn updates_rows() -> Vec<Row> {
+/// The Updates section: one version row whose reason says what the updater
+/// does for this build. Only a bundle checks; whether it is Developer ID
+/// signed takes a `codesign` run, so a bundle's reason names both cases.
+fn updates_rows(bundled: bool) -> Vec<Row> {
+    let reason = if bundled {
+        "a Developer ID build checks the release feed and offers Restart; an ad-hoc build never checks"
+    } else {
+        "a dev run never checks for updates"
+    };
     vec![Row {
         id: "version",
         label: "fno-app".into(),
         value: env!("CARGO_PKG_VERSION").to_string(),
         mode: Mode::Locked {
-            reason: "updates arrive with the release".into(),
+            reason: reason.into(),
         },
     }]
 }
@@ -938,10 +944,14 @@ fn rows_body(root: &Root, cx: &mut Context<Root>) -> Div {
     let mut scroll_to: Vec<usize> = Vec::new();
     let mut last = None;
     for (i, (si, row)) in vis.iter().enumerate() {
+        // A group's head and its first row are one element, so scrolling
+        // the cursor there shows both: a separate head scrolled into view
+        // left the last group's row below the fold.
+        let mut head = None;
         if last != Some(*si) {
             last = Some(*si);
             let name = SECTIONS.get(*si).copied().unwrap_or("");
-            let mut head = div()
+            let mut h = div()
                 .flex_none()
                 .pt(px(8.0))
                 .child(ui::role(div(), Role::Heading, &p).child(name));
@@ -951,23 +961,33 @@ fn rows_body(root: &Root, cx: &mut Context<Root>) -> Div {
                 .and_then(|(_, rows)| section_reason(rows))
                 .map(str::to_string)
             {
-                head = head.child(ui::role(div(), Role::Hint, &p).child(reason));
+                h = h.child(ui::role(div(), Role::Hint, &p).child(reason));
             }
-            children.push(head.into_any_element());
+            head = Some(h);
         }
-        // The cursor row scrolls into view with its group head above it
-        // when it is the group's first row.
-        let first_of_group = i == 0 || vis.get(i - 1).map(|(s, _)| *s) != Some(*si);
-        scroll_to.push(if first_of_group {
-            children.len() - 1
-        } else {
-            children.len()
-        });
+        scroll_to.push(children.len());
         if row.id == "add_host" && state.add_host.is_some() {
+            if let Some(h) = head {
+                children.push(h.into_any_element());
+            }
             children.extend(add_field_elements(state, &p));
             continue;
         }
-        children.push(row_line(row, i == state.selected, &p, cx).into_any_element());
+        let head_says_why = state
+            .rows
+            .get(*si)
+            .and_then(|(_, rows)| section_reason(rows))
+            .is_some();
+        let line = row_line(row, i == state.selected, head_says_why, &p, cx);
+        children.push(match head {
+            Some(h) => div()
+                .flex_none()
+                .min_w_0()
+                .child(h)
+                .child(line)
+                .into_any_element(),
+            None => line.into_any_element(),
+        });
     }
     if state.follow.replace(false) {
         if let Some(ix) = scroll_to.get(state.selected) {
@@ -998,8 +1018,15 @@ fn section_reason(rows: &[Row]) -> Option<&str> {
 }
 
 /// One row: label left, value right, the mode glyph leading, a locked
-/// row's reason dimmed under it while the row is selected.
-fn row_line(row: &Row, selected: bool, p: &Palette, cx: &mut Context<Root>) -> Div {
+/// row's reason dimmed under it while the row is selected, unless its
+/// section head already states that reason.
+fn row_line(
+    row: &Row,
+    selected: bool,
+    head_says_why: bool,
+    p: &Palette,
+    cx: &mut Context<Root>,
+) -> Div {
     let _ = cx;
     let locked = matches!(row.mode, Mode::Locked { .. });
     let (glyph, value) = match &row.mode {
@@ -1020,7 +1047,7 @@ fn row_line(row: &Row, selected: bool, p: &Palette, cx: &mut Context<Root>) -> D
         .child(div().flex_1())
         .child(ui::role(div(), Role::Meta, p).child(value));
     match &row.mode {
-        Mode::Locked { reason } if selected => div()
+        Mode::Locked { reason } if selected && !head_says_why => div()
             .flex_none()
             .min_w_0()
             .child(line)
@@ -1187,6 +1214,18 @@ mod tests {
                 ""
             ]
         );
+    }
+
+    /// The Updates row tells a bundle from a dev run: only a bundle names
+    /// the feed check and Restart.
+    #[test]
+    fn updates_row_says_what_this_build_does() {
+        let reason = |bundled| match updates_rows(bundled).first().map(|r| &r.mode) {
+            Some(Mode::Locked { reason }) => reason.clone(),
+            _ => panic!("the version row is locked"),
+        };
+        assert!(reason(true).contains("checks the release feed and offers Restart"));
+        assert_eq!(reason(false), "a dev run never checks for updates");
     }
 
     /// AC3-EDGE: the resolved machine, not the typed text, decides a
@@ -1498,6 +1537,7 @@ pub(crate) fn apply_shot(state: &mut SettingsState, shot: crate::SettingsShot) {
             );
         }
         crate::SettingsShot::Machines => state.jump_to_section(MACHINES_SECTION),
+        crate::SettingsShot::Updates => state.jump_to_section(UPDATES_SECTION),
         crate::SettingsShot::Add | crate::SettingsShot::AddRefused => {
             state.jump_to_section(MACHINES_SECTION);
             if let Some(i) = visible(&state.rows, "")
@@ -1519,6 +1559,7 @@ pub(crate) fn apply_shot(state: &mut SettingsState, shot: crate::SettingsShot) {
 
 /// The Machines section's index in SECTIONS.
 const MACHINES_SECTION: usize = 2;
+const UPDATES_SECTION: usize = 4;
 /// The host the refusal shot submits: it names the listed `linux1` in other
 /// casing, so the refusal is the door's resolved-machine dedup.
 pub(crate) const SHOT_ADD_DUPLICATE: &str = "user@LINUX1";

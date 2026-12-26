@@ -4,10 +4,16 @@
   ],
   "events_tail": [
     {
+      "data": {
+        "session_id": "20260512T010101Z-99999-fixaaa"
+      },
       "ts": "T1",
       "type": "phase_init"
     },
     {
+      "data": {
+        "session_id": "20260512T010101Z-99999-fixaaa"
+      },
       "ts": "T2",
       "type": "phase_transition"
     }

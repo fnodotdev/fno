@@ -14,7 +14,7 @@ const WORDS_CAP: usize = 4000;
 /// Most parents the scope walk follows: a cycle in the rows ends here.
 const CHAIN_CAP: usize = 16;
 
-/// The page's body: exactly one of the three fields.
+/// The page's body: one pick, where notes may ride beside `option`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct AnswerBody {
@@ -26,22 +26,30 @@ pub(crate) struct AnswerBody {
     done: Option<bool>,
 }
 
-/// The one pick the body names. A page cannot delegate: the key is unknown.
+/// The one pick the body names. `option` may carry `words` as notes; `done`
+/// never pairs with anything, and a page cannot delegate: the key is unknown.
 pub(crate) fn pick_of(body: AnswerBody) -> Result<AnswerPick, &'static str> {
     let named = [
         body.option.is_some(),
         body.words.is_some(),
         body.done.is_some(),
     ];
-    if named.iter().filter(|n| **n).count() != 1 {
-        return Err("name exactly one of option, words or done");
+    if named.iter().all(|n| !*n)
+        || (body.done.is_some() && (body.option.is_some() || body.words.is_some()))
+    {
+        return Err("name one pick: option (with optional words), words, or done");
     }
     if let Some(n) = body.option {
-        return if n > 0 {
-            Ok(AnswerPick::Option(n))
-        } else {
-            Err("option is a number from 1")
+        if n == 0 {
+            return Err("option is a number from 1");
+        }
+        let notes = match body.words.as_deref().map(str::trim) {
+            Some("") => None,
+            Some(w) if w.chars().count() > WORDS_CAP => return Err("words is too long"),
+            Some(w) => Some(w.to_string()),
+            None => None,
         };
+        return Ok(AnswerPick::Option(n, notes));
     }
     if let Some(words) = body.words {
         let words = words.trim();
@@ -137,9 +145,18 @@ mod tests {
         serde_json::from_str(json)
     }
 
-    fn web_answer_pick_names_exactly_one() {
+    fn web_answer_pick_names_one_pick_notes_ride_with_option() {
         let pick = |j: &str| pick_of(body(j).unwrap());
-        assert_eq!(pick(r#"{"option":2}"#), Ok(AnswerPick::Option(2)));
+        assert_eq!(pick(r#"{"option":2}"#), Ok(AnswerPick::Option(2, None)));
+        assert_eq!(
+            pick(r#"{"option":2,"words":"check legal first"}"#),
+            Ok(AnswerPick::Option(2, Some("check legal first".into())))
+        );
+        // Whitespace-only notes ride as no notes.
+        assert_eq!(
+            pick(r#"{"option":1,"words":"   "}"#),
+            Ok(AnswerPick::Option(1, None))
+        );
         assert_eq!(
             pick(r#"{"words":"  ship it "}"#),
             Ok(AnswerPick::Words("ship it".into()))
@@ -148,7 +165,8 @@ mod tests {
         for bad in [
             r#"{}"#,
             r#"{"option":0}"#,
-            r#"{"option":1,"words":"x"}"#,
+            r#"{"option":1,"words":"x","done":true}"#,
+            r#"{"words":"x","done":true}"#,
             r#"{"words":"   "}"#,
             r#"{"done":false}"#,
         ] {
@@ -158,6 +176,8 @@ mod tests {
         assert!(body(r#"{"delegate":true}"#).is_err());
         let long = format!(r#"{{"words":"{}"}}"#, "a".repeat(WORDS_CAP + 1));
         assert!(pick(&long).is_err());
+        let long_notes = format!(r#"{{"option":1,"words":"{}"}}"#, "a".repeat(WORDS_CAP + 1));
+        assert!(pick(&long_notes).is_err());
     }
 
     fn web_answer_origin_must_match_host_when_sent() {
@@ -209,7 +229,7 @@ mod tests {
 
     #[test]
     fn web_answer_pure_checks() {
-        web_answer_pick_names_exactly_one();
+        web_answer_pick_names_one_pick_notes_ride_with_option();
         web_answer_origin_must_match_host_when_sent();
         web_answer_ids_and_scope_chain();
     }

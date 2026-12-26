@@ -19,6 +19,13 @@ difficulty: <low | medium | high> # Required for plans created after 2026-08-26.
 #                                 # time, edge cases, unknowns, and what a
 #                                 # senior tech lead makes of the problem. Not
 #                                 # a model or capacity hint.
+audience: <internal | customer:<persona>> # Who the node serves. `fno backlog intake`
+#                                 # copies these three keys to the node. It
+#                                 # refuses a plan that mints a node and lacks
+#                                 # one. A claimed node keeps its own values,
+#                                 # and the plan fills only what it lacks.
+why: "<the goal behind the ask>"  # Quote it: a colon in bare text breaks YAML.
+done_means: "<acceptance a merge check can read>"
 # claims: ab-XXXXXXXX             # Only when the input was an ab-id. When set,
 #                                 # `fno backlog intake` updates that node in
 #                                 # place, in any state, instead of creating a
@@ -31,10 +38,10 @@ difficulty: <low | medium | high> # Required for plans created after 2026-08-26.
 #                                 # one records executor routing (tdd | impeccable |
 #                                 # mixed; do is a one-release alias). Omit to let runtime surface inference
 #                                 # choose per task. See docs/guides/per-task-executors.md.
-# dispatch_hold:                  # Optional manual hold. Presence blocks every
-#   reason: <why work must stop>   # dispatcher and merger until this whole block
-#   release_when: <evidence>       # is removed by a plan author. review_on only
-#   review_on: <YYYY-MM-DD>        # prompts review; it never auto-releases.
+# dispatch_hold:                  # Optional manual hold. Presence blocks automatic
+#   reason: <why it must wait>     # dispatch and every merge door until this whole
+#   release_when: <evidence>       # block is removed. A worker started by name still
+#   review_on: <YYYY-MM-DD>        # builds. review_on prompts review, never releases.
 #   set_by: <person-or-agent>      # Required attribution for safe ownership/lift.
 # depends_on:                     # Graph edges wired at auto-adopt time
 #   - ../2026-04-19-sibling-slug  # sibling plan (resolved against graph.plan_path)

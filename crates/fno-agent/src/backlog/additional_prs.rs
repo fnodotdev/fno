@@ -198,45 +198,126 @@ pub(crate) fn plan_stamps(
             // A recorded failure or closed outcome is a verdict, not a gap.
             continue;
         }
-        for extra in entry
-            .get("additional_prs")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            if !additional_pr_open(extra, node_id, &primaries) {
-                continue;
-            }
-            let url = extra.get("url").and_then(Value::as_str);
-            let from_url = url.and_then(rest_path_and_number);
-            let number = match from_url {
-                Some((_, n)) => n,
-                None => match extra.get("number").and_then(Value::as_i64) {
-                    Some(n) => n,
-                    None => continue,
-                },
-            };
-            let path = from_url
-                .map(|(p, _)| p)
-                .unwrap_or_else(|| format!("repos/{{owner}}/{{repo}}/pulls/{number}"));
-            let Some(state) = read(&path, cwd) else {
-                continue;
-            };
-            let merge_status = match state {
-                PrState::Merged => "merged",
-                PrState::Closed => "closed",
-                PrState::Open => continue,
-            };
-            stamps.push(PrStamp {
-                node: node_id.to_string(),
-                number,
-                url: url.map(str::to_string),
-                merge_status,
-                primary: false,
-            });
-        }
+        stamps.extend(extra_stamps(entry, node_id, &primaries, cwd, read).0);
     }
     stamps
+}
+
+/// One read per unsettled extra on one node: the stamps for every extra
+/// that read merged or closed, and whether EVERY unsettled extra settled
+/// that way. An open, unreadable or numberless extra plans no stamp and
+/// makes the second answer false.
+fn extra_stamps(
+    entry: &Value,
+    node_id: &str,
+    primaries: &PrimaryIndex,
+    cwd: &str,
+    read: &mut dyn FnMut(&str, &str) -> Option<PrState>,
+) -> (Vec<PrStamp>, bool) {
+    let mut stamps = Vec::new();
+    let mut all_settled = true;
+    for extra in entry
+        .get("additional_prs")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if !additional_pr_open(extra, node_id, primaries) {
+            continue;
+        }
+        let url = extra.get("url").and_then(Value::as_str);
+        let from_url = url.and_then(rest_path_and_number);
+        let number = match from_url {
+            Some((_, n)) => n,
+            None => match extra.get("number").and_then(Value::as_i64) {
+                Some(n) => n,
+                None => {
+                    all_settled = false;
+                    continue;
+                }
+            },
+        };
+        let path = from_url
+            .map(|(p, _)| p)
+            .unwrap_or_else(|| format!("repos/{{owner}}/{{repo}}/pulls/{number}"));
+        let merge_status = match read(&path, cwd) {
+            Some(PrState::Merged) => "merged",
+            Some(PrState::Closed) => "closed",
+            Some(PrState::Open) | None => {
+                all_settled = false;
+                continue;
+            }
+        };
+        stamps.push(PrStamp {
+            node: node_id.to_string(),
+            number,
+            url: url.map(str::to_string),
+            merge_status,
+            primary: false,
+        });
+    }
+    (stamps, all_settled)
+}
+
+/// The extras on one held node, settled by one GitHub read each: true when
+/// every unsettled extra reads merged or closed and, with `write` set, every
+/// stamp the store's own door applied. False on any open, unread or refused
+/// answer, and on an unreadable graph: the hold stands.
+/// The roster reaper asks it for the one node a `pr state contradicts`
+/// hold names, so the reads stay bounded by the listed sessions.
+pub(crate) fn settle_node_extras(
+    home: &crate::paths::AgentsHome,
+    node: &str,
+    read: &mut dyn FnMut(&str, &str) -> Option<PrState>,
+    write: bool,
+) -> bool {
+    let store = crate::backlog::api::Store::new(&crate::gc_sweep::graph_path(home));
+    let Ok(rows) = crate::graph_store::read_rows_where(
+        &store.graph,
+        &crate::backlog::RowQuery {
+            filter: crate::backlog::api::NodeFilter {
+                id_in: Some(vec![node.to_string()]),
+                ..Default::default()
+            },
+            fields: Some(
+                [
+                    "id",
+                    "status",
+                    "cwd",
+                    "pr_url",
+                    "merge_status",
+                    "additional_prs",
+                ]
+                .into_iter()
+                .map(str::to_string)
+                .collect(),
+            ),
+            ..Default::default()
+        },
+    ) else {
+        return false;
+    };
+    let Some(entry) = rows.iter().find(|row| RowFacts::id_of(row) == Some(node)) else {
+        return false;
+    };
+    let Some(cwd) = crate::backlog::row_facts::str_field(entry, "cwd") else {
+        return false;
+    };
+    let (stamps, all_settled) = extra_stamps(entry, node, &primary_index(&rows), cwd, read);
+    if !all_settled {
+        return false;
+    }
+    !write
+        || stamps.iter().all(|stamp| {
+            crate::backlog::api::pull_request_stamp(
+                &store,
+                &stamp.node,
+                stamp.number,
+                stamp.url.as_deref(),
+                stamp.merge_status,
+            )
+            .is_ok_and(|payload| payload.success)
+        })
 }
 
 /// Write planned stamps into rows in memory, for the dry run. The first
@@ -355,7 +436,7 @@ pub(crate) fn gh_pr_state_reader() -> impl FnMut(&str, &str) -> Option<PrState> 
 pub(crate) fn stamp_pass(
     home: &crate::paths::AgentsHome,
     read: &mut dyn FnMut(&str, &str) -> Option<PrState>,
-) -> Vec<(String, String)> {
+) -> (Vec<(String, String)>, Option<Vec<Value>>) {
     let mut refusals = Vec::new();
     let store = crate::backlog::api::Store::new(&crate::gc_sweep::graph_path(home));
     let Ok(entries) = crate::graph_store::read_rows_where(
@@ -385,9 +466,13 @@ pub(crate) fn stamp_pass(
         },
     )
     .map_err(|error| crate::backlog::api::ApiError(error.to_string())) else {
-        return refusals;
+        return (refusals, None);
     };
-    for stamp in plan_stamps(&entries, read) {
+    let stamps = plan_stamps(&entries, read);
+    // With no stamp planned this pass wrote nothing, so its rows still
+    // describe the store and the settle pass may read them instead.
+    let unchanged = stamps.is_empty().then_some(entries);
+    for stamp in stamps {
         let kind = if stamp.primary {
             "primary stamp"
         } else {
@@ -443,7 +528,7 @@ pub(crate) fn stamp_pass(
             Err(err) => refusals.push((stamp.node.clone(), format!("{kind} refused: {}", err.0))),
         }
     }
-    refusals
+    (refusals, unchanged)
 }
 
 /// The dry-run settle plan with its stamp plan: reads the store, plans

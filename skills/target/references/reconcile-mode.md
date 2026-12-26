@@ -27,7 +27,7 @@ Init as normal (`fno do target init`), then before the do phase:
 ### 1. Pull main (the blocker's schema is now landed)
 
 ```bash
-git fetch origin && git rebase origin/main   # or merge, per project convention
+git fetch origin main && git merge origin/main
 ```
 
 ### 2. The drift gate (Locked Decision 5 - executable truth, never a doc diff)

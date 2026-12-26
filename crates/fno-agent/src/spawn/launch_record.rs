@@ -96,8 +96,8 @@ pub struct Child {
 }
 
 /// This process's claude-bg job head, when it runs as one: the
-/// `CLAUDE_JOB_DIR` stem. Proven live to equal the bg job's real session
-/// head (the job id is the session id claude mints for the job).
+/// `CLAUDE_JOB_DIR` stem. It equals the session head at birth; a resume
+/// can change the session while keeping this job id.
 pub fn claude_job_short() -> Option<String> {
     let dir = std::env::var_os("CLAUDE_JOB_DIR")?;
     let stem = Path::new(&dir).file_name()?.to_str()?.to_ascii_lowercase();
@@ -331,7 +331,7 @@ pub fn claude_bg_refusal(launches: &[Launch], held: impl Fn(&str) -> bool) -> Op
             return Some(format!(
                 "claude --bg --resume {id}: that session is still running, and the resume \
                  would start a copy under a new session id. Mail it with \
-                 `fno agent mail send {short} ...`, attach it with `claude attach {short}`, \
+                 `fno mail send {short} ...`, attach it with `claude attach {short}`, \
                  or stop it first."
             ));
         }
@@ -589,7 +589,7 @@ fn segment_launches(seg: &[String], here: &mut String, out: &mut Vec<Launch>) {
         }
         "fno" | "fno-agent" => {
             let rest: &[String] = if bin == "fno" {
-                if args.first().map(String::as_str) != Some("agents") {
+                if !matches!(args.first().map(String::as_str), Some("agent" | "agents")) {
                     return;
                 }
                 &args[1..]
@@ -646,6 +646,11 @@ fn segment_launches(seg: &[String], here: &mut String, out: &mut Vec<Launch>) {
 
 /// The cheap first test the hook runs on every Bash call: no harness word,
 /// no parse.
+/// Whether the line runs `fno agent spawn`, in either root spelling.
+pub(crate) fn names_fno_spawn(cmd: &str) -> bool {
+    cmd.contains("agent spawn") || cmd.contains("agents spawn")
+}
+
 pub fn may_launch(cmd: &str) -> bool {
     [
         "claude",

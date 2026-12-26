@@ -17,8 +17,9 @@
 #     directory (`crates/fno/src/main.rs:12`);
 #   - a bare path token on a `- specimens:` line (the pitfalls format);
 #   - a relative markdown link target, resolved from the doc's directory.
-# Fenced code blocks are skipped. A span with a glob, placeholder, or extra
-# words is not a claim, so `cargo test crates/x` and `skills/*/SKILL.md` pass.
+# Fenced code blocks are skipped. A span with a glob, placeholder, ellipsis
+# segment, or extra words is not a claim, so `cargo test crates/x`,
+# `skills/*/SKILL.md` and `tests/...` pass.
 #
 # Verdicts:
 #   FAIL  the path is not in `git ls-files` (nor a directory holding tracked
@@ -178,6 +179,8 @@ function check_link(doc, ln, text, target, okmark,   p) {
 function is_path_span(s,   top, i) {
   if (s !~ /^[A-Za-z0-9_.][A-Za-z0-9_.\/-]*(:[0-9]+(-[0-9]+)?)?$/) return 0
   if (s !~ /\//) return 0
+  # An ellipsis segment (`tests/...`) quotes a shape, not a path.
+  if (s ~ /(^|\/)\.\.\.(\/|:|$)/) return 0
   i = index(s, "/")
   top = substr(s, 1, i - 1)
   return (top in TOPS)

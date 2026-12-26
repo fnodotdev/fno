@@ -2,11 +2,11 @@
 
 A pack is a directory with a `plugin.yaml` manifest and the files it names. Installing it teaches fno new panels: mods and layouts. A mod is one panel a host draws. A layout arranges whole panes. You write declarations, and fno draws them. The one exception is a command mod, which runs your program, and only after the user consents.
 
-This page takes you from an empty directory to a mod you can see in the desktop app's Mods view. You need the fno CLI installed (`fno config plugins` is its door) and nothing else: a mod pack is plain files.
+This page takes you from an empty directory to a mod you can see in the desktop app's Mods view. You need the fno CLI installed (`fno config plugin` is its door) and nothing else: a mod pack is plain files.
 
 ## The four mod kinds
 
-Every mod declares exactly one render path. A manifest that declares two refuses to install, and `fno config plugins verify` names the problem.
+Every mod declares exactly one render path. A manifest that declares two refuses to install, and `fno config plugin verify` names the problem.
 
 ### `run`: your program
 
@@ -40,9 +40,9 @@ Use it to surface something fno already draws, such as the backlog board, as par
 | --- | --- |
 | `view: m/board-view.json`, a pack-relative path to a JSON file of blocks | The blocks drawn in order in the desktop app's detail pane, and as text in a mux pane |
 
-A view mod is data all the way down: headings, text, lists, key-value rows, and tables with pointer-keyed columns. No program of yours runs. When the panel is content you can write down, such as release notes or a cheat sheet, use it. A table or a list can also take its rows from a known fno read. See [Live rows](#live-rows). The desktop app draws the blocks in its detail pane. In the mux TUI, the Mods popup's "Open in a pane" runs `fno config plugins open hello-view/release-notes`, which prints the same blocks as text and redraws every 5 seconds.
+A view mod is data all the way down: headings, text, lists, key-value rows, and tables with pointer-keyed columns. No program of yours runs. When the panel is content you can write down, such as release notes or a cheat sheet, use it. A table or a list can also take its rows from a known fno read. See [Live rows](#live-rows). The desktop app draws the blocks in its detail pane. In the mux TUI, the Mods popup's "Open in a pane" runs `fno config plugin open hello-view/release-notes`, which prints the same blocks as text and redraws every 5 seconds.
 
-The view kind needs an fno built after it landed. When `fno config plugins verify` says `unknown field view`, your fno is older: `fno doctor` names the lag and `fno doctor update` installs a current build.
+The view kind needs an fno built after it landed. When `fno config plugin verify` says `unknown field view`, your fno is older: `fno doctor` names the lag and `fno update` installs a current build.
 
 ## A minimal pack with one view mod
 
@@ -126,7 +126,7 @@ The `argv` must start with one of the reads a `feed` mod can name, such as `fno 
 ## Check the pack
 
 ```sh
-fno config plugins verify hello-view
+fno config plugin verify hello-view
 ```
 
 Every condition prints with its result, and `ok: True` means the pack installs cleanly. The check covers the manifest's shape, every file the mods name, the preview images, and the rule that a mod declares exactly one render path.
@@ -153,25 +153,25 @@ Editors that speak JSON Schema use the same file for completion while you write 
 git -C hello-view init -q
 git -C hello-view add .
 git -C hello-view commit -qm "hello-view pack"
-fno config plugins install ./hello-view
+fno config plugin install ./hello-view
 ```
 
 A plain directory with no git history refuses with `repository './hello-view' does not exist`. Nothing runs at install time for a view-only pack, and the consent card shows the commit it copies. List what installed:
 
 ```sh
-fno config plugins ls --json
+fno config plugin ls --json
 ```
 
 The row carries `"kind": "view"` and the resolved path to your view file. In the desktop app, open the Mods view from the title bar. The row sits under Installed, and selecting it draws your blocks in the detail pane. In the mux, open the settings Mods popup and pick "Open in a pane" under the row. To check the text form in any terminal:
 
 ```sh
-fno config plugins open hello-view/release-notes
+fno config plugin open hello-view/release-notes
 ```
 
 To take the pack off again, press Uninstall in the desktop app, or run:
 
 ```sh
-fno config plugins remove hello-view
+fno config plugin remove hello-view
 ```
 
 It deletes the copy `install` made and the pack's record. Turn off, beside it in the app, only switches one mod off.
@@ -179,7 +179,7 @@ It deletes the copy `install` made and the pack's record. Turn off, beside it in
 To share the pack, put the directory in a git repository and give people the URL:
 
 ```sh
-fno config plugins install https://github.com/you/hello-view
+fno config plugin install https://github.com/you/hello-view
 ```
 
 A URL install shows the consent card before it copies anything, and records the commit it installed from. An edited tree refuses to launch until it is installed again.

@@ -541,3 +541,52 @@ fn restore_env(saved: Vec<(&'static str, Option<std::ffi::OsString>)>) {
         }
     }
 }
+
+/// fnh ends a run a hook stopped with `continue: false` in the `stopped`
+/// state. The ledger files it under `Interrupted`, a clean external stop,
+/// never the `Aborted` catch-all a failure reads as.
+#[test]
+fn a_hook_stopped_terminal_files_under_interrupted() {
+    let spec: LaunchSpec = serde_json::from_value(serde_json::json!({
+        "v": LAUNCH_SPEC_V,
+        "mode": "create",
+        "fno_id": "test-id",
+        "session_dir": "/tmp/s",
+        "cwd": "/tmp",
+        "model": "test-model",
+        "message": "hi",
+        "timeout_secs": null,
+        "node": null,
+        "plan_path": null,
+        "cost_cap_usd": null,
+        "wall_cap_minutes": null,
+        "plugin_root": null,
+        "parent_session_id": null,
+        "permission_mode": null,
+        "fork_from": null,
+        "fork_seq": null,
+        "price_cache": "/tmp/p",
+        "context_window": 200000,
+        "endpoint": {
+            "base_url": "http://127.0.0.1:1",
+            "key": "k",
+            "bearer": true,
+            "wire": "anthropic",
+            "provider_id": null,
+            "route": "config"
+        }
+    }))
+    .unwrap();
+    let records = vec![
+        serde_json::json!({"type": "header", "ts": "t0", "data": {}}),
+        serde_json::json!({"type": "terminal", "ts": "t1", "data": {
+            "state": "stopped",
+            "reason": "a hook asked to stop: done for today"
+        }}),
+    ];
+    let row = execution_row(&records, &spec, None).expect("a stopped run writes a row");
+    assert_eq!(
+        row.pointer("/termination_reason"),
+        Some(&serde_json::json!("Interrupted"))
+    );
+}

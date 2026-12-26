@@ -126,11 +126,11 @@ pub(crate) fn apply_active_surface_removal(e: &RegistryEntry) -> CascadeOutcome 
     // the rm handler: the pre-check, the removal and the post-read must see
     // the same listing generation, and a claude arm without a snapshot is a
     // panic the caller cannot recover from.
-    let snapshot = crate::claude_roster::read_all_agents_union();
+    let snapshot = crate::claude_roster::read_all_agents_union_fresh();
     cascade_harness_session_result_with(
         e,
         Some(&snapshot),
-        &crate::claude_roster::read_all_agents_union,
+        &crate::claude_roster::read_all_agents_union_fresh,
         &|short_id| {
             let dir = crate::claude_roster::removal_config_dir(
                 &snapshot,
@@ -428,6 +428,7 @@ fn run_mux_retire_session(
         .stderr(std::process::Stdio::piped())
         .spawn()
         .map_err(|error| format!("mux retire-session failed to start: {error}"))?;
+    crate::runtime::arm_pass::note_launch();
     let deadline = std::time::Instant::now() + crate::daemon::CASCADE_TIMEOUT;
     loop {
         match child.try_wait() {

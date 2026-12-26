@@ -10,7 +10,7 @@ fn proc(ppid: u32, cmd: &str) -> Proc {
 #[test]
 fn each_rule_names_its_hit_and_fails_closed() {
     let mut procs = BTreeMap::new();
-    procs.insert(10, proc(1, "/x/fno-agent-worker --pane"));
+    procs.insert(10, proc(1, "/x/fno agent internal runtime worker --pane"));
     procs.insert(11, proc(10, "node child.js"));
     procs.insert(20, proc(1, "/usr/bin/claude bg-spare"));
     procs.insert(21, proc(1, "/usr/bin/claude --bg-pty-host"));
@@ -42,7 +42,7 @@ fn each_rule_names_its_hit_and_fails_closed() {
         .collect();
     assert_eq!(
         rows[0],
-        "10\tinert\tterminate\t-\tsocket dead\t/x/fno-agent-worker --pane"
+        "10\tinert\tterminate\t-\tsocket dead\t/x/fno agent internal runtime worker --pane"
     );
     assert_eq!(
         rows[1],

@@ -1,7 +1,7 @@
 # The dispatch-provenance vocabulary: data behind
 # cli/src/fno/agents/naming.py, the single owner of worker-name generation.
 # A code here is contract, not decoration: autonomy status, the CI provenance
-# audit, and `fno agent name --source/--command` all read this table.
+# audit, and `fno agent registry name --source/--command` all read this table.
 schema_version: 1
 sources:
   # ab covers BOTH active-backlog rows (parallel fill + mission converge):

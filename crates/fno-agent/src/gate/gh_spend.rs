@@ -206,7 +206,7 @@ fn caller_label_cached() -> &'static String {
 /// live census share one spelling. At most `CALLER_HOPS` hops: the
 /// interesting caller is always the near ancestry, and a long chain is a
 /// shell anyway. The first ancestor that is not a transport names the
-/// caller; a `fno-agent-daemon` anywhere in the window prefixes `daemon `.
+/// caller; the daemon lane anywhere in the window prefixes `daemon `.
 pub(crate) fn caller_label_from(lookup: &dyn Fn(u32) -> Option<(Vec<String>, u32)>) -> String {
     caller_label_from_at(std::process::id(), lookup)
 }
@@ -224,10 +224,7 @@ pub(crate) fn caller_label_from_at(
         let Some((argv, parent)) = lookup(pid) else {
             break;
         };
-        if argv
-            .first()
-            .is_some_and(|a| file_basename(a) == "fno-agent-daemon")
-        {
+        if crate::lane::is_lane_process(crate::lane::Lane::Daemon, &argv) {
             daemon = true;
         }
         if label.is_none() {
@@ -273,11 +270,14 @@ fn label_word(argv: &[String]) -> Label {
         return Label::Skip;
     };
     let rest = &argv[(idx + 1).min(argv.len())..];
+    // The daemon lane is a transport like gh: it labels nothing itself, so
+    // the walk continues past it to the real caller.
+    if crate::lane::is_lane_process(crate::lane::Lane::Daemon, argv) {
+        return Label::Skip;
+    }
     match file_basename(prog).as_str() {
         // Transports: the door's own process, the adapters, the proxy, gh.
-        "gh" | "fno-gh-loopcheck" | "fno-gh-coverage" | "fno-gh-proxy" | "fno-agent-daemon" => {
-            Label::Skip
-        }
+        "gh" | "fno-gh-loopcheck" | "fno-gh-coverage" | "fno-gh-proxy" => Label::Skip,
         "fno-agent" => fno_agent_label(rest),
         // The front door names the caller by the `fno` word plus the
         // subcommand chain (do pr merge).

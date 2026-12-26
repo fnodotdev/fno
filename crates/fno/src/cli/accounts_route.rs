@@ -18,7 +18,7 @@ pub const NATIVE_ACCOUNTS_COMMANDS: &[&str] = &[
     "list",
     "use",
     "combos",
-    "window",
+    "route",
     "benchmarks",
     "required-bot-check",
 ];
@@ -27,7 +27,8 @@ pub const NATIVE_ACCOUNTS_COMMANDS: &[&str] = &[
 /// `fno-agent spawn-overlay accounts`.
 pub fn classify(args: &[OsString]) -> Option<Vec<OsString>> {
     let word = |i: usize| args.get(i).and_then(|a| a.to_str());
-    (word(0) == Some("config") && word(1) == Some("accounts")).then(|| args[2..].to_vec())
+    (word(0) == Some("config") && word(1) == Some("accounts") && word(2) != Some("route"))
+        .then(|| args.get(2..).unwrap_or_default().to_vec())
 }
 
 #[cfg(test)]

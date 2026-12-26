@@ -354,6 +354,21 @@ fn keep_last_on_char_boundary(s: &mut String, cap: usize) -> Option<usize> {
 /// network with a host credential.
 const HOST_PROBE_WORDS: [&str; 5] = ["gh", "fno", "fno-agent", "curl", "ssh"];
 
+/// A probe copied from the board can carry a node's display form, the number
+/// then the hex id in parentheses, which is a shell syntax error. Probes run
+/// with the bare id.
+fn bare_node_ids(cmd: &str) -> std::borrow::Cow<'_, str> {
+    static DISPLAY: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    DISPLAY
+        .get_or_init(|| {
+            regex::Regex::new(
+                r"\b[a-z][a-z0-9]*-\d+(?:@[A-Za-z0-9._-]+)? \(([a-z][a-z0-9]*-[0-9a-f]+)\)",
+            )
+            .expect("display-id regex")
+        })
+        .replace_all(cmd, "$1")
+}
+
 /// One probe for a sandbox-origin decision. The host checkout holds none of
 /// the sandbox's work, so the probe runs inside the container, never here.
 /// A probe that needs host state blocks with its name: run inside, it has no
@@ -385,6 +400,7 @@ fn run_probe_inside(
             }
         }
     };
+    let cmd = bare_node_ids(cmd);
     let script = format!("set -o pipefail 2>/dev/null; {cmd}");
     match engine.exec_raw(
         &origin.id,
@@ -432,6 +448,8 @@ fn run_probe(cmd: &str, cwd: &Path, timeout: std::time::Duration) -> ProbeOutcom
     // redirect can swallow), so the preamble would kill every probe before
     // its command ran. A no-bash host falls back to plain sh with NO
     // preamble, losing only the pipeline-trap closure, not the probe.
+    let bare = bare_node_ids(cmd);
+    let cmd: &str = &bare;
     let bash_wrapped = format!("set -o pipefail 2>/dev/null; {cmd}");
     // Through `spawn_bounded` for the same reason `run_bounded` goes through
     // it: a done_probe is the strongest rung loop-check has, and a fork that

@@ -365,6 +365,13 @@
       "title": "Profiles",
       "type": "object"
      },
+     "leads": {
+      "additionalProperties": {
+       "$ref": "#/$defs/SpawnLeadBlock"
+      },
+      "title": "Leads",
+      "type": "object"
+     },
      "fallback": {
       "additionalProperties": true,
       "title": "Fallback",
@@ -1051,6 +1058,11 @@
       },
       "title": "Artifacts",
       "type": "object"
+     },
+     "repeat_rules": {
+      "default": false,
+      "title": "Repeat Rules",
+      "type": "boolean"
      }
     },
     "title": "ContextBlock",
@@ -1539,7 +1551,7 @@
       "type": "integer"
      },
      "orphan_feature_rate": {
-      "default": 1.0,
+      "default": 0.3,
       "title": "Orphan Feature Rate",
       "type": "number"
      }
@@ -1616,7 +1628,7 @@
     "type": "object"
    },
    "LeadBlock": {
-    "description": "The lead loop (config.lead). Field detail is in registry.py's Meta\ntext, surfaced by `fno config schema`.\n\nThe wake arm runs inside the fno-agent daemon, so a machine without the\ndaemon has no waker; ``wake_enabled`` does not change that.",
+    "description": "The lead loop (config.lead). Field detail is in registry.py's Meta\ntext, surfaced by `fno doctor schema`.\n\nThe wake arm runs inside the fno-agent daemon, so a machine without the\ndaemon has no waker; ``wake_enabled`` does not change that.",
     "properties": {
      "enabled": {
       "default": false,
@@ -1742,6 +1754,13 @@
    "ModelProvider": {
     "description": "One secondary model provider for role-based routing (z.ai, DeepSeek, ...).\n\nAnthropic-protocol only for the claude lane (the vendor's compatible\nendpoint, not its OpenAI ``/v4`` path); the key comes from\n``api_key_env`` / ``api_key_file``, never settings.yaml. ``zai`` is built\nin; list a provider here to override it or add another.",
     "properties": {
+     "extra_env": {
+      "additionalProperties": {"type": "string"},
+      "default": {},
+      "description": "Provider environment overrides applied after built-in defaults and model_routing.extra_env.",
+      "title": "Extra Env",
+      "type": "object"
+     },
      "protocol": {
       "default": "anthropic",
       "title": "Protocol",
@@ -3834,6 +3853,23 @@
     "title": "SpawnProfileBlock",
     "type": "object"
    },
+   "SpawnLeadBlock": {
+    "description": "Per-scope lead-spawn answers: the model and harness a --promote or --hand-off spawn runs when no explicit flag pins them. Keyed by team scope under agents.leads, with the special key default.",
+    "properties": {
+     "model": {
+      "default": "",
+      "title": "Model",
+      "type": "string"
+     },
+     "harness": {
+      "default": "",
+      "title": "Harness",
+      "type": "string"
+     }
+    },
+    "title": "SpawnLeadBlock",
+    "type": "object"
+   },
    "StateReapBlock": {
     "description": "Retention windows for expendable local state families.",
     "properties": {
@@ -4540,6 +4576,7 @@
      "routes": {
       "default": [
        "claude-opus-5-5",
+       "claude-opus-5-6",
        "claude-opus",
        "codex-sol"
       ],
@@ -4571,6 +4608,7 @@
        "diff_chars": 80000,
        "routes": [
         "claude-opus-5-5",
+        "claude-opus-5-6",
         "claude-opus",
         "codex-sol"
        ],
@@ -4716,6 +4754,11 @@
       "default": 30,
       "title": "Merge Gh Read Secs",
       "type": "integer"
+     },
+     "merge_flow_ceiling_secs": {
+      "default": 120,
+      "title": "Merge Flow Ceiling Secs",
+      "type": "integer"
      }
     },
     "title": "BoundsBlock",
@@ -4799,6 +4842,18 @@
       "default": true,
       "title": "File Nodes",
       "type": "boolean"
+     },
+     "parent": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Parent"
      }
     },
     "title": "FrictionRefusalFoldBlock",
@@ -4870,6 +4925,47 @@
      }
     },
     "title": "ReclaimBlock",
+    "type": "object"
+   },
+   "FnodBlock": {
+    "properties": {
+     "url": {
+      "type": "string",
+      "default": "http://127.0.0.1:8008",
+      "description": "URL of the fnod service. An empty value disables scoring.",
+      "title": "Url"
+     },
+     "timeout_ms": {
+      "type": "integer",
+      "default": 500,
+      "description": "Timeout in milliseconds for fnod scoring.",
+      "title": "Timeout Ms",
+      "minimum": 0
+     },
+     "questions": {
+      "type": "object",
+      "default": {},
+      "description": "Question overrides keyed by question id.",
+      "title": "Questions",
+      "additionalProperties": true
+     },
+     "judge": {
+      "$ref": "#/$defs/FnodJudgeBlock"
+     }
+    },
+    "title": "FnodBlock",
+    "type": "object"
+   },
+   "FnodJudgeBlock": {
+    "properties": {
+     "tags_file": {
+      "type": "string",
+      "default": "",
+      "description": "Path to the judge decision tags file.",
+      "title": "Tags File"
+     }
+    },
+    "title": "FnodJudgeBlock",
     "type": "object"
    }
   },
@@ -5147,6 +5243,9 @@
    },
    "reclaim": {
     "$ref": "#/$defs/ReclaimBlock"
+   },
+   "fnod": {
+    "$ref": "#/$defs/FnodBlock"
    }
   },
   "title": "SettingsModel",
@@ -5546,7 +5645,7 @@
    "wizard": "never",
    "question": "Which of the shipped skills are your favorites?",
    "default_source": "",
-   "doc": "The do-wizard interview records the person's favorite skills here. Record-only today: no runtime reader consumes the list yet.",
+   "doc": "The person's favorite skills. Nothing reads this list yet, and setup does not ask for it.",
    "edit": "editor"
   },
   {
@@ -5973,7 +6072,7 @@
    "wizard": "advanced",
    "question": "",
    "default_source": "",
-   "doc": "Canonical-sync incantation run via `bash -lc` after a merge (e.g. `git fetch origin main && git merge --ff-only origin/main && fno doctor update && fno agent session restart`). Unset = off.",
+   "doc": "Canonical-sync incantation run via `bash -lc` after a merge (e.g. `git fetch origin main && git merge --ff-only origin/main && fno update && fno restart`). Unset = off.",
    "edit": "editor"
   },
   {
@@ -6593,6 +6692,17 @@
    "edit": "editor"
   },
   {
+   "path": "context.repeat_rules",
+   "label": "Repeat rules on every prompt",
+   "type": "bool",
+   "default": false,
+   "wizard": "never",
+   "question": "",
+   "default_source": "",
+   "doc": "Print an inform rule on every prompt and skill call. Off: a rule prints once per session, and again after a compaction, a project switch or a change to its text. Warnings, blocks and unread notices always print.",
+   "edit": "toggle"
+  },
+  {
    "path": "done_probes",
    "label": "Ship-gate checks",
    "type": "list[str]",
@@ -6732,7 +6842,7 @@
    "wizard": "never",
    "question": "Which skills should the target loop reach for by name?",
    "default_source": "",
-   "doc": "The do-wizard interview records the skills the person expects the target loop to reach for. Record-only today: no runtime reader consumes the list yet.",
+   "doc": "The skills the person expects the target loop to use. Nothing reads this list yet, and setup does not ask for it.",
    "edit": "editor"
   },
   {
@@ -7000,6 +7110,17 @@
    "question": "",
    "default_source": "default",
    "doc": "Per-command spawn-defaults overlay keyed by the seed's leading slash-command. A profile may set scalar fields or a strict ordered lanes list: each lane is either the name of a [[routing.models]] row (harness, model, effort, route, account) or an inline table {provider,model,effort,as,permission_mode,route,account,pane_group,args}. Lanes are walked in declared order (the list is the rank), each lane's capacity read per its account, and the first lane that passes is the spawn's coordinate. by_difficulty optionally keys low|medium|high overlays that replace lanes and the policy fields; omitted fields inherit the base slot, and the effective difficulty comes from the dispatched node, rounding up to high. on_exhausted declares the all-lanes-skipped terminal: refuse (default; the spawn stops), degrade (the profile scalars answer), or queue (a typed capacity refusal, exit 78). on_low governs a low-capacity observation: allow, prefer_healthy (default; demote low behind healthy lanes), or skip. on_unknown governs stale, absent or unproven observations: allow (default) or skip. A lane named on the command line or FNO_SPAWN_GATE=0 degrades whatever on_exhausted says. Malformed lanes, overlays and unknown row names refuse at the spawn seam rather than billing an unintended vendor. A profile may also carry a harness table (agents.profiles.<command>.harness.<h>) whose entries re-answer permission_mode, effort, as or args for ONE harness; it sits between the lane rung and the profile scalars, and the same lane-field refusal applies. agents.profiles.blueprint.max_live (default 5) and agents.profiles.blueprint.max_live_per_territory (default 1) cap live blueprint threads; the spawn gate refuses past either and teaches the subagent path. agents.profiles.<command>.min_band (low, medium, high or max) sets the lowest model band a spawn of that command may run on; a spawn whose resolved model bands below it exits 2 before any worker launches.",
+   "edit": "editor"
+  },
+  {
+   "path": "agents.leads",
+   "label": "Lead spawn model pin",
+   "type": "dict[str, SpawnLeadBlock]",
+   "default": {},
+   "wizard": "advanced",
+   "question": "",
+   "default_source": "default",
+   "doc": "Per-scope answers for lead spawns, keyed by the first --promote value with the key default answering every scope. Each entry may set model and harness. A --promote or --hand-off spawn that names no explicit --model resolves its model in order: agents.leads.<scope>, then agents.leads.default, then the predecessor's registry row, then the launched harness's packaged lead_model. The harness resolves from the same table the same way before the model read. Plain spawns never read this table, and a spawn whose command line carries --model or --harness skips the pin. Config values here ride verbatim: the table is the user's own roster, not fno's, so neither value is checked at load time and a typo surfaces when the spawn launches.",
    "edit": "editor"
   },
   {
@@ -7662,7 +7783,7 @@
    "wizard": "never",
    "question": "",
    "default_source": "",
-   "doc": "The routing inventory: {name, harness, model, route, account, band, effort, cost_per_mtok_in, context, context_measured_at, context_source} rows. A row OVERRIDES the built-in of the same name per field; a new name EXTENDS the set. A row's context counts as a measured window only beside a context_measured_at date; an unmeasured model falls back to the id-based default. Declare none and the grid records no-inventory-declared; the fallback only keeps tier requests answerable. The labelled sample ships inside the binary (`fno config route init` appends it).",
+   "doc": "The routing inventory: {name, harness, model, route, account, band, effort, cost_per_mtok_in, context, context_measured_at, context_source} rows. A row OVERRIDES the built-in of the same name per field; a new name EXTENDS the set. A row's context counts as a measured window only beside a context_measured_at date; an unmeasured model falls back to the id-based default. Declare none and the grid records no-inventory-declared; the fallback only keeps tier requests answerable. The labelled sample ships inside the binary (`fno config accounts route init` appends it).",
    "edit": "editor"
   },
   {
@@ -8379,7 +8500,7 @@
    "wizard": "advanced",
    "question": "",
    "default_source": "",
-   "doc": "How far an enabled watchdog lane goes: report (default; publish the unfinished-work report: in_progress nodes with free claims, done branches ahead of origin/main, dirty ownerless worktrees, and ownerless open PRs (a PR whose owner reads unknown waits 24h), each finding naming its clearing command) | wake (report, plus resume positively stalled sessions) | handoff (also permit a proved cross-provider outage transaction). Reroute never fires from a tick; it needs a manual `fno agent fleet watchdog --apply-all`.",
+   "doc": "How far an enabled watchdog lane goes: report (default; publish the unfinished-work report: in_progress nodes with free claims, done branches ahead of origin/main, dirty ownerless worktrees, and ownerless open PRs (a PR whose owner reads unknown waits 24h), each finding naming its clearing command) | wake (report, plus restart a session that is stuck on a 429 or signed out) | handoff (also permit a proved cross-provider outage transaction). A quiet session is woken only by hand, with `fno agent fleet watchdog --apply --session-id`.",
    "edit": "page",
    "choices": [
     {
@@ -8388,7 +8509,7 @@
     },
     {
      "value": "wake",
-     "doc": "report, plus resume positively stalled sessions"
+     "doc": "report, plus restart a session that is stuck on a 429 or signed out"
     },
     {
      "value": "handoff",
@@ -8587,11 +8708,11 @@
    "path": "health_monitor.thresholds.orphan_feature_rate",
    "label": "Alarm: features with no mission",
    "type": "float",
-   "default": 1.0,
+   "default": 0.3,
    "wizard": "never",
    "question": "",
    "default_source": "",
-   "doc": "Breach threshold: fraction of open features with no mission edge (1.0 = off).",
+   "doc": "Breach threshold: fraction of open features with no mission edge (default 0.30).",
    "edit": "editor"
   },
   {
@@ -8991,7 +9112,7 @@
    "wizard": "never",
    "question": "",
    "default_source": "",
-   "doc": "Per-role target map (role -> 'provider/model', e.g. tidy: 'zai/glm-4.7'; legacy 'provider,model' comma form also accepted); manage via `fno config route set/unset`. The opt-in 'build' lane routes delivery spawns (/target bg).",
+   "doc": "Per-role target map (role -> 'provider/model', e.g. tidy: 'zai/glm-4.7'; legacy 'provider,model' comma form also accepted); manage via `fno config accounts route set/unset`. The opt-in 'build' lane routes delivery spawns (/target bg).",
    "edit": "editor"
   },
   {
@@ -10022,6 +10143,7 @@
    "type": "list[str]",
    "default": [
     "claude-opus-5-5",
+    "claude-opus-5-6",
     "claude-opus",
     "codex-sol"
    ],
@@ -10139,6 +10261,17 @@
    "question": "",
    "default_source": "",
    "doc": "Seconds the merge command waits on one GitHub read. The --merge-gh-read-secs flag and FNO_MERGE_GH_READ_SECS win over it.",
+   "edit": "editor"
+  },
+  {
+   "path": "bounds.merge_flow_ceiling_secs",
+   "label": "Merge flow ceiling (s)",
+   "type": "int",
+   "default": 120,
+   "wizard": "never",
+   "question": "",
+   "default_source": "",
+   "doc": "Seconds of merge-flow work before its next pre-effect stage boundary trips held, naming the stage. Lock waiting and architect judgment time have separate bounds and do not spend this ceiling. The --flow-ceiling-secs flag and FNO_MERGE_FLOW_CEILING_SECS win over it; env and config read 0 as a genuine zero ceiling.",
    "edit": "editor"
   },
   {
@@ -10263,6 +10396,17 @@
    "edit": "toggle"
   },
   {
+   "path": "friction.refusal_fold.parent",
+   "label": "Refusal fold parent epic",
+   "type": "str (optional)",
+   "default": null,
+   "wizard": "never",
+   "question": "",
+   "default_source": "",
+   "doc": "The epic id a filed node is parented under. Unset: a filed node carries no parent.",
+   "edit": "editor"
+  },
+  {
    "path": "mail.hold.answer_minutes",
    "label": "Mail hold answer window (min)",
    "type": "int",
@@ -10304,6 +10448,50 @@
    "question": "",
    "default_source": "",
    "doc": "Days a verified migration backup stamp lives before the reclaim lane may delete it. $FNO_RECLAIM_BACKUPS_DAYS wins.",
+   "edit": "editor"
+  },
+  {
+   "path": "fnod.url",
+   "label": "fnod.url",
+   "type": "str",
+   "default": "http://127.0.0.1:8008",
+   "wizard": "never",
+   "question": "",
+   "default_source": "default",
+   "doc": "URL of the fnod service. An empty value disables scoring.",
+   "edit": "editor"
+  },
+  {
+   "path": "fnod.timeout_ms",
+   "label": "fnod.timeout_ms",
+   "type": "int",
+   "default": 500,
+   "wizard": "never",
+   "question": "",
+   "default_source": "default",
+   "doc": "Timeout in milliseconds for fnod scoring.",
+   "edit": "editor"
+  },
+  {
+   "path": "fnod.questions",
+   "label": "fnod.questions",
+   "type": "dict[str, Any]",
+   "default": {},
+   "wizard": "never",
+   "question": "",
+   "default_source": "default",
+   "doc": "Question overrides keyed by question id.",
+   "edit": "editor"
+  },
+  {
+   "path": "fnod.judge.tags_file",
+   "label": "fnod.judge.tags_file",
+   "type": "str",
+   "default": "",
+   "wizard": "never",
+   "question": "",
+   "default_source": "default",
+   "doc": "Path to the judge decision tags file.",
    "edit": "editor"
   }
  ]

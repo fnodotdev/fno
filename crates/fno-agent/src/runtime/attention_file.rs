@@ -54,6 +54,28 @@ pub fn page_title(question: &str) -> String {
     cleaned.chars().take(120).collect()
 }
 
+// Obsidian hides %% comments even inside a command. Keep request text
+// literal in Markdown and keep wikilink delimiters out of the index.
+fn literal(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        if r"&<>%|[]*_~`\#=".contains(c) {
+            out.push_str(&format!("&#{};", c as u32));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+pub(crate) fn index_title(item: &AttentionItem) -> String {
+    if item.is_permission_ask() {
+        literal(&item.title)
+    } else {
+        page_title(&item.title)
+    }
+}
+
 /// The file-name slug for a page: a short kebab of the question, for the
 /// `<ask date>-<id>-<slug>-<node>` page names.
 pub fn page_slug(question: &str) -> String {
@@ -189,7 +211,19 @@ fn fill_none(value: Option<&String>) -> String {
 /// lines for an absent field. Routing facts freeze into the frontmatter at
 /// write time.
 pub fn render_page(item: &AttentionItem, routing: &Routing) -> String {
-    let title = page_title(&item.title);
+    let permission = item.is_permission_ask();
+    let title = if permission {
+        item.title.clone()
+    } else {
+        page_title(&item.title)
+    };
+    let render = |text: &str| {
+        if permission {
+            literal(text)
+        } else {
+            escape_text(text)
+        }
+    };
     let asker = item.asker.as_ref();
     let harness_session_id = asker.and_then(|a| a.session_id.clone()).unwrap_or_default();
     let session_name = routing
@@ -255,7 +289,7 @@ pub fn render_page(item: &AttentionItem, routing: &Routing) -> String {
     out.push_str(front_yaml.trim_end());
     out.push_str("\n---\n\n");
     out.push_str("# ");
-    out.push_str(&escape_text(&title));
+    out.push_str(&render(&title));
     out.push('\n');
 
     if item.kind == "pin" {
@@ -274,7 +308,12 @@ pub fn render_page(item: &AttentionItem, routing: &Routing) -> String {
 
     if let Some(body) = item.body.as_deref().filter(|b| !b.is_empty()) {
         out.push('\n');
-        out.push_str(&escape_text(body));
+        out.push_str(&render(body));
+        out.push('\n');
+    }
+    if let Some(evidence) = item.evidence.as_deref().filter(|_| permission) {
+        out.push_str("\n## Evidence\n\n");
+        out.push_str(&literal(evidence));
         out.push('\n');
     }
 

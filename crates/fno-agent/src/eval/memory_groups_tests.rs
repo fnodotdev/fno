@@ -24,11 +24,14 @@ fn classify_reads_argv_zero_and_one_only() {
         ("fno mux attach main", Some(Group::Client)),
         ("fno backlog get x-1", None),
         (
-            "/x/fno-agent-worker --pane --sock s --pane-key 1",
+            "/x/fno agent internal runtime worker --pane --sock s --pane-key 1",
             Some(Group::Keeper),
         ),
-        ("/x/fno-agent-worker --graph", None),
-        ("/x/fno-agent-daemon --home /h", Some(Group::Daemon)),
+        ("/x/fno agent internal runtime worker --graph", None),
+        (
+            "/x/fno agent internal runtime daemon --home /h",
+            Some(Group::Daemon),
+        ),
         ("/x/claude bg-spare --x", Some(Group::SparePool)),
         ("/x/claude --bg-pty-host", Some(Group::SparePool)),
         (
@@ -66,9 +69,9 @@ fn groups_sum_physical_bytes_and_split_the_pane_stack_per_pane() {
     let rows = vec![
         row(10, "fno --server /s"),
         row(11, "fno"),
-        row(20, "fno-agent-worker --pane --sock a"),
-        row(21, "fno-agent-worker --pane --sock b"),
-        row(30, "fno-agent-daemon --home /h"),
+        row(20, "fno agent internal runtime worker --pane --sock a"),
+        row(21, "fno agent internal runtime worker --pane --sock b"),
+        row(30, "fno agent internal runtime daemon --home /h"),
         row(40, "claude bg-spare"),
         row(41, "claude bg-spare"),
         row(50, "claude --resume s"),

@@ -36,7 +36,7 @@ emitter.
 | Single-writer claim guard | `claude.py` `acquire_session_writer_claim` / `release_session_writer_claim` | Before respawn: (1) refuse if the bg session is held live by another process (`locate_session` + `liveness_probe`); (2) acquire `fno agent claim session:<uuid>` (O_CREAT\|O_EXCL) so two concurrent adopts cannot both respawn one transcript. `claude --resume` does not self-guard. Reuses the existing `fno agent claim` primitive; session claims are host-global. |
 | Frame parser | `stream_worker.rs` `parse_frame` | The stream-json discriminator: System / StreamEvent / Assistant / Result / UserEcho / Other / Malformed. A `--replay-user-messages` echo (`type:user`) is a DELIVERY RECEIPT, never the reply; a malformed line is skipped (never fatal). Pure + total. |
 | Per-session stream worker | `stream_worker.rs` `StreamSession` + `run` | Owns the `claude -p --resume` child over stdin/stdout pipes spawned FROM THE RECORDED CWD (resume is cwd-scoped). A background thread parses stdout into a bounded frame log (gap-on-overflow); stdin is mutex-guarded so a turn never interleaves. Serves non-blocking RPCs over `<short_id>/worker.sock`. |
-| Worker `--stream` mode | `bin/worker.rs` | Routes `fno-agent-worker --stream ...` to `stream_worker::run`. |
+| Worker `--stream` mode | the lane dispatch (`crates/fno/src/main.rs`, `crates/fno-agent/src/entry.rs`) | Routes the worker lane's `--stream ...` tail to `stream_worker::run`. |
 | Resume argv | `provider.rs` `claude_stream_json_resume_argv` | The exact `claude -p --resume <uuid> --input-format stream-json --output-format stream-json --include-partial-messages --replay-user-messages` flags. |
 
 ## Worker RPCs

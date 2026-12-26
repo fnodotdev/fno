@@ -4,7 +4,7 @@ pub(super) async fn handle_rm(ctx: &Ctx, req: &Request) -> Response {
     handle_rm_with(
         ctx,
         req,
-        &crate::claude_roster::read_all_agents_union,
+        &crate::claude_roster::read_all_agents_union_fresh,
         &run_claude_rm,
         &super::rm_teardown::confirmed_claude_stop,
         &crate::gc_native::retire_attached_session,

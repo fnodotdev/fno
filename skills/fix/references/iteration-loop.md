@@ -136,9 +136,13 @@ When your only outstanding work is a wait, do NOT keep waking every stop tick to
    <watching reason="local" task_id="<task-id>" timeout="15m">
    ```
 
-   `reason` is `ci`, `review`, `merge_slot`, `merge_hold`, or `local` (a run on this machine: a test suite, a build, a review fork). `pr` is a real PR number. Leave it out for a local run, never `pr="0"`. For local runs include the harness `task_id` so expiry mail identifies the task to inspect. The attributes feed the idle event and the claim-lease math. If the daemon wake route is unavailable or the claim lease cannot renew, loop-check ignores the tag and reports the blocker.
+   `reason` is `ci`, `review`, `merge_slot`, `outside_hold`, or `local` (a run on this machine: a test suite, a build, a review fork). `pr` is a real PR number. Leave it out for a local run, never `pr="0"`. For local runs include the harness `task_id` so expiry mail identifies the task to inspect. The attributes feed the idle event and the claim-lease math. If the daemon wake route is unavailable or the claim lease cannot renew, loop-check ignores the tag and reports the blocker.
 
 3. **On wake, re-check and either proceed or re-arm.** The harness re-invokes you when the watcher exits (settle, timeout, or kill). If the state settled, proceed. If the timeout fired and it is still pending, re-arm the watcher and re-emit `<watching>` - one cheap turn per ~30 min instead of one per ~90 s.
+
+   A watcher dies with the host that runs it. After a resume, arm a new one. Wait on a pid with `kill -0 <pid>`, never on a `pgrep` pattern that another shell can match.
+
+4. **A wait on a person arms no watcher.** A question waits on somebody's act. So do an order from your lead and a merge freeze. End the turn with `<watching reason="person" on="<question id>|lead|freeze">` and nothing else. The gate refuses a name that is closed or unknown, and it prints the recorded answer. Otherwise the session parks with no timer until the answer, a mail or a new head wakes it. If a review wait repeats with nothing changed, the gate asks your lead. An outside hold does the same. Your watcher keeps running.
 
 **Residual-turn austerity.** The few turns that remain (the initial arm-and-tag, a timeout re-arm) must be near-empty: the tag plus at most one short line. No status recap, no "waiting for it to settle" narration, no restating what you armed. The transcript is the user's review artifact. The wait machinery's job is to be invisible in it.
 

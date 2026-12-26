@@ -28,8 +28,8 @@ On spawn, `-Y` maps to codex `--dangerously-bypass-approvals-and-sandbox`. On th
 
 ## Get the result back
 
-- `fno agent list` and `fno agent peek <name>` read the row and its latest turn.
-- `fno agent mail send <session-id> "<text>"` reaches it. A busy worker leaves mail in the composer, so peek after every send.
+- `fno agent session list` and `fno agent session peek <name>` read the row and its latest turn.
+- `fno mail send <session-id> "<text>"` reaches it. A busy worker leaves mail in the composer, so peek after every send.
 - `codex resume <id> --remote unix://` rejoins a session by hand.
 
 ## Known refusals
@@ -38,4 +38,4 @@ On spawn, `-Y` maps to codex `--dangerously-bypass-approvals-and-sandbox`. On th
 - `--permission-mode` on a thread or headless spawn. Use `-Y`, or run the native line in a pane.
 - `--agent` is rejected. codex reaches sub-agents through its own project agents.
 
-Back to [the harness choice table](../SKILL.md#launch-a-worker).
+Back to [the harness choice table](../../../skills/agent/SKILL.md#launch-a-worker).

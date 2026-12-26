@@ -16,21 +16,11 @@ A plan can declare it implements an existing node, in any state, with a `claims:
 
 Three layers, each more authoritative than the last:
 
-1. **Plan frontmatter `claims: ab-XXXXXXXX`** - declarative, preferred.
-   Read by `_resolve_claim` in `cli/src/fno/graph/_intake.py`.
-   Malformed values (typos, missing nodes) are silently ignored on the
-   frontmatter path so an unrelated typo never blocks intake.
+1. **Plan frontmatter `claims: ab-XXXXXXXX`** - declarative, preferred. Read by `resolve_claim` in `crates/fno-agent/src/backlog/intake.rs`. Malformed values (typos, missing nodes) are silently ignored on the frontmatter path so an unrelated typo never blocks intake.
 
-2. **CLI flag `fno backlog intake plan.md --claims ab-XXX`** - runtime
-   override. Beats frontmatter when both are present. Strict: malformed
-   values exit non-zero. Use this for repair operations against past
-   dangling nodes.
+2. **CLI flag `fno backlog intake plan.md --claims ab-XXX`** - runtime override. It beats frontmatter. Strict: malformed values exit non-zero. Use this for repair operations against past dangling nodes.
 
-3. **Filing-time dedup net** - `_warn_similar_nodes` runs on every
-   node-birth path (idea/add, single intake, multi-intake) and emits a
-   stderr `dedup:` receipt naming up to three existing nodes that resemble
-   the new one. It scores token-Jaccard via `relatedness.similar_nodes`
-   across all live states (a shipped `done` node is the answer to a duplicate filing), at a 0.30 floor. For an intake filing the receipt suggests `--claims` so the author can re-file and consolidate. Warn-only - it never blocks a filing.
+3. **Filing-time dedup net** - `warn_similar_nodes_intake` runs on intake. The filing commands run its twin, `warn_similar_nodes`. Each prints a stderr `dedup:` receipt that names up to three similar nodes. The score is token-Jaccard from `relatedness::similar_nodes`, at a 0.30 floor. A shipped `done` node counts too, because it answers a duplicate filing. For an intake filing the receipt suggests `--claims` so the author can re-file and consolidate. Warn-only - it never blocks a filing.
 
 ## Authoring
 
@@ -58,7 +48,7 @@ kill_criteria: ...
 
 ## Refusal paths
 
-`fno backlog intake` refuses (exit non-zero) in three cases so silent
+`fno backlog intake` refuses (exit non-zero) in four cases so silent
 failures cannot land:
 
 | Condition | Message hint |
@@ -66,6 +56,7 @@ failures cannot land:
 | Plan path was already adopted as a different node | "plan_path already adopted as ab-Y, but --claims names ab-X. Remove or supersede ab-Y before claiming" |
 | Malformed `--claims` value | "invalid claims value: 'not-an-id' (expected ab-XXXXXXXX format)" |
 | Claim id not on the graph | "ab-XXX not found on graph" |
+| The claim would land the node ready with no `done_means` or no settled audience | "ab-XXX is not scoped: the move to ready requires --done-means" |
 
 The repair-path message names the exact `fno backlog supersede` command that unblocks the operator, so recovery is one shell line away.
 
@@ -79,18 +70,18 @@ preserves the original `id`, `created_at`, and `details` while updating:
 - `blocked_by` deduplicated union of existing edges plus any new `depends_on` from plan frontmatter
 - `priority`, when the plan supplies a non-default value (a plan without one skips the implicit `p2`, so a p1 idea never downgrades)
 - `points` when the plan supplies an estimate
+- `audience`, `why` and `done_means` from plan frontmatter, only where the node has none. A plan that names a persona also replaces a coarse `customers` audience, and the change lands in `audience_history`
 - a stale idea lock (`locked_at`) is cleared when the node holds no live work lock (`locked_by`), so `recompute_statuses` can flip `idea -> ready` on the next read; a locked node keeps its lock
 
 The original node's textual `details` (the design body) survives; the plan path is the new source of truth for execution.
 
 ## Tests
 
-- `cli/tests/unit/test_intake_claims.py` - 20 unit tests covering all three layers, both the function-call path (`_intake_impl`) and the CliRunner end-to-end path against the real Typer command.
-- `tests/blueprint/test_claims_arg.sh` - 21 bash assertions covering the parser script and the SKILL doc surface; runs against a fixture graph in a temp HOME so CI doesn't depend on the user's live `~/.fno`.
+- `crates/fno-agent/src/backlog/intake_tests.rs` - the scoping gate and what a claim writes on the node.
 
 ## See also
 
 - `skills/blueprint/SKILL.md` - "Plan Claims Ingestion" section
-- `cli/src/fno/graph/_intake.py` - `_resolve_claim`, `_warn_similar_nodes`
+- `crates/fno-agent/src/backlog/intake.rs` - `resolve_claim`, `claim_scoping_refusal`, `warn_similar_nodes_intake`
 - `scripts/lib/parse-claims-arg.sh` - bash classifier
 - `docs/architecture/graph-collision-detection.md` - sister mechanism for plan-vs-plan file overlap detection

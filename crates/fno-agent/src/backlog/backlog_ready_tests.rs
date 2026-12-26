@@ -48,7 +48,8 @@ fn a_user_only_tag_refuses_dispatch_before_the_declared_command() {
         "dispatch_command": "/target",
         "tags": ["user-only"],
     });
-    let err = effective_command(&row).expect_err("user-only refuses");
+    let err =
+        effective_command_with_floor(&row, DEFAULT_BLUEPRINT_FLOOR).expect_err("user-only refuses");
     assert!(err.contains("user-only"), "{err}");
     assert!(err.contains("x-pick"), "{err}");
 
@@ -57,7 +58,10 @@ fn a_user_only_tag_refuses_dispatch_before_the_declared_command() {
         "difficulty": "low",
         "dispatch_command": "/target",
     });
-    assert!(effective_command(&clean).is_ok(), "untagged rows route");
+    assert!(
+        effective_command_with_floor(&clean, DEFAULT_BLUEPRINT_FLOOR).is_ok(),
+        "untagged rows route"
+    );
 }
 
 /// The same tag holds the dispatch selection: a tagged ready row drops
@@ -122,7 +126,8 @@ fn a_draft_plan_doc_routes_to_blueprint() {
         "id": "x-draft",
         "plan_path": plan.display().to_string(),
     });
-    let (command, note) = effective_command(&row).expect("a draft doc routes");
+    let (command, note) =
+        effective_command_with_floor(&row, DEFAULT_BLUEPRINT_FLOOR).expect("a draft doc routes");
     assert_eq!(command.as_deref(), Some("/blueprint"));
     assert!(note.contains("plan design"), "{note}");
 
@@ -134,7 +139,8 @@ fn a_draft_plan_doc_routes_to_blueprint() {
         "id": "x-junk",
         "plan_path": junk.display().to_string(),
     });
-    let err = effective_command(&row).expect_err("unknown words still refuse");
+    let err = effective_command_with_floor(&row, DEFAULT_BLUEPRINT_FLOOR)
+        .expect_err("unknown words still refuse");
     assert!(err.contains("unreadable"), "{err}");
 }
 
@@ -276,7 +282,7 @@ fn row_with(plan_path: &str, extra: serde_json::Map<String, Value>) -> Value {
 #[test]
 fn planless_medium_derives_target_under_the_lean_floor() {
     let row = json!({"id": "x-lean", "difficulty": "medium"});
-    let (command, note) = effective_command(&row).unwrap();
+    let (command, note) = effective_command_with_floor(&row, DEFAULT_BLUEPRINT_FLOOR).unwrap();
     assert_eq!(command.as_deref(), Some("/target"));
     assert!(note.contains("lean dispatch"), "{note}");
     assert!(note.contains("plans inline"), "{note}");
@@ -295,11 +301,19 @@ fn done_think_brief_on_an_open_node_routes_to_blueprint() {
         "plan.md",
         "---\nkind: quick-plan\nstatus: done\n---\n# contract\n",
     );
-    let (command, note) = effective_command(&row_with(&brief, serde_json::Map::new())).unwrap();
+    let (command, note) = effective_command_with_floor(
+        &row_with(&brief, serde_json::Map::new()),
+        DEFAULT_BLUEPRINT_FLOOR,
+    )
+    .unwrap();
     assert_eq!(command.as_deref(), Some("/blueprint"));
     assert!(note.contains("plan done not a blueprint"), "{note}");
     // A finished real plan on an open node still refuses.
-    assert!(effective_command(&row_with(&done_plan, serde_json::Map::new())).is_err());
+    assert!(effective_command_with_floor(
+        &row_with(&done_plan, serde_json::Map::new()),
+        DEFAULT_BLUEPRINT_FLOOR
+    )
+    .is_err());
 }
 
 #[test]
@@ -345,14 +359,21 @@ fn serve_effective_command_answers_the_row_and_the_refusal_is_the_error() {
     // a malformed file that exists keeps the plain refusal.
     let absent = dir.path().join("written-elsewhere.md");
     let absent = absent.to_str().unwrap();
-    let refusal = effective_command(&row_with(&absent, serde_json::Map::new())).unwrap_err();
+    let refusal = effective_command_with_floor(
+        &row_with(&absent, serde_json::Map::new()),
+        DEFAULT_BLUEPRINT_FLOOR,
+    )
+    .unwrap_err();
     assert!(
         refusal.contains("plan file absent on this host")
             && refusal.contains("fno agent claim backlog sync"),
         "{refusal}"
     );
     let malformed = plan_at(dir.path(), "bad.md", "---\nstatus: [ready\n---\n");
-    let refusal = effective_command(&row_with(&malformed, serde_json::Map::new()));
+    let refusal = effective_command_with_floor(
+        &row_with(&malformed, serde_json::Map::new()),
+        DEFAULT_BLUEPRINT_FLOOR,
+    );
     assert!(
         refusal
             .as_ref()
@@ -372,4 +393,40 @@ fn unknown_sort_and_missing_values_are_refused() {
         assert!(error.starts_with("ready filter: "), "{error}");
         assert!(error.ends_with(DATE_FILTER_USAGE), "{error}");
     }
+}
+
+/// The plan file has the last word on both sides: a stored word it outran
+/// neither hides a ready node nor offers one still in design. A plan that does
+/// not read proves nothing, so its row stays hidden.
+#[test]
+fn the_plan_file_outranks_the_stored_word_when_a_row_is_picked() {
+    let dir = tempfile::tempdir().unwrap();
+    let ready = plan_at(dir.path(), "ready.md", "---\nstatus: ready\n---\n");
+    let design = plan_at(dir.path(), "design.md", "---\nstatus: design\n---\n");
+    let gone = dir.path().join("gone.md").display().to_string();
+    let row = |id: &str, status: &str, plan: &str| {
+        json!({
+            "id": id, "status": status, "plan_path": plan, "difficulty": "medium",
+            "created_at": "2026-12-01T00:00:00Z",
+        })
+    };
+    let entries = vec![
+        row("x-promoted", "design", &ready),
+        row("x-current", "design", &design),
+        row("x-demoted", "ready", &design),
+        row("x-gone", "design", &gone),
+    ];
+    let opts = ReadyOpts {
+        now_ms: parse_iso_str("2026-12-02T00:00:00Z").unwrap(),
+        ..ReadyOpts::default()
+    };
+    let reply = select(&entries, &opts).expect("the selection answers");
+    let picked: Vec<&Value> = reply.rows.iter().map(|row| &row["id"]).collect();
+    assert_eq!(picked, [&json!("x-promoted")]);
+    let dropped: Vec<&str> = reply.drops.iter().map(|drop| drop.id.as_str()).collect();
+    assert_eq!(
+        dropped,
+        ["x-demoted"],
+        "a row already hidden is not a new drop"
+    );
 }

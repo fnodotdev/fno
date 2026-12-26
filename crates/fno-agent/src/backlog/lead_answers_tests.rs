@@ -34,6 +34,7 @@ fn held_lines_name_the_last_check_and_survive_an_unreadable_cache() {
     assert!(row_line(2), "{lines:?}");
     a_due_question_lists_once_per_window_and_other_scopes_keep_their_record();
     a_re_scoped_lead_still_sees_its_open_questions();
+    a_question_the_store_closed_leaves_held();
 }
 
 fn a_due_question_lists_once_per_window_and_other_scopes_keep_their_record() {
@@ -112,11 +113,26 @@ fn the_quiet_line_names_the_real_state_and_never_a_quoted_help() {
         aged("t-unknown", Value::Null),
     ];
     let scope: BTreeSet<String> = ["x-9".to_string()].into();
-    let listed: Vec<String> = quiet_scope_workers(&rows, &scope, 1800.0)
+    let listed: Vec<String> = quiet_scope_workers(&rows, Some(&scope), 1800.0)
         .into_iter()
         .map(|(name, _, _)| name)
         .collect();
     assert_eq!(listed, ["t-stale", "t-unknown"]);
+    // A rung-0 portfolio lead lists every quiet worker with a node, on-scope or
+    // not, and a provider-refused worker leads.
+    let foreign = vec![
+        aged("t-foreign", json!(2900.0)),
+        json!({"name": "t-nonode", "status": "quiet", "status_age_s": 2900.0}),
+    ];
+    let other: BTreeSet<String> = ["x-1".to_string()].into();
+    assert!(quiet_scope_workers(&foreign, Some(&other), 1800.0).is_empty());
+    assert_eq!(quiet_scope_workers(&foreign, None, 1800.0).len(), 1);
+    let mixed = vec![
+        aged("t-a", json!(2900.0)),
+        json!({"name": "t-refused", "node": "x-9", "status": "quiet", "status_age_s": 2900.0, "progress": "refused"}),
+    ];
+    let first = quiet_scope_workers(&mixed, None, 1800.0);
+    assert_eq!(first.first().map(|row| row.0.as_str()), Some("t-refused"));
 }
 
 fn open_page(question_id: &str, team: &str) -> (String, String) {
@@ -136,29 +152,45 @@ fn a_re_scoped_lead_still_sees_its_open_questions() {
         open_page("q-other01", "lead-x,lead-y"),
     ];
     let widened = format!("{old_team},lead-w");
-    let rows = held_from_pages(&pages, &widened, &[], 0);
+    let rows = held_from_pages(&pages, &widened, &[], &HashSet::new(), 0);
     let ids: Vec<&str> = rows
         .iter()
         .filter_map(|r| r["question_id"].as_str())
         .collect();
     assert_eq!(ids, ["q-63c90fdc", "q-499a7db0"], "{rows:?}");
-    let own = held_from_pages(&pages, "lead-x,lead-y", &[], 0);
+    let own = held_from_pages(&pages, "lead-x,lead-y", &[], &HashSet::new(), 0);
     let own_ids: Vec<&str> = own
         .iter()
         .filter_map(|r| r["question_id"].as_str())
         .collect();
     assert_eq!(own_ids, ["q-other01"], "{own:?}");
-    let narrower = held_from_pages(&pages, "lead-x", &[], 0);
+    let narrower = held_from_pages(&pages, "lead-x", &[], &HashSet::new(), 0);
     assert!(
         narrower.is_empty(),
         "a page team wider than the scope stays off: {narrower:?}"
     );
     let mut partly = pages.clone();
     partly.push(open_page("q-partly1", "lead-a,lead-z"));
-    let rows = held_from_pages(&partly, &widened, &[], 0);
+    let rows = held_from_pages(&partly, &widened, &[], &HashSet::new(), 0);
     assert_eq!(
         rows.len(),
         2,
         "a page with a node outside the scope stays off: {rows:?}"
     );
+}
+
+/// A page still reads `status: open` after the store closed its question;
+/// held counts the open one and drops the closed one.
+fn a_question_the_store_closed_leaves_held() {
+    let pages = vec![
+        open_page("q-0pen0001", "lead-a"),
+        open_page("q-c1053d01", "lead-a"),
+    ];
+    let closed = HashSet::from(["q-c1053d01@host1".to_string()]);
+    let rows = held_from_pages(&pages, "lead-a", &[], &closed, 0);
+    let ids: Vec<&str> = rows
+        .iter()
+        .filter_map(|r| r["question_id"].as_str())
+        .collect();
+    assert_eq!(ids, ["q-0pen0001"], "{rows:?}");
 }

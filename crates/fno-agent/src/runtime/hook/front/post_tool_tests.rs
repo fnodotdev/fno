@@ -181,3 +181,24 @@ fn heartbeat_names_every_cycle_outcome() {
         100
     ));
 }
+
+#[test]
+fn bash_post_legs_run_in_process_and_stay_silent_off_bash() {
+    let bash_legs = [
+        "merge-capture",
+        "diff-budget-commit",
+        "refusal-streak-record",
+    ];
+    let table = legs();
+    let payload = r#"{"tool_name":"Read","tool_input":{"file_path":"/x"},"cwd":"/tmp"}"#;
+    for name in bash_legs {
+        let leg = table
+            .iter()
+            .find(|l| l.name == name)
+            .unwrap_or_else(|| panic!("PostToolUse front carries {name}"));
+        assert_eq!(
+            crate::hook::captured(payload, || (leg.run)(&[])),
+            (0, String::new())
+        );
+    }
+}

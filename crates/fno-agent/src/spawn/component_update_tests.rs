@@ -7,6 +7,7 @@ fn req(components: Vec<ComponentProbe>) -> VerdictRequest {
         expected_rev: "abc123".to_string(),
         crates_agents_dir: Some("/src/crates/fno-agent".to_string()),
         crates_mux_dir: Some("/src/crates/fno".to_string()),
+        crates_app_dir: None,
         components,
     }
 }
@@ -39,19 +40,14 @@ fn repair_paths_with_metacharacters_are_shell_quoted() {
 }
 
 #[test]
-fn ac1_hp_fresh_triad_failed_mux_never_converges() {
-    // Fresh triad, stale mux front door whose repair attempt failed:
+fn ac1_hp_fresh_client_failed_mux_never_converges() {
+    // Fresh client, stale mux front door whose repair attempt failed:
     // the mux verdict is Failed with an executable repair command, and
     // the fleet is not converged.
     let mut mux = probe(MUX_FRONT_DOOR, None);
     mux.executable = None;
     mux.effect_attempted = true;
-    let r = verdict(&req(vec![
-        probe(AGENTS_CLIENT, Some("abc123")),
-        probe(AGENTS_DAEMON, Some("abc123")),
-        probe(AGENTS_WORKER, Some("abc123")),
-        mux,
-    ]));
+    let r = verdict(&req(vec![probe(AGENTS_CLIENT, Some("abc123")), mux]));
     let mux_v = r
         .components
         .iter()
@@ -68,8 +64,8 @@ fn ac1_hp_fresh_triad_failed_mux_never_converges() {
 
 #[test]
 fn ac3_hp_instrument_failure_is_unknown_not_fresh_or_missing() {
-    let mut p = probe(AGENTS_WORKER, Some("abc123"));
-    p.instrument_error = Some("fno-agent-worker hung on version --json (>20s)".to_string());
+    let mut p = probe(AGENTS_CLIENT, Some("abc123"));
+    p.instrument_error = Some("fno-agent hung on version --json (>20s)".to_string());
     let v = verdict(&req(vec![p])).components.remove(0);
     assert_eq!(v.status, Status::Unknown);
     assert_eq!(v.repair, None);
@@ -103,8 +99,6 @@ fn probe_mode_unanswerable_binary_is_unknown_with_named_instrument() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     write_script(&dir, "fno-agent", "#!/bin/sh\necho not-json-at-all\n");
-    write_script(&dir, "fno-agent-daemon", "#!/bin/sh\nexit 3\n");
-    write_script(&dir, "fno-agent-worker", &version_script("aabbcc", ""));
     let p = parse_probe_args(&[
         "--bindir".to_string(),
         dir.to_string_lossy().into_owned(),
@@ -121,11 +115,78 @@ fn probe_mode_unanswerable_binary_is_unknown_with_named_instrument() {
         .as_deref()
         .unwrap()
         .contains("unparseable `version --json`"));
-    let daemon = &r.components[1];
-    assert_eq!(daemon.status, Status::Unknown);
-    assert!(daemon.detail.as_deref().unwrap().contains("exited 3"));
-    assert_eq!(r.components[2].status, Status::Fresh);
+    // A non-zero exit names the code instead of the parse failure.
+    let dir2 = std::env::temp_dir().join(format!("fno-cu-exit-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir2);
+    std::fs::create_dir_all(&dir2).unwrap();
+    write_script(&dir2, "fno-agent", "#!/bin/sh\nexit 3\n");
+    let p2 = parse_probe_args(&[
+        "--bindir".to_string(),
+        dir2.to_string_lossy().into_owned(),
+        "--expected".to_string(),
+        "aabbcc".to_string(),
+    ])
+    .unwrap();
+    let r2 = verdict_from_probe(&p2);
+    let row2 = r2.components.first().expect("component row present");
+    assert_eq!(row2.status, Status::Unknown);
+    assert!(row2.detail.as_deref().unwrap().contains("exited 3"));
     let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&dir2);
+}
+
+#[test]
+#[cfg(unix)]
+fn app_row_only_on_request_and_a_pre_stamp_app_reads_stale() {
+    let root = std::env::temp_dir().join(format!("fno-cu-app-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let args = |dir: &std::path::Path, app: bool| {
+        let mut a = vec![
+            "--bindir".to_string(),
+            dir.to_string_lossy().into_owned(),
+            "--expected".to_string(),
+            "aabbcc".to_string(),
+        ];
+        if app {
+            a.push("--include-app".to_string());
+        }
+        parse_probe_args(&a).unwrap()
+    };
+    for (name, app_script) in [
+        // clap's refusal of the unknown `version` subcommand.
+        (
+            "old",
+            "#!/bin/sh\necho 'error: unexpected argument' >&2\nexit 2\n".to_string(),
+        ),
+        ("new", version_script("aabbcc", "")),
+    ] {
+        let dir = root.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        write_script(&dir, "fno-agent", &version_script("aabbcc", ""));
+        write_script(&dir, "fno-app", &app_script);
+    }
+
+    let without = verdict_from_probe(&args(&root.join("old"), false));
+    assert!(without.converged);
+    assert!(without
+        .components
+        .iter()
+        .all(|c| c.component != DESKTOP_APP));
+
+    let old = verdict_from_probe(&args(&root.join("old"), true));
+    let row = old.components.last().unwrap();
+    assert_eq!(row.component, DESKTOP_APP);
+    assert_eq!(row.status, Status::Stale);
+    let line = row.line.as_deref().unwrap();
+    assert!(line.contains("does not self-report a revision"), "{line}");
+    assert!(line.contains("cargo install --path"), "{line}");
+
+    let new = verdict_from_probe(&args(&root.join("new"), true));
+    let row = new.components.last().unwrap();
+    assert_eq!(row.component, DESKTOP_APP);
+    assert_eq!(row.status, Status::Fresh);
+
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// Run git in `dir`, asserting success; stdout trimmed.
@@ -188,8 +249,6 @@ fn descendant_passes_through_real_git() {
     assert_eq!(rev_is_descendant(&child, &base, &dir), Some(false));
     assert_eq!(rev_is_descendant("nonexistent", &child, &dir), None);
     write_script(&dir, "fno-agent", &version_script(&child, ""));
-    write_script(&dir, "fno-agent-daemon", &version_script(&child, ""));
-    write_script(&dir, "fno-agent-worker", &version_script(&child, ""));
     let newer = parse_probe_args(&[
         "--bindir".to_string(),
         dir.to_string_lossy().into_owned(),
@@ -213,8 +272,6 @@ fn descendant_passes_through_real_git() {
     // An OLDER observed rev (base deployed, child expected) never passes:
     // the ancestry read goes the other way.
     write_script(&dir, "fno-agent", &version_script(&base, ""));
-    write_script(&dir, "fno-agent-daemon", &version_script(&base, ""));
-    write_script(&dir, "fno-agent-worker", &version_script(&base, ""));
     let older = parse_probe_args(&[
         "--bindir".to_string(),
         dir.to_string_lossy().into_owned(),

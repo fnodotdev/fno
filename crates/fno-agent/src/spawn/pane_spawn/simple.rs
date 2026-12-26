@@ -381,6 +381,7 @@ pub(crate) fn make_plan(arm: &SimpleArm, ctx: &PaneContext) -> Result<ArmPlan, P
             .chain(footnote_graph_env(arm.harness, &ctx.cwd))
             .chain(opencode_grant_env(arm.harness, &ctx.cwd))
             .chain(local_env)
+            .chain(crate::spawn::git_identity::overlay_for(&ctx.cwd))
             .chain(
                 (arm.harness == "opencode")
                     .then(|| crate::opencode_ask::BLANK_SLATE_ENV)
@@ -457,6 +458,7 @@ pub(crate) fn spawn_failed_refusal(
             pane_id: pane.pane_id,
             child_pid: pane.child_pid,
             spawn_started_ms: pane.spawn_started_ms,
+            fenced: pane.fenced,
         }),
     }
 }

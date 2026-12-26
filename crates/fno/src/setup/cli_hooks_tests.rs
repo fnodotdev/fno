@@ -193,7 +193,7 @@ fn claude_merges_quotes_repairs_and_never_ping_pongs() {
 #[test]
 fn claude_auto_mode_rules_merge_without_widening_other_settings() {
     const STATE: &str = "Footnote State Writes: Allow only fno commands whose complete effect stays within ~/.fno state, such as fno inbox decisions set, fno doctor event emit, and local backlog updates. Exclude backlog advance or dispatch, PR operations, Claude Code settings, credentials, OS or GitHub permissions, and sandbox controls. Permit fno agent spawn only to start a local Footnote worker; this does not approve commands later run by that worker or remote hosts.";
-    const ROLES: &str = "Footnote Role Grants: Allow fno agent hq promote, fno agent hq grant, and fno agent role only for Footnote role changes stored under ~/.fno. This does not grant OS, GitHub, or Claude Code permissions, edit credentials or settings, or disable sandbox controls.";
+    const ROLES: &str = "Footnote Role Grants: Allow fno agent hq promote, fno agent hq grant, and fno agent hq promote only for Footnote role changes stored under ~/.fno. This does not grant OS, GitHub, or Claude Code permissions, edit credentials or settings, or disable sandbox controls.";
 
     const ATTEST: &str = FOOTNOTE_REVIEW_ATTESTATION_RULE;
 
@@ -327,5 +327,58 @@ fn claude_settings_path_respects_config_dir_override() {
     assert_eq!(
         claude_settings_path(home, Some(account)),
         account.join("settings.json")
+    );
+}
+
+#[test]
+fn write_json_edits_in_place_and_backs_up_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let original = "{\n    \"zeta\": [1,2],\n    \"hooks\": {\"Stop\": [{\"x\": 1}]},\n    \"alpha\": true\n}\n";
+    std::fs::write(&path, original).unwrap();
+    let mut data: Value = serde_json::from_str(original).unwrap();
+    data.pointer_mut("/hooks")
+        .and_then(Value::as_object_mut)
+        .unwrap()
+        .insert("SessionStart".into(), json!([{"hooks": []}]));
+    let bak = write_json(&path, &data).unwrap().unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.starts_with("{\n    \"zeta\": [1,2],\n"), "{text}");
+    assert!(text.ends_with("    \"alpha\": true\n}\n"), "{text}");
+    assert_eq!(read_json(&path), data);
+    assert_eq!(std::fs::read_to_string(&bak).unwrap(), original);
+
+    data.as_object_mut()
+        .unwrap()
+        .insert("alpha".into(), json!(false));
+    write_json(&path, &data).unwrap();
+    assert_eq!(std::fs::read_to_string(&bak).unwrap(), original);
+    assert!(write_json(&path, &data).unwrap().is_none());
+}
+
+#[test]
+fn write_json_refuses_what_it_cannot_edit_in_place_and_follows_symlinks() {
+    let dir = tempfile::tempdir().unwrap();
+    // Duplicate keys: serde reads the last, the CST edit reaches the first.
+    let dup = dir.path().join("dup.json");
+    std::fs::write(&dup, "{\"a\": 1, \"a\": 2}\n").unwrap();
+    assert!(write_json(&dup, &json!({"a": 3})).is_err());
+    assert_eq!(
+        std::fs::read_to_string(&dup).unwrap(),
+        "{\"a\": 1, \"a\": 2}\n"
+    );
+
+    let real = dir.path().join("real.json");
+    std::fs::write(&real, "{\n    \"a\": 1\n}\n").unwrap();
+    let link = dir.path().join("link.json");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    write_json(&link, &json!({"a": 2})).unwrap();
+    assert!(std::fs::symlink_metadata(&link)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert_eq!(
+        std::fs::read_to_string(&real).unwrap(),
+        "{\n    \"a\": 2\n}\n"
     );
 }

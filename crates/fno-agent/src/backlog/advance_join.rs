@@ -504,7 +504,7 @@ fn join(node: &str, workers: Option<i64>, model: Option<&str>) -> Result<Value, 
         // A joiner seats a thread, the spawn default for claude/codex/opencode;
         // the substrate and model axes are retired at the spawn door.
         let mut argv = [
-            "agents",
+            "agent",
             "spawn",
             "--harness",
             h.as_deref().unwrap_or("claude"),

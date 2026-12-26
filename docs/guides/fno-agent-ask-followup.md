@@ -2,15 +2,15 @@
 
 > Creation moved to `fno agent spawn` - see [fno-agent-spawn.md](fno-agent-spawn.md).
 
-`fno agent mail ask <session-id> "<message>"` messages an EXISTING agent: it delivers the message to the running session and prints the recipient's reply on stdout. An unknown name errors with exit 16 ("spawn it first"). Creation moved to `fno agent spawn` in the cross-agent bus epic (Group 1). `fno agent spawn --name <name> --harness claude "<initial-prompt>"` creates the `claude --bg` session and prints a compact JSON receipt carrying the supervisor's 8-hex `short_id`.
+`fno mail ask <session-id> "<message>"` messages an EXISTING agent: it delivers the message to the running session and prints the recipient's reply on stdout. An unknown name errors with exit 16 ("spawn it first"). Creation moved to `fno agent spawn` in the cross-agent bus epic (Group 1). `fno agent spawn --name <name> --harness claude "<initial-prompt>"` creates the `claude --bg` session and prints a compact JSON receipt carrying the supervisor's 8-hex `short_id`.
 
 Use this guide when you have an orchestrator (script, LLM session, CI job) that needs to hand work to a long-running Claude agent and read back the response without managing the session id, socket, or attach lifecycle yourself.
 
-## ask vs `fno agent mail send` (two contracts, not two spellings)
+## ask vs `fno mail send` (two contracts, not two spellings)
 
 Both lanes inject the message into the live session the same way; everything after delivery differs. Neither is a wrapper over the other, so retiring either would delete a contract, not deduplicate a path.
 
-| | `fno agent mail ask <session-id> "..."` | `fno agent mail send <session-id> "..."` |
+| | `fno mail ask <session-id> "..."` | `fno mail send <session-id> "..."` |
 |---|---|---|
 | Contract | synchronous request-reply | asynchronous fire-and-receipt |
 | Returns | the recipient's REPLY on stdout (pipeable) | a delivery receipt (`accepted-new-turn`, `parked`, ..., or `queued (durable)`) |
@@ -27,13 +27,13 @@ Both lanes inject the message into the live session the same way; everything aft
 ## Send a follow-up
 
 ```bash
-fno agent mail ask frontend-worker "add zod validation to Login.tsx"
+fno mail ask frontend-worker "add zod validation to Login.tsx"
 ```
 
 `stdout` receives the recipient's reply verbatim — no banner, no JSON wrapper, no trailing newline added by footnote. Pipe it freely:
 
 ```bash
-fno agent mail ask frontend-worker "summarize the diff" | tee summary.txt
+fno mail ask frontend-worker "summarize the diff" | tee summary.txt
 ```
 
 `stderr` is silent on success (modulo a `Waiting for agent '<name>' lock...` message if a concurrent caller is holding the per-agent flock for more than one second). Exit code 0 means the recipient transitioned to a terminal state and the reply was delivered to stdout.
@@ -43,7 +43,7 @@ fno agent mail ask frontend-worker "summarize the diff" | tee summary.txt
 The default `--from-name` is `"footnote"`. When an LLM orchestrator wants to advertise its own identity in the envelope so the recipient knows who's asking:
 
 ```bash
-fno agent mail ask frontend-worker "add validation" --from-name "orchestrator-main"
+fno mail ask frontend-worker "add validation" --from-name "orchestrator-main"
 ```
 
 The recipient sees the message wrapped as `<cross-session-message from-name="orchestrator-main">`. Names containing `"`, `<`, `>`, or `&` are rejected with exit 2 to keep the envelope well-formed. Names longer than 128 characters are also rejected.
@@ -53,7 +53,7 @@ The recipient sees the message wrapped as `<cross-session-message from-name="orc
 `--timeout` caps the poll loop in seconds (default 600 = 10 minutes). The send is single-shot and synchronous; the timeout governs how long fno waits for the recipient's state.json to transition into a terminal state.
 
 ```bash
-fno agent mail ask frontend-worker "quick yes-or-no" --timeout 30
+fno mail ask frontend-worker "quick yes-or-no" --timeout 30
 ```
 
 Reaching the timeout returns exit 15 with the suggestion `Try 'fno agent session logs <name>' to read the transcript.` The message was still delivered — at-least-once semantics, see "Failure modes" below.
@@ -75,7 +75,7 @@ The exit codes are stable and distinct so LLM orchestrators can branch determini
 
 ## Delivery semantics
 
-Once `fno agent mail ask` reaches the send step, the message **is delivered** to the recipient. Subsequent failures on fno's side — registry write, poll timeout, Ctrl-C — do **not** un-deliver it. Treat retries idempotently or accept that the recipient may see a duplicate.
+Once `fno mail ask` reaches the send step, the message **is delivered** to the recipient. Subsequent failures on fno's side — registry write, poll timeout, Ctrl-C — do **not** un-deliver it. Treat retries idempotently or accept that the recipient may see a duplicate.
 
 The recipient frames the message with `<cross-session-message from-name="...">` semantics, which renders to claude's TUI as a "system notification, not user input". The recipient knows you are an orchestrator, not a user, and will reply in a more directed style.
 

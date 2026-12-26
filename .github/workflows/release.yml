@@ -37,7 +37,8 @@ name: release
 # one issue once a published candidate has waited 3+ days on the stable
 # promotion. Curated notes are drafted on a machine with the vault checkout:
 # scripts/release/draft-release-notes.py <tag> writes
-# internal/fno/releases/<version>.md for the user to trim.
+# internal/fno/releases/<version>.md. The trimmed text goes into CHANGELOG.md
+# as `## [<version>]`, and the stable run refuses to start without it.
 #
 # Rehearse on a fork with dry_run=true: cargo publish runs with --dry-run,
 # the tap is skipped, and the GitHub Release is created as a draft.
@@ -98,7 +99,7 @@ jobs:
       sha: ${{ steps.pick.outputs.sha }}
       version: ${{ steps.math.outputs.version }}
       tag: ${{ steps.math.outputs.tag }}
-      skip: ${{ steps.skip.outputs.skip }}
+      skip: ${{ steps.skip.outputs.skip || steps.math.outputs.skip }}
       required: ${{ steps.required.outputs.required }}
     steps:
       - name: Checkout
@@ -359,6 +360,35 @@ jobs:
             exit "$rc"
           fi
 
+      - name: Refuse a stable with no written notes
+        # Before the builds and the approval click, so nobody waits for a run
+        # that cannot publish. The notes are main's: a candidate is cut before
+        # anyone can write about it.
+        if: ${{ steps.pick.outputs.channel == 'stable' && steps.math.outputs.version != '' && inputs.dry_run != true }}
+        env:
+          VERSION: ${{ steps.math.outputs.version }}
+        run: bash scripts/release/release-notes.sh "$VERSION"
+
+      - name: Refuse a stable whose candidate has no branch
+        # The publish job cannot push the stable tag without it (the reason is
+        # at the rc's branch push), and it would find out after the click.
+        if: ${{ steps.pick.outputs.channel == 'stable' && steps.math.outputs.version != '' && inputs.dry_run != true }}
+        env:
+          SHA: ${{ steps.pick.outputs.sha }}
+        run: |
+          set -euo pipefail
+          heads="$(git ls-remote --heads origin 'refs/heads/release/v*rc*')"
+          if grep -q "^${SHA}[[:space:]]" <<< "$heads"; then
+            exit 0
+          fi
+          rc_tag="$(git tag -l 'v*rc*' --points-at "$SHA" --sort=-v:refname | head -1)"
+          if [ -z "$rc_tag" ]; then
+            echo "::error::${SHA} is not a candidate; stable promotes a candidate. Cut one first: gh workflow run release.yml -f channel=rc -f sha=${SHA}"
+            exit 1
+          fi
+          echo "::error::${rc_tag} has no branch, so GitHub can refuse its stable tag. Push it with your own login, then dispatch again: git fetch origin && git push origin ${SHA}:refs/heads/release/${rc_tag}"
+          exit 1
+
   binaries:
     name: build binary tarballs
     needs: resolve
@@ -368,6 +398,7 @@ jobs:
     with:
       version: ${{ needs.resolve.outputs.version }}
       ref: ${{ needs.resolve.outputs.sha }}
+      fat_lto: true
 
   publish-nightly:
     name: publish the nightly pre-release (rolling, replaceable, no registry)
@@ -410,6 +441,10 @@ jobs:
           # config check. See scripts/release/gemini-plugin-tarball.sh.
           bash scripts/release/gemini-plugin-tarball.sh \
             "${{ needs.resolve.outputs.sha }}" dist
+          # Every candidate ships a downloadable plugin payload with a hash,
+          # built from the same sha the binaries above came from.
+          bash scripts/release/build-plugin-payload.sh \
+            "${{ needs.resolve.outputs.sha }}" --out dist
 
       - name: Move the rolling nightly tag
         # The nightly CLI channel keeps its rolling pre-release; only the
@@ -451,7 +486,7 @@ jobs:
             --target "$stamped" \
             --title "nightly ${version}" \
             --notes "$notes" \
-            dist/*.tar.gz dist/*.tar.gz.sha256 scripts/install/fno.sh dist/fno-release.json
+            dist/*.tar.gz dist/*.tar.gz.sha256 scripts/install/fno.sh dist/fno-release.json dist/fno-plugin.json
 
           echo "nightly ${version} published at ${stamped}"
 
@@ -507,10 +542,12 @@ jobs:
       - name: Restore freshness tarball cache
         # The publish step's freshness check fetches each published crate's
         # tarball from the /download endpoint, and crates.io counts every
-        # serve as a public download. Same rationale as crates-publish.yml.
+        # serve as a public download. Same rationale as crates-publish.yml,
+        # whose pull request runs read what the save below writes.
         # fno's version is stamped later, inside the publish step, so it
         # cannot join this key; its tarball is file-keyed inside the dir.
-        uses: actions/cache@v5
+        id: freshness-cache
+        uses: actions/cache/restore@v5
         with:
           path: ${{ runner.temp }}/fno-publish-freshness
           key: ${{ runner.os }}-publish-freshness-${{ hashFiles('crates/fno-mail/Cargo.toml', 'crates/fno-proto/Cargo.toml', 'crates/fno-agent/Cargo.toml') }}
@@ -526,7 +563,7 @@ jobs:
 
       - name: Stamp the stable tag commit (stable only)
         id: stamp
-        if: ${{ inputs.dry_run != true && env.CHANNEL == 'stable' }}
+        if: ${{ env.CHANNEL == 'stable' }}
         # The stable tag points at one stamp commit off main: the resolved
         # sha plus its own version in every manifest. A tag on the bare sha
         # carried the previous release's plugin.json version, and the plugin
@@ -534,19 +571,30 @@ jobs:
         # main: stable promotion and the reminder read them by ancestry. The
         # commit stays local until the release step pushes the tag, so a run
         # that fails before then leaves no v* tag for release-version.sh.
+        # The worktree stays at that commit for the crates.io step: the pin
+        # and version-sync steps move the job's own checkout to live main.
         run: |
           set -euo pipefail
+          stamp="${RUNNER_TEMP}/stamp"
+          echo "tree=${stamp}" >> "$GITHUB_OUTPUT"
           if tagged="$(git rev-parse -q --verify "refs/tags/${TAG}^{commit}")"; then
             # A re-run adopts the stamp commit its first attempt pushed.
+            git worktree add --detach "$stamp" "$tagged"
             echo "target=${tagged}" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          stamp="${RUNNER_TEMP}/stamp"
           git worktree add --detach "$stamp" "$SHA"
           # Empty GITHUB_ENV: this stamp must not mark the job's own build.
           GITHUB_ENV= bash "$stamp/scripts/release/sync-version.sh" "$VERSION"
           bash "$stamp/scripts/release/sync-version.sh" --check
           git -C "$stamp" add -u
+          # The stamp commit carries the small plugin payload at
+          # plugin-dist/fno/, built from the version-bumped tree so its
+          # manifests already name this release. A build failure stops the
+          # run here, before any tag exists.
+          full_tree="$(git -C "$stamp" write-tree)"
+          payload_tree="$(cd "$stamp" && bash scripts/release/build-plugin-payload.sh "$full_tree" | jq -r .payload_tree)"
+          git -C "$stamp" read-tree -u --prefix=plugin-dist/fno/ "$payload_tree"
           if ! git -C "$stamp" diff --cached --quiet; then
             git -C "$stamp" -c user.name="github-actions[bot]" \
               -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
@@ -576,6 +624,29 @@ jobs:
           # <repo-url>` falls back to the source tarball and fails its
           # config check. See scripts/release/gemini-plugin-tarball.sh.
           bash scripts/release/gemini-plugin-tarball.sh "${TARGET}" dist
+          # Every candidate ships a downloadable plugin payload with a hash.
+          # For stable, TARGET's stamp commit already carries the built
+          # payload under plugin-dist/fno/. Re-running the builder on the
+          # whole TARGET tree would filter nothing new to drop there and
+          # ship the payload nested inside itself. Package that subtree
+          # directly, and prove two independent git reads of it agree.
+          if git cat-file -e "${TARGET}:plugin-dist/fno/.codex-plugin/plugin.json" 2>/dev/null; then
+            payload_tree="$(git rev-parse "${TARGET}:plugin-dist/fno")"
+            check_tree="$(git ls-tree "${TARGET}" plugin-dist/fno | awk '{print $3}')"
+            if [[ "$payload_tree" != "$check_tree" ]]; then
+              echo "::error::plugin-dist/fno tree mismatch: rev-parse ${payload_tree} vs ls-tree ${check_tree}" >&2
+              exit 1
+            fi
+            git archive --format=tar --mtime='1970-01-02 00:00:00 +0000' "$payload_tree" |
+              gzip -n > dist/fno-plugin.tar.gz
+            (cd dist && sha256sum fno-plugin.tar.gz > fno-plugin.tar.gz.sha256)
+            jq -n --arg revision "${TARGET}" --arg payload_tree "$payload_tree" \
+              '{revision: $revision, payload_tree: $payload_tree}' > dist/fno-plugin.json
+          else
+            # Nightly / rc: TARGET is the raw candidate, with no payload
+            # built into it yet.
+            bash scripts/release/build-plugin-payload.sh "${TARGET}" --out dist
+          fi
           echo "publishing:"
           ls -1 dist
 
@@ -598,9 +669,34 @@ jobs:
             exit 0
           fi
 
+          if [ "$CHANNEL" = "rc" ]; then
+            # GITHUB_TOKEN may push a commit only while some branch holds each
+            # of its workflow files as they are. The stable tag comes days
+            # later, when main can have changed one, and then no push and no
+            # API call gets it through. So each candidate gets its own branch
+            # now: a shared one would move on under a stable that waits for its
+            # click. Main can have changed one already, and then GitHub refuses
+            # this push too. The rc still ships: its commit is on main, and the
+            # Releases API can tag that. The stable's stamp commit is not, so the
+            # stable refuses until a person pushes the branch.
+            git push origin "${SHA}:refs/heads/release/${TAG}" ||
+              echo "::warning::${TAG} has no branch, so it cannot become a stable yet. Push it with your own login: git fetch origin && git push origin ${SHA}:refs/heads/release/${TAG}"
+          fi
+
+          notes="${RUNNER_TEMP}/release-notes.md"
+          if [ "$CHANNEL" = "stable" ]; then
+            bash scripts/release/release-notes.sh "$VERSION" > "$notes"
+          fi
+
           target="${STAMP_TARGET:-$SHA}"
           if [ "$CHANNEL" = "stable" ] && ! git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
             git push origin "${target}:refs/tags/${TAG}"
+          fi
+          if [ "$CHANNEL" = "stable" ]; then
+            # The tag is out, so this version's candidate branches are done.
+            for head in $(git ls-remote --heads origin "release/${TAG}rc*" | cut -f2); do
+              git push origin --delete "$head" || echo "::warning::could not delete ${head}"
+            done
           fi
 
           if ! gh release view "$TAG" >/dev/null 2>&1; then
@@ -616,7 +712,7 @@ jobs:
             elif [ "$CHANNEL" = "rc" ]; then
               gh release create "$TAG" --prerelease --target "$SHA" --generate-notes $extra --title "$TAG" dist/*
             else
-              gh release create "$TAG" --latest --verify-tag --generate-notes $extra --title "$TAG" dist/*
+              gh release create "$TAG" --latest --verify-tag --notes-file "$notes" --title "$TAG" dist/*
             fi
           else
             gh release upload "$TAG" --clobber dist/*
@@ -651,6 +747,10 @@ jobs:
           else
             git checkout -b "$branch" "origin/${DEFAULT_BRANCH}"
           fi
+          # Refuse before editing the catalogs if the stamp commit somehow
+          # carries no payload: a pin to a treeless path breaks every install.
+          git cat-file -e "${TARGET}:plugin-dist/fno/.codex-plugin/plugin.json" ||
+            { echo "::error::${TARGET} has no plugin-dist/fno payload; refusing to pin"; exit 1; }
           bash scripts/release/move-plugin-pin.sh "$TAG" "$TARGET"
           git add .claude-plugin/marketplace.json .agents/plugins/marketplace.json .claude-plugin/plugin.json .codex-plugin/plugin.json
           git diff --cached --quiet || git commit -m "chore(release): pin the plugin catalogs to ${TAG}"
@@ -658,15 +758,25 @@ jobs:
           pr=$(gh pr list --head "$branch" --state open --json number --jq '.[0].number' 2>/dev/null || true)
           if [ -z "$pr" ]; then
             # The repo setting "Allow GitHub Actions to create and approve
-            # pull requests" gates this call. Off, the branch is pushed and
-            # a person opens the PR; the step then fails red so a lagging pin is seen, and
-            # the tap and the version sync still run.
-            pr=$(gh pr create --head "$branch" \
+            # pull requests" gates this call. Off, the push above already
+            # landed the pin on its branch, so a refusal here is only the
+            # PR door, not the pin: warn (job summary + annotation) with the
+            # compare link for a person to open by hand, and end green. A
+            # failed push (above) or a failed publish (elsewhere in this
+            # job) still ends red.
+            compare="https://github.com/${GITHUB_REPOSITORY}/compare/${DEFAULT_BRANCH}...${branch}"
+            if ! pr=$(gh pr create --head "$branch" \
               --title "chore(release): pin the plugin catalogs to ${TAG}" \
-              --body "Moves the fno entry in both catalogs to ${TAG} (${TARGET}) and bumps the plugin manifests to ${VERSION}.") || {
-              echo "::error::pin PR not opened: gh pr create failed (most often the repo setting that lets Actions create PRs is off). Branch ${branch} is pushed; open it by hand: https://github.com/${GITHUB_REPOSITORY}/compare/${DEFAULT_BRANCH}...${branch}"
-              exit 1
-            }
+              --body "Moves the fno entry in both catalogs to ${TAG} (${TARGET}) and bumps the plugin manifests to ${VERSION}.
+
+          No backlog work item: this is release automation with no node to close. Merge through GitHub directly (this job's own \`gh pr merge --squash --auto\`, already armed above) - not through \`fno do pr merge\`, which refuses a PR that binds no node."); then
+              echo "::warning::pin PR not opened: gh pr create refused (most often the repo setting that lets Actions create PRs is off). Branch ${branch} is pushed; open it by hand: ${compare}"
+              {
+                echo "### :warning: pin PR not opened"
+                echo "Branch \`${branch}\` is pushed with the pin. GitHub Actions is not permitted to open pull requests here; open it by hand: ${compare}"
+              } >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
           fi
           head=$(git rev-parse HEAD)
           git merge-base --is-ancestor "origin/${DEFAULT_BRANCH}" HEAD
@@ -717,24 +827,56 @@ jobs:
           fi
           bash scripts/release/sync-version.sh "$VERSION"
           bash scripts/release/sync-version.sh --check
+
+          # fno-agent self-versions (sync-version.sh never stamps it), but
+          # the "crates.io (stable only)" step a few steps up just published
+          # it at whatever version main named going into this release. Left
+          # alone, main keeps naming that now-published version, so the
+          # next PR that touches crates/fno-agent is refused by
+          # check-publish-freshness.sh before it can even raise the version
+          # itself. Raise it by one patch here. Read the pre-release version
+          # from origin/main, not this branch's working tree - a retried run
+          # continues an already-bumped branch, and re-reading that would
+          # double-bump - so every retry computes the same target.
+          agent_toml="crates/fno-agent/Cargo.toml"
+          agent_ver="$(git show "origin/${DEFAULT_BRANCH}:${agent_toml}" | perl -ne 'if(/^version = "(.*)"/){print $1; exit}')"
+          agent_new="$(perl -e 'my ($maj,$min,$patch)=split /\./, $ARGV[0]; print "$maj.$min.".($patch+1)' "$agent_ver")"
+          perl -i -pe "s/^version = \".*\"/version = \"${agent_new}\"/" "$agent_toml"
+          perl -i -pe "s/(fno-agent = \{ path = \"\.\.\/fno-agent\", version = \")[^\"]*(\")/\${1}${agent_new}\${2}/" crates/fno/Cargo.toml
+          for cf in crates/fno-agent/Cargo.toml crates/fno/Cargo.toml crates/fno-app/Cargo.toml; do
+            cargo update --manifest-path "$cf" --workspace -p fno-agent --precise "$agent_new"
+          done
+          echo "fno-agent raised ${agent_ver} -> ${agent_new}"
+
           if git diff --quiet; then
-            echo "main already carries ${VERSION}; nothing to sync"
+            echo "main already carries ${VERSION} and fno-agent ${agent_new}; nothing to sync"
             exit 0
           fi
-          # The branch is cut fresh here and only sync-version.sh wrote to
-          # it, so staging every tracked modification stages exactly the
-          # stamp; the surface list lives in the script alone.
+          # The branch is cut fresh here and only the two steps above wrote
+          # to it, so staging every tracked modification stages exactly
+          # those surfaces.
           git add -u
-          git commit -m "chore(release): sync main's version to ${VERSION}"
+          git commit -m "chore(release): sync main's version to ${VERSION}, raise fno-agent to ${agent_new}"
           git push origin "$branch"
           pr=$(gh pr list --head "$branch" --state open --json number --jq '.[0].number' 2>/dev/null || true)
           if [ -z "$pr" ]; then
-            pr=$(gh pr create --head "$branch" \
+            # Same posture as the plugin-pin step above: a refusal here is
+            # only the PR door, not the sync, which is already pushed. Warn
+            # and end green; a failed push (above) or a failed publish
+            # (elsewhere in this job) still ends red.
+            compare="https://github.com/${GITHUB_REPOSITORY}/compare/${DEFAULT_BRANCH}...${branch}"
+            if ! pr=$(gh pr create --head "$branch" \
               --title "chore(release): sync main's version to ${VERSION}" \
-              --body "Stamps the crate manifests and lockfiles and the plugin manifests to ${VERSION}, the version just promoted to ${TAG}. release-version.sh skips released v<src> tags, so the nightly math moves past ${VERSION} while main carries it; the rc base passes it only when a later bump lands.") || {
-              echo "::error::version-sync PR not opened: gh pr create failed (most often the repo setting that lets Actions create PRs is off). Branch ${branch} is pushed; open it by hand: https://github.com/${GITHUB_REPOSITORY}/compare/${DEFAULT_BRANCH}...${branch}"
-              exit 1
-            }
+              --body "Stamps the crate manifests and lockfiles and the plugin manifests to ${VERSION}, the version just promoted to ${TAG}, and raises fno-agent to ${agent_new} so it no longer names the version this release just published. release-version.sh skips released v<src> tags, so the nightly math moves past ${VERSION} while main carries it; the rc base passes it only when a later bump lands.
+
+          No backlog work item: this is release automation with no node to close. Merge through GitHub directly (this job's own \`gh pr merge --squash --auto\`, already armed above) - not through \`fno do pr merge\`, which refuses a PR that binds no node."); then
+              echo "::warning::version-sync PR not opened: gh pr create refused (most often the repo setting that lets Actions create PRs is off). Branch ${branch} is pushed; open it by hand: ${compare}"
+              {
+                echo "### :warning: version-sync PR not opened"
+                echo "Branch \`${branch}\` is pushed with the sync. GitHub Actions is not permitted to open pull requests here; open it by hand: ${compare}"
+              } >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
           fi
           head=$(git rev-parse HEAD)
           git merge-base --is-ancestor "origin/${DEFAULT_BRANCH}" HEAD
@@ -750,13 +892,23 @@ jobs:
         # so a registry refusal never blocks them. A size refusal (the
         # crates.io 10 MiB cap) warns and names the skipped crate instead
         # of failing the run; every other failure still fails here, where
-        # it can no longer take the release artifacts down with it.
-        if: ${{ !cancelled() && env.CHANNEL == 'stable' }}
+        # it can no longer take the release artifacts down with it. An upload
+        # is permanent, so it needs the release to have shipped, and it reads
+        # the release commit's own tree, never the job's checkout.
+        if: ${{ !cancelled() && env.CHANNEL == 'stable' && steps.release.outcome == 'success' }}
         env:
+          TREE: ${{ steps.stamp.outputs.tree }}
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
           CRATES_UA: fno-release (https://github.com/fnodotdev/fno)
           FRESHNESS_CACHE_DIR: ${{ runner.temp }}/fno-publish-freshness
-        run: bash scripts/release/publish-crates.sh
+        run: bash "${TREE}/scripts/release/publish-crates.sh"
+
+      - name: Save freshness tarball cache
+        if: github.ref == 'refs/heads/main' && steps.freshness-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: ${{ runner.temp }}/fno-publish-freshness
+          key: ${{ steps.freshness-cache.outputs.cache-primary-key }}
 
   plugin-install-proof:
     name: "container proof: a plugin install lands the candidate binary"
@@ -798,6 +950,40 @@ jobs:
           set -euo pipefail
           bash tests/release/plugin-install-proof.sh --candidate "$VERSION" --repo "$REPO"
           grep -o '"on_binary": 1' .fno/tmp/plugin-install-proof/*/result.json | tail -1
+
+  plugin-payload-harness:
+    name: "real install proof: the hook trust lifecycle survives a refresh"
+    # A real throwaway Codex and Claude install from a local GitHub
+    # stand-in (never the real repo, never a real install): trust survives
+    # an unrelated upstream commit and refuses a changed handler. Advisory
+    # only - continue-on-error, and nothing below needs this job, so a red
+    # run here never holds the stable promotion. The sequencing law's gate
+    # is plugin-install-proof above.
+    needs: [resolve, publish]
+    if: needs.resolve.outputs.skip != 'true' && needs.resolve.outputs.channel == 'rc' && inputs.dry_run != true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    continue-on-error: true
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          # The script clones this checkout as its GitHub stand-in. A
+          # filtered clone from a shallow one makes git call itself forever.
+          fetch-depth: 0
+
+      - name: Pin proof ref
+        env:
+          REF: ${{ needs.resolve.outputs.sha }}
+        run: |
+          set -euo pipefail
+          git fetch origin "$REF"
+          git checkout --detach FETCH_HEAD
+
+      - name: Run the real-install harness (advisory)
+        run: bash tests/release/plugin-payload-harness.sh --skip-timing
 
   remind-stable:
     name: remind when a candidate waits on promotion

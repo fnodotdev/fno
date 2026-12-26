@@ -167,7 +167,11 @@ fn inject_with_submit_clears_the_composer_first_only_when_keys_are_declared() {
     inject_with_submit(&mut t, "hi", "", Duration::ZERO).unwrap();
     assert_eq!(t.sent, vec!["hi", "\r"]);
     assert_eq!(composer_clear_keys("codex"), "\u{1}\u{b}");
-    assert_eq!(composer_clear_keys("claude"), "");
+    // Ctrl-C arms claude's exit even when it clears text, and one write of
+    // 64+ Ctrl-U is dropped whole as a paste.
+    let claude = composer_clear_keys("claude");
+    assert!(!claude.is_empty() && claude.len() < 64, "{claude:?}");
+    assert!(claude.chars().all(|c| c == '\u{15}'), "{claude:?}");
 }
 
 #[test]

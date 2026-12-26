@@ -1,6 +1,6 @@
 //! The stop pane-row refusal text, one builder for every pane reading.
 //!
-//! Named by the question it answers: what `fno agent stop` tells an operator
+//! Named by the question it answers: what `fno agent session stop` tells an operator
 //! about a pane-hosted row. A pane row's ONE live ref is the mux pane
 //! (state.rs invariant: mux XOR worker-socket identity XOR bg thread), and
 //! `stop` reaches no pane. Answering it with a success would report work this
@@ -42,7 +42,7 @@ pub(crate) fn pane_verdict(entry: &RegistryEntry) -> (PaneProbe, Option<PanePrec
 /// `pane` is the probe verdict over the row's mux ref; `precheck` is the
 /// shared pane-stop precheck answer, carried only when the probe answered
 /// `Absent` (a present pane never pays for the holder read).
-pub(crate) fn pane_row_refusal(
+pub fn pane_row_refusal(
     name: &str,
     session: &str,
     pane_id: u64,
@@ -57,7 +57,7 @@ pub(crate) fn pane_row_refusal(
             return format!(
                 "agent {name} is a pane worker; `stop` reaches no pane. Its pane \
                  {session}:{pane_id} is already gone and the stop is proven: {d}. \
-                 Clear the row with `fno agent rm {name}`."
+                 Clear the row with `fno agent session rm {name}`."
             );
         }
         if let Some(PanePrecheck::Unprovable(d)) = precheck {
@@ -67,7 +67,7 @@ pub(crate) fn pane_row_refusal(
             return format!(
                 "agent {name} is a pane worker; `stop` reaches no pane. Its pane \
                  {session}:{pane_id} is already gone, but the stop cannot be \
-                 proven: {d}. `fno agent rm {name}` refuses on that same \
+                 proven: {d}. `fno agent session rm {name}` refuses on that same \
                  reading until it changes."
             );
         }
@@ -79,7 +79,7 @@ pub(crate) fn pane_row_refusal(
             return format!(
                 "agent {name} is a pane worker; `stop` reaches no pane. Its pane \
                  {session}:{pane_id} is already gone, but its pid still runs, so \
-                 the stop is not proven. `fno agent rm {name}` signals that pid \
+                 the stop is not proven. `fno agent session rm {name}` signals that pid \
                  only for a row whose substrate is pane, and only when it can \
                  prove the process is this row's; check the pid before you clear \
                  the row."
@@ -92,7 +92,7 @@ pub(crate) fn pane_row_refusal(
         "agent {name} is a pane worker; `stop` reaches no pane and would report a \
          stop it did not perform. Kill the pane: \
          `fno mux pane kill {session}:{pane_id}`. The registry row survives that; \
-         clear it with `fno agent rm {name}`."
+         clear it with `fno agent session rm {name}`."
     )
 }
 

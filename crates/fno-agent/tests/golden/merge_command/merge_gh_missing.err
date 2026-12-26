@@ -1,1 +1,1 @@
-{"pr":7,"outcome":"failed","reason":"gh CLI not installed","strategy":"none"}
+{"pr":7,"outcome":"held","reason":"loop-check: pr-worktree: external read 'pr-worktree' outcome=unrunnable elapsed_s=- stderr_tail=\"spawn failed for 'gh' (NotFound)\"","strategy":"none","merge_door_build":{"git_rev":"5e005738787b110908a71114f9bfe1d5ea120044","crates_rev":"5e005738787b110908a71114f9bfe1d5ea120044","dirty":true}}

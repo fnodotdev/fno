@@ -100,7 +100,7 @@ impl RankArgs {
 /// The fence: the harness name when an agent runs this, `None` in an
 /// operator shell. The owned-harness prover leads; a usable canonical stamp
 /// (anything but absent) reads as an agent even without an owned harness.
-fn agent_harness_writing_rank() -> Option<String> {
+pub(super) fn agent_harness_writing_rank() -> Option<String> {
     let get = |name: &str| std::env::var(name).ok();
     if let Some(harness) =
         crate::spawn_context::resolve_self_identity(&get, None, None, &AgentsHome::from_env())

@@ -541,7 +541,7 @@ fn exchange(mut stream: impl Read + Write, head: &str, body: &str) -> Result<Str
 /// when the keychain-backed native read loads nothing. No store at all is a
 /// refusal, not an empty store that would reject every certificate with a
 /// misleading message.
-pub(crate) fn system_tls() -> Result<Arc<rustls::ClientConfig>, String> {
+pub fn system_tls() -> Result<Arc<rustls::ClientConfig>, String> {
     static CONFIG: std::sync::OnceLock<Result<Arc<rustls::ClientConfig>, String>> =
         std::sync::OnceLock::new();
     CONFIG
@@ -578,6 +578,10 @@ fn root_store(native: Vec<rustls::pki_types::CertificateDer<'static>>) -> rustls
 pub(crate) fn tls_config(
     roots: rustls::RootCertStore,
 ) -> Result<Arc<rustls::ClientConfig>, String> {
+    // ring stays the chosen provider (default-features = false in the manifest);
+    // rustls 0.23.46 deprecates it for lacking post-quantum suites, and moving to
+    // aws-lc-rs is a provider migration, not a lint fix.
+    #[allow(deprecated)]
     rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
         .with_safe_default_protocol_versions()
         .map(|builder| Arc::new(builder.with_root_certificates(roots).with_no_client_auth()))

@@ -1,4 +1,4 @@
-//! `fno agent mail sent` answers in process: with no `fno-agent` binary on
+//! `fno mail admin sent` answers in process: with no `fno-agent` binary on
 //! the path, the front door still prints the view fno-agent's own leaf froze
 //! in `tests/golden/mail_sent/claimed_by_cursor`, field for field.
 
@@ -40,7 +40,7 @@ fn front_door_lists_sent_mail_by_cursor_without_fno_agent() {
     .expect("cursor");
 
     let out = Command::new(env!("CARGO_BIN_EXE_fno"))
-        .args(["agent", "mail", "sent", "--from-name", HANDLE])
+        .args(["mail", "admin", "sent", "--from-name", HANDLE])
         .env("HOME", &root)
         .env("FNO_STATE_DIR", &root)
         .env("FNO_BUS_DIR", &bus)
@@ -52,7 +52,7 @@ fn front_door_lists_sent_mail_by_cursor_without_fno_agent() {
         .stderr(Stdio::piped())
         .spawn()
         .and_then(|child| child.wait_with_output())
-        .expect("fno agent mail sent runs");
+        .expect("fno mail admin sent runs");
     let _ = std::fs::remove_dir_all(&root);
 
     assert_eq!(

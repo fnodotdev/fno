@@ -541,7 +541,7 @@ fn run_child(root: &Path, spec: &Case) -> Golden {
     for (k, v) in &env {
         cmd.env(k, v);
     }
-    // The triad-spawning guard's law: a test that spawns the client names its
+    // The keeper-reap guard's law: a test that spawns the client names its
     // owner, so a daemon it reaches cannot outlive the run. The pins stay
     // authoritative for detect_session; FNO_TEST_OWNER_* is not an identity
     // marker.

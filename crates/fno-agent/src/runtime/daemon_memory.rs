@@ -169,7 +169,7 @@ pub fn maybe_tick(arm: &mut Arm, home: &AgentsHome, first_fired: Option<&str>) {
         if let Err(error) =
             crate::events::EventEmitter::new(events, "daemon").emit("daemon_memory_step", &row)
         {
-            eprintln!("fno-agent-daemon: daemon_memory_step not recorded: {error}");
+            eprintln!("daemon: daemon_memory_step not recorded: {error}");
         }
     });
 }

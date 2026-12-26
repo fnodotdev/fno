@@ -34,6 +34,10 @@ const RESERVED_PREFIXES: [&str; 3] = ["cv-", "fu-", "tgt-"];
 
 /// Entry for the spawn-overlay door: `project` commands answer natively.
 pub fn run(args: &[String]) -> i32 {
+    if args.iter().any(|arg| arg == "--help" || arg == "-h") {
+        println!("usage: fno config project <init|resolve|map|sandbox>\n  init <ID> [--repo-root <path>]\n  resolve <name>\n  map\n  sandbox <create|shell|env|status|reset|rm|list> [<name>]");
+        return 0;
+    }
     match args.split_first() {
         Some((cmd, rest)) if cmd == "init" => cmd_init(rest),
         Some((cmd, rest)) if cmd == "resolve" => cmd_resolve(rest),

@@ -7,8 +7,8 @@
 //! (`None` / `[]`): sub-issues and dependencies cost two REST calls per open
 //! issue per refresh, and guessing them costs more than the truth. All gh
 //! I/O touches the [`GhRun`] seam so tests feed recorded responses.
-//! `gh` on PATH is the fno gh proxy shim, which admits `issue` subcommands
-//! through the quota broker; `gh api graphql` is refused by the proxy.
+//! `gh` on PATH is the real GitHub CLI; fno never replaces it, and the App
+//! token rides only where `as_app` injects it.
 
 use super::{Candidate, State, Tracker, TrackerError, TrackerNode};
 use serde_json::Value;

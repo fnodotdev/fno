@@ -17,6 +17,20 @@ fn confirmation_demands_a_cachedir_tag() {
     );
     std::fs::write(dir.join("crates/x/target/CACHEDIR.TAG"), "Signature: x").unwrap();
     assert!(confirmed(&mk()));
+    // The build-dir layout: the tag sits beside `debug/`, five levels above `out/`.
+    let out = dir.join("cache/debug/build/x/0123456789abcdef/out");
+    std::fs::create_dir_all(&out).unwrap();
+    let harness = OrphanedTestBinary {
+        command: format!("{} 300", out.join("probe-0123456789abcdef").display()),
+        ..mk()
+    };
+    assert!(is_cargo_test_binary(&harness.command));
+    assert!(
+        !confirmed(&harness),
+        "no tag yet: shape alone must not confirm"
+    );
+    std::fs::write(dir.join("cache/CACHEDIR.TAG"), "Signature: x").unwrap();
+    assert!(confirmed(&harness));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -17,6 +17,18 @@ fn the_grant_admits_only_the_proven_human_and_every_deny() {
     assert!(unproven.allow_refusal("deny").is_none());
     assert!(human.allow_refusal("deny").is_none());
     assert!(agent.allow_refusal("ALLOW_ALWAYS").is_some());
+
+    // The codex thread door: a refused grant never reaches the daemon, and
+    // what does reach it carries the proven stamp, not a claimed one.
+    let gate = |caller: &AnswerCaller, answer: &str| {
+        let mut params = serde_json::json!({"answer": answer, "answer_caller": "user"});
+        let refusal = crate::codex_ask::gate_thread_answer_from(&mut params, caller);
+        (refusal.is_some(), params.pointer("/answer_caller").cloned())
+    };
+    assert!(gate(&agent, "allow_once").0);
+    assert!(gate(&unproven, "allow_always").0);
+    assert_eq!(gate(&agent, "deny"), (false, Some("w-fix".into())));
+    assert_eq!(gate(&human, "allow_once"), (false, Some("user".into())));
 }
 
 #[test]

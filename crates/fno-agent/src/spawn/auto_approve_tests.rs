@@ -39,6 +39,17 @@ fn the_rules_gate_on_the_switch_and_a_real_worktree_and_name_the_real_folder() {
     let real = tmp.path().canonicalize().unwrap().join("wt");
     std::fs::create_dir_all(&real).unwrap();
     assert!(rules_when(false, Some(real.clone()), None).is_empty());
+    // The plan folder rides with the switch off, and the worktree does not.
+    let plans = tmp.path().canonicalize().unwrap().join("plans");
+    std::fs::create_dir_all(&plans).unwrap();
+    let plan_anchor = format!("//{}", plans.to_string_lossy().trim_start_matches('/'));
+    let off = rules_when(false, Some(real.clone()), Some(plans.clone()));
+    assert_eq!(off.allow.len(), 2);
+    assert!(off.allow.iter().all(|r| r.contains(&plan_anchor)));
+    assert!(
+        rules_when(false, None, Some(plans)).is_empty(),
+        "a cwd that is no worker worktree gets no plan rule"
+    );
     assert!(
         rules_when(true, None, None).is_empty(),
         "no worktree, no rules"

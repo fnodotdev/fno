@@ -21,7 +21,8 @@
 
 # Use CONFIG_FILE from paths.sh if available; fall back to hardcoded default.
 if [[ -z "${CONFIG_FILE:-}" ]] && command -v fno >/dev/null 2>&1; then
-    _PATHS_SH="$(fno config paths shell-stub 2>/dev/null || true)"
+    # retired-ok: fallback supports the preceding binary release
+    _PATHS_SH="$(fno config doctor --paths shell-stub 2>/dev/null || fno config paths shell-stub 2>/dev/null || true)"
     [[ -f "$_PATHS_SH" ]] && source "$_PATHS_SH" 2>/dev/null || true
     unset _PATHS_SH
 fi

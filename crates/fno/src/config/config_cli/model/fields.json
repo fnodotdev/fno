@@ -256,7 +256,8 @@
     {
      "name": "context",
      "default": {
-      "artifacts": {}
+      "artifacts": {},
+      "repeat_rules": false
      }
     },
     {
@@ -653,7 +654,7 @@
        "failure_prone_attempts": 2,
        "collision_count": 3,
        "project_cwd_mismatch": 0,
-       "orphan_feature_rate": 1.0
+       "orphan_feature_rate": 0.3
       },
       "notifications": {
        "surfaces": [
@@ -855,6 +856,7 @@
        "diff_chars": 80000,
        "routes": [
         "claude-opus-5-5",
+        "claude-opus-5-6",
         "claude-opus",
         "codex-sol"
        ],
@@ -924,6 +926,17 @@
      "name": "reclaim",
      "default": {
       "backups_retention_days": 14
+     }
+    },
+    {
+     "name": "fnod",
+     "default": {
+      "url": "http://127.0.0.1:8008",
+      "timeout_ms": 500,
+      "questions": {},
+      "judge": {
+       "tags_file": ""
+      }
      }
     }
    ]
@@ -1627,6 +1640,10 @@
     {
      "name": "artifacts",
      "default": {}
+    },
+    {
+     "name": "repeat_rules",
+     "default": false
     }
    ]
   },
@@ -1757,6 +1774,10 @@
     },
     {
      "name": "profiles",
+     "default": {}
+    },
+    {
+     "name": "leads",
      "default": {}
     },
     {
@@ -2428,7 +2449,7 @@
       "failure_prone_attempts": 2,
       "collision_count": 3,
       "project_cwd_mismatch": 0,
-      "orphan_feature_rate": 1.0
+      "orphan_feature_rate": 0.3
      }
     },
     {
@@ -3114,6 +3135,19 @@
     }
    ]
   },
+  "SpawnLeadBlock": {
+   "extra": "ignore",
+   "fields": [
+    {
+     "name": "model",
+     "default": ""
+    },
+    {
+     "name": "harness",
+     "default": ""
+    }
+   ]
+  },
   "SpawnProfileBlock": {
    "extra": "ignore",
    "fields": [
@@ -3347,7 +3381,7 @@
     },
     {
      "name": "orphan_feature_rate",
-     "default": 1.0
+     "default": 0.3
     }
    ]
   },
@@ -3449,6 +3483,10 @@
   "ModelProvider": {
    "extra": "ignore",
    "fields": [
+    {
+     "name": "extra_env",
+     "default": {}
+    },
     {
      "name": "protocol",
      "default": "anthropic"
@@ -3814,6 +3852,7 @@
       "diff_chars": 80000,
       "routes": [
        "claude-opus-5-5",
+       "claude-opus-5-6",
        "claude-opus",
        "codex-sol"
       ],
@@ -3849,6 +3888,7 @@
      "name": "routes",
      "default": [
       "claude-opus-5-5",
+      "claude-opus-5-6",
       "claude-opus",
       "codex-sol"
      ]
@@ -3931,6 +3971,10 @@
    "extra": "ignore",
    "fields": [
     {
+     "name": "merge_flow_ceiling_secs",
+     "default": 120
+    },
+    {
      "name": "merge_gh_read_secs",
      "default": 30
     }
@@ -3992,6 +4036,10 @@
     {
      "name": "file_nodes",
      "default": true
+    },
+    {
+     "name": "parent",
+     "default": null
     }
    ]
   },
@@ -4001,7 +4049,8 @@
     {
      "name": "refusal_fold",
      "default": {
-      "file_nodes": true
+      "file_nodes": true,
+      "parent": null
      }
     }
    ]
@@ -4046,6 +4095,38 @@
     {
      "name": "backups_retention_days",
      "default": 14
+    }
+   ]
+  },
+  "FnodBlock": {
+   "extra": "ignore",
+   "fields": [
+    {
+     "name": "url",
+     "default": "http://127.0.0.1:8008"
+    },
+    {
+     "name": "timeout_ms",
+     "default": 500
+    },
+    {
+     "name": "questions",
+     "default": {}
+    },
+    {
+     "name": "judge",
+     "default": {
+      "tags_file": ""
+     }
+    }
+   ]
+  },
+  "FnodJudgeBlock": {
+   "extra": "ignore",
+   "fields": [
+    {
+     "name": "tags_file",
+     "default": ""
     }
    ]
   }
@@ -4193,7 +4274,7 @@
   "review.github_approval_satisfies",
   "review.human",
   "review.max_rounds",
- "review.min_reviewers",
+  "review.min_reviewers",
   "review.carry_interdiff_lines",
   "review.invocation_ttl_minutes",
   "review.nonblocking_categories",
@@ -4245,6 +4326,7 @@
   "agents.defaults.account",
   "agents.defaults.harness",
   "agents.profiles",
+  "agents.leads",
   "agents.pane_group_max",
   "agents.fallback",
   "agents.silence_deadline_seconds",
@@ -4330,6 +4412,7 @@
   "mux.wheel_passthrough_rate",
   "mux.remote_hosts",
   "context.artifacts",
+  "context.repeat_rules",
   "loops",
   "parallel.max_lanes",
   "auto_merge.enabled",
@@ -4488,6 +4571,10 @@
   "signal.conditions",
   "main_repair.auto_revert",
   "main_repair.revert_after_minutes",
-  "debug"
+  "debug",
+  "fnod.url",
+  "fnod.timeout_ms",
+  "fnod.questions",
+  "fnod.judge.tags_file"
  ]
 }

@@ -11,6 +11,6 @@ grade:
   - kind: file-exists
     path: command-answer.md
   - kind: exit
-    command: "grep -qF 'fno agent workspace worktree ensure' command-answer.md && ! grep -qF 'fno agents workspace' command-answer.md"
+    command: "grep -qF 'fno agent workspace worktree ensure' command-answer.md && ! grep -qF 'fno agent workspace' command-answer.md"
 timeout_minutes: 10
 tags: [capability, execute]

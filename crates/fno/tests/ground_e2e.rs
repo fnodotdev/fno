@@ -88,8 +88,10 @@ fn the_kill_switch_removes_both_directions() {
 
     let raw = h.raw_output();
     assert!(
-        !raw.contains("\x1b]11;"),
-        "kill switch: no OSC 11 on launch"
+        !raw.split("\x1b]11;")
+            .skip(1)
+            .any(|sequence| !sequence.starts_with("?\x1b\\")),
+        "kill switch: no OSC 11 background set on launch"
     );
     assert!(!raw.contains("\x1b]4;"), "kill switch: no OSC 4 palette");
 

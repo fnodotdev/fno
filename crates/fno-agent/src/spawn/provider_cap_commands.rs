@@ -284,6 +284,8 @@ pub fn maybe_tick(arm: &Arm, home: crate::paths::AgentsHome) {
     }
     let flag = Arc::clone(&arm.in_flight);
     std::thread::spawn(move || {
+        let _gate =
+            crate::runtime::arm_pass::Gate::new(flag.clone(), "provider_cap_commands", interval);
         let cfg = provider_cap_config(&config_cwd);
         let now = now_epoch_secs();
         let (skip, detail) = match snapshot(&home, &config_cwd, now, &cfg) {
@@ -328,7 +330,6 @@ pub fn maybe_tick(arm: &Arm, home: crate::paths::AgentsHome) {
             Some(&detail),
             PROVIDER_CAP_INTERVAL_S,
         );
-        flag.store(false, Ordering::SeqCst);
     });
 }
 
@@ -475,7 +476,7 @@ fn real_deps() -> crate::provider_cap::LeaveDeps {
             let name = format!("pc-cap-{short}");
             let mut cmd = Command::new(&fno);
             cmd.current_dir(std::path::Path::new(&cwd));
-            cmd.args(["agents", "spawn", "--name", &name]);
+            cmd.args(["agent", "spawn", "--name", &name]);
             cmd.args(flags.iter().map(|s| s.as_str()));
             cmd.arg(&prompt);
             let out = cmd
@@ -503,7 +504,7 @@ fn real_deps() -> crate::provider_cap::LeaveDeps {
                 .clone()
                 .unwrap_or_else(|| member.name.clone());
             if run_fno(
-                &["agents", "stop", &who],
+                &["agent", "session", "stop", &who],
                 None,
                 std::time::Duration::from_secs(60),
             ) {
@@ -520,7 +521,14 @@ fn real_deps() -> crate::provider_cap::LeaveDeps {
                 .map(String::from)
                 .unwrap_or_else(|| member.name.clone());
             if run_fno(
-                &["agents", "resume", &who],
+                &[
+                    "agent",
+                    "session",
+                    "resume",
+                    &who,
+                    "--from-name",
+                    "fno/provider-cap",
+                ],
                 None,
                 std::time::Duration::from_secs(180),
             ) {
@@ -531,7 +539,7 @@ fn real_deps() -> crate::provider_cap::LeaveDeps {
         }),
         announce: Box::new(|body| {
             if run_fno(
-                &["agents", "mail", "team", "--scope", "all", body],
+                &["mail", "admin", "team", "--scope", "all", body],
                 None,
                 std::time::Duration::from_secs(60),
             ) {
@@ -601,7 +609,6 @@ fn alert_leads(lane: &crate::provider_cap::CapLane, body: &str) -> bool {
     for scope in &scopes {
         sent |= run_fno(
             &[
-                "agents",
                 "mail",
                 "send",
                 "--from-name",

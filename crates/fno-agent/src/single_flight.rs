@@ -1,6 +1,6 @@
 //! One in flight per identical `fno` invocation.
 //!
-//! Measured on the operator's machine: seven concurrent `fno agent truth` children
+//! Measured on the operator's machine: seven concurrent `fno agent fleet truth` children
 //! from five different parents inside fifteen seconds, several carrying the same
 //! handle list. Each one pays a 1-to-2.4 second Python cold start, so a slow
 //! roster read makes the next scheduled read overlap it, which makes the read
@@ -35,7 +35,7 @@
 //! rewrite the evidence did not support. One of them has since been measured,
 //! so it is named rather than left to be rediscovered.
 //!
-//! `loopcheck::current_law_status` shells `fno backlog decisions <subject>
+//! `loopcheck::current_law_status` shells `fno inbox decisions <subject>
 //! --lane law --state live --json`. Measured 2026-09-05 at load 137: FOUR
 //! concurrent children with byte-identical argv from one parent. Its standing
 //! subject is a constant, so every loopcheck on the machine spawns the same

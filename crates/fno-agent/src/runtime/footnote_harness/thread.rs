@@ -1,5 +1,6 @@
 //! `-H footnote --substrate thread`: one fnh session held open over ACP by
-//! an fno-owned host (`fno-agent-worker --footnote-host`). The host is a
+//! an fno-owned host (the worker lane: `fno agent internal runtime worker
+//! --footnote-host`). The host is a
 //! client of `footnote serve`: it attaches to the live daemon
 //! `~/.footnote/serve.json` names and opens the session there with its spec,
 //! so the session outlives the host and any client can attach. With no live
@@ -13,7 +14,7 @@
 //! - `{"op":"answer","option":"allow_once"|"reject_once"}` answers the
 //!   pending `session/request_permission`.
 //!
-//! SIGINT (what `fno agent stop` sends the row's pid group) rejects a
+//! SIGINT (what `fno agent session stop` sends the row's pid group) rejects a
 //! pending ask, sends `session/cancel`, and closes the connection: on serve
 //! that detaches and the daemon lives on; a private child sees its stdin
 //! close and ends the session. The socket
@@ -275,7 +276,7 @@ fn serve_until_stop(listener: UnixListener, host: &Host, sid: &str) {
     });
 }
 
-/// `fno-agent-worker --footnote-host <spec> <socket> <name>`: open the
+/// `fno agent internal runtime worker --footnote-host <spec> <socket> <name>`: open the
 /// session, serve the socket until SIGINT or fnh exits, mark the row.
 pub fn run_host(spec_path: &Path, socket: &Path, name: &str) -> i32 {
     let spec: LaunchSpec = match std::fs::read_to_string(spec_path)
@@ -581,7 +582,8 @@ pub fn dispatch_thread(
     }
     match load_registry(&home.registry_json()) {
         Ok(reg) if reg.find(name).is_some() => {
-            let msg = format!("agent {name} already exists; use 'fno agent rm {name}' first\n");
+            let msg =
+                format!("agent {name} already exists; use 'fno agent session rm {name}' first\n");
             return outcome(2, String::new(), msg);
         }
         Err(e) => return outcome(12, String::new(), format!("registry read failed: {e}\n")),
@@ -620,7 +622,18 @@ pub fn dispatch_thread(
         Ok(f) => f,
         Err(e) => return outcome(12, String::new(), format!("{}: {e}\n", log.display())),
     };
-    let mut cmd = Command::new(crate::daemon::resolve_worker_bin());
+    let worker_launch = match crate::lane::runtime_lane(crate::lane::Lane::Worker) {
+        Some(lane) => lane,
+        None => {
+            return outcome(
+                13,
+                String::new(),
+                "no fno image found; install the runtime first\n".into(),
+            );
+        }
+    };
+    let mut cmd = Command::new(&worker_launch.image);
+    cmd.args(worker_launch.lane_argv);
     cmd.arg("--footnote-host")
         .args([&spec_path, &socket])
         .arg(name)
@@ -822,7 +835,7 @@ struct AskOk {
     ok: bool,
 }
 
-/// `fno agent ask <name> [<message>] [--answer allow_once|deny]` on a live
+/// `fno mail ask <name> [<message>] [--answer allow_once|deny]` on a live
 /// footnote thread row: the message queues as a prompt, the answer resolves
 /// the pending permission ask, and a person answers it. None when the row
 /// has no reachable host, so the caller falls back to a headless resume.

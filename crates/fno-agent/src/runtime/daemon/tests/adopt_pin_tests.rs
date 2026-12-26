@@ -52,7 +52,7 @@ async fn routed_row_adopt_refuses_before_any_claim() {
         crate::protocol::ResponsePayload::Err(e) => {
             assert_eq!(e.code, ErrorCode::InvalidParams);
             assert!(
-                e.message.contains("fno agent resume") && e.message.contains("first"),
+                e.message.contains("fno agent session resume") && e.message.contains("first"),
                 "adopt refusal must name the door and the row; got: {}",
                 e.message
             );

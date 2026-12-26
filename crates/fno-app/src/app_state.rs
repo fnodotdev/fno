@@ -63,6 +63,10 @@ pub struct SavedBounds {
 /// One quit's worth of UI state.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AppState {
+    #[serde(default)]
+    pub remote_host: Option<String>,
+    #[serde(default)]
+    pub remote_session: Option<String>,
     pub version: u32,
     pub view: MainView,
     pub bounds: SavedBounds,
@@ -75,13 +79,13 @@ pub struct AppState {
     /// The Workspaces section's grouping; the default opens nested.
     #[serde(default)]
     pub group_by: GroupBy,
+    /// The session panel: open, its card order and folded cards. A file
+    /// from before the panel opens it with the default cards.
+    #[serde(default)]
+    pub right: crate::right_pane::Saved,
     /// Pane widths the user dragged; None reads as the built-in default.
     #[serde(default)]
     pub left_w: Option<f32>,
-    #[serde(default)]
-    pub board_next_w: Option<f32>,
-    #[serde(default)]
-    pub board_feed_w: Option<f32>,
 }
 
 /// The ways a save can fail. Best-effort callers drop the error.
@@ -142,6 +146,8 @@ mod tests {
 
     fn sample() -> AppState {
         AppState {
+            remote_host: Some("saved-host".into()),
+            remote_session: Some("work-session".into()),
             version: STATE_VERSION,
             view: MainView::Orchestration,
             bounds: SavedBounds {
@@ -158,9 +164,12 @@ mod tests {
             }),
             folds: HashSet::new(),
             group_by: GroupBy::default(),
+            // A folded panel, so the round trip proves the fold survives.
+            right: crate::right_pane::Saved {
+                open: false,
+                ..crate::right_pane::Saved::default()
+            },
             left_w: Some(480.0),
-            board_next_w: Some(360.0),
-            board_feed_w: Some(500.0),
         }
     }
 
@@ -194,20 +203,21 @@ mod tests {
     fn a_v1_file_without_folds_still_loads_and_opens_every_workspace() {
         // A state file written before the fold set existed carries no
         // folds field; serde's default fills an empty set, so every
-        // workspace opens, and the agents_open field it does carry is
-        // ignored.
+        // workspace opens, and the agents_open and board_next_w fields it
+        // does carry are ignored.
         let path = tmp_path("pre-folds");
         let _ = std::fs::remove_file(&path);
         let text = format!(
-            r#"{{"version":{},"view":"Chat","bounds":{{"mode":"windowed","x":0.0,"y":0.0,"w":800.0,"h":600.0}},"pinned":null,"agents_open":true}}"#,
+            r#"{{"version":{},"view":"Chat","bounds":{{"mode":"windowed","x":0.0,"y":0.0,"w":800.0,"h":600.0}},"pinned":null,"agents_open":true,"board_next_w":360.0}}"#,
             STATE_VERSION
         );
         std::fs::write(&path, text).unwrap();
-        let state = load(&path);
-        assert_eq!(state.as_ref().map(|s| &s.folds), Some(&HashSet::new()));
-        assert_eq!(state.as_ref().and_then(|s| s.left_w), None);
-        assert_eq!(state.as_ref().and_then(|s| s.board_next_w), None);
-        assert_eq!(state.as_ref().and_then(|s| s.board_feed_w), None);
+        let state = load(&path).expect("a pre-folds file loads");
+        assert_eq!(state.folds, HashSet::new());
+        assert_eq!(state.left_w, None);
+        // Nor does it carry the session panel: it opens with the default cards.
+        assert_eq!(state.right, crate::right_pane::Saved::default());
+        assert!(state.right.open);
         let _ = std::fs::remove_file(&path);
     }
 

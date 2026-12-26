@@ -1617,6 +1617,7 @@ impl Candidates<'_> {
             let n = ents[i].as_object_mut().expect("graph rows are objects");
             n.insert("completed_at".into(), Value::Null);
             n.insert("deferred_at".into(), json!(now_iso));
+            n.shift_remove("deferred_by");
             n.insert("deferred_reason".into(), json!(reason));
             // Sentinel vocabulary, not an expired drift: no kind.
             n.shift_remove("deferred_kind");
@@ -1642,6 +1643,7 @@ impl Candidates<'_> {
             let n = ents[i].as_object_mut().expect("graph rows are objects");
             n.insert("completed_at".into(), Value::Null);
             n.insert("deferred_at".into(), json!(now_iso));
+            n.shift_remove("deferred_by");
             n.insert("deferred_reason".into(), json!(STALE_QUARANTINE_REASON));
             n.insert("deferred_kind".into(), json!("expired"));
             a.stale_ready.push(json!({

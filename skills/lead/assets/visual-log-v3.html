@@ -22,6 +22,9 @@ nav.toc a { font:600 13px var(--mono); color:var(--fg); text-decoration:none; bo
 article.pr { display:grid; gap:16px; padding-top:24px; border-top:1px solid var(--line); scroll-margin-top:12px; }
 .meta { display:flex; flex-wrap:wrap; gap:8px; font:13px var(--mono); color:var(--muted); }
 p.note { margin:0; max-width:70ch; }
+.lists { max-width:70ch; display:grid; gap:6px; }
+.lists h3 { margin:0; font:600 12px var(--mono); letter-spacing:.04em; text-transform:uppercase; color:var(--muted); }
+.lists ol, .lists ul { margin:0; padding-left:20px; display:grid; gap:4px; font-size:14px; }
 .views { display:grid; gap:14px; }
 figure { margin:0; display:grid; gap:4px; }
 .frame { background:var(--term); border:1px solid var(--line); border-radius:10px; padding:6px; }
@@ -55,7 +58,7 @@ figcaption { font:600 12px var(--mono); color:var(--muted); }
 <main id="log"></main>
 </div>
 <script>
-/* Entries, newest first. pr, repo (owner/name), node, head (full sha), title, note, views: [{title, src, alt} or {title, pair: [[label, src], [label, src]]}]. */
+/* Entries, newest first. pr, repo (owner/name), node, head (full sha), title, note, judge: [strings], unchecked: [strings], views: [{title, src, alt} or {title, pair: [[label, src], [label, src]]}]. judge = what to judge, unchecked = what was not checked or shown. */
 const LOG = [
 ];
 /* LOG-END */
@@ -74,6 +77,8 @@ LOG.forEach(e => {
   a.append($("h2", {}, "PR " + e.pr + " · " + e.node + " · " + e.title));
   a.append($("div", { class: "meta" }, (e.repo || "") + " · head " + String(e.head).slice(0, 10) + (e.date ? " · " + e.date : "")));
   if (e.note) a.append($("p", { class: "note" }, e.note));
+  if (e.judge && e.judge.length) { const j = $("div", { class: "lists judge" }); j.append($("h3", {}, "What to judge")); const ol = $("ol"); e.judge.forEach(x => ol.append($("li", {}, x))); j.append(ol); a.append(j); }
+  if (e.unchecked && e.unchecked.length) { const u = $("div", { class: "lists unchecked" }); u.append($("h3", {}, "What was not checked")); const ul = $("ul"); e.unchecked.forEach(x => ul.append($("li", {}, x))); u.append(ul); a.append(u); }
   const tap = $("div", { class: "tap" });
   const row = $("div", { class: "row" });
   const ap = $("button", { type: "button", "data-v": "approve" }, "Approve");

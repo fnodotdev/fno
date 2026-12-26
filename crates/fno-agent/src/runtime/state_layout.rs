@@ -1405,10 +1405,7 @@ pub fn run_at_daemon_start(home: &crate::paths::AgentsHome) {
     let root = crate::reclaim::reclaim_state_root(home);
     let receipt = migrate(&root, true);
     if receipt.refused_count() > 0 {
-        eprintln!(
-            "fno-agent-daemon: state-root migration: {}",
-            receipt.summary()
-        );
+        eprintln!("daemon: state-root migration: {}", receipt.summary());
     }
 }
 

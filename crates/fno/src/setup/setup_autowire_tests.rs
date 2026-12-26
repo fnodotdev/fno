@@ -106,6 +106,45 @@ fn auto_wire_pure_contracts_hold() {
         claude_wire(&home, "0.0.19", &run),
         Outcome::Installed("skills-dir; no `claude plugin update`".into())
     );
+    // A transient marketplace-add failure recovers on its one retry: the
+    // preferred path still installs clean, with no failure to report.
+    let retries = std::cell::RefCell::new(0usize);
+    let recovers = |argv: &[&str]| {
+        if argv.contains(&"marketplace") {
+            *retries.borrow_mut() += 1;
+            if *retries.borrow() == 1 {
+                Err("marketplace: boom".into())
+            } else {
+                Ok(String::new())
+            }
+        } else {
+            Ok(String::new())
+        }
+    };
+    assert_eq!(
+        claude_wire(&home, "0.0.19", &recovers),
+        Outcome::Installed(String::new())
+    );
+    assert_eq!(*retries.borrow(), 2);
+    // A step that still fails after its retry falls back to skills-dir, and
+    // the note names the failed step, its error, and the finishing command -
+    // never a silent "Installed" that hides the degraded path.
+    let stuck_install = |argv: &[&str]| {
+        if argv.contains(&"clone") {
+            Ok(String::new())
+        } else if argv.contains(&"install") {
+            Err("`claude plugin install fno@fno` exited 1: network unreachable".into())
+        } else {
+            Ok(String::new())
+        }
+    };
+    assert!(matches!(
+        claude_wire(&home, "0.0.19", &stuck_install),
+        Outcome::Installed(note)
+            if note.contains("network unreachable")
+                && note.contains("finish it yourself")
+                && note.contains("claude plugin install fno@fno")
+    ));
     // A listed fno@fno at another version is stale: the leg refreshes the
     // catalog, updates, and re-reads. A matching version changes nothing,
     // and an update that leaves the old version fails naming the fix.
@@ -296,5 +335,60 @@ fn auto_wire_pure_contracts_hold() {
     assert_eq!(
         PI_EXTENSION_EMBEDDED,
         include_str!("../../../../cli/src/fno/setup/assets/pi/footnote.ts")
+    );
+
+    // A codex run that outlives its cap names the command that finishes it.
+    let wedged = |_: &[&str]| Err("timed out after 600s: /a/fno-agent plugin-install".to_string());
+    assert_eq!(
+        codex_wire(std::path::Path::new("fno-agent"), &wedged),
+        Outcome::Failed(
+            "timed out after 600s; finish it with `fno config plugin install codex --release`"
+                .into()
+        )
+    );
+
+    // The pi install carries the Claude leg's tree as the plugin-root hint,
+    // and takes none when there is no tree.
+    let pi_seen = std::cell::RefCell::new(Vec::<String>::new());
+    let pi_record = |argv: &[&str]| {
+        pi_seen.borrow_mut().push(argv.join(" "));
+        Err("recorded".to_string())
+    };
+    let agents = std::path::Path::new("fno-agent");
+    pi_wire(
+        "pi",
+        agents,
+        Some("/e.ts"),
+        Some(std::path::Path::new("/t")),
+        &pi_record,
+    );
+    pi_wire("omp", agents, Some("/e.ts"), None, &pi_record);
+
+    // An installed extension with unresolved skills installs again only when a
+    // tree can resolve them.
+    let no_skills = |argv: &[&str]| {
+        if argv.contains(&"--status") {
+            Ok(r#"{"installed":true,"skills":"unresolved: none"}"#.to_string())
+        } else {
+            Err("reinstalled".to_string())
+        }
+    };
+    let tree = Some(std::path::Path::new("/t"));
+    assert!(matches!(
+        pi_wire("pi", agents, Some("/e.ts"), tree, &no_skills),
+        Outcome::Failed(_)
+    ));
+    assert_eq!(
+        pi_wire("pi", agents, Some("/e.ts"), None, &no_skills),
+        Outcome::Already("skills: unresolved: none".into())
+    );
+    let pi_seen = pi_seen.into_inner();
+    assert_eq!(
+        pi_seen.get(1).map(String::as_str),
+        Some("env CLAUDE_PLUGIN_ROOT=/t fno-agent plugin-install pi --extension-src /e.ts --json")
+    );
+    assert_eq!(
+        pi_seen.get(3).map(String::as_str),
+        Some("fno-agent plugin-install omp --extension-src /e.ts --json")
     );
 }

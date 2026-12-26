@@ -118,7 +118,7 @@ pub fn live_argv_contains(needle: &str) -> bool {
 /// True when a live claude process holds `session_id`: its argv names the
 /// session as the value of `--resume`, `-r` or `--session-id`. Narrower than
 /// [`live_argv_contains`], which also matches an fno command that only
-/// mentions the id (`fno agent resume <id>`) and holds nothing.
+/// mentions the id (`fno agent session resume <id>`) and holds nothing.
 pub fn live_claude_holds_session(session_id: &str) -> bool {
     !session_id.is_empty() && any_live_argv(|argv| claude_argv_holds(argv, session_id))
 }
@@ -334,9 +334,11 @@ fn row(
     })
 }
 
-/// Keeper rows off the process table: argv[0] basename `fno-agent-worker`,
-/// lane from the argv flag, socket and session from argv. Keepers sharing
-/// one socket are listed as duplicates (change 2 retires them).
+/// Keeper rows off the process table: argv names the worker lane (the nested
+/// `fno agent internal runtime worker` spelling, or the legacy standalone
+/// basename for one release - `lane::is_lane_process`), lane from the argv
+/// flag, socket and session from argv. Keepers sharing one socket are listed
+/// as duplicates (change 2 retires them).
 fn keeper_rows() -> Vec<Value> {
     let (table, _) = process_table();
     keeper_rows_from(&table)
@@ -348,15 +350,12 @@ fn keeper_rows_from(table: &[ProcRow]) -> Vec<Value> {
     for proc_row in table {
         let pid = proc_row.pid;
         let argv: Vec<&str> = proc_row.command.split_whitespace().collect();
+        if !crate::lane::is_lane_process(crate::lane::Lane::Worker, &argv) {
+            continue;
+        }
         let Some(argv0) = argv.first() else {
             continue;
         };
-        if Path::new(argv0)
-            .file_name()
-            .is_none_or(|n| n != "fno-agent-worker")
-        {
-            continue;
-        }
         let flag = argv
             .iter()
             .find(|a| ["--pane", "--keeper", "--store-keeper"].contains(a));
@@ -690,7 +689,7 @@ pub async fn run_command(args: &[String]) -> i32 {
     if let Some(code) = crate::census_reads::dispatch(args) {
         return code;
     }
-    // `fno agent orphans`: the sweep rides the census action as an argument
+    // `fno agent fleet orphans`: the sweep rides the census action as an argument
     // (law d-fe66560a allows no new client action); the sweep body lives in
     // orphans.rs.
     if args.iter().any(|arg| arg == "--orphans") {
@@ -736,7 +735,7 @@ pub async fn run_command(args: &[String]) -> i32 {
             .map(PathBuf::from);
         return crate::disk_writes::disk_writes_command(json_flag, secs, vault.as_deref());
     }
-    // `fno agent top`: the worker table, the census of live runs.
+    // `fno agent fleet top`: the worker table, the census of live runs.
     if args.first().map(String::as_str) == Some("--workers") {
         return crate::agents_top::run(&args[1..]);
     }

@@ -290,14 +290,13 @@ pub(crate) fn load_cohorts_yaml(path: &str) -> Result<Value, String> {
 /// its own pin, so a commit that only redeclares the split would otherwise
 /// void every later pin forever.
 fn bank_unchanged(dir: &str, rev: &str) -> bool {
-    let verify = std::process::Command::new("git")
+    let verify = fno_proto::git::git_in(dir)
         .args([
             "rev-parse",
             "--verify",
             "--quiet",
             &format!("{rev}^{{commit}}"),
         ])
-        .current_dir(dir)
         .output_bounded(LOCAL_SECS);
     match verify {
         Ok(o) if o.status.success() => {}
@@ -315,7 +314,7 @@ pub(crate) fn bank_same(dir: &str, a: &str, b: &str) -> bool {
     if a == b {
         return true;
     }
-    let diff = std::process::Command::new("git")
+    let diff = fno_proto::git::git_in(dir)
         .args([
             "diff",
             "--quiet",
@@ -327,7 +326,6 @@ pub(crate) fn bank_same(dir: &str, a: &str, b: &str) -> bool {
             ":(exclude)evals/bank/cohorts.yaml",
             ":(exclude)evals/bank/failure-types.yaml",
         ])
-        .current_dir(dir)
         .output_bounded(LOCAL_SECS);
     matches!(diff, Ok(o) if o.status.success())
 }

@@ -16,7 +16,7 @@ burns after its last sample is missed, so the child figure is a lower bound.
 Classes come from the tree, not from a binary allowlist over the whole tree.
 Every descendant inherits the class of its nearest ancestor that is a direct
 child of the daemon. A direct child whose executable is the per-session
-worker binary (fno-agent-worker) roots a fleet-work subtree; every other
+worker lane (fno agent internal runtime worker) roots a fleet-work subtree; every other
 direct child roots a maintenance subtree. The maintenance table carries each
 command's leading arguments, so an over-budget reading names its largest
 child without a second investigation pass.
@@ -29,8 +29,17 @@ import time
 from collections import defaultdict
 
 
-WORKER_EXE = "fno-agent-worker"
-DAEMON_EXE = "fno-agent-daemon"
+WORKER_LANE = ("agent", "internal", "runtime", "worker")
+DAEMON_LANE = ("agent", "internal", "runtime", "daemon")
+
+
+def on_lane(command, lane):
+    # argv0's basename is the fno image and the routing prefix names the
+    # lane; a bare executable-name match died with the retired bins.
+    parts = command.split()
+    return (len(parts) > len(lane)
+            and parts[0].rsplit("/", 1)[-1] == "fno"
+            and tuple(parts[1:1 + len(lane)]) == lane)
 
 
 def cpu_seconds(s):
@@ -47,12 +56,10 @@ def cpu_seconds(s):
 
 
 def is_work(command):
-    # A direct child of the daemon is fleet work only when its executable is
-    # the per-session worker binary, by exact name; command= never truncates.
-    parts = command.split()
-    if not parts:
-        return False
-    return parts[0].rsplit("/", 1)[-1] == WORKER_EXE
+    # A direct child of the daemon is fleet work only when it runs the
+    # per-session worker lane, by image basename plus lane prefix;
+    # command= never truncates.
+    return on_lane(command, WORKER_LANE)
 
 
 def adopt(rows, members, classes, root):
@@ -76,19 +83,18 @@ def adopt(rows, members, classes, root):
 def pick_daemon(rows):
     """The one resident daemon pid among the rows, or a refusal naming the count.
 
-    The daemon binary ignores unknown argv, so any process whose executable is
-    fno-agent-daemon may be the resident. The match keys on the executable,
+    The daemon lane refuses unknown argv, so any process running it may be
+    the resident. The match keys on argv0's basename plus the lane prefix,
     not the full argv, so a wrapper that merely names the daemon in its
     command text is never a candidate. A transient `version` probe can still
     double the count and refuse; retry once it exits.
     """
     out = []
     for pid, (_, _, command) in rows.items():
-        parts = command.split()
-        if parts and parts[0].rsplit("/", 1)[-1] == DAEMON_EXE:
+        if on_lane(command, DAEMON_LANE):
             out.append(pid)
     if len(out) != 1:
-        sys.exit(f"expected one resident {DAEMON_EXE}, found {len(out)}: {out}; "
+        sys.exit(f"expected one resident daemon-lane process, found {len(out)}: {out}; "
                  "pass the pid")
     return out[0]
 

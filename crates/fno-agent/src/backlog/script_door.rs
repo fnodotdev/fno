@@ -170,6 +170,7 @@ fn run_execute_open(rest: &[String]) -> i32 {
         None,
         None,
         None,
+        None,
     ) {
         Ok(row) => row,
         Err(e) => {

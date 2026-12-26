@@ -5,10 +5,21 @@
 //! interactive PTY pane (which stays refused - no stateful client-side resume)
 //! plus a headless
 //! one-shot `opencode run --dangerously-skip-permissions "<prompt>"` (this module's `dispatch_opencode_once`,
-//! substrate `headless`). The one-shot is STATELESS like agy: plain-text stdout,
-//! no session id minted here, no registry row, no `--continue` resume from this
-//! path. It reuses the shared `subprocess_ask` primitives (stdin `/dev/null`,
-//! watchdog, process-group SIGINT) rather than duplicating agy's error taxonomy.
+//! substrate `headless`). A prose message is STATELESS like agy: plain-text
+//! stdout, no session id minted here, no `--continue` resume from this path.
+//! It reuses the shared `subprocess_ask` primitives (stdin `/dev/null`,
+//! watchdog, process-group SIGINT) rather than duplicating agy's error
+//! taxonomy. `opencode run` has no way to expand a `/fno:<command>` seed on
+//! 2.x (confirmed live: neither a bare positional nor the `/prompt` HTTP
+//! route expands one, and 2.x dropped `--command` outright - 1.x's own
+//! `--command` flag still works, per `opencode_run_tail`'s unchanged
+//! slash branch). `dispatch_opencode_once` expands a `/fno:` seed
+//! client-side instead, on every contract: it builds the same prose
+//! `opencode_install::command_seed_prose` writes into the installed command
+//! file, substituting the real arguments for `$ARGUMENTS`, and sends that
+//! prose on the unchanged stateless `opencode run` path. A non-namespaced
+//! slash command (not `/fno:`-prefixed) is left exactly as typed, same as
+//! before this file's `/fno:` handling existed.
 //!
 //! `ask` (resume-by-name) routes serve rows through the shared turn driver,
 //! and `ask --answer allow_once|deny` replies to the row's pending permission ask;
@@ -35,6 +46,7 @@ const ASK_REFUSAL: &str = "fno-agent: opencode has no stateful 'ask' resume \
 struct AskParams {
     provider: Option<String>,
     answer: Option<String>,
+    approval: Option<String>,
     message: Option<String>,
     from_name: Option<String>,
     model: Option<String>,
@@ -78,7 +90,12 @@ pub fn maybe_run_opencode_ask(
         entry.harness_kind() == Harness::Opencode && entry.substrate.as_deref() == Some("thread")
     }) {
         if let Some(choice) = params.answer.as_deref() {
-            let outcome = crate::opencode_serve::answer_registered_session(home, name, choice);
+            let outcome = crate::opencode_serve::answer_registered_session(
+                home,
+                name,
+                choice,
+                params.approval.as_deref(),
+            );
             if !outcome.stderr.is_empty() {
                 eprintln!("{}", outcome.stderr.trim_end());
             }
@@ -260,15 +277,38 @@ pub(crate) fn apply_opencode_variant_at(
 
 /// The one opencode prompt envelope: a footnote command seed (`/fno:command
 /// ...`, either sigil) is a command dispatch, not a conversational message, so
-/// it rides WITHOUT the `[from:]` envelope (`opencode run --command`; an
-/// envelope would demote it to prose no-op). A prose message keeps the
-/// orgesy envelope.
+/// it rides WITHOUT the `[from:]` envelope - same convention every other
+/// harness's own `inject_from_name` follows (a command stays bare; only
+/// prose keeps the envelope). `dispatch_opencode_once` runs this check
+/// before it expands a `/fno:` seed into prose, so the envelope decision is
+/// always made on what the caller actually typed.
 pub fn opencode_envelope(effective_message: &str, from_name: &str) -> String {
     let first = effective_message.split_whitespace().next().unwrap_or("");
     if crate::provider::parse_command_token(first).is_some() {
         effective_message.to_string()
     } else {
         format!("[from: {from_name}]\n\n{effective_message}")
+    }
+}
+
+/// Expands a `/fno:<command> ...` seed into the same prose
+/// `opencode_install::command_seed_prose` writes into the installed command
+/// file, since `opencode run` never expands one on 2.x by any shape
+/// (live-probed: neither a bare positional nor the plain `/prompt` route
+/// does, and `run` dropped `--command` outright). Any other message - prose,
+/// or a non-namespaced slash command (opencode's own, or any other) - rides
+/// through unchanged.
+fn expand_command_seed(full_prompt: &str) -> String {
+    let first_word = full_prompt.split_whitespace().next().unwrap_or("");
+    match crate::provider::parse_command_token(first_word) {
+        Some((command_name, true)) => {
+            let tail = full_prompt
+                .strip_prefix(first_word)
+                .unwrap_or("")
+                .trim_start();
+            crate::opencode_install::command_seed_prose(command_name, tail)
+        }
+        _ => full_prompt.to_string(),
     }
 }
 
@@ -281,13 +321,18 @@ pub(crate) const BLANK_SLATE_ENV: [(&str, &str); 2] = [
 ];
 
 /// `opencode run --dangerously-skip-permissions [--model <m>] <tail>` - the
-/// headless one-shot argv (matches `OpencodeProvider::create_argv`). The bypass
-/// flag auto-approves permissions so an unattended worker never wedges on an
-/// approval prompt; confirmed against opencode v1.14.50's `run --help` (the
-/// docs' `--auto` is stale - the shipped binary renamed it). The trailing argv
-/// is built by `opencode_run_tail`: a footnote slash command rides `--command`
-/// (opencode expands the plugin command), a prose prompt stays the message
-/// positional (/ codex P1).
+/// headless one-shot argv for a PROSE message (matches
+/// `OpencodeProvider::create_argv`). The bypass flag auto-approves
+/// permissions so an unattended worker never wedges on an approval prompt;
+/// still a hidden alias for `--auto` on 2.0.20 and 2.5.1. A `/fno:` seed
+/// reaches this builder already expanded into prose by
+/// `dispatch_opencode_once` (opencode never expands one itself on 2.x -
+/// live-probed, neither a bare `run` positional nor the plain `/prompt`
+/// route does, and 2.x `run` dropped `--command` outright). The trailing
+/// argv here is still built by `opencode_run_tail`, unchanged: a
+/// non-namespaced slash message (opencode's own, or any other), never
+/// expanded by this fix, still rides `opencode_run_tail`'s own
+/// `--command`-flag shape, exactly as it did before this node.
 fn build_opencode_argv(prompt: &str, model: Option<&str>, harness_args: &[String]) -> Vec<String> {
     let mut argv = vec![
         "opencode".to_string(),
@@ -342,7 +387,8 @@ pub(crate) fn run_one_shot(
     timeout: Option<Duration>,
     cwd: &Path,
     agent_self: &str,
-    row: Option<&crate::paths::AgentsHome>,
+    home: &crate::paths::AgentsHome,
+    watch_row: bool,
     extra_env: &[(String, String)],
 ) -> Result<String, (i32, String)> {
     use std::os::unix::process::CommandExt;
@@ -361,6 +407,7 @@ pub(crate) fn run_one_shot(
     }
     cmd.envs(extra_env.iter().map(|(k, v)| (k, v)));
     crate::claims::stamp_command_env(&mut cmd, Some(agent_self), harness, None);
+    crate::spawn::git_identity::stamp(&mut cmd);
     // The one-shot identity every consumer keys on.
     cmd.env("FNO_AGENT_SUBSTRATE", "headless");
     // A `[sandbox] provider = "devcontainer"` spawn runs this lane in the sandbox.
@@ -384,16 +431,15 @@ pub(crate) fn run_one_shot(
         Err(e) => return Err((2, format!("OSError invoking {harness}: {e}"))),
     };
     let pid = child.id();
-    // Stamp the row before the wait; `None` = the caller kept no row.
-    if let Some(home) = row {
-        crate::runtime::headless_row::stamp_spawn(
-            home,
-            agent_self,
-            harness,
-            &cwd.to_string_lossy(),
-            pid,
-        );
-    }
+    // Stamp the row before the wait, so the fleet counts the run at once.
+    crate::runtime::headless_row::stamp_spawn(
+        home,
+        agent_self,
+        harness,
+        &cwd.to_string_lossy(),
+        pid,
+        watch_row,
+    );
     // Forward operator Ctrl-C to the child's process group for this call. RAII
     // guard held for the whole function - do NOT discard to `_`.
     let _sigint_guard = crate::subprocess_ask::SigintForwarder::install(pid);
@@ -430,9 +476,7 @@ pub(crate) fn run_one_shot(
     let _ = stderr_handle.join();
     let stderr_text = stderr_buf.lock().map(|s| s.clone()).unwrap_or_default();
     // The child is reaped, so the exit is observed: the row ends here.
-    if let Some(home) = row {
-        crate::runtime::headless_row::stamp_exit(home, agent_self, Some(exit_code));
-    }
+    crate::runtime::headless_row::stamp_exit(home, agent_self, Some(exit_code));
 
     // Operator Ctrl-C wins over every other classification.
     if crate::subprocess_ask::ask_interrupted() {
@@ -460,6 +504,41 @@ pub(crate) fn run_one_shot(
     Ok(stdout_text)
 }
 
+/// Authoritative registry read, fail-closed (the caller's own collision check
+/// is only advisory `unwrap_or_default`); re-checks the name collision under
+/// this read. `Some(outcome)` means the caller should return it immediately.
+fn registry_collision_check(
+    home: &crate::paths::AgentsHome,
+    name: &str,
+    events: &Path,
+) -> Option<AskOutcome> {
+    use crate::claude_ask::emit_event;
+
+    use super::name_collision::{self as spawn_collision, Resolution};
+
+    let registry = match crate::state::load_registry(&home.registry_json()) {
+        Ok(r) => r,
+        Err(e) => {
+            emit_event(
+                events,
+                "agent_ask_failed",
+                &[
+                    ("stage", "registry-read".into()),
+                    ("name", name.into()),
+                    ("provider", "opencode".into()),
+                    ("error", e.to_string().into()),
+                ],
+            );
+            return Some(AskOutcome::err(format!("registry read failed: {}", e), 12));
+        }
+    };
+    match spawn_collision::resolve(home, &registry, name) {
+        Resolution::Refuse(line) => Some(AskOutcome::err(line, 2)),
+        Resolution::Registry(line) => Some(AskOutcome::err(line, 12)),
+        _ => None,
+    }
+}
+
 /// Orchestrate one opencode `spawn --substrate headless`: validate, fail-closed
 /// registry + name-collision check, then run `opencode run` and return the
 /// reply. STATELESS by design - opencode's own `--session`/`--continue` resume is
@@ -478,8 +557,6 @@ pub fn dispatch_opencode_once(
     harness_args: &[String],
 ) -> AskOutcome {
     use crate::claude_ask::{emit_event, validate_spawn_inputs};
-
-    use super::name_collision::{self as spawn_collision, Resolution};
 
     if let Err(msg) = validate_spawn_inputs(name, from_name) {
         return AskOutcome::err(msg, 2);
@@ -506,29 +583,8 @@ pub fn dispatch_opencode_once(
         Err(msg) => return AskOutcome::err(msg.to_string(), 2),
     };
     let events = home.events_jsonl();
-
-    // Authoritative registry read, fail-closed (the caller's collision check is
-    // advisory `unwrap_or_default`); re-check the name collision under this read.
-    let registry = match crate::state::load_registry(&home.registry_json()) {
-        Ok(r) => r,
-        Err(e) => {
-            emit_event(
-                &events,
-                "agent_ask_failed",
-                &[
-                    ("stage", "registry-read".into()),
-                    ("name", name.into()),
-                    ("provider", "opencode".into()),
-                    ("error", e.to_string().into()),
-                ],
-            );
-            return AskOutcome::err(format!("registry read failed: {}", e), 12);
-        }
-    };
-    match spawn_collision::resolve(home, &registry, name) {
-        Resolution::Refuse(line) => return AskOutcome::err(line, 2),
-        Resolution::Registry(line) => return AskOutcome::err(line, 12),
-        _ => {}
+    if let Some(outcome) = registry_collision_check(home, name, &events) {
+        return outcome;
     }
 
     // spawn allows an empty initial message; default to "hello" (Python parity -
@@ -537,7 +593,7 @@ pub fn dispatch_opencode_once(
         if message.is_empty() { "hello" } else { message },
         "opencode",
     );
-    let full_prompt = opencode_envelope(&effective_message, from_name);
+    let full_prompt = expand_command_seed(&opencode_envelope(&effective_message, from_name));
     if let Some(effort) = effort {
         let selected_model = model
             .filter(|model| !model.is_empty())
@@ -552,13 +608,12 @@ pub fn dispatch_opencode_once(
         let _ = std::fs::create_dir_all(parent);
     }
     let eff_timeout = timeout.or(Some(DEFAULT_ONE_SHOT_TIMEOUT));
-    // The row is opt-in (`fno agent spawn --mux`); without it the run keeps
-    // no row and stamps none.
-    let row = (std::env::var(crate::claude_ask::SHOW_ROW_ENV)
+    // The run always keeps a row; `fno agent spawn --mux` only adds its
+    // sideline place.
+    let watch_row = std::env::var(crate::claude_ask::SHOW_ROW_ENV)
         .ok()
         .as_deref()
-        == Some("1"))
-    .then_some(home);
+        == Some("1");
 
     match run_one_shot(
         "opencode",
@@ -567,7 +622,8 @@ pub fn dispatch_opencode_once(
         eff_timeout,
         cwd,
         name,
-        row,
+        home,
+        watch_row,
         &local_env,
     ) {
         Ok(reply) => AskOutcome::ok_reply(reply),

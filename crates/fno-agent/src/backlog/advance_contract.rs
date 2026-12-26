@@ -301,7 +301,7 @@ pub fn queue_pending(id: &str, root: &Path) -> Result<Option<Value>, String> {
     if pending_gate(id) == PendingGate::None {
         return Ok(None);
     }
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = crate::agent_binary::resolve();
     let mut child = std::process::Command::new(exe)
         .args(["backlog", "advance", "--stdin"])
         .stdin(std::process::Stdio::piped())

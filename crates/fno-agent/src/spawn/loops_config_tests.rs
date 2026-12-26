@@ -14,13 +14,15 @@ fn last_tick_reads_the_latest_matching_event_only() {
     let dir = std::env::temp_dir().join(format!("fno-loops-cfg-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("events.jsonl");
-    std::fs::write(
-            &path,
-            "not json\n{\"type\":\"loop_tick\",\"ts\":\"2026-01-01T00:00:00Z\",\"data\":{\"name\":\"a\"}}\n\
-             {\"type\":\"loop_tick\",\"ts\":\"2026-01-02T00:00:00Z\",\"data\":{\"name\":\"a\"}}\n\
-             {\"type\":\"loop_tick\",\"ts\":\"2026-01-03T00:00:00Z\",\"data\":{\"name\":\"b\"}}\n",
-        )
-        .unwrap();
+    for (ts, name) in [
+        ("2026-01-01T00:00:00Z", "a"),
+        ("2026-01-02T00:00:00Z", "a"),
+        ("2026-01-03T00:00:00Z", "b"),
+    ] {
+        let row = json!({"ts": ts, "type": "loop_tick", "source": "test", "data": {"name": name}});
+        crate::event_store::append_envelope(&path, &row.to_string(), None).unwrap();
+    }
+    assert!(!path.exists(), "the store is the only file");
     assert_eq!(
         last_tick(&path, "a").as_deref(),
         Some("2026-01-02T00:00:00Z")

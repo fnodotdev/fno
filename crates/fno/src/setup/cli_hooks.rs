@@ -23,6 +23,8 @@ use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use jsonc_parser::cst::{CstInputValue, CstObject, CstRootNode};
+use jsonc_parser::ParseOptions;
 use serde_json::{json, Map, Value};
 
 /// Footnote's SessionStart entry script, relative to the plugin root.
@@ -39,7 +41,7 @@ const WORKTREE_REMOVE_SCRIPT: &str = "hooks/worktree-remove.sh";
 const PLUGIN_MARKER: &str = "hooks/helpers/init-target-state.sh";
 const GEMINI_HOOK_NAME: &str = "fno-session-start";
 const FOOTNOTE_STATE_WRITES_RULE: &str = "Footnote State Writes: Allow only fno commands whose complete effect stays within ~/.fno state, such as fno inbox decisions set, fno doctor event emit, and local backlog updates. Exclude backlog advance or dispatch, PR operations, Claude Code settings, credentials, OS or GitHub permissions, and sandbox controls. Permit fno agent spawn only to start a local Footnote worker; this does not approve commands later run by that worker or remote hosts.";
-const FOOTNOTE_ROLE_GRANTS_RULE: &str = "Footnote Role Grants: Allow fno agent hq promote, fno agent hq grant, and fno agent role only for Footnote role changes stored under ~/.fno. This does not grant OS, GitHub, or Claude Code permissions, edit credentials or settings, or disable sandbox controls.";
+const FOOTNOTE_ROLE_GRANTS_RULE: &str = "Footnote Role Grants: Allow fno agent hq promote, fno agent hq grant, and fno agent hq promote only for Footnote role changes stored under ~/.fno. This does not grant OS, GitHub, or Claude Code permissions, edit credentials or settings, or disable sandbox controls.";
 
 const FOOTNOTE_REVIEW_ATTESTATION_RULE: &str = "Footnote Review Attestation: Allow bash skills/review/scripts/emit-attestation.sh when this session has itself just run /fno:review or /code-review on the current HEAD and passes the verdict that review reached. The script only appends a head-pinned review_attestation row to ~/.fno state; it merges nothing and approves nothing on GitHub. This does not clear emitting a pass over unresolved findings, emitting with no review run, or any other PR, merge, credential, or settings change.";
 const AUTO_MODE_RULES: [(&str, &str); 3] = [
@@ -117,9 +119,8 @@ pub(crate) fn env_path(key: &str) -> Option<PathBuf> {
 }
 
 fn git_line(dir: &Path, args: &[&str]) -> Option<String> {
-    let out = std::process::Command::new("git")
+    let out = fno_proto::git::git_in(dir)
         .args(args)
-        .current_dir(dir)
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .output_bounded(LOCAL_SECS)
@@ -204,13 +205,21 @@ fn backup(path: &Path) -> std::io::Result<Option<PathBuf>> {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(".fno-bak");
     let bak = path.with_file_name(name);
-    std::fs::copy(path, &bak)?;
+    // The first copy is the user's original; a rerun must not replace it
+    // with a file this installer already edited.
+    if !bak.exists() {
+        std::fs::copy(path, &bak)?;
+    }
     Ok(Some(bak))
 }
 
 /// Temp file plus rename, keeping the old file's mode: a fresh temp file is
 /// 0600, which would tighten a 0644 user config.
 pub(crate) fn atomic_write(path: &Path, text: &str) -> std::io::Result<()> {
+    // A symlinked config is written through to its target: renaming over the
+    // link would replace the link with a regular file.
+    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let path = resolved.as_path();
     let dir = path.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir)?;
     let mode = std::fs::metadata(path).ok().map(|m| m.permissions());
@@ -223,11 +232,121 @@ pub(crate) fn atomic_write(path: &Path, text: &str) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Back up, then write `data` as indented JSON.
+/// The JSON dialect a harness settings file may hold: no comments and no
+/// loose syntax, so a CST edit and a serde parse always agree.
+pub(crate) fn strict_json() -> ParseOptions {
+    ParseOptions {
+        allow_comments: false,
+        allow_loose_object_property_names: false,
+        allow_trailing_commas: false,
+        allow_missing_commas: false,
+        allow_single_quoted_strings: false,
+        allow_hexadecimal_numbers: false,
+        allow_unary_plus_numbers: false,
+    }
+}
+
+fn to_input(v: &Value) -> CstInputValue {
+    match v {
+        Value::Null => CstInputValue::Null,
+        Value::Bool(b) => CstInputValue::Bool(*b),
+        Value::Number(n) => CstInputValue::Number(n.to_string()),
+        Value::String(s) => CstInputValue::String(s.clone()),
+        Value::Array(a) => CstInputValue::Array(a.iter().map(to_input).collect()),
+        Value::Object(o) => {
+            CstInputValue::Object(o.iter().map(|(k, v)| (k.clone(), to_input(v))).collect())
+        }
+    }
+}
+
+/// Make the CST object read as `new`, touching only what differs from `old`:
+/// equal values stay byte for byte, a grown array gets its tail appended, a
+/// nested object recurses, anything else is replaced where it stands.
+fn sync_object(obj: &CstObject, old: &Map<String, Value>, new: &Map<String, Value>) {
+    for key in old.keys().filter(|k| !new.contains_key(*k)) {
+        if let Some(prop) = obj.get(key) {
+            prop.remove();
+        }
+    }
+    for (key, nv) in new {
+        let Some(prop) = obj.get(key) else {
+            obj.append(key, to_input(nv));
+            continue;
+        };
+        match (old.get(key), nv) {
+            (Some(ov), nv) if ov == nv => {}
+            (Some(Value::Object(oo)), Value::Object(no)) => match prop.object_value() {
+                Some(child) => sync_object(&child, oo, no),
+                None => prop.set_value(to_input(nv)),
+            },
+            (Some(Value::Array(oa)), Value::Array(na))
+                if na.len() > oa.len() && na.starts_with(oa) =>
+            {
+                match prop.array_value() {
+                    Some(arr) => {
+                        for item in na.iter().skip(oa.len()) {
+                            arr.append(to_input(item));
+                        }
+                    }
+                    None => prop.set_value(to_input(nv)),
+                }
+            }
+            _ => prop.set_value(to_input(nv)),
+        }
+    }
+}
+
+/// `existing` edited so it reads as `data`, with every untouched byte kept
+/// (indentation, key order, spacing). `None` when the text is not a strict
+/// JSON object or the edit does not re-parse to `data`; the caller then
+/// writes `data` pretty-printed.
+fn sync_json_text(existing: &str, data: &Value) -> Option<String> {
+    let old: Value = serde_json::from_str(existing).ok()?;
+    let (Value::Object(old), Value::Object(new)) = (&old, data) else {
+        return None;
+    };
+    let root = CstRootNode::parse(existing, &strict_json()).ok()?;
+    sync_object(&root.value()?.as_object()?, old, new);
+    let out = root.to_string();
+    (serde_json::from_str::<Value>(&out).ok().as_ref() == Some(data)).then_some(out)
+}
+
+/// The text to write for `data` over whatever `path` holds now. A missing or
+/// blank file gets a fresh pretty-printed document. A file with content the
+/// CST edit cannot reproduce is refused, never reformatted.
+fn render_json(path: &Path, data: &Value) -> std::io::Result<String> {
+    let existing = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e),
+    };
+    if existing.trim().is_empty() {
+        let text = serde_json::to_string_pretty(data).map_err(std::io::Error::other)?;
+        return Ok(text + "\n");
+    }
+    sync_json_text(&existing, data).ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "{} cannot be edited without reformatting it",
+                path.display()
+            ),
+        )
+    })
+}
+
+/// Back up once, then write `data` into the file, keeping its layout. A file
+/// that already parses to `data` is left alone: no backup, no rewrite.
 pub(crate) fn write_json(path: &Path, data: &Value) -> std::io::Result<Option<PathBuf>> {
+    let unchanged = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .is_some_and(|existing| &existing == data);
+    if unchanged {
+        return Ok(None);
+    }
     let bak = backup(path)?;
-    let text = serde_json::to_string_pretty(data).map_err(std::io::Error::other)?;
-    atomic_write(path, &(text + "\n"))?;
+    atomic_write(path, &render_json(path, data)?)?;
     Ok(bak)
 }
 
@@ -1031,8 +1150,7 @@ fn migrate_legacy_codex(path: &Path) -> std::io::Result<(Option<PathBuf>, usize,
     if only_ours {
         std::fs::remove_file(path)?;
     } else {
-        let text = serde_json::to_string_pretty(&migrated).map_err(std::io::Error::other)?;
-        atomic_write(path, &(text + "\n"))?;
+        atomic_write(path, &render_json(path, &migrated)?)?;
     }
     Ok((bak, removed, foreign(&migrated)))
 }

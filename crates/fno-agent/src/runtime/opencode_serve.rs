@@ -21,7 +21,8 @@
 //!   `plan_exit` deny (no person answers them), and `external_directory`
 //!   allow for the worktree and every `FNO_WORKER_ADD_DIRS` root (the
 //!   state-root grant: opencode has no additive dir flag, `--dir` SETS cwd).
-//! - Each 1.x turn runs under `fno-agent-worker --opencode-turn`
+//! - Each 1.x turn runs under the worker lane (`fno agent internal runtime
+//!   worker --opencode-turn`)
 //!   (`opencode_turn.rs`): it sends the turn over HTTP and answers each
 //!   permission ask through the fnod ladder (`thread_permission.rs`) until
 //!   the session goes idle. Structured capture is the serve's own message
@@ -440,7 +441,7 @@ fn ensure_serve_with_provider(
             "the shared opencode serve was booted without the declared server {:?}, and \
              {live} director{} still hold live sessions on it; a restart would end them. \
              Wait for those workers to finish, then spawn again (the serve restarts when it \
-             is idle), or run `fno agents restart`",
+             is idle), or run `fno restart`",
             local.provider,
             if live == 1 { "y" } else { "ies" },
         )));
@@ -473,7 +474,7 @@ fn stop_recorded_serve(home: &AgentsHome, serve: &ServeHandle) -> Result<(), Ser
         }
         if crate::daemon::pid_is_ours(serve.pid, serve.pid_start) {
             return Err(ServeError::Transport(format!(
-                "the opencode serve (pid {}) did not stop within 10s; run `fno agents restart`",
+                "the opencode serve (pid {}) did not stop within 10s; run `fno restart`",
                 serve.pid
             )));
         }
@@ -781,7 +782,7 @@ fn create_session(
         .ok_or(ServeError::Shape("POST /session minted no ses_ id"))
 }
 
-/// The turn driver binary: `fno-agent-worker`, resolved the way the MCP
+/// The turn driver image: the fno image, resolved the way the MCP
 /// lazy-start resolves it.
 fn driver_binary() -> Result<String, LaneError> {
     crate::mcp::client::worker_executable()
@@ -789,7 +790,8 @@ fn driver_binary() -> Result<String, LaneError> {
         .ok_or(LaneError::NoDriver)
 }
 
-/// Start one detached turn driver (`<driver_bin> --opencode-turn <spec>`)
+/// Start one detached turn driver (the worker lane: the fno image at the
+/// nested `agent internal runtime worker --opencode-turn <spec>` argv)
 /// for an existing serve session. Launch and steering both use this path, so
 /// turn sending, ask answering and logging cannot drift between the two.
 #[allow(clippy::too_many_arguments)]
@@ -830,14 +832,15 @@ fn spawn_turn_driver(
         .open(&spec_path)
         .and_then(|mut f| f.write_all(serde_json::to_string(&spec).unwrap_or_default().as_bytes()))
         .map_err(|e| format!("turn spec {}: {e}", spec_path.display()))?;
-    let argv = crate::spawn_gate::qos_wrap(
-        cwd,
-        vec![
-            driver_bin.to_string(),
-            "--opencode-turn".to_string(),
-            spec_path.to_string_lossy().into_owned(),
-        ],
+    let launch = crate::lane::LaneLaunch::for_image(
+        std::path::PathBuf::from(driver_bin),
+        crate::lane::Lane::Worker,
     );
+    let mut turn_argv = vec![launch.image.to_string_lossy().into_owned()];
+    turn_argv.extend(launch.lane_argv.iter().map(|s| s.to_string()));
+    turn_argv.push("--opencode-turn".to_string());
+    turn_argv.push(spec_path.to_string_lossy().into_owned());
+    let argv = crate::spawn_gate::qos_wrap(cwd, turn_argv);
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..]);
     cmd.stdin(Stdio::null());
@@ -854,6 +857,7 @@ fn spawn_turn_driver(
     cmd.current_dir(cwd);
     cmd.env("PWD", cwd);
     crate::claims::stamp_command_env(&mut cmd, name, "opencode", Some(session_id));
+    crate::spawn::git_identity::stamp(&mut cmd);
     unsafe {
         cmd.pre_exec(|| {
             libc::setsid();
@@ -1448,12 +1452,17 @@ pub fn steer_registered_session(
     )
 }
 
-/// `fno agent ask <name> --answer allow_once|deny` on a serve row: reply to
-/// the oldest pending permission ask of the row's session. Exit 2 when no
-/// ask is pending, so the user learns nothing was sent.
-pub fn answer_registered_session(home: &AgentsHome, name: &str, choice: &str) -> AskOutcome {
+/// `fno mail ask <name> --answer allow_once|deny --approval <token>` on a
+/// serve row: reply to the permission ask the token names. Exit 2 when that
+/// ask is not pending, so the user learns nothing was sent.
+pub fn answer_registered_session(
+    home: &AgentsHome,
+    name: &str,
+    choice: &str,
+    approval: Option<&str>,
+) -> AskOutcome {
     let caller = crate::spawn_gate_admission::AnswerCaller::from_env();
-    answer_registered_session_with_caller(home, name, choice, &caller)
+    answer_registered_session_with_caller(home, name, choice, approval, &caller)
 }
 
 /// The crate-private injection seam: tests build the caller directly.
@@ -1461,6 +1470,7 @@ pub(crate) fn answer_registered_session_with_caller(
     home: &AgentsHome,
     name: &str,
     choice: &str,
+    approval: Option<&str>,
     caller: &crate::spawn_gate_admission::AnswerCaller,
 ) -> AskOutcome {
     // The same gate the claude door carries: an agent session never presses
@@ -1491,34 +1501,44 @@ pub(crate) fn answer_registered_session_with_caller(
         &serve.token,
         Path::new(&entry.cwd),
         session_id,
-        choice,
+        &crate::opencode_turn::UserAnswer {
+            choice,
+            approval,
+            caller: &caller.stamp(),
+        },
         &crate::opencode_turn::held_ids(&home.root().join("agents").join("turns"), session_id),
         match serve.contract {
             OpencodeContract::V1 => crate::opencode_permission::Contract::V1,
             OpencodeContract::V2 => crate::opencode_permission::Contract::V2,
         },
     ) {
-        Ok(request_id) => {
+        Ok(answered) => {
             emit_event(
                 &home.events_jsonl(),
                 "agent_prompt_answered",
                 &[
                     ("name", name.into()),
                     ("answer", choice.into()),
+                    ("approval", answered.request_id.clone().into()),
                     ("short_id", entry.short_id.clone().into()),
                     ("caller", caller.stamp().into()),
                 ],
             );
             AskOutcome::ok_reply(
-                serde_json::json!({"ok": true, "answered": request_id, "answer": choice})
-                    .to_string(),
+                serde_json::json!({
+                    "ok": true,
+                    "answered": answered.request_id,
+                    "answer": choice,
+                    "scope": answered.scope(),
+                })
+                .to_string(),
             )
         }
         Err(error) => AskOutcome::err(format!("fno-agent: {name}: {error}"), 2),
     }
 }
 
-/// Handle `fno agent ask` for a serve row. Steering confirms the new stored
+/// Handle `fno mail ask` for a serve row. Steering confirms the new stored
 /// message, then this wrapper waits for a new assistant message and returns its
 /// text so ask callers receive the reply rather than the writer receipt.
 pub fn ask_registered_session(

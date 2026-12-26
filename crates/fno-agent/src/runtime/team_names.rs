@@ -1289,13 +1289,7 @@ pub fn ensure_named_team(
     // rename_team still read it.
     let mut holder_bound = rec.holder_session.clone();
     if let Some(sid) = holder_bound.as_deref() {
-        let registry = crate::state::load_registry(registry_path).map_err(|e| e.to_string())?;
-        let holder_vacated = registry
-            .entries
-            .iter()
-            .find(|e| e.harness_session_id.as_deref() == Some(sid))
-            .map_or(true, crate::state::row_is_terminal);
-        if holder_vacated {
+        if session_vacated(registry_path, sid).map_err(|e| e.to_string())? {
             update(store_path, |store| {
                 if let Some(rec) = store.teams.get_mut(&canon) {
                     if rec.holder_session.as_deref() == Some(sid) {
@@ -1329,6 +1323,17 @@ pub fn ensure_named_team(
         })?;
     }
     Ok(true)
+}
+
+/// Whether the session a name record is bound to is over: its row is terminal,
+/// or no registry row answers for it.
+fn session_vacated(registry_path: &Path, sid: &str) -> Result<bool, crate::state::StateError> {
+    let registry = crate::state::load_registry(registry_path)?;
+    Ok(registry
+        .entries
+        .iter()
+        .find(|e| e.harness_session_id.as_deref() == Some(sid))
+        .map_or(true, crate::state::row_is_terminal))
 }
 
 /// Whether `sid` is the first liveish row over some non-empty canonical
@@ -1858,7 +1863,10 @@ pub fn set_theme(
     scope: &str,
     theme: &str,
 ) -> Result<String, String> {
-    validate_theme(store_path, registry_path, scope, theme, false)?;
+    validate_theme(store_path, registry_path, scope, theme)?;
+    if let Some(gap) = name_gap(store_path, registry_path, scope).map_err(|e| e.to_string())? {
+        return Err(gap);
+    }
     // A person-named holder with no record passes the check above; adopt its
     // label so the record the write below needs exists.
     ensure_named_team(store_path, registry_path, scope)?;
@@ -2136,6 +2144,92 @@ pub fn snapshot(store_path: &Path) -> Result<serde_json::Value, String> {
 const UNNAMED_TEAM_HINT: &str =
     "every live team needs a name, and this holder row has none; check in with --name redraw and the machine draws one (a holder already named a person is adopted as is, never redrawn)";
 
+/// Why a check-in cannot name its lead.
+#[derive(Debug, thiserror::Error)]
+pub enum NamingError {
+    #[error("{0}")]
+    Read(String),
+    #[error(transparent)]
+    Registry(#[from] crate::state::StateError),
+    #[error("{0}")]
+    Gap(String),
+    #[error("{} things stop this check-in; settle them in one run:\n  {}", .0.len(), .0.join("\n  "))]
+    Gaps(Vec<String>),
+}
+
+impl From<String> for NamingError {
+    fn from(error: String) -> Self {
+        Self::Read(error)
+    }
+}
+
+/// What keeps the live team over `scope` from having a name of its own, or
+/// `None`. The team is unnamed when it has no record and its row carries no
+/// person name. A record that a session no longer live left behind is the
+/// team's own ([`ensure_named_team`] takes it over). A scope with no live team
+/// has no gap here: the name action names that.
+fn name_gap(
+    store_path: &Path,
+    registry_path: &Path,
+    scope: &str,
+) -> Result<Option<String>, NamingError> {
+    let canon = crate::territory::canonical_scope(scope);
+    let live = live_index(registry_path)?;
+    let Some(team) = live.get(&canon) else {
+        return Ok(None);
+    };
+    let person = valid_person_name(&team.holder);
+    let store = read(store_path)?;
+    let Some(rec) = store.teams.get(&canon) else {
+        return Ok((!person).then(|| UNNAMED_TEAM_HINT.to_string()));
+    };
+    let foreign = rec
+        .holder_session
+        .as_deref()
+        .filter(|sid| Some(*sid) != team.holder_session.as_deref());
+    let Some(sid) = foreign else {
+        return Ok(None);
+    };
+    if session_vacated(registry_path, sid)? {
+        return Ok(None);
+    }
+    let own = if person { &*team.holder } else { "<Name>" };
+    Ok(Some(format!(
+        "the name record over {canon} belongs to live session {sid}; check in with --name {own} to bind it to this lead"
+    )))
+}
+
+/// Every fact that keeps a check-in from naming its lead, in one refusal: a
+/// lead that reads them one at a time runs the check-in once per fact. It
+/// writes nothing, so the check-in asks it before the long reads.
+pub fn naming_gaps(
+    store_path: &Path,
+    registry_path: &Path,
+    naming: bool,
+    theme: Option<&str>,
+    level: Option<i64>,
+    scope: &str,
+) -> Result<(), NamingError> {
+    let mut gaps: Vec<String> = Vec::new();
+    if !naming {
+        gaps.extend(name_gap(store_path, registry_path, scope)?);
+    }
+    match theme {
+        Some(theme) => gaps.extend(validate_theme(store_path, registry_path, scope, theme).err()),
+        None if matches!(level, Some(0) | Some(2)) && theme_for(store_path, scope).is_none() => {
+            gaps.push(
+                "every lead names its theme once per scope; check in with --theme <theme>".into(),
+            );
+        }
+        None => {}
+    }
+    match gaps.len() {
+        0 => Ok(()),
+        1 => Err(NamingError::Gap(gaps.concat())),
+        _ => Err(NamingError::Gaps(gaps)),
+    }
+}
+
 /// Apply `--name` / `--keep-name-from` / `--theme` before the beat runs. A
 /// refusal (duplicate live name, already-named team, wrong holder, missing
 /// name or theme) names the holder or the missing flag; the caller prints
@@ -2149,33 +2243,17 @@ pub fn apply_team_naming(
     level: Option<i64>,
     scope: &str,
 ) -> Result<(), String> {
-    // The theme validates BEFORE the name action commits: a refused
-    // check-in (a bad theme, an L1 with a theme, a set-once conflict) must
-    // never leave a freshly bound name behind, because a drawn name binds
-    // only when the whole command succeeds.
-    if let Some(theme) = theme {
-        validate_theme(
-            store_path,
-            registry_path,
-            scope,
-            theme,
-            name.is_some() || rescope_from.is_some(),
-        )?;
-    }
-    // The level-0/2 theme-required refusal runs BEFORE the name action: a
-    // refused check-in never leaves a freshly drawn name bound (the node's
-    // incident: `--name redraw` bound the drawn name, then this refusal
-    // fired). Same refusal text, earlier position. A command that carries
-    // --theme owes nothing here: validate_theme gates it above, and
-    // set_theme commits it after the name action.
-    if matches!(level, Some(0) | Some(2))
-        && theme.is_none()
-        && theme_for(&store_path, scope).is_none()
-    {
-        return Err(
-            "every lead names its theme once per scope; check in with --theme <theme>".into(),
-        );
-    }
+    // Every refusal comes BEFORE the name action commits: a refused check-in
+    // must never leave a freshly drawn name bound.
+    naming_gaps(
+        store_path,
+        registry_path,
+        name.is_some() || rescope_from.is_some(),
+        theme,
+        level,
+        scope,
+    )
+    .map_err(|e| e.to_string())?;
     match (name, rescope_from) {
         (Some(_), Some(_)) => Err("use one of --name or --keep-name-from, not both".into()),
         (Some(n), None) => name_team(&store_path, &registry_path, scope, n).map(|_| ()),
@@ -2194,14 +2272,13 @@ pub fn apply_team_naming(
 /// Read-only validation for the check-in's `--theme`, run BEFORE the name
 /// action commits so a refused check-in never leaves a bound name behind.
 /// Same refusals [`set_theme`]'s write path re-checks under the store lock:
-/// shape, the L1 refusal, an unnamed team, and the set-once conflict (the
-/// same theme again is the no-op answer).
+/// shape, the L1 refusal, and the set-once conflict (the same theme again is
+/// the no-op answer).
 fn validate_theme(
     store_path: &Path,
     registry_path: &Path,
     scope: &str,
     theme: &str,
-    naming_too: bool,
 ) -> Result<(), String> {
     let theme = theme.trim();
     if !valid_theme(theme) {
@@ -2215,13 +2292,6 @@ fn validate_theme(
         return Err("Head of <project> takes the project name; no theme".into());
     }
     let store = read(store_path)?;
-    let names = live_names_in(&store, &live);
-    let holder_named = live
-        .get(&canon)
-        .is_some_and(|c| valid_person_name(&c.holder));
-    if !naming_too && !names.contains_key(&canon) && !holder_named {
-        return Err(UNNAMED_TEAM_HINT.into());
-    }
     if let Some(existing) = store.teams.get(&canon).and_then(|rec| rec.theme.as_deref()) {
         if existing != theme {
             return Err(format!(

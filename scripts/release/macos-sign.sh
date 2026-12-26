@@ -45,10 +45,29 @@ identity() {
   printf '%s' "$id"
 }
 
+# Signs with a secure timestamp. Apple's timestamp service drops out for a
+# moment now and then, so that one error is tried again: 4 tries, 2 minutes of
+# waits. Every try asks for the timestamp, and any other error ends the run at
+# once.
+sign_timestamped() {
+  local pause out rc
+  for pause in 20 40 60 0; do
+    rc=0
+    out="$(codesign --force --timestamp --options runtime "$@" 2>&1)" || rc=$?
+    [ -z "$out" ] || printf '%s\n' "$out" >&2
+    [ "$rc" -ne 0 ] || return 0
+    case "$out" in
+      *"The timestamp service is not available."*) ;;
+      *) return "$rc" ;;
+    esac
+    [ "$pause" -eq 0 ] || { echo "macos-sign: trying again in ${pause}s" >&2; sleep "$pause"; }
+  done
+  return "$rc"
+}
+
 sign_file() {
   local id="$1" file="$2"
-  codesign --force --timestamp --options runtime \
-    --sign "$id" --identifier "dev.fno.$(basename "$file")" "$file"
+  sign_timestamped --sign "$id" --identifier "dev.fno.$(basename "$file")" "$file"
   codesign --verify --strict "$file"
 }
 
@@ -64,7 +83,7 @@ cmd_sign() {
       for inner in "$path"/Contents/MacOS/*; do
         [ -f "$inner" ] && sign_file "$id" "$inner"
       done
-      codesign --force --timestamp --options runtime --sign "$id" "$path"
+      sign_timestamped --sign "$id" "$path"
       codesign --verify --deep --strict "$path"
     elif [ -f "$path" ]; then
       sign_file "$id" "$path"

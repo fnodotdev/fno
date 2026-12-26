@@ -103,7 +103,7 @@ fn teach_state_contract() {
     let line = crate::chats::teach_line();
     assert!(
         line.contains(&format!(
-            "fno agent mail {} <id>",
+            "fno mail {} <id>",
             crate::chats::MAIL_READ_COMMAND
         )),
         "{line}"

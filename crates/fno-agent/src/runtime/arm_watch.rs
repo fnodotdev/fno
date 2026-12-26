@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::paths::AgentsHome;
+use crate::runtime::arm_pass::served;
 use crate::stuck_work::Finding;
 use crate::tick_ledger::{ArmStatus, DaemonFacts, ProducerEvidence};
 
@@ -76,7 +77,7 @@ pub fn tick_arm_watch(
         &token,
         title,
         &body,
-        Some("fno agent status"),
+        Some("fno agent session status"),
         || send(title, &body),
     );
     match verdict {
@@ -125,9 +126,9 @@ pub fn tick_with_heal(
     // The team read runs ONCE, before the heal: a release touches claims,
     // not teams, so the re-collect below never repeats the seconds-long
     // org read.
-    let (team_findings, team_note) = match teams() {
-        Ok((found, note)) => (found, note),
-        Err(reason) => (Vec::new(), format!("team unread: {reason}")),
+    let (team_findings, team_note, team_unread) = match teams() {
+        Ok((found, note)) => (found, note, false),
+        Err(reason) => (Vec::new(), format!("team unread: {reason}"), true),
     };
     crate::arm_repair::annotate(
         rows,
@@ -166,6 +167,10 @@ pub fn tick_with_heal(
         }
     }
     outcome.detail = detail;
+    // An arm that could not read its teams never reports a clean tick.
+    if team_unread && outcome.acted == 0 {
+        outcome.skip_reason = Some("error".to_string());
+    }
     outcome
 }
 
@@ -192,7 +197,7 @@ fn notice_body(overdue: &[&ArmStatus], findings: &[crate::stuck_work::Finding]) 
     let mut kept = 0;
     for line in &lines {
         let sep = if body.is_empty() { "" } else { "\n" };
-        if body.len() + sep.len() + line.len() + 1 + "fno agent status".len() + MORE > CAP {
+        if body.len() + sep.len() + line.len() + 1 + "fno agent session status".len() + MORE > CAP {
             break;
         }
         body.push_str(sep);
@@ -200,8 +205,8 @@ fn notice_body(overdue: &[&ArmStatus], findings: &[crate::stuck_work::Finding]) 
         kept += 1;
     }
     let pointer = match lines.len() - kept {
-        0 => "fno agent status".to_string(),
-        cut => format!("+{cut} more: fno agent status"),
+        0 => "fno agent session status".to_string(),
+        cut => format!("+{cut} more: fno agent session status"),
     };
     if body.is_empty() {
         return pointer;
@@ -288,7 +293,7 @@ pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
     let flag = Arc::clone(&arm.in_flight);
     let config_cwd = arm.config_cwd.clone();
     tokio::task::spawn_blocking(move || {
-        let _gate = crate::daemon::SweepGate(flag);
+        let _gate = crate::runtime::arm_pass::Gate::new(flag, "arm_watch", interval);
         let now_unix = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
@@ -301,6 +306,7 @@ pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
         let mut rows = {
             let mut rows = crate::tick_ledger::read_arms(&journals, now_unix);
             crate::tick_ledger::fill_arm_values(&mut rows, &config_cwd);
+            served::overlay(&mut rows, &served::passes());
             rows
         };
         let trace = crate::tick_ledger::read_tick_trace_live(&journals, &rows, now_unix);
@@ -320,6 +326,7 @@ pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
         // beat already spends. In process now; the Ok wrap keeps the
         // settle branch's shape, since the read has no failure mode left.
         let org = Ok(crate::team_alarm::read_org_payload(&config_cwd));
+        crate::runtime::cpu_alarm::notify();
         let outcome = tick_with_heal(
             &mut rows,
             install_off_main,
@@ -334,7 +341,7 @@ pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
                 crate::operator_notice::notify_operator_confirmed(
                     title,
                     body,
-                    Some("fno agent status"),
+                    Some("fno agent session status"),
                 )
             },
         );
@@ -359,15 +366,17 @@ pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
             Ok(payload) => {
                 let outcome = crate::lead_settle::run(payload, &config_cwd, now_unix);
                 let teams = payload
-                    .get("teams")
+                    .get("roles")
                     .and_then(serde_json::Value::as_array)
-                    .map(|list| list.len())
-                    .unwrap_or(0);
+                    .map(|list| list.len());
                 let skip = if outcome.mailed > 0 {
                     None
+                } else if teams.is_none() {
+                    Some("error")
                 } else {
                     Some("clear")
                 };
+                let teams = teams.unwrap_or(0);
                 let extra = if outcome.note.is_empty() {
                     String::new()
                 } else {

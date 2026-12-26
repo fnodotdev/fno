@@ -108,12 +108,12 @@ if [[ "${FNO_TARGET_INIT_GATED:-}" != "1" ]]; then
     elif [[ "$_RG_RC" -ne 0 ]]; then
       echo "[init-target-state] note: review capability gate unavailable (rc=$_RG_RC); proceeding. If this persists, run \`fno doctor --fix\` - a stale fno predates \`target check-review-gate\`." >&2
     fi
-    # Plan-level hold gate. Unlike compatibility guards, an unreadable hold
-    # state refuses: dispatch cannot prove the plan is unheld. The wrapper runs
-    # this in-process; this call covers the documented direct script path.
+    # Plan-level hold notice. A hold binds the merge gate, so the command
+    # prints it and exits 0, as `fno do target start` does. It exits 9 only
+    # when it cannot read the graph, and then init refuses to claim blind.
     "${FNO_AGENT_BIN:-fno-agent}" target-gates check-dispatch-hold && _DH_RC=0 || _DH_RC=$?
     if [[ "$_DH_RC" -eq 9 ]]; then
-      echo "[init-target-state] REFUSED: dispatch hold (see above). Refusing to write state file or claim." >&2
+      echo "[init-target-state] REFUSED: dispatch hold state unreadable (see above). Refusing to write state file or claim." >&2
       exit 2
     elif [[ "$_DH_RC" -ne 0 ]]; then
       echo "[init-target-state] REFUSED: dispatch hold gate unavailable (rc=$_DH_RC); refusing to assume unheld. Run \`fno doctor --fix\` and retry." >&2
@@ -367,7 +367,12 @@ if [[ -f "$_CONFIG_SH" ]]; then
   # shellcheck source=/dev/null
   source "$_CONFIG_SH"
 fi
-# config.sh sources the `fno config paths` shell-stub, which exports STATE_DIR as the
+_OWN_GIT_SH="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/scripts/lib/own-git.sh"
+if [[ -f "$_OWN_GIT_SH" ]]; then
+  # shellcheck source=/dev/null
+  source "$_OWN_GIT_SH"
+fi
+# config.sh sources the `fno config doctor --paths` shell-stub, which exports STATE_DIR as the
 # GLOBAL fno home ($HOME/.fno) - a name collision with this
 # script's project-local STATE_DIR. Re-derive ours or every sentinel/manifest
 # path below silently retargets the global dir (caught by
@@ -854,26 +859,47 @@ if [[ -f "$STATE_FILE" ]] && is_valid_state_file; then
     _FM_OURS=1
   fi
   if [[ -z "$_FM_OURS" ]]; then
-    _FM_CUR_HARNESS="${CLAUDE_CODE_SESSION_ID:-${CODEX_THREAD_ID:-${GEMINI_SESSION_ID:-${OPENCODE_SESSION_ID:-${PI_SESSION_ID:-<none proven>}}}}}"
-    {
-      echo "[init-target-state] REFUSED: foreign session manifest at $STATE_FILE."
-      if [[ -n "$_FM_FNO_ID" ]]; then
-        echo "  manifest fno_id: ${_FM_FNO_ID}${_FM_CREATED_AT:+ (created_at ${_FM_CREATED_AT})}"
-        echo "  manifest harness_session_id: ${_FM_HSID:-<null>}"
-      else
-        echo "  manifest fno_id: <unreadable or absent> - an unreadable id is never treated as a match"
+    _FM_ORPHAN=""
+    _FM_NODE_ID=$(sed -n '/^target_claim_key:[[:space:]]*/{s/^target_claim_key:[[:space:]]*node://;s/^target_claim_key:[[:space:]]*//;p;q;}' "$STATE_FILE" | tr -d '"' | xargs 2>/dev/null || true)
+    if [[ -n "$_FM_HSID" && "$_FM_HSID" != null && -n "$_FM_NODE_ID" ]]; then
+      _FM_REGISTRY=$(fno agent internal registry json 2>/dev/null) && _FM_REG_RC=0 || _FM_REG_RC=$?
+      if (( _FM_REG_RC == 0 )); then
+        _FM_REG_STATUS=$(printf '%s' "$_FM_REGISTRY" | jq -r --arg sid "$_FM_HSID" '[.agents[] | select(.harness_session_id == $sid)][0].status // "missing"' 2>/dev/null) || _FM_REG_STATUS=""
+        if [[ "$_FM_REG_STATUS" == exited || "$_FM_REG_STATUS" == missing ]]; then
+          _FM_NODE_CLAIM=$(fno agent claim status "node:$_FM_NODE_ID" --json --no-roster 2>/dev/null) && _FM_CLAIM_RC=0 || _FM_CLAIM_RC=$?
+          _FM_CUR_HARNESS="${CLAUDE_CODE_SESSION_ID:-${CODEX_THREAD_ID:-${GEMINI_SESSION_ID:-${OPENCODE_SESSION_ID:-${PI_SESSION_ID:-}}}}}"
+          _FM_CLAIM_SESSION=$(printf '%s' "$_FM_NODE_CLAIM" | jq -r '.session_id // empty' 2>/dev/null || true)
+          _FM_CLAIM_STATE=$(printf '%s' "$_FM_NODE_CLAIM" | jq -r '.state // empty' 2>/dev/null || true)
+          if (( _FM_CLAIM_RC == 0 )) && [[ -n "$_FM_CUR_HARNESS" && "$_FM_CLAIM_SESSION" == "$_FM_CUR_HARNESS" && "$_FM_CLAIM_STATE" == live ]]; then
+            _FM_ORPHAN=1
+          fi
+        fi
       fi
-      echo "  this run: ${_FM_CUR_ID:-<no run id minted yet>}, harness session ${_FM_CUR_HARNESS}"
-      echo ""
-      echo "The manifest belongs to another target run. Refusing to skip its node"
-      echo "claim silently: a skipped claim leaves the node reading free and invites"
-      echo "a second worker onto the same branch."
-      echo ""
-      echo "If this manifest is stale, archive it and re-run init; the claim is"
-      echo "taken fresh:"
-      echo "  ${FNO_AGENT_BIN:-fno-agent} state-cli archive --path \"$STATE_FILE\" --type target"
-    } >&2
-    exit 1
+    fi
+    if [[ -n "$_FM_ORPHAN" ]] && "${FNO_AGENT_BIN:-fno-agent}" state-cli archive --path "$STATE_FILE" --type target >/dev/null 2>&1; then
+      echo "[init-target-state] archived foreign manifest for stopped session $_FM_HSID; continuing fresh init" >&2
+    else
+      _FM_CUR_HARNESS="${CLAUDE_CODE_SESSION_ID:-${CODEX_THREAD_ID:-${GEMINI_SESSION_ID:-${OPENCODE_SESSION_ID:-${PI_SESSION_ID:-<none proven>}}}}}"
+      {
+        echo "[init-target-state] REFUSED: foreign session manifest at $STATE_FILE."
+        if [[ -n "$_FM_FNO_ID" ]]; then
+          echo "  manifest fno_id: ${_FM_FNO_ID}${_FM_CREATED_AT:+ (created_at ${_FM_CREATED_AT})}"
+          echo "  manifest harness_session_id: ${_FM_HSID:-<null>}"
+        else
+          echo "  manifest fno_id: <unreadable or absent> - an unreadable id is never treated as a match"
+        fi
+        echo "  this run: ${_FM_CUR_ID:-<no run id minted yet>}, harness session ${_FM_CUR_HARNESS}"
+        echo ""
+        echo "The manifest belongs to another target run. Refusing to skip its node"
+        echo "claim silently: a skipped claim leaves the node reading free and invites"
+        echo "a second worker onto the same branch."
+        echo ""
+        echo "If this manifest is stale, archive it and re-run init; the claim is"
+        echo "taken fresh:"
+        echo "  ${FNO_AGENT_BIN:-fno-agent} state-cli archive --path \"$STATE_FILE\" --type target"
+      } >&2
+      exit 1
+    fi
   fi
   unset _FM_FNO_ID _FM_CREATED_AT _FM_HSID _FM_CUR_ID _FM_CUR_HARNESS _FM_OURS
 fi
@@ -1058,7 +1084,7 @@ if [[ ! -f "$STATE_FILE" ]]; then
         # PR still refuses, so a lagging binary never opens the guard.
         _BIND_PR="$(fno backlog get --strict "$_GUARD_NODE" --field pr_number 2>/dev/null | tr -d '[:space:]' || true)"
         if [[ "$_BIND_PR" =~ ^[0-9]+$ ]]; then
-          echo "[init-target-state] REFUSED: node $_GUARD_NODE has PR #$_BIND_PR and fno backlog target-binding gave no verdict (exit $_bind_rc). Run: fno doctor update" >&2
+          echo "[init-target-state] REFUSED: node $_GUARD_NODE has PR #$_BIND_PR and fno backlog target-binding gave no verdict (exit $_bind_rc). Run: fno update" >&2
           exit 1
         fi
         echo "target: WARNING: fno backlog target-binding answered exit $_bind_rc (verdict '${_BIND_VERDICT:-none}'); the in_review binding guard is not running for $_GUARD_NODE" >&2 ;;
@@ -1195,7 +1221,7 @@ if [[ ! -f "$STATE_FILE" ]]; then
   else
     local_session_id="$(fno-agent state mint-id 2>/dev/null || true)"
     if [[ -z "$local_session_id" ]]; then
-      echo "init-target-state: fno-agent state mint-id answered nothing, so no run id was minted. The installed fno-agent is missing or predates this command. Run: fno doctor update" >&2
+      echo "init-target-state: fno-agent state mint-id answered nothing, so no run id was minted. The installed fno-agent is missing or predates this command. Run: fno update" >&2
       exit 1
     fi
   fi
@@ -1805,7 +1831,7 @@ EOF
               | sed -n 's/.*"holder"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' || true)"
             _SELF_NAME="${FNO_WORKER_NAME:-}"
             if [[ -z "$_SELF_NAME" ]]; then
-              _SELF_NAME="$(fno agent whoami 2>/dev/null \
+              _SELF_NAME="$(fno agent registry whoami 2>/dev/null \
                 | sed -n 's/.*"name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' || true)"
             fi
             _OTHER_SESSION="$(printf '%s' "${_SELF_CLAIM_JSON:-}" \

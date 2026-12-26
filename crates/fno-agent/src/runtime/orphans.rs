@@ -55,12 +55,6 @@ const PROBE_PREFIX: &str = "fno-orphan-probe-";
 /// NAME marker's leak on this arm is why the prefixes differ.
 const CWD_PROBE_PREFIX: &str = "orphan-probe-cwd-";
 
-/// Footnote's own daemons. Each runs detached at PPID 1 by design, so PPID 1
-/// says nothing about whether one leaked, and a deliberate-rename test already
-/// shields them from `--reap`. Matched on argv[0] exactly, never by prefix, so
-/// a renamed `fno-agent-daemon-load` is still a finding.
-const OWN_DAEMONS: &[&str] = &["fno-agent-daemon", "fno-agent-worker"];
-
 /// One row of the process table as the sweep reads it. `cwd` is only read for
 /// rows whose ppid is a reaper: it is a separate syscall per process, and a
 /// process with no readable cwd can still match the NAME arm.
@@ -430,7 +424,10 @@ pub fn scan(host: &dyn SweepHost, reap: bool, skip_probe: Option<&str>) -> ScanR
         {
             continue; // another sweep's live probe, not an orphan
         }
-        if OWN_DAEMONS.contains(&display) {
+        if matches!(display, "fno" | "fno.exe")
+            && (crate::lane::is_lane_process(crate::lane::Lane::Daemon, &row.argv)
+                || crate::lane::is_lane_process(crate::lane::Lane::Worker, &row.argv))
+        {
             // PPID 1 is these daemons' NORMAL state, so their presence
             // carries no signal at all, and every restart mints a fresh
             // seen-key that speaks again through --quiet-unless-new. Counted,
@@ -602,7 +599,7 @@ fn seen_key(f: &Finding) -> String {
 pub fn seen_path() -> PathBuf {
     let out = crate::bounded_cmd::output_with_timeout_result(
         {
-            let mut c = std::process::Command::new("git");
+            let mut c = fno_proto::git::git_in(".");
             c.args(["rev-parse", "--show-toplevel"]);
             c
         },
@@ -686,7 +683,7 @@ fn round_to(value: f64, places: u32) -> f64 {
 }
 
 /// The `fno-agent census --orphans` door. Hidden, like the command it serves:
-/// `fno agent orphans [--reap] [--quiet-unless-new] [--json]` routes here.
+/// `fno agent fleet orphans [--reap] [--quiet-unless-new] [--json]` routes here.
 /// Exit 2 on a broken scan, WITHOUT an orphan count: a clean machine and a
 /// half-blind instrument must never print the same line.
 pub fn run(args: &[String]) -> i32 {
@@ -699,7 +696,7 @@ pub fn run(args: &[String]) -> i32 {
             "--quiet-unless-new" => quiet = true,
             "--json" | "-J" => as_json = true,
             other => {
-                eprintln!("fno agent orphans: unknown flag {other}");
+                eprintln!("fno agent fleet orphans: unknown flag {other}");
                 return 2;
             }
         }
@@ -754,7 +751,7 @@ fn repo_roots() -> Vec<String> {
         }
     }
     let cmd = {
-        let mut c = std::process::Command::new("git");
+        let mut c = fno_proto::git::git_in(".");
         c.args(["worktree", "list", "--porcelain"]);
         c
     };

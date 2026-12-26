@@ -852,7 +852,7 @@ fn close_node(args: &DoneArgs, task_id: &str) -> i32 {
     {
         // A close whose shared-board flush failed reads done here on every
         // retry; deliver the queued batch instead of answering a bare done.
-        crate::backlog_share::publish_close(&graph);
+        crate::backlog_share::publish_close(&graph, task_id);
         eprintln!("{task_id} is already done");
         return 0;
     }
@@ -1028,7 +1028,7 @@ fn close_node(args: &DoneArgs, task_id: &str) -> i32 {
     // machine's outbox before the receipt, so a primary that never took
     // the batch cannot sit behind a printed success. The queued row keeps
     // the daemon's delivery alive either way.
-    let claimed = crate::backlog_share::publish_close(&graph);
+    let claimed = crate::backlog_share::publish_close(&graph, task_id);
     let cascade_closed = cascade.into_inner();
     let moved = reparented.into_inner();
     if claimed {
@@ -1095,11 +1095,11 @@ pub fn run_reopen(tail: &[String]) -> i32 {
     if help {
         // The command's own help is the Python surface's rendering, retired with
         // the twin; a bare usage line keeps the shape discoverable.
-        println!("fno backlog reopen <id> --reason TEXT [--force]");
+        println!("Usage: fno backlog reopen <id> --reason TEXT [--force]");
         return 0;
     }
     if unknown {
-        println!("fno backlog reopen <id> --reason TEXT [--force]");
+        println!("Usage: fno backlog reopen <id> --reason TEXT [--force]");
         return 2;
     }
     let backend = active_backend_name();

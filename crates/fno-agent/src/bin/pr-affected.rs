@@ -62,10 +62,15 @@ fn select_jobs(event: &str, paths: Option<&[String]>, bundles: Option<&[String]>
 /// the docs paths cli-ci.yml's push filter names.
 const LANE_INPUTS: &[&str] = &[
     "docs/architecture/activity-feed.md",
+    "docs/architecture/background-processes.md",
+    "docs/architecture/decision-record.md",
     "docs/architecture/help-routing.md",
     "docs/architecture/product-boundaries.md",
     "docs/env-vars.md",
+    "docs/config.example.toml",
+    "docs/configuration-guide.md",
     "docs/harnesses/capability-matrix.md",
+    "docs/mux-key-reference.md",
     "docs/reaping-faq.md",
     "docs/state-root-layout.tsv",
 ];

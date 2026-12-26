@@ -3412,7 +3412,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "(v34) Send a one-line free-text message to a sideline row from the\npeek overlay (`m`). The server resolves `name` fail-closed via the shared\n`resolve_lifecycle_target` (mail to an EXITED row is legal - it\nqueues durable; an external row is refused - it is not in the fno\nregistry), sanitizes `text` (strip control chars, trim, cap\n[`MAX_MAIL_TEXT`] - blank-after-sanitize or over-cap is refused with a\nnotice, never truncated), then shells `fno agent mail send <name> <text>`\nOFF-loop and surfaces the CLI's one-line stdout verdict as the notice. The\nargv is an array (never a shell string); the client stays shell-free.",
+          "description": "(v34) Send a one-line free-text message to a sideline row from the\npeek overlay (`m`). The server resolves `name` fail-closed via the shared\n`resolve_lifecycle_target` (mail to an EXITED row is legal - it\nqueues durable; an external row is refused - it is not in the fno\nregistry), sanitizes `text` (strip control chars, trim, cap\n[`MAX_MAIL_TEXT`] - blank-after-sanitize or over-cap is refused with a\nnotice, never truncated), then shells `fno mail send <name> <text>`\nOFF-loop and surfaces the CLI's one-line stdout verdict as the notice. The\nargv is an array (never a shell string); the client stays shell-free.",
           "properties": {
             "MailAgent": {
               "properties": {
@@ -3437,7 +3437,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "(v34) Run `fno agent resume <name>` for a row selected by the mux\nResume gesture. The door owns harness routing and race-time refusals;\nits result returns as the gesture's notice.",
+          "description": "(v34) Run `fno agent session resume <name>` for a row selected by the mux\nResume gesture. The door owns harness routing and race-time refusals;\nits result returns as the gesture's notice.",
           "properties": {
             "RespawnAgent": {
               "properties": {
@@ -3836,6 +3836,41 @@
         },
         {
           "additionalProperties": false,
+          "description": "(v140) End a pane and move `with`, a live pane, into its seat ->\n[`ServerMsg::Ok`]. The tab, the split and the focus stay.",
+          "properties": {
+            "PaneReplace": {
+              "properties": {
+                "expected_child_pid": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "pane": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "with": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "pane",
+                "expected_child_pid",
+                "with"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "PaneReplace"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
           "description": "Acquire the writer claim on a claim-eligible pane (v5) ->\n[`ServerMsg::Ok`] / [`ServerMsg::Err`]. While held, human `Input` to\nthe pane buffers and replays in order once the claim releases; the\nholder's own `PaneSend` still lands. `holder_pid` anchors the off-loop\nPID-liveness release (a dead holder frees the pane without a server\nrestart - AC3-FR). Refused on a general (non-eligible) pane and when\nanother live holder has it.",
           "properties": {
             "PaneClaim": {
@@ -4157,7 +4192,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Reach a row through the ONE dedicated thread pane: the\noutside-the-TUI door behind `fno agent attach <name>`. `name` is the\nregistry name or the 8-hex attach id. The reply is the landing\n(`Notice` carrying where it opened/repointed/focused) or an `Err`\nnaming the refusal. Runs the exact command path a TUI reach runs, so\nthe two doors cannot drift.",
+          "description": "Reach a row through the ONE dedicated thread pane: the\noutside-the-TUI door behind `fno agent session attach <name>`. `name` is the\nregistry name or the 8-hex attach id. The reply is the landing\n(`Notice` carrying where it opened/repointed/focused) or an `Err`\nnaming the refusal. Runs the exact command path a TUI reach runs, so\nthe two doors cannot drift.",
           "properties": {
             "ThreadPane": {
               "properties": {
@@ -4591,7 +4626,7 @@
         },
         {
           "const": "mod",
-          "description": "A pane running `fno config plugins open <pack>/<mod>` (v128).",
+          "description": "A pane running `fno config plugin open <pack>/<mod>` (v128).",
           "type": "string"
         }
       ]
@@ -4778,7 +4813,7 @@
       ]
     },
     "LayoutBinding": {
-      "description": "What a layout slot binds to (v44). Exactly one slot binds `Anchor`\n(the calling pane the subtree replaces); `Fno` reuses a live session's pane;\n`Shell` is an intentional empty pane. `Mod` carries only a `<pack>/<mod>`\ntarget: the server opens it through the one fixed `fno config plugins open`\nargv, so no spec can name another command (Locked Decision 9). Other raw\ncommands stay out of scope - launch stays in the agents subsystem.",
+      "description": "What a layout slot binds to (v44). Exactly one slot binds `Anchor`\n(the calling pane the subtree replaces); `Fno` reuses a live session's pane;\n`Shell` is an intentional empty pane. `Mod` carries only a `<pack>/<mod>`\ntarget: the server opens it through the one fixed `fno config plugin open`\nargv, so no spec can name another command (Locked Decision 9). Other raw\ncommands stay out of scope - launch stays in the agents subsystem.",
       "oneOf": [
         {
           "enum": [
@@ -5234,6 +5269,31 @@
           "const": "Ssh",
           "description": "A terminal over ssh: `serve --observe`.",
           "type": "string"
+        }
+      ]
+    },
+    "PaneExitDetail": {
+      "description": "(v141) The real cause behind a [`WaitOutcome::PaneExited`], carried\nbeside it on [`ServerMsg::WaitDone`] rather than inside the variant (an\nenum-shape change would break an old client reading a new server's bare\n`\"PaneExited\"`, and the reverse). `Unknown` covers a closed pane, a lost\nkeeper, and a server that went away mid-wait - it is never reported as\n`Success`.",
+      "oneOf": [
+        {
+          "enum": [
+            "Success",
+            "Unknown"
+          ],
+          "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "Failure": {
+              "format": "int32",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "Failure"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -6527,6 +6587,17 @@
           "properties": {
             "WaitDone": {
               "properties": {
+                "exit_detail": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/PaneExitDetail"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "(v141) Set only for `outcome: PaneExited`: success, a failing\ncode, or unknown (closed pane / lost keeper / server gone).\nDefault-absent so an older reader, and an older server's reply,\nboth still parse - a missing value reads as unknown, never as\nsuccess."
+                },
                 "outcome": {
                   "$ref": "#/$defs/WaitOutcome"
                 }
@@ -8192,7 +8263,7 @@
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "min_compat_proto": 58,
-  "proto_version": 139,
+  "proto_version": 141,
   "roots": {
     "ClientMsg": {
       "$ref": "#/$defs/ClientMsg"

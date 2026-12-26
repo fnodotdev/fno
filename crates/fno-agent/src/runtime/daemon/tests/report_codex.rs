@@ -74,7 +74,7 @@ fn codex_reports_store_via_the_rollout_backfill() {
     let home = short_home("repcx");
     let rollout = rollout_under(&home, "a");
     seed_kestrel_row(&home, "kestrel", &rollout);
-    let ctx = test_ctx(home.clone(), PathBuf::from("fno-agent-worker"));
+    let ctx = test_ctx(home.clone(), PathBuf::from("fno"));
     // A codex Stop payload: session_id is the rollout thread id.
     let resp = handle_report(
         &ctx,
@@ -105,7 +105,7 @@ fn codex_reports_store_via_the_rollout_backfill() {
     // id (the old matcher contract, kept under the widened fn).
     let plain = short_home("repcx3");
     seed_plain_path_row(&plain);
-    let ctx2 = test_ctx(plain.clone(), PathBuf::from("fno-agent-worker"));
+    let ctx2 = test_ctx(plain.clone(), PathBuf::from("fno"));
     let resp2 = handle_report(
         &ctx2,
         &Request::new(
@@ -128,7 +128,7 @@ fn codex_reports_store_via_the_rollout_backfill() {
     let rb = rollout_under(&amb, "b");
     seed_kestrel_row(&amb, "row-a", &ra);
     seed_kestrel_row(&amb, "row-b", &rb);
-    let ctx3 = test_ctx(amb.clone(), PathBuf::from("fno-agent-worker"));
+    let ctx3 = test_ctx(amb.clone(), PathBuf::from("fno"));
     let resp3 = handle_report(
         &ctx3,
         &Request::new(

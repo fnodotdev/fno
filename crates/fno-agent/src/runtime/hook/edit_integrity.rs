@@ -125,9 +125,7 @@ fn baseline_for(
         });
     }
     let root = root?;
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(root)
+    let out = fno_proto::git::git_at(root)
         .arg("show")
         .arg(format!("{base}:{rel}"))
         .output_bounded(LOCAL_SECS)
@@ -278,9 +276,7 @@ fn read_text(abs: &Path) -> Option<String> {
 
 /// The worktree root containing `dir`, or None outside a repository.
 fn repo_root(dir: &Path) -> Option<PathBuf> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(dir)
+    let out = fno_proto::git::git_at(dir)
         .arg("rev-parse")
         .arg("--show-toplevel")
         .output_bounded(LOCAL_SECS)
@@ -515,9 +511,7 @@ fn stale_reference_findings(
 /// so a filename holding a colon, a newline or non-ASCII bytes still
 /// parses exactly - the colon format would quote or mis-split all three.
 fn grep_dotted(root: &Path, dotted: &str) -> Vec<(String, usize, String)> {
-    let out = match Command::new("git")
-        .arg("-C")
-        .arg(root)
+    let out = match fno_proto::git::git_at(root)
         .arg("grep")
         .arg("-n")
         .arg("-F")

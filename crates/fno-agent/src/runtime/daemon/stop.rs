@@ -26,11 +26,11 @@ use crate::harness::Harness;
 ///
 /// `agents.by_status` is a histogram of the STORED lifecycle enum -- what was
 /// last WRITTEN to each registry row -- and NOT a reachability census. It will
-/// not match `fno agent list`, and that is correct rather than a bug: they
+/// not match `fno agent session list`, and that is correct rather than a bug: they
 /// answer different questions. Because the daemon reconciles once at startup,
 /// these values can be stale for its entire uptime, so an `exited` here means
 /// "we recorded exited at some point", not "unreachable now". For reachability,
-/// read `fno agent list` (its `reachability` + `basis` fields), which derives
+/// read `fno agent session list` (its `reachability` + `basis` fields), which derives
 /// from `cli/src/fno/agents/reachability.py`.
 ///
 /// Deliberately NOT renamed to say so: the field name is pinned by the schema
@@ -113,6 +113,17 @@ async fn stop_body(ctx: &Ctx, req: &Request) -> Response {
         return Response::ok(
             req.id,
             json!({"already_exited": true, "short_id": entry.short_id}),
+        );
+    }
+    if let Some(why) = crate::attended::stop_refusal(&ctx.home, &entry) {
+        let _ = ctx.emitter.emit(
+            "agent_stop_refused",
+            &json!({"name": name, "attended": why}),
+        );
+        return Response::err(
+            req.id,
+            ErrorCode::InvalidStatus,
+            format!("agent {name} is attended ({why}); stop refused; --force does not bypass this protection, and stop will work after the 15 minute attended window expires"),
         );
     }
     // A pane-hosted row's ONE live ref is the mux pane (refusal text in

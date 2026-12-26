@@ -16,15 +16,15 @@ Point fno at a feature description, a plan, or a backlog node. It plans the chan
 
 The stages, one sentence each:
 
-- **think** explores the design space and writes cited findings before anyone commits to a plan.
-- **blueprint** turns the approved direction into an executable plan: waves, tasks, acceptance criteria.
+- **think** researches a question and writes cited findings to one Markdown file.
+- **blueprint** adds the plan to that file, or writes a new file from an idea.
 - **target** executes the plan and opens the PR.
 - **review** reads the diff before it ships. An inline lane emits a head-pinned attestation, with `config.review.max_rounds` (default 2) capping the rounds.
 - **ship** drives the PR lifecycle: create, check for external review, and the post-merge ritual.
 
 ## How done is decided
 
-A stop hook reads three facts before a session ends. The PR exists. CI is green on it. Review had its rounds under your configured policy. [How done is decided](guides/how-done-is-decided.md) walks through each read.
+A stop hook checks the PR before a session ends. The PR must hold the latest commit, and CI must pass on it. The review your settings require must be complete, with no blocking finding left open. If the plan names its own checks, they must pass too. [How done is decided](guides/how-done-is-decided.md) explains each check.
 
 The merge itself is yours until you opt in to auto-merge with `config.auto_merge.enabled`.
 

@@ -10,21 +10,40 @@ footnote can launch a worker agent on Claude, Codex, OpenCode, or agy and coordi
 ## Spawn a peer
 
 ```bash
-fno agent spawn "find why tests/test_login.py is flaky" --name helper -H codex
+fno agent spawn --name helper -H codex "find why tests/test_login.py is flaky"
 ```
 
-`spawn "<initial message>" --name <name> -H <harness>` creates a named, persistent peer and hands it the first message. A Claude peer runs as a `claude --bg` thread. A Codex, OpenCode, or agy peer runs as a keeper-hosted worker under the `fno-agent` daemon. You get back one JSON receipt line carrying the peer's `short_id`:
+Put every fno option before the message. `--name` names the worker, and `-H` picks the harness. Fno passes everything after the message to the harness. If an fno option comes after the message, the command refuses and prints the corrected line.
+
+The worker is a **thread**: a session that keeps running with no window open. You get back one JSON line with the `short_id` of the worker:
 
 ```json
-{"name": "helper", "short_id": "7c5dcf5d", "provider": "codex", "status": "live"}
+{"name": "helper", "short_id": "7c5dcf5d", "harness": "codex", "status": "live"}
 ```
 
-Pipe it: `fno agent spawn "task" --name w1 -H claude | jq -r .short_id`.
+To keep only the id: `fno agent spawn --name w1 -H claude "task" | jq -r .short_id`.
+
+To give an option to the harness itself, see [harness args](agents-spawn-flags.md#harness-args).
+
+## See the worker
+
+A **portal** is a window onto a thread. Closing the portal does not stop the worker.
+
+1. Run `fno` in a terminal to open the mux, the fno screen that holds panes and portals.
+2. In a pane, run `fno mux thread helper --portal new`.
+
+To start a worker and see it at once, add a placement to the spawn. Each worker needs its own name:
+
+```bash
+fno agent spawn --name helper-2 -H codex --split right "find why tests/test_login.py is flaky"
+```
+
+The [spawn flag reference](agents-spawn-flags.md#placement-flags) lists every placement.
 
 ## Message a peer that exists
 
 ```bash
-fno agent mail ask helper "what did you find?"
+fno mail ask helper "what did you find?"
 ```
 
 `ask <name> "<message>"` delivers to the running session and prints the recipient's reply on stdout, verbatim, no banner or wrapper. The peer keeps working on its own loop between messages. Asking a name that doesn't exist errors with exit 16 ("spawn it first"); creation and messaging are deliberately separate commands.
@@ -34,10 +53,10 @@ fno agent mail ask helper "what did you find?"
 When you just want one answer from another model and no lingering peer, spawn an ephemeral worker:
 
 ```bash
-fno agent spawn "summarize the failing tests" --name q -H codex --once
+fno agent spawn --name q -H codex --once "summarize the failing tests"
 ```
 
-`--once` creates a headless worker, exchanges one round, and tears it down. The model's reply is stdout (the deliverable). The teardown receipt rides stderr, and no registry row survives. For Claude this launches `claude -p`, and the run keeps no row at all, so it never shows in the mux. Add `--mux` to watch it there while it runs. A persistent Claude peer still uses plain `spawn` or the `bg` substrate.
+`--once` creates a headless worker, exchanges one round, and tears it down. The model's reply is stdout (the deliverable). The teardown receipt rides stderr, and no registry row survives. For Claude this launches `claude -p`, and the run keeps no row at all, so it never shows in the mux. Add `--mux` to watch it there while it runs. For a worker that stays, leave out `--once`.
 
 ## Observe and tear down
 
@@ -55,5 +74,5 @@ Each agent runs its own loop and messages peers over the bus. Pair a Claude buil
 ## See also
 
 - [fno agent spawn](fno-agent-spawn.md) - every spawn flag (`--once`, `--fresh`, `--here`, `--cwd`), receipts, and exit codes
-- [fno agent mail ask follow-up](fno-agent-ask-followup.md) - the messaging half: `--from-name`, reply waits, lock behavior
-- [Cross-project inbox](cross-project-inbox.md) - messaging between whole projects with `fno agent mail`
+- [fno mail ask follow-up](fno-agent-ask-followup.md) - the messaging half: `--from-name`, reply waits, lock behavior
+- [Cross-project inbox](cross-project-inbox.md) - messaging between whole projects with `fno mail`

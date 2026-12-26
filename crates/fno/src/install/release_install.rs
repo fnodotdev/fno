@@ -16,7 +16,7 @@ use crate::model_catalog::state_dir;
 use crate::update_prebuilt::{self, BINARIES};
 
 /// The front door's member name in the tarball and in `bin_dir()`.
-const FRONT_DOOR: &str = BINARIES[3];
+const FRONT_DOOR: &str = BINARIES[1];
 /// The uv tool's package name: its venv is `<uv tool dir>/fno`.
 const UV_TOOL: &str = "fno";
 const LOCAL_PROBE_SECS: u64 = 30;
@@ -754,14 +754,12 @@ pub(crate) fn update(channel: &InstallChannel, dry_run: bool, force: bool) -> i3
     if let Err(e) = result {
         return failed("install", &e);
     }
-    // The gh proxy shim: the same install the source door runs; the
-    // update's exit never rides on a PATH nicety.
-    match crate::gh_proxy::install_for_path() {
-        Ok(line) => println!("fno update: {line}"),
-        Err(why) => eprintln!("fno update: WARNING: gh proxy shim not installed: {why}"),
+    // fno never replaces gh: a shim an older install left on PATH goes.
+    for line in crate::gh_proxy::remove_shims() {
+        println!("fno update: {line}");
     }
     sync_plugin(&want);
-    println!("fno update: done; {} runs {want}. Restart the daemon and mux to run the new code: fno agent session restart --mux. This ends live mux sessions.", bin.join(FRONT_DOOR).display());
+    println!("fno update: done; {} runs {want}. Restart the daemon and mux to run the new code: fno restart --mux. This ends live mux sessions.", bin.join(FRONT_DOOR).display());
     0
 }
 

@@ -71,6 +71,11 @@ pub fn run(args: &[String]) -> i32 {
     let Some(holder) = a.holder.clone() else {
         return usage_error("Error: Missing option '--holder'.");
     };
+    // A refresh extends a lift grant, so it takes the acquire's rule.
+    if let Some(refusal) = super::grant_role::caller_refusal(&key, &holder) {
+        eprintln!("{refusal}");
+        return 2;
+    }
     match refresh(&key, &holder, &ttl_raw) {
         Ok(Refreshed::Renewed(r)) => {
             if a.json_output {

@@ -6,6 +6,7 @@ fn s(pid: u32, token: u64, bytes: u64, family: &'static str) -> DiskSighting {
         start_token: token,
         bytes_written: bytes,
         family,
+        program: family.to_string(),
         readable: true,
     }
 }
@@ -16,6 +17,7 @@ fn unread(pid: u32) -> DiskSighting {
         start_token: 0,
         bytes_written: 0,
         family: "other",
+        program: String::new(),
         readable: false,
     }
 }
@@ -147,16 +149,16 @@ fn disk_writes_aggregation_banks_dead_only_family_and_counts_unreadable_once() {
 #[test]
 fn disk_writes_family_buckets_the_five_write_fleets() {
     let cases: &[(&str, &str)] = &[
-        ("/usr/local/bin/fno doctor footprint", "fno"),
-        ("fno-agent-daemon --serve", "fno"),
-        ("claude --bg", "claude"),
-        ("cargo build --release", "cargo"),
+        ("/usr/local/bin/fno", "fno"),
+        ("fno", "fno"),
+        ("claude", "claude"),
+        ("cargo", "cargo"),
         (
             "/Applications/Obsidian.app/Contents/MacOS/Obsidian",
             "obsidian",
         ),
         ("/bin/sh -c yes", "other"),
-        ("rustc --edition=2021 lib.rs", "other"),
+        ("rustc", "other"),
     ];
     for (command, expected) in cases {
         assert_eq!(disk_writes_family(command), *expected, "{command}");
@@ -166,4 +168,39 @@ fn disk_writes_family_buckets_the_five_write_fleets() {
         "obsidian",
         "case-insensitive"
     );
+}
+
+/// Authoring gate: (1) protects per-program attribution inside the
+/// `other` family, the unattributed bulk of the node's measurement;
+/// (2) a program map keyed by pid or one that drops a reused pid's launch
+/// breaks the hand-computed bytes and launch counts; (3) the family sum-pin
+/// test covers family totals only, not program keys; (4) no seam, pure fn.
+#[test]
+fn disk_writes_aggregation_attributes_bytes_and_launches_per_program() {
+    let mut a = s(10, 1, 100, "other");
+    a.program = "git".into();
+    let mut b = s(10, 1, 400, "other");
+    b.program = "git".into();
+    let mut c = s(20, 2, 50, "other");
+    c.program = "git".into();
+    let mut d = s(30, 3, 70, "other");
+    d.program = "git".into();
+    let agg = disk_writes_aggregation(&[vec![a, c], vec![b, d]]);
+    // pids 10 and 20 ran at tick 0 and are no launch; only pid 30 is.
+    assert_eq!(agg.programs.get("git"), Some(&(350, 1)));
+    assert_eq!(agg.sampled_bytes_total, 350);
+}
+
+#[test]
+fn disk_writes_argv0_keeps_a_path_with_spaces_whole() {
+    let argv = vec![
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome".to_string(),
+        "--type=renderer".to_string(),
+    ];
+    let command = argv.join(" ");
+    assert_eq!(
+        disk_writes_argv0(Some(&argv), &command),
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+    );
+    assert_eq!(disk_writes_argv0(None, "git status"), "git");
 }

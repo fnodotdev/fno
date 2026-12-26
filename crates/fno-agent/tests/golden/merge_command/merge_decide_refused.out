@@ -1,1 +1,1 @@
-{"pr":7,"outcome":"skipped","reason":"refused: auto merge floor: unmet","strategy":"squash"}
+{"pr":7,"outcome":"skipped","reason":"refused: auto merge floor: unmet","strategy":"squash","merge_door_build":{"git_rev":"5e005738787b110908a71114f9bfe1d5ea120044","crates_rev":"5e005738787b110908a71114f9bfe1d5ea120044","dirty":true}}

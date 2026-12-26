@@ -6,8 +6,8 @@
 #
 # Why this is safe: those files hold a copy of a number owned elsewhere, and
 # .github/workflows/wire-regen.yml regenerates every one of them from the
-# sources and commits the result to the PR branch. Any value this script leaves
-# is replaced there. What it resolves:
+# sources and uploads a patch for the PR author. Applying that patch replaces
+# the values this script leaves. What it resolves:
 #
 #   crates/fno-proto/schema/mux-wire.schema.json, crates/fno-proto/schema/ts/*
 #       takes main's side (a file main deleted is deleted)
@@ -18,7 +18,7 @@
 # What stays yours: the PROTO_VERSION line in crates/fno-proto/src/lib.rs, the
 # crate version in crates/fno-proto/Cargo.toml, and any conflict outside the
 # list above. Raise the number above main's, finish the merge, push, and let
-# the regen job commit the derived files.
+# the regen job provide a patch for the derived files.
 #
 # Exit 0: no conflict is left. Exit 1: the remaining paths are printed.
 # Exit 2: no merge in progress.

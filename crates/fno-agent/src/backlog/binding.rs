@@ -45,6 +45,35 @@ impl PrRowBindResult {
     }
 }
 
+/// Whether every claimed node already holds this PR's full link, its repo and
+/// its number. [`bind_pr_rows`] changes no row then.
+pub(crate) fn links_are_stored(
+    entries: &[Value],
+    claimed_ids: &[String],
+    pr_number: i64,
+    pr_url: Option<&str>,
+    repo: Option<&str>,
+) -> bool {
+    let ours = repo
+        .map(str::to_string)
+        .or_else(|| repo_slug_from_url(pr_url));
+    let Some(ours) = ours.filter(|_| !claimed_ids.is_empty()) else {
+        return false;
+    };
+    let holds_link = |node: &Value| {
+        node_pr_refs(node).iter().any(|(number, url)| {
+            *number == pr_number
+                && repo_slug_from_url(url.as_deref())
+                    .is_some_and(|slug| slug.eq_ignore_ascii_case(&ours))
+        })
+    };
+    claimed_ids.iter().all(|id| {
+        find_node_index(entries, id)
+            .and_then(|index| entries.get(index))
+            .is_some_and(holds_link)
+    })
+}
+
 /// Validate and bind every PR claim as one mutation. Callers may run this
 /// against a copy for a dry-run or under the graph lock for persistence.
 ///

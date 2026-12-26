@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # fno hook: PreToolUse - bin install guard
-# PreToolUse: refuse a Bash call that copies a locally built fno-agent or
-# fno-agent-worker onto the deployed copy in the cargo bin dir (policy:
+# PreToolUse: refuse a Bash call that copies a locally built fno-agent
+# onto the deployed copy in the cargo bin dir (policy:
 # crates/fno-agent/src/runtime/hook/bin_install_guard.rs). Never
 # exec a candidate: an old build answers "unknown entry" and a nonzero
 # PreToolUse refuses every tool in the session. Run each, deployed binary
@@ -12,7 +12,7 @@ trap 'rm -f "$errfile"' EXIT
 for bin in "$(command -v fno-agent 2>/dev/null)" "${FNO_AGENT_BIN:-}" \
     "$PWD"/crates/fno-agent/target/{release,debug}/fno-agent; do
     [[ -n "$bin" && -x "$bin" ]] || continue
-    if out="$(printf '%s' "$stdin" | "$bin" hook bin-install-guard 2>"$errfile")"; then
+    if out="$(printf '%s' "$stdin" 2>/dev/null | "$bin" hook bin-install-guard 2>"$errfile")"; then
         cat "$errfile" >&2
         printf '%s\n' "$out"
         exit 0

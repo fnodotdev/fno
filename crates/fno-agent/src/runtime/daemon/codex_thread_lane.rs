@@ -319,6 +319,23 @@ pub(super) async fn spawn_codex_thread_lane(
             }
         }
     }
+    // `--image` rides the seed turn as a `localImage` input item. A relative
+    // path reads against the requested cwd, the one the caller typed it in,
+    // and a missing file refuses before a thread is started for it.
+    let mut images = Vec::with_capacity(carry.images.len());
+    for typed in &carry.images {
+        let path = cwd.join(typed);
+        if !path.is_file() {
+            return thread_spawn_refusal(
+                ctx,
+                req,
+                name,
+                provider,
+                &format!("--image {typed}: no such file"),
+            );
+        }
+        images.push(path.to_string_lossy().into_owned());
+    }
     let cwd = match resolve_target_cwd(cwd, node, &seed).await {
         Ok(cwd) => cwd,
         Err(reason) => return thread_spawn_refusal(ctx, req, name, provider, &reason),
@@ -361,6 +378,8 @@ pub(super) async fn spawn_codex_thread_lane(
             return Response::err(req.id, ErrorCode::SpawnFailed, error.to_string());
         }
     };
+    driver.attach_seed_images(images);
+    let seed = driver.first_message(seed);
     let launch_ms = duration_ms(launch_started.elapsed());
     let mut entry = build_codex_thread_entry(
         name,
@@ -377,6 +396,7 @@ pub(super) async fn spawn_codex_thread_lane(
         role.as_ref().map(|(_, scope)| scope.as_str()),
     );
     let session_id = entry.harness_session_id.clone().unwrap_or_default();
+    let access = crate::launch_access::Access::of(&entry);
     let row_started = std::time::Instant::now();
     let inserted = update_registry_offloaded(ctx.home.registry_json(), move |registry| {
         if registry
@@ -419,7 +439,10 @@ pub(super) async fn spawn_codex_thread_lane(
     .await;
     let row_ms = duration_ms(row_started.elapsed());
     match inserted {
-        Ok(true) => {}
+        Ok(true) => {
+            super::codex_thread_resume::record_access(ctx, name, &session_id, access, "start")
+                .await;
+        }
         Ok(false) => {
             let archive = archive_spawned_thread(&mut driver, &session_id).await;
             return Response::err(
@@ -443,7 +466,8 @@ pub(super) async fn spawn_codex_thread_lane(
             );
         }
     }
-    let handle = Arc::new(driver.into_actor(
+    let approvals = driver.approval_lane(&ctx.home, name);
+    let handle = Arc::new(driver.into_actor_with(
         codex_thread_on_done(&ctx.emitter, ctx.home.registry_json(), name),
         codex_thread_on_status(
             &ctx.emitter,
@@ -454,6 +478,7 @@ pub(super) async fn spawn_codex_thread_lane(
             ctx.opts.notify_on_blocked,
             ctx.opts.notify_on_done,
         ),
+        Some(approvals),
     ));
     ctx.codex_threads
         .lock()
@@ -570,52 +595,20 @@ fn role_from_params(params: &Value) -> Result<Option<(u32, String)>, String> {
     }
 }
 
-/// The one cwd a hosted Codex target thread is born with. A node-backed
-/// target whose requested cwd is the repository's canonical checkout is
-/// re-homed onto the node's worktree through the existing launch-workdir
-/// ensure. Every other shape keeps the requested path: a non-target seed,
-/// no node, a cwd that already IS a worktree, and a worktree policy of
-/// `never` (where the ensure answers the canonical path itself).
+/// [`crate::launch_workdir::target_workdir`] off the async executor: the ensure
+/// shells out.
 async fn resolve_target_cwd(cwd: &Path, node: Option<&str>, seed: &str) -> Result<PathBuf, String> {
-    let Some(node) = node.filter(|node| !node.is_empty()) else {
-        return Ok(cwd.to_path_buf());
-    };
-    let Some((command, _)) = seed
-        .split_whitespace()
-        .next()
-        .and_then(crate::provider::parse_command_token)
-    else {
-        return Ok(cwd.to_path_buf());
-    };
-    if command != "target" {
-        return Ok(cwd.to_path_buf());
-    }
-    let requested = cwd.to_path_buf();
-    let node_owned = node.to_string();
-    let ensured = {
-        let node = node_owned.clone();
-        tokio::task::spawn_blocking(move || {
-            if !crate::canonical_check::is_canonical_checkout(&requested) {
-                // A non-canonical requested cwd passes through untouched; this
-                // call minted nothing, so the stamp reads false.
-                return Ok(crate::launch_workdir::NodeWorkdir {
-                    path: requested,
-                    created: false,
-                });
-            }
-            crate::launch_workdir::ensure_node_workdir(&requested, &node, "codex")
-        })
-        .await
-        .map_err(|error| format!("node {node_owned}: launch-workdir join failed: {error}"))?
-        .map_err(|reason| format!("node {node_owned}: {reason}"))?
-    };
-    if !ensured.path.is_dir() {
-        return Err(format!(
-            "node {node_owned}: target worktree disappeared before thread start: {}",
-            ensured.path.display()
-        ));
-    }
-    Ok(ensured.path)
+    let (cwd, node, seed) = (
+        cwd.to_path_buf(),
+        node.map(str::to_string),
+        seed.to_string(),
+    );
+    tokio::task::spawn_blocking(move || {
+        crate::launch_workdir::target_workdir(&cwd, node.as_deref(), &seed, "codex")
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| format!("launch-workdir join failed: {error}"))?
 }
 
 #[cfg(test)]

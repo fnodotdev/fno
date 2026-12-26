@@ -138,31 +138,12 @@ build_test_binary workspace_persistence_e2e crates/fno/Cargo.toml workspace_pers
 # absence-is-not-evidence failure this field exists to avoid. So the path is
 # resolved and its existence is REQUIRED: a missing binary refuses the run
 # rather than reporting a clean zero.
-# daemon_bin is the compiled TEST binary, which cargo puts in deps/; the
-# daemon it spawns sits one level up beside it. Under build.build-dir the
-# compiled test binary is an INTERMEDIATE in the shared build base, while
-# fno-agent-daemon is a FINAL binary that still lands in the checkout's
-# crates/fno-agent/target/<profile> - the path the e2e itself resolves and
-# spawns under that layout.
-# Cargo's own build messages name the daemon executable first: cargo test
-# builds the crate's bins for its integration tests, so the daemon_e2e build log
-# holds a compiler-artifact line for fno-agent-daemon with its real path. Rust
-# 1.100 moved test binaries under a hashed build-dir, which broke the
-# sibling-of-deps guesses below; they stay as the fallback for older cargo.
-daemon_bin_path="$(jq -Rr 'fromjson? | select(.reason == "compiler-artifact" and .target.name == "fno-agent-daemon" and (.executable // null) != null) | .executable' "$log_root/build-daemon_e2e.log" | tail -1)"
-if [[ ! -x "$daemon_bin_path" ]]; then
-    daemon_bin_path="$(dirname "$(dirname "$daemon_bin")")/fno-agent-daemon"
-fi
-if [[ ! -x "$daemon_bin_path" ]]; then
-    profile="$(basename "$(dirname "$(dirname "$daemon_bin")")")"
-    daemon_bin_path="$repo_root/crates/fno-agent/target/${profile}/fno-agent-daemon"
-fi
-if [[ ! -x "$daemon_bin_path" ]]; then
-    echo "stress_setup=unavailable reason=daemon-binary-not-found path=$daemon_bin_path" >&2
-    echo "stress_setup_note=the leak counter cannot report a trustworthy zero without it" >&2
-    exit 2
-fi
-daemon_pattern="$daemon_bin_path"
+# The lane child re-execs the TEST binary (tests/common/mod.rs
+# write_lane_shim: the standalone daemon bin is gone), so a leaked daemon IS
+# a daemon_e2e process alive after its trial's driver exited, and the leak
+# counter keys on that binary's path. Samples only run while no trial
+# binary is live, so every match is a survivor, never the driver itself.
+daemon_pattern="$daemon_bin"
 count_daemons() {
     pgrep -f "$daemon_pattern" 2>/dev/null | wc -l | tr -d ' '
 }

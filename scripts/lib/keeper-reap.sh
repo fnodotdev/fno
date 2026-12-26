@@ -1,12 +1,13 @@
 # Shared by the mux test proofs: reap this run's own pane keepers.
 # A pane keeper outlives a server kill by design, so test teardown must
-# kill every fno-agent-worker --pane naming the run's temp directory
-# before that directory is removed. Source this file, then call
+# kill every keeper naming the run's temp directory before it is removed:
+# the fno image's nested agent internal runtime worker --pane argv. Source
+# this file, then call
 # reap_tmp_keepers <dir> from the EXIT cleanup.
 
 keeper_pids_for_tmp() {
   ps -axo pid=,command= 2>/dev/null | awk -v tmp="$1" '
-    index($0, tmp) && $2 ~ /fno-agent-worker$/ && $3 == "--pane" { print $1 }
+    index($0, tmp) && ($2 ~ /fno$/ && $3 == "agent" && $6 == "worker" && $7 == "--pane") { print $1 }
   '
 }
 

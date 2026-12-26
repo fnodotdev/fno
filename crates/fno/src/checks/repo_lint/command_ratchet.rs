@@ -350,6 +350,10 @@ pub fn run(inv: &Invocation) -> i32 {
                 failed = true;
                 lines.push(failure);
             }
+            for failure in agents_surface::retired_name_failures(&inv.root) {
+                failed = true;
+                lines.push(failure);
+            }
             agents_ok_note = format!(
                 "; fno-agent surface: {} row(s), {} hidden command(s) recorded",
                 live_rows.len(),

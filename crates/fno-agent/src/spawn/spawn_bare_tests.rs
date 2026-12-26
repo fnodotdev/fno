@@ -54,6 +54,20 @@ fn a_bare_footnote_spawn_takes_the_thread_default_and_refuses_with_the_headless_
 }
 
 #[test]
+fn muse_thread_requires_explicit_selection() {
+    let mut explicit = params(&[
+        ("provider", json!("muse")),
+        ("substrate", json!("thread")),
+        ("message", json!("Find")),
+    ]);
+    settle_substrate(&mut explicit);
+    assert!(admit(&mut explicit).is_ok());
+    let mut implicit = params(&[("provider", json!("muse")), ("message", json!("Find"))]);
+    settle_substrate(&mut implicit);
+    assert!(admit(&mut implicit).is_err());
+}
+
+#[test]
 fn flags_parse_and_the_substrate_settles() {
     let contract = HarnessContract::packaged().unwrap();
     let chips: Vec<String> = [
@@ -63,6 +77,7 @@ fn flags_parse_and_the_substrate_settles() {
         "high",
         "--permission-mode",
         "read-only:never",
+        "--image=/tmp/shot.png",
     ]
     .into_iter()
     .map(str::to_string)
@@ -171,7 +186,7 @@ fn boundary_refuses_spawn_owned_flag_after_the_prompt() {
         panic!("the owned flag post-prompt refuses");
     };
     assert!(
-        err.contains("--name other w msg"),
+        err.contains("--name other 'w msg'"),
         "the corrected line moves the flag before the prompt: {err}"
     );
     // The corrected line never repeats the moved tokens after the fence:
@@ -253,7 +268,10 @@ fn boundary_refusal_keeps_the_explicit_fence_payload() {
     ])) else {
         panic!("the owned pair post-prompt refuses");
     };
-    assert!(err.contains("--cwd /tmp w msg -- --model big"), "{err}");
+    assert!(
+        err.contains("--cwd /tmp --name w msg -- --model big"),
+        "{err}"
+    );
     // One fence, never two: the payload rides behind the single `--`.
     assert!(!err.contains("-- -- --"), "{err}");
     // A kept passthrough pair in the argv region rides the same fence.
@@ -262,7 +280,33 @@ fn boundary_refusal_keeps_the_explicit_fence_payload() {
     else {
         panic!("the owned flag refuses");
     };
-    assert!(err.contains("--name x w msg -- --resume abc"), "{err}");
+    assert!(err.contains("--name x 'w msg' -- --resume abc"), "{err}");
+}
+
+#[test]
+fn boundary_refusal_line_parses_on_the_next_run() {
+    // `spawn t-x prompt --route r --no-wait`: the corrected line names the
+    // agent under --name, carries one prompt, and prints no empty fence.
+    let crate::spawn_bare::Boundary::Refuse(err) =
+        boundary_rewrite(&toks(&["t-x", "prompt", "--route", "r", "--no-wait"]))
+    else {
+        panic!("the owned flags post-prompt refuse");
+    };
+    let line = err
+        .split("fno agent spawn ")
+        .nth(1)
+        .expect("corrected line");
+    assert!(!line.split(' ').any(|t| t == "--"), "{err}");
+    assert_eq!(line, "--route r --no-wait --name t-x prompt");
+    // Feeding the printed line back is accepted: no second refusal.
+    let fed = line.split(' ').map(str::to_string).collect::<Vec<String>>();
+    assert!(
+        !matches!(
+            boundary_rewrite(&fed),
+            crate::spawn_bare::Boundary::Refuse(_)
+        ),
+        "{line}"
+    );
 }
 
 #[test]
@@ -474,7 +518,7 @@ fn node_seed_derives_without_stored_command() {
         (
             json!({"id": "x-2", "difficulty": "high"}),
             Some("/target"),
-            Ok(("/target", Some("/target"))),
+            Err("fno:blueprint subagent x-2"),
         ),
         (
             json!({"id": "x-3", "difficulty": "low", "dispatch_command": "/fno:fix"}),
@@ -525,7 +569,7 @@ fn seed_fence_warning_names_the_corrected_form() {
     let line = seed_fence_warning(&toks(&["do", "X"]));
     assert!(line.contains("harness argv"), "{line}");
     assert!(
-        line.contains("fno agent spawn --name <name> do X"),
+        line.contains("fno agent spawn --name <name> 'do X'"),
         "{line}"
     );
 }

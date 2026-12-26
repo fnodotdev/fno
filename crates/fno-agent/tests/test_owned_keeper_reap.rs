@@ -1,6 +1,7 @@
 //! A test-owned keeper (pane or graph store) must die with the test run that
 //! spawned it, never surviving on the production keeper's outlive-anything
-//! contract (x-79bc: `fno-agent-worker --pane` processes with dead pids
+//! contract (x-79bc: `fno agent internal runtime worker --pane` processes
+//! with dead pids
 //! embedded in their `--sock` path, orphaned because nothing ever bound their
 //! lifetime to the test that started them). Real processes throughout: the
 //! "owner" is an actual short-lived pid, killed for real, with the keeper's
@@ -11,8 +12,21 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-fn daemon_bin() -> &'static str {
-    env!("CARGO_BIN_EXE_fno-agent-daemon")
+mod common;
+
+/// The lane bodies this file spawns now ride a re-exec of the test binary
+/// itself (the bins are gone); the dispatch gate keeps it a no-op in a
+/// normal run. See tests/common/mod.rs.
+#[test]
+fn lane_child_entry() {
+    let Some((which, argv)) = common::lane_child_entry_dispatch() else {
+        return;
+    };
+    match which.as_str() {
+        "daemon" => fno_agent::entry::daemon_main(argv),
+        "worker" => fno_agent::entry::worker_main(argv),
+        other => panic!("unknown lane child role: {other}"),
+    }
 }
 
 fn alive(pid: u32) -> bool {
@@ -75,7 +89,7 @@ fn daemon_dies_within_8s_of_its_test_owner() {
     let stderr_file = std::fs::File::create(&stderr_path).unwrap();
     let (owner, owner_pid, owner_birth) = OwnerProcess::spawn();
 
-    let mut daemon = Command::new(daemon_bin())
+    let mut daemon = common::lane_child_command("daemon", &[])
         .env("FNO_AGENT_HOME", &home)
         .envs(fno_agent::test_run::self_owner_env())
         .env("FNO_EVENTS_PATH", home.join(".fno/events.jsonl"))
@@ -143,7 +157,7 @@ fn daemon_refuses_a_dead_owner_at_start() {
     let (owner, owner_pid, owner_birth) = OwnerProcess::spawn();
     owner.kill_and_reap();
 
-    let mut daemon = Command::new(daemon_bin())
+    let mut daemon = common::lane_child_command("daemon", &[])
         .env("FNO_AGENT_HOME", &home)
         .envs(fno_agent::test_run::self_owner_env())
         .env("FNO_TEST_OWNER_PID", owner_pid.to_string())

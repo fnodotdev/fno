@@ -228,7 +228,16 @@ pub fn render_held_release_at(
             .expect("retained only groups with a parsed sent_at");
         let seconds = (now - newest).num_seconds().max(0);
         let age = (seconds + 59) / 60;
-        lines.push(format!("`{bare} x{}, newest {age}m`", group.len()));
+        let ids = group
+            .iter()
+            .filter_map(|(index, _)| messages.get(*index))
+            .map(|message| token(&message.id))
+            .collect::<Vec<_>>()
+            .join(",");
+        lines.push(format!(
+            "`{bare} x{}, newest {age}m, ids {ids}`",
+            group.len()
+        ));
     }
     lines.join("\n")
 }
@@ -554,7 +563,10 @@ fn held_release_fold_count(line: &str) -> Option<usize> {
     if inner.contains('`') {
         return None;
     }
-    let rest = inner.strip_suffix('m')?;
+    let (summary, ids) = inner
+        .split_once(", ids ")
+        .map_or((inner, None), |(summary, ids)| (summary, Some(ids)));
+    let rest = summary.strip_suffix('m')?;
     let (head, newest) = rest.split_once(", newest ")?;
     let (name, count) = head.split_once(" x")?;
     if name.is_empty() || name.chars().any(|c| c.is_whitespace()) {
@@ -564,7 +576,26 @@ fn held_release_fold_count(line: &str) -> Option<usize> {
     if !digits(count) || !digits(newest) {
         return None;
     }
-    count.parse().ok().filter(|count| *count > 0)
+    let count: usize = count.parse().ok().filter(|count| *count > 0)?;
+    if ids.is_some_and(|ids| {
+        ids.split(',')
+            .any(|id| id.is_empty() || id.chars().any(char::is_whitespace))
+            || ids.split(',').count() != count
+    }) {
+        return None;
+    }
+    Some(count)
+}
+
+pub(crate) fn held_release_fold_ids(line: &str) -> Vec<String> {
+    if held_release_fold_count(line).is_none() {
+        return Vec::new();
+    }
+    line.trim()
+        .strip_suffix('`')
+        .and_then(|line| line.split_once(", ids "))
+        .map(|(_, ids)| ids.split(',').map(crate::numbers::mail_hash).collect())
+        .unwrap_or_default()
 }
 
 /// True when a complete held-release turn accounts for its declared message

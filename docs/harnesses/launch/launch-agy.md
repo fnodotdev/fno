@@ -30,7 +30,7 @@ The loop closes through a native Stop handler that `fno config setup` registers.
 
 The seed receipt does not prove the worker read its seed. After every launch:
 
-1. Run `fno agent peek <name>` and look for a first worker action.
+1. Run `fno agent session peek <name>` and look for a first worker action.
 2. An idle pane with an empty composer gets the prompt once. Send it with `fno mux pane send <pane> --text '<prompt>' --raw --submit`, then peek again.
 3. If the composer already holds the seed, do not retype it. A second write appends to the buffer. Report the stranded composer instead.
 
@@ -38,4 +38,4 @@ Do not re-seed a pane that is already working. That queues a duplicate target. `
 
 agy has no public install, so CI cannot capture its `--help`. Recapture it by hand on a machine that has agy, in the snapshot format the workflow uses.
 
-Back to [the harness choice table](../SKILL.md#launch-a-worker).
+Back to [the harness choice table](../../../skills/agent/SKILL.md#launch-a-worker).

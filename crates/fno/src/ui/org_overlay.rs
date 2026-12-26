@@ -1043,20 +1043,41 @@ fn fno_bin() -> PathBuf {
 /// included. Treating exit 3 as a dead fold would blank the panel at exactly
 /// the moment its refusal is the answer.
 pub async fn fold_now() -> Option<Org> {
-    let mut command = crate::process_admission::tokio_command(fno_bin());
-    command
-        .args(["doctor", "lanes", "--json"])
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        // Dropped on timeout; kill_on_drop reaps the child so a slow fold
-        // can't orphan a Python process on each overlay open.
-        .kill_on_drop(true);
-    let fut = crate::process_admission::tokio_output(&mut command);
-    let output = tokio::time::timeout(SHELLOUT_TIMEOUT, fut)
-        .await
-        .ok()?
-        .ok()?;
-    parse(&output.stdout)
+    let cwd = std::env::current_dir().ok();
+    let answer = crate::agents_view::daemon_first(
+        SHELLOUT_TIMEOUT,
+        async {
+            match &cwd {
+                Some(cwd) => {
+                    crate::agents_view::lanes_rpc(&crate::agents_view::supervisor_sock_path(), cwd)
+                        .await
+                }
+                None => Err(crate::agents_view::DaemonReadError(
+                    "agent.lanes request has no cwd".to_string(),
+                )),
+            }
+        },
+        |remaining| async move {
+            let mut command = crate::process_admission::tokio_command(fno_bin());
+            command
+                .args(["doctor", "lanes", "--json"])
+                .stdin(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .kill_on_drop(true);
+            let output = tokio::time::timeout(
+                remaining,
+                crate::process_admission::tokio_output(&mut command),
+            )
+            .await
+            .map_err(|_| "doctor lanes fallback timed out".to_string())?
+            .map_err(|e| e.to_string())?;
+            serde_json::from_slice::<serde_json::Value>(&output.stdout)
+                .map_err(|e| crate::agents_view::DaemonReadError(e.to_string()))
+        },
+    )
+    .await
+    .ok()?;
+    serde_json::from_value(answer).ok()
 }
 
 /// Parse the command's JSON payload. Fails quiet (returns `None`) on
@@ -1176,7 +1197,7 @@ mod tests {
                  "top_consumers": [
                    {"name": "fno-agent", "procs": 23, "cpu_pct": 41.2,
                     "worktree": ".fno/worktrees/x-aaaa", "worktree_procs": 22},
-                   {"name": "fno-agent-worker", "procs": 18, "cpu_pct": 27.9,
+                   {"name": "fno", "procs": 18, "cpu_pct": 27.9,
                     "worktree": ".fno/worktrees/x-aaaa", "worktree_procs": 18}
                  ]},
       "arms": [
@@ -1448,7 +1469,7 @@ mod tests {
             "{text}"
         );
         assert!(
-            text.contains("18 of fno-agent-worker in .fno/worktrees/x-aaaa"),
+            text.contains("18 of fno in .fno/worktrees/x-aaaa"),
             "{text}"
         );
 

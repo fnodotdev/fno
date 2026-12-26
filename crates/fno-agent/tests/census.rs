@@ -6,10 +6,25 @@ use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-const WORKER_BIN: &str = env!("CARGO_BIN_EXE_fno-agent-worker");
+mod common;
+
+/// The lane bodies this file spawns now ride a re-exec of the test binary
+/// itself (the bins are gone); the dispatch gate keeps it a no-op in a
+/// normal run. See tests/common/mod.rs.
+#[test]
+fn lane_child_entry() {
+    let Some((which, argv)) = common::lane_child_entry_dispatch() else {
+        return;
+    };
+    match which.as_str() {
+        "daemon" => fno_agent::entry::daemon_main(argv),
+        "worker" => fno_agent::entry::worker_main(argv),
+        other => panic!("unknown lane child role: {other}"),
+    }
+}
 
 fn short_home(tag: &str) -> PathBuf {
     static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -56,8 +71,12 @@ async fn census_finds_a_store_keeper_by_self_report() {
     let graph = home.join("graph.json");
     fno_agent::graph_store::seed_rows(&graph, &[]).unwrap();
     let sock = home.join("graph.json.store.sock");
-    let mut keeper = Command::new(WORKER_BIN)
-        .args([
+    // The ps walk recognizes a keeper only by argv0's image name and the
+    // nested lane prefix; the plain re-exec helper carries neither.
+    let mut keeper = common::lane_child_command_in_lane_shape(
+        "worker",
+        fno_agent::lane::Lane::Worker,
+        &[
             "--store-keeper",
             "--sock",
             sock.to_str().unwrap(),
@@ -65,11 +84,12 @@ async fn census_finds_a_store_keeper_by_self_report() {
             graph.to_str().unwrap(),
             "--session",
             "census-walk",
-        ])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawn keeper");
+        ],
+    )
+    .stdout(Stdio::null())
+    .stderr(Stdio::null())
+    .spawn()
+    .expect("spawn keeper");
     wait_for_socket(&sock);
 
     let rows = fno_agent::census::census().await;
@@ -98,7 +118,54 @@ async fn census_finds_a_store_keeper_by_self_report() {
     let reply = rpc(&mut stream, 1, "read", json!({}));
     assert_eq!(reply["ok"], true);
     // Reap: a dropped Child is not a killed one, and the runner's orphan
-    // cleanup fails the whole job on a surviving fno-agent-worker.
+    // cleanup fails the whole job on a surviving lane child.
     let _ = keeper.kill();
     let _ = keeper.wait();
+}
+
+/// One leftover terminal row on a running pid with no start token once
+/// answered the whole reading with an error and exit 4. The row is named and
+/// every other figure still prints.
+#[test]
+#[allow(clippy::disallowed_methods)]
+fn footprint_names_a_tokenless_terminal_row_and_still_reads() {
+    let home = short_home("unjudged");
+    let mut child = std::process::Command::new("/bin/sleep")
+        .arg("120")
+        .spawn()
+        .expect("spawn the leftover pid");
+    let registry = json!({"schema_version": 3, "agents": [{
+        "name": "leftover-row",
+        "provider": "claude",
+        "harness": "claude",
+        "cwd": "/tmp",
+        "status": "exited",
+        "pid": child.id(),
+        "created_at": "2026-05-27T00:00:00Z",
+        "log_path": null,
+    }]});
+    std::fs::write(home.join("registry.json"), registry.to_string()).unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_fno-agent"))
+        .args(["census", "--cause", "--json"])
+        .env_clear()
+        .env("HOME", &home)
+        .env("FNO_AGENT_HOME", &home)
+        .env("PATH", "/usr/bin:/bin")
+        .envs(fno_agent::test_run::self_owner_env())
+        .output()
+        .unwrap();
+    let pid = child.id();
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = std::fs::remove_dir_all(&home);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stdout}{stderr}");
+    let payload: Value = serde_json::from_slice(&out.stdout).expect("JSON payload");
+    let at = |path: &str| payload.pointer(path).cloned().unwrap_or_default();
+    assert!(at("/fleet_cpu_cores").is_number(), "{payload}");
+    assert_eq!(at("/unjudged_rows/0/name"), "leftover-row", "{payload}");
+    assert_eq!(at("/unjudged_rows/0/pid"), pid, "{payload}");
+    let gap = at("/attribution_gap").to_string();
+    assert!(gap.contains("leftover-row"), "{payload}");
 }

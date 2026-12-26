@@ -83,6 +83,12 @@ pub trait Host {
     /// `security <args>` under the 5 s ceiling; `Err` carries the
     /// KeychainError text for a timeout or a failed spawn.
     fn security(&self, args: &[String]) -> Result<SecurityRun, StoreError>;
+    fn set_keychain_password(
+        &self,
+        service: &str,
+        account: &str,
+        password: &[u8],
+    ) -> Result<(), StoreError>;
     fn processes(&self) -> Vec<ProcInfo>;
     /// `Err` when the env cannot be read, `Ok(None)` when `key` is unset.
     fn env_value(&self, pid: u32, key: &str) -> Result<Option<String>, ()>;
@@ -118,6 +124,25 @@ impl Host for SystemHost {
             Err(e) => Err(StoreError::Keychain(format!(
                 "`security {first}` failed to run: {e}"
             ))),
+        }
+    }
+    fn set_keychain_password(
+        &self,
+        service: &str,
+        account: &str,
+        password: &[u8],
+    ) -> Result<(), StoreError> {
+        #[cfg(target_os = "macos")]
+        {
+            security_framework::passwords::set_generic_password(service, account, password)
+                .map_err(|e| StoreError::Keychain(format!("failed to write Keychain item: {e}")))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (service, account, password);
+            Err(StoreError::Keychain(
+                "Keychain is unavailable on this platform".into(),
+            ))
         }
     }
     fn processes(&self) -> Vec<ProcInfo> {
@@ -401,24 +426,7 @@ pub fn write_slot_blob(
     if host.keychain_slot() {
         let account = keychain_account();
         for service in [UNSCOPED_SERVICE.to_string(), scoped_service(&cfg)?] {
-            // The blob rides argv: `security` has no stdin path for this.
-            let out = host.security(&args(&[
-                "add-generic-password",
-                "-U",
-                "-s",
-                &service,
-                "-a",
-                &account,
-                "-w",
-                blob,
-            ]))?;
-            if out.code != 0 {
-                return Err(StoreError::Keychain(format!(
-                    "`security add-generic-password -s {service}` exited {}: {}",
-                    out.code,
-                    out.stderr.trim()
-                )));
-            }
+            host.set_keychain_password(&service, &account, blob.as_bytes())?;
         }
         return Ok(());
     }

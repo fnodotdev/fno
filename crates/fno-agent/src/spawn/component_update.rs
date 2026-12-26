@@ -1,11 +1,11 @@
 //! Deployed-component convergence verdict.
 //!
 //! Pure decision over probe data: classify each deployed component (the
-//! four cargo binaries) as Fresh, Updated, Stale,
+//! four cargo binaries, plus fno-app when doctor asks) as Fresh, Updated, Stale,
 //! Missing, Failed or Unknown, and name the executable repair command for
 //! each. The probes (`<bin> version --json`, the installed-rev marker) are
 //! instruments the update runs; the classification lives here so
-//! `fno doctor update` and `fno doctor` cannot fork it. A no-op success or an
+//! `fno update` and `fno doctor` cannot fork it. A no-op success or an
 //! attempted build is never convergence: only a post-effect probe matching
 //! the expected revision proves a component.
 
@@ -16,8 +16,9 @@ use std::time::Duration;
 
 pub const MUX_FRONT_DOOR: &str = "fno";
 pub const AGENTS_CLIENT: &str = "fno-agent";
-pub const AGENTS_DAEMON: &str = "fno-agent-daemon";
-pub const AGENTS_WORKER: &str = "fno-agent-worker";
+/// The desktop app. `fno update` never installs it, so only doctor
+/// asks for its row (`--include-app`), and only when the binary is present.
+pub const DESKTOP_APP: &str = "fno-app";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -88,6 +89,8 @@ pub struct VerdictRequest {
     pub crates_agents_dir: Option<String>,
     #[serde(default)]
     pub crates_mux_dir: Option<String>,
+    #[serde(default)]
+    pub crates_app_dir: Option<String>,
     pub components: Vec<ComponentProbe>,
 }
 
@@ -157,12 +160,16 @@ fn repair_command(component: &str, req: &VerdictRequest) -> Option<String> {
     match component {
         MUX_FRONT_DOOR => Some(match &req.crates_mux_dir {
             Some(dir) => format!("cargo install --path {} --bins", shell_quote(dir)),
-            None => "fno doctor update --rust".to_string(),
+            None => "fno update --rust".to_string(),
         }),
-        AGENTS_CLIENT | AGENTS_DAEMON | AGENTS_WORKER => Some(match &req.crates_agents_dir {
+        AGENTS_CLIENT => Some(match &req.crates_agents_dir {
             Some(dir) => format!("cargo install --path {} --bins", shell_quote(dir)),
-            None => "fno doctor update --rust".to_string(),
+            None => "fno update --rust".to_string(),
         }),
+        DESKTOP_APP => Some(format!(
+            "cargo install --path {} --bins",
+            shell_quote(req.crates_app_dir.as_deref().unwrap_or("crates/fno-app"))
+        )),
         _ => None,
     }
 }
@@ -323,15 +330,8 @@ fn rev_is_descendant(expected: &str, observed: &str, repo_dir: &Path) -> Option<
     if expected == observed || expected.is_empty() || observed.is_empty() {
         return None;
     }
-    let out = std::process::Command::new("git")
-        .args([
-            "-C",
-            repo_dir.to_str()?,
-            "merge-base",
-            "--is-ancestor",
-            expected,
-            observed,
-        ])
+    let out = fno_proto::git::git_at(repo_dir.to_str()?)
+        .args(["merge-base", "--is-ancestor", expected, observed])
         .output_bounded(LOCAL_SECS)
         .ok()?;
     match out.status.code() {
@@ -346,6 +346,7 @@ struct ProbeArgs {
     expected: String,
     attempted: bool,
     include_mux: bool,
+    include_app: bool,
     agents_dir: Option<String>,
     mux_dir: Option<String>,
 }
@@ -356,6 +357,7 @@ fn parse_probe_args(args: &[String]) -> Result<ProbeArgs, String> {
         expected: String::new(),
         attempted: false,
         include_mux: false,
+        include_app: false,
         agents_dir: None,
         mux_dir: None,
     };
@@ -369,6 +371,7 @@ fn parse_probe_args(args: &[String]) -> Result<ProbeArgs, String> {
         match a.as_str() {
             "--attempted" => p.attempted = true,
             "--include-mux" => p.include_mux = true,
+            "--include-app" => p.include_app = true,
             "--bindir" => p.bindir = PathBuf::from(value("--bindir")?),
             "--expected" => p.expected = value("--expected")?,
             "--agents-dir" => p.agents_dir = Some(value("--agents-dir")?),
@@ -392,11 +395,7 @@ fn verdict_from_probe(p: &ProbeArgs) -> VerdictReport {
     let probe_timeout = Duration::from_secs(20);
     let exe = if cfg!(windows) { ".exe" } else { "" };
     let mut components: Vec<ComponentProbe> = Vec::new();
-    for (name, stem) in [
-        (format!("fno-agent{exe}"), AGENTS_CLIENT),
-        (format!("fno-agent-daemon{exe}"), AGENTS_DAEMON),
-        (format!("fno-agent-worker{exe}"), AGENTS_WORKER),
-    ] {
+    for (name, stem) in [(format!("fno-agent{exe}"), AGENTS_CLIENT)] {
         let path = p.bindir.join(&name);
         let present = path.is_file();
         let (rev, err, evidence) = if present {
@@ -448,18 +447,61 @@ fn verdict_from_probe(p: &ProbeArgs) -> VerdictReport {
             repair_evidence: evidence,
         });
     }
+    let app_path = p.bindir.join(format!("fno-app{exe}"));
+    if p.include_app && app_path.is_file() {
+        components.push(app_probe(&app_path, probe_timeout));
+    }
     stamp_newer_descendants(&mut components, &p.expected, p.agents_dir.as_deref());
+    let crates_app_dir = p.agents_dir.as_deref().and_then(|d| {
+        let dir = Path::new(d).parent()?.join("fno-app");
+        dir.is_dir().then(|| dir.to_string_lossy().into_owned())
+    });
     let req = VerdictRequest {
         expected_rev: p.expected.clone(),
         crates_agents_dir: p.agents_dir.clone(),
         crates_mux_dir: p.mux_dir.clone(),
+        crates_app_dir,
         components,
     };
     verdict(&req)
 }
 
+/// The fno-app row. An app built before it learned `version --json` exits
+/// cleanly nonzero on the unknown subcommand: that is a binary that does not
+/// self-report a revision, which classifies Stale, not an instrument failure.
+fn app_probe(path: &Path, timeout: Duration) -> ComponentProbe {
+    use crate::install_verify::{probe_exec, verify_and_repair, Probe};
+    let last = std::cell::RefCell::new(None);
+    let outcome = verify_and_repair(path, timeout, |p, t| {
+        let probe = probe_exec(p, t);
+        *last.borrow_mut() = Some(probe.clone());
+        probe
+    });
+    let silent = matches!(
+        last.into_inner(),
+        Some(Probe::Exit { code, .. }) if code != 137
+    );
+    ComponentProbe {
+        component: DESKTOP_APP.to_string(),
+        expected_rev: None,
+        executable: Some(path.to_string_lossy().into_owned()),
+        pre_rev: None,
+        post_rev: outcome.rev,
+        instrument_error: if silent {
+            None
+        } else {
+            outcome.instrument_error
+        },
+        contradicting_evidence: None,
+        effect_attempted: false,
+        effect_ok: None,
+        observed_is_descendant: None,
+        repair_evidence: outcome.repaired_after,
+    }
+}
+
 /// Stamp `observed_is_descendant` on every cargo row whose reported rev
-/// differs from the expected rev. The triad bins share one build, so the
+/// differs from the expected rev. The pair bins share one build, so the
 /// ancestry answer is computed once per DISTINCT observed rev and reused;
 /// a missing `--agents-dir` (no repo to anchor the git call) leaves the
 /// field unset and the mismatch stale, exactly as before.
@@ -503,7 +545,7 @@ pub fn run_component_verdict(args: &[String]) -> i32 {
     if args.iter().any(|a| a == "-h" || a == "--help") {
         println!(
             "usage: fno-agent component-verdict --bindir <dir> --expected <rev>\n\
-             [--attempted] [--include-mux] [--agents-dir <dir>] [--mux-dir <dir>]"
+             [--attempted] [--include-mux] [--include-app] [--agents-dir <dir>] [--mux-dir <dir>]"
         );
         return 0;
     }

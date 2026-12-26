@@ -33,7 +33,7 @@ fn bare_model_refuses_before_the_registry_gate() {
         None,
         None,
         &[],
-        "fno-agent-worker",
+        "fno",
     );
     assert_eq!(out.exit_code, 2);
     assert!(
@@ -236,7 +236,7 @@ fn a_missing_provider_on_a_serve_with_live_sessions_refuses_and_keeps_the_serve(
     .unwrap_err()
     .to_string();
     assert!(
-        err.contains("studio64") && err.contains("fno agents restart"),
+        err.contains("studio64") && err.contains("fno restart"),
         "{err}"
     );
     assert!(
@@ -362,19 +362,23 @@ fn dispatch_mints_the_session_with_rules_and_launches_the_turn_driver() {
     }
     let launched = std::fs::read_to_string(&argv_path).unwrap();
     let lines: Vec<&str> = launched.lines().collect();
-    assert_eq!(lines[0], "--opencode-turn", "the driver lane: {launched}");
+    assert_eq!(
+        &lines[..5],
+        ["agent", "internal", "runtime", "worker", "--opencode-turn"],
+        "the driver lane: {launched}"
+    );
     assert!(
         !launched.contains("opencode run") && !launched.contains("dangerously"),
         "no opencode writer and no skip flag: {launched}"
     );
     let spec: crate::opencode_turn::TurnSpec =
-        serde_json::from_str(&std::fs::read_to_string(lines[1]).unwrap()).unwrap();
+        serde_json::from_str(&std::fs::read_to_string(lines[5]).unwrap()).unwrap();
     assert_eq!(spec.session_id, "ses_dispatchtest1");
     assert_eq!(spec.worker.as_deref(), Some("wk-serve"));
     assert!(spec.message.contains("hello there"));
     assert_eq!(spec.model.as_deref(), Some(OPENCODE_DEFAULT_MODEL));
     use std::os::unix::fs::PermissionsExt;
-    let mode = std::fs::metadata(lines[1]).unwrap().permissions().mode();
+    let mode = std::fs::metadata(lines[5]).unwrap().permissions().mode();
     assert_eq!(mode & 0o077, 0, "the spec holds the token: owner-only");
 }
 
@@ -473,9 +477,14 @@ fn a_2x_dispatch_launches_over_http_and_names_the_session() {
         std::thread::sleep(Duration::from_millis(50));
     }
     let launched = std::fs::read_to_string(&argv_path).unwrap();
-    let spec_path = launched.lines().nth(1).unwrap();
+    let lines: Vec<&str> = launched.lines().collect();
+    assert_eq!(
+        &lines[..5],
+        ["agent", "internal", "runtime", "worker", "--opencode-turn"],
+        "the driver lane: {launched}"
+    );
     let spec: crate::opencode_turn::TurnSpec =
-        serde_json::from_str(&std::fs::read_to_string(spec_path).unwrap()).unwrap();
+        serde_json::from_str(&std::fs::read_to_string(lines[5]).unwrap()).unwrap();
     assert!(spec.v2, "the 2.x driver answers only");
 }
 
@@ -509,7 +518,7 @@ fn dispatch_refuses_name_collision() {
         None,
         None,
         &[],
-        "fno-agent-worker",
+        "fno",
     );
     assert_eq!(out.exit_code, 2);
 }
@@ -519,20 +528,20 @@ fn an_agent_caller_is_refused_on_allow_and_a_human_falls_through() {
     let dir = tempfile::tempdir().unwrap();
     let h = home(dir.path());
     let agent = crate::spawn_gate_admission::AnswerCaller::agent("w-fix");
-    let out = answer_registered_session_with_caller(&h, "oc", "allow_once", &agent);
+    let out = answer_registered_session_with_caller(&h, "oc", "allow_once", None, &agent);
     assert_eq!(out.exit_code, 2, "{}", out.stderr);
     assert!(out.stderr.contains("only the user"), "{}", out.stderr);
     // The admit arms: a human caller and a deny answer pass the gate and
     // fail later on the registry read (empty home), never on the gate.
     let human = crate::spawn_gate_admission::AnswerCaller::human();
-    let out = answer_registered_session_with_caller(&h, "oc", "allow_once", &human);
+    let out = answer_registered_session_with_caller(&h, "oc", "allow_once", None, &human);
     assert_eq!(out.exit_code, 13, "{}", out.stderr);
     assert!(out.stderr.contains("has no registry row"), "{}", out.stderr);
     // An unproven caller reads the same as an agent: no positive proof,
     // no grant.
     let unproven = crate::spawn_gate_admission::AnswerCaller::unproven();
-    let out = answer_registered_session_with_caller(&h, "oc", "allow_once", &unproven);
+    let out = answer_registered_session_with_caller(&h, "oc", "allow_once", None, &unproven);
     assert_eq!(out.exit_code, 2, "{}", out.stderr);
-    let out = answer_registered_session_with_caller(&h, "oc", "deny", &agent);
+    let out = answer_registered_session_with_caller(&h, "oc", "deny", None, &agent);
     assert_eq!(out.exit_code, 13, "{}", out.stderr);
 }

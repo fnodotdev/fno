@@ -158,6 +158,12 @@ pub(super) fn gate(parsed: &LoopCheckArgs) -> Gate {
         );
     };
     if !cwd_matches(&row.cwd, &parsed.cwd) {
+        // Init moves a session launched elsewhere into its worktree without
+        // re-registering the row; the manifest's owner_cwd binding is the
+        // authority for where the session now lives.
+        if let Some(gate @ Gate::Owner) = manifest_owner(parsed, harness, &asked) {
+            return gate;
+        }
         return refuse(
             format!(
                 "cwd mismatch: row claims {}, gate was asked {}",

@@ -229,6 +229,24 @@ fn tmpdir() -> (tempfile::TempDir, PathBuf) {
     (t, d)
 }
 
+#[test]
+fn total_deadline_reports_the_stopped_step_and_heads() {
+    let (_t, d) = tmpdir();
+    write_exec(&d, "git", "#!/bin/sh\ncase \"$1\" in\n  rev-parse) echo feedface00000 ;;\n  fetch) sleep 30 ;;\n  ls-remote) echo 'deadbeef00000 refs/heads/feature/x' ;;\nesac\n");
+    let started = std::time::Instant::now();
+    let (code, out, err) = run_command(&d, &["--timeout", "5s"]);
+    let receipt = format!("{out}\n{err}");
+    assert_ne!(code, 0, "{receipt}");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(25),
+        "{receipt}"
+    );
+    assert!(receipt.contains("local_head=feedface00000"), "{receipt}");
+    assert!(receipt.contains("github_head=deadbeef00000"), "{receipt}");
+    assert!(receipt.contains("verdict=not pushed"), "{receipt}");
+    assert!(receipt.contains("step=fetch"), "{receipt}");
+}
+
 /// A push whose diff touches `docs/` owes the two shipped-text guards, and a
 /// red one refuses the push naming the file and the line each printed.
 #[test]
@@ -310,7 +328,7 @@ fn behind_rows() {
     std::fs::write(d.join("clean-pr"), "").unwrap();
     std::fs::write(d.join("same-head"), "").unwrap();
     let (code, out, err) = run_command(&d, &[]);
-    assert_eq!(code, 0, "{out}\n{err}");
+    assert_ne!(code, 0, "{out}\n{err}");
     assert!(out.contains("integrate=none"), "{out}");
     assert!(out.contains("behind-before=3 behind-after=3"), "{out}");
     assert!(out.contains("pushed=0"), "{out}");
@@ -656,12 +674,19 @@ fn target_rows() {
     let remote = root.join("remote.git");
     let (code, out, err) = run_command_real(&a, &root);
     assert_eq!(code, 0, "first push: {out}\n{err}");
+    assert!(!err.contains("submodule"), "{err}");
+    // A person's setting for submodules: the push says that it left them out.
+    git_in(&a, &["config", "push.recurseSubmodules", "no"]);
+    git_in(&a, &["config", "submodule.recurse", "true"]);
     git_in(&a, &["checkout", "-b", "x-land", "origin/feature/x"]);
     commit_file(&a, "two.txt", "two\n", "two");
     let head = git_in(&a, &["rev-parse", "HEAD"]);
     let (code, out, err) = run_command_real(&a, &root);
     assert_eq!(code, 0, "{out}\n{err}");
     assert!(out.contains("ref=refs/heads/feature/x pushed=1"), "{out}");
+    let said = err.matches("submodules were not checked").count();
+    assert_eq!(said, 1, "{err}");
+    assert!(err.contains("submodule.recurse=true"), "{err}");
     assert_eq!(
         git_in(&remote, &["rev-parse", "refs/heads/feature/x"]).trim(),
         head.trim()

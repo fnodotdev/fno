@@ -1,4 +1,4 @@
-//! The `fno doctor route` row table, ported from route_cli.py. The Rust
+//! The `fno config accounts route inventory` row table, ported from route_cli.py. The Rust
 //! answer carries the rows, the refusals and the drift lines; Python prints
 //! them. Verdict order matches the loop it replaces exactly.
 

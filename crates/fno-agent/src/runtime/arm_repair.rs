@@ -1,12 +1,13 @@
 //! Why a red arm is red, the one command that repairs it, and who runs that command.
 //!
-//! One cause table for every reader (`fno agent status`, the arm_watch
+//! One cause table for every reader (`fno agent session status`, the arm_watch
 //! notice, the lead check-in). `annotate` classifies each red row and ends its
 //! line with `repair: <command>` and `heal=auto|operator`. `heal` runs the
 //! `heal=auto` repairs from the arm_watch tick, before anything pages.
 
 use std::path::{Path, PathBuf};
 
+use crate::runtime::arm_pass::served::{PASS_HUNG, PASS_LATE};
 use crate::stuck_work::Finding;
 use crate::tick_ledger::{needs_attention, render_row, ArmStatus, ProducerEvidence};
 use crate::tick_ledger::{SCHED_DAEMON, SCHED_LAUNCHD};
@@ -14,7 +15,8 @@ use crate::tick_ledger::{SCHED_DAEMON, SCHED_LAUNCHD};
 const AUTO: &str = "auto";
 const OPERATOR: &str = "operator";
 const REFRESH: &str = "fno do pr watch refresh";
-const RESTART: &str = "fno agent restart";
+const RESTART: &str = "fno restart";
+const STATUS: &str = "fno agent session status";
 const WATCH_STATUS: &str = "fno do pr watch status";
 const SCHEDULER_DOWN_HINT: &str =
     "every arm on this scheduler is silent; the job is not running, the arm is fine";
@@ -44,11 +46,31 @@ fn entry(
         }
         "scheduler_down" => (SCHEDULER_DOWN_HINT, None, Some(OPERATOR)),
         "stale_daemon" => (
-            "daemon predates the installed build; run fno agent restart",
+            "daemon predates the installed build; run fno restart",
             Some(RESTART),
             Some(OPERATOR),
         ),
         "daemon_down" => ("daemon not running", Some(RESTART), Some(OPERATOR)),
+        "daemon_unread" => (
+            "the daemon did not answer, so the last pass is not known",
+            Some(STATUS),
+            Some(OPERATOR),
+        ),
+        "pass_unread" => (
+            "the newest row is a hold; only the daemon's status knows the last pass",
+            Some(STATUS),
+            None,
+        ),
+        PASS_LATE => (
+            "the daemon answers, but this job finished no pass inside its gap",
+            Some(RESTART),
+            Some(OPERATOR),
+        ),
+        PASS_HUNG => (
+            "the pass started and does not finish",
+            Some(RESTART),
+            Some(OPERATOR),
+        ),
         "tick_timeout" => (
             "the pr-watch tick cut this arm's phase; run fno do pr watch status",
             Some(WATCH_STATUS),
@@ -91,7 +113,7 @@ fn entry(
         ),
         "stale_build" => (
             "the installed build is not from the main checkout",
-            Some("fno doctor update"),
+            Some("fno update"),
             Some(AUTO),
         ),
         "parent_gone" => (
@@ -122,17 +144,17 @@ fn entry(
         ),
         "fleet_stop" => (
             "the fleet incident breaker is armed; held on purpose, wait for it to clear",
-            Some("fno agent incident status"),
+            Some("fno agent audit incident status"),
             None,
         ),
         "loops_paused" => (
             "loops are paused by hand; wait for resume-all",
-            Some("fno do loops status"),
+            Some("fno agent loop control status"),
             None,
         ),
         "fleet_stop_unavailable" => (
             "the fleet incident record is unreadable; every loop pauses until it reads",
-            Some("fno agent incident status"),
+            Some("fno agent audit incident status"),
             Some(OPERATOR),
         ),
         "runner_off" => (
@@ -239,7 +261,7 @@ pub fn install_off_main(pin_text: Option<&str>) -> bool {
 }
 
 /// `explain_with_trace`, then `annotate` with this machine's facts: the one
-/// call `fno agent status` makes, so the client prints annotated rows.
+/// call `fno agent session status` makes, so the client prints annotated rows.
 pub fn explain(
     rows: &mut [ArmStatus],
     daemon: &crate::tick_ledger::DaemonFacts,
@@ -292,8 +314,16 @@ fn classify(row: &mut ArmStatus, facts: &RepairFacts) {
     // the row has no receipt, and turning it on is the user's call.
     if row.cause.as_deref() == Some("runner_off") {
         let (hint, _, _) = entry("runner_off", row.scheduler.as_deref());
-        // The same switch-names-the-key shape the unarmed row uses.
-        row.repair = Some(format!("fno config set {} true", "pr_watch.enabled"));
+        // `mark_runner_off` sets this cause only on a launchd-scheduled arm
+        // (the pr_watch family): off macOS there is no scheduler for the
+        // switch to start, so naming the switch as a "repair" sends the
+        // reader to a command that changes a config key and runs nothing.
+        row.repair = if cfg!(target_os = "macos") {
+            // The same switch-names-the-key shape the unarmed row uses.
+            Some(format!("fno config set {} true", "pr_watch.enabled"))
+        } else {
+            None
+        };
         row.heal = None;
         if row.line.is_empty() {
             row.line = format!("{} cause=runner_off ({hint})", render_row(row));
@@ -340,7 +370,7 @@ fn classify(row: &mut ArmStatus, facts: &RepairFacts) {
         row.repair = Some(
             row.reader
                 .clone()
-                .unwrap_or_else(|| "fno agent loops table".to_string()),
+                .unwrap_or_else(|| "fno agent loop control table".to_string()),
         );
         if row.line.is_empty() {
             let (hint, _, _) = entry("starved", row.scheduler.as_deref());
@@ -501,7 +531,7 @@ fn held_dead_holder(row: &ArmStatus, facts: &RepairFacts) -> Option<(Option<Stri
         (_, Some((k, h, Some(root)))) => Some(release_command(k, h, Some(root))),
         (false, _) => Some(release_command(key, holder, None)),
         // A keyless receipt: the stuck-work block prints the exact command.
-        (true, _) => Some("fno agent status".to_string()),
+        (true, _) => Some("fno agent session status".to_string()),
     };
     Some((command, held_for_s))
 }
@@ -654,7 +684,7 @@ pub fn run_repair(action: &str, cwd: &Path) -> bool {
                 return false;
             };
             let child = std::process::Command::new(crate::scrape::fno_bin())
-                .args(["doctor", "update"])
+                .args(["update"])
                 .current_dir(root)
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
@@ -663,6 +693,7 @@ pub fn run_repair(action: &str, cwd: &Path) -> bool {
             let Ok(mut child) = child else {
                 return false;
             };
+            crate::runtime::arm_pass::note_launch();
             // Reap it off the tick, so the daemon keeps no zombie.
             std::thread::spawn(move || child.wait());
             true
@@ -687,6 +718,7 @@ pub fn run_repair(action: &str, cwd: &Path) -> bool {
             let Ok(mut child) = child else {
                 return false;
             };
+            crate::runtime::arm_pass::note_launch();
             std::thread::spawn(move || child.wait());
             true
         }

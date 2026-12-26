@@ -43,8 +43,7 @@ pub(crate) const EXIT_SPAWN_RATE_ALARM: i32 = 7;
 /// argv[0] basenames that are a test runner on their own.
 const TEST_RUNNER_NAMES: &[&str] = &["pytest", "py.test"];
 /// fno binaries whose own process is fleet-attributable.
-pub(crate) const FNO_BINARIES: &[&str] =
-    &["fno", "fno-agent", "fno-agent-daemon", "fno-agent-worker"];
+pub(crate) const FNO_BINARIES: &[&str] = &["fno", "fno-agent"];
 /// argv[1] tokens the Claude Code background daemon gives its pre-warm pool.
 const CLAUDE_SPARE_POOL_ARGS: &[&str] = &["bg-spare", "bg-pty-host", "--bg-spare", "--bg-pty-host"];
 
@@ -380,6 +379,15 @@ impl DirectRow {
     }
 }
 
+/// A registry row whose pid sits in the snapshot while nothing proves whether
+/// that process is still the row's worker. It counts as neither live nor dead.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub(crate) struct UnjudgedRow {
+    pub name: String,
+    pub pid: u32,
+    pub reason: &'static str,
+}
+
 /// One snapshot split into sustained and startup-cost buckets.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Footprint {
@@ -397,6 +405,10 @@ pub(crate) struct Footprint {
     pub unparsed_lines: u64,
     pub unparsed_samples: Vec<UnparsedSample>,
     pub attribution_gap: Option<String>,
+    pub unjudged_rows: Vec<UnjudgedRow>,
+    /// CPU the unjudged rows' own process trees hold beyond the attributed
+    /// cores: the most those rows can hide.
+    pub unjudged_cpu_cores: f64,
     pub test_process_count: u64,
     pub spare_pool_process_count: u64,
     pub spare_pool_cpu_cores: f64,
@@ -407,6 +419,27 @@ pub(crate) struct Footprint {
     /// Parentless test-rig binaries under /tmp (a naming row, never a gate).
     pub orphan_rig_binaries: Vec<OrphanRigBinary>,
     pub memory: Option<Value>,
+}
+
+impl Footprint {
+    /// Every named undercount: the attribution gap, then the unjudged rows.
+    pub(crate) fn gap_text(&self) -> Option<String> {
+        let unjudged = (!self.unjudged_rows.is_empty()).then(|| {
+            let labels: Vec<String> = self
+                .unjudged_rows
+                .iter()
+                .map(|r| format!("{} (pid={}, {})", r.name, r.pid, r.reason))
+                .collect();
+            format!("{} unjudged row(s): {}", labels.len(), labels.join(", "))
+        });
+        let parts: Vec<String> = self
+            .attribution_gap
+            .clone()
+            .into_iter()
+            .chain(unjudged)
+            .collect();
+        (!parts.is_empty()).then(|| parts.join("; "))
+    }
 }
 
 /// The CPU axis's decision, computed once and read by both gates (LD1).
@@ -615,7 +648,8 @@ pub(crate) fn share_segment(
 
 /// The one CPU-axis decider, consumed by both gates and every readout
 /// (LD1/LD3). The fleet's attributed share decides; a gap widens it to an
-/// interval bounded above by the machine's measured CPU. Pure.
+/// interval bounded above by the machine's measured CPU. Unjudged rows alone
+/// widen it only by their own process trees. Pure.
 pub(crate) fn cpu_admission(
     reading: &Footprint,
     capacity_cores: f64,
@@ -631,14 +665,14 @@ pub(crate) fn cpu_admission(
     } else {
         0.0
     };
-    let gap = reading.attribution_gap.clone();
-    let machine_share = if capacity_cores > 0.0 {
-        reading.measured_cpu_cores / capacity_cores
+    let gap = reading.gap_text();
+    let high_cores = if reading.attribution_gap.is_some() {
+        reading.measured_cpu_cores
     } else {
-        0.0
+        reading.fleet_cpu_cores + reading.unjudged_cpu_cores
     };
-    let share_high = if gap.is_some() {
-        share_low.max(machine_share)
+    let share_high = if capacity_cores > 0.0 {
+        share_low.max(high_cores / capacity_cores)
     } else {
         share_low
     };
@@ -679,6 +713,16 @@ pub(crate) fn cpu_admission(
         );
     }
     a
+}
+
+/// Counted direct processes an unjudged row may still own. The leak threshold
+/// allows for them: a leak must be proven without an unjudged row's process.
+fn unjudged_direct(reading: &Footprint) -> u64 {
+    reading
+        .non_roster_direct
+        .iter()
+        .filter(|d| reading.unjudged_rows.iter().any(|u| u.pid == d.pid))
+        .count() as u64
 }
 
 /// ``clean`` | ``unexplained`` | ``unknown``: a LEAK detector, never a
@@ -1120,7 +1164,7 @@ fn terminal_row_changed_after_snapshot(row: &Row, snapshot_at: f64) -> bool {
 
 /// The shared codex app-server's live root and its verdict: `live`,
 /// `absent` (every oracle cleanly names no live process) or `unreadable`.
-fn codex_app_server_serve(snapshot_pids: &BTreeSet<u32>) -> (BTreeSet<u32>, String) {
+pub(crate) fn codex_app_server_serve(snapshot_pids: &BTreeSet<u32>) -> (BTreeSet<u32>, String) {
     let daemons = codex_home().join("app-server-daemon");
     let oracles: Vec<(PathBuf, Vec<&str>)> = vec![
         (
@@ -1186,7 +1230,7 @@ fn codex_home() -> PathBuf {
 }
 
 /// The confirmed pid of the detached shared opencode serve, or a named gap.
-fn live_shared_serve_root_pids(
+pub(crate) fn live_shared_serve_root_pids(
     snapshot_pids: &BTreeSet<u32>,
 ) -> Result<(BTreeSet<u32>, Option<String>), String> {
     let home = AgentsHome::from_env();
@@ -1262,18 +1306,59 @@ fn name_or(row: &Row) -> &str {
     }
 }
 
-/// Positively live worker pids that may have detached children, plus the
-/// named attribution gap. `Err` refuses the whole reading; `Ok`'s gap text
-/// names what the share above it undercounts.
+/// What the registry rows proved about the snapshot's pids.
+struct WorkerRoots {
+    /// Positively live worker pids that may have detached children.
+    pids: BTreeSet<u32>,
+    /// Rows whose cost no pid bounds, named.
+    gap: Option<String>,
+    unjudged: Vec<UnjudgedRow>,
+}
+
+/// The cores the unjudged rows would add if every one of them were live.
+fn unjudged_cores(
+    table: &[ProcRow],
+    excluded: &BTreeSet<u32>,
+    roots: &BTreeSet<u32>,
+    unjudged: &[UnjudgedRow],
+    attributed_cores: f64,
+) -> f64 {
+    if unjudged.is_empty() {
+        return 0.0;
+    }
+    let widened: BTreeSet<u32> = roots
+        .iter()
+        .copied()
+        .chain(unjudged.iter().map(|r| r.pid))
+        .collect();
+    let upper = parse_footprint(
+        table,
+        excluded,
+        &widened,
+        &BTreeSet::new(),
+        SUSTAINED_FLOOR_SECONDS,
+    );
+    (upper.fleet_cpu_cores - attributed_cores).max(0.0)
+}
+
+/// Sort the registry rows against the snapshot. A row that cannot be judged
+/// is named and never stops the rows beside it.
 fn live_root_pids(
+    rows: &[Row],
     deadline: Option<Instant>,
     snapshot_pids: &BTreeSet<u32>,
     snapshot_at: f64,
     serves: &BTreeMap<String, String>,
-) -> Result<(BTreeSet<u32>, Option<String>), String> {
-    let home = AgentsHome::from_env();
-    let raw_rows = crate::whoami::registry_rows(&home);
-    let rows: Vec<Row> = raw_rows.iter().filter_map(Row::from_value).collect();
+) -> WorkerRoots {
+    let mut unjudged: Vec<UnjudgedRow> = Vec::new();
+    let mut unjudge = |row: &Row, pid: u32, reason: &'static str| {
+        unjudged.push(UnjudgedRow {
+            name: name_or(row).to_string(),
+            pid,
+            reason,
+        });
+    };
+    let mut late_exits: Vec<&str> = Vec::new();
     let mut recycled_idx: Vec<usize> = Vec::new();
     let mut dead_rows: Vec<String> = Vec::new();
     let mut gap_rows: Vec<String> = Vec::new();
@@ -1283,10 +1368,8 @@ fn live_root_pids(
             continue;
         }
         if row.pid.is_none() && terminal_row_changed_after_snapshot(row, snapshot_at) {
-            return Err(format!(
-                "worker root liveness unavailable: terminal row {} exited inside the ps snapshot's second, so a later transition cannot be ruled out",
-                name_or(row)
-            ));
+            late_exits.push(name_or(row));
+            continue;
         }
         let Some(pid) = row.pid else {
             continue;
@@ -1295,10 +1378,8 @@ fn live_root_pids(
             continue;
         }
         let Some(start) = row.pid_start_time else {
-            return Err(format!(
-                "worker root liveness unavailable: terminal row {} sits in the ps snapshot and carries no pid start token",
-                name_or(row)
-            ));
+            unjudge(row, pid, "no pid start token");
+            continue;
         };
         match root_pid_is_live(pid, Some(start)) {
             Some(true) => {
@@ -1306,10 +1387,7 @@ fn live_root_pids(
             }
             _ => {
                 if !pid_recycled(pid, Some(start)) {
-                    return Err(format!(
-                        "worker root liveness unavailable: terminal row {} pid {pid} is not live and recycling is unproven",
-                        name_or(row)
-                    ));
+                    unjudge(row, pid, "not live and recycling is unproven");
                 }
             }
         }
@@ -1337,14 +1415,19 @@ fn live_root_pids(
             }
             Some(false) => {
                 if snapshot_pids.contains(&pid) && !pid_recycled(pid, Some(start)) {
-                    return Err(format!(
-                        "worker root liveness unavailable: row {} pid {pid} is dead, sits in the ps snapshot, and recycling is unproven",
-                        name_or(row)
-                    ));
+                    dead_rows.push(format!("{} (pid={pid})", name_or(row)));
+                    continue;
                 }
                 recycled_idx.push(idx);
             }
         }
+    }
+    if !late_exits.is_empty() {
+        gap_rows.push(format!(
+            "{} terminal row(s) that exited inside the ps snapshot's second: {}",
+            late_exits.len(),
+            late_exits.join(", ")
+        ));
     }
     let pidless: Vec<usize> = rows
         .iter()
@@ -1479,14 +1562,11 @@ fn live_root_pids(
         dead_rows.clear();
     }
     if routed.is_empty() {
-        return Ok((
-            roots,
-            if gap_rows.is_empty() {
-                None
-            } else {
-                Some(gap_rows.join("; "))
-            },
-        ));
+        return WorkerRoots {
+            pids: roots,
+            gap: (!gap_rows.is_empty()).then(|| gap_rows.join("; ")),
+            unjudged,
+        };
     }
     let mut socket_blind = deadline.is_some_and(|d| Instant::now() >= d);
     let socket_pids = if socket_blind {
@@ -1565,14 +1645,11 @@ fn live_root_pids(
             dead_rows.join(", ")
         ));
     }
-    Ok((
-        roots,
-        if gap_rows.is_empty() {
-            None
-        } else {
-            Some(gap_rows.join("; "))
-        },
-    ))
+    WorkerRoots {
+        pids: roots,
+        gap: (!gap_rows.is_empty()).then(|| gap_rows.join("; ")),
+        unjudged,
+    }
 }
 
 /// One CPU fleet reading shared by the gate and the doctor footprint
@@ -1597,15 +1674,20 @@ pub(crate) fn cause_reading(memory: bool, timeout: Duration) -> Result<CauseRead
     let (codex_roots, codex_verdict) = codex_app_server_serve(&snapshot_pids);
     let mut serves = BTreeMap::new();
     serves.insert("codex-app-server".to_string(), codex_verdict);
-    let (root_pids, root_gap) = live_root_pids(deadline, &snapshot_pids, snapshot_at, &serves)?;
-    let mut attribution_gap = root_gap;
+    let rows: Vec<Row> = crate::whoami::registry_rows(&AgentsHome::from_env())
+        .iter()
+        .filter_map(Row::from_value)
+        .collect();
+    let roots = live_root_pids(&rows, deadline, &snapshot_pids, snapshot_at, &serves);
+    let mut attribution_gap = roots.gap;
     if let Some(serve_gap) = shared_serve_error {
         attribution_gap = Some(match attribution_gap {
             Some(existing) => format!("{existing}; {serve_gap}"),
             None => serve_gap,
         });
     }
-    let discovered: BTreeSet<u32> = root_pids
+    let discovered: BTreeSet<u32> = roots
+        .pids
         .union(&shared_serve_pids)
         .copied()
         .chain(codex_roots.iter().copied())
@@ -1630,6 +1712,14 @@ pub(crate) fn cause_reading(memory: bool, timeout: Duration) -> Result<CauseRead
         SUSTAINED_FLOOR_SECONDS,
     );
     reading.attribution_gap = attribution_gap;
+    reading.unjudged_cpu_cores = unjudged_cores(
+        &table,
+        &excluded,
+        &discovered,
+        &roots.unjudged,
+        reading.fleet_cpu_cores,
+    );
+    reading.unjudged_rows = roots.unjudged;
     if memory {
         reading.memory = Some(crate::memory_groups::reading(
             &AgentsHome::from_env(),
@@ -1815,9 +1905,10 @@ pub(crate) fn cause_payload(
     p.insert("unparsed_lines".into(), json!(footprint.unparsed_lines));
     p.insert("unparsed_samples".into(), json!(footprint.unparsed_samples));
     p.insert("exit_code".into(), json!(exit_code));
-    if let Some(gap) = &footprint.attribution_gap {
+    if let Some(gap) = footprint.gap_text() {
         p.insert("attribution_gap".into(), json!(gap));
     }
+    p.insert("unjudged_rows".into(), json!(footprint.unjudged_rows));
     if !cause_only {
         p.insert(
             "sccache_server_pid".into(),
@@ -1952,8 +2043,6 @@ fn is_fleet_binary(command: &str) -> bool {
         name,
         "fno"
             | "fno-agent"
-            | "fno-agent-daemon"
-            | "fno-agent-worker"
             | "codex"
             | "claude"
             | "opencode"
@@ -1983,20 +2072,26 @@ pub(crate) struct FseventsdRow {
 /// young.
 pub(crate) const FSEVENTSD_RSS_ALARM_KB: u64 = 1_000_000;
 
+/// Split one `ps -axo <a>=,<b>=,comm=` row into its two numeric columns and
+/// the command path. `ps` right-aligns each column, so a narrow value sits
+/// after a run of spaces (`  121  23260 /System/...`), and a single-space
+/// split reads an empty field.
+pub(crate) fn ps_columns(line: &str) -> Option<(&str, &str, &str)> {
+    let (first, rest) = line.trim_start().split_once(char::is_whitespace)?;
+    let (second, comm) = rest.trim_start().split_once(char::is_whitespace)?;
+    let comm = comm.trim();
+    (!comm.is_empty()).then_some((first, second, comm))
+}
+
 /// Parse `ps -axo pid=,rss=,comm=` text into the fseventsd row, matched on
 /// the command path's basename so an unrelated row never takes it. `None`
 /// when no row names it (no daemon, or not macOS).
 pub(crate) fn fseventsd_row_from_ps(text: &str) -> Option<FseventsdRow> {
     for line in text.lines() {
-        let trimmed = line.trim_start();
-        let mut parts = trimmed.splitn(3, char::is_whitespace);
-        let Some(pid) = parts.next().and_then(|t| t.parse::<u32>().ok()) else {
+        let Some((pid, rss_kb, comm)) = ps_columns(line) else {
             continue;
         };
-        let Some(rss_kb) = parts.next().and_then(|t| t.parse::<u64>().ok()) else {
-            continue;
-        };
-        let Some(comm) = parts.next() else {
+        let (Ok(pid), Ok(rss_kb)) = (pid.parse::<u32>(), rss_kb.parse::<u64>()) else {
             continue;
         };
         if basename(comm) == "fseventsd" {
@@ -2042,7 +2137,10 @@ pub fn footprint_command(json_output: bool, cause_only: bool) -> i32 {
         (None, None)
     } else {
         match live_registry_row_count() {
-            Some(count) => (Some(count as u64 + DAEMON_ALLOWANCE), None),
+            Some(count) => (
+                Some(count as u64 + DAEMON_ALLOWANCE + unjudged_direct(&reading.footprint)),
+                None,
+            ),
             None => (None, Some("roster unavailable: no row count")),
         }
     };
@@ -2051,7 +2149,16 @@ pub fn footprint_command(json_output: bool, cause_only: bool) -> i32 {
     payload["ppid1_fleet_processes"] =
         serde_json::Value::Array(ppid1_fleet_processes(&crate::census::process_table().0));
     let fseventsd = if cause_only { None } else { fseventsd_via_ps() };
+    let launch_cost = if cause_only {
+        None
+    } else {
+        Some(super::launch_cost::measure())
+    };
     if let Some(map) = payload.as_object_mut() {
+        map.insert(
+            "launch_cost".to_string(),
+            launch_cost.as_ref().map_or(Value::Null, |lc| lc.to_json()),
+        );
         map.insert(
             "fseventsd".to_string(),
             match fseventsd {
@@ -2187,6 +2294,9 @@ pub fn footprint_command(json_output: bool, cause_only: bool) -> i32 {
             println!("fseventsd: pid {}, rss {:.0} MB", fs.pid, mb);
         }
     }
+    for line in launch_cost.iter().flat_map(|lc| lc.lines()) {
+        println!("{line}");
+    }
     if fp.spare_pool_process_count > 0 {
         println!(
             "claude spare pool: {} processes, {:.2} cores (idle pre-warm, not fleet; never sweep it - a bg spawn is claimed from it)",
@@ -2215,9 +2325,14 @@ pub fn footprint_command(json_output: bool, cause_only: bool) -> i32 {
             println!("{line}");
         }
     }
-    if let Some(gap) = &fp.attribution_gap {
+    if let Some(gap) = fp.gap_text() {
+        let bound = if fp.attribution_gap.is_some() {
+            "the machine's measured CPU"
+        } else {
+            "the unjudged rows' own process trees"
+        };
         println!(
-            "attribution gap: {gap} (the share reads as an interval bounded above by the machine's measured CPU)"
+            "attribution gap: {gap} (the share reads as an interval bounded above by {bound})"
         );
     }
     let axis = adm["axis"].as_str().unwrap_or("");

@@ -42,21 +42,23 @@ impl Writer {
             Writer::RegistryWrite => crate::state::invocation_command(),
         }
     }
-    /// RegistryWrite reads argv0: the daemon binary is unattended, any
-    /// other invocation is a session's call. The stem (not the whole
-    /// name) matches, so `fno-agent-daemon.exe` still classifies.
+    /// RegistryWrite reads the invocation: the daemon lane is unattended,
+    /// any other invocation is a session's call. The lane argv (not the
+    /// exe name) classifies, so any image spelling and any `.exe` suffix
+    /// read the same.
     pub fn trigger(self) -> &'static str {
         match self {
             Writer::RegistryWrite => {
-                // current_exe can fail while the process lives (an exotic
-                // sandbox, a racing self-update); argv0 is how the process
-                // was actually launched and classifies the same way.
-                let exe = std::env::current_exe()
-                    .ok()
-                    .or_else(|| std::env::args_os().next().map(std::path::PathBuf::from))
-                    .and_then(|p| p.file_stem().map(|n| n.to_string_lossy().into_owned()))
-                    .unwrap_or_default();
-                if exe == crate::component_update::AGENTS_DAEMON {
+                // argv is how the process was actually launched; the
+                // nested daemon argv names the daemon lane on every image
+                // spelling, `.exe` included.
+                let argv: Vec<String> = std::env::args_os()
+                    .map(|a| a.to_string_lossy().into_owned())
+                    .collect();
+                let lane = crate::lane::DAEMON_LANE_ARGV;
+                let nested =
+                    argv.len() > lane.len() && argv.iter().skip(1).zip(lane).all(|(a, b)| a == b);
+                if nested {
                     "unattended"
                 } else {
                     "session"
@@ -70,7 +72,7 @@ impl Writer {
 /// One reaped row's recovery record. Built from the registry row
 /// itself - the fields present on every row - plus the harness-DECLARED
 /// interactive resume form read from the capability table (the same single
-/// source `fno agent history` renders), and enriched from the ledger entry
+/// source `fno agent fleet history` renders), and enriched from the ledger entry
 /// when one exists. Written durably BEFORE the retain drops the row, so a
 /// reaped row stays recoverable even when its ledger entry does not exist and
 /// never will (leads, blueprint and rescue sessions never open a PR, so no
@@ -100,10 +102,16 @@ pub struct ReapReceipt {
     #[serde(default)]
     pub removed_by: String,
     /// `unattended` for a sweep nobody asked for, `session` for a call a
-    /// session made. `fno agent rm` is reachable from both, so the writer
+    /// session made. `fno agent session rm` is reachable from both, so the writer
     /// name alone cannot separate them. Empty on pre-stamp receipts.
     #[serde(default)]
     pub removal_trigger: String,
+    /// Which `gc::idle_window` basis fired this `Retire` verdict
+    /// (`gc::retire_rule`), e.g. `"grace (tail done): idle 1140s past
+    /// 900s"`. `None` for a receipt a door other than `gc_sweep` wrote, and
+    /// for any receipt written before this field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retire_rule: Option<String>,
     /// Receipt schema version. v1 receipts predate the field and read as
     /// `None` (migration reads old receipts without inventing fields); every
     /// new write stamps `Some(2)`.
@@ -323,7 +331,7 @@ fn claude_resume_recipe(
             let route = format!("{provider}/{model}");
             [
                 "fno",
-                "agents",
+                "agent",
                 "spawn",
                 RESUME_MESSAGE,
                 "--name",
@@ -435,6 +443,9 @@ pub fn build_reap_receipt(
         ledger: ledger.cloned(),
         removed_by: writer.surface(),
         removal_trigger: writer.trigger().to_string(),
+        // Set by the caller (gc_sweep::stage_session_retirement) once the
+        // row's gc_decide verdict is known; this builder runs before that.
+        retire_rule: None,
         schema_version: Some(2),
         identity: Some(Value::Object(identity)),
         native_locator: Some(serde_json::json!({ "transcripts": transcripts })),

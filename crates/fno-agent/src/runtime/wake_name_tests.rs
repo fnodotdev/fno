@@ -39,6 +39,13 @@ fn record_then_lookup_roundtrips_and_dedupes() {
         2,
     )
     .unwrap();
+    record_at(
+        &file,
+        uuid,
+        &full("aaaabbbb", "f-2", "lead-2222", "/lead/dir2"),
+        3,
+    )
+    .unwrap();
     let carried = lookup_beside(&reg, uuid).unwrap();
     assert_eq!(carried.name, "t-new", "the last stop's identity wins");
     assert_eq!(carried.fno_id.as_deref(), Some("f-2"));

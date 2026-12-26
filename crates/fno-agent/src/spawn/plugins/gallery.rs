@@ -1,4 +1,4 @@
-//! `fno config plugins gallery`: published packs, read from GitHub topics.
+//! `fno config plugin gallery`: published packs, read from GitHub topics.
 //!
 //! One `gh api search/repositories` read per topic, merged by repo name. It
 //! never clones and never installs: each row carries the install command and
@@ -99,7 +99,7 @@ pub fn read(gh: &str) -> Result<Vec<Row>, GalleryError> {
             .map_err(|e| GalleryError::Parse(e.to_string()))?;
         for repo in search.items {
             rows.entry(repo.full_name.clone()).or_insert(Row {
-                install: format!("fno config plugins install {}", repo.clone_url),
+                install: format!("fno config plugin install {}", repo.clone_url),
                 name: repo.full_name,
                 owner: repo.owner.login,
                 description: repo.description.unwrap_or_default(),

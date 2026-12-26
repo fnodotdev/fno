@@ -269,7 +269,7 @@ pub(crate) enum BoardInputKind {
     /// The `/` find filter.
     Find,
     /// The `c` comment text: the user's ask on the target node, posted
-    /// through `fno backlog note comment ... --author user`.
+    /// through `fno backlog comment ... --author user`.
     Comment,
 }
 
@@ -967,11 +967,10 @@ fn flow_line(flow: &Value) -> String {
 }
 
 /// The persistent filter bar's cells: Search, Status, Type, Priority,
-/// Milestone (the epic set), Labels, then Project and Lead when set.
+/// Milestone (the epic set), Labels, then Project and Lead.
 /// Cells join with ` │ ` and the caller wraps them by width. When no node
 /// carries a tag, the Labels cell says so.
 pub(crate) fn filter_bar_lines(b: &BoardView, board: &Board, w: usize) -> Vec<TLine> {
-    let _ = w;
     let mut cells: Vec<(&str, String)> = Vec::new();
     let q = b.query.q.as_deref().unwrap_or("any");
     match find_input(b) {
@@ -979,8 +978,9 @@ pub(crate) fn filter_bar_lines(b: &BoardView, board: &Board, w: usize) -> Vec<TL
         Some((typed, _)) => cells.push(("Search", format!("{typed}\u{2588}"))),
         None => cells.push(("Search", q.to_string())),
     }
+    let values = |name: &str| b.query.sets.get(name).map(Vec::as_slice).unwrap_or(&[]);
     let set = |name: &str| -> String {
-        let vals = b.query.sets.get(name).map(|v| v.as_slice()).unwrap_or(&[]);
+        let vals = values(name);
         if vals.is_empty() {
             "any".into()
         } else {
@@ -997,10 +997,23 @@ pub(crate) fn filter_bar_lines(b: &BoardView, board: &Board, w: usize) -> Vec<TL
     } else {
         cells.push(("Labels", labels));
     }
-    if !set("project").is_empty() || !set("lead").is_empty() {
-        cells.push(("Project", set("project")));
-        cells.push(("Lead", set("lead")));
-    }
+    // An explicit project replaces the scope latched at mux startup.
+    let project = match b.inputs.as_ref().map(|inputs| &inputs.scope) {
+        Some(crate::backlog_view::BoardScope::Projects(projects))
+            if values("project").is_empty() =>
+        {
+            let mut names: Vec<_> = projects.iter().map(String::as_str).collect();
+            names.sort_unstable();
+            if names.is_empty() {
+                "no project".into()
+            } else {
+                format!("{} + no project", names.join(", "))
+            }
+        }
+        _ => set("project"),
+    };
+    cells.push(("Project", project));
+    cells.push(("Lead", set("lead")));
     let mut lines: Vec<TLine> = Vec::new();
     let mut line = TLine::plain(String::new());
     let mut used = 0usize;
@@ -1071,7 +1084,12 @@ fn push_lanes(
                     role: TextStyle::Item,
                 },
                 TSeg {
-                    text: lane.title.to_string(),
+                    text: if lane.key.is_empty() && b.query.lanes == backlog_model::LanesBy::Project
+                    {
+                        "no project".into()
+                    } else {
+                        lane.title.clone()
+                    },
                     role: TextStyle::Title,
                 },
             ];
@@ -2108,7 +2126,6 @@ fn input_commit(view: &mut View) {
             };
             let args: Vec<String> = vec![
                 "backlog".into(),
-                "note".into(),
                 "comment".into(),
                 id,
                 text,
@@ -2122,7 +2139,7 @@ fn input_commit(view: &mut View) {
 
 /// `c` from the details pane (or the board): open the comment input on
 /// the target node. The composer for the user's ask; posting is the
-/// Enter submit, through `fno backlog note comment ... --author user`.
+/// Enter submit, through `fno backlog comment ... --author user`.
 pub(crate) fn begin_comment(view: &mut View) {
     let Some(b) = view.backlog_board.as_mut() else {
         return;

@@ -263,3 +263,36 @@ fn an_unreachable_primary_refuses_as_an_outage_not_a_corrupted_claim() {
     assert!(detail.contains("config unset store.remote_url"), "{detail}");
     assert!(refusal_line("x-1", &out).contains(" reason=claims-unavailable; "));
 }
+
+/// A busy machine loses graph writes. The grant is the spawner's own word.
+#[test]
+fn a_grant_outlives_a_graph_that_cannot_take_its_row() {
+    let env = crate::law_match::scope_tests::DoorEnv::new();
+    let home = crate::paths::AgentsHome::from_env();
+    home.ensure_root().unwrap();
+    crate::state::update_registry(&home.registry_json(), |registry| {
+        registry.entries.push(crate::state::RegistryEntry {
+            name: "grant-outlives".into(),
+            harness: Some("claude".into()),
+            harness_session_id: Some("s-grant-outlives".into()),
+            ..Default::default()
+        });
+    })
+    .unwrap();
+    let broken = env.0.path().join("broken");
+    std::fs::create_dir_all(&broken).unwrap();
+    std::fs::write(broken.join("graph.db"), "not a database").unwrap();
+    let hold = SpawnHold {
+        claims: Vec::new(),
+        root: None,
+        launched: true,
+        node: "x-aaaa".into(),
+        phase: "execute".into(),
+        message: "/fno:target x-aaaa".into(),
+        one_shot: false,
+    };
+    open_session_row(&broken.join("graph.json"), &hold, "grant-outlives");
+    let store = crate::trust_store::TrustStore::open_at(env.0.path()).unwrap();
+    let harness = store.spawned("x-aaaa", "s-grant-outlives").unwrap();
+    assert_eq!(harness.as_deref(), Some("claude"));
+}

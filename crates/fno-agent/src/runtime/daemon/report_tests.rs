@@ -42,7 +42,7 @@ fn posture_rides_the_report_and_emits_one_change() {
             "on-request",
         )),
     );
-    let ctx = test_ctx(home.clone(), PathBuf::from("fno-agent-worker"));
+    let ctx = test_ctx(home.clone(), PathBuf::from("fno"));
     let resp = handle_report(
         &ctx,
         &Request::new(

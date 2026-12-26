@@ -245,6 +245,15 @@ pub(crate) fn token_for_read_argv_in(args: &[String], cwd: &Path) -> Option<Stri
     injection_decision(&cmd)
 }
 
+/// The token [`inject`] would place on a gh read spawned from `cwd`, for a
+/// transport that answers the read without spawning gh.
+pub(crate) fn routed_read_token_in(args: &[String], cwd: &Path) -> Option<String> {
+    if std::env::var("FNO_GITHUB_APP").as_deref() == Ok("0") {
+        return None;
+    }
+    route_around_app_hold(token_for_read_argv_in(args, cwd))
+}
+
 /// True when this argv is a gh READ the installation token may serve: an
 /// `api` GET and the repo-scoped view/list families. Everything else -
 /// writes, identity commands, auth, graphql (always a POST) - is false, and
@@ -447,9 +456,7 @@ fn normalize_repo(value: &str) -> Option<String> {
 /// upstream loses to origin so a fork checkout names its fork.
 fn repo_from_cwd(cwd: &Path) -> Option<String> {
     use std::os::unix::process::CommandExt;
-    let mut child = Command::new("git")
-        .args(["-C"])
-        .arg(cwd)
+    let mut child = fno_proto::git::git_at(cwd)
         .args([
             "config",
             "--get-regexp",
@@ -1045,6 +1052,7 @@ impl Drop for ResolveBudget {
 /// one duplicate call.
 pub(crate) fn names_missing_visibility(stderr: &str) -> bool {
     stderr.contains("HTTP 404")
+        || stderr.contains("Resource not accessible by integration")
         || stderr.contains("Could not resolve to a Repository")
         || stderr.contains("Could not resolve to a PullRequest")
 }

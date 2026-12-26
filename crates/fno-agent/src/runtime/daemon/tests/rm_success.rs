@@ -108,7 +108,7 @@ async fn rm_closes_the_dead_childs_pane_and_preserves_a_reused_coordinate() {
         });
         state::update_registry(&home.registry_json(), |registry| registry.entries.push(row))
             .unwrap();
-        let ctx = test_ctx(home.clone(), PathBuf::from("fno-agent-worker"));
+        let ctx = test_ctx(home.clone(), PathBuf::from("fno"));
         let response = handle_rm_with(
             &ctx,
             &Request::new(1, "agent.rm", json!({"name":"finished-pane"})),
@@ -200,7 +200,7 @@ async fn rm_never_deletes_a_successors_re_armed_manifest() {
     row.role_scope = Some("alpha".into());
     row.role_grantor = Some("human".into());
     state::update_registry(&home.registry_json(), |registry| registry.entries.push(row)).unwrap();
-    let ctx = test_ctx(home.clone(), PathBuf::from("fno-agent-worker"));
+    let ctx = test_ctx(home.clone(), PathBuf::from("fno"));
     let request = Request::new(1, "agent.rm", json!({"name": "stopped-worker"}));
     let snapshots = claude_row_then_absent("aaaa3333", "stopped");
 

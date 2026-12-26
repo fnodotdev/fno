@@ -150,6 +150,35 @@ fn owner_session_proceeds_into_the_engine_unchanged() {
 }
 
 #[test]
+fn row_kept_at_launch_cwd_defers_to_the_manifest_owner_cwd() {
+    let home = HomeGuard::new();
+    let launch_dir = TempDir::new().unwrap();
+    let worktree_dir = TempDir::new().unwrap();
+    let worktree = worktree_dir.path();
+    home.seed_registry(&[row_json("opencode", "ses_owner", launch_dir.path())]);
+
+    let manifest_path = worktree.join("target-state.md");
+    fs::write(
+        &manifest_path,
+        format!(
+            "---\nsession_id: fno-own\nharness: opencode\nharness_session_id: ses_owner\nowner_cwd: {}\nattended: true\ninput: \"x-511e\"\n---\n",
+            worktree.display()
+        ),
+    )
+    .unwrap();
+    let transcript_path = worktree.join("transcript.jsonl");
+    fs::write(&transcript_path, transcript("no promise yet")).unwrap();
+
+    let (_, out) = run_loop_check_capture(&with_binding(
+        base_args(&manifest_path, &transcript_path, worktree),
+        "ses_owner",
+    ));
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_ne!(v["decision"], "refuse", "{out}");
+    let _ = &home;
+}
+
+#[test]
 fn unrelated_session_is_refused_by_name_exit_zero() {
     let home = HomeGuard::new();
     let cwd_dir = TempDir::new().unwrap();

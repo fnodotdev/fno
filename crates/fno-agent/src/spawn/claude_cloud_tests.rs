@@ -124,7 +124,7 @@ fn a_live_holder_refuses_at_the_gate_before_any_create() {
         outcome.stderr
     );
     assert!(
-        outcome.stderr.contains("fno agent rm t-cloud-live"),
+        outcome.stderr.contains("fno agent session rm t-cloud-live"),
         "{}",
         outcome.stderr
     );

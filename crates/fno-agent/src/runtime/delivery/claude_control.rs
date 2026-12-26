@@ -45,7 +45,7 @@ pub(crate) fn resolve_target(session: &str) -> Result<(PathBuf, String, PathBuf)
 /// JSON `reason` token.
 ///
 /// The SINGLE control.sock wire implementation (Locked Decision 1, node
-///): both the `mail-inject` command (`fno agent mail send`) and the Rust ask-lane
+///): both the `mail-inject` command (`fno mail send`) and the Rust ask-lane
 /// fallback (`claude_ask::ask_followup`) deliver through here, so the wire
 /// contract lives in one place and can never drift. `text` is injected verbatim
 /// -- a dumb transport; callers wrap it in the `<fno_mail>` /

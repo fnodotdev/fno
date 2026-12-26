@@ -339,7 +339,16 @@ export E2E_PORT=8765 E2E_BRIDGE="$bridge"
 # Positive controls: the private targets answer from the host.
 required "control: host loopback answers" curl -fsS -o /dev/null "http://127.0.0.1:8765/"
 required "control: host bridge answers" curl -fsS -o /dev/null "http://$bridge:8765/"
-required "control: example.com answers" curl -fsS -o /dev/null "https://example.com/"
+# example.com is outside this machine: one lost request is not a dead network.
+control_retries() {
+  local try
+  for try in 1 2 3 4; do
+    curl -fsS --max-time 10 -o /dev/null "$1" && return 0
+    [[ "$try" -lt 4 ]] && sleep "$((try * 2))"
+  done
+  return 1
+}
+required "control: example.com answers" control_retries "https://example.com/"
 
 
 # --- the spawn
@@ -431,7 +440,7 @@ GH
 chmod +x "$WORK/fakebin/gh"
 export PATH="$WORK/fakebin:$PATH"
 export CLAUDE_PLUGIN_ROOT="$REPO_ROOT"
-node="$(cd "$repo" && "$BIN/fno" backlog idea "sandbox loop e2e" --audience internal --why e2e \
+node="$(cd "$repo" && "$BIN/fno" backlog idea "sandbox loop e2e" --audience internal --why "the sandbox loop needs a node to run on" \
   --done-means e2e --source-kind organic 2>&1 | grep -oE '\b[a-z]{1,8}-[0-9a-f]{4,8}\b' | head -1)"
 required "the loop node files" test -n "$node"
 loop_out="$WORK/loop.out"

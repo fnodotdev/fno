@@ -7,7 +7,7 @@
 //! The gate is READ-ONLY: the `max_live` slot cap counts the fno registry
 //! (worker provenance) and the RAM floor reads system `vm_stat`/meminfo. The
 //! claude daemon roster is consulted only as a LIVENESS ORACLE for fno bg rows
-//! that carry no local pid, and by the post-spawn QoS demotion helper — never
+//! that carry no local pid, never
 //! as a population to count (: the roster's non-work sessions must not
 //! consume worker slots; only rows that are ALSO in the fno registry count).
 //! The gate's only writes are its own claims (`spawn-gate` check→dispatch mutex,
@@ -25,7 +25,6 @@ use serde_json::Value;
 
 use crate::agents_config;
 use crate::claims;
-use crate::claude_roster::ClaudeRoster;
 use crate::footprint_cache::{footprint_cause_cached, FOOTPRINT_CACHE_FRESH};
 use crate::spawn_gate_lanes;
 use crate::spawn_gate_lanes::{
@@ -257,11 +256,59 @@ pub(crate) fn verdict_line(r: &Refusal) -> String {
     }
 }
 
+/// What a refusal's verdict line says, read back by a caller that only holds
+/// the spawn's stderr. The inverse of [`verdict_line`]: both live here so the
+/// writer and the reader of the line change together.
+#[derive(Debug, PartialEq)]
+pub struct Verdict {
+    pub reason: String,
+    pub exit_code: i32,
+    figures: Vec<(String, String)>,
+}
+
+impl Verdict {
+    /// A figure the line printed, as a number. Absent when the receipt
+    /// carried none (a null figure is skipped by `verdict_line`).
+    pub fn figure_f64(&self, key: &str) -> Option<f64> {
+        self.figures
+            .iter()
+            .find(|(k, _)| k == key)
+            .and_then(|(_, v)| v.parse().ok())
+    }
+}
+
+/// The last `spawn-gate: refused on ...` line of `text`, parsed. The gate
+/// warns before it refuses and a spawn adds its own diagnostics, so only the
+/// last verdict line counts. None when no such line exists.
+pub fn parse_verdict_line(text: &str) -> Option<Verdict> {
+    let line = text
+        .lines()
+        .map(str::trim)
+        .rfind(|l| l.starts_with("spawn-gate: refused on "))?;
+    let rest = line.strip_prefix("spawn-gate: refused on ")?;
+    let (_axis, rest) = rest.split_once(" (")?;
+    let (reason, rest) = rest.split_once(", exit ")?;
+    let (code, rest) = rest.split_once(')')?;
+    let figures = rest
+        .strip_prefix(": ")
+        .map(|f| f.split_once("; remedy: ").map_or(f, |(figs, _)| figs))
+        .unwrap_or("")
+        .split(", ")
+        .filter_map(|kv| kv.split_once('='))
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    Some(Verdict {
+        reason: reason.to_string(),
+        exit_code: code.parse().ok()?,
+        figures,
+    })
+}
+
 /// The first admission boundary of the native gate: a durable
 /// incident stop that holds spawns (or an unreadable incident state)
 /// refuses before the `FNO_SPAWN_GATE=0` operator bypass, before `--force`,
 /// and before any capacity math. Mail stays ungated so the incident can be
-/// announced and explained; `fno agent incident clear` reopens admission.
+/// announced and explained; `fno agent audit incident clear` reopens admission.
 fn fleet_incident_gate() -> Result<(), Refusal> {
     // A caller with no worker identity is the human's own typed command: their
     // call is the recovery path, so the stop holds agent fan-out only.
@@ -274,7 +321,7 @@ fn fleet_incident_gate() -> Result<(), Refusal> {
             eprintln!(
                 "refused: fleet incident stop is active (generation {}, reason: {}); \
                  in-flight workers continue, no new spawn is admitted. \
-                 Reopen with `fno agent incident clear --reason <text>`",
+                 Reopen with `fno agent audit incident clear --reason <text>`",
                 record.generation, record.reason
             );
             Err(Refusal::code(EXIT_FLEET_STOP)
@@ -292,6 +339,54 @@ fn fleet_incident_gate() -> Result<(), Refusal> {
                 .ev("detail", serde_json::json!(detail)))
         }
     }
+}
+
+/// The shared refusal journal: the friction row, the feed event, the
+/// machine-sample stamp. Every gate refusal leaves a feed-visible row: a
+/// refused launch previously wrote nothing, so the feed showed nothing
+/// for a launch the operator watched refuse. The node rides the row when
+/// the payload named one: the stop gate's held-refusal fold reads the
+/// freshest cap refusal FOR A NODE back, and only a row that names the
+/// node can prove the hold. The source is the schema's one allowed source
+/// for this type (`daemon`, the dispatch door's own refusal rows);
+/// "spawn-gate" was refused by the judge at write time, so the feed showed
+/// nothing after all. `run_gate`'s `map_err` and [`incident_launch_gate`]
+/// both cross here, so every lane's row keeps one shape by construction,
+/// not by two kept copies.
+fn journal_refusal(r: Refusal, node: Option<&str>) -> Refusal {
+    let home = crate::paths::AgentsHome::from_env();
+    crate::friction::record_gate_refusal(
+        &home.events_jsonl(),
+        "spawn",
+        node,
+        &format!("{} {}", refusal_axis(&r), refusal_reason(&r)),
+        &verdict_line(&r),
+    );
+    let _ = crate::events::EventEmitter::new(home.events_jsonl(), "daemon").emit(
+        "agent_spawn_refused",
+        &serde_json::json!({
+            "argv": std::env::args().skip(1).collect::<Vec<String>>(),
+            "exit_code": r.exit_code,
+            "node": node,
+            "reason": verdict_line(&r),
+        }),
+    );
+    crate::machine_sample::stamp_refusal(r, &home.events_jsonl(), chrono::Utc::now())
+}
+
+/// The shared launch-gate helper for the two doors `run_gate` never sees
+/// (pane birth, cross-host relay): read the fleet incident stop, and on a
+/// hold journal through [`journal_refusal`], the body `run_gate`'s
+/// `map_err` also crosses, ending at `emit_refusal_event`, the one
+/// `spawn_gate_refused` construction site.
+pub fn incident_launch_gate(name: &str, substrate: &str, node: Option<&str>) -> Result<(), i32> {
+    let Err(r) = fleet_incident_gate() else {
+        return Ok(());
+    };
+    let r = journal_refusal(r, node);
+    emit_refusal_event(&r, name, substrate, node);
+    eprintln!("{}", verdict_line(&r));
+    Err(r.exit_code)
 }
 
 /// Queue mechanics (Claude's Discretion 2: targets, not contracts).
@@ -770,7 +865,7 @@ fn node_occupied_refusal(node: &str, names: &[String]) -> Refusal {
             "node": node,
             "workers": names.join(", "),
             "remedy": format!(
-                "a live worker holds this node; peek it with `fno agent peek {peek}` and retask or reap it before spawning here"
+                "a live worker holds this node; peek it with `fno agent session peek {peek}` and retask or reap it before spawning here"
             ),
         }),
     )
@@ -1135,7 +1230,7 @@ fn gate_claims_root() -> Option<PathBuf> {
 /// Flags the spawn arm parses for the gate.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct GateFlags {
-    /// Bypass cap AND RAM floor (still QoS-demotes); prints a forced line.
+    /// Bypass cap AND RAM floor (the QoS wrap still applies); prints a forced line.
     pub force: bool,
     /// Fail immediately at cap instead of queueing.
     pub no_wait: bool,
@@ -1496,34 +1591,7 @@ pub fn run_gate(
     let substrate = input.substrate.clone();
     decide_gate(config_cwd, registry_path, input)
         .map_err(|r| {
-            let home = crate::paths::AgentsHome::from_env();
-            crate::friction::record_gate_refusal(
-                &home.events_jsonl(),
-                "spawn",
-                node.as_deref(),
-                &format!("{} {}", refusal_axis(&r), refusal_reason(&r)),
-                &verdict_line(&r),
-            );
-            // Every gate refusal leaves a feed-visible row: a refused
-            // launch previously wrote nothing, so the feed showed nothing
-            // for a launch the operator watched refuse. The node rides the
-            // row when the payload named one: the stop gate's held-refusal
-            // fold reads the freshest cap refusal FOR A NODE back, and only
-            // a row that names the node can prove the hold. The source is
-            // the schema's one allowed source for this type (`daemon`, the
-            // dispatch door's own refusal rows); "spawn-gate" was refused by
-            // the judge at write time, so the feed showed nothing after all.
-            let _ = crate::events::EventEmitter::new(home.events_jsonl(), "daemon").emit(
-                "agent_spawn_refused",
-                &serde_json::json!({
-                    "argv": std::env::args().skip(1).collect::<Vec<String>>(),
-                    "exit_code": r.exit_code,
-                    "node": node,
-                    "reason": verdict_line(&r),
-                }),
-            );
-            let r =
-                crate::machine_sample::stamp_refusal(r, &home.events_jsonl(), chrono::Utc::now());
+            let r = journal_refusal(r, node.as_deref());
             emit_refusal_event(&r, &name, &substrate, node.as_deref());
             r
         })
@@ -2192,7 +2260,7 @@ fn decide_gate(
                                 (_, Some(was), _) => format!(
                                     "{slots}/{cap} ok (learned cap {was} yields: CPU and RAM have room)"
                                 ),
-                                _ => format!("{slots}/{cap} ok"),
+                                _ => crate::spawn_gate_slots::slots_ok(slots, cap),
                             };
                             axes_read.insert("slots".into(), serde_json::json!(slot_reading));
                             // Re-checked on dequeue for the same reason the RAM floor is: a
@@ -2447,7 +2515,7 @@ fn decide_gate(
             } else {
                 eprintln!(
                     "spawn-gate: {reason} after {}s held on {held_on}; \
-                     inspect live workers with `fno agent top`, or retry with --no-wait/--force",
+                     inspect live workers with `fno agent fleet top`, or retry with --no-wait/--force",
                     QUEUE_TIMEOUT.as_secs()
                 );
                 if held_on_cpu {
@@ -2728,7 +2796,7 @@ fn held_progress_line(admission: &AdmissionPayload, waited_secs: u64) -> String 
 #[derive(Debug, Default, Deserialize)]
 pub struct FootprintCausePayload {
     /// The Claude Code background daemon's idle pre-warm pool, for the
-    /// `fno agent status` machine line.
+    /// `fno agent session status` machine line.
     #[serde(default)]
     spare_pool_process_count: u64,
     #[serde(default)]
@@ -3124,56 +3192,6 @@ pub(crate) fn spawn_not_found_after_preflight(
         cwd.display(),
         e
     )
-}
-
-/// Best-effort post-hoc demotion of a claude-daemon-owned bg worker pid
-/// (`taskpolicy -b -p` on macOS, `renice 10 -p` on Linux; same uid, so
-/// permitted). Non-fatal: failure prints one warning, the spawn stands.
-pub fn qos_demote_pid(config_cwd: &Path, pid: u32) {
-    if !agents_config::worker_qos_enabled(config_cwd) {
-        return;
-    }
-    let status = if cfg!(target_os = "macos") {
-        std::process::Command::new("/usr/sbin/taskpolicy")
-            .args(["-b", "-p", &pid.to_string()])
-            .status()
-    } else if cfg!(target_os = "linux") {
-        std::process::Command::new("/usr/bin/renice")
-            .args(["10", "-p", &pid.to_string()])
-            .status()
-    } else {
-        return;
-    };
-    match status {
-        Ok(s) if s.success() => {}
-        _ => eprintln!("{NOTE} QoS demotion of pid {pid} failed (non-fatal)"),
-    }
-}
-
-/// After a `--substrate bg` dispatch, poll the roster briefly for the new
-/// worker's pid and demote it post-hoc (its exec is claude's, not ours).
-/// Bounded ~10s; one warning if the pid never appears (AC3-UI).
-pub fn qos_demote_bg_worker(config_cwd: &Path, job_id: &str) {
-    if !agents_config::worker_qos_enabled(config_cwd) || job_id.is_empty() {
-        return;
-    }
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        if let Ok(roster) = ClaudeRoster::load_default() {
-            if let Some(pid) = roster.find(job_id).and_then(|w| w.pid) {
-                qos_demote_pid(config_cwd, pid);
-                return;
-            }
-        }
-        if Instant::now() >= deadline {
-            eprintln!(
-                "{NOTE} bg worker {job_id} pid not in roster within 10s; \
-                 QoS demotion skipped (non-fatal)"
-            );
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(500));
-    }
 }
 
 #[cfg(test)]

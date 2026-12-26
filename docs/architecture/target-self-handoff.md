@@ -64,6 +64,8 @@ The former `target.handoff.generation_cap` setting is retired. Legacy config con
 
 `hooks/context-nudge.sh` remains the single context-pressure decision path. `target.handoff.used_pct_trigger` and `target.handoff.lead_used_pct_trigger` now describe general and lead compact nudges. The retired PreCompact arm hook and PostCompact handoff marker no longer exist. Normal PostCompact target context reinjection remains.
 
+A nudge latches once per 10 percent band of a transcript. When a reading falls back under the trigger, as a compact leaves it, that transcript's latches clear. The next climb to the trigger is asked again. A missing reading clears nothing.
+
 ## Observability
 
 New `delegated` rows carry the bound child session, destination harness, configured model, optional account, and `handoff_kind=capability_escalation`. Legacy rows remain readable for lineage audits.

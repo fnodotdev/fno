@@ -1,7 +1,7 @@
 Agent loaded: yes
 Plist path:   <CASE>/LaunchAgents/sh.fno.pr-watcher.plist (exists)
 Verdict:      wedged (bounced <AGE>s ago over 3 consecutive broken ticks; last completed tick <AGE>s ago; no tick has ended since the bounce, so it is not yet a cure)
-Fix:          fno agent status
+Fix:          fno agent session status
 Heal: unarmed (auto_heal.enabled=false; arm with: fno config set auto_heal.enabled true)
 Last tick:    <TS>
 Last attempt: <TS>

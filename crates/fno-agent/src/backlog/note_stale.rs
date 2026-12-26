@@ -10,7 +10,6 @@ use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use chrono::{DateTime, NaiveDateTime, Utc};
 use serde_json::{json, Value};
 use std::path::Path;
-use std::process::Command;
 
 fn parse_ts(raw: &str) -> Option<DateTime<Utc>> {
     if let Ok(t) = DateTime::parse_from_rfc3339(raw.trim()) {
@@ -24,9 +23,7 @@ fn parse_ts(raw: &str) -> Option<DateTime<Utc>> {
 /// The plan's written-at and its basis (`commit` or `mtime`).
 fn plan_written_at(plan: &Path) -> Option<(DateTime<Utc>, &'static str)> {
     let dir = plan.parent().filter(|d| !d.as_os_str().is_empty())?;
-    let committed = Command::new("git")
-        .arg("-C")
-        .arg(dir)
+    let committed = fno_proto::git::git_at(dir)
         .args(["log", "-1", "--format=%cI", "--"])
         .arg(plan.file_name()?)
         .output_bounded(LOCAL_SECS)

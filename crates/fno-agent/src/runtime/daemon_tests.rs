@@ -10,7 +10,7 @@ use crate::client_commands::RowLiveness;
 fn tmp_home(tag: &str) -> AgentsHome {
     let mut p = std::env::temp_dir();
     p.push(format!(
-        "fno-agent-daemon-{}-{}-{}",
+        "fno-daemon-{}-{}-{}",
         tag,
         std::process::id(),
         std::time::SystemTime::now()
@@ -65,6 +65,11 @@ async fn bind_supervisor_socket_concurrent_only_one_survives() {
     }
     assert_eq!(ok_count, 1, "exactly one bind must survive the race");
     assert_eq!(already_running, 7);
+    // On Linux the known name leads into the folder that a sandbox hides.
+    let known = home.supervisor_sock();
+    let is_link = std::fs::read_link(&known).is_ok();
+    assert_eq!(is_link, cfg!(target_os = "linux"));
+    assert!(std::os::unix::net::UnixStream::connect(&known).is_ok());
     drop(results);
     std::fs::remove_dir_all(home.root()).ok();
 }
@@ -178,7 +183,7 @@ async fn rm_requires_the_post_list_to_prove_the_claude_row_is_gone() {
         "aaabbb11-1111-2222-3333-444444444444",
     );
     state::update_registry(&home.registry_json(), |registry| registry.entries.push(row)).unwrap();
-    let ctx = test_ctx(home.clone(), PathBuf::from("fno-agent-worker"));
+    let ctx = test_ctx(home.clone(), PathBuf::from("fno"));
     let request = Request::new(1, "agent.rm", json!({"name": "stopped-worker"}));
 
     let response = handle_rm_with(
@@ -240,37 +245,6 @@ fn output_with_timeout_bounds_a_stalled_subprocess() {
         !stalled.status.success(),
         "the killed child reads as a failed call"
     );
-}
-
-#[test]
-fn stop_refusal_names_a_pane_kill_the_mux_parser_accepts() {
-    // The refusal string and the parser drift independently: the refusal
-    // once printed `main:76` while the parser demanded a bare number, so
-    // the instrument named a way out that errored with EXIT_USAGE. Hold
-    // both sides in one test: build the refusal through the same renderer
-    // handle_stop prints (its probe-unanswered branch) and feed the
-    // command to the real parse_pane_args, no hardcoded expected string
-    // anywhere. Kept off handle_stop itself: the mux pane probe shells
-    // bare `fno` from PATH, so on a machine whose live mux runs a session
-    // named `main` the probe answers Absent and the pid branch, which
-    // names no kill command, replaces this one.
-    let printed =
-        stop_refusal_detail::pane_row_refusal("pane-worker", "main", 76, PaneProbe::Unknown, None);
-    let selector = printed
-        .split("Kill the pane: `")
-        .nth(1)
-        .expect("refusal names the kill command")
-        .split('`')
-        .next()
-        .expect("the printed command is backtick-closed")
-        .strip_prefix("fno mux pane kill ")
-        .expect("the printed command is the pane kill command");
-    let op = fno::cli_args::PaneOp::Kill(fno::cli_args::MuxTail { tail: Vec::new() });
-    let parsed = fno::mux_cli::parse_pane_args(&op, &[selector.into()])
-        .expect("the refusal's own command must parse");
-    let cmd = parsed.cmd;
-    assert_eq!(parsed.session.as_deref(), Some("main"));
-    assert!(matches!(cmd, fno::mux_cli::PaneCmd::Kill { pane: 76, .. }));
 }
 
 #[test]
@@ -1001,7 +975,10 @@ pub(super) fn test_ctx(home: AgentsHome, worker_bin: PathBuf) -> Ctx {
         home,
         opts: DaemonOptions {
             idle_exit: Duration::from_secs(1800),
-            worker_bin,
+            worker_launch: crate::lane::LaneLaunch::for_image(
+                worker_bin,
+                crate::lane::Lane::Worker,
+            ),
             reconcile_on_start: true,
             agents_config_cwd: PathBuf::from("/dev/null"),
             // Off in tests: a unit test must never spawn a real `fno inbox notify`.
@@ -1109,7 +1086,7 @@ fn a_finished_headless_row_lists_exited_with_its_result_not_orphaned() {
         e.result = Some(state::HeadlessResult::Finished);
     })
     .unwrap();
-    let ctx = test_ctx(home.clone(), PathBuf::from("fno-agent-worker"));
+    let ctx = test_ctx(home.clone(), PathBuf::from("fno"));
     let req = Request::new(1, "agent.list", json!({}));
     let response = list_rows::handle_list_with_truth(
         &ctx,
@@ -1125,6 +1102,63 @@ fn a_finished_headless_row_lists_exited_with_its_result_not_orphaned() {
     let row = &result["agents"][0];
     assert_eq!(row["status"], "exited");
     assert_eq!(row["result"], "finished");
+    std::fs::remove_dir_all(home.root()).ok();
+}
+
+#[test]
+fn a_list_reads_each_transcript_folder_once_however_many_rows_miss() {
+    let home = short_home("listwalk");
+    let config = home.root().join("claude");
+    for dir in ["-a", "-b", "-c"] {
+        std::fs::create_dir_all(config.join("projects").join(dir)).unwrap();
+    }
+    // One row's transcript exists and ends in a logout, so the listing is
+    // proven read; the other rows' transcripts do not exist.
+    let sid = |n: usize| format!("{n:08}-0000-4000-8000-{n:012}");
+    std::fs::write(
+        config.join(format!("projects/-b/{}.jsonl", sid(0))),
+        concat!(
+            r#"{"type":"assistant","message":{"role":"assistant","model":"<synthetic>","#,
+            r#""content":[{"type":"text","text":"Not logged in \u00b7 Please run /login"}]}}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+    for n in 0..6 {
+        seed_stream_row(&home, &format!("row-{n}"), &format!("0000000{n}"));
+    }
+    state::update_registry(&home.registry_json(), |r| {
+        for (n, e) in r.entries.iter_mut().enumerate() {
+            e.harness = Some("claude".into());
+            e.harness_session_id = Some(sid(n));
+            e.cwd = "/x".into();
+        }
+    })
+    .unwrap();
+    let ctx = test_ctx(home.clone(), PathBuf::from("fno"));
+    let req = Request::new(1, "agent.list", json!({}));
+    let reads = &crate::claude_transcript_paths::FOLDER_READS;
+
+    let lock = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let previous = std::env::var_os("CLAUDE_DIR_OVERRIDE");
+    std::env::set_var("CLAUDE_DIR_OVERRIDE", &config);
+    reads.with(|n| n.set(0));
+    let response =
+        list_rows::handle_list_with_truth(&ctx, &req, per_handle(|_handle| probe("working")));
+    let folder_reads = reads.with(|n| n.get());
+    match previous {
+        Some(v) => std::env::set_var("CLAUDE_DIR_OVERRIDE", v),
+        None => std::env::remove_var("CLAUDE_DIR_OVERRIDE"),
+    }
+    drop(lock);
+
+    let rows = response.result().unwrap()["agents"].as_array().unwrap();
+    assert_eq!(rows.len(), 6);
+    let signed_out = rows.iter().filter(|r| r["status"] == "signed_out").count();
+    assert_eq!(signed_out, 1, "only the row with a transcript: {rows:?}");
+    assert_eq!(folder_reads, 3, "one read per folder, not per missing row");
     std::fs::remove_dir_all(home.root()).ok();
 }
 
@@ -1190,7 +1224,7 @@ fn list_row_key_set_matches_shared_contract() {
         e.substrate = Some("thread".into());
     })
     .unwrap();
-    let ctx = test_ctx(home.clone(), PathBuf::from("fno-agent-worker"));
+    let ctx = test_ctx(home.clone(), PathBuf::from("fno"));
     let req = Request::new(1, "agent.list", json!({}));
 
     let response =
@@ -1376,7 +1410,7 @@ fn list_renders_family1_truth_instead_of_stored_registry_status() {
         registry.entries[0].status = AgentStatus::Orphaned;
     })
     .unwrap();
-    let ctx = test_ctx(home.clone(), PathBuf::from("fno-agent-worker"));
+    let ctx = test_ctx(home.clone(), PathBuf::from("fno"));
     let req = Request::new(1, "agent.list", json!({"status": "writing"}));
 
     let response = list_rows::handle_list_with_truth(
@@ -1456,10 +1490,14 @@ async fn switchboard_refuses_replaced_recipient_identity() {
 /// of `body`. The fake lives in [`crate::codex_fake_daemon`]: one
 /// implementation of the protocol, shared with the integration tests.
 async fn with_fake_codex_daemon(
-    behavior: crate::codex_fake_daemon::Behavior,
+    mut behavior: crate::codex_fake_daemon::Behavior,
     body: impl std::future::Future<Output = ()>,
 ) {
     let _guard = crate::path_test_guard();
+    // The real server names the sandbox of each thread it starts.
+    behavior
+        .thread_sandbox
+        .get_or_insert(json!({"type": "workspaceWrite"}));
     let _daemon = crate::codex_fake_daemon::FakeDaemon::start(behavior);
     body.await;
 }
@@ -1498,7 +1536,7 @@ async fn await_driving_turn(ctx: &Ctx, name: &str) -> String {
 fn handle_report_stores_on_matching_row() {
     let home = tmp_home("report-store");
     seed_stream_row(&home, "worker-A", "repA"); // claude_session_uuid = uuid-repA
-    let ctx = test_ctx(home.clone(), PathBuf::from("fno-agent-worker"));
+    let ctx = test_ctx(home.clone(), PathBuf::from("fno"));
     let req = Request::new(
         1,
         "agent.report",
@@ -1547,7 +1585,7 @@ fn assert_dnd_follows_the_hold_store() {
     use fno_mail::hold::{Hold, SetBy};
     const SID: &str = "e6f78b98-e594-47ed-ad81-84f8a78b8bb7";
     let list = |home: &AgentsHome| {
-        let ctx = test_ctx(home.clone(), PathBuf::from("fno-agent-worker"));
+        let ctx = test_ctx(home.clone(), PathBuf::from("fno"));
         let req = Request::new(1, "agent.list", json!({}));
         let response =
             list_rows::handle_list_with_truth(&ctx, &req, per_handle(|_handle| probe("working")));

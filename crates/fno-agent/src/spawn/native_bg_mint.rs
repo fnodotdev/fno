@@ -60,6 +60,38 @@ pub(crate) fn mint_missing_native_bg(
     };
     let entries = registry.entries;
 
+    let heals: Vec<_> = rows
+        .iter()
+        .filter(|row| row.has_live_process(listing.carries_pids()))
+        .filter(|row| {
+            entries.iter().any(|e| {
+                e.harness_kind() == Harness::Claude
+                    && e.mux.is_none()
+                    && (e.short_id == row.short_id || e.harness_session_id == row.session_id)
+                    && (e.short_id != row.short_id
+                        || e.harness_session_id != row.session_id
+                        || (e.pid.is_none() && row.pid.is_some())
+                        || row.session_id.as_ref().is_some_and(|session| {
+                            e.transcript_path
+                                .as_deref()
+                                .and_then(|p| Path::new(p).file_name())
+                                .and_then(|p| p.to_str())
+                                != Some(format!("{session}.jsonl").as_str())
+                        }))
+            })
+        })
+        .filter_map(|row| {
+            row.session_id.as_ref().map(|session| {
+                (
+                    row.clone(),
+                    session.clone(),
+                    find_transcript_for(row, session),
+                )
+            })
+        })
+        .take(BUDGET_PER_BEAT)
+        .collect();
+
     // Pre-lock work: transcript facts for absent listing rows, and node fills
     // for rows born before their transcript existed. The write closure
     // re-decides both under the lock.
@@ -83,7 +115,7 @@ pub(crate) fn mint_missing_native_bg(
             .unwrap_or(&row.short_id);
         // Two-key dedup, the same shape liveness_sweep's find() runs: a row
         // keyed only by its short id still holds this session.
-        let held_by_short = entries.iter().any(|e| e.short_id == session);
+        let held_by_short = entries.iter().any(|e| e.short_id == row.short_id);
         if held_by_short
             || crate::session_report::find_row(&entries, "claude", session, None).is_some()
         {
@@ -253,6 +285,40 @@ pub(crate) fn mint_missing_native_bg(
     let mut parent_filled: Vec<Value> = Vec::new();
     let mut renamed: Vec<Value> = Vec::new();
     let write = crate::state::update_registry(&home.registry_json(), |r| {
+        for (job, session, transcript) in &heals {
+            let primary = r.entries.iter().position(|e| {
+                e.harness_kind() == Harness::Claude
+                    && e.mux.is_none()
+                    && e.harness_session_id.as_deref() == Some(session)
+            });
+            if let Some(i) = primary {
+                if r.entries.iter().enumerate().any(|(j, e)| {
+                    j != i
+                        && crate::register::address_taken(
+                            std::slice::from_ref(e),
+                            &job.short_id,
+                            false,
+                        )
+                }) {
+                    continue;
+                }
+                if let Some(entry) = r.entries.get_mut(i) {
+                    entry.short_id = job.short_id.clone();
+                }
+            }
+            if let Some(i) = crate::claude_adopt::follow_job_session(
+                &mut r.entries,
+                &job.short_id,
+                session,
+                transcript.as_ref().and_then(|p| p.to_str()),
+            ) {
+                if let Some(entry) = r.entries.get_mut(i) {
+                    if entry.pid.is_none() {
+                        entry.pid = job.pid;
+                    }
+                }
+            }
+        }
         for (child, parent, pid) in forks {
             if crate::session_report::find_row(&r.entries, "claude", &child, None).is_none() {
                 crate::native_adopt::bind_fork_child(&mut r.entries, &parent, &child, Some(pid));
@@ -264,7 +330,7 @@ pub(crate) fn mint_missing_native_bg(
                 .clone()
                 .or_else(|| cand.claude_session_uuid.clone())
                 .unwrap_or_else(|| cand.short_id.clone());
-            let held_by_short = r.entries.iter().any(|e| e.short_id == session);
+            let held_by_short = r.entries.iter().any(|e| e.short_id == cand.short_id);
             if held_by_short
                 || crate::session_report::find_row(&r.entries, "claude", &session, None).is_some()
             {

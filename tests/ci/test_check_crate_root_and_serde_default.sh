@@ -127,5 +127,16 @@ fresh "$LIB"; add '#[derive(Debug, Default)]
 pub struct Cfg { a: u8 }'
 check "container serde default with derive Default passes" 0 "$OK"
 
+fresh "$LIB"; add 'use crate::foo::A; use crate::bar::B;'
+check "two paths on one line judge each name" 1 "crate::bar names nothing"
+
+fresh "$LIB"; add 'use crate::bar::A;
+use crate::bar::B;'
+out="$(bash "$GATE" HEAD~1 HEAD 2>&1)"
+if [[ "$(grep -c 'crate::bar names nothing' <<<"$out")" -eq 2 ]]; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); printf 'FAIL: one undeclared name on two lines reports both\n%s\n' "$out"; fi
+
+fresh "$LIB"; mkdir -p crates/demo/src/deep/er; printf 'use crate::bar::Thing;\n' > crates/demo/src/deep/er/n.rs; git add -A; git commit -qm nested
+check "a file nested below src finds its crate" 1 "crate::bar names nothing"
+
 echo "check-crate-root-and-serde-default selftest: $PASS passed, $FAIL failed"
 [[ "$FAIL" -eq 0 ]]

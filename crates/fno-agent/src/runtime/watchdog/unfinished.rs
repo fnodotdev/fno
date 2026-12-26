@@ -9,9 +9,10 @@ mod collect;
 
 pub use collect::{build_report, build_report_with_deadline, publish_report, report_roots};
 
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 pub const KIND_STARTED: &str = "started_free_claim";
@@ -49,7 +50,8 @@ fn severity(kind: &str) -> usize {
         .unwrap_or(DIMENSIONS.len())
 }
 
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Finding {
     pub kind: String,
     pub subject: String,
@@ -87,6 +89,7 @@ pub struct Snapshot {
     pub dimensions: Vec<(String, DimensionState)>,
     pub warnings: Vec<String>,
     pub complete: bool,
+    pub unread_trees: usize,
 }
 
 impl Snapshot {
@@ -240,6 +243,10 @@ pub struct Observations {
     pub unscanned_roots: Vec<String>,
     pub prs_unscanned: bool,
     pub warnings: Vec<String>,
+    /// Worktrees whose `git status` this pass had no time for.
+    pub unread_trees: usize,
+    /// The dirty trees an earlier pass found that are still on disk.
+    pub seen_dirty: Vec<Finding>,
 }
 
 fn hours(seconds: Option<f64>) -> String {
@@ -296,10 +303,8 @@ const DONE_AHEAD: usize = 1;
 const DIRTY: usize = 2;
 const PR: usize = 3;
 
-/// The pure classifier: observations in, one snapshot out.
-pub fn classify(obs: &Observations) -> Snapshot {
-    let mut warnings: Vec<String> = obs.warnings.clone();
-    let mut findings: Vec<Finding> = Vec::new();
+/// The dimensions this pass cannot answer, each with the source it could not read.
+fn unread_sources(obs: &Observations) -> [Option<String>; 4] {
     let mut unknown: [Option<String>; 4] = [None, None, None, None];
 
     if !obs.graph_ok {
@@ -337,6 +342,14 @@ pub fn classify(obs: &Observations) -> Snapshot {
         mark_unknown(&mut unknown, DIRTY, reason.clone());
         mark_unknown(&mut unknown, DONE_AHEAD, reason);
     }
+    unknown
+}
+
+/// The pure classifier: observations in, one snapshot out.
+pub fn classify(obs: &Observations) -> Snapshot {
+    let mut warnings: Vec<String> = obs.warnings.clone();
+    let mut findings: Vec<Finding> = Vec::new();
+    let mut unknown = unread_sources(obs);
 
     let mut worktree_by_node: HashMap<&str, &WorktreeObs> = HashMap::new();
     for w in &obs.worktrees {
@@ -366,6 +379,7 @@ pub fn classify(obs: &Observations) -> Snapshot {
     if unknown[DIRTY].is_none() {
         classify_dirty(obs, &mut unknown, &mut findings, &mut warnings);
     }
+    keep_seen_dirty(obs, &mut findings);
     if unknown[PR].is_none() {
         classify_prs(obs, &mut unknown, &mut findings, &mut warnings);
     }
@@ -408,6 +422,7 @@ pub fn classify(obs: &Observations) -> Snapshot {
         dimensions,
         warnings,
         complete,
+        unread_trees: obs.unread_trees,
     }
 }
 
@@ -537,6 +552,23 @@ fn classify_done_ahead(
     }
 }
 
+/// A dirty tree stays a finding until a pass proves it clean or owned. One pass
+/// reads a part of the trees, and a tree it did not reach is not clean.
+fn keep_seen_dirty(obs: &Observations, findings: &mut Vec<Finding>) {
+    for seen in &obs.seen_dirty {
+        let told_again = findings
+            .iter()
+            .any(|f| f.kind == KIND_DIRTY && f.subject == seen.subject);
+        let tree = obs.worktrees.iter().find(|w| w.path == seen.subject);
+        let settled = tree.is_some_and(|w| {
+            w.dirty_count == Some(0) || owner_set_verdict(&w.owner_probes, obs.registry_ok) == LIVE
+        });
+        if !told_again && !settled {
+            findings.push(seen.clone());
+        }
+    }
+}
+
 /// Dimension 3: dirty worktrees with no authoritative live owner.
 fn classify_dirty(
     obs: &Observations,
@@ -544,6 +576,10 @@ fn classify_dirty(
     findings: &mut Vec<Finding>,
     warnings: &mut Vec<String>,
 ) {
+    if obs.unread_trees > 0 {
+        let reason = format!("{} worktrees not read in this pass", obs.unread_trees);
+        mark_unknown(unknown, DIRTY, reason);
+    }
     for w in &obs.worktrees {
         let Some(dirty) = w.dirty_count else {
             mark_unknown(unknown, DIRTY, format!("git status failed for {}", w.path));
@@ -690,7 +726,34 @@ pub fn snapshot_signature(snapshot: &Snapshot) -> String {
     identities.join(";")
 }
 
-/// Finding identities the event lane has not already published.
+/// A finding's identity and its size: a finding that grows is told again.
+fn event_entry(finding: &Finding) -> String {
+    let size = finding.ahead_count.or(finding.dirty_count).unwrap_or(0);
+    format!("{}={size}", finding_identity(finding))
+}
+
+/// What the event lane remembers after this pass. A dimension that was not
+/// fully read keeps its old entries, or the next full read tells them again.
+/// The dirty trees need no such rule: `classify` keeps them itself.
+pub fn events_signature(snapshot: &Snapshot, prev_signature: &str) -> String {
+    let told: HashSet<String> = snapshot.findings.iter().map(finding_identity).collect();
+    let mut entries: BTreeSet<String> = snapshot.findings.iter().map(event_entry).collect();
+    for old in prev_signature.split(';').filter(|s| !s.is_empty()) {
+        let identity = old.rsplit_once('=').map_or(old, |(identity, _)| identity);
+        let kind = identity.split_once(':').map_or(identity, |(kind, _)| kind);
+        let unread = kind != KIND_DIRTY
+            && snapshot
+                .dimension(kind)
+                .is_some_and(|d| d.state == UNKNOWN_DIM);
+        if unread && !told.contains(identity) {
+            entries.insert(old.to_string());
+        }
+    }
+    entries.into_iter().collect::<Vec<_>>().join(";")
+}
+
+/// Identities of the findings that are new or changed since `prev_signature`. An
+/// entry with no size is from an older build and still counts as told.
 pub fn fresh_identities(snapshot: &Snapshot, prev_signature: &str) -> HashSet<String> {
     let prev: HashSet<&str> = prev_signature
         .split(';')
@@ -699,6 +762,7 @@ pub fn fresh_identities(snapshot: &Snapshot, prev_signature: &str) -> HashSet<St
     snapshot
         .findings
         .iter()
+        .filter(|f| !prev.contains(event_entry(f).as_str()))
         .map(finding_identity)
         .filter(|identity| !prev.contains(identity.as_str()))
         .collect()
@@ -818,45 +882,36 @@ fn ask_line(findings: &[Finding]) -> String {
         .unwrap_or_default()
 }
 
-/// The id of the open question carrying `[<marker>:<key>]`, else None. One shared
-/// dedupe fold for every durable question emitter: a marker key asked once stays
-/// asked. A listing that cannot run reads as un-asked, and the ask door's own
-/// dedup refusal catches the duplicate.
-pub fn already_asked(key: &str, marker: &str) -> Option<String> {
-    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-    let listing = crate::outstanding::read(&cwd, crate::outstanding::LIVENESS_BUDGET).ok()?;
-    let needle = format!("[{marker}:{key}]");
-    listing
-        .questions
-        .into_iter()
-        .find(|q| !q.id.is_empty() && q.question.contains(&needle))
-        .map(|q| q.id)
-}
-
-/// Reconcile the report's fleet task to the measured findings: same key is a
-/// duplicate, a changed set supersedes, an empty set closes. Outcome in
-/// `none | duplicate | recorded | closed`. A store failure writes nothing.
-pub fn escalate_unfinished(
-    findings: &[Finding],
-    store: &Path,
-    cwd: &str,
-    unknown_dimensions: &[String],
-) -> Result<(String, String), String> {
-    if findings.is_empty() {
-        let key = dedupe_key(&[]);
-        let (outcome, id) = crate::fleet_task::reconcile(store, MARKER, &key, cwd, "", "", true)?;
-        return Ok(if outcome == "none" {
-            ("none".to_string(), String::new())
-        } else {
-            (outcome, id)
-        });
+/// Reconcile the lead's one task to the dirty trees nobody owns, which can be
+/// lost work: same set is a duplicate, a changed set supersedes, an empty set
+/// closes. It has no folder, so every board lists it and there is never a second.
+/// Outcome in `none | duplicate | recorded | closed`.
+pub fn reconcile_dirty_task(snapshot: &Snapshot, store: &Path) -> Result<(String, String), String> {
+    // An older build filed one task for each folder it ran in.
+    for old in crate::fleet_task::open_tasks(store)? {
+        if old.lane == MARKER && !old.cwd.is_empty() {
+            let why = "one task for all folders";
+            crate::fleet_task::close(store, MARKER, &old.key, &old.cwd, why, MARKER)?;
+        }
     }
-    let unique = unique_findings(findings);
-    let identities: Vec<String> = unique.iter().map(|f| finding_identity(f)).collect();
+    let dirty: Vec<Finding> = snapshot
+        .findings
+        .iter()
+        .filter(|f| f.kind == KIND_DIRTY)
+        .cloned()
+        .collect();
+    let identities: Vec<String> = dirty.iter().map(finding_identity).collect();
     let key = dedupe_key(&identities);
-    let text = question_text(findings, &key, unknown_dimensions);
-    let run = format!("clear the top finding first: {}", ask_line(findings));
-    let (outcome, id) = crate::fleet_task::reconcile(store, MARKER, &key, cwd, &text, &run, false)?;
+    let unread: Vec<String> = snapshot
+        .dimension(KIND_DIRTY)
+        .filter(|d| d.state == UNKNOWN_DIM)
+        .map(|_| KIND_DIRTY.to_string())
+        .into_iter()
+        .collect();
+    let text = question_text(&dirty, &key, &unread);
+    let run = format!("clear the top finding first: {}", ask_line(&dirty));
+    let empty = dirty.is_empty();
+    let (outcome, id) = crate::fleet_task::reconcile(store, MARKER, &key, "", &text, &run, empty)?;
     Ok(if outcome == "asked" {
         ("recorded".to_string(), id)
     } else {

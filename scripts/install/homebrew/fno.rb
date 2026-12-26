@@ -50,17 +50,15 @@ class Fno < Formula
   end
 
   def install
-    # The release tarball carries the four core binaries at its root (no
-    # wrapper dir), so brew's extraction lands them at buildpath. libexec
-    # holds them; the keg bin symlinks from there. The
-    # fno-agent* symlinks are the load-bearing step (Locked Decision 4): the
-    # CLI invokes the binaries by name on PATH. The `fno` symlink is the
-    # advertised front door: the Rust mux that owns `fno` on PATH.
-    libexec.install "fno", "fno-agent", "fno-agent-daemon", "fno-agent-worker"
+    # The release tarball carries the pair at its root (no wrapper dir), so
+    # brew's extraction lands them at buildpath. libexec holds them; the keg
+    # bin symlinks from there. The `fno-agent` symlink is the load-bearing
+    # step (Locked Decision 4): the CLI invokes the client by name on PATH.
+    # The `fno` symlink is the advertised front door: the Rust mux that owns
+    # `fno` on PATH, and the image every daemon and worker lane rides.
+    libexec.install "fno", "fno-agent"
     bin.install_symlink libexec/"fno"
     bin.install_symlink libexec/"fno-agent"
-    bin.install_symlink libexec/"fno-agent-daemon"
-    bin.install_symlink libexec/"fno-agent-worker"
   end
 
   test do
@@ -69,10 +67,10 @@ class Fno < Formula
     # marker on a clean runner where `mux ls` would print "no sessions".
     assert_match "[]", shell_output("#{bin}/fno mux ls --json")
 
-    # All four Rust executables must be present + executable on the keg bin,
-    # or the front door or a daemon/loop command would 127 at runtime. Fail
-    # the test on any miss (no silent success for a half-installed CLI).
-    %w[fno fno-agent fno-agent-daemon fno-agent-worker].each do |b|
+    # Both Rust executables must be present + executable on the keg bin, or
+    # the front door or the paired client would 127 at runtime. Fail the
+    # test on any miss (no silent success for a half-installed CLI).
+    %w[fno fno-agent].each do |b|
       assert_predicate bin/b, :executable?, "#{b} missing from the keg bin"
     end
   end

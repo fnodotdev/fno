@@ -459,7 +459,6 @@ fn retire_directory(dir: &Path) -> Result<Option<PathBuf>, String> {
         ));
     }
     let backup = parent.join("backups/claims-table");
-    std::fs::create_dir_all(&backup).map_err(|e| e.to_string())?;
     if metadata.is_none() {
         if let Some((temporary, source)) = interrupted_handoff(&backup)? {
             // A crash fell between retiring the directory and publishing the
@@ -476,6 +475,7 @@ fn retire_directory(dir: &Path) -> Result<Option<PathBuf>, String> {
         // existing root.
         return Ok(None);
     }
+    std::fs::create_dir_all(&backup).map_err(|e| e.to_string())?;
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|e| e.to_string())?
@@ -537,6 +537,11 @@ fn retire_directory(dir: &Path) -> Result<Option<PathBuf>, String> {
 }
 
 fn interrupted_handoff(backup: &Path) -> Result<Option<(PathBuf, PathBuf)>, String> {
+    // No backup folder means no handoff was cut short. Making one to look in
+    // needs a write at the state root, which a sandboxed worker lacks.
+    if !backup.is_dir() {
+        return Ok(None);
+    }
     for entry in std::fs::read_dir(backup).map_err(|e| e.to_string())? {
         let path = entry.map_err(|e| e.to_string())?.path();
         if !path
@@ -867,7 +872,7 @@ pub(crate) fn records_in(
         return Ok(records);
     }
     // One primed witness for the whole scan: a per-row verdict paid one cold
-    // `fno agent truth` interpreter per unresolved session, in series, and a
+    // `fno agent fleet truth` interpreter per unresolved session, in series, and a
     // loaded host stretched a lead check-in past half an hour on 11 rows.
     let (witness, _answer) = crate::claim_commands::session_witness_primed_for(&records);
     Ok(records
@@ -1009,6 +1014,47 @@ pub(crate) fn acquire(
             })
         }
     }
+}
+
+/// Fixture door for the merge-command parity corpus: the "merge lock held"
+/// case stages one live peer holder the in-process lock reads see, which
+/// stub answers can no longer supply now the lock lifecycle rides this
+/// store directly. `acquired_at` is written verbatim so the case freezes
+/// the held report: the case stages a future stamp, which floors the
+/// report's `held Ns` suffix to zero. The row reads exactly like the real
+/// peer it models: a live pid, this machine's identity, no lease. Mirrors
+/// `graph_store::seed_rows` (fixture writer, no production caller). Panics
+/// instead of returning a Result: the R6 shrink-only gate bars new
+/// String-typed errors, and the parity corpus only ever unwraps.
+#[doc(hidden)]
+pub fn stage_claim_row(key: &str, root: &Path, holder: &str, pid: u32, acquired_at: i64) {
+    let opts = AcquireOpts {
+        pid: Some(pid),
+        reason: Some("merge parity corpus peer holder".into()),
+        root: Some(root.to_path_buf()),
+        // The audit line lands inside the throwaway case root, never in the
+        // test process's cwd.
+        events_dir: Some(root.parent().unwrap_or(root).join("journals")),
+        ..Default::default()
+    };
+    let seeded =
+        acquire(key, holder, &opts, None).expect("staging acquires in the case claim store");
+    assert!(
+        matches!(seeded, AcquireOutcome::Acquired(_)),
+        "staging {key} must acquire fresh, got {seeded:?}"
+    );
+    let db = open_for_key(key, Some(root)).expect("staging opens the case claim store");
+    let updated = db
+        .execute(
+            "UPDATE claims SET acquired_at = ?1 WHERE key = ?2 AND holder = ?3",
+            &[
+                SqlValue::Integer(acquired_at),
+                SqlValue::Text(key.to_string()),
+                SqlValue::Text(holder.to_string()),
+            ],
+        )
+        .expect("staging rewrites the staged row's acquired_at");
+    assert_eq!(updated, 1, "staging {key} must match exactly one row");
 }
 
 /// Every column of `record` in [`COLUMNS`] order.

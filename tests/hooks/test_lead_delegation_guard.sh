@@ -283,7 +283,7 @@ echo "$OUT" | jq -e '.hookSpecificOutput.permissionDecision == "deny"' >/dev/nul
   && pass "Bash floor: cp into source denied" \
   || fail "Bash floor: cp rc=$RC out=${OUT:0:300}"
 
-OUT="$(run_guard "$(bash_payload "fno agent mail send hi --to-self")")"; RC=$?
+OUT="$(run_guard "$(bash_payload "fno mail send hi --to-self")")"; RC=$?
 [[ $RC -eq 0 && "$OUT" == "{}" ]] && pass "Bash floor: mail command allowed" \
   || fail "Bash floor: mail command rc=$RC out=$OUT"
 

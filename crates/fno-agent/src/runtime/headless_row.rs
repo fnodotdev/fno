@@ -14,14 +14,23 @@ use crate::AgentStatus;
 /// no row holds the name yet (the child's report has not landed). The child
 /// pid plus its start time give the sweep a positive death proof; the
 /// substrate stamp is what makes every later arm read the row as one-shot.
-/// Every caller stamps under the `fno agent spawn --mux` opt-in, so the row
-/// is one a person asked to watch and keeps its sideline place.
-pub fn stamp_spawn(home: &AgentsHome, name: &str, harness: &str, cwd: &str, pid: u32) {
+/// Every one-shot lane stamps, so the fleet counts the worker from its first
+/// second. `watch` is the `fno agent spawn --mux` opt-in: only a row a person
+/// asked to watch keeps its sideline place.
+pub fn stamp_spawn(home: &AgentsHome, name: &str, harness: &str, cwd: &str, pid: u32, watch: bool) {
     let start = crate::process_probe::process_start_time(pid);
+    let mut held_by_live_row = false;
     let updated = state::update_registry(&home.registry_json(), |reg| {
         if let Some(entry) = row_named(&mut reg.entries, name) {
+            // The claude one-shot lane runs no name-collision check, so a live
+            // interactive row can hold this name. Stamping it would rewrite
+            // that agent as a one-shot, and its exit stamp would retire it.
+            if !entry.is_headless_once() && state::is_non_terminal(entry.status) {
+                held_by_live_row = true;
+                return;
+            }
             entry.substrate = Some("headless".to_string());
-            entry.watch = true;
+            entry.watch = watch;
             entry.pid = Some(pid);
             entry.pid_start_time = start;
             // A repeat name is a new incarnation: re-open a terminal row so
@@ -38,7 +47,7 @@ pub fn stamp_spawn(home: &AgentsHome, name: &str, harness: &str, cwd: &str, pid:
         entry.name = name.to_string();
         entry.harness = Some(harness.to_string());
         entry.substrate = Some("headless".to_string());
-        entry.watch = true;
+        entry.watch = watch;
         entry.cwd = cwd.to_string();
         entry.status = AgentStatus::Spawning;
         entry.pid = Some(pid);
@@ -48,6 +57,8 @@ pub fn stamp_spawn(home: &AgentsHome, name: &str, harness: &str, cwd: &str, pid:
     });
     if let Err(error) = updated {
         eprintln!("headless row stamp skipped (spawn): {error}");
+    } else if held_by_live_row {
+        eprintln!("headless row stamp skipped (spawn): a live row already holds the name {name}");
     }
 }
 
