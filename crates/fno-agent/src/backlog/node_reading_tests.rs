@@ -48,3 +48,17 @@ fn attach_puts_the_marker_first_and_touches_nothing_when_absent() {
         "a row with no reading is byte-for-byte unchanged"
     );
 }
+
+/// A note that one machine alone held reaches the others late, so it stands
+/// after newer notes in the list.
+#[test]
+fn the_live_reading_is_the_newest_note_by_time_not_by_position() {
+    let note = |ts: &str| json!({"kind": "progress", "text": "t", "ts": ts});
+    let row = json!({"id": "x-aaaa", "progress_notes": [
+        note("2026-12-24T08:00:00Z"),
+        note("2026-12-25T08:00:00.5+00:00"),
+        note("2026-10-23T08:00:00Z"),
+    ]});
+    let reading = reading_for(&row).expect("reading");
+    assert!(reading.contains("2026-12-25T08:00:00.5"), "{reading}");
+}

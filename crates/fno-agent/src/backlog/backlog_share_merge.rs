@@ -116,7 +116,7 @@ fn image(columns: &[String], values: &[SqlValue]) -> Option<Row> {
     })
 }
 
-fn plain(value: &SqlValue) -> Value {
+pub(super) fn plain(value: &SqlValue) -> Value {
     match value {
         SqlValue::Null | SqlValue::Blob(_) => Value::Null,
         SqlValue::Integer(v) => json!(v),
@@ -141,7 +141,7 @@ fn stored(value: &Value) -> SqlValue {
 
 /// The columns a table fills by itself: a different value there is not a
 /// different row. A note, an encounter and a finding carry their own time.
-fn stamps(table: &str) -> &'static [&'static str] {
+pub(super) fn stamps(table: &str) -> &'static [&'static str] {
     match table {
         "comments" | "encounters" | "findings" => &["seq", "updated_at"],
         _ => &["seq", "updated_at", "created_at"],
@@ -171,7 +171,7 @@ struct CommentExtras {
 }
 
 /// What makes two rows of a list the same item on two machines.
-fn identity(table: &str, row: &Row) -> Vec<Value> {
+pub(super) fn identity(table: &str, row: &Row) -> Vec<Value> {
     let get = |name: &str| row.get(name).map(plain).unwrap_or(Value::Null);
     let of = |names: &[&str]| names.iter().map(|n| get(n)).collect::<Vec<_>>();
     match table {

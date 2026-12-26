@@ -1162,3 +1162,6 @@ fn a_decision_the_primary_holds_does_not_stop_the_queue() {
     );
     route_to_primary(None);
 }
+
+#[path = "backlog_share_check_tests.rs"]
+mod check_tests;
