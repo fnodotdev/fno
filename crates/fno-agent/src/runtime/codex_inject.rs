@@ -2038,6 +2038,28 @@ struct ThreadRecord {
     stopped: bool,
 }
 
+impl ThreadRecord {
+    /// What each mail turn of a thread with a bounded record carries, unless the
+    /// profile rules. The server is not asked, so no answer can widen it. `now`
+    /// is the policy of the last turn.
+    fn own_policy(&self, now: Option<&serde_json::Value>) -> Option<serde_json::Value> {
+        let row = &self.settled.row;
+        if self.full_access || self.settled.basis != crate::launch_access::Basis::Record {
+            return None;
+        }
+        let posture = crate::codex_posture::CodexPosture::from_record(
+            row.requested_permission_mode.as_deref(),
+            row.sandbox_posture.as_deref(),
+        );
+        let roots = delivery_roots(Some(self), Path::new(&row.cwd));
+        Some(crate::codex_thread::requested_policy(
+            posture.sandbox,
+            now,
+            &roots,
+        ))
+    }
+}
+
 /// The row for `thread_id`. A `None` home (tests, stray callers) and a row miss
 /// read `None`, so every miss keeps today's probe frame. The read is offloaded:
 /// `load_registry` takes the registry flock, and a blocking wait does not
@@ -2626,7 +2648,8 @@ fn policy_type(policy: &serde_json::Value) -> Option<&str> {
 /// resume on a loaded thread answers Ok carrying `sandbox`, and the rollout
 /// does not grow. A rollout whose last turn ran full access re-asserts it
 /// instead: the turn carries `{"type":"dangerFullAccess"}` and the probe is
-/// skipped. The record of the thread's start decides before the rollout does.
+/// skipped. The record of the thread's start decides before the rollout and the
+/// server do: a bounded one gives its own policy, see [`ThreadRecord::own_policy`].
 /// Without a record and a turn the server must say it, and the turn goes out
 /// policy-less. The grant is the recorded roots plus the roots resolved from the
 /// thread's cwd, never the sender's `FNO_WORKER_ADD_DIRS`.
@@ -2654,6 +2677,10 @@ async fn inject(
         .filter(|r| r.full_access && turn.policy.is_none());
     let unknown = turn.unknown(record.as_ref());
     let mut fenced = turn.fenced || unknown.is_some();
+    let own = record
+        .as_ref()
+        .filter(|_| !fenced)
+        .and_then(|record| record.own_policy(turn.policy.as_ref()));
     let last = turn.policy;
     let (mut sink, mut stream) = connect_app_server(sock)
         .await
@@ -2666,6 +2693,8 @@ async fn inject(
         confirm_full_access(&mut sink, &mut stream, thread_id, &row.name, cwd_hint)
             .await
             .map_err(ReviewStartError::Reason)?;
+    } else if own.is_some() {
+        policy = own;
     } else if last.as_ref().and_then(policy_type) == Some("dangerFullAccess") {
         policy = Some(json!({"type": "dangerFullAccess"}));
     } else if let Some(echo) = last

@@ -730,6 +730,7 @@ async fn a_mail_turn_has_the_access_that_codex_wrote_down() {
 /// The record of the start decides, whatever the row or the last turn says.
 #[tokio::test]
 async fn a_recorded_access_decides_before_the_row_and_the_last_turn() {
+    use crate::codex_fake_daemon::Behavior;
     let _env = crate::claims::test_env_lock()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
@@ -747,46 +748,60 @@ async fn a_recorded_access_decides_before_the_row_and_the_last_turn() {
         granted_writable_roots: vec![root.to_string()],
         ..Default::default()
     };
-    let daemon = crate::codex_fake_daemon::FakeDaemon::start(
-        crate::codex_fake_daemon::Behavior::quick()
-            .with_thread_sandbox(json!({"type": "workspaceWrite", "writableRoots": []})),
-    );
-    let socket = daemon.socket_path();
-    let sessions = socket
-        .ancestors()
-        .nth(2)
-        .expect("the fake's home")
-        .join("sessions/2026/12/26");
-    std::fs::create_dir_all(&sessions).unwrap();
+    // The server names full access, answers nothing, or names no folder.
+    let full_now = Behavior::quick().with_thread_sandbox(json!({"type": "dangerFullAccess"}));
+    let silent = Behavior {
+        fail_thread_resume: true,
+        ..Behavior::quick()
+    };
+    let no_folder = Behavior {
+        thread_cwd: String::new(),
+        ..full_now.clone()
+    };
     let (full, bounded) = ("danger-full-access", "workspace-write");
-    for (started, now, want) in [
-        (full, bounded, "dangerFullAccess"),
-        (bounded, full, "workspaceWrite"),
-    ] {
-        let registry = crate::paths::AgentsHome::at(&agents).registry_json();
-        crate::state::update_registry(&registry, |registry| {
-            registry.entries = vec![row(now, "/tmp/fno-row")];
-        })
-        .unwrap();
-        let turn = json!({"type": "turn_context", "payload": {
-            "cwd": "/repo", "sandbox_policy": {"type": now}}});
-        let file = sessions.join("rollout-2026-12-26T01-00-00-thread-rec.jsonl");
-        std::fs::write(file, format!("{turn}\n")).unwrap();
-        // The newest record of a session counts.
-        crate::launch_access::Access::of(&row(started, "/tmp/fno-record"))
-            .record("thread-rec", "start")
+    for server in [full_now, silent, no_folder] {
+        let daemon = crate::codex_fake_daemon::FakeDaemon::start(server);
+        let socket = daemon.socket_path();
+        let sessions = socket
+            .ancestors()
+            .nth(2)
+            .expect("the fake's home")
+            .join("sessions/2026/12/26");
+        std::fs::create_dir_all(&sessions).unwrap();
+        for (started, now, want) in [
+            (full, bounded, "dangerFullAccess"),
+            (bounded, full, "workspaceWrite"),
+            (bounded, "a-later-word", "workspaceWrite"),
+            ("read-only", full, "readOnly"),
+        ] {
+            let registry = crate::paths::AgentsHome::at(&agents).registry_json();
+            crate::state::update_registry(&registry, |registry| {
+                registry.entries = vec![row(now, "/tmp/fno-row")];
+            })
             .unwrap();
+            let turn = json!({"type": "turn_context", "payload": {
+                "cwd": "/repo", "sandbox_policy": {"type": now, "writable_roots": ["/tmp/fno-now"]}}});
+            let file = sessions.join("rollout-2026-12-26T01-00-00-thread-rec.jsonl");
+            std::fs::write(file, format!("{turn}\n")).unwrap();
+            // The newest record of a session counts.
+            crate::launch_access::Access::of(&row(started, "/tmp/fno-record"))
+                .record("thread-rec", "start")
+                .unwrap();
 
-        let sent = deliver_via_codex_daemon("thread-rec", "hello").await;
-        assert!(sent.is_ok(), "{sent:?}");
-        let frames = daemon.received();
-        let policies = frames
-            .iter()
-            .filter_map(|frame| frame.pointer("/params/sandboxPolicy"));
-        let policy = policies.last().expect("a policy").to_string();
-        assert!(policy.contains(want), "{policy}");
-        assert!(!policy.contains("/tmp/fno-row"), "{policy}");
-        assert_eq!(policy.contains("/tmp/fno-record"), started == bounded);
+            let sent = deliver_via_codex_daemon("thread-rec", "hello").await;
+            assert!(sent.is_ok(), "{sent:?}");
+            let frames = daemon.received();
+            let turns = frames
+                .iter()
+                .filter(|frame| frame.pointer("/method") == Some(&json!("turn/start")));
+            let turn = turns.last().expect("a turn");
+            let policy = turn.pointer("/params/sandboxPolicy").expect("a policy");
+            assert_eq!(policy.pointer("/type"), Some(&json!(want)));
+            let policy = policy.to_string();
+            assert!(!policy.contains("/tmp/fno-row") && !policy.contains("/tmp/fno-now"));
+            let has_roots = policy.contains("/tmp/fno-record");
+            assert_eq!(has_roots, started == bounded, "{policy}");
+        }
     }
 }
 
@@ -1068,6 +1083,11 @@ async fn mail_to_a_fenced_thread_sends_no_policy_and_only_it_resumes_with_a_defi
     assert!(thread_waits(NO_PROFILE));
     // Only the row remembers it after a turn with another setting.
     let row = |had_profile| ThreadRecord {
+        settled: crate::launch_access::Settled {
+            row: Default::default(),
+            basis: crate::launch_access::Basis::CodexFile,
+            differs: Vec::new(),
+        },
         name: "t".to_string(),
         full_access: false,
         granted_roots: Vec::new(),
