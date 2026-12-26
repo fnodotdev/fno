@@ -30,13 +30,15 @@ fn board_with(inputs: backlog_model::Inputs) -> BoardView {
     b
 }
 
-// AC6-HP: before any gather the body says `reading board...`, never an
-// empty board.
+// AC6-HP: before any gather the body says `reading board` with the seconds
+// the read has run, never an empty board.
 #[test]
 fn board_render_rows() {
     let b = BoardView::new(0);
     let (lines, follow) = render(&b, 120);
-    assert_eq!(lines[0], "reading board...");
+    assert!(lines
+        .first()
+        .is_some_and(|l| l.ends_with("reading board \u{b7} 0s")));
     assert!(follow.is_none());
 
     let b = board_with(board_inputs());

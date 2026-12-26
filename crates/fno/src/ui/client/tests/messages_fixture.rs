@@ -1487,3 +1487,49 @@ async fn you_thread_band_pin_and_card() {
     );
     crate::view_store::clear_test_path();
 }
+
+/// The list names the chats its window left unread, and `j` past the last
+/// row widens the next read to the door's `next_since`.
+#[tokio::test]
+async fn messages_list_names_older_chats_and_j_past_the_end_widens() {
+    use super::super::LayoutView;
+    use serde_json::json;
+    let mut view = View::new(
+        (24, 100),
+        "main".into(),
+        LayoutView {
+            squads: Vec::new(),
+            active_squad: 0,
+            panes: Vec::new(),
+            focus: 0,
+            area: (0, 0),
+            agents: Vec::new(),
+            focus_node: None,
+        },
+    );
+    check_fixture(&mut view);
+    let prefs = tempfile::tempdir().unwrap();
+    crate::view_store::set_test_path(prefs.path());
+    let b = view.messages_board.as_mut().expect("open");
+    b.snapshot.apply(json!({
+        "participants": [{"key":"s1","name":"first","live":true,"last_ts":"2026-11-02T09:00:00Z"}],
+        "threads": [],
+        "older": {"chats": 2, "since": 1793491200u64, "newest_mtime": 1790812800u64,
+                  "next_since": 1790812800u64},
+    }));
+    let text: Vec<String> = b.tree_column(100).iter().map(|l| l.to_string()).collect();
+    assert!(
+        text.iter()
+            .any(|l| l.starts_with("2 older chats before 2026-11-01")),
+        "{text:?}"
+    );
+    b.col = Col::Tree;
+    for _ in 0..4 {
+        super::keys(&mut view, b"j", &mut tokio::io::sink())
+            .await
+            .unwrap();
+    }
+    let b = view.messages_board.as_ref().unwrap();
+    assert_eq!(b.since, Some(1790812800));
+    assert!(b.widening, "the wider read is due");
+}

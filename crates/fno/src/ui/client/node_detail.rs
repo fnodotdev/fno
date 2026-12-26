@@ -308,7 +308,7 @@ pub(crate) fn pane_lines(
 ) -> (Vec<TLine>, Option<usize>) {
     let mut lines: Vec<TLine> = Vec::new();
     let Some(inputs) = b.inputs.as_ref() else {
-        return (vec![TLine::meta("reading board...")], None);
+        return (vec![b.reading_line()], None);
     };
     let Some(view) = crate::backlog_model::node(inputs, node_id) else {
         return (

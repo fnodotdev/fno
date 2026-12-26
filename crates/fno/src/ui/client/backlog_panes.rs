@@ -489,7 +489,7 @@ pub(crate) fn sync_doc(b: &mut BoardView) {
 /// index tracks the cursor card.
 pub(crate) fn list_lines(b: &BoardView, w: usize) -> (Vec<TLine>, Option<usize>) {
     let Some(board) = b.body.as_ref() else {
-        return (vec![TLine::plain("reading board...")], None);
+        return (vec![b.reading_line()], None);
     };
     let mut lines: Vec<TLine> = Vec::new();
     let mut follow: Option<usize> = None;

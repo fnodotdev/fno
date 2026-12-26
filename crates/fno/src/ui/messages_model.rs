@@ -240,7 +240,15 @@ fn next_version() -> u64 {
 /// org_model's 30s bound and fail-open shape. mail-threads has no public
 /// `fno` command, so this calls the internal door on the paired fno-agent.
 pub async fn gather() -> Result<Value, String> {
-    gather_with(&[]).await.map_err(|e| e.0)
+    gather_since(None).await
+}
+
+/// The list read from `since` (epoch secs) instead of the door's 7-day
+/// window: the floor the tab widened to when the user scrolled past the end.
+pub async fn gather_since(since: Option<u64>) -> Result<Value, String> {
+    let floor = since.map(|s| s.to_string());
+    let args: Vec<&str> = floor.iter().flat_map(|s| ["--since", s.as_str()]).collect();
+    gather_with(&args).await.map_err(|e| e.0)
 }
 
 /// Why a mail-threads read failed, in the words the board shows.
