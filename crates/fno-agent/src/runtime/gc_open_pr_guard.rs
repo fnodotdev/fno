@@ -94,6 +94,60 @@ pub fn open_pr_verdict(
     }
 }
 
+/// The additional-PR read: `(url, cwd)`, with the three answers of
+/// [`PrStateRead`].
+pub type ExtraPrStateRead<'a> = &'a mut dyn FnMut(&str, &str) -> Option<bool>;
+
+/// The open-PR question over every node the session executed, ended
+/// execute rows included, for a row quiet past the grace: each node's
+/// primary through [`open_pr_verdict`], then each additional PR no settle
+/// rule closes. The current node asks first, so a keep names it. The
+/// first open or unread answer holds; `Settled` names the first PR that
+/// read settled when every candidate did; `None` when no candidate exists.
+pub fn session_open_pr(
+    graph: &GraphRead,
+    sid: &str,
+    current: Option<&str>,
+    cwd: &str,
+    pr_read: PrStateRead,
+    extra_read: ExtraPrStateRead,
+) -> OpenPrVerdict {
+    let Some(driven) = graph.do_nodes.get(&sid.to_ascii_lowercase()) else {
+        return OpenPrVerdict::None;
+    };
+    let mut nodes: Vec<&str> = driven.iter().map(String::as_str).collect();
+    nodes.sort_unstable();
+    if let Some(at) = current.and_then(|cur| nodes.iter().position(|n| *n == cur)) {
+        let cur = nodes.remove(at);
+        nodes.insert(0, cur);
+    }
+    let mut settled = OpenPrVerdict::None;
+    for node in nodes {
+        match open_pr_verdict(graph, sid, node, cwd, true, Some(&mut *pr_read)) {
+            OpenPrVerdict::None => {}
+            found @ OpenPrVerdict::Settled { .. } => {
+                if matches!(settled, OpenPrVerdict::None) {
+                    settled = found;
+                }
+            }
+            held => return held,
+        }
+        for (pr, url) in graph.open_extras.get(node).into_iter().flatten() {
+            let (node, pr) = (node.to_string(), *pr);
+            match extra_read(url.as_str(), cwd) {
+                Some(true) => return OpenPrVerdict::Holds { node, pr },
+                None => return OpenPrVerdict::Unread { node, pr },
+                Some(false) => {
+                    if matches!(settled, OpenPrVerdict::None) {
+                        settled = OpenPrVerdict::Settled { node, pr };
+                    }
+                }
+            }
+        }
+    }
+    settled
+}
+
 /// The open PR on the branch checked out at `cwd`, for a worker whose node
 /// records no `pr_number`: `Some(Some(pr))` an open PR, `Some(None)` none
 /// open or no branch to ask about (a removed tree, a folder git does not

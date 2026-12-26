@@ -118,6 +118,8 @@ pub(super) fn graph_read(
         do_nodes: std::collections::HashMap::default(),
         pr_reads: std::collections::HashMap::default(),
         branch_prs: std::collections::HashMap::default(),
+        open_extras: std::collections::HashMap::default(),
+        extra_reads: std::collections::HashMap::default(),
     })
 }
 

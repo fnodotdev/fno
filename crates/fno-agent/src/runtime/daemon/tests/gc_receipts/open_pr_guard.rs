@@ -317,3 +317,117 @@ fn gc_sweep_keeps_a_rebound_worker_on_its_current_node_open_pr() {
     );
     std::fs::remove_dir_all(home.root()).ok();
 }
+
+/// A session keeps while any PR on any node it executed reads open, closed
+/// execute rows included; one whose PRs all read settled still retires.
+/// Both 2026-12-25 specimens, each an exited row past its exit stamp: the
+/// first node's primary merged while its wave-2 additional PR stays open;
+/// the second session's ended execute row sits on a node whose primary is
+/// open, beside a later node that is done and merged.
+#[test]
+fn gc_sweep_keeps_a_session_while_any_pr_on_any_executed_node_is_open() {
+    let sandbox = tmp_home("gc-every-executed-pr");
+    let home = AgentsHome::at(sandbox.root().join("agents"));
+    home.ensure_root().unwrap();
+    let emitter = EventEmitter::new(home.events_jsonl(), "daemon");
+    let extra_open = "https://github.com/owner/repo/pull/1776";
+    let extra_merged = "https://github.com/owner/repo/pull/4401";
+    let docs_pr = "https://github.com/owner/docs/pull/510";
+    stage_graph(
+        sandbox.root(),
+        json!([
+            {
+                "id": "x-98f8", "status": "in_review", "pr_number": 539,
+                "merge_status": "merged",
+                "additional_prs": [{"number": 1776, "url": extra_open, "note": "wave 2"}],
+                "sessions": [{"session_id": "extra-uuid", "phase": "execute",
+                    "harness": "claude", "started_at": "2026-12-25T00:06:01Z"}],
+            },
+            {
+                "id": "x-f5ae", "status": "done", "pr_number": 1807,
+                "merge_status": null,
+                "additional_prs": [{"number": 510, "url": docs_pr, "note": "docs"}],
+                "sessions": [{"session_id": "ended-uuid", "phase": "execute",
+                    "harness": "claude", "started_at": "2026-12-25T09:25:46Z",
+                    "ended_at": "2026-12-25T12:56:44Z"}],
+            },
+            {
+                "id": "x-a986", "status": "done", "pr_number": 1816,
+                "merge_status": "merged",
+                "sessions": [{"session_id": "ended-uuid", "phase": "execute",
+                    "harness": "claude", "started_at": "2026-12-25T12:57:00Z",
+                    "ended_at": "2026-12-25T14:00:23Z"}],
+            },
+            {
+                "id": "x-f1n1", "status": "done", "pr_number": 4400,
+                "merge_status": "merged",
+                "additional_prs": [{"number": 4401, "url": extra_merged}],
+                "sessions": [{"session_id": "finished-uuid", "phase": "execute",
+                    "harness": "claude", "started_at": "2026-12-25T01:00:00Z",
+                    "ended_at": "2026-12-25T02:00:00Z"}],
+            },
+        ]),
+    );
+    let mut cwds = Vec::new();
+    for (name, short, sid) in [
+        ("t-images-show-inline", "extr0001", "extra-uuid"),
+        ("t-mux-hq-view", "endd0002", "ended-uuid"),
+        ("t-finished-work", "fini0003", "finished-uuid"),
+    ] {
+        let repo = home.root().join(short);
+        std::fs::create_dir_all(repo.join(".fno")).unwrap();
+        assert!(crate::git_test_helpers::git_init(&repo));
+        let mut row = bg_claude_row(name, short);
+        row.status = AgentStatus::Exited;
+        row.exited_at = Some("2020-01-01T00:00:00Z".into());
+        row.cwd = repo.to_string_lossy().into_owned();
+        row.log_path = Some(stale_log(&repo));
+        row.harness_session_id = Some(sid.into());
+        cwds.push(row.cwd.clone());
+        state::update_registry(&home.registry_json(), |r| r.entries.push(row)).unwrap();
+    }
+
+    let mut graph = gc_sweep::read_graph_entries(&home).expect("staged graph reads");
+    graph.pr_reads.insert((cwds[1].clone(), 1807), Some(true));
+    graph.extra_reads.insert(extra_open.to_string(), Some(true));
+    graph.extra_reads.insert(docs_pr.to_string(), Some(false));
+    graph
+        .extra_reads
+        .insert(extra_merged.to_string(), Some(false));
+    let summary = staged_sweep(
+        &home,
+        &emitter,
+        0,
+        Some(graph),
+        &|e| {
+            e.log_path
+                .as_deref()
+                .map(|p| vec![std::path::PathBuf::from(p)])
+        },
+        &|_| (None, None),
+    );
+
+    let kept = |id: &str, node: &str| {
+        summary
+            .kept_open_pr
+            .iter()
+            .any(|(kid, knode)| kid == id && knode == node)
+    };
+    assert!(
+        kept("extr0001", "x-98f8"),
+        "an open additional PR holds after the primary merged: {summary:#?}"
+    );
+    assert!(
+        kept("endd0002", "x-f5ae"),
+        "a done second node does not release the first node's open PR: {summary:#?}"
+    );
+    assert!(
+        summary.kept_open_pr.iter().all(|(id, _)| id != "fini0003"),
+        "a session whose PRs all read settled is not held: {summary:#?}"
+    );
+    assert!(
+        summary.retired.iter().any(|(id, _)| id == "fini0003"),
+        "the finished session still retires: {summary:#?}"
+    );
+    std::fs::remove_dir_all(home.root()).ok();
+}
