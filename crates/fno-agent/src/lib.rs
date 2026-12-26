@@ -55,11 +55,11 @@ mod birth_guard_tests;
 mod bounded_cmd;
 pub mod cli_args;
 pub mod client;
+pub mod client_commands;
 /// The whole `fno-agent` program: its own file and `fno` both run it.
 #[doc(hidden)]
 #[path = "bin/client.rs"]
 pub mod client_main;
-pub mod client_commands;
 pub mod client_render;
 pub mod client_transport;
 pub mod debug_log;

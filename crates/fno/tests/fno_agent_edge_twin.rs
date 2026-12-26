@@ -223,21 +223,15 @@ fn a_link_named_fno_agent_makes_fno_the_agent_program() {
     }
     let home = dir.path().join("home");
     std::fs::create_dir(&home).unwrap();
-    let run = |program: &std::path::Path, args: &[&str], input: &str| {
-        use std::io::Write;
-        let mut child = std::process::Command::new(program)
+    let run = |program: &std::path::Path, args: &[&str]| {
+        let out = std::process::Command::new(program)
             .args(args)
             .env("HOME", &home)
             .env("FNO_AGENT_HOME", home.join("agents"))
             .env_remove("FNO_AGENT_BIN")
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
+            .stdin(std::process::Stdio::null())
+            .output()
             .unwrap();
-        // A command that reads no stdin can close it first.
-        let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
-        let out = child.wait_with_output().unwrap();
         (
             out.status.code(),
             String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -245,28 +239,29 @@ fn a_link_named_fno_agent_makes_fno_the_agent_program() {
         )
     };
     let link = dir.path().join("fno-agent");
-    let agent = std::env::var_os("FNO_AGENT_BIN").map(PathBuf::from);
-    if let Some(agent) = agent.filter(|path| path.is_file()) {
-        for args in [
-            &["version", "--json"][..],
-            &["--help"],
-            &["backlog", "get", "--help"],
-            &["no-such-word"],
-            // This one starts itself again.
-            &["select-read", "undispatched"],
-        ] {
-            assert_eq!(run(&link, args, ""), run(&agent, args, ""), "{args:?}");
-        }
+    let agent = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../fno-agent/target/debug/fno-agent")
+        .canonicalize()
+        .expect("build crates/fno-agent first");
+    for args in [
+        &["version", "--json"][..],
+        &["--help"],
+        &["backlog", "get", "--help"],
+        &["no-such-word"],
+        // This one starts itself again.
+        &["select-read", "undispatched"],
+    ] {
+        assert_eq!(run(&link, args), run(&agent, args), "{args:?}");
     }
-    let (code, version, _) = run(&link, &["version", "--json"], "");
+    let (code, version, _) = run(&link, &["version", "--json"]);
     assert_eq!(code, Some(0));
     assert!(version.contains("\"build\":\"fno-agent "), "{version}");
     assert_eq!(
-        run(&dir.path().join("fno-agents"), &["version", "--json"], "").1,
+        run(&dir.path().join("fno-agents"), &["version", "--json"]).1,
         version
     );
     // By its own name the image is fno and refuses the agent's words.
-    let (code, _, refusal) = run(&image, &["select-read", "next"], "");
+    let (code, _, refusal) = run(&image, &["select-read", "next"]);
     assert_eq!(code, Some(2));
     assert!(refusal.contains("no command `select-read`"), "{refusal}");
 }
