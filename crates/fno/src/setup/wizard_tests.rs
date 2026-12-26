@@ -258,10 +258,18 @@ fn screen_order_and_skips_follow_the_presets() {
     );
     assert_eq!(skipped(&state), vec!["rerun", "keys", "join"]);
     let rows = pending(&state);
-    assert!(rows
-        .iter()
-        .any(|r| r.id == "pr-watcher" && r.key == "pr_watch.enabled"));
-    assert!(rows.iter().any(|r| r.id == "groom-agent"));
+    // The services screen has nothing to offer off macOS: it picks
+    // nothing, so these two rows only appear on a macOS runner.
+    if crate::setup_services::macos() {
+        assert!(rows
+            .iter()
+            .any(|r| r.id == "pr-watcher" && r.key == "pr_watch.enabled"));
+        assert!(rows.iter().any(|r| r.id == "groom-agent"));
+    } else {
+        assert!(rows
+            .iter()
+            .all(|r| r.id != "pr-watcher" && r.id != "groom-agent"));
+    }
     // The default merge refusal still persists its answer: enabled=false
     // rides the proposal so a later run cannot read a stale true.
     assert!(rows
@@ -326,8 +334,17 @@ fn screen_order_and_skips_follow_the_presets() {
     assert!(rows.iter().all(|r| r.id != "usage-report"));
     assert!(rows.iter().any(|r| r.key == "auto_merge.enabled"));
     assert!(rows.iter().any(|r| r.key == "auto_merge.grant"));
-    for id in ["pr-watcher", "auto-heal", "groom-agent"] {
-        assert!(rows.iter().any(|r| r.id == id));
+    // Same macOS-only gate as the balanced block above: aggressive's
+    // defaults pick all three services, but off macOS the screen picks
+    // none, so these rows only appear on a macOS runner.
+    if crate::setup_services::macos() {
+        for id in ["pr-watcher", "auto-heal", "groom-agent"] {
+            assert!(rows.iter().any(|r| r.id == id));
+        }
+    } else {
+        for id in ["pr-watcher", "auto-heal", "groom-agent"] {
+            assert!(rows.iter().all(|r| r.id != id));
+        }
     }
 }
 
@@ -355,6 +372,15 @@ fn interview_answers_map_to_keyed_proposals() {
     assert!(interview
         .iter()
         .any(|r| r.key == "review.github_apps" && r.value == "[\"chatgpt-codex-connector\"]"));
+}
+
+#[test]
+fn services_screen_has_nothing_to_offer_off_macos() {
+    // Every pick on this screen is a launchd install, so off macOS none
+    // can run and the screen must ask nothing. The pure helper takes the
+    // platform as a plain bool so this holds on any CI runner's own OS.
+    assert!(!services_screen_applicable(false));
+    assert!(services_screen_applicable(true));
 }
 
 #[test]

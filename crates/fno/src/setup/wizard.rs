@@ -1381,7 +1381,20 @@ fn service_defaults(state: &State) -> Vec<usize> {
     }
 }
 
+/// Whether the services screen has anything to offer: every pick is a
+/// launchd install, so off macOS none of them can run and there is
+/// nothing to ask. A pure function of the platform read (never calling
+/// `setup_services::macos()` itself), so a test drives both branches with
+/// no OS of its own to run on.
+fn services_screen_applicable(is_macos: bool) -> bool {
+    is_macos
+}
+
 fn screen_services(state: &mut State, pr: &mut dyn Prompter, stops: bool) -> Outcome {
+    if !services_screen_applicable(crate::setup_services::macos()) {
+        state.answers.insert("services", Answer::Picked(Vec::new()));
+        return Outcome::Forward;
+    }
     let defaults = service_defaults(state);
     let idxs = if !stops {
         defaults

@@ -1645,14 +1645,28 @@ fn service_key_set(exe: &Path, step: &str, key: &str, value: &str, rep: &mut Rep
     }
 }
 
-/// The non-macOS shape for a launchd step. `explicit` is true only when the
-/// person named this exact step with `--only`: there, a needs_human row
-/// carries the command to run elsewhere. Reached any other way - the
-/// default `fno config setup run` proposes every Approve step, launchd or
-/// not, and the wizard's apply pass runs whatever was confirmed with no
-/// platform check of its own - a person on Linux never asked for this one
-/// by name, so it rides `skipped` with the same plain reason instead of a
-/// needs_human row nobody off macOS can act on.
+/// The Approve steps whose action is a launchd install. The proposal loop
+/// (`run`) skips every one of these off macOS unless `--only` named it;
+/// `service_platform` is this same list's runtime twin for that explicit
+/// ask. The wizard's own services screen (`wizard.rs::screen_services`)
+/// covers the first three with its own macOS check; this list exists
+/// because `run`'s proposal loop and the wizard screen are two different
+/// callers, each needing the platform read at its own call site.
+const LAUNCHD_STEP_IDS: [&str; 5] = [
+    "pr-watcher",
+    "auto-heal",
+    "groom-agent",
+    "web-bridge-agent",
+    "daemon-agent",
+];
+
+/// The non-macOS shape for a launchd step reached via an explicit `--only
+/// <step>`: a needs_human row carries the command to run elsewhere. The
+/// proposal loop above keeps a step off this path entirely on Linux (it
+/// skips proposing), and the wizard's apply pass only ever confirms a row
+/// the wizard itself proposed - so `explicit` is true exactly when `--only`
+/// named the step, and false on every other path these functions can be
+/// reached from.
 fn service_platform(step: &str, command: &str, rep: &mut Report, explicit: bool) {
     let message = format!("{step}: launchd services are macOS-only; run `{command}` there");
     if explicit {
@@ -3333,6 +3347,29 @@ pub fn run(tail: &[OsString]) -> i32 {
                     "outcome": "skipped",
                     "duration_ms": step_started.elapsed().as_millis() as u64,
                     "skip_reason": "not a git repo",
+                }),
+            );
+            continue;
+        }
+        // A launchd step nobody named with --only, off macOS: there is
+        // nothing to propose (service_platform is this same check's
+        // runtime twin, for the explicit-ask path). Skipped, not proposed,
+        // so a Linux wizard run never offers a pick nothing can act on.
+        if step.kind == Kind::Approve
+            && !opts.only.iter().any(|id| id == step.id)
+            && LAUNCHD_STEP_IDS.contains(&step.id)
+            && !crate::setup_services::macos()
+        {
+            rep.skipped
+                .push(format!("{}: launchd services are macOS-only", step.id));
+            append_setup_event(
+                "setup_step",
+                json!({
+                    "run_id": rid.as_str(),
+                    "step": step.id,
+                    "outcome": "skipped",
+                    "duration_ms": step_started.elapsed().as_millis() as u64,
+                    "skip_reason": "launchd is macOS-only",
                 }),
             );
             continue;
