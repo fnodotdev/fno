@@ -38,6 +38,14 @@ A failed read keeps the last good fleet. The bottom bar names the failure and it
 
 Each fleet session carries `parent`, its spawner's session id prefix. A seat with a role is its own lead. Any other seat walks its spawner chain to the first seat with a role, and that seat is its lead. A seat sits on its own machine under that lead's name, so a lead on another machine still names the group. A chain that reaches no seat with a role, or runs past eight steps, puts the seat under `no lead`. A pane with no harness, or a shell, is not a seat. Within a lead, seats with a role list first, then writing, parked, quiet and unknown seats.
 
+## Loading
+
+A view that is still reading says so, and it moves. The mux Messages tab and the backlog board paint a spin frame and the seconds the read has run (`reading threads · 12s of 30`). Skeleton rows pulse on the shared breathe. On the web bridge, the nav carries a bar that sweeps while a read runs and turns red on a failure. The HQ header ticks the seconds, and its panels hold skeleton rows until their rows land. A failed HQ read keeps every panel that landed and offers retry. Code: `reading_line` in `crates/fno/src/ui/lattice.rs` and `LOADER` in `crates/fno/src/serve/web_timing.rs`.
+
+Each first read is bounded at its source. `fno-agent mail-threads` opens only the chat files written inside its 7-day window and parses each line once. The answer's `older` block counts the chats it left unread. The Messages list names them at its end, and `j` past the last row widens every later read to the block's `next_since`. That step reaches back at least to the newest unread chat, so a quiet month never ends the list. The web backlog list answers 200 rows, sorted on the bridge before the cut, and asks the next 200 as the page nears its end. HQ decisions answer 100 rows a page, filtered on the bridge.
+
+`/hq/model.json` and `/backlog/model.json` carry a `Server-Timing` header that names each step and its milliseconds (`gather`, `fleet`, `questions`, `mine`). `mail-threads --timings` prints one `mail-threads timing <stage> <ms>` stderr line per stage. `bash scripts/ops/web-load-probe.sh` times each first read against its bound and exits 1 past any of them.
+
 ## Local and remote seats
 
 A seat joins this mux's registry row only by its full harness session id. A short id or a name never joins. Only a joined seat takes Enter, space, `x` or `P`. A seat on another machine shows `fno agent session attach <short> on <host>` and no action keys. An unjoined seat on this machine shows the same command and says no pane here carries the session.
