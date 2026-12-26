@@ -13,7 +13,7 @@ pub(crate) struct Heads {
 }
 
 fn git_with_input(repo: &Path, args: &[&str], input: &str) -> Option<String> {
-    let mut cmd = fno_proto::git::git_in(repo);
+    let mut cmd = fno_proto::git::Tree::at(repo).git();
     cmd.args(args);
     let out = output_with_timeout_stdin(cmd, LOCAL_SECS, input).ok()?;
     out.status

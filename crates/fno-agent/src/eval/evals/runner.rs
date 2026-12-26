@@ -1087,10 +1087,11 @@ fn spawn_exit_timed_out(code: i32, message: &str) -> bool {
 /// unknown.
 fn tree_hash(workdir: &std::path::Path) -> Option<String> {
     let _git_step = git_step_lock();
+    let checkout = fno_proto::git::Tree::at(workdir);
     let git = |args: &[&str], index: Option<&std::path::Path>| {
         let mut cmd = match index {
-            Some(index) => fno_proto::git::git_on_index(workdir, index),
-            None => fno_proto::git::git_in(workdir),
+            Some(index) => checkout.git_on_index(index),
+            None => checkout.git(),
         };
         cmd.args(args)
             .output_bounded(LOCAL_SECS)
@@ -1102,7 +1103,7 @@ fn tree_hash(workdir: &std::path::Path) -> Option<String> {
     let scratch = tempfile::tempdir().ok()?;
     let index = scratch.path().join("index");
     std::fs::copy(real, &index).ok()?;
-    let nested = fno_proto::git::nested_repos(workdir, Some(&index))?;
+    let nested = checkout.nested_repos(Some(&index))?;
     let own = fno_proto::git::own_tree(&nested)?;
     let mut add = vec!["add", "-A", "--"];
     add.extend(own.iter().map(String::as_str));

@@ -6,7 +6,9 @@
 
 use super::heads::Heads;
 use super::{git_bounded, git_out, sorted_json};
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::AgentStatus;
+use fno_proto::git::Tree;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -387,13 +389,14 @@ fn emit_sweep_event(row: &Row, sha: Option<&str>, acts: Vec<String>) -> bool {
 /// most heads need nothing. A ref that holds other work is never moved: this
 /// head then gets a ref with its short sha. Gives the ref, and whether this
 /// call wrote it.
-fn keep_local_ref(dir: &Path, sha: &str) -> Option<(String, bool)> {
-    let git = |args: &[&str]| git_out(dir, args).filter(|out| out.status.success());
+fn keep_local_ref(tree: &Tree, sha: &str) -> Option<(String, bool)> {
+    let git = |args: &[&str]| tree_out(tree, args);
     let write = |reference: &str, old: &str| {
         let no_hooks = ["-c", crate::git_paths::NO_HOOKS];
         git(&[no_hooks.as_slice(), &["update-ref", reference, sha, old]].concat())
     };
-    let own = crate::finalize::salvage_ref(dir, &dir.file_name()?.to_string_lossy());
+    let name = tree.dir().file_name()?.to_string_lossy();
+    let own = crate::finalize::salvage_ref(tree.project().unwrap_or(tree.dir()), &name);
     let second = format!("{own}-{}", sha.get(..8)?);
     for reference in [own, second] {
         let Some(held) = git(&["rev-parse", "--verify", "-q", &reference]) else {
@@ -412,12 +415,17 @@ fn keep_local_ref(dir: &Path, sha: &str) -> Option<(String, bool)> {
     None
 }
 
+/// What git answers in `tree`, when it succeeds.
+fn tree_out(tree: &Tree, args: &[&str]) -> Option<std::process::Output> {
+    let out = tree.git().args(args).output_bounded(LOCAL_SECS).ok()?;
+    out.status.success().then_some(out)
+}
+
 pub fn act_on_stranded(row: &Row) -> Value {
-    let dir = Path::new(row.facts.get("path").and_then(Value::as_str).unwrap_or(""));
-    let sha = git_out(dir, &["rev-parse", "HEAD"])
-        .filter(|out| out.status.success())
+    let tree = &Tree::at(row.facts.get("path").and_then(Value::as_str).unwrap_or(""));
+    let sha = tree_out(tree, &["rev-parse", "HEAD"])
         .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string());
-    let kept = sha.as_deref().and_then(|sha| keep_local_ref(dir, sha));
+    let kept = sha.as_deref().and_then(|sha| keep_local_ref(tree, sha));
     // A head that was already kept is no news: a row each pass would only
     // repeat it.
     let recorded = !matches!(kept, Some((_, true)))

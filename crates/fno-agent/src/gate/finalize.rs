@@ -56,6 +56,7 @@ use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::finalize_run_summary;
 use crate::loopcheck::{emit_to_both, now_rfc3339_utc, TerminationReason};
 use crate::run_outcome::classify_legacy;
+use fno_proto::git::Tree;
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -2411,10 +2412,11 @@ fn parse_utc_epoch(ts: &str) -> Option<i64> {
 
 /// Run `git <args>` in cwd, returning trimmed stdout on success.
 pub(crate) fn git_capture(cwd: &Path, args: &[&str]) -> Option<String> {
-    let out = fno_proto::git::git_in(cwd)
-        .args(args)
-        .output_bounded(LOCAL_SECS)
-        .ok()?;
+    capture(fno_proto::git::git_in(cwd), args)
+}
+
+fn capture(mut git: Command, args: &[&str]) -> Option<String> {
+    let out = git.args(args).output_bounded(LOCAL_SECS).ok()?;
     if !out.status.success() {
         return None;
     }
@@ -2438,7 +2440,8 @@ pub(crate) fn git_capture(cwd: &Path, args: &[&str]) -> Option<String> {
 /// not assumed). Build and package folders stay out, and so does a pile of
 /// files over the limit ([`super::wip_stage`]).
 fn commit_wip_if_dirty(cwd: &Path, reason: &str, session_id: &str) -> Option<WipRescue> {
-    if !cwd.join(".git").exists() {
+    let tree = &Tree::at(cwd);
+    if tree.project().is_none() && !cwd.join(".git").exists() {
         return None; // not a git worktree at all
     }
     // Refuse to touch a tree mid-merge/mid-rebase/mid-cherry-pick: `git add -A`
@@ -2455,11 +2458,11 @@ fn commit_wip_if_dirty(cwd: &Path, reason: &str, session_id: &str) -> Option<Wip
     ]
     .iter()
     .any(|marker| {
-        // `--git-path` prints a path relative to the git invocation's cwd
-        // (the worktree, via `current_dir(cwd)` inside `git_capture`), so
-        // it must be re-joined onto `cwd` before checking existence - this
-        // process's own cwd is unrelated.
-        git_capture(cwd, &["rev-parse", "--git-path", marker]).is_some_and(|p| cwd.join(p).exists())
+        // `--git-path` can print a path relative to the worktree, so it must
+        // be re-joined onto `cwd` before checking existence - this process's
+        // own cwd is unrelated.
+        capture(tree.git(), &["rev-parse", "--git-path", marker])
+            .is_some_and(|p| cwd.join(p).exists())
     });
     if in_progress {
         eprintln!("finalize: worktree is mid-merge/rebase; skipping WIP rescue commit ({reason})");
@@ -2472,26 +2475,28 @@ fn commit_wip_if_dirty(cwd: &Path, reason: &str, session_id: &str) -> Option<Wip
         eprintln!("finalize: worktree is sandbox {id}'s clone source; no WIP commit ({reason})");
         return None;
     }
-    let status = git_capture(cwd, &["status", "--porcelain"])?;
+    let status = capture(tree.git(), &["status", "--porcelain"])?;
     if status.trim().is_empty() {
         return None; // clean tree, nothing to rescue
     }
 
-    let head_branch = git_capture(cwd, &["symbolic-ref", "--quiet", "--short", "HEAD"]);
-    let on_default = head_branch
-        .as_deref()
-        .is_some_and(|b| b == crate::canonical_check::default_branch(cwd));
-    if crate::canonical_check::is_canonical_checkout(cwd) || head_branch.is_none() || on_default {
-        rescue_wip_to_branch(cwd, reason, session_id)
+    let head_branch = capture(tree.git(), &["symbolic-ref", "--quiet", "--short", "HEAD"]);
+    let on_default = head_branch.as_deref().is_some_and(|b| {
+        b == crate::canonical_check::default_branch(tree.project().unwrap_or(cwd))
+    });
+    let is_canonical =
+        tree.project().is_none() && crate::canonical_check::is_canonical_checkout(cwd);
+    if is_canonical || head_branch.is_none() || on_default {
+        rescue_wip_to_branch(tree, reason, session_id)
     } else {
-        commit_wip_in_place(cwd, reason)
+        commit_wip_in_place(tree, reason)
     }
 }
 
 /// Stage the save and write its message. None when git fails, or when every
 /// changed file is one the save leaves out.
-fn stage_wip(cwd: &Path, index: Option<&Path>, reason: &str) -> Option<String> {
-    let Some(staged) = super::wip_stage::stage(cwd, index) else {
+fn stage_wip(tree: &Tree, index: Option<&Path>, reason: &str) -> Option<String> {
+    let Some(staged) = super::wip_stage::stage(tree, index) else {
         eprintln!("finalize: WIP staging failed; leaving worktree dirty");
         return None;
     };
@@ -2539,57 +2544,45 @@ fn branch_token(raw: &str) -> String {
         .collect()
 }
 
-/// Run git against a temporary index: a branch rescue must capture untracked
-/// files without staging anything in the real index.
-fn git_with_temp_index(cwd: &Path, index: &Path, args: &[&str]) -> Option<String> {
-    let out = fno_proto::git::git_on_index(cwd, index)
-        .args(args)
-        .output_bounded(LOCAL_SECS)
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    Some(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
-}
-
 /// Write the rescue to a `wip/` branch via `commit-tree`, leaving HEAD, the
 /// index and the working tree untouched. The commit-tree path also bypasses
 /// hooks and signing config - the same failure modes the in-place path
 /// retries around - and the unsigned `-c commit.gpgsign=false` retry is kept
 /// for parity anyway.
-fn rescue_wip_to_branch(cwd: &Path, reason: &str, session_id: &str) -> Option<WipRescue> {
+fn rescue_wip_to_branch(tree: &Tree, reason: &str, session_id: &str) -> Option<WipRescue> {
     let session = branch_token(session_id);
     let reason_token = branch_token(reason);
-    let parent = git_capture(cwd, &["rev-parse", "--verify", "-q", "HEAD"]);
+    let parent = capture(tree.git(), &["rev-parse", "--verify", "-q", "HEAD"]);
     let index_path = std::env::temp_dir().join(format!(
         "fno-wip-index-{}-{}.idx",
         branch_token(&format!("{session_id}-{reason}")),
         std::process::id()
     ));
+    // A branch rescue must capture untracked files without staging anything in
+    // the real index.
+    let on_index = |args: &[&str]| capture(tree.git_on_index(&index_path), args);
     let outcome = (|| -> Option<(String, String)> {
         // The provisional commit only NAMES the branch; the branch itself
         // points at the final commit whose message carries that name.
-        if parent.is_some()
-            && git_with_temp_index(cwd, &index_path, &["read-tree", "HEAD"]).is_none()
-        {
+        if parent.is_some() && on_index(&["read-tree", "HEAD"]).is_none() {
             eprintln!("finalize: WIP rescue read-tree failed");
             return None;
         }
-        let message = stage_wip(cwd, Some(&index_path), reason)?;
-        let Some(tree) = git_with_temp_index(cwd, &index_path, &["write-tree"]) else {
+        let message = stage_wip(tree, Some(&index_path), reason)?;
+        let Some(saved) = on_index(&["write-tree"]) else {
             eprintln!("finalize: WIP rescue write-tree failed");
             return None;
         };
         let commit_tree = |msg: &str| -> Option<String> {
-            let mut args: Vec<&str> = vec!["commit-tree", &tree];
+            let mut args: Vec<&str> = vec!["commit-tree", &saved];
             if let Some(p) = parent.as_deref() {
                 args.extend(["-p", p]);
             }
             args.extend(["-m", msg]);
-            git_with_temp_index(cwd, &index_path, &args).or_else(|| {
+            on_index(&args).or_else(|| {
                 let mut retry: Vec<&str> = vec!["-c", "commit.gpgsign=false"];
                 retry.extend(args);
-                git_with_temp_index(cwd, &index_path, &retry)
+                on_index(&retry)
             })
         };
         let Some(provisional) = commit_tree(&message) else {
@@ -2604,7 +2597,7 @@ fn rescue_wip_to_branch(cwd: &Path, reason: &str, session_id: &str) -> Option<Wi
             eprintln!("finalize: WIP rescue commit-tree failed");
             return None;
         };
-        if git_capture(cwd, &["branch", &name, &sha]).is_none() {
+        if capture(tree.git(), &["branch", &name, &sha]).is_none() {
             eprintln!("finalize: WIP rescue branch {name} create failed");
             return None;
         }
@@ -2614,7 +2607,7 @@ fn rescue_wip_to_branch(cwd: &Path, reason: &str, session_id: &str) -> Option<Wi
     let (sha, name) = outcome?;
     eprintln!(
         "finalize: rescued uncommitted work to branch {name}; {} left unmoved ({reason})",
-        cwd.display()
+        tree.dir().display()
     );
     Some(WipRescue {
         sha,
@@ -2644,14 +2637,14 @@ pub(crate) fn salvage_ref(cwd: &Path, name: &str) -> String {
 
 /// The ref the post-commit hook would have written: it keeps the commit from
 /// git's cleanup and names it for a later recovery.
-fn keep_salvage_ref(cwd: &Path, sha: &str) {
-    let Some(top) = git_capture(cwd, &["rev-parse", "--show-toplevel"]) else {
+fn keep_salvage_ref(tree: &Tree, sha: &str) {
+    let Some(top) = tree.top() else {
         return;
     };
-    let Some(name) = Path::new(&top).file_name().and_then(|name| name.to_str()) else {
+    let Some(name) = top.dir().file_name().and_then(|name| name.to_str()) else {
         return;
     };
-    let salvage = salvage_ref(cwd, name);
+    let salvage = salvage_ref(tree.project().unwrap_or(tree.dir()), name);
     let update = [
         "-c",
         crate::git_paths::NO_HOOKS,
@@ -2659,19 +2652,19 @@ fn keep_salvage_ref(cwd: &Path, sha: &str) {
         &salvage,
         sha,
     ];
-    if git_capture(cwd, &update).is_none() {
+    if capture(tree.git(), &update).is_none() {
         eprintln!("finalize: could not write {salvage}; the WIP commit is on the branch only");
     }
 }
 
 /// Today's in-place WIP commit, kept for a linked worktree on a named feature
 /// branch - the one branch a session owns, where committing is safe.
-fn commit_wip_in_place(cwd: &Path, reason: &str) -> Option<WipRescue> {
-    let message = stage_wip(cwd, None, reason)?;
+fn commit_wip_in_place(tree: &Tree, reason: &str) -> Option<WipRescue> {
+    let message = stage_wip(tree, None, reason)?;
     // Nobody is present, so no hook runs. A signing key that is not available
     // must never cost the work, so the second try goes unsigned.
     let commit = |config: &[&str]| {
-        fno_proto::git::git_in(cwd)
+        tree.git()
             .args(["-c", crate::git_paths::NO_HOOKS])
             .args(config)
             .args(["commit", "-q", "-m", &message])
@@ -2683,9 +2676,9 @@ fn commit_wip_in_place(cwd: &Path, reason: &str) -> Option<WipRescue> {
         eprintln!("finalize: WIP git commit failed");
         return None;
     }
-    match git_capture(cwd, &["rev-parse", "HEAD"]) {
+    match capture(tree.git(), &["rev-parse", "HEAD"]) {
         Some(sha) => {
-            keep_salvage_ref(cwd, &sha);
+            keep_salvage_ref(tree, &sha);
             eprintln!("finalize: WIP commit {sha} saved uncommitted work ({reason})");
             Some(WipRescue { sha, branch: None })
         }

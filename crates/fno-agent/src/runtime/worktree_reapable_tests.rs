@@ -296,7 +296,7 @@ impl FakeReaders {
         };
         let discount = |_: &str| false;
         let base = classify(porcelain, Some(&discount));
-        done_node_arm(wt, porcelain, base, &discount, &readers)
+        done_node_arm(&Tree::at(wt), porcelain, base, &discount, &readers)
     }
 }
 
