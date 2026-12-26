@@ -531,6 +531,7 @@ mod tests {
         });
         a_rotated_row_drains_at_the_next_boundary();
         a_live_cursor_target_keeps_the_segments_off();
+        pending_caps_a_backlog_to_one_batch_per_pass();
     }
 
     /// A row the cursor never judged that landed in a retained segment
@@ -650,7 +651,6 @@ mod tests {
     /// A backlog past the per-pass cap renders and acknowledges only the
     /// cap's worth, oldest first; the rest stays unread for the next pass
     /// to pick up, never one envelope sized to the whole backlog.
-    #[test]
     fn pending_caps_a_backlog_to_one_batch_per_pass() {
         let session = "d9daf3e8-1111-2222-3333-444455556666";
         let (_dir, bus) = bus_fixture("render-batch-cap");

@@ -67,6 +67,9 @@ fn drain_contract() {
     legacy_tag_ids_still_dedup();
     typed_header_ids_still_dedup();
     hosted_recovery_requires_covered_absence();
+    present_mail_ids_since_finds_id_in_the_initial_window();
+    present_mail_ids_since_widens_past_the_initial_window();
+    present_mail_ids_since_stays_fast_on_a_large_transcript();
     let (_d, bus) = bus_fixture("ordinary");
     let name = "t-x-1-glm";
     let msgs = vec![
@@ -354,7 +357,6 @@ fn filler_line(ts: &str) -> String {
 /// `present_mail_ids_since` must find an id within its initial tail window
 /// with no widening needed: the common case, a small transcript with a
 /// recent delivery.
-#[test]
 fn present_mail_ids_since_finds_id_in_the_initial_window() {
     let session = "ffffabcd-1111-2222-3333-444455556666";
     let dir = tempfile::tempdir().unwrap();
@@ -377,7 +379,6 @@ fn present_mail_ids_since_finds_id_in_the_initial_window() {
 /// A delivery that sits further back than the initial tail window must
 /// still be found: the loop widens until its window's earliest line is at
 /// or before `since`, never giving up after one try.
-#[test]
 fn present_mail_ids_since_widens_past_the_initial_window() {
     let session = "ffffabcd-1111-2222-3333-444455556666";
     let dir = tempfile::tempdir().unwrap();
@@ -414,7 +415,6 @@ fn present_mail_ids_since_widens_past_the_initial_window() {
 /// the whole file. A 483 MB transcript (the reported case) is impractical
 /// for a unit test; this uses a smaller multiple of the tail window and
 /// asserts the bounded path, not real-world timing.
-#[test]
 fn present_mail_ids_since_stays_fast_on_a_large_transcript() {
     let session = "ffffabcd-1111-2222-3333-444455556666";
     let dir = tempfile::tempdir().unwrap();

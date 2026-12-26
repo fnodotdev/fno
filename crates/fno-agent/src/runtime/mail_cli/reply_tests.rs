@@ -81,12 +81,12 @@ fn ambiguous_offline_sender_handle_refuses_without_queuing() {
         !dir.path().join("bus").join("messages.jsonl").exists(),
         "an ambiguous handle queues nothing"
     );
+    unresolvable_bare_handle_refuses_without_queuing();
 }
 
 /// A bare `--from-self` handle this machine has never heard of (no '@', no
 /// ':', nothing local resolves it) must refuse, not float a durable row to
 /// an address nothing can ever drain.
-#[test]
 fn unresolvable_bare_handle_refuses_without_queuing() {
     let _guard = crate::claims::test_env_lock()
         .lock()

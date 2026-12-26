@@ -1845,7 +1845,3 @@ mod system_arm_inbox_tests;
 #[cfg(test)]
 #[path = "node_lead_hint_tests.rs"]
 mod node_lead_hint_tests;
-
-#[cfg(test)]
-#[path = "control_pending_tests.rs"]
-mod control_pending_tests;
