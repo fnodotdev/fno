@@ -558,8 +558,9 @@ fn only_a_bounded_codex_code_spawn_needs_the_grant_and_the_probe() {
     ] {
         let start = argv(&["spawn", "w", "-H", "codex", "--as", kind, "--", "hi"]);
         assert!(note_reader(&start) == reader, "{kind}");
-        let full = argv(&["--permission-mode", "danger-full-access:never", "hi"]);
-        let full = [&start[..start.len() - 1], &full[..]].concat();
+        let mode = ["--permission-mode", "danger-full-access:never", "hi"];
+        let head = ["spawn", "w", "-H", "codex", "--as", kind, "--"];
+        let full = argv(&[&head[..], &mode[..]].concat());
         assert!(note_reader(&full).is_none(), "{kind} has no sandbox");
     }
 }
