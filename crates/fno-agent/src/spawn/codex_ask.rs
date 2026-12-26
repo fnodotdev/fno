@@ -532,14 +532,6 @@ fn open_tee(log_path: &Path) -> Result<std::fs::File, CodexAskError> {
 // `subprocess_ask` module so codex and gemini share one implementation. See
 // `crate::subprocess_ask::{SigintForwarder, ask_interrupted}`.
 
-/// Shared subprocess driver for create and resume.
-///
-/// - stdin=DEVNULL (LD11)
-/// - stderr merged into stdout (LD12)
-/// - child in its own process group (`process::Command::process_group(0)`)
-/// - wall-clock watchdog: SIGTERM to pgrp on timeout, SIGKILL after 2s grace
-/// - grace reap after read loop: SIGTERM, then SIGKILL after 5s
-/// - SIGKILL escalation is always a failure (silent-failure-hunter row 4)
 /// The literal token [`sandbox_flag`]/[`sandbox_flag_resume`] emit only for
 /// `yolo`, the one reliable way to tell a sandboxed invocation from a
 /// bypassed one this far from where `yolo` itself was decided.
@@ -563,10 +555,20 @@ fn is_yolo(argv: &[String]) -> bool {
 fn warn_if_linux_sandbox_unavailable(argv: &[String]) {
     use std::sync::OnceLock;
     static CHECKED: OnceLock<()> = OnceLock::new();
-    if is_yolo(argv) || CHECKED.get().is_some() {
+    if is_yolo(argv) {
         return;
     }
-    CHECKED.get_or_init(|| ());
+    // `get_or_init`'s closure runs for at most one caller; every other
+    // concurrent caller blocks, then returns without ever running its own
+    // closure - so `first` is true for exactly one caller, race-free. A
+    // plain get()-then-set() here would let two sandboxed spawns racing at
+    // startup both pass the check before either one sets it, and both
+    // print.
+    let mut first = false;
+    CHECKED.get_or_init(|| first = true);
+    if !first {
+        return;
+    }
     use crate::bounded_cmd::OutputBounded;
     let probe = std::process::Command::new("unshare")
         .args(["--user", "--pid", "--fork", "true"])
@@ -589,6 +591,14 @@ fn warn_if_linux_sandbox_unavailable(argv: &[String]) {
 #[cfg(not(target_os = "linux"))]
 fn warn_if_linux_sandbox_unavailable(_argv: &[String]) {}
 
+/// Shared subprocess driver for create and resume.
+///
+/// - stdin=DEVNULL (LD11)
+/// - stderr merged into stdout (LD12)
+/// - child in its own process group (`process::Command::process_group(0)`)
+/// - wall-clock watchdog: SIGTERM to pgrp on timeout, SIGKILL after 2s grace
+/// - grace reap after read loop: SIGTERM, then SIGKILL after 5s
+/// - SIGKILL escalation is always a failure (silent-failure-hunter row 4)
 fn run_codex(
     argv: &[String],
     output_path: &Path,
