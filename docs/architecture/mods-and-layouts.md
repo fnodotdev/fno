@@ -82,6 +82,12 @@ A URL install runs third-party content, so no step before consent lets that cont
 
 The text an author can paste into an agent: "Install the fno pack at `<git URL>`: run `fno config plugin install <git URL>`, show me the consent card, and wait for my approval."
 
+## Propose a personal mod
+
+On `/hq`, choose **Propose for everyone** on one of your kept personal views. The page shows a draft containing the saved view JSON and a `RECIPE.md` listing its reads. `fno do feedback` masks known private classes and rescans the draft. A surviving match refuses it. Review the entire draft, including any private names the patterns cannot recognize, before opening the prefilled GitHub link. Nothing is filed until you press Submit on GitHub. If the draft is too long for the link, copy its body into the issue.
+
+A maintainer can turn an accepted proposal into a mod in `plugins/fno-panels`, subject to `fno config plugins verify` and maintainer review. Personal view counts are not sent. You can add your own context to the draft.
+
 ## A layout slot that holds a mod
 
 A graft spec binds a slot to a mod with `binding = { mod = "<pack>/<mod>" }`. The graft flag form is `--slot mod:<pack>/<mod>`. For example: `fno mux layout graft --at current --template <t> --slot mod:fno-panels/review-ledger`.

@@ -1043,8 +1043,26 @@ async function loadMine() {
   box.replaceChildren(body.look_project ? lookControl(Object.assign({}, body.look), body.look_project, note) : el("h2", "Mine"), note);
   for (const p of projects) {
     if (p.broken) { box.append(el("p", p.project + ": the store file does not parse, so nothing draws: " + p.broken)); continue; }
-    for (const v of p.views || []) {
+    for (const [index, v] of (p.views || []).entries()) {
       box.append(el("h3", (v.title || "view") + " · " + p.project));
+      const propose = el("button", "Propose for everyone"); propose.className = "chip"; propose.style.alignSelf = "flex-start";
+      const draft = el("div");
+      propose.addEventListener("click", async () => {
+        propose.disabled = true;
+        draft.replaceChildren(el("p", "Preparing the redacted draft. Nothing has been sent."));
+        try {
+          const res = await fetch(base + "hq/mine/propose?t=" + encodeURIComponent(token), {method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify({project: p.project, view_id: p.view_ids[index], content_hash: p.view_ids[index]})});
+          if (!res.ok) { draft.replaceChildren(el("p", "Draft refused: " + await res.text())); return; }
+          const d = await res.json();
+          const pre = el("pre", d.body);
+          const link = el("a", "Review on GitHub"); link.className = "chip"; link.href = d.url; link.target = "_blank"; link.rel = "noopener noreferrer";
+          const notice = el("div"); notice.className = "mhead"; notice.append(el("p", "Review the redacted draft before submitting. Nothing has been filed."), link);
+          draft.replaceChildren(notice, el("h4", d.title), pre);
+          if (!d.url_has_body) draft.append(el("p", "The draft is too long for the link. Copy the body into the issue."));
+        } catch (e) { draft.replaceChildren(el("p", "Could not prepare the draft: " + e.message)); }
+        finally { propose.disabled = false; }
+      });
+      box.append(propose, draft);
       for (const b of v.blocks || []) box.append(block(b));
     }
     for (const argv of p.refused || []) box.append(el("p", "live read `" + argv + "` is not a hosted read or is outside your invite; the declared rows show"));
