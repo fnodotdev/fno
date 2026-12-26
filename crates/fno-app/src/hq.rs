@@ -139,6 +139,13 @@ fn count_tokens(gate: &CountGate, asks: &tokio::sync::mpsc::WeakUnboundedSender<
     }
 }
 
+/// Whether a token count takes the place of the last one. A new transcript
+/// makes the count not whole for a minute: the whole one stays until then, so
+/// the bars it feeds do not come and go.
+fn replaces(last: Option<&TokenTotals>, new: &TokenTotals) -> bool {
+    new.is_whole() || last.is_none_or(|last| !last.is_whole())
+}
+
 pub enum Reply {
     /// The poll thread's board after a read. It folds off the UI thread.
     Board(Box<Board>),
@@ -341,9 +348,11 @@ impl Poller {
                             // No read is due for it, and the next one keeps
                             // its time.
                             Ok(Some(Ask::Tokens(totals))) => {
-                                board.set_tokens(totals);
-                                if out.send(Reply::Board(Box::new(board.clone()))).is_err() {
-                                    return;
+                                if replaces(board.tokens(), &totals) {
+                                    board.set_tokens(totals);
+                                    if out.send(Reply::Board(Box::new(board.clone()))).is_err() {
+                                        return;
+                                    }
                                 }
                                 false
                             }
@@ -439,6 +448,15 @@ impl Poller {
 mod tests {
     use super::*;
     use crate::window::MainView;
+
+    #[test]
+    fn a_whole_token_count_stays_until_the_next_whole_one() {
+        let part = TokenTotals::of(Vec::new(), 3, 4);
+        let whole = TokenTotals::of(Vec::new(), 4, 4);
+        assert!(replaces(None, &part) && replaces(Some(&part), &part));
+        assert!(!replaces(Some(&whole), &part));
+        assert!(replaces(Some(&part), &whole) && replaces(Some(&whole), &whole));
+    }
 
     #[test]
     fn the_token_count_reads_only_while_hq_shows_in_an_active_window() {

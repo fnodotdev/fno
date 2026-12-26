@@ -3,11 +3,13 @@
 //! list of questions and nodes with the open item beside it.
 
 mod agent_detail;
+mod days;
 mod demo;
 mod figures;
 mod machines;
 mod map;
 mod scene;
+mod splits;
 mod views;
 mod work;
 mod work_detail;
@@ -17,7 +19,8 @@ use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{div, prelude::*, px, rgb, Context, Div, ElementId, FontWeight, Stateful};
+use chrono::{Days, NaiveDate};
+use gpui::{div, prelude::*, px, rgb, Context, Div, ElementId, FontWeight, ScrollHandle, Stateful};
 
 use super::hq::CountGate;
 use super::palette::Palette;
@@ -28,7 +31,7 @@ use fno::app_api::lattice::{lattice_glyph, LatticeState};
 use fno::app_api::web_hq::{Board, OpenQuestion};
 use scene::Scene;
 
-pub(crate) use demo::{opens, DemoFleet};
+pub(crate) use demo::{opens, pose, DemoFleet};
 pub use work::{Item, Section};
 
 /// The room at which a page shows two panes.
@@ -57,11 +60,59 @@ pub enum MapView {
     Subway,
 }
 
+/// What the grid of days counts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Metric {
+    #[default]
+    Prs,
+    Tokens,
+}
+
+/// The time the figures and the splits cover. The grid shows every day.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Period {
+    #[default]
+    All,
+    Month,
+    Week,
+}
+
+impl Period {
+    /// Its first day. Today is the last one.
+    fn start(self, today: NaiveDate) -> Option<NaiveDate> {
+        let back = match self {
+            Period::All => return None,
+            Period::Month => 29,
+            Period::Week => 6,
+        };
+        today.checked_sub_days(Days::new(back))
+    }
+
+    fn words(self) -> &'static str {
+        match self {
+            Period::All => "",
+            Period::Month => "last 30 days",
+            Period::Week => "last 7 days",
+        }
+    }
+
+    /// The time a count covers: the period, or since its first day when the
+    /// count is younger than that.
+    fn covers(self, first: Option<NaiveDate>, today: NaiveDate) -> String {
+        match self.start(today) {
+            Some(start) if first.is_none_or(|first| first <= start) => self.words().into(),
+            _ => figures::since(first, today),
+        }
+    }
+}
+
 /// What a click on an HQ page does.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Act {
     Page(Page),
     View(MapView),
+    Metric(Metric),
+    Period(Period),
     /// Open one agent's detail, by its map key.
     OpenAgent(String),
     CloseAgent,
@@ -84,6 +135,8 @@ pub enum Act {
 pub(crate) struct State {
     pub(crate) page: Page,
     view: MapView,
+    metric: Metric,
+    period: Period,
     /// The open agent's map key.
     agent: Option<String>,
     item: Option<Item>,
@@ -94,6 +147,11 @@ pub(crate) struct State {
     hovered: Option<String>,
     /// The scene as last painted: a click reads the agent under it.
     placed: Rc<RefCell<Scene>>,
+    /// The day under the pointer, and the grid as last painted.
+    day: Option<NaiveDate>,
+    days: Rc<RefCell<days::Placed>>,
+    /// The Fleet page's own scroll.
+    scroll: ScrollHandle,
     /// Holds the token count while HQ is off screen.
     gate: Arc<CountGate>,
     /// The token count may read the user's transcripts.
@@ -136,6 +194,8 @@ pub(crate) fn act(root: &mut Root, act: Act, cx: &mut Context<Root>) {
     match act {
         Act::Page(page) => root.hq.page = page,
         Act::View(view) => root.hq.view = view,
+        Act::Metric(metric) => root.hq.metric = metric,
+        Act::Period(period) => root.hq.period = period,
         Act::OpenAgent(key) => {
             root.hq.page = Page::Fleet;
             root.hq.agent = Some(key);
@@ -256,10 +316,64 @@ fn page_bar(root: &Root, cx: &mut Context<Root>) -> Div {
         .border_color(rgb(p.border))
         .child(tab(Page::Fleet, "Fleet".into(), cx))
         .child(tab(Page::Work, work, cx))
+        .children(periods(root, cx))
 }
 
-/// The Fleet page is one column that scrolls down: figures, rings, the view
-/// switch, the map. A taller part pushes the map down, never sideways.
+/// The time the figures cover, at the page bar's right edge while the map
+/// and its figures show.
+fn periods(root: &Root, cx: &mut Context<Root>) -> Option<Div> {
+    let (map, _) = fleet_panes(room(root), root.hq.agent.is_some());
+    if root.hq.page != Page::Fleet || map.is_none() {
+        return None;
+    }
+    let short = !two_panes(root);
+    let choices = [
+        (Period::Week, "7 days", "7d"),
+        (Period::Month, "30 days", "30d"),
+        (Period::All, "All time", "All"),
+    ];
+    let row = div()
+        .flex_1()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_end()
+        .gap(px(2.0));
+    Some(row.children(choices.map(|(period, long, brief)| {
+        let label = if short { brief } else { long };
+        let on = root.hq.period == period;
+        choice(label, on, Act::Period(period), &root.palette, cx)
+    })))
+}
+
+/// One of a row of choices.
+fn choice(
+    label: &'static str,
+    on: bool,
+    act: Act,
+    p: &Palette,
+    cx: &mut Context<Root>,
+) -> Stateful<Div> {
+    let p = *p;
+    div()
+        .id(label)
+        .flex_none()
+        .px_2()
+        .py(px(3.0))
+        .rounded(px(4.0))
+        .whitespace_nowrap()
+        .text_color(rgb(if on { p.fg } else { p.muted }))
+        .when(on, |d| d.bg(rgb(p.raised)))
+        .cursor_pointer()
+        .hover(move |s| s.text_color(rgb(p.fg)))
+        .on_click(cx.listener(move |root, _, _, cx| root.act(Action::Hq(act.clone()), cx)))
+        .child(label)
+}
+
+/// The Fleet page is one column that scrolls down: the badge, rings, the view
+/// switch, the map. A taller part pushes the map down, never sideways. In a
+/// narrow window the splits go under the map, so the map is on the first
+/// screen.
 fn fleet(root: &Root, cx: &mut Context<Root>) -> Div {
     let p = root.palette;
     let (main, detail) = fleet_panes(room(root), root.hq.agent.is_some());
@@ -268,15 +382,17 @@ fn fleet(root: &Root, cx: &mut Context<Root>) -> Div {
         let fleet = map::read(root);
         out = out.child(
             column("hq-fleet")
+                .track_scroll(&root.hq.scroll)
                 .flex_1()
                 .flex()
                 .flex_col()
-                .children(figures::band(root, width))
+                .children(figures::band(root, width, cx))
                 .children(read_error(root.board.fleet_error(), root).map(|e| e.px(px(20.0))))
                 .child(machines::strip(root))
                 .child(map::switch(root, width, cx))
                 .child(map::body(root, &fleet, cx))
-                .child(map::legend(root, &fleet, width)),
+                .child(map::legend(root, &fleet, width))
+                .children(figures::splits_below(root, width)),
         );
     }
     if let (Some(width), Some(key)) = (detail, root.hq.agent.as_deref()) {
@@ -554,6 +670,20 @@ mod tests {
         assert_eq!(fleet_panes(room(1360.0), false), (Some(1040.0), None));
         assert_eq!(fleet_panes(room(1360.0), true), (Some(680.0), Some(360.0)));
         assert_eq!(fleet_panes(room(760.0), true), (None, Some(440.0)));
+    }
+
+    #[test]
+    fn a_period_holds_today_and_names_a_younger_count() {
+        let day = |m, d| NaiveDate::from_ymd_opt(2026, m, d);
+        let today = day(12, 25).unwrap();
+        assert_eq!(Period::Week.start(today), day(12, 19));
+        assert_eq!(Period::Month.start(today), day(11, 26));
+        assert_eq!(Period::All.start(today), None);
+        let week = |first| Period::Week.covers(first, today);
+        assert_eq!(week(day(12, 19)), "last 7 days");
+        assert_eq!(week(day(12, 20)), "since 20 Dec");
+        assert_eq!(Period::All.covers(day(5, 30), today), "since 30 May");
+        assert_eq!(Period::All.covers(None, today), "");
     }
 
     #[test]

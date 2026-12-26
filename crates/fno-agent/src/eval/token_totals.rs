@@ -6,6 +6,11 @@
 //! file keeps its tokens by local day and model, so a later reader can split
 //! the total without reading the transcripts again. A transcript its harness
 //! has since deleted keeps its count: those tokens were still spent.
+//!
+//! A message counts once in each file that holds it. A resumed or forked
+//! session copies old messages into its own file, so those count again. On
+//! one machine that was 2.3% of the claude tokens. The store keeps no message
+//! ids to tell the copies apart.
 
 use std::collections::{BTreeMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
@@ -13,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 
 use crate::gh_budget::{lock_path, FileLock};
@@ -43,17 +49,42 @@ struct Cell {
     tokens: Tokens,
 }
 
+/// The tokens of one local day, harness and model, over every transcript.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TokenCell {
+    pub day: Option<NaiveDate>,
+    pub harness: String,
+    pub model: Option<String>,
+    pub tokens: u64,
+    /// The part of `tokens` that was read from the prompt cache.
+    pub cache_read: u64,
+}
+
 /// The count so far. It is whole when `counted` equals `on_disk`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TokenTotals {
     pub tokens: u64,
     /// The first local day any transcript names.
-    pub since: Option<String>,
+    pub since: Option<NaiveDate>,
     pub counted: u64,
     pub on_disk: u64,
+    /// What `tokens` is made of: one cell per day, harness and model.
+    pub cells: Vec<TokenCell>,
 }
 
 impl TokenTotals {
+    /// The total and its first day come from the cells, so no split can
+    /// disagree with them.
+    pub fn of(cells: Vec<TokenCell>, counted: u64, on_disk: u64) -> Self {
+        Self {
+            tokens: cells.iter().map(|c| c.tokens).sum(),
+            since: cells.iter().filter_map(|c| c.day).min(),
+            counted,
+            on_disk,
+            cells,
+        }
+    }
+
     pub fn is_whole(&self) -> bool {
         self.counted == self.on_disk
     }
@@ -160,14 +191,29 @@ fn key(f: &Found) -> String {
 }
 
 fn totals(store: &Store, found: &[Found]) -> TokenTotals {
-    let cells = || store.files.values().flat_map(|f| &f.cells);
-    let counted = found.iter().filter(|f| store.files.contains_key(&key(f)));
-    TokenTotals {
-        tokens: cells().map(|c| c.tokens.sum()).sum(),
-        since: cells().filter_map(|c| c.day.clone()).min(),
-        counted: counted.count() as u64,
-        on_disk: found.len() as u64,
+    let mut merged: BTreeMap<_, (u64, u64)> = BTreeMap::new();
+    for file in store.files.values() {
+        for c in &file.cells {
+            let day: Option<NaiveDate> = c.day.as_deref().and_then(|d| d.parse().ok());
+            let sum = merged
+                .entry((day, file.harness.as_str(), c.model.as_deref()))
+                .or_default();
+            sum.0 += c.tokens.sum();
+            sum.1 += c.tokens.cache_read;
+        }
     }
+    let cells = merged
+        .into_iter()
+        .map(|((day, harness, model), (tokens, cache_read))| TokenCell {
+            day,
+            harness: harness.to_string(),
+            model: model.map(str::to_string),
+            tokens,
+            cache_read,
+        })
+        .collect();
+    let counted = found.iter().filter(|f| store.files.contains_key(&key(f)));
+    TokenTotals::of(cells, counted.count() as u64, found.len() as u64)
 }
 
 /// A missing, damaged or older store starts empty.
@@ -340,7 +386,10 @@ mod tests {
         let roots = [projects, account];
         let found = || {
             let mut found = claude_files(&roots);
-            found.push(written(dir.path().join("codex/rollout-1.jsonl"), &codex));
+            found.push(Found {
+                harness: "codex",
+                ..written(dir.path().join("codex/rollout-1.jsonl"), &codex)
+            });
             found
         };
         let store = dir.path().join("intel/token-totals.json");
@@ -357,7 +406,23 @@ mod tests {
 
         let done = advance_over(&store, found(), LONG, &go).unwrap();
         assert_eq!((done.tokens, done.counted, done.on_disk), (400, 4, 4));
-        assert_eq!(done.since.as_deref(), Some("2026-12-01"));
+        let day = NaiveDate::from_ymd_opt(2026, 12, 1);
+        assert_eq!(done.since, day);
         assert!(done.is_whole());
+        // Three claude files share one cell, and codex keeps its own.
+        let cell = |harness: &str, model: &str, tokens, cache_read| TokenCell {
+            day,
+            harness: harness.into(),
+            model: Some(model.into()),
+            tokens,
+            cache_read,
+        };
+        assert_eq!(
+            done.cells,
+            [
+                cell("claude", "opus", 300, 30),
+                cell("codex", "sol", 100, 90)
+            ]
+        );
     }
 }

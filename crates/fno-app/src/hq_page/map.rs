@@ -117,18 +117,7 @@ fn local(root: &Root) -> Fleet {
 pub(super) fn switch(root: &Root, width: f32, cx: &mut Context<Root>) -> Div {
     let p = root.palette;
     let choice = |view: MapView, label: &'static str, cx: &mut Context<Root>| {
-        let on = root.hq.view == view;
-        div()
-            .id(label)
-            .px_2()
-            .py(px(3.0))
-            .rounded(px(4.0))
-            .text_color(rgb(if on { p.fg } else { p.muted }))
-            .when(on, |d| d.bg(rgb(p.raised)))
-            .cursor_pointer()
-            .hover(move |s| s.text_color(rgb(p.fg)))
-            .on_click(cx.listener(move |root, _, _, cx| root.act(Action::Hq(Act::View(view)), cx)))
-            .child(label)
+        super::choice(label, root.hq.view == view, Act::View(view), &p, cx)
     };
     div()
         .flex_none()
@@ -362,7 +351,7 @@ impl Paint {
         window.paint_layer(|window| {
             for hub in &scene.hubs {
                 let (radius, peak) = match hub.kind {
-                    HubKind::Project => (scene::hub_glow(scene.w), HUB_GLOW),
+                    HubKind::Project => (scene.glow, HUB_GLOW),
                     HubKind::Machine(_) => (hub.r * 3.0, HUB_GLOW * 0.45),
                     HubKind::Epic => continue,
                 };

@@ -507,8 +507,10 @@ pub struct AppShotArgs {
     #[arg(long, value_parser = ["1360x840", "760x840"], default_value = "1360x840")]
     pub size: String,
     /// HQ state the frame opens, as a click opens it: the map, one agent's
-    /// detail, the other two map views, or the Work page
-    #[arg(long, value_parser = ["map", "agent", "machines", "subway", "work", "work-question"])]
+    /// detail, the other two map views, the grid on tokens a day, the last 7
+    /// days, the same with no tokens, the pointer on a day, the page scrolled
+    /// to the token bars, the first token count, or the Work page
+    #[arg(long, value_parser = ["map", "agent", "machines", "subway", "tokens", "week", "no-tokens", "day", "bars", "counting", "work", "work-question"])]
     pub hq: Option<String>,
     /// Paint a sample fleet of this many agents instead of the seeded world
     #[arg(long, value_parser = ["0", "2", "10", "40"])]
