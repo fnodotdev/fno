@@ -10,11 +10,11 @@
 //! Existing-pane attach and python-mode never reach the spine (seam
 //! predicates upstream).
 //!
-//! Recorded narrowing: headless never reaches a pane arm. `--yolo` comes with
-//! the passthrough and takes the place of the default posture. A `--role`
-//! routes only claude, so it changes nothing here. The arm's gate is therefore
-//! the payload scan plus the `--node` leg, and the identity leaf renders from
-//! [`super::PaneContext::worker_name`].
+//! Recorded narrowing: headless never reaches a pane arm. `--yolo` and
+//! `--permission-mode` come with the passthrough and take the place of the
+//! default posture. A `--role` routes only claude, so it changes nothing here.
+//! The arm's gate is therefore the payload scan plus the `--node` leg, and the
+//! identity leaf renders from [`super::PaneContext::worker_name`].
 use crate::harness::{AsHarness, Harness};
 use crate::pid::Pid;
 use serde_json::Value;
@@ -111,6 +111,7 @@ impl PaneArm for CodexArm {
             exit_code: EXIT_REFUSAL,
             after_pane: None,
         })?;
+        let posture = posture_tokens(ctx)?;
         if let Err(error) = crate::codex_inject::ensure_codex_daemon() {
             return Err(PaneRefusal {
                 line: format!("codex app-server daemon ensure failed: {error}; no pane spawned"),
@@ -127,7 +128,7 @@ impl PaneArm for CodexArm {
         // its prompt instead of parking on the folder-trust modal, whose row
         // carries no session id and stalled every spawn read behind it.
         ensure_codex_folder_trust(&ctx.cwd);
-        let plan = build_wrapped(ctx);
+        let plan = build_wrapped(ctx, posture);
         match crate::codex_profile::refusal(&plan.wrapped, &ctx.cwd) {
             None => Ok(plan),
             Some(line) => Err(PaneRefusal {
@@ -207,10 +208,10 @@ fn late_bind_probe(budget: Duration, step: Duration, child_pid: Option<u32>) -> 
 /// Recorded narrowing: Python's gate also skips bypass postures
 /// (`--yolo`/`-Y`/`--dangerously-bypass-approvals-and-sandbox`) and the
 /// headless lane. This gate holds for a bypass posture too, and headless
-/// never reaches a pane arm. Python also skipped a
-/// `--role` spawn; this gate does not, so a role-bearing codex pane with a
-/// code payload still needs the git grant. The arm's gate is the payload
-/// scan plus the `--node` leg (`rust_runtime.py:632`).
+/// never reaches a pane arm. Python also skipped a `--role` spawn; this gate
+/// does not, so a role-bearing codex pane with a code payload still needs the
+/// git grant. The arm's gate is the payload scan plus the `--node` leg
+/// (`rust_runtime.py:632`).
 fn refuse_without_git_grant(ctx: &PaneContext) -> Result<(), PaneRefusal> {
     if !is_code_payload(&ctx.message) && ctx.node.is_none() {
         return Ok(());
@@ -282,6 +283,40 @@ fn write_atomic(path: &std::path::Path, text: &str) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
+/// The posture of the pane in codex's own flags, and the passthrough without
+/// the words that named it. codex knows no `--permission-mode`, and it refuses
+/// `--yolo` beside an approval policy, so one posture reaches it. A typed word
+/// answers as on the thread lane. With none, a promoted spawn (`--promote`, or
+/// a complete role-level and scope) gets full access, because a lead writes
+/// the state root, and each other spawn the bounded pair.
+pub(crate) fn posture_tokens(ctx: &PaneContext) -> Result<(Vec<String>, Vec<String>), PaneRefusal> {
+    use crate::codex_posture::{permission_pane_tokens, resolve_thread_posture, CodexPosture};
+    let refuse = |why: String| PaneRefusal {
+        line: format!("fno agent spawn: {why}"),
+        exit_code: EXIT_REFUSAL,
+        after_pane: None,
+    };
+    let (mut yolo, mut mode, mut rest) = (None, None, Vec::new());
+    let mut tokens = ctx.passthrough.iter();
+    while let Some(token) = tokens.next() {
+        match token.as_str() {
+            "--yolo" | "--dangerously-bypass-approvals-and-sandbox" => yolo = Some(true),
+            "--permission-mode" => mode = tokens.next().map(String::as_str),
+            _ => rest.push(token.clone()),
+        }
+    }
+    let posture = resolve_thread_posture(yolo, mode, ctx.promoted.then_some(1)).map_err(refuse)?;
+    let (sandbox, approval) = (posture.sandbox, posture.approval);
+    let full = CodexPosture::full_access();
+    let mode = if (sandbox, approval) == (full.sandbox, full.approval) {
+        "yolo".to_string()
+    } else {
+        format!("{}:{}", sandbox.as_scalar(), approval.as_str())
+    };
+    let tokens = permission_pane_tokens("codex", &mode).map_err(refuse)?;
+    Ok((tokens, rest))
+}
+
 /// The wrapped provider argv and its held seed, byte-parity-checked against
 /// the golden (`tests/golden/pane_spawn/codex_python_leg.json`,
 /// `cases.argv_plain.pane_argv` from the first `codex` token onward, minus
@@ -301,25 +336,15 @@ fn write_atomic(path: &std::path::Path, text: &str) -> std::io::Result<()> {
 /// 0.156.1 refuses `--add-dir` on a `--remote` argv, so the pane argv carries
 /// none - which is why this builder emits none. The git COMMON dir's
 /// surviving half is the refusal gate above, not a grant.
-pub(crate) fn build_wrapped(ctx: &PaneContext) -> ArmPlan {
+pub(crate) fn build_wrapped(
+    ctx: &PaneContext,
+    (posture, passthrough): (Vec<String>, Vec<String>),
+) -> ArmPlan {
     let mut argv =
         crate::harness_capabilities::render_session_argv_raw("codex", "interactive_create", None)
             .expect("embedded codex interactive_create capability");
     argv.extend(["-C".to_string(), ctx.cwd.to_string_lossy().into_owned()]);
-    // The lane default posture ("the mode axis is retired; the lane default
-    // is the only answer left", mux_spawn.py:952-956), routed through the
-    // Rust owner so pane and thread cannot disagree. A promoted spawn
-    // (a `--promote` scope or a complete role-level/scope pair) launches at
-    // the role-aware default instead: full access, because a lead must write
-    // the state root to spawn, claim and journal. A typed
-    // --yolo replaces the default: codex refuses it beside an approval policy.
-    let is_yolo =
-        |token: &String| token == "--yolo" || token == "--dangerously-bypass-approvals-and-sandbox";
-    if !ctx.passthrough.iter().any(is_yolo) {
-        let posture = crate::codex_posture::codex_pane_default_tokens(ctx.promoted.then_some(1))
-            .expect("the lane default posture is in the vocabulary");
-        argv.extend(posture);
-    }
+    argv.extend(posture);
     argv.extend(crate::codex_ask::hook_trust_flag());
     argv.extend(crate::codex_ask::lean_worker_flags());
     argv.extend(crate::spawn::codex_blank_slate::plugin_off_for_user());
@@ -327,7 +352,7 @@ pub(crate) fn build_wrapped(ctx: &PaneContext) -> ArmPlan {
     // then the whole argv is add-dir-stripped (`strip_remote_add_dirs`,
     // writable_dirs.py:95): codex >= 0.156.1 refuses --add-dir on a --remote
     // argv, so a passthrough-carried grant dies with fno's own.
-    argv.extend(ctx.passthrough.iter().cloned());
+    argv.extend(passthrough);
     strip_remote_add_dirs(&mut argv);
     let mut argv = crate::codex_profile::fence_pane_argv(argv, &ctx.cwd);
     // The identity leaf splices right after argv[0] (rule: right after the
