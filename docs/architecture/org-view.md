@@ -4,7 +4,7 @@ Press prefix+H to open the org view (prefix+G still works for one release), and 
 
 ## Shape
 
-The explorer fills the left 34 columns. It lists the fleet, then each machine, then the leads on each machine. A lead is the seat a session reports to, such as the mux lead or the fleet lead. The open lead lists its seats, one per live session, with a status glyph: `⊘` blocked, `●` writing, `◐` parked, `○` quiet and `◌` unknown. Feed and System close the list.
+The explorer fills the left 34 columns. It lists the fleet, then each machine, then the leads on each machine. A lead is the seat a session reports to, such as the mux lead or the fleet lead. The open lead lists its seats, one per live session, with a status glyph: `⊘` blocked, `●` writing, `◐` parked, `○` quiet and `◌` unknown. Work and System close the list, so HQ names Fleet first and Work second, as the app does.
 
 The right pane follows the selection. On the fleet, a machine or a lead it shows one of five tabs over that scope:
 
@@ -14,13 +14,13 @@ The right pane follows the selection. On the fleet, a machine or a lead it shows
 - Graph: one column per lead, one box per seat with its name and model. A lead over six seats wraps into a `↳` column.
 - Health: each machine's verdict, then three signals: no status, parked over two hours, and silent over two hours.
 
-A seat shows its page instead: context, current activity, token use, the node it works, its last turn and its seat facts. The facts include its lead and project. Feed lists the open questions to the user. System lists each machine's state, beat, cap, memory and CPU.
+A seat shows its page instead: context, current activity, token use, the node it works, its last turn and its seat facts. The facts include its lead and project. Work lists three sections in the app's order: the open questions to the user, Planning (the plans in flight) and Next (the ready nodes). Planning and Next read the `WorkRow` lists of `serve/web_hq/work.rs`, as the app and the web board do. A node shows in one section only. System lists each machine's state, beat, cap, memory and CPU.
 
 Below 80 columns the explorer paints alone, and the bottom bar names `F` for full screen.
 
 ## Look
 
-The view wears the panel slots every fno view wears: body text, bold for emphasis and the dim slot for meta. It paints no accent color and no all-caps word. Headers such as Explorer, Feed, System and Current work are bold sentence case. The right pane's title names the selection: Fleet, a machine such as u, a lead or a seat. Tabs, column heads and entries use sentence case too.
+The view wears the panel slots every fno view wears: body text, bold for emphasis and the dim slot for meta. It paints no accent color and no all-caps word. Headers such as Explorer, Work, System and Current work are bold sentence case. The right pane's title names the selection: Fleet, a machine such as u, a lead or a seat. Tabs, column heads and entries use sentence case too.
 
 ## Keys
 
@@ -50,4 +50,4 @@ The fleet map publishes no message text. Recent, Table and the seat page show `n
 
 ## Snapshots
 
-`fno mux serve --snapshot --view <view>` shoots eight views: `org-table`, `org-recent`, `org-overview`, `org-graph`, `org-health`, `org-seat`, `org-feed` and `org-system`. A fleet map with no seat refuses the shot. `scripts/ops/mux-demo-snapshot.sh` seeds an invented two-machine fleet map for them.
+`fno mux serve --snapshot --view <view>` shoots eight views: `org-table`, `org-recent`, `org-overview`, `org-graph`, `org-health`, `org-seat`, `org-work` and `org-system`. A fleet map with no seat refuses the shot. `scripts/ops/mux-demo-snapshot.sh` seeds an invented two-machine fleet map for them.
