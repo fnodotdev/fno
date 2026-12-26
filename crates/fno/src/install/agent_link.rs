@@ -25,7 +25,7 @@ pub(crate) fn is_link(dir: &Path) -> bool {
 /// any other file as a program. The old `tmp` goes first, because a copy onto a
 /// link writes through it.
 pub(crate) fn stage(from: &Path, name: &str, tmp: &Path) -> io::Result<()> {
-    let _ = std::fs::remove_file(tmp);
+    std::fs::remove_file(tmp).ok();
     if name == AGENT && is_link(from) {
         return symlink(FRONT, tmp);
     }
@@ -48,10 +48,10 @@ pub(crate) fn kind_differs(from: &Path, dest: &Path) -> Option<bool> {
 /// Make `fno-agent` in `dir` the link, by one rename over whatever has the name.
 pub(crate) fn place(dir: &Path) -> io::Result<()> {
     let tmp = dir.join(format!(".{AGENT}.link-{}", std::process::id()));
-    let _ = std::fs::remove_file(&tmp);
+    std::fs::remove_file(&tmp).ok();
     let placed = symlink(FRONT, &tmp).and_then(|_| std::fs::rename(&tmp, dir.join(AGENT)));
     if placed.is_err() {
-        let _ = std::fs::remove_file(&tmp);
+        std::fs::remove_file(&tmp).ok();
     }
     placed
 }
