@@ -28,6 +28,10 @@ struct Fake {
     garbage: Option<String>,
     /// Whether SIGINT was held pending during the last live `plugin add`.
     sigint_held_on_live_add: Option<bool>,
+    /// Whether `cache_dir(live, MARKETPLACE)` already existed, non-empty,
+    /// at the start of each live `plugin add fno@fno`: AC2-HP, the live
+    /// folder stays in place through the call that replaces it.
+    fno_cache_present_at_add: Vec<bool>,
     /// List a plugin freshly added in the live home without its
     /// `marketplaceSource`.
     drop_market_source: bool,
@@ -63,6 +67,7 @@ impl Fake {
             fail: None,
             garbage: None,
             sigint_held_on_live_add: None,
+            fno_cache_present_at_add: Vec::new(),
             drop_market_source: false,
             live: tmp.join("codex-home"),
         }
@@ -78,6 +83,11 @@ impl Fake {
                 libc::sigismember(&mask, libc::SIGINT) == 1
             };
             self.sigint_held_on_live_add = Some(held);
+            if argv.get(3).map(String::as_str) == Some(PLUGIN_ID) {
+                let present = fs::read_dir(cache_dir(home, MARKETPLACE))
+                    .is_ok_and(|mut entries| entries.next().is_some());
+                self.fno_cache_present_at_add.push(present);
+            }
         }
         let joined = argv.join(" ");
         if let Some((target, left)) = &mut self.fail {
@@ -179,6 +189,13 @@ impl Fake {
             ["codex", "plugin", "marketplace", "upgrade", ..] => ran(0, json!({}), ""),
             ["codex", "plugin", "remove", id, "--json"] => {
                 reg.plugins.retain(|row| row["pluginId"] != *id);
+                // Real Codex 0.180.0 deletes the live cache folder on
+                // remove; a fake that only dropped the registry row hid
+                // the bug where a refresh's remove+add left a gap with
+                // no folder in it at all.
+                if let Some((_, market_name)) = id.split_once('@') {
+                    let _ = fs::remove_dir_all(cache_dir(home, market_name));
+                }
                 ran(0, json!({}), "")
             }
             ["codex", "plugin", "add", id, "--json"] => {
@@ -217,6 +234,12 @@ impl Fake {
                 if row_key(&market) == market_name && !drop_source {
                     row["marketplaceSource"] = market["marketplaceSource"].clone();
                 }
+                // Real Codex swaps an already-installed copy in place (two
+                // renames); it never ends up with two registry rows for
+                // the same plugin id just because `add` ran with no
+                // preceding `remove` (the exact case a market_ok refresh
+                // now takes).
+                reg.plugins.retain(|row| row["pluginId"] != *id);
                 reg.plugins.push(row);
                 ran(0, json!({}), "")
             }
@@ -377,6 +400,78 @@ fn a_failed_switch_restores_the_working_install_and_its_bytes() {
         "the quarantined cache is back"
     );
     assert_eq!(inspect_with(&mut fake)["status"], "fresh");
+}
+
+/// AC2-HP: a refresh of the same version never leaves the live `fno`
+/// marketplace cache missing during the `plugin add` that replaces it, and
+/// the quarantine copy it took is gone once the refresh lands.
+#[test]
+fn a_refresh_keeps_the_live_cache_in_place_through_the_add() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut fake = Fake::new(tmp.path());
+    let stage = plugin_source(&tmp.path().join("stage"), "0.3.0");
+    converge_with(&mut fake, "dev", Some(&stage), false).unwrap();
+    assert!(version_cache(&fake.live, "0.3.0").is_dir());
+
+    let done = converge_with(&mut fake, "dev", Some(&stage), true).unwrap();
+    assert_eq!(done.action, "refreshed");
+    // The first add (fresh install) finds no cache yet; the refresh's add
+    // is the one this task guards, and it must find the live folder.
+    assert_eq!(
+        fake.fno_cache_present_at_add,
+        vec![false, true],
+        "the refresh add found the live cache still in place"
+    );
+    assert!(version_cache(&fake.live, "0.3.0").is_dir());
+    let stranded: usize = fs::read_dir(owned_dir(&fake.live))
+        .unwrap()
+        .flatten()
+        .filter(|e| {
+            e.file_name()
+                .to_str()
+                .is_some_and(|n| n.starts_with(".fno."))
+        })
+        .count();
+    assert_eq!(stranded, 0, "the copy quarantine is cleaned up on success");
+}
+
+/// AC2-HP: the same remove-skip that covers a refresh also covers a
+/// selected-plugin repair with no refresh flag at all - a disabled row
+/// with the right marketplace source still needs only `plugin add`, never
+/// a teardown first.
+#[test]
+fn a_disabled_row_repairs_through_the_add_with_no_refresh() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut fake = Fake::new(tmp.path());
+    let stage = plugin_source(&tmp.path().join("stage"), "0.3.0");
+    converge_with(&mut fake, "dev", Some(&stage), false).unwrap();
+    assert!(version_cache(&fake.live, "0.3.0").is_dir());
+
+    fake.homes
+        .get_mut(&fake.live)
+        .unwrap()
+        .plugins
+        .iter_mut()
+        .find(|row| row["pluginId"] == PLUGIN_ID)
+        .unwrap()["enabled"] = json!(false);
+
+    converge_with(&mut fake, "dev", Some(&stage), false).unwrap();
+    assert!(
+        !fake
+            .live_calls()
+            .iter()
+            .any(|c| c.starts_with("codex plugin remove")),
+        "market_ok held, so no remove ran for the repair: {:?}",
+        fake.live_calls()
+    );
+    let reg = fake.homes.get(&fake.live).unwrap();
+    let row = reg
+        .plugins
+        .iter()
+        .find(|row| row["pluginId"] == PLUGIN_ID)
+        .unwrap();
+    assert_eq!(row["enabled"], json!(true), "the add re-enabled the plugin");
+    assert!(version_cache(&fake.live, "0.3.0").is_dir());
 }
 
 #[test]

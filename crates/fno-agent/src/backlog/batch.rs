@@ -529,7 +529,7 @@ fn should_close(batch: Option<&Value>, next_node: Option<&Value>) -> (bool, Stri
 
 /// Fetch a node dict through the native get door, or None on any failure.
 fn get_node(node_id: &str) -> Option<Value> {
-    let out = std::process::Command::new(std::env::current_exe().ok()?)
+    let out = std::process::Command::new(crate::agent_binary::resolve())
         .args(["backlog", "get", node_id])
         .output_bounded(LOCAL_SECS)
         .ok()?;
@@ -545,10 +545,7 @@ fn get_node(node_id: &str) -> Option<Value> {
 /// every open batch on one bad tick. The caller skips the tick on Err.
 /// `mission` scopes the peek to the same candidate set the daemon dispatches.
 fn peek_next(project: Option<&str>, mission: Option<&str>) -> Result<Option<Value>, String> {
-    let mut cmd = std::process::Command::new(
-        std::env::current_exe()
-            .map_err(|_| "fno backlog next failed: no current binary".to_string())?,
-    );
+    let mut cmd = std::process::Command::new(crate::agent_binary::resolve());
     cmd.args(["backlog", "next"]);
     if let Some(p) = project {
         cmd.args(["--project", p]);
@@ -1116,7 +1113,7 @@ fn ship_batch(domain: &str, base: &str, title: Option<&str>, root: &Path) -> Shi
             };
         }
         // The duplicate guard rides the native pr-create check-only door.
-        let dup = std::process::Command::new(std::env::current_exe().unwrap_or_default())
+        let dup = std::process::Command::new(crate::agent_binary::resolve())
             .args([
                 "pr-create",
                 "--check-only",

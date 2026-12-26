@@ -1,4 +1,5 @@
-//! `fno-agent` client entrypoint. Parses a command + flags into a JSON-RPC
+//! `fno-agent` client entrypoint, a library module that `bin/fno-agent.rs` and
+//! an `fno` started under that name both run. Parses a command + flags into a JSON-RPC
 //! request, lazy-starts the daemon, forwards the request, prints the result,
 //! and maps the daemon's error code to a process exit code. Power users can
 //! call it directly.
@@ -134,14 +135,27 @@ const ALL_CLIENT_ACTIONS: &[&str] = &[
     "wait",
 ];
 
-fn main() {
+/// Runs one `fno-agent` command and leaves the process with its code.
+pub fn main() {
+    // Raise this process's own open-file soft limit once, here, before the
+    // daemon or any one-shot command spawns a thread or a child: every
+    // later fork of this process inherits the raised value for free
+    // (crates/fno-agent/src/spawn/subprocess_ask.rs). A no-op off Linux.
+    // `fno`'s own entry point (crates/fno/src/main.rs) carries the same
+    // call: the real daemon runs in process there, through
+    // `fno agent internal runtime daemon`, and never reaches this bin.
+    fno_agent::spawn::subprocess_ask::raise_nofile_cap_for_children();
     // git replace refs show other content than a commit holds. Every git this
     // process starts ignores them.
     std::env::set_var("GIT_NO_REPLACE_OBJECTS", "1");
     fno_proto::git::know_projects(fno_agent::agents_config::projects);
     fno_agent::chokepoint_events::install();
     fno_agent::usage_events::take_cli_start();
+    let handed_over = fno_agent::old_spelling::take_front_door();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(moved) = fno_agent::old_spelling::direct(&args).filter(|_| !handed_over) {
+        moved.tell();
+    }
     // Debug breadcrumbs: with `debug = true` in the global config the
     // invocation names the log and records itself before any door can exit
     // early.
@@ -1948,6 +1962,12 @@ fn spawn_seed(params: &Value, lane: &SpawnLane<'_>) -> Result<SpawnSeed, i32> {
         (enriched_message, Vec::new())
     } else {
         fno_agent::spawn_payload::finalize_spawn_payload_at(&enriched_message, &cwd)
+    };
+    // The daemon does this for a thread, and the pane arm for a pane.
+    let message = if lane.provider == "codex" && substrate == "headless" {
+        fno_agent::codex_profile::first_message(&message)
+    } else {
+        message
     };
     if !fleet_laws.is_empty() {
         // The receipt names the laws the seed carries: stderr keeps

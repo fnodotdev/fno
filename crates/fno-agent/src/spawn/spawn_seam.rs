@@ -693,8 +693,13 @@ const WORKER_STATE_DIRS: &[&str] = &[
 /// The same list for the agents home, which holds `remote/`.
 const WORKER_AGENTS_DIRS: &[&str] = &["conditions", "friction", "locks"];
 
+/// Whether codex takes a file as a writable path. On Linux it mounts each one
+/// as a folder, and then one file among them fails every command.
+const TAKES_FILES: bool = cfg!(target_os = "macos");
+
 /// The agents journal store and the files SQLite makes beside it. The store
-/// sits in the agents home itself, so it is granted by file.
+/// sits in the agents home itself, so it is granted by file, where
+/// [`TAKES_FILES`] allows one.
 const WORKER_AGENTS_FILES: &[&str] = &[
     "events.db",
     "events.db-wal",
@@ -716,9 +721,11 @@ const PROTECTED_STATE: &[&str] = &[
 /// for the daemon.
 const PROTECTED_AGENTS: &[&str] = &[
     "fleet-stop.json",
+    "main",
     "machine_key.pk8",
     "machine_pins.json",
     "remote",
+    "sandboxed.sock",
     "supervisor.sock",
     "user_cert.txt",
 ];
@@ -779,17 +786,17 @@ impl WorkerState {
         dirs
     }
 
-    /// The agents journal files. Off macOS a sandbox binds real paths, so
-    /// only a file that exists is named there. A symlink is never named.
+    /// The agents journal files, also one that is not there yet. A symlink is
+    /// never named.
     fn files(&self) -> Vec<String> {
         let mut files: Vec<String> = Vec::new();
+        if !TAKES_FILES {
+            return files;
+        }
         for agents in self.agents.iter().filter_map(|a| a.canonicalize().ok()) {
             for name in WORKER_AGENTS_FILES {
                 let file = agents.join(name);
-                let named = match std::fs::symlink_metadata(&file) {
-                    Ok(meta) => meta.is_file(),
-                    Err(_) => cfg!(target_os = "macos"),
-                };
+                let named = std::fs::symlink_metadata(&file).map_or(true, |meta| meta.is_file());
                 let token = file.to_string_lossy().into_owned();
                 if named && !files.contains(&token) {
                     files.push(token);
@@ -848,7 +855,8 @@ impl WorkerState {
     }
 
     /// `roots` with each one that reaches a protected path from inside a
-    /// state root replaced by the named grants.
+    /// state root replaced by the named grants. A recorded thread can still
+    /// name a file where codex takes none, and that one is left out.
     fn narrow(&self, roots: Vec<String>) -> Vec<String> {
         let protected = self.protected();
         let states: Vec<PathBuf> = self
@@ -861,6 +869,9 @@ impl WorkerState {
             let real = Path::new(&root)
                 .canonicalize()
                 .unwrap_or_else(|_| PathBuf::from(&root));
+            if !TAKES_FILES && real.is_file() {
+                continue;
+            }
             let wide = states.iter().any(|state| real.starts_with(state))
                 && protected.iter().any(|path| path.starts_with(&real));
             let named = if wide {
@@ -893,6 +904,13 @@ pub(crate) fn narrow_state_roots(roots: Vec<String>) -> Vec<String> {
 /// The state roots a worker in `cwd` has grants in.
 pub(crate) fn worker_state_roots(cwd: &Path) -> Vec<PathBuf> {
     WorkerState::at(cwd).states
+}
+
+/// The state that no grant reaches, as far as it is inside `top`.
+pub(crate) fn protected_in(cwd: &Path, top: &Path) -> Vec<PathBuf> {
+    let mut paths = WorkerState::at(cwd).protected();
+    paths.retain(|path| path.starts_with(top));
+    paths
 }
 
 /// [`narrow_state_roots`] for the state roots of a worker in `cwd`.

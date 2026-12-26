@@ -1,9 +1,9 @@
 use super::*;
 
 #[test]
-fn the_hidden_alias_maps_to_the_advertised_spelling() {
+fn each_action_has_one_spelling() {
     assert_eq!(canonical("link"), Some("link"));
-    assert_eq!(canonical("bind"), Some("link"));
+    assert_eq!(canonical("bind"), None);
     assert_eq!(canonical("surface"), Some("surface"));
     assert_eq!(canonical("gate"), Some("gate"));
     assert_eq!(canonical("unlink"), None);

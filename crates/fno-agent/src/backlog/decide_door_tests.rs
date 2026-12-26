@@ -384,6 +384,118 @@ fn decide_with_question_id_closes_the_question_it_names() {
 }
 
 #[test]
+fn decide_with_question_id_on_a_user_only_class_refuses_and_leaves_it_open() {
+    let env = DoorEnv::new();
+    crate::paths::pin_test_claims_root(env.0.path());
+    save_node(
+        &crate::graph_get::default_graph_path(),
+        "x-nodeq2",
+        "node-q2",
+    );
+    let index = crate::provider_cap::questions_path(&crate::paths::AgentsHome::from_env());
+    // "taste" is in the default deny list (question_ladder::Rules); "none"
+    // is in the default allow list. No project config is needed to see
+    // both sides of the gate.
+    let taste_ask = json!({
+        "ts": now_iso(),
+        "type": "operator_question",
+        "source": "target",
+        "data": {
+            "question_id": "q-tasteaa1",
+            "question": "which shade?",
+            "asker": "robin",
+            "node": "x-nodeq2",
+            "class": "taste",
+        },
+    });
+    crate::event_store::append_envelope(&index, &taste_ask.to_string(), None).expect("ask");
+    let none_ask = json!({
+        "ts": now_iso(),
+        "type": "operator_question",
+        "source": "target",
+        "data": {
+            "question_id": "q-noneaa1",
+            "question": "which lane?",
+            "asker": "robin",
+            "node": "x-nodeq2",
+            "class": "none",
+        },
+    });
+    crate::event_store::append_envelope(&index, &none_ask.to_string(), None).expect("ask");
+
+    let taste_argv = [
+        "x-nodeq2",
+        "Ship it",
+        "--authority",
+        "agent",
+        "--question-id",
+        "q-tasteaa1",
+        "--why",
+        "ship it",
+    ];
+    let code = decide_door_write(
+        decide_argv(&taste_argv),
+        DecideIdentity::Forced(Some("cl-classq")),
+    );
+    assert_eq!(code, 3, "a user-only class refuses before anything records");
+    let (rows, _) = all_decision_rows().unwrap_or((Vec::new(), 0));
+    assert!(rows.is_empty(), "nothing recorded: {rows:?}");
+    let (_, closed) = crate::question_intake::question_rows(&index);
+    assert!(
+        !closed.contains("q-tasteaa1"),
+        "the taste question stays open"
+    );
+
+    let none_argv = [
+        "x-nodeq2",
+        "Ship it",
+        "--authority",
+        "agent",
+        "--question-id",
+        "q-noneaa1",
+        "--why",
+        "ship it",
+    ];
+    let code = decide_door_write(
+        decide_argv(&none_argv),
+        DecideIdentity::Forced(Some("cl-classq")),
+    );
+    assert_eq!(code, 0, "a class none question closes exactly as before");
+    let (_, closed) = crate::question_intake::question_rows(&index);
+    assert!(
+        closed.contains("q-noneaa1"),
+        "the class-none question closed"
+    );
+
+    // resolve_decider_lanes' state 3: no session identity, no attended
+    // terminal, no explicit --authority - authority_source resolves to
+    // None. The gate's checked side must hold by default for this caller
+    // too: nobody attributed it, so it is never the operator/chat_attested
+    // voice either. q-tasteaa1 is still open from the refusal above.
+    let unattributed_argv = [
+        "x-nodeq2",
+        "Ship it",
+        "--question-id",
+        "q-tasteaa1",
+        "--why",
+        "ship it",
+    ];
+    let code = decide_door_write(
+        decide_argv(&unattributed_argv),
+        DecideIdentity::Forced(None),
+    );
+    assert_eq!(
+        code, 3,
+        "an unattributed caller (authority None) is checked too"
+    );
+    let (_, closed) = crate::question_intake::question_rows(&index);
+    assert!(
+        !closed.contains("q-tasteaa1"),
+        "still open after the unattributed attempt"
+    );
+}
+
+#[test]
 fn decide_on_a_peer_copy_names_the_origin_machine_and_writes_no_close() {
     let env = DoorEnv::new();
     crate::paths::pin_test_claims_root(env.0.path());
@@ -504,7 +616,7 @@ fn seed_ask(index: &std::path::Path, qid: &str, subject: &str, asker: &str) {
 }
 
 #[test]
-fn a_lead_ruling_supersedes_the_parallel_ask_on_its_subject() {
+fn a_lead_ruling_never_closes_the_parallel_ask_on_its_subject() {
     let env = DoorEnv::new();
     crate::paths::pin_test_claims_root(env.0.path());
     let _agents = crate::claims::EnvVarGuard::set(
@@ -515,50 +627,21 @@ fn a_lead_ruling_supersedes_the_parallel_ask_on_its_subject() {
     seed_ask(&index, "q-1a2b3c4d", "crate-home", "atticus");
     seed_ask(&index, "q-2b3c4d5e", "other-subject", "atticus");
 
-    supersede_parallel_asks("crate-home", "d-1a2b3c4d", Some("role"), None).expect("the fold runs");
+    // The function takes no decision text: a ruling never closes a
+    // question by itself, whatever it says (a "Park: ..." ruling once
+    // closed a live user question with no answer this way). Closing is
+    // only ever explicit, through --question-id.
+    announce_parallel_asks("crate-home", "d-1a2b3c4d", Some("role"), None);
 
     let (asked, closed) = crate::question_intake::question_rows(&index);
-    assert!(closed.contains("q-1a2b3c4d"), "the parallel ask closed");
+    assert!(
+        !closed.contains("q-1a2b3c4d"),
+        "a ruling never closes a question by itself"
+    );
     assert!(asked.contains_key("q-1a2b3c4d"));
     assert!(
         !closed.contains("q-2b3c4d5e"),
-        "a different subject never closes"
-    );
-    let close_row = crate::event_store::journal_text(&index, &["operator_question_closed"])
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .find(|row| crate::question_intake::str_field(row, "question_id") == Some("q-1a2b3c4d"))
-        .expect("a close row landed");
-    assert!(
-        crate::question_intake::str_field(&close_row, "reason")
-            .unwrap_or_default()
-            .contains("rules this subject"),
-        "{close_row}"
-    );
-    assert_eq!(
-        crate::question_intake::str_field(&close_row, "answer"),
-        Some("")
-    );
-}
-
-#[test]
-fn an_agent_authority_ruling_retires_no_parallel_ask() {
-    let env = DoorEnv::new();
-    crate::paths::pin_test_claims_root(env.0.path());
-    let _agents = crate::claims::EnvVarGuard::set(
-        crate::paths::HOME_ENV,
-        env.0.path().join("agents").to_str().unwrap(),
-    );
-    let index = crate::provider_cap::questions_path(&crate::paths::AgentsHome::from_env());
-    seed_ask(&index, "q-3c4d5e6f", "crate-home", "atticus");
-
-    supersede_parallel_asks("crate-home", "d-2b3c4d5e", Some("agent"), None)
-        .expect("the fold runs");
-
-    let (_, closed) = crate::question_intake::question_rows(&index);
-    assert!(
-        !closed.contains("q-3c4d5e6f"),
-        "a coordination note never retires the user's ask"
+        "a different subject is never named either"
     );
 }
 

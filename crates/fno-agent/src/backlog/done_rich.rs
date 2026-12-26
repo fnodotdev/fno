@@ -775,7 +775,7 @@ pub(super) fn run_rich(args: &DoneArgs) -> i32 {
         );
         // The metadata update rides the same outbox; report a batch the
         // shared board has not taken instead of a bare success.
-        crate::backlog_share::publish_close(&graph);
+        crate::backlog_share::publish_close(&graph, &node_id);
         println!("fno backlog done: {node_id} -> already done (metadata updated)");
         return 0;
     }
@@ -801,7 +801,7 @@ pub(super) fn run_rich(args: &DoneArgs) -> i32 {
     // machine's outbox before the receipt, so a primary that never took
     // the batch cannot sit behind a printed success. The queued row keeps
     // the daemon's delivery alive either way.
-    let claimed = crate::backlog_share::publish_close(&graph);
+    let claimed = crate::backlog_share::publish_close(&graph, &node_id);
     let mut bits = vec![format!("domain={domain}")];
     if let Some(n) = pr {
         bits.push(format!("PR #{n}"));

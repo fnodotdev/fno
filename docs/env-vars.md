@@ -255,6 +255,7 @@ A meaning not derivable from the read site stays `unclear: <file:line>`, never i
 | `FNO_RECLAIM_BACKUPS_DAYS` | rs | Overrides `reclaim.backups_retention_days` for the reclaim sweep's `backups_retention` lane: the days a `backups/state-root-migration` stamp dir may sit before the sweep reaps it, newest 5 always kept, and only past a zero-missing audit verdict (`FNO_RECLAIM_BACKUPS_AUDIT`). Zero reads as disabled; unset (or unparsable) falls through to the config knob and, when both are unset, the lane is report-only. Lets a test or an ops session arm the retention without editing global config. |
 | `FNO_RECLAIM_STATE_ROOT` | rs | unclear: crates/fno-agent/src/spawn/plugin_install.rs:22 |
 | `FNO_RECLAIM_TEMP_ROOT` | rs | unclear: crates/fno-agent/src/runtime/reclaim.rs:80 |
+| `FNO_REGEN_GENERATED_COPIES` | rs | Regenerate-on-build escape for every tracked generated copy `build.rs` checks (the plain twins, the capability and reach TOMLs, the events schema and its limits, the spliced and byte copies): unset or any value but `1` keeps the build checking them (drift fails the build); `1` restores writing so a drift can be regenerated and committed. |
 | `FNO_REGISTRY_ALLOW_ROW_LOSS` | rs | Set to 1 when a registry write that drops live rows is deliberate. The bulk-loss guard refuses otherwise. |
 | `FNO_RELEASE_REPO` | rs | The `owner/repo` whose `bin-cache` pre-release `fno update` downloads the CI-built binaries from; the default is fnodotdev/fno (`crates/fno/src/install/update_prebuilt.rs`, `crates/fno-agent/src/runtime/sync_canonical.rs`, `scripts/install/fno.sh`), pending the GitHub repo rename. The curl installer reads the same name for the nightly. |
 | `FNO_RELEASE_STAMP` | rs | Set by scripts/release/sync-version.sh in CI when it stamps the release version into the workspace; a stamped build reads the tree clean in both build.rs files instead of baking -dirty. |
@@ -300,7 +301,6 @@ A meaning not derivable from the read site stays `unclear: <file:line>`, never i
 | `FNO_STYLE_ENFORCE` | rs | Zero disables the mail style gate and the encounter prose check at their readers (send vet_body, send_raw, team, pane-prepare, encounter_cli.rs:115); any other value enforces. |
 | `FNO_SUBAGENT_LIVE_SECONDS` | rs | Positive seconds a sidechain transcript counts as active on mtime (default 600); the Rust check-in held-subagents reading reads it directly (subagent_hold.rs), and the `fno agent fleet top --subagents` scan (agents_top.rs) reads it through the same `live_threshold`. |
 | `FNO_SUPERVISOR_SOCKET` | rs | Pins the daemon socket a client connects to. Inside a sandbox the relay sets it to the guest's socket (`/tmp/fno/supervisor.sock`), which forwards only status, report and session report. Set, the client never forks a daemon of its own. Unset, the client uses the agents home socket. |
-| `FNO_REGEN_GENERATED_COPIES` | rs | Regenerate-on-build escape for every tracked generated copy `build.rs` checks (the plain twins, the capability and reach TOMLs, the events schema and its limits, the spliced and byte copies): unset or any value but `1` keeps the build checking them (drift fails the build); `1` restores writing so a drift can be regenerated and committed. |
 | `FNO_TASK_CONTEXT_FILE` | rs | Absolute path to the executing attempt's bound task-context binding; a declared value gates `fno do target init`, embeds into written handoff receipts, and rides spawn payloads (rendered natively). |
 | `FNO_TEST_BOOT_EPOCH_MS` | rs | Test seam: pins the host boot epoch in ms, so fixtures that fabricate pre-boot transcript history keep it quiet under the awake-idle clamp instead of reading fresh from a young boot. |
 | `FNO_TEST_BUILD_IDLE_SECS` | rs | Test seam: seconds a build-admit waiter lets the `build:cargo` holder run no compile before it takes the slot (default 30), so admission tests need not wait out the real window. |
@@ -358,6 +358,7 @@ A meaning not derivable from the read site stays `unclear: <file:line>`, never i
 | `GITHUB_ACTIONS` | rs | Folds the smoke step headers into ::group:: in CI: crates/fno-agent/src/gate/test_smoke.rs |
 | `GITHUB_EVENT_BEFORE` | rs | The hook-tombstones deletion range on a push to main: crates/fno/src/checks/repo_lint.rs. |
 | `GITHUB_TOKEN` | rs | Same as GH_TOKEN for gh_login: presence reads as no machine login, so the keyed rows stay off. |
+| `GIT_SSH_VARIANT` | rs | git's own name for the kind of ssh program. It tells whether the program takes the options of OpenSSH (crates/fno-agent/src/spawn/codex_sockets.rs). |
 | `GLOBAL_EVENTS_PATH` | rs | unclear: crates/fno-agent/src/runtime/hook/stop.rs:462 |
 | `GROK_HOME` | rs | grok's base directory, sessions live under its `sessions` child: crates/fno-agent/src/runtime/grok_store.rs:18 |
 | `GROK_SESSION_ID` | rs | fallback session id when a grok Stop payload omits sessionId: crates/fno-agent/src/runtime/hook/stop.rs:150 |
@@ -389,6 +390,7 @@ A meaning not derivable from the read site stays `unclear: <file:line>`, never i
 | `SMOKE_CHANGED_RECEIPT` | rs | Overrides the changed-mode receipt path: crates/fno-agent/src/gate/test_changed.rs |
 | `SMOKE_FAILURE_RECORD` | rs | Overrides the failure-record path: crates/fno-agent/src/gate/test_smoke.rs |
 | `SMOKE_REGISTRY_FILE` | rs | Test seam naming a JSON registry ({"steps": [[name, cwd, cmd], ...]}): crates/fno-agent/src/gate/test_smoke.rs |
+| `SSH_AUTH_SOCK` | rs | The socket of the ssh agent, set by the system or by you. A bounded codex worker can use that agent (crates/fno-agent/src/spawn/codex_sockets.rs). |
 | `SSH_CONNECTION` | rs | Set by sshd to `client_ip client_port server_ip server_port`. `fno mux serve --observe` names the watcher `user from client_ip` from it. |
 | `STATE_FILE` | rs | unclear: crates/fno-agent/src/gate/kill_criteria.rs:57 |
 | `TARGET_ABORT_REASON` | rs | unclear: crates/fno-agent/src/runtime/ledger_register.rs:617 |

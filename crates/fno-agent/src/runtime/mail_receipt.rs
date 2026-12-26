@@ -140,7 +140,7 @@ pub(crate) fn json_line_with_hold_pass(
 
 /// Why mail waits, and what a person does about it.
 fn why_it_waits(reason: &str, target: &str) -> Option<String> {
-    use crate::codex_inject::{NOT_REOPENED, NO_PROFILE, STOPPED};
+    use crate::codex_inject::{ACCESS_UNREAD, NOT_REOPENED, NO_PROFILE, STOPPED};
     let has = |token: &str| reason.split(';').any(|part| part == token);
     if has(LOOPS_PAUSED) {
         Some("a pause holds the recipient, so an automatic notice starts no turn".to_string())
@@ -152,6 +152,11 @@ fn why_it_waits(reason: &str, target: &str) -> Option<String> {
         Some(format!(
             "fno could not open the thread again with its recorded limits, so no turn started. Fix the cause that the send printed, then run `fno mail ask {target} \"...\"`"
         ))
+    } else if has(ACCESS_UNREAD) {
+        Some(
+            "codex does not confirm the access that this worker started with, so no turn started. The mail waits for the worker's next turn. To start one, open the worker and type there"
+                .to_string(),
+        )
     } else if reason.contains(NO_PROFILE) {
         Some("its sandbox setting was changed; a person must answer in the pane".to_string())
     } else {

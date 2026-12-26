@@ -4048,11 +4048,16 @@ pub(crate) mod scope_tests {
     static DOOR_ENV_LOCK: std::sync::LazyLock<&'static std::sync::Mutex<()>> =
         std::sync::LazyLock::new(crate::claims::test_env_lock);
 
-    // Field 2 is the env lock guard, held for its Drop and never read.
+    // Fields 2 and 3 are held only for their Drop and never read. Struct
+    // fields drop in declaration order, so the FNO_AGENT_HOME guard (field
+    // 2) must restore before the lock guard (field 3) releases - else the
+    // next DoorEnv can acquire the lock and set its own FNO_AGENT_HOME
+    // before this one's restore runs, and the restore then clobbers it.
     #[allow(dead_code)]
     pub(crate) struct DoorEnv(
         pub(crate) tempfile::TempDir,
         tempfile::TempDir,
+        crate::claims::EnvVarGuard,
         std::sync::MutexGuard<'static, ()>,
     );
 
@@ -4067,6 +4072,16 @@ pub(crate) mod scope_tests {
             std::env::set_var("FNO_REPO_ROOT", root.path());
             std::env::set_var("FNO_SPACES_DIR", home.path().join("spaces"));
             std::env::remove_var("FNO_EVENTS_PATH");
+            // Scoped under this DoorEnv's own tempdir: the CI job sets one
+            // FNO_AGENT_HOME for the whole job, and without this every
+            // DoorEnv test process resolves the same questions.jsonl.
+            let agent_home = crate::claims::EnvVarGuard::set(
+                crate::paths::HOME_ENV,
+                home.path()
+                    .join("agents")
+                    .to_str()
+                    .expect("utf-8 tempdir path"),
+            );
             let map = root.path().join("settings.yaml");
             // The map names THIS process's cwd: the door resolves the scope
             // from std::env::current_dir against the work map.
@@ -4081,7 +4096,7 @@ pub(crate) mod scope_tests {
             )
             .expect("writes");
             std::env::set_var("FNO_GLOBAL_SETTINGS_PATH", &map);
-            Self(home, root, guard)
+            Self(home, root, agent_home, guard)
         }
 
         // The appends land in the SQLite store beside the journal, so the

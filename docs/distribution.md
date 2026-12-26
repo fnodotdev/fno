@@ -1,6 +1,6 @@
 # Distribution
 
-How the Rust binaries (`fno` and `fno-agent`) reach users. `fno-app` ships only on its own `fno-app-v*` line (`release-app.yml`), never in these tarballs.
+How `fno` reaches users. A release holds one program, `fno`, and a link `fno-agent` to it. Started by that name, `fno` is the agent program. `fno-app` ships only on its own `fno-app-v*` line (`release-app.yml`), never in these tarballs.
 
 > **Three channels.** The nightly publishes itself. An rc or a stable release is a
 > deliberate act behind the `release` environment approval click (runbook at the
@@ -10,7 +10,7 @@ How the Rust binaries (`fno` and `fno-agent`) reach users. `fno-app` ships only 
 
 | Artifact | Built by | Installed by | Audience |
 |----------|----------|--------------|----------|
-| Standalone binary tarball (`fno` and `fno-agent`) | `release-binaries.yml` | `curl -fsSL fno.sh \| sh` into `~/.fno/install/bin`, or Homebrew | every user |
+| Standalone binary tarball (`fno`, and the link `fno-agent`) | `release-binaries.yml` | `curl -fsSL fno.sh \| sh` into `~/.fno/install/bin`, or Homebrew | every user |
 | `fno-agent` crate | `release.yml` (stable promotion) | `cargo install fno-agent` / `cargo add fno-agent` | other Rust projects |
 
 Target platforms: darwin-arm64, darwin-x64, linux-x64, linux-arm64. Windows is
@@ -20,7 +20,27 @@ exercised for the Phase 7+ deferral.
 
 ### Crate names
 
-`fno-agent` and `fno` on crates.io are the publish targets. The supervisor crate is `fno-agent`. The front door crate `fno` publishes on crates.io too, for `cargo install fno fno-agent`. That command installs the four binaries into one bin dir.
+`fno-agent` and `fno` on crates.io are the publish targets. The supervisor crate is `fno-agent`. The front door crate `fno` publishes on crates.io too, for `cargo install fno fno-agent`. That command installs two programs into one bin dir, not a link.
+
+### Symbols and CPU samples
+
+The program ships without symbols, so a CPU sample of the daemon shows `???` for each function. The symbols of each build are in a file of their own. Fetch the file of your exact build and put it beside the binary. Then `sample` prints function names again.
+
+```bash
+bin="$(dirname "$(readlink -f "$(command -v fno)")")"
+# A release or an rc, by its tag:
+gh release download <tag> -R fnodotdev/fno -p 'fno-symbols-macos-arm64.tar.gz' -O symbols.tar.gz
+# A main build from `fno update`, by the `crates_rev` that `fno version --json` prints:
+gh release download bin-cache -R fnodotdev/fno -p 'fno-sym-<crates_rev>-macos-arm64.tar.gz' -O symbols.tar.gz
+tar -xzf symbols.tar.gz -C "$bin"
+sample <daemon pid> 5
+```
+
+- Names are still missing: the symbols are from another build. `dwarfdump --uuid` must print the same id for `fno` and `fno.dSYM`.
+- On Linux the file is `fno.debug`. `gdb` and `perf` find it beside the binary.
+- A panic log also shows addresses without the symbols.
+- The bin-cache keeps the newest 15 main builds. Each release after v0.0.23 keeps its symbols.
+- `cargo install` and a source build keep their symbols, so they need none of this.
 
 ## The frozen wheel (legacy)
 

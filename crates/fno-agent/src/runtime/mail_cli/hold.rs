@@ -516,15 +516,7 @@ fn register_session_row(
 /// as `mail-inject` with the framed payload on stdin. Success is exit 0; a
 /// clean failure surfaces the inject outcome's own reason when it prints one.
 fn deliver_live(session_id: &str, framed: &str) -> (bool, Option<String>) {
-    let exe = match std::env::current_exe() {
-        Ok(p) => p,
-        Err(e) => {
-            return (
-                false,
-                Some(truncate_160(format!("deliver-raised:OSError: {e}"))),
-            )
-        }
-    };
+    let exe = crate::agent_binary::resolve();
     let mut child = match Command::new(exe)
         .args(["mail-inject", "--session", session_id])
         .stdin(Stdio::piped())

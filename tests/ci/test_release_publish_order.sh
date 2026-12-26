@@ -249,6 +249,14 @@ cat > "$ws/scripts/release/publish-crates.sh" <<'EOF'
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 echo "$(cat source) $(cat version) $(git rev-parse HEAD)" > "$RECORD"
 EOF
+# The real stamp step shells out to this one; its own content is proven by
+# scripts/ci/check-plugin-hooks.sh and the real-install harness, not here.
+# This order test only needs the call to succeed with a tree the stamp
+# worktree's own repo already holds.
+cat > "$ws/scripts/release/build-plugin-payload.sh" <<'EOF'
+#!/usr/bin/env bash
+echo "{\"payload_tree\":\"$(git write-tree)\"}"
+EOF
 g() { git -C "$ws" "$@"; }
 g init -q -b main
 g config user.name t

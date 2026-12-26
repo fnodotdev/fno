@@ -1200,6 +1200,24 @@ decision index. Run `fno backlog decide-reindex` before retrying."
         .map(str::trim)
         .filter(|q| !q.is_empty())
         .map(|q| crate::numbers::resolve_with_pull('q', q).unwrap_or_else(|| q.to_string()));
+    // --question-id closes a question nobody but the user may answer. The
+    // check reads the RESOLVED authority, the same read the waiver gate
+    // above takes, and runs before anything mints or writes.
+    if let Some(qid) = question_hash.as_deref() {
+        let q_index = crate::provider_cap::questions_path(&crate::paths::AgentsHome::from_env());
+        if let Some(class) =
+            question_class_refusal(&q_index, qid, provenance.authority_source.as_deref())
+        {
+            return decide_class_refusal(
+                qid,
+                &class,
+                provenance
+                    .authority_source
+                    .as_deref()
+                    .unwrap_or("unattributed"),
+            );
+        }
+    }
     let minted = match &question_hash {
         Some(q) => crate::numbers::mint::answer_key(&crate::graph_get::default_graph_path(), q),
         None => crate::numbers::mint::mint_key(),
@@ -1498,48 +1516,65 @@ pub(crate) fn after_decide(
     // failed write reports and never fails the record.
     if let Some(qid) = question {
         let index = crate::provider_cap::questions_path(&crate::paths::AgentsHome::from_env());
-        match crate::question_clear::close_with_recorded_answer(
-            journal,
-            &index,
-            qid,
-            decision,
-            decided_by,
-            crate::question_intake::QUESTION_CAP,
-        ) {
-            Ok(crate::question_clear::AnsweredClose::Closed) => eprintln!(
-                "decide: closed question {} (decision {})",
-                crate::numbers::display(qid),
-                crate::numbers::display(decision_id)
-            ),
-            Ok(crate::question_clear::AnsweredClose::AlreadyClosed) => {}
-            Ok(crate::question_clear::AnsweredClose::Unknown) => eprintln!(
-                "decide: question {} is not a question id this machine knows; nothing to close",
-                crate::numbers::display(qid)
-            ),
-            Ok(crate::question_clear::AnsweredClose::Peer(host)) => eprintln!(
-                "decide: question {} was asked on {host}; close it there",
-                crate::numbers::display(qid)
-            ),
-            Err(e) => eprintln!(
-                "decide: recorded {}, but the question close for --question-id {} did not land ({e}); finish it with: fno inbox outstanding clear {}",
+        // The drain (numbers_outbox's deferred write) reaches this same
+        // close through a ruling already durable by the time it runs here:
+        // a denial found now cannot un-record it, only leave the question
+        // open and say so. The synchronous door already refused before
+        // recording (decide_door_write); this is the backstop for a class
+        // that changed between submission and drain.
+        if let Some(class) = question_class_refusal(&index, qid, authority) {
+            eprintln!(
+                "decide: {} recorded, but question {} is class {class} and the asking \
+project's questions.rules.deny keeps it from {}; the ruling stands and the question \
+stays open. Only when the user answered in chat, record their exact words with: \
+fno inbox outstanding clear {} --answer \"<their answer>\" --authority chat_attested \
+--quote \"<their words>\".",
                 crate::numbers::display(decision_id),
                 crate::numbers::display(qid),
+                authority.unwrap_or("unattributed"),
                 crate::numbers::display(qid)
-            ),
+            );
+        } else {
+            match crate::question_clear::close_with_recorded_answer(
+                journal,
+                &index,
+                qid,
+                decision,
+                decided_by,
+                crate::question_intake::QUESTION_CAP,
+            ) {
+                Ok(crate::question_clear::AnsweredClose::Closed) => eprintln!(
+                    "decide: closed question {} (decision {})",
+                    crate::numbers::display(qid),
+                    crate::numbers::display(decision_id)
+                ),
+                Ok(crate::question_clear::AnsweredClose::AlreadyClosed) => {}
+                Ok(crate::question_clear::AnsweredClose::Unknown) => eprintln!(
+                    "decide: question {} is not a question id this machine knows; nothing to close",
+                    crate::numbers::display(qid)
+                ),
+                Ok(crate::question_clear::AnsweredClose::Peer(host)) => eprintln!(
+                    "decide: question {} was asked on {host}; close it there",
+                    crate::numbers::display(qid)
+                ),
+                Err(e) => eprintln!(
+                    "decide: recorded {}, but the question close for --question-id {} did not land ({e}); finish it with: fno inbox outstanding clear {}",
+                    crate::numbers::display(decision_id),
+                    crate::numbers::display(qid),
+                    crate::numbers::display(qid)
+                ),
+            }
         }
     }
-    // A lead's ruling on a subject retires the PARALLEL user asks on the
-    // same subject (a different question id): two live voices on one
-    // subject can disagree, and the durable ruling is the newer voice.
+    // A lead's ruling on a subject never closes the PARALLEL user asks on
+    // the same subject (a different question id) by itself: closing is
+    // only ever explicit, through --question-id (the normal answer path
+    // above). This instead names what else is still open on the ruled
+    // subject, so a second live voice on it is never silently lost.
     // Agent-authority rulings are coordination notes, not user-lane
-    // commands, so they retire nothing. Peer-origin copies close through
-    // their own machine's door. The close is bookkeeping on a durable
-    // ruling; a failed write reports and never fails the record.
-    if let Err(errors) = supersede_parallel_asks(subject, decision_id, authority, question) {
-        for error in errors {
-            eprintln!("decide: {error}");
-        }
-    }
+    // commands, so they say nothing either. Peer-origin copies are named
+    // through their own machine's door, never here.
+    announce_parallel_asks(subject, decision_id, authority, question);
 }
 
 /// The decide door's agent-lane refusal: the exact law-door-advice paragraph
@@ -1654,6 +1689,47 @@ one step. Append agent findings with `fno backlog note <node> <text>`."
 /// the listing module).
 fn decision_row_str<'a>(row: &'a Value, key: &str) -> &'a str {
     row.get(key).and_then(Value::as_str).unwrap_or("")
+}
+
+/// Whether `authority` may close `qid` through `--question-id`: `operator`
+/// and `chat_attested` are the only lanes that are the user's own voice
+/// (an attended terminal, or an explicit quote of the user's words), so
+/// the check runs for everything else - `agent`, `role`, `team`,
+/// `beastmode`, and `None` (`resolve_decider_lanes`'s state 3, an
+/// unattributed caller with no session and no terminal). The gate must
+/// hold the checked side by default: a caller the resolver could not
+/// attribute at all is never the one case this check waves through. The
+/// class read (`denied_class`) is the same one `fno inbox outstanding
+/// clear` gates on - reused, never copied. `None` for an allowed close, a
+/// question this door cannot read, or a class the asking project's rules
+/// do not reserve for the user.
+fn question_class_refusal(
+    index: &std::path::Path,
+    qid: &str,
+    authority: Option<&str>,
+) -> Option<String> {
+    if matches!(authority, Some("operator") | Some("chat_attested")) {
+        return None;
+    }
+    let (asked, _) = crate::question_intake::question_rows(index);
+    let row = asked.get(qid)?;
+    crate::question_clear::denied_class(row)
+}
+
+/// The decide door's class-denied refusal, before anything records: names
+/// the way that still works (rule the subject with no `--question-id`),
+/// and the one way to close it, which is never an agent's invented quote.
+fn decide_class_refusal(qid: &str, class: &str, authority: &str) -> i32 {
+    eprintln!(
+        "decide: refused. question {} is class {class}, and the asking project's \
+questions.rules.deny keeps it from {authority}. Nothing was recorded. Rule on the \
+subject without --question-id. Only when the user answered in chat, record their \
+exact words with: fno inbox outstanding clear {} --answer \"<their answer>\" \
+--authority chat_attested --quote \"<their words>\".",
+        crate::numbers::display(qid),
+        crate::numbers::display(qid)
+    );
+    3
 }
 
 /// The waiver-subject refusal (`WaiverAuthorityRefusedError`): the only path
@@ -1896,29 +1972,34 @@ fn pending_correction_span(
     )
 }
 
-/// A lead's ruling on a subject retires the parallel user asks on the same
-/// subject (a different question id): two live voices on one subject can
-/// disagree, and the durable ruling is the newer voice. Rulings with
-/// operator, role, team or beastmode authority retire copies; a plain
-/// agent ruling is a coordination note and retires nothing. Peer-origin
-/// copies close through their own machine's door. Returns the per-id
-/// write errors; the close is bookkeeping on a durable ruling, so a
-/// failed write never fails the record.
-pub(crate) fn supersede_parallel_asks(
+/// A lead's ruling on a subject never closes the parallel user asks on the
+/// same subject (a different question id) by itself: closing a question is
+/// only ever explicit, through `--question-id` (the normal answer path,
+/// gated elsewhere in this door). A ruling closing it as a side effect of
+/// matching its subject can close a question nobody meant to answer, with
+/// no real answer recorded - the exact failure a park ruling ("Park: ...",
+/// the `quiet.rs` coord convention that only holds a node idle) exposed.
+/// Operator, role, team and beastmode rulings instead name each open,
+/// non-peer-origin question still live on the same subject, and the flag
+/// that closes it, so the asker decides whether the ruling also answers
+/// it. A plain agent ruling is a coordination note and names nothing.
+/// Peer-origin copies are named through their own machine's door, never
+/// here.
+pub(crate) fn announce_parallel_asks(
     subject: &str,
     decision_id: &str,
     authority: Option<&str>,
     skip_qid: Option<&str>,
-) -> Result<(), Vec<String>> {
+) {
     if !matches!(
         authority,
         Some("operator") | Some("role") | Some("team") | Some("beastmode")
     ) {
-        return Ok(());
+        return;
     }
     let index = crate::provider_cap::questions_path(&crate::paths::AgentsHome::from_env());
     let (asked, closed) = crate::question_intake::question_rows(&index);
-    let pairs: Vec<(String, String)> = asked
+    let matches: Vec<String> = asked
         .iter()
         .filter_map(|(qid, row)| {
             if closed.contains(qid) {
@@ -1931,34 +2012,16 @@ pub(crate) fn supersede_parallel_asks(
                 return None;
             }
             let row_subject = crate::question_intake::str_field(row, "subject")?.trim();
-            (row_subject == subject).then(|| {
-                (
-                    qid.clone(),
-                    format!(
-                        "superseded: decision {} rules this subject",
-                        crate::numbers::display(decision_id)
-                    ),
-                )
-            })
+            (row_subject == subject).then(|| qid.clone())
         })
         .collect();
-    if pairs.is_empty() {
-        return Ok(());
-    }
-    let now = crate::claims::now_ms() / 1000;
-    let (superseded, errors) =
-        crate::question_sweep::close_questions(&index, &pairs, now, "decide-door");
-    for qid in &superseded {
+    for qid in &matches {
         eprintln!(
-            "decide: superseded parallel ask {} on this subject (decision {})",
+            "decide: question {} is also open on this subject; a ruling never closes it by itself - close it with --question-id {} (decision {})",
+            crate::numbers::display(qid),
             crate::numbers::display(qid),
             crate::numbers::display(decision_id)
         );
-    }
-    if errors.is_empty() {
-        Ok(())
-    } else {
-        Err(errors)
     }
 }
 

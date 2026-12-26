@@ -625,6 +625,19 @@ fn read_record(path: &Path) -> Option<Record> {
     serde_json::from_slice(&raw).ok()
 }
 
+/// Whether [`pending`]'s own directory read could be trusted this call.
+/// `pending` swallows a read failure into an empty `Vec` (so one bad read
+/// never blanks every thread's approval), which a caller needing to tell
+/// "nothing pending" from "could not read" must check separately. A missing
+/// directory (nothing has ever recorded an approval) still counts as a
+/// trustworthy empty read; only a real I/O error does not.
+pub(crate) fn pending_reachable(home: &AgentsHome) -> bool {
+    match std::fs::read_dir(record_dir(home)) {
+        Ok(_) => true,
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
 /// Every thread with a pending approval.
 pub(crate) fn pending(home: &AgentsHome) -> Vec<Record> {
     let mut records: Vec<Record> = std::fs::read_dir(record_dir(home))

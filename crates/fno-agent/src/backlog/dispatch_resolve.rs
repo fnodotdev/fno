@@ -1153,16 +1153,7 @@ pub fn grid_lane_for(
         "explicit_vendor_value": serde_json::Value::Null,
         "capacity_refresh": true,
     });
-    let Ok(exe) = std::env::current_exe() else {
-        return LanePick {
-            harness: None,
-            model: None,
-            route: None,
-            account: None,
-            lane: None,
-            decline: Some("grid=unreadable (no binary)".to_string()),
-        };
-    };
+    let exe = crate::agent_binary::resolve();
     let argv = vec![
         "route-slot".to_string(),
         serde_json::to_string(&payload).unwrap_or_default(),

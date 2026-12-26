@@ -803,9 +803,7 @@ fn spawn_finalize_detached(fargs: &[String]) -> bool {
     }
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
-    let Ok(exe) = std::env::current_exe() else {
-        return false;
-    };
+    let exe = crate::agent_binary::resolve();
     let mut cmd = Command::new(exe);
     cmd.arg("finalize").args(fargs);
     // The detached finalize is machine work outside any interactive actor:

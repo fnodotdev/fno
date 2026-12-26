@@ -195,12 +195,12 @@ pub(crate) fn reboot_backstop(home: &AgentsHome) {
     if rows.is_empty() {
         return;
     }
-    if std::os::unix::net::UnixStream::connect(home.supervisor_sock()).is_ok() {
-        return;
+    // A refusal by the system says nothing about the daemon.
+    match std::os::unix::net::UnixStream::connect(home.supervisor_sock()) {
+        Err(error) if error.kind() != std::io::ErrorKind::PermissionDenied => {}
+        _ => return,
     }
-    let Ok(exe) = std::env::current_exe() else {
-        return;
-    };
+    let exe = crate::agent_binary::resolve();
     let mut restart = std::process::Command::new(exe);
     restart.args(["restart", "--if-down"]);
     // R9: the backstop is best-effort; the next 600s tick retries.

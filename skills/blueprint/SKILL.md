@@ -366,6 +366,8 @@ Then read what already moves on the same files. Run `fno backlog collisions prs 
 
 ### Template
 
+If the request names a length, that length is a limit: count the words before you finish, and cut until the plan fits. If the mandatory sections alone go over it, say so in one line.
+
 Load [references/quick-template.md](references/quick-template.md) for the full template. The structure (frontmatter is MANDATORY - every plan carries it, quick or not):
 
 ```markdown

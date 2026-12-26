@@ -206,6 +206,7 @@ pub mod notice_route;
 pub mod notify_dispatch;
 pub mod nudge;
 pub mod observer;
+pub mod old_spelling;
 pub(crate) mod opencode_permission;
 pub mod opencode_serve;
 pub mod opencode_transcript;

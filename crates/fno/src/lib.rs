@@ -153,8 +153,8 @@ pub use checks::{claude_fallback, doctor, doctor_cost, lint_cli, menu_caps, repo
 #[cfg(feature = "app")]
 pub use cli::{
     accounts_route, agents_client_route, agents_mcp_route, agents_menu, bootstrap, command_names,
-    fleet_route, group_help, lead_refresh_canon, lead_route, paths_route, remote_target,
-    whoami_seam, worktree_door,
+    group_help, lead_refresh_canon, lead_route, paths_route, remote_target, whoami_seam,
+    worktree_door,
 };
 #[cfg(feature = "app")]
 pub use config::{config_cli, config_defaults, config_doctor, config_schema, model_catalog};

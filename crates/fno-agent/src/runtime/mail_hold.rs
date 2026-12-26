@@ -383,10 +383,7 @@ pub(crate) fn clock_description(hold: &Hold) -> String {
 /// production leaves it unset and the tests point it at an argv-logging stub.
 pub(crate) fn spawn_release_timer(session_id: &str) {
     let seam = std::env::var_os("FNO_AGENT_TIMER_EXE").map(std::path::PathBuf::from);
-    let Some(exe) = seam.or_else(|| std::env::current_exe().ok()) else {
-        eprintln!("mail-hold: release timer did not start: cannot resolve the running binary");
-        return;
-    };
+    let exe = seam.unwrap_or_else(crate::agent_binary::resolve);
     let mut cmd = Command::new(exe);
     cmd.args(["mail", "hold-release", "--handle", session_id])
         .stdin(Stdio::null())
@@ -863,9 +860,7 @@ fn runner_bin() -> std::ffi::OsString {
     if let Some(pin) = std::env::var_os("FNO_AGENT_RUNNER_BIN").filter(|v| !v.is_empty()) {
         return pin;
     }
-    std::env::current_exe()
-        .map(|exe| exe.into_os_string())
-        .unwrap_or_else(|_| std::ffi::OsString::from("fno-agent"))
+    crate::agent_binary::resolve().into_os_string()
 }
 
 /// What one poll of the parked store did.

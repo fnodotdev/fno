@@ -10,7 +10,7 @@ trap 'rm -f "$errfile" 2>/dev/null' EXIT
 for bin in "$(command -v fno-agent 2>/dev/null)" "${FNO_AGENT_BIN:-}" \
     "$PWD"/crates/fno-agent/target/{release,debug}/fno-agent; do
     [[ -n "$bin" && -x "$bin" ]] || continue
-    if out="$(printf '%s' "$stdin" | "$bin" hook pretool --wire agy --plugin-root "$root" 2>"$errfile")"; then
+    if out="$(printf '%s' "$stdin" 2>/dev/null | "$bin" hook pretool --wire agy --plugin-root "$root" 2>"$errfile")"; then
         cat "$errfile" >&2
         printf '%s\n' "$out"
         exit 0

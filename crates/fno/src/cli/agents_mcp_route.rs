@@ -6,37 +6,27 @@
 //! door: `fno mail admin mcp send` (and the menu spelling `fno mail
 //! admin mcp send`, which the menu already rewrites here) claims and execs
 //! the worker lane (`fno agent internal runtime worker --mcp-exec send`)
-//! with the tail byte-verbatim. The
-//! deprecated root spelling `fno mcp send` claims here too, printing its
-//! move notice and running the same door; nothing routes through the
-//! deleted Python fold. One command per PR (d-450caaeb).
+//! with the tail byte-verbatim; nothing routes through the deleted Python
+//! fold. One command per PR (d-450caaeb).
 
 use std::ffi::OsString;
 use std::process::Command;
 
-/// Classify the command: `fno mail admin mcp send ...` or the deprecated root
-/// `fno mcp send ...` (the bool is the root spelling; its move notice
-/// prints before the same exec). Only `send` claims, one command per PR
-/// (d-450caaeb); an unknown sub-word forwards, which refuses as unknown
-/// like any other dead leaf.
-pub fn classify(args: &[OsString]) -> Option<(bool, Vec<OsString>)> {
+/// Classify the command: `fno mail admin mcp send ...`. Only `send` claims, one
+/// command per PR (d-450caaeb); an unknown sub-word forwards, which refuses as
+/// unknown like any other dead leaf.
+pub fn classify(args: &[OsString]) -> Option<Vec<OsString>> {
     let words: Vec<&str> = args.iter().map(|a| a.to_str()).collect::<Option<_>>()?;
     match words.as_slice() {
-        ["mcp", "send", ..] => Some((true, args[2..].to_vec())),
-        ["agents", "mcp", "send", ..] => Some((false, args[3..].to_vec())),
+        ["agents", "mcp", "send", ..] => Some(args.get(3..)?.to_vec()),
         _ => None,
     }
 }
 
 /// Exec the worker's `--mcp-exec send` lane; stdout, stderr and the exit
-/// code pass through. The root spelling prints the move notice the Python
-/// move table used to print, byte-identical, on stderr before the same
-/// exec. A missing worker is a refusal (exit 3), never an empty answer,
-/// matching the paths door's posture.
-pub fn run(root_alias: bool, args: &[OsString]) -> i32 {
-    if root_alias {
-        eprintln!("fno mcp is now fno mail admin mcp");
-    }
+/// code pass through. A missing worker is a refusal (exit 3), never an empty
+/// answer, matching the paths door's posture.
+pub fn run(args: &[OsString]) -> i32 {
     let Some(launch) = crate::store_client::worker_lane() else {
         eprintln!(
             "fno mail admin mcp: refused: {}.",
@@ -68,18 +58,10 @@ mod tests {
     }
 
     #[test]
-    fn the_front_claims_both_mcp_send_spellings() {
-        let (root, rest) = classify(&oss(&["agents", "mcp", "send", "--session-id", "s"])).unwrap();
-        assert!(!root);
+    fn the_front_claims_mcp_send_and_no_other_word() {
         assert_eq!(
-            rest,
-            vec![OsString::from("--session-id"), OsString::from("s")]
-        );
-        let (root, rest) = classify(&oss(&["mcp", "send", "--session-id", "s"])).unwrap();
-        assert!(root, "the root spelling claims here, notice and all");
-        assert_eq!(
-            rest,
-            vec![OsString::from("--session-id"), OsString::from("s")]
+            classify(&oss(&["agents", "mcp", "send", "--session-id", "s"])),
+            Some(oss(&["--session-id", "s"]))
         );
         assert!(classify(&oss(&["agents", "mcp", "status"])).is_none());
         assert!(classify(&oss(&["agents", "mcp"])).is_none());

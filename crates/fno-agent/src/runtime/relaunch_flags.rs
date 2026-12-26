@@ -34,10 +34,32 @@ const ROUTE_FLAGS: &[&str] = &[
     "--allow-account-switch",
 ];
 
+/// Names a permission mode without `--permission-mode`.
+pub(crate) const SKIPS_PERMISSIONS: &str = "--dangerously-skip-permissions";
+
 #[derive(Deserialize)]
 struct SavedJob {
     #[serde(default, rename = "respawnFlags")]
     respawn_flags: Vec<Value>,
+    #[serde(rename = "sessionId")]
+    session_id: Option<String>,
+    #[serde(rename = "resumeSessionId")]
+    resume_session_id: Option<String>,
+}
+
+/// Whether the saved job at `state` names other sessions and not `session`.
+pub(crate) fn is_job_of_another(state: &Path, session: &str) -> bool {
+    let job = std::fs::read(state)
+        .ok()
+        .and_then(|raw| serde_json::from_slice::<SavedJob>(&raw).ok());
+    let Some(job) = job else {
+        return false;
+    };
+    let mut named = [job.session_id, job.resume_session_id]
+        .into_iter()
+        .flatten()
+        .peekable();
+    named.peek().is_some() && !named.any(|id| id.eq_ignore_ascii_case(session))
 }
 
 /// The flags `jobs/<short>/state.json` replays on a respawn. `None` on any
@@ -68,8 +90,8 @@ pub(crate) fn flag_value<'a>(flags: &'a [String], flag: &str) -> Option<&'a str>
 
 /// `launch` plus the saved flags it does not set itself. A flag the launch
 /// already carries is dropped from the saved ones with its values, so every
-/// flag has one value. `keep_route` is true only when `saved` is the launch
-/// that goes back on its own route.
+/// flag has one value and the launch one permission mode. `keep_route` is true
+/// only when `saved` is the launch that goes back on its own route.
 pub(crate) fn with_saved_flags(
     mut launch: Vec<String>,
     saved: &[String],
@@ -79,11 +101,13 @@ pub(crate) fn with_saved_flags(
         .iter()
         .filter_map(|token| flag_name(token).map(str::to_string))
         .collect();
+    let names_a_mode = own.iter().any(|flag| flag == "--permission-mode");
     let mut dropping = false;
     for token in saved {
         if let Some(flag) = flag_name(token) {
             dropping = SESSION_FLAGS.contains(&flag)
                 || (!keep_route && ROUTE_FLAGS.contains(&flag))
+                || (names_a_mode && flag == SKIPS_PERMISSIONS)
                 || own.iter().any(|o| o == flag);
         }
         if !dropping {

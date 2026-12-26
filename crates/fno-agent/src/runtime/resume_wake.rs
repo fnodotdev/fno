@@ -1113,6 +1113,7 @@ fn revive_parked_claude_session(
         crate::reentry::ReentryTransition::Resume,
         None,
         Some(cwd),
+        Some(home),
     ) {
         Ok(plan) => plan,
         Err(reason) => {
@@ -1702,7 +1703,7 @@ pub(crate) fn relaunch_exited_claude(
     let plan = crate::state::load_registry(&home.registry_json())
         .map_err(|e| e.to_string())
         .and_then(|registry| {
-            crate::reentry::resolve_reentry_with(
+            let plan = crate::reentry::resolve_reentry_with(
                 &registry,
                 row_name,
                 crate::reentry::ReentryTransition::Resume,
@@ -1710,7 +1711,12 @@ pub(crate) fn relaunch_exited_claude(
                 &crate::reentry::account_binding,
                 &unlisted,
                 Some(cwd),
-            )
+            );
+            if let Some(row) = registry.entries.iter().find(|row| row.name == row_name) {
+                let seen = plan.as_ref().map_err(String::as_str);
+                crate::claude_access::after_plan(home, row, seen);
+            }
+            plan
         });
     let plan = match plan {
         Ok(plan) => plan,

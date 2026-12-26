@@ -44,6 +44,9 @@
 // schemas/agents-list-row.json; the crate-level recursion_limit above covers
 // the macro expansion since `spawned_by_session` joined the contract.
 
+// The client names this crate from outside, as when it was a program.
+extern crate self as fno_agent;
+
 mod agent_binary;
 pub mod backlog;
 #[cfg(test)]
@@ -53,6 +56,10 @@ mod bounded_cmd;
 pub mod cli_args;
 pub mod client;
 pub mod client_commands;
+/// The whole `fno-agent` program: its own file and `fno` both run it.
+#[doc(hidden)]
+#[path = "bin/client.rs"]
+pub mod client_main;
 pub mod client_render;
 pub mod client_transport;
 pub mod debug_log;
@@ -151,11 +158,11 @@ pub use gate::{
     pr_status_facts, pr_steward, pr_verify, pr_watch, pr_worktree, publish_review, quarantine,
     receipt_policy, release_notes, release_record, release_watch, review_capability, review_doors,
     review_findings, review_freshness, review_hold, review_invocation, review_level, review_policy,
-    review_summary, stop_now, stub_manifest, subagent_hold, surface_check, symptom_recheck,
-    target_blast, target_denominator, target_gates, target_init, target_orient, target_start,
-    test_changed, test_command, test_delta, test_env, test_hold, test_run, test_smoke,
-    test_smoke_discovery, test_smoke_registry, trust_broker, trust_coverage, trust_store,
-    verify_advise, verify_evidence,
+    review_refusal, review_summary, stop_now, stub_manifest, subagent_hold, surface_check,
+    symptom_recheck, target_blast, target_denominator, target_gates, target_init, target_orient,
+    target_start, test_changed, test_command, test_delta, test_env, test_hold, test_run,
+    test_smoke, test_smoke_discovery, test_smoke_registry, trust_broker, trust_coverage,
+    trust_store, verify_advise, verify_evidence,
 };
 pub(crate) use gate::{build_marks, pr_idle, stacked_base_stamp, trust_copy, trust_objects};
 use gate::{cancel_sentinel, completion_output, merge_architect, test_run_journal, test_run_pins};
@@ -189,26 +196,26 @@ pub use runtime::{
     mail_envelope, mail_header, mail_hold, mail_ids, mail_inject, mail_notify_self, mail_paths,
     mail_receipt, mail_remote, mail_sent_core, mail_sent_env, mail_teach, mail_threads, manifest,
     manifest_lookup, mcp, native_adopt, notice_route, notify_dispatch, nudge, observer,
-    opencode_serve, opencode_transcript, opencode_turn, operator_notice, operator_turns,
-    operator_witness, org_board, org_fold, org_remote, org_rivals, orphan_reap, orphans, osc,
-    pane_claim, pane_identity, pane_keeper, pane_loop, pane_rebind, pane_relaunch, pane_stop, peek,
-    pending_session_row, pi_transcript, priority_band, process_owner, process_probe, project,
-    provenance, question_stamp, quiet_retire, readiness, reap_release, reap_render, receipt,
-    reclaim, recovery_sweep, reentry, register, registry_commands, registry_commit, registry_guard,
-    registry_json, registry_read, registry_store, remote_control_watch, removals, rename, reserve,
-    restart_run, resume_args, resume_gate, resume_pin, resume_receipt, resume_wake, rev_front,
-    revival_check, revive_proof, rm_receipt, rm_tombstone, roles, roster_reap, run_import,
-    run_outcome, run_state, scrape, scratch, screen, session_activity, session_backfill,
-    session_join, session_names_fold, session_start_bytes, session_truth, session_zombie, signal,
-    silence_sweep, slot_cutover, source_pin, stale_spaces, stalls, state, state_layout,
-    state_layout_sqlite, state_path, state_root_drift, status_fanout, status_render, status_sinks,
-    stream_worker, stuck_work, subscribe, succession_txn, supervisor, sync_canonical,
-    synthetic_tail, system_sender, task_context, team_alarm, team_identity, team_names, team_read,
-    team_reap, team_rescope, team_settle, team_spend, team_split, team_widen, terminal_stop,
-    territory, tool_activity, tracker, transcript_activity, transcript_resolve, transcript_turns,
-    truth_cli, truth_probe, update_journal, visual_log_reader, visual_screen, wait, wake_name,
-    wake_read, watch, watch_expiry, watchdog, whoami, worker_wake, worktree, worktree_reapable,
-    write_queue,
+    old_spelling, opencode_serve, opencode_transcript, opencode_turn, operator_notice,
+    operator_turns, operator_witness, org_board, org_fold, org_remote, org_rivals, orphan_reap,
+    orphans, osc, pane_claim, pane_identity, pane_keeper, pane_loop, pane_rebind, pane_relaunch,
+    pane_stop, peek, pending_session_row, pi_transcript, priority_band, process_owner,
+    process_probe, project, provenance, question_stamp, quiet_retire, readiness, reap_release,
+    reap_render, receipt, reclaim, recovery_sweep, reentry, register, registry_commands,
+    registry_commit, registry_guard, registry_json, registry_read, registry_store,
+    remote_control_watch, removals, rename, reserve, restart_run, resume_args, resume_gate,
+    resume_pin, resume_receipt, resume_wake, rev_front, revival_check, revive_proof, rm_receipt,
+    rm_tombstone, roles, roster_reap, run_import, run_outcome, run_state, scrape, scratch, screen,
+    session_activity, session_backfill, session_join, session_names_fold, session_start_bytes,
+    session_truth, session_zombie, signal, silence_sweep, slot_cutover, source_pin, stale_spaces,
+    stalls, state, state_layout, state_layout_sqlite, state_path, state_root_drift, status_fanout,
+    status_render, status_sinks, stream_worker, stuck_work, subscribe, succession_txn, supervisor,
+    sync_canonical, synthetic_tail, system_sender, task_context, team_alarm, team_identity,
+    team_names, team_read, team_reap, team_rescope, team_settle, team_spend, team_split,
+    team_widen, terminal_stop, territory, tool_activity, tracker, transcript_activity,
+    transcript_resolve, transcript_turns, truth_cli, truth_probe, update_journal,
+    visual_log_reader, visual_screen, wait, wake_name, wake_read, watch, watch_expiry, watchdog,
+    whoami, worker_wake, worktree, worktree_reapable, write_queue,
 };
 pub(crate) use runtime::{
     adopt_carry, adopt_identity, agents_event, attended, cargo_builds, cargo_orphans,
@@ -248,8 +255,9 @@ pub use spawn::{
 };
 use spawn::{bounded_spawn, lifecycle_child, spawn_gate_spend};
 pub(crate) use spawn::{
-    cap_liveness, opencode_pane_grant, resolve_tier, session_origin, spawn_floor,
-    spawn_gate_open_prs, spawn_gate_probe, spawn_gate_queue, spawn_gate_slots,
+    cap_liveness, claude_access, codex_hidden, codex_sockets, launch_access, opencode_pane_grant,
+    resolve_tier, session_origin, spawn_floor, spawn_gate_open_prs, spawn_gate_probe,
+    spawn_gate_queue, spawn_gate_slots,
 };
 
 use serde::{Deserialize, Serialize};
@@ -1034,8 +1042,9 @@ mod tests {
         // cannot see a cfg(test) lib fn (client_tests); and the plan writer's
         // production mode-preserve on its atomic plan-file replace
         // (plan_doc/codec); the state-root mover's staging dir, private
-        // from its create (state_layout_move); and that copy's test,
-        // which only chmods data files (state_layout).
+        // from its create (state_layout_move); the temp folder of a codex
+        // worker, private from its create too (codex_profile); and the mover's
+        // test, which only chmods data files (state_layout).
         const ALLOWED: &[(&str, usize)] = &[
             ("gate/install_verify.rs", 1),
             ("paths.rs", 1),
@@ -1050,6 +1059,7 @@ mod tests {
             ("sandbox/transcript.rs", 1),
             ("runtime/hook/save_session.rs", 1),
             ("runtime/state_layout_move.rs", 1),
+            ("spawn/codex_profile.rs", 1),
             ("runtime/state_layout.rs", 1),
             // the test-sibling copies of the claims restore and the
             // state_layout chmod helper (package-size test motion)
@@ -1787,6 +1797,8 @@ pub const KNOWN_EVENT_KINDS: &[&str] = &[
     "cli_command",
     "skill_invoked",
     "pr_opened",
+    // A review record the harness refused (hook/permission_denied.rs).
+    "review_refused",
     "node_done",
     // One first-seen rate-limited api_error (status_code 429 or 529) the
     // OTel receiver ingests (eval/otel_ingest.rs); session and node ride

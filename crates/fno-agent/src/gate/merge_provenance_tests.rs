@@ -85,6 +85,7 @@ fn merge_provenance_records_one_span_per_hop() {
         body: None,
         state: "OPEN".into(),
         armed: false,
+        comments: Some(0),
     };
     record_outcome(
         &request,

@@ -38,6 +38,10 @@ git() {
     _own_git_set safe.bareRepository explicit
     _own_git_set diff.ignoreSubmodules dirty
     _own_git_set fetch.recurseSubmodules false
+    _own_git_set diff.submodule short
+    _own_git_set push.recurseSubmodules no
+    _own_git_set status.submoduleSummary false
+    _own_git_set submodule.recurse false
     # Only these read a nested repository.
     case "$sub" in
         status | diff | stash | describe | checkout | switch | merge | pull)
@@ -326,10 +330,6 @@ _own_git_inner_settings() {
         esac
     done
     _own_git_set core.hookspath "$hooks"
-    _own_git_set diff.submodule short
-    _own_git_set push.recurseSubmodules no
-    _own_git_set status.submoduleSummary false
-    _own_git_set submodule.recurse false
     # The kinds of remote, as PROTOCOLS in git/inner.rs.
     _own_git_set protocol.allow never
     _own_git_set protocol.ext.allow never
