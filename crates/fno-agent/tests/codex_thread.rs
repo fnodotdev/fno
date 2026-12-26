@@ -17,10 +17,14 @@ static ENV_LOCK: Mutex<()> = Mutex::new(());
 /// PATH speaking newline-delimited JSON on stdio. That is the transport this
 /// lane stopped using, so they stopped covering the driver and started
 /// reaching the operator's real daemon instead.
-async fn with_fake_daemon(behavior: Behavior, body: impl std::future::Future<Output = ()>) {
+async fn with_fake_daemon(mut behavior: Behavior, body: impl std::future::Future<Output = ()>) {
     let _guard = ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
+    // The real server names the sandbox of each thread it starts.
+    behavior
+        .thread_sandbox
+        .get_or_insert(serde_json::json!({"type": "workspaceWrite"}));
     let _daemon = FakeDaemon::start(behavior);
     body.await;
 }
@@ -459,34 +463,45 @@ async fn granted_thread_puts_the_roots_on_every_turn_start() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn ungranted_thread_resumes_large_history_without_a_turn_policy() {
+async fn ungranted_thread_takes_a_turn_only_when_the_server_names_its_sandbox() {
     let _guard = ENV_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     // The test pins the NO-ROOTS frame. The uv cache is a root now, so pin
-    // UV_CACHE_DIR to a missing path (authoritative, so nothing resolves):
-    // a runner with a real cache would grow a sandboxPolicy and fail here.
+    // UV_CACHE_DIR to a missing path (authoritative, so nothing resolves).
     let uv_prev = std::env::var_os("UV_CACHE_DIR");
     unsafe { std::env::set_var("UV_CACHE_DIR", "/nonexistent-fno-uv-cache-probe") };
-    let daemon = FakeDaemon::start(Behavior {
-        resume_history_bytes: 17 * 1024 * 1024,
-        cold_thread: true,
-        ..Behavior::quick().with_thread_id("thread-plain")
-    });
     let worktree = tempfile::tempdir().unwrap();
-    let mut thread = CodexThread::resume_with_state_dirs(
-        worktree.path(),
-        "thread-plain",
-        None,
-        &CodexPosture::bounded(),
-        None,
-        &[],
-        &[],
-        None,
-    )
-    .await
-    .expect("thread resumes without returning its oversized history");
-    thread.drive_turn("go").await.expect("turn");
+    let turn_on = |sandbox: Option<serde_json::Value>| {
+        let daemon = FakeDaemon::start(Behavior {
+            resume_history_bytes: 17 * 1024 * 1024,
+            cold_thread: true,
+            thread_sandbox: sandbox,
+            ..Behavior::quick().with_thread_id("thread-plain")
+        });
+        let cwd = worktree.path();
+        async move {
+            let mut thread = CodexThread::resume_with_state_dirs(
+                cwd,
+                "thread-plain",
+                None,
+                &CodexPosture::bounded(),
+                None,
+                &[],
+                &[],
+                None,
+            )
+            .await
+            .expect("thread resumes without returning its oversized history");
+            let turn = thread.drive_turn("go").await.map_err(|e| e.to_string());
+            (daemon, turn.map(drop))
+        }
+    };
+    let (silent, waits) = turn_on(None).await;
+    let started = silent.first_params("turn/start");
+    drop(silent);
+    let named = serde_json::json!({"type": "workspaceWrite", "networkAccess": false});
+    let (daemon, turn) = turn_on(Some(named)).await;
 
     match uv_prev {
         Some(v) => unsafe { std::env::set_var("UV_CACHE_DIR", v) },
@@ -498,11 +513,14 @@ async fn ungranted_thread_resumes_large_history_without_a_turn_policy() {
         .expect("a thread/resume");
     assert_eq!(resume["sandbox"], "workspace-write");
     assert_eq!(resume["excludeTurns"], true);
+    let why = waits.expect_err("nothing names the sandbox of this thread");
+    assert!(why.contains("no turn started"), "{why}");
+    assert!(started.is_none(), "{started:?}");
+    turn.expect("a turn");
     let turn = daemon.first_params("turn/start").expect("a turn/start");
-    assert!(
-        turn.get("sandboxPolicy").is_none(),
-        "no roots resolved, so the frame must be today's: {turn}"
-    );
+    let policy = &turn["sandboxPolicy"];
+    assert_eq!(policy["type"], "workspaceWrite", "{turn}");
+    assert_eq!(policy["writableRoots"], serde_json::json!([]), "{turn}");
 }
 
 /// A yolo thread's turn policy is built from its REQUEST when the server

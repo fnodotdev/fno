@@ -104,7 +104,7 @@ pub(crate) struct Settled {
 
 /// One root for every process of this machine, so none reads another store than
 /// the daemon writes.
-fn root() -> Option<PathBuf> {
+pub(crate) fn root() -> Option<PathBuf> {
     crate::agents_config::state_dir(Path::new("/"))
 }
 

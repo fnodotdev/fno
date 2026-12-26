@@ -18,6 +18,7 @@ fn dead_plan() -> crate::reentry::ReentryPlan {
         mux: None,
         argv: vec!["claude".into(), "--resume".into(), "123e4567".into()],
         env: Default::default(),
+        access: None,
     }
 }
 
@@ -57,6 +58,7 @@ fn respawn_receipt_refuses_when_truth_never_reads_live() {
                 ),
             ],
             env: Default::default(),
+            access: None,
         };
     let home = AgentsHome::at(temp.path().join("agents-home"));
     let code = run_and_confirm_respawn_with_truth(
@@ -125,6 +127,7 @@ fn bg_resume_confirms_a_returning_job_and_flips_the_row_live() {
             ),
         ],
         env: Default::default(),
+        access: None,
     };
     let home = AgentsHome::at(temp.path().join("agents-home"));
     seed_exited_row(&home, "w1", "sess-uuid");
@@ -191,6 +194,7 @@ fn bg_resume_refuses_a_copy_stops_it_and_never_touches_the_registry() {
                 .to_string(),
         ],
         env: Default::default(),
+        access: None,
     };
     let home = AgentsHome::at(temp.path().join("agents-home"));
     seed_exited_row(&home, "w1", "sess-uuid");

@@ -694,6 +694,7 @@ pub fn run_attach(rest: &[String], home: &AgentsHome) -> i32 {
         crate::reentry::ReentryTransition::Attach,
         None,
         None,
+        None,
     ) {
         Ok(p) => p,
         Err(reason) => {

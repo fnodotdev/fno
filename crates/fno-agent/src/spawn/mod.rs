@@ -12,6 +12,7 @@ pub(crate) mod bounded_spawn;
 pub(crate) mod cap_liveness;
 pub mod capability_leaves;
 pub mod capacity;
+pub(crate) mod claude_access;
 pub mod claude_ask;
 pub mod claude_cloud;
 pub mod claude_config_tmp;
