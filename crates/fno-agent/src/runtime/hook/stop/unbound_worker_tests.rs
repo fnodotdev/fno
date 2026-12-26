@@ -71,7 +71,9 @@ fn a_spawn_bound_worker_gets_a_start_remedy_but_a_visitor_does_not() {
         (Some("/fno:target node-1234"), true),
         (None, true),
     ] {
-        data.entries[0].spawn_payload = seed.map(str::to_owned);
+        if let Some(row) = data.entries.first_mut() {
+            row.spawn_payload = seed.map(str::to_owned);
+        }
         crate::registry_store::replace_document(&registry, serde_json::to_value(&data).unwrap());
         assert_eq!(reason("worker", dir.path()).is_some(), remedy, "{seed:?}");
     }
