@@ -391,8 +391,8 @@ fn back_from_claude_auto_mode_skips_every_silent_screen() {
     // trail between the last one that asked and claude-auto-mode. A
     // single Back there must pop every silent one and land on the
     // screen that actually asked, not just whichever sits right before
-    // it (x-07dc: the empty services screen used to leave a Back from
-    // the next screen bouncing right back off it).
+    // it: the empty services screen used to leave a Back from the next
+    // screen bouncing right back off it.
     let mut state = State::new(Some(Preset::Balanced), fresh_detect(), false);
     let mut q: Vec<Que> = vec![
         Que::T(Ticks::Ok(vec![0, 2])), // harnesses: claude + codex
@@ -428,7 +428,7 @@ fn back_from_claude_auto_mode_skips_every_silent_screen() {
         "review-merge"
     };
     assert_eq!(state.trail.last(), Some(&expect));
-    assert_eq!(SCREENS[state.index].id, expect);
+    assert_eq!(SCREENS.get(state.index).map(|s| s.id), Some(expect));
 }
 
 #[test]
