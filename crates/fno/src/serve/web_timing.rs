@@ -73,7 +73,7 @@ window.fnoLoading={
 start:function(l){label=l||"reading";if(n++===0){t0=Date.now();bar.className="fno-loadbar on";tick();timer=setInterval(tick,1000);}},
 done:function(){if(n>0&&--n===0){clearInterval(timer);bar.className="fno-loadbar";}},
 fail:function(reason){n=0;clearInterval(timer);bar.className="fno-loadbar bad";paint(reason);},
-timing:function(res){var st=res&&res.headers&&res.headers.get("server-timing");if(st)document.querySelectorAll("[data-fno-loading]").forEach(function(e){e.title=st;});}
+timing:function(res){var st=res&&res.headers&&res.headers.get('server-timing');if(st)document.querySelectorAll("[data-fno-loading]").forEach(function(e){e.title=st;});}
 };})();</script>"#;
 
 #[cfg(test)]
@@ -85,10 +85,10 @@ mod tests {
             &[("gather", 2260), ("fleet", 260)],
         );
         assert_eq!(
-            resp.headers().get("server-timing").unwrap(),
+            resp.headers()["server-timing"],
             "gather;dur=2260, fleet;dur=260"
         );
         let bare = super::with_steps(axum::response::IntoResponse::into_response("ok"), &[]);
-        assert!(bare.headers().get("server-timing").is_none());
+        assert!(!bare.headers().contains_key("server-timing"));
     }
 }

@@ -540,11 +540,17 @@ impl MessagesBoard {
     /// The chats the window left unread, and the floor the next widening
     /// step reads from, as the door's `older` block names them.
     fn older(&self) -> Option<(u64, u64, u64)> {
-        let older = self.projection()?.get("older")?;
+        #[derive(serde::Deserialize)]
+        struct Older {
+            chats: u64,
+            since: u64,
+            next_since: Option<u64>,
+        }
+        let older = Older::deserialize(&self.projection()?["older"]).ok()?;
         Some((
-            older.get("chats")?.as_u64().filter(|n| *n > 0)?,
-            older.get("since")?.as_u64()?,
-            older.get("next_since")?.as_u64()?,
+            Some(older.chats).filter(|n| *n > 0)?,
+            older.since,
+            older.next_since?,
         ))
     }
 
@@ -2125,7 +2131,9 @@ pub(crate) fn maybe_kick(view: &mut View, tx: &MessagesTx) {
         let mail = if all {
             crate::messages_model::gather_all().await.map_err(|e| e.0)
         } else {
-            crate::messages_model::gather_since(since).await
+            crate::messages_model::gather_since(since)
+                .await
+                .map_err(|e| e.0)
         }
         .map(std::sync::Arc::new);
         if let Ok(v) = &mail {

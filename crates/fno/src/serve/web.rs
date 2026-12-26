@@ -1462,12 +1462,12 @@ async fn hq_mine_look(
 /// user marked reviewed. Read-only: a retract or an overrule needs a real
 /// tty, so the page writes nothing.
 async fn hq_decisions(
-    Query(q): Query<HashMap<String, String>>,
+    Query(q): Query<super::web_paging::DecisionsQuery>,
     State(st): State<AppState>,
     Extension(grants): Extension<Grants>,
     headers: HeaderMap,
 ) -> Response {
-    if !token_ok(q.get("t").map(String::as_str), &st.token) {
+    if !token_ok(q.t.as_deref(), &st.token) {
         return unauthorized();
     }
     // Decision rows name nodes across the machine; no per-node cut exists.
@@ -1480,7 +1480,7 @@ async fn hq_decisions(
     let read = tokio::task::spawn_blocking(move || super::web_paging::decisions_page(&q)).await;
     match read {
         Ok(Ok(body)) => json_response(&body),
-        Ok(Err(e)) => plain_status(StatusCode::BAD_GATEWAY, &e),
+        Ok(Err(e)) => plain_status(StatusCode::BAD_GATEWAY, &e.0),
         Err(_) => plain_status(
             StatusCode::INTERNAL_SERVER_ERROR,
             "the decisions read failed",

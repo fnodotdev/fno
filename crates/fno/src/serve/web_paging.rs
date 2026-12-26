@@ -5,7 +5,6 @@
 
 use crate::decisions_overlay::DecisionRow;
 use serde_json::{json, Value};
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 /// Rows per page when the caller names no `limit`.
@@ -14,6 +13,26 @@ const PAGE: usize = 100;
 /// The store's change stamp: mtime and length of the database and its
 /// write-ahead log, which takes the writes between checkpoints.
 type Stamp = Vec<(u64, u64)>;
+
+/// The page's ask: the token, one page from `offset`, and the filters. An
+/// empty filter reads as unset.
+#[derive(Debug, Default, serde::Deserialize)]
+pub(crate) struct DecisionsQuery {
+    pub(crate) t: Option<String>,
+    #[serde(default)]
+    lane: String,
+    #[serde(default)]
+    state: String,
+    #[serde(default)]
+    author: String,
+    #[serde(default)]
+    audit: String,
+    offset: Option<usize>,
+    limit: Option<usize>,
+}
+
+/// Why the decisions read failed, in the words the page shows.
+pub(crate) struct PageError(pub(crate) String);
 
 static CACHE: Mutex<Option<(Stamp, Arc<Vec<DecisionRow>>)>> = Mutex::new(None);
 
@@ -36,14 +55,14 @@ fn stamp() -> Stamp {
 }
 
 /// Every decision, from the cache while the store is unchanged.
-fn rows() -> Result<Arc<Vec<DecisionRow>>, String> {
+fn rows() -> Result<Arc<Vec<DecisionRow>>, PageError> {
     let now = stamp();
     if let Some((held, rows)) = CACHE.lock().ok().and_then(|c| c.clone()) {
         if held == now {
             return Ok(rows);
         }
     }
-    let rows = Arc::new(crate::decisions_overlay::load()?);
+    let rows = Arc::new(crate::decisions_overlay::load().map_err(PageError)?);
     if let Ok(mut cache) = CACHE.lock() {
         *cache = Some((now, rows.clone()));
     }
@@ -62,17 +81,15 @@ fn author(r: &DecisionRow) -> &'static str {
 /// One page of decisions, newest first, after the `lane`, `state`,
 /// `author` and `audit` filters. `total` counts the filtered rows, `all`
 /// the log, so the page can say how many remain.
-pub(crate) fn decisions_page(q: &HashMap<String, String>) -> Result<Value, String> {
+pub(crate) fn decisions_page(q: &DecisionsQuery) -> Result<Value, PageError> {
     let rows = rows()?;
     let reviewed = crate::decisions_overlay::load_reviewed(&crate::decisions_table::store_path());
-    let pick = |k: &str| q.get(k).map(String::as_str).filter(|v| !v.is_empty());
-    let num = |k: &str, d: usize| pick(k).and_then(|v| v.parse().ok()).unwrap_or(d);
-    let audit = pick("audit") == Some("1");
+    let audit = q.audit == "1";
     let mut shown: Vec<&DecisionRow> = rows
         .iter()
-        .filter(|r| pick("lane").is_none_or(|l| r.lane == l))
-        .filter(|r| pick("state").is_none_or(|s| r.lifecycle == s))
-        .filter(|r| pick("author").is_none_or(|a| author(r) == a))
+        .filter(|r| q.lane.is_empty() || r.lane == q.lane)
+        .filter(|r| q.state.is_empty() || r.lifecycle == q.state)
+        .filter(|r| q.author.is_empty() || author(r) == q.author)
         .filter(|r| {
             !audit
                 || ((r.lane == "unattributed" || author(r) == "?")
@@ -81,11 +98,11 @@ pub(crate) fn decisions_page(q: &HashMap<String, String>) -> Result<Value, Strin
         .collect();
     shown.sort_by(|a, b| b.ts.cmp(&a.ts));
     let total = shown.len();
-    let offset = num("offset", 0);
+    let offset = q.offset.unwrap_or(0);
     let page: Vec<&DecisionRow> = shown
         .into_iter()
         .skip(offset)
-        .take(num("limit", PAGE))
+        .take(q.limit.unwrap_or(PAGE))
         .collect();
     Ok(json!({
         "decisions": page,
