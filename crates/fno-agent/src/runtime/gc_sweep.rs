@@ -833,9 +833,6 @@ pub struct PrGuardRead {
     pub pr_state: HashMap<String, (Option<String>, usize, usize)>,
 }
 
-/// The per-node PR facts both graph reads build: the recorded PR number and
-/// the (merge_status, additional total, additional open) triple, with row
-/// defaults applied. One builder, two readers, no second fork.
 /// One `additional_prs` entry as the open-PR keep reads it.
 #[derive(serde::Deserialize)]
 struct ExtraPrRef {
@@ -845,10 +842,11 @@ struct ExtraPrRef {
     url: Option<String>,
 }
 
-/// The node PR facts every sweep read shares: recorded `pr_number`, the
-/// `pr_state` triple, and each node's additional PRs no settle rule closes,
-/// as `(number, url)`. A url-less entry rides with an empty url, which no
-/// read answers, so it keeps.
+/// The per-node PR facts both graph reads build: the recorded PR number,
+/// the (merge_status, additional total, additional open) triple, and each
+/// node's additional PRs no settle rule closes, as `(number, url)`. A
+/// url-less entry rides with an empty url, which no read answers, so it
+/// keeps. One builder, two readers, no second fork.
 #[allow(clippy::type_complexity)]
 fn pr_facts(
     entries: &[Value],
@@ -2694,6 +2692,16 @@ pub(crate) fn run_with_release(
                 },
             },
         };
+        // A keep on an additional PR holds the row but rides no nudge ladder:
+        // the ladder reads `fno do pr status <n>` in the row's own repo, and
+        // an additional PR can live in another one.
+        let held_extra = open_pr.as_ref().is_some_and(|(node, pr)| {
+            graph.pr_number.get(node).copied().flatten() != Some(*pr)
+                && graph
+                    .open_extras
+                    .get(node)
+                    .is_some_and(|extras| extras.iter().any(|(n, _)| n == pr))
+        });
         // A live peer releases only the keep on the node it drives.
         let peer_releases_keep = peer_drives_pr
             && open_pr
@@ -2805,17 +2813,19 @@ pub(crate) fn run_with_release(
                         age_basis: hold_age_basis,
                         escalated: false,
                     });
-                    summary.open_pr_rows.push(OpenPrRow {
-                        id,
-                        session_id: e.harness_session_id.clone().unwrap_or_default(),
-                        harness: e.harness_name().to_string(),
-                        node,
-                        pr: Some(pr),
-                        cwd: e.cwd.clone(),
-                        transcript_age_s: hold_age_s,
-                        live,
-                        busy,
-                    });
+                    if !held_extra {
+                        summary.open_pr_rows.push(OpenPrRow {
+                            id,
+                            session_id: e.harness_session_id.clone().unwrap_or_default(),
+                            harness: e.harness_name().to_string(),
+                            node,
+                            pr: Some(pr),
+                            cwd: e.cwd.clone(),
+                            transcript_age_s: hold_age_s,
+                            live,
+                            busy,
+                        });
+                    }
                 }
                 // Brainstorm and NoClock render under their reason string.
                 other => {
