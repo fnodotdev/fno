@@ -565,11 +565,12 @@ fn control_plane_arms_report(status: &AgentStatus) -> Value {
 /// Whether the open-file limit is a real blocker. `healthy` (`RLIM_INFINITY`)
 /// never counts as low. On macOS, a low soft limit alone is enough - fno
 /// gives no self-raise there, and `launchd_soft` (when readable) is a second
-/// way the same ceiling shows up. Off macOS, fno raises the soft limit
-/// toward the hard limit for the worker processes it starts
-/// (`fno-agent::spawn::subprocess_ask::raise_child_nofile_cap`), so a low
-/// soft limit blocks nothing as long as the hard limit allows the raise;
-/// only a hard limit at or under the floor is unraisable and a real blocker.
+/// way the same ceiling shows up. Off macOS, `fno-agent`'s entry point
+/// raises the soft limit toward the hard limit once, for the whole process
+/// (`fno-agent::spawn::subprocess_ask::raise_nofile_cap_for_children`,
+/// called once from `fno-agent`'s `main`), so a low soft limit blocks
+/// nothing as long as the hard limit allows the raise; only a hard limit at
+/// or under the floor is unraisable and a real blocker.
 fn fd_low_verdict(
     soft: u64,
     hard: u64,

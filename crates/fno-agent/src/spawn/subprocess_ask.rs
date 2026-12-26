@@ -167,17 +167,16 @@ impl Drop for SigintForwarder {
 //
 // fno installs nothing on Linux that raises a login shell's open-file limit
 // (no profile, no systemd override - that stays the person's own setup). A
-// low distro default (1024 is common) then reaches every ask subprocess
-// forked from that shell, since a child inherits its parent's soft RLIMIT_
-// NOFILE. Raise THIS process's own limit, on the caller's side, right
-// before the child forks from it: the child then inherits the raised
-// limit through the ordinary fork rule, with no syscall needed in the
-// post-fork pre_exec window (only async-signal-safe calls are legal
-// there - see `spawn_command`'s FORK_LOCK doc in `crates/fno/src/mux/
-// pty.rs` for a real bug this avoided). macOS is untouched - the mux's
-// own `fno::mux::pty::raise_fd_limit` already raises its own process
-// there, and `fno doctor`'s launchd-flavored advice for everything else
-// stays as it is.
+// low distro default (1024 is common) then reaches every thread and every
+// ask subprocess of the `fno-agent` process, since a forked child inherits
+// its parent's soft RLIMIT_NOFILE. `crates/fno-agent/src/bin/client.rs`'s
+// `main` calls [`raise_nofile_cap_for_children`] once, before anything else
+// runs: the daemon and every one-shot command share that one entry point,
+// so one call covers every thread the process ever starts and every child
+// any of them ever forks - never only the ask call that happens to fire
+// first. macOS is untouched - the mux's own `fno::mux::pty::raise_fd_limit`
+// already raises its own process there, and `fno doctor`'s launchd-flavored
+// advice for everything else stays as it is.
 
 /// The soft `RLIMIT_NOFILE` cap this raises toward, bounded below the hard
 /// limit: a sane ceiling even when the hard limit itself is unlimited.
@@ -195,8 +194,13 @@ fn target_nofile_soft(soft: libc::rlim_t, hard: libc::rlim_t) -> Option<libc::rl
     (target > soft).then_some(target)
 }
 
+/// Raise this process's own open-file soft limit toward its hard limit,
+/// capped at [`NOFILE_CAP`]. Called once, at process start
+/// (`crates/fno-agent/src/bin/client.rs::main`), never per spawn: rlimits
+/// are process-wide, so every thread and every later-forked child already
+/// sees the raised value with no further call needed.
 #[cfg(target_os = "linux")]
-pub(crate) fn raise_nofile_cap_for_children() {
+pub fn raise_nofile_cap_for_children() {
     let mut limits = libc::rlimit {
         rlim_cur: 0,
         rlim_max: 0,
@@ -220,7 +224,7 @@ pub(crate) fn raise_nofile_cap_for_children() {
 }
 
 #[cfg(not(target_os = "linux"))]
-pub(crate) fn raise_nofile_cap_for_children() {}
+pub fn raise_nofile_cap_for_children() {}
 
 // ===========================================================================
 // Process-group kill + grace reap

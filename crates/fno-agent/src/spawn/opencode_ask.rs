@@ -416,9 +416,6 @@ pub(crate) fn run_one_shot(
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::piped());
     // Own process group so SIGTERM/SIGKILL/SIGINT reach the child's subshells.
-    // The child inherits this raise via fork, so it runs here on the
-    // parent side, never inside the pre_exec closure (async-signal-safety).
-    crate::subprocess_ask::raise_nofile_cap_for_children();
     unsafe {
         cmd.pre_exec(|| {
             libc::setpgid(0, 0);

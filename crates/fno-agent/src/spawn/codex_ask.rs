@@ -532,65 +532,6 @@ fn open_tee(log_path: &Path) -> Result<std::fs::File, CodexAskError> {
 // `subprocess_ask` module so codex and gemini share one implementation. See
 // `crate::subprocess_ask::{SigintForwarder, ask_interrupted}`.
 
-/// The literal token [`sandbox_flag`]/[`sandbox_flag_resume`] emit only for
-/// `yolo`, the one reliable way to tell a sandboxed invocation from a
-/// bypassed one this far from where `yolo` itself was decided.
-const YOLO_TOKEN: &str = "--dangerously-bypass-approvals-and-sandbox";
-
-fn is_yolo(argv: &[String]) -> bool {
-    argv.iter().any(|a| a == YOLO_TOKEN)
-}
-
-/// On Ubuntu 24.04 as it comes, Codex's own Linux sandbox cannot start
-/// (CHANGELOG.md, `0.0.24`, Known limits) - the worker starts but every
-/// command inside it fails, with nothing said about why. The common cause
-/// is Ubuntu's default block on an unprivileged process creating a user
-/// namespace, the precondition most Linux sandboxes (Codex's included)
-/// build on; `unshare --user` is the cheap, direct probe for exactly that.
-/// Checked once per process and cached: quiet when the probe succeeds, and
-/// silent rather than wrong when `unshare` itself cannot be read (that is
-/// inconclusive, not a diagnosis). Never blocks the start - a false
-/// positive here must not break a worker that would have run fine.
-#[cfg(target_os = "linux")]
-fn warn_if_linux_sandbox_unavailable(argv: &[String]) {
-    use std::sync::OnceLock;
-    static CHECKED: OnceLock<()> = OnceLock::new();
-    if is_yolo(argv) {
-        return;
-    }
-    // `get_or_init`'s closure runs for at most one caller; every other
-    // concurrent caller blocks, then returns without ever running its own
-    // closure - so `first` is true for exactly one caller, race-free. A
-    // plain get()-then-set() here would let two sandboxed spawns racing at
-    // startup both pass the check before either one sets it, and both
-    // print.
-    let mut first = false;
-    CHECKED.get_or_init(|| first = true);
-    if !first {
-        return;
-    }
-    use crate::bounded_cmd::OutputBounded;
-    let probe = std::process::Command::new("unshare")
-        .args(["--user", "--pid", "--fork", "true"])
-        .output_bounded(2);
-    let Ok(out) = probe else {
-        return; // unshare unreadable: inconclusive, not a diagnosis.
-    };
-    if out.status.success() {
-        return;
-    }
-    eprintln!(
-        "fno: this machine blocks the unprivileged user namespace Codex's Linux sandbox needs \
-         (Ubuntu 24.04's default) - the worker will start but every command inside it fails; \
-         run with no sandbox instead: `fno agent spawn -H codex --as headless --yolo \"<task>\"` \
-         (that worker trusts your whole account, so use it only for a task you would hand it \
-         unsupervised)"
-    );
-}
-
-#[cfg(not(target_os = "linux"))]
-fn warn_if_linux_sandbox_unavailable(_argv: &[String]) {}
-
 /// Shared subprocess driver for create and resume.
 ///
 /// - stdin=DEVNULL (LD11)
@@ -614,7 +555,6 @@ fn run_codex(
     let started = Instant::now();
     let _temp = crate::codex_profile::TempOf(argv);
     let folder = popen_cwd.unwrap_or_else(|| Path::new("."));
-    warn_if_linux_sandbox_unavailable(argv);
     if let Some(message) = crate::codex_profile::refusal(argv, folder) {
         return Err(CodexAskError::Invocation {
             exit_code: crate::sandbox_probe::EXIT_SANDBOX_UNREACHABLE,
@@ -652,9 +592,6 @@ fn run_codex(
 
     // Put the child in its own process group so SIGTERM/SIGKILL propagate
     // to codex's subshells (sandbox tooling). Python uses start_new_session=True.
-    // The child inherits this raise via fork, so it runs here on the parent
-    // side, never inside the pre_exec closure (async-signal-safety).
-    crate::subprocess_ask::raise_nofile_cap_for_children();
     unsafe {
         cmd.pre_exec(|| {
             // setpgid(0, 0): put this process in a new process group.
@@ -1947,26 +1884,4 @@ pub fn is_codex_thread_target(registry: &crate::state::Registry, name: &str) -> 
             entry.harness_kind() == Harness::Codex
                 && entry.host_mode_or_default() == crate::state::HOST_MODE_INTERACTIVE
         })
-}
-
-#[cfg(test)]
-mod linux_sandbox_warning_tests {
-    use super::is_yolo;
-
-    #[test]
-    fn yolo_argv_is_detected_by_its_bypass_token() {
-        let argv = vec!["codex".to_string(), super::YOLO_TOKEN.to_string()];
-        assert!(is_yolo(&argv));
-    }
-
-    #[test]
-    fn a_sandboxed_argv_with_no_bypass_token_is_not_yolo() {
-        let argv = vec![
-            "codex".to_string(),
-            "exec".to_string(),
-            "--sandbox".to_string(),
-            "workspace-write".to_string(),
-        ];
-        assert!(!is_yolo(&argv));
-    }
 }
