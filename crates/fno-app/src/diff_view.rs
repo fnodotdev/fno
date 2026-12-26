@@ -213,12 +213,32 @@ fn line_row(
         .iter()
         .filter(|c| c.path == path && c.line == no && c.deleted == deleted)
     {
+        // The comment is the user's prose, not code: a raised card in the
+        // prose family with an accent rule, as the user's chat turns are.
+        // In the default themes the accent is the ink, so color alone
+        // would not part it from the lines around it.
         row = row.child(
-            div().flex().flex_row().w_full().pl(px(50.0)).child(
-                ui::text(format!("· {}", c.text), Role::Meta, p)
-                    .text_color(rgb(p.accent))
-                    .min_w_0(),
-            ),
+            div()
+                .flex()
+                .flex_row()
+                .w_full()
+                .pl(px(50.0))
+                .pr_2()
+                .py(px(2.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .min_w_0()
+                        .px_2()
+                        .py_1()
+                        .rounded_r(px(4.0))
+                        .bg(rgb(p.raised))
+                        .border_l_2()
+                        .border_color(rgb(p.accent))
+                        .font_family(ui::PROSE)
+                        .child(ui::text(c.text.clone(), Role::Body, p).min_w_0()),
+                ),
         );
     }
     if v.open_line
