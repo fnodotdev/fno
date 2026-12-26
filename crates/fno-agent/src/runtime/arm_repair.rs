@@ -314,8 +314,16 @@ fn classify(row: &mut ArmStatus, facts: &RepairFacts) {
     // the row has no receipt, and turning it on is the user's call.
     if row.cause.as_deref() == Some("runner_off") {
         let (hint, _, _) = entry("runner_off", row.scheduler.as_deref());
-        // The same switch-names-the-key shape the unarmed row uses.
-        row.repair = Some(format!("fno config set {} true", "pr_watch.enabled"));
+        // `mark_runner_off` sets this cause only on a launchd-scheduled arm
+        // (the pr_watch family): off macOS there is no scheduler for the
+        // switch to start, so naming the switch as a "repair" sends the
+        // reader to a command that changes a config key and runs nothing.
+        row.repair = if cfg!(target_os = "macos") {
+            // The same switch-names-the-key shape the unarmed row uses.
+            Some(format!("fno config set {} true", "pr_watch.enabled"))
+        } else {
+            None
+        };
         row.heal = None;
         if row.line.is_empty() {
             row.line = format!("{} cause=runner_off ({hint})", render_row(row));
