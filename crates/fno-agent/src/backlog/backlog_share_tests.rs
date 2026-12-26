@@ -1226,8 +1226,8 @@ fn a_change_to_a_child_leaves_its_parents_row_alone() {
 }
 
 /// Each machine closes one of a parent's last two children and does not know
-/// of the other close. The next write on a machine that holds both, to any
-/// node, closes the parent there, and the sync carries it.
+/// of the other close. The sync leaves the parent open. The next write that
+/// runs the rollup over the whole graph, such as a note on any node, closes it.
 #[test]
 fn a_parent_closes_when_two_machines_close_its_last_children() {
     let (primary, a, b) = pair();
