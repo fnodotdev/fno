@@ -78,10 +78,6 @@ pub(crate) struct BusLineTail {
     #[serde(default, deserialize_with = "opt_string")]
     pub(crate) to: Option<String>,
     #[serde(default, deserialize_with = "opt_string")]
-    pub(crate) to_key: Option<String>,
-    #[serde(default, deserialize_with = "opt_string")]
-    pub(crate) from_key: Option<String>,
-    #[serde(default, deserialize_with = "opt_string")]
     pub(crate) ts: Option<String>,
     #[serde(default, deserialize_with = "opt_string")]
     pub(crate) body: Option<String>,
