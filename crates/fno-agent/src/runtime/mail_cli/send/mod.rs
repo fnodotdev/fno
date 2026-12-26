@@ -1270,7 +1270,18 @@ pub(crate) fn write_durable_thread(
     let live = crate::mail_paths::live_bus_log();
     let chats_dir = crate::chats::chats_dir();
     crate::announce::append_line_open(&live, &row, &chats_dir)
-        .map_err(|exc| format!("bus append failed: {exc}"))
+        .map_err(|exc| format!("bus append failed: {exc}"))?;
+    // A control body must reach the recipient at its next TOOL boundary, not
+    // only the next prompt boundary a worker holding one long turn may never
+    // reach. Stamp the PreToolUse drain's pending flag here, the Rust twin
+    // of the Python `mark_control_pending` call this choke point's
+    // predecessor made before the mail-send door moved to Rust.
+    if crate::mail_hold::body_is_control(body) {
+        if let Some(bus_dir) = live.parent() {
+            crate::mail_control_drain::mark_control_pending(bus_dir, recipient);
+        }
+    }
+    Ok(())
 }
 
 /// A reply's parent, read from the chats store: its thread (the parent's
@@ -1834,3 +1845,7 @@ mod system_arm_inbox_tests;
 #[cfg(test)]
 #[path = "node_lead_hint_tests.rs"]
 mod node_lead_hint_tests;
+
+#[cfg(test)]
+#[path = "control_pending_tests.rs"]
+mod control_pending_tests;

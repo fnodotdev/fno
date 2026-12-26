@@ -83,6 +83,34 @@ fn ambiguous_offline_sender_handle_refuses_without_queuing() {
     );
 }
 
+/// A bare `--from-self` handle this machine has never heard of (no '@', no
+/// ':', nothing local resolves it) must refuse, not float a durable row to
+/// an address nothing can ever drain.
+#[test]
+fn unresolvable_bare_handle_refuses_without_queuing() {
+    let _guard = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let _bus =
+        crate::claims::EnvVarGuard::set("FNO_BUS_DIR", dir.path().join("bus").to_str().unwrap());
+    let code = route_ladder(
+        &reach(None, vec![], vec![]),
+        "fno/scarlett",
+        false,
+        None,
+        "ack",
+        None,
+        "m-1",
+        None,
+    );
+    assert_ne!(code, 0, "an unresolvable bare handle refuses");
+    assert!(
+        !dir.path().join("bus").join("messages.jsonl").exists(),
+        "an unresolvable bare handle queues nothing"
+    );
+}
+
 /// An unreadable candidate store is skipped, never fatal: the next
 /// candidate holding the receipt resolves. A directory where the
 /// transcript file belongs makes the read fail deterministically.

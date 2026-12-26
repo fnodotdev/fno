@@ -63,6 +63,22 @@ fn flag_path(bus_dir: &Path, form: &str) -> PathBuf {
     bus_dir.join("control-pending").join(format!("{form}.flag"))
 }
 
+/// Stamp `recipient`'s pending-control flag so the PreToolUse hook's cheap
+/// gate (`tool_boundary_due`, `drain`'s own check) finds something to drain
+/// at the next tool call, same contract the Python `mark_control_pending`
+/// carried before the mail-send door moved to Rust. Best-effort: a write
+/// failure degrades to prompt-boundary delivery, never a loss, so it is
+/// swallowed.
+pub(crate) fn mark_control_pending(bus_dir: &Path, recipient: &str) {
+    for form in address_forms(recipient) {
+        let path = flag_path(bus_dir, &form);
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(&path, b"");
+    }
+}
+
 fn cursor_path(bus_dir: &Path, form: &str) -> PathBuf {
     bus_dir.join("cursors").join(format!("control:{form}.json"))
 }

@@ -720,3 +720,31 @@ fn mail_inject_grok_keeper_refuses_a_duplicate_session_store() {
     assert_eq!(outcome, Err("duplicate-session-store"));
     std::fs::remove_dir_all(&base).ok();
 }
+
+/// A `stop_hook_summary` row is the same end-of-turn proof a `turn_duration`
+/// row is (save_session.rs:126 already treats the two subtypes alike): the
+/// transcript format this session's Claude build writes since 2026-12-24
+/// carries only the former. `turn_moved_since` read only `turn_duration`, so
+/// a turn that ended this way never reads as moved, and `stop_hooks_hold`
+/// holds mail for the full `STOP_HOOK_HOLD_MAX_MS` behind an idle session.
+#[test]
+fn turn_moved_since_reads_stop_hook_summary_like_turn_duration() {
+    let dir = tempfile::tempdir().unwrap();
+    let transcript = dir.path().join("transcript.jsonl");
+    let since_ms = 1_000_000_000_000_i64;
+    let after = chrono::DateTime::from_timestamp_millis(since_ms + 2_000)
+        .unwrap()
+        .to_rfc3339();
+    std::fs::write(
+        &transcript,
+        format!(
+            "{{\"type\":\"system\",\"subtype\":\"stop_hook_summary\",\"timestamp\":\"{after}\"}}\n"
+        ),
+    )
+    .unwrap();
+    assert!(
+        turn_moved_since(&transcript, since_ms),
+        "a stop_hook_summary row after `since_ms` must count as the turn moving on, \
+         same as a turn_duration row"
+    );
+}

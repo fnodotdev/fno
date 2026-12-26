@@ -981,8 +981,10 @@ fn session_hold(
 }
 
 /// Whether the transcript tail shows the turn moved on after `since_ms`, a
-/// Done report's whole-second stamp. A `turn_duration` row means the Stop
-/// hooks finished. An assistant row means a blocking Stop hook resumed the
+/// Done report's whole-second stamp. A `turn_duration` or `stop_hook_summary`
+/// row means the Stop hooks finished -- `save_session.rs`'s round parser
+/// already treats the two subtypes alike, because a build can write either
+/// at turn end. An assistant row means a blocking Stop hook resumed the
 /// turn, and a working composer queues a typed turn. An assistant row must
 /// clear the stamp by a full second: the turn's last reply can land in the
 /// second the stamp truncates.
@@ -1003,13 +1005,19 @@ fn turn_moved_since(transcript: &Path, since_ms: i64) -> bool {
     }
     String::from_utf8_lossy(&tail)
         .lines()
-        .filter(|line| line.contains("\"turn_duration\"") || line.contains("\"assistant\""))
+        .filter(|line| {
+            line.contains("\"turn_duration\"")
+                || line.contains("\"stop_hook_summary\"")
+                || line.contains("\"assistant\"")
+        })
         .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
         .any(|row| {
             let floor = match row.get("type").and_then(serde_json::Value::as_str) {
                 Some("assistant") => since_ms + 1_000,
-                _ if row.get("subtype").and_then(serde_json::Value::as_str)
-                    == Some("turn_duration") =>
+                _ if matches!(
+                    row.get("subtype").and_then(serde_json::Value::as_str),
+                    Some("turn_duration") | Some("stop_hook_summary")
+                ) =>
                 {
                     since_ms
                 }

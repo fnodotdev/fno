@@ -699,6 +699,23 @@ fn route_ladder(
             "Invalid value: retired sender handle '{target}' cannot be resolved uniquely"
         ));
     }
+    // A bare handle (no '@', no ':') carries no host, and nothing on this
+    // machine resolves it either (every arm above already ruled that out),
+    // so flooring it addresses mail to a name no later drain can ever
+    // match: refuse and name the fuller address instead, read off the
+    // answered message's sender session when the store still has it.
+    if !target.contains('@') && !target.contains(':') {
+        let hint = crate::chats::message_from_session(to_msg)
+            .filter(|s| s != target)
+            .map(|session| {
+                format!(" The answered message's sender session was '{session}'; reply with its full session@host address.")
+            })
+            .unwrap_or_default();
+        return usage_error(&format!(
+            "Invalid value: sender handle '{target}' carries no host and is not known on this \
+             machine, so the reply cannot land. Nothing was sent.{hint}"
+        ));
+    }
     // AC1-FR: the original sender is no longer live -> durable floor
     // addressed to their canonical handle, still drainable.
     floor_to(target, body_text, from_project, to_msg, origin)
