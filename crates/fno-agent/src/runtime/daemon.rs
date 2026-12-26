@@ -1638,7 +1638,7 @@ use codex_thread_lane::{lane_name_collision_verdict, spawn_codex_thread_lane};
 use codex_thread_resume::{
     ensure_codex_thread_handle, handle_reopen_thread, schedule_codex_thread_recovery,
 };
-pub(crate) use report::{find_uuid_backfill_row, UuidBackfill};
+pub(crate) use report::{entry_holds_session, find_uuid_backfill_row, UuidBackfill};
 use report::{flush_buffered_inside_leg, handle_report};
 pub(crate) use thread_row_status::notify_transition;
 use thread_row_status::{
@@ -1844,19 +1844,6 @@ fn derive_short_id(name: &str, registry: &state::Registry) -> String {
         }
     }
     format!("{base}-{}", now_compact())
-}
-
-/// Whether `e` records `uuid` as its resume target (any provider id field).
-/// `pub` so `subscribe` can resolve a hook report's `session_id` back to a row
-/// name using the daemon's own matching, never a forked lookup.
-pub fn entry_holds_session(e: &RegistryEntry, uuid: &str) -> bool {
-    e.codex_session_id.as_deref() == Some(uuid)
-        || e.gemini_session_id.as_deref() == Some(uuid)
-        || e.session_id.as_deref() == Some(uuid)
-        // Interactive claude (E1) records its pinned session in claude_session_uuid;
-        // the locked one-host re-check matches it here so a second writer on one
-        // session id is refused even when the file claim is unavailable.
-        || e.claude_session_uuid.as_deref() == Some(uuid)
 }
 
 async fn handle_spawn(ctx: &Ctx, req: &Request) -> Response {

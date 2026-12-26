@@ -44,8 +44,10 @@ const WAIT_ROW_CAP: Duration = Duration::from_secs(10);
 const WAIT_ROW_POLL: Duration = Duration::from_millis(250);
 /// Same deadline as the inside-leg report's REPORT_TIMEOUT: a hook report to
 /// an ALREADY-RUNNING daemon answers in milliseconds; anything longer is a
-/// lost report, not a blocked session start.
-const SEND_TIMEOUT: Duration = Duration::from_secs(5);
+/// lost report, not a blocked session start. `pub(crate)`: the opencode
+/// launcher's own report (`opencode_serve.rs`) bounds its own daemon call
+/// the same way, so a wedged daemon degrades it to a spool, not a stall.
+pub(crate) const SEND_TIMEOUT: Duration = Duration::from_secs(5);
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 /// Spool cap: frames, oldest dropped. A session-start fire is a few hundred
 /// bytes, so this bounds the file well under a megabyte.
@@ -334,6 +336,12 @@ pub(crate) fn handle_session_report(
         return Response::ok(req.id, json!({"stored": false, "dropped": "no_row"}));
     }
 
+    // The reporter's own claim about its substrate - honored only together
+    // with a claimed launch record (`prepare_mint`), so a record-less report
+    // cannot claim one for itself. The `agent_spawned` birth event below
+    // reads the same value, so the two never name different words.
+    let report_substrate = str_field(p, "agent_substrate");
+
     // The mint prediction runs BEFORE the locked write: building the row does
     // transcript IO (title, model), which must not hold the registry lock.
     // The write closure re-decides absence under the lock.
@@ -347,7 +355,7 @@ pub(crate) fn handle_session_report(
         transcript_path.as_deref(),
         source.as_deref(),
         report_cwd.as_deref(),
-        str_field(p, "agent_substrate").as_deref(),
+        report_substrate.as_deref(),
     );
 
     // A claude session no row holds may fork one a row holds. The argv read
@@ -764,6 +772,17 @@ pub(crate) fn handle_session_report(
             }
         }
         entry.last_report_at = Some(now_stamp.clone());
+        // A claimed record's own launcher may correct a substrate minted
+        // before it could report. On 1.x, the opencode plugin's own report
+        // can win the race: it carries a claimed record (by launch name)
+        // but never an "agent_substrate" claim, so the mint falls to the
+        // harness default ("pane") and the Stored path above never touches
+        // substrate again. Only a report that itself carries a claimed
+        // record may correct it - a bare claim with no record already wins
+        // nothing at mint (`prepare_mint`), and must not win it here either.
+        if launch_record.is_some() && report_substrate.as_deref() == Some("thread") {
+            entry.substrate = Some("thread".to_string());
+        }
         // The worker's cwd heal (the retired Python `heal_own_cwd`): the
         // spawner mints the row with the spawn directory; the worker's own
         // report makes the registry's cwd answer "where does this worker
@@ -904,11 +923,19 @@ pub(crate) fn handle_session_report(
                         record.launcher_harness.clone(),
                         record.launcher_cwd.clone(),
                     ));
+                    // Same word `prepare_mint` gave the row: the reporter's
+                    // own claim, honored only together with this claimed
+                    // record, else the harness-keyed default.
+                    let substrate = if report_substrate.as_deref() == Some("thread") {
+                        "thread"
+                    } else {
+                        crate::launch_record::native_substrate_word(&harness)
+                    };
                     let extras = json!({
                         "spawn_id": crate::launch_record::file_key(record),
                         "harness_session_id": session_id.clone(),
                         "cwd": record.launch.cwd.clone(),
-                        "substrate": crate::launch_record::native_substrate_word(&harness),
+                        "substrate": substrate,
                         "pid": Value::Null,
                         "launch": "native",
                     });
@@ -1294,8 +1321,11 @@ fn spool_lock(path: &Path) -> Option<crate::chokepoint::Held> {
     .ok()
 }
 
-/// Best-effort: a spool failure loses the frame rather than blocking the hook.
-fn spool_request(home: &AgentsHome, req: &Request) {
+/// Best-effort: a spool failure loses the frame rather than blocking the
+/// hook. `pub(crate)`: the opencode launcher's own report (`opencode_serve.rs`)
+/// spools through this same file when the daemon does not answer, rather
+/// than inventing a second spool.
+pub(crate) fn spool_request(home: &AgentsHome, req: &Request) {
     let line = json!({"method": req.method, "params": req.params}).to_string();
     let path = home.agent_hooks_spool();
     let _guard = spool_lock(&path);

@@ -1100,6 +1100,11 @@ fn dispatch_opencode_serve_inner(
             }
         }
     };
+    // The launcher reports the session itself: it holds the id and the
+    // launch name right here. The plugin's own report (footnote.js) carries
+    // no identifying field on 2.x, so it binds nothing on its own. A failed
+    // report never fails the launch; the receipt names it instead.
+    let session_report = report_launch_session(home, &session_id, name, cwd);
     // 1.x: the driver sends the turn. 2.x: the launch sent it, and the
     // driver answers its asks until the session goes idle.
     if let Err(error) = spawn_turn_driver(
@@ -1139,12 +1144,130 @@ fn dispatch_opencode_serve_inner(
                 "lane-default"
             },
             "effort": effort,
-            // The row binds at the worker's session report; both contracts
-            // name the id fno minted over HTTP.
+            // The launcher's own report, never the plugin's: a failed
+            // report never fails this launch, so the outcome rides here
+            // instead of an error code.
             "binding": "session-report",
+            "session_report": session_report,
         })
         .to_string(),
     )
+}
+
+/// Report the launch to the daemon from the launcher itself, by id and
+/// launch name, on both contracts. opencode's own plugin also reports
+/// `session.created`, but on 2.x it has no `sessionInfo` seam (footnote.js
+/// `makeV2Io`), so its report carries neither `--agent-self` nor
+/// `--launch-name` and binds no row.
+///
+/// This builds and sends the report directly, rather than through
+/// `fno-agent report --kind session` (`run_session_report`): that transport
+/// is written for the CHILD's own SessionStart hook, so inside it reads the
+/// hook's OWN ambient facts - `CLAUDE_JOB_DIR`/`FNO_AGENT_SELF` name the
+/// caller, not the opencode child; `pane_claim::ambient()` reads the
+/// caller's own pane; stdin is read to its end. Called in-process from the
+/// launcher, every one of those describes the wrong session. This call
+/// carries only the launcher's own facts about the child: harness, session
+/// id, name and cwd. No stdin, no environment, no pane.
+///
+/// Fire-and-forget: a failed report never fails a launch that already
+/// started a real turn. The outcome is the actual delivery, not a blanket
+/// "ok": `stored` (the daemon wrote or already held the row), `spooled` (no
+/// daemon answered; the same capped spool the hook uses keeps the frame),
+/// or `refused: <reason>` (the daemon answered but declined to store).
+fn report_launch_session(home: &AgentsHome, session_id: &str, name: &str, cwd: &Path) -> String {
+    let child = crate::launch_record::Child {
+        harness: "opencode".to_string(),
+        session_id: session_id.to_string(),
+        cwd: cwd.to_string_lossy().into_owned(),
+        name: Some(name.to_string()),
+        started_at_ms: crate::claims::now_ms(),
+        // The CHILD's own claude-bg job head - an opencode worker never has
+        // one, and the launcher's (if any) is not this child's identity.
+        job_short: None,
+    };
+    let record = crate::launch_record::claim_and_stamp(
+        home.root(),
+        &crate::backlog::settings::graph_path(),
+        &child,
+    );
+    // The thread lane's own session: HTTP against a shared `opencode serve`,
+    // never a pane. `native_substrate_word` cannot tell this from a
+    // pane-hosted opencode TUI by harness name alone, so the launcher must
+    // say so explicitly. `prepare_mint` honors this word only together with
+    // the claimed record below, so a record-less report cannot claim it.
+    let mut params = serde_json::json!({
+        "harness": "opencode",
+        "session_id": session_id,
+        "agent_substrate": "thread",
+    });
+    if let (Some(record), Some(obj)) = (&record, params.as_object_mut()) {
+        obj.insert(
+            "launch_record".to_string(),
+            serde_json::to_value(record).unwrap_or(serde_json::Value::Null),
+        );
+        obj.insert(
+            "launch_child_name".to_string(),
+            serde_json::Value::String(name.to_string()),
+        );
+    }
+    let req = crate::protocol::Request::new(
+        1,
+        format!(
+            "agent.{}",
+            crate::eval::session_report::SESSION_REPORT_COMMAND
+        ),
+        params,
+    );
+    let home_owned = home.clone();
+    let req_owned = req.clone();
+    // Bounded the same way the hook's own report is: a daemon that is UP but
+    // wedged or saturated answers `call_if_running` only after its own
+    // 120s response deadline. A fire-and-forget launch report must not turn
+    // that into a two-minute stall on every spawn; past `SEND_TIMEOUT` it
+    // degrades to a spool, same as a daemon that never answered at all.
+    let sent = crate::runtime::sync_future::run(async move {
+        tokio::time::timeout(
+            crate::eval::session_report::SEND_TIMEOUT,
+            crate::client::call_if_running(&home_owned, &req_owned),
+        )
+        .await
+    });
+    // The daemon's own result shape: `stored` true, or `dropped` naming the
+    // refusal reason. A typed read once, rather than probing loose fields.
+    #[derive(serde::Deserialize)]
+    struct ReportOutcome {
+        stored: bool,
+        #[serde(default)]
+        dropped: Option<String>,
+    }
+    match sent {
+        Some(Ok(Ok(resp))) => match resp.payload {
+            crate::protocol::ResponsePayload::Ok(result) => {
+                match serde_json::from_value::<ReportOutcome>(result) {
+                    Ok(outcome) if outcome.stored => "stored".to_string(),
+                    Ok(outcome) => {
+                        format!(
+                            "refused: {}",
+                            outcome.dropped.as_deref().unwrap_or("unknown")
+                        )
+                    }
+                    Err(_) => "refused: unreadable result".to_string(),
+                }
+            }
+            crate::protocol::ResponsePayload::Err(e) => format!("refused: {}", e.message),
+        },
+        Some(Ok(Err(
+            crate::client::ClientError::DaemonNotRunning
+            | crate::client::ClientError::DaemonUnresponsive { .. },
+        )))
+        | Some(Err(_)) => {
+            crate::eval::session_report::spool_request(home, &req);
+            "spooled".to_string()
+        }
+        Some(Ok(Err(e))) => format!("refused: {e}"),
+        None => "refused: runtime unavailable".to_string(),
+    }
 }
 
 /// The 2.x launch: mint the session over HTTP (title = worker name, bound to

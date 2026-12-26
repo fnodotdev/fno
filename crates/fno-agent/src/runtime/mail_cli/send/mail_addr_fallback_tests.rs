@@ -53,4 +53,24 @@ fn mail_addr_option_prompt_never_falls_back() {
     assert!(crate::mail_cli::send::verify::live_drain_holds(Some(
         "mux-send-failed-2"
     )));
+    // The lead's live test found a real bug on this same lane: the
+    // ClaudeSwitchboard lane serves both claude and opencode, but its
+    // inject argv named claude outright, so an opencode send queued under
+    // the control-socket word instead of reaching opencode's own serve.
+    let argv = switchboard_argv(Some("opencode"), "ses-1", false);
+    assert_eq!(
+        argv.iter()
+            .position(|a| a == "--harness")
+            .and_then(|i| argv.get(i + 1)),
+        Some(&"opencode".to_string()),
+        "{argv:?}"
+    );
+    let bare = switchboard_argv(None, "ses-1", false);
+    assert_eq!(
+        bare.iter()
+            .position(|a| a == "--harness")
+            .and_then(|i| bare.get(i + 1)),
+        Some(&"claude".to_string()),
+        "a bare token with no resolved row still falls back to claude: {bare:?}"
+    );
 }

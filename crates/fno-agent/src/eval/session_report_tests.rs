@@ -535,6 +535,173 @@ fn a_launch_record_child_adopts_with_parent_node_and_birth() {
     }
 }
 
+// The opencode thread lane's launcher reports itself now, by id and
+// launch name, instead of trusting the plugin's own (nameless on 2.x)
+// report. One row, with name, id and node, mints from the launcher's own
+// report alone. Three scenarios for the `agent_substrate: "thread"` claim,
+// in one test (one G3-scoped declaration, cap 1): it wins at mint only
+// together with a claimed record; a bare claim with no record wins nothing;
+// and a second report carrying the same claimed record corrects a row a
+// prior claim-less report (the 1.x plugin's own) stranded at "pane".
+#[test]
+fn opencode_thread_substrate_only_wins_backed_by_a_claimed_record() {
+    let (_dir, home) = temp_home("opencode-launcher-report");
+    let record = crate::launch_record::Record {
+        launch: crate::launch_record::Launch {
+            harness: "opencode".into(),
+            resume: None,
+            name: Some("wk-serve".into()),
+            node: Some("x-aaaa".into()),
+            slot: None,
+            provider: Some("zai".into()),
+            model: None,
+            cwd: "/repo".into(),
+        },
+        node_basis: None,
+        launcher_session: "lead-7".into(),
+        launcher_harness: Some("claude".into()),
+        launcher_cwd: Some("/repo".into()),
+        launched_at_ms: 1_000,
+        command: String::new(),
+        launch_short_id: None,
+        child_session: Some("ses_opencodetest1".into()),
+        claimed_at_ms: Some(2_000),
+        no_merge: false,
+    };
+    let params = json!({
+        "harness": "opencode",
+        "session_id": "ses_opencodetest1",
+        "agent_substrate": "thread",
+        "launch_record": serde_json::to_value(&record).unwrap(),
+    });
+    let resp = handle_session_report(&home, &emitter(&home), &req(params));
+    let body = response_json(&resp);
+    assert_eq!(body["result"]["stored"], true, "{body}");
+    let rows = read_rows(&home);
+    assert_eq!(rows.len(), 1, "one row, not one per report: {rows:?}");
+    let row = rows.first().unwrap();
+    assert_eq!(row.name, "wk-serve");
+    assert_eq!(row.harness_session_id.as_deref(), Some("ses_opencodetest1"));
+    assert_eq!(row.node.as_deref(), Some("x-aaaa"));
+    // The launcher's own claim, honored because a claimed record backs it:
+    // steering, ask and rm all gate on this exact word.
+    assert_eq!(row.substrate.as_deref(), Some("thread"));
+    // A quiet spawn watch: the row the launcher's report minted is the same
+    // one a peer lookup by name and by session id both find, so neither
+    // reads "peer not found" after this report.
+    assert!(state::load_registry(&home.registry_json())
+        .unwrap()
+        .find("wk-serve")
+        .is_some());
+    assert!(state::load_registry(&home.registry_json())
+        .unwrap()
+        .entries
+        .iter()
+        .any(|e| e.harness_session_id.as_deref() == Some("ses_opencodetest1")));
+
+    // A bare `agent_substrate: thread` claim with no claimed launch record
+    // (a hand-typed report could carry any value here) must never win the
+    // opencode default of a pane-hosted TUI by itself.
+    crate::join_marker::write_marker(home.root(), "opencode", "ses_bareclaim1", "spawn").unwrap();
+    let bare_params = json!({
+        "harness": "opencode",
+        "session_id": "ses_bareclaim1",
+        "agent_substrate": "thread",
+    });
+    let bare_resp = handle_session_report(&home, &emitter(&home), &req(bare_params));
+    let bare_body = response_json(&bare_resp);
+    assert_eq!(
+        bare_body.pointer("/result/stored").and_then(Value::as_bool),
+        Some(true),
+        "{bare_body}"
+    );
+    let bare_rows: Vec<_> = read_rows(&home)
+        .into_iter()
+        .filter(|r| r.harness_session_id.as_deref() == Some("ses_bareclaim1"))
+        .collect();
+    assert_eq!(bare_rows.len(), 1, "{bare_rows:?}");
+    assert_ne!(
+        bare_rows.first().unwrap().substrate.as_deref(),
+        Some("thread"),
+        "no claimed record backs this claim: {bare_rows:?}"
+    );
+
+    // On the 1.x contract, the opencode plugin's own bare report can mint
+    // the row first - it carries a claimed launch record by launch name,
+    // but never an agent_substrate claim - stranding the row at the
+    // harness default ("pane"). The launcher's own report lands second,
+    // same session, and must correct the word because it carries the SAME
+    // claimed record.
+    let race_record = crate::launch_record::Record {
+        launch: crate::launch_record::Launch {
+            harness: "opencode".into(),
+            resume: None,
+            name: Some("wk-race".into()),
+            node: Some("x-aaaa".into()),
+            slot: None,
+            provider: Some("zai".into()),
+            model: None,
+            cwd: "/repo".into(),
+        },
+        node_basis: None,
+        launcher_session: "lead-7".into(),
+        launcher_harness: Some("claude".into()),
+        launcher_cwd: Some("/repo".into()),
+        launched_at_ms: 1_000,
+        command: String::new(),
+        launch_short_id: None,
+        child_session: Some("ses_racetest1".into()),
+        claimed_at_ms: Some(2_000),
+        no_merge: false,
+    };
+    let race_record_json = serde_json::to_value(&race_record).unwrap();
+    let race_first = json!({
+        "harness": "opencode",
+        "session_id": "ses_racetest1",
+        "launch_record": race_record_json,
+    });
+    let race_resp1 = handle_session_report(&home, &emitter(&home), &req(race_first));
+    assert_eq!(
+        response_json(&race_resp1)
+            .pointer("/result/stored")
+            .and_then(Value::as_bool),
+        Some(true)
+    );
+    let stranded: Vec<_> = read_rows(&home)
+        .into_iter()
+        .filter(|r| r.harness_session_id.as_deref() == Some("ses_racetest1"))
+        .collect();
+    assert_eq!(stranded.len(), 1, "{stranded:?}");
+    assert_eq!(
+        stranded.first().unwrap().substrate.as_deref(),
+        Some("pane"),
+        "harness default, stranded by a report with no substrate claim"
+    );
+    let race_second = json!({
+        "harness": "opencode",
+        "session_id": "ses_racetest1",
+        "agent_substrate": "thread",
+        "launch_record": race_record_json,
+    });
+    let race_resp2 = handle_session_report(&home, &emitter(&home), &req(race_second));
+    assert_eq!(
+        response_json(&race_resp2)
+            .pointer("/result/stored")
+            .and_then(Value::as_bool),
+        Some(true)
+    );
+    let fixed: Vec<_> = read_rows(&home)
+        .into_iter()
+        .filter(|r| r.harness_session_id.as_deref() == Some("ses_racetest1"))
+        .collect();
+    assert_eq!(fixed.len(), 1, "no second row minted: {fixed:?}");
+    assert_eq!(
+        fixed.first().unwrap().substrate.as_deref(),
+        Some("thread"),
+        "corrected by the second report's claimed record"
+    );
+}
+
 #[test]
 fn a_resume_report_under_a_kept_job_moves_the_row() {
     let (_dir, home) = temp_home("kept-job");
