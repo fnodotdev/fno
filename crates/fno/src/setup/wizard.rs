@@ -90,6 +90,7 @@ pub enum When {
     ModelsPending,
     NeedsKey,
     JoinGiven,
+    Macos,
 }
 
 impl When {
@@ -109,6 +110,7 @@ impl When {
                         .any(|h| env_for(&state.detect, h).is_none())
             }
             When::JoinGiven => state.join,
+            When::Macos => crate::setup_services::macos(),
         }
     }
 }
@@ -182,7 +184,7 @@ pub const SCREENS: [Screen; 20] = [
     },
     Screen {
         id: "services",
-        when: When::Always,
+        when: When::Macos,
         stops: [false, true, true],
     },
     Screen {
@@ -559,6 +561,18 @@ pub fn step(state: &mut State, pr: &mut dyn Prompter, pb: &mut dyn Probes) -> Ne
         }
         Outcome::Back => {
             state.trail.pop();
+            // A shown screen can still be silent under the running preset
+            // (stops=false): landing there would bounce the person right
+            // back past it. Pop past every silent screen so Back always
+            // lands on one that actually asks.
+            while let Some(last) = state.trail.last() {
+                match SCREENS.iter().find(|s| s.id == *last) {
+                    Some(s) if asks(s, state) => break,
+                    _ => {
+                        state.trail.pop();
+                    }
+                }
+            }
             if let Some(last) = state.trail.last() {
                 if let Some(pos) = SCREENS.iter().position(|s| s.id == *last) {
                     state.index = pos;
@@ -1381,20 +1395,7 @@ fn service_defaults(state: &State) -> Vec<usize> {
     }
 }
 
-/// Whether the services screen has anything to offer: every pick is a
-/// launchd install, so off macOS none of them can run and there is
-/// nothing to ask. A pure function of the platform read (never calling
-/// `setup_services::macos()` itself), so a test drives both branches with
-/// no OS of its own to run on.
-fn services_screen_applicable(is_macos: bool) -> bool {
-    is_macos
-}
-
 fn screen_services(state: &mut State, pr: &mut dyn Prompter, stops: bool) -> Outcome {
-    if !services_screen_applicable(crate::setup_services::macos()) {
-        state.answers.insert("services", Answer::Picked(Vec::new()));
-        return Outcome::Forward;
-    }
     let defaults = service_defaults(state);
     let idxs = if !stops {
         defaults
