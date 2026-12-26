@@ -194,7 +194,7 @@ fn fold_reads_published_token_use_and_absence_reads_none() {
 }
 
 #[test]
-fn fold_reads_the_beat_route_and_absence_reads_none() {
+fn the_beat_route_folds_and_paints_the_seat_glyph_in_its_lane() {
     let mut map = fleet_json();
     map.pointer_mut("/machines/1/sessions/0")
         .and_then(Value::as_object_mut)
@@ -207,6 +207,34 @@ fn fold_reads_the_beat_route_and_absence_reads_none() {
     assert_eq!(
         unrouted.route, None,
         "a beat without route reads None, never a wrong lane"
+    );
+    let rows: Vec<super::super::org_tabs::Row> =
+        super::super::org_tabs::scope(&fleet, &super::super::org_board::Item::Root);
+    let tab = super::super::org_tabs::table(&rows, "", 120, 7);
+    let glyph_role = |name: &str| {
+        let l = tab
+            .iter()
+            .map(|l| &l.line)
+            .find(|l| l.text.contains(&format!("\u{25cf} {name}")))
+            .unwrap_or_else(|| panic!("{name} has a table row"));
+        let at = l.text.chars().position(|c| c == '\u{25cf}').unwrap();
+        *l.roles.get(at).expect("the glyph has a role")
+    };
+    let lane = crate::sideline_color::resolve_lane_color(
+        routed.harness.as_deref(),
+        routed.model.as_deref(),
+        Some("zai"),
+        None,
+    )
+    .expect("the built-in table colors the zai lane");
+    assert_eq!(
+        glyph_role("mb-00"),
+        crate::text_style::TextStyle::Lane(lane)
+    );
+    assert_eq!(
+        glyph_role("mb-01"),
+        super::super::org_tabs::status_role("writing"),
+        "a seat with no route keeps its status color"
     );
 }
 
