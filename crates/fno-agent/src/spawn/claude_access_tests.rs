@@ -76,11 +76,11 @@ fn a_record_stands_for_the_start_of_a_session() {
     assert_eq!(silent.last, None);
 
     stage.transcript("p", &[ran_on(BYPASS)]);
-    let raised = stage.start(None, None).settle().unwrap_err();
+    let raised = stage.start(None, None).settle().unwrap_err().to_string();
     assert!(raised.contains(UNKNOWN), "{raised}");
 
     stage.write("state/trust/trust.db", "not a store");
-    let unread = stage.start(None, None).settle().unwrap_err();
+    let unread = stage.start(None, None).settle().unwrap_err().to_string();
     assert!(
         !unread.contains(UNKNOWN),
         "a short lock asks nobody: {unread}"
@@ -117,7 +117,7 @@ fn a_start_takes_its_settings_file_from_the_saved_launch() {
         settings(Some(&elsewhere), Some(&elsewhere)),
         some(&elsewhere)
     );
-    let refused = settings(None, Some(&elsewhere)).unwrap_err();
+    let refused = settings(None, Some(&elsewhere)).unwrap_err().to_string();
     assert!(refused.contains(&elsewhere), "{refused}");
 }
 
