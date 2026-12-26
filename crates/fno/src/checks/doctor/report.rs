@@ -835,10 +835,16 @@ impl Blockers {
                     fd.get("launchd_soft").map(|v| v.to_string()).unwrap_or_else(|| "null".into())
                 ));
             } else {
+                #[derive(serde::Deserialize, Default)]
+                struct FdHardFloor {
+                    hard: Option<Value>,
+                    threshold: Option<Value>,
+                }
+                let fdb: FdHardFloor = serde_json::from_value(fd.clone()).unwrap_or_default();
                 blockers.push(format!(
                     "open-file hard limit is {}, at or under the {} floor; fno cannot raise the workers it starts past it.",
-                    fd.get("hard").map(|v| v.to_string()).unwrap_or_else(|| "null".into()),
-                    fd.get("threshold").map(|v| v.to_string()).unwrap_or_else(|| "1024".into()),
+                    fdb.hard.map(|v| v.to_string()).unwrap_or_else(|| "null".into()),
+                    fdb.threshold.map(|v| v.to_string()).unwrap_or_else(|| "1024".into()),
                 ));
             }
         }
