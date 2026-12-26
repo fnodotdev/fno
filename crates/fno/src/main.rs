@@ -1869,7 +1869,25 @@ fn decide_role(args: &[OsString], is_tty: bool) -> Role {
     }
 }
 
+/// Whether this image was started through a link named `fno-agent`. Older
+/// installs still link the `fno-agents` spelling.
+fn started_as_agent() -> bool {
+    let name = env::args_os().next().map(PathBuf::from);
+    name.as_deref()
+        .and_then(Path::file_name)
+        .is_some_and(|name| name == "fno-agent" || name == "fno-agents")
+}
+
 fn main() {
+    // Before every door: `fno-agent` has its own grammar, flags and counts.
+    if started_as_agent() {
+        // Before the agent runs: the first command an older updater starts from
+        // the files it placed, and the only one that costs these probes.
+        if env::args_os().skip(1).take(2).eq(["pr-watch", "refresh"]) {
+            fno::install::agent_link::join_own_build();
+        }
+        return fno_agent::client_main::main();
+    }
     fno_proto::git::know_projects(fno_agent::agents_config::projects);
     fno::chokepoint_events::install();
     let args = apply_isolation_flags(env::args_os().skip(1).collect());

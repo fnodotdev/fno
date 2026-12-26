@@ -128,6 +128,9 @@ run_capture "$LINKS/fno-agent" --version
 if [ "$RC" -eq 0 ]; then pass "fno-agent" "fno-agent --version answers"
 else miss "fno-agent" "rc=$RC out: $(printf '%s' "$OUT" | tail -1)"; fi
 
+if [ "$(readlink "$BIN/fno-agent")" = fno ]; then pass "one-program" "fno-agent is a link to fno"
+else miss "one-program" "fno-agent is a second program: $(ls -l "$BIN" | tr '\n' ' ')"; fi
+
 # --- check 4: no uv and no Python CLI ---
 if ! compgen -G "$LINKS/*py*" >/dev/null && ! printf '%s' "$INSTALL_OUT" | grep -qi 'uv tool'; then
   pass "no-python" "no Python link and no uv step"

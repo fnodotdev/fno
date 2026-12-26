@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Post-install hook for the fno Claude Code plugin.
 #
-# Lands a complete `fno` (the front door plus the three fno-agent binaries)
+# Lands a complete `fno` (the front door, and the link fno-agent to it)
 # on PATH, routed by the plugin channel this tree came from (the version in
 # plugin.json, which release.yml keeps distinct per channel):
 #

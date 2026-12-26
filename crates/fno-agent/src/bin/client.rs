@@ -1,4 +1,5 @@
-//! `fno-agent` client entrypoint. Parses a command + flags into a JSON-RPC
+//! `fno-agent` client entrypoint, a library module that `bin/fno-agent.rs` and
+//! an `fno` started under that name both run. Parses a command + flags into a JSON-RPC
 //! request, lazy-starts the daemon, forwards the request, prints the result,
 //! and maps the daemon's error code to a process exit code. Power users can
 //! call it directly.
@@ -134,7 +135,8 @@ const ALL_CLIENT_ACTIONS: &[&str] = &[
     "wait",
 ];
 
-fn main() {
+/// Runs one `fno-agent` command and leaves the process with its code.
+pub fn main() {
     // git replace refs show other content than a commit holds. Every git this
     // process starts ignores them.
     std::env::set_var("GIT_NO_REPLACE_OBJECTS", "1");

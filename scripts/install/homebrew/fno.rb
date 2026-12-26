@@ -10,7 +10,7 @@
 # the release binary tarball (`fno-agent-macos-<arch>.tar.gz`, the same
 # artifact `fno update` verifies), so `brew upgrade` lands the binary install
 # directly and brew users ride the same channel the CLI updates from. No
-# Python dependency: the tarball carries the four Rust binaries and nothing
+# Python dependency: the tarball carries one program and its link, and nothing
 # else, and the Python CLI (still shipped by the bridge wheel) self-provisions
 # on first use of a Python-side command. brew owns the keg + symlinks, so
 # `brew uninstall`/`brew upgrade` are clean (Locked Decisions 2 + 3).
