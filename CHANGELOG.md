@@ -119,7 +119,7 @@ Two features are still in progress, and both are off. Turn one on in the mux: op
 
 ### Known limits
 
-- On Linux, a sandboxed Codex worker cannot run any command. This started in 0.0.22, and the next release fixes it. Until then, `fno agent spawn -H codex --as headless --yolo "<task>"` works. That worker has no sandbox, so use it only for a task that you trust with your whole account.
+- On Linux, a sandboxed Codex worker cannot run any command. This started in 0.0.22, and the next release fixes it. Ubuntu 24.04 is an exception: with its default settings, Codex's own sandbox cannot start there, and the next release does not change that. Until then, also on Ubuntu 24.04, `fno agent spawn -H codex --as headless --yolo "<task>"` works. That worker has no sandbox, so use it only for a task that you trust with your whole account.
 
 ## [0.0.23] - 2026-12-25
 
