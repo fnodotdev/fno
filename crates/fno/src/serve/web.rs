@@ -646,6 +646,7 @@ async fn run(args: WebArgs, socket: PathBuf, startup: PathBuf) -> i32 {
     // Writes ride the bound address, not the `--bind` text: `localhost` and
     // `::1` count, `0.0.0.0`, `::` and a tailscale address do not.
     let writable = listener.local_addr().is_ok_and(|a| a.ip().is_loopback());
+    let terminal = std::io::IsTerminal::is_terminal(&std::io::stdout());
     println!(
         "fno mux web ({}): {}{}",
         if writable {
@@ -654,8 +655,15 @@ async fn run(args: WebArgs, socket: PathBuf, startup: PathBuf) -> i32 {
             "read-only"
         },
         if writable { "this Mac only: " } else { "" },
-        crate::web_core::bridge_url(&format!("http://{host}:{}", args.port), "/", "", &token)
+        crate::web_core::printed_bridge_url(
+            &format!("http://{host}:{}", args.port),
+            &token,
+            terminal
+        )
     );
+    if !terminal {
+        println!("  access code not printed (stdout is not a terminal): run `fno mux view <selector> --url` for the full link.");
+    }
     if wide {
         println!(
             "  bound to all interfaces - reach it over tailscale/LAN; the URL token is the only guard."
@@ -672,7 +680,7 @@ async fn run(args: WebArgs, socket: PathBuf, startup: PathBuf) -> i32 {
                 crate::remote::phone_link::board_lines(
                     &mut crate::remote::tailnet::CliTailnet,
                     port,
-                    |b| crate::web_core::bridge_url(b, "/", "", &tok),
+                    |b| crate::web_core::printed_bridge_url(b, &tok, terminal),
                 )
             })
             .await

@@ -134,6 +134,14 @@ mod tests {
         assert!(
             board_lines(&mut t, 9000, at)[0].contains("tailscale serve --bg http://127.0.0.1:9000")
         );
+        assert_eq!(
+            crate::web_core::printed_bridge_url("https://h", "SECRET", true),
+            "https://h/#t=SECRET"
+        );
+        assert_eq!(
+            crate::web_core::printed_bridge_url("https://h", "SECRET", false),
+            "https://h/"
+        );
         t.status = None;
         assert!(board_lines(&mut t, 9000, at).is_empty());
         assert_eq!(t.installs, 0);
