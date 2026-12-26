@@ -647,18 +647,40 @@ async fn run(args: WebArgs, socket: PathBuf, startup: PathBuf) -> i32 {
     // `::1` count, `0.0.0.0`, `::` and a tailscale address do not.
     let writable = listener.local_addr().is_ok_and(|a| a.ip().is_loopback());
     println!(
-        "fno mux web ({}): {}",
+        "fno mux web ({}): {}{}",
         if writable {
             "backlog writes on, loopback only"
         } else {
             "read-only"
         },
+        if writable { "this Mac only: " } else { "" },
         crate::web_core::bridge_url(&format!("http://{host}:{}", args.port), "/", "", &token)
     );
     if wide {
         println!(
             "  bound to all interfaces - reach it over tailscale/LAN; the URL token is the only guard."
         );
+    }
+    // tailscale serve proxies to 127.0.0.1, so a bind elsewhere has no tailnet line.
+    if listener
+        .local_addr()
+        .is_ok_and(|a| a.ip().is_loopback() || a.ip().is_unspecified())
+    {
+        let (tok, port) = (token.clone(), args.port);
+        tokio::spawn(async move {
+            let lines = tokio::task::spawn_blocking(move || {
+                crate::remote::phone_link::board_lines(
+                    &mut crate::remote::tailnet::CliTailnet,
+                    port,
+                    |b| crate::web_core::bridge_url(b, "/", "", &tok),
+                )
+            })
+            .await
+            .unwrap_or_default();
+            for line in lines {
+                println!("{line}");
+            }
+        });
     }
     // Record the live bridge so `mux view <selector> --url` can
     // recover the URL after this one print. A write failure only costs the

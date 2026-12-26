@@ -14,6 +14,43 @@ pub(crate) fn status() {
         Err(reason) => println!("  phone:   {reason}"),
     }
 }
+/// The start-print lines for other devices. Read-only: the route command is
+/// printed for the user to run, never installed here. `url_at` adds the
+/// token, so this never sees it.
+pub(crate) fn board_lines(
+    tailnet: &mut impl Tailnet,
+    port: u16,
+    url_at: impl Fn(&str) -> String,
+) -> Vec<String> {
+    let Some(name) = tailnet.status().ok().and_then(|s| s.dns_name) else {
+        return Vec::new();
+    };
+    let Ok(routes) = tailnet.routes() else {
+        return Vec::new();
+    };
+    if let Some(route) = routes.iter().find(|r| r.port == port) {
+        let prefix = if route.path == "/" { "" } else { &route.path };
+        return vec![format!(
+            "  other devices (tailnet, read-only): {}",
+            url_at(&format!("https://{name}{prefix}"))
+        )];
+    }
+    // A held "/" is the user's other route: offer a path beside it.
+    let path = if routes.iter().any(|r| r.path == "/") {
+        "/fno"
+    } else {
+        "/"
+    };
+    let cmd = Route {
+        path: path.into(),
+        port,
+    }
+    .command();
+    vec![format!(
+        "  other devices: Tailscale is up, but no tailscale serve route reaches port {port}. To add one, run: {cmd}"
+    )]
+}
+
 #[derive(Debug, thiserror::Error)]
 enum LinkError {
     #[error("{0}")]
@@ -75,6 +112,29 @@ fn link(tailnet: &mut impl Tailnet, file: &TrustedFile) -> Result<String, LinkEr
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn board_lines_print_the_tailnet_address_or_the_command_and_never_install() {
+        let at = |b: &str| format!("{b}/#t=T");
+        let mut t = FakeTailnet::up("demo.tail.ts.net");
+        t.routes.push(Route {
+            path: "/".into(),
+            port: 8722,
+        });
+        assert_eq!(
+            board_lines(&mut t, 8722, at),
+            ["  other devices (tailnet, read-only): https://demo.tail.ts.net/#t=T"]
+        );
+        let held = board_lines(&mut t, 9000, at).join("\n");
+        assert!(held.contains("--set-path=/fno") && held.contains("127.0.0.1:9000"));
+        t.routes.clear();
+        assert!(
+            board_lines(&mut t, 9000, at)[0].contains("tailscale serve --bg http://127.0.0.1:9000")
+        );
+        t.status = None;
+        assert!(board_lines(&mut t, 9000, at).is_empty());
+        assert_eq!(t.installs, 0);
+    }
+
     #[test]
     fn phone_link_reports_missing_steps_without_changing_routes_or_invites() {
         let dir = tempfile::tempdir().unwrap();
