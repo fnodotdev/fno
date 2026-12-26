@@ -134,6 +134,10 @@ impl Question {
         Some(question)
     }
 
+    pub(crate) fn repo(&self) -> &str {
+        &self.repo
+    }
+
     /// Whether every part is what it is called, so none reads as a git option,
     /// a second ref or a path.
     pub(crate) fn is_plain(&self) -> bool {
@@ -197,8 +201,16 @@ impl Question {
     fn answer_at(&self, cwd: &Path, until: Option<Instant>) -> Result<Known, NotRead> {
         let objects = object_folder(cwd)?;
         if crate::trust_store::is_bounded() {
-            let question = self.clone();
-            return Ok(Ask::Covered { question, objects }.read_known(until)?);
+            let env = |name: &str| std::env::var(name).ok();
+            let session = crate::spawn_context::resolve_attester_identity(&env).0;
+            let branch = crate::finalize::git_capture(cwd, &["branch", "--show-current"]);
+            let ask = Ask::Covered {
+                session: session.unwrap_or_default(),
+                branch: branch.unwrap_or_default(),
+                question: self.clone(),
+                objects,
+            };
+            return Ok(ask.read_known(until)?);
         }
         let root = crate::agents_config::state_dir(cwd).ok_or(NotRead::NoStateRoot)?;
         Ok(self.answer(&root, "https://", &objects, until)?)

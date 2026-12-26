@@ -17,7 +17,7 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
@@ -25,6 +25,10 @@ use std::time::{Duration, Instant};
 pub(crate) const METHOD: &str = "agent.trust";
 const MAX_REQUEST_BYTES: usize = 256 * 1024;
 const MAX_ROWS_PER_DAY: i64 = 20;
+/// Different questions about commits. Each move of the base branch is a new
+/// one, and a busy one moves a hundred times a day.
+const MAX_QUESTIONS_PER_DAY: usize = 200;
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 /// How long a head's diff answers again without git, and how many are held.
 const HELD_FOR: Duration = Duration::from_secs(600);
 const HELD_DIFFS: usize = 2;
@@ -49,7 +53,13 @@ pub enum Ask {
         objects: PathBuf,
     },
     /// A fact about the caller's own commits against the repo's base branch.
+    /// A client of an older build names no session and no branch.
     Covered {
+        #[serde(default)]
+        session: String,
+        /// The branch the caller's checkout is on.
+        #[serde(default)]
+        branch: String,
         question: Question,
         objects: PathBuf,
     },
@@ -220,6 +230,7 @@ pub(crate) fn handle(request: &Request, peer: Option<i32>) -> Response {
         remote: "https://",
         gh: &crate::pr_status_facts::RealGhProbe,
         proven: &|harness| proven_session(u32::try_from(peer?).ok()?, harness),
+        projects: &project_repos,
     };
     match broker.answer(&request.params) {
         Ok(answer) => Response::ok(request.id, json!(answer)),
@@ -270,6 +281,8 @@ struct Broker<'a> {
     gh: &'a dyn GhProbe,
     /// The session the caller's process tree proves, for one harness.
     proven: &'a dyn Fn(&str) -> Option<String>,
+    /// The repositories of the person's projects.
+    projects: &'a dyn Fn() -> Vec<String>,
 }
 
 impl Broker<'_> {
@@ -292,11 +305,19 @@ impl Broker<'_> {
                 let subject = Subject::of(repo, branch, head, session)?;
                 self.diff(&store, &subject, objects)
             }
-            Ask::Covered { question, objects } => {
+            Ask::Covered {
+                session,
+                branch,
+                question,
+                objects,
+            } => {
                 if !question.is_plain() {
                     return refuse("the question does not name a GitHub repo and full commit ids");
                 }
+                let node = named_node(branch)?;
+                self.admit(&store, &node, session, question.repo())?;
                 check_object_folder(objects)?;
+                count_question(self.root, &node, question)?;
                 let _building = building()?;
                 Ok(Answer {
                     known: Some(question.answer(self.root, self.remote, objects, None)?),
@@ -349,6 +370,27 @@ impl Broker<'_> {
         }
     }
 
+    /// Whether the daemon answers this session about the commits of `repo`: it
+    /// was spawned for the node, and the repository is one of the person's
+    /// projects.
+    fn admit(
+        &self,
+        store: &TrustStore,
+        node: &str,
+        session: &str,
+        repo: &str,
+    ) -> Result<(), BrokerError> {
+        self.witness(store, node, session)?;
+        let known = (self.projects)();
+        if known.iter().any(|known| known.eq_ignore_ascii_case(repo)) {
+            return Ok(());
+        }
+        refuse(format!(
+            "{repo} is not a project in the person's fno config. They add its checkout under \
+             work.workspaces in ~/.fno/config.toml, or with `fno config setup run`"
+        ))
+    }
+
     fn check_quota(&self, store: &TrustStore, node: &str) -> Result<(), BrokerError> {
         let day_ago = stamp(chrono::Utc::now() - chrono::Duration::hours(24));
         if store.brokered_since(node, &day_ago)? >= MAX_ROWS_PER_DAY {
@@ -365,7 +407,7 @@ impl Broker<'_> {
         subject: &Subject<'_>,
         objects: &Path,
     ) -> Result<Answer, BrokerError> {
-        self.witness(store, &subject.node, subject.session)?;
+        self.admit(store, &subject.node, subject.session, subject.repo)?;
         self.check_quota(store, &subject.node)?;
         check_object_folder(objects)?;
         let reviewed = store.reviewed_heads(&subject.row(""))?;
@@ -552,9 +594,7 @@ impl<'a> Subject<'a> {
         if head.len() != 40 || !head.chars().all(|c| c.is_ascii_hexdigit()) {
             return refuse("the head is not a full commit id");
         }
-        let Some(node) = branch_node(branch) else {
-            return refuse(format!("the branch {branch} names no node"));
-        };
+        let node = named_node(branch)?;
         Ok(Self {
             repo,
             branch,
@@ -591,6 +631,50 @@ impl<'a> Subject<'a> {
 
 fn branch_node(branch: &str) -> Option<String> {
     crate::eval::correction_fold::node_from_branch(branch)
+}
+
+fn named_node(branch: &str) -> Result<String, BrokerError> {
+    match branch_node(branch) {
+        Some(node) => Ok(node),
+        None => refuse(format!("the branch {branch:?} names no node")),
+    }
+}
+
+/// The repositories of the projects in the person's config. A project that is a
+/// linked worktree itself gives none: a file in that worktree says which
+/// repository it is of.
+fn project_repos() -> Vec<String> {
+    let projects = crate::agents_config::projects().into_iter();
+    projects
+        .filter(|project| project.join(".git").is_dir())
+        .filter_map(|project| crate::finalize::repo_identity_from_git_remote(&project))
+        .collect()
+}
+
+/// When each different question of a node was asked, by the state root.
+type Asked = BTreeMap<(PathBuf, String), BTreeMap<String, Instant>>;
+static ASKED: Mutex<Asked> = Mutex::new(BTreeMap::new());
+
+/// Count a question of `node`, because it records no row that could be counted.
+/// The same one again is free.
+fn count_question(root: &Path, node: &str, question: &Question) -> Result<(), BrokerError> {
+    let question = blake3::hash(json!(question).to_string().as_bytes());
+    let question = question.to_hex().to_string();
+    let mut asked = ASKED.lock().unwrap_or_else(PoisonError::into_inner);
+    for own in asked.values_mut() {
+        own.retain(|_, at| at.elapsed() < DAY);
+    }
+    asked.retain(|_, own| !own.is_empty());
+    let own = asked
+        .entry((root.to_path_buf(), node.to_string()))
+        .or_default();
+    if own.len() >= MAX_QUESTIONS_PER_DAY && !own.contains_key(&question) {
+        return refuse(format!(
+            "{node} already asked {MAX_QUESTIONS_PER_DAY} questions in a day"
+        ));
+    }
+    own.entry(question).or_insert_with(Instant::now);
+    Ok(())
 }
 
 fn stamp(at: chrono::DateTime<chrono::Utc>) -> String {

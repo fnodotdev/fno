@@ -26,6 +26,7 @@ struct Fixture {
     base: String,
     head: String,
     gh: FakeGh,
+    projects: Vec<String>,
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {
@@ -60,6 +61,7 @@ impl Fixture {
             base: String::new(),
             head: String::new(),
             gh: FakeGh(Value::Null),
+            projects: vec!["github.com/Example/App".to_string()],
         };
         fixture.base = fixture.commit("old");
         let bare = remotes.join(format!("{REPO}.git"));
@@ -114,6 +116,7 @@ impl Fixture {
             remote: &self.remote,
             gh: &self.gh,
             proven: &|_| proven.map(str::to_string),
+            projects: &|| self.projects.clone(),
         };
         loop {
             match broker.answer(params) {
@@ -132,6 +135,19 @@ impl Fixture {
         json!({
             "ask": "diff", "session": SESSION, "repo": REPO, "branch": BRANCH,
             "head": self.head, "objects": self.checkout().join(".git/objects"),
+        })
+    }
+
+    /// Which commits the head adds to the base branch.
+    fn covered(&self) -> Value {
+        let base = git(&self.checkout(), &["symbolic-ref", "--short", "HEAD"]);
+        json!({
+            "ask": "covered", "session": SESSION, "branch": BRANCH,
+            "objects": self.checkout().join(".git/objects"),
+            "question": {
+                "repo": REPO, "base": base, "base_seen": "", "from": [], "head": self.head,
+                "about": "commits",
+            },
         })
     }
 
@@ -194,15 +210,7 @@ fn an_object_planted_under_another_name_is_refused() {
 #[test]
 fn the_daemon_says_which_commits_a_head_adds_and_records_no_row() {
     let fixture = Fixture::new();
-    let objects = fixture.checkout().join(".git/objects");
-    let branch = git(&fixture.checkout(), &["symbolic-ref", "--short", "HEAD"]);
-    let ask = json!({
-        "ask": "covered", "objects": objects,
-        "question": {
-            "repo": REPO, "base": branch, "base_seen": "", "from": [], "head": fixture.head,
-            "about": "commits",
-        },
-    });
+    let ask = fixture.covered();
     let answer = fixture.ask(&ask).unwrap();
     let known = json!({"commits": {"merge_base": fixture.base, "since": [fixture.head]}});
     assert_eq!(json!(answer.known), known);
@@ -214,9 +222,58 @@ fn the_daemon_says_which_commits_a_head_adds_and_records_no_row() {
     assert!(refused.contains("does not name a GitHub repo"), "{refused}");
 }
 
+/// The diff and the question about commits go through one check. It stands
+/// before the fetch: the remote is gone here, and no refusal names it.
+#[test]
+fn the_daemon_reads_commits_for_a_spawned_session_and_a_project_of_the_person() {
+    let mut fixture = Fixture::new();
+    std::fs::remove_dir_all(fixture.dir.path().join("remotes")).unwrap();
+    for ask in [fixture.diff(), fixture.covered()] {
+        for (field, value, why) in [
+            ("session", "s-2", "no spawn record"),
+            ("branch", "feature/x-bbbb-other", "no spawn record"),
+            ("branch", "", "names no node"),
+        ] {
+            let refused = fixture.ask(&with(ask.clone(), field, json!(value)));
+            let refused = refused.unwrap_err();
+            assert!(refused.contains(why), "{why:?} in {refused:?}");
+        }
+        let refused = fixture.ask_as(Some("s-2"), &ask).unwrap_err();
+        assert!(refused.contains("another session"), "{refused}");
+        for projects in [vec![], vec!["github.com/example/other".to_string()]] {
+            fixture.projects = projects;
+            let refused = fixture.ask(&ask).unwrap_err();
+            assert!(refused.contains("work.workspaces"), "{refused}");
+        }
+        fixture.projects = vec![REPO.to_string()];
+        let read = fixture.ask(&ask).unwrap_err();
+        assert!(read.contains("git fetch"), "{read}");
+    }
+
+    // The question above is counted, and the same one again is free.
+    let another = |n: usize| {
+        let mut ask = fixture.covered();
+        *ask.pointer_mut("/question/from").unwrap() = json!([format!("{n:040x}")]);
+        ask
+    };
+    let question = |ask: &Value| -> Question {
+        serde_json::from_value(ask.pointer("/question").unwrap().clone()).unwrap()
+    };
+    for n in 1..MAX_QUESTIONS_PER_DAY {
+        count_question(&fixture.root(), "x-aaaa", &question(&another(n))).unwrap();
+    }
+    let over = another(MAX_QUESTIONS_PER_DAY);
+    let refused = fixture.ask(&over).unwrap_err();
+    assert!(refused.contains("questions in a day"), "{refused}");
+    let again = fixture.ask(&fixture.covered()).unwrap_err();
+    assert!(again.contains("git fetch"), "{again}");
+    count_question(&fixture.root(), "x-bbbb", &question(&over)).unwrap();
+}
+
 #[test]
 fn a_claim_the_broker_cannot_check_records_nothing() {
-    let fixture = Fixture::new();
+    let mut fixture = Fixture::new();
+    fixture.projects.push("github.com/example/gone".to_string());
     let diff = fixture.diff();
     let review = fixture.review(true, Value::Null);
     let resolve = json!({
@@ -238,14 +295,6 @@ fn a_claim_the_broker_cannot_check_records_nothing() {
         (
             with(resolve.clone(), "pad", json!("a".repeat(MAX_REQUEST_BYTES))),
             "the request is over",
-        ),
-        (
-            with(diff.clone(), "session", json!("s-2")),
-            "no spawn record",
-        ),
-        (
-            with(diff.clone(), "branch", json!("feature/x-bbbb-other")),
-            "no spawn record",
         ),
         (with(diff.clone(), "branch", json!("main")), "names no node"),
         (
