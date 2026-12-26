@@ -37,7 +37,7 @@ path = "src/lib.rs"
 # autodiscovery off so it never ships as one.
 [[bin]]
 name = "fno-agent"
-path = "src/bin/client.rs"
+path = "src/bin/fno-agent.rs"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

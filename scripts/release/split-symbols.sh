@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Strip the release binaries and keep their symbols in files of their own.
+# Strip a release binary and keep its symbols in a file of its own.
 #
 #   split-symbols.sh split <platform> <out-dir> <binary>...
 #       save each binary's symbols to <out-dir>, strip it, print its size
@@ -106,26 +106,30 @@ cmd_smoke() {
   tar -xzf "$2" -C "$dir"
   tar -xzf "$3" -C "$tmp/symbols"
   cmd_check "$dir/fno" "$tmp/symbols/fno.$ext"
-  cmd_check "$dir/fno-agent" "$tmp/symbols/fno-agent.$ext"
-  if (cmd_check "$dir/fno" "$tmp/symbols/fno-agent.$ext") 2> /dev/null; then
-    die "the symbols of fno-agent passed for fno"
+  if (cmd_check /bin/ls "$tmp/symbols/fno.$ext") 2> /dev/null; then
+    die "the symbols of fno passed for another program"
   fi
   HOME="$dir" "$dir/fno" --version
 
+  # A pinned older ref can hold an fno that does not act by this name.
+  [ "$(readlink "$dir/fno-agent")" = fno ] || die "fno-agent is not a link to fno"
+  HOME="$dir" "$dir/fno-agent" version --json > "$tmp/agent"
+  grep -q '"build":"fno-agent ' "$tmp/agent" || die "fno started as fno-agent is not the agent: $(cat "$tmp/agent")"
+
   # macOS finds a dSYM anywhere on the disk by its UUID, so a sample without
   # one can still show names. Only the binary itself can prove the strip.
-  nm "$dir/fno-agent" > "$tmp/names" 2>&1 || true
-  if grep -m1 fno_agent "$tmp/names"; then die "the packaged fno-agent still holds its symbols"; fi
+  nm "$dir/fno" > "$tmp/names" 2>&1 || true
+  if grep -m1 fno_agent "$tmp/names"; then die "the packaged fno still holds its symbols"; fi
 
   if [ "$ext" = debug ]; then
-    nm "$tmp/symbols/fno-agent.debug" > "$tmp/names"
-    grep -m1 fno_agent "$tmp/names" || die "fno-agent.debug names no function"
+    nm "$tmp/symbols/fno.debug" > "$tmp/names"
+    grep -m1 fno_agent "$tmp/names" || die "fno.debug names no function"
   elif [ "$platform" = macos-arm64 ]; then
     # The Intel binary runs translated here, and a sample of it reads the
     # translator's frames.
-    mv "$tmp/symbols/fno-agent.dSYM" "$dir/"
+    mv "$tmp/symbols/fno.dSYM" "$dir/"
     sample_agent "$dir" "$tmp/sample"
-    grep -m1 'fno_agent.*(in fno-agent)' "$tmp/sample" || die "the dSYM gave fno-agent no names"
+    grep -m1 'fno_agent.*(in fno' "$tmp/sample" || die "the dSYM gave fno-agent no names"
   fi
   echo "split-symbols: smoke passed on $platform"
 }
