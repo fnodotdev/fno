@@ -924,44 +924,75 @@ enum PrereqProbe {
 /// One prereq result folded into the report: a pass rides `skipped`, a
 /// failure lands as a coded row plus its needs_human line, so the report's
 /// next action names the one command that fixes it.
-fn fold_prereq(rep: &mut Report, label: &str, probe: PrereqProbe, code: &'static str, fix: &str) {
+fn fold_prereq(
+    rep: &mut Report,
+    label: &str,
+    probe: PrereqProbe,
+    code: &'static str,
+    fix: &'static str,
+) {
     match probe {
         PrereqProbe::Pass(detail) => rep.skipped.push(format!("{label}: {detail}")),
         PrereqProbe::Fail(detail) => {
             let message = format!("{label}: {detail} - fix: {fix}");
-            rep.rows.push(row("needs_human", code, message.clone()));
+            // The Row's own `fix` field carries THIS call's fix text, not
+            // CODES' static fallback: `skills_channel_missing`'s fix is
+            // platform-dependent (pkg_install_hint), and next_action
+            // (line ~304) reads Row.fix, so a stale CODES entry would
+            // still hand a Linux machine the brew command this row's own
+            // message just corrected.
+            rep.rows.push(Row {
+                list: "needs_human",
+                code,
+                message: message.clone(),
+                fix,
+            });
             rep.needs_human.push(message);
         }
+    }
+}
+
+/// The mac fix text, or its Linux equivalent: neither assumes Homebrew is
+/// there on Linux, so a release install on Linux never names a brew step.
+fn pkg_install_hint(mac: &'static str, linux: &'static str) -> &'static str {
+    if crate::setup_services::macos() {
+        mac
+    } else {
+        linux
     }
 }
 
 /// The prereq probes the gh-auth step does not carry: cargo's bin dir on
 /// PATH, uv, and the npx skills channel. Each failure lands as a coded row
 /// whose fix is the one command that resolves it; a pass rides `skipped`.
-fn step_prereqs(rep: &mut Report) {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let cargo = if cargo_bin_on_path(&path) {
-        PrereqProbe::Pass("~/.cargo/bin is on PATH".to_string())
-    } else {
-        PrereqProbe::Fail("~/.cargo/bin is off PATH".to_string())
-    };
-    fold_prereq(
-        rep,
-        "cargo-bin",
-        cargo,
-        "cargo_bin_off_path",
-        "add `export PATH=\"$HOME/.cargo/bin:$PATH\"` to your rc",
-    );
-    fold_prereq(
-        rep,
-        "uv",
-        match crate::setup_detect::bounded_output(&["uv", "--version"]) {
-            Ok(v) => PrereqProbe::Pass(format!("uv is present ({})", v.trim())),
-            Err(detail) => PrereqProbe::Fail(detail),
-        },
-        "uv_missing",
-        "curl -LsSf https://astral.sh/uv/install.sh | sh",
-    );
+/// cargo and uv serve only a from-source build, so a release install
+/// (`in_source` false) is never told it needs either.
+fn step_prereqs(rep: &mut Report, in_source: bool) {
+    if in_source {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let cargo = if cargo_bin_on_path(&path) {
+            PrereqProbe::Pass("~/.cargo/bin is on PATH".to_string())
+        } else {
+            PrereqProbe::Fail("~/.cargo/bin is off PATH".to_string())
+        };
+        fold_prereq(
+            rep,
+            "cargo-bin",
+            cargo,
+            "cargo_bin_off_path",
+            "add `export PATH=\"$HOME/.cargo/bin:$PATH\"` to your rc",
+        );
+        fold_prereq(
+            rep,
+            "uv",
+            match crate::setup_detect::bounded_output(&["uv", "--version"]) {
+                Ok(v) => PrereqProbe::Pass(format!("uv is present ({})", v.trim())),
+                Err(detail) => PrereqProbe::Fail(detail),
+            },
+            "uv_missing",
+            "curl -LsSf https://astral.sh/uv/install.sh | sh",
+        );
+    }
     fold_prereq(
         rep,
         "npx-skills",
@@ -973,7 +1004,10 @@ fn step_prereqs(rep: &mut Report) {
             Err(detail) => PrereqProbe::Fail(detail),
         },
         "skills_channel_missing",
-        "brew install node, then `npx skills add fnodotdev/fno --skill tdd`",
+        pkg_install_hint(
+            "brew install node, then `npx skills add fnodotdev/fno --skill tdd`",
+            "install Node.js (your package manager or https://nodejs.org), then `npx skills add fnodotdev/fno --skill tdd`",
+        ),
     );
 }
 
@@ -1893,6 +1927,13 @@ fn step_review_merge(rep: &mut Report) {
 /// The optional sampler the resource meter reads. Absent is a normal
 /// state, so this only ever reports.
 fn step_machine_tools(rep: &mut Report) {
+    if !crate::setup_services::macos() {
+        rep.skipped.push(
+            "machine-tools: macmon is macOS-only; the resource meter has no Linux sampler yet"
+                .into(),
+        );
+        return;
+    }
     if crate::setup_autowire::on_path("macmon") {
         rep.skipped.push("machine-tools: macmon is on PATH".into());
     } else {
@@ -2565,9 +2606,13 @@ fn prerequisite_lines() -> Vec<String> {
     }
     let gh = &detected["gh"];
     if gh["status"] == "unreadable" {
-        rows.push(
-            "missing: GitHub CLI login - fix: `brew install gh`, then `gh auth login`".into(),
-        );
+        rows.push(format!(
+            "missing: GitHub CLI login - fix: {}, then `gh auth login`",
+            pkg_install_hint(
+                "`brew install gh`",
+                "install the GitHub CLI (your package manager or https://github.com/cli/cli#installation)"
+            )
+        ));
     } else if gh["missing"]
         .as_array()
         .is_some_and(|missing| !missing.is_empty())
@@ -2575,30 +2620,47 @@ fn prerequisite_lines() -> Vec<String> {
         rows.push("missing: GitHub CLI scopes repo, workflow - fix: `gh auth refresh -s repo -s workflow`".into());
     }
     if detected["tools"]["jq"] != true {
-        rows.push("missing: jq - fix: `brew install jq`".into());
+        rows.push(format!(
+            "missing: jq - fix: {}",
+            pkg_install_hint("`brew install jq`", "install jq with your package manager")
+        ));
     }
     match crate::setup_detect::bounded_output(&["git", "--version"]) {
         Ok(version) if git_version_at_least(&version, (2, 31)) => {}
         Ok(version) => rows.push(format!(
-            "outdated: {} (need 2.31 or newer) - fix: `brew install git`",
-            version.trim()
+            "outdated: {} (need 2.31 or newer) - fix: {}",
+            version.trim(),
+            pkg_install_hint("`brew install git`", "update git with your package manager")
         )),
-        Err(_) => rows.push("missing: git - fix: `brew install git`".into()),
+        Err(_) => rows.push(format!(
+            "missing: git - fix: {}",
+            pkg_install_hint(
+                "`brew install git`",
+                "install git with your package manager"
+            )
+        )),
     }
-    if !cargo_bin_on_path(&std::env::var_os("PATH").unwrap_or_default()) {
-        rows.push(
-            "missing: ~/.cargo/bin on PATH - fix: add `export PATH=\"$HOME/.cargo/bin:$PATH\"` to your rc"
-                .into(),
-        );
-    }
-    if crate::setup_detect::bounded_output(&["uv", "--version"]).is_err() {
-        rows.push("missing: uv - fix: `curl -LsSf https://astral.sh/uv/install.sh | sh`".into());
+    if in_source_checkout(Path::new(".")) {
+        if !cargo_bin_on_path(&std::env::var_os("PATH").unwrap_or_default()) {
+            rows.push(
+                "missing: ~/.cargo/bin on PATH - fix: add `export PATH=\"$HOME/.cargo/bin:$PATH\"` to your rc"
+                    .into(),
+            );
+        }
+        if crate::setup_detect::bounded_output(&["uv", "--version"]).is_err() {
+            rows.push(
+                "missing: uv - fix: `curl -LsSf https://astral.sh/uv/install.sh | sh`".into(),
+            );
+        }
     }
     if crate::setup_detect::bounded_output(&["npx", "--version"]).is_err() {
-        rows.push(
-            "missing: Node.js (npx) - fix: `brew install node`, then `npx skills add fnodotdev/fno --skill tdd`"
-                .into(),
-        );
+        rows.push(format!(
+            "missing: Node.js (npx) - fix: {}, then `npx skills add fnodotdev/fno --skill tdd`",
+            pkg_install_hint(
+                "`brew install node`",
+                "install Node.js (your package manager or https://nodejs.org)"
+            )
+        ));
     }
     if crate::digest_overlay::fno_agent_bin_auto().is_none() {
         rows.push("missing: fno-agent - fix: `curl -fsSL fno.sh | sh`".into());
@@ -3332,7 +3394,7 @@ pub fn run(tail: &[OsString]) -> i32 {
                 step_web_bridge_agent(&exe, &mut rep, &mut loaded)
             }
             (Layer::Global, "gh-auth") => step_gh_auth(&mut rep),
-            (Layer::Global, "prereqs") => step_prereqs(&mut rep),
+            (Layer::Global, "prereqs") => step_prereqs(&mut rep, in_source_checkout(&root)),
             (Layer::Global, "concurrency-band") => step_concurrency_band(&exe, &mut rep),
             (Layer::Global, "accounts") => rep
                 .skipped

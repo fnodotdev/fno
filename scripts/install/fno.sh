@@ -60,6 +60,9 @@ die()  { printf 'fno: %s\n' "$*" >&2; exit "${2:-1}"; }
 
 have() { command -v "$1" >/dev/null 2>&1; }
 
+# fno does nothing without one of these on PATH already or installed next.
+have_agent_cli() { have claude || have codex || have opencode; }
+
 # fetch_to <url> <file>: download over HTTPS, preferring curl, else wget.
 # A github.com release download sends a bearer token when GH_TOKEN or
 # GITHUB_TOKEN is set, so GitHub's anonymous-CDN surge cannot 504 the
@@ -336,9 +339,19 @@ wizard_pending() {
 }
 
 # The one run-once setup (config + wiring), best effort. The install stays
-# quick for a person: setup waits for their first `fno`.
+# quick for a person: setup waits for their first `fno`. This is also the
+# installer's one and only "next:" line - report_success names what got
+# installed, this names what to do about it, so the two are never printed
+# twice or at odds.
 run_setup_once() {
-	[ -n "${FNO_NO_WIRE:-}" ] && return 0
+	if ! have_agent_cli; then
+		say "next: fno needs an agent CLI - install Claude Code (https://claude.com/download), Codex (https://developers.openai.com/codex/cli) or opencode (https://opencode.ai), then run 'fno' to finish setup."
+		return 0
+	fi
+	if [ -n "${FNO_NO_WIRE:-}" ]; then
+		say "next: run 'fno --help' to get started."
+		return 0
+	fi
 	_yes=""
 	[ -n "${FNO_YES:-}" ] && _yes="--yes"
 	if wizard_pending; then
@@ -347,6 +360,9 @@ run_setup_once() {
 	fi
 	if _out=$("$FNO_BIN/fno" config setup run --once $_yes --json 2>&1); then
 		printf '%s\n' "$_out"
+		say "next: run 'fno --help' to get started."
+	else
+		say "next: run 'fno config setup run --once --yes' by hand, then 'fno --help'."
 	fi
 }
 
@@ -366,6 +382,10 @@ shell_profile() {
 }
 
 # --- success report --------------------------------------------------------
+# Reports what got installed and wired. The one "next:" line that follows
+# it is run_setup_once's job, never this function's - two functions both
+# naming "the next step" is how the old script ended up printing two (or
+# three) competing lines back to back.
 report_success() {
 	[ -n "${FNO_VERIFIED_VERSION:-}" ] || FNO_VERIFIED_VERSION="(version unreadable)"
 	if [ -n "${FNO_KEPT_INSTALL:-}" ]; then
@@ -377,7 +397,6 @@ report_success() {
 	case ":${PATH:-}:" in
 		*":$FNO_LINK_DIR:"*)
 			wire_harnesses
-			say "done. run 'fno --help' for the CLI."
 			return 0
 			;;
 	esac
@@ -386,7 +405,6 @@ report_success() {
 		say "add it for this and future shells, e.g.:"
 		say "    export PATH=\"$FNO_LINK_DIR:\$PATH\""
 		wire_harnesses
-		say "done. run 'fno --help' once $FNO_LINK_DIR is on PATH."
 		return 0
 	fi
 	_profile=$(shell_profile)
@@ -401,7 +419,6 @@ report_success() {
 	say "restart your shell, or run this to use fno now:"
 	say "    export PATH=\"$FNO_LINK_DIR:\$PATH\""
 	wire_harnesses
-	say "done. run 'fno --help' to get started."
 }
 
 # --- main ------------------------------------------------------------------
