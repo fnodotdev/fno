@@ -119,7 +119,7 @@ mod tests {
     #[test]
     fn board_lines_print_the_tailnet_address_or_the_command_and_never_install() {
         let at = |b: &str| format!("{b}/#t=T");
-        let mut t = FakeTailnet::up("demo.tail.ts.net");
+        let mut t = crate::remote::tailnet::FakeTailnet::up("demo.tail.ts.net");
         t.routes.push(Route {
             path: "/".into(),
             port: 8722,
