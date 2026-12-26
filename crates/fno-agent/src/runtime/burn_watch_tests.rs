@@ -1419,3 +1419,83 @@ fn a_session_is_judged_on_every_node_it_holds() {
     assert!(overdue(None).is_some_and(|note| note.contains("node x-work")));
     assert_eq!(overdue(Some(1696)), None);
 }
+
+#[test]
+fn a_session_parked_on_person_gets_no_burn_notice_unless_its_park_is_unread() {
+    // A worker parked on a ruling with its PR green: each answer to a notice
+    // cost about $0.10, past the floor, so it fired the next notice.
+    let mut park = crate::park_sweep::Park::default();
+    park.session_id = "s-parked".into();
+    park.on = "D4063".into();
+    let parked = Ok(vec![park]);
+    let mut state = BurnState {
+        cost_usd: Some(100.89),
+        head: Some("a".into()),
+        commits: Some(1),
+        touched_at: Some(1000),
+        ..Default::default()
+    };
+    for cost in [100.98, 101.08] {
+        let flat = sample(Some(cost), Some("a"), Some(1000));
+        let (d, next) = decide(Some(&state), &flat, 9000, 7200, 0.01);
+        assert!(matches!(d, Decision::Wake(_)), "${cost} is a wake: {d:?}");
+        assert_eq!(
+            parked_on(&parked, "s-parked"),
+            Some("D4063"),
+            "parked_on_person holds the ${cost} notice"
+        );
+        state = next;
+    }
+    // A session with no park of its own is woken as before.
+    assert_eq!(parked_on(&parked, "s-other"), None);
+    assert_eq!(parked_on(&Ok(Vec::new()), "s-parked"), None);
+    // A park record nobody could read proves no park, so the notice goes.
+    let unread = Err(crate::park_sweep::SweepError::Read("locked".into()));
+    assert_eq!(parked_on(&unread, "s-parked"), None);
+}
+
+#[test]
+fn a_park_ends_when_its_session_works_again_so_parked_on_person_lifts() {
+    use serde_json::json;
+    use std::io::Write;
+    let _env = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let td = tempfile::TempDir::new().unwrap();
+    let home = AgentsHome::at(td.path().join("agents"));
+    home.ensure_root().unwrap();
+    crate::registry_store::seed_raw(
+        &home.registry_json(),
+        serde_json::to_vec(&crate::state::Registry::default()).unwrap(),
+    );
+    let append = |path: &Path, row: Value| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .unwrap();
+        writeln!(file, "{row}").unwrap();
+    };
+    let now = chrono::Utc::now();
+    let at = |minutes: i64| (now - chrono::Duration::minutes(minutes)).to_rfc3339();
+    // A finished run, then a stop parked on its lead.
+    append(
+        &crate::daemon::global_events_path(&home),
+        json!({"ts": at(90), "type": "loop_check_question_gate", "source": "hook", "data": {
+            "session_id": "run-1", "harness_session_id": "s-lead-wait",
+            "gate": "person_park", "held": ["lead"], "node": "x-1", "cwd": td.path()}}),
+    );
+    let now_ms = now.timestamp_millis();
+    let parks = crate::park_sweep::current_parks(&home, now_ms);
+    assert_eq!(parked_on(&parks, "s-lead-wait"), Some("lead"), "{parks:?}");
+    // The lead's order starts a turn. From then on the session is at work,
+    // and its later silence or spend is news the mailers must send.
+    append(
+        &home.events_jsonl(),
+        json!({"ts": at(30), "type": "inside_leg_report", "source": "daemon",
+               "data": {"session_id": "s-lead-wait", "state": "working"}}),
+    );
+    let parks = crate::park_sweep::current_parks(&home, now_ms);
+    assert_eq!(parked_on(&parks, "s-lead-wait"), None, "{parks:?}");
+}
