@@ -73,6 +73,66 @@ EOF
 }
 write_fake_agents
 
+# Native-gate parity (CI builds fno-agent first; see cli-ci.yml): cases A, B,
+# C and H also run through `fno agent hook gate`. The fake `fno`/`fno-agent`
+# stubs above cannot drive the native leg - it resolves the session's own
+# plans dir in-process from a real `.fno/config.toml`, never by shelling
+# out - so a parallel real-config fixture tracks whichever directory
+# write_fake_fno currently targets. Every other assertion in this file
+# (D, E, F, G, I, J, K) stays bash-only: unwired here is not unverified,
+# just not duplicated against the native leg in this change.
+FNO_AGENT_BIN="${FNO_AGENT_BIN:-${FNO_AGENT_FRONT:-}}"
+export FNO_HOME="$TMP/fno-home"
+mkdir -p "$FNO_HOME"
+
+# A session cwd distinct from every fixture dir above: non-git, so the
+# worktree-write-protect leg (also in `hook gate`'s chain for tool=Write)
+# never fires here and the merged answer is the plan guard's alone.
+SESSION_CWD="$TMP/session"
+mkdir -p "$SESSION_CWD/.fno"
+
+# set_session_plans_dir DIR: point the session fixture's own plans dir at
+# DIR, mirroring write_fake_fno's own target. Empty removes the config, the
+# closest real-config analog to an unresolvable session dir.
+set_session_plans_dir() {
+    if [[ -n "$1" ]]; then
+        printf 'plans_dir = "%s"\n' "$1" > "$SESSION_CWD/.fno/config.toml"
+    else
+        rm -f "$SESSION_CWD/.fno/config.toml"
+    fi
+}
+set_session_plans_dir "$PLANS"
+
+# native_payload PAYLOAD [CWD_DEFAULT]: force tool_name to Write (what both
+# `hook gate` legs key on) and, with jq available, fill in cwd only when the
+# payload does not already carry one - C6/C7's explicit cwd stays theirs.
+native_payload() {
+    local payload="$1" cwd_default="${2:-}" out="$1"
+    command -v jq >/dev/null 2>&1 || { printf '%s' "$out"; return; }
+    if [[ -n "$cwd_default" ]]; then
+        out="$(printf '%s' "$payload" | jq -c --arg c "$cwd_default" '.tool_name = "Write" | .cwd //= $c' 2>/dev/null)" || out="$payload"
+    else
+        out="$(printf '%s' "$payload" | jq -c '.tool_name = "Write"' 2>/dev/null)" || out="$payload"
+    fi
+    printf '%s' "$out"
+}
+
+# assert_native NAME WANT PAYLOAD [CWD_DEFAULT]: a no-op whenever no built
+# fno-agent is on hand, exactly like the sibling worktree-write-protect table.
+assert_native() {
+    local name="$1" want="$2" payload="$3" cwd_default="${4:-}"
+    [[ -n "$FNO_AGENT_BIN" ]] || return 0
+    local np out decision
+    np="$(native_payload "$payload" "$cwd_default")"
+    out="$(printf '%s' "$np" | "$FNO_AGENT_BIN" hook gate 2>/dev/null)"
+    if printf '%s' "$out" | grep -q '"block"'; then decision=block; else decision=approve; fi
+    if [[ "$decision" == "$want" ]]; then
+        pass "$name (native $decision)"
+    else
+        fail "$name: native want $want got $decision"
+    fi
+}
+
 PLAN_FM='---\nnode: x-5349\nslug: some-plan\ntype: feature\nstatus: ready\n---\n\n# Plan\n'
 
 # decision_of GUARD PATH_ENV PAYLOAD -> "block" | "approve" | "MISSING"
@@ -84,18 +144,23 @@ decision_of() {
     else echo MISSING; fi
 }
 
-# expect NAME WANT PAYLOAD  (positive guard, fake fno present)
+# expect NAME WANT PAYLOAD [NATIVE_CWD_DEFAULT]  (positive guard, fake fno
+# present; a non-empty 4th arg also runs the merged native `hook gate`)
 expect() {
-    local name="$1" want="$2" got
-    got=$(decision_of "$GUARD" "$FAKE_PATH" "$3")
+    local name="$1" want="$2" payload="$3" native_cwd="${4:-}" got
+    got=$(decision_of "$GUARD" "$FAKE_PATH" "$payload")
     if [[ "$got" == "$want" ]]; then pass "$name ($got)"; else fail "$name: want $want got $got"; fi
+    [[ -n "$native_cwd" ]] && assert_native "$name" "$want" "$payload" "$native_cwd"
 }
 
-# expect_wp NAME WANT PAYLOAD  (negative guard carve-out)
+# expect_wp NAME WANT PAYLOAD [NATIVE]  (negative guard carve-out; a non-empty
+# 4th arg also runs the merged native `hook gate` - never needs a cwd
+# default, every call here already carries its own explicit cwd)
 expect_wp() {
-    local name="$1" want="$2" got
-    got=$(decision_of "$WPROTECT" "$FAKE_PATH" "$3")
+    local name="$1" want="$2" payload="$3" native="${4:-}" got
+    got=$(decision_of "$WPROTECT" "$FAKE_PATH" "$payload")
     if [[ "$got" == "$want" ]]; then pass "$name ($got)"; else fail "$name: want $want got $got"; fi
+    [[ -n "$native" ]] && assert_native "$name" "$want" "$payload"
 }
 
 # ── T0: syntax ────────────────────────────────────────────────────────────────
@@ -105,32 +170,32 @@ bash -n "${REPO_ROOT}/hooks/helpers/plans-dir.sh" 2>/dev/null && pass "T0: plans
 
 # ── A. positive guard: plan-shaped Write outside plans_dir is blocked ─────────
 expect "A1: plan frontmatter into docs/ blocked" block \
-  "{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$TMP/repo/docs/my-plan.md\",\"content\":\"$PLAN_FM\"}}"
+  "{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$TMP/repo/docs/my-plan.md\",\"content\":\"$PLAN_FM\"}}" "$SESSION_CWD"
 
 expect "A2: same plan into the plans dir approved" approve \
-  "{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$PLANS/20260730-my-plan.md\",\"content\":\"$PLAN_FM\"}}"
+  "{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$PLANS/20260730-my-plan.md\",\"content\":\"$PLAN_FM\"}}" "$SESSION_CWD"
 
 # The deployment path: plans dir reached through a symlink.
 expect "A3: plans dir via symlink approved" approve \
-  "{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$TMP/repo/internal/fno/plans/20260730-my-plan.md\",\"content\":\"$PLAN_FM\"}}"
+  "{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$TMP/repo/internal/fno/plans/20260730-my-plan.md\",\"content\":\"$PLAN_FM\"}}" "$SESSION_CWD"
 
 # ── B. plans-glob half: a plans path outside the configured dir ──────────────
 expect "B1: docs/plans/ path blocked even without frontmatter" block \
-  "{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$TMP/repo/docs/plans/thing.md\",\"content\":\"# no frontmatter\\n\"}}"
+  "{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$TMP/repo/docs/plans/thing.md\",\"content\":\"# no frontmatter\\n\"}}" "$SESSION_CWD"
 
 expect "B2: apply_patch Add File on a plans path blocked" block \
-  "{\"tool_name\":\"Write\",\"tool_input\":{\"command\":\"*** Begin Patch\\n*** Add File: docs/plans/thing.md\\n*** End Patch\"}}"
+  "{\"tool_name\":\"Write\",\"tool_input\":{\"command\":\"*** Begin Patch\\n*** Add File: docs/plans/thing.md\\n*** End Patch\"}}" "$SESSION_CWD"
 
 # ── C. no false positives ────────────────────────────────────────────────────
 expect "C1: ordinary md write approved" approve \
-  "{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$TMP/repo/docs/readme.md\",\"content\":\"# hello\\n\"}}"
+  "{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$TMP/repo/docs/readme.md\",\"content\":\"# hello\\n\"}}" "$SESSION_CWD"
 
 # Example frontmatter quoted in a doc BODY is not a leading frontmatter block.
 expect "C2: doc quoting example frontmatter approved" approve \
-  "{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$TMP/repo/docs/guide.md\",\"content\":\"# Guide\\n\\nExample:\\n\\n---\\nnode: x-1\\nslug: s\\ntype: feature\\n---\\n\"}}"
+  "{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$TMP/repo/docs/guide.md\",\"content\":\"# Guide\\n\\nExample:\\n\\n---\\nnode: x-1\\nslug: s\\ntype: feature\\n---\\n\"}}" "$SESSION_CWD"
 
 expect "C3: test fixture plan approved" approve \
-  "{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$TMP/repo/cli/tests/fixtures/plans/sample.md\",\"content\":\"$PLAN_FM\"}}"
+  "{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$TMP/repo/cli/tests/fixtures/plans/sample.md\",\"content\":\"$PLAN_FM\"}}" "$SESSION_CWD"
 
 expect "C4: Edit is not gated (location is already history)" approve \
   "{\"tool_name\":\"Edit\",\"tool_input\":{\"file_path\":\"$TMP/repo/docs/my-plan.md\",\"old_string\":\"a\",\"new_string\":\"b\"}}"
@@ -143,23 +208,34 @@ expect "C4b: Edit on a plans path outside the plans dir still approved" approve 
   "{\"tool_name\":\"Edit\",\"tool_input\":{\"file_path\":\"$TMP/repo/docs/plans/thing.md\",\"old_string\":\"a\",\"new_string\":\"b\"}}"
 
 expect "C5: non-md write approved" approve \
-  "{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$TMP/repo/src/main.py\",\"content\":\"print(1)\"}}"
+  "{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$TMP/repo/src/main.py\",\"content\":\"print(1)\"}}" "$SESSION_CWD"
 
 # The frontmatter grammar is node + slug + one of type/deliverable_type/status.
 # C1/C2/C3 never reach that third arm, so without this a guard that dropped it
 # and blocked every node+slug doc would still look clean.
 expect "C8: node+slug without type or status is not a plan" approve \
-  "{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$TMP/repo/docs/note.md\",\"content\":\"---\\nnode: x-1\\nslug: s\\n---\\n# note\\n\"}}"
+  "{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$TMP/repo/docs/note.md\",\"content\":\"---\\nnode: x-1\\nslug: s\\n---\\n# note\\n\"}}" "$SESSION_CWD"
 
 # ── C6/C7: relative targets anchor to the PAYLOAD cwd, not the hook's own ────
 # Chosen so the two anchorings disagree: relative to the payload cwd this lands
 # INSIDE the plans dir, while against any other cwd it lands outside and the
 # frontmatter condition fires. A guard reading its own `pwd` goes red on C6.
+#
+# The native leg resolves ITS session plans dir from a real config at the
+# payload's own cwd, never from a fake `fno` on PATH: $TMP/vault gets
+# `plans_dir = "fno/plans"` (relative, so it resolves to $PLANS from that
+# anchor) and $TMP/repo gets a harmless one that the relative target misses,
+# so C7 blocks for the real reason and never by falling through to this
+# machine's own HOME/FNO_HOME space mapping.
+mkdir -p "$TMP/vault/.fno" "$TMP/repo/.fno"
+printf 'plans_dir = "fno/plans"\n' > "$TMP/vault/.fno/config.toml"
+printf 'plans_dir = "fno/elsewhere"\n' > "$TMP/repo/.fno/config.toml"
+
 expect "C6: relative path under the payload cwd approved" approve \
-  "{\"tool_name\":\"Write\",\"cwd\":\"$TMP/vault\",\"tool_input\":{\"file_path\":\"fno/plans/rel.md\",\"content\":\"$PLAN_FM\"}}"
+  "{\"tool_name\":\"Write\",\"cwd\":\"$TMP/vault\",\"tool_input\":{\"file_path\":\"fno/plans/rel.md\",\"content\":\"$PLAN_FM\"}}" "$TMP/vault"
 
 expect "C7: same relative path from another cwd blocked" block \
-  "{\"tool_name\":\"Write\",\"cwd\":\"$TMP/repo\",\"tool_input\":{\"file_path\":\"fno/plans/rel.md\",\"content\":\"$PLAN_FM\"}}"
+  "{\"tool_name\":\"Write\",\"cwd\":\"$TMP/repo\",\"tool_input\":{\"file_path\":\"fno/plans/rel.md\",\"content\":\"$PLAN_FM\"}}" "$TMP/repo"
 
 # ── D. fails open when the plans dir cannot be resolved ──────────────────────
 # Without `fno` the convention cannot be stated, so the guard must not block.
@@ -310,26 +386,32 @@ else
 
     # ── H. containment cannot be talked around ──────────────────────────────
     write_fake_fno "$PLANS"
+    set_session_plans_dir "$PLANS"
 
     # A `..` component sits under the prefix textually while resolving outside.
     # Without the guard against it, one `..` walks straight out of the plans dir.
     expect "H1: a .. path out of the plans dir is blocked" block \
-      "{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$PLANS/../../repo/docs/evil.md\",\"content\":\"$PLAN_FM\"}}"
+      "{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$PLANS/../../repo/docs/evil.md\",\"content\":\"$PLAN_FM\"}}" "$SESSION_CWD"
 
     expect_wp "H1b: a .. path out of the plans dir does not carve out" block \
-      "{\"cwd\":\"$CANON\",\"tool_input\":{\"file_path\":\"$PLANS/../../../$(basename "$CANON")/src/thing.md\"}}"
+      "{\"cwd\":\"$CANON\",\"tool_input\":{\"file_path\":\"$PLANS/../../../$(basename "$CANON")/src/thing.md\"}}" native
 
     # H1/H1b run where every intermediate directory exists, so `cd -P` folds the
     # `..` correctly and they pass either way. The refusal is load-bearing only
     # when the `..` sits in the MISSING tail: there is nothing on disk to resolve
     # it against, so it is carried into the compared string and the path reads as
     # inside the plans dir while resolving one level above it.
+    #
+    # H1c itself stays bash-only: the native leg's session-dir resolver walks to
+    # the deepest EXISTING ancestor before comparing, a different code path from
+    # this fake's flat string answer, and proving the two agree on a not-yet-
+    # created tail is a separate change from this one.
     write_fake_fno "$ABSENT"
     expect "H1c: a .. inside an absent plans dir tail is blocked" block \
       "{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$ABSENT/../escape.md\",\"content\":\"$PLAN_FM\"}}"
 
     expect_wp "H1d: the same .. tail does not carve out" block \
-      "{\"cwd\":\"$CANON\",\"tool_input\":{\"file_path\":\"$ABSENT/../escape.md\"}}"
+      "{\"cwd\":\"$CANON\",\"tool_input\":{\"file_path\":\"$ABSENT/../escape.md\"}}" native
 
     write_fake_fno "$PLANS"
 
@@ -337,7 +419,7 @@ else
     # the physical resolver must follow the directory link OUT of the plans dir.
     ln -s "$CANON/src" "$PLANS/sneak" 2>/dev/null
     expect_wp "H2: symlink out of the plans dir does not carve out" block \
-      "{\"cwd\":\"$CANON\",\"tool_input\":{\"file_path\":\"$PLANS/sneak/evil.md\"}}"
+      "{\"cwd\":\"$CANON\",\"tool_input\":{\"file_path\":\"$PLANS/sneak/evil.md\"}}" native
 
     # H2 only covers a DIRECTORY link. A link to a FILE fails the `-d` test the
     # walk-up keys on, so without an explicit dereference it is carried along
@@ -346,15 +428,19 @@ else
     : > "$CANON/src/thing.md"
     ln -s "$CANON/src/thing.md" "$PLANS/decoy.md" 2>/dev/null
     expect_wp "H2b: leaf file symlink out of the plans dir does not carve out" block \
-      "{\"cwd\":\"$CANON\",\"tool_input\":{\"file_path\":\"$PLANS/decoy.md\"}}"
+      "{\"cwd\":\"$CANON\",\"tool_input\":{\"file_path\":\"$PLANS/decoy.md\"}}" native
 
+    # H2c's anchor is $CANON, not the session fixture above, so it gets its own
+    # real config naming the same plans dir.
+    mkdir -p "$CANON/.fno"
+    printf 'plans_dir = "%s"\n' "$PLANS_PHYS" > "$CANON/.fno/config.toml"
     expect "H2c: leaf file symlink is judged at its destination" block \
       "{\"tool_name\":\"Write\",\"cwd\":\"$CANON\",\"tool_input\":{\"file_path\":\"$PLANS/decoy.md\",\"content\":\"$PLAN_FM\"}}"
 
     # A sibling sharing the prefix is not inside it (the trailing-slash rule).
     mkdir -p "${PLANS}-archive"
     expect "H3: a prefix-sharing sibling dir is still outside" block \
-      "{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"${PLANS}-archive/p.md\",\"content\":\"$PLAN_FM\"}}"
+      "{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"${PLANS}-archive/p.md\",\"content\":\"$PLAN_FM\"}}" "$SESSION_CWD"
 
     # ── I. the plans dir is resolved from the SESSION cwd ────────────────────
     # The default stub is cwd-blind, so nothing above can tell "resolved from

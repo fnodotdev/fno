@@ -94,7 +94,7 @@ assert_single_json() {
 }
 
 assert_allow() {
-    local name="$1" input="$2" output rc
+    local name="$1" input="$2" skip_native="${3:-}" output rc
     output="$(run_guard "$input")"
     rc=$?
     if [[ $rc -ne 0 ]]; then
@@ -107,11 +107,11 @@ assert_allow() {
         return
     fi
     pass "$name"
-    assert_native "$name" "$input" allow
+    [[ "$skip_native" == "skip-native" ]] || assert_native "$name" "$input" allow
 }
 
 assert_block() {
-    local name="$1" input="$2" output rc
+    local name="$1" input="$2" skip_native="${3:-}" output rc
     output="$(run_guard "$input")"
     rc=$?
     if [[ $rc -ne 0 ]]; then
@@ -130,7 +130,7 @@ assert_block() {
         return
     fi
     pass "$name"
-    assert_native "$name" "$input" block
+    [[ "$skip_native" == "skip-native" ]] || assert_native "$name" "$input" block
 }
 
 echo "=== worktree write guard ==="
@@ -253,8 +253,13 @@ $1
 
 # AC1-HP: physically external targets are not this project's object.
 assert_allow "external non-git target allows" "$(guarded "*** Add File: $EXTERNAL/note.txt")"
+# No native check here: the merged `hook gate` also runs plan-location-guard
+# for a Write/apply_patch target, and that leg denies any "/plans/" path
+# outside a CONFIGURED plans dir, on its own separate contract, regardless of
+# this guard's own external-target verdict. $GUARDED names no plans_dir, so
+# the merged answer legitimately differs from this guard's answer alone.
 assert_allow "vault target through an in-project symlink allows" \
-    "$(guarded "*** Add File: internal/plans/new-plan.md")"
+    "$(guarded "*** Add File: internal/plans/new-plan.md")" skip-native
 assert_allow "registered linked worktree target allows" \
     "$(guarded "*** Update File: $GUARDED_LINKED/README.md")"
 
@@ -328,11 +333,14 @@ NEVER_REPO="$TMP_BASE/never-policy-vault"
 make_repo "$NEVER_REPO"
 mkdir -p "$NEVER_REPO/.fno" "$NEVER_REPO/plans"
 printf '[worktree]\npolicy = "never"\n' > "$NEVER_REPO/.fno/config.toml"
+# No native check: $NEVER_REPO is not a registered project to the session at
+# $LINK_CANONICAL, so plan-location-guard's own leg denies this "/plans/"
+# target on the merged gate, same reason as above.
 assert_allow \
     "canonical session can write a plan in a never-policy repo" \
     "$(payload "$LINK_CANONICAL" "*** Begin Patch
 *** Add File: $NEVER_REPO/plans/example.md
-*** End Patch")"
+*** End Patch")" skip-native
 
 SPACE_REPO="$TMP_BASE/canonical with spaces"
 make_repo "$SPACE_REPO"
