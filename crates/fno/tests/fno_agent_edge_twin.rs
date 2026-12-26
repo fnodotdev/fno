@@ -232,9 +232,12 @@ fn a_link_named_fno_agent_makes_fno_the_agent_program() {
             .env_remove("FNO_AGENT_BIN")
             .output_bounded(LOCAL_SECS)
             .unwrap();
+        // A receipt ends with the time it took, which no two runs share.
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stdout = stdout.split(",\"elapsed_ms\"").next();
         (
             out.status.code(),
-            String::from_utf8_lossy(&out.stdout).into_owned(),
+            stdout.unwrap_or_default().to_string(),
             String::from_utf8_lossy(&out.stderr).into_owned(),
         )
     };
