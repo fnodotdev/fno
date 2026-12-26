@@ -1,0 +1,69 @@
+{
+  "name": "fno",
+  "owner": {
+    "name": "Jason Noah Choi",
+    "url": "https://github.com/fnodotdev/fno"
+  },
+  "metadata": {
+    "description": "Set the targets. Your agents do the rest. Say F[no] to mostly done."
+  },
+  "forceRemoveDeletedPlugins": true,
+  "renames": {
+    "fno-nightly": null
+  },
+  "plugins": [
+    {
+      "name": "fno",
+      "source": {
+        "source": "github",
+        "repo": "fnodotdev/fno",
+        "ref": "v0.0.23",
+        "sha": "1b3d743a6632075e1cf837a91a7e3435dd806724"
+      },
+      "description": "Set the targets. Your agents do the rest. Say F[no] to mostly done.",
+      "category": "workflow",
+      "tags": [
+        "workflow",
+        "tdd",
+        "planning",
+        "code-review",
+        "autonomous",
+        "target"
+      ]
+    },
+    {
+      "name": "buddy",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/fnodotdev/fno.git",
+        "path": "plugins/buddy",
+        "ref": "main"
+      },
+      "description": "Bring back buddy: a terminal companion beside your status line. /buddy or /bbb.",
+      "category": "fun",
+      "tags": [
+        "buddy",
+        "companion",
+        "statusline",
+        "mod"
+      ]
+    },
+    {
+      "name": "fno-table",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/fnodotdev/fno.git",
+        "path": "plugins/fno-table",
+        "ref": "main"
+      },
+      "description": "A table of your fno fleet and backlog inside Claude Code. /fno, with keys to spawn, target, join, peek, or open in the mux.",
+      "category": "productivity",
+      "tags": [
+        "fno",
+        "fleet",
+        "backlog",
+        "mod"
+      ]
+    }
+  ]
+}
