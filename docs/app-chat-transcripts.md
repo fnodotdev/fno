@@ -8,6 +8,4 @@ Use fnh as an alias for footnote. Replace newest with a session id to select a s
 
 The reader uses the existing JSONL export under ~/.fno/sessions/<project>/. It shows user turns, replies, thinking, tool calls and results, questions, child sessions, compaction and outcomes. Complete lines stream as the source grows.
 
-This version does not show Agy chats yet.
-
 See [the record contract](architecture/footnote-transcript-schema.md) for the exported fields and file layout.

@@ -3,10 +3,13 @@
 //! per conversation), `conversations/<id>.db` (the transcript artifact) and
 //! `history.jsonl` (the typed-input log).
 //!
-//! v1 boundary: the conversation bodies are protobuf blobs in the
-//! per-conversation `steps` table with no named schema in this repo, so a
-//! strings-based reader would guess; only the named records (summaries and
-//! typed-input history) map to turns. Typed text and text the mux injected
+//! v1 boundary: the conversation bodies in the per-conversation `steps` table
+//! are protobuf blobs with no named schema in this repo, so this source maps
+//! only the named records (summaries and typed-input history) to turns. agy
+//! also writes every step, replies included, as JSON lines in
+//! `brain/<id>/.system_generated/logs/transcript_full.jsonl`; the chat reader
+//! (`fno`'s `serve/chat_events/agy.rs`) reads that file and this source does
+//! not yet. Typed text and text the mux injected
 //! share the row shape, so every turn reads the classifier's residual
 //! (`unknown`), never `operator`. The store is only ever read.
 

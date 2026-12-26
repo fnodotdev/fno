@@ -1,12 +1,13 @@
 //! Chat event readers: one harness session's transcript as
 //! [`ChatEvent`]s, in source order, with a per-stream `seq`.
 //!
-//! Claude and Codex write JSONL, read line by line past a byte offset. The
+//! Claude, Codex, pi and agy write JSONL, read line by line past a byte offset. The
 //! opencode store is sqlite, read part by part past a watermark
 //! (`opencode.rs`). The two reader kinds share one rule: `seq` is a pure
 //! function of the source, so a reconnect re-reads from the start and skips
 //! `seq < from_seq`. No seq is stored anywhere.
 
+mod agy;
 pub mod claude;
 pub mod codex;
 mod footnote;
@@ -146,12 +147,26 @@ pub(crate) fn pasted_turns(
     Ok(turns.filter(|turn| !turn.images.is_empty()).collect())
 }
 
+/// The one sentence a viewer shows for an agy conversation with no
+/// `transcript_full.jsonl`.
+pub const NO_AGY_TRANSCRIPT: &str =
+    "This agy conversation has no transcript file, so its messages cannot be shown.";
+
+/// The newest agy conversation on this machine that has a transcript.
+pub fn newest_agy_session_id() -> Option<String> {
+    agy::newest(&agy::host_brain()?)
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ChatReadError {
-    #[error("chat events: harness {0:?} has no reader (claude, codex, opencode, pi, omp and footnote do)")]
+    #[error(
+        "chat events: harness {0:?} has no reader (claude, codex, opencode, pi, omp, agy and footnote do)"
+    )]
     UnsupportedHarness(String),
     #[error("chat events: no {harness} transcript for session {session_id:?}")]
     NotFound { harness: String, session_id: String },
+    #[error("{}", NO_AGY_TRANSCRIPT)]
+    NoAgyTranscript,
     #[error("chat events: {0}")]
     Io(#[from] std::io::Error),
     #[error("chat events: opencode store: {0}")]
@@ -166,15 +181,17 @@ pub enum ChatReadError {
 /// point at scratch dirs.
 #[derive(Debug, Clone, Default)]
 pub struct ChatRoots {
-    /// Claude projects dirs and the Codex sessions tree.
+    /// Claude projects dirs, the Codex sessions tree and agy's brain dir.
     pub transcripts: Vec<PathBuf>,
     pub opencode_stores: Vec<PathBuf>,
 }
 
 impl ChatRoots {
     pub fn host() -> Self {
+        let mut transcripts = crate::transcript_tail::transcript_roots();
+        transcripts.extend(agy::host_brain());
         Self {
-            transcripts: crate::transcript_tail::transcript_roots(),
+            transcripts,
             opencode_stores: opencode::host_stores(),
         }
     }
@@ -229,11 +246,6 @@ impl SessionReader {
             session_id: key.session_id.clone(),
         };
         let source = match key.harness.as_str() {
-            "agy" => {
-                return Err(ChatReadError::Refused(
-                    "this version does not show agy chats yet".into(),
-                ))
-            }
             "footnote" | "fnh" => {
                 let found = crate::transcript_tail::find_transcripts_in(
                     &roots.transcripts,
@@ -296,6 +308,19 @@ impl SessionReader {
                     path,
                     offset: 0,
                     mapper: Box::new(pi::PiMapper::default()),
+                }
+            }
+            // agy's sub-agents are conversations of their own.
+            "agy" => {
+                if key.subagent.is_some() {
+                    return Err(not_found());
+                }
+                let path = agy::transcript(&roots.transcripts, &key.session_id)
+                    .ok_or(ChatReadError::NoAgyTranscript)?;
+                Source::Lines {
+                    path,
+                    offset: 0,
+                    mapper: Box::new(agy::AgyMapper::default()),
                 }
             }
             "opencode" => Source::Store(opencode::StoreTail::open(&roots.opencode_stores, key)?),

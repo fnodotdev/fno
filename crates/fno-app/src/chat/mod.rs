@@ -105,6 +105,12 @@ pub fn open_target(
             for batch in tail {
                 let msg = match batch {
                     Ok(events) => Msg::Events(events),
+                    // This refusal is already the sentence a reader needs.
+                    Err(ChatReadError::Refused(why))
+                        if why == fno::app_api::chat_events::NO_AGY_TRANSCRIPT =>
+                    {
+                        Msg::Failed(why)
+                    }
                     Err(e) => Msg::Failed(e.to_string()),
                 };
                 let failed = matches!(msg, Msg::Failed(_));
@@ -342,7 +348,7 @@ impl Chat {
 }
 
 /// The harness prefix names the key outright (`claude`, `codex`,
-/// `opencode`, `pi`, `omp`, `footnote`, `fnh`). A bare id takes the harness of the transcript that carries
+/// `opencode`, `pi`, `omp`, `agy`, `footnote`, `fnh`). A bare id takes the harness of the transcript that carries
 /// it; opencode sessions live in the store rather than the transcript tree,
 /// so an unfound id stays claude and the server's NotFound names the truth.
 /// `newest` alone stays the newest claude transcript, the shape the probe
@@ -359,7 +365,7 @@ pub fn resolve_key(which: &str) -> Option<SessionKey> {
                 harness
             };
             let session_id = match rest {
-                "newest" if harness != "agy" => newest_for(harness)?,
+                "newest" => newest_for(harness)?,
                 id => id.to_string(),
             };
             return Some(SessionKey {
@@ -396,6 +402,7 @@ fn newest_for(harness: &str) -> Option<String> {
             fno::app_api::transcript_tail::newest_transcript(harness)
         }
         "opencode" => fno::app_api::chat_events::newest_session_id(),
+        "agy" => fno::app_api::chat_events::newest_agy_session_id(),
         _ => None,
     }
 }
@@ -459,6 +466,7 @@ mod tests {
         let key = resolve_key("pi:0192f3a0-0000-7000-8000-000000000001").unwrap();
         assert_eq!(key.harness, "pi");
         assert_eq!(resolve_key("omp:x").unwrap().harness, "omp");
+        assert_eq!(resolve_key("agy:x").unwrap().harness, "agy");
         for harness in ["footnote", "fnh"] {
             let key = resolve_key(&format!("{harness}:session")).unwrap();
             assert_eq!(
