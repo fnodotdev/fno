@@ -83,6 +83,54 @@ fn ambiguous_offline_sender_handle_refuses_without_queuing() {
     );
 }
 
+fn empty_reply_args() -> ReplyArgs {
+    ReplyArgs {
+        to: None,
+        kind: "fyi".to_string(),
+        kind_seen: false,
+        body: None,
+        body_file: None,
+        positional: None,
+        positionals: Vec::new(),
+        ref_mission: None,
+        source_mission: None,
+        cascade_of: None,
+        from_project: None,
+        json_out: false,
+        sender_session: None,
+        style_exception: None,
+    }
+}
+
+/// The reported shape: a sender stamped only with its bare `--from-self`
+/// display handle (`fno/<name>`), no `from_session` on the row, so
+/// `is_system_sender`'s permissive shape test is the only thing that
+/// matches it -- on a machine that has never heard of that name. Must
+/// refuse, not float a durable row under a name nothing can ever drain.
+#[test]
+fn directed_lane_reply_refuses_a_bare_system_shaped_sender_with_no_session() {
+    let _guard = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let _bus =
+        crate::claims::EnvVarGuard::set("FNO_BUS_DIR", dir.path().join("bus").to_str().unwrap());
+    let orig = serde_json::json!({
+        "id": "m-1",
+        "from": "fno/scarlett",
+        "to_kind": "session",
+    });
+    let code = directed_lane_reply(&orig, "session", &empty_reply_args(), "ack", "m-1", None);
+    assert_ne!(
+        code, 0,
+        "a bare system-shaped sender with no session refuses"
+    );
+    assert!(
+        !dir.path().join("bus").join("messages.jsonl").exists(),
+        "it queues nothing"
+    );
+}
+
 /// A bare `--from-self` handle this machine has never heard of (no '@', no
 /// ':', nothing local resolves it) must refuse, not float a durable row to
 /// an address nothing can ever drain.

@@ -260,11 +260,23 @@ fn scan_transcript(path: &Path, limit: Option<u64>, strict: bool) -> Option<Tran
             break;
         }
         let line = String::from_utf8_lossy(&bytes);
-        if evidence.since.is_none() {
+        // Non-strict tracks the window's earliest moment from every line
+        // (matched or not): `present_mail_ids_since` below needs it
+        // regardless of match, to know how far back it has read. Strict
+        // mode already deserializes every row, so it keeps reading the
+        // field off that parse rather than a second, looser pass over the
+        // same bytes.
+        if !strict && evidence.since.is_none() {
             evidence.since = line_timestamp(&line);
         }
         let (reached, developer) = if strict {
             let record = serde_json::from_str::<TranscriptRecord>(&line).ok()?;
+            if evidence.since.is_none() {
+                evidence.since = record
+                    .timestamp
+                    .as_deref()
+                    .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok());
+            }
             let developer = record.kind == "response_item"
                 && record
                     .payload

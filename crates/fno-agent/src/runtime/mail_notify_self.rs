@@ -215,8 +215,8 @@ pub(crate) fn pending<'a>(
     // batch's own oldest member -- that member IS the oldest already.
     let since_ts = unread
         .first()
-        .and_then(|m| m.get("ts"))
-        .and_then(Value::as_str)
+        .map(|m| crate::bus_read::str_field(m, "ts"))
+        .filter(|ts| !ts.is_empty())
         .map(str::to_string);
     // A backlog of many unread messages renders, and acks, in capped
     // batches: one huge envelope is itself slow to build and to read, and
