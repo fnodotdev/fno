@@ -1065,3 +1065,100 @@ fn a_node_the_primary_lacks_is_judged_by_proof() {
     assert_eq!(back, 0);
     route_to_primary(None);
 }
+
+#[test]
+fn a_decision_the_primary_holds_does_not_stop_the_queue() {
+    let (primary, a, b) = pair();
+    // One ruling on `x-1`, with or without a known writer. `device` is the
+    // user's answer from a paired one.
+    let rule = |m: &Machine, id: &str, text: &str, by: &str, session: Option<&str>| {
+        on(&primary, m);
+        TEST_SESSION.with(|s| *s.borrow_mut() = session.map(str::to_string));
+        let device = (by == "device").then_some("device:phone");
+        let by = if device.is_some() { "operator" } else { by };
+        let event = json!({"type": "operator_decision", "source": "test",
+                           "data": {"decision_id": id, "decision": text, "subject": "x-1",
+                                    "authority_source": by, "attested_by": device}});
+        let connection = crate::backlog::open(&m.graph).unwrap();
+        crate::backlog::decisions::record(&connection, &event).unwrap();
+        TEST_SESSION.with(|s| *s.borrow_mut() = None);
+    };
+    let links = |connection: &Connection| -> String {
+        let sql = "SELECT group_concat(link, ';') FROM (SELECT node_id || event_id || seq
+                   || created_at AS link FROM node_decisions ORDER BY link)";
+        connection.query_row(sql, [], |r| r.get(0)).unwrap()
+    };
+    let ruling = |connection: &Connection, id: &str| -> String {
+        let sql = "SELECT json_extract(data, '$.decision') FROM decisions WHERE event_id = ?1";
+        connection.query_row(sql, [id], |r| r.get(0)).unwrap()
+    };
+    // A rules and sends. B rules on the same number, writes a title, and sends.
+    // Then all three stores agree, and B's title is there.
+    let clash = |id: &str, first: (&str, &str), second: (&str, &str), session: Option<&str>| {
+        rule(&a, id, first.0, first.1, Some("s-first"));
+        flush(&a.graph).unwrap();
+        rule(&b, id, second.0, second.1, session);
+        write(&primary, &b, "x-2", "title", json!(format!("beside {id}")));
+        beat(&primary, &b);
+        beat(&primary, &a);
+        assert_eq!((outbox(&a), outbox(&b)), (0, 0), "{id}");
+        let (on_a, on_b) = (replica(&a.graph).unwrap(), replica(&b.graph).unwrap());
+        let db = primary.db.lock().unwrap();
+        let sql = format!("SELECT title FROM {NODES} WHERE id = 'x-2'");
+        let title: String = db.query_row(&sql, [], |r| r.get(0)).unwrap();
+        assert_eq!(title, format!("beside {id}"));
+        let kept = ruling(&db, id);
+        for machine in [&on_a, &on_b] {
+            assert_eq!(ruling(machine, id), kept, "{id}");
+            assert_eq!(links(machine), links(&db), "{id}");
+        }
+        kept
+    };
+    // Each mail on B from the `from`th on: its reader, and that it names the
+    // node and the answer that is gone.
+    let told = |from: usize| -> Vec<Option<String>> {
+        let connection = replica(&b.graph).unwrap();
+        let sql = "SELECT session, node, body FROM backlog_mail ORDER BY id";
+        let mut statement = connection.prepare(sql).unwrap();
+        let rows = statement.query_map([], |r| {
+            let (node, body): (String, String) = (r.get(1)?, r.get(2)?);
+            assert!(node == "x-1" && body.contains("lost answer"), "{body}");
+            r.get(0)
+        });
+        rows.unwrap().map(Result::unwrap).skip(from).collect()
+    };
+    let (writer, lead) = (Some("s-writer".to_string()), None::<String>);
+    let (agent, user) = ("agent", "operator");
+
+    // The same ruling on both sides is no news.
+    let same = ("one answer", agent);
+    assert_eq!(clash("D1", same, same, Some("s-writer")), "one answer");
+    assert!(told(0).is_empty());
+    // The first one stays. The lead hears it even when no writer is known.
+    let (kept, lost) = (("first", agent), ("lost answer", agent));
+    assert_eq!(clash("D2", kept, lost, Some("s-writer")), "first");
+    assert_eq!(told(0), [writer.clone(), lead.clone()]);
+    assert_eq!(clash("D3", kept, lost, None), "first");
+    assert_eq!(told(2), [lead.clone()]);
+    // The user's answer replaces an agent's, and not another one of the user.
+    assert_eq!(clash("D4", lost, ("mine", user), None), "mine");
+    assert_eq!(told(3), [lead.clone()]);
+    let (kept, lost) = (("first", user), ("lost answer", user));
+    assert_eq!(clash("D5", kept, lost, Some("s-writer")), "first");
+    assert_eq!(told(4), [writer, lead.clone()]);
+    // From a paired device it replaces nothing, and the lead must ask the user.
+    let (kept, lost) = (("first", agent), ("lost answer", "device"));
+    assert_eq!(clash("D6", kept, lost, None), "first");
+    assert_eq!(told(6), [lead]);
+    let mail = mails(&b).pop().unwrap().1;
+    assert!(
+        mail.contains("from a paired device") && mail.contains("ask the user"),
+        "{mail}"
+    );
+    // It is the user's own answer all the same, so a later one leaves it.
+    assert_eq!(
+        clash("D7", ("first", "device"), ("lost answer", user), None),
+        "first"
+    );
+    route_to_primary(None);
+}

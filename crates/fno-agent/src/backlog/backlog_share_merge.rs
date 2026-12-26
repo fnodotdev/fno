@@ -76,6 +76,10 @@ const DERIVED: &[&str] = &[
     MARKER,
 ];
 
+/// A stamp each machine sets for itself on a first note. The peer's is as
+/// good, so nobody is told.
+const NOTE_STAMP: &str = "extras.thread_migrated_at";
+
 /// What stands after both sides moved one field.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Kept {
@@ -550,7 +554,7 @@ fn merge_group(
     }
     for name in group {
         let (mine, peer) = (field(&ours.last, name), field(primary, name));
-        if ours.moved.contains(*name) && mine != peer {
+        if ours.moved.contains(*name) && mine != peer && *name != NOTE_STAMP {
             losses.push(loss(name, mine, peer));
         }
     }
