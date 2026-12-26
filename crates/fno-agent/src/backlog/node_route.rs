@@ -12,10 +12,25 @@
 //! (the reverse join), `Registry` (the stored `node` field), and `Name` (the
 //! node id embedded in the row name) - followed by a weak tier of transcript
 //! mentions - `TranscriptFirst` (the first user message, which carries the
-//! dispatch brief) and `TranscriptLast`. The first source that answers owns
-//! the verdict; sources disagree only within their tier. A weak source never
-//! vetoes a strong record, and a wrong retirement must be impossible rather
-//! than merely rare.
+//! dispatch brief - the launch prompt itself) and `TranscriptLast`. The first
+//! source that answers owns the verdict; strong-tier sources disagree with
+//! each other. A weak source never vetoes a strong record.
+//!
+//! Within the weak tier, `TranscriptLast` reads only a REAL user turn -
+//! typed text or delivered mail, never a tool result or a loaded skill body
+//! riding the same harness "user" role, and never assistant text: a worker
+//! launched on a done node, then handed an open one by mail, must not
+//! retire while it still works on it, and ONLY a turn a person or a peer
+//! actually sent may say so. The newest such turn that names a node
+//! decides. It AGREES with `TranscriptFirst`'s launch node when it names
+//! that node or the launch node's own parent epic - the same
+//! work seen one level up. It CONFLICTS, and holds the row, when it names a
+//! different node that is itself unfinished (or unreadable - an unknown
+//! node is never read as done): a genuine retask onto open work the launch
+//! prompt never saw. A different node that is ALSO done carries no retask
+//! risk and is silently dropped, never contested. With no launch node at
+//! all, the newest real turn's node stands in by itself - it is real
+//! information, not a stray mention - and with neither, nothing resolves.
 //!
 //! There is deliberately no mux-pane source: measured on the live registry,
 //! the transcript route already resolves every row a name cannot, and the
@@ -231,12 +246,88 @@ fn transcript_first(paths: Option<&[PathBuf]>, ids: &HashSet<String>) -> Option<
     None
 }
 
-/// The last node-naming message, wherever it sits, is the second witness.
-/// A mid-transcript retask (head names a done node, middle names an open
-/// one, tail goes quiet) must answer from the retask, not the head, so
-/// this walks backward from EOF and stops at the first naming line. The
-/// 8 MiB cap is the valve for a transcript that names nothing, not a
-/// window over the evidence.
+/// Markers naming a turn this graph never wrote: injected framing, never a
+/// person's own words, however the turn is otherwise shaped.
+const RETASK_NOISE_MARKERS: [&str; 4] = [
+    "Base directory for this skill:",
+    "<system-reminder>",
+    "<task-notification>",
+    "<local-command-",
+];
+
+#[derive(serde::Deserialize, Default)]
+struct TranscriptTurn {
+    #[serde(default, rename = "type")]
+    kind: String,
+    #[serde(default, rename = "isMeta")]
+    is_meta: bool,
+    message: Option<TurnMessage>,
+}
+
+#[derive(serde::Deserialize)]
+struct TurnMessage {
+    content: Option<serde_json::Value>,
+}
+
+#[derive(serde::Deserialize, Default)]
+struct TurnContentItem {
+    #[serde(default, rename = "type")]
+    kind: String,
+    text: Option<String>,
+}
+
+/// A `TranscriptLast`-only reading of a `user`-role turn, deliberately
+/// wider than `transcript_turns::turn_text` (left unchanged for its other
+/// callers): a retask can arrive wrapped in a `<command-args>` or
+/// `<pasted_content>` tag, or past `turn_text`'s length cut, and missing
+/// it retires a worker still mid-retask - the unsafe direction. Only
+/// genuine noise is excluded: a meta turn, a tool result, or one of
+/// [`RETASK_NOISE_MARKERS`]. Everything else counts whole, with no
+/// leading-`<` exclusion and no length cut. A content shape this cannot
+/// name still counts, rendered as its own JSON text: dropping an unknown
+/// shape risks the same wrong retirement the filter exists to prevent.
+fn transcript_last_turn_text(value: &serde_json::Value) -> Option<String> {
+    let turn: TranscriptTurn = serde_json::from_value(value.clone()).ok()?;
+    if turn.kind != "user" || turn.is_meta {
+        return None;
+    }
+    let content = turn.message?.content?;
+    let text = match content {
+        serde_json::Value::String(s) => s,
+        serde_json::Value::Array(raw_items) => {
+            let items: Vec<TurnContentItem> = raw_items
+                .iter()
+                .map(|i| serde_json::from_value(i.clone()).unwrap_or_default())
+                .collect();
+            if items.iter().any(|i| i.kind == "tool_result") {
+                return None;
+            }
+            let joined = items
+                .iter()
+                .filter_map(|i| i.text.clone())
+                .collect::<Vec<_>>()
+                .join("\n");
+            if joined.is_empty() {
+                serde_json::Value::Array(raw_items).to_string()
+            } else {
+                joined
+            }
+        }
+        other => other.to_string(),
+    };
+    RETASK_NOISE_MARKERS
+        .iter()
+        .all(|marker| !text.contains(marker))
+        .then_some(text)
+}
+
+/// The last node-naming REAL user turn, wherever it sits, is the second
+/// witness. A mid-transcript retask (head names a done node, a real user
+/// turn in the middle names an open one, tail goes quiet) must answer from
+/// the retask, not the head, so this walks backward from EOF and stops at
+/// the first turn [`transcript_last_turn_text`] reads. The 8 MiB cap is
+/// the valve for a transcript that names nothing, not a window over the
+/// evidence.
 fn transcript_last(paths: Option<&[PathBuf]>, ids: &HashSet<String>) -> Option<String> {
     let path = newest(paths?)?;
     let mut answer = None;
@@ -247,10 +338,10 @@ fn transcript_last(paths: Option<&[PathBuf]>, ids: &HashSet<String>) -> Option<S
         let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
             return false;
         };
-        if value.get("message").is_none() {
+        let Some(text) = transcript_last_turn_text(&value) else {
             return false;
-        }
-        match first_node_token(line, ids) {
+        };
+        match first_node_token(&text, ids) {
             Some(node) => {
                 answer = Some(node);
                 true
@@ -388,21 +479,42 @@ pub fn resolve(
         return route;
     }
 
-    // The weak tier: transcript mentions. Both witnesses still cross-check
-    // when no dispatch record answered.
-    let weak = [
-        (
-            NodeSource::TranscriptFirst,
-            transcript_first(transcripts, &ids),
-        ),
-        (
-            NodeSource::TranscriptLast,
-            transcript_last(transcripts, &ids),
-        ),
-    ];
-    for (source, answer) in weak {
-        if !merge(&mut route, source, answer) {
-            return route;
+    // The weak tier: transcript mentions. TranscriptFirst carries the
+    // dispatch brief - the launch prompt itself - so it alone may settle
+    // the route here (route.node is None on entry, so it can only set,
+    // never conflict).
+    if let Some(node) = transcript_first(transcripts, &ids) {
+        route.node = Some(node);
+        route.source = Some(NodeSource::TranscriptFirst);
+    }
+    // TranscriptLast reads only a real user turn (see transcript_last):
+    // a tool result or a loaded skill body never retasks a session, and
+    // neither does assistant text. With no launch node, the newest such
+    // turn's node is real information and stands in by itself. With one,
+    // the turn agrees when it names the launch node or that node's own
+    // parent epic (the same work, one level up); it conflicts, and holds
+    // the row, when it names a different node this graph does not read as
+    // done - an unknown node included, which fails OPEN rather than
+    // answering done on an unreadable record. A different node that is
+    // itself done carries no retask risk and is silently dropped.
+    if let Some(turn_node) = transcript_last(transcripts, &ids) {
+        match &route.node {
+            None => {
+                route.node = Some(turn_node);
+                route.source = Some(NodeSource::TranscriptLast);
+            }
+            Some(launch_node)
+                if *launch_node == turn_node
+                    || graph.parents.get(launch_node) == Some(&turn_node) =>
+            {
+                route.agreeing.push(NodeSource::TranscriptLast);
+            }
+            Some(_) => {
+                let done = graph.statuses.get(&turn_node).map(String::as_str) == Some("done");
+                if !done {
+                    route.conflict = Some((NodeSource::TranscriptLast, turn_node));
+                }
+            }
         }
     }
     route
