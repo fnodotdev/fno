@@ -522,6 +522,13 @@ fn every_bounded_argv_lane_carries_the_profile_and_no_older_setting() {
         "codex",
         &cwd.to_string_lossy(),
     ));
+    // codex refuses `--yolo` beside an approval policy, so the pane would not start.
+    let mut yolo = crate::pane_spawn::PaneContext::simple("codex", &cwd.to_string_lossy());
+    yolo.passthrough = vec!["--yolo".into()];
+    let yolo = crate::pane_spawn::codex::build_wrapped(&yolo).wrapped;
+    assert!(yolo.contains(&"--yolo".to_string()), "{yolo:?}");
+    let is_posture = |token: &String| token == "--ask-for-approval" || token == "--sandbox";
+    assert!(!yolo.iter().any(is_posture), "{yolo:?}");
     let typed = ["-c".to_string(), "sandbox_mode=workspace-write".into()];
     let lanes = [
         crate::codex_ask::build_argv_create(cwd, "do it", false, None, None, Some("/x"), &typed),

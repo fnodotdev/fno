@@ -10,11 +10,10 @@
 //! Existing-pane attach and python-mode never reach the spine (seam
 //! predicates upstream).
 //!
-//! Recorded narrowing, bounded by what the client door refuses before the
-//! arm runs: `--yolo`/`-Y`/`--permission-mode` are refused axes at the door,
-//! and headless never reaches a pane arm. A `--role` routes only claude, so
-//! it changes nothing here. The arm's gate is therefore the payload scan plus
-//! the `--node` leg, and the identity leaf renders from
+//! Recorded narrowing: headless never reaches a pane arm. `--yolo` comes with
+//! the passthrough and takes the place of the default posture. A `--role`
+//! routes only claude, so it changes nothing here. The arm's gate is therefore
+//! the payload scan plus the `--node` leg, and the identity leaf renders from
 //! [`super::PaneContext::worker_name`].
 use crate::harness::{AsHarness, Harness};
 use crate::pid::Pid;
@@ -207,9 +206,8 @@ fn late_bind_probe(budget: Duration, step: Duration, child_pid: Option<u32>) -> 
 ///
 /// Recorded narrowing: Python's gate also skips bypass postures
 /// (`--yolo`/`-Y`/`--dangerously-bypass-approvals-and-sandbox`) and the
-/// headless lane. Both are unreachable through the pane arm: the refused
-/// axes (`--yolo`/`--permission-mode`) die at the client door before the arm
-/// runs, and headless never reaches a pane arm. Python also skipped a
+/// headless lane. This gate holds for a bypass posture too, and headless
+/// never reaches a pane arm. Python also skipped a
 /// `--role` spawn; this gate does not, so a role-bearing codex pane with a
 /// code payload still needs the git grant. The arm's gate is the payload
 /// scan plus the `--node` leg (`rust_runtime.py:632`).
@@ -313,13 +311,15 @@ pub(crate) fn build_wrapped(ctx: &PaneContext) -> ArmPlan {
     // Rust owner so pane and thread cannot disagree. A promoted spawn
     // (a `--promote` scope or a complete role-level/scope pair) launches at
     // the role-aware default instead: full access, because a lead must write
-    // the state root to spawn, claim and journal. An operator
-    // spelling never reaches this arm - the client door refuses
-    // --yolo/--permission-mode before the arm runs - so the role default
-    // is the only new answer here.
-    let posture = crate::codex_posture::codex_pane_default_tokens(ctx.promoted.then_some(1))
-        .expect("the lane default posture is in the vocabulary");
-    argv.extend(posture);
+    // the state root to spawn, claim and journal. A typed
+    // --yolo replaces the default: codex refuses it beside an approval policy.
+    let is_yolo =
+        |token: &String| token == "--yolo" || token == "--dangerously-bypass-approvals-and-sandbox";
+    if !ctx.passthrough.iter().any(is_yolo) {
+        let posture = crate::codex_posture::codex_pane_default_tokens(ctx.promoted.then_some(1))
+            .expect("the lane default posture is in the vocabulary");
+        argv.extend(posture);
+    }
     argv.extend(crate::codex_ask::hook_trust_flag());
     argv.extend(crate::codex_ask::lean_worker_flags());
     argv.extend(crate::spawn::codex_blank_slate::plugin_off_for_user());
