@@ -129,9 +129,9 @@ fn a_value_goes_only_where_the_primary_holds_none_and_is_not_newer() {
     shared(
         &a,
         "DELETE FROM node_dispatch;
-         INSERT INTO node_dispatch (node_id, brief) VALUES ('x-1', 'same'), ('x-2', 'same');",
+         INSERT INTO node_dispatch (node_id) VALUES ('x-1'), ('x-2');",
     );
-    stray(&a, "UPDATE node_dispatch SET verb = 'go';");
+    stray(&a, "UPDATE node_dispatch SET brief = 'go';");
     // A peer touched x-2 later and left the field empty.
     let later = "UPDATE node_dispatch SET updated_at = '2099-01-01T00:00:00.000Z'
                  WHERE node_id = 'x-2'";
@@ -144,7 +144,7 @@ fn a_value_goes_only_where_the_primary_holds_none_and_is_not_newer() {
     assert_eq!(verdicts(&found), expected);
     assert_eq!(repair(&primary.remote, &a.graph, &found).unwrap(), (1, 0));
     flush(&a.graph).unwrap();
-    let filled = "SELECT COUNT(*) FROM node_dispatch WHERE verb = 'go'";
+    let filled = "SELECT COUNT(*) FROM node_dispatch WHERE brief = 'go'";
     assert_eq!(on_primary(&primary, filled), 1);
     route_to_primary(None);
 }
