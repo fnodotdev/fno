@@ -724,7 +724,7 @@ pub(crate) fn reapable_opts_with(
     // Cheapest reads first: an aged tree pays one stat and no git subprocess.
     if !allow_unborn
         && verdict.reapable
-        && is_linked_worktree(path)
+        && (tree.project().is_some() || is_linked_worktree(path))
         && inside_setup_window(target)
         && branch_unborn(&tree)
     {
