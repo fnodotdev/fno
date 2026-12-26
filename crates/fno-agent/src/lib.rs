@@ -44,6 +44,9 @@
 // schemas/agents-list-row.json; the crate-level recursion_limit above covers
 // the macro expansion since `spawned_by_session` joined the contract.
 
+// The client names this crate from outside, as when it was a program.
+extern crate self as fno_agent;
+
 mod agent_binary;
 pub mod backlog;
 #[cfg(test)]
@@ -52,6 +55,10 @@ mod birth_guard_tests;
 mod bounded_cmd;
 pub mod cli_args;
 pub mod client;
+/// The whole `fno-agent` program: its own file and `fno` both run it.
+#[doc(hidden)]
+#[path = "bin/client.rs"]
+pub mod client_main;
 pub mod client_commands;
 pub mod client_render;
 pub mod client_transport;

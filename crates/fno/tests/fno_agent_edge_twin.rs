@@ -208,3 +208,65 @@ fn the_journal_readers_answer_one_format_across_both_crates() {
     .expect("front reader parses the runtime crate's write");
     assert_eq!(via_front.len(), 2, "front reader sees both rows");
 }
+
+/// `fno` started through a link named `fno-agent` is `fno-agent`.
+#[test]
+fn a_link_named_fno_agent_makes_fno_the_agent_program() {
+    let fno = PathBuf::from(env!("CARGO_BIN_EXE_fno"));
+    let dir = tempfile::tempdir_in(fno.parent().unwrap()).unwrap();
+    // Linux names the real file as the running program, so the link stands
+    // beside it, as an install has them.
+    let image = dir.path().join("fno");
+    std::fs::hard_link(&fno, &image).unwrap();
+    for name in ["fno-agent", "fno-agents"] {
+        std::os::unix::fs::symlink("fno", dir.path().join(name)).unwrap();
+    }
+    let home = dir.path().join("home");
+    std::fs::create_dir(&home).unwrap();
+    let run = |program: &std::path::Path, args: &[&str], input: &str| {
+        use std::io::Write;
+        let mut child = std::process::Command::new(program)
+            .args(args)
+            .env("HOME", &home)
+            .env("FNO_AGENT_HOME", home.join("agents"))
+            .env_remove("FNO_AGENT_BIN")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        // A command that reads no stdin can close it first.
+        let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
+        let out = child.wait_with_output().unwrap();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let link = dir.path().join("fno-agent");
+    let agent = std::env::var_os("FNO_AGENT_BIN").map(PathBuf::from);
+    if let Some(agent) = agent.filter(|path| path.is_file()) {
+        for args in [
+            &["version", "--json"][..],
+            &["--help"],
+            &["backlog", "get", "--help"],
+            &["no-such-word"],
+            // This one starts itself again.
+            &["select-read", "undispatched"],
+        ] {
+            assert_eq!(run(&link, args, ""), run(&agent, args, ""), "{args:?}");
+        }
+    }
+    let (code, version, _) = run(&link, &["version", "--json"], "");
+    assert_eq!(code, Some(0));
+    assert!(version.contains("\"build\":\"fno-agent "), "{version}");
+    assert_eq!(
+        run(&dir.path().join("fno-agents"), &["version", "--json"], "").1,
+        version
+    );
+    // By its own name the image is fno and refuses the agent's words.
+    let (code, _, refusal) = run(&image, &["select-read", "next"], "");
+    assert_eq!(code, Some(2));
+    assert!(refusal.contains("no command `select-read`"), "{refusal}");
+}
