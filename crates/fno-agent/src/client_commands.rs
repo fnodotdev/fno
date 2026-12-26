@@ -2136,6 +2136,7 @@ pub fn run_resume(rest: &[String], home: &AgentsHome) -> i32 {
             transition,
             None,
             Some(cwd),
+            Some(home),
         ) {
             Ok(plan) => reentry_plan = Some(plan.carry_pins(&mut argv)),
             Err(reason) => {
@@ -2487,6 +2488,7 @@ pub fn run_recover(rest: &[String], home: &AgentsHome) -> i32 {
         crate::reentry::ReentryTransition::Recover,
         select_session.as_deref(),
         None,
+        (!print_command).then_some(home),
     ) {
         Ok(plan) => plan,
         Err(reason) => {

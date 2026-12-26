@@ -402,7 +402,10 @@ fn launches(
     };
     let mut moved = row.clone();
     now.apply(&mut moved);
-    let mut to = plan_of(moved)?;
+    let to = plan_of(moved);
+    let seen = to.as_ref().map_err(String::as_str);
+    crate::claude_access::after_plan(&AgentsHome::from_env(), row, seen);
+    let mut to = to?;
     let old = plan_of(row.clone());
     let back = way_back(row, &to, old.as_ref().ok(), saved);
     if back.is_none() && running {
@@ -452,8 +455,10 @@ fn way_back(
         ]
         .map(str::to_string)
         .to_vec();
+        let mut argv = with_saved_flags(launch, flags, true);
+        to.carry_mode(&mut argv);
         return Some(ReentryPlan {
-            argv: with_saved_flags(launch, flags, true),
+            argv,
             route_settings_path: row.route_settings_path.clone(),
             ..to.clone()
         });

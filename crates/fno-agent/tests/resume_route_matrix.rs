@@ -528,6 +528,13 @@ fn claude_print_command_keeps_reentry_settings_and_env_without_truth_or_side_eff
     let config_dir = fixture.root.path().join("claude-config");
     fs::create_dir_all(&config_dir).unwrap();
     fs::write(config_dir.join(".credentials.json"), "{}").unwrap();
+    let project = config_dir.join("projects/p");
+    fs::create_dir_all(&project).unwrap();
+    fs::write(
+        project.join(format!("{}.jsonl", row.resume_id)),
+        r#"{"type":"user","permissionMode":"acceptEdits"}"#,
+    )
+    .unwrap();
     let fno_dir = fixture.root.path().join(".fno");
     fs::create_dir_all(&fno_dir).unwrap();
     fs::write(
@@ -565,6 +572,7 @@ fn claude_print_command_keeps_reentry_settings_and_env_without_truth_or_side_eff
     let repo = fixture.root.path().join("repo");
     fs::create_dir_all(&repo).unwrap();
     let root_dir = repo.to_string_lossy().into_owned();
+    let settings_dir = fixture.root.path().to_string_lossy().into_owned();
     let state_dir = fixture
         .root
         .path()
@@ -581,6 +589,7 @@ fn claude_print_command_keeps_reentry_settings_and_env_without_truth_or_side_eff
             ("PWD", &root_dir),
             ("FNO_REPO_ROOT", &root_dir),
             ("FNO_STATE_DIR", &state_dir),
+            ("FNO_ROUTE_SETTINGS_DIR", &settings_dir),
         ],
     );
     assert!(
@@ -591,6 +600,8 @@ fn claude_print_command_keeps_reentry_settings_and_env_without_truth_or_side_eff
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("--settings"), "{stdout}");
     assert!(stdout.contains(settings.to_str().unwrap()), "{stdout}");
+    let mode = "--permission-mode acceptEdits";
+    assert!(stdout.contains(mode), "{stdout}");
     assert!(
         stdout.contains(&format!("CLAUDE_CONFIG_DIR={config_dir}")),
         "{stdout}"
@@ -627,6 +638,7 @@ fn claude_print_command_keeps_reentry_settings_and_env_without_truth_or_side_eff
             ("PWD", &root_dir),
             ("FNO_REPO_ROOT", &root_dir),
             ("FNO_STATE_DIR", &state_dir),
+            ("FNO_ROUTE_SETTINGS_DIR", &settings_dir),
         ],
     );
     assert!(

@@ -329,6 +329,7 @@ pub fn reentry_mechanism_decide(ask: &Value) -> Value {
         crate::reentry::ReentryTransition::Resume,
         None,
         None,
+        None,
     ) {
         Ok(plan) => serde_json::json!({ "mechanism": plan.mechanism }),
         Err(reason) => serde_json::json!({ "refused": reason }),

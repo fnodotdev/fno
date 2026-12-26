@@ -4262,6 +4262,27 @@ event_types:
           type: [integer, "null"]
           description: "The verified spare pid, else the row's recorded pid; a reconciled corpse carries none"
 
+  - name: claude_access_settled
+    description: "A claude session started again, and its permission mode came from its transcript for the first time, or its sources differ, or the mode stops at prompts. `from` is record, transcript or job. `last_mode` is the last mode in the transcript."
+    sources: [agents]
+    data:
+      required: [name, from, mode]
+      properties:
+        name:
+          type: string
+        session_id:
+          type: string
+        from:
+          type: string
+        mode:
+          type: string
+        last_mode:
+          type: [string, "null"]
+        row_differs:
+          type: boolean
+        stops_at_prompts:
+          type: boolean
+
   - name: codex_access_settled
     description: "A codex thread was loaded, or got a mail, and its access came from codex's own file, or its registry row showed another access than the record of its start. `differs` names the fields of the row, never their content."
     sources: [agents]

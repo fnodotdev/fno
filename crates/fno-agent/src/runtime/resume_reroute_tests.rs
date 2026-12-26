@@ -124,6 +124,11 @@ impl Stage {
         let state = json!({"state": "working", "respawnFlags": flags});
         std::fs::write(job.join("state.json"), state.to_string()).unwrap();
 
+        let project = path(".claude/projects/p");
+        std::fs::create_dir_all(&project).unwrap();
+        let turn = json!({"type": "user", "permissionMode": "auto"});
+        std::fs::write(project.join(format!("{SID}.jsonl")), format!("{turn}\n")).unwrap();
+
         let home = AgentsHome::from_env();
         crate::state::update_registry(&home.registry_json(), |reg| {
             // A fork of this session, listed first. It is never the row to move.
@@ -216,8 +221,8 @@ fn a_reroute_moves_the_session_and_keeps_its_launch_flags() {
             format!("stop {SHORT}"),
             format!("rm {SHORT}"),
             format!(
-                "--bg --resume {SID} --name rr-test --settings {new} --plugin-dir /p \
-                 --strict-mcp-config"
+                "--bg --resume {SID} --name rr-test --permission-mode auto --settings {new} \
+                 --plugin-dir /p --strict-mcp-config"
             ),
         ]
     );
@@ -245,7 +250,7 @@ fn a_failed_launch_brings_the_session_back_on_its_old_route() {
         calls.last().unwrap(),
         &format!(
             "--bg --resume {SID} --name rr-test --model claude-haiku-5-5 --settings {} \
-             --plugin-dir /p --strict-mcp-config",
+             --plugin-dir /p --strict-mcp-config --permission-mode auto",
             worker.display()
         )
     );

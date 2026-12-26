@@ -875,6 +875,21 @@ pub(crate) fn raise_blocker(
     blocker: &Blocker,
     run: crate::burn_watch::Runner,
 ) -> Result<String, RaiseError> {
+    let text = match blocker.user_hold {
+        Some(hold) => user_hold_file(blocker, hold),
+        None => blocker_file(blocker),
+    };
+    raise_card(cwd, blocker, &text, run)
+}
+
+/// [`raise_blocker`] with a question file of the caller's. A file with options
+/// goes to the user's board.
+pub(crate) fn raise_card(
+    cwd: &Path,
+    blocker: &Blocker,
+    text: &str,
+    run: crate::burn_watch::Runner,
+) -> Result<String, RaiseError> {
     use std::io::Write;
     let subject = format!("{BLOCKER_SUBJECT}{}", blocker.key);
     // One hold of the user's stops many workers, and one card asks about it.
@@ -884,10 +899,6 @@ pub(crate) fn raise_blocker(
         return Ok(open);
     }
     let mut file = tempfile::NamedTempFile::new().map_err(RaiseError::File)?;
-    let text = match blocker.user_hold {
-        Some(hold) => user_hold_file(blocker, hold),
-        None => blocker_file(blocker),
-    };
     file.write_all(text.as_bytes()).map_err(RaiseError::File)?;
     let path = file.path().to_string_lossy();
     let mut argv: Vec<String> = [

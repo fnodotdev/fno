@@ -40,6 +40,19 @@ The resume lane is stricter than the attach lane, because the resume builder hon
 
 Claude is the one special case. A claude member never resumes as a foreground `claude --resume` pane. It resolves a `revive` re-entry plan off the core loop (`fno agent internal session reentry-plan <name> --transition revive`), and the plan reads `claude agents --json --all`, never the files under `~/.claude/jobs/`. A running job attaches: `claude attach <job id>`. A listed job that is not running is respawned, then attached: `claude respawn <job id>`. An unlisted job comes back under its own id, then is attached: `claude --bg --resume <full session id>`. The seat runs that one argv, so it shows the session it just brought back. A member whose plan fails or is absent is refused, never resumed bare. The mux tap on a sideline row and the focus of a held pane take the same plan.
 
+## The permission mode of a claude session
+
+A claude worker keeps the access it was started with. When fno starts the session again it always names the permission mode, so the default in the person's own settings does not decide it.
+
+- The mode is the last one in the session's transcript. `plan` does not count, because it is a step inside a session.
+- `bypassPermissions` also needs the start behind it: the record of an earlier start, the flags of the saved job, or the first mode in the transcript when the job names none.
+- The settings file is the one of the saved job while it still carries the session's route. Else it is the route file that fno wrote.
+- The folder is the one that the newest transcript stands for. `fno agent session resume <name> --cwd <path>` names another one.
+
+The first start by these rules records the mode and the settings file, and a `claude_access_settled` event names them. The event also fires when the sources differ, and when the mode stops at prompts. The registry row only shows the mode.
+
+When no mode can be read, the session does not start. The refusal names the reason and the command to start it by hand with a mode the reader chooses. The lead of its node gets one question about it. When the session is a lead itself, the question goes to the user's board. `claude respawn` replays claude's own saved launch, so these rules do not change it.
+
 ## Startup policy and the on-demand command
 
 Startup restore is governed by `[mux.restore] policy`. `hold` (default) rebuilds named held panes and resumes on focus. `idle` leaves members as idle rows. `resume` runs the bulk restore at startup, without being asked. The command is the same bulk resume, on demand. A session that started under `hold` or `idle` can be restored in one command later. A script can drive the whole reboot-recovery without opening the TUI. See [pane-worker-relaunch](pane-worker-relaunch.md) for the held-pane and idle-row mechanics this builds on. A held portal follows the same shape: it resumes on focus of its seat, or on the row's reach.
@@ -102,6 +115,7 @@ Beyond this page, [thread lanes](thread-lanes.md) owns the lane contract these r
 
 - `crates/fno/src/mux/server/workspace_restore.rs` - the bulk driver (`workspace_restore_start` / `workspace_restore_apply`)
 - `crates/fno-agent/src/runtime/reentry.rs` - the claude re-entry plan, including the `revive` transition
+- `crates/fno-agent/src/spawn/claude_access.rs` - the mode and settings file of a claude session that starts again
 - `crates/fno-agent/src/eval/muse/thread.rs` - the muse host revive (probe, relaunch, row flip)
 - `crates/fno-agent/src/runtime/boot_revival.rs` - the once-per-boot revival pass
 - `crates/fno-agent/src/runtime/keeper_revival.rs` - the keeper launch, its Identify proof and the row flip
