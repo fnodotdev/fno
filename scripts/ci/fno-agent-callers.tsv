@@ -59,7 +59,6 @@ hooks/inside-leg-report.sh	1
 hooks/lib/guard-mark.sh	1
 hooks/lib/run-python.sh	1
 hooks/precompact-canon-doc.sh	1
-hooks/pretool-gate.sh	1
 hooks/prompt-outstanding.sh	2
 hooks/refusal-streak-record.sh	1
 hooks/rules-dispatch.sh	1
