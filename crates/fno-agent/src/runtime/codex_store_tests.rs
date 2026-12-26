@@ -17,6 +17,17 @@ fn codex_rollout_path_finds_only_matching_session() {
 }
 
 #[test]
+fn a_store_that_cannot_be_walked_is_not_an_empty_one() {
+    let temp = tempfile::tempdir().unwrap();
+    let find = |root: &std::path::Path| find_codex_rollout(Some(root), "session-123");
+    assert_eq!(find(temp.path()), Ok(None));
+    assert_eq!(find(&temp.path().join("not-made-yet")), Ok(None));
+    let file = temp.path().join("not-a-folder");
+    std::fs::write(&file, "").unwrap();
+    assert_eq!(find(&file), Err(()));
+}
+
+#[test]
 fn rollout_source_requires_matching_session_metadata() {
     let root = std::env::temp_dir().join(format!(
         "fno-codex-rollout-source-test-{}",

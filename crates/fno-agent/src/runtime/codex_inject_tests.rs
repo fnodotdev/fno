@@ -622,15 +622,18 @@ async fn accepted_mail_survives_host_restart_without_transcript() {
     );
 }
 
-/// A registry row recording full access re-asserts it: the turn carries
-/// `{"type":"dangerFullAccess"}` and no `thread/resume` probe runs, even
-/// when the live posture reads workspaceWrite.
+/// A mail turn has the access of the turn before it, from codex's own file, and
+/// before the first turn the access that the server names. Mail for a
+/// full-access thread waits when neither says it.
 #[tokio::test]
-async fn deliver_reasserts_a_recorded_full_access_posture_without_the_probe() {
+async fn a_mail_turn_has_the_access_that_codex_wrote_down() {
+    let _env = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let _guard = crate::path_test_guard();
-    let temp = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
     crate::state::update_registry(
-        &crate::paths::AgentsHome::at(temp.path()).registry_json(),
+        &crate::paths::AgentsHome::at(home.path()).registry_json(),
         |registry| {
             let mut entry = crate::state::RegistryEntry::default();
             entry.name = "t-yolo".to_string();
@@ -638,34 +641,88 @@ async fn deliver_reasserts_a_recorded_full_access_posture_without_the_probe() {
             entry.harness = Some("codex".to_string());
             entry.harness_session_id = Some("thread-t".to_string());
             entry.sandbox_posture = Some("danger-full-access".to_string());
+            entry.granted_writable_roots = vec!["/repo".to_string()];
             registry.entries.push(entry);
         },
     )
     .unwrap();
-    let saved_home = std::env::var_os("FNO_AGENT_HOME");
-    std::env::set_var("FNO_AGENT_HOME", temp.path());
-    let daemon = crate::codex_fake_daemon::FakeDaemon::start(
-        crate::codex_fake_daemon::Behavior::quick().with_thread_sandbox(json!({
-            "type": "workspaceWrite", "writableRoots": ["/tmp/fno-t13-own"]
-        })),
-    );
-    let result = deliver_via_codex_daemon("thread-t", "hello REASSERT").await;
-    assert!(result.is_ok(), "delivery must succeed: {result:?}");
-    match saved_home {
-        Some(v) => std::env::set_var("FNO_AGENT_HOME", v),
-        None => std::env::remove_var("FNO_AGENT_HOME"),
+    let _agents_home =
+        crate::claims::EnvVarGuard::set("FNO_AGENT_HOME", home.path().to_str().unwrap());
+    for (started_with, cold_thread, arrives) in [
+        ("dangerFullAccess", false, true),
+        ("workspaceWrite", false, false),
+        ("dangerFullAccess", true, false),
+    ] {
+        let daemon =
+            crate::codex_fake_daemon::FakeDaemon::start(crate::codex_fake_daemon::Behavior {
+                thread_sandbox: Some(json!({"type": started_with})),
+                unsaved: Some("no-profile"),
+                cold_thread,
+                ..crate::codex_fake_daemon::Behavior::quick()
+            });
+        let sent = deliver_via_codex_daemon("thread-t", "hello").await;
+        let want = arrives
+            .then_some(())
+            .ok_or(ReviewStartError::Reason(ACCESS_UNREAD));
+        assert_eq!(sent, want, "{started_with}, cold: {cold_thread}");
+        let turn = daemon.first_params("turn/start");
+        assert_eq!(turn.is_some(), arrives);
+        assert!(turn.is_none_or(|turn| turn.get("sandboxPolicy").is_none()));
     }
-    let turn = daemon.first_params("turn/start").expect("turn ran");
-    assert_eq!(
-        turn.get("sandboxPolicy"),
-        Some(&json!({"type": "dangerFullAccess"}))
+    let daemon = crate::codex_fake_daemon::FakeDaemon::start(
+        crate::codex_fake_daemon::Behavior::quick()
+            .with_thread_sandbox(json!({"type": "dangerFullAccess"})),
     );
-    assert!(
-        daemon.received().iter().all(|frame| {
-            frame.get("method").and_then(serde_json::Value::as_str) != Some("thread/resume")
-        }),
-        "no resume probe may run when the row records full access"
+    let sessions = codex_app_server_socket_path()
+        .ancestors()
+        .nth(2)
+        .expect("daemon home resolves from the control socket")
+        .join("sessions/2026/11/06");
+    // A store that cannot be walked can hold a turn, so nothing is sent.
+    let store = sessions.ancestors().nth(3).expect("the store");
+    std::fs::write(store, "").unwrap();
+    let waits = deliver_via_codex_daemon("thread-t", "hello").await;
+    assert_eq!(waits, Err(ReviewStartError::Reason(ACCESS_UNREAD)));
+    std::fs::remove_file(store).unwrap();
+    std::fs::create_dir_all(&sessions).unwrap();
+    let file = sessions.join("rollout-2026-11-06T03-19-27-thread-t.jsonl");
+    let context = |policy: &str| {
+        json!({"type": "turn_context", "payload": {"sandbox_policy": {"type": policy}}}).to_string()
+    };
+    let types = || -> Vec<serde_json::Value> {
+        let frames = daemon.received();
+        let turns = frames
+            .iter()
+            .filter(|f| f.pointer("/method") == Some(&json!("turn/start")));
+        turns
+            .filter_map(|f| f.pointer("/params/sandboxPolicy/type").cloned())
+            .collect()
+    };
+
+    // The server's answer is the access of the start, so it does not stand in for
+    // a turn whose access cannot be read, or for a file without its first line.
+    for unsaid in [context("a-later-word"), "{}".to_string()] {
+        std::fs::write(&file, format!("{unsaid}\n")).unwrap();
+        let waits = deliver_via_codex_daemon("thread-t", "hello").await;
+        let why = waits.expect_err("no access to go by").to_string();
+        assert!(why.contains(ACCESS_UNREAD) && thread_waits(ACCESS_UNREAD));
+        assert!(types().is_empty());
+    }
+    // More than any bound of the other readers lies behind the last context.
+    let long = format!(
+        "{{\"type\":\"event_msg\",\"fill\":\"{}\"}}\n",
+        "x".repeat(1 << 20)
     );
+    for (policy, want) in [
+        ("workspace-write", "workspaceWrite"),
+        ("danger-full-access", "dangerFullAccess"),
+    ] {
+        let text = format!("{}\n{}", context(policy), long.repeat(33));
+        std::fs::write(&file, text).unwrap();
+        let sent = deliver_via_codex_daemon("thread-t", "hello").await;
+        assert!(sent.is_ok(), "{sent:?}");
+        assert_eq!(types().last(), Some(&json!(want)));
+    }
 }
 
 /// A bounded row's recorded grant rides the mail turn with a bare sender
