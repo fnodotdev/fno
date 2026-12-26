@@ -3723,6 +3723,17 @@ mod tests {
             registry.entries.push(entry);
         })
         .unwrap();
+        let _env = crate::claims::test_env_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _home = crate::claims::EnvVarGuard::set("HOME", &dir.path().to_string_lossy());
+        let project = dir.path().join(".claude/projects/p");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(
+            project.join("11111111-2222-3333-4444-555555555555.jsonl"),
+            r#"{"type":"user","permissionMode":"auto"}"#,
+        )
+        .unwrap();
 
         let code = run_recover(
             &[
