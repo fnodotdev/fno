@@ -1278,58 +1278,63 @@ fn prefetch_open_pr_reads(
             }
         }
     }
-    // The per-PR reads that are left, primaries and additional PRs in one
-    // bounded worker pool.
+    let (answers, extra_answers) = read_each_pr(remaining, remaining_extra);
+    answers_all.extend(answers);
+    extra_answers_all.extend(extra_answers);
+    cache.borrow_mut().extend(answers_all);
+    extra_cache.borrow_mut().extend(extra_answers_all);
+}
+
+/// The per-PR reads the batch left, primaries and additional PRs in one
+/// bounded worker pool: `(cwd, pr)` answers and url answers.
+#[allow(clippy::type_complexity)]
+fn read_each_pr(
+    primaries: Vec<(String, u64)>,
+    extras: Vec<(String, String)>,
+) -> (
+    Vec<((String, u64), Option<bool>)>,
+    Vec<(String, Option<bool>)>,
+) {
     enum Read {
         Primary(String, u64),
         Extra(String, String),
     }
-    let reads: Vec<Read> = remaining
+    let reads: Vec<Read> = primaries
         .into_iter()
         .map(|(cwd, pr)| Read::Primary(cwd, pr))
-        .chain(
-            remaining_extra
-                .into_iter()
-                .map(|(cwd, url)| Read::Extra(cwd, url)),
-        )
+        .chain(extras.into_iter().map(|(cwd, url)| Read::Extra(cwd, url)))
         .collect();
-    if !reads.is_empty() {
-        let next = std::sync::atomic::AtomicUsize::new(0);
-        let answers: std::sync::Mutex<Vec<((String, u64), Option<bool>)>> =
-            std::sync::Mutex::new(Vec::new());
-        let extra_answers: std::sync::Mutex<Vec<(String, Option<bool>)>> =
-            std::sync::Mutex::new(Vec::new());
-        std::thread::scope(|scope| {
-            for _ in 0..PR_PREFETCH_WORKERS.min(reads.len()) {
-                scope.spawn(crate::runtime::arm_pass::inherit_work(|| loop {
-                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    match reads.get(i) {
-                        None => break,
-                        Some(Read::Primary(cwd, pr)) => {
-                            let answer = gh_pr_is_open(*pr, cwd);
-                            if let Ok(mut out) = answers.lock() {
-                                out.push(((cwd.clone(), *pr), answer));
-                            }
-                        }
-                        Some(Read::Extra(cwd, url)) => {
-                            let answer = extra_pr_is_open(url, cwd);
-                            if let Ok(mut out) = extra_answers.lock() {
-                                out.push((url.clone(), answer));
-                            }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let answers: std::sync::Mutex<Vec<((String, u64), Option<bool>)>> =
+        std::sync::Mutex::new(Vec::new());
+    let extra_answers: std::sync::Mutex<Vec<(String, Option<bool>)>> =
+        std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..PR_PREFETCH_WORKERS.min(reads.len()) {
+            scope.spawn(crate::runtime::arm_pass::inherit_work(|| loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                match reads.get(i) {
+                    None => break,
+                    Some(Read::Primary(cwd, pr)) => {
+                        let answer = gh_pr_is_open(*pr, cwd);
+                        if let Ok(mut out) = answers.lock() {
+                            out.push(((cwd.clone(), *pr), answer));
                         }
                     }
-                }));
-            }
-        });
-        if let Ok(done) = answers.into_inner() {
-            answers_all.extend(done);
+                    Some(Read::Extra(cwd, url)) => {
+                        let answer = extra_pr_is_open(url, cwd);
+                        if let Ok(mut out) = extra_answers.lock() {
+                            out.push((url.clone(), answer));
+                        }
+                    }
+                }
+            }));
         }
-        if let Ok(done) = extra_answers.into_inner() {
-            extra_answers_all.extend(done);
-        }
-    }
-    cache.borrow_mut().extend(answers_all);
-    extra_cache.borrow_mut().extend(extra_answers_all);
+    });
+    (
+        answers.into_inner().unwrap_or_default(),
+        extra_answers.into_inner().unwrap_or_default(),
+    )
 }
 
 /// Every open do row sitting on a settled node. Every clause is a positive

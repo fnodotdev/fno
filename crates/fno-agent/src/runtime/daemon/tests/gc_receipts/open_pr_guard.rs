@@ -368,7 +368,7 @@ fn gc_sweep_keeps_a_session_while_any_pr_on_any_executed_node_is_open() {
             },
         ]),
     );
-    let mut cwds = Vec::new();
+    let mut ended_cwd = String::new();
     for (name, short, sid) in [
         ("t-images-show-inline", "extr0001", "extra-uuid"),
         ("t-mux-hq-view", "endd0002", "ended-uuid"),
@@ -383,12 +383,14 @@ fn gc_sweep_keeps_a_session_while_any_pr_on_any_executed_node_is_open() {
         row.cwd = repo.to_string_lossy().into_owned();
         row.log_path = Some(stale_log(&repo));
         row.harness_session_id = Some(sid.into());
-        cwds.push(row.cwd.clone());
+        if sid == "ended-uuid" {
+            ended_cwd = row.cwd.clone();
+        }
         state::update_registry(&home.registry_json(), |r| r.entries.push(row)).unwrap();
     }
 
     let mut graph = gc_sweep::read_graph_entries(&home).expect("staged graph reads");
-    graph.pr_reads.insert((cwds[1].clone(), 1807), Some(true));
+    graph.pr_reads.insert((ended_cwd, 1807), Some(true));
     graph.extra_reads.insert(extra_open.to_string(), Some(true));
     graph.extra_reads.insert(docs_pr.to_string(), Some(false));
     graph
