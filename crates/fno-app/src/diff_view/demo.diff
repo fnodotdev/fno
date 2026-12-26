@@ -1,0 +1,64 @@
+diff --git a/crates/fno-app/src/feedback.rs b/crates/fno-app/src/feedback.rs
+--- a/crates/fno-app/src/feedback.rs
++++ b/crates/fno-app/src/feedback.rs
+@@ -12,7 +12,8 @@ pub struct Comment
+ #[derive(Debug, Clone, PartialEq, Eq)]
+ pub struct Comment {
+     pub path: String,
+-    pub line: u64,
+-    pub deleted: bool,
++    /// The first and last line of the range, as the agent's reader numbers them.
++    pub lines: (u64, u64),
++    pub side: Side,
+     pub text: String,
+ }
+@@ -71,8 +72,8 @@ impl Queue
+         let mut out = format!("Diff comments ({}):", self.rows.len());
+         for r in &rows {
+             out.push('\n');
+-            let mark = if r.deleted { " (deleted line)" } else { "" };
+-            out.push_str(&format!("{}:{}{}  {}", r.path, r.line, mark, r.text));
++            let (from, to) = r.lines;
++            out.push_str(&format!("{}:{from}-{to}  {}", r.path, r.text));
+         }
+         Some(out)
+     }
+diff --git a/crates/fno-app/src/window.rs b/crates/fno-app/src/window.rs
+--- a/crates/fno-app/src/window.rs
++++ b/crates/fno-app/src/window.rs
+@@ -1700,4 +1700,4 @@ impl Root
+     fn submit_chat(&mut self, cx: &mut Context<Self>) {
+         let attach = self.chat.draft.take_attachment();
+-        let text = self.chat.draft.take();
++        let text = self.deliver_feedback();
+         let sent = text.clone();
+@@ -3486,4 +3486,6 @@ fn view_key
+         if self.main == MainView::Diff {
+-            crate::diff_view::key(self, key, cx);
++            if crate::diff_view::key(self, key, cx) {
++                cx.stop_propagation();
++            }
+             return true;
+         }
+diff --git a/crates/fno-app/src/right_pane.rs b/crates/fno-app/src/right_pane.rs
+--- a/crates/fno-app/src/right_pane.rs
++++ b/crates/fno-app/src/right_pane.rs
+@@ -324,5 +324,7 @@ pub fn read_diff
+     Ok(parse_diff(&String::from_utf8_lossy(&out.stdout)))
+ }
+ 
++/// Parse `git diff -U3` output into files, hunks and numbered lines, and keep the function name git prints after the second @@ so a hunk header can say where it is.
++/// Pure, so the tests carry it.
+ pub fn parse_diff(text: &str) -> Vec<FileDiff> {
+     let mut files: Vec<FileDiff> = Vec::new();
+diff --git a/docs/architecture/review-lanes.md b/docs/architecture/review-lanes.md
+--- a/docs/architecture/review-lanes.md
++++ b/docs/architecture/review-lanes.md
+@@ -40,3 +40,5 @@ ## Inline review
+ The review runs on HEAD before the pull request opens.
+ 
++A comment can name a range of lines. The worker reads it as `path:from-to`.
++
+ ## Merge gate
+diff --git a/crates/fno-app/macos/icon.png b/crates/fno-app/macos/icon.png
+Binary files a/crates/fno-app/macos/icon.png and b/crates/fno-app/macos/icon.png differ

@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use gpui::{
     canvas, div, prelude::*, px, rgb, rgba, Bounds, Context, CursorStyle, Div, FontWeight,
-    MouseButton, Pixels, Point, SharedString, Stateful, Window,
+    MouseButton, Pixels, SharedString, Stateful, Window,
 };
 
 use super::chat::composer::Draft;
@@ -822,27 +822,6 @@ impl Launch {
         }
         true
     }
-}
-
-/// The composer's text layout, re-shaped when the draft moved since the
-/// last paint. The hit-test and IME paths read through here.
-pub(super) fn with_layout<R>(
-    root: &Root,
-    window: &Window,
-    f: impl FnOnce(&super::chat::field::Layout) -> R,
-) -> Option<R> {
-    let slot = root.launch.state.field.layout.borrow();
-    let layout = slot.as_ref()?;
-    if layout.is_current(&root.launch.state.draft) {
-        return Some(f(layout));
-    }
-    Some(f(&layout.reshaped(&root.launch.state.draft, window)))
-}
-
-/// The byte offset nearest a window point inside the task box.
-pub(super) fn caret_at(root: &Root, at: Point<Pixels>, window: &Window) -> Option<usize> {
-    let len = root.launch.state.draft.text().len();
-    with_layout(root, window, |l| l.index_for_point(at - l.origin, len))
 }
 
 fn segment(kind: Kind, picked: bool, p: &Palette, cx: &mut Context<Root>) -> Stateful<Div> {

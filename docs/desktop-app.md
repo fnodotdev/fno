@@ -82,12 +82,25 @@ The title bar has a fixed height that no `--font-size` changes. On the left it n
 In Chat and Terminal, a panel at the right edge shows the session you are on. Option-cmd-B (⌥⌘B) shows or hides it, and the app keeps that choice across restarts. The panel names the agent, then its repo, branch and machine. A list of cards follows. Each card shows its title, a count, a chevron that folds it and a × that removes it.
 
 - Pull request (`fno.pr`) shows the session's PR number, and a click opens the PR. With no PR it reads "no PR yet".
-- Changes (`fno.changes`) counts the lines added and removed since the branch's merge base, working tree included. It also lists the three biggest files. The app reads the diff in the pane's own directory every 10 seconds while the panel is open.
+- Changes (`fno.changes`) counts the lines added and removed since the branch's merge base, working tree included. It also lists the three biggest files, and a click on one opens the [diff view](#the-diff-view). While that view is open, the card lists every file with the comments that wait on it. The app reads the diff in the pane's own directory every 10 seconds while the panel is open.
 - Context (`fno.context`) shows the context percent and the token count, with a bar. A session with no measurement reads "not measured".
 - Outputs (`fno.outputs`) lists the files a claude session wrote with its Write tool outside its working directory, newest first. A click opens the file. It reads the chat you have open, so it lists nothing for a session whose chat is not open.
 - Questions (`fno.questions`) lists the newest open questions from every session. A click opens the answer sheet.
 
 The last row, "+ panel", lists the cards you removed and your installed view mods. A click adds that card to the end of the list. A session on another machine shows "on <host>, not read from here" in Changes and Outputs. A Terminal pane with no agent shows "no agent in this pane". In Terminal, the grid narrows to make room for the panel.
+
+## The diff view
+
+The diff view shows one session's changes since its branch's merge base, working tree included. Open it from a file in the Changes card. Each file has a header that folds it, and a file with more than 300 changed lines starts folded. Refresh reads the diff again.
+
+1. Select lines. Drag over the line numbers, shift-click, or click a hunk header to take the whole hunk. The arrow keys move the selection and shift grows it. A selection stays inside one hunk.
+2. Comment. Press `c`, or the + beside a line. Enter adds the comment and shift-Enter starts a new line. A comment with no words sends its lines alone.
+3. Pick a worker. The session that made the diff is the default. A worker with no open pane cannot take a send.
+4. Send with ⌘⏎. All waiting comments go as one message. It names each file and its line numbers, and quotes the lines with their `+` and `-` signs.
+
+The app marks a comment as sent only after the mux server takes both the text and Enter. If the server refuses the text or the connection drops, every comment stays and the bar says why. The app never sends again by itself. To paste in the worker's own mode, the app moves the focus to that worker's pane and then puts it back.
+
+Opening another diff keeps every comment. So does a switch to another Mac or a restart. They live in `~/Library/Application Support/fno-app/diff-comments.json`. Text you leave in an open comment stays as a draft, and a draft never goes out with a send. After Refresh, a comment moves with its lines. If the lines changed, the comment sits under the file header and says so. You can still send it. A close or a refresh takes the sent comments out. ⌘/ lists every key.
 
 ## Chat mode
 

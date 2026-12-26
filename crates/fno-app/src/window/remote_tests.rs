@@ -1,4 +1,5 @@
 use super::*;
+use crate::diff_view::DiffAct;
 use gpui::TestAppContext;
 use std::os::unix::net::UnixStream;
 
@@ -51,7 +52,7 @@ fn remote_actions_refuse_local_reads_and_launches(cx: &mut TestAppContext) {
         for action in [
             Action::OpenLaunch(None),
             Action::NewWorker(1),
-            Action::OpenDiff,
+            Action::Diff(DiffAct::Open(String::new())),
             Action::Show(MainView::Mods),
             Action::Show(MainView::Inbox),
             Action::Mail("hello".into()),
@@ -80,7 +81,6 @@ fn remote_actions_refuse_local_reads_and_launches(cx: &mut TestAppContext) {
         assert!(root.corner_toast().is_some());
         root.submit_launch(cx);
         root.submit_chat(cx);
-        root.paste_clipboard(cx);
         root.paste(cx);
         root.add_project_path("/must-not-write".into(), cx);
         assert!(root.chat.pending.is_empty());
