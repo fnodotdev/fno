@@ -618,13 +618,25 @@ fn with_cwd(args: Vec<String>, cwd: &Path) -> Vec<String> {
     out
 }
 
+/// Whose text a bounded codex start prints here. The headless lane prints its
+/// own later, so it gets none.
+fn note_reader(args: &[String]) -> Option<crate::codex_blocked::Reader> {
+    let kind = flag_value(args.get(1..).unwrap_or_default(), &["--as", "--substrate"]);
+    match kind.as_deref() {
+        _ if !is_bounded_codex_spawn(args) => None,
+        Some("headless") => None,
+        Some("pane") => Some(crate::codex_blocked::Reader::Pane),
+        _ => Some(crate::codex_blocked::Reader::Thread),
+    }
+}
+
 /// Say what a bounded codex worker can or cannot do in this folder, when it
 /// differs from the normal case.
 fn note_codex_limits(args: &[String], cwd: &Path) {
-    if !is_bounded_codex_spawn(args) {
+    let Some(reader) = note_reader(args) else {
         return;
-    }
-    let older = crate::codex_profile::older_setting_note(cwd);
+    };
+    let older = crate::codex_profile::older_setting_note(cwd, reader);
     let limits = match older {
         Some(_) => Vec::new(),
         None => crate::codex_profile::repo_notes(cwd),

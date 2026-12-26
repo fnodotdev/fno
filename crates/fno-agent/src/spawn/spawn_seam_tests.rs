@@ -548,6 +548,17 @@ fn only_a_bounded_codex_code_spawn_needs_the_grant_and_the_probe() {
         "--",
         "/fno:target x-1"
     ])));
+    // The option in the note differs per kind of start, and a headless start
+    // prints its own.
+    use crate::codex_blocked::Reader;
+    for (kind, reader) in [
+        ("headless", None),
+        ("pane", Some(Reader::Pane)),
+        ("thread", Some(Reader::Thread)),
+    ] {
+        let start = argv(&["spawn", "w", "-H", "codex", "--as", kind, "--", "hi"]);
+        assert!(note_reader(&start) == reader, "{kind}");
+    }
 }
 
 #[test]

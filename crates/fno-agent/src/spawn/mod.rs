@@ -20,6 +20,7 @@ pub mod claude_login;
 pub mod claude_workspace_trust;
 pub mod codex_ask;
 pub(crate) mod codex_blank_slate;
+pub(crate) mod codex_blocked;
 pub mod codex_daemon_login;
 pub mod codex_daemon_readiness;
 pub mod codex_daemon_upgrade;

@@ -38,7 +38,7 @@ echo asked
     assert_eq!(thread.first_message(String::new()), "");
     thread.drive_turn("go").await.expect("turn");
     let refused_turn = thread.drive_turn("on").await;
-    assert!(matches!(refused_turn, Err(ThreadDriverError::NoProfile)));
+    assert!(matches!(refused_turn, Err(ThreadDriverError::NoProfile(_))));
     assert_eq!(thread.turn_policy_source(), "profile", "the row keeps it");
     // The same through the actor, which drives a real worker.
     let other = CodexThread::start(repo.path(), None, &bounded, None).await;
@@ -62,17 +62,26 @@ echo asked
     // A Linux machine where codex runs nothing under the profile, and one where
     // it runs nothing at all.
     let no_profile = "#!/bin/sh\ncase \"$*\" in *\" -P \"*) exit 1 ;; esac\necho asked\n";
-    for codex in [no_profile, "#!/bin/sh\nexit 1\n"] {
+    let no_command = "#!/bin/sh\necho bwrap: no >&2; exit 1\n";
+    for (codex, reason) in [
+        (no_profile, "with fno's sandbox profile"),
+        (no_command, "codex says `bwrap: no`"),
+    ] {
         crate::write_exec_stub(bin.path(), "codex", codex);
         crate::codex_hidden::MOUNTS.set(true);
         let without = profile_for(repo.path(), Default::default(), Vec::new());
+        let why = crate::codex_blocked::why_no_profile(repo.path()).unwrap_or_default();
         crate::codex_hidden::MOUNTS.set(false);
+        assert!(why.contains(reason), "{why}");
         assert!(without.is_ok_and(|profile| profile.is_none()), "{codex}");
     }
     crate::write_exec_stub(bin.path(), "codex", answer);
     std::fs::write(repo.path().join(".git/HEAD"), "broken").unwrap();
     let refused = CodexThread::start(repo.path(), None, &bounded, None).await;
-    let line = |cwd: &Path| crate::codex_profile::older_setting_note(cwd).unwrap_or_default();
+    let line = |cwd: &Path| {
+        let reader = crate::codex_blocked::Reader::Thread;
+        crate::codex_profile::older_setting_note(cwd, reader).unwrap_or_default()
+    };
     let (unanswered, no_repo) = (line(repo.path()), line(&std::env::temp_dir()));
     let typed = crate::codex_profile::Typed::default();
     let relative = profile_for(repo.path(), typed, vec!["../shared".into()]);
