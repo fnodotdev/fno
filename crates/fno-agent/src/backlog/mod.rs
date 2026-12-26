@@ -1215,6 +1215,13 @@ pub(crate) fn authoritative_sync_rebased(
                 return Ok(None);
             }
         }
+        // A scope is read only while no row is carried verbatim, so a carried
+        // child is a new one.
+        if !nodes::raw_children(&transaction, &parents)?.is_empty() {
+            return Ok(None);
+        }
+    } else if siblings_moved(&transaction, before, after, &ids, snapshot_rows)? {
+        return Ok(None);
     }
     for row in after {
         let Some(id) = RowFacts::id_of(row).filter(|id| ids.contains(id)) else {
@@ -1285,6 +1292,67 @@ pub(crate) fn authoritative_sync_rebased(
     confirm_ids_landed_in(&transaction, &report.present_ids, &report.deleted_ids, None)?;
     transaction.commit()?;
     Ok(Some(version))
+}
+
+/// Whether a parent of a changed row gained or lost a child since the
+/// snapshot, or one of its children has another status. The rollup worked the
+/// parent out from them, so two writers that each close one of the last two
+/// children must not both keep the parent open.
+fn siblings_moved(
+    connection: &Connection,
+    before: &[Value],
+    after: &[Value],
+    changed: &[&str],
+    snapshot_rows: &std::collections::BTreeMap<String, nodes::RowMark>,
+) -> Result<bool, StoreDbError> {
+    let parent_of = |row: &Value| -> Option<String> {
+        let parent = RowFacts::of(row)?.parent().as_str()?.to_string();
+        (!parent.is_empty() && RowFacts::id_of(row) != Some(parent.as_str())).then_some(parent)
+    };
+    let changed: std::collections::HashSet<&str> = changed.iter().copied().collect();
+    let parents: std::collections::BTreeSet<String> = before
+        .iter()
+        .chain(after)
+        .filter(|row| RowFacts::id_of(row).is_some_and(|id| changed.contains(id)))
+        .filter_map(parent_of)
+        .collect();
+    let mut seen = std::collections::BTreeMap::new();
+    for row in before {
+        let Some(id) = RowFacts::id_of(row) else {
+            continue;
+        };
+        if parent_of(row).is_some_and(|parent| parents.contains(&parent)) {
+            let status = RowFacts::of(row).and_then(|facts| facts.status().as_str());
+            seen.insert(id.to_string(), status.map(str::to_string));
+        }
+    }
+    let parents: Vec<String> = parents.into_iter().collect();
+    let mut now: Vec<String> = Vec::new();
+    for (parent, kids) in nodes::child_ids_many(connection, &parents)? {
+        now.extend(kids.into_iter().filter(|kid| *kid != parent));
+    }
+    let carried = nodes::raw_children(connection, &parents)?;
+    let carried = carried
+        .into_iter()
+        .filter(|(_, _, body)| parent_of(body).is_some());
+    now.extend(carried.map(|(id, _, _)| id));
+    if now.len() != seen.len() || now.iter().any(|kid| !seen.contains_key(kid)) {
+        return Ok(true);
+    }
+    let kids: Vec<&str> = now.iter().map(String::as_str).collect();
+    let marks = nodes::marks(connection, Some(&kids))?;
+    let mut status = connection.prepare("SELECT status FROM nodes WHERE id = ?1")?;
+    for (id, mark) in &marks {
+        // An unmoved row holds the status that the snapshot read.
+        if snapshot_rows.get(id) == Some(mark) {
+            continue;
+        }
+        let stored: Option<Option<String>> = status.query_row([id], |row| row.get(0)).optional()?;
+        if stored.is_none() || seen.get(id) != stored.as_ref() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The ids whose canonical row differs between the two row sets, sorted.
