@@ -147,7 +147,7 @@ pub(crate) fn offer_card(root: &Root, state: Offer, cx: &mut Context<Root>) -> g
         .child(ui::text("No mux is running", Role::Heading, &p))
         .child(ui::text(
             format!(
-                "fno attaches to a mux server. None answers for session {}.",
+                "F[no] attaches to a mux server. None answers for session {}.",
                 root.session
             ),
             Role::Meta,

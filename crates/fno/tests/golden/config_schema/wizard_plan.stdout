@@ -7,7 +7,7 @@
       "tier": "advanced",
       "question": "",
       "default_source": "default",
-      "doc": "Where fno keeps its databases, mail and history. Move it to put all fno state on another disk."
+      "doc": "Where F[no] keeps its databases, mail and history. Move it to put all F[no] state on another disk."
     },
     {
       "path": "plans_dir",
@@ -115,7 +115,7 @@
       "tier": "always",
       "question": "What should fno call you?",
       "default_source": "git-user-name",
-      "doc": "What fno calls you. Empty falls back to `git config user.name`."
+      "doc": "What F[no] calls you. Empty falls back to `git config user.name`."
     },
     {
       "path": "sandbox.on_unavailable",
@@ -637,7 +637,7 @@
       "tier": "advanced",
       "question": "",
       "default_source": "",
-      "doc": "Project-registered reviewers, as [review.reviewer_registry.<name>] tables with the built-in descriptor fields (kind, requires, invocation, asserts). Unioned with footnote's own reviewers so config.review.reviewers may name one; built-ins win a name collision. asserts=invocation is the honest rung for a harness skill: it proves the skill ran at the reviewed commit and claims nothing about its verdict."
+      "doc": "Project-registered reviewers, as [review.reviewer_registry.<name>] tables with the built-in descriptor fields (kind, requires, invocation, asserts). Unioned with F[no]'s own reviewers so config.review.reviewers may name one; built-ins win a name collision. asserts=invocation is the honest rung for a harness skill: it proves the skill ran at the reviewed commit and claims nothing about its verdict."
     },
     {
       "path": "review.reviewers",
@@ -673,7 +673,7 @@
       "tier": "advanced",
       "question": "",
       "default_source": "",
-      "doc": "When true (default), a non-author human GitHub APPROVED review satisfies coverage on its own - the one producer a stranger's GitHub project emits with no footnote machinery. The approver's login must differ from the PR author's (GitHub refuses an author's approval server-side; the gate asserts it, and an unreadable PR author excludes fail-closed). Set false to keep today's recorded-but-never-counted behavior. Limit: GitHub's refusal is per identity, not per human - a second account with its own token can still self-approve."
+      "doc": "When true (default), a non-author human GitHub APPROVED review satisfies coverage on its own - the one producer a stranger's GitHub project emits with no F[no] machinery. The approver's login must differ from the PR author's (GitHub refuses an author's approval server-side; the gate asserts it, and an unreadable PR author excludes fail-closed). Set false to keep today's recorded-but-never-counted behavior. Limit: GitHub's refusal is per identity, not per human - a second account with its own token can still self-approve."
     },
     {
       "path": "review.human",
@@ -889,7 +889,7 @@
       "tier": "advanced",
       "question": "",
       "default_source": "default",
-      "doc": "Age at which an fno child that init inherited is reaped (default 5400). Three times `do pr wait --timeout 30m`, the longest detached child allowed to be running. The sweep also needs parent pid 1 and a pid no registry row names live."
+      "doc": "Age at which an F[no] child that init inherited is reaped (default 5400). Three times `do pr wait --timeout 30m`, the longest detached child allowed to be running. The sweep also needs parent pid 1 and a pid no registry row names live."
     },
     {
       "path": "agents.a2a.auto",
@@ -997,7 +997,7 @@
       "tier": "advanced",
       "question": "",
       "default_source": "default",
-      "doc": "Per-scope answers for lead spawns, keyed by the first --promote value with the key default answering every scope. Each entry may set model and harness. A --promote or --hand-off spawn that names no explicit --model resolves its model in order: agents.leads.<scope>, then agents.leads.default, then the predecessor's registry row, then the launched harness's packaged lead_model. The harness resolves from the same table the same way before the model read. Plain spawns never read this table, and a spawn whose command line carries --model or --harness skips the pin. Config values here ride verbatim: the table is the user's own roster, not fno's, so neither value is checked at load time and a typo surfaces when the spawn launches."
+      "doc": "Per-scope answers for lead spawns, keyed by the first --promote value with the key default answering every scope. Each entry may set model and harness. A --promote or --hand-off spawn that names no explicit --model resolves its model in order: agents.leads.<scope>, then agents.leads.default, then the predecessor's registry row, then the launched harness's packaged lead_model. The harness resolves from the same table the same way before the model read. Plain spawns never read this table, and a spawn whose command line carries --model or --harness skips the pin. Config values here ride verbatim: the table is the user's own roster, not F[no]'s, so neither value is checked at load time and a typo surfaces when the spawn launches."
     },
     {
       "path": "agents.fallback",
@@ -1024,7 +1024,7 @@
       "tier": "advanced",
       "question": "",
       "default_source": "default",
-      "doc": "Auto-join every hand-started session to the roster at SessionStart (default false: a session joins at its first fno skill or command, or via /fno-me). Spawned workers register regardless."
+      "doc": "Auto-join every hand-started session to the roster at SessionStart (default false: a session joins at its first F[no] skill or command, or via /fno-me). Spawned workers register regardless."
     },
     {
       "path": "agents.happy_routed_panes",
@@ -1087,7 +1087,7 @@
       "tier": "advanced",
       "question": "",
       "default_source": "default",
-      "doc": "Which rows the roster sweep may retire: off retires nothing and reads roster=off on the tick, provenanced (the default) only rows whose provenance resolves to fno and whose work is done, all widens to rows fno itself spawned (sessions or registry provenance) with open work. The daemon's retire arm runs the sweep after the registry sweep, so off stops the scheduled pass; the manual command keeps its own default. An unowned session retires only on an ownership marker: a sessions[] row fno wrote, a reap receipt an earlier retirement staged for the same session, or a claimed launch record naming the launcher session (the record native_bg_mint reads as origin: spawn). A present value that cannot be honored degrades in place to the default and is named by fno config doctor."
+      "doc": "Which rows the roster sweep may retire: off retires nothing and reads roster=off on the tick, provenanced (the default) only rows whose provenance resolves to F[no] and whose work is done, all widens to rows F[no] itself spawned (sessions or registry provenance) with open work. The daemon's retire arm runs the sweep after the registry sweep, so off stops the scheduled pass; the manual command keeps its own default. An unowned session retires only on an ownership marker: a sessions[] row F[no] wrote, a reap receipt an earlier retirement staged for the same session, or a claimed launch record naming the launcher session (the record native_bg_mint reads as origin: spawn). A present value that cannot be honored degrades in place to the default and is named by fno config doctor."
     },
     {
       "path": "agents.state_reap.enabled",
@@ -1177,7 +1177,7 @@
       "tier": "advanced",
       "question": "",
       "default_source": "default",
-      "doc": "Backstop cap on concurrent live worker processes (fno registry + claude roster union); spawn queues at cap (default 3). Sized from RAM, because every live row holds RAM whether or not it works: floor((RAM_GB - 4 GB OS reserve - your desktop apps) / 1 GB per worker). The 1 GB planning figure is generous on purpose (a build or a test suite bursts past the measured 430 MB a quiet worker holds); the CPU axis (max_fleet_cpu_share) binds first on any machine with real headroom, so raise this instead of tuning it."
+      "doc": "Backstop cap on concurrent live worker processes (F[no] registry + claude roster union); spawn queues at cap (default 3). Sized from RAM, because every live row holds RAM whether or not it works: floor((RAM_GB - 4 GB OS reserve - your desktop apps) / 1 GB per worker). The 1 GB planning figure is generous on purpose (a build or a test suite bursts past the measured 430 MB a quiet worker holds); the CPU axis (max_fleet_cpu_share) binds first on any machine with real headroom, so raise this instead of tuning it."
     },
     {
       "path": "agents.max_live_per_territory",
@@ -1344,7 +1344,7 @@
       "tier": "advanced",
       "question": "",
       "default_source": "default",
-      "doc": "Dispatch commands from outside fno, as [dispatch.command_registry.<name>] tables with the descriptor fields (invocation, invocations, requires, takes_node_id, asserts, session_phase). Unioned with the allowed_commands allowlist at resolve; a key naming an allowlisted command is dropped, so a project cannot redefine a shipped one. invocation is the worker's exact spelling and is rendered verbatim (never fno-namespaced); invocations maps harness to spelling and doubles as the harness allowlist, so a dispatch to any other harness refuses. requires=skill probes the harness skill roots at resolve and refuses naming them; asserts records what a completion proves (pr | doc | invocation); session_phase names the sessions-row phase stamped for the worker (a --node dispatch of a registry command without one is refused)."
+      "doc": "Dispatch commands from outside F[no], as [dispatch.command_registry.<name>] tables with the descriptor fields (invocation, invocations, requires, takes_node_id, asserts, session_phase). Unioned with the allowed_commands allowlist at resolve; a key naming an allowlisted command is dropped, so a project cannot redefine a shipped one. invocation is the worker's exact spelling and is rendered verbatim (never fno-namespaced); invocations maps harness to spelling and doubles as the harness allowlist, so a dispatch to any other harness refuses. requires=skill probes the harness skill roots at resolve and refuses naming them; asserts records what a completion proves (pr | doc | invocation); session_phase names the sessions-row phase stamped for the worker (a --node dispatch of a registry command without one is refused)."
     },
     {
       "path": "dispatch.allowed_commands",
@@ -1762,7 +1762,7 @@
       "tier": "advanced",
       "question": "",
       "default_source": "",
-      "doc": "Whole-machine resource meter (needs macmon on PATH, Apple Silicon only; brew install macmon). Off by default because fno core does not depend on the binary."
+      "doc": "Whole-machine resource meter (needs macmon on PATH, Apple Silicon only; brew install macmon). Off by default because F[no] core does not depend on the binary."
     },
     {
       "path": "resource_meter.refresh_seconds",
@@ -1924,7 +1924,7 @@
       "tier": "advanced",
       "question": "Which key set should the mux use: the built-in table (default), tmux, or zellij?",
       "default_source": "default",
-      "doc": "Named key set for the mux: tmux (moves z to zoom pane, o to next pane and l to last tab; the displaced actions go to u, Q and _) | zellij (Zellij's pane-mode letters under the prefix: r splits right, d splits down, detach moves to Q). Unset keeps the built-in table, so z, o and l keep their fno meanings. Rows in mux.keys win over the preset. A prefix mux and Zellij's modal one differ, so the preset maps letters, not modes: docs/mux-keys.md lists what does not map."
+      "doc": "Named key set for the mux: tmux (moves z to zoom pane, o to next pane and l to last tab; the displaced actions go to u, Q and _) | zellij (Zellij's pane-mode letters under the prefix: r splits right, d splits down, detach moves to Q). Unset keeps the built-in table, so z, o and l keep their F[no] meanings. Rows in mux.keys win over the preset. A prefix mux and Zellij's modal one differ, so the preset maps letters, not modes: docs/mux-keys.md lists what does not map."
     },
     {
       "path": "mux.keys",

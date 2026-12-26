@@ -713,7 +713,7 @@ impl Core {
             ReachKey::Remote(_) => {
                 self.notice(
                     client_id,
-                    "remote links need the full fno build (the web feature)".to_string(),
+                    "remote links need the full F[no] build (the web feature)".to_string(),
                 );
                 return Flow::Continue;
             }

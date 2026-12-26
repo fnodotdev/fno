@@ -182,14 +182,13 @@ fn footer_segs(version: &str, dim: CtColor) -> Vec<Seg> {
     // stays near the art width. The longer tagline leaves less room, so the
     // floor keeps a full semver core ("0.10.0") on the tightest fit and only
     // the widest footers may wrap on a minimum terminal.
-    const FIXED: usize = "footnote".len() + 3 + "fno ".len() + 3 + "say F[no] to mostly done".len();
+    const FIXED: usize = "F[no]".len() + 3 + 3 + "say F[no] to mostly done".len();
     let budget = (ART_CELLS as usize).saturating_sub(FIXED).max(6);
     let version: String = version.chars().take(budget).collect();
     // Words in the text color, connectors and version in overlay1.
-    let parts: [(&str, Option<CtColor>); 6] = [
-        ("footnote", None),
+    let parts: [(&str, Option<CtColor>); 5] = [
+        ("F[no]", None),
         (" · ", Some(dim)),
-        ("fno ", Some(dim)),
         (&version, Some(dim)),
         (" · ", Some(dim)),
         ("say F[no] to mostly done", None),
@@ -566,8 +565,8 @@ mod tests {
     fn a_long_version_never_overflows_the_footer_row() {
         let fin = visual_rows(FINAL, "10.100.100-beta.7+x", CtColor::Reset);
         let width: usize = fin[8].iter().map(|s| s.text.chars().count()).sum();
-        // The clamp floor keeps six version chars; the fixed parts around it
-        // are 42 cells, so 48 is the widest the footer can ever run.
-        assert_eq!(width, 48);
+        // The fixed parts leave room for part of the version, so a long one
+        // is cut where the row reaches the art width.
+        assert_eq!(width, ART_CELLS as usize);
     }
 }

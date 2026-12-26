@@ -379,7 +379,7 @@ impl Picker {
 /// Each line ends `\r\n` because the terminal is in raw mode (no implicit CR).
 fn render_picker(p: &Picker) -> String {
     let mut out = String::new();
-    out.push_str("fno sessions - \u{2191}\u{2193}/jk move, enter attach, n new, q quit\r\n");
+    out.push_str("F[no] sessions - \u{2191}\u{2193}/jk move, enter attach, n new, q quit\r\n");
     for (i, row) in p.rows.iter().enumerate() {
         let body = match &row.probe {
             Probe::Live {
@@ -2771,7 +2771,7 @@ impl FilterPicker {
 /// Render the filter picker. Pure; the IO loop only writes this.
 fn render_filter_picker(p: &FilterPicker) -> String {
     let mut out = String::new();
-    out.push_str("fno panes - type to filter, \u{2191}\u{2193} move, enter focus, esc quit\r\n");
+    out.push_str("F[no] panes - type to filter, \u{2191}\u{2193} move, enter focus, esc quit\r\n");
     out.push_str(&format!("filter: {}\r\n", p.filter));
     for (i, row) in p.visible().iter().enumerate() {
         let age = row

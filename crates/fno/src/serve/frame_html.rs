@@ -386,7 +386,7 @@ fn footnote(t: crate::theme::Theme, name: &'static str) -> Theme {
 /// This is the publishable form; [`frame_html`] is the side-by-side lens.
 pub fn screen_html(frame: &Frame, theme: Theme) -> String {
     format!(
-        "<!doctype html><meta charset=\"utf-8\"><title>fno mux</title>\
+        "<!doctype html><meta charset=\"utf-8\"><title>F[no] mux</title>\
 <style>\
 html,body{{margin:0;background:{bg}}}\
 .screen{{display:inline-block;padding:8px;font:14px/1.15 'SF Mono',Menlo,'DejaVu Sans Mono',monospace}}\
