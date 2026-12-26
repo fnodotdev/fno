@@ -20,6 +20,7 @@
 //! still leaving `detail` the remainder of the line.
 
 use crate::backlog::row_facts::RowFacts;
+use fno_proto::git::Tree;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -115,14 +116,17 @@ fn path_of(entry: &str) -> &str {
     }
 }
 
-fn git_out(cwd: &Path, args: &[&str]) -> Option<std::process::Output> {
-    let mut cmd = fno_proto::git::git_in(cwd);
+fn git_out(tree: &Tree, args: &[&str]) -> Option<std::process::Output> {
+    let mut cmd = tree.git();
     cmd.args(args);
     output_with_timeout(cmd, GIT_TIMEOUT_SECS)
 }
 
 /// The main checkout this worktree links back to, or None if unresolvable.
-fn canonical_root(worktree: &Path) -> Option<PathBuf> {
+fn canonical_root(worktree: &Tree) -> Option<PathBuf> {
+    if let Some(project) = worktree.project() {
+        return Some(project.to_path_buf());
+    }
     let out = git_out(worktree, &["rev-parse", "--git-common-dir"])?;
     if !out.status.success() {
         return None;
@@ -134,7 +138,7 @@ fn canonical_root(worktree: &Path) -> Option<PathBuf> {
     }
     let mut common = PathBuf::from(text);
     if !common.is_absolute() {
-        common = worktree.join(common);
+        common = worktree.dir().join(common);
     }
     common.parent().map(Path::to_path_buf)
 }
@@ -233,8 +237,8 @@ fn git_file_age_secs(path: &Path) -> Option<u64> {
 /// pairs it with the tree's age. A detached HEAD answers false: content, not
 /// a branch name, judges those. Any git read that fails answers true - a
 /// probe that cannot answer must not authorize a removal.
-pub(crate) fn branch_unborn(path: &Path) -> bool {
-    let Some(branch) = git_out(path, &["branch", "--show-current"]) else {
+fn branch_unborn(tree: &Tree) -> bool {
+    let Some(branch) = git_out(tree, &["branch", "--show-current"]) else {
         return true;
     };
     if !branch.status.success() {
@@ -244,7 +248,7 @@ pub(crate) fn branch_unborn(path: &Path) -> bool {
     if name.is_empty() {
         return false;
     }
-    let Some(log) = git_out(path, &["reflog", "show", &name, "--format=%gs"]) else {
+    let Some(log) = git_out(tree, &["reflog", "show", &name, "--format=%gs"]) else {
         return true;
     };
     if !log.status.success() {
@@ -256,8 +260,8 @@ pub(crate) fn branch_unborn(path: &Path) -> bool {
 
 /// The worktree's current branch name, or None when detached (or unreadable,
 /// which every caller treats as detached: content judges those).
-fn branch_show_current(path: &Path) -> Option<String> {
-    let out = git_out(path, &["branch", "--show-current"])?;
+fn branch_show_current(tree: &Tree) -> Option<String> {
+    let out = git_out(tree, &["branch", "--show-current"])?;
     if !out.status.success() {
         return None;
     }
@@ -279,9 +283,14 @@ fn branch_show_current(path: &Path) -> Option<String> {
 /// tree. Moved here from `daemon.rs`, where it was a hand copy of the
 /// Python gate's same question.
 pub(crate) fn branch_merged(cwd: &str) -> Option<bool> {
+    tree_merged(&Tree::at(cwd))
+}
+
+/// [`branch_merged`] for a caller that has looked the tree up already.
+fn tree_merged(tree: &Tree) -> Option<bool> {
     let mut bases = vec!["origin/main".to_string(), "main".to_string()];
     if let Some(out) = git_out(
-        Path::new(cwd),
+        tree,
         &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
     ) {
         let head = String::from_utf8_lossy(&out.stdout).trim().to_string();
@@ -291,21 +300,15 @@ pub(crate) fn branch_merged(cwd: &str) -> Option<bool> {
     }
     let mut base: Option<String> = None;
     for candidate in &bases {
-        let known = git_out(
-            Path::new(cwd),
-            &["rev-parse", "--verify", "--quiet", candidate],
-        );
+        let known = git_out(tree, &["rev-parse", "--verify", "--quiet", candidate]);
         if known.is_some_and(|out| out.status.success()) {
             base = Some(candidate.clone());
             break;
         }
     }
     let base = base?;
-    let branch = branch_show_current(Path::new(cwd))?;
-    let merged = git_out(
-        Path::new(cwd),
-        &["merge-base", "--is-ancestor", &branch, &base],
-    )?;
+    let branch = branch_show_current(tree)?;
+    let merged = git_out(tree, &["merge-base", "--is-ancestor", &branch, &base])?;
     match merged.status.code() {
         Some(0) => Some(true),
         Some(1) => Some(false),
@@ -458,7 +461,7 @@ pub(crate) fn claim_holds(tree: &Path) -> bool {
     let claim_live = production_readers().claim_live;
     let mut ids = resolve_node_ids(tree, None);
     if ids.is_empty() {
-        ids = resolve_node_ids(tree, branch_show_current(tree).as_deref());
+        ids = resolve_node_ids(tree, branch_show_current(&Tree::at(tree)).as_deref());
     }
     ids.iter().any(|id| claim_live(id))
 }
@@ -468,12 +471,13 @@ pub(crate) fn claim_holds(tree: &Path) -> bool {
 /// its branch kept, untracked files salvaged by the caller first. Only
 /// `--done-node` reaches here, so every other receipt is unchanged.
 fn done_node_arm(
-    target: &Path,
+    tree: &Tree,
     porcelain: &str,
     base: Verdict,
     discount: &dyn Fn(&str) -> bool,
     readers: &DoneNodeReaders,
 ) -> Verdict {
+    let target = tree.dir();
     // Content removal would destroy stays blocking, unchanged: conflicts, a
     // worker mid-setup, and an unanswerable probe.
     if matches!(base.reason.as_str(), "unmerged" | "unborn" | "probe-failed") {
@@ -497,7 +501,7 @@ fn done_node_arm(
         .count() as u32;
     // One subprocess feeds both the receipt's detached flag and node-token
     // resolution.
-    let branch = branch_show_current(target);
+    let branch = branch_show_current(tree);
     let detached = branch.is_none();
 
     // d-79e0186b: the tree's own session holds it. The claim read above
@@ -561,7 +565,7 @@ fn done_node_arm(
             _ => return Verdict::block("done-grace", "tree is younger than the 30m grace"),
         }
         evidence = format!("node:{}", ids.join(","));
-    } else if branch_merged(&target.to_string_lossy()) == Some(true) {
+    } else if tree_merged(tree) == Some(true) {
         if base.reapable {
             // A CLEAN tree whose branch is merged was ALREADY removable: the
             // sweep's step-2 merged filter archives it today, arm or no arm.
@@ -685,7 +689,8 @@ pub(crate) fn reapable_opts_with(
     // `-uall`, so every untracked entry is a FILE. The default collapses a
     // directory to one line, and judging that from disk asks about children
     // git does not track.
-    let Some(out) = git_out(target, &["status", "--porcelain", "--untracked-files=all"]) else {
+    let tree = Tree::at(target);
+    let Some(out) = git_out(&tree, &["status", "--porcelain", "--untracked-files=all"]) else {
         return Verdict::block("probe-failed", "git-error: status did not run");
     };
     if !out.status.success() {
@@ -698,7 +703,7 @@ pub(crate) fn reapable_opts_with(
     // count so the receipt and the salvage pass cannot disagree.
     let canonical = std::cell::OnceCell::new();
     let discount = |rel: &str| -> bool {
-        let root = canonical.get_or_init(|| canonical_root(target));
+        let root = canonical.get_or_init(|| canonical_root(&tree));
         match root {
             Some(r) => is_setup_link(&target.join(rel), target, r),
             None => false,
@@ -708,7 +713,7 @@ pub(crate) fn reapable_opts_with(
     let verdict = classify(&porcelain, Some(&discount));
     if verdict.reapable || done_node {
         // `git status` does not say whether a nested repository holds work.
-        let Some(nested) = fno_proto::git::nested_repos(target, None) else {
+        let Some(nested) = tree.nested_repos(None) else {
             return Verdict::block("probe-failed", "git-error: the index was not read");
         };
         if let Some(repo) = nested.first() {
@@ -721,7 +726,7 @@ pub(crate) fn reapable_opts_with(
         && verdict.reapable
         && is_linked_worktree(path)
         && inside_setup_window(target)
-        && branch_unborn(target)
+        && branch_unborn(&tree)
     {
         return Verdict::block(
             "unborn",
@@ -729,7 +734,7 @@ pub(crate) fn reapable_opts_with(
         );
     }
     if done_node {
-        return done_node_arm(target, &porcelain, verdict, &discount, readers);
+        return done_node_arm(&tree, &porcelain, verdict, &discount, readers);
     }
     verdict
 }

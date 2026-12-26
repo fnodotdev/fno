@@ -390,8 +390,8 @@ fn stale_test_scratch() -> Vec<PathBuf> {
 }
 
 /// `None` when git gives no answer.
-fn registered_worktrees() -> Option<Vec<String>> {
-    let out = fno_proto::git::git_in(".")
+fn registered_worktrees(repo: &Path) -> Option<Vec<String>> {
+    let out = fno_proto::git::git_in(repo)
         .args(["worktree", "list", "--porcelain"])
         .output_bounded(LOCAL_SECS);
     let out = out.ok().filter(|out| out.status.success())?;
@@ -409,7 +409,7 @@ fn untracked_worktree_targets() -> Vec<PathBuf> {
     let Some(repo) = canonical_repo_root(&cwd) else {
         return Vec::new();
     };
-    let Some(registered) = registered_worktrees() else {
+    let Some(registered) = registered_worktrees(&repo) else {
         return Vec::new();
     };
     let home = dirs_home();

@@ -561,14 +561,12 @@ fn row_stop_short(entry: &state::RegistryEntry) -> Option<String> {
 /// a cleanup keeps does not hold its commits. One in an ignored folder does not
 /// count: that is a build's own copy.
 fn holds_second_repo(worktree: &str) -> Result<bool, ()> {
-    let tree = std::path::Path::new(worktree);
-    if !fno_proto::git::nested_repos(tree, None)
-        .ok_or(())?
-        .is_empty()
-    {
+    let tree = fno_proto::git::Tree::at(worktree);
+    if !tree.nested_repos(None).ok_or(())?.is_empty() {
         return Ok(true);
     }
-    let others = fno_proto::git::git_in(tree)
+    let others = tree
+        .git()
         .args(["ls-files", "--others", "--exclude-standard", "-z"])
         .output_bounded(LOCAL_SECS)
         .map_err(|_| ())?;
@@ -584,6 +582,7 @@ fn holds_second_repo(worktree: &str) -> Result<bool, ()> {
 /// canonical checkout. The branch is never deleted: `git worktree remove`
 /// does not touch refs, and the branch is the recovery path.
 fn remove_tree(worktree: &str, repo_root: &str) -> bool {
+    let tree = fno_proto::git::Tree::at(worktree);
     // Reclaim the build hash dir in-process while the workspace manifest can
     // still answer: the daemon carries no cargo on its PATH, so the old bash
     // shell-out deleted nothing on any merge. The same flock guard
@@ -591,7 +590,8 @@ fn remove_tree(worktree: &str, repo_root: &str) -> bool {
     // unreadable resolution leaves behind.
     let _ = crate::cargo_build_dirs::remove_for(std::path::Path::new(worktree));
     crate::worktree::init_lock::release_stale(worktree);
-    let removed = fno_proto::git::git_in(worktree)
+    let removed = tree
+        .git()
         .args(["worktree", "remove", "--force", worktree])
         .status()
         .map(|status| status.success())

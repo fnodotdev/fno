@@ -42,7 +42,8 @@ pub(crate) fn porcelain(repo: &Path) -> Option<Vec<(Option<String>, String)>> {
 /// git log -1 --format=%cr output stripped, or "unknown" when the read
 /// fails or answers nothing.
 fn last_commit_age(path: &str) -> String {
-    match fno_proto::git::git_in(path)
+    match fno_proto::git::Tree::at(path)
+        .git()
         .args(["log", "-1", "--format=%cr"])
         .output_bounded(LOCAL_SECS)
     {

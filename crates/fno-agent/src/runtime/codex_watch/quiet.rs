@@ -896,10 +896,11 @@ fn salvage(
             tree.display()
         ));
     }
+    let tree = fno_proto::git::Tree::at(tree);
     let temp = tempfile::tempdir().map_err(|e| e.to_string())?;
     let index_path = temp.path().join("index");
     let run = |args: &[&str]| -> Result<String, String> {
-        let mut cmd = fno_proto::git::git_on_index(&tree, &index_path);
+        let mut cmd = tree.git_on_index(&index_path);
         cmd.args(args);
         let out =
             crate::bounded_cmd::output_with_timeout_result(cmd, 30).map_err(|e| e.to_string())?;
@@ -913,10 +914,10 @@ fn salvage(
     run(&["read-tree", "HEAD"])?;
     let staged = crate::gate::wip_stage::stage(&tree, Some(&index_path))
         .ok_or_else(|| "git could not stage the unfinished files".to_string())?;
-    let tree = run(&["write-tree"])?.trim().to_string();
+    let saved = run(&["write-tree"])?.trim().to_string();
     let commit = run(&[
         "commit-tree",
-        &tree,
+        &saved,
         "-p",
         &head,
         "-m",
