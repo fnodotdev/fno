@@ -59,13 +59,16 @@ echo asked
         .err()
         .expect("no thread with open sockets")
         .to_string();
-    // A Linux machine where codex runs nothing under the profile.
-    let no_mounts = "#!/bin/sh\ncase \"$*\" in *\" -P \"*) exit 1 ;; esac\necho asked\n";
-    crate::write_exec_stub(bin.path(), "codex", no_mounts);
-    crate::codex_hidden::MOUNTS.set(true);
-    let without = profile_for(repo.path(), Default::default(), Vec::new());
-    crate::codex_hidden::MOUNTS.set(false);
-    assert!(without.is_ok_and(|profile| profile.is_none()), "it starts");
+    // A Linux machine where codex runs nothing under the profile, and one where
+    // it runs nothing at all.
+    let no_profile = "#!/bin/sh\ncase \"$*\" in *\" -P \"*) exit 1 ;; esac\necho asked\n";
+    for codex in [no_profile, "#!/bin/sh\nexit 1\n"] {
+        crate::write_exec_stub(bin.path(), "codex", codex);
+        crate::codex_hidden::MOUNTS.set(true);
+        let without = profile_for(repo.path(), Default::default(), Vec::new());
+        crate::codex_hidden::MOUNTS.set(false);
+        assert!(without.is_ok_and(|profile| profile.is_none()), "{codex}");
+    }
     crate::write_exec_stub(bin.path(), "codex", answer);
     std::fs::write(repo.path().join(".git/HEAD"), "broken").unwrap();
     let refused = CodexThread::start(repo.path(), None, &bounded, None).await;

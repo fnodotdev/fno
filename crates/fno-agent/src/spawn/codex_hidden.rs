@@ -191,7 +191,7 @@ fn hide_with(files: &mut Map<String, Value>, sockets: &Sockets, own: &[&Path], m
 pub(crate) fn notes(cwd: &Path) -> Vec<String> {
     let mut lines = vec![
         "a bounded codex worker opens no local socket of another program: Docker, Podman, tmux \
-         and `systemctl --user` do not answer there. Ports do"
+         and `systemctl --user` do not answer there"
             .to_string(),
     ];
     if others(&Sockets::at(cwd), &[cwd], &Machine::here()).len() > MOST_ENTRIES {
