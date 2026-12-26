@@ -838,6 +838,9 @@ fn the_warmer_names_the_repo_it_warms() {
     let args = std::fs::read_to_string(capture).unwrap();
     assert!(args.lines().any(|arg| arg == "Docs/Repo#469"), "{args}");
     assert!(!args.lines().any(|arg| arg == "469"));
-    assert!(args.contains("marker=1"), "an orphan must not read as typed");
+    assert!(
+        args.contains("marker=1"),
+        "an orphan must not read as typed"
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
