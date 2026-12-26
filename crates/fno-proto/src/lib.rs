@@ -488,7 +488,9 @@ fn default_true() -> bool {
 /// floor stays 58.
 /// v141: `ServerMsg::WaitDone.exit_detail` ([`PaneExitDetail`], serde
 /// default), the real cause behind a `PaneExited` outcome; floor stays 58.
-pub const PROTO_VERSION: u32 = 141;
+/// v143: `Frame.images` ([`PaneImage`], serde default), the image references
+/// a pane shows, for the client's thumbnails; floor stays 58.
+pub const PROTO_VERSION: u32 = 143;
 
 /// The first server that answers a thread placement check and reads a typed
 /// launch placement.
@@ -2866,6 +2868,33 @@ pub struct Frame {
     /// `seq` (`ClientMsg::BlockPick`). Empty for a pane with no OSC 133 blocks.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blocks: Vec<BlockSpan>,
+    /// (v143) The image references this viewport shows, at most 8, each a
+    /// verified local file. Paths name this machine, so every reader that
+    /// sends a frame elsewhere clears the field. Empty for most panes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<PaneImage>,
+}
+
+/// One image reference inside a [`Frame`] (v143): the cells it covers, as
+/// viewport rows and columns from `(row, col)` to `(end_row, end_col)`
+/// inclusive, and the file it names. No bytes ride a frame: the client reads
+/// `path`, and `key` changes when the file does.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct PaneImage {
+    pub row: u16,
+    pub col: u16,
+    pub end_row: u16,
+    pub end_col: u16,
+    /// Pixel width and height of the file.
+    pub width: u32,
+    pub height: u32,
+    pub path: String,
+    pub key: String,
+    /// The number a pasted image's `[Image #N]` shows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pasted: Option<u64>,
 }
 
 /// One command block's rows inside a [`Frame`] (v139). `top` and `bottom` are
@@ -3195,6 +3224,7 @@ mod tests {
             scroll_offset: 4,
             history_lines: 0,
             blocks: Vec::new(),
+            images: Vec::new(),
         }
     }
 
@@ -3723,7 +3753,7 @@ mod tests {
         // re-assert the same literal, which caught nothing a single pin does
         // not and turned every bump into a three-file edit; they now assert
         // only their own wire shapes.
-        assert_eq!(PROTO_VERSION, 141);
+        assert_eq!(PROTO_VERSION, 143);
         // v64 added `PanePlacement.portal` and `AgentRow.portal`.
         // Both are additive `#[serde(default)]` fields, so the floor does NOT
         // move with them - a v63 client still attaches. Pinned beside the

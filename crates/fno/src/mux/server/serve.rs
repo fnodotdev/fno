@@ -192,6 +192,7 @@ fn new_core(
             &std::env::current_dir().unwrap_or_default(),
         ),
         click_claims: HashMap::new(),
+        image_spots: Default::default(),
         touch_emit_failures: Arc::new(AtomicU64::new(0)),
         started_at: crate::server_stats::stamp_now(),
         client_count: client_count_tx,

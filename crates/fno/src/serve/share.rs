@@ -1217,6 +1217,7 @@ mod tests {
             scroll_offset: 0,
             history_lines: 0,
             blocks: Vec::new(),
+            images: Vec::new(),
         }
     }
 

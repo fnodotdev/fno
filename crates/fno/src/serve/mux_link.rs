@@ -280,6 +280,8 @@ async fn drive(socket: PathBuf, session: String, pane: u64, identity: String) ->
                 ServerMsg::Frame { pane_id, mut frame } if pane_id == pane => {
                     if frame.geometry_ok() {
                         frame.cells.iter_mut().for_each(band_remap::remap);
+                        // The spots name the other machine's files.
+                        frame.images.clear();
                         frame_tx.send_replace(Some(frame));
                     }
                 }

@@ -869,6 +869,8 @@ pub(crate) struct View {
     /// exact cell, and a focus-follows-mouse off-switch disables focus
     /// stealing, not hover affordances.
     link_hover: LinkHoverState,
+    /// Pane thumbnails: settle clocks, encodes and click rects.
+    pane_images: pane_images::PaneImages,
     /// The `display_rows()` index the pointer is hovering in the
     /// sideline, painted with the selector's INVERSE bar. Highlight-only - never
     /// switches the viewed squad/tab. `None` off the panel.
@@ -1160,6 +1162,7 @@ mod image_layer;
 mod key_grid;
 mod keys_modal;
 mod needs_view;
+mod pane_images;
 mod persona_overlay;
 mod questions;
 mod stdin_reader;
@@ -1559,6 +1562,7 @@ impl View {
             theme_import_gen: 0,
             hover_pending: None,
             link_hover: LinkHoverState::default(),
+            pane_images: Default::default(),
             hover_row: None,
             hover_seam: None,
             seam_drag: None,

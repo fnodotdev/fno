@@ -4581,6 +4581,13 @@
           "minimum": 0,
           "type": "integer"
         },
+        "images": {
+          "description": "(v143) The image references this viewport shows, at most 8, each a\nverified local file. Paths name this machine, so every reader that\nsends a frame elsewhere clears the field. Empty for most panes.",
+          "items": {
+            "$ref": "#/$defs/PaneImage"
+          },
+          "type": "array"
+        },
         "rows": {
           "format": "uint16",
           "maximum": 65535,
@@ -5296,6 +5303,72 @@
           "type": "object"
         }
       ]
+    },
+    "PaneImage": {
+      "description": "One image reference inside a [`Frame`] (v143): the cells it covers, as\nviewport rows and columns from `(row, col)` to `(end_row, end_col)`\ninclusive, and the file it names. No bytes ride a frame: the client reads\n`path`, and `key` changes when the file does.",
+      "properties": {
+        "col": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "end_col": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "end_row": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "height": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "key": {
+          "type": "string"
+        },
+        "pasted": {
+          "description": "The number a pasted image's `[Image #N]` shows.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "path": {
+          "type": "string"
+        },
+        "row": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "width": {
+          "description": "Pixel width and height of the file.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "row",
+        "col",
+        "end_row",
+        "end_col",
+        "width",
+        "height",
+        "path",
+        "key"
+      ],
+      "type": "object"
     },
     "PaneInfo": {
       "description": "One pane's metadata in a [`crate::ServerMsg::PaneList`]. `cwd` is\nthe squad's canonical root; `child_pid` is `None` only if the OS never\nreported one.",
@@ -8263,7 +8336,7 @@
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "min_compat_proto": 58,
-  "proto_version": 141,
+  "proto_version": 143,
   "roots": {
     "ClientMsg": {
       "$ref": "#/$defs/ClientMsg"

@@ -90,6 +90,7 @@ impl Core {
         self.composer.purge(pid);
         self.touch_last_emit.remove(&pid);
         self.wheel_gate.remove(&pid);
+        self.image_spots.purge(pid);
         // The anchors ring dies with its pane: a removed pane's row space is
         // gone, so no jump can ever land there again (v127).
         self.anchors.remove(&pid);

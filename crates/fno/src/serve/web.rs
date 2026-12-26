@@ -1093,6 +1093,8 @@ fn forward(mut msg: ServerMsg, tx: &broadcast::Sender<String>, snap: &Arc<Mutex<
             return;
         }
         frame.cells.iter_mut().for_each(crate::band_remap::remap);
+        // Image spots name files on this machine, and a browser is not it.
+        frame.images.clear();
     }
     let json = match serde_json::to_string(&msg) {
         Ok(j) => j,
@@ -3713,6 +3715,7 @@ console.log("backlog page helpers: 25 cases ok");
             scroll_offset: 0,
             history_lines: 0,
             blocks: Vec::new(),
+            images: Vec::new(),
         }
     }
 

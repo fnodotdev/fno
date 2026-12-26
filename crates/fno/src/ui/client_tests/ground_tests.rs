@@ -19,10 +19,11 @@ fn the_ground_fills_default_background_cells() {
         scroll_offset: 0,
         history_lines: 0,
         blocks: Vec::new(),
+        images: Vec::new(),
     };
     let mut out = Vec::new();
     compositor
-        .draw_row(&mut out, &frame, 0, None)
+        .draw_row(&mut out, &frame, 0, &[])
         .expect("draw_row into memory");
     let s = String::from_utf8(out).unwrap();
     assert!(
@@ -46,10 +47,11 @@ fn no_ground_leaves_default_backgrounds_untouched() {
         scroll_offset: 0,
         history_lines: 0,
         blocks: Vec::new(),
+        images: Vec::new(),
     };
     let mut out = Vec::new();
     compositor
-        .draw_row(&mut out, &frame, 0, None)
+        .draw_row(&mut out, &frame, 0, &[])
         .expect("draw_row into memory");
     let s = String::from_utf8(out).unwrap();
     assert!(
