@@ -119,6 +119,13 @@ fn git_ok(dir: &Path, args: &[&str]) -> bool {
 /// all). The branch name returned is the bash default's own input: an empty
 /// string reads as "checkout" at the call site, exactly as `${1:-checkout}`
 /// did.
+///
+/// A `worktree.policy = "never"` project makes working on the canonical
+/// checkout the policy itself (an Obsidian vault whose working tree IS the
+/// product), so a protected verdict here is overridden back to `None` -
+/// exactly the carve-out `check-impl-location.sh` applies via `fno agent
+/// workspace worktree policy --repo`, resolved in-process instead of
+/// shelled out. Fails CLOSED: an unresolvable policy stays protected.
 fn canonical_protected(dir: &Path) -> Option<String> {
     if !dir.join(".git").exists() {
         return None;
@@ -147,10 +154,19 @@ fn canonical_protected(dir: &Path) -> Option<String> {
     if unborn {
         return None;
     }
-    match branch.as_str() {
+    let protected = match branch.as_str() {
         "main" | "master" | "HEAD" | "" => Some(branch),
         _ => None,
-    }
+    };
+    protected.filter(|_| !never_worktree_policy(root))
+}
+
+/// `true` only when `root`'s resolved worktree policy is exactly `"never"`.
+/// Any resolution error reads as not-never, matching the bash carve-out's
+/// fail-closed line (`empty != never`). No `--harness` is passed, mirroring
+/// the bash call, which names none either.
+fn never_worktree_policy(root: &Path) -> bool {
+    crate::runtime::worktree::policy::resolve(root, None).is_ok_and(|pol| pol.policy == "never")
 }
 
 /// Port of `fno_physical_path`: dereference a leaf symlink chain (bounded at

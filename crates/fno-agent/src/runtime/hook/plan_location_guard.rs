@@ -65,10 +65,7 @@ pub fn run(_args: &[String]) -> i32 {
         return finish(&cwd, &tool, None);
     }
 
-    let plans_dirs: Vec<PathBuf> = crate::backlog::plans_dirs::plans_dirs(Path::new(&cwd))
-        .into_iter()
-        .filter_map(|d| physical_path(&d))
-        .collect();
+    let plans_dirs = accepted_plans_dirs(&cwd);
     if plans_dirs.is_empty() {
         return finish(&cwd, &tool, None);
     }
@@ -106,6 +103,33 @@ pub fn run(_args: &[String]) -> i32 {
         return finish(&cwd, &tool, Some(full_reason(&reason)));
     }
     finish(&cwd, &tool, None)
+}
+
+/// Every accepted plans dir for `cwd`: the SESSION's own plans dir first
+/// (`crate::backlog::plans_path::plans_content_dir`, the in-process form of
+/// `fno do plan path`'s dirname - the bash `fno_plans_dir` half of
+/// `fno_plans_dirs_all`), then one per REGISTERED project
+/// (`crate::backlog::plans_dirs::plans_dirs`, the bash `fno-agent state
+/// plans-dirs` half). A session anchored outside every registered project
+/// still owns its own resolved plans dir, which the registered-project list
+/// alone does not carry - dropping it was the fold's own regression, caught
+/// by `tests/hooks/test_plan_location_guard.sh`'s K2 and I1 cases once they
+/// ran against this native leg too. Deduplicated; physical throughout, like
+/// the bash resolver's own contract.
+fn accepted_plans_dirs(cwd: &str) -> Vec<PathBuf> {
+    let anchor = Path::new(cwd);
+    let mut dirs: Vec<PathBuf> = crate::backlog::plans_path::plans_content_dir(anchor)
+        .and_then(|d| physical_path(&d))
+        .into_iter()
+        .collect();
+    dirs.extend(
+        crate::backlog::plans_dirs::plans_dirs(anchor)
+            .into_iter()
+            .filter_map(|d| physical_path(&d)),
+    );
+    dirs.sort();
+    dirs.dedup();
+    dirs
 }
 
 fn full_reason(reason: &str) -> String {

@@ -1,4 +1,41 @@
 use super::*;
+use std::fs;
+
+fn tmp(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "plg-test-{name}-{}-{}",
+        std::process::id(),
+        name.len()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// The session's own plans dir (resolved from `.claude/settings.local.json`,
+/// tier 1 of the `plans_content_dir` chain, which needs no git repo or
+/// `work.workspaces` registration) is accepted even when no project is
+/// registered - `crate::backlog::plans_dirs::plans_dirs` alone returns
+/// nothing here, so this only passes with the session-dir half folded in
+/// too. Mirrors `tests/hooks/test_plan_location_guard.sh`'s K2/I1 cases.
+#[test]
+fn accepted_plans_dirs_includes_the_unregistered_session_dir() {
+    let dir = tmp("session-plans-dir");
+    let plans = dir.join("myplans");
+    fs::create_dir_all(&plans).unwrap();
+    fs::create_dir_all(dir.join(".claude")).unwrap();
+    fs::write(
+        dir.join(".claude/settings.local.json"),
+        r#"{"plansDirectory": "myplans"}"#,
+    )
+    .unwrap();
+    let dirs = accepted_plans_dirs(dir.to_str().unwrap());
+    let phys = std::fs::canonicalize(&plans).unwrap();
+    assert!(
+        dirs.contains(&phys),
+        "expected {phys:?} among {dirs:?} (session dir dropped)"
+    );
+}
 
 const PLAN_FM: &str =
     "---\nnode: x-5349\nslug: some-plan\ntype: feature\nstatus: ready\n---\n\n# Plan\n";
