@@ -29,7 +29,11 @@ pub(crate) fn board_lines(
         return Vec::new();
     };
     if let Some(route) = routes.iter().find(|r| r.port == port) {
-        let prefix = if route.path == "/" { "" } else { &route.path };
+        let prefix = if route.path == "/" {
+            ""
+        } else {
+            route.path.as_str()
+        };
         return vec![format!(
             "  other devices (tailnet, read-only): {}",
             url_at(&format!("https://{name}{prefix}"))
