@@ -991,6 +991,14 @@ fn discover() -> Vec<Item> {
                 );
             }
         }
+        // A source build links `fno-agent` itself, so cargo does not know it.
+        let bin = env_dir("CARGO_HOME", ".cargo").join("bin");
+        if !crates.contains("\"fno-agent ") && crate::install::agent_link::is_link(&bin) {
+            add(
+                "fno-agent link".into(),
+                Action::RemovePath(bin.join(crate::install::agent_link::AGENT)),
+            );
+        }
     }
     // After the daemon and the mux, which write to it.
     let (base, dir) = cache_folder();
