@@ -75,7 +75,7 @@ pub(crate) fn mark_control_pending(bus_dir: &Path, recipient: &str) {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let _ = std::fs::write(&path, b"");
+        std::fs::write(&path, b"").ok();
     }
 }
 
@@ -350,36 +350,29 @@ pub(crate) fn model_present_mail_ids(
     scan_transcript(&transcript_path(projects_base, session)?, None, true).map(|e| e.ids)
 }
 
-pub(crate) fn present_mail_ids(
-    projects_base: &Path,
-    session: &str,
-) -> Option<std::collections::HashSet<String>> {
-    scan_transcript(
-        &crate::claude_drive::find_transcript_in(projects_base, session)?,
-        None,
-        false,
-    )
-    .map(|e| e.ids)
-}
-
 /// The initial tail window `present_mail_ids_since` reads, doubled on a
 /// miss: a transcript can grow past 400 MB on a long session, and an
-/// unbounded read of it (the whole-file `present_mail_ids` above) can take
-/// tens of seconds -- longer than a hook has to answer, so the read is cut
-/// off before it ever prints or acknowledges and mail queues up unread.
+/// unbounded whole-file read of it can take tens of seconds -- longer than
+/// a hook has to answer, so the read is cut off before it ever prints or
+/// acknowledges and mail queues up unread.
 const PRESENT_IDS_INITIAL_TAIL_BYTES: u64 = 2 * 1024 * 1024;
 
-/// Doublings tried before giving up and reading the whole file: 2 MiB *
-/// 2^20 is past 2 TiB, far beyond any real transcript, so this is a
-/// correctness floor, not a real limit on how far the scan can widen.
-const PRESENT_IDS_MAX_DOUBLINGS: u32 = 20;
+/// Hard byte cap on how far the window widens. An oldest-unread `since`
+/// days old can sit past any real doubling bound, and falling back to a
+/// full scan there is the exact unbounded cost this function exists to
+/// avoid. Past this cap the scan stops and reports whatever it found: a
+/// message older than the cap's reach reads as not-yet-seen and may render
+/// again, which is the safe direction -- a mail shown twice costs a repeat,
+/// a mail never shown costs a lost reply.
+const PRESENT_IDS_MAX_TAIL_BYTES: u64 = 32 * 1024 * 1024;
 
 /// `present_mail_ids`, bounded to the window that could possibly hold a
 /// delivery of mail no older than `since` (normally the oldest still-unread
 /// message's own `ts`): nothing can be delivered before it was sent, so a
 /// window whose earliest line already reads at or before `since` is
 /// complete for this purpose. Starts at [`PRESENT_IDS_INITIAL_TAIL_BYTES`]
-/// and doubles until that holds or the whole file has been read.
+/// and doubles until that holds, the whole file has been read, or
+/// [`PRESENT_IDS_MAX_TAIL_BYTES`] is reached -- whichever comes first.
 /// `since: None` keeps the unbounded read, for a caller with no timestamp
 /// to bound by.
 pub(crate) fn present_mail_ids_since(
@@ -393,7 +386,7 @@ pub(crate) fn present_mail_ids_since(
     };
     let length = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
     let mut tail = PRESENT_IDS_INITIAL_TAIL_BYTES;
-    for _ in 0..PRESENT_IDS_MAX_DOUBLINGS {
+    loop {
         if tail >= length {
             return scan_transcript(&path, None, false).map(|e| e.ids);
         }
@@ -401,9 +394,27 @@ pub(crate) fn present_mail_ids_since(
         if evidence.since.is_some_and(|earliest| earliest <= since) {
             return Some(evidence.ids);
         }
-        tail = tail.saturating_mul(2);
+        if tail >= PRESENT_IDS_MAX_TAIL_BYTES {
+            return Some(evidence.ids);
+        }
+        tail = tail.saturating_mul(2).min(PRESENT_IDS_MAX_TAIL_BYTES);
     }
-    scan_transcript(&path, None, false).map(|e| e.ids)
+}
+
+/// The earliest `ts` across `msgs`, parsed as RFC3339: the bound
+/// `present_mail_ids_since` needs, since nothing can show as already
+/// delivered before the oldest message a caller still needs to check.
+pub(crate) fn earliest_ts<'a>(msgs: impl IntoIterator<Item = &'a Value>) -> Option<String> {
+    msgs.into_iter()
+        .map(|m| crate::bus_read::str_field(m, "ts"))
+        .filter(|s| !s.is_empty())
+        .filter_map(|s| {
+            chrono::DateTime::parse_from_rfc3339(s)
+                .ok()
+                .map(|dt| (dt, s.to_string()))
+        })
+        .min_by_key(|(dt, _)| *dt)
+        .map(|(_, s)| s)
 }
 
 /// Hosted receipts are retried only after a bounded transcript proves absence.
@@ -741,10 +752,14 @@ pub fn drain(bus_dir: &Path, session: &str) -> Option<Landed> {
     // One read of the whole bus log; the filters mirror scan_unread.
     let msgs = crate::mail_notify_self::read_bus(bus_dir);
     let retracted = withdrawn_ids(&msgs);
-    let present = present_mail_ids(&crate::claude_drive::claude_projects_dir(), session);
 
-    let mut rendered: Vec<String> = Vec::new();
-    let mut ids: Vec<String> = Vec::new();
+    // Per-form controls first, so the transcript scan below can be bounded
+    // to the oldest one: a flag revived (mark_control_pending) means this
+    // gate now fires on every tool call in a session with a pending control,
+    // and the unbounded present_mail_ids it used to call can outlive the
+    // hook's SIDE_LEG_WAIT budget on a large transcript, leaving the flag up
+    // and every later tool call paying the same stall for nothing landed.
+    let mut per_form: Vec<(String, Vec<&Value>)> = Vec::new();
     for form in &forms {
         let cursor = read_cursor(bus_dir, form);
         let mut controls: Vec<&Value> = msgs
@@ -779,10 +794,29 @@ pub fn drain(bus_dir: &Path, session: &str) -> Option<Landed> {
                 });
             }
         }
+        per_form.push((form.clone(), controls));
+    }
+    let since = earliest_ts(
+        per_form
+            .iter()
+            .filter_map(|(_, controls)| controls.first().copied()),
+    );
+    let present = per_form.iter().any(|(_, c)| !c.is_empty()).then(|| {
+        present_mail_ids_since(
+            &crate::claude_drive::claude_projects_dir(),
+            session,
+            since.as_deref(),
+        )
+    });
+    let present = present.flatten();
+
+    let mut rendered: Vec<String> = Vec::new();
+    let mut ids: Vec<String> = Vec::new();
+    for (form, controls) in &per_form {
         if controls.is_empty() {
             continue;
         }
-        for m in &controls {
+        for m in controls {
             let id = m.get("id").and_then(Value::as_str).unwrap_or("");
             if present.as_ref().is_some_and(|p| p.contains(id)) {
                 continue;

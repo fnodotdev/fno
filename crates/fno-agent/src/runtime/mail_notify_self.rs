@@ -207,23 +207,17 @@ pub(crate) fn pending<'a>(
                 .unwrap_or(usize::MAX)
         });
     }
-    let mut unread = collected;
+    let unread = collected;
     // Oldest-first (the scans above return it that way): nothing in `unread`
     // could have landed in the transcript before this one was sent, so it
-    // bounds how far back `present_mail_ids_since` must read. Read before
-    // the batch truncation below, which must not narrow the bound to the
-    // batch's own oldest member -- that member IS the oldest already.
+    // bounds how far back `present_mail_ids_since` must read.
     let since_ts = unread
         .first()
         .map(|m| crate::bus_read::str_field(m, "ts"))
         .filter(|ts| !ts.is_empty())
         .map(str::to_string);
-    // A backlog of many unread messages renders, and acks, in capped
-    // batches: one huge envelope is itself slow to build and to read, and
-    // every unbatched message stays unread for the next pass to pick up.
-    unread.truncate(PENDING_RENDER_BATCH);
     // The transcript can run to hundreds of MB: read it only when there is
-    // mail, and only as far back as this batch could possibly need.
+    // mail, and only as far back as the oldest unread message could need.
     let present = if unread.is_empty() {
         None
     } else {
@@ -233,16 +227,27 @@ pub(crate) fn pending<'a>(
             since_ts.as_deref(),
         )
     };
-    let rows: Vec<(&Value, bool)> = unread
-        .into_iter()
-        .map(|m| {
-            let id = m.get("id").and_then(Value::as_str).unwrap_or("");
-            let seen = (!recovery_ids.contains(id)
-                && present.as_ref().is_some_and(|p| p.contains(id)))
-                || landed.iter().any(|l| l == id);
-            (m, !seen)
-        })
-        .collect();
+    // The render cap counts only rows that actually render: an already-seen
+    // row (landed by another lane) costs nothing to skip, so it is
+    // acknowledged along with the batch, in front of it, rather than eating
+    // into the cap -- a cap applied before this split once let a run of
+    // already-seen rows push a genuinely new message back by a whole pass
+    // for every PENDING_RENDER_BATCH of them.
+    let mut rows: Vec<(&Value, bool)> = Vec::new();
+    let mut rendered_count = 0usize;
+    for m in &unread {
+        let id = m.get("id").and_then(Value::as_str).unwrap_or("");
+        let seen = (!recovery_ids.contains(id) && present.as_ref().is_some_and(|p| p.contains(id)))
+            || landed.iter().any(|l| l == id);
+        if !seen && rendered_count >= PENDING_RENDER_BATCH {
+            break;
+        }
+        if !seen {
+            rendered_count += 1;
+        }
+        rows.push((*m, !seen));
+    }
+    let remaining = unread.len() - rows.len();
     let to_render: Vec<&Value> = rows.iter().filter(|(_, r)| *r).map(|(m, _)| *m).collect();
     let mut lines: Vec<String> = Vec::new();
     if !to_render.is_empty() {
@@ -264,6 +269,9 @@ pub(crate) fn pending<'a>(
         lines.push(
             "\n[fno mail] to answer one: fno mail reply --to <id> --body \"...\"".to_string(),
         );
+        if remaining > 0 {
+            lines.push(format!("[fno mail] {remaining} more message(s) wait."));
+        }
     }
     Pending {
         handle,
@@ -679,6 +687,11 @@ mod tests {
                 .contains(&format!("item {}", total - 1)),
             "the overflow must not render in the same pass"
         );
+        assert!(
+            first.lines.join("\n").contains("5 more message(s) wait"),
+            "a capped pass must say in one line how many mails still wait: {:?}",
+            first.lines
+        );
         acknowledge(&bus, &rows, &first);
         let second = pending(&bus, &rows, session, &projects, &[], false);
         let rendered_second = second.rows.iter().filter(|(_, r)| *r).count();
@@ -687,5 +700,50 @@ mod tests {
             .lines
             .join("\n")
             .contains(&format!("item {}", total - 1)));
+        pending_skips_already_seen_rows_without_spending_the_cap();
+    }
+
+    /// An already-seen row (landed by another lane this same pass) must not
+    /// spend the render cap: a run of them ahead of a genuinely new message
+    /// used to push that message back by one pass for every
+    /// `PENDING_RENDER_BATCH` of them, because the old cap truncated the
+    /// backlog before splitting seen from new. The fix separates the two:
+    /// seen rows are acknowledged for free, in front of the capped batch.
+    fn pending_skips_already_seen_rows_without_spending_the_cap() {
+        let session = "d9daf3e8-1111-2222-3333-444455556667";
+        let (_dir, bus) = bus_fixture("render-batch-seen-skip");
+        let projects = _dir.path().join("projects");
+        let seen_count = 2 * PENDING_RENDER_BATCH;
+        let new_count = 5;
+        let rows: Vec<Value> = (0..seen_count + new_count)
+            .map(|i| {
+                json!({
+                    "id": format!("msg-{i:03}"),
+                    "to": session,
+                    "from": "lead",
+                    "kind": "send",
+                    "body": format!("item {i}"),
+                    "ts": format!("2026-01-01T00:{i:02}:00Z"),
+                })
+            })
+            .collect();
+        let landed: Vec<String> = (0..seen_count).map(|i| format!("msg-{i:03}")).collect();
+        let pass = pending(&bus, &rows, session, &projects, &landed, false);
+        let rendered = pass.rows.iter().filter(|(_, r)| *r).count();
+        assert_eq!(
+            rendered, new_count,
+            "the new rows must render in this same pass, not two passes later"
+        );
+        assert!(
+            pass.lines
+                .join("\n")
+                .contains(&format!("item {}", seen_count + new_count - 1)),
+            "a run of already-seen rows must not block the new ones behind the cap"
+        );
+        assert_eq!(
+            pass.rows.len(),
+            seen_count + new_count,
+            "the seen rows must still be acknowledged, not left for a later pass"
+        );
     }
 }

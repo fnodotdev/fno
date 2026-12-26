@@ -15,7 +15,7 @@
 //!   the call site, because the shared `scan_manifest_field` only rejects
 //!   empty values where the Python field reader rejects both.
 
-use crate::mail_control_drain::{present_mail_ids, unread_messages};
+use crate::mail_control_drain::{earliest_ts, present_mail_ids_since, unread_messages};
 use crate::mail_notify_self::advance_main_cursor;
 use crate::paths::AgentsHome;
 use crate::spawn_context::{resolve_self_identity, OwnedDisposition};
@@ -94,8 +94,15 @@ pub fn run_drain_self(args: &[String]) -> i32 {
 
     // Cross-delivery dedup: an id already present in THIS session's transcript
     // is not surfaced again. `None` means the transcript could not be read; a
-    // read failure is not evidence of absence, so print everything.
-    let present = present_mail_ids(&crate::claude_drive::claude_projects_dir(), &sid);
+    // read failure is not evidence of absence, so print everything. Bounded
+    // to the oldest candidate's own ts: an unbounded scan here pays the same
+    // whole-transcript cost drain()'s control-pending flag used to hide.
+    let since = earliest_ts(drained.iter().chain(job_msgs.iter()));
+    let present = present_mail_ids_since(
+        &crate::claude_drive::claude_projects_dir(),
+        &sid,
+        since.as_deref(),
+    );
     let landed = |m: &Value| match &present {
         Some(ids) => ids.contains(&str_field(m, "id", "")),
         None => false,

@@ -94,9 +94,13 @@ fn unresolvable_bare_handle_refuses_without_queuing() {
     let dir = tempfile::tempdir().unwrap();
     let _bus =
         crate::claims::EnvVarGuard::set("FNO_BUS_DIR", dir.path().join("bus").to_str().unwrap());
+    // A `fno/`-prefixed name is deliberately not used here: it reads as a
+    // system arm before it ever reaches route_ladder (x-eed1), so it would
+    // not exercise this refusal in the real reply command, only in this
+    // direct call.
     let code = route_ladder(
         &reach(None, vec![], vec![]),
-        "fno/scarlett",
+        "studio64/ghost-worker",
         false,
         None,
         "ack",
@@ -108,6 +112,35 @@ fn unresolvable_bare_handle_refuses_without_queuing() {
     assert!(
         !dir.path().join("bus").join("messages.jsonl").exists(),
         "an unresolvable bare handle queues nothing"
+    );
+    full_session_id_reply_keeps_the_durable_floor();
+}
+
+/// A full session id carries no '@' and no ':' either, but it is not an
+/// unknown display name: a closed session can come back and read its own
+/// durable floor by that same id, so a reply to it must still queue, not
+/// refuse the way an unresolvable bare name does.
+fn full_session_id_reply_keeps_the_durable_floor() {
+    let _guard = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let _bus =
+        crate::claims::EnvVarGuard::set("FNO_BUS_DIR", dir.path().join("bus").to_str().unwrap());
+    let code = route_ladder(
+        &reach(None, vec![], vec![]),
+        "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+        false,
+        None,
+        "ack",
+        None,
+        "m-1",
+        None,
+    );
+    assert_eq!(code, 0, "a full session id keeps its durable floor");
+    assert!(
+        dir.path().join("bus").join("messages.jsonl").exists(),
+        "a full session id must still queue a durable reply"
     );
 }
 
