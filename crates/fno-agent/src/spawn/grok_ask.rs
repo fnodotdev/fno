@@ -173,10 +173,12 @@ pub fn dispatch_grok_once(
     crate::spawn::git_identity::stamp(&mut command);
     // The one-shot identity every consumer keys on.
     command.env("FNO_AGENT_SUBSTRATE", "headless");
+    // The child inherits this raise via fork, so it runs here on the
+    // parent side, never inside the pre_exec closure (async-signal-safety).
+    crate::subprocess_ask::raise_nofile_cap_for_children();
     unsafe {
         command.pre_exec(|| {
             libc::setpgid(0, 0);
-            crate::subprocess_ask::raise_child_nofile_cap();
             Ok(())
         });
     }

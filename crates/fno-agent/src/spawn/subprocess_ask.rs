@@ -169,11 +169,15 @@ impl Drop for SigintForwarder {
 // (no profile, no systemd override - that stays the person's own setup). A
 // low distro default (1024 is common) then reaches every ask subprocess
 // forked from that shell, since a child inherits its parent's soft RLIMIT_
-// NOFILE. Raise it here, in the child, right after fork and before exec: it
-// reaches only this one process tree, never the caller's own shell. macOS
-// is untouched - the mux's own `fno::mux::pty::raise_fd_limit` already
-// raises its own process there, and `fno doctor`'s launchd-flavored advice
-// for everything else stays as it is.
+// NOFILE. Raise THIS process's own limit, on the caller's side, right
+// before the child forks from it: the child then inherits the raised
+// limit through the ordinary fork rule, with no syscall needed in the
+// post-fork pre_exec window (only async-signal-safe calls are legal
+// there - see `spawn_command`'s FORK_LOCK doc in `crates/fno/src/mux/
+// pty.rs` for a real bug this avoided). macOS is untouched - the mux's
+// own `fno::mux::pty::raise_fd_limit` already raises its own process
+// there, and `fno doctor`'s launchd-flavored advice for everything else
+// stays as it is.
 
 /// The soft `RLIMIT_NOFILE` cap this raises toward, bounded below the hard
 /// limit: a sane ceiling even when the hard limit itself is unlimited.
@@ -192,7 +196,7 @@ fn target_nofile_soft(soft: libc::rlim_t, hard: libc::rlim_t) -> Option<libc::rl
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) fn raise_child_nofile_cap() {
+pub(crate) fn raise_nofile_cap_for_children() {
     let mut limits = libc::rlimit {
         rlim_cur: 0,
         rlim_max: 0,
@@ -216,7 +220,7 @@ pub(crate) fn raise_child_nofile_cap() {
 }
 
 #[cfg(not(target_os = "linux"))]
-pub(crate) fn raise_child_nofile_cap() {}
+pub(crate) fn raise_nofile_cap_for_children() {}
 
 // ===========================================================================
 // Process-group kill + grace reap

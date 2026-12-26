@@ -652,11 +652,13 @@ fn run_codex(
 
     // Put the child in its own process group so SIGTERM/SIGKILL propagate
     // to codex's subshells (sandbox tooling). Python uses start_new_session=True.
+    // The child inherits this raise via fork, so it runs here on the parent
+    // side, never inside the pre_exec closure (async-signal-safety).
+    crate::subprocess_ask::raise_nofile_cap_for_children();
     unsafe {
         cmd.pre_exec(|| {
             // setpgid(0, 0): put this process in a new process group.
             libc::setpgid(0, 0);
-            crate::subprocess_ask::raise_child_nofile_cap();
             Ok(())
         });
     }
