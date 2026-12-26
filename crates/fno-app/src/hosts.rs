@@ -5,6 +5,8 @@
 
 use gpui::{div, prelude::*, px, rgb, rgba, Context, Div, FontWeight, SharedString, Stateful};
 
+use fno::app_api::gateway_dial::PairedHost;
+
 use super::app_state::GroupBy;
 use super::keys::Key;
 use super::palette::Palette;
@@ -18,6 +20,25 @@ pub(super) struct HostsState {
     pub field: ui::LineField,
     pub generation: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub pairing: bool,
+    /// The paired hosts as last read; the step repaints without the file.
+    pub saved: Vec<PairedHost>,
+    /// Why the last read of the saved hosts failed.
+    pub unread: Option<String>,
+    /// The host whose removal waits for its confirm.
+    pub removing: Option<String>,
+}
+
+pub(super) fn removed_note(name: &str) -> String {
+    format!("Removed {name} and its device key.")
+}
+
+impl HostsState {
+    fn read_saved(&mut self) {
+        match host_store().load() {
+            Ok(hosts) => (self.saved, self.unread) = (hosts, None),
+            Err(e) => (self.saved, self.unread) = (Vec::new(), Some(e.to_string())),
+        }
+    }
 }
 
 /// The join line a new machine runs: point its store at the fleet's
@@ -113,52 +134,18 @@ fn body(root: &Root, state: &HostsState, cx: &mut Context<Root>) -> Div {
         )
         .on_click(cx.listener(|root, _, _, cx| {
             root.close_hosts(cx);
-            root.switch_target(
-                crate::link::Target::Local {
-                    session: "default".into(),
-                },
-                cx,
-            );
+            root.use_this_mac(cx);
         })),
     );
-    match host_store().load() {
-        Ok(hosts) => {
-            for host in hosts {
-                let picked = host.clone();
-                panel = panel.child(
-                    ui::clickable(
-                        div()
-                            .id(SharedString::from(format!("paired-{}", host.name)))
-                            .py_2()
-                            .child(ui::text(
-                                format!(
-                                    "{} {} · paired",
-                                    if root.watching_host() == Some(host.name.as_str()) {
-                                        "✓"
-                                    } else {
-                                        " "
-                                    },
-                                    host.name
-                                ),
-                                Role::Name,
-                                &p,
-                            )),
-                        &p,
-                    )
-                    .on_click(cx.listener(move |root, _, _, cx| {
-                        root.close_hosts(cx);
-                        root.switch_target(
-                            crate::link::Target::Remote {
-                                session: picked.session.clone(),
-                                host: picked.clone(),
-                            },
-                            cx,
-                        );
-                    })),
-                );
-            }
-        }
-        Err(e) => panel = panel.child(ui::text(e.to_string(), Role::Hint, &p)),
+    for host in &state.saved {
+        panel = panel.child(if state.removing.as_deref() == Some(host.name.as_str()) {
+            remove_confirm(&host.name, &p, cx)
+        } else {
+            paired_row(root, host, &p, cx)
+        });
+    }
+    if let Some(why) = &state.unread {
+        panel = panel.child(ui::text(why.clone(), Role::Hint, &p));
     }
     panel = panel.child(
         ui::role(div(), Role::Label, &p)
@@ -170,6 +157,88 @@ fn body(root: &Root, state: &HostsState, cx: &mut Context<Root>) -> Div {
         panel = panel.child(ui::text(note.clone(), Role::Hint, &p));
     }
     fleet_and_join(panel, root, &p, cx)
+}
+
+/// One paired host: the row watches it, its button asks to remove it.
+fn paired_row(root: &Root, host: &PairedHost, p: &Palette, cx: &mut Context<Root>) -> Div {
+    let picked = host.clone();
+    let name = host.name.clone();
+    let mark = if root.watching_host() == Some(host.name.as_str()) {
+        "✓"
+    } else {
+        " "
+    };
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .child(
+            ui::clickable(
+                div()
+                    .id(SharedString::from(format!("paired-{}", host.name)))
+                    .flex_1()
+                    .min_w_0()
+                    .py_2()
+                    .child(ui::text(
+                        format!("{mark} {} · paired", host.name),
+                        Role::Name,
+                        p,
+                    )),
+                p,
+            )
+            .on_click(cx.listener(move |root, _, _, cx| {
+                root.close_hosts(cx);
+                root.switch_target(
+                    crate::link::Target::Remote {
+                        session: picked.session.clone(),
+                        host: picked.clone(),
+                    },
+                    cx,
+                );
+            })),
+        )
+        .child(
+            ui::button(
+                SharedString::from(format!("remove-{}", host.name)),
+                "Remove",
+                ui::Button::Quiet,
+                p,
+            )
+            .on_click(
+                cx.listener(move |root, _, _, cx| root.ask_remove_host(Some(name.clone()), cx)),
+            ),
+        )
+}
+
+/// The confirm that takes the row's place.
+fn remove_confirm(name: &str, p: &Palette, cx: &mut Context<Root>) -> Div {
+    let removed = name.to_string();
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .py_2()
+        .child(ui::role(div(), Role::Name, p).child(format!("Remove {name}?")))
+        .child(ui::role(div(), Role::Hint, p).child(format!(
+            "This Mac deletes its device key. {name} still lists this device until you run fno config remote revoke <id> there."
+        )))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .gap_2()
+                .child(
+                    ui::button("remove-host", "Remove host", ui::Button::Primary, p).on_click(
+                        cx.listener(move |root, _, _, cx| root.remove_host(&removed, cx)),
+                    ),
+                )
+                .child(
+                    ui::button("keep-host", "Keep", ui::Button::Quiet, p).on_click(
+                        cx.listener(|root, _, _, cx| root.ask_remove_host(None, cx)),
+                    ),
+                ),
+        )
 }
 
 fn pairing_step(state: &HostsState, p: &Palette) -> Div {
@@ -340,13 +409,44 @@ impl Root {
         self.goto = None;
         self.settings = None;
         self.close_hosts(cx);
-        self.hosts = Some(HostsState {
+        let mut state = HostsState {
             note: None,
             code: None,
             field: ui::LineField::new(4096),
             generation: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             pairing: false,
-        });
+            saved: Vec::new(),
+            unread: None,
+            removing: None,
+        };
+        state.read_saved();
+        self.hosts = Some(state);
+        cx.notify();
+    }
+
+    fn ask_remove_host(&mut self, name: Option<String>, cx: &mut Context<Self>) {
+        if let Some(state) = self.hosts.as_mut() {
+            state.removing = name;
+            state.note = None;
+        }
+        cx.notify();
+    }
+
+    /// Delete the saved host and its key. A window watching it goes back
+    /// to This Mac.
+    fn remove_host(&mut self, name: &str, cx: &mut Context<Self>) {
+        let removed = host_store().remove(name);
+        if removed.is_ok() && self.watching_host() == Some(name) {
+            self.use_this_mac(cx);
+        }
+        if let Some(state) = self.hosts.as_mut() {
+            state.removing = None;
+            state.read_saved();
+            state.note = Some(match removed {
+                Ok(()) => removed_note(name),
+                Err(e) => e.to_string(),
+            });
+        }
         cx.notify();
     }
 
@@ -365,7 +465,9 @@ impl Root {
         let Some(state) = self.hosts.as_mut() else {
             return false;
         };
-        if key.key == "escape" {
+        if key.key == "escape" && state.removing.is_some() {
+            state.removing = None;
+        } else if key.key == "escape" {
             self.close_hosts(cx);
         } else if key.cmd && key.key == "v" && !state.pairing {
             if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
@@ -499,6 +601,7 @@ impl Root {
                 state.code = None;
                 match result {
                     Ok(outcome) => {
+                        state.read_saved();
                         if let Some(reason) = outcome.refusal {
                             state.note = Some(format!("{} is paired. {reason}", outcome.host.name));
                             cx.notify();

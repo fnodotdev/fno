@@ -1069,58 +1069,15 @@ impl crate::window::Root {
     ) {
         match ui {
             crate::UiShot::RemoteHosts
+            | crate::UiShot::RemoteRemove
+            | crate::UiShot::RemoteRemoved
+            | crate::UiShot::RemoteRefused
+            | crate::UiShot::RemoteGone
             | crate::UiShot::RemoteCode
             | crate::UiShot::RemoteChat
             | crate::UiShot::RemoteTerminal
             | crate::UiShot::RemoteOldServer
-            | crate::UiShot::RemoteReconnect => {
-                self.board = fno::app_api::web_hq::Board::default();
-                self.target = crate::link::Target::Remote {
-                    host: fno::app_api::gateway_dial::PairedHost {
-                        name: "demo-host".into(),
-                        host: "demo-host".into(),
-                        port: 443,
-                        path: "/gateway".into(),
-                        gateway_public: [0; 32],
-                        device_private: [0; 32],
-                        session: "demo".into(),
-                        paired_at: 0,
-                    },
-                    session: "demo".into(),
-                };
-                self.main = if ui == crate::UiShot::RemoteTerminal {
-                    crate::MainView::Terminal
-                } else {
-                    crate::MainView::Chat
-                };
-                match ui {
-                    crate::UiShot::RemoteHosts | crate::UiShot::RemoteCode => {
-                        self.open_hosts(cx);
-                        if ui == crate::UiShot::RemoteCode {
-                            if let Some(state) = self.hosts.as_mut() {
-                                state.pairing = true;
-                                state.code = Some("123456".into());
-                                state.note = None;
-                            }
-                        }
-                    }
-                    crate::UiShot::RemoteOldServer => {
-                        self.closed = Some(
-                            crate::link::ServerTooOld {
-                                session: "demo-host".into(),
-                                found: Some(130),
-                                need: 131,
-                            }
-                            .to_string(),
-                        )
-                    }
-                    crate::UiShot::RemoteReconnect => {
-                        self.closed = Some("demo-host disconnected. Reconnecting…".into());
-                        self._retry = Some(gpui::Task::ready(()));
-                    }
-                    _ => {}
-                }
-            }
+            | crate::UiShot::RemoteReconnect => self.shot_remote(ui, cx),
             crate::UiShot::RowMenu | crate::UiShot::RowMenuNode => {
                 // The row with a session id offers the full menu.
                 let name = self
@@ -1169,6 +1126,94 @@ impl crate::window::Root {
     /// `--shot-keys`: the script lands in the focused pane as typed.
     pub(super) fn shot_keys(&mut self, script: &str, cx: &mut gpui::Context<Self>) {
         self.pane_input(key_bytes(script), cx);
+    }
+
+    /// The states of a window that watches a sample remote host.
+    fn shot_remote(&mut self, ui: crate::UiShot, cx: &mut gpui::Context<Self>) {
+        self.board = fno::app_api::web_hq::Board::default();
+        self.target = crate::link::Target::Remote {
+            host: fno::app_api::gateway_dial::PairedHost {
+                name: "demo-host".into(),
+                host: "demo-host".into(),
+                port: 443,
+                path: "/gateway".into(),
+                gateway_public: [0; 32],
+                device_private: [0; 32],
+                session: "demo".into(),
+                paired_at: 0,
+            },
+            session: "demo".into(),
+        };
+        self.main = if ui == crate::UiShot::RemoteTerminal {
+            crate::MainView::Terminal
+        } else {
+            crate::MainView::Chat
+        };
+        match ui {
+            crate::UiShot::RemoteHosts
+            | crate::UiShot::RemoteRemove
+            | crate::UiShot::RemoteRemoved
+            | crate::UiShot::RemoteCode => self.shot_hosts(ui, cx),
+            crate::UiShot::RemoteRefused => {
+                // `say` is silent in a shot, so set the toast itself.
+                self.notice = Some(crate::window::refusal(
+                    &crate::window::Action::Show(crate::MainView::Mods),
+                    "demo-host",
+                ));
+            }
+            crate::UiShot::RemoteGone => {
+                self.closed = Some(crate::window::removed_elsewhere("demo-host"));
+            }
+            crate::UiShot::RemoteOldServer => {
+                self.closed = Some(
+                    crate::link::ServerTooOld {
+                        session: "demo-host".into(),
+                        found: Some(130),
+                        need: 131,
+                    }
+                    .to_string(),
+                )
+            }
+            crate::UiShot::RemoteReconnect => {
+                self.closed = Some("demo-host disconnected. Reconnecting…".into());
+                self._retry = Some(gpui::Task::ready(()));
+            }
+            _ => {}
+        }
+    }
+
+    /// The connect-a-host step over sample rows.
+    fn shot_hosts(&mut self, ui: crate::UiShot, cx: &mut gpui::Context<Self>) {
+        self.open_hosts(cx);
+        // Sample rows: a shot never shows this Mac's saved hosts.
+        let sample = |name: &str| fno::app_api::gateway_dial::PairedHost {
+            name: name.into(),
+            host: name.into(),
+            port: 443,
+            path: "/gateway".into(),
+            gateway_public: [0; 32],
+            device_private: [0; 32],
+            session: "demo".into(),
+            paired_at: 0,
+        };
+        if let Some(state) = self.hosts.as_mut() {
+            state.saved = vec![sample("demo-host"), sample("studio-mac")];
+            state.unread = None;
+            match ui {
+                crate::UiShot::RemoteRemove => {
+                    state.removing = Some("studio-mac".into());
+                }
+                crate::UiShot::RemoteRemoved => {
+                    state.saved = vec![sample("demo-host")];
+                    state.note = Some(crate::hosts::removed_note("studio-mac"));
+                }
+                crate::UiShot::RemoteCode => {
+                    state.pairing = true;
+                    state.code = Some("123456".into());
+                }
+                _ => {}
+            }
+        }
     }
 
     /// `--shot-ui`, after the first phase had time to land.

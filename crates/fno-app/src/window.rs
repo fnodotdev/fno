@@ -61,6 +61,7 @@ mod shot_mail_tests;
 mod watch_input_tests;
 
 mod attach;
+pub(crate) use attach::{refusal, removed_elsewhere};
 mod chat_attach;
 
 actions!(fno_app, [KeyboardShortcuts, GoTo, OpenSettings, ShowHosts]);
@@ -312,7 +313,7 @@ pub struct Root {
     /// The mux's own key scanner: claims the prefix (Ctrl+B by default)
     /// before any pane input, the same layer the terminal client claims it.
     scanner: fno::ui::keys::Scanner,
-    notice: Option<String>,
+    pub(super) notice: Option<String>,
     /// The notice reports a failure: it paints in the error color.
     notice_failed: bool,
     /// Bumped by each notice, so only the newest one's timer clears it.
@@ -1193,7 +1194,7 @@ impl Root {
     // Dispatch over every pane action; each arm is three lines of glue.
     #[allow(clippy::too_many_lines)]
     pub(super) fn act(&mut self, action: Action, cx: &mut Context<Self>) {
-        if self.watching_host().is_some() {
+        if let Some(host) = self.watching_host().map(str::to_owned) {
             if let Action::Send(Command::FocusPane(id)) = &action {
                 self.pinned = None;
                 self.layout.focus = *id;
@@ -1220,11 +1221,7 @@ impl Root {
                 return;
             }
             if !attach::remote_action_allowed(&action) {
-                self.say(
-                    "This window only watches the remote host. HQ, Inbox and Mods are unavailable."
-                        .into(),
-                    cx,
-                );
+                self.say(attach::refusal(&action, &host), cx);
                 return;
             }
         }
@@ -1612,17 +1609,15 @@ impl Root {
     }
 
     pub(super) fn show(&mut self, view: MainView, cx: &mut Context<Self>) {
-        if self.watching_host().is_some()
-            && matches!(
+        if let Some(host) = self.watching_host() {
+            if matches!(
                 view,
                 MainView::Orchestration | MainView::Inbox | MainView::Mods | MainView::Diff
-            )
-        {
-            self.say(
-                "HQ, Inbox and Mods are unavailable while watching a remote host.".into(),
-                cx,
-            );
-            return;
+            ) {
+                let said = attach::refusal(&Action::Show(view), host);
+                self.say(said, cx);
+                return;
+            }
         }
         self.main = view;
         self.hq.shown(view);
@@ -3464,7 +3459,7 @@ impl Root {
     /// candidate or tab number arms the quiet-window flush.
     fn mux_key(&mut self, bytes: Vec<u8>, window: &mut Window, cx: &mut Context<Self>) {
         if self.watching_host().is_some() {
-            self.say("This app only watches the remote host.".into(), cx);
+            self.say(attach::WATCHING.into(), cx);
             return;
         }
         let was_pending = self.scanner.prefix_pending();
@@ -4294,7 +4289,7 @@ impl EntityInputHandler for Root {
         cx: &mut Context<Self>,
     ) {
         if self.watching_host().is_some() && self.hosts.is_none() {
-            self.say("This app only watches the remote host.".into(), cx);
+            self.say(attach::WATCHING.into(), cx);
             return;
         }
         // The palette's query owns the keyboard while it shows.
@@ -4573,7 +4568,18 @@ impl Root {
                         .px_4()
                         .py_3()
                         .child(self.closed.clone().unwrap_or_default())
-                        .when(self._retry.is_none(), |row| {
+                        .when(self.host_removed(), |row| {
+                            row.child(
+                                ui::button(
+                                    "remote-use-this-mac",
+                                    "Use This Mac",
+                                    ui::Button::Primary,
+                                    &self.palette,
+                                )
+                                .on_click(cx.listener(|root, _, _, cx| root.use_this_mac(cx))),
+                            )
+                        })
+                        .when(self._retry.is_none() && !self.host_removed(), |row| {
                             row.child(
                                 ui::button(
                                     "remote-reconnect",
