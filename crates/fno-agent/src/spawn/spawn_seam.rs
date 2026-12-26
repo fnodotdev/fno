@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::spawn_admission::{flag_value, has_flag, seed_of, HARNESS_FLAGS};
+use crate::spawn_admission::{fenced_flag_value, flag_value, has_flag, seed_of, HARNESS_FLAGS};
 
 /// The env carrier the worker argv builders read the write grants from.
 pub const WORKER_ADD_DIRS_ENV: &str = "FNO_WORKER_ADD_DIRS";
@@ -619,11 +619,15 @@ fn with_cwd(args: Vec<String>, cwd: &Path) -> Vec<String> {
 }
 
 /// Whose text a bounded codex start prints here. The headless lane prints its
-/// own later, so it gets none.
+/// own later, so it gets none. A mode can stand behind the fence by now.
 fn note_reader(args: &[String]) -> Option<crate::codex_blocked::Reader> {
-    let kind = flag_value(args.get(1..).unwrap_or_default(), &["--as", "--substrate"]);
+    let tail = args.get(1..).unwrap_or_default();
+    let mode = fenced_flag_value(tail, "--permission-mode", "--permission-mode");
+    let posture = crate::codex_posture::resolve_thread_posture(None, mode.as_deref(), None);
+    let is_full = posture.is_ok_and(|posture| posture.is_full_access());
+    let kind = flag_value(tail, &["--as", "--substrate"]);
     match kind.as_deref() {
-        _ if !is_bounded_codex_spawn(args) => None,
+        _ if is_full || !is_bounded_codex_spawn(args) => None,
         Some("headless") => None,
         Some("pane") => Some(crate::codex_blocked::Reader::Pane),
         _ => Some(crate::codex_blocked::Reader::Thread),
@@ -641,6 +645,8 @@ fn note_codex_limits(args: &[String], cwd: &Path) {
         Some(_) => Vec::new(),
         None => crate::codex_profile::repo_notes(cwd),
     };
+    // A pane prints the first of these itself, with its command.
+    let older = older.filter(|_| reader != crate::codex_blocked::Reader::Pane);
     for note in older.into_iter().chain(limits) {
         eprintln!("sandbox-probe: {note}");
     }
