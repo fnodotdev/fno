@@ -10,7 +10,6 @@
 .github/workflows/rust-ci.yml	1
 cli/src/fno/setup/assets/opencode/footnote.js	3
 cli/src/fno/setup/assets/pi/footnote.ts	4
-docs/HARNESSES.md	1
 docs/architecture/installed-fno-staleness.md	1
 docs/architecture/machine-footprint.md	1
 docs/architecture/multi-cli-hooks.md	1
@@ -89,7 +88,7 @@ scripts/lib/worktree-lifecycle.sh	1
 scripts/lint/events-discipline.sh	1
 scripts/ops/install-journey.sh	3
 scripts/ops/mux-demo-snapshot.sh	1
-scripts/probes/phone-notice-noise-probe.sh	3
+scripts/probes/phone-notice-noise-probe.sh	2
 scripts/repro-arms-readout.sh	1
 scripts/run-target-loop.sh	4
 scripts/save-session.py	1
@@ -143,7 +142,6 @@ tests/py/unit/test_context_nudge_prescribed_commands.py	1
 tests/py/unit/test_init_harness_space_stub.py	1
 tests/py/unit/test_product_qualification_manifest.py	1
 tests/py/unit/test_resolve_executor_emit.py	1
-tests/release/plugin-install-proof.sh	1
 tests/smoke-target-shim.sh	4
 tests/smoke/repro_wake_resume_go.sh	1
 tests/target/test_handoff_ledger_record.sh	1
