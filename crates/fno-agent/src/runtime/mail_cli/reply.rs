@@ -722,12 +722,13 @@ fn route_ladder(
 /// message's store row still carries the sender's real session. `None`
 /// when `target` is host-qualified and the caller's own floor should run.
 fn refuse_unresolvable_bare_handle(target: &str, to_msg: &str) -> Option<i32> {
-    // A full session id carries no '@' and no ':' either, but it is not a
-    // dead end the way an unknown display name is: a closed session can
-    // come back and read its own durable floor by that same id.
+    // A full session id, or a short session-head prefix, carries no '@' and
+    // no ':' either, but it is not a dead end the way an unknown display
+    // name is: a closed session can come back and read its own durable
+    // floor by that same id or prefix.
     if target.contains('@')
         || target.contains(':')
-        || crate::resume_wake::is_uuid_shaped(&target.to_ascii_lowercase())
+        || crate::session_truth::is_session_id_prefix(target)
     {
         return None;
     }

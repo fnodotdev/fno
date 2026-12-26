@@ -142,6 +142,34 @@ fn full_session_id_reply_keeps_the_durable_floor() {
         dir.path().join("bus").join("messages.jsonl").exists(),
         "a full session id must still queue a durable reply"
     );
+    short_session_head_reply_keeps_the_durable_floor();
+}
+
+/// A short session-head prefix (8+ hex digits, no dashes required -- the
+/// shape `mail_reply_matches_captured_goldens`'s "name lane durable floor"
+/// case actually sends) must keep its floor too, the same as a full id.
+fn short_session_head_reply_keeps_the_durable_floor() {
+    let _guard = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let _bus =
+        crate::claims::EnvVarGuard::set("FNO_BUS_DIR", dir.path().join("bus").to_str().unwrap());
+    let code = route_ladder(
+        &reach(None, vec![], vec![]),
+        "9a063cd3",
+        false,
+        None,
+        "ack",
+        None,
+        "m-1",
+        None,
+    );
+    assert_eq!(code, 0, "a short session head keeps its durable floor");
+    assert!(
+        dir.path().join("bus").join("messages.jsonl").exists(),
+        "a short session head must still queue a durable reply"
+    );
 }
 
 /// An unreadable candidate store is skipped, never fatal: the next
