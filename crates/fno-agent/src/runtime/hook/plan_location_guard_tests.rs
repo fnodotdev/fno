@@ -37,6 +37,25 @@ fn accepted_plans_dirs_includes_the_unregistered_session_dir() {
     );
 }
 
+/// Lead finding (x-7d0d review): bash's `fno_plans_dirs_all` short-circuits
+/// on `fno_plans_dir || return 1` - when the SESSION's own plans dir cannot
+/// be resolved, the whole accepted set is empty, registered projects
+/// included, so the guard fails open everywhere rather than enforcing
+/// against a partial list.
+#[test]
+fn accepted_plans_dirs_is_empty_when_the_session_dir_is_unresolvable() {
+    let dir = tmp("session-dir-unresolvable");
+    fs::create_dir_all(dir.join(".fno")).unwrap();
+    // {vault} fails to resolve with obsidian disabled (the default), so the
+    // session-dir tier of the chain errors and `plans_content_dir` is None.
+    fs::write(
+        dir.join(".fno/config.toml"),
+        "plans_dir = \"{vault}/plans\"\n",
+    )
+    .unwrap();
+    assert!(accepted_plans_dirs(dir.to_str().unwrap()).is_empty());
+}
+
 const PLAN_FM: &str =
     "---\nnode: x-5349\nslug: some-plan\ntype: feature\nstatus: ready\n---\n\n# Plan\n";
 

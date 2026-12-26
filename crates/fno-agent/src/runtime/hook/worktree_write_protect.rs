@@ -127,13 +127,23 @@ fn git_ok(dir: &Path, args: &[&str]) -> bool {
 /// workspace worktree policy --repo`, resolved in-process instead of
 /// shelled out. Fails CLOSED: an unresolvable policy stays protected.
 fn canonical_protected(dir: &Path) -> Option<String> {
-    if !dir.join(".git").exists() {
+    // Bash resolves the toplevel FIRST (`git rev-parse --show-toplevel`,
+    // `pwd` fallback) and only then tests `.git` AT THAT ROOT. Testing
+    // `.git` at `dir` itself reads a subdirectory of a real repo as
+    // non-git (no `.git` entry down there), which would wrongly approve a
+    // write from inside a protected checkout's own subtree. A `dir` that
+    // is not a directory at all (unresolvable cwd) has no toplevel to find
+    // and is not protected, mirroring the bash caller's failed `cd`.
+    if !dir.is_dir() {
         return None;
     }
     let root_str = git_out(dir, &["rev-parse", "--show-toplevel"])
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| dir.display().to_string());
     let root = Path::new(&root_str);
+    if !root.join(".git").exists() {
+        return None;
+    }
     let git_dir = git_out(root, &["rev-parse", "--git-dir"]).unwrap_or_default();
     let git_common_dir = git_out(root, &["rev-parse", "--git-common-dir"]).unwrap_or_default();
     let resolved = |rel: &str| -> String {

@@ -35,6 +35,22 @@ for bin in "${bins[@]}"; do
     fi
 done
 echo "pretool-gate: no fno-agent could answer the hook entry" >&2
+# No binary means `fno-agent hook gate` never ran, so the two write guards it
+# folds in (worktree-write-protect, plan-location-guard) never ran either -
+# hooks.json no longer registers them on their own for Claude. Run them
+# directly here, bash-only, so a machine with no fno-agent binary at all
+# keeps the same protection a built one gives, not a silent gap.
+for guard in worktree-write-protect.sh plan-location-guard.sh; do
+    script="$root/hooks/$guard"
+    [[ -f "$script" ]] || continue
+    out="$(printf '%s' "$stdin" | bash "$script" 2>/dev/null)" || continue
+    case "$out" in
+        *'"decision"'*'"block"'*)
+            printf '%s\n' "$out"
+            exit 0
+            ;;
+    esac
+done
 case "$stdin" in
     *graph.json*|*target-state.md*|*graph.db*|*.fno/artifacts/*)
         printf '%s\n' '{"decision":"block","reason":"graph-write-protect: no fno-agent binary available to parse a payload referencing a protected state file; blocking fail-closed. Install fno (it ships fno-agent).","hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"graph-write-protect: no fno-agent binary available to parse a payload referencing a protected state file; blocking fail-closed. Install fno (it ships fno-agent)."}}'

@@ -110,18 +110,20 @@ pub fn run(_args: &[String]) -> i32 {
 /// `fno do plan path`'s dirname - the bash `fno_plans_dir` half of
 /// `fno_plans_dirs_all`), then one per REGISTERED project
 /// (`crate::backlog::plans_dirs::plans_dirs`, the bash `fno-agent state
-/// plans-dirs` half). A session anchored outside every registered project
-/// still owns its own resolved plans dir, which the registered-project list
-/// alone does not carry - dropping it was the fold's own regression, caught
-/// by `tests/hooks/test_plan_location_guard.sh`'s K2 and I1 cases once they
-/// ran against this native leg too. Deduplicated; physical throughout, like
-/// the bash resolver's own contract.
+/// plans-dirs` half). Mirrors `fno_plans_dirs_all`'s own short-circuit: when
+/// the session's own plans dir cannot be resolved, bash's `fno_plans_dir ||
+/// return 1` drops the WHOLE list (the registered-project half included),
+/// and the guard then fails open on every target - the convention cannot be
+/// stated at all, not just half of it. Deduplicated; physical throughout,
+/// like the bash resolver's own contract.
 fn accepted_plans_dirs(cwd: &str) -> Vec<PathBuf> {
     let anchor = Path::new(cwd);
-    let mut dirs: Vec<PathBuf> = crate::backlog::plans_path::plans_content_dir(anchor)
-        .and_then(|d| physical_path(&d))
-        .into_iter()
-        .collect();
+    let Some(session_dir) =
+        crate::backlog::plans_path::plans_content_dir(anchor).and_then(|d| physical_path(&d))
+    else {
+        return Vec::new();
+    };
+    let mut dirs = vec![session_dir];
     dirs.extend(
         crate::backlog::plans_dirs::plans_dirs(anchor)
             .into_iter()
