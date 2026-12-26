@@ -80,6 +80,44 @@ else
     fail "no-binary fallback did not block: $OUT"
 fi
 
+# Lead finding: with no fno-agent, the fallback must stay out of the way of
+# a tool that carries no write target. Read, Glob and a plain Bash `ls` all
+# carry a `file_path`/`command` the guards' own unrecognized-payload
+# fallback would otherwise misread as "no object named, judge the whole
+# cwd" - which blocks on canonical main exactly like a real edit.
+READ_MAIN="$(jq -nc --arg p "$CANON/src/app.py" --arg cwd "$CANON" '{
+    cwd: $cwd, tool_name: "Read",
+    tool_input: {file_path: $p}
+}')"
+OUT_READ="$(run_no_binary "$READ_MAIN")"
+if printf '%s' "$OUT_READ" | jq -e 'type == "object" and length == 0' >/dev/null 2>&1; then
+    pass "no-binary fallback allows a Read on canonical main"
+else
+    fail "no-binary fallback blocked a Read: $OUT_READ"
+fi
+
+GLOB_MAIN="$(jq -nc --arg cwd "$CANON" '{
+    cwd: $cwd, tool_name: "Glob",
+    tool_input: {pattern: "**/*.py"}
+}')"
+OUT_GLOB="$(run_no_binary "$GLOB_MAIN")"
+if printf '%s' "$OUT_GLOB" | jq -e 'type == "object" and length == 0' >/dev/null 2>&1; then
+    pass "no-binary fallback allows a Glob on canonical main"
+else
+    fail "no-binary fallback blocked a Glob: $OUT_GLOB"
+fi
+
+LS_MAIN="$(jq -nc --arg cwd "$CANON" '{
+    cwd: $cwd, tool_name: "Bash",
+    tool_input: {command: "ls"}
+}')"
+OUT_LS="$(run_no_binary "$LS_MAIN")"
+if printf '%s' "$OUT_LS" | jq -e 'type == "object" and length == 0' >/dev/null 2>&1; then
+    pass "no-binary fallback allows a plain ls (Bash) on canonical main"
+else
+    fail "no-binary fallback blocked ls: $OUT_LS"
+fi
+
 PLAN_FM='---\nnode: x-1\nslug: s\ntype: feature\n---\n\n# Plan\n'
 PLAN_OUTSIDE="$(jq -nc --arg p "$CANON/docs/my-plan.md" --arg cwd "$CANON" --arg c "$PLAN_FM" '{
     cwd: $cwd, tool_name: "Write",
