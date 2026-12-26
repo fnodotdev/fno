@@ -61,7 +61,7 @@ impl Fixture {
             base: String::new(),
             head: String::new(),
             gh: FakeGh(Value::Null),
-            projects: vec!["github.com/Example/App".to_string()],
+            projects: vec![REPO.to_string()],
         };
         fixture.base = fixture.commit("old");
         let bare = remotes.join(format!("{REPO}.git"));
@@ -116,7 +116,7 @@ impl Fixture {
             remote: &self.remote,
             gh: &self.gh,
             proven: &|_| proven.map(str::to_string),
-            projects: &|| self.projects.clone(),
+            is_project: &|repo| self.projects.iter().any(|known| known == repo),
         };
         loop {
             match broker.answer(params) {

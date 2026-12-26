@@ -230,7 +230,7 @@ pub(crate) fn handle(request: &Request, peer: Option<i32>) -> Response {
         remote: "https://",
         gh: &crate::pr_status_facts::RealGhProbe,
         proven: &|harness| proven_session(u32::try_from(peer?).ok()?, harness),
-        projects: &project_repos,
+        is_project: &is_project,
     };
     match broker.answer(&request.params) {
         Ok(answer) => Response::ok(request.id, json!(answer)),
@@ -281,8 +281,8 @@ struct Broker<'a> {
     gh: &'a dyn GhProbe,
     /// The session the caller's process tree proves, for one harness.
     proven: &'a dyn Fn(&str) -> Option<String>,
-    /// The repositories of the person's projects.
-    projects: &'a dyn Fn() -> Vec<String>,
+    /// Whether a repository is one of the person's projects.
+    is_project: &'a dyn Fn(&str) -> bool,
 }
 
 impl Broker<'_> {
@@ -381,8 +381,7 @@ impl Broker<'_> {
         repo: &str,
     ) -> Result<(), BrokerError> {
         self.witness(store, node, session)?;
-        let known = (self.projects)();
-        if known.iter().any(|known| known.eq_ignore_ascii_case(repo)) {
+        if (self.is_project)(repo) {
             return Ok(());
         }
         refuse(format!(
@@ -640,15 +639,17 @@ fn named_node(branch: &str) -> Result<String, BrokerError> {
     }
 }
 
-/// The repositories of the projects in the person's config. A project that is a
-/// linked worktree itself gives none: a file in that worktree says which
-/// repository it is of.
-fn project_repos() -> Vec<String> {
-    let projects = crate::agents_config::projects().into_iter();
-    projects
-        .filter(|project| project.join(".git").is_dir())
-        .filter_map(|project| crate::finalize::repo_identity_from_git_remote(&project))
-        .collect()
+/// Whether `repo` is the origin of a project in the person's config. A project
+/// that is a linked worktree itself does not count: a file in that worktree says
+/// which repository it is of. The read of an origin can start git, so it stops
+/// at the first match.
+fn is_project(repo: &str) -> bool {
+    let mut projects = crate::agents_config::projects().into_iter();
+    projects.any(|project| {
+        let origin = || crate::finalize::repo_identity_from_git_remote(&project);
+        project.join(".git").is_dir()
+            && origin().is_some_and(|origin| origin.eq_ignore_ascii_case(repo))
+    })
 }
 
 /// When each different question of a node was asked, by the state root.
