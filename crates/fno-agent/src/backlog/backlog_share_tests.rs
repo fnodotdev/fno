@@ -1249,8 +1249,9 @@ fn a_parent_closes_when_two_machines_close_its_last_children() {
     edit(&a, &|rows| {
         for id in ["x-3", "x-4"] {
             let mut row = rows.first().cloned().unwrap();
+            let fields = row.as_object_mut().unwrap();
             for field in ["id", "slug"] {
-                row[field] = json!(id);
+                fields.insert(field.into(), json!(id));
             }
             rows.push(row);
         }
