@@ -529,7 +529,7 @@ fn every_bounded_argv_lane_carries_the_profile_and_no_older_setting() {
     for typed in [
         &["--yolo"][..],
         &["--permission-mode", "yolo"],
-        &["--permission-mode", "bypassPermissions"],
+        &["--permission-mode=bypassPermissions"],
         &["--permission-mode", "danger-full-access:never"],
     ] {
         let argv = pane(typed).unwrap();

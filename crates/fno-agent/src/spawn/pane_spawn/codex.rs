@@ -299,9 +299,10 @@ pub(crate) fn posture_tokens(ctx: &PaneContext) -> Result<(Vec<String>, Vec<Stri
     let (mut yolo, mut mode, mut rest) = (None, None, Vec::new());
     let mut tokens = ctx.passthrough.iter();
     while let Some(token) = tokens.next() {
-        match token.as_str() {
-            "--yolo" | "--dangerously-bypass-approvals-and-sandbox" => yolo = Some(true),
-            "--permission-mode" => mode = tokens.next().map(String::as_str),
+        match (token.as_str(), token.strip_prefix("--permission-mode=")) {
+            (_, Some(inline)) => mode = Some(inline),
+            ("--yolo" | "--dangerously-bypass-approvals-and-sandbox", _) => yolo = Some(true),
+            ("--permission-mode", _) => mode = tokens.next().map(String::as_str),
             _ => rest.push(token.clone()),
         }
     }
