@@ -4,6 +4,7 @@
 
 use crate::codex_profile::ASK_LIMIT;
 use crate::sandbox_probe::run_bounded;
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 /// Where the kernel says whether Ubuntu's rule is on.
@@ -47,7 +48,7 @@ fn note_under(rule: &Path, cwd: &Path, reader: Reader) -> Option<String> {
         (Some(file), _) => format!(
             "The file below lifts the rule for codex alone. An administrator saves it as {FILE} \
              and loads it with `sudo apparmor_parser -r {FILE}`. If codex gets another path, \
-             `fno doctor` shows a new file\n\n{file}"
+             `fno doctor` shows a new file{file}"
         ),
         (None, Reader::Doctor) => "Without a sandbox a worker runs, and it can write wherever you \
              can: `--yolo` for a headless or pane worker, `--permission-mode \
@@ -100,24 +101,48 @@ fn failure(cwd: &Path) -> Option<String> {
     lines.find(|line| !line.is_empty()).map(str::to_string)
 }
 
-/// An AppArmor file that lets only codex make user namespaces. It names two
-/// programs: the one that starts the sandbox, which can be behind a script on
-/// `PATH`, and the copy that codex's shared server runs.
+/// An AppArmor file that lets only codex make user namespaces, behind a sentence
+/// on who else gets that right. It names two programs: the one that starts the
+/// sandbox, which can be behind a script on `PATH`, and the copy that codex's
+/// shared server runs.
 fn apparmor_file(cwd: &Path) -> Option<String> {
     let ask = "readlink \"/proc/$PPID/exe\"";
     let (_, out, _) = in_sandbox("danger-full-access", ask, cwd);
     let program = out.lines().find(|line| line.starts_with('/'))?;
     let home = crate::paths::resolve_loose(&crate::codex_store::codex_home()?);
     let copies = home.join("packages/app-server-daemon/releases");
+    let writable: Vec<String> = [Path::new(program), copies.as_path()]
+        .into_iter()
+        .filter(|path| can_replace(path))
+        .map(|path| format!("`{}`", path.display()))
+        .collect();
+    let others = if writable.is_empty() {
+        String::new()
+    } else {
+        format!(
+            ". You can write {}, so each program that can write there gets the same right",
+            writable.join(" and ")
+        )
+    };
     let entry = |name: &str, path: &str| {
         format!("profile {name} \"{path}\" flags=(unconfined) {{\n  userns,\n}}\n")
     };
     let copy = format!("{}/*/bin/codex", escaped(&copies.to_string_lossy()));
     Some(format!(
-        "abi <abi/4.0>,\ninclude <tunables/global>\n\n{}\n{}",
+        "{others}\n\nabi <abi/4.0>,\ninclude <tunables/global>\n\n{}\n{}",
         entry("fno-codex", &escaped(program)),
         entry("fno-codex-server", &copy),
     ))
+}
+
+/// Whether this user can put another program at `path`: into the file itself,
+/// or by a new name in one of the folders above it.
+fn can_replace(path: &Path) -> bool {
+    path.ancestors().any(|part| {
+        let part = std::ffi::CString::new(part.as_os_str().as_bytes());
+        // SAFETY: the path is a C string that lives through the call.
+        part.is_ok_and(|part| unsafe { libc::access(part.as_ptr(), libc::W_OK) } == 0)
+    })
 }
 
 /// `path` as AppArmor reads it between quotes, where these stand for a pattern.

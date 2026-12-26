@@ -9,7 +9,8 @@ fn a_machine_where_codex_runs_nothing_says_why_and_what_works_for_each_start() {
     let cwd = dir.path();
     let path = crate::path_with(cwd);
     let _path = crate::claims::EnvVarGuard::set("PATH", path.to_str().unwrap());
-    let _home = crate::claims::EnvVarGuard::set("CODEX_HOME", "/h/{c}");
+    let home = cwd.canonicalize().unwrap().join("{c}");
+    let _home = crate::claims::EnvVarGuard::set("CODEX_HOME", home.to_str().unwrap());
     let rule = cwd.join("rule");
     let ask = |codex: &str, on: &str, reader: Reader| {
         crate::write_exec_stub(cwd, "codex", &format!("#!/bin/sh\n{codex}\n"));
@@ -42,7 +43,12 @@ echo 'bwrap: setting up uid map: Permission denied' >&2; exit 1"#;
     for part in [
         FILE,
         r#"profile fno-codex "/n \[1\]/codex" flags=(unconfined) {"#,
-        r#"profile fno-codex-server "/h/\{c\}/packages/app-server-daemon/releases/*/bin/codex""#,
+        r#"/\{c\}/packages/app-server-daemon/releases/*/bin/codex" flags=(unconfined) {"#,
+        // The person can replace only the copy in this home, not `/n [1]/codex`.
+        &format!(
+            ". You can write `{}/packages/app-server-daemon/releases`, so each program that can",
+            home.display()
+        ),
     ] {
         assert!(shown.contains(part), "{part} in {shown}");
     }
