@@ -419,6 +419,7 @@ pub(crate) fn run_one_shot(
     unsafe {
         cmd.pre_exec(|| {
             libc::setpgid(0, 0);
+            crate::subprocess_ask::raise_child_nofile_cap();
             Ok(())
         });
     }

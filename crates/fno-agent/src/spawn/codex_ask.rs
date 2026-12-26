@@ -596,6 +596,7 @@ fn run_codex(
         cmd.pre_exec(|| {
             // setpgid(0, 0): put this process in a new process group.
             libc::setpgid(0, 0);
+            crate::subprocess_ask::raise_child_nofile_cap();
             Ok(())
         });
     }

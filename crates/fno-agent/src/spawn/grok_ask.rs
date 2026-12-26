@@ -176,6 +176,7 @@ pub fn dispatch_grok_once(
     unsafe {
         command.pre_exec(|| {
             libc::setpgid(0, 0);
+            crate::subprocess_ask::raise_child_nofile_cap();
             Ok(())
         });
     }

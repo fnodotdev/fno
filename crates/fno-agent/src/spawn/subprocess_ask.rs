@@ -162,6 +162,63 @@ impl Drop for SigintForwarder {
 }
 
 // ===========================================================================
+// Open-file soft limit (Linux only)
+// ===========================================================================
+//
+// fno installs nothing on Linux that raises a login shell's open-file limit
+// (no profile, no systemd override - that stays the person's own setup). A
+// low distro default (1024 is common) then reaches every ask subprocess
+// forked from that shell, since a child inherits its parent's soft RLIMIT_
+// NOFILE. Raise it here, in the child, right after fork and before exec: it
+// reaches only this one process tree, never the caller's own shell. macOS
+// is untouched - the mux's own `fno::mux::pty::raise_fd_limit` already
+// raises its own process there, and `fno doctor`'s launchd-flavored advice
+// for everything else stays as it is.
+
+/// The soft `RLIMIT_NOFILE` cap this raises toward, bounded below the hard
+/// limit: a sane ceiling even when the hard limit itself is unlimited.
+const NOFILE_CAP: libc::rlim_t = 65536;
+
+/// The soft limit to install, or `None` when the current soft limit already
+/// stands at the installable ceiling. Pure so the arithmetic is testable
+/// without a real `getrlimit`/`setrlimit` round trip.
+fn target_nofile_soft(soft: libc::rlim_t, hard: libc::rlim_t) -> Option<libc::rlim_t> {
+    let target = if hard == libc::RLIM_INFINITY {
+        NOFILE_CAP
+    } else {
+        hard.min(NOFILE_CAP)
+    };
+    (target > soft).then_some(target)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn raise_child_nofile_cap() {
+    let mut limits = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: plain rlimit read into a caller-owned struct.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limits) } != 0 {
+        return;
+    }
+    let Some(target) = target_nofile_soft(limits.rlim_cur, limits.rlim_max) else {
+        return;
+    };
+    let raised = libc::rlimit {
+        rlim_cur: target,
+        rlim_max: limits.rlim_max,
+    };
+    // SAFETY: preserves the hard limit; only raises the soft limit, bounded
+    // by both the hard limit and NOFILE_CAP.
+    unsafe {
+        libc::setrlimit(libc::RLIMIT_NOFILE, &raised);
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn raise_child_nofile_cap() {}
+
+// ===========================================================================
 // Process-group kill + grace reap
 // ===========================================================================
 
