@@ -26,6 +26,7 @@ pub mod lead_guard;
 pub mod lead_guard_wire;
 pub mod permission_denied;
 pub mod permission_relay;
+pub mod plan_location_guard;
 pub mod pr_attribution;
 pub mod pretool_host;
 pub mod pretooluse_bash;
@@ -42,6 +43,7 @@ pub mod subagent_worktree_guard;
 pub mod task_boundary;
 pub mod test_run_guard;
 pub mod worktree_relocation_allow;
+pub mod worktree_write_protect;
 pub mod write_gate;
 
 use serde_json::json;

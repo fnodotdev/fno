@@ -2,8 +2,6 @@
 # Contract: docs/hooks-fail-open.md, "Four hook classes". Gate: scripts/ci/check-hook-classes.sh.
 # Columns (TAB-separated): harness, event, script, class (block|wait|next-turn|rewake), fail (open|closed for block, else -)
 claude	PreToolUse	pretool-gate.sh	block	closed
-claude	PreToolUse	worktree-write-protect.sh	block	open
-claude	PreToolUse	plan-location-guard.sh	block	open
 claude	PreToolUse	artifact-review-page-guard.sh	block	open
 claude	PreToolUse	review-hold.sh	block	open
 claude	PermissionDenied	review-refused.sh	wait	-
