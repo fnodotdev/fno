@@ -205,6 +205,33 @@ pub(crate) fn graph_store_path() -> PathBuf {
     root.join("db").join("graph.db")
 }
 
+/// One line when the primary of the shared backlog is busy for an hour: the
+/// changes of this machine wait, and no command of the writer fails for it.
+/// The send step in `backlog_share.rs` keeps the mark while the answer is busy.
+pub(crate) fn busy_primary_line(store: &Path) -> Option<String> {
+    const HOUR_MS: u128 = 60 * 60 * 1000;
+    let since: String = crate::store_conn::open_read(store)
+        .ok()?
+        .query_row(
+            "SELECT value FROM graph_meta WHERE key = 'backlog_share_busy_since'",
+            [],
+            |row| row.get(0),
+        )
+        .ok()?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_millis();
+    let waited = now.checked_sub(since.parse().ok()?)?;
+    (waited >= HOUR_MS).then(|| {
+        format!(
+            "fno doctor: the shared backlog's primary answers busy for {} h, so this machine's \
+             changes wait. Check it: `fno agent claim backlog probe`.",
+            waited / HOUR_MS
+        )
+    })
+}
+
 pub(crate) fn codex_home() -> PathBuf {
     match std::env::var_os("CODEX_HOME") {
         Some(v) if !v.is_empty() => PathBuf::from(v),

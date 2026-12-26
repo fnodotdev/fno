@@ -152,6 +152,51 @@ fn vault_anchor(cwd: &Path, node_cwd: Option<&str>) -> PathBuf {
     }
 }
 
+/// This machine's vault root, from the anchor's config or the home config.
+fn vault_root(anchor: &Path, home: Option<&Path>) -> Option<PathBuf> {
+    let mut candidates = vec![anchor.join(".fno/config.toml")];
+    if let Some(h) = home {
+        candidates.push(h.join(".fno/config.toml"));
+    }
+    let vault = crate::finalize::resolve_obsidian_vault(&candidates)?;
+    crate::finalize::resolve_vault_root(&vault, home)
+}
+
+/// Where the shots go.
+#[derive(Debug, PartialEq)]
+enum MuxDir {
+    /// The anchor is a harness folder and the node names its project: that
+    /// project's vault folder. A node's `cwd` written on another machine
+    /// names no folder here, so the anchor fell back to the job folder.
+    Project(PathBuf),
+    /// The anchor checkout names the folder.
+    Anchor,
+    /// A harness config folder is no checkout, it would name the vault
+    /// folder after itself, and the node names no project.
+    HarnessFolder,
+}
+
+/// `harness_dirs` are the harness config folders this machine knows, such as
+/// a job folder's root.
+fn pick_mux_dir(
+    project: Option<&str>,
+    vroot: Option<&Path>,
+    root: &Path,
+    harness_dirs: &[PathBuf],
+) -> MuxDir {
+    let in_harness = harness_dirs.iter().any(|d| {
+        root.starts_with(d) || std::fs::canonicalize(d).is_ok_and(|c| root.starts_with(c))
+    });
+    if !in_harness {
+        return MuxDir::Anchor;
+    }
+    let project = project.filter(|p| crate::finalize::valid_project_id(p));
+    match (project, vroot) {
+        (Some(p), Some(v)) => MuxDir::Project(v.join("internal").join(p).join("mux")),
+        _ => MuxDir::HarnessFolder,
+    }
+}
+
 /// The node's primary PR and its head oid, read in the repo its url names.
 fn node_pr_head(cwd: &Path, node_id: &str, node: Option<&crate::backlog::api::Node>) -> PrHead {
     let Some(node) = node else {
@@ -378,7 +423,21 @@ pub(crate) fn run_shot_save(args: &[String]) -> i32 {
     let anchor = vault_anchor(&cwd, record.as_ref().and_then(|n| n.cwd.as_deref()));
     let root = crate::paths::canonical_repo_root(&anchor).unwrap_or(anchor);
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    let dir = crate::escalation::vault_dir_with_home(&root, home.as_deref(), "mux");
+    let project = record.as_ref().and_then(|n| n.project.as_deref());
+    let vroot = vault_root(&root, home.as_deref());
+    let harness_dirs = crate::claude_config_tmp::claude_config_dirs();
+    let dir = match pick_mux_dir(project, vroot.as_deref(), &root, &harness_dirs) {
+        MuxDir::Project(dir) => dir,
+        MuxDir::Anchor => crate::escalation::vault_dir_with_home(&root, home.as_deref(), "mux"),
+        MuxDir::HarnessFolder => {
+            eprintln!(
+                "shot-save: {} is a harness folder, not a checkout, and node {node} names no \
+                 project; run from the project's checkout, or set the node's project",
+                root.display()
+            );
+            return 1;
+        }
+    };
     let staging = match std::fs::create_dir_all(staging_dir(&cwd)) {
         Ok(()) => Some(staging_dir(&cwd)),
         Err(e) => {

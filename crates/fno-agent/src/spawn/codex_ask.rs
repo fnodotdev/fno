@@ -553,6 +553,14 @@ fn run_codex(
     use std::process::{Command, Stdio};
 
     let started = Instant::now();
+    let _temp = crate::codex_profile::TempOf(argv);
+    let folder = popen_cwd.unwrap_or_else(|| Path::new("."));
+    if let Some(message) = crate::codex_profile::refusal(argv, folder) {
+        return Err(CodexAskError::Invocation {
+            exit_code: crate::sandbox_probe::EXIT_SANDBOX_UNREACHABLE,
+            message,
+        });
+    }
 
     // Open the tee BEFORE Popen so path/permission errors surface as
     // structured CodexAskError::TeeOpen rather than a raw panic.
@@ -560,8 +568,7 @@ fn run_codex(
 
     // QoS: every codex child is an fno-spawned worker process —
     // exec-wrap at background priority (identity when worker_qos=off).
-    let argv =
-        crate::spawn_gate::qos_wrap(popen_cwd.unwrap_or_else(|| Path::new(".")), argv.to_vec());
+    let argv = crate::spawn_gate::qos_wrap(folder, argv.to_vec());
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..]);
     // a resumed followup carries its route's env (key + provider
@@ -1582,7 +1589,15 @@ fn dispatch_resume(
                 11,
             );
         }
-        c => PathBuf::from(c),
+        shown => match crate::launch_access::folder(&session_id, shown) {
+            Ok(folder) => PathBuf::from(folder),
+            Err(why) => {
+                return AskOutcome::err(
+                    format!("the folder of codex session {session_id} is unread ({why})"),
+                    11,
+                )
+            }
+        },
     };
 
     emit_event(

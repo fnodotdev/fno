@@ -197,6 +197,46 @@ fn a_scoped_write_refuses_when_any_row_it_read_moved_and_ignores_the_rest() {
     assert_eq!(title_of(&graph, "x-0012"), "moved");
 }
 
+/// A parent's status comes from its children, and its row does not move with
+/// them. So a write over the whole graph looks at the siblings itself.
+#[test]
+fn a_whole_write_refuses_when_a_siblings_status_moved() {
+    let world = World::new();
+    let publish_after = |name: &str, apply: &dyn Fn(&mut Vec<Value>)| {
+        let graph = world.graph(name);
+        let (base_version, snapshot) = graph_store::read_snapshot(&graph).unwrap();
+        let mut entries = snapshot.rows.clone();
+        retitle(&mut entries, "x-000b", "renamed");
+        let input = MutateInput {
+            plan_rungs: Some(graph_store::plan_rungs(&entries, None, None)),
+            entries,
+            canonical_path: None,
+            base_version,
+        };
+        graph_store::mutate_rows(&graph, Duration::from_secs(5), None, None, |rows| {
+            apply(rows);
+            Ok(true)
+        })
+        .unwrap();
+        graph_store::locked_mutate_snapshot(&graph, input, snapshot, Duration::from_secs(5))
+    };
+    let deferred = publish_after("status", &|rows| {
+        let sibling = rows
+            .iter_mut()
+            .find(|row| RowFacts::id_of(row) == Some("x-000a"))
+            .unwrap();
+        let sibling = sibling.as_object_mut().unwrap();
+        sibling.insert("deferred_at".into(), "2026-02-01T00:00:00+00:00".into());
+    });
+    assert!(matches!(deferred, Err(StoreError::Conflict)));
+    let added = publish_after("child", &|rows| {
+        rows.push(json!({"id": "x-0099", "title": "new", "parent": "x-0002"}));
+    });
+    assert!(matches!(added, Err(StoreError::Conflict)));
+    publish_after("title", &|rows| retitle(rows, "x-000a", "moved"))
+        .expect("a sibling's title is no part of its parent");
+}
+
 #[test]
 fn a_scoped_write_leaves_an_unrelated_plan_to_the_refresh() {
     let world = World::new();

@@ -19,7 +19,6 @@ crossing	crates/fno-agent/src/backlog/projections.rs	let mut cmd = std::process:
 crossing	crates/fno-agent/src/backlog/publish.rs	let mut render = Command::new(crate::scrape::fno_bin());
 crossing	crates/fno-agent/src/backlog/reconcile_cli.rs	let py = crate::scrape::fno_bin();
 crossing	crates/fno-agent/src/backlog/rundown.rs	let mut cmd = std::process::Command::new(crate::scrape::fno_bin());
-crossing	crates/fno-agent/src/backlog/select_read.rs	.unwrap_or_else(|_| crate::scrape::fno_bin());
 crossing	crates/fno-agent/src/backlog/wave_ready.rs	let mut cmd = Command::new("fno");
 crossing	crates/fno-agent/src/eval/blueprint_judge.rs	return match Command::new(crate::scrape::fno_bin())
 crossing	crates/fno-agent/src/eval/blueprint_judge.rs	let child = Command::new(crate::scrape::fno_bin())

@@ -151,11 +151,11 @@ pub use gate::{
     pr_status_facts, pr_steward, pr_verify, pr_watch, pr_worktree, publish_review, quarantine,
     receipt_policy, release_notes, release_record, release_watch, review_capability, review_doors,
     review_findings, review_freshness, review_hold, review_invocation, review_level, review_policy,
-    review_summary, stop_now, stub_manifest, subagent_hold, surface_check, symptom_recheck,
-    target_blast, target_denominator, target_gates, target_init, target_orient, target_start,
-    test_changed, test_command, test_delta, test_env, test_hold, test_run, test_smoke,
-    test_smoke_discovery, test_smoke_registry, trust_broker, trust_coverage, trust_store,
-    verify_advise, verify_evidence,
+    review_refusal, review_summary, stop_now, stub_manifest, subagent_hold, surface_check,
+    symptom_recheck, target_blast, target_denominator, target_gates, target_init, target_orient,
+    target_start, test_changed, test_command, test_delta, test_env, test_hold, test_run,
+    test_smoke, test_smoke_discovery, test_smoke_registry, trust_broker, trust_coverage,
+    trust_store, verify_advise, verify_evidence,
 };
 pub(crate) use gate::{build_marks, pr_idle, stacked_base_stamp, trust_copy, trust_objects};
 use gate::{cancel_sentinel, completion_output, merge_architect, test_run_journal, test_run_pins};
@@ -248,8 +248,9 @@ pub use spawn::{
 };
 use spawn::{bounded_spawn, lifecycle_child, spawn_gate_spend};
 pub(crate) use spawn::{
-    cap_liveness, opencode_pane_grant, resolve_tier, session_origin, spawn_floor,
-    spawn_gate_open_prs, spawn_gate_probe, spawn_gate_queue, spawn_gate_slots,
+    cap_liveness, claude_access, codex_sockets, launch_access, opencode_pane_grant, resolve_tier,
+    session_origin, spawn_floor, spawn_gate_open_prs, spawn_gate_probe, spawn_gate_queue,
+    spawn_gate_slots,
 };
 
 use serde::{Deserialize, Serialize};
@@ -1034,8 +1035,9 @@ mod tests {
         // cannot see a cfg(test) lib fn (client_tests); and the plan writer's
         // production mode-preserve on its atomic plan-file replace
         // (plan_doc/codec); the state-root mover's staging dir, private
-        // from its create (state_layout_move); and that copy's test,
-        // which only chmods data files (state_layout).
+        // from its create (state_layout_move); the temp folder of a codex
+        // worker, private from its create too (codex_profile); and the mover's
+        // test, which only chmods data files (state_layout).
         const ALLOWED: &[(&str, usize)] = &[
             ("gate/install_verify.rs", 1),
             ("paths.rs", 1),
@@ -1050,6 +1052,7 @@ mod tests {
             ("sandbox/transcript.rs", 1),
             ("runtime/hook/save_session.rs", 1),
             ("runtime/state_layout_move.rs", 1),
+            ("spawn/codex_profile.rs", 1),
             ("runtime/state_layout.rs", 1),
             // the test-sibling copies of the claims restore and the
             // state_layout chmod helper (package-size test motion)
@@ -1787,6 +1790,8 @@ pub const KNOWN_EVENT_KINDS: &[&str] = &[
     "cli_command",
     "skill_invoked",
     "pr_opened",
+    // A review record the harness refused (hook/permission_denied.rs).
+    "review_refused",
     "node_done",
     // One first-seen rate-limited api_error (status_code 429 or 529) the
     // OTel receiver ingests (eval/otel_ingest.rs); session and node ride

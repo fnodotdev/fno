@@ -59,7 +59,8 @@ fn stop_reaches_handler_while_ordinary_reports_wait_on_graph_lock() {
             let server_ctx = Arc::clone(&ctx);
             let server_admission = Arc::clone(&admission);
             report_servers.push(tokio::spawn(async move {
-                connection::serve_connection(server_ctx, server_admission, server).await;
+                let door = connection::Door::Main;
+                connection::serve_connection(server_ctx, server_admission, server, door).await;
             }));
             crate::protocol::write_request(
                 &mut client,
@@ -102,7 +103,8 @@ fn stop_reaches_handler_while_ordinary_reports_wait_on_graph_lock() {
         let stop_ctx = Arc::clone(&ctx);
         let stop_admission = Arc::clone(&admission);
         let stop_server_task = tokio::spawn(async move {
-            connection::serve_connection(stop_ctx, stop_admission, stop_server).await;
+            let door = connection::Door::Main;
+            connection::serve_connection(stop_ctx, stop_admission, stop_server, door).await;
         });
         crate::protocol::write_request(
             &mut stop_client,
@@ -150,4 +152,57 @@ fn stop_reaches_handler_while_ordinary_reports_wait_on_graph_lock() {
             "requests above the ordinary cap are refused"
         );
     });
+}
+
+/// Every command of the dispatch table, the two that are answered before it,
+/// and names that no table has. On the socket for sandboxed workers, only the
+/// listed ones get an answer.
+#[tokio::test]
+async fn the_socket_for_sandboxed_workers_answers_only_what_is_listed() {
+    let table = include_str!("../daemon.rs");
+    let table = table.split("async fn dispatch_agent(").nth(1).unwrap();
+    let table = table.split("unknown agent command").next().unwrap();
+    let quoted = table.split('"').skip(1).step_by(2);
+    let mut methods: Vec<String> = quoted
+        .filter(|name| !name.is_empty())
+        .map(|name| format!("agent.{name}"))
+        .collect();
+    assert!(methods.len() > 15, "{methods:?}");
+    for command in [
+        crate::session_report::SESSION_REPORT_COMMAND,
+        crate::sandbox_launch::SANDBOX_PLAN_COMMAND,
+        "logs",
+        "not-a-command",
+    ] {
+        methods.push(format!("agent.{command}"));
+    }
+    methods.push(crate::trust_broker::METHOD.to_string());
+    methods.push("channel.register".to_string());
+    for listed in connection::SANDBOXED {
+        assert!(methods.iter().any(|method| method == listed), "{listed}");
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let home = AgentsHome::at(root.path());
+    home.ensure_root().unwrap();
+    state::update_registry(&home.registry_json(), |_| ()).unwrap();
+    let ctx = Arc::new(tests::test_ctx(home, PathBuf::from("fno")));
+    let admission = Arc::new(connection::RequestAdmission::default());
+    for method in methods {
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let (ctx, admission) = (Arc::clone(&ctx), Arc::clone(&admission));
+        let door = connection::Door::Sandboxed;
+        let served = tokio::spawn(connection::serve_connection(ctx, admission, server, door));
+        let request = Request::new(7, method.as_str(), json!({}));
+        crate::protocol::write_request(&mut client, &request)
+            .await
+            .unwrap();
+        let answer = crate::protocol::read_response(&mut client).await.unwrap();
+        let refused = answer.error().is_some_and(|e| {
+            e.code == ErrorCode::InvalidStatus && e.message.contains(&format!("`{method}`"))
+        });
+        let listed = connection::SANDBOXED.contains(&method.as_str());
+        assert_eq!(refused, !listed, "{method}: {answer:?}");
+        served.await.unwrap();
+    }
 }

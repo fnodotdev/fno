@@ -561,6 +561,7 @@ dual_owner_kinds = {
     # writer left and stays so stored rows parse. schema.yaml carries them
     # for the validator and `doctor event find`, the way session_registered
     # above does.
+    "backlog_refused_flush",
     "backlog_refused_trimmed",
     "page_relief_done",
     "daemon_memory_step",
@@ -580,6 +581,7 @@ dual_owner_kinds = {
     "cli_command",
     "skill_invoked",
     "pr_opened",
+    "review_refused",
     "node_done",
     # provider_rate_limited: the OTel receiver's rate-limit alert row
     # (eval/otel_ingest.rs) is the one emitter; schema.yaml carried the

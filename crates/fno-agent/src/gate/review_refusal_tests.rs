@@ -1,0 +1,239 @@
+use super::*;
+use crate::hook::permission_denied::{is_refusal, refused_step, reviewed_pr};
+use serde_json::json;
+
+const REPO: &str = "github.com/o/r";
+
+fn log(journal: &Path, at: i64, kind: &str, data: serde_json::Value) {
+    let ts = chrono::DateTime::from_timestamp(at, 0).unwrap();
+    let ts = ts.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let row = json!({"ts": ts, "type": kind, "source": "hook", "data": data});
+    crate::event_store::append_envelope(journal, &row.to_string(), None).unwrap();
+}
+
+/// From the refused command to the lift: what counts as a refusal, whom it
+/// stops, and the two things that end it.
+#[test]
+fn a_refused_record_stops_other_sessions_until_a_new_review_or_the_user() {
+    // Only a call that runs the step counts, in the checkout it names. One
+    // that reads and records is a refused record.
+    let cwd = Path::new("/w");
+    let run = "cd /repo && bash skills/review/scripts/emit-attestation.sh code-review pass";
+    let step = |command: &str| refused_step(command, cwd);
+    assert_eq!(step(run), Some((Refused::Record, "/repo".into())));
+    let paired = "fno do review read; bash x/emit-attestation.sh peer --repo-root /docs | tail -1";
+    assert_eq!(step(paired), Some((Refused::Record, "/docs".into())));
+    let read = "cd /repo && fno do review read | head -50";
+    assert_eq!(step(read), Some((Refused::Review, "/repo".into())));
+    for mention in [
+        "fno mail send lead \"bash emit-attestation.sh was refused\"",
+        "sed -n 1,9p skills/review/scripts/emit-attestation.sh",
+        "bash skills/review/scripts/emit-attestation.sh --help",
+        "fno do review read --print-branch",
+    ] {
+        assert_eq!(step(mention), None, "{mention}");
+    }
+    assert_eq!(reviewed_pr("fno:review", "medium --comment"), Some(None));
+    let named = Some(Some("498".to_string()));
+    assert_eq!(reviewed_pr("fno:review", "498 --comment"), named);
+    assert_eq!(reviewed_pr("fno:review", "research brief.md"), None);
+    assert_eq!(reviewed_pr("fno:ship", "pr create"), None);
+    assert!(is_refusal("[Undermining Oversight]"));
+    assert!(!is_refusal(
+        "Auto mode could not evaluate this action: no answer"
+    ));
+    assert!(!is_refusal("Classifier unavailable"));
+
+    let tmp = tempfile::tempdir().unwrap();
+    let journal = tmp.path().join("events.jsonl");
+    let state = |head, allowed| standing_with(&journal, REPO, "b", head, |_| Ok(allowed));
+    let pass = |session: &str, head: &str| json!({"reviewer": "code-review", "verdict": "pass", "repo": REPO, "branch": "b", "head_sha": head, "session_id": "t", "attester_session_id": session});
+    log(&journal, 50, "review_attestation", pass("other", "h1"));
+    log(
+        &journal,
+        100,
+        EVENT,
+        json!({"repo": REPO, "branch": "b", "session_id": "me", "head_sha": "h2", "node": ""}),
+    );
+
+    let refusal = |session, pass, read_at_ms| {
+        let emit = Emit {
+            session,
+            pass,
+            read_at_ms,
+        };
+        emit_refusal(state(None, None), &emit, REPO, "b")
+    };
+    // Another session never records, a fail included. The refused one may
+    // report a fail, and may pass only after a later read of the diff.
+    assert!(refusal("other", false, Some(200_000)).is_some());
+    assert!(refusal("me", true, None).is_some());
+    assert!(refusal("me", true, Some(100_000)).is_some());
+    assert_eq!(refusal("me", true, Some(100_001)), None);
+    assert_eq!(refusal("me", false, None), None);
+
+    // The merge waits at a head with no record, not at one recorded before.
+    assert_eq!(state(Some("h2"), None).unwrap().len(), 1);
+    assert!(state(Some("h1"), None).unwrap().is_empty());
+
+    // The user's word lifts it when it is later. An agent's word does not.
+    let answer = |ts: &str, lane: &str, text: &str| json!({"ts": ts, "lane": lane, "lifecycle": "live", "decision": text, "proven": true});
+    let ruling = |answers: &[serde_json::Value]| {
+        allowed_in(json!({"decisions": answers}).to_string().as_bytes()).unwrap()
+    };
+    let (early, late) = ("1970-01-01T00:02:00Z", "1970-01-01T00:03:00Z");
+    let allow = answer(early, "user", "Allow the record");
+    let keep = answer(late, "user", "Keep it refused");
+    assert_eq!(ruling(&[answer(early, "agent", "Allow the record")]), None);
+    assert_eq!(ruling(&[allow.clone(), keep]), None);
+    assert!(state(None, ruling(&[allow])).unwrap().is_empty());
+    assert_eq!(state(None, Some(99_000)).unwrap().len(), 1);
+
+    // The refused session's own later pass lifts it for everybody.
+    log(&journal, 130, "review_attestation", pass("me", "h2"));
+    assert!(state(None, None).unwrap().is_empty());
+
+    // A refused review is not lifted by the session that asked for it, with a
+    // new read and a pass or without. Only the user lifts it.
+    let review = json!({"repo": REPO, "branch": "b", "session_id": "me", "refused": "review"});
+    log(&journal, 140, EVENT, review);
+    log(&journal, 150, "review_attestation", pass("me", "h3"));
+    assert!(refusal("me", true, Some(i64::MAX)).is_some());
+    assert_eq!(refusal("me", false, None), None);
+    assert_eq!(state(Some("h3"), None).unwrap().len(), 1);
+    assert!(state(Some("h3"), Some(140_001)).unwrap().is_empty());
+
+    // A log that cannot be read refuses.
+    let emit = Emit {
+        session: "me",
+        pass: true,
+        read_at_ms: Some(i64::MAX),
+    };
+    assert!(emit_refusal(Err(Unread::Row), &emit, REPO, "b").is_some());
+}
+
+/// A refusal in another machine's log is known here only by its line on the
+/// PR. The line holds the merge, and nothing but the user's later answer on
+/// this machine lifts it.
+#[test]
+fn a_line_on_the_pr_holds_the_merge_when_this_log_has_no_such_refusal() {
+    let tmp = tempfile::tempdir().unwrap();
+    let journal = tmp.path().join("events.jsonl");
+    let refusal = |session: &str| Refusal {
+        session: session.into(),
+        refused: Refused::Record,
+        at_ms: 100_000,
+    };
+    let line = refusal("there").pr_line(REPO, "b");
+    assert!(!line.contains("there"));
+
+    struct Seen<'a> {
+        body: &'a str,
+        count: Option<u64>,
+        comments: Result<serde_json::Value, Unread>,
+        login: Option<&'a str>,
+        allowed: Option<i64>,
+    }
+    let none = || Seen {
+        body: "",
+        count: Some(1),
+        comments: Ok(json!([])),
+        login: Some("Us"),
+        allowed: None,
+    };
+    let by = |login: &str, text: &str| Ok(json!([{"body": text, "user": {"login": login}}]));
+    let probe = |seen: Seen| {
+        let facts = PrFacts {
+            url: "https://github.com/o/r/pull/7".into(),
+            head_ref: "b".into(),
+            head_sha: "h".into(),
+            body: Some(seen.body.into()),
+            comments: seen.count,
+            ..Default::default()
+        };
+        let read = |slug: &str| {
+            assert_eq!(slug, "o/r");
+            seen.comments.map(|v| serde_json::from_value(v).unwrap())
+        };
+        let login = seen.login.map(str::to_string);
+        probe_with(&journal, &facts, read, || login, |_| Ok(seen.allowed))
+    };
+    let holds = |seen: Seen| matches!(probe(seen), ProbeOutcome::Refused(_));
+    let clear = |seen: Seen| probe(seen) == ProbeOutcome::Clear;
+
+    // The hook writes a comment and `pr create` writes the body.
+    let posted = || Seen {
+        comments: by("us", &line),
+        ..none()
+    };
+    let in_body = format!("## Goal\n{line}\n");
+    assert!(holds(posted()));
+    let review = Refusal {
+        refused: Refused::Review,
+        ..refusal("there")
+    };
+    assert!(holds(Seen {
+        comments: by("us", &review.pr_line(REPO, "b")),
+        ..none()
+    }));
+    assert!(holds(Seen {
+        body: &in_body,
+        count: Some(0),
+        ..none()
+    }));
+    // A payload without a count is read, and an unknown login still holds.
+    assert!(holds(Seen {
+        count: None,
+        login: None,
+        ..posted()
+    }));
+
+    // Another account, a quote and a PR with no comments hold nothing.
+    let quote = format!("> {line}");
+    for comments in [by("else", &line), by("us", &quote), Ok(json!([]))] {
+        assert!(clear(Seen { comments, ..none() }));
+    }
+    assert!(clear(Seen {
+        count: Some(0),
+        comments: Err(Unread::Row),
+        ..none()
+    }));
+    // A read that failed is unknown, never clear.
+    assert!(matches!(
+        probe(Seen {
+            comments: Err(Unread::Row),
+            ..none()
+        }),
+        ProbeOutcome::Inconclusive(_)
+    ));
+
+    // Text on the PR lifts nothing. A later answer of the user does.
+    let lifted = format!("{line}\nAllow the record. Lifted.");
+    assert!(holds(Seen {
+        comments: by("us", &lifted),
+        ..none()
+    }));
+    assert!(holds(Seen {
+        allowed: Some(100_000),
+        ..posted()
+    }));
+    assert!(clear(Seen {
+        allowed: Some(100_001),
+        ..posted()
+    }));
+
+    // A refusal of this log is judged by the log: once its session has
+    // recorded a pass, its own comment holds no longer.
+    let row = json!({"repo": REPO, "branch": "b", "session_id": "me", "head_sha": "h", "node": ""});
+    log(&journal, 100, EVENT, row);
+    let mine = refusal("me").pr_line(REPO, "b");
+    let own = || Seen {
+        comments: by("us", &mine),
+        ..none()
+    };
+    assert!(holds(own()));
+    let pass = json!({"reviewer": "code-review", "verdict": "pass", "repo": REPO, "branch": "b", "head_sha": "h", "session_id": "t", "attester_session_id": "me"});
+    log(&journal, 130, "review_attestation", pass);
+    assert!(clear(own()));
+    assert!(holds(posted()));
+}

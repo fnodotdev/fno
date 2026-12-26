@@ -590,6 +590,7 @@ const BLOCKER_WORD_TABLE: &[(&str, &str, &str)] = &[
     // Held: only a person, a freeze, a review already running, or GitHub
     // itself clears it.
     ("pr_hold", "held", "held"),
+    ("review_refused", "held", "held"),
     ("blocked_by", "held", "held"),
     ("merge_freeze", "held", "held"),
     ("rule", "held", "held"),

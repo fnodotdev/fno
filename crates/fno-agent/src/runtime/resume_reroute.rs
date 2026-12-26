@@ -190,6 +190,9 @@ fn prepare(
         )));
     }
     let mut row = registry_row(home, &session_id)?;
+    if let Some(why) = crate::reentry::unusable_ids(&row) {
+        return Err(Refusal::Line(why));
+    }
     let was = RouteFields::of(&row);
     // A row that recorded no launch account is attributed from the config
     // root holding its transcript, so the route composes under the account
@@ -402,7 +405,10 @@ fn launches(
     };
     let mut moved = row.clone();
     now.apply(&mut moved);
-    let mut to = plan_of(moved)?;
+    let to = plan_of(moved);
+    let seen = to.as_ref().map_err(String::as_str);
+    crate::claude_access::after_plan(&AgentsHome::from_env(), row, seen);
+    let mut to = to?;
     let old = plan_of(row.clone());
     let back = way_back(row, &to, old.as_ref().ok(), saved);
     if back.is_none() && running {
@@ -426,9 +432,9 @@ fn launches(
 }
 
 /// The old launch. The job's own saved flags are the launch it runs on, so
-/// they win whole as long as they still carry the row's route; a job that lost
-/// it goes back on the row's plan. The session, the folder and the account are
-/// the ones of `to`: a re-route never moves them.
+/// they win as long as they still carry the row's route; a job that lost it goes
+/// back on the row's plan. The session, the folder, the account and the
+/// permission mode are the ones of `to`: a re-route never moves them.
 fn way_back(
     row: &RegistryEntry,
     to: &ReentryPlan,
@@ -442,7 +448,7 @@ fn way_back(
             && replays_route_of(row, &to.session_id, saved)
     });
     if let Some(flags) = own {
-        let launch = [
+        let mut launch = [
             "claude",
             "--bg",
             "--resume",
@@ -452,6 +458,7 @@ fn way_back(
         ]
         .map(str::to_string)
         .to_vec();
+        to.carry_mode(&mut launch);
         return Some(ReentryPlan {
             argv: with_saved_flags(launch, flags, true),
             route_settings_path: row.route_settings_path.clone(),

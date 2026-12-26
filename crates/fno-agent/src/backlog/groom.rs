@@ -332,10 +332,7 @@ fn last_phase(stderr: &str) -> Option<String> {
 /// the receipt must stay one JSON document, and one wedged leg must not cost
 /// the night the other three.
 fn run_leg(name: &str, args: &[String]) -> String {
-    let exe = match std::env::current_exe() {
-        Ok(exe) => exe,
-        Err(err) => return format!("failed: OSError: {}", clip(&err.to_string(), 120)),
-    };
+    let exe = crate::agent_binary::resolve();
     let mut cmd = std::process::Command::new(exe);
     cmd.arg("backlog").args(args);
     let started = Instant::now();

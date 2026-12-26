@@ -21,16 +21,21 @@ async fn a_bounded_thread_runs_under_the_profile_or_does_not_start() {
     let bin = tempfile::tempdir().unwrap();
     let answer = r#"#!/bin/sh
 case "$*" in *trust_level*) ;; *) echo open tmpdir ;; esac
-echo open slash_tmp; echo asked
+echo asked
 "#;
     crate::write_exec_stub(bin.path(), "codex", answer);
     let path = crate::path_with(bin.path());
     let _path = crate::claims::EnvVarGuard::set("PATH", path.to_str().unwrap());
+    let temp = tempfile::tempdir().unwrap();
+    let _temp = crate::claims::EnvVarGuard::set("TMPDIR", temp.path().to_str().unwrap());
     crate::codex_profile::IN_FORCE.set(true);
     let bounded = CodexPosture::bounded();
     let mut thread = CodexThread::start(repo.path(), None, &bounded, None)
         .await
         .expect("thread starts");
+    let seed = thread.first_message("go".to_string());
+    assert!(seed.starts_with("go\n\n") && seed.contains("$TMPDIR"));
+    assert_eq!(thread.first_message(String::new()), "");
     thread.drive_turn("go").await.expect("turn");
     let refused_turn = thread.drive_turn("on").await;
     assert!(matches!(refused_turn, Err(ThreadDriverError::NoProfile)));
@@ -48,6 +53,13 @@ echo open slash_tmp; echo asked
         why.contains("`fno mail ask` opens the thread again"),
         "{why}"
     );
+    crate::write_exec_stub(bin.path(), "codex", crate::codex_sockets::LEAKY_CODEX);
+    let leaky = CodexThread::start(repo.path(), None, &bounded, None).await;
+    let leaky = leaky
+        .err()
+        .expect("no thread with open sockets")
+        .to_string();
+    crate::write_exec_stub(bin.path(), "codex", answer);
     std::fs::write(repo.path().join(".git/HEAD"), "broken").unwrap();
     let refused = CodexThread::start(repo.path(), None, &bounded, None).await;
     let line = |cwd: &Path| crate::codex_profile::older_setting_note(cwd).unwrap_or_default();
@@ -60,8 +72,13 @@ echo open slash_tmp; echo asked
     let name = start.get("permissions").and_then(Value::as_str).unwrap();
     let profile = start.pointer(&format!("/config/permissions/{name}"));
     let entry = |key: &str| profile.and_then(|profile| profile.pointer(key));
-    assert!(entry("/filesystem/:slash_tmp").is_some(), "{start}");
-    assert!(entry("/filesystem/:tmpdir").is_none(), "{start}");
+    let shared = temp.path().canonicalize().unwrap();
+    let files = entry("/filesystem").and_then(Value::as_object).unwrap();
+    assert!(!files.contains_key(shared.to_str().unwrap()), "{start}");
+    assert!(entry("/network/unix_sockets").is_some(), "{start}");
+    let switch = start.pointer("/config/features.network_proxy.enabled");
+    assert_eq!(switch, Some(&json!(true)));
+    assert!(leaky.contains("left local sockets open"), "{leaky}");
     assert_eq!(entry("/network/enabled"), Some(&json!(true)));
     assert!(start.get("sandbox").is_none(), "{start}");
     let turn = daemon.first_params("turn/start").expect("a turn/start");
@@ -505,4 +522,31 @@ fn thread_resume_turns_memory_off_unless_the_caller_sets_it() {
         frame.pointer("/params/config/features.memories"),
         Some(&json!(false))
     );
+}
+
+/// The server's answer can take away from a request, never add to it.
+#[test]
+fn a_bounded_request_never_echoes_a_wider_answer() {
+    let roots = vec!["/more".to_string()];
+    for (mode, answer, want) in [
+        (
+            "workspace-write:never",
+            "dangerFullAccess",
+            "workspaceWrite",
+        ),
+        ("workspace-write:never", "readOnly", "readOnly"),
+        ("read-only:never", "workspaceWrite", "readOnly"),
+        (
+            "danger-full-access:never",
+            "workspaceWrite",
+            "workspaceWrite",
+        ),
+    ] {
+        let asked = CodexPosture::from_record(Some(mode), None);
+        let answer = json!({"type": answer});
+        let (policy, _) = turn_policy(Some(&answer), &asked, &roots).unwrap();
+        assert_eq!(policy.pointer("/type"), Some(&json!(want)), "{mode}");
+        let has_roots = policy.to_string().contains("/more");
+        assert_eq!(has_roots, want == "workspaceWrite", "{policy}");
+    }
 }

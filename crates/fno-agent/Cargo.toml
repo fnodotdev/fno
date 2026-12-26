@@ -75,7 +75,7 @@ getrandom = "0.3"
 # default-features off matches fno's declaration; the seam needs
 # crosswords + performer only, not the pty stack behind the `pty` default
 # feature.
-rio-vt = { version = "=0.5.29", default-features = false }
+rio-vt = { version = "=0.5.32", default-features = false }
 # Daemon runtime + IPC (Wave 3 consumers; the substrate stays runtime-agnostic).
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "io-std", "sync", "time", "signal", "macros", "process"] }
 # Cross-language advisory locking now uses std's stabilized File::lock family

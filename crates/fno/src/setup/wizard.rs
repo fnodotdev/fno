@@ -94,6 +94,7 @@ pub enum When {
     ModelsPending,
     NeedsKey,
     JoinGiven,
+    Macos,
 }
 
 impl When {
@@ -113,6 +114,7 @@ impl When {
                         .any(|h| env_for(&state.detect, h).is_none())
             }
             When::JoinGiven => state.join,
+            When::Macos => crate::setup_services::macos(),
         }
     }
 }
@@ -200,7 +202,7 @@ pub const SCREENS: [Screen; 20] = [
     Screen {
         id: "services",
         title: "Background",
-        when: When::Always,
+        when: When::Macos,
         stops: [false, true, true],
     },
     Screen {

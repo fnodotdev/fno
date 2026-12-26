@@ -32,6 +32,7 @@ use crate::codex_inject::{
     parse_loaded_list_response, parse_review_start_response, review_start_request_json,
     AppServerSink, AppServerStream, ReviewDelivery, ReviewTarget, MAX_LOADED_PAGES,
 };
+use crate::codex_posture::CodexSandbox;
 use crate::thread_permission::Answer;
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -163,6 +164,8 @@ pub enum ThreadDriverError {
         crate::codex_inject::NO_PROFILE
     )]
     NoProfile,
+    #[error("no turn started: neither the codex server nor the thread's grants name its sandbox")]
+    NoSandbox,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -627,13 +630,46 @@ fn posture_roots(policy: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Whether the server's answer allows more than `requested`. An answer can take
+/// away from a request, never add to it.
+fn is_wider(resolved: &Value, requested: CodexSandbox) -> bool {
+    let within: &[&str] = match requested {
+        CodexSandbox::DangerFullAccess => return false,
+        CodexSandbox::WorkspaceWrite => &["workspaceWrite", "readOnly"],
+        CodexSandbox::ReadOnly => &["readOnly"],
+    };
+    let name = resolved.pointer("/type").and_then(Value::as_str);
+    !name.is_some_and(|name| within.contains(&name))
+}
+
+/// A bounded request as a turn carries it. `now`, what the thread has, gives the
+/// details of the same sandbox, and no root.
+pub(crate) fn requested_policy(
+    requested: CodexSandbox,
+    now: Option<&Value>,
+    roots: &[String],
+) -> Value {
+    let name = requested.as_policy_type();
+    let same = now.filter(|now| now.pointer("/type").and_then(Value::as_str) == Some(name));
+    let mut policy = same
+        .cloned()
+        .unwrap_or_else(|| json!({"type": name, "networkAccess": false}));
+    if requested != CodexSandbox::WorkspaceWrite {
+        return policy;
+    }
+    if let Some(fields) = policy.as_object_mut() {
+        fields.remove("writableRoots");
+    }
+    sandbox_policy_with_roots(&policy, roots)
+}
+
 /// The `turn/start` sandboxPolicy: the thread's RESOLVED posture echoed with
 /// its roots widened, or - when the server named no sandbox at all - the
 /// recorded REQUEST built into a policy, marked `requested` so no reader can
 /// mistake a replayed request for a server answer. The return pairs the
-/// policy with its source (`resolved` / `requested`); `None` sends no policy
-/// key at all, which keeps a bounded request with no roots on today's exact
-/// frame.
+/// policy with its source (`resolved` / `requested`). `None` is a bounded
+/// request with no roots that no server answered: a thread with the profile
+/// sends no policy key then, and any other thread takes no turn.
 ///
 /// This is where the old frame narrowed a full-access thread: the resolved
 /// posture was filtered to `workspaceWrite` and a missing one was fabricated
@@ -646,6 +682,10 @@ pub(crate) fn turn_policy(
     requested: &CodexPosture,
     state_dirs: &[String],
 ) -> Option<(Value, &'static str)> {
+    if resolved.is_some_and(|resolved| is_wider(resolved, requested.sandbox)) {
+        let policy = requested_policy(requested.sandbox, None, state_dirs);
+        return Some((policy, "requested"));
+    }
     if let Some(resolved) = resolved {
         return Some(match resolved.get("type").and_then(Value::as_str) {
             Some("workspaceWrite") => (sandbox_policy_with_roots(resolved, state_dirs), "resolved"),
@@ -790,6 +830,7 @@ pub fn parse_resolved_sandbox(raw: &str) -> Option<Value> {
 }
 
 use crate::codex_profile::Profile;
+use crate::codex_sockets::Kept;
 
 pub use crate::codex_posture::{resolve_thread_posture, CodexPosture};
 
@@ -955,6 +996,8 @@ pub struct CodexThread {
     state_dirs: Vec<String>,
     /// The bounded profile is active, so turns carry no policy of their own.
     fenced: bool,
+    /// The thread's own temp folder, which each turn needs to be there.
+    temp: Option<PathBuf>,
     /// The thread had the bounded profile and has it no longer, so it takes no
     /// turn from fno.
     lost_profile: bool,
@@ -1044,6 +1087,7 @@ impl CodexThread {
             .map(str::to_string);
         driver.state_dirs = granted;
         driver.fenced = confirm_profile(profile.is_some(), &response)?;
+        driver.temp = crate::codex_profile::temp_of_reply(&response);
         driver.requested = posture.clone();
         driver.resolved_sandbox = parse_resolved_sandbox(&response);
         driver.resolved_sandbox_type = parse_resolved_sandbox_type(&response);
@@ -1096,7 +1140,9 @@ impl CodexThread {
                 "harness_session_id is required for codex resume".into(),
             ));
         }
-        let cwd = cwd.into();
+        let cwd = crate::codex_inject::settled_cwd(thread_id, cwd.into())
+            .await
+            .map_err(|reason| ThreadDriverError::Protocol(reason.into()))?;
         let mut driver = Self::launch(cwd.clone()).await?;
         let definition = crate::codex_inject::saved_thread_config(thread_id, &cwd)
             .await
@@ -1113,6 +1159,7 @@ impl CodexThread {
         driver.thread_id = confirmed_id;
         driver.rollout_path = PathBuf::from(rollout_path);
         driver.fenced = crate::codex_profile::reply_is_fenced(&response);
+        driver.temp = crate::codex_profile::temp_of_reply(&response);
         driver.resolved_sandbox = parse_resolved_sandbox(&response);
         driver.resolved_sandbox_type = parse_resolved_sandbox_type(&response);
         Ok(driver)
@@ -1172,6 +1219,7 @@ impl CodexThread {
         // A thread the server still holds keeps the setting it started with, and
         // its turns then carry the older policy.
         driver.fenced = crate::codex_profile::reply_is_fenced(&response);
+        driver.temp = crate::codex_profile::temp_of_reply(&response);
         driver.requested = posture.clone();
         driver.resolved_sandbox = resumed_sandbox(profile.is_some(), &response);
         driver.resolved_sandbox_type = parse_resolved_sandbox_type(&response);
@@ -1221,6 +1269,7 @@ impl CodexThread {
             effort: None,
             state_dirs: Vec::new(),
             fenced: false,
+            temp: None,
             lost_profile: false,
             requested: CodexPosture::bounded(),
             resolved_sandbox: None,
@@ -1330,6 +1379,16 @@ impl CodexThread {
         }
     }
 
+    /// The seed as the worker gets it: one under the profile is told where its
+    /// temp files go.
+    pub(crate) fn first_message(&self, seed: String) -> String {
+        if self.fenced {
+            crate::codex_profile::add_start_line(&seed)
+        } else {
+            seed
+        }
+    }
+
     /// Images the next `turn/start` attaches beside its text.
     pub fn attach_seed_images(&mut self, images: Vec<String>) {
         self.seed_images = images;
@@ -1351,15 +1410,23 @@ impl CodexThread {
     }
 
     /// What a turn's policy is built from. A fenced thread names nothing, so
-    /// its turns carry no policy: one would replace the profile.
+    /// its turns carry no policy: one would replace the profile. Its temp folder
+    /// is renewed for the turn.
     fn turn_grant(&self) -> Result<(&[String], Option<&Value>), ThreadDriverError> {
         if self.lost_profile {
             return Err(ThreadDriverError::NoProfile);
         }
         Ok(if self.fenced {
+            if let Some(dir) = &self.temp {
+                crate::codex_profile::renew(dir).ok();
+            }
             (&[], None)
         } else {
-            (&self.state_dirs, self.resolved_sandbox.as_ref())
+            let grant = (self.state_dirs.as_slice(), self.resolved_sandbox.as_ref());
+            if turn_policy(grant.1, &self.requested, grant.0).is_none() {
+                return Err(ThreadDriverError::NoSandbox);
+            }
+            grant
         })
     }
 
@@ -3159,12 +3226,15 @@ fn profile_for(
         )));
     }
     typed.roots.extend(granted);
-    let Some(open) = crate::codex_profile::Open::thread(cwd, &typed) else {
-        return Err(ThreadDriverError::Protocol(
+    let no_answer = || {
+        ThreadDriverError::Protocol(
             "codex did not say what your sandbox settings allow, so the worker's sandbox cannot \
              be built. Try again"
                 .into(),
-        ));
+        )
+    };
+    let Some(open) = crate::codex_profile::Open::thread(cwd, &typed) else {
+        return Err(no_answer());
     };
     let profile = crate::codex_profile::definition(cwd, &typed.roots, open);
     if profile.is_none() && crate::codex_profile::is_in_a_repo(cwd) {
@@ -3173,7 +3243,11 @@ fn profile_for(
             cwd.display()
         )));
     }
-    Ok(profile)
+    match profile.as_ref().map(|profile| profile.check(&typed, cwd)) {
+        Some(Kept::No(why)) => Err(ThreadDriverError::Protocol(why)),
+        Some(Kept::Unknown) => Err(no_answer()),
+        Some(Kept::Yes) | None => Ok(profile),
+    }
 }
 
 /// The sandbox a resumed thread's turns echo. A bounded thread that comes back

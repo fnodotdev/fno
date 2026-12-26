@@ -235,34 +235,52 @@ fn screen_order_and_skips_follow_the_presets() {
         que: VecDeque::new(),
     };
     assert_eq!(drive(&mut state, &mut pr, &mut pb), Next::Done);
-    assert_eq!(
-        shown(&state),
-        vec![
-            "preflight",
-            "preset",
-            "look",
-            "harnesses",
-            "models",
-            "github-app",
-            "budget",
-            "review-merge",
-            "interview",
-            "services",
-            "claude-auto-mode",
-            "usage-report",
-            "messaging",
-            "projects",
-            "review",
-            "apply",
-            "done",
-        ]
-    );
-    assert_eq!(skipped(&state), vec!["rerun", "keys", "join"]);
+    // The services screen is itself macOS-only (When::Macos), same as
+    // keys and join run only When their own condition holds: off macOS
+    // it never shows at all, so it moves from shown into skipped.
+    let mut expect_shown = vec![
+        "preflight",
+        "preset",
+        "look",
+        "harnesses",
+        "models",
+        "github-app",
+        "budget",
+        "review-merge",
+        "interview",
+    ];
+    if crate::setup_services::macos() {
+        expect_shown.push("services");
+    }
+    expect_shown.extend([
+        "claude-auto-mode",
+        "usage-report",
+        "messaging",
+        "projects",
+        "review",
+        "apply",
+        "done",
+    ]);
+    assert_eq!(shown(&state), expect_shown);
+    let mut expect_skipped = vec!["rerun", "keys"];
+    if !crate::setup_services::macos() {
+        expect_skipped.push("services");
+    }
+    expect_skipped.push("join");
+    assert_eq!(skipped(&state), expect_skipped);
     let rows = pending(&state);
-    assert!(rows
-        .iter()
-        .any(|r| r.id == "pr-watcher" && r.key == "pr_watch.enabled"));
-    assert!(rows.iter().any(|r| r.id == "groom-agent"));
+    // The services screen has nothing to offer off macOS: it never runs,
+    // so these two rows only appear on a macOS runner.
+    if crate::setup_services::macos() {
+        assert!(rows
+            .iter()
+            .any(|r| r.id == "pr-watcher" && r.key == "pr_watch.enabled"));
+        assert!(rows.iter().any(|r| r.id == "groom-agent"));
+    } else {
+        assert!(rows
+            .iter()
+            .all(|r| r.id != "pr-watcher" && r.id != "groom-agent"));
+    }
     // The default merge refusal still persists its answer: enabled=false
     // rides the proposal so a later run cannot read a stale true.
     assert!(rows
@@ -327,8 +345,17 @@ fn screen_order_and_skips_follow_the_presets() {
     assert!(rows.iter().all(|r| r.id != "usage-report"));
     assert!(rows.iter().any(|r| r.key == "auto_merge.enabled"));
     assert!(rows.iter().any(|r| r.key == "auto_merge.grant"));
-    for id in ["pr-watcher", "auto-heal", "groom-agent"] {
-        assert!(rows.iter().any(|r| r.id == id));
+    // Same macOS-only gate as the balanced block above: aggressive's
+    // defaults pick all three services, but off macOS the screen picks
+    // none, so these rows only appear on a macOS runner.
+    if crate::setup_services::macos() {
+        for id in ["pr-watcher", "auto-heal", "groom-agent"] {
+            assert!(rows.iter().any(|r| r.id == id));
+        }
+    } else {
+        for id in ["pr-watcher", "auto-heal", "groom-agent"] {
+            assert!(rows.iter().all(|r| r.id != id));
+        }
     }
 }
 
@@ -356,6 +383,51 @@ fn interview_answers_map_to_keyed_proposals() {
     assert!(interview
         .iter()
         .any(|r| r.key == "review.github_apps" && r.value == "[\"chatgpt-codex-connector\"]"));
+}
+
+#[test]
+fn back_from_claude_auto_mode_skips_every_silent_screen() {
+    // Balanced leaves look, budget, and interview silent (their preset
+    // slot never stops to ask), so several shown screens sit between the
+    // last one that asked and claude-auto-mode. A single Back there must
+    // pass every silent one and land on the screen that actually asked:
+    // the empty services screen used to leave a Back from the next screen
+    // bouncing right back off it.
+    let mut state = State::new(Some(Preset::Balanced), fresh_detect(), false);
+    let mut q: Vec<Que> = vec![
+        Que::T(Ticks::Ok(vec![0, 2])), // harnesses: claude + codex
+        Que::C(Conf::No),              // github-app: decline
+        Que::C(Conf::Yes),             // review-merge: keep the posture
+        Que::C(Conf::Yes),             // review-merge: merge
+    ];
+    if crate::setup_services::macos() {
+        q.push(Que::T(Ticks::Ok(vec![0, 2]))); // services: macOS only
+    }
+    q.push(Que::C(Conf::Back)); // claude-auto-mode: back
+    let mut pr = Script::queued(q);
+    let mut pb = FixedProbes {
+        que: VecDeque::new(),
+    };
+    let mut next = Next::Forward;
+    for _ in 0..200 {
+        next = step(&mut state, &mut pr, &mut pb);
+        if matches!(
+            next,
+            Next::Back | Next::Done | Next::Cancel | Next::SkipToDone
+        ) {
+            break;
+        }
+    }
+    assert_eq!(next, Next::Back, "claude-auto-mode must accept Back");
+    // Off macOS the services screen never shows (When::Macos), so the
+    // last question before claude-auto-mode is review-merge, past the
+    // silent interview screen.
+    let expect = if crate::setup_services::macos() {
+        "services"
+    } else {
+        "review-merge"
+    };
+    assert_eq!(SCREENS.get(state.index).map(|s| s.id), Some(expect));
 }
 
 #[test]
@@ -457,7 +529,7 @@ fn back_navigation_and_the_write_latch() {
     // committed answer as the default - the merge ask flips from false to
     // true.
     let mut state = State::new(Some(Preset::UserReviewed), fresh_detect(), false);
-    let mut pr = Script::queued(vec![
+    let mut q1: Vec<Que> = vec![
         Que::C(Conf::Yes),             // look: allow
         Que::T(Ticks::Ok(vec![0, 2])), // harnesses: claude + codex
         Que::P(Pick::Ok(2)),           // models: claude keeps its model
@@ -472,17 +544,22 @@ fn back_navigation_and_the_write_latch() {
         Que::C(Conf::No),              // review-merge re-shown: merge (offered true now)
         Que::P(Pick::Ok(0)),           // interview re-shown: lane
         Que::T(Ticks::Ok(vec![])),     // review lane, none
-        Que::T(Ticks::Ok(vec![0, 2])), // services
-        Que::C(Conf::No),              // Auto Mode: decline settings write
-        Que::C(Conf::No),              // usage report: decline
-        Que::T(Ticks::Ok(vec![])),     // messaging: none
-        Que::C(Conf::Yes),             // projects: register
-        Que::C(Conf::No),              // projects: no scan
-        Que::C(Conf::Back),            // review: back
-        Que::C(Conf::Yes),             // projects again: register
-        Que::C(Conf::No),              // projects again: no scan
-        Que::C(Conf::Yes),             // review again: write (the latch)
+    ];
+    if crate::setup_services::macos() {
+        q1.push(Que::T(Ticks::Ok(vec![0, 2]))); // services: macOS only
+    }
+    q1.extend(vec![
+        Que::C(Conf::No),          // Auto Mode: decline settings write
+        Que::C(Conf::No),          // usage report: decline
+        Que::T(Ticks::Ok(vec![])), // messaging: none
+        Que::C(Conf::Yes),         // projects: register
+        Que::C(Conf::No),          // projects: no scan
+        Que::C(Conf::Back),        // review: back
+        Que::C(Conf::Yes),         // projects again: register
+        Que::C(Conf::No),          // projects again: no scan
+        Que::C(Conf::Yes),         // review again: write (the latch)
     ]);
+    let mut pr = Script::queued(q1);
     let mut pb = FixedProbes {
         que: VecDeque::new(),
     };
@@ -499,7 +576,7 @@ fn back_navigation_and_the_write_latch() {
     // first back is refused with a note and the screen asks again.
     let mut state = State::new(Some(Preset::UserReviewed), fresh_detect(), false);
     state.writes_started = true;
-    let mut pr = Script::queued(vec![
+    let mut q2: Vec<Que> = vec![
         Que::C(Conf::Yes),             // look: allow
         Que::T(Ticks::Back),           // harnesses: refused
         Que::T(Ticks::Ok(vec![0, 2])), // harnesses again
@@ -511,14 +588,19 @@ fn back_navigation_and_the_write_latch() {
         Que::C(Conf::No),              // merge
         Que::P(Pick::Ok(0)),           // interview: lane
         Que::T(Ticks::Ok(vec![])),     // interview: review lane, none
-        Que::T(Ticks::Ok(vec![0, 2])), // services
-        Que::C(Conf::No),              // Auto Mode: decline settings write
-        Que::C(Conf::No),              // usage report: decline
-        Que::T(Ticks::Ok(vec![])),     // messaging: none
-        Que::C(Conf::Yes),             // register
-        Que::C(Conf::No),              // scan
-        Que::C(Conf::Yes),             // review: write
+    ];
+    if crate::setup_services::macos() {
+        q2.push(Que::T(Ticks::Ok(vec![0, 2]))); // services: macOS only
+    }
+    q2.extend(vec![
+        Que::C(Conf::No),          // Auto Mode: decline settings write
+        Que::C(Conf::No),          // usage report: decline
+        Que::T(Ticks::Ok(vec![])), // messaging: none
+        Que::C(Conf::Yes),         // register
+        Que::C(Conf::No),          // scan
+        Que::C(Conf::Yes),         // review: write
     ]);
+    let mut pr = Script::queued(q2);
     let mut pb = FixedProbes {
         que: VecDeque::new(),
     };
@@ -539,7 +621,7 @@ fn back_navigation_and_the_write_latch() {
     // review.posture proposal is built and the note names the kept
     // posture.
     let mut state = State::new(Some(Preset::UserReviewed), fresh_detect(), false);
-    let mut pr = Script::queued(vec![
+    let mut q3: Vec<Que> = vec![
         Que::C(Conf::Yes),             // look: allow
         Que::T(Ticks::Ok(vec![0, 2])), // harnesses: claude + codex
         Que::P(Pick::Ok(2)),           // models: claude keeps its model
@@ -554,14 +636,19 @@ fn back_navigation_and_the_write_latch() {
         Que::C(Conf::No),              // review-merge re-shown: no merge
         Que::P(Pick::Ok(0)),           // interview re-shown: lane
         Que::T(Ticks::Ok(vec![])),     // review lane, none
-        Que::T(Ticks::Ok(vec![0, 2])), // services
-        Que::C(Conf::No),              // Auto Mode: decline settings write
-        Que::C(Conf::No),              // usage report: decline
-        Que::T(Ticks::Ok(vec![])),     // messaging: none
-        Que::C(Conf::Yes),             // projects: register
-        Que::C(Conf::No),              // projects: no scan
-        Que::C(Conf::Yes),             // review: write (the latch)
+    ];
+    if crate::setup_services::macos() {
+        q3.push(Que::T(Ticks::Ok(vec![0, 2]))); // services: macOS only
+    }
+    q3.extend(vec![
+        Que::C(Conf::No),          // Auto Mode: decline settings write
+        Que::C(Conf::No),          // usage report: decline
+        Que::T(Ticks::Ok(vec![])), // messaging: none
+        Que::C(Conf::Yes),         // projects: register
+        Que::C(Conf::No),          // projects: no scan
+        Que::C(Conf::Yes),         // review: write (the latch)
     ]);
+    let mut pr = Script::queued(q3);
     let mut pb = FixedProbes {
         que: VecDeque::new(),
     };

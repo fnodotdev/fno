@@ -13,14 +13,18 @@ fn linked() -> GitDirs {
 }
 
 const OPEN: Open = Open {
-    slash_tmp: true,
     tmpdir: true,
     network: true,
 };
 
 fn named(table: Value) -> Profile {
     let name = format!("{PREFIX}-1");
-    Profile { name, table }
+    Profile {
+        name,
+        table,
+        temp: None,
+        ssh: None,
+    }
 }
 
 /// Puts a stand-in for codex first on `PATH`. It answers the question about the
@@ -34,7 +38,8 @@ fn codex_stub(dir: &Path, script: &str) -> crate::claims::EnvVarGuard {
 /// The profile of a worker in a folder no entry names.
 fn made(git: &GitDirs, roots: &[&str]) -> Value {
     let roots: Vec<String> = roots.iter().map(|root| root.to_string()).collect();
-    definition_for(git, Path::new("/w"), &roots, OPEN)
+    let sockets = Sockets::default();
+    definition_for(git, Path::new("/w"), &roots, OPEN, None, &sockets)
 }
 
 fn files(definition: &Value) -> &Map<String, Value> {
@@ -134,6 +139,14 @@ fn a_worker_in_the_main_checkout_keeps_its_index_and_still_cannot_steer_git() {
 /// the entry that protects it.
 #[test]
 fn a_granted_folder_inside_a_git_dir_is_dropped() {
+    // Of the temp folders, a worker writes its own, whatever else it writes.
+    let own = Path::new("/w/state/tmp/a");
+    let w = Path::new("/w");
+    let sockets = Sockets::default();
+    let wide = definition_for(&linked(), w, &["/w".into()], OPEN, Some(own), &sockets);
+    assert_eq!(access(&wide, "/w/state/tmp/a/x"), "write");
+    assert_eq!(access(&wide, "/w/state/tmp/b"), "read");
+    assert_eq!(access(&wide, "/w/x"), "write");
     let named = [
         "/r/.git/hooks",
         "/r/.git",
@@ -154,6 +167,29 @@ fn git(dir: &Path, args: &[&str]) {
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .status();
     assert!(ran.is_ok_and(|status| status.success()), "git {args:?}");
+}
+
+/// A repo can hold fno's own state. The parts that no grant reaches are closed
+/// there too, and the rest of the repo is not.
+#[test]
+fn a_workspace_that_holds_the_state_root_leaves_its_protected_parts_closed() {
+    let _env = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().canonicalize().unwrap();
+    git(&repo, &["init", "-q"]);
+    let state = repo.join("state");
+    std::fs::create_dir_all(state.join("trust")).unwrap();
+    let _state = crate::claims::EnvVarGuard::set("FNO_STATE_DIR", state.to_str().unwrap());
+    let mut profile = definition(&repo, &[], OPEN).unwrap().table;
+    let files = profile.pointer_mut("/filesystem").unwrap();
+    let files = files.as_object_mut().unwrap();
+    files.insert(repo.to_string_lossy().into_owned(), json!("write"));
+    let says = |path: &str| access(&profile, repo.join(path).to_str().unwrap());
+    assert_eq!(says("state/trust/trust.db"), "read");
+    assert_eq!(says("state/config.toml"), "read");
+    assert_eq!(says("src/a.rs"), "write");
 }
 
 /// The final profile, with the worker's real grants, against the resolver that
@@ -275,19 +311,26 @@ fn a_worker_gets_only_what_codex_says_its_older_table_leaves_open() {
     std::fs::create_dir_all(tmp.path().join("shared")).unwrap();
     std::fs::create_dir_all(&repo).unwrap();
     git(&repo, &["init", "-q"]);
+    let shared = tmp.path().join("t");
+    std::fs::create_dir(&shared).unwrap();
+    let _temp = crate::claims::EnvVarGuard::set("TMPDIR", shared.to_str().unwrap());
+    let shared = shared.canonicalize().unwrap();
     let limits = |profile: &Value| {
-        let has = |name: &str| files(profile).contains_key(name);
+        let temp = files(profile).get(shared.to_str().unwrap()) == Some(&json!("write"));
         let network = profile.pointer("/network/enabled") == Some(&json!(true));
-        (has(":slash_tmp"), has(":tmpdir"), network)
+        let listed = profile.pointer("/network/unix_sockets").is_some();
+        assert_eq!(listed, network, "a worker with network has the socket list");
+        assert_eq!(access(profile, "/tmp/x"), "read");
+        (temp, network)
     };
     let _codex = codex_stub(
         tmp.path(),
         r#"case "$*" in *network_access=off*) exit 1 ;; esac
-case "$*" in *exclude_slash_tmp=true*|*"--profile strict"*|*"--disable tmp"*) ;; *) echo open slash_tmp ;; esac
+case "$*" in *exclude_tmpdir_env_var=true*|*"--profile strict"*|*"--disable tmp"*) ;; *) echo open tmpdir ;; esac
 case "$*" in *network_access=false*) ;; *) echo open network ;; esac
-echo open tmpdir; echo asked"#,
+echo asked"#,
     );
-    let fenced = |typed: &[&str]| {
+    let launch = |typed: &[&str]| {
         let mut argv = vec!["codex".to_string(), "-sworkspace-write".into()];
         argv.extend(["--add-dir".to_string(), "../shared".into()]);
         let full = |set: &&str| Some(set.to_string()).filter(|set| set.starts_with('-'));
@@ -296,6 +339,10 @@ echo open tmpdir; echo asked"#,
         IN_FORCE.set(true);
         let argv = fence_argv(argv, &repo);
         IN_FORCE.set(false);
+        argv
+    };
+    let fenced = |typed: &[&str]| {
+        let argv = launch(typed);
         let token = argv.iter().find(|token| token.starts_with("permissions."));
         let set: toml::Table = toml::from_str(token.unwrap()).unwrap();
         let set = serde_json::to_value(set).unwrap();
@@ -303,33 +350,43 @@ echo open tmpdir; echo asked"#,
         profiles.unwrap().values().next().unwrap().clone()
     };
     let on = "network_access=true";
-    assert_eq!(limits(&fenced(&[on])), (true, true, true));
-    let typed = [on, "network_access=false", "exclude_slash_tmp=true"];
+    assert_eq!(limits(&fenced(&[on])), (true, true));
+    let typed = [on, "network_access=false", "exclude_tmpdir_env_var=true"];
     let profile = fenced(&typed);
-    assert_eq!(limits(&profile), (false, true, false));
-    let shared = tmp.path().canonicalize().unwrap().join("shared/x");
-    assert_eq!(access(&profile, shared.to_str().unwrap()), "write");
+    assert_eq!(limits(&profile), (false, false));
+    let added = tmp.path().canonicalize().unwrap().join("shared/x");
+    assert_eq!(access(&profile, added.to_str().unwrap()), "write");
 
     // A config profile brings limits of its own, and stays on the argv.
     // So does a feature.
     for own in ["--profile=strict", "--disable=tmp"] {
-        assert_eq!(limits(&fenced(&[own])), (false, true, true), "{own}");
+        assert_eq!(limits(&fenced(&[own])), (false, true), "{own}");
     }
 
     // A value codex refuses closes all, whatever stands beside it.
     let refused = fenced(&[on, "network_access=off"]);
-    assert_eq!(limits(&refused), (false, false, false));
+    assert_eq!(limits(&refused), (false, false));
+
+    // codex is asked about the finished argv, and only where the list counts.
+    assert_eq!(refusal(&launch(&[on]), &repo), None);
+    let without = launch(&["network_access=false"]);
+    crate::write_exec_stub(tmp.path(), "codex", crate::codex_sockets::LEAKY_CODEX);
+    assert_eq!(refusal(&without, &repo), None);
+    let why = refusal(&launch(&[on]), &repo).expect("no worker with open sockets");
+    assert!(why.contains("left local sockets open"), "{why}");
 
     // A saved thread keeps what its last turn had, its network included.
-    let had =
-        json!({"excludeSlashTmp": true, "excludeTmpdirEnvVar": false, "networkAccess": false});
-    let had = Open::recorded(Some(&had));
     let kept = Open {
-        slash_tmp: false,
         network: false,
         ..OPEN
     };
-    assert_eq!(Open::saved(&repo, had), Some(kept));
+    // codex records the temp folder by its path, and an older fno did not.
+    for had in [
+        json!({"excludeTmpdirEnvVar": false, "networkAccess": false}),
+        json!({"excludeTmpdirEnvVar": true, "writableRoots": [shared]}),
+    ] {
+        assert_eq!(Open::saved(&repo, Open::recorded(Some(&had))), Some(kept));
+    }
     assert_eq!(Open::saved(&repo, OPEN), Some(OPEN));
     assert_eq!(Open::recorded(None), Open::default());
 
@@ -348,16 +405,15 @@ chmod 755 "$outer"
         crate::write_exec_stub(tmp.path(), "codex", &script);
         let answer = Open::answer(&repo, &[]).expect("an answer");
         assert_eq!(answer.tmpdir, is_open, "{outer} {inner}");
-        assert!(answer.slash_tmp);
     }
 
     // codex is asked once more when it gives no answer.
     let once = r#"#!/bin/sh
 [ -e "$0.asked" ] || { : > "$0.asked"; exit 1; }
-echo open slash_tmp; echo asked
+echo open tmpdir; echo asked
 "#;
     crate::write_exec_stub(tmp.path(), "codex", once);
-    assert!(Open::answer(&repo, &[]).is_some_and(|open| open.slash_tmp));
+    assert!(Open::answer(&repo, &[]).is_some_and(|open| open.tmpdir));
 
     // Without an answer a thread does not load, so it loses nothing for good.
     crate::write_exec_stub(tmp.path(), "codex", "#!/bin/sh\nexit 1\n");
@@ -395,6 +451,8 @@ fn a_recorded_grant_never_widens_a_saved_threads_profile() {
 /// Every argv lane, as its own builder returns it with the profile in force.
 #[test]
 fn every_bounded_argv_lane_carries_the_profile_and_no_older_setting() {
+    let state = tempfile::tempdir().unwrap();
+    let _agents = crate::AgentsHomeEnvGuard::set(&state.path().join("agents"));
     let _guard = crate::path_test_guard();
     let repo = tempfile::tempdir().unwrap();
     let cwd = repo.path();
@@ -450,6 +508,17 @@ fn every_bounded_argv_lane_carries_the_profile_and_no_older_setting() {
         assert!(flags
             .iter()
             .any(|token| *token == "shell_environment_policy.set.GIT_CONFIG_COUNT=\"2\""));
+        // The temp folder is the one that codex's reply leads to, and it ends
+        // with the command.
+        let name = |token: &&String| Some(token.strip_prefix("default_permissions=")?.to_string());
+        let name: Value = serde_json::from_str(&flags.iter().find_map(name).unwrap()).unwrap();
+        let reply = json!({"result": {"activePermissionProfile": {"id": name}}}).to_string();
+        let temp = temp_of_reply(&reply).unwrap();
+        let set = format!("shell_environment_policy.set.TMPDIR={}", json!(temp));
+        assert_eq!(flags.iter().any(|token| **token == set), has_room(&temp));
+        assert_eq!(temp.is_dir(), has_room(&temp));
+        drop(TempOf(&fenced));
+        assert!(!temp.exists());
         for old in ["--sandbox", "--add-dir"] {
             assert!(
                 !flags.iter().any(|token| *token == old),
@@ -493,6 +562,8 @@ fn a_config_key_cannot_drop_the_profile_of_a_bounded_flag() {
         "codex",
         "-sworkspace-write",
         "-csandbox_mode='read-only'",
+        "-cfeatures.network_proxy=false",
+        "--disable=network_proxy",
         "--",
         "-s",
     ];
@@ -506,7 +577,10 @@ fn a_config_key_cannot_drop_the_profile_of_a_bounded_flag() {
 
 #[test]
 fn a_request_cannot_replace_the_profile_with_its_own_config() {
-    let profile = named(made(&linked(), &[]));
+    let state = tempfile::tempdir().unwrap();
+    let temp = state.path().join("tmp/a");
+    let mut profile = named(made(&linked(), &[]));
+    profile.temp = Some(temp.clone());
     let mut params = json!({
         "cwd": "/w",
         "sandbox": "workspace-write",
@@ -516,12 +590,16 @@ fn a_request_cannot_replace_the_profile_with_its_own_config() {
             "permissions": {"fno-bounded-1": {"filesystem": {":root": "write"}}},
             "permissions.fno-bounded-1.filesystem": {":root": "write"},
             "sandbox_workspace_write.writable_roots": ["/"],
+            "features.network_proxy": false,
             "shell_environment_policy": {"set": {"MINE": "1"}},
         }
     });
     fence_params(&mut params, &profile);
     let mut env = Map::from_iter([("MINE".to_string(), json!("1"))]);
     env.extend(GIT_SETTINGS.map(|(name, value)| (name.to_string(), json!(value))));
+    env.insert("TMPDIR".into(), json!(temp));
+    env.insert("TMPPREFIX".into(), json!(temp.join("zsh")));
+    assert!(temp.is_dir());
     assert_eq!(
         params,
         json!({
@@ -531,25 +609,42 @@ fn a_request_cannot_replace_the_profile_with_its_own_config() {
                 "model_reasoning_effort": "high",
                 "default_permissions": "fno-bounded-1",
                 "permissions": {"fno-bounded-1": profile.table},
+                "features.network_proxy.enabled": true,
                 "shell_environment_policy": {"set": env},
             }
         })
     );
 
     // No config can name the next profile, and a saved thread takes a new one.
-    let next = Profile::new(json!({})).unwrap();
-    assert_ne!(next.name, Profile::new(json!({})).unwrap().name);
+    let next = Profile::new(true, |_| json!({})).unwrap();
+    assert_ne!(next.name, Profile::new(true, |_| json!({})).unwrap().name);
     let saved = Value::Object(resume_config(&next));
     assert_eq!(saved.get("default_permissions"), Some(&json!(next.name)));
+
+    // A link in the place of the temp folder leaves what it leads to alone.
+    std::fs::remove_dir(&temp).unwrap();
+    std::os::unix::fs::symlink(state.path(), &temp).unwrap();
+    let modified = || state.path().metadata().unwrap().modified().unwrap();
+    let before = modified();
+    assert!(renew(&temp).is_err());
+    assert_eq!(modified(), before);
 }
 
 #[test]
 fn only_a_reply_that_names_the_profile_counts_as_fenced() {
     let named = |id: Value| json!({"id": 1, "result": {"activePermissionProfile": id}}).to_string();
     assert!(reply_is_fenced(&named(
-        json!({"id": Profile::new(json!({})).unwrap().name, "extends": null})
+        json!({"id": Profile::new(true, |_| json!({})).unwrap().name, "extends": null})
     )));
     assert!(reply_is_fenced(&named(json!({"id": "fno-bounded"}))));
+    // Such a name leads to no temp folder, and so does a path in it.
+    for id in [
+        "fno-bounded",
+        "fno-bounded-1",
+        "fno-bounded-../../../agents",
+    ] {
+        assert_eq!(temp_of_reply(&named(json!({"id": id}))), None);
+    }
     assert!(!reply_is_fenced(&named(json!({"id": "fno-boundedly"}))));
     assert!(!reply_is_fenced(&named(json!({"id": ":workspace"}))));
     assert!(!reply_is_fenced(&named(Value::Null)));

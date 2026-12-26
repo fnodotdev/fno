@@ -60,6 +60,7 @@
     "hooks/reconcile-session-start.sh",
     "hooks/refusal-streak-record.sh",
     "hooks/review-hold.sh",
+    "hooks/review-refused.sh",
     "hooks/rules-dispatch.sh",
     "hooks/save-session.sh",
     "hooks/session-join-prompt.sh",

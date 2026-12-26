@@ -14,6 +14,7 @@
 //!                            by claude, not by us). Route overlays live under
 //!                            the state root's route-settings/, not here
 //!   supervisor.sock          daemon's client-facing socket (mode 0600)
+//!   sandboxed.sock           its socket for sandboxed workers (mode 0600)
 //!   <short_id>/
 //!     state.json             per-agent state (schema v1)
 //!     timeline.jsonl         model-facing transcript
@@ -471,6 +472,11 @@ impl AgentsHome {
 
     pub fn supervisor_sock(&self) -> PathBuf {
         self.root.join("supervisor.sock")
+    }
+
+    /// The daemon's second socket. It answers a short list of requests.
+    pub fn sandboxed_sock(&self) -> PathBuf {
+        self.root.join("sandboxed.sock")
     }
 
     /// The remote door's 0700 directory: the daemon static key, the device

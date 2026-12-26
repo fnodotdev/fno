@@ -379,6 +379,7 @@ pub(super) async fn spawn_codex_thread_lane(
         }
     };
     driver.attach_seed_images(images);
+    let seed = driver.first_message(seed);
     let launch_ms = duration_ms(launch_started.elapsed());
     let mut entry = build_codex_thread_entry(
         name,
@@ -395,6 +396,7 @@ pub(super) async fn spawn_codex_thread_lane(
         role.as_ref().map(|(_, scope)| scope.as_str()),
     );
     let session_id = entry.harness_session_id.clone().unwrap_or_default();
+    let access = crate::launch_access::Access::of(&entry);
     let row_started = std::time::Instant::now();
     let inserted = update_registry_offloaded(ctx.home.registry_json(), move |registry| {
         if registry
@@ -437,7 +439,10 @@ pub(super) async fn spawn_codex_thread_lane(
     .await;
     let row_ms = duration_ms(row_started.elapsed());
     match inserted {
-        Ok(true) => {}
+        Ok(true) => {
+            super::codex_thread_resume::record_access(ctx, name, &session_id, access, "start")
+                .await;
+        }
         Ok(false) => {
             let archive = archive_spawned_thread(&mut driver, &session_id).await;
             return Response::err(

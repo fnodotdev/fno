@@ -506,6 +506,21 @@ event_types:
           type: string
     consumers: [scripts/ci/preflight.sh, fno do pr, fno-agent verify-evidence]
 
+  - name: review_refused
+    retention: gate
+    description: "The harness's permission check refused a call that would have read or recorded a review. Written by the PermissionDenied hook, because the refused call never starts. While it stands, the emitter refuses a review_attestation from any other session on the branch and the merge door holds. A user decision on review-refused:<repo>#<branch> lifts it. A later pass from the refused session lifts a refused record, but not a refused review."
+    sources: [hook]
+    data:
+      required: [repo, branch, session_id]
+      properties:
+        repo: { type: string, description: "`host/owner/repo`, lower case, from the git remote." }
+        branch: { type: string, description: "The branch the record was for, as `fno do review read --print-branch` names it." }
+        head_sha: { type: string, description: "The checkout's HEAD at the refusal. Empty when git gave no answer." }
+        session_id: { type: string, description: "The harness session whose call was refused." }
+        refused: { type: string, enum: [record, review], description: "What was refused: `record`, or `review` for the review itself. A row without it is a `record`." }
+        node: { type: string, description: "The node the branch names. Empty when it names none." }
+    consumers: [fno doctor event emit, fno do pr merge, fno do pr create]
+
   - name: review_attestation
     retention: gate
     description: "A local reviewer (code-review | peer | declare) completed a head-pinned review pass. loop-check reads this as gate evidence for a config.review.reviewers entry: the entry is satisfied when reviewer matches, verdict == pass, and `review_freshness(head_sha, current HEAD)` is not Stale (/). That last clause used to be a bare `head_sha == current HEAD`, which made addressing a review destroy the proof the review happened - a mandatory pre-merge rebase cost a full re-review even though it changed no code. Freshness is now decided from the PR's own code-diff identity, so a pass carries across a rebase or a documentation-only advance and dies on any real code change. Head-pinning is still mandatory and the fail-closed direction is unchanged: an absent head_sha, an unresolvable commit, or any git failure is Stale. An unused-import removal is a `.py` change and still costs a re-review; no classifier here parses Python. NOTE what this event does and does not prove: the review verb emits nothing itself, and this event is written by a script that records the reviewer name and verdict it was PASSED. It proves a commit was pinned, never that a review happened."
@@ -1474,8 +1489,8 @@ event_types:
     consumers: [operator]
 
   - name: backlog_refused_flush
-    description: "A shared-backlog flush the primary refused. The take-back covers only the nodes the refusal named (the whole batch when the refusal names no node, as with a global table or a failed request): the primary's copy comes back for those nodes' rows, every other change in the batch re-queues for the next flush, and an INSERT the take-back covers keeps its local row. The refused statements are kept in the replica's backlog_refused table for inspection; the cap keeps the newest batch and trims older ones, announced on stderr and by backlog_refused_trimmed. The same facts are on stderr. Emitted after the take-back transaction commits, so the event never lands without the retention."
-    sources: [daemon]
+    description: "A shared-backlog flush the primary refused. The take-back covers only the nodes the refusal named (the whole batch when the refusal names no node, as with a global table or a failed request): the primary's copy comes back for those nodes' rows, every other change in the batch re-queues for the next flush, and an INSERT the take-back covers keeps its local row. The refused statements are kept in the replica's backlog_refused table for inspection; the cap keeps the newest ones by size and trims older ones, announced on stderr and by backlog_refused_trimmed. The same facts are on stderr. Emitted after the take-back transaction commits, so the event never lands without the retention."
+    sources: [daemon, backlog]
     data:
       required: [nodes, tables, batch, error]
       properties:
@@ -1494,8 +1509,8 @@ event_types:
     consumers: [operator]
 
   - name: backlog_refused_trimmed
-    sources: [daemon]
-    description: "The replica's backlog_refused dead-letter cap trimmed older batches. Nothing replayable is lost: a refused batch's statements are the take-back's already-reverted rows and the writes that were still valid re-queued, and no reader re-sends a refused batch. The cap keeps the newest batch. Emitted after the trim commits; stderr names the same ids."
+    sources: [daemon, backlog]
+    description: "The replica's backlog_refused dead-letter cap trimmed older batches. Nothing replayable is lost: a refused batch's statements are the take-back's already-reverted rows and the writes that were still valid re-queued, and no reader re-sends a refused batch. The cap keeps the newest batches up to a size. Emitted after the trim commits; stderr names the same ids."
     data:
       required: [dropped_ids, dropped_batches, kept]
       properties:
@@ -1507,7 +1522,7 @@ event_types:
           description: "The same rows as '<id> (<batch>)' strings."
         kept:
           type: integer
-          description: "Batches the cap keeps (the newest one)."
+          description: "Characters of refused statements the cap keeps. The newest batch always stays."
     consumers: [operator]
 
   - name: page_relief_done
@@ -4246,6 +4261,44 @@ event_types:
         pid:
           type: [integer, "null"]
           description: "The verified spare pid, else the row's recorded pid; a reconciled corpse carries none"
+
+  - name: claude_access_settled
+    description: "A claude session started again, and its permission mode is new on record, or its sources differ, or the mode stops at prompts. `from` is record, transcript or job. `last_mode` is the last mode in the transcript."
+    sources: [agents]
+    data:
+      required: [name, from, mode]
+      properties:
+        name:
+          type: string
+        session_id:
+          type: string
+        from:
+          type: string
+        mode:
+          type: string
+        last_mode:
+          type: [string, "null"]
+        row_differs:
+          type: boolean
+        stops_at_prompts:
+          type: boolean
+
+  - name: codex_access_settled
+    description: "A codex thread was loaded, or got a mail, and its access came from codex's own file, or its registry row showed another access than the record of its start. `differs` names the fields of the row, never their content."
+    sources: [agents]
+    data:
+      required: [name, from]
+      properties:
+        name:
+          type: string
+        session_id:
+          type: [string, "null"]
+        from:
+          type: string
+        sandbox:
+          type: [string, "null"]
+        differs:
+          type: array
 
   - name: codex_thread_resumed_without_state_grant
     description: "A codex thread was auto-resumed with no reconstructible state-root grant. The roots reach a spawn as an RPC param from the Python seam, and daemon-side recovery has no such param, so this worker may be unable to claim or mail. Emitted so the loss is readable instead of silent; bounded threads only, since a full-access thread needs no grant."

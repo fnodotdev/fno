@@ -1485,10 +1485,14 @@ async fn switchboard_refuses_replaced_recipient_identity() {
 /// of `body`. The fake lives in [`crate::codex_fake_daemon`]: one
 /// implementation of the protocol, shared with the integration tests.
 async fn with_fake_codex_daemon(
-    behavior: crate::codex_fake_daemon::Behavior,
+    mut behavior: crate::codex_fake_daemon::Behavior,
     body: impl std::future::Future<Output = ()>,
 ) {
     let _guard = crate::path_test_guard();
+    // The real server names the sandbox of each thread it starts.
+    behavior
+        .thread_sandbox
+        .get_or_insert(json!({"type": "workspaceWrite"}));
     let _daemon = crate::codex_fake_daemon::FakeDaemon::start(behavior);
     body.await;
 }

@@ -865,6 +865,9 @@ pub(crate) enum RaiseError {
     /// can park on the row.
     #[error("the ask door answered {0:?}, no known id")]
     NoId(String),
+    /// A question with a choice names a node, and none is open.
+    #[error("no open node to name in the question")]
+    NoNode,
 }
 
 /// Raise `blocker` to the lead of its node and return the question id. The
@@ -873,6 +876,21 @@ pub(crate) enum RaiseError {
 pub(crate) fn raise_blocker(
     cwd: &Path,
     blocker: &Blocker,
+    run: crate::burn_watch::Runner,
+) -> Result<String, RaiseError> {
+    let text = match blocker.user_hold {
+        Some(hold) => user_hold_file(blocker, hold),
+        None => blocker_file(blocker),
+    };
+    raise_card(cwd, blocker, &text, run)
+}
+
+/// [`raise_blocker`] with a question file of the caller's. A file with options
+/// goes to the user's board.
+pub(crate) fn raise_card(
+    cwd: &Path,
+    blocker: &Blocker,
+    text: &str,
     run: crate::burn_watch::Runner,
 ) -> Result<String, RaiseError> {
     use std::io::Write;
@@ -884,10 +902,6 @@ pub(crate) fn raise_blocker(
         return Ok(open);
     }
     let mut file = tempfile::NamedTempFile::new().map_err(RaiseError::File)?;
-    let text = match blocker.user_hold {
-        Some(hold) => user_hold_file(blocker, hold),
-        None => blocker_file(blocker),
-    };
     file.write_all(text.as_bytes()).map_err(RaiseError::File)?;
     let path = file.path().to_string_lossy();
     let mut argv: Vec<String> = [

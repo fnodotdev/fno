@@ -375,13 +375,9 @@ pub fn run(args: &[String]) -> i32 {
     }
     let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     let bound_s = crate::agents_config::auto_continue_select_timeout_s(&cwd);
-    // The next/undispatched doors are native and live in THIS binary:
-    // self-exec beats any front-door resolver (a smoke or CI shard ships
-    // fno-agent with no `fno` sibling, and declared-only stays the test
-    // rule). The fallthrough keeps a resolver for exotic exec layouts.
-    let door_exe: OsString = std::env::current_exe()
-        .map(|path| path.into_os_string())
-        .unwrap_or_else(|_| crate::scrape::fno_bin());
+    // The next/undispatched doors are native and live in fno-agent: a smoke or
+    // CI shard ships it with no `fno` sibling.
+    let door_exe: OsString = crate::agent_binary::resolve().into_os_string();
     let receipt = select_read(kind, &forwarded, &door_exe, bound_s);
     match serde_json::to_string(&receipt) {
         Ok(json) => {

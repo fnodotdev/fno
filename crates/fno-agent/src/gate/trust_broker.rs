@@ -105,7 +105,7 @@ impl Ask {
 
     /// [`Ask::send`], for a caller that waits until `until` at most.
     fn send_until(&self, until: Option<Instant>) -> Result<Answer, AskError> {
-        let sock = crate::client::client_sock(&crate::paths::AgentsHome::from_env());
+        let home = crate::paths::AgentsHome::from_env();
         let params = serde_json::to_value(self).map_err(|_| AskError::Unreadable)?;
         let budget = match self {
             Self::Diff { .. } | Self::Covered { .. } => DIFF_BUDGET,
@@ -120,7 +120,7 @@ impl Ask {
         let mut tries = 0;
         loop {
             tries += 1;
-            let answer = crate::protocol::blocking_response(&sock, METHOD, params.clone(), left())?;
+            let answer = crate::client::blocking_ask(&home, METHOD, params.clone(), left())?;
             match answer.payload {
                 ResponsePayload::Ok(value) => {
                     return serde_json::from_value(value).map_err(|_| AskError::Unreadable)

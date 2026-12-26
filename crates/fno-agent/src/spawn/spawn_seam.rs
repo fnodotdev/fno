@@ -719,6 +719,7 @@ const PROTECTED_AGENTS: &[&str] = &[
     "machine_key.pk8",
     "machine_pins.json",
     "remote",
+    "sandboxed.sock",
     "supervisor.sock",
     "user_cert.txt",
 ];
@@ -893,6 +894,13 @@ pub(crate) fn narrow_state_roots(roots: Vec<String>) -> Vec<String> {
 /// The state roots a worker in `cwd` has grants in.
 pub(crate) fn worker_state_roots(cwd: &Path) -> Vec<PathBuf> {
     WorkerState::at(cwd).states
+}
+
+/// The state that no grant reaches, as far as it is inside `top`.
+pub(crate) fn protected_in(cwd: &Path, top: &Path) -> Vec<PathBuf> {
+    let mut paths = WorkerState::at(cwd).protected();
+    paths.retain(|path| path.starts_with(top));
+    paths
 }
 
 /// [`narrow_state_roots`] for the state roots of a worker in `cwd`.

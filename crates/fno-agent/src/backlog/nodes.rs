@@ -6,7 +6,8 @@
 //! Child aggregates (sessions, comments, encounters, pull requests) live in
 //! their own tables, whose rows cannot distinguish an absent JSON key from an
 //! empty array, so save() records the present child lists in the extras
-//! column under "child_lists_present" and load() trusts that marker; a
+//! column under "child_lists_present". load() uses that marker to tell an
+//! empty list from an absent one. A stored row always reads, marked or not. A
 //! primary pull request is marked "primary_pr" in the same list. The
 //! supersession's unknown keys ride the extras column under
 //! "supersession_extras".
@@ -246,6 +247,20 @@ pub fn versions(
     connection: &Connection,
     ids: Option<&[&str]>,
 ) -> Result<BTreeMap<String, i64>, StoreDbError> {
+    let marks = marks(connection, ids)?;
+    Ok(marks.into_iter().map(|(id, mark)| (id, mark.0)).collect())
+}
+
+/// A row's write count and the time of its last write. Two machines that share
+/// a backlog can each give one row the same count, so the count alone does not
+/// say that a row stayed as it was read.
+pub(crate) type RowMark = (i64, Option<String>);
+
+/// The [`RowMark`] of each row [`versions`] counts.
+pub(crate) fn marks(
+    connection: &Connection,
+    ids: Option<&[&str]>,
+) -> Result<BTreeMap<String, RowMark>, StoreDbError> {
     const SQLITE_BIND_BATCH: usize = 900;
     let mut out = BTreeMap::new();
     for table in ["nodes", "nodes_raw"] {
@@ -263,14 +278,15 @@ pub fn versions(
                         .join(",")
                 ),
             };
-            let mut statement =
-                connection.prepare(&format!("SELECT id, version FROM {table}{filter}"))?;
+            let mut statement = connection.prepare(&format!(
+                "SELECT id, version, updated_at FROM {table}{filter}"
+            ))?;
             let rows = statement.query_map(rusqlite::params_from_iter(batch.iter()), |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+                Ok((row.get::<_, String>(0)?, (row.get(1)?, row.get(2)?)))
             })?;
             for row in rows {
-                let (id, version) = row?;
-                out.insert(id, version);
+                let (id, mark) = row?;
+                out.insert(id, mark);
             }
         }
     }
@@ -646,6 +662,9 @@ pub fn save(connection: &Connection, node: &Node) -> Result<(), StoreDbError> {
     for (key, value) in node.residual_json() {
         extras_map.entry(key).or_insert(value);
     }
+    // Every read works the children out. A stored copy put each change of a
+    // child into its parent's row, where two machines then clashed.
+    extras_map.remove("children");
     // A cost list node_costs can hold lives there (costs::save, called by
     // the aggregate save); any other rides extras as before.
     if node.costs.as_deref().is_some_and(costs::holds) {
@@ -1092,6 +1111,8 @@ fn base_from_parts(
     // The extras column feeds apply_residual; the two bookkeeping keys this
     // module wrote at save time are ours, so pop them before it runs.
     let mut residual: Map<String, Value> = serde_json::from_str(&extras)?;
+    // A row saved by an older build can hold a stale copy.
+    residual.remove("children");
     let supersession_extras = match residual.remove("supersession_extras") {
         None | Some(Value::Null) => Map::new(),
         Some(Value::Object(map)) => map,
@@ -1187,6 +1208,26 @@ pub fn load(connection: &Connection, id: &str) -> Result<Option<Node>, StoreDbEr
     load_with_claim(connection, id, None, None)
 }
 
+/// A child list as the node carries it: `None` only when the marker does not
+/// name it and the table holds no row for it. A stored row always reads. A row
+/// that reads as absent is deleted by the next save of its node.
+fn listed<T>(present: bool, rows: Vec<T>) -> Option<Vec<T>> {
+    (present || !rows.is_empty()).then_some(rows)
+}
+
+/// The primary pull request and the others. The marker says if the first row is
+/// the primary. When it names neither list, the slot says it: seq 0.
+fn pull_request_slots(
+    rows: Vec<(i64, PullRequest)>,
+    present: &dyn Fn(&str) -> bool,
+) -> (Option<PullRequest>, Option<Vec<PullRequest>>) {
+    let unmarked = !present("primary_pr") && !present("additional_prs");
+    let has_primary = present("primary_pr") || (unmarked && rows.first().is_some_and(|r| r.0 == 0));
+    let mut rows = rows.into_iter().map(|(_, pr)| pr);
+    let primary = if has_primary { rows.next() } else { None };
+    (primary, listed(present("additional_prs"), rows.collect()))
+}
+
 pub(crate) fn load_with_claim(
     connection: &Connection,
     id: &str,
@@ -1267,19 +1308,19 @@ pub(crate) fn load_with_claim(
     let present = |name: &str| child_lists_present.iter().any(|listed| listed == name);
     if wants(&["sessions"]) {
         let loaded = sessions::load(connection, id)?;
-        node.sessions = present("sessions").then_some(loaded);
+        node.sessions = listed(present("sessions"), loaded);
     }
     if wants(&["comments", "progress_notes"]) {
         let loaded = comments::load(connection, id)?;
-        node.comments = present("comments").then_some(loaded);
+        node.comments = listed(present("comments"), loaded);
     }
     if wants(&["encounters"]) {
         let loaded = encounters::load(connection, id)?;
-        node.encounters = present("encounters").then_some(loaded);
+        node.encounters = listed(present("encounters"), loaded);
     }
     if wants(&["findings"]) {
         let loaded = findings::load(connection, id)?;
-        node.findings = present("findings").then_some(loaded);
+        node.findings = listed(present("findings"), loaded);
     }
     if wants(&[
         "primary_pr",
@@ -1289,22 +1330,7 @@ pub(crate) fn load_with_claim(
         "merge_status",
     ]) {
         let pr_rows = pull_requests::load(connection, id)?;
-        let primary = if present("primary_pr") {
-            pr_rows.first().cloned()
-        } else {
-            None
-        };
-        let rest: Vec<PullRequest> = if primary.is_some() {
-            pr_rows.into_iter().skip(1).collect()
-        } else {
-            pr_rows
-        };
-        node.primary_pr = primary;
-        node.additional_prs = if present("additional_prs") {
-            Some(rest)
-        } else {
-            None
-        };
+        (node.primary_pr, node.additional_prs) = pull_request_slots(pr_rows, &present);
     }
     if wants(&["blocked_by", "related", "supersedes"]) {
         node.relations = relations::load_grouped(connection, id)?;
@@ -1362,7 +1388,7 @@ pub(crate) struct NodeParts {
     comments: HashMap<String, Vec<Comment>>,
     encounters: HashMap<String, Vec<Encounter>>,
     findings: HashMap<String, Vec<Finding>>,
-    pull_requests: HashMap<String, Vec<PullRequest>>,
+    pull_requests: HashMap<String, Vec<(i64, PullRequest)>>,
     relations: HashMap<String, Relations>,
 }
 
@@ -1468,19 +1494,19 @@ pub(crate) fn load_from_parts(
     let present = |name: &str| child_lists_present.iter().any(|listed| listed == name);
     if wants(fields, &["sessions"]) {
         let loaded = parts.sessions.remove(id).unwrap_or_default();
-        node.sessions = present("sessions").then_some(loaded);
+        node.sessions = listed(present("sessions"), loaded);
     }
     if wants(fields, &["comments", "progress_notes"]) {
         let loaded = parts.comments.remove(id).unwrap_or_default();
-        node.comments = present("comments").then_some(loaded);
+        node.comments = listed(present("comments"), loaded);
     }
     if wants(fields, &["encounters"]) {
         let loaded = parts.encounters.remove(id).unwrap_or_default();
-        node.encounters = present("encounters").then_some(loaded);
+        node.encounters = listed(present("encounters"), loaded);
     }
     if wants(fields, &["findings"]) {
         let loaded = parts.findings.remove(id).unwrap_or_default();
-        node.findings = present("findings").then_some(loaded);
+        node.findings = listed(present("findings"), loaded);
     }
     if wants(
         fields,
@@ -1493,22 +1519,7 @@ pub(crate) fn load_from_parts(
         ],
     ) {
         let pr_rows = parts.pull_requests.remove(id).unwrap_or_default();
-        let primary = if present("primary_pr") {
-            pr_rows.first().cloned()
-        } else {
-            None
-        };
-        let rest: Vec<PullRequest> = if primary.is_some() {
-            pr_rows.into_iter().skip(1).collect()
-        } else {
-            pr_rows
-        };
-        node.primary_pr = primary;
-        node.additional_prs = if present("additional_prs") {
-            Some(rest)
-        } else {
-            None
-        };
+        (node.primary_pr, node.additional_prs) = pull_request_slots(pr_rows, &present);
     }
     if wants(fields, &["blocked_by", "related", "supersedes"]) {
         node.relations = parts.relations.remove(id).unwrap_or_default();
@@ -1886,6 +1897,19 @@ pub fn recompute_status(connection: &Connection) -> Result<(), StoreDbError> {
             .or_default()
             .push((started_at, holder));
     }
+    // Each node with a blocker that is not done, or that no row names.
+    let mut waiting_statement = connection.prepare(
+        "SELECT r.related_node_id
+             FROM (SELECT node_id, related_node_id FROM relations WHERE type = 'blocks'
+                   UNION ALL
+                   SELECT node_id, related_node_id FROM relations_unresolved
+                   WHERE type = 'blocks') r
+             LEFT JOIN nodes b ON b.id = r.node_id
+             WHERE b.completed_at IS NULL OR b.completed_at LIKE 'deferred:%'",
+    )?;
+    let waiting = waiting_statement
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<Result<std::collections::HashSet<_>, _>>()?;
     // Driver pass, same precedence as the whole-graph derivation: completed,
     // superseded, deferred, PR, held. Otherwise the stored status keeps.
     // The ownership defect clears every pass and restamps only for a live
@@ -1904,6 +1928,9 @@ pub fn recompute_status(connection: &Connection) -> Result<(), StoreDbError> {
             "in_review".into()
         } else if row.locked || row.open_do {
             "in_progress".into()
+        } else if row.status == "blocked" && !waiting.contains(&row.id) {
+            // As in the whole-graph pass: the word ends with the last blocker.
+            "idea".into()
         } else {
             row.status.clone()
         };
@@ -1986,10 +2013,10 @@ pub fn recompute_status(connection: &Connection) -> Result<(), StoreDbError> {
         if rows[pidx].completed || rows[pidx].superseded || rows[pidx].deferred {
             continue;
         }
-        let child_statuses: Vec<String> = rows
+        let child_statuses: Vec<&str> = rows
             .iter()
             .filter(|row| row.parent.as_deref() == Some(pid.as_str()))
-            .map(|row| row.status.clone())
+            .map(|row| crate::graph_store::counted_status(&row.status, waiting.contains(&row.id)))
             .collect();
         // The same holds the whole-graph pass reads: own plan work (the
         // has_own_plan_work typed twin; any PR row is evidence, an
@@ -2012,15 +2039,9 @@ pub fn recompute_status(connection: &Connection) -> Result<(), StoreDbError> {
                     &kid_stamps,
                 )
         };
-        if !child_statuses.is_empty() && child_statuses.iter().all(|s| s == "done") {
-            if !holds {
-                rows[pidx].status = "done".into();
-            }
-        } else if child_statuses
-            .iter()
-            .any(|s| s == "in_review" || s == "in_progress")
-        {
-            rows[pidx].status = "in_progress".into();
+        let rolled = crate::graph_store::rolled_up_status(&child_statuses, holds);
+        if let (Some(status), Some(row)) = (rolled, rows.get_mut(pidx)) {
+            row.status = status.into();
         }
     }
     // Only rows whose status or defect moved are written.

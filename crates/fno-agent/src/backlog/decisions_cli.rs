@@ -12,6 +12,7 @@ use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 
 use super::node_ref::{is_wellformed_node_id, ResolutionIndex};
+use super::row_facts::RowFacts;
 
 const LABEL: &str = "inbox decisions";
 
@@ -430,22 +431,58 @@ fn expiry_lifecycle(expiry: &Value, entries: &ExpiryIndex) -> (String, Option<Va
         };
     }
     if kind == "pr" {
+        let repository = rows_str(expiry, "repository").to_lowercase();
         let Some(node) = graph_node_for_pr(&expiry, entries) else {
             return ("unscoped".to_string(), None);
         };
-        if rows_str(&node, "merge_status").to_lowercase() == "merged" {
+        let number = expiry.get("number").and_then(Value::as_i64).unwrap_or(0);
+        if merge_status_for_pr(node, &repository, number).to_lowercase() == "merged" {
             return (
                 "expired".to_string(),
                 Some(json!(format!(
                     "PR {}#{} merged",
                     rows_str(&expiry, "repository"),
-                    expiry.get("number").and_then(Value::as_i64).unwrap_or(0)
+                    number
                 ))),
             );
         }
         return ("live".to_string(), None);
     }
     ("unscoped".to_string(), None)
+}
+
+/// The `merge_status` recorded for one specific `(repository, number)` PR on
+/// a node: the node's own field when that pair is its primary PR, else the
+/// matching `additional_prs` entry's own field. A node's top-level
+/// `merge_status` tracks only its primary PR, so a node carrying several PRs
+/// must not answer an expiry on one of them with another's state. `number`
+/// alone is not enough: PR numbers are per-repository, so a node can carry a
+/// merged PR and an open PR that happen to share a number across repos.
+/// `repository` is already lowercased by the caller.
+fn merge_status_for_pr(node: &Value, repository: &str, number: i64) -> String {
+    let Some(facts) = RowFacts::of(node) else {
+        return String::new();
+    };
+    let repo_matches = |url: Option<&str>| {
+        super::pr_link::repo_slug_from_url(url)
+            .is_some_and(|slug| slug.to_lowercase() == repository)
+    };
+    if facts.pr_number().as_i64() == Some(number) && repo_matches(facts.pr_url().as_str()) {
+        return facts
+            .merge_status()
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+    }
+    facts
+        .additional_prs()
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(RowFacts::of)
+        .find(|extra| extra.number().as_i64() == Some(number) && repo_matches(extra.url().as_str()))
+        .and_then(|extra| extra.merge_status().as_str().map(str::to_string))
+        .unwrap_or_default()
 }
 
 /// The one node whose PR refs carry this expiry's repository and number,
@@ -2678,6 +2715,90 @@ mod tests {
         // The same shape with no named audience stays unscoped.
         assert_eq!(lane_of(&out, "d-hhhh0008"), "agent");
         assert_eq!(lifecycle_of(&out, "d-hhhh0008"), "unscoped");
+    }
+
+    #[test]
+    fn a_pr_expiry_reads_its_own_pr_not_the_nodes_other_one() {
+        // A node carries a merged PR as its primary and an OPEN second PR
+        // as an `additional_prs` entry. A hold with `expiry pr` on the open
+        // PR must not read the node's primary `merge_status` and call
+        // itself expired.
+        let text = [
+            envelope(
+                "d-aaaa1001",
+                "2026-12-25T00:00:00Z",
+                "pr-hold",
+                "merge-grant:footnote-sh/fno-web#500@abc",
+                ",\"expiry_ref\":{\"kind\":\"pr\",\"repository\":\"footnote-sh/fno-web\",\"number\":500}",
+            ),
+            envelope(
+                "d-aaaa1002",
+                "2026-12-25T00:00:00Z",
+                "pr-hold",
+                "merge-grant:fnodotdev/fno#1752@def",
+                ",\"expiry_ref\":{\"kind\":\"pr\",\"repository\":\"fnodotdev/fno\",\"number\":1752}",
+            ),
+        ]
+        .join("\n");
+        let (rows, damaged) = rows_from_jsonl(&text);
+        assert_eq!(damaged, 0);
+        let node = json!({
+            "id": "x-eeee",
+            "pr_number": 1752,
+            "pr_url": "https://github.com/fnodotdev/fno/pull/1752",
+            "merge_status": "merged",
+            "additional_prs": [
+                {
+                    "number": 500,
+                    "url": "https://github.com/footnote-sh/fno-web/pull/500",
+                    "merge_status": "open",
+                }
+            ],
+        });
+        let entries: Option<Vec<Value>> = Some(vec![node]);
+        let out = list_core_over(
+            &rows,
+            0,
+            GraphEntries {
+                graph: entries.as_deref(),
+                unread: None,
+            },
+            None,
+            None,
+            None,
+            true,
+        );
+        // The open fno-web PR's own hold stays live.
+        assert_eq!(lifecycle_of(&out, "d-aaaa1001"), "live");
+        // The merged fno PR's own hold still reads expired.
+        assert_eq!(lifecycle_of(&out, "d-aaaa1002"), "expired");
+    }
+
+    #[test]
+    fn merge_status_for_pr_does_not_match_a_number_across_repos() {
+        // PR numbers are per-repository: a node can carry a merged PR in one
+        // repo and an open PR in another that happen to share a number.
+        // Matching on `number` alone (dropping the earlier fix's own first
+        // cut) would answer the open PR's own query with the merged
+        // primary's state just because the raw numbers coincide.
+        let node = json!({
+            "id": "x-eeee",
+            "pr_number": 500,
+            "pr_url": "https://github.com/fnodotdev/fno/pull/500",
+            "merge_status": "merged",
+            "additional_prs": [
+                {
+                    "number": 500,
+                    "url": "https://github.com/footnote-sh/fno-web/pull/500",
+                    "merge_status": "open",
+                }
+            ],
+        });
+        assert_eq!(merge_status_for_pr(&node, "fnodotdev/fno", 500), "merged");
+        assert_eq!(
+            merge_status_for_pr(&node, "footnote-sh/fno-web", 500),
+            "open"
+        );
     }
 
     #[test]

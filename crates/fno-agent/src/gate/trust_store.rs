@@ -33,6 +33,11 @@ CREATE TABLE IF NOT EXISTS rulings (
   decision_id TEXT PRIMARY KEY, subject TEXT NOT NULL,
   authority TEXT NOT NULL, recorded_at TEXT NOT NULL,
   envelope TEXT NOT NULL) STRICT;
+CREATE TABLE IF NOT EXISTS access (
+  id INTEGER PRIMARY KEY, harness TEXT NOT NULL, session_id TEXT NOT NULL,
+  recorded_by TEXT NOT NULL, recorded_at TEXT NOT NULL,
+  access TEXT NOT NULL) STRICT;
+CREATE INDEX IF NOT EXISTS access_by_session ON access (harness, session_id);
 CREATE TABLE IF NOT EXISTS copies (copied_at TEXT NOT NULL) STRICT;
 ";
 
@@ -114,6 +119,22 @@ impl TrustStore {
                 grant.recorded_by,
                 grant.recorded_at
             ],
+        )?;
+        Ok(())
+    }
+
+    /// The access that a session was started with. The newest one counts.
+    pub(crate) fn record_access(
+        &self,
+        harness: &str,
+        session: &str,
+        recorded_by: &str,
+        access: &Value,
+    ) -> Result<(), TrustError> {
+        self.connection.execute(
+            "INSERT INTO access (harness, session_id, recorded_by, recorded_at, access)
+             VALUES (?1, ?2, ?3, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), ?4)",
+            params![harness, session, recorded_by, access.to_string()],
         )?;
         Ok(())
     }
@@ -282,6 +303,38 @@ impl TrustStore {
         )?;
         Ok(())
     }
+}
+
+/// The newest access of a session under `root`, or None without a record. It
+/// opens the store for reading only, so a reader makes no file and no table.
+pub(crate) fn read_access(
+    root: &Path,
+    harness: &str,
+    session: &str,
+) -> Result<Option<String>, TrustError> {
+    let path = root.join("trust/trust.db");
+    let missing = std::fs::symlink_metadata(&path)
+        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
+    if missing {
+        return Ok(None);
+    }
+    let connection = crate::store_conn::open_read(&path).map_err(TrustError::Store)?;
+    let has_table: bool = connection.query_row(
+        "SELECT count(*) > 0 FROM sqlite_master WHERE name = 'access'",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_table {
+        return Ok(None);
+    }
+    Ok(connection
+        .query_row(
+            "SELECT access FROM access WHERE harness = ?1 AND session_id = ?2
+             ORDER BY id DESC LIMIT 1",
+            params![harness, session],
+            |row| row.get(0),
+        )
+        .optional()?)
 }
 
 /// The store shipped `pr_links` without these two columns. A row from then

@@ -844,6 +844,11 @@ pub(crate) fn handle_session_report(
     // the same fields the retired Python heal emitted (register_session.py's
     // `session_cwd_healed`: provider, name, old, new).
     if let Some((name, old, new)) = cwd_healed {
+        if harness.as_harness() == Harness::Codex {
+            if let Err(error) = crate::launch_access::moved(&session_id, &new) {
+                eprintln!("the new folder of {name} is not on record: {error}");
+            }
+        }
         let _ = emitter.emit(
             "session_cwd_healed",
             &json!({

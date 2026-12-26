@@ -32,14 +32,14 @@ for candidate in \
     "$PWD/crates/fno-agent/target/debug/fno-agent"; do
     [ -n "$candidate" ] || continue
     [ -x "$candidate" ] || continue
-    printf '%s' "$PAYLOAD" | "$candidate" hook diff-budget >"$OUT" 2>/dev/null
+    printf '%s' "$PAYLOAD" 2>/dev/null | "$candidate" hook diff-budget >"$OUT" 2>/dev/null
     rc=$?
     if [ "$rc" -le 1 ]; then
         # 0 or 1 is an answer; forward whatever the entry said (the
         # additionalContext JSON when it fired, silence otherwise).
         cat "$OUT"
         # The task boundary writes the store, which can outlast the timeout.
-        printf '%s' "$PAYLOAD" | "$candidate" hook task-boundary >/dev/null 2>&1 &
+        printf '%s' "$PAYLOAD" 2>/dev/null | "$candidate" hook task-boundary >/dev/null 2>&1 &
         exit 0
     fi
 done

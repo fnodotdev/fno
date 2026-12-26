@@ -6,14 +6,18 @@
 //! read-only, and so does every part of a shared git dir that those three do
 //! not need. The folder that holds every other worktree is read-only too.
 //!
-//! No rule here is a wildcard. codex takes one only to deny, and a denied name
-//! also blocks a rename of every folder that could hold it, so npm and cargo
-//! fail in the workspace.
+//! No rule for the workspace is a wildcard. codex takes one only to deny, and a
+//! denied name also blocks a rename of every folder that could hold it, so npm
+//! and cargo fail there. The shared temp folder has one, for its direct entries.
+//!
+//! The network part lists the local sockets that the worker opens, see
+//! [`crate::codex_sockets`].
 //!
 //! A turn that carries a `sandboxPolicy` replaces the profile, so a bounded
 //! turn on a fenced thread sends none. It does not name the profile either:
 //! codex would build the profile again, from config that can differ by then.
 
+use crate::codex_sockets::{shared_temp, Kept, Sockets};
 use serde_json::{json, Map, Value};
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
@@ -31,14 +35,129 @@ pub(crate) const ASK_LIMIT: std::time::Duration = std::time::Duration::from_secs
 pub(crate) struct Profile {
     pub(crate) name: String,
     pub(crate) table: Value,
+    /// The worker's own temp folder, where [`takes_own_temp`] allows one.
+    temp: Option<PathBuf>,
+    /// git's ssh command, where the worker's network goes through codex's proxy.
+    ssh: Option<String>,
 }
 
 impl Profile {
-    fn new(table: Value) -> Option<Self> {
+    /// `table` gets the temp folder to write an entry for.
+    fn new(own_temp: bool, table: impl FnOnce(Option<&Path>) -> Value) -> Option<Self> {
         let mut random = [0u8; 8];
         getrandom::fill(&mut random).ok()?;
         let name = format!("{PREFIX}-{:016x}", u64::from_ne_bytes(random));
-        Some(Self { name, table })
+        let temp = own_temp.then(|| temp_folder(&name)).flatten();
+        Some(Self {
+            table: table(temp.as_deref()),
+            name,
+            temp,
+            ssh: None,
+        })
+    }
+
+    /// The socket list and the feature that puts it in force go together.
+    fn lists_sockets(&self) -> bool {
+        self.table.pointer("/network/unix_sockets").is_some()
+    }
+
+    /// The config tokens that select, define and arm the profile.
+    pub(crate) fn settings(&self) -> Vec<String> {
+        let switch = format!("{}.enabled=true", crate::codex_sockets::SWITCH);
+        [
+            format!("default_permissions={}", json!(self.name)),
+            definition_token(self),
+        ]
+        .into_iter()
+        .chain(self.lists_sockets().then_some(switch))
+        .flat_map(|setting| ["-c".to_string(), setting])
+        .collect()
+    }
+
+    /// Ask codex whether it keeps the socket list, for a worker with these
+    /// `typed` settings.
+    pub(crate) fn check(&self, typed: &Typed, cwd: &Path) -> Kept {
+        let mut settings = typed.config.clone();
+        settings.extend(self.settings());
+        crate::codex_sockets::check(&self.name, &settings, cwd)
+    }
+
+    /// The environment that goes with the profile. It makes the temp folder, so
+    /// only a caller that sends the profile asks for it.
+    fn env(&self) -> Vec<(&'static str, String)> {
+        let mut env = GIT_SETTINGS
+            .map(|(name, value)| (name, value.to_string()))
+            .to_vec();
+        if let Some(dir) = self.temp.as_deref().filter(|dir| renew(dir).is_ok()) {
+            env.push(("TMPDIR", dir.to_string_lossy().into_owned()));
+            // zsh keeps its here-documents in /tmp unless it is told.
+            env.push(("TMPPREFIX", dir.join("zsh").to_string_lossy().into_owned()));
+        }
+        env.extend(self.ssh.clone().map(|ssh| ("GIT_SSH_COMMAND", ssh)));
+        env
+    }
+}
+
+/// The temp folder that goes with the profile `name`. codex names the profile
+/// in each reply, so the folder of a running thread is found from there. Only a
+/// name that [`Profile::new`] made has one.
+fn temp_folder(name: &str) -> Option<PathBuf> {
+    let id = name.strip_prefix(PREFIX)?.strip_prefix('-')?;
+    let is_ours = id.len() == 16 && id.bytes().all(|byte| byte.is_ascii_hexdigit());
+    let home = crate::paths::AgentsHome::from_env_opt()?;
+    let folders = crate::state_layout_home::worker_temps_dir(home.root().parent()?);
+    let folders = crate::paths::resolve_loose(&folders);
+    is_ours.then(|| folders.join(id))
+}
+
+/// Whether a tool can make its socket in `dir`. macOS takes 103 bytes for the
+/// whole path, and `tsx` adds the longest name of the common tools.
+fn has_room(dir: &Path) -> bool {
+    dir.as_os_str().len() + "/tsx-4294967295/99999.pipe".len() <= 103
+}
+
+/// Whether a worker in `cwd` gets a temp folder of its own. A graph with a very
+/// long path has fno's socket in the shared temp folder, and a worker with
+/// another one would not find it.
+fn takes_own_temp(cwd: &Path) -> bool {
+    let graph = crate::backlog::settings::graph_path_at(Some(cwd));
+    let socket = crate::graph_keeper::store_socket_for(&graph);
+    let longest = temp_folder(&format!("{PREFIX}-{}", "0".repeat(16)));
+    socket.parent() == graph.parent() && longest.is_none_or(|dir| has_room(&dir))
+}
+
+/// Make the temp folder when it is not there, and mark it as used now. A link in
+/// its place is refused.
+pub(crate) fn renew(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(dir)?
+        .set_modified(std::time::SystemTime::now())
+}
+
+/// The temp folder of the thread that a start or resume reply describes.
+pub(crate) fn temp_of_reply(raw: &str) -> Option<PathBuf> {
+    temp_folder(&active_profile(raw)?.id)
+}
+
+/// Removes the temp folder of a headless worker when its command ended.
+pub(crate) struct TempOf<'a>(pub(crate) &'a [String]);
+
+impl Drop for TempOf<'_> {
+    fn drop(&mut self) {
+        let mut names = self
+            .0
+            .iter()
+            .filter_map(|token| token.strip_prefix("default_permissions="));
+        if let Some(dir) = names.find_map(|name| temp_folder(name.trim_matches('"'))) {
+            std::fs::remove_dir_all(dir).ok();
+        }
     }
 }
 
@@ -128,7 +247,16 @@ fn version_supported(installed: Option<&str>) -> bool {
 /// installed.
 pub fn doctor_note(cwd: &Path) -> Option<String> {
     crate::codex_ask::installed_codex_version()?;
-    older_setting_note(cwd)
+    older_setting_note(cwd).or_else(|| {
+        let open = Open {
+            tmpdir: false,
+            network: true,
+        };
+        match definition(cwd, &[], open)?.check(&Typed::default(), cwd) {
+            Kept::No(why) => Some(why),
+            Kept::Yes | Kept::Unknown => None,
+        }
+    })
 }
 
 /// The line a spawn in `cwd` and the doctor print when the older setting stays
@@ -178,7 +306,35 @@ pub(crate) fn repo_notes(cwd: &Path) -> Vec<String> {
     if shared.is_some_and(|dir| dir.join("reftable").is_dir()) {
         lost.push("this repo stores refs as reftable: a bounded codex worker cannot commit in it");
     }
-    lost.into_iter().map(String::from).collect()
+    if !takes_own_temp(cwd) {
+        lost.push(
+            "the path of fno's state folder is too long for a temp folder of the worker's own: a \
+             bounded codex worker uses the shared one",
+        );
+    }
+    let lost = lost.into_iter().map(String::from);
+    lost.chain(crate::codex_sockets::notes(cwd)).collect()
+}
+
+/// The first message of a headless or pane worker, with [`add_start_line`].
+pub fn first_message(message: &str) -> String {
+    if supported() {
+        add_start_line(message)
+    } else {
+        message.to_string()
+    }
+}
+
+/// `message` with what a bounded worker has to know at its end. An empty one
+/// stays empty.
+pub(crate) fn add_start_line(message: &str) -> String {
+    if message.trim().is_empty() {
+        return message.to_string();
+    }
+    format!(
+        "{message}\n\nTemp files go in `$TMPDIR`. For a bounded codex worker, `/tmp` is \
+         read-only."
+    )
 }
 
 /// The git dirs of a checkout, links followed, and where worktrees are.
@@ -256,8 +412,7 @@ const TABLE: &str = "sandbox_workspace_write";
 /// folder setting. With
 /// codex's network proxy only the proxy is reachable, and codex marks a sandbox
 /// without network.
-const ASK: &str = r#"test -w /tmp && echo "open slash_tmp"
-test -w "$1" && ! test -w "${1%/*}" && echo "open tmpdir"
+const ASK: &str = r#"test -w "$1" && ! test -w "${1%/*}" && echo "open tmpdir"
 proxied() { case "$HTTPS_PROXY" in http://127.0.0.1:*) test -z "$CODEX_SANDBOX_NETWORK_DISABLED" ;; *) false ;; esac; }
 { (exec 3<>/dev/udp/127.0.0.1/9) || proxied; } && echo "open network"
 echo asked"#;
@@ -267,7 +422,6 @@ echo asked"#;
 /// The default is closed.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Open {
-    pub(crate) slash_tmp: bool,
     pub(crate) tmpdir: bool,
     pub(crate) network: bool,
 }
@@ -302,7 +456,6 @@ impl Open {
             Self::answer(cwd, &trusted)?,
         );
         Some(Self {
-            slash_tmp: before.slash_tmp && after.slash_tmp,
             tmpdir: before.tmpdir && after.tmpdir,
             network: true,
         })
@@ -333,7 +486,6 @@ impl Open {
             crate::sandbox_probe::run_bounded(&argv, &script, true, cwd, ASK_LIMIT);
         let has = |wanted: &str| report.lines().any(|line| line == wanted);
         has("asked").then(|| Self {
-            slash_tmp: has("open slash_tmp"),
             tmpdir: has("open tmpdir"),
             network: has("open network"),
         })
@@ -347,7 +499,6 @@ impl Open {
     pub(crate) fn saved(cwd: &Path, had: Self) -> Option<Self> {
         let now = Self::answer(cwd, &[])?;
         Some(Self {
-            slash_tmp: had.slash_tmp && now.slash_tmp,
             tmpdir: had.tmpdir && now.tmpdir,
             network: had.network,
         })
@@ -360,9 +511,15 @@ impl Open {
             let flag = policy.and_then(|policy| policy.get(key));
             flag.and_then(Value::as_bool) == Some(wanted)
         };
+        // The profile names the temp folder by its path.
+        let roots = policy.and_then(|policy| policy.pointer("/writableRoots"));
+        let roots = roots.and_then(Value::as_array).into_iter().flatten();
+        let temp = shared_temp();
+        let has_temp = roots
+            .filter_map(Value::as_str)
+            .any(|root| temp.as_deref() == Some(Path::new(root)));
         Self {
-            slash_tmp: is("excludeSlashTmp", false),
-            tmpdir: is("excludeTmpdirEnvVar", false),
+            tmpdir: is("excludeTmpdirEnvVar", false) || has_temp,
             network: is("networkAccess", true),
         }
     }
@@ -434,7 +591,11 @@ fn git_dirs(cwd: &Path) -> Option<GitDirs> {
         .filter(|dir| *dir != top && (dir.starts_with(&top) || !is_in_a_home(dir)))
         .collect();
     Some(GitDirs {
-        config: codex_config(cwd, &top),
+        config: codex_config(cwd, &top)
+            .into_iter()
+            // A workspace can hold fno's state, and no worker writes these.
+            .chain(crate::spawn_seam::protected_in(cwd, &top))
+            .collect(),
         top: is_in_a_home(&top).then_some(top),
         shared,
         own,
@@ -454,7 +615,14 @@ pub(crate) fn definition(cwd: &Path, roots: &[String], open: Open) -> Option<Pro
         .collect();
     let roots = crate::spawn_seam::narrow_roots_at(cwd, &roots);
     let cwd = crate::paths::resolve_loose(cwd);
-    Profile::new(definition_for(&git, &cwd, &roots, open))
+    let sockets = Sockets::at(&cwd);
+    let mut profile = Profile::new(takes_own_temp(&cwd), |temp| {
+        definition_for(&git, &cwd, &roots, open, temp, &sockets)
+    })?;
+    if profile.lists_sockets() {
+        profile.ssh = Some(crate::codex_sockets::ssh_command(&cwd));
+    }
+    Some(profile)
 }
 
 /// The roots of a saved thread's profile: what a worker in `cwd` is granted
@@ -486,12 +654,18 @@ fn common_roots(today: &[String], recorded: &[String], typed: &[String]) -> Vec<
     out
 }
 
-fn definition_for(git: &GitDirs, cwd: &Path, roots: &[String], open: Open) -> Value {
+fn definition_for(
+    git: &GitDirs,
+    cwd: &Path,
+    roots: &[String],
+    open: Open,
+    temp: Option<&Path>,
+    sockets: &Sockets,
+) -> Value {
     let mut files = Map::from_iter([(":root".to_string(), json!("read"))]);
-    for (path, is_open) in [(":tmpdir", open.tmpdir), (":slash_tmp", open.slash_tmp)] {
-        if is_open {
-            files.insert(path.into(), json!("write"));
-        }
+    // By its path: `:tmpdir` would follow the environment of the codex server.
+    if let Some(shared) = shared_temp().filter(|_| open.tmpdir) {
+        files.insert(shared.to_string_lossy().into_owned(), json!("write"));
     }
     for dir in git.homes.iter().chain(&git.others) {
         files.insert(dir.to_string_lossy().into_owned(), json!("read"));
@@ -514,11 +688,15 @@ fn definition_for(git: &GitDirs, cwd: &Path, roots: &[String], open: Open) -> Va
         };
         files.insert(path.to_string_lossy().into_owned(), json!(access));
     };
-    if let Some(top) = &git.top {
-        // A worker below the top writes the whole worktree only when a grant
-        // reaches it.
-        let is_granted = roots.iter().any(|root| top.starts_with(root));
-        let workspace: &Path = if is_granted { top } else { cwd };
+    // A worker below the top writes the whole worktree only when a grant
+    // reaches it.
+    let is_granted = |top: &&PathBuf| roots.iter().any(|root| top.starts_with(root));
+    let workspace: &Path = git
+        .top
+        .as_ref()
+        .filter(is_granted)
+        .map_or(cwd, |top| top.as_path());
+    if git.top.is_some() {
         set(workspace, "", "write");
         set(workspace, ".git", "read");
     }
@@ -538,11 +716,23 @@ fn definition_for(git: &GitDirs, cwd: &Path, roots: &[String], open: Open) -> Va
     for path in &git.config {
         files.insert(path.to_string_lossy().into_owned(), json!("read"));
     }
+    if let Some((own, all)) = temp.and_then(|own| Some((own, own.parent()?))) {
+        files.insert(all.to_string_lossy().into_owned(), json!("read"));
+        files.insert(own.to_string_lossy().into_owned(), json!("write"));
+    }
     files.insert(
         ":workspace_roots".into(),
         json!({".": "write", ".git": "read"}),
     );
-    json!({"filesystem": files, "network": {"enabled": open.network}})
+    let own: Vec<&Path> = std::iter::once(workspace).chain(temp).collect();
+    let list = sockets.fence(&mut files, &own);
+    // Without network codex closes every socket by itself.
+    let network = if open.network {
+        list
+    } else {
+        json!({"enabled": false})
+    };
+    json!({"filesystem": files, "network": network})
 }
 
 /// Put the profile on a `thread/start` or `thread/resume` frame. It goes on
@@ -577,8 +767,20 @@ fn add_profile(config: &mut Map<String, Value>, profile: &Profile) {
     config.insert("default_permissions".to_string(), json!(profile.name));
     let table = json!({profile.name.as_str(): profile.table});
     config.insert("permissions".to_string(), table);
+    if profile.lists_sockets() {
+        // As below, a `features` table that is there takes it itself.
+        let switch = crate::codex_sockets::SWITCH;
+        match config.get_mut("features").and_then(Value::as_object_mut) {
+            Some(features) => {
+                features.insert("network_proxy".into(), json!({"enabled": true}));
+            }
+            None => {
+                config.insert(format!("{switch}.enabled"), json!(true));
+            }
+        }
+    }
     let set = format!("{SHELL_ENV}.set");
-    for (name, value) in GIT_SETTINGS {
+    for (name, value) in profile.env() {
         // codex applies a table and a dotted key for the same table in no
         // fixed order, so a table that is there takes the names itself.
         let table = if config.get(&set).is_some_and(Value::is_object) {
@@ -625,6 +827,10 @@ fn remote_resume_thread(argv: &[String]) -> Option<&str> {
 /// Whether a start or resume reply names the profile as the active one. The name
 /// is enough: a worker cannot write the config that could define it otherwise.
 pub(crate) fn reply_is_fenced(raw: &str) -> bool {
+    active_profile(raw).is_some_and(|profile| profile.is_ours())
+}
+
+fn active_profile(raw: &str) -> Option<Named> {
     #[derive(serde::Deserialize)]
     struct Reply {
         result: Active,
@@ -637,7 +843,6 @@ pub(crate) fn reply_is_fenced(raw: &str) -> bool {
     serde_json::from_str::<Reply>(raw)
         .ok()
         .and_then(|reply| reply.result.profile)
-        .is_some_and(|profile| profile.is_ours())
 }
 
 /// Whether `frame` tells that thread `thread_id` no longer has the profile, or
@@ -678,6 +883,9 @@ impl Named {
 }
 
 fn is_sandbox_key(key: &str) -> bool {
+    if key.starts_with(crate::codex_sockets::SWITCH) {
+        return true;
+    }
     let head = key.split('.').next().unwrap_or(key);
     matches!(
         head,
@@ -687,15 +895,10 @@ fn is_sandbox_key(key: &str) -> bool {
 
 /// The `-c` tokens that carry the profile on an argv lane.
 pub(crate) fn argv_tokens(profile: &Profile) -> Vec<String> {
-    let env = GIT_SETTINGS.map(|(name, value)| format!("{SHELL_ENV}.set.{name}={}", json!(value)));
-    [
-        format!("default_permissions={}", json!(profile.name)),
-        definition_token(profile),
-    ]
-    .into_iter()
-    .chain(env)
-    .flat_map(|setting| ["-c".to_string(), setting])
-    .collect()
+    let env = profile.env().into_iter();
+    let env = env.map(|(name, value)| format!("{SHELL_ENV}.set.{name}={}", json!(value)));
+    let env = env.flat_map(|setting| ["-c".to_string(), setting]);
+    profile.settings().into_iter().chain(env).collect()
 }
 
 pub(crate) fn definition_token(profile: &Profile) -> String {
@@ -733,7 +936,13 @@ pub(crate) fn fence_argv(argv: Vec<String>, cwd: &Path) -> Vec<String> {
     if crate::sandbox_launch::armed() {
         return argv;
     }
-    fence_argv_with(argv, |typed| definition_or_note(cwd, &typed))
+    fence_argv_with(argv, |typed| {
+        let profile = definition_or_note(cwd, &typed)?;
+        for note in repo_notes(cwd) {
+            eprintln!("sandbox-probe: {note}");
+        }
+        Some(profile)
+    })
 }
 
 fn definition_or_note(cwd: &Path, typed: &Typed) -> Option<Profile> {
@@ -767,6 +976,43 @@ pub(crate) fn fence_pane_argv(argv: Vec<String>, cwd: &Path) -> Vec<String> {
 pub(crate) fn argv_is_fenced(argv: &[String]) -> bool {
     let definition = format!("permissions.{PREFIX}");
     argv.iter().any(|token| token.starts_with(&definition))
+}
+
+/// Ask codex whether the finished `argv` keeps the socket list, before anything
+/// starts with it. The text of a refusal. Without an answer the worker starts,
+/// and a line says so.
+pub(crate) fn refusal(argv: &[String], cwd: &Path) -> Option<String> {
+    if !argv_is_fenced(argv) {
+        return None;
+    }
+    let mut settings = Vec::new();
+    let mut name = None;
+    let mut tokens = argv.iter().take_while(|token| *token != "--");
+    while let Some(token) = tokens.next() {
+        let (flag, inline) = split_flag(token);
+        if !matches!(
+            flag,
+            "-c" | "--config" | "--profile" | "-p" | "--enable" | "--disable"
+        ) {
+            continue;
+        }
+        let value = inline.or_else(|| tokens.next().cloned())?;
+        if let Some(own) = value.strip_prefix("default_permissions=") {
+            name = Some(own.trim_matches('"').to_string());
+        }
+        settings.extend([flag.to_string(), value]);
+    }
+    match crate::codex_sockets::check(&name?, &settings, cwd) {
+        Kept::Yes => None,
+        Kept::No(why) => Some(why),
+        Kept::Unknown => {
+            eprintln!(
+                "sandbox-probe: codex did not say in time whether it closes local sockets to this \
+                 worker; it starts without that check"
+            );
+            None
+        }
+    }
 }
 
 /// Whether the shared server is too old for the profile, which prints a line.
@@ -839,6 +1085,8 @@ fn fence_argv_with(
             "--sandbox" | "-s" if flag_mode.is_some() => return argv,
             "--sandbox" | "-s" => flag_mode = Some(value),
             "--add-dir" => typed.roots.push(value),
+            // fno sets this feature itself.
+            "--enable" | "--disable" if value == "network_proxy" => {}
             "--profile" | "-p" | "--enable" | "--disable" => {
                 let pair = [flag.to_string(), value];
                 typed.config.extend(pair.clone());
