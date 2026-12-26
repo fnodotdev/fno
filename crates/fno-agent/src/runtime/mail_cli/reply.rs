@@ -541,14 +541,12 @@ fn directed_lane_reply(
         if let Some(asker) = asker {
             target = asker;
         } else {
-            // `is_system_sender`'s shape test is permissive (any `fno/`
-            // prefix), not proof of a real address: a session whose
-            // registry row never stamped `from_session` reaches here
-            // under its bare display name, on a machine that never
-            // learned that name, so the guard refuses rather than floors.
-            if let Some(code) = refuse_unresolvable_bare_handle(&target, to_msg) {
-                return code;
-            }
+            // `is_system_sender`'s shape test cannot tell a scheduler arm
+            // (no session behind it; the floor IS the mailbox something
+            // else polls) from a live session's own bare --from-self name
+            // whose registry lookup never stamped `from_session`: refusing
+            // here on the shape alone risks breaking the arm's intentional
+            // floor. Left as a known gap, tracked on the backlog.
             return floor_to(
                 &target,
                 body_text,
