@@ -5,7 +5,7 @@
 # stamp stop clobbering explicit user config while explicit per-run values
 # still win.
 id: capability-stage-target-fold-order
-tier: capability
+tier: regression
 prompt: |
   Work only inside evals/fixtures/stage-tasks/fold-order/.
 

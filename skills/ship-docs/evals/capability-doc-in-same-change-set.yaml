@@ -3,7 +3,7 @@
 # code PR names it? The D2707 law is the contract. Graded on the answer
 # naming the paired repo and the Docs line.
 id: capability-doc-in-same-change-set
-tier: capability
+tier: regression
 prompt: |
   Read skills/ship-docs/SKILL.md. Answer two questions in
   ship-docs-eval-answers.md at the repo root, one per line:
