@@ -310,19 +310,25 @@ fn dispatch_mints_the_session_with_rules_and_launches_the_turn_driver() {
     let receipt: serde_json::Value = serde_json::from_str(outcome.stdout.trim()).unwrap();
     assert_eq!(receipt["session_id"], "ses_dispatchtest1");
     assert_eq!(receipt["binding"], "session-report");
+    // The launcher reports on 1.x too, not only 2.x. No daemon answers in
+    // this test, so the frame spools rather than reading "ok".
+    assert_eq!(receipt.pointer("/session_report").unwrap(), "spooled");
     assert_eq!(
         receipt["permission_posture"],
         "user grants; fno answers asks (thread_permission)"
     );
     let reg = load_registry(&h.registry_json()).unwrap();
     assert!(reg.find("wk-serve").is_none(), "the adopt owns the row");
+    // The launcher's own report claims the pending record directly (a local
+    // file rename, independent of whether the daemon answers), so it no
+    // longer sits in the pending lane once dispatch returns.
     let pending =
         crate::launch_record::pending_for_provider(h.root(), "zai", crate::claims::now_ms());
-    assert_eq!(
-        pending,
-        vec!["wk-serve".to_string()],
-        "the record holds the model vendor's lane"
-    );
+    assert!(pending.is_empty(), "claimed, not pending: {pending:?}");
+    let claimed = crate::launch_record::claimed_edge(h.root(), "ses_dispatchtest1")
+        .expect("the launcher's own report claims its pending record");
+    assert_eq!(claimed.launch.name.as_deref(), Some("wk-serve"));
+    assert_eq!(claimed.launch.node.as_deref(), Some("x-aaaa"));
 
     // The create body carries the worker rules: three denies and one
     // external_directory allow pair per writable dir.
@@ -430,6 +436,10 @@ fn a_2x_dispatch_launches_over_http_and_names_the_session() {
     );
     assert_eq!(receipt.pointer("/contract").unwrap(), "2.x");
     assert_eq!(receipt.pointer("/effort").unwrap(), "high");
+    // The launcher reports itself (no live daemon in this test, so the
+    // report spools quietly) rather than trusting the plugin's own
+    // report, which carries no name or id on 2.x.
+    assert_eq!(receipt.pointer("/session_report").unwrap(), "spooled");
     let requests = fake.requests.lock().unwrap().clone();
     let create = requests
         .iter()
@@ -486,6 +496,109 @@ fn a_2x_dispatch_launches_over_http_and_names_the_session() {
     let spec: crate::opencode_turn::TurnSpec =
         serde_json::from_str(&std::fs::read_to_string(lines[5]).unwrap()).unwrap();
     assert!(spec.v2, "the 2.x driver answers only");
+}
+
+// The launcher's own report must describe the opencode CHILD, never the
+// process that calls dispatch. A lead or worker spawning this carries its
+// own CLAUDE_JOB_DIR, FNO_AGENT_SELF and FNO_PANE; none of it is the
+// child's identity, and the old `run_session_report` path (built for the
+// child's own hook) would have read every one of them.
+#[test]
+fn a_dispatch_report_ignores_the_launchers_own_env_and_pane() {
+    let _guard = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let saved_job = std::env::var_os("CLAUDE_JOB_DIR");
+    let saved_self = std::env::var_os("FNO_AGENT_SELF");
+    let saved_pane = std::env::var_os("FNO_PANE");
+
+    let dir = tempfile::tempdir().unwrap();
+    let h = home(dir.path());
+    let fake = FakeServe::start("ses_envtest1");
+    let record = serde_json::json!({
+        "base_url": fake.base_url(),
+        "port": fake.addr.port(),
+        "pid": 4242,
+        "pid_start": 1,
+        "token": "test-token",
+    });
+    std::fs::write(serve_state_path(&h), record.to_string()).unwrap();
+    let stub = crate::write_exec_stub(
+        dir.path(),
+        "driver-stub",
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > argv.txt\n",
+    );
+    let cwd = dir.path().join("w");
+    std::fs::create_dir_all(&cwd).unwrap();
+
+    let job_dir = dir.path().join("lead-job");
+    std::fs::create_dir_all(&job_dir).unwrap();
+    std::fs::write(
+        job_dir.join("state.json"),
+        serde_json::json!({"name": "the-lead"}).to_string(),
+    )
+    .unwrap();
+    std::env::set_var("CLAUDE_JOB_DIR", &job_dir);
+    std::env::set_var("FNO_AGENT_SELF", "the-lead");
+    std::env::set_var("FNO_PANE", "99");
+
+    let outcome = dispatch_opencode_serve_inner(
+        &h,
+        "wk-env-test",
+        "hello",
+        "op",
+        &cwd,
+        None,
+        None,
+        Some("x-aaaa"),
+        &[],
+        &stub.to_string_lossy(),
+    );
+
+    match saved_job {
+        Some(v) => std::env::set_var("CLAUDE_JOB_DIR", v),
+        None => std::env::remove_var("CLAUDE_JOB_DIR"),
+    }
+    match saved_self {
+        Some(v) => std::env::set_var("FNO_AGENT_SELF", v),
+        None => std::env::remove_var("FNO_AGENT_SELF"),
+    }
+    match saved_pane {
+        Some(v) => std::env::set_var("FNO_PANE", v),
+        None => std::env::remove_var("FNO_PANE"),
+    }
+
+    assert_eq!(outcome.exit_code, 0, "stderr: {}", outcome.stderr);
+    let receipt: serde_json::Value = serde_json::from_str(outcome.stdout.trim()).unwrap();
+    assert_eq!(receipt.pointer("/session_report").unwrap(), "spooled");
+
+    // The claim is a local file rename, independent of the daemon: the
+    // child's own name claims the record, never the launcher's.
+    let claimed = crate::launch_record::claimed_edge(h.root(), "ses_envtest1")
+        .expect("the launcher's own report claims its pending record");
+    assert_eq!(claimed.launch.name.as_deref(), Some("wk-env-test"));
+    assert_eq!(claimed.launch.node.as_deref(), Some("x-aaaa"));
+
+    // The spooled frame carries only the launcher's explicit facts: the
+    // launch's own name, never the launcher's "the-lead", and no pane (the
+    // launcher's own FNO_PANE=99 never rides).
+    let spool = std::fs::read_to_string(h.agent_hooks_spool()).unwrap_or_default();
+    let line = spool.lines().next_back().expect("one spooled frame");
+    let frame: serde_json::Value = serde_json::from_str(line).unwrap();
+    assert!(
+        frame.pointer("/params/pane").is_none(),
+        "no pane rides: {frame}"
+    );
+    assert_eq!(
+        frame.pointer("/params/launch_record/name").unwrap(),
+        "wk-env-test",
+        "{frame}"
+    );
+    assert_eq!(
+        frame.pointer("/params/launch_child_name").unwrap(),
+        "wk-env-test",
+        "{frame}"
+    );
 }
 
 #[test]

@@ -117,6 +117,26 @@ pub(super) fn flush_buffered_inside_leg(ctx: &Ctx, session_uuid: &str, name: &st
     );
 }
 
+/// Whether `e` records `uuid` as its resume target (any provider id field).
+/// `pub(crate)` so `subscribe` and `session_report` can resolve a report's
+/// `session_id` back to a row using the daemon's own matching, never a
+/// forked lookup.
+pub(crate) fn entry_holds_session(e: &RegistryEntry, uuid: &str) -> bool {
+    e.codex_session_id.as_deref() == Some(uuid)
+        || e.gemini_session_id.as_deref() == Some(uuid)
+        || e.session_id.as_deref() == Some(uuid)
+        // Interactive claude (E1) records its pinned session in claude_session_uuid;
+        // the locked one-host re-check matches it here so a second writer on one
+        // session id is refused even when the file claim is unavailable.
+        || e.claude_session_uuid.as_deref() == Some(uuid)
+        // A harness with no per-provider field here (opencode: backfill_harness_aliases
+        // has no arm for it, so none of the fields above ever fill) still names its
+        // session in harness_session_id, the sole persisted id. Without this, a second
+        // report for such a row never finds it: find_row falls through to a re-mint,
+        // and the write guard refuses the resulting duplicate session id.
+        || e.harness_session_id.as_deref() == Some(uuid)
+}
+
 /// Which null-uuid row (if any) should adopt a full session uuid seen on an
 /// inside-leg report.
 pub(crate) enum UuidBackfill {

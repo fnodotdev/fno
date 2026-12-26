@@ -1395,7 +1395,13 @@ pub(super) fn job_lane_send(
     let state = if provider.as_harness() == Harness::Codex {
         mail_inject_codex(&session_id, wrapped, Some(&mut reasons), None)
     } else {
-        mail_inject_claude(&session_id, wrapped, Some(&mut reasons), None, false)
+        mail_inject_claude(
+            &session_id,
+            wrapped,
+            Some(&mut reasons),
+            Some(provider.as_str()),
+            false,
+        )
     };
     crate::mail_receipt::record(&msg_id, &state, &sender, &recipient);
     let injected = state.reached();
