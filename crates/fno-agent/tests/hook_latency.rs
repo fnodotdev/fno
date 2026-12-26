@@ -1928,6 +1928,118 @@ fn hook_chain_baseline_per_event() {
     }
 }
 
+/// x-7d0d scratch probe (not a budget gate): splits SessionStart's
+/// `claude-session-start-live` group cost into (a) the bare fork+exec+init
+/// cost of a SECOND `fno-agent context-run` with a producers array, and (b)
+/// each producer's own script, timed directly, so a later fix can see which
+/// producer (and which fno/fno-agent subprocess IT itself starts) the
+/// session_start.rs:641 fork's wall time actually belongs to. Producer ids
+/// and scripts are read from hooks/context-hooks.json at run time, so this
+/// probe cannot drift from the real declaration; the two `sources: [compact]`
+/// producers are skipped because this fixture's payload is a startup, not a
+/// compaction, exactly as `context_run.rs`'s own source filter would skip
+/// them.
+#[test]
+#[ignore]
+fn session_start_live_producer_breakdown() {
+    let _guard = BENCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let b = bench();
+    let mut start = stop_payload(VISITOR_SID, None);
+    if let Some(fields) = start.as_object_mut() {
+        fields.insert("hook_event_name".into(), json!("SessionStart"));
+        fields.insert("source".into(), json!("startup"));
+    }
+
+    let declaration: Value =
+        serde_json::from_str(&fs::read_to_string(b.root.join("hooks/context-hooks.json")).unwrap())
+            .unwrap();
+    let producers: Vec<(String, String)> = declaration["groups"]["claude-session-start-live"]
+        ["producers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| {
+            p.get("sources")
+                .and_then(Value::as_array)
+                .is_none_or(|s| s.iter().any(|v| v.as_str() != Some("compact")))
+        })
+        .map(|p| {
+            let id = p["id"].as_str().unwrap().to_string();
+            let argv: Vec<String> = p["argv"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| {
+                    v.as_str()
+                        .unwrap()
+                        .replace("${PLUGIN_ROOT}", &b.root.display().to_string())
+                })
+                .collect();
+            (id, argv.join(" "))
+        })
+        .collect();
+    assert!(!producers.is_empty(), "claude-session-start-live producers");
+
+    // (a) the empty context-run start: a synthetic plugin root whose
+    // context-hooks.json declares the live group's SHAPE (harness, event)
+    // with a zero-length producers array, so run_core pays every step up to
+    // "start every producer" and then has none to start.
+    let empty_root = b.base.join("empty-context-run-root");
+    write(
+        &empty_root.join("hooks/context-hooks.json"),
+        &json!({"groups": {"claude-session-start-live": {
+            "harness": "claude", "event": "SessionStart", "producers": []
+        }}})
+        .to_string(),
+    );
+    let bin = release_binary().expect("fno-agent binary");
+    let mut legs: Vec<(String, Vec<String>)> = vec![(
+        "EMPTY-context-run".to_string(),
+        vec![
+            bin.display().to_string(),
+            "context-run".to_string(),
+            "--group".to_string(),
+            "claude-session-start-live".to_string(),
+            "--plugin-root".to_string(),
+            empty_root.display().to_string(),
+        ],
+    )];
+    // (b) each producer's own script, timed directly (not through
+    // context-run), so its number is its own work plus whatever fno/
+    // fno-agent subprocess it starts, with nothing else in the way.
+    for (id, command) in &producers {
+        legs.push((
+            id.clone(),
+            vec!["sh".to_string(), "-c".to_string(), command.clone()],
+        ));
+    }
+
+    let n = sample_count().min(20);
+    for (name, args) in &legs {
+        let mut samples: Vec<f64> = Vec::new();
+        for i in 0..(n + 3) {
+            let (ms, code, _, _) = sample_once(args, Some(&start), &b.env, &b.repo, None);
+            if i < 3 {
+                continue; // warmup, recorded nowhere
+            }
+            let row = json!({"fixture": format!("live_producer_{name}"), "iteration": i - 3,
+                "ms": ms, "exit": code});
+            writeln!(
+                fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(b.out.join(format!("live_producer_{name}.jsonl")))
+                    .unwrap(),
+                "{row}"
+            )
+            .unwrap();
+            samples.push(ms);
+        }
+        let (p50, p90v) = (percentile(&mut samples, 50), p90(&mut samples));
+        println!("session-start-live leg {name}: p50 {p50:.1}ms p90 {p90v:.1}ms (advisory scratch probe, no budget)");
+    }
+}
+
 /// Every command the event's matching hooks.json groups register, in order.
 /// A matcher there is an alternation of exact tool names; an empty or absent
 /// one matches every call.
