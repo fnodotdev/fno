@@ -71,6 +71,18 @@ pub(crate) const READ_TIMEOUT: Duration = Duration::from_secs(60);
 /// above cut a healthy first push off. A bound hit kills the push, and the
 /// remote tip then decides whether it had already landed.
 const PUSH_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// The ceiling `push_once` hands `run_labeled` for the push subprocess.
+/// `push_deadline_limit` elsewhere only ever shrinks a step's own ceiling
+/// toward what is left of the whole command's `--timeout`: with `remaining`
+/// the raw figure, a caller-requested `--timeout` past [`PUSH_TIMEOUT`] can
+/// raise this one step's own ceiling too, not just shrink it. `None` (no
+/// active deadline, e.g. `sandbox/ops.rs`'s direct `guarded_push`) keeps the
+/// measured floor unchanged.
+fn effective_push_timeout(remaining: Option<Duration>) -> Duration {
+    remaining.unwrap_or(PUSH_TIMEOUT)
+}
+
 /// A full preflight rehearsal. Opt-in policy makes this the push's gate, and
 /// the repo's own doc prices the full rehearsal at 22 to 47 minutes.
 const PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(3600);
@@ -909,7 +921,8 @@ fn push_once(ctx: &PushCtx, target: &str) -> Result<(), PushOutcome> {
         lease_flag = format!("--force-with-lease=refs/heads/{target}:{sha}");
         push_args.push(lease_flag.as_str());
     }
-    match crate::pr_push::run_labeled("pr-push", &ctx.git_bin, &push_args, &ctx.cwd, PUSH_TIMEOUT) {
+    let timeout = effective_push_timeout(crate::bounded_cmd::push_deadline_remaining("push"));
+    match crate::pr_push::run_labeled("pr-push", &ctx.git_bin, &push_args, &ctx.cwd, timeout) {
         Ok((true, _, _)) => Ok(()),
         Ok((false, _, err)) => Err(PushOutcome::PushFailed(err)),
         // The read died (timeout, spawn failure, budget refusal) with no exit

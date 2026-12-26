@@ -626,3 +626,20 @@ fn only_an_unattended_push_and_fold_skip_the_hooks() {
         }
     }
 }
+
+#[test]
+fn effective_push_timeout_raises_past_the_measured_floor_under_a_longer_timeout() {
+    let raised = Duration::from_secs(1800);
+    assert_eq!(effective_push_timeout(Some(raised)), raised);
+}
+
+#[test]
+fn effective_push_timeout_also_honors_a_shorter_explicit_timeout() {
+    let shorter = Duration::from_secs(5);
+    assert_eq!(effective_push_timeout(Some(shorter)), shorter);
+}
+
+#[test]
+fn effective_push_timeout_falls_back_to_the_floor_with_no_active_deadline() {
+    assert_eq!(effective_push_timeout(None), PUSH_TIMEOUT);
+}

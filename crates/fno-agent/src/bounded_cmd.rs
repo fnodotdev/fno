@@ -32,6 +32,25 @@ pub(crate) fn push_deadline_limit(limit: std::time::Duration, step: &str) -> std
     })
 }
 
+/// The wall-clock time left until the active deadline, with no per-step
+/// ceiling applied, or `None` when no deadline is running (a caller outside
+/// `pr push`'s own CLI entry, e.g. `sandbox/ops.rs`'s direct `guarded_push`,
+/// never starts one). [`push_deadline_limit`] only ever shrinks a step's own
+/// bound toward this figure; a caller that means to let its own bound GROW
+/// with the whole command's `--timeout` reads the raw figure here instead.
+pub(crate) fn push_deadline_remaining(step: &str) -> Option<std::time::Duration> {
+    PUSH_DEADLINE.with(|state| {
+        let mut state = state.borrow_mut();
+        state.as_mut().map(|(deadline, current)| {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if !remaining.is_zero() {
+                *current = step.to_string();
+            }
+            remaining
+        })
+    })
+}
+
 pub(crate) fn push_deadline_finish() -> (bool, String) {
     PUSH_DEADLINE.with(|state| match state.borrow_mut().take() {
         Some((deadline, step)) => (std::time::Instant::now() >= deadline, step),
