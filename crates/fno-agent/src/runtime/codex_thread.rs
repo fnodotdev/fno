@@ -158,7 +158,7 @@ pub enum ThreadDriverError {
     Timeout,
     #[error("codex app-server protocol: {0}")]
     Protocol(String),
-    #[error("{}: {0}", crate::codex_inject::NO_PROFILE)]
+    #[error("{token}: {0}", token = crate::codex_inject::NO_PROFILE)]
     NoProfile(String),
     #[error("no turn started: neither the codex server nor the thread's grants name its sandbox")]
     NoSandbox,
