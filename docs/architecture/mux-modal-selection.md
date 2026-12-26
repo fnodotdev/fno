@@ -30,6 +30,10 @@ A press inside a body arms a selection. The client holds the press back. A relea
 
 Every recorded field is a cursor target. The arrow keys reach each row, and `y` copies the value of the row under the cursor. Enter acts only on rows with an action (`node`, `session-id`, `pane`, `resume`).
 
+## The Messages session details
+
+The session details modal (`d`) and the conversation popup (`m`) build their rows with the same `feed_detail::field_entry` the provenance modal uses. Every field is a cursor target. The arrow keys or `j` and `k` reach each row, a hover or a click selects it, and `y` copies its value. The token rows that land after the modal opens are targets too.
+
 ## Screenshots
 
-`fno mux serve --snapshot --view feed-detail` and `--view question-detail` paint a selection across the longest line. The `bell-shots` CI job shoots both.
+`fno mux serve --snapshot --view feed-detail` and `--view question-detail` paint a selection across the longest line. `--view messages-detail` opens the session details modal from the thread column. The `bell-shots` CI job shoots all three.

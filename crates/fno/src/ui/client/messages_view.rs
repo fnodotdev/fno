@@ -2218,9 +2218,27 @@ pub(crate) async fn keys(
     let Some(b) = view.messages_board.as_mut() else {
         return Ok(StdinFlow::Continue);
     };
-    if let Some(detail) = b.detail.as_mut() {
-        if super::messages_detail::detail_keys(detail, bytes) {
-            b.detail = None;
+    if b.detail.is_some() {
+        let tokens = if bytes == [27] && b.esc.is_empty() {
+            vec![ModalKey::Esc]
+        } else {
+            fold_modal_keys(&mut b.esc, bytes)
+        };
+        for token in tokens {
+            let term = view.term;
+            let Some(b) = view.messages_board.as_mut() else {
+                break;
+            };
+            let Some(d) = b.detail.as_mut() else {
+                break;
+            };
+            match d.on_key(token, term) {
+                super::messages_detail::DetailKey::Close => b.detail = None,
+                super::messages_detail::DetailKey::Copy(v) => {
+                    super::feed_detail::copy_value(view, v)
+                }
+                super::messages_detail::DetailKey::Stay => {}
+            }
         }
         return Ok(StdinFlow::Continue);
     }
@@ -2482,7 +2500,7 @@ async fn act(
 
 /// d on a chat-list or chat row: the session details modal. In the thread
 /// column it opens on the other party.
-fn open_detail(view: &mut View) {
+pub(crate) fn open_detail(view: &mut View) {
     let key = {
         let Some(b) = view.messages_board.as_ref() else {
             return;
@@ -2529,19 +2547,17 @@ fn open_chat_popup(view: &mut View) {
         Some(scope) => format!("channel {scope}"),
         None => "chat".to_string(),
     };
-    let rows = vec![PopupRow::Info { label, value }];
-    let popup = Popup::new(rows, Anchor::Center)
-        .title("conversation")
-        .footer("esc close")
-        .plain_body();
+    let (mut rows, mut values) = (Vec::new(), Vec::new());
+    super::feed_detail::field_entry(&label, Some(value), &mut rows, &mut values);
     if let Some(b) = view.messages_board.as_mut() {
-        b.detail = Some(super::messages_detail::SessionDetail {
-            popup,
-            // A conversation popup carries no session key and never
-            // receives a token answer: the empty key matches nothing.
-            key: String::new(),
-            tokens_pending: false,
-        });
+        // A conversation popup carries no session key and never receives a
+        // token answer: the empty key matches nothing.
+        b.detail = Some(super::messages_detail::SessionDetail::new(
+            "conversation",
+            rows,
+            values,
+            String::new(),
+        ));
     }
 }
 
@@ -2825,11 +2841,20 @@ pub(crate) async fn mouse(
         .as_ref()
         .is_some_and(|b| b.detail.is_some() || b.reply.is_some())
     {
-        // Modals own the pointer; clicking outside dismisses a detail card.
-        if let Some(d) = view.messages_board.as_ref().and_then(|b| b.detail.as_ref()) {
-            if !d.popup.render(view.term).contains(rep.row, rep.col) {
-                if let Some(b) = view.messages_board.as_mut() {
-                    b.detail = None;
+        // Modals own the pointer: hover or a click on a field row selects
+        // it, a click outside dismisses a detail card.
+        let term = view.term;
+        if let Some(b) = view.messages_board.as_mut() {
+            if let Some(d) = b.detail.as_mut() {
+                let shown = d.popup.render(term);
+                match (rep.kind, shown.row_target_at(rep.row, rep.col)) {
+                    (MouseKind::Move | MouseKind::Press(MouseButton::Left), Some(t)) => {
+                        d.popup.select(t)
+                    }
+                    (MouseKind::Press(_), None) if !shown.contains(rep.row, rep.col) => {
+                        b.detail = None
+                    }
+                    _ => {}
                 }
             }
         }
@@ -3064,6 +3089,7 @@ fn wheel(view: &mut View, rep: crate::mouse::MouseReport) {
                 -(WHEEL_ROWS as isize)
             };
             d.popup.scroll_by(delta);
+            d.popup.clamp_sel_to_view(view.term);
         }
         return;
     }
