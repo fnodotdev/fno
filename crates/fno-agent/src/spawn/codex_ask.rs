@@ -540,6 +540,55 @@ fn open_tee(log_path: &Path) -> Result<std::fs::File, CodexAskError> {
 /// - wall-clock watchdog: SIGTERM to pgrp on timeout, SIGKILL after 2s grace
 /// - grace reap after read loop: SIGTERM, then SIGKILL after 5s
 /// - SIGKILL escalation is always a failure (silent-failure-hunter row 4)
+/// The literal token [`sandbox_flag`]/[`sandbox_flag_resume`] emit only for
+/// `yolo`, the one reliable way to tell a sandboxed invocation from a
+/// bypassed one this far from where `yolo` itself was decided.
+const YOLO_TOKEN: &str = "--dangerously-bypass-approvals-and-sandbox";
+
+fn is_yolo(argv: &[String]) -> bool {
+    argv.iter().any(|a| a == YOLO_TOKEN)
+}
+
+/// On Ubuntu 24.04 as it comes, Codex's own Linux sandbox cannot start
+/// (CHANGELOG.md, `0.0.24`, Known limits) - the worker starts but every
+/// command inside it fails, with nothing said about why. The common cause
+/// is Ubuntu's default block on an unprivileged process creating a user
+/// namespace, the precondition most Linux sandboxes (Codex's included)
+/// build on; `unshare --user` is the cheap, direct probe for exactly that.
+/// Checked once per process and cached: quiet when the probe succeeds, and
+/// silent rather than wrong when `unshare` itself cannot be read (that is
+/// inconclusive, not a diagnosis). Never blocks the start - a false
+/// positive here must not break a worker that would have run fine.
+#[cfg(target_os = "linux")]
+fn warn_if_linux_sandbox_unavailable(argv: &[String]) {
+    use std::sync::OnceLock;
+    static CHECKED: OnceLock<()> = OnceLock::new();
+    if is_yolo(argv) || CHECKED.get().is_some() {
+        return;
+    }
+    CHECKED.get_or_init(|| ());
+    use crate::bounded_cmd::OutputBounded;
+    let probe = std::process::Command::new("unshare")
+        .args(["--user", "--pid", "--fork", "true"])
+        .output_bounded(2);
+    let Ok(out) = probe else {
+        return; // unshare unreadable: inconclusive, not a diagnosis.
+    };
+    if out.status.success() {
+        return;
+    }
+    eprintln!(
+        "fno: this machine blocks the unprivileged user namespace Codex's Linux sandbox needs \
+         (Ubuntu 24.04's default) - the worker will start but every command inside it fails; \
+         run with no sandbox instead: `fno agent spawn -H codex --as headless --yolo \"<task>\"` \
+         (that worker trusts your whole account, so use it only for a task you would hand it \
+         unsupervised)"
+    );
+}
+
+#[cfg(not(target_os = "linux"))]
+fn warn_if_linux_sandbox_unavailable(_argv: &[String]) {}
+
 fn run_codex(
     argv: &[String],
     output_path: &Path,
@@ -555,6 +604,7 @@ fn run_codex(
     let started = Instant::now();
     let _temp = crate::codex_profile::TempOf(argv);
     let folder = popen_cwd.unwrap_or_else(|| Path::new("."));
+    warn_if_linux_sandbox_unavailable(argv);
     if let Some(message) = crate::codex_profile::refusal(argv, folder) {
         return Err(CodexAskError::Invocation {
             exit_code: crate::sandbox_probe::EXIT_SANDBOX_UNREACHABLE,
@@ -1885,4 +1935,26 @@ pub fn is_codex_thread_target(registry: &crate::state::Registry, name: &str) -> 
             entry.harness_kind() == Harness::Codex
                 && entry.host_mode_or_default() == crate::state::HOST_MODE_INTERACTIVE
         })
+}
+
+#[cfg(test)]
+mod linux_sandbox_warning_tests {
+    use super::is_yolo;
+
+    #[test]
+    fn yolo_argv_is_detected_by_its_bypass_token() {
+        let argv = vec!["codex".to_string(), super::YOLO_TOKEN.to_string()];
+        assert!(is_yolo(&argv));
+    }
+
+    #[test]
+    fn a_sandboxed_argv_with_no_bypass_token_is_not_yolo() {
+        let argv = vec![
+            "codex".to_string(),
+            "exec".to_string(),
+            "--sandbox".to_string(),
+            "workspace-write".to_string(),
+        ];
+        assert!(!is_yolo(&argv));
+    }
 }
