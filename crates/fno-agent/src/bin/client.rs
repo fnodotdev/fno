@@ -1,4 +1,5 @@
-//! `fno-agent` client entrypoint. Parses a command + flags into a JSON-RPC
+//! `fno-agent` client entrypoint, a library module that `bin/fno-agent.rs` and
+//! an `fno` started under that name both run. Parses a command + flags into a JSON-RPC
 //! request, lazy-starts the daemon, forwards the request, prints the result,
 //! and maps the daemon's error code to a process exit code. Power users can
 //! call it directly.
@@ -134,7 +135,16 @@ const ALL_CLIENT_ACTIONS: &[&str] = &[
     "wait",
 ];
 
-fn main() {
+/// Runs one `fno-agent` command and leaves the process with its code.
+pub fn main() {
+    // Raise this process's own open-file soft limit once, here, before the
+    // daemon or any one-shot command spawns a thread or a child: every
+    // later fork of this process inherits the raised value for free
+    // (crates/fno-agent/src/spawn/subprocess_ask.rs). A no-op off Linux.
+    // `fno`'s own entry point (crates/fno/src/main.rs) carries the same
+    // call: the real daemon runs in process there, through
+    // `fno agent internal runtime daemon`, and never reaches this bin.
+    fno_agent::spawn::subprocess_ask::raise_nofile_cap_for_children();
     // git replace refs show other content than a commit holds. Every git this
     // process starts ignores them.
     std::env::set_var("GIT_NO_REPLACE_OBJECTS", "1");

@@ -1,8 +1,8 @@
 name: release-binaries
 
-# Build standalone platform binaries (the `fno` front door and the
-# `fno-agent` binary) into one tarball per platform. fno-app ships only on
-# its own fno-app-v* line (release-app.yml). Build-only: this
+# Build the standalone `fno` binary, and pack it with the link `fno-agent`
+# that starts it as the agent program, into one tarball per platform. fno-app
+# ships only on its own fno-app-v* line (release-app.yml). Build-only: this
 # workflow publishes nothing. It runs on manual dispatch (an inspection
 # build) or as a reusable workflow called from release.yml, which owns every
 # publish leg behind the `release` environment approval, and from
@@ -128,11 +128,9 @@ jobs:
         # both tools; cargo-zigbuild locates zig through `python -m ziglang`.
         run: python3 -m pip install --quiet cargo-zigbuild
 
-      - name: Build the fno and fno-agent binaries
-        # From fno's workspace. fno links the fno-agent library, and that
-        # library is most of the build: a call per crate compiled it twice,
-        # about 25 minutes each on macOS. So fno-agent ships with the versions
-        # in crates/fno/Cargo.lock.
+      - name: Build the fno binary
+        # It holds the whole fno-agent program, with the versions in
+        # crates/fno/Cargo.lock.
         working-directory: crates/fno
         # The public PostHog key for the opt-in usage report. Only this
         # release build embeds it; every other build never sends.
@@ -152,14 +150,9 @@ jobs:
           # macOS legs share their cache with the paint build.
           if [ "$RUNNER_OS" = Linux ]; then export CARGO_PROFILE_RELEASE_STRIP=none; fi
           if [ "$FAT_LTO" = true ]; then export CARGO_PROFILE_RELEASE_LTO=fat; fi
-          # One binary at a time: fat links side by side shut a 16 GB runner
-          # down. Both calls name both packages, so they resolve the same
-          # features and the second one compiles no library again.
-          for bin in fno fno-agent; do
-            ${{ matrix.target.cargo }} --release --target ${{ matrix.target.rust-target }} -p fno -p fno-agent --bin "$bin"
-          done
+          ${{ matrix.target.cargo }} --release --target ${{ matrix.target.rust-target }} -p fno --bin fno
 
-      - name: Split the symbols and strip the binaries
+      - name: Split the symbols and strip the binary
         # The script comes from THIS workflow's commit, as the version stamp
         # does, so a pinned older ref still ships its symbols.
         shell: bash
@@ -168,8 +161,7 @@ jobs:
           git fetch --depth=1 origin "${{ github.sha }}"
           git show "${{ github.sha }}:scripts/release/split-symbols.sh" > "$RUNNER_TEMP/split-symbols.sh"
           release="crates/fno/target/${{ matrix.target.rust-target }}/release"
-          bash "$RUNNER_TEMP/split-symbols.sh" split "${{ matrix.target.name }}" "$RUNNER_TEMP/symbols" \
-            "$release/fno" "$release/fno-agent"
+          bash "$RUNNER_TEMP/split-symbols.sh" split "${{ matrix.target.name }}" "$RUNNER_TEMP/symbols" "$release/fno"
           # Named entries: a "./" would carry this folder's mode to the user's.
           tar -czf "fno-symbols-${{ matrix.target.name }}.tar.gz" -C "$RUNNER_TEMP/symbols" $(ls "$RUNNER_TEMP/symbols")
 
@@ -220,15 +212,12 @@ jobs:
           git fetch --depth=1 origin "${{ github.sha }}"
           git show "${{ github.sha }}:scripts/release/macos-sign.sh" > "$RUNNER_TEMP/macos-sign.sh"
           sign="bash $RUNNER_TEMP/macos-sign.sh"
-          bins=(
-            "crates/fno/target/$RUST_TARGET/release/fno-agent"
-            "crates/fno/target/$RUST_TARGET/release/fno"
-          )
-          $sign sign "${bins[@]}"
+          bin="crates/fno/target/$RUST_TARGET/release/fno"
+          $sign sign "$bin"
           # A bare Mach-O cannot carry a stapled ticket, so Gatekeeper checks
           # the notarization online.
           if [ "${{ steps.signing.outputs.notarize }}" = "true" ]; then
-            $sign notarize "${bins[@]}"
+            $sign notarize "$bin"
           fi
           $sign cleanup
 
@@ -240,15 +229,18 @@ jobs:
           # crates/fno/compat-bins holds the shims an updater that predates
           # the fold still requires in the tarball.
           compat=( $(ls crates/fno/compat-bins) )
+          release="$PWD/crates/fno/target/${{ matrix.target.rust-target }}/release"
+          # A restored cache can hold a real file of this name.
+          ln -sf fno "$release/fno-agent"
           args=(
             tar -czf "fno-agent-${{ matrix.target.name }}.tar.gz"
-            -C "$PWD/crates/fno/target/${{ matrix.target.rust-target }}/release"
+            -C "$release"
               "fno-agent" "fno"
             -C "$PWD/crates/fno/compat-bins" "${compat[@]}"
           )
           "${args[@]}"
 
-      - name: Symbols smoke (the packaged binaries start and their symbols fit)
+      - name: Symbols smoke (the packaged binary starts by both names and its symbols fit)
         shell: bash
         run: |
           bash "$RUNNER_TEMP/split-symbols.sh" smoke "${{ matrix.target.name }}" \
