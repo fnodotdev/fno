@@ -212,6 +212,7 @@ fn the_journal_readers_answer_one_format_across_both_crates() {
 /// `fno` started through a link named `fno-agent` is `fno-agent`.
 #[test]
 fn a_link_named_fno_agent_makes_fno_the_agent_program() {
+    use fno::process_admission::{OutputBounded, LOCAL_SECS};
     let fno = PathBuf::from(env!("CARGO_BIN_EXE_fno"));
     let dir = tempfile::tempdir_in(fno.parent().unwrap()).unwrap();
     // Linux names the real file as the running program, so the link stands
@@ -229,8 +230,7 @@ fn a_link_named_fno_agent_makes_fno_the_agent_program() {
             .env("HOME", &home)
             .env("FNO_AGENT_HOME", home.join("agents"))
             .env_remove("FNO_AGENT_BIN")
-            .stdin(std::process::Stdio::null())
-            .output()
+            .output_bounded(LOCAL_SECS)
             .unwrap();
         (
             out.status.code(),
