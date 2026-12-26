@@ -2440,7 +2440,8 @@ fn capture(mut git: Command, args: &[&str]) -> Option<String> {
 /// not assumed). Build and package folders stay out, and so does a pile of
 /// files over the limit ([`super::wip_stage`]).
 fn commit_wip_if_dirty(cwd: &Path, reason: &str, session_id: &str) -> Option<WipRescue> {
-    if !cwd.join(".git").exists() {
+    let tree = &Tree::at(cwd);
+    if tree.project().is_none() && !cwd.join(".git").exists() {
         return None; // not a git worktree at all
     }
     // Refuse to touch a tree mid-merge/mid-rebase/mid-cherry-pick: `git add -A`
@@ -2449,7 +2450,6 @@ fn commit_wip_if_dirty(cwd: &Path, reason: &str, session_id: &str) -> Option<Wip
     // garbage content. `git rev-parse --git-path` resolves worktree-relative
     // (a linked worktree's real gitdir lives under `.git/worktrees/<name>/`,
     // not `<cwd>/.git/`), unlike a bare `cwd.join(".git")` check.
-    let tree = &Tree::at(cwd);
     let in_progress = [
         "MERGE_HEAD",
         "CHERRY_PICK_HEAD",
@@ -2458,10 +2458,9 @@ fn commit_wip_if_dirty(cwd: &Path, reason: &str, session_id: &str) -> Option<Wip
     ]
     .iter()
     .any(|marker| {
-        // `--git-path` prints a path relative to the git invocation's cwd
-        // (the worktree), so
-        // it must be re-joined onto `cwd` before checking existence - this
-        // process's own cwd is unrelated.
+        // `--git-path` can print a path relative to the worktree, so it must
+        // be re-joined onto `cwd` before checking existence - this process's
+        // own cwd is unrelated.
         capture(tree.git(), &["rev-parse", "--git-path", marker])
             .is_some_and(|p| cwd.join(p).exists())
     });

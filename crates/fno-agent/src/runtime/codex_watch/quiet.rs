@@ -890,13 +890,13 @@ fn salvage(
     // ended up. Salvaging the recorded cwd in that case commits canonical's
     // own stray files under a `recovery/` ref - never the worker's.
     let tree = crate::reentry::resolve_resume_cwd(claude_home, entry.cwd.as_str(), sid);
-    if crate::canonical_check::is_canonical_checkout(&tree) {
+    let tree = fno_proto::git::Tree::at(tree);
+    if tree.project().is_none() && crate::canonical_check::is_canonical_checkout(tree.dir()) {
         return Err(format!(
             "salvage skipped: {} is the main worktree, not the worker's",
-            tree.display()
+            tree.dir().display()
         ));
     }
-    let tree = fno_proto::git::Tree::at(tree);
     let temp = tempfile::tempdir().map_err(|e| e.to_string())?;
     let index_path = temp.path().join("index");
     let run = |args: &[&str]| -> Result<String, String> {

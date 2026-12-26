@@ -312,7 +312,10 @@ fn nested_names(
     let above = dir.ancestors().filter(|dir| dir.join(".git").exists());
     let mut tops: Vec<PathBuf> = above.map(Path::to_path_buf).collect();
     if named("GIT_DIR").is_some() {
-        tops.push(named("GIT_WORK_TREE").unwrap_or_else(|| dir.clone()));
+        let top = named("GIT_WORK_TREE").unwrap_or_else(|| dir.clone());
+        if !tops.contains(&top) {
+            tops.push(top);
+        }
     }
     let mut names = BTreeSet::new();
     for top in tops {

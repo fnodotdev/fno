@@ -3,11 +3,11 @@
 #
 # crates/fno-proto/src/git.rs holds the settings that every git started by fno
 # reads a repository under: git_in, git_at, Tree for more than one start in a
-# folder, and tool_in for a runner that takes any program. A new Command::new("git") reads it under other settings, so it
-# fails here. Tests may start plain git. So may a build script and pr-affected.rs,
-# which CI compiles alone: neither can depend on the crate. The settings depend on
-# the index, so GIT_INDEX_FILE goes in through Tree::git_on_index and not
-# afterwards.
+# folder, and tool_in for a runner that takes any program. A new
+# Command::new("git") reads it under other settings, so it fails here. Tests may
+# start plain git. So may a build script and pr-affected.rs, which CI compiles
+# alone: neither can depend on the crate. The settings depend on the index, so
+# GIT_INDEX_FILE goes in through Tree::git_on_index and not afterwards.
 #
 # Run:  bash scripts/ci/check-git-constructor.sh [root]
 #       bash scripts/ci/check-git-constructor.sh --self-test
