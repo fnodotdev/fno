@@ -41,11 +41,17 @@ pub fn run(_args: &[String]) -> i32 {
     let payload: Payload = serde_json::from_str(raw.trim()).unwrap_or_default();
     let tool = payload.tool_name.unwrap_or_default();
     let file_path = payload.tool_input.file_path.unwrap_or_default();
-    let cwd = payload.cwd.filter(|c| !c.is_empty()).unwrap_or_else(|| {
-        std::env::current_dir()
-            .map(|p| p.display().to_string())
-            .unwrap_or_default()
-    });
+    // Port of bash's `[[ -n "$CWD" && -d "$CWD" ]] || CWD="$(pwd)"`: an
+    // empty OR non-folder payload cwd falls back to the hook process's own
+    // cwd, not to the bogus string itself.
+    let cwd = payload
+        .cwd
+        .filter(|c| !c.is_empty() && Path::new(c).is_dir())
+        .unwrap_or_else(|| {
+            std::env::current_dir()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default()
+        });
 
     let mut targets: Vec<String> = Vec::new();
     if tool == "Write" && !file_path.is_empty() {

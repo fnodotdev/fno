@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # fno hook: PreToolUse - every native guard in one process
-# PreToolUse: `fno-agent hook gate` runs the write gate, the lead guard, the
+# PreToolUse: `fno agent hook gate` runs the write gate, the lead guard, the
 # rules, the Bash guard chain, the effect, send-message and subagent-worktree
 # guards, the session-state report and the control-mail drain in one
 # process, and prints one merged answer (crates/fno-agent/src/runtime/hook/gate.rs).
@@ -35,7 +35,7 @@ for bin in "${bins[@]}"; do
     fi
 done
 echo "pretool-gate: no fno-agent could answer the hook entry" >&2
-# No binary means `fno-agent hook gate` never ran, so the two write guards it
+# No binary means `fno agent hook gate` never ran, so the two write guards it
 # folds in (worktree-write-protect, plan-location-guard) never ran either -
 # hooks.json no longer registers them on their own for Claude. Run them
 # directly here, bash-only, so a machine with no fno-agent binary at all

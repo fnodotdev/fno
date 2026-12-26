@@ -93,9 +93,9 @@ fn never_worktree_policy_lifts_canonical_main_protection() {
     assert_eq!(canonical_protected(&dir), None);
 }
 
-/// Lead finding (x-7d0d review, point 4): a subdirectory of a canonical repo
-/// has no `.git` entry of its own. The toplevel must be found FIRST, then
-/// `.git` tested there, not at `dir` itself.
+/// A subdirectory of a canonical repo has no `.git` entry of its own. The
+/// toplevel must be found FIRST, then `.git` tested there, not at `dir`
+/// itself.
 #[test]
 fn canonical_main_subdirectory_is_protected() {
     let dir = tmp("canon-main-subdir");
@@ -107,9 +107,8 @@ fn canonical_main_subdirectory_is_protected() {
     );
 }
 
-/// Lead finding (x-7d0d review, point 5): a cwd that does not resolve to a
-/// directory at all (an unresolvable session cwd) must not be protected and
-/// must not panic.
+/// A cwd that does not resolve to a directory at all (an unresolvable
+/// session cwd) must not be protected and must not panic.
 #[test]
 fn a_cwd_that_is_no_folder_is_not_protected() {
     let dir = tmp("canon-no-folder-parent");

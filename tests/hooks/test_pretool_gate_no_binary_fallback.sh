@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # test_pretool_gate_no_binary_fallback.sh - when no fno-agent binary can
 # answer, pretool-gate.sh must still run worktree-write-protect.sh and
-# plan-location-guard.sh directly (lead finding, x-7d0d review point 3):
-# hooks.json no longer registers either guard on its own for Claude, so with
-# no binary at all `fno-agent hook gate` never runs and neither would the
-# guards it folds in, without this fallback.
+# plan-location-guard.sh directly: hooks.json no longer registers either
+# guard on its own for Claude, so with no binary at all `fno agent hook
+# gate` never runs and neither would the guards it folds in, without this
+# fallback.
 #
 # Hermetic: a fake `fno` stands in for the real CLI (same device
 # test_plan_location_guard.sh uses) so the plan guard's plans-dir probe
@@ -80,8 +80,8 @@ else
     fail "no-binary fallback did not block: $OUT"
 fi
 
-# Lead finding: with no fno-agent, the fallback must stay out of the way of
-# a tool that carries no write target. Read, Glob and a plain Bash `ls` all
+# With no fno-agent, the fallback must stay out of the way of a tool that
+# carries no write target. Read, Glob and a plain Bash `ls` all
 # carry a `file_path`/`command` the guards' own unrecognized-payload
 # fallback would otherwise misread as "no object named, judge the whole
 # cwd" - which blocks on canonical main exactly like a real edit.

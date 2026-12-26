@@ -45,7 +45,7 @@ run_guard() {
 }
 
 # Native-gate parity: when FNO_AGENT_BIN is set (CI builds fno-agent first;
-# see cli-ci.yml), every case below ALSO runs through `fno-agent hook gate`,
+# see cli-ci.yml), every case below ALSO runs through `fno agent hook gate`,
 # the in-process fold this guard moved into for Claude. This file's fixtures
 # are pure git state (plus one real .fno/config.toml, no fno/fno-agent PATH
 # stubbing anywhere), so unlike test_plan_location_guard.sh's fake-CLI
