@@ -665,6 +665,21 @@ fn emit_observer_unavailable(view: &de::DoctorReport, err: bool) {
     if !standing {
         return;
     }
+    let detail = pw.and_then(|p| p.detail.as_deref()).unwrap_or_default();
+    if !cfg!(target_os = "macos") {
+        // The PR watcher's only schedule is a macOS launchd agent (no cron
+        // fallback exists for it, unlike `groom`): off macOS there is no
+        // fix to name, so naming one (`fno config set pr_watch.enabled
+        // true`) would send the person to a command that changes a config
+        // key and starts nothing.
+        emit(
+            err,
+            &format!(
+                "fno doctor: observer_unavailable - auto_merge.grant=dispatch is standing, but the PR watcher is {verdict} ({detail}); recorded grants will not execute. The PR watcher's schedule exists on macOS only."
+            ),
+        );
+        return;
+    }
     let fix = pw
         .and_then(|p| p.fix.as_deref())
         .filter(|f| !f.is_empty())
@@ -672,8 +687,7 @@ fn emit_observer_unavailable(view: &de::DoctorReport, err: bool) {
     emit(
         err,
         &format!(
-            "fno doctor: observer_unavailable - auto_merge.grant=dispatch is standing, but the PR watcher is {verdict} ({}); recorded grants will not execute. Run `{fix}`, then verify with `fno do pr watch status`.",
-            pw.and_then(|p| p.detail.as_deref()).unwrap_or_default()
+            "fno doctor: observer_unavailable - auto_merge.grant=dispatch is standing, but the PR watcher is {verdict} ({detail}); recorded grants will not execute. Run `{fix}`, then verify with `fno do pr watch status`."
         ),
     );
 }
