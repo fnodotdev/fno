@@ -1452,6 +1452,8 @@ pub const KNOWN_EVENT_KINDS: &[&str] = &[
     // task through the pr-nudge store.
     "burn_watch_wake",
     "burn_watch_escalated",
+    // A wake the burn arm held because its worker is parked on a person.
+    "burn_watch_skipped",
     "loop_check_watch_expiry_wake",
     "agent_spawn_failed",
     // A codex thread was auto-resumed with no reconstructible state-root grant

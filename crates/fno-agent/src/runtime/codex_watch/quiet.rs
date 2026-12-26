@@ -1086,9 +1086,14 @@ impl<'a> QuietPass<'a> {
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let settle_watches = super::settle_watches(&watches);
         // A wait on a person has no age limit, so the park sweep owns its wake.
+        // An unreadable park record holds no seat: a recovery it blocked
+        // would strand every quiet worker in the fleet.
         let person_parks: std::collections::HashSet<String> =
             crate::park_sweep::current_parks(home, now * 1000)
-                .map_err(|e| e.to_string())?
+                .unwrap_or_else(|error| {
+                    eprintln!("quiet-recovery: parks unread, none held: {error}");
+                    Vec::new()
+                })
                 .into_iter()
                 .map(|park| park.session_id)
                 .collect();
