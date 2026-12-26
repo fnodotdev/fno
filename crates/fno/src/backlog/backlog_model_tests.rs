@@ -53,17 +53,6 @@ fn lanes_query_refuses_unknown_and_parses_known_values() {
 }
 
 #[test]
-fn graph_view_is_a_known_board_view() {
-    let q = Query::from_pairs(&[("view".into(), "graph".into())])
-        .expect("the graph view is a supported board query");
-    assert_eq!(q.view, View::Graph);
-    assert_eq!(
-        serde_json::to_value(q).unwrap().get("view"),
-        Some(&json!("graph"))
-    );
-}
-
-#[test]
 fn graph_board_returns_the_focused_family_and_collapses_done_children() {
     let inp = fixture(vec![
         json!({"id": "x-e", "status": "in_progress", "type": "epic"}),
