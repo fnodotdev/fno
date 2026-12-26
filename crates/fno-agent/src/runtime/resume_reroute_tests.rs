@@ -119,7 +119,10 @@ impl Stage {
             worker,
             "--plugin-dir",
             "/p",
-            "--strict-mcp-config"
+            "--strict-mcp-config",
+            // Older than the turns, which ran on auto.
+            "--permission-mode",
+            "bypassPermissions"
         ]);
         let state = json!({"state": "working", "respawnFlags": flags});
         std::fs::write(job.join("state.json"), state.to_string()).unwrap();
@@ -249,8 +252,8 @@ fn a_failed_launch_brings_the_session_back_on_its_old_route() {
     assert_eq!(
         calls.last().unwrap(),
         &format!(
-            "--bg --resume {SID} --name rr-test --model claude-haiku-5-5 --settings {} \
-             --plugin-dir /p --strict-mcp-config --permission-mode auto",
+            "--bg --resume {SID} --name rr-test --permission-mode auto --model claude-haiku-5-5 \
+             --settings {} --plugin-dir /p --strict-mcp-config",
             worker.display()
         )
     );

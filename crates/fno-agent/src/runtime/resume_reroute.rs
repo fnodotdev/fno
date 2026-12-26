@@ -432,9 +432,9 @@ fn launches(
 }
 
 /// The old launch. The job's own saved flags are the launch it runs on, so
-/// they win whole as long as they still carry the row's route; a job that lost
-/// it goes back on the row's plan. The session, the folder and the account are
-/// the ones of `to`: a re-route never moves them.
+/// they win as long as they still carry the row's route; a job that lost it goes
+/// back on the row's plan. The session, the folder, the account and the
+/// permission mode are the ones of `to`: a re-route never moves them.
 fn way_back(
     row: &RegistryEntry,
     to: &ReentryPlan,
@@ -448,7 +448,7 @@ fn way_back(
             && replays_route_of(row, &to.session_id, saved)
     });
     if let Some(flags) = own {
-        let launch = [
+        let mut launch = [
             "claude",
             "--bg",
             "--resume",
@@ -458,10 +458,9 @@ fn way_back(
         ]
         .map(str::to_string)
         .to_vec();
-        let mut argv = with_saved_flags(launch, flags, true);
-        to.carry_mode(&mut argv);
+        to.carry_mode(&mut launch);
         return Some(ReentryPlan {
-            argv,
+            argv: with_saved_flags(launch, flags, true),
             route_settings_path: row.route_settings_path.clone(),
             ..to.clone()
         });
