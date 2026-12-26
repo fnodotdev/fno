@@ -64,6 +64,54 @@ fn live_handle(
     threads.get(name).filter(|h| !h.is_gone()).cloned()
 }
 
+/// The row with the access its session was started with. Without a record and a
+/// turn nothing confirms full access, so that thread is not loaded.
+async fn settle_access(
+    entry: &RegistryEntry,
+    session_id: &str,
+) -> Result<crate::launch_access::Settled, &'static str> {
+    let (row, session) = (entry.clone(), session_id.to_string());
+    let settled =
+        tokio::task::spawn_blocking(move || crate::launch_access::settle(&row, &session)).await;
+    let is_full = crate::codex_posture::entry_posture_is_full_access;
+    let no_turn_yet = crate::launch_access::Basis::NoTurnYet;
+    match settled.unwrap_or(Err(crate::launch_access::RECORD_UNREAD)) {
+        Ok(settled) if settled.basis == no_turn_yet && is_full(entry) => {
+            Err(crate::codex_inject::ACCESS_UNREAD)
+        }
+        settled => settled,
+    }
+}
+
+fn access_refusal(entry: &RegistryEntry, why: &str) -> String {
+    let name = &entry.name;
+    format!("codex thread '{name}': its access is not known ({why}); resume refused")
+}
+
+/// Record the access of a thread, off the loop. A failure is announced. The
+/// thread then has the access that codex's own file names.
+pub(super) async fn record_access(
+    ctx: &Ctx,
+    name: &str,
+    session_id: &str,
+    access: crate::launch_access::Access,
+    by: &'static str,
+) {
+    let session = session_id.to_string();
+    let recorded = tokio::task::spawn_blocking(move || access.record(&session, by)).await;
+    let error = match recorded {
+        Ok(Ok(())) => return,
+        Ok(Err(error)) => error,
+        Err(error) => error.to_string(),
+    };
+    ctx.emitter
+        .emit(
+            "daemon_recovery_error",
+            &json!({"op": "record_codex_access", "name": name, "error": error}),
+        )
+        .ok();
+}
+
 /// Resume the thread with what its row records. A row that says the thread had
 /// the bounded profile lets no turn start without it.
 async fn resume_recorded(
@@ -101,9 +149,15 @@ pub(super) async fn ensure_codex_thread_handle(
     if let Some(handle) = hosted {
         return Ok(handle);
     }
-    let Some((session_id, cwd)) = codex_thread_resume_identity(entry)? else {
+    let Some((session_id, _)) = codex_thread_resume_identity(entry)? else {
         return Err(format!("agent '{}' is not a Codex thread", entry.name));
     };
+    let settled = settle_access(entry, &session_id)
+        .await
+        .map_err(|why| access_refusal(entry, why))?;
+    settled.report(&ctx.home);
+    let entry = &settled.row;
+    let cwd = PathBuf::from(entry.cwd.trim());
     // A resumed thread with no cwd reads alive yet can never run a turn: the
     // app-server accepts the resume, so without this guard the daemon makes
     // its own liveness evidence for a dead row.
@@ -171,8 +225,13 @@ pub(super) async fn ensure_codex_thread_handle(
     let resumed_name = entry.name.clone();
     let turn_policy_source = driver.turn_policy_source().to_string();
     let mut resolved_sandbox = Some(resolved_sandbox);
+    let access = crate::launch_access::Access::of(entry);
+    if settled.basis == crate::launch_access::Basis::CodexFile {
+        record_access(ctx, &entry.name, &session_id, access.clone(), "load").await;
+    }
     let _ = update_registry_offloaded(ctx.home.registry_json(), move |registry| {
         if let Some(row) = registry.find_mut(&resumed_name) {
+            access.put_on(row);
             // First resolution wins: the column is the promoting-time
             // baseline the check-in's drift judge reads, so a later resume
             // never moves it (a narrowed resolution would mask the drift it
@@ -242,6 +301,10 @@ pub(super) async fn reopen_codex_thread(
     by_person: bool,
 ) -> Result<CodexThreadHandle, String> {
     let session_id = entry.harness_session_id.as_deref().unwrap_or_default();
+    let settled = settle_access(entry, session_id)
+        .await
+        .map_err(|why| access_refusal(entry, why))?;
+    let entry = &settled.row;
     let bounded = !crate::codex_posture::entry_posture_is_full_access(entry)
         && (entry.turn_policy_source.as_deref() == Some(crate::codex_profile::IN_ROW)
             || crate::codex_inject::had_profile(session_id).await);

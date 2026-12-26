@@ -1100,7 +1100,9 @@ impl CodexThread {
                 "harness_session_id is required for codex resume".into(),
             ));
         }
-        let cwd = cwd.into();
+        let cwd = crate::codex_inject::settled_cwd(thread_id, cwd.into())
+            .await
+            .map_err(|reason| ThreadDriverError::Protocol(reason.into()))?;
         let mut driver = Self::launch(cwd.clone()).await?;
         let definition = crate::codex_inject::saved_thread_config(thread_id, &cwd)
             .await

@@ -4262,6 +4262,23 @@ event_types:
           type: [integer, "null"]
           description: "The verified spare pid, else the row's recorded pid; a reconciled corpse carries none"
 
+  - name: codex_access_settled
+    description: "A codex thread was loaded, or got a mail, and its access came from codex's own file, or its registry row showed another access than the record of its start. `differs` names the fields of the row, never their content."
+    sources: [agents]
+    data:
+      required: [name, from]
+      properties:
+        name:
+          type: string
+        session_id:
+          type: [string, "null"]
+        from:
+          type: string
+        sandbox:
+          type: [string, "null"]
+        differs:
+          type: array
+
   - name: codex_thread_resumed_without_state_grant
     description: "A codex thread was auto-resumed with no reconstructible state-root grant. The roots reach a spawn as an RPC param from the Python seam, and daemon-side recovery has no such param, so this worker may be unable to claim or mail. Emitted so the loss is readable instead of silent; bounded threads only, since a full-access thread needs no grant."
     sources: [daemon]

@@ -169,6 +169,29 @@ fn git(dir: &Path, args: &[&str]) {
     assert!(ran.is_ok_and(|status| status.success()), "git {args:?}");
 }
 
+/// A repo can hold fno's own state. The parts that no grant reaches are closed
+/// there too, and the rest of the repo is not.
+#[test]
+fn a_workspace_that_holds_the_state_root_leaves_its_protected_parts_closed() {
+    let _env = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().canonicalize().unwrap();
+    git(&repo, &["init", "-q"]);
+    let state = repo.join("state");
+    std::fs::create_dir_all(state.join("trust")).unwrap();
+    let _state = crate::claims::EnvVarGuard::set("FNO_STATE_DIR", state.to_str().unwrap());
+    let mut profile = definition(&repo, &[], OPEN).unwrap().table;
+    let files = profile.pointer_mut("/filesystem").unwrap();
+    let files = files.as_object_mut().unwrap();
+    files.insert(repo.to_string_lossy().into_owned(), json!("write"));
+    let says = |path: &str| access(&profile, repo.join(path).to_str().unwrap());
+    assert_eq!(says("state/trust/trust.db"), "read");
+    assert_eq!(says("state/config.toml"), "read");
+    assert_eq!(says("src/a.rs"), "write");
+}
+
 /// The final profile, with the worker's real grants, against the resolver that
 /// places worktrees: for each policy and harness, another worktree there is
 /// read-only and the worker's own is not.

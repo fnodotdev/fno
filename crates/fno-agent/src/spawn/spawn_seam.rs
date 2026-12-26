@@ -896,6 +896,13 @@ pub(crate) fn worker_state_roots(cwd: &Path) -> Vec<PathBuf> {
     WorkerState::at(cwd).states
 }
 
+/// The state that no grant reaches, as far as it is inside `top`.
+pub(crate) fn protected_in(cwd: &Path, top: &Path) -> Vec<PathBuf> {
+    let mut paths = WorkerState::at(cwd).protected();
+    paths.retain(|path| path.starts_with(top));
+    paths
+}
+
 /// [`narrow_state_roots`] for the state roots of a worker in `cwd`.
 pub(crate) fn narrow_roots_at(cwd: &Path, roots: &[String]) -> Vec<String> {
     WorkerState::at(cwd).narrow(roots.to_vec())

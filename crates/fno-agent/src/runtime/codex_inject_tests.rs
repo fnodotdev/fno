@@ -687,7 +687,9 @@ async fn a_mail_turn_has_the_access_that_codex_wrote_down() {
     std::fs::create_dir_all(&sessions).unwrap();
     let file = sessions.join("rollout-2026-11-06T03-19-27-thread-t.jsonl");
     let context = |policy: &str| {
-        json!({"type": "turn_context", "payload": {"sandbox_policy": {"type": policy}}}).to_string()
+        json!({"type": "turn_context", "payload": {
+            "cwd": "/repo", "sandbox_policy": {"type": policy}}})
+        .to_string()
     };
     let types = || -> Vec<serde_json::Value> {
         let frames = daemon.received();
@@ -725,56 +727,67 @@ async fn a_mail_turn_has_the_access_that_codex_wrote_down() {
     }
 }
 
-/// A bounded row's recorded grant rides the mail turn with a bare sender
-/// env: the roots come off the row, not off the process steering it.
+/// The record of the start decides, whatever the row or the last turn says.
 #[tokio::test]
-async fn mail_turn_keeps_recorded_state_root() {
+async fn a_recorded_access_decides_before_the_row_and_the_last_turn() {
     let _env = crate::claims::test_env_lock()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let _guard = crate::path_test_guard();
     let home = tempfile::tempdir().unwrap();
-    let state_root = tempfile::tempdir().unwrap();
-    let grant = state_root.path().to_string_lossy().into_owned();
-    crate::state::update_registry(
-        &crate::paths::AgentsHome::at(home.path()).registry_json(),
-        {
-            let grant = grant.clone();
-            move |registry| {
-                let mut entry = crate::state::RegistryEntry::default();
-                entry.name = "t-mail-root".to_string();
-                entry.cwd = "/repo".to_string();
-                entry.harness = Some("codex".to_string());
-                entry.harness_session_id = Some("thread-mail-root".to_string());
-                entry.sandbox_posture = Some("workspace-write".to_string());
-                entry.granted_writable_roots = vec![grant];
-                registry.entries.push(entry);
-            }
-        },
-    )
-    .unwrap();
-    let _agents_home =
-        crate::claims::EnvVarGuard::set("FNO_AGENT_HOME", home.path().to_str().unwrap());
+    let agents = home.path().join("agents");
+    let _state = crate::claims::EnvVarGuard::set("FNO_STATE_DIR", home.path().to_str().unwrap());
+    let _agents = crate::claims::EnvVarGuard::set("FNO_AGENT_HOME", agents.to_str().unwrap());
+    let row = |mode: &str, root: &str| crate::state::RegistryEntry {
+        name: "t-rec".to_string(),
+        cwd: "/repo".to_string(),
+        harness: Some("codex".to_string()),
+        harness_session_id: Some("thread-rec".to_string()),
+        sandbox_posture: Some(mode.to_string()),
+        granted_writable_roots: vec![root.to_string()],
+        ..Default::default()
+    };
     let daemon = crate::codex_fake_daemon::FakeDaemon::start(
-        crate::codex_fake_daemon::Behavior::quick().with_thread_sandbox(json!({
-            "type": "workspaceWrite", "writableRoots": ["/tmp/fno-t13-own"]
-        })),
+        crate::codex_fake_daemon::Behavior::quick()
+            .with_thread_sandbox(json!({"type": "workspaceWrite", "writableRoots": []})),
     );
-    let result = deliver_via_codex_daemon("thread-mail-root", "hello ROOT").await;
-    assert!(result.is_ok(), "delivery must succeed: {result:?}");
-    let turn = daemon.first_params("turn/start").expect("turn ran");
-    let roots: Vec<String> = turn
-        .get("sandboxPolicy")
-        .and_then(|policy| policy.get("writableRoots"))
-        .and_then(|v| v.as_array())
-        .expect("writableRoots rode the turn")
-        .iter()
-        .map(|v| v.as_str().unwrap().to_string())
-        .collect();
-    assert!(
-        roots.contains(&grant),
-        "the row's recorded grant rides: {roots:?}"
-    );
+    let socket = daemon.socket_path();
+    let sessions = socket
+        .ancestors()
+        .nth(2)
+        .expect("the fake's home")
+        .join("sessions/2026/12/26");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let (full, bounded) = ("danger-full-access", "workspace-write");
+    for (started, now, want) in [
+        (full, bounded, "dangerFullAccess"),
+        (bounded, full, "workspaceWrite"),
+    ] {
+        let registry = crate::paths::AgentsHome::at(&agents).registry_json();
+        crate::state::update_registry(&registry, |registry| {
+            registry.entries = vec![row(now, "/tmp/fno-row")];
+        })
+        .unwrap();
+        let turn = json!({"type": "turn_context", "payload": {
+            "cwd": "/repo", "sandbox_policy": {"type": now}}});
+        let file = sessions.join("rollout-2026-12-26T01-00-00-thread-rec.jsonl");
+        std::fs::write(file, format!("{turn}\n")).unwrap();
+        // The newest record of a session counts.
+        crate::launch_access::Access::of(&row(started, "/tmp/fno-record"))
+            .record("thread-rec", "start")
+            .unwrap();
+
+        let sent = deliver_via_codex_daemon("thread-rec", "hello").await;
+        assert!(sent.is_ok(), "{sent:?}");
+        let frames = daemon.received();
+        let policies = frames
+            .iter()
+            .filter_map(|frame| frame.pointer("/params/sandboxPolicy"));
+        let policy = policies.last().expect("a policy").to_string();
+        assert!(policy.contains(want), "{policy}");
+        assert!(!policy.contains("/tmp/fno-row"), "{policy}");
+        assert_eq!(policy.contains("/tmp/fno-record"), started == bounded);
+    }
 }
 
 /// The superseded twin case: the row says nothing about full access, but
@@ -829,8 +842,8 @@ async fn mail_turn_keeps_last_full_access() {
 }
 
 /// A sender process whose `FNO_WORKER_ADD_DIRS` names another project's
-/// dirs passes none of them to the thread: the row's recorded grant is
-/// the whole story on a registered thread.
+/// dirs passes none of them to the thread: the recorded grant is the whole
+/// story on a registered thread.
 #[tokio::test]
 async fn mail_turn_ignores_sender_grant() {
     let _env = crate::claims::test_env_lock()
@@ -840,6 +853,7 @@ async fn mail_turn_ignores_sender_grant() {
     let home = tempfile::tempdir().unwrap();
     let state_root = tempfile::tempdir().unwrap();
     let grant = state_root.path().to_string_lossy().into_owned();
+    let _state = crate::claims::EnvVarGuard::set("FNO_STATE_DIR", home.path().to_str().unwrap());
     crate::state::update_registry(
         &crate::paths::AgentsHome::at(home.path()).registry_json(),
         {
@@ -852,6 +866,9 @@ async fn mail_turn_ignores_sender_grant() {
                 entry.harness_session_id = Some("thread-mail-foreign".to_string());
                 entry.sandbox_posture = Some("workspace-write".to_string());
                 entry.granted_writable_roots = vec![grant];
+                crate::launch_access::Access::of(&entry)
+                    .record("thread-mail-foreign", "start")
+                    .unwrap();
                 registry.entries.push(entry);
             }
         },
@@ -881,7 +898,7 @@ async fn mail_turn_ignores_sender_grant() {
         .collect();
     assert!(
         roots.contains(&grant),
-        "the row's recorded grant rides: {roots:?}"
+        "the recorded grant rides: {roots:?}"
     );
     assert!(
         !roots.contains(&"/tmp/fno-foreign-a".to_string())

@@ -284,11 +284,18 @@ async fn recovery_refuses_a_codex_thread_row_whose_cwd_is_gone() {
     with_fake_codex_daemon(behavior, async {
         let home = tmp_home("codex-recover-live-cwd");
         let ctx = test_ctx(home.clone(), PathBuf::from("/nonexistent"));
+        let _state =
+            crate::claims::EnvVarGuard::set("FNO_STATE_DIR", home.root().to_str().unwrap());
         let worktree = home.root().join("worktree");
         std::fs::create_dir_all(&worktree).unwrap();
         state::update_registry(&home.registry_json(), |registry| {
             let mut entry = thread_entry("t-here", AgentStatus::Live, None);
             entry.cwd = worktree.to_string_lossy().into_owned();
+            // The thread opens in the folder it was started in.
+            crate::launch_access::Access::of(&entry)
+                .record(live_id, "start")
+                .unwrap();
+            entry.cwd = home.root().to_string_lossy().into_owned();
             entry.project_root = entry.cwd.clone();
             entry.harness_session_id = Some(live_id.to_string());
             entry.codex_session_id = Some(live_id.to_string());
@@ -322,6 +329,10 @@ async fn recovery_refuses_a_codex_thread_row_whose_cwd_is_gone() {
             .collect();
         assert_eq!(resumes.len(), 1, "the existing-cwd row resumed once");
         assert_eq!(resumes[0]["params"]["threadId"], live_id);
+        let opened_in = resumes
+            .first()
+            .and_then(|frame| frame.pointer("/params/cwd"));
+        assert_eq!(opened_in, Some(&json!(worktree)));
 
         // A connection that dropped reattaches only when an approval waits.
         ctx.codex_threads.lock().await.insert(

@@ -591,7 +591,11 @@ fn git_dirs(cwd: &Path) -> Option<GitDirs> {
         .filter(|dir| *dir != top && (dir.starts_with(&top) || !is_in_a_home(dir)))
         .collect();
     Some(GitDirs {
-        config: codex_config(cwd, &top),
+        config: codex_config(cwd, &top)
+            .into_iter()
+            // A workspace can hold fno's state, and no worker writes these.
+            .chain(crate::spawn_seam::protected_in(cwd, &top))
+            .collect(),
         top: is_in_a_home(&top).then_some(top),
         shared,
         own,
