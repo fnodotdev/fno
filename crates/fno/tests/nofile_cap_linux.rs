@@ -1,13 +1,12 @@
 //! Proves fno's own real daemon lane raises its open-file soft limit, not a
 //! stand-in for it.
 //!
-//! Lead review on PR 1853: a raise call at each ask-dispatch call site never
-//! reached the daemon, because the daemon runs inside the `fno` binary's own
-//! process (`fno agent internal runtime daemon`, dispatched in process by
-//! `run_runtime_lane` in src/main.rs) and never passes through fno-agent's
-//! own bin entry. This test starts that real daemon lane and reads its own
-//! process's limit: RLIMIT_NOFILE is process-wide, so every thread its
-//! tokio runtime spawns shares the one value read here.
+//! The daemon runs inside the `fno` binary's own process (`fno agent
+//! internal runtime daemon`, dispatched in process by `run_runtime_lane` in
+//! src/main.rs) and never passes through fno-agent's own bin entry. This
+//! test starts that real daemon lane and reads its own process's limit:
+//! RLIMIT_NOFILE is process-wide, so every thread its tokio runtime spawns
+//! shares the one value read here.
 
 #![cfg(target_os = "linux")]
 // Test harness: this child is the binary under test; a hung one is the test runner's timeout to catch.
@@ -67,30 +66,32 @@ fn the_real_daemon_starts_with_the_raised_nofile_limit() {
         .expect("the real daemon lane starts");
     let _guard = DaemonGuard(child.id());
 
-    let soft =
-        read_soft_limit_with_retry(child.id(), Duration::from_secs(10)).unwrap_or_else(|| {
-            panic!(
-                "/proc/{}/limits for the real daemon never appears",
-                child.id()
-            )
-        });
+    let soft = poll_for_soft_limit(child.id(), expected, Duration::from_secs(10));
 
     assert_eq!(
-        soft, expected,
+        soft,
+        Some(expected),
         "the real daemon's own process must carry the raised soft limit"
     );
     // `_guard` kills the daemon on drop. No `wait()` here: reaping it would
     // free its pid for reuse before the guard's own kill fires on it.
 }
 
-fn read_soft_limit_with_retry(pid: u32, bound: Duration) -> Option<u64> {
+/// Polls `/proc/<pid>/limits` until it reads `expected` or `bound` elapses.
+/// The file is readable from the moment the process forks, before its own
+/// `main` has run far enough to raise the limit: a read that stops at the
+/// first readable value, rather than the expected one, can catch that
+/// pre-raise window and report a false negative.
+fn poll_for_soft_limit(pid: u32, expected: u64, bound: Duration) -> Option<u64> {
     let deadline = Instant::now() + bound;
+    let mut last = None;
     loop {
-        if let Some(v) = read_soft_limit(pid) {
-            return Some(v);
+        last = read_soft_limit(pid).or(last);
+        if last == Some(expected) {
+            return last;
         }
         if Instant::now() >= deadline {
-            return None;
+            return last;
         }
         std::thread::sleep(Duration::from_millis(20));
     }
