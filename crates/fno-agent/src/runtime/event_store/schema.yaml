@@ -4263,7 +4263,7 @@ event_types:
           description: "The verified spare pid, else the row's recorded pid; a reconciled corpse carries none"
 
   - name: claude_access_settled
-    description: "A claude session started again, and its permission mode came from its transcript for the first time, or its sources differ, or the mode stops at prompts. `from` is record, transcript or job. `last_mode` is the last mode in the transcript."
+    description: "A claude session started again, and its permission mode is new on record, or its sources differ, or the mode stops at prompts. `from` is record, transcript or job. `last_mode` is the last mode in the transcript."
     sources: [agents]
     data:
       required: [name, from, mode]

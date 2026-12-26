@@ -646,6 +646,53 @@ fn revive_plan(state: Option<&str>) -> ReentryPlan {
     revive_with(ClaudeAgentsSnapshot::known(rows)).unwrap()
 }
 
+/// The ids of a row become parts of file paths and of the command in a refusal.
+/// A row whose ids point elsewhere starts nothing and none of it is printed. A
+/// saved job that names another session says nothing about this one.
+#[test]
+fn a_row_starts_only_with_the_files_of_its_own_session() {
+    let session = "9a1b2c3d-eeee-ffff-0000-111122223333";
+    let bypass = "bypassPermissions";
+    let flags = ["--permission-mode", bypass];
+    for (id, short, want) in [
+        ("../../../forged", "9a1b2c3d", "not a UUID"),
+        (session, "../../forged", "not 8 hex digits"),
+        (session, "aaaa0000", "does not start"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let _state = own_state(dir.path());
+        stage_modes(dir.path(), id, &["auto", bypass]);
+        stage_job_flags(dir.path(), short, &flags);
+        let job = ClaudeHome::at(dir.path())
+            .jobs_dir_for(short)
+            .join("state.json");
+        let of_another = serde_json::json!({
+            "sessionId": "aaaa0000-eeee-ffff-0000-111122223333",
+            "respawnFlags": flags,
+        });
+        std::fs::write(job, of_another.to_string()).unwrap();
+        let home = ClaudeHome::at(dir.path())
+            .with_listing(ClaudeAgentsSnapshot::known(vec![]))
+            .with_live_sessions(vec![]);
+        let mut entry = row("pointed");
+        entry.harness_session_id = Some(id.into());
+        entry.short_id = short.into();
+        entry.launch_account = Some("default".into());
+        let why = resolve_reentry_with(
+            &reg(vec![entry]),
+            "pointed",
+            ReentryTransition::Resume,
+            None,
+            &binding_ok,
+            &home,
+            None,
+        )
+        .unwrap_err();
+        assert!(why.contains(want), "{why}");
+        assert!(!why.contains("forged"), "{why}");
+    }
+}
+
 /// The mode is the last one in the transcript, never the row's. The widest one
 /// also needs the start behind it. Without a mode nothing starts.
 #[test]

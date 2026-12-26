@@ -190,6 +190,9 @@ fn prepare(
         )));
     }
     let mut row = registry_row(home, &session_id)?;
+    if let Some(why) = crate::reentry::unusable_ids(&row) {
+        return Err(Refusal::Line(why));
+    }
     let was = RouteFields::of(&row);
     // A row that recorded no launch account is attributed from the config
     // root holding its transcript, so the route composes under the account

@@ -221,7 +221,7 @@ pub(crate) fn resolve_resume_cwd(
     recorded: &str,
     uuid: &str,
 ) -> std::path::PathBuf {
-    if uuid.is_empty() {
+    if !is_session_id(uuid) {
         return std::path::PathBuf::from(recorded);
     }
     if let Some(folder) = crate::claude_access::folder(&claude_home.project_dirs(), uuid) {
@@ -320,6 +320,32 @@ pub(crate) fn resolve_resume_cwd(
     recorded_pb
 }
 
+fn is_session_id(id: &str) -> bool {
+    crate::resume_wake::is_uuid_shaped(&id.to_ascii_lowercase())
+}
+
+/// Why a row's ids are not used, when they do not have claude's shape. They
+/// become parts of file paths and of commands a person runs, so this is asked
+/// before anything reads or prints them.
+pub(crate) fn unusable_ids(row: &RegistryEntry) -> Option<String> {
+    let mut sessions = [&row.harness_session_id, &row.related_session_id]
+        .into_iter()
+        .flatten()
+        .filter(|id| !id.is_empty());
+    let short = &row.short_id;
+    let what = if !sessions.all(|id| is_session_id(id)) {
+        "a session id that is not a UUID"
+    } else if !short.is_empty() && derived_short_id(short) != short.to_ascii_lowercase() {
+        "a job id that is not 8 hex digits"
+    } else {
+        return None;
+    };
+    Some(format!(
+        "row {:?} holds {what}, so nothing starts",
+        row.name
+    ))
+}
+
 fn derived_short_id(session_id: &str) -> String {
     // The claude jobId is the leading 8 hex of the session UUID by
     // construction; re-derive it only when the id actually has that shape.
@@ -403,6 +429,9 @@ fn resolve_reentry_inner(
         ));
     }
 
+    if let Some(why) = unusable_ids(entry) {
+        return Err(why);
+    }
     // Session identity: primary first, one optional related. An explicit
     // selection must name one of them. A LAUNCHING transition on a two-id row
     // refuses until the caller selects - recovery chooses a valid id, never a
@@ -663,9 +692,9 @@ fn resolve_reentry_inner(
                 ));
             }
             let listed = matches!(listing, JobListing::Listed(_));
-            let saved_flags = crate::relaunch_flags::saved_flags(
-                &claude_home.jobs_dir_for(&short_id).join("state.json"),
-            );
+            let job_state = claude_home.jobs_dir_for(&short_id).join("state.json");
+            let saved_flags = crate::relaunch_flags::saved_flags(&job_state)
+                .filter(|_| !crate::relaunch_flags::is_job_of_another(&job_state, &session_id));
             let projects = match &projects_base {
                 Some(base) => vec![base.clone()],
                 None => claude_home.project_dirs(),
@@ -683,10 +712,8 @@ fn resolve_reentry_inner(
             // recorded route itself.
             let job_keeps_route = match &plan_route {
                 None => true,
-                Some(route) => {
-                    saved_job_settings(&claude_home.jobs_dir_for(&short_id).join("state.json"))
-                        .is_some_and(|saved| crate::relaunch_flags::same_route_file(&saved, route))
-                }
+                Some(route) => saved_job_settings(&job_state)
+                    .is_some_and(|saved| crate::relaunch_flags::same_route_file(&saved, route)),
             };
             // `claude --bg --resume` on a session a live process still holds
             // starts a COPY under a new session id, and the copy then shows

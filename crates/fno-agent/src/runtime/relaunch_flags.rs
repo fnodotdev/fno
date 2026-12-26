@@ -38,6 +38,25 @@ const ROUTE_FLAGS: &[&str] = &[
 struct SavedJob {
     #[serde(default, rename = "respawnFlags")]
     respawn_flags: Vec<Value>,
+    #[serde(rename = "sessionId")]
+    session_id: Option<String>,
+    #[serde(rename = "resumeSessionId")]
+    resume_session_id: Option<String>,
+}
+
+/// Whether the saved job at `state` names other sessions and not `session`.
+pub(crate) fn is_job_of_another(state: &Path, session: &str) -> bool {
+    let job = std::fs::read(state)
+        .ok()
+        .and_then(|raw| serde_json::from_slice::<SavedJob>(&raw).ok());
+    let Some(job) = job else {
+        return false;
+    };
+    let mut named = [job.session_id, job.resume_session_id]
+        .into_iter()
+        .flatten()
+        .peekable();
+    named.peek().is_some() && !named.any(|id| id.eq_ignore_ascii_case(session))
 }
 
 /// The flags `jobs/<short>/state.json` replays on a respawn. `None` on any

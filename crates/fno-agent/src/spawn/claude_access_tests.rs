@@ -59,7 +59,9 @@ fn ran_on(mode: &str) -> serde_json::Value {
 
 /// The first start records its mode. Later the record stands for the start: it
 /// carries a session whose transcript names no mode, and it does not carry a
-/// raise that no start names. A record that cannot be read starts nothing.
+/// raise that no start names. A start by hand leaves a saved launch that names
+/// the raise, and the next start of that launch records it. A record that cannot
+/// be read starts nothing.
 #[test]
 fn a_record_stands_for_the_start_of_a_session() {
     let stage = Stage::new();
@@ -79,6 +81,18 @@ fn a_record_stands_for_the_start_of_a_session() {
     let raised = stage.start(None, None).settle().unwrap_err().to_string();
     assert!(raised.contains(UNKNOWN), "{raised}");
 
+    let by_hand = ["--permission-mode".to_string(), BYPASS.to_string()];
+    let job = stage.start(Some(&by_hand), None);
+    let settled = job.settle().unwrap();
+    assert_eq!((settled.mode(), settled.basis), (BYPASS, Basis::Job));
+    job.replayed().unwrap().keep(SESSION);
+    assert!(!job.replayed().unwrap().fresh, "it is on record once");
+    let without_job = stage.start(None, None).settle().unwrap();
+    assert_eq!(
+        (without_job.mode(), without_job.basis),
+        (BYPASS, Basis::Record)
+    );
+
     stage.write("state/trust/trust.db", "not a store");
     let unread = stage.start(None, None).settle().unwrap_err().to_string();
     assert!(
@@ -88,7 +102,8 @@ fn a_record_stands_for_the_start_of_a_session() {
 }
 
 /// A start goes on with the settings file of the saved launch while that file
-/// carries the route. A file that only the row names has to be fno's own.
+/// carries the route, and with settings given as JSON. A file that only the row
+/// names has to be fno's own. Without a file that is gone nothing starts.
 #[test]
 fn a_start_takes_its_settings_file_from_the_saved_launch() {
     let stage = Stage::new();
@@ -117,8 +132,19 @@ fn a_start_takes_its_settings_file_from_the_saved_launch() {
         settings(Some(&elsewhere), Some(&elsewhere)),
         some(&elsewhere)
     );
-    let refused = settings(None, Some(&elsewhere)).unwrap_err().to_string();
-    assert!(refused.contains(&elsewhere), "{refused}");
+    let inline = r#"{"permissions":{"deny":["WebFetch"]}}"#;
+    assert_eq!(settings(Some(inline), None), some(inline));
+    assert_eq!(settings(Some(&env("w", "zai")), None), Ok(None));
+    let gone = stage.root.path().join("gone.json");
+    let gone = gone.to_string_lossy();
+    assert_eq!(settings(Some(&gone), Some(&route)), some(&route));
+    for (job, route, named) in [
+        (None, Some(elsewhere.as_str()), elsewhere.as_str()),
+        (Some(&*gone), None, &*gone),
+    ] {
+        let refused = settings(job, route).unwrap_err().to_string();
+        assert!(refused.contains(named), "{refused}");
+    }
 }
 
 /// A session that moved has a transcript in each folder. The newest one names

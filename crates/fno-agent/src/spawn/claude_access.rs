@@ -44,6 +44,8 @@ pub(crate) enum Refused {
         mark = UNKNOWN
     )]
     Settings(String),
+    #[error("{mark}: the settings file {0} of its launch is gone", mark = UNKNOWN)]
+    Gone(String),
     /// A lock can be short, so nobody is asked.
     #[error("the record of its access is unread ({0})")]
     Record(String),
@@ -60,7 +62,7 @@ struct Access {
 enum Basis {
     Record,
     Transcript,
-    /// `claude respawn` replays the saved launch itself.
+    /// The saved launch, which `claude respawn` replays itself.
     Job,
 }
 
@@ -69,6 +71,8 @@ enum Basis {
 pub(crate) struct Settled {
     access: Access,
     basis: Basis,
+    /// Whether the record is still to be written, or older than the saved launch.
+    fresh: bool,
     /// The last mode in the transcript.
     last: Option<String>,
     /// The mode of the saved launch, when it names one.
@@ -102,16 +106,21 @@ impl Start<'_> {
         let record = recorded(self.session)?;
         let modes = Modes::read(self.projects, self.session);
         let job = self.job.and_then(launch_mode);
-        let started = record
-            .as_ref()
-            .map(|access| access.permission_mode.as_str())
-            .or(job.as_deref())
-            .or(modes.first.as_deref());
+        // A person who starts a session by hand leaves a saved launch that is
+        // newer than the record, so either one stands for the start.
+        let started = [
+            record
+                .as_ref()
+                .map(|access| access.permission_mode.as_str()),
+            job.as_deref(),
+        ];
+        let widest = match started {
+            [None, None] => modes.first.as_deref() == Some(BYPASS),
+            _ => started.contains(&Some(BYPASS)),
+        };
         let permission_mode = match (&modes.last, &record) {
             // A transcript can take access away. Alone it never adds the widest.
-            (Some(last), _) if last == BYPASS && started != Some(BYPASS) => {
-                return Err(Refused::Raised)
-            }
+            (Some(last), _) if last == BYPASS && !widest => return Err(Refused::Raised),
             (Some(last), _) => last.clone(),
             (None, Some(access)) => access.permission_mode.clone(),
             (None, None) => return Err(Refused::NoMode),
@@ -119,15 +128,20 @@ impl Start<'_> {
         let recorded_file = record
             .as_ref()
             .and_then(|access| access.settings.as_deref());
+        let access = Access {
+            permission_mode,
+            settings: self.settings_file(recorded_file)?,
+        };
+        let named = job.as_deref() == Some(access.permission_mode.as_str());
+        let basis = match &record {
+            None => Basis::Transcript,
+            Some(old) if named && *old != access => Basis::Job,
+            Some(_) => Basis::Record,
+        };
         Ok(Settled {
-            access: Access {
-                permission_mode,
-                settings: self.settings_file(recorded_file)?,
-            },
-            basis: match record {
-                Some(_) => Basis::Record,
-                None => Basis::Transcript,
-            },
+            access,
+            basis,
+            fresh: basis != Basis::Record,
             last: modes.last,
             job,
         })
@@ -138,11 +152,14 @@ impl Start<'_> {
     pub(crate) fn replayed(&self) -> Option<Settled> {
         let last = Modes::read(self.projects, self.session).last;
         let job = self.job.and_then(launch_mode);
+        let access = Access {
+            permission_mode: job.clone().or_else(|| last.clone())?,
+            settings: self.saved_settings().map(str::to_string),
+        };
+        let recorded = recorded(self.session);
         Some(Settled {
-            access: Access {
-                permission_mode: job.clone().or_else(|| last.clone())?,
-                settings: None,
-            },
+            fresh: job.is_some() && recorded.is_ok_and(|old| old.as_ref() != Some(&access)),
+            access,
             basis: Basis::Job,
             last,
             job,
@@ -165,19 +182,25 @@ impl Start<'_> {
             "cd {} && {account}claude --bg --name {} --resume {}{route} --permission-mode MODE",
             quote(cwd),
             quote(name),
-            self.session
+            quote(self.session)
         )
     }
 
-    /// The file of the saved launch, or the recorded one, while it still carries
-    /// the route. Else the route's own file, when fno wrote it.
+    fn saved_settings(&self) -> Option<&str> {
+        self.job.and_then(|flags| flag_value(flags, "--settings"))
+    }
+
+    /// The settings of the saved launch, or the recorded ones, while they still
+    /// carry the route. Else the route's own file, when fno wrote it. A file that
+    /// is gone could hold a limit, so nothing starts without it.
     fn settings_file(&self, recorded: Option<&str>) -> Result<Option<String>, Refused> {
-        let saved = self.job.and_then(|flags| flag_value(flags, "--settings"));
-        let fits = |file: &&str| {
-            Path::new(file).is_file()
+        let saved = self.saved_settings();
+        let there = |value: &str| is_inline(value) || Path::new(value).is_file();
+        let fits = |value: &&str| {
+            there(value)
                 && match self.route {
-                    Some(route) => same_route_file(file, route),
-                    None => !names_a_route(file),
+                    Some(route) => same_route_file(value, route),
+                    None => !names_a_route(value),
                 }
         };
         if let Some(file) = saved
@@ -190,12 +213,21 @@ impl Start<'_> {
             Some(route) if !crate::claude_adopt::is_own_route_file(Path::new(route)) => {
                 Err(Refused::Settings(route.to_string()))
             }
-            route => Ok(route.map(str::to_string)),
+            Some(route) => Ok(Some(route.to_string())),
+            None => match saved.or(recorded).filter(|value| !there(value)) {
+                Some(gone) => Err(Refused::Gone(gone.to_string())),
+                None => Ok(None),
+            },
         }
     }
 }
 
-fn names_a_route(file: &str) -> bool {
+/// `--settings` takes a file or the JSON itself.
+fn is_inline(settings: &str) -> bool {
+    settings.trim_start().starts_with('{')
+}
+
+fn names_a_route(settings: &str) -> bool {
     #[derive(Deserialize)]
     struct Env {
         #[serde(rename = "FNO_ROUTE_PROVIDER")]
@@ -205,9 +237,12 @@ fn names_a_route(file: &str) -> bool {
     struct Settings {
         env: Option<Env>,
     }
-    std::fs::read(file)
-        .ok()
-        .and_then(|raw| serde_json::from_slice::<Settings>(&raw).ok())
+    let raw = if is_inline(settings) {
+        Some(settings.to_string())
+    } else {
+        std::fs::read_to_string(settings).ok()
+    };
+    raw.and_then(|raw| serde_json::from_str::<Settings>(&raw).ok())
         .and_then(|settings| settings.env?.provider)
         .is_some_and(|provider| !provider.is_empty())
 }
@@ -362,7 +397,7 @@ pub(crate) fn after_plan(
 
 impl Settled {
     fn keep(&self, session: &str) {
-        if self.basis != Basis::Transcript {
+        if !self.fresh {
             return;
         }
         let record = || -> Result<(), TrustError> {
@@ -391,7 +426,7 @@ impl Settled {
         let from = match self.basis {
             Basis::Transcript => "transcript",
             Basis::Record if row_differs || last_differs || prompts => "record",
-            Basis::Job if self.job.is_some() && last_differs => "job",
+            Basis::Job if self.fresh || (self.job.is_some() && last_differs) => "job",
             Basis::Record | Basis::Job => return,
         };
         crate::agents_event::append_agents_event(
