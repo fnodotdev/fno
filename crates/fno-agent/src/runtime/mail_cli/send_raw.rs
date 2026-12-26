@@ -1124,9 +1124,9 @@ pub(crate) fn agents_binary() -> String {
             return value;
         }
     }
-    std::env::current_exe()
-        .map(|path| path.to_string_lossy().into_owned())
-        .unwrap_or_else(|_| "fno-agent".to_string())
+    crate::agent_binary::resolve()
+        .to_string_lossy()
+        .into_owned()
 }
 
 pub(crate) struct Captured {

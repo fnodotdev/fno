@@ -414,10 +414,7 @@ fn pointer(node_id: &str, text: &str) -> String {
 /// One wall-clock-bounded send. A live inject waits on the recipient's flock,
 /// so a slow one answers UNCONFIRMED: it may still land.
 fn send_pointer(address: &str, why: &str, body: &str) -> String {
-    let exe = match std::env::current_exe() {
-        Ok(exe) => exe,
-        Err(e) => return format!("notify FAILED {address} ({why}): {e}"),
-    };
+    let exe = crate::agent_binary::resolve();
     let mut cmd = std::process::Command::new(exe);
     cmd.args(["machine-mail-send", "--arm", "note-pointer"]);
     cmd.args(["--timeout-secs", &SEND_TIMEOUT_SECONDS.to_string()]);

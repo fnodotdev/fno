@@ -17,6 +17,7 @@
 
 use std::collections::HashMap;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -331,6 +332,7 @@ fn seams(
                 true
             },
         )),
+        walk: PathBuf::new(),
         ask: Box::new(move |target, count, ceiling, _marker| {
             asks.lock()
                 .unwrap()
@@ -536,6 +538,52 @@ fn a_dead_holder_wakes_a_successor_under_the_recorded_role() {
         run_json(&outcome, &rec, &world, "epic-x", false),
         world.root().as_path(),
     );
+}
+
+/// The daemon once started a program that refused the walk's words, and the
+/// pass still reported the lead as woken.
+#[test]
+fn a_walk_that_refuses_to_start_wakes_nobody() {
+    let pass = |body: &str| {
+        let world = World::new();
+        let rows = world.set_registry(json!([row("lead-x", &world.root(), "aa11bb22", "epic-x")]));
+        world.manifest("epic-x", "model: test-model\n");
+        let walk = world.root().join("walk");
+        fs::write(&walk, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&walk, fs::Permissions::from_mode(0o755)).unwrap();
+        let rec = Rec::default();
+        let mut seams = seams(
+            &world,
+            rows,
+            &rec,
+            truth_of("unknown", "not-found"),
+            vec!["lead-x".into()],
+            no_answers(),
+            static_entries(Vec::new()),
+            scope_of(&[]),
+        );
+        seams.dispatch = None;
+        seams.walk = walk;
+        let outcome = run_with(&armed(), seams);
+        let kinds: Vec<Value> = rec
+            .events()
+            .iter()
+            .filter_map(|event| event.pointer("/0").cloned())
+            .collect();
+        (outcome, json!(kinds), world.wake_log("epic-x"))
+    };
+    let (outcome, kinds, log) = pass("echo \"no command $1\" >&2; exit 2");
+    assert_eq!((outcome.acted, outcome.woke.len()), (0, 0));
+    assert_eq!(
+        outcome.refused,
+        [("epic-x".to_string(), "walk-refused".to_string())]
+    );
+    assert_eq!(kinds, json!(["lead_wake_refused"]));
+    assert_eq!(log.as_deref().map(str::trim), Some("no command loop"));
+
+    let (outcome, kinds, _) = pass("exit 0");
+    assert_eq!((outcome.acted, outcome.refused.len()), (1, 0));
+    assert_eq!(kinds, json!(["lead_spawned_successor", "lead_woken"]));
 }
 
 #[test]

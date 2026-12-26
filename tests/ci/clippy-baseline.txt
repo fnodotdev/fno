@@ -7448,11 +7448,9 @@ crates/fno-agent/src/runtime/lead_wake.rs	clippy::indexing_slicing	assert_eq!(pl
 crates/fno-agent/src/runtime/lead_wake.rs	clippy::indexing_slicing	let plan = &plans[0];
 crates/fno-agent/src/runtime/lead_wake.rs	clippy::indexing_slicing	plans[0]
 crates/fno-agent/src/runtime/lead_wake.rs	clippy::too_many_lines	pub(crate) fn run_pass(home: &AgentsHome, config_cwd: &Path) -> Result<Outcome, String> {
-crates/fno-agent/src/runtime/lead_wake_triggers.rs	clippy::indexing_slicing	.args(&argv[1..])
 crates/fno-agent/src/runtime/lead_wake_triggers.rs	clippy::indexing_slicing	for target in targets[offset..].iter().chain(targets[..offset].iter()) {
 crates/fno-agent/src/runtime/lead_wake_triggers.rs	clippy::indexing_slicing	if *previous != new[id] {
 crates/fno-agent/src/runtime/lead_wake_triggers.rs	clippy::indexing_slicing	let row = group[0];
-crates/fno-agent/src/runtime/lead_wake_triggers.rs	clippy::indexing_slicing	let spawned = std::process::Command::new(&argv[0])
 crates/fno-agent/src/runtime/lead_wake_triggers.rs	clippy::indexing_slicing	lines.push(format!("added: {id} ({})", row_label(new[id])));
 crates/fno-agent/src/runtime/lead_wake_triggers.rs	clippy::indexing_slicing	lines.push(format!("removed: {id} ({})", row_label(old[id])));
 crates/fno-agent/src/runtime/lead_wake_triggers.rs	clippy::indexing_slicing	row_label(new[id])
