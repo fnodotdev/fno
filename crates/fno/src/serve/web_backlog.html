@@ -265,7 +265,7 @@ dialog.confirm .actrow span:last-child { overflow-wrap: anywhere; }
 <div id="hdr"></div>
 <div id="stats"></div>
 <div id="tiles" hidden></div>
-<div id="main"><div id="board"></div><div id="offboard" hidden></div></div>
+<div id="main"><div id="board"><p data-fno-loading>reading the board</p><div class="fno-skel"></div><div class="fno-skel"></div><div class="fno-skel"></div></div><div id="offboard" hidden></div></div>
 <aside id="panel" hidden>
   <div id="panelgrip" title="drag to resize"></div>
   <div id="panelhead"><button id="panelclose" type="button">close</button></div>
@@ -2707,12 +2707,20 @@ function laneKeyOf(card, lanesBy, parents, byId) {
       draw();
       return;
     }
+    const loading = window.fnoLoading;
+    const first = !board && loading;
+    if (first) loading.start("reading the board");
     let resp;
     try {
       resp = await fetch(base + "backlog/model.json?" + modelQs(), { cache: "no-store" });
     } catch (e) {
+      if (first) loading.fail("bridge unreachable");
       failBoard("bridge unreachable: " + (e && e.message ? e.message : e));
       return;
+    }
+    if (first) {
+      if (resp.ok) loading.done();
+      else loading.fail("bridge answered " + resp.status);
     }
     if (resp.status === 401) {
       stopPoll();

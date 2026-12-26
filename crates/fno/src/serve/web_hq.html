@@ -59,13 +59,13 @@ body[data-density="compact"] .wrap{gap:6px;padding-top:6px}body[data-density="co
 </style>
 </head>
 <body>
-<header class="controls bar"><span class="mark">Ｆ<b>[no]</b> hq</span><span id="age">fno fleet · reading</span>
+<header class="controls bar"><span class="mark">Ｆ<b>[no]</b> hq</span><span id="age" data-fno-loading>fno fleet · reading</span>
   <span class="lbl">state</span><div class="counts" id="counts"></div>
   <span class="lbl">view</span><div class="seg" role="tablist" aria-label="View"><button role="tab" id="tab-synapse" data-fno="tab" aria-selected="true">synapse</button><button role="tab" id="tab-table" data-fno="tab" aria-selected="false">table</button><button role="tab" id="tab-decisions" data-fno="tab" aria-selected="false">decisions</button></div></header>
 <div class="wrap">
   <div id="banners"></div>
   <section class="panel" id="mine" hidden aria-label="Mine"></section>
-  <section class="fleet" id="machines" aria-label="Machines"><p class="empty">reading the fleet</p></section>
+  <section class="fleet" id="machines" aria-label="Machines"><p class="empty">reading the fleet</p><div class="fno-skel"></div><div class="fno-skel"></div><div class="fno-skel"></div></section>
   <div class="filters" id="chips"><label>Machine</label></div>
   <div class="view" id="view-synapse">
     <section class="stage" aria-label="Fleet synapse map"><canvas id="cv"></canvas>
@@ -76,7 +76,7 @@ body[data-density="compact"] .wrap{gap:6px;padding-top:6px}body[data-density="co
       <div class="tip" id="tip"></div>
     </section>
     <div class="board">
-      <section class="panel" aria-label="Planning"><h2>Planning</h2><div id="planning"><p class="empty">reading the plans</p></div></section>
+      <section class="panel" aria-label="Planning"><h2>Planning</h2><div id="planning"><p class="empty">reading the plans</p><div class="fno-skel"></div><div class="fno-skel"></div><div class="fno-skel"></div></div></section>
       <section class="panel" aria-label="Waiting on you"><h2>Waiting on you</h2><div id="waiting"></div></section>
     </div>
   </div>
@@ -930,7 +930,9 @@ function decPaint() {
 }
 async function loadDecisions() {
   let body;
-  try { const res = await fetch(decUrl, {cache: "no-store"}); if (!res.ok) throw new Error(res.status); body = await res.json(); } catch (e) { document.getElementById("dec-count").textContent = "decisions not reachable: " + e.message; return; }
+  loading.start("reading decisions");
+  try { const res = await fetch(decUrl, {cache: "no-store"}); if (!res.ok) throw new Error(res.status); body = await res.json(); } catch (e) { loading.fail("decisions not reachable: " + e.message); document.getElementById("dec-count").textContent = "decisions not reachable: " + e.message; return; }
+  loading.done();
   decRows = body.decisions || []; decReviewed = new Set(body.reviewed || []);
   decSelect("dec-lane", "lanes", ["law", "coord", "grant", "unattributed"]);
   decSelect("dec-state", "states", ["live", "expired", "superseded", "retracted", "retired", "unscoped"]);
@@ -938,15 +940,23 @@ async function loadDecisions() {
   document.getElementById("dec-audit").onchange = decPaint;
   decPaint();
 }
+const loading = window.fnoLoading || {start() {}, done() {}, fail() {}, timing() {}};
 async function load() {
   let res;
+  if (!lastModel) loading.start("fno fleet · reading");
   try { res = await fetch(url, {cache: "no-store"}); } catch (e) { res = {ok: false, status: e.message}; }
   if (!res.ok) {
     if (res.status === 401 && window.fnoTokenRejected) window.fnoTokenRejected();
-    document.getElementById("banners").replaceChildren(el("div", "banner", res.status === 401 ? (token ? "token rejected" : "no token in this tab") + "; open the URL the bridge printed" : "model.json not reachable: " + res.status));
+    const why = res.status === 401 ? (token ? "token rejected" : "no token in this tab") + "; open the URL the bridge printed" : "model.json not reachable: " + res.status;
+    loading.fail(why);
+    const retry = el("button", "chip", "retry");
+    retry.onclick = load;
+    document.getElementById("banners").replaceChildren(el("div", "banner", why + " "), retry);
     return;
   }
+  loading.timing(res);
   const model = await res.json();
+  loading.done();
   canAnswer = model.writable === true;
   lastModel = model;
   header(model); banners(model); planning(model); waiting(model); machines(model); seats(model);

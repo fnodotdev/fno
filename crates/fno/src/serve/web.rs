@@ -1360,7 +1360,7 @@ async fn hq_model(
         let rows = model_inputs(&st).await;
         model = scope_hq_model(model, &scope, &rows.rows);
     }
-    json_response(&model)
+    super::web_timing::with_steps(json_response(&model), &super::web_timing::hq_steps())
 }
 
 /// The caller's name from the invite decision, or the refusal as a response.
@@ -1496,12 +1496,14 @@ async fn hq_decisions(
 }
 
 async fn refresh_hq(st: AppState) {
-    let inputs = model_inputs(&st).await;
-    let (fleet, questions, mine) = tokio::join!(
-        crate::client::org_seats::read_fleet(),
-        crate::needs_overlay::questions_now(),
-        crate::needs_overlay::mine_now()
+    use super::web_timing::timed;
+    let (inputs, gather) = timed("gather", model_inputs(&st)).await;
+    let ((fleet, f), (questions, q), (mine, m)) = tokio::join!(
+        timed("fleet", crate::client::org_seats::read_fleet()),
+        timed("questions", crate::needs_overlay::questions_now()),
+        timed("mine", crate::needs_overlay::mine_now())
     );
+    super::web_timing::record_hq(vec![gather, f, q, m]);
     let measured_at = chrono::Utc::now().timestamp().max(0) as u64;
     let agents = layout_agents(&st.snap).unwrap_or_default();
     st.hq
@@ -1553,7 +1555,7 @@ async fn backlog_model(
         }
         return json_response(&board);
     }
-    let inputs = model_inputs(&st).await;
+    let (inputs, gather) = super::web_timing::timed("gather", model_inputs(&st)).await;
     // Only a scoped viewer pays the clone; the shared cache stays whole.
     let scoped_rows = if scope.is_scoped() {
         let mut owned = (*inputs).clone();
@@ -1566,7 +1568,7 @@ async fn backlog_model(
     if raw.iter().any(|(k, v)| k == "keys" && v == "1") {
         board.search_keys = Some(crate::search_query::keys_json());
     }
-    json_response(&board)
+    super::web_timing::with_steps(json_response(&board), &[gather])
 }
 
 /// `GET /backlog/node.json?id=<id>`: one node's answer behind the token.
@@ -2355,12 +2357,13 @@ fn nav_fragment(current: NavPage) -> String {
          min-height:30px;padding:0 4px;border-bottom:2px solid transparent}}\
          nav.fno-nav a[aria-current=\"page\"]{{color:#fff;border-bottom-color:#c99b45}}\
          nav.fno-nav a:hover{{color:#fff}}{controls}</style>\
-         {}{}{}{}<script>{NAV_JS}</script></nav>",
+         {}{}{}{}{}<script>{NAV_JS}</script></nav>",
         name(current),
         link(NavPage::Live),
         link(NavPage::Backlog),
         link(NavPage::Team),
         link(NavPage::Hq),
+        super::web_timing::LOADER,
     )
 }
 
