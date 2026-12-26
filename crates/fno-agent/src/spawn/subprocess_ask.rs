@@ -162,6 +162,76 @@ impl Drop for SigintForwarder {
 }
 
 // ===========================================================================
+// Open-file soft limit (Linux only)
+// ===========================================================================
+//
+// fno installs nothing on Linux that raises a login shell's open-file limit
+// (no profile, no systemd override - that stays the person's own setup). A
+// low distro default (1024 is common) then reaches every thread and every
+// ask subprocess of the process that inherited it, since a forked child
+// inherits its parent's soft RLIMIT_NOFILE. Two entry points call
+// [`raise_nofile_cap_for_children`], each once, before anything else runs:
+// `crates/fno-agent/src/bin/client.rs`'s `main` (the fno-agent bin, used by
+// nothing that passes through `fno` itself) and `crates/fno/src/main.rs`'s
+// `main` (the real daemon runs in THAT process, dispatched in process by
+// `run_runtime_lane` through `agent internal runtime daemon`, and never
+// reaches the fno-agent bin at all). Either call covers every thread its own
+// process ever starts and every child any of them ever forks - never only
+// the ask call that happens to fire first. macOS is untouched - the mux's
+// own `fno::mux::pty::raise_fd_limit` already raises its own process there,
+// and `fno doctor`'s launchd-flavored advice for everything else stays as
+// it is.
+
+/// The soft `RLIMIT_NOFILE` cap this raises toward, bounded below the hard
+/// limit: a sane ceiling even when the hard limit itself is unlimited.
+const NOFILE_CAP: libc::rlim_t = 65536;
+
+/// The soft limit to install, or `None` when the current soft limit already
+/// stands at the installable ceiling. Pure so the arithmetic is testable
+/// without a real `getrlimit`/`setrlimit` round trip.
+fn target_nofile_soft(soft: libc::rlim_t, hard: libc::rlim_t) -> Option<libc::rlim_t> {
+    let target = if hard == libc::RLIM_INFINITY {
+        NOFILE_CAP
+    } else {
+        hard.min(NOFILE_CAP)
+    };
+    (target > soft).then_some(target)
+}
+
+/// Raise this process's own open-file soft limit toward its hard limit,
+/// capped at [`NOFILE_CAP`]. Called once, at process start, from each of
+/// fno's two entry points (`crates/fno-agent/src/bin/client.rs::main` and
+/// `crates/fno/src/main.rs::main`), never per spawn: rlimits are
+/// process-wide, so every thread and every later-forked child already sees
+/// the raised value with no further call needed.
+#[cfg(target_os = "linux")]
+pub fn raise_nofile_cap_for_children() {
+    let mut limits = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: plain rlimit read into a caller-owned struct.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limits) } != 0 {
+        return;
+    }
+    let Some(target) = target_nofile_soft(limits.rlim_cur, limits.rlim_max) else {
+        return;
+    };
+    let raised = libc::rlimit {
+        rlim_cur: target,
+        rlim_max: limits.rlim_max,
+    };
+    // SAFETY: preserves the hard limit; only raises the soft limit, bounded
+    // by both the hard limit and NOFILE_CAP.
+    unsafe {
+        libc::setrlimit(libc::RLIMIT_NOFILE, &raised);
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn raise_nofile_cap_for_children() {}
+
+// ===========================================================================
 // Process-group kill + grace reap
 // ===========================================================================
 

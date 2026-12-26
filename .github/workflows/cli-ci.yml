@@ -1340,7 +1340,7 @@ jobs:
           --test attach_override_ac1 --test attach_override_ac5
           --test backlog_door --test org_fold_live --test thread_portal_arg
           --test config_route_parity --test help_walk
-          --test fd_churn_e2e --test human_admission_e2e
+          --test fd_churn_e2e --test human_admission_e2e --test nofile_cap_linux
           -- --test-threads=1
 
   test:

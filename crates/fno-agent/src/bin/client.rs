@@ -135,6 +135,14 @@ const ALL_CLIENT_ACTIONS: &[&str] = &[
 ];
 
 fn main() {
+    // Raise this process's own open-file soft limit once, here, before the
+    // daemon or any one-shot command spawns a thread or a child: every
+    // later fork of this process inherits the raised value for free
+    // (crates/fno-agent/src/spawn/subprocess_ask.rs). A no-op off Linux.
+    // `fno`'s own entry point (crates/fno/src/main.rs) carries the same
+    // call: the real daemon runs in process there, through
+    // `fno agent internal runtime daemon`, and never reaches this bin.
+    fno_agent::spawn::subprocess_ask::raise_nofile_cap_for_children();
     // git replace refs show other content than a commit holds. Every git this
     // process starts ignores them.
     std::env::set_var("GIT_NO_REPLACE_OBJECTS", "1");

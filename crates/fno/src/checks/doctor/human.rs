@@ -665,6 +665,21 @@ fn emit_observer_unavailable(view: &de::DoctorReport, err: bool) {
     if !standing {
         return;
     }
+    let detail = pw.and_then(|p| p.detail.as_deref()).unwrap_or_default();
+    if !cfg!(target_os = "macos") {
+        // The PR watcher's only schedule is a macOS launchd agent (no cron
+        // fallback exists for it, unlike `groom`): off macOS there is no
+        // fix to name, so naming one (`fno config set pr_watch.enabled
+        // true`) would send the person to a command that changes a config
+        // key and starts nothing.
+        emit(
+            err,
+            &format!(
+                "fno doctor: observer_unavailable - auto_merge.grant=dispatch is standing, but the PR watcher is {verdict} ({detail}); recorded grants will not execute. The PR watcher's schedule exists on macOS only."
+            ),
+        );
+        return;
+    }
     let fix = pw
         .and_then(|p| p.fix.as_deref())
         .filter(|f| !f.is_empty())
@@ -672,8 +687,7 @@ fn emit_observer_unavailable(view: &de::DoctorReport, err: bool) {
     emit(
         err,
         &format!(
-            "fno doctor: observer_unavailable - auto_merge.grant=dispatch is standing, but the PR watcher is {verdict} ({}); recorded grants will not execute. Run `{fix}`, then verify with `fno do pr watch status`.",
-            pw.and_then(|p| p.detail.as_deref()).unwrap_or_default()
+            "fno doctor: observer_unavailable - auto_merge.grant=dispatch is standing, but the PR watcher is {verdict} ({detail}); recorded grants will not execute. Run `{fix}`, then verify with `fno do pr watch status`."
         ),
     );
 }
@@ -688,6 +702,32 @@ fn emit_fd_limit(view: &de::DoctorReport, err: bool) {
         .map(|v| v.to_string())
         .unwrap_or_else(|| "null".into());
     let floor = fd.and_then(|f| f.threshold).unwrap_or(1024);
+    if !cfg!(target_os = "macos") {
+        // Off macOS, `verdict == "low"` only fires when the hard limit is
+        // also at or under the floor (see `fd_low_verdict` in
+        // `collectors.rs`): fno already raises a raisable soft limit for
+        // the workers it starts, so reaching here means the hard limit
+        // itself needs raising, which fno cannot do for the user.
+        let hard = fd
+            .and_then(|f| f.hard.as_ref())
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| "null".into());
+        emit(
+            err,
+            &format!(
+                "fno doctor: open-file limit is {soft} soft / {hard} hard in THIS process (floor {floor})."
+            ),
+        );
+        emit(
+            err,
+            "The hard limit is at or under the floor, so fno cannot raise it for the workers it starts.",
+        );
+        emit(
+            err,
+            "Raise the hard limit: add `<user> hard nofile 65536` to /etc/security/limits.conf (or a file under /etc/security/limits.d/), then log in again. A systemd unit instead sets `LimitNOFILE=65536`.",
+        );
+        return;
+    }
     let launchd = fd.and_then(|f| f.launchd_soft.as_ref());
     if launchd.is_none() {
         emit(

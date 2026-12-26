@@ -33,6 +33,8 @@ Releases before 0.4.8 were built in a private repository. Their entries here sum
 * A daemon wake that falls back to `resume` now starts with the sender and mail id header. It landed as bare text and read as words the user typed. A wake for a withdrawn question carries the closer's reason. A session whose node is done gets no wake.
 * Fixed the merge door's main-repair exemption. A PR whose own node carries the `main-repair` tag merges through a red main again. The hold's graph slice returned a tags-less projection row for the node. The gate refused the PR while naming that same tagged node as the declared repair lane.
 * `fno inbox operator ack` and `fno inbox user ack` now refuse an unknown turn id. A typo exited 0 and wrote a ledger row that disposed nothing. The ask read as done while the real turn stayed pending. The refusal names the unknown id and lists the nearest open turn ids.
+* `fno doctor` and `fno config setup run` no longer name `launchctl` off macOS. fno raises its own open-file limit once, at start, so every worker and thread it runs already sees it. When the machine's own ceiling is too low, a fix still shows up, and it now works on Linux.
+* Off macOS, the PR-watcher's arm rows and `fno doctor` no longer name `launchd` or offer its macOS-only repair. Both now say plainly that the PR watcher's schedule exists on macOS only.
 
 ## Preview releases (0.0.x)
 
