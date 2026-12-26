@@ -921,7 +921,7 @@ fn push_once(ctx: &PushCtx, target: &str) -> Result<(), PushOutcome> {
         lease_flag = format!("--force-with-lease=refs/heads/{target}:{sha}");
         push_args.push(lease_flag.as_str());
     }
-    let timeout = effective_push_timeout(crate::bounded_cmd::push_deadline_remaining("push"));
+    let timeout = effective_push_timeout(crate::bounded_cmd::push_deadline_step_remaining("push"));
     match crate::pr_push::run_labeled("pr-push", &ctx.git_bin, &push_args, &ctx.cwd, timeout) {
         Ok((true, _, _)) => Ok(()),
         Ok((false, _, err)) => Err(PushOutcome::PushFailed(err)),

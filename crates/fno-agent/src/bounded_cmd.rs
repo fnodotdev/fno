@@ -38,17 +38,11 @@ pub(crate) fn push_deadline_limit(limit: std::time::Duration, step: &str) -> std
 /// never starts one). [`push_deadline_limit`] only ever shrinks a step's own
 /// bound toward this figure; a caller that means to let its own bound GROW
 /// with the whole command's `--timeout` reads the raw figure here instead.
-pub(crate) fn push_deadline_remaining(step: &str) -> Option<std::time::Duration> {
-    PUSH_DEADLINE.with(|state| {
-        let mut state = state.borrow_mut();
-        state.as_mut().map(|(deadline, current)| {
-            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-            if !remaining.is_zero() {
-                *current = step.to_string();
-            }
-            remaining
-        })
-    })
+/// Named distinctly from the pre-existing [`push_deadline_remaining`], whose
+/// `Duration -> Duration` shape (a per-call ceiling, never `None`) answers a
+/// different question.
+pub(crate) fn push_deadline_step_remaining(step: &str) -> Option<std::time::Duration> {
+    push_deadline_active().then(|| push_deadline_limit(std::time::Duration::MAX, step))
 }
 
 pub(crate) fn push_deadline_finish() -> (bool, String) {
