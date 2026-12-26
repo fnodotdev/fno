@@ -624,7 +624,7 @@ fn note_codex_limits(args: &[String], cwd: &Path) {
     if !is_bounded_codex_spawn(args) {
         return;
     }
-    let kind = flag_value(&args[1..], &["--as", "--substrate"]);
+    let kind = flag_value(args.get(1..).unwrap_or_default(), &["--as", "--substrate"]);
     let reader = match kind.as_deref() {
         Some("pane") => crate::codex_blocked::Reader::Pane,
         _ => crate::codex_blocked::Reader::Thread,
