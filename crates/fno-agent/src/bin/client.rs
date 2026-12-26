@@ -139,21 +139,10 @@ fn main() {
     // daemon or any one-shot command spawns a thread or a child: every
     // later fork of this process inherits the raised value for free
     // (crates/fno-agent/src/spawn/subprocess_ask.rs). A no-op off Linux.
+    // `fno`'s own entry point (crates/fno/src/main.rs) carries the same
+    // call: the real daemon runs in process there, through
+    // `fno agent internal runtime daemon`, and never reaches this bin.
     fno_agent::spawn::subprocess_ask::raise_nofile_cap_for_children();
-    // Test-only early exit: print a REAL forked child's own soft nofile
-    // limit and stop, so a test can prove the raise above reaches a child
-    // of this entry point (crates/fno-agent/tests/nofile_cap_linux.rs)
-    // rather than asserting on this process's own getrlimit reading.
-    #[cfg(target_os = "linux")]
-    if std::env::var_os("FNO_AGENT_TEST_PRINT_NOFILE_CHILD").is_some() {
-        let out = std::process::Command::new("sh")
-            .args(["-c", "ulimit -n"])
-            .output();
-        if let Ok(out) = out {
-            print!("{}", String::from_utf8_lossy(&out.stdout));
-        }
-        std::process::exit(0);
-    }
     // git replace refs show other content than a commit holds. Every git this
     // process starts ignores them.
     std::env::set_var("GIT_NO_REPLACE_OBJECTS", "1");

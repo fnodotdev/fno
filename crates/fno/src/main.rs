@@ -1870,6 +1870,13 @@ fn decide_role(args: &[OsString], is_tty: bool) -> Role {
 }
 
 fn main() {
+    // Raise this process's own open-file soft limit once, here, before
+    // anything below spawns a thread or a child. The real daemon runs
+    // inside THIS process, through `agent internal runtime daemon` below
+    // (`run_runtime_lane`), never through fno-agent's own bin entry, so its
+    // raise call (crates/fno-agent/src/bin/client.rs) never reaches here on
+    // its own. A no-op off Linux. See crates/fno-agent/src/spawn/subprocess_ask.rs.
+    fno_agent::spawn::subprocess_ask::raise_nofile_cap_for_children();
     fno_proto::git::know_projects(fno_agent::agents_config::projects);
     fno::chokepoint_events::install();
     let args = apply_isolation_flags(env::args_os().skip(1).collect());
