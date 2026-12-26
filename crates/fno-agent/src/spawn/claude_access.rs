@@ -39,9 +39,9 @@ pub(crate) enum Refused {
     #[error("{}: its transcript names no mode", UNKNOWN)]
     NoMode,
     #[error(
-        "{}: its row names the settings file {0}, which neither its saved launch nor fno's own \
+        "{mark}: its row names the settings file {0}, which neither its saved launch nor fno's own \
          folder holds",
-        UNKNOWN
+        mark = UNKNOWN
     )]
     Settings(String),
     /// A lock can be short, so nobody is asked.

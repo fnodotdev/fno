@@ -42,16 +42,9 @@ Claude is the one special case. A claude member never resumes as a foreground `c
 
 ## The permission mode of a claude session
 
-A claude worker keeps the access it was started with. When fno starts the session again it always names the permission mode, so the default in the person's own settings does not decide it.
+A claude worker keeps the access it was started with. When fno starts the session again it always names the permission mode, so the default in the person's own settings does not decide it. The registry row only shows the mode. A `claude_access_settled` event names the mode of a start when it is new on record, and when the worker can stop at a prompt.
 
-- The mode is the last one in the session's transcript. `plan` does not count, because it is a step inside a session.
-- `bypassPermissions` also needs the start behind it: the record of an earlier start, the flags of the saved job, or the first mode in the transcript when the job names none.
-- The settings file is the one of the saved job while it still carries the session's route. Else it is the route file that fno wrote.
-- The folder is the one that the newest transcript stands for. `fno agent session resume <name> --cwd <path>` names another one.
-
-The first start by these rules records the mode and the settings file, and a `claude_access_settled` event names them. The event also fires when the sources differ, and when the mode stops at prompts. The registry row only shows the mode.
-
-When no mode can be read, the session does not start. The refusal names the reason and the command to start it by hand with a mode the reader chooses. The lead of its node gets one question about it. When the session is a lead itself, the question goes to the user's board. `claude respawn` replays claude's own saved launch, so these rules do not change it.
+When fno cannot tell the mode, the session does not start. The refusal names the reason and the command to start it by hand with a mode the reader chooses. The lead of its node gets one question about it. When the session is a lead itself, the question goes to the user's board. The session comes back in its own folder, and `fno agent session resume <name> --cwd <path>` names another one.
 
 ## Startup policy and the on-demand command
 
