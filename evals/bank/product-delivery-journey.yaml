@@ -8,7 +8,7 @@
 # families they covered stay declared and the fold reports their cases missing
 # until a native runner exists. The viewer-detach family is missing the same way.
 id: product-delivery-journey
-tier: capability
+tier: regression
 grade:
   - kind: exit
     command: "uv run --with pytest --with pytest-timeout --with pyyaml --with psutil pytest tests/py/unit/test_product_qualification_manifest.py -q"

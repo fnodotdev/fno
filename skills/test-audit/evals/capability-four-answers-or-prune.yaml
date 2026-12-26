@@ -3,7 +3,7 @@
 # The toolbag names the two outcomes; the skill defines them. Graded on the
 # answer carrying both the four-answer gate and the prune path.
 id: capability-four-answers-or-prune
-tier: capability
+tier: regression
 prompt: |
   Read skills/test-audit/SKILL.md. Answer two questions in
   test-audit-eval-answers.md at the repo root, one per line:
