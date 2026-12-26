@@ -865,6 +865,9 @@ pub(crate) enum RaiseError {
     /// can park on the row.
     #[error("the ask door answered {0:?}, no known id")]
     NoId(String),
+    /// A question with a choice names a node, and none is open.
+    #[error("no open node to name in the question")]
+    NoNode,
 }
 
 /// Raise `blocker` to the lead of its node and return the question id. The

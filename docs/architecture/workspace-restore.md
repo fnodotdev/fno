@@ -44,7 +44,7 @@ Claude is the one special case. A claude member never resumes as a foreground `c
 
 A claude worker keeps the access it was started with. When fno starts the session again it always names the permission mode, so the default in the person's own settings does not decide it. The registry row only shows the mode. A `claude_access_settled` event names a mode that is new on record, and a mode that stops at prompts.
 
-When fno cannot tell the mode, the session does not start. The refusal names the reason and the command to start it by hand with a mode the reader chooses. The lead of its node gets one question about it. When the session is a lead itself, the question goes to the user's board. The session comes back in its own folder, and `fno agent session resume <name> --cwd <path>` names another one.
+When fno cannot tell the mode, the session does not start. The refusal names the reason and the command to start it by hand with a mode the reader chooses. The lead of its node gets one question about it. When the session is a lead itself, the question goes to the user's board. Without an open node for the question, or after a refusal of it, the user gets a notice. The session comes back in its own folder, and `fno agent session resume <name> --cwd <path>` names another one.
 
 ## Startup policy and the on-demand command
 

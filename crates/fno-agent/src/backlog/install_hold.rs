@@ -151,7 +151,7 @@ pub(crate) fn retire_refusal(
         .then(|| "only a lead or the user lifts an install hold; ask the lead who set it".into())
 }
 
-fn node_is_open(id: &str) -> bool {
+pub(crate) fn node_is_open(id: &str) -> bool {
     let graph = crate::graph_get::default_graph_path();
     crate::graph_store::read_closure_rows(&graph, &[id.to_string()])
         .is_ok_and(|rows| !rows.is_empty() && rows.iter().all(|row| node_closure(row).is_none()))

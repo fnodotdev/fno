@@ -166,3 +166,54 @@ fn a_session_comes_back_in_the_folder_of_its_newest_transcript() {
     stage.transcript(&project(&new), &[json!({"cwd": new.join("src")})]);
     assert_eq!(folder(&stage.projects, SESSION), Some(new));
 }
+
+/// A question names an open node, and a lead often holds its nodes only in its
+/// scope. With none open, or when the question is refused, the user gets a notice.
+#[test]
+fn a_session_that_stays_down_is_always_told() {
+    let _stage = Stage::new();
+    let row = |node: Option<&str>, scope: Option<&str>, level: Option<u32>| RegistryEntry {
+        name: "down".into(),
+        node: node.map(str::to_string),
+        role_scope: scope.map(str::to_string),
+        role_level: level,
+        ..Default::default()
+    };
+    let open = |node: &str| ["x-1a2b", "x-3c4d"].contains(&node);
+    for (node, scope, want) in [
+        (Some("x-1a2b"), Some("x-3c4d"), Some("x-1a2b")),
+        (
+            Some("x-done"),
+            Some("fno-web, x-done,x-3c4d"),
+            Some("x-3c4d"),
+        ),
+        (None, Some("fno,x-done"), None),
+        (None, None, None),
+    ] {
+        assert_eq!(card_node(&row(node, scope, None), open), want, "{scope:?}");
+    }
+    for (level, node, asks) in [
+        (Some(1), Some("x-3c4d"), 1),
+        (Some(1), None, 0),
+        (None, None, 1),
+    ] {
+        let (mut asked, mut notices) = (0, Vec::new());
+        let mut refuse = |_: &[String], _: &str| {
+            asked += 1;
+            (2, String::new(), "refused".to_string())
+        };
+        let mut notice = |key: &str, body: &str| {
+            notices.push(format!("{key}: {body}"));
+            true
+        };
+        let told = tell(
+            &row(None, None, level),
+            "why",
+            node,
+            &mut refuse,
+            &mut notice,
+        );
+        assert!(told.is_ok(), "{told:?}");
+        assert_eq!((asked, notices.len()), (asks, 1), "{level:?} {node:?}");
+    }
+}

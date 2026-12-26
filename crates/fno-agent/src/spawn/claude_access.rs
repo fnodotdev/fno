@@ -384,9 +384,11 @@ pub(crate) fn after_plan(
             }
         }
         Err(why) if why.contains(UNKNOWN) => {
-            if let Err(error) = tell(row, why) {
+            let node = card_node(row, crate::backlog::install_hold::node_is_open);
+            let mut run = crate::burn_watch::run_command;
+            if let Err(error) = tell(row, why, node, &mut run, &mut notice) {
                 eprintln!(
-                    "fno agent: {} stays down and no lead was told: {error}",
+                    "fno agent: {} stays down and nobody was told: {error}",
                     row.name
                 );
             }
@@ -445,12 +447,50 @@ impl Settled {
     }
 }
 
+/// The first open node of `row`: its own, or one of its scope. A question on a
+/// closed node is refused.
+fn card_node(row: &RegistryEntry, open: impl Fn(&str) -> bool) -> Option<&str> {
+    let scope = row.role_scope.as_deref().unwrap_or_default().split(',');
+    row.node
+        .as_deref()
+        .into_iter()
+        .chain(scope)
+        .map(str::trim)
+        .find(|node| !node.is_empty() && open(node))
+}
+
+/// A notice to the user, once for each `key`. The process can end right after
+/// it, so the send is waited for.
+fn notice(key: &str, body: &str) -> bool {
+    use crate::operator_notice as notices;
+    let (title, pointer) = ("a session did not start", Some("fno agent hq"));
+    let sent = notices::notify_signal_via(
+        &notices::notify_signals_path(),
+        notices::now_unix(),
+        0,
+        key,
+        "down",
+        title,
+        body,
+        pointer,
+        || notices::notify_operator_confirmed(title, body, pointer),
+    );
+    !matches!(sent, notices::Verdict::SendFailed)
+}
+
 /// One card for each session: to the lead of its node, or to the user's board
-/// when the session is a lead itself.
-fn tell(row: &RegistryEntry, why: &str) -> Result<(), crate::question_ladder::RaiseError> {
-    use crate::question_ladder::{blocker_answered, raise_blocker, raise_card, Blocker};
+/// when the session is a lead itself. Without a card the user gets a notice.
+fn tell(
+    row: &RegistryEntry,
+    why: &str,
+    node: Option<&str>,
+    run: crate::burn_watch::Runner,
+    notice: &mut dyn FnMut(&str, &str) -> bool,
+) -> Result<(), crate::question_ladder::RaiseError> {
+    use crate::question_ladder::{
+        blocker_answered, raise_blocker, raise_card, Blocker, RaiseError,
+    };
     let session = row.harness_session_id.as_deref().unwrap_or(&row.name);
-    let node = row.node.as_deref().filter(|node| !node.is_empty());
     let key = format!("mode-{session}");
     if blocker_answered(node, &key) {
         return Ok(());
@@ -469,11 +509,7 @@ fn tell(row: &RegistryEntry, why: &str) -> Result<(), crate::question_ladder::Ra
         why: "A session that is down is seen, and one that lost its access is not",
         user_hold: None,
     };
-    let mut run = crate::burn_watch::run_command;
     let cwd = Path::new(&row.cwd);
-    if row.role_level.is_none() {
-        return raise_blocker(cwd, &card, &mut run).map(drop);
-    }
     let text = crate::outstanding_cmds::question_file_text(crate::outstanding_cmds::QuestionFile {
         question: &format!("{what} Which mode does this lead get?"),
         options: &[
@@ -494,7 +530,15 @@ fn tell(row: &RegistryEntry, why: &str) -> Result<(), crate::question_ladder::Ra
         reversible: "yes",
         meanwhile: "The session stays down. Its transcript is kept.",
     });
-    raise_card(cwd, &card, &text, &mut run).map(drop)
+    let raised = match (row.role_level, node) {
+        (None, _) => raise_blocker(cwd, &card, run),
+        (Some(_), Some(_)) => raise_card(cwd, &card, &text, run),
+        (Some(_), None) => Err(RaiseError::NoNode),
+    };
+    match raised {
+        Err(error) if !notice(&key, &format!("{what} {why}")) => Err(error),
+        _ => Ok(()),
+    }
 }
 
 #[cfg(test)]
