@@ -69,7 +69,7 @@ check hq_decisions $(fetch "/hq/decisions.json?t=$token" '.decisions | length') 
 check backlog_list $(fetch "/backlog/model.json?t=$token&view=list" '[.lanes[].cells[].cards | length] | add // 0') 6000 614400 200
 
 start=$(python3 -c 'import time; print(int(time.time() * 1000))')
-fno-agent mail-threads --format json >"$work/mail" 2>/dev/null
+fno agent internal mail threads --format json >"$work/mail" 2>/dev/null
 end=$(python3 -c 'import time; print(int(time.time() * 1000))')
 check messages $((end - start)) "$(wc -c <"$work/mail" | tr -d ' ')" "$(jq '.threads | length' "$work/mail" 2>/dev/null || echo 0)" 5000 999999999 999999
 

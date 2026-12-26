@@ -490,25 +490,39 @@ fn read_chats(chats: &Path, since: Option<u64>) -> Option<(Vec<ChatLines>, Older
     Some((files, older))
 }
 
+/// The facts every row of one projection pass consults, read once.
+struct WalkCtx<'a> {
+    registry: &'a [Value],
+    index: RegistryIndex,
+    aliases: BTreeMap<String, String>,
+    states: std::collections::HashMap<String, fno_mail::state::DeliveryState>,
+    failures: std::collections::HashMap<String, u64>,
+    tokens: std::collections::HashMap<String, String>,
+    now: u64,
+}
+
+/// What the walk over the chat files gathers before the threads are built.
+#[derive(Default)]
+struct Walk {
+    participants: BTreeMap<String, Value>,
+    // Counterparty scope counts and latest row per ended participant (R3).
+    scope_votes: BTreeMap<String, BTreeMap<String, (usize, String)>>,
+    // Each participant's most recent row ts (item 8's sort key).
+    last_seen: BTreeMap<String, String>,
+    // Pair rows keyed by the resolved, sorted participant pair; the threads
+    // themselves are built once, after the walk, so both store dirs of an
+    // exchange merge into one conversation.
+    pair_rows: BTreeMap<String, Vec<Value>>,
+    system: BTreeMap<String, Vec<Value>>,
+    channels: BTreeMap<String, Vec<Value>>,
+    announcements: Vec<Value>,
+    unreadable: usize,
+}
+
 /// The projection of one chats store, over every chat file or with `since`
 /// only those written at or after it, and what that cut left out. `now`
 /// decides which announcements still stand.
 fn project_at(chats: &Path, registry: &[Value], now: u64, since: Option<u64>) -> (Value, Older) {
-    let mut participants: BTreeMap<String, Value> = BTreeMap::new();
-    // Counterparty scope counts and latest row per ended participant (R3).
-    let mut scope_votes: BTreeMap<String, BTreeMap<String, (usize, String)>> = BTreeMap::new();
-    // Each participant's most recent row ts (item 8's sort key).
-    let mut last_seen: BTreeMap<String, String> = BTreeMap::new();
-    // Pair rows keyed by the resolved, sorted participant pair; the threads
-    // themselves are built once, after the walk, so both store dirs of an
-    // exchange merge into one conversation.
-    let mut pair_rows: BTreeMap<String, Vec<Value>> = BTreeMap::new();
-    let mut system: BTreeMap<String, Vec<Value>> = BTreeMap::new();
-    let mut channels: BTreeMap<String, Vec<Value>> = BTreeMap::new();
-    let mut announcements: Vec<Value> = Vec::new();
-    let mut unreadable = 0usize;
-    let registry_index = RegistryIndex::build(registry);
-
     let Some((files, older)) = read_chats(chats, since) else {
         let empty = json!({
             "participants": [],
@@ -520,205 +534,237 @@ fn project_at(chats: &Path, registry: &[Value], now: u64, since: Option<u64>) ->
         });
         return (empty, Older::default());
     };
-    let aliases = store_aliases(&files, &registry_index);
-    let states = delivery_states(&files);
-    let failures = failure_counts(&files);
-    let tokens = crate::numbers::mail_tokens_held();
+    let index = RegistryIndex::build(registry);
+    let ctx = WalkCtx {
+        registry,
+        aliases: store_aliases(&files, &index),
+        index,
+        states: delivery_states(&files),
+        failures: failure_counts(&files),
+        tokens: crate::numbers::mail_tokens_held(),
+        now,
+    };
+    let mut walk = Walk::default();
     for lines in &files {
+        walk.file(lines, &ctx);
+    }
+    walk.archive_scopes(&ctx);
+    let projection = json!({
+        "participants": walk.participants.into_values().collect::<Vec<_>>(),
+        "threads": pair_threads(walk.pair_rows),
+        "system": walk.system,
+        "channels": walk.channels.into_iter().map(|(scope, rows)| json!({"scope": scope, "rows": rows})).collect::<Vec<_>>(),
+        "announcements": walk.announcements,
+        "unreadable": walk.unreadable,
+        "you": you_section(registry),
+    });
+    (projection, older)
+}
+
+impl Walk {
+    /// One chat file: its pair rows join the conversation their resolved
+    /// participant pair keys.
+    fn file(&mut self, lines: &[Option<Value>], ctx: &WalkCtx<'_>) {
         let mut rows: Vec<Value> = Vec::new();
         for line in lines {
             let Some(v) = line else {
-                unreadable += 1;
+                self.unreadable += 1;
                 continue;
             };
-            let l: de::BusLineTail = parse(v);
-            if l.ty.as_ref().and_then(Value::as_str) != Some("message") {
-                continue; // a delivery receipt, not a conversation row
-            }
-            let from = l.from.as_deref().unwrap_or("");
-            let from_session = l.from_session.as_deref().unwrap_or("");
-            let to = l.to.as_deref().unwrap_or("");
-            if is_hold_sender(from) {
-                continue; // R8: the digest never appears
-            }
-            let from_key = fold(
-                participant_key(from_session, from, &registry_index),
-                &aliases,
-                &registry_index,
-            );
-            let to_key = fold(
-                recipient_key(to, &registry_index),
-                &aliases,
-                &registry_index,
-            );
-            // The join reads the RESOLVED key, so a prefix-resolved short id
-            // takes its row's display name, not the raw id (item 3).
-            let reg_from = registry_index.lookup(registry, &from_key);
-            let reg_to = registry_index.lookup(registry, &to_key);
-            // A `fleet:` address is a broadcast group, never an agent (the
-            // operator's 2026-10-05 screenshots): it names no participant and
-            // holds no last-seen vote.
-            let to_is_broadcast = to.starts_with("fleet:");
-            // A sender that mailed under a bare id still signed its header
-            // with its name; a header carrying this row's own id is trusted.
-            let signed = header_name(v);
-            note(
-                &mut participants,
-                &from_key,
-                reg_from,
-                Some(signed.as_deref().unwrap_or(from)),
-            );
-            if !to_is_broadcast {
-                note(&mut participants, &to_key, reg_to, None);
-            }
-            let ts = l.ts.as_deref().unwrap_or("");
-            let seen_keys: Vec<&String> = if to_is_broadcast {
-                vec![&from_key]
-            } else {
-                vec![&from_key, &to_key]
-            };
-            for key in seen_keys {
-                match last_seen.get_mut(key) {
-                    Some(seen) if seen.as_str() >= ts => {}
-                    _ => {
-                        last_seen.insert(key.clone(), ts.to_string());
-                    }
-                }
-            }
-            let system_row = crate::system_sender::is_system_sender(from);
-            let raw_body = l.body.as_deref().unwrap_or("");
-            let body = crate::mail_header::display_body(raw_body);
-            let mut row = json!({
-                "id": l.id.as_deref().unwrap_or(""),
-                "ts": l.ts.as_deref().unwrap_or(""),
-                "from": crate::system_sender::canonical(from),
-                "from_key": from_key,
-                "to_key": to_key,
-                "to": to,
-                "summary": crate::mail_header::summary_of(&body),
-                "subject": l.subject.as_deref(),
-                "body": body,
-                "expires": expires_at(v),
-                "in_reply_to": l.in_reply_to.as_deref(),
-                "delivery": l.delivery.as_deref(),
-                "state": state_word(&states, v),
-                "state_reason": l.id.as_deref()
-                    .and_then(|id| states.get(id))
-                    .and_then(|s| s.reason()),
-                "state_failures": l.id.as_deref()
-                    .and_then(|id| failures.get(id))
-                    .copied()
-                    .unwrap_or(0),
-                "system": system_row,
-            });
-            if let (Some(number), Some(obj)) = (
-                l.id.as_deref().and_then(|id| tokens.get(id)),
-                row.as_object_mut(),
-            ) {
-                obj.insert("number".into(), json!(number));
-            }
-            match l.kind.as_deref() {
-                Some("announce") => {
-                    let scope = scope_of(v);
-                    let sender_is_incident =
-                        matches!(from, "fleet-incident" | "fno/fleet-incident");
-                    if sender_is_incident {
-                        if standing(v, now) {
-                            announcements.push(row);
-                        }
-                    } else if standing(v, now) {
-                        if let Some(obj) = row.as_object_mut() {
-                            obj.insert("scope".into(), json!(scope));
-                        }
-                        channels.entry(scope).or_default().push(row);
-                    }
-                }
-                _ => {
-                    // A pair row. Vote its counterparty scope for R3 and,
-                    // when the sender is a system arm, land it in the
-                    // receiving session's System row (AC14-HP, inbound only).
-                    if system_row {
-                        system.entry(to_key.clone()).or_default().push(row.clone());
-                    } else {
-                        let receiver_row = reg_to.map(parse::<de::RegistryRowTail>);
-                        let receiver_scope =
-                            receiver_row.as_ref().and_then(|r| r.role_scope.as_deref());
-                        let sender_row = reg_from.map(parse::<de::RegistryRowTail>);
-                        let sender_scope =
-                            sender_row.as_ref().and_then(|r| r.role_scope.as_deref());
-                        let ts = l.ts.as_deref().unwrap_or("");
-                        if let Some(scope) = sender_scope.filter(|_| !system_row) {
-                            vote(&mut scope_votes, &to_key, scope, ts);
-                        }
-                        if let Some(scope) = receiver_scope {
-                            vote(&mut scope_votes, &from_key, scope, ts);
-                        }
-                    }
-                    rows.push(row);
-                }
+            if let Some(row) = self.row(v, ctx) {
+                rows.push(row);
             }
         }
         if rows.is_empty() {
-            continue;
+            return;
         }
-        let keys = {
-            let mut k: Vec<String> = rows
-                .iter()
-                .filter_map(|r| r["from_key"].as_str())
-                .chain(rows.iter().filter_map(|r| r["to_key"].as_str()))
-                .filter(|k| participants.contains_key(*k))
-                .map(str::to_string)
-                .collect();
-            k.sort_unstable();
-            k.dedup();
-            k
-        };
-        pair_rows
+        let mut keys: Vec<String> = rows
+            .iter()
+            .filter_map(|r| r["from_key"].as_str())
+            .chain(rows.iter().filter_map(|r| r["to_key"].as_str()))
+            .filter(|k| self.participants.contains_key(*k))
+            .map(str::to_string)
+            .collect();
+        keys.sort_unstable();
+        keys.dedup();
+        self.pair_rows
             .entry(keys.join("\u{1}"))
             .or_default()
             .extend(rows);
     }
-    // R3: an ended participant archives under the scope its registry row
-    // still holds, else the scope it mailed most, latest on a tie.
-    for (key, p) in participants.iter_mut() {
-        let reg = registry_index.lookup(registry, key);
-        let reg_v = reg.map(parse::<de::RegistryRowTail>);
-        let held = reg_v
-            .as_ref()
-            .and_then(|r| r.role_scope.as_deref())
-            .filter(|_| {
-                reg_v.as_ref().map(|r| r.liveness.as_deref()) != Some(Some("alive"))
-                    && reg_v.as_ref().map(|r| r.status.as_deref()) != Some(Some("live"))
-            });
-        let scope: Option<String> = held
-            .map(str::to_string)
-            .or_else(|| scope_votes.get(key).and_then(|votes| best_scope(votes)));
-        if let Some(scope) = scope {
-            if let Some(obj) = p.as_object_mut() {
-                obj.insert("archive_scope".into(), json!(scope));
-            }
+
+    /// One stored line. An announce lands in its channel or the standing
+    /// announcements; a pair row comes back for its thread.
+    fn row(&mut self, v: &Value, ctx: &WalkCtx<'_>) -> Option<Value> {
+        let l: de::BusLineTail = parse(v);
+        if l.ty.as_ref().and_then(Value::as_str) != Some("message") {
+            return None; // a delivery receipt, not a conversation row
+        }
+        let from = l.from.as_deref().unwrap_or("");
+        let from_session = l.from_session.as_deref().unwrap_or("");
+        let to = l.to.as_deref().unwrap_or("");
+        if is_hold_sender(from) {
+            return None; // R8: the digest never appears
+        }
+        let idx = &ctx.index;
+        let from_key = fold(participant_key(from_session, from, idx), &ctx.aliases, idx);
+        let to_key = fold(recipient_key(to, idx), &ctx.aliases, idx);
+        // The join reads the RESOLVED key, so a prefix-resolved short id
+        // takes its row's display name, not the raw id (item 3).
+        let reg_from = idx.lookup(ctx.registry, &from_key);
+        let reg_to = idx.lookup(ctx.registry, &to_key);
+        // A `fleet:` address is a broadcast group, never an agent (the
+        // operator's 2026-10-05 screenshots): it names no participant and
+        // holds no last-seen vote.
+        let to_is_broadcast = to.starts_with("fleet:");
+        // A sender that mailed under a bare id still signed its header
+        // with its name; a header carrying this row's own id is trusted.
+        let signed = header_name(v);
+        note(
+            &mut self.participants,
+            &from_key,
+            reg_from,
+            Some(signed.as_deref().unwrap_or(from)),
+        );
+        if !to_is_broadcast {
+            note(&mut self.participants, &to_key, reg_to, None);
+        }
+        let ts = l.ts.as_deref().unwrap_or("");
+        let seen_keys: Vec<&String> = if to_is_broadcast {
+            vec![&from_key]
         } else {
-            // No scope ever named this participant: an ended sender with no
-            // registry row (a leaked test fixture) or a dead agent whose scope
-            // is gone reads as Archive, never as live-list pollution. The
-            // operator's own journal voice stays out of the bucket.
-            let live = parse::<de::ParticipantTail>(p).live.unwrap_or(false);
-            if !live && key != "user" {
-                if let Some(obj) = p.as_object_mut() {
-                    obj.insert("archive_scope".into(), json!("unresolved"));
+            vec![&from_key, &to_key]
+        };
+        for key in seen_keys {
+            match self.last_seen.get_mut(key) {
+                Some(seen) if seen.as_str() >= ts => {}
+                _ => {
+                    self.last_seen.insert(key.clone(), ts.to_string());
                 }
             }
         }
-        if let Some(ts) = last_seen.get(key) {
-            if let Some(obj) = p.as_object_mut() {
-                obj.insert("last_ts".into(), json!(ts));
+        let system_row = crate::system_sender::is_system_sender(from);
+        let mut row = row_json(v, &l, &from_key, &to_key, system_row, ctx);
+        if l.kind.as_deref() == Some("announce") {
+            let scope = scope_of(v);
+            let sender_is_incident = matches!(from, "fleet-incident" | "fno/fleet-incident");
+            if sender_is_incident {
+                if standing(v, ctx.now) {
+                    self.announcements.push(row);
+                }
+            } else if standing(v, ctx.now) {
+                if let Some(obj) = row.as_object_mut() {
+                    obj.insert("scope".into(), json!(scope));
+                }
+                self.channels.entry(scope).or_default().push(row);
+            }
+            return None;
+        }
+        // A pair row. Vote its counterparty scope for R3 and, when the
+        // sender is a system arm, land it in the receiving session's System
+        // row (AC14-HP, inbound only).
+        if system_row {
+            self.system.entry(to_key).or_default().push(row.clone());
+        } else {
+            let receiver_row = reg_to.map(parse::<de::RegistryRowTail>);
+            let receiver_scope = receiver_row.as_ref().and_then(|r| r.role_scope.as_deref());
+            let sender_row = reg_from.map(parse::<de::RegistryRowTail>);
+            let sender_scope = sender_row.as_ref().and_then(|r| r.role_scope.as_deref());
+            if let Some(scope) = sender_scope {
+                vote(&mut self.scope_votes, &to_key, scope, ts);
+            }
+            if let Some(scope) = receiver_scope {
+                vote(&mut self.scope_votes, &from_key, scope, ts);
+            }
+        }
+        Some(row)
+    }
+
+    /// R3: an ended participant archives under the scope its registry row
+    /// still holds, else the scope it mailed most, latest on a tie.
+    fn archive_scopes(&mut self, ctx: &WalkCtx<'_>) {
+        for (key, p) in self.participants.iter_mut() {
+            let reg = ctx.index.lookup(ctx.registry, key);
+            let reg_v = reg.map(parse::<de::RegistryRowTail>);
+            let held = reg_v
+                .as_ref()
+                .and_then(|r| r.role_scope.as_deref())
+                .filter(|_| {
+                    reg_v.as_ref().map(|r| r.liveness.as_deref()) != Some(Some("alive"))
+                        && reg_v.as_ref().map(|r| r.status.as_deref()) != Some(Some("live"))
+                });
+            let scope: Option<String> = held.map(str::to_string).or_else(|| {
+                self.scope_votes
+                    .get(key)
+                    .and_then(|votes| best_scope(votes))
+            });
+            if let Some(scope) = scope {
+                if let Some(obj) = p.as_object_mut() {
+                    obj.insert("archive_scope".into(), json!(scope));
+                }
+            } else {
+                // No scope ever named this participant: an ended sender with
+                // no registry row (a leaked test fixture) or a dead agent
+                // whose scope is gone reads as Archive, never as live-list
+                // pollution. The operator's own journal voice stays out of
+                // the bucket.
+                let live = parse::<de::ParticipantTail>(p).live.unwrap_or(false);
+                if !live && key != "user" {
+                    if let Some(obj) = p.as_object_mut() {
+                        obj.insert("archive_scope".into(), json!("unresolved"));
+                    }
+                }
+            }
+            if let Some(ts) = self.last_seen.get(key) {
+                if let Some(obj) = p.as_object_mut() {
+                    obj.insert("last_ts".into(), json!(ts));
+                }
             }
         }
     }
-    // One conversation per unordered agent pair: rows the store holds in
-    // separate per-direction dirs interleave here by ts, and the chat id keys
-    // off the RESOLVED pair (fno_id on both sides), never the dir name, so
-    // read marks and selections survive the merge.
+}
+
+/// One message row as the tab reads it.
+fn row_json(
+    v: &Value,
+    l: &de::BusLineTail,
+    from_key: &str,
+    to_key: &str,
+    system_row: bool,
+    ctx: &WalkCtx<'_>,
+) -> Value {
+    let from = l.from.as_deref().unwrap_or("");
+    let body = crate::mail_header::display_body(l.body.as_deref().unwrap_or(""));
+    let id = l.id.as_deref();
+    let mut row = json!({
+        "id": id.unwrap_or(""),
+        "ts": l.ts.as_deref().unwrap_or(""),
+        "from": crate::system_sender::canonical(from),
+        "from_key": from_key,
+        "to_key": to_key,
+        "to": l.to.as_deref().unwrap_or(""),
+        "summary": crate::mail_header::summary_of(&body),
+        "subject": l.subject.as_deref(),
+        "body": body,
+        "expires": expires_at(v),
+        "in_reply_to": l.in_reply_to.as_deref(),
+        "delivery": l.delivery.as_deref(),
+        "state": state_word(&ctx.states, v),
+        "state_reason": id.and_then(|id| ctx.states.get(id)).and_then(|s| s.reason()),
+        "state_failures": id.and_then(|id| ctx.failures.get(id)).copied().unwrap_or(0),
+        "system": system_row,
+    });
+    if let (Some(number), Some(obj)) = (id.and_then(|id| ctx.tokens.get(id)), row.as_object_mut()) {
+        obj.insert("number".into(), json!(number));
+    }
+    row
+}
+
+/// One conversation per unordered agent pair: rows the store holds in
+/// separate per-direction dirs interleave here by ts, and the chat id keys
+/// off the RESOLVED pair (fno_id on both sides), never the dir name, so read
+/// marks and selections survive the merge. Oldest conversation first.
+fn pair_threads(pair_rows: BTreeMap<String, Vec<Value>>) -> Vec<Value> {
     let mut threads: Vec<Value> = pair_rows
         .into_iter()
         .map(|(pair, mut rows)| {
@@ -745,11 +791,14 @@ fn project_at(chats: &Path, registry: &[Value], now: u64, since: Option<u64>) ->
             .last_ts
             .cmp(&parse::<de::BusLineTail>(b).last_ts)
     });
-    // The You section rides the same projection: one row per session whose
-    // transcript carries typed turns, named through the registry when it
-    // can be. Fail-open: without a resolvable home the section reads as
-    // absent.
-    let you = crate::paths::AgentsHome::from_env_opt()
+    threads
+}
+
+/// The You section rides the same projection: one row per session whose
+/// transcript carries typed turns, named through the registry when it can
+/// be. Fail-open: without a resolvable home the section reads as absent.
+fn you_section(registry: &[Value]) -> Vec<Value> {
+    crate::paths::AgentsHome::from_env_opt()
         .map(|home| {
             crate::you_threads::project_you(&crate::you_threads::YouInputs {
                 registry,
@@ -762,17 +811,7 @@ fn project_at(chats: &Path, registry: &[Value], now: u64, since: Option<u64>) ->
                 .unwrap_or_else(|| home.root().join("operator-capture")),
             })
         })
-        .unwrap_or_default();
-    let projection = json!({
-        "participants": participants.into_values().collect::<Vec<_>>(),
-        "threads": threads,
-        "system": system,
-        "channels": channels.into_iter().map(|(scope, rows)| json!({"scope": scope, "rows": rows})).collect::<Vec<_>>(),
-        "announcements": announcements,
-        "unreadable": unreadable,
-        "you": you,
-    });
-    (projection, older)
+        .unwrap_or_default()
 }
 
 /// One participant row: the registry join over `key`. `extra` is the
@@ -2381,8 +2420,12 @@ mod tests {
             }
         );
         let block = older.to_json(first_since);
-        assert_eq!(block["chats"], 1, "the list says older chats exist");
-        let next = block["next_since"].as_u64().unwrap();
+        assert_eq!(
+            block.get("chats"),
+            Some(&json!(1)),
+            "the list says older chats exist"
+        );
+        let next = block.get("next_since").and_then(Value::as_u64).unwrap();
         assert_eq!(
             next, old_mtime,
             "a quiet month steps to the newest older chat, not 7 days"
@@ -2392,8 +2435,8 @@ mod tests {
         assert_eq!(ids(&widened), ["fmail-old", "fmail-new"]);
         assert_eq!(rest.chats, 0);
         assert_eq!(
-            rest.to_json(next)["next_since"],
-            Value::Null,
+            rest.to_json(next).get("next_since"),
+            Some(&Value::Null),
             "nothing older: the list ends"
         );
         let _ = std::fs::remove_dir_all(&root);
