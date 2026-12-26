@@ -323,7 +323,8 @@ fn gc_sweep_keeps_a_rebound_worker_on_its_current_node_open_pr() {
 /// Both reaped specimens, each an exited row past its exit stamp: the
 /// first node's primary merged while its wave-2 additional PR stays open;
 /// the second session's ended execute row sits on a node whose primary is
-/// open, beside a later node that is done and merged.
+/// open, beside a later node that is done and merged. On a three-wave node
+/// only the last wave's worker holds the open PR.
 #[test]
 fn gc_sweep_keeps_a_session_while_any_pr_on_any_executed_node_is_open() {
     let sandbox = tmp_home("gc-every-executed-pr");
@@ -333,6 +334,7 @@ fn gc_sweep_keeps_a_session_while_any_pr_on_any_executed_node_is_open() {
     let extra_open = "https://github.com/owner/repo/pull/1776";
     let extra_merged = "https://github.com/owner/repo/pull/4401";
     let docs_pr = "https://github.com/owner/docs/pull/510";
+    let wave_pr = "https://github.com/owner/repo/pull/4501";
     stage_graph(
         sandbox.root(),
         json!([
@@ -359,6 +361,19 @@ fn gc_sweep_keeps_a_session_while_any_pr_on_any_executed_node_is_open() {
                     "ended_at": "2026-12-25T14:00:23Z"}],
             },
             {
+                "id": "x-w4v3", "status": "in_review", "pr_number": 4500,
+                "merge_status": "merged",
+                "additional_prs": [{"number": 4501, "url": wave_pr}],
+                "sessions": [
+                    {"session_id": "wave1-uuid", "phase": "execute", "harness": "claude",
+                        "started_at": "2026-11-20T01:00:00Z", "ended_at": "2026-11-20T02:00:00Z"},
+                    {"session_id": "wave2-uuid", "phase": "execute", "harness": "claude",
+                        "started_at": "2026-11-21T01:00:00Z", "ended_at": "2026-11-21T02:00:00Z"},
+                    {"session_id": "wave3-uuid", "phase": "execute", "harness": "claude",
+                        "started_at": "2026-11-22T01:00:00Z"},
+                ],
+            },
+            {
                 "id": "x-f1n1", "status": "done", "pr_number": 4400,
                 "merge_status": "merged",
                 "additional_prs": [{"number": 4401, "url": extra_merged}],
@@ -373,6 +388,9 @@ fn gc_sweep_keeps_a_session_while_any_pr_on_any_executed_node_is_open() {
         ("t-images-show-inline", "extr0001", "extra-uuid"),
         ("t-mux-hq-view", "endd0002", "ended-uuid"),
         ("t-finished-work", "fini0003", "finished-uuid"),
+        ("t-wave-one", "wave0001", "wave1-uuid"),
+        ("t-wave-two", "wave0002", "wave2-uuid"),
+        ("t-wave-three", "wave0003", "wave3-uuid"),
     ] {
         let repo = home.root().join(short);
         std::fs::create_dir_all(repo.join(".fno")).unwrap();
@@ -393,6 +411,7 @@ fn gc_sweep_keeps_a_session_while_any_pr_on_any_executed_node_is_open() {
     graph.pr_reads.insert((ended_cwd, 1807), Some(true));
     graph.extra_reads.insert(extra_open.to_string(), Some(true));
     graph.extra_reads.insert(docs_pr.to_string(), Some(false));
+    graph.extra_reads.insert(wave_pr.to_string(), Some(true));
     graph
         .extra_reads
         .insert(extra_merged.to_string(), Some(false));
@@ -431,5 +450,15 @@ fn gc_sweep_keeps_a_session_while_any_pr_on_any_executed_node_is_open() {
         summary.retired.iter().any(|(id, _)| id == "fini0003"),
         "the finished session still retires: {summary:#?}"
     );
+    assert!(
+        kept("wave0003", "x-w4v3"),
+        "the last wave's worker holds its open PR: {summary:#?}"
+    );
+    for earlier in ["wave0001", "wave0002"] {
+        assert!(
+            summary.retired.iter().any(|(id, _)| id == earlier),
+            "a finished earlier wave is not held for a later wave's PR: {summary:#?}"
+        );
+    }
     std::fs::remove_dir_all(home.root()).ok();
 }

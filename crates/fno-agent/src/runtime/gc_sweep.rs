@@ -412,7 +412,9 @@ pub struct GraphRead {
     pub pr_number: HashMap<String, Option<u64>>,
     /// Lowercased session id -> the node ids where the session has a `do`
     /// row, ENDED OR NOT (Locked Decision 3): a session that ever did the
-    /// work on a node is the session whose PR it is.
+    /// work on a node is the session whose PR it is - unless another
+    /// session's execute row on the node started after all of its own ended.
+    /// That later wave owns the node's open PRs.
     pub do_nodes: HashMap<String, std::collections::HashSet<String>>,
     /// Lowercased session id -> the node ids where THIS session's own
     /// `blueprint` or `think` sessions[] row carries a non-empty `ended_at`
@@ -677,6 +679,9 @@ fn read_graph_entries_uncached(home: &AgentsHome) -> Option<GraphRead> {
         // is judged over the node's whole planner set, never one row
         // alone.
         let mut planning_rows: Vec<(String, Option<u64>)> = Vec::new();
+        // Every execute row as (session, started, ended): `ended` is `None`
+        // for an open row and `Some(None)` for an unparseable stamp.
+        let mut execute_rows: Vec<(String, Option<u64>, Option<Option<u64>>)> = Vec::new();
         for row in rows {
             let sid = row.get("session_id").and_then(Value::as_str).map(str::trim);
             let Some(sid) = sid.filter(|s| !s.is_empty()) else {
@@ -688,15 +693,19 @@ fn read_graph_entries_uncached(home: &AgentsHome) -> Option<GraphRead> {
                     .or_default()
                     .push(node_id.to_string());
             }
-            // Locked Decision 3: every `execute` row, ended or not - a session
-            // that ever did the work on a node is the session whose PR it
-            // is. The open-do map above stays the obligation question; this
-            // one is the attribution question.
-            if row.get("phase").and_then(Value::as_str) == Some("execute") {
-                do_nodes
-                    .entry(sid.to_ascii_lowercase())
-                    .or_default()
-                    .insert(node_id.to_string());
+            if let Some(facts) =
+                SessionFacts::of(row).filter(|f| f.phase.as_str() == Some("execute"))
+            {
+                let started = facts
+                    .started_at
+                    .as_str()
+                    .and_then(crate::tick_ledger::parse_rfc3339_unix);
+                let ended = facts
+                    .ended_at
+                    .as_str()
+                    .filter(|at| !at.trim().is_empty())
+                    .map(crate::tick_ledger::parse_rfc3339_unix);
+                execute_rows.push((sid.to_ascii_lowercase(), started, ended));
             }
             let phase = row
                 .get("phase")
@@ -733,6 +742,32 @@ fn read_graph_entries_uncached(home: &AgentsHome) -> Option<GraphRead> {
                     .and_then(Value::as_str)
                     .and_then(crate::tick_ledger::parse_rfc3339_unix);
                 planning_rows.push((sid.to_ascii_lowercase(), started));
+            }
+        }
+        // Locked Decision 3: a session that did the work on a node is the
+        // session whose PR it is, its ended rows included. One exception: a
+        // later wave. When another session's execute row started after
+        // every execute row of this one ended, the node's open PRs are that
+        // later worker's, and a finished earlier wave is not held for them.
+        // An open row, an unparseable stamp or an overlap keeps attribution.
+        for (sid_l, _, _) in &execute_rows {
+            let own = execute_rows.iter().filter(|(other, _, _)| other == sid_l);
+            let last_end = own
+                .map(|(_, _, ended)| match ended {
+                    Some(Some(at)) => Some(*at),
+                    _ => None,
+                })
+                .try_fold(0u64, |acc, at| at.map(|at| acc.max(at)));
+            let handed_on = last_end.is_some_and(|end| {
+                execute_rows.iter().any(|(other, started, _)| {
+                    other != sid_l && started.is_some_and(|started| started > end)
+                })
+            });
+            if !handed_on {
+                do_nodes
+                    .entry(sid_l.clone())
+                    .or_default()
+                    .insert(node_id.to_string());
             }
         }
         // Marker 2 (d-81c6da7e): attribute the plan to its author. The
@@ -878,9 +913,11 @@ fn pr_facts(
             .collect();
         let additional_open = open.len();
         for extra in open {
-            let Ok(extra) = serde_json::from_value::<ExtraPrRef>(extra.clone()) else {
-                continue;
-            };
+            // An entry that does not parse keeps, as the url-less one does.
+            let extra = serde_json::from_value::<ExtraPrRef>(extra.clone()).unwrap_or(ExtraPrRef {
+                number: None,
+                url: None,
+            });
             let url = extra.url.unwrap_or_default().trim().to_string();
             let number = extra
                 .number
