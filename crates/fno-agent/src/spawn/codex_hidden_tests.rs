@@ -32,7 +32,7 @@ fn a_worker_on_linux_loses_other_programs_sockets_and_keeps_its_own_way_to_fno()
     let door = bind("a/sandboxed.sock");
     let (bus, agent) = (bind("user/bus"), bind("user/keys/ssh"));
     let (beside, direct) = (bind("user2/bus"), bind("user2/ssh"));
-    let (own, app) = (bind("w/own"), bind("my app/s"));
+    let (own, app) = (bind("w/own"), bind("my app/supervisor.sock"));
     let gone = dir.join("gone");
     std::fs::write(agents.join("registry.json"), "{}").unwrap();
 
@@ -62,18 +62,18 @@ fn a_worker_on_linux_loses_other_programs_sockets_and_keeps_its_own_way_to_fno()
     let access = |path: &Path| files.get(path.to_str().unwrap()).and_then(Value::as_str);
     let closed = [
         agents.join("main"),
-        main.clone(),
         dir.join("user"),
         beside.clone(),
         dir.join("mux"),
         app.clone(),
-        "/run/docker.sock".into(),
+        "/run/podman".into(),
     ];
     for path in &closed {
         assert_eq!(access(path), Some("none"), "{}", path.display());
     }
     assert_eq!(access(&dir.join("user/keys")), Some("write"));
-    for open in [&door, &direct, &own, &gone, &dir.join("user2")] {
+    // The link of the next daemon would break an entry for `main`.
+    for open in [&main, &door, &direct, &own, &gone, &dir.join("user2")] {
         assert_eq!(access(open), None, "{}", open.display());
     }
     assert_eq!(
@@ -101,7 +101,6 @@ fn a_profile_counts_on_linux_when_its_command_runs_and_sees_no_hidden_socket() {
     let state = tempfile::tempdir().unwrap();
     let agents = state.path().join("agents");
     std::fs::create_dir(&agents).unwrap();
-    let _agents = crate::AgentsHomeEnvGuard::set(&agents);
     let _guard = crate::path_test_guard();
     let bin = tempfile::tempdir().unwrap();
     let path = crate::path_with(bin.path());
@@ -119,6 +118,8 @@ fn a_profile_counts_on_linux_when_its_command_runs_and_sees_no_hidden_socket() {
     let _held = UnixListener::bind(&socket).unwrap();
     let open = json!({socket.to_str().unwrap(): "none"});
     assert_eq!(ask(runs, open), Kept::Unknown);
+    // The daemon of an older build.
     let _main = UnixListener::bind(agents.join("supervisor.sock")).unwrap();
-    assert_eq!(ask(runs, json!({})), Kept::Unknown);
+    let main = json!({agents.join("main").to_str().unwrap(): "none"});
+    assert_eq!(ask(runs, main), Kept::Unknown);
 }

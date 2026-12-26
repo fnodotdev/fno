@@ -4,7 +4,8 @@
 //!
 //! codex mounts an empty folder over a hidden one, and a folder named inside it
 //! opens again. A single socket cannot be named that way. It can be hidden, but
-//! only until its program starts again, or until the next command.
+//! only until its program starts again, or until the next command. When a link
+//! takes the place of a hidden file, each later command fails.
 
 use crate::codex_sockets::{Kept, Sockets, MOST_ENTRIES};
 use serde_json::{json, Map, Value};
@@ -20,8 +21,8 @@ const LOOKUPS: &[&str] = &[
     "/var/lib/sss/pipes",
 ];
 
-/// The container engines, also one that is not there yet.
-const ENGINES: &[&str] = &["/run/docker.sock", "/run/podman", "/run/containerd"];
+/// The folders of container engines, also one that is not there yet.
+const ENGINES: &[&str] = &["/run/podman", "/run/containerd"];
 
 /// Whether codex's sandbox mounts each entry of a profile, as on Linux.
 #[cfg(not(test))]
@@ -38,20 +39,24 @@ pub(crate) fn mounts() -> bool {
     MOUNTS.get()
 }
 
-/// The folders and sockets that a profile hides by name. The agents home stays
-/// readable, because the worker's own fno reads it.
+/// The folders that a profile hides by name. The agents home stays readable,
+/// because the worker's own fno reads it.
 pub(crate) fn programs(agents: &[PathBuf], others: Vec<PathBuf>) -> Vec<PathBuf> {
     // SAFETY: getuid takes no argument and cannot fail.
     let user = format!("/run/user/{}", unsafe { libc::getuid() });
     let homes = agents.iter().map(|root| crate::paths::AgentsHome::at(root));
-    let doors = homes.flat_map(|home| {
-        // A daemon of an older build has a socket where the link is now.
-        let plain = Some(home.supervisor_sock()).filter(|path| is_socket(path));
-        std::iter::once(home.main_dir()).chain(plain)
-    });
     let engines = ENGINES.iter().map(PathBuf::from);
-    let known = doors.chain(others).chain(engines);
+    let known = homes
+        .map(|home| home.main_dir())
+        .chain(others)
+        .chain(engines);
     known.chain([user.into()]).collect()
+}
+
+/// The agents home whose [`crate::paths::AgentsHome::main_dir`] is `dir`.
+fn agents_home(dir: &Path) -> Option<crate::paths::AgentsHome> {
+    let home = crate::paths::AgentsHome::at(dir.parent()?);
+    (home.main_dir() == dir).then_some(home)
 }
 
 fn is_socket(path: &Path) -> bool {
@@ -78,13 +83,18 @@ fn listening(table: &str) -> Vec<PathBuf> {
 }
 
 /// Each socket that is listened on and that no entry covers yet. The worker's
-/// `own` and the named ones stay out.
+/// `own` and the named ones stay out. So does the main socket of a daemon that
+/// is older than its folder: the next daemon puts a link there. [`check`] sees
+/// that socket, and no profile is used.
 fn others(sockets: &Sockets, own: &[&Path], table: &str) -> Vec<PathBuf> {
     let is_in = |path: &Path, dirs: &[PathBuf]| dirs.iter().any(|dir| path.starts_with(dir));
+    let homes = sockets.programs.iter().filter_map(|dir| agents_home(dir));
+    let mains: Vec<PathBuf> = homes.map(|home| home.supervisor_sock()).collect();
     let is_open = |path: &Path| {
         own.iter().any(|dir| path.starts_with(dir))
             || is_in(path, &sockets.named)
             || LOOKUPS.iter().any(|dir| path.starts_with(dir))
+            || is_in(path, &mains)
     };
     let mut found: Vec<PathBuf> = listening(table)
         .iter()
@@ -117,10 +127,11 @@ fn close(files: &mut Map<String, Value>, dir: &Path, named: &[PathBuf]) {
         folders.iter().for_each(|folder| set(folder, "write"));
         return;
     }
-    // A named socket directly in `dir`: hide what is beside it.
+    // A named socket directly in `dir`: hide the folders and sockets beside it.
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let path = entry.path();
-        if !inside.iter().any(|named| named.starts_with(&path)) {
+        let holds = entry.file_type().is_ok_and(|kind| kind.is_dir()) || is_socket(&path);
+        if holds && !inside.iter().any(|named| named.starts_with(&path)) {
             set(&path, "none");
         }
     }
@@ -179,12 +190,15 @@ pub(crate) fn check(name: &str, settings: &[String], files: &Value, cwd: &Path) 
     let mut argv = ["codex", "sandbox", "-P", name].map(String::from).to_vec();
     argv.extend(settings.iter().cloned());
     argv.push("--".into());
-    let hidden = files.as_object().into_iter().flatten();
-    let hidden = hidden.filter(|(_, access)| *access == "none");
-    let main = crate::paths::AgentsHome::from_env().supervisor_sock();
-    let main = main.to_string_lossy();
-    let mut look = vec!["/bin/sh", "-c", LOOK, "sh", &main];
-    look.extend(hidden.map(|(path, _)| path.as_str()));
+    let entries = files.as_object().into_iter().flatten();
+    let hidden = entries.filter(|(_, access)| *access == "none");
+    let mut paths: Vec<String> = hidden.map(|(path, _)| path.clone()).collect();
+    let homes = paths.iter().filter_map(|dir| agents_home(Path::new(dir)));
+    let mains = homes.map(|home| home.supervisor_sock().to_string_lossy().into_owned());
+    let mains: Vec<String> = mains.collect();
+    paths.extend(mains);
+    let mut look = vec!["/bin/sh", "-c", LOOK, "sh"];
+    look.extend(paths.iter().map(String::as_str));
     let limit = crate::codex_profile::ASK_LIMIT;
     let (_, out, _) = crate::sandbox_probe::run_bounded(&argv, &look, true, cwd, limit);
     if out.lines().any(|line| line == "asked") {
