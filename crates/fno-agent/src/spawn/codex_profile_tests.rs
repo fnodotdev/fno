@@ -135,8 +135,6 @@ fn a_worker_in_the_main_checkout_keeps_its_index_and_still_cannot_steer_git() {
     }
 }
 
-/// A caller names extra folders on a spawn. One inside a git dir would undo
-/// the entry that protects it.
 /// codex mounts what is there on Linux. For a file that is not, it makes an
 /// empty one in the person's repository, and git then fails there.
 #[test]
@@ -178,6 +176,8 @@ fn on_linux_a_linked_worker_locks_gits_files_and_no_missing_one_is_named() {
     );
 }
 
+/// A caller names extra folders on a spawn. One inside a git dir would undo
+/// the entry that protects it.
 #[test]
 fn a_granted_folder_inside_a_git_dir_is_dropped() {
     // Of the temp folders, a worker writes its own, whatever else it writes.

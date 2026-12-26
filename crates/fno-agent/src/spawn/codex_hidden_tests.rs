@@ -49,7 +49,11 @@ fn a_worker_on_linux_loses_other_programs_sockets_and_keeps_its_own_way_to_fno()
         let entry =
             |(path, access): &(&Path, &str)| (path.to_string_lossy().into_owned(), json!(access));
         let mut files: Map<String, Value> = files.iter().map(entry).collect();
-        hide_with(&mut files, &sockets, &[&dir.join("w")], table);
+        let machine = Machine {
+            table: table.to_string(),
+            run: dir.join("run"),
+        };
+        hide_with(&mut files, &sockets, &[&dir.join("w")], &machine);
         files
     };
     let read: [(&Path, &str); 4] = [
@@ -85,14 +89,16 @@ fn a_worker_on_linux_loses_other_programs_sockets_and_keeps_its_own_way_to_fno()
     assert_eq!(access(&dir.join("w/.codex")), Some("read"));
     assert_eq!(access(&dir.join("later")), Some("write"));
 
-    // With too many, the known ones stay closed.
+    // With too many, the known ones and those of the system stay closed.
     let known = files.len();
-    let many: Vec<PathBuf> = (0..=MOST_ENTRIES)
-        .map(|n| bind(&format!("n/{n}")))
-        .collect();
+    let engine = bind("run/docker.sock");
+    let many = (0..=MOST_ENTRIES).map(|n| bind(&format!("n/{n}")));
+    let many: Vec<PathBuf> = many.chain([engine.clone()]).collect();
     let crowded = hidden(&proc_table(&many, &main), &read);
     assert_eq!(crowded.len(), known - 1 + MOST_ENTRIES, "`app` made room");
-    assert!(crowded.contains_key(agents.join("main").to_str().unwrap()));
+    for path in [&agents.join("main"), &engine] {
+        assert!(crowded.contains_key(path.to_str().unwrap()));
+    }
 }
 
 /// The command runs for real here, without the sandbox around it.

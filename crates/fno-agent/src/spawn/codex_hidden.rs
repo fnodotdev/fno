@@ -9,7 +9,7 @@
 
 use crate::codex_sockets::{Kept, Sockets, MOST_ENTRIES};
 use serde_json::{json, Map, Value};
-use std::os::unix::fs::FileTypeExt;
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
 /// The services that answer for the names of users and hosts. git and ssh ask
@@ -82,11 +82,37 @@ fn listening(table: &str) -> Vec<PathBuf> {
     table.lines().filter_map(path).collect()
 }
 
-/// Each socket that is listened on and that no entry covers yet. The worker's
-/// `own` and the named ones stay out. So does the main socket of a daemon that
-/// is older than its folder: the next daemon puts a link there. [`check`] sees
-/// that socket, and no profile is used.
-fn others(sockets: &Sockets, own: &[&Path], table: &str) -> Vec<PathBuf> {
+/// What the system tells about its sockets.
+struct Machine {
+    /// The text of `/proc/net/unix`.
+    table: String,
+    /// The folder where the system's own programs keep theirs.
+    run: PathBuf,
+}
+
+impl Machine {
+    fn here() -> Self {
+        Self {
+            table: std::fs::read_to_string("/proc/net/unix").unwrap_or_default(),
+            run: "/run".into(),
+        }
+    }
+
+    /// Whether a program of this user could have made `path`.
+    fn is_the_users(&self, path: &Path) -> bool {
+        // SAFETY: getuid takes no argument and cannot fail.
+        let user = unsafe { libc::getuid() };
+        let is_own = std::fs::symlink_metadata(path).is_ok_and(|meta| meta.uid() == user);
+        is_own && !path.starts_with(&self.run)
+    }
+}
+
+/// Each socket that is listened on and that no entry covers yet, those of the
+/// system and of other users first: a program of this user can make so many
+/// that not all get an entry. The worker's `own` and the named ones stay out.
+/// So does the main socket of a daemon that is older than its folder: the next
+/// daemon puts a link there. [`check`] sees that socket, and no profile is used.
+fn others(sockets: &Sockets, own: &[&Path], machine: &Machine) -> Vec<PathBuf> {
     let is_in = |path: &Path, dirs: &[PathBuf]| dirs.iter().any(|dir| path.starts_with(dir));
     let homes = sockets.programs.iter().filter_map(|dir| agents_home(dir));
     let mains: Vec<PathBuf> = homes.map(|home| home.supervisor_sock()).collect();
@@ -96,13 +122,14 @@ fn others(sockets: &Sockets, own: &[&Path], table: &str) -> Vec<PathBuf> {
             || LOOKUPS.iter().any(|dir| path.starts_with(dir))
             || is_in(path, &mains)
     };
-    let mut found: Vec<PathBuf> = listening(table)
+    let mut found: Vec<PathBuf> = listening(&machine.table)
         .iter()
         .map(|path| crate::paths::resolve_loose(path))
         .filter(|path| is_socket(path) && !is_in(path, &sockets.programs) && !is_open(path))
         .collect();
     found.sort();
     found.dedup();
+    found.sort_by_key(|path| machine.is_the_users(path));
     found
 }
 
@@ -137,21 +164,17 @@ fn close(files: &mut Map<String, Value>, dir: &Path, named: &[PathBuf]) {
     }
 }
 
-fn table() -> String {
-    std::fs::read_to_string("/proc/net/unix").unwrap_or_default()
-}
-
 /// Hide in `files` the sockets of other programs. `own` are the folders of the
 /// worker itself.
 pub(crate) fn hide(files: &mut Map<String, Value>, sockets: &Sockets, own: &[&Path]) {
-    hide_with(files, sockets, own, &table());
+    hide_with(files, sockets, own, &Machine::here());
 }
 
-fn hide_with(files: &mut Map<String, Value>, sockets: &Sockets, own: &[&Path], table: &str) {
+fn hide_with(files: &mut Map<String, Value>, sockets: &Sockets, own: &[&Path], machine: &Machine) {
     for dir in &sockets.programs {
         close(files, dir, &sockets.named);
     }
-    for path in others(sockets, own, table).iter().take(MOST_ENTRIES) {
+    for path in others(sockets, own, machine).iter().take(MOST_ENTRIES) {
         files.insert(path.to_string_lossy().into_owned(), json!("none"));
     }
     // codex makes an empty file in the real folder for a `read` entry that is
@@ -171,7 +194,7 @@ pub(crate) fn notes(cwd: &Path) -> Vec<String> {
          and `systemctl --user` do not answer there. Ports do"
             .to_string(),
     ];
-    if others(&Sockets::at(cwd), &[cwd], &table()).len() > MOST_ENTRIES {
+    if others(&Sockets::at(cwd), &[cwd], &Machine::here()).len() > MOST_ENTRIES {
         lines.push(format!(
             "more than {MOST_ENTRIES} other programs listen on local sockets here, so a bounded \
              codex worker can still open some of them"
