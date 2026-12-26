@@ -562,6 +562,31 @@ fn control_plane_arms_report(status: &AgentStatus) -> Value {
     json!({"red": red, "unknown_reason": null, "dead_sinks": dead_sinks})
 }
 
+/// Whether the open-file limit is a real blocker. `healthy` (`RLIM_INFINITY`)
+/// never counts as low. On macOS, a low soft limit alone is enough - fno
+/// gives no self-raise there, and `launchd_soft` (when readable) is a second
+/// way the same ceiling shows up. Off macOS, fno raises the soft limit
+/// toward the hard limit for the worker processes it starts
+/// (`fno-agent::spawn::subprocess_ask::raise_child_nofile_cap`), so a low
+/// soft limit blocks nothing as long as the hard limit allows the raise;
+/// only a hard limit at or under the floor is unraisable and a real blocker.
+fn fd_low_verdict(
+    soft: u64,
+    hard: u64,
+    launchd_soft: Option<u64>,
+    floor: u64,
+    macos: bool,
+) -> bool {
+    const RLIM_INFINITY: u64 = u64::MAX;
+    let healthy = RLIM_INFINITY;
+    if macos {
+        (soft != healthy && soft <= floor)
+            || launchd_soft.is_some_and(|l| l != healthy && l <= floor)
+    } else {
+        soft != healthy && soft <= floor && hard != healthy && hard <= floor
+    }
+}
+
 fn fd_limit_report() -> Value {
     #[repr(C)]
     struct RLimit {
@@ -603,17 +628,13 @@ fn fd_limit_report() -> Value {
             }
         }
     }
-    let as_u64 = |v: &Value| v.as_u64();
-    let healthy = RLIM_INFINITY;
-    let mut low = false;
-    if soft != healthy && soft <= floor {
-        low = true;
-    }
-    if let Some(l) = as_u64(&launchd_soft) {
-        if l != healthy && l <= floor {
-            low = true;
-        }
-    }
+    let low = fd_low_verdict(
+        soft,
+        hard,
+        launchd_soft.as_u64(),
+        floor,
+        cfg!(target_os = "macos"),
+    );
     json!({
         "soft": soft,
         "hard": if hard == RLIM_INFINITY { Value::String("unlimited".into()) } else { Value::from(hard) },
@@ -1299,9 +1320,46 @@ pub(crate) fn session_start_bytes_line(preamble_line: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::canonical_repo_root;
+    use super::fd_low_verdict;
     use super::git_checkout_identity;
     use crate::process_admission::{OutputBounded, LOCAL_SECS};
     use std::path::PathBuf;
+
+    const RLIM_INFINITY: u64 = u64::MAX;
+
+    #[test]
+    fn linux_low_soft_with_raisable_hard_is_not_a_blocker() {
+        // fno raises the soft limit toward the hard limit for the workers it
+        // starts, so a raisable hard limit means the low soft limit here
+        // blocks nothing.
+        assert!(!fd_low_verdict(1024, 65536, None, 1024, false));
+    }
+
+    #[test]
+    fn linux_low_soft_with_low_hard_is_a_blocker() {
+        assert!(fd_low_verdict(1024, 1024, None, 1024, false));
+    }
+
+    #[test]
+    fn linux_healthy_hard_is_never_a_blocker_even_at_the_floor() {
+        assert!(!fd_low_verdict(1024, RLIM_INFINITY, None, 1024, false));
+    }
+
+    #[test]
+    fn macos_low_soft_is_a_blocker_regardless_of_hard() {
+        assert!(fd_low_verdict(1024, 65536, None, 1024, true));
+    }
+
+    #[test]
+    fn macos_low_launchd_soft_is_a_blocker_even_with_a_healthy_process_soft() {
+        assert!(fd_low_verdict(RLIM_INFINITY, 65536, Some(1024), 1024, true));
+    }
+
+    #[test]
+    fn healthy_soft_above_the_floor_is_never_a_blocker_on_either_os() {
+        assert!(!fd_low_verdict(65536, 65536, None, 1024, false));
+        assert!(!fd_low_verdict(65536, 65536, None, 1024, true));
+    }
 
     /// The preamble collector's foreign-checkout refusal builds on one
     /// mechanism (the deleted test_doctor_does_not_execute_a_foreign_

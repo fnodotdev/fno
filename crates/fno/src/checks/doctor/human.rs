@@ -688,6 +688,32 @@ fn emit_fd_limit(view: &de::DoctorReport, err: bool) {
         .map(|v| v.to_string())
         .unwrap_or_else(|| "null".into());
     let floor = fd.and_then(|f| f.threshold).unwrap_or(1024);
+    if !cfg!(target_os = "macos") {
+        // Off macOS, `verdict == "low"` only fires when the hard limit is
+        // also at or under the floor (see `fd_low_verdict` in
+        // `collectors.rs`): fno already raises a raisable soft limit for
+        // the workers it starts, so reaching here means the hard limit
+        // itself needs raising, which fno cannot do for the user.
+        let hard = fd
+            .and_then(|f| f.hard.as_ref())
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| "null".into());
+        emit(
+            err,
+            &format!(
+                "fno doctor: open-file limit is {soft} soft / {hard} hard in THIS process (floor {floor})."
+            ),
+        );
+        emit(
+            err,
+            "The hard limit is at or under the floor, so fno cannot raise it for the workers it starts.",
+        );
+        emit(
+            err,
+            "Raise the hard limit: add `<user> hard nofile 65536` to /etc/security/limits.conf (or a file under /etc/security/limits.d/), then log in again. A systemd unit instead sets `LimitNOFILE=65536`.",
+        );
+        return;
+    }
     let launchd = fd.and_then(|f| f.launchd_soft.as_ref());
     if launchd.is_none() {
         emit(

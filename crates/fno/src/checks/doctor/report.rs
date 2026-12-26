@@ -829,10 +829,18 @@ impl Blockers {
         }
         let fd = rep.get("fd_limit").cloned().unwrap_or(Value::Null);
         if fd.get("verdict").and_then(Value::as_str) == Some("low") {
-            blockers.push(format!(
-                "open-file limit is low (launchd soft {}); reaches spawned workers only, not this shell.",
-                fd.get("launchd_soft").map(|v| v.to_string()).unwrap_or_else(|| "null".into())
-            ));
+            if cfg!(target_os = "macos") {
+                blockers.push(format!(
+                    "open-file limit is low (launchd soft {}); reaches spawned workers only, not this shell.",
+                    fd.get("launchd_soft").map(|v| v.to_string()).unwrap_or_else(|| "null".into())
+                ));
+            } else {
+                blockers.push(format!(
+                    "open-file hard limit is {}, at or under the {} floor; fno cannot raise the workers it starts past it.",
+                    fd.get("hard").map(|v| v.to_string()).unwrap_or_else(|| "null".into()),
+                    fd.get("threshold").map(|v| v.to_string()).unwrap_or_else(|| "1024".into()),
+                ));
+            }
         }
         let disk = rep.get("disk_free").cloned().unwrap_or(Value::Null);
         if disk.get("verdict").and_then(Value::as_str) == Some("low") {
@@ -908,5 +916,22 @@ impl ExpandHome for Path {
 impl ExpandHome for PathBuf {
     fn expand_home(&self) -> PathBuf {
         self.as_path().expand_home()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Blockers;
+    use serde_json::json;
+
+    #[test]
+    #[cfg(not(target_os = "macos"))]
+    fn off_macos_low_fd_limit_names_no_launchd_word() {
+        let rep = json!({"fd_limit": {"verdict": "low", "hard": 1024, "threshold": 1024}});
+        let blockers = Blockers::of(&rep).0;
+        assert!(blockers.iter().any(|b| b.contains("open-file hard limit")));
+        assert!(blockers.iter().all(|b| {
+            !b.contains("launchctl") && !b.contains("launchd") && !b.contains("LaunchDaemon")
+        }));
     }
 }
