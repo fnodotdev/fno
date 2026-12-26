@@ -16,6 +16,8 @@
 # crates/<crate>/src, the gate counts two patterns at the base and at HEAD:
 #   .get("<ident>")             a literal-key read (R1)
 #   Result<..., String>         a string error type (R6)
+# In crates/fno-agent it also counts current_exe(). The daemon runs that code
+# inside fno, so a self-start asks agent_binary::resolve() for its program.
 # A count may stay or fall. A rise refuses the change and names the crate,
 # the pattern, both counts and the rule. The count is textual: a HashMap
 # keyed by &str also matches. That is fine for a ratchet, since only the
@@ -80,6 +82,7 @@ fi
 
 READ_PATTERN='\.get\("[A-Za-z_]+"\)'
 ERROR_PATTERN='Result<[^;{]*, ?String>'
+SELF_PATTERN='current_exe\(\)'
 
 # count <rev> <crate> <pattern>: matches (not lines) in the crate's non-test
 # sources at that tree. A crate absent at the rev counts zero.
@@ -101,11 +104,14 @@ fails=0
 # never new reads. Every crate that exists at the base keeps the per-crate
 # shrink rule above.
 total_base_read=0; total_head_read=0; total_base_error=0; total_head_error=0
+total_base_self=0; total_head_self=0
 printf '%-12s %-22s %8s %8s\n' crate pattern base head
 for crate in $crates; do
-    for kind in read error; do
+    for kind in read error self; do
+        [[ "$kind" == self && "$crate" != fno-agent ]] && continue
         if [[ "$kind" == read ]]; then pattern="$READ_PATTERN"; label='.get("field")'; rule=R1
-        else pattern="$ERROR_PATTERN"; label='Result<_, String>'; rule=R6; fi
+        elif [[ "$kind" == error ]]; then pattern="$ERROR_PATTERN"; label='Result<_, String>'; rule=R6
+        else pattern="$SELF_PATTERN"; label='current_exe()'; rule=self; fi
         base_n="$(count "$BASE" "$crate" "$pattern")"
         head_n="$(count HEAD "$crate" "$pattern")"
         printf '%-12s %-22s %8s %8s\n' "$crate" "$label" "$base_n" "$head_n"
@@ -117,12 +123,14 @@ for crate in $crates; do
         if (( head_n > base_n )); then
             fails=$((fails + 1))
             if [[ "$rule" == R1 ]]; then
-                remedy='read a typed field: deserialize the JSON once at its boundary'
+                remedy='read a typed field: deserialize the JSON once at its boundary (docs/rust-style.md R1)'
+            elif [[ "$rule" == R6 ]]; then
+                remedy='return a typed error enum on the seam (docs/rust-style.md R6)'
             else
-                remedy='return a typed error enum on the seam'
+                remedy='start the program agent_binary::resolve() names'
             fi
             echo "check-value-reads: crates/$crate grew $label from $base_n to $head_n." \
-                "Remedy: $remedy (docs/rust-style.md $rule)." >&2
+                "Remedy: $remedy." >&2
         fi
     done
 done

@@ -200,9 +200,7 @@ pub(crate) fn reboot_backstop(home: &AgentsHome) {
         Err(error) if error.kind() != std::io::ErrorKind::PermissionDenied => {}
         _ => return,
     }
-    let Ok(exe) = std::env::current_exe() else {
-        return;
-    };
+    let exe = crate::agent_binary::resolve();
     let mut restart = std::process::Command::new(exe);
     restart.args(["restart", "--if-down"]);
     // R9: the backstop is best-effort; the next 600s tick retries.

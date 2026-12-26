@@ -73,8 +73,6 @@ impl Agent {
 
 #[derive(Debug, thiserror::Error)]
 pub enum KeeperError {
-    #[error("current exe: {0}")]
-    Exe(std::io::Error),
     #[error("{path}: {source}")]
     Io {
         path: PathBuf,
@@ -186,7 +184,7 @@ pub fn installed(agent: &Agent, exe: &Path) -> bool {
 
 /// Write the plist and load it. Returns the receipt line, or the failure.
 pub fn install(home: &AgentsHome, agent: &Agent) -> Result<String, KeeperError> {
-    let exe = std::env::current_exe().map_err(KeeperError::Exe)?;
+    let exe = crate::agent_binary::resolve();
     install_exe(home, agent, &exe)
 }
 

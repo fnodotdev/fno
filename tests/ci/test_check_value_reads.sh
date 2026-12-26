@@ -27,7 +27,8 @@ fresh() {
   git init -q "$TMP/repo"
   cd "$TMP/repo" || exit 1
   git symbolic-ref HEAD refs/heads/main
-  mkdir -p crates/fno/src crates/fno/src/tests
+  mkdir -p crates/fno/src crates/fno/src/tests crates/fno-agent/src
+  printf 'fn s() { std::env::current_exe(); }\n' > crates/fno-agent/src/s.rs
   printf 'fn a(v: &Value) { v.get("id"); }\n' > crates/fno/src/a.rs
   git add -A && git commit -qm base
   git remote add origin "$TMP/origin.git"
@@ -71,6 +72,16 @@ fresh
 printf '\n' > crates/fno/src/a.rs
 commit
 check "a removed read passes" 0 'fno          .get("field")                 1        0'
+
+fresh
+printf 'fn n() { std::env::current_exe(); }\n' > crates/fno-agent/src/n.rs
+commit
+check "a new self-start in fno-agent refuses and names the resolver" 1 'grew current_exe() from 1 to 2. Remedy: start the program agent_binary::resolve() names.'
+
+fresh
+printf 'fn n() { std::env::current_exe(); }\n' > crates/fno/src/n.rs
+commit
+check "fno itself starts itself freely" 0 'check-value-reads: ok'
 
 echo "check-value-reads selftest: $PASS passed, $FAIL failed"
 [[ "$FAIL" -eq 0 ]]

@@ -385,9 +385,7 @@ pub fn sandboxed(cmd: Command) -> Command {
         engine_host: plan.host.clone(),
         argv,
     };
-    let exe = std::env::current_exe()
-        .map(|p| p.display().to_string())
-        .unwrap_or_else(|_| "fno-agent".to_string());
+    let exe = crate::agent_binary::resolve().display().to_string();
     let wrapped = args.to_argv(&exe);
     let mut out = Command::new(&exe);
     out.args(wrapped.get(1..).unwrap_or(&[]));

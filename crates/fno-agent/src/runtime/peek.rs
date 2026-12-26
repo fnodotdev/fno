@@ -631,10 +631,7 @@ fn peek_one(
 /// transcript the follow loop already prints, so the ask's own stdout is
 /// dropped.
 fn spawn_ask_line(handle: &str) {
-    let Ok(exe) = std::env::current_exe() else {
-        eprintln!("--ask: cannot resolve this binary; input line off");
-        return;
-    };
+    let exe = crate::agent_binary::resolve();
     let handle = handle.to_string();
     std::thread::spawn(move || {
         let mut line = String::new();
