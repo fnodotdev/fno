@@ -42,6 +42,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+#[path = "backlog_share_check.rs"]
+mod check;
 #[path = "backlog_share_merge.rs"]
 mod merge;
 #[path = "backlog_share_rebase.rs"]
@@ -2705,23 +2707,36 @@ pub fn probe(remote: &Remote) -> Result<Value, String> {
     }))
 }
 
-/// `fno agent claim backlog seed|sync|probe`.
+const USAGE: &str = "usage: fno agent claim backlog seed|sync|probe|check
+  seed   copy this machine's backlog into an empty shared primary
+  sync   send this machine's outbox, bring its replica up to the primary, then carry open nodes' plan bodies
+  probe  time one read and one write-lock round trip on the primary
+  check  name each row that this machine and the primary do not share; writes nothing
+         --send        send the rows that nothing contradicts, and drop second copies here
+         --drop <row>  also drop this row, which only this machine holds (with --send)";
+
+/// `fno agent claim backlog seed|sync|probe|check`. Only `check` takes flags:
+/// a word that no action knows must not start one.
 pub fn run(args: &[String]) -> i32 {
     let graph = crate::backlog::settings::graph_path();
-    let outcome = match args.first().map(String::as_str) {
-        Some("seed") => seed(&graph),
-        Some("probe") => crate::store_remote::configured().and_then(|remote| {
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let outcome = match words.as_slice() {
+        words if words.iter().any(|w| matches!(*w, "--help" | "-h")) => {
+            println!("{USAGE}");
+            return 0;
+        }
+        ["seed"] => seed(&graph),
+        ["probe"] => crate::store_remote::configured().and_then(|remote| {
             probe(&remote.ok_or("set store.remote_url in the global config first")?)
         }),
-        Some("sync") => flush(&graph).and_then(|sent| {
+        ["sync"] => flush(&graph).and_then(|sent| {
             let receipt = sync(&graph)?;
             let plans = crate::plan_carry::sync(&graph)?;
             Ok(json!({"sent": sent, "sync": receipt, "plans": plans.receipt()}))
         }),
+        ["check", flags @ ..] => check::run(&graph, flags).map_err(String::from),
         _ => {
-            eprintln!(
-                "usage: fno agent claim backlog seed|sync|probe\n  seed   copy this machine's backlog into an empty shared primary\n  sync   send this machine's outbox, bring its replica up to the primary, then carry open nodes' plan bodies\n  probe  time one read and one write-lock round trip on the primary"
-            );
+            eprintln!("{USAGE}");
             return 2;
         }
     };
