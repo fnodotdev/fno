@@ -80,6 +80,22 @@ fn linked_worktree_is_not_canonical() {
     assert_eq!(canonical_protected(&dir), Some("main".to_string()));
 }
 
+/// RED-PROOF (x-7d0d lead finding): `worktree.policy = "never"` must lift
+/// protection off the project's own canonical main. Mirrors
+/// `tests/hooks/test_worktree_write_protect.sh`'s never-policy fixture.
+#[test]
+fn never_worktree_policy_lifts_canonical_main_protection() {
+    let dir = tmp("canon-never-policy");
+    git_init(&dir, "main");
+    fs::create_dir_all(dir.join(".fno")).unwrap();
+    fs::write(
+        dir.join(".fno/config.toml"),
+        "[worktree]\npolicy = \"never\"\n",
+    )
+    .unwrap();
+    assert_eq!(canonical_protected(&dir), None);
+}
+
 #[test]
 fn non_git_directory_is_not_protected() {
     let dir = tmp("non-git");

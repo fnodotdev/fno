@@ -65,10 +65,7 @@ pub fn run(_args: &[String]) -> i32 {
         return finish(&cwd, &tool, None);
     }
 
-    let plans_dirs: Vec<PathBuf> = crate::backlog::plans_dirs::plans_dirs(Path::new(&cwd))
-        .into_iter()
-        .filter_map(|d| physical_path(&d))
-        .collect();
+    let plans_dirs = accepted_plans_dirs(&cwd);
     if plans_dirs.is_empty() {
         return finish(&cwd, &tool, None);
     }
@@ -106,6 +103,15 @@ pub fn run(_args: &[String]) -> i32 {
         return finish(&cwd, &tool, Some(full_reason(&reason)));
     }
     finish(&cwd, &tool, None)
+}
+
+/// Pre-fix shape: only the REGISTERED-project plans dirs. Red-proof commit;
+/// the session's own plans dir is folded in by the real fix.
+fn accepted_plans_dirs(cwd: &str) -> Vec<PathBuf> {
+    crate::backlog::plans_dirs::plans_dirs(Path::new(cwd))
+        .into_iter()
+        .filter_map(|d| physical_path(&d))
+        .collect()
 }
 
 fn full_reason(reason: &str) -> String {
