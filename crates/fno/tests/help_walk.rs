@@ -152,17 +152,17 @@ fn fno_agents_table_leaves_answer_help() {
         if node.retired {
             continue;
         }
-        let mut args: Vec<&str> = std::iter::once("agent")
-            .chain(path.iter().copied())
-            .collect();
+        // The mail group sits in this table and is typed at the root.
+        let root = (path.first() != Some(&"mail")).then_some("agent");
+        let mut args: Vec<&str> = root.into_iter().chain(path.iter().copied()).collect();
         args.push("--help");
         let out = run(bin, &args);
         let stdout = String::from_utf8_lossy(&out.stdout);
         let usages = usage_lines(&stdout);
         if out.status.code() != Some(0) || usages.len() != 1 {
             failures.push(format!(
-                "fno agent {} --help exited {:?}; stdout: {}; stderr: {}",
-                path.join(" "),
+                "fno {} exited {:?}; stdout: {}; stderr: {}",
+                args.join(" "),
                 out.status.code(),
                 stdout.lines().next().unwrap_or(""),
                 String::from_utf8_lossy(&out.stderr)
@@ -255,6 +255,11 @@ fn fno_tsv_rows_answer_help() {
         let out = run(bin, &args);
         assert_eq!(out.status.code(), Some(0), "fno {} --help", group.join(" "));
         let menu = String::from_utf8(out.stdout).expect("group help is UTF-8");
+        // These topics list commands that are typed without the topic word.
+        let mut typed = group.clone();
+        if let ["backlog", "admin" | "link" | "move"] = args.get(..2).unwrap_or_default() {
+            typed.truncate(1);
+        }
         let rows = menu
             .split_once("Commands:")
             .map_or(menu.as_str(), |(_, rows)| rows);
@@ -270,14 +275,14 @@ fn fno_tsv_rows_answer_help() {
             }
             let expected = format!(
                 "fno {}",
-                group
+                typed
                     .iter()
                     .map(String::as_str)
                     .chain([name])
                     .collect::<Vec<_>>()
                     .join(" ")
             );
-            let mut args: Vec<&str> = group.iter().map(String::as_str).collect();
+            let mut args: Vec<&str> = typed.iter().map(String::as_str).collect();
             args.extend([name, "--help"]);
             let out = run(bin, &args);
             let stdout = String::from_utf8_lossy(&out.stdout);
@@ -291,7 +296,7 @@ fn fno_tsv_rows_answer_help() {
                 ));
             }
             if name != "help" && out.status.code() == Some(0) && stdout.contains("\nCommands:\n") {
-                let mut child = group.clone();
+                let mut child = typed.clone();
                 child.push(name.into());
                 if child.len() > 8 {
                     failures.push(format!("group nesting exceeded eight levels: {expected}"));

@@ -110,12 +110,7 @@ impl Report {
                 "source_checkout_sync".into(),
                 source_checkout_sync(src.as_deref()),
             );
-            let mut agents = launch_agent_failures();
-            let old = old_launch_agents(&crate::uninstall::launch_agents());
-            if let (false, Some(section)) = (old.is_empty(), agents.as_object_mut()) {
-                section.insert("old".into(), json!(old));
-            }
-            map.insert("launch_agents".into(), agents);
+            map.insert("launch_agents".into(), launch_agent_report());
             map.insert("disk_free".into(), disk_free_report());
             map.insert(
                 "build_cap".into(),
@@ -1108,6 +1103,15 @@ fn probe_answer_base(url: &str) -> AnswerUrl {
         },
         verdict: if ok { "green" } else { "unreachable" }.to_string(),
     }
+}
+
+fn launch_agent_report() -> Value {
+    let mut agents = launch_agent_failures();
+    let old = old_launch_agents(&crate::uninstall::launch_agents());
+    if let (false, Some(section)) = (old.is_empty(), agents.as_object_mut()) {
+        section.insert("old".into(), json!(old));
+    }
+    agents
 }
 
 /// The installed launch agents that call an old spelling. launchd starts them,

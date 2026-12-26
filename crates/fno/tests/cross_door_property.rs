@@ -548,6 +548,7 @@ impl Fleet {
     fn run(&self, shim_dir: &Path, program: &Path, args: &[&str]) -> String {
         let output = Command::new(program)
             .args(args)
+            .env("FNO_FRONT_DOOR", "1")
             .env("FNO_AGENT_HOME", self.agents_home())
             .env("HOME", self.home())
             // The fixtures backdate mtimes to pre-boot history, which the

@@ -1060,6 +1060,8 @@ pub(crate) fn execute_steps(
             command.env(k, v);
         }
         command.env_remove("FNO_PYTEST_SHARD");
+        // A step drives the binaries in the place of the front door.
+        crate::old_spelling::hand_over(&mut command);
         if !pytest_shard.is_empty() && name == "Pytest (unit + integration)" {
             command.env("FNO_PYTEST_SHARD", pytest_shard);
         }
