@@ -546,7 +546,8 @@ impl MessagesBoard {
             since: u64,
             next_since: Option<u64>,
         }
-        let older = Older::deserialize(&self.projection()?["older"]).ok()?;
+        let older =
+            <Older as serde::Deserialize>::deserialize(&self.projection()?["older"]).ok()?;
         Some((
             Some(older.chats).filter(|n| *n > 0)?,
             older.since,
