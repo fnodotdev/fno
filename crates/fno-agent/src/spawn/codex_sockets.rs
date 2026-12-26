@@ -1,6 +1,7 @@
-//! Which local sockets a bounded codex worker opens. codex takes a list of
-//! paths and refuses every other socket. What holds the socket of another
-//! program is read-only for the worker, see [`Sockets::fence`].
+//! Which local sockets a bounded codex worker opens on macOS, and the socket
+//! folders that both systems know. For Linux see [`crate::codex_hidden`]. codex
+//! takes a list of paths and refuses every other socket. What holds the socket
+//! of another program is read-only for the worker, see [`Sockets::fence`].
 
 use crate::bounded_cmd::OutputBounded;
 use crate::finalize::git_capture;
@@ -24,7 +25,7 @@ const WALK_DEPTH: usize = 3;
 
 /// The most read-only entries for one folder. Each one costs every command of
 /// the worker time, and the cost grows faster than their number.
-const MOST_ENTRIES: usize = 40;
+pub(crate) const MOST_ENTRIES: usize = 40;
 
 const ASK_LIMIT: Duration = Duration::from_secs(2);
 
@@ -55,7 +56,7 @@ impl Sockets {
         named.extend(
             others
                 .map(|path| resolve_loose(&path))
-                .filter(|path| is_free(&programs, path)),
+                .filter(|path| crate::codex_hidden::mounts() || is_free(&programs, path)),
         );
         Self { programs, named }
     }
@@ -124,9 +125,11 @@ fn programs(cwd: &Path) -> Vec<PathBuf> {
     let var = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
     // SAFETY: getuid takes no argument and cannot fail.
     let uid = unsafe { libc::getuid() };
-    let mut dirs = vec![crate::paths::AgentsHome::from_env().root().to_path_buf()];
+    let mut agents = vec![crate::paths::AgentsHome::from_env().root().to_path_buf()];
+    let mut dirs = Vec::new();
     for state in crate::spawn_seam::worker_state_roots(cwd) {
-        dirs.extend(["agents", "mux"].map(|name| state.join(name)));
+        agents.push(state.join("agents"));
+        dirs.push(state.join("mux"));
     }
     dirs.extend(var("FNO_MUX_DIR").map(PathBuf::from));
     let codex = crate::codex_inject::codex_app_server_socket_path();
@@ -143,6 +146,11 @@ fn programs(cwd: &Path) -> Vec<PathBuf> {
         let mut nvim = OsString::from("nvim.");
         nvim.push(var("USER").unwrap_or_default());
         dirs.extend([temp.join(format!("emacs{uid}")), temp.join(nvim)]);
+    }
+    if crate::codex_hidden::mounts() {
+        dirs = crate::codex_hidden::programs(&agents, dirs);
+    } else {
+        dirs.append(&mut agents);
     }
     dirs.iter().map(|dir| resolve_loose(dir)).collect()
 }
@@ -334,6 +342,9 @@ pub(crate) fn ssh_command(cwd: &Path) -> String {
 
 /// What a bounded worker in `cwd` loses by the list, one line each.
 pub(crate) fn notes(cwd: &Path) -> Vec<String> {
+    if crate::codex_hidden::mounts() {
+        return crate::codex_hidden::notes(cwd);
+    }
     let mut lost = Vec::new();
     if !is_free(&programs(cwd), &resolve_loose(cwd)) {
         lost.push(

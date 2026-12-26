@@ -135,6 +135,47 @@ fn a_worker_in_the_main_checkout_keeps_its_index_and_still_cannot_steer_git() {
     }
 }
 
+/// codex mounts what is there on Linux. For a file that is not, it makes an
+/// empty one in the person's repository, and git then fails there.
+#[test]
+fn on_linux_a_linked_worker_locks_gits_files_and_no_missing_one_is_named() {
+    let tmp = tempfile::tempdir().unwrap();
+    let shared = tmp.path().canonicalize().unwrap().join(".git");
+    let own = shared.join("worktrees/w");
+    std::fs::create_dir_all(shared.join("hooks")).unwrap();
+    std::fs::create_dir_all(&own).unwrap();
+    for file in [shared.join("config"), own.join("commondir")] {
+        std::fs::write(file, "").unwrap();
+    }
+    let git = GitDirs {
+        shared: shared.clone(),
+        own,
+        ..linked()
+    };
+    crate::codex_hidden::MOUNTS.set(true);
+    let definition = made(&git, &[]);
+    crate::codex_hidden::MOUNTS.set(false);
+    let at = |name: &str| shared.join(name).to_string_lossy().into_owned();
+    for name in ["packed-refs.lock", "refs/heads/f", "worktrees/w/HEAD"] {
+        assert_eq!(access(&definition, &at(name)), "write", "{name}");
+    }
+    for name in [
+        "config",
+        "hooks/x",
+        "worktrees/o/HEAD",
+        "worktrees/w/commondir",
+    ] {
+        assert_eq!(access(&definition, &at(name)), "read", "{name}");
+    }
+    for missing in ["commondir", "refs/replace", "objects/info/alternates"] {
+        assert!(!files(&definition).contains_key(&at(missing)), "{missing}");
+    }
+    assert_eq!(
+        definition.pointer("/network"),
+        Some(&json!({"enabled": true}))
+    );
+}
+
 /// A caller names extra folders on a spawn. One inside a git dir would undo
 /// the entry that protects it.
 #[test]
@@ -507,7 +548,7 @@ fn every_bounded_argv_lane_carries_the_profile_and_no_older_setting() {
         assert!(flags.iter().any(|token| token.starts_with("permissions.")));
         assert!(flags
             .iter()
-            .any(|token| *token == "shell_environment_policy.set.GIT_CONFIG_COUNT=\"2\""));
+            .any(|token| *token == "shell_environment_policy.set.GIT_CONFIG_COUNT=\"3\""));
         // The temp folder is the one that codex's reply leads to, and it ends
         // with the command.
         let name = |token: &&String| Some(token.strip_prefix("default_permissions=")?.to_string());

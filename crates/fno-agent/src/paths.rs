@@ -13,7 +13,9 @@
 //!                            spawn arms write (0600, content-addressed; read
 //!                            by claude, not by us). Route overlays live under
 //!                            the state root's route-settings/, not here
-//!   supervisor.sock          daemon's client-facing socket (mode 0600)
+//!   supervisor.sock          daemon's client-facing socket (mode 0600); on
+//!                            Linux a link into main/
+//!   main/                    Linux: the folder of that socket (mode 0700)
 //!   sandboxed.sock           its socket for sandboxed workers (mode 0600)
 //!   <short_id>/
 //!     state.json             per-agent state (schema v1)
@@ -472,6 +474,13 @@ impl AgentsHome {
 
     pub fn supervisor_sock(&self) -> PathBuf {
         self.root.join("supervisor.sock")
+    }
+
+    /// On Linux the folder of that socket, and `supervisor.sock` is a link into
+    /// it. A sandbox there hides a folder for good, and a single file only until
+    /// the daemon starts again.
+    pub(crate) fn main_dir(&self) -> PathBuf {
+        self.root.join("main")
     }
 
     /// The daemon's second socket. It answers a short list of requests.

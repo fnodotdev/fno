@@ -12,6 +12,7 @@ pub(crate) mod bounded_spawn;
 pub(crate) mod cap_liveness;
 pub mod capability_leaves;
 pub mod capacity;
+pub(crate) mod claude_access;
 pub mod claude_ask;
 pub mod claude_cloud;
 pub mod claude_config_tmp;
@@ -22,6 +23,7 @@ pub(crate) mod codex_blank_slate;
 pub mod codex_daemon_login;
 pub mod codex_daemon_readiness;
 pub mod codex_daemon_upgrade;
+pub(crate) mod codex_hidden;
 pub mod codex_hook_trust;
 /// Public because `codex_resume` (pub, exercised by the parity test) names
 /// [`CodexRoute`] in its signature.

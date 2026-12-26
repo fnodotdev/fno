@@ -242,10 +242,10 @@ pub(crate) fn print_resume_command(
             crate::reentry::ReentryTransition::Resume,
             None,
             Some(&cwd),
+            None,
         ) {
             Ok(plan) => {
                 let plan = plan.carry_pins(&mut argv);
-                carry_recorded_mode(&mut argv, entry);
                 if let Some(path) = plan.route_settings_path.as_deref() {
                     if !path.is_empty() && !argv.iter().any(|token| token == "--settings") {
                         argv.splice(1..1, ["--settings".to_string(), path.to_string()]);
@@ -306,22 +306,6 @@ pub(crate) fn print_resume_command(
     };
     crate::pane_relaunch::print_relaunch_command(None, &cwd, &printable, &[], row_name);
     0
-}
-
-/// A respawn plan's argv holds no mode to copy, yet the printed line is a
-/// `claude --resume` that starts on the ambient mode, so read the row itself.
-fn carry_recorded_mode(argv: &mut Vec<String>, entry: &Value) {
-    if argv.iter().any(|token| token == "--permission-mode") {
-        return;
-    }
-    let mode = entry
-        .get("requested_permission_mode")
-        .and_then(Value::as_str)
-        .filter(|mode| !mode.is_empty());
-    if let Some(mode) = mode {
-        argv.push("--permission-mode".to_string());
-        argv.push(mode.to_string());
-    }
 }
 
 #[cfg(test)]

@@ -129,6 +129,32 @@ fn stage_job_flags(home: &std::path::Path, short: &str, flags: &[&str]) {
     std::fs::write(jobs.join("state.json"), payload.to_string()).unwrap();
 }
 
+/// A state root of the test's own, so no other test's record is read.
+fn own_state(
+    dir: &std::path::Path,
+) -> (
+    crate::claims::EnvVarGuard,
+    std::sync::MutexGuard<'static, ()>,
+) {
+    let env = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let state = dir.join("state");
+    let guard = crate::claims::EnvVarGuard::set("FNO_STATE_DIR", dir_str(&state));
+    (guard, env)
+}
+
+/// A transcript of `sid` whose turns ran on `modes`, in that order.
+fn stage_modes(home: &std::path::Path, sid: &str, modes: &[&str]) {
+    let project = ClaudeHome::at(home).projects_dir().join("staged-modes");
+    std::fs::create_dir_all(&project).unwrap();
+    let lines: String = modes
+        .iter()
+        .map(|mode| format!("{{\"type\":\"user\",\"permissionMode\":\"{mode}\"}}\n"))
+        .collect();
+    std::fs::write(project.join(format!("{sid}.jsonl")), lines).unwrap();
+}
+
 /// A glm-born transcript for `sid` under a projects base, as the birth
 /// pin this whole feature reads.
 fn stage_glm_birth_transcript(projects: &std::path::Path, sid: &str) -> std::path::PathBuf {
@@ -137,7 +163,8 @@ fn stage_glm_birth_transcript(projects: &std::path::Path, sid: &str) -> std::pat
     let path = slug.join(format!("{sid}.jsonl"));
     std::fs::write(
             &path,
-            r#"{"type":"attachment","attachment":{"type":"model","identity":{"modelId":"glm-5.3-flash[1m]","marketingName":null}},"type":"attachment"}"#,
+            r#"{"type":"attachment","attachment":{"type":"model","identity":{"modelId":"glm-5.3-flash[1m]","marketingName":null}},"type":"attachment"}
+{"type":"permission-mode","permissionMode":"auto"}"#,
         )
         .unwrap();
     path
@@ -591,6 +618,12 @@ fn revive_witnessed(
     e.launch_account = Some("default".into());
     tune(&mut e);
     let dir = tempfile::tempdir().unwrap();
+    let _state = own_state(dir.path());
+    stage_modes(
+        dir.path(),
+        "9a1b2c3d-eeee-ffff-0000-111122223333",
+        &["auto"],
+    );
     let home = ClaudeHome::at(dir.path())
         .with_listing(listing)
         .with_live_sessions(live_sessions);
@@ -613,47 +646,129 @@ fn revive_plan(state: Option<&str>) -> ReentryPlan {
     revive_with(ClaudeAgentsSnapshot::known(rows)).unwrap()
 }
 
+/// The ids of a row become parts of file paths and of the command in a refusal.
+/// A row whose ids point elsewhere starts nothing and none of it is printed. A
+/// saved job that names another session says nothing about this one.
 #[test]
-fn resume_replays_only_the_recorded_mode() {
-    let plan_for = |mode: Option<&str>, listed: &[&str]| {
-        let rows = listed
-            .iter()
-            .map(|short| ClaudeAgentRow::new(short, Some("done")))
-            .collect();
-        revive_with_row(ClaudeAgentsSnapshot::known(rows), |e| {
-            e.requested_permission_mode = mode.map(str::to_string);
-        })
-        .unwrap()
+fn a_row_starts_only_with_the_files_of_its_own_session() {
+    let session = "9a1b2c3d-eeee-ffff-0000-111122223333";
+    let bypass = "bypassPermissions";
+    let flags = ["--permission-mode", bypass];
+    for (id, short, want) in [
+        ("../../../forged", "9a1b2c3d", "not a UUID"),
+        (session, "../../forged", "not 8 hex digits"),
+        (session, "aaaa0000", "does not start"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let _state = own_state(dir.path());
+        stage_modes(dir.path(), id, &["auto", bypass]);
+        stage_job_flags(dir.path(), short, &flags);
+        let job = ClaudeHome::at(dir.path())
+            .jobs_dir_for(short)
+            .join("state.json");
+        let of_another = serde_json::json!({
+            "sessionId": "aaaa0000-eeee-ffff-0000-111122223333",
+            "respawnFlags": flags,
+        });
+        std::fs::write(job, of_another.to_string()).unwrap();
+        let home = ClaudeHome::at(dir.path())
+            .with_listing(ClaudeAgentsSnapshot::known(vec![]))
+            .with_live_sessions(vec![]);
+        let mut entry = row("pointed");
+        entry.harness_session_id = Some(id.into());
+        entry.short_id = short.into();
+        entry.launch_account = Some("default".into());
+        let why = resolve_reentry_with(
+            &reg(vec![entry]),
+            "pointed",
+            ReentryTransition::Resume,
+            None,
+            &binding_ok,
+            &home,
+            None,
+        )
+        .unwrap_err();
+        assert!(why.contains(want), "{why}");
+        assert!(!why.contains("forged"), "{why}");
+    }
+}
+
+/// The mode is the last one in the transcript, never the row's. The widest one
+/// also needs the start behind it. Without a mode nothing starts.
+#[test]
+fn a_resume_has_the_mode_of_its_session() {
+    let session = "9a1b2c3d-eeee-ffff-0000-111122223333";
+    let (auto, bypass) = ("auto", "bypassPermissions");
+    let plan_for = |modes: &[&str], job: &[&str], listed: bool| {
+        let dir = tempfile::tempdir().unwrap();
+        let _state = own_state(dir.path());
+        stage_modes(dir.path(), session, modes);
+        stage_job_flags(dir.path(), "9a1b2c3d", job);
+        let rows = listed.then(|| ClaudeAgentRow::new("9a1b2c3d", Some("done")));
+        let home = ClaudeHome::at(dir.path())
+            .with_listing(ClaudeAgentsSnapshot::known(rows.into_iter().collect()))
+            .with_live_sessions(vec![]);
+        let mut entry = row("moded");
+        entry.harness_session_id = Some(session.into());
+        entry.short_id = "9a1b2c3d".into();
+        entry.launch_account = Some("default".into());
+        entry.requested_permission_mode = Some(bypass.into());
+        let resume = ReentryTransition::Resume;
+        resolve_reentry_with(
+            &reg(vec![entry]),
+            "moded",
+            resume,
+            None,
+            &binding_ok,
+            &home,
+            None,
+        )
     };
     let flag = "--permission-mode";
-    let carried = |plan: ReentryPlan| {
-        let mut door = vec!["claude".to_string(), "--resume".to_string()];
-        plan.carry_pins(&mut door);
-        door
+    let mode_of = |argv: &[String]| {
+        let at = argv.iter().position(|token| token == flag)?;
+        argv.get(at + 1).cloned()
     };
+    for (modes, job, want) in [
+        (vec![auto], vec![], Some(auto)),
+        (vec![bypass, auto], vec![], Some(auto)),
+        (vec![auto, "plan"], vec![], Some(auto)),
+        (vec![bypass], vec![], Some(bypass)),
+        (vec![bypass], vec!["--name", "moded"], Some(bypass)),
+        (vec![auto, bypass], vec![flag, bypass], Some(bypass)),
+        (vec![auto, bypass], vec![], None),
+        (vec!["plan", bypass], vec![], None),
+        (vec![bypass], vec![flag, auto], None),
+        (vec!["plan"], vec![], None),
+        (vec![], vec![], None),
+    ] {
+        let plan = plan_for(&modes, &job, false);
+        let case = format!("{modes:?} {job:?}");
+        match want {
+            Some(want) => {
+                let plan = plan.unwrap();
+                assert_eq!(plan.mechanism, "bg-resume", "{case}");
+                assert_eq!(mode_of(&plan.argv).as_deref(), Some(want), "{case}");
+            }
+            None => {
+                let why = plan.unwrap_err();
+                assert!(why.contains("does not start"), "{case}: {why}");
+                assert!(
+                    why.contains(&format!("--resume {session}")),
+                    "{case}: {why}"
+                );
+            }
+        }
+    }
 
-    let bypass = plan_for(Some("bypassPermissions"), &[]);
-    assert_eq!(bypass.mechanism, "bg-resume");
-    assert!(bypass
-        .argv
-        .join(" ")
-        .contains("--permission-mode bypassPermissions"));
-
-    let accept = plan_for(Some("acceptEdits"), &[]);
-    assert!(accept
-        .argv
-        .join(" ")
-        .contains("--permission-mode acceptEdits"));
-    assert!(!accept.argv.join(" ").contains("bypassPermissions"));
-
-    let none = plan_for(None, &[]);
-    assert!(!none.argv.join(" ").contains(flag));
-    assert!(!carried(none).iter().any(|t| t == flag));
-
-    // Respawn replays the saved launch and ignores extra arguments.
-    let respawn = plan_for(Some("bypassPermissions"), &["9a1b2c3d"]);
+    // Respawn replays the saved launch and ignores extra arguments. A door that
+    // builds its own launch beside the plan still names the mode.
+    let respawn = plan_for(&[auto], &[], true).unwrap();
     assert_eq!(respawn.mechanism, "respawn");
-    assert!(!respawn.argv.join(" ").contains(flag));
+    assert_eq!(mode_of(&respawn.argv), None);
+    let mut door = vec!["claude".to_string(), "--resume".to_string()];
+    respawn.carry_pins(&mut door);
+    assert_eq!(mode_of(&door).as_deref(), Some(auto));
 }
 
 #[test]
@@ -891,7 +1006,14 @@ fn resolve_reentry_persists_recovered_route_on_the_row() {
     .unwrap();
     let saved_home = std::env::var_os("HOME");
     std::env::set_var("HOME", &home_dir);
-    let plan = resolve_reentry(&reg_path, "bare-glm", ReentryTransition::Resume, None, None);
+    let plan = resolve_reentry(
+        &reg_path,
+        "bare-glm",
+        ReentryTransition::Resume,
+        None,
+        None,
+        None,
+    );
     std::env::remove_var("FNO_ROUTE_SETTINGS_DIR");
     match &saved_home {
         Some(h) => std::env::set_var("HOME", h),

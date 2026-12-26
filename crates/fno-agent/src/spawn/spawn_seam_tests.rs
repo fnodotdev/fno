@@ -247,9 +247,11 @@ fn a_worker_is_granted_named_state_folders_and_nothing_its_gates_trust() {
 /// where it lands: a path is granted when it stands as a whole token or a
 /// quoted value.
 #[test]
-fn no_lane_grants_the_state_root_the_agents_home_or_the_trust_folder() {
+fn no_lane_grants_the_state_root_the_agents_home_the_trust_folder_or_a_file_codex_cannot_mount() {
     let root = grant_root();
     std::fs::create_dir_all(root.state.join("trust")).expect("mkdir");
+    let journal = root.state.join("agents/events.db");
+    std::fs::write(&journal, "").expect("writes");
     let _carrier = EnvPin::set(WORKER_ADD_DIRS_ENV, "");
     let cwd = root.base.path();
     export_worker_dirs(cwd);
@@ -283,7 +285,14 @@ fn no_lane_grants_the_state_root_the_agents_home_or_the_trust_folder() {
             };
             assert!(!grants(&path), "{lane} grants {}", path.display());
         }
+        // One file among the writable paths fails every command on Linux.
+        if ["exec", "resume"].contains(lane) {
+            assert_eq!(grants(&journal), TAKES_FILES, "{lane}: {tokens:?}");
+        }
     }
+    let recorded = vec![journal.to_string_lossy().into_owned()];
+    let kept = narrow_state_roots(recorded.clone());
+    assert_eq!(kept == recorded, TAKES_FILES, "{kept:?}");
 }
 
 /// The state root and the agents home are read-only here, so each write

@@ -164,6 +164,8 @@ pub enum ThreadDriverError {
         crate::codex_inject::NO_PROFILE
     )]
     NoProfile,
+    #[error("no turn started: neither the codex server nor the thread's grants name its sandbox")]
+    NoSandbox,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -665,9 +667,9 @@ pub(crate) fn requested_policy(
 /// its roots widened, or - when the server named no sandbox at all - the
 /// recorded REQUEST built into a policy, marked `requested` so no reader can
 /// mistake a replayed request for a server answer. The return pairs the
-/// policy with its source (`resolved` / `requested`); `None` sends no policy
-/// key at all, which keeps a bounded request with no roots on today's exact
-/// frame.
+/// policy with its source (`resolved` / `requested`). `None` is a bounded
+/// request with no roots that no server answered: a thread with the profile
+/// sends no policy key then, and any other thread takes no turn.
 ///
 /// This is where the old frame narrowed a full-access thread: the resolved
 /// posture was filtered to `workspaceWrite` and a missing one was fabricated
@@ -1420,7 +1422,11 @@ impl CodexThread {
             }
             (&[], None)
         } else {
-            (&self.state_dirs, self.resolved_sandbox.as_ref())
+            let grant = (self.state_dirs.as_slice(), self.resolved_sandbox.as_ref());
+            if turn_policy(grant.1, &self.requested, grant.0).is_none() {
+                return Err(ThreadDriverError::NoSandbox);
+            }
+            grant
         })
     }
 
@@ -3227,8 +3233,13 @@ fn profile_for(
                 .into(),
         )
     };
-    let Some(open) = crate::codex_profile::Open::thread(cwd, &typed) else {
-        return Err(no_answer());
+    let open = match crate::codex_profile::Open::thread(cwd, &typed) {
+        Some(open) => open,
+        // A Linux machine can refuse codex its mounts, and codex then runs
+        // nothing. The worker starts as it does without the profile, and the
+        // spawn printed a line.
+        None if crate::codex_hidden::mounts() => return Ok(None),
+        None => return Err(no_answer()),
     };
     let profile = crate::codex_profile::definition(cwd, &typed.roots, open);
     if profile.is_none() && crate::codex_profile::is_in_a_repo(cwd) {
@@ -3239,6 +3250,7 @@ fn profile_for(
     }
     match profile.as_ref().map(|profile| profile.check(&typed, cwd)) {
         Some(Kept::No(why)) => Err(ThreadDriverError::Protocol(why)),
+        Some(Kept::Unknown) if crate::codex_hidden::mounts() => Ok(None),
         Some(Kept::Unknown) => Err(no_answer()),
         Some(Kept::Yes) | None => Ok(profile),
     }
