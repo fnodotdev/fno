@@ -7,7 +7,7 @@
 
 use std::io::{Read, Write};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -16,6 +16,8 @@ use serde_json::Value;
 
 const POLL: Duration = Duration::from_millis(50);
 const DRAIN_GRACE: Duration = Duration::from_secs(5);
+/// How long a cut waits for the killed child's stderr to close.
+const CUT_DRAIN_GRACE: Duration = Duration::from_millis(500);
 
 static PHASE: Mutex<String> = Mutex::new(String::new());
 static DEADLINE: Mutex<Option<Instant>> = Mutex::new(None);
@@ -77,6 +79,20 @@ pub(crate) fn take_note(phase: &str) -> Option<String> {
     progress().lock().ok()?.remove(phase)
 }
 
+/// A cut child's last `progress: ` stderr line becomes its phase's note, so the
+/// starved row says what the child finished before the cut.
+fn keep_progress(stderr: &str) {
+    let last = stderr
+        .lines()
+        .rev()
+        .find_map(|line| line.trim().strip_prefix("progress: "));
+    if let Some(line) = last {
+        let phase = phase();
+        let base = phase.split(':').next().unwrap_or_default();
+        note(base, line.to_string());
+    }
+}
+
 /// Kill the running child's group. The SIGTERM path uses it, so a booted-out
 /// tick cannot leave a merge running in a group launchd no longer tracks.
 pub(crate) fn kill_active_child() {
@@ -108,9 +124,9 @@ pub(crate) fn run(call: Call<'_>) -> Result<Output, DoorError> {
     check()?;
     let own = Duration::from_secs_f64(call.timeout_s.max(0.05));
     let started = Instant::now();
-    let mut command = Command::new(call.program);
+    let cwd = call.cwd.unwrap_or(Path::new("."));
+    let mut command = fno_proto::git::tool_in(call.program, call.args, cwd);
     command
-        .args(call.args)
         .stdin(if call.stdin.is_some() {
             Stdio::piped()
         } else {
@@ -118,9 +134,6 @@ pub(crate) fn run(call: Call<'_>) -> Result<Output, DoorError> {
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if let Some(cwd) = call.cwd {
-        command.current_dir(cwd);
-    }
     for (key, value) in call.env {
         command.env(key, value);
     }
@@ -176,6 +189,9 @@ pub(crate) fn run(call: Call<'_>) -> Result<Output, DoorError> {
             crate::bounded_spawn::kill_process_group(&mut child);
             let _ = child.wait();
             ACTIVE_PGID.store(0, Ordering::SeqCst);
+            if cut {
+                keep_progress(&err.recv_timeout(CUT_DRAIN_GRACE).unwrap_or_default());
+            }
             return Err(if cut {
                 DoorError::Cut
             } else {

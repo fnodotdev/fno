@@ -50,7 +50,7 @@ id = "why_user_escape"
 action = "warn"
 what = "you sent the user a reversible question you hold a recommendation for"
 why = "only public-surface, irreversible, money-security and law-change go to the user"
-instead = "withdraw it and record: fno backlog decide <node> \"<ruling>\""
+instead = "withdraw it and record: fno inbox decide <node> \"<ruling>\""
 default = true
 [rule.when]
 events = ["journal:operator_question"]

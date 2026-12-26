@@ -327,7 +327,32 @@ pub fn first_party_provider(harness: &str) -> Option<&'static str> {
 /// the legacy spelling visible until its drain empties it). Unreadable or
 /// malformed files drop out; a missing dir answers empty.
 pub(crate) fn route_settings_files() -> Vec<(PathBuf, serde_json::Value)> {
-    let files: Vec<PathBuf> = match std::env::var_os("FNO_ROUTE_SETTINGS_DIR") {
+    let mut out: Vec<(PathBuf, serde_json::Value)> = Vec::new();
+    for path in route_settings_paths() {
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
+            continue;
+        };
+        out.push((path, v));
+    }
+    out
+}
+
+/// Whether `path` is a file in the folder that only fno writes.
+pub(crate) fn is_own_route_file(path: &Path) -> bool {
+    let Ok(real) = path.canonicalize() else {
+        return false;
+    };
+    route_settings_paths()
+        .iter()
+        .filter(|own| own.file_name() == real.file_name())
+        .any(|own| own.canonicalize().is_ok_and(|own| own == real))
+}
+
+fn route_settings_paths() -> Vec<PathBuf> {
+    match std::env::var_os("FNO_ROUTE_SETTINGS_DIR") {
         Some(dir) => match std::fs::read_dir(PathBuf::from(dir)) {
             Ok(entries) => entries
                 .flatten()
@@ -340,18 +365,7 @@ pub(crate) fn route_settings_files() -> Vec<(PathBuf, serde_json::Value)> {
             .into_iter()
             .filter(|p| is_json_path(p))
             .collect(),
-    };
-    let mut out: Vec<(PathBuf, serde_json::Value)> = Vec::new();
-    for path in files {
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            continue;
-        };
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
-            continue;
-        };
-        out.push((path, v));
     }
-    out
 }
 
 fn is_json_path(p: &Path) -> bool {

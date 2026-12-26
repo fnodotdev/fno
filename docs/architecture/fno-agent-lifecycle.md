@@ -99,7 +99,7 @@ The Python agents suite left with the Python runtime. Lifecycle coverage now liv
 
 - **Attach for codex / gemini.** Both providers are non-interactive; the natural surface is "tail logs while messaging" — closer to `tmux attach` than `claude attach`.
 - **Auto-delete in reconcile.** reconcile is mark-only; removal stays manual via `fno agent session rm`.
-- **`fno agent mail ask --stream`.** Per-event progress to stderr is a separate capability.
+- **`fno mail ask --stream`.** Per-event progress to stderr is a separate capability.
 
 ## Operator workflow examples
 

@@ -1,4 +1,4 @@
-//! `update-journal`: the one Rust door for the `fno doctor update` lifecycle.
+//! `update-journal`: the one Rust door for the `fno update` lifecycle.
 //!
 //! Four event rows (started, built, installed, failed) append to the global
 //! journal through `event_store::append_envelope`, and the installed and
@@ -72,7 +72,6 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
 /// the old Python wrapper allowed. True only when the mail command exited 0.
 fn mail_roles(fno_bin: &str, body: &str, urgent: bool) -> bool {
     let mut argv = vec![
-        "agents",
         "mail",
         "admin",
         "team",
@@ -84,6 +83,11 @@ fn mail_roles(fno_bin: &str, body: &str, urgent: bool) -> bool {
     if urgent {
         argv.push("--urgent");
     }
+    // The daemon's update runs in no session, so the notice names its arm.
+    let system = crate::system_sender::system_name("update");
+    if crate::identity::ambient_agent_handle().is_none() {
+        argv.extend(["--from-name", system.as_str()]);
+    }
     argv.push(body);
     let child = Command::new(fno_bin)
         .args(argv)
@@ -93,7 +97,7 @@ fn mail_roles(fno_bin: &str, body: &str, urgent: bool) -> bool {
     let mut child = match child {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("fno doctor update: WARNING: role mail not sent: {e}");
+            eprintln!("fno update: WARNING: role mail not sent: {e}");
             return false;
         }
     };
@@ -107,7 +111,7 @@ fn mail_roles(fno_bin: &str, body: &str, urgent: bool) -> bool {
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                eprintln!("fno doctor update: WARNING: role mail timed out");
+                eprintln!("fno update: WARNING: role mail timed out");
                 return false;
             }
         }
@@ -192,7 +196,7 @@ pub fn run_update_journal(args: &[String]) -> i32 {
         let bin = args.mail_from.as_deref().unwrap_or_default();
         let rev = new_rev.as_deref().unwrap_or_default();
         let body = format!(
-            "fno doctor update SKEW at {}: {}.",
+            "fno update SKEW at {}: {}.",
             &rev[..rev.len().min(8)],
             reason.as_deref().unwrap_or_default()
         );
@@ -213,7 +217,7 @@ pub fn run_update_journal(args: &[String]) -> i32 {
     let line = serde_json::to_string(&envelope).unwrap_or_default();
     if let Err(e) = crate::event_store::append_envelope(&args.events, &line, None) {
         let type_name = args.type_name.as_str();
-        eprintln!("fno doctor update: WARNING: {type_name} event not journaled: {e}");
+        eprintln!("fno update: WARNING: {type_name} event not journaled: {e}");
         return 1;
     }
     if skew {
@@ -235,7 +239,7 @@ pub fn run_update_journal(args: &[String]) -> i32 {
                     .map(|o| format!(" (was {})", &o[..o.len().min(8)]))
                     .unwrap_or_default();
                 format!(
-                    "fno doctor update installed {}{was}.",
+                    "fno update installed {}{was}.",
                     &new_rev[..new_rev.len().min(8)]
                 )
             }
@@ -253,7 +257,7 @@ pub fn run_update_journal(args: &[String]) -> i32 {
                             .unwrap_or("unknown");
                         format!("install exited {rc}")
                     });
-                format!("fno doctor update FAILED: {reason}.")
+                format!("fno update FAILED: {reason}.")
             }
         };
         mail_roles(bin, &body, false);
@@ -304,6 +308,11 @@ mod tests {
         );
         assert!(sent.contains("admin team --scope leads"), "{sent}");
         assert!(sent.contains("--urgent"), "{sent}");
+        assert_eq!(
+            sent.contains("--from-name fno/update"),
+            crate::identity::ambient_agent_handle().is_none(),
+            "a run with no session names the system: {sent}"
+        );
         assert!(sent.contains("SKEW at aaaaaaaa: python held"), "{sent}");
         assert!(sent.contains("waiting-ci"), "{sent}");
 

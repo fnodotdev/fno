@@ -19,14 +19,14 @@ const POINTER_WORDS: usize = 20;
 const SEND_TIMEOUT_SECONDS: u64 = 30;
 const GRAPH_FIELDS: [&str; 3] = ["locked_by_harness_session", "session_id", "locked_by"];
 const QUIET_HINT: &str =
-    "Write it anyway with --quiet, or find a reader with fno agent team and mail them by name.";
+    "Write it anyway with --quiet, or find a reader with fno agent hq and mail them by name.";
 const LONG_NOTE_FACTOR: usize = 4;
 
 pub(super) const NOTE_HELP: &str = "Usage: fno backlog note <id> [TEXT] [OPTIONS]
 
 Append a note to the node's thread (one feed, oldest first). A note is a
 comment row stamped with this session's identity. It never replaces
-current_state. Read the feed: fno backlog note comment <id> --list
+current_state. Read the feed: fno backlog comment <id> --list
 
 Options:
       --body-file PATH  Read the text from a file ('-' = stdin).
@@ -414,10 +414,7 @@ fn pointer(node_id: &str, text: &str) -> String {
 /// One wall-clock-bounded send. A live inject waits on the recipient's flock,
 /// so a slow one answers UNCONFIRMED: it may still land.
 fn send_pointer(address: &str, why: &str, body: &str) -> String {
-    let exe = match std::env::current_exe() {
-        Ok(exe) => exe,
-        Err(e) => return format!("notify FAILED {address} ({why}): {e}"),
-    };
+    let exe = crate::agent_binary::resolve();
     let mut cmd = std::process::Command::new(exe);
     cmd.args(["machine-mail-send", "--arm", "note-pointer"]);
     cmd.args(["--timeout-secs", &SEND_TIMEOUT_SECONDS.to_string()]);
@@ -602,7 +599,7 @@ pub fn run(tail: &[String]) -> i32 {
     if args.replace {
         eprintln!(
             "--replace is retired: a note appends to the thread and cannot clobber anything. \
-             Read the feed: fno backlog note comment {task_id} --list"
+             Read the feed: fno backlog comment {task_id} --list"
         );
         return 3;
     }

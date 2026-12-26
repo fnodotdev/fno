@@ -1,0 +1,26 @@
+commit 0b93fe21c6
+    fix: both findings of round 2
+
+--- a/queue.js
++++ b/queue.js
+@@ -3,17 +3,18 @@
+ 
+ export const add = (item) => items.push(item);
+ 
+-// Run the handler over every item.
++// Run the handler over every item. An item leaves only after it succeeded.
+ export async function drain(handler) {
+   while (items.length > 0) {
+-    const item = items.shift();
+-    await handler(item);
++    await handler(items[0]);
++    items.shift();
+   }
+ }
+ 
+ // The newest n items, oldest first.
+ export function tail(n) {
+-  return items.slice(Math.max(items.length - n - 1, 0));
++  const from = Math.max(items.length - n, 0);
++  return items.slice(Math.max(from - 1, 0));
+ }

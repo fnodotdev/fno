@@ -11,7 +11,6 @@ use crate::events::EventEmitter;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::process::Command;
 
 pub(crate) const EVENT_KIND: &str = "backlog_freshness_verdict";
 
@@ -72,9 +71,7 @@ fn backticked_tokens(text: &str) -> Vec<String> {
 }
 
 fn git_out(repo: &Path, args: &[&str]) -> Option<String> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(repo)
+    let out = fno_proto::git::git_at(repo)
         .args(args)
         .output_bounded(LOCAL_SECS)
         .ok()?;

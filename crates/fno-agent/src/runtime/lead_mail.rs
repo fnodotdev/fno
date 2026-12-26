@@ -13,7 +13,7 @@ use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::path::Path;
 
-/// The sender stamp `fno agent mail send --from-name` used to carry on this
+/// The sender stamp `fno mail send --from-name` used to carry on this
 /// lane; the settle arm's rows stay attributable after the shell-out goes.
 pub const SETTLE_SENDER: &str = "fno/lead-settle";
 

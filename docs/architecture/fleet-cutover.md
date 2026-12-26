@@ -29,7 +29,7 @@ The source is read-only after a save. The incident stays armed, and a daemon tha
 
 1. Copy the rest of the state root: `rsync -a --exclude '/cargo-build/' --exclude '/cache/cargo-build/' <root>/ <target>:<target root>/`.
 2. Run `fno agent audit incident cutover restore <bundle>`.
-3. Run `fno agent session restart` to start the daemon.
+3. Run `fno restart` to start the daemon.
 4. Run `fno agent audit incident clear --reason 'cutover complete'`.
 5. Run `fno mux workspace restore`.
 

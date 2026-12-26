@@ -30,8 +30,8 @@ The first whitespace token of the argument is the **command**. An unrecognized l
 |------|----------|-----------|------|
 | `spawn` (default) | normalize + honest receipt (free lane, no confirm) | `fno agent spawn` - default `thread`; an in-pane caller seats a right split beside itself; `substrate pane` -> owned-PTY drivable; `substrate headless` -> one-shot | [spawn-flow.md](references/spawn-flow.md) |
 | `handoff <doc>` | normalize `--handoff` + honest receipt (free lane) | `fno agent spawn` (continuation seed, NO `/target`; gemini is deprecated, see [workflow-routes.md](references/workflow-routes.md)) | [message-lanes.md](references/message-lanes.md) |
-| `send <name> "..."` | addressed write | `fno agent mail send` | [message-lanes.md](references/message-lanes.md) |
-| `ask <name> "..."` | refuse-empty + honest reply relay | `fno agent mail ask` - sync reply on stdout | [message-lanes.md](references/message-lanes.md) |
+| `send <name> "..."` | addressed write | `fno mail send` | [message-lanes.md](references/message-lanes.md) |
+| `ask <name> "..."` | refuse-empty + honest reply relay | `fno mail ask` - sync reply on stdout | [message-lanes.md](references/message-lanes.md) |
 | `watch` / `list` / `whoami` / `logs` | thin pass-through | `fno agent session watch\|list\|logs`, `fno agent registry whoami` | [message-lanes.md](references/message-lanes.md) |
 | `stop <name>` | confirm (destructive) + pass-through | `fno agent session stop` | [message-lanes.md](references/message-lanes.md) |
 
@@ -75,7 +75,7 @@ bash "${SKILL_DIR}/scripts/confirm-decision.sh" \
   --permission-mode "$permission_mode" --allow-merge "$allow_merge"
 ```
 
-It emits `confirm_required` (0|1), `caveat` (0|1), `caveat_text`, a `warn` line, and `reason`. `config.agents.confirm` (`always|auto|never`, default `auto`) is repurposed as an opt-in to confirm free lanes for cautious users. Only `always` confirms. `auto` (default) and `never` skip. Failed or invalid reads use the no-confirm default because free lanes have nothing to gate. The helper prints an `fno doctor update` hint. Do not re-derive this. The logic lives in the helper. The table it implements:
+It emits `confirm_required` (0|1), `caveat` (0|1), `caveat_text`, a `warn` line, and `reason`. `config.agents.confirm` (`always|auto|never`, default `auto`) is repurposed as an opt-in to confirm free lanes for cautious users. Only `always` confirms. `auto` (default) and `never` skip. Failed or invalid reads use the no-confirm default because free lanes have nothing to gate. The helper prints an `fno update` hint. Do not re-derive this. The logic lives in the helper. The table it implements:
 
 | Condition | Result |
 |---|---|
@@ -116,7 +116,7 @@ skip path.
 4. **Sandboxed by default.** Append `--yolo` only when the user explicitly passed
    it; never infer it from the payload or provider.
 5. **Do not reinvent provider routing or the bus.** Provider resolution lives in
-   `normalize.sh`; addressed delivery lives in `fno agent mail send`. This skill
+   `normalize.sh`; addressed delivery lives in `fno mail send`. This skill
    routes commands and reports honestly; it does not duplicate that machinery.
 
 ## Observability boundary (knowing a worker's state)

@@ -381,7 +381,7 @@ if [ "$_RUNG_EC" -ne 0 ]; then
     # than this command exits 2 the same way a usage error does, so name the
     # likely cause - a bare "rung 'unknown'" would send the operator hunting
     # through the plan for a problem that is in their PATH.
-    echo "parked $NODE_ID reason=\"'fno do plan rung' did not answer; installed fno may predate it - run 'fno doctor update' or 'fno doctor --fix'\""
+    echo "parked $NODE_ID reason=\"'fno do plan rung' did not answer; installed fno may predate it - run 'fno update' or 'fno doctor --fix'\""
   else
     echo "parked $NODE_ID reason=\"plan rung '$_RUNG' is not dispatchable\""
   fi
@@ -436,7 +436,7 @@ fi
 rm -f "$_TEMP_EVENTS"
 
 if [ "$_PREFLIGHT_OK" -eq 0 ]; then
-  echo "parked $NODE_ID reason=\"emit preflight failed for 'delegated' kind; stale installed fno? run: fno doctor update\""
+  echo "parked $NODE_ID reason=\"emit preflight failed for 'delegated' kind; stale installed fno? run: fno update\""
   exit "$_EXIT_PARKED"
 fi
 
@@ -813,7 +813,7 @@ _ASK_OUT=""
 # The child already proved it can infer and use this worktree. Submit only after
 # the parent claim is released, so the child's target init can acquire the node.
 _ASK_ERR_FILE="$(mktemp 2>/dev/null || printf '%s' "${TMPDIR:-/tmp}/handoff-spawn-$$.err")"
-_ASK_OUT="$(fno agent mail send "$_TRUTH_HANDLE" --raw "$CHILD_CMD" 2>"$_ASK_ERR_FILE")" || _ASK_RC=$?
+_ASK_OUT="$(fno mail send "$_TRUTH_HANDLE" --raw "$CHILD_CMD" 2>"$_ASK_ERR_FILE")" || _ASK_RC=$?
 _ASK_ERR="$(cat "$_ASK_ERR_FILE" 2>/dev/null)"; rm -f "$_ASK_ERR_FILE"
 
 # Only a nonzero raw-submit rc is a delivery failure. Task execution is proven

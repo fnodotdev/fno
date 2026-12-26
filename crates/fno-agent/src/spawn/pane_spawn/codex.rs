@@ -128,7 +128,15 @@ impl PaneArm for CodexArm {
         // its prompt instead of parking on the folder-trust modal, whose row
         // carries no session id and stalled every spawn read behind it.
         ensure_codex_folder_trust(&ctx.cwd);
-        Ok(build_wrapped(ctx))
+        let plan = build_wrapped(ctx);
+        match crate::codex_profile::refusal(&plan.wrapped, &ctx.cwd) {
+            None => Ok(plan),
+            Some(line) => Err(PaneRefusal {
+                line,
+                exit_code: crate::sandbox_probe::EXIT_SANDBOX_UNREACHABLE,
+                after_pane: None,
+            }),
+        }
     }
 
     /// The two-oracle bind wait, then the held seed. The spine owns the row
@@ -321,6 +329,7 @@ pub(crate) fn build_wrapped(ctx: &PaneContext) -> ArmPlan {
     // argv, so a passthrough-carried grant dies with fno's own.
     argv.extend(ctx.passthrough.iter().cloned());
     strip_remote_add_dirs(&mut argv);
+    let mut argv = crate::codex_profile::fence_pane_argv(argv, &ctx.cwd);
     // The identity leaf splices right after argv[0] (rule: right after the
     // codex token, before --remote; mux_spawn.py:3508).
     let leaf = identity_leaf(Some(ctx.worker_name.as_str()));
@@ -329,7 +338,8 @@ pub(crate) fn build_wrapped(ctx: &PaneContext) -> ArmPlan {
     }
     ArmPlan {
         wrapped: argv,
-        held_seed: (!ctx.message.is_empty()).then(|| ctx.message.clone()),
+        held_seed: (!ctx.message.is_empty())
+            .then(|| crate::codex_profile::first_message(&ctx.message)),
         delivered_seed: None,
         preassigned_id: None,
     }

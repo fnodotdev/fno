@@ -19,6 +19,10 @@ const MAIL_TIMEOUT: Duration = Duration::from_secs(20);
 /// sees where it came from.
 pub const FROM: &str = "hq";
 
+/// The sender stamp a chat composer send carries, so its mail reads apart
+/// from an HQ composer send through the same door.
+pub const FROM_CHAT: &str = "chat";
+
 /// Resolve the `fno` porcelain: `$FNO_BIN` wins, else bare `fno` on PATH.
 /// Never `current_exe()`: this door also runs inside the desktop app, where
 /// the running executable is `fno-app`, not the porcelain.
@@ -32,16 +36,7 @@ fn fno_bin() -> PathBuf {
 /// without spawning anything.
 fn argv(target: &str, from_name: &str, text: &str) -> Vec<OsString> {
     let mut out = vec![fno_bin().into_os_string()];
-    for part in [
-        "agents",
-        "mail",
-        "send",
-        "--from-name",
-        from_name,
-        "--",
-        target,
-        text,
-    ] {
+    for part in ["mail", "send", "--from-name", from_name, "--", target, text] {
         out.push(OsString::from(part));
     }
     out
@@ -123,7 +118,6 @@ mod tests {
         assert_eq!(
             tail,
             [
-                "agents",
                 "mail",
                 "send",
                 "--from-name",

@@ -1,6 +1,6 @@
-# How-to: send an async message to a peer agent with `fno agent mail send`
+# How-to: send an async message to a peer agent with `fno mail send`
 
-`fno agent mail send <session-id> "<message>"` is the async sibling of `ask`.
+`fno mail send <session-id> "<message>"` is the async sibling of `ask`.
 It attempts a live inject first and falls back to a durable envelope only when that misses, returning without waiting for a reply.
 
 A live delivery writes nothing to the bus. A durable one is the recovery copy, not delivery. So read the receipt, not the exit code: a live state such as `accepted-new-turn`, or `queued (durable)`.
@@ -22,7 +22,7 @@ Use this guide when a script or LLM session needs to hand off work to a peer wit
 ## Basic send
 
 ```bash
-fno agent mail send 6bf63c59 "run the failing tests and open a PR"
+fno mail send 6bf63c59 "run the failing tests and open a PR"
 ```
 
 On success, stdout is exactly one line and the command exits 0:
@@ -37,7 +37,7 @@ or
 msg-3a7f1c2e queued (durable) [not-confirmed]
 ```
 
-The bracketed reason on a durable line is the live lane's own cause. A claude row with no pane ref is always tried live, and the daemon roster decides. A refusal from that roster reads `not-injectable`. When the transcript veto skips a pane row or another harness, the reason reads `transcript-stalled` or `transcript-done`. One token is the exception. `agent-lock-timeout` means another command on the same agent held the per-agent lock past the wait. `send`, `ask`, `spawn`, `stop` and `rm` all take that flock. So the holder can be a peer sender, or the `stop` that just killed the recipient. No live attempt was made. The token says nothing about the recipient in either direction. Run `fno agent session peek <name>` before you act on it. Withdraw the queued copy before you re-send, or the recipient gets it twice.
+The bracketed reason on a durable line is the live lane's own cause. A claude row with no pane ref is always tried live, and the daemon roster decides. A refusal from that roster reads `not-injectable`. A codex thread is always tried live too, however long it was quiet. When the transcript veto skips a pane row or another harness, the reason reads `transcript-stalled` or `transcript-done`. `worker-stopped` means that someone stopped the codex worker. `thread-not-reopened` means that its recorded limits did not come back. Both start no turn, and the receipt names the command that opens the worker again. `loops-paused` means that a pause holds the recipient. Only automatic notices wait for it, and mail from a person or a lead goes through. One token is the exception. `agent-lock-timeout` means another command on the same agent held the per-agent lock past the wait. `send`, `ask`, `spawn`, `stop` and `rm` all take that flock. So the holder can be a peer sender, or the `stop` that just killed the recipient. No live attempt was made. The token says nothing about the recipient in either direction. Run `fno agent session peek <name>` before you act on it. Withdraw the queued copy before you re-send, or the recipient gets it twice.
 
 A live receipt names the state the send reached (`injected`, `parked`, `accepted-new-turn`, `accepted-steer` or `failed`). The `fno agent internal mail inject` command types the envelope, submits a wire-level CR, and reads the recipient's own turn record for the envelope id. Only that record makes a state `accepted-*`. The full table is in [pane transport](../architecture/pane-transport.md#receipt-vocabulary).
 `queued (durable)` means the message is in the recipient's inbox store, waiting for their next drain.
@@ -59,7 +59,7 @@ A target-loop session can run hours between boundaries, so a parked answer to it
 ## Identify yourself to the recipient
 
 ```bash
-fno agent mail send 0aa11bb2 "review my PR diff" --from-name "orchestrator-alpha"
+fno mail send 0aa11bb2 "review my PR diff" --from-name "orchestrator-alpha"
 ```
 
 The recipient sees the body inside the `<fno_mail from="..."[ harness="..."][ from_rank="..."][ to="..."][ to_rank="..."][ id="..."]>` envelope. When one is proven, `from` holds the sender's full session id. The framing marks the sender as a peer, not the operator. The receiving model responds in a directed style rather than treating the injection as a user interrupt. See [docs/architecture/mail-live-inject.md](../architecture/mail-live-inject.md) for the envelope and delivery model.

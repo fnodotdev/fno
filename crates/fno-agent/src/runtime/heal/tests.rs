@@ -36,13 +36,10 @@ fn classify_rows() {
     let f = classify(&ctx("cargo fmt --check (pinned)", &log), false);
     assert_eq!(f.signature, "rustfmt-drift");
     match f.remedy {
-        Remedy::Auto { run, verify } => {
-            assert_eq!(run.len(), 1, "one crate drifted: {run:?}");
-            assert_eq!(run[0].cwd, "crates/fno");
-            assert_eq!(run[0].argv, vec!["cargo", "+1.94.1", "fmt", "--all"]);
-            assert_eq!(verify[0].argv.last().unwrap(), "--check");
+        Remedy::Escalate { repro } => {
+            assert_eq!(repro, "(cd crates/fno && cargo +1.94.1 fmt --all)");
         }
-        other => panic!("expected Auto, got {other:?}"),
+        other => panic!("expected Escalate, got {other:?}"),
     }
 
     let log = strip_timestamps(&format!(
@@ -50,18 +47,25 @@ fn classify_rows() {
     ));
     let f = classify(&ctx("cargo fmt --check (pinned)", &log), false);
     match f.remedy {
-        Remedy::Auto { run, .. } => {
-            let dirs: Vec<&str> = run.iter().map(|c| c.cwd.as_str()).collect();
-            assert_eq!(dirs, vec!["crates/fno", "crates/fno-agent"]);
+        Remedy::Escalate { repro } => {
+            // Each crate runs in its own subshell: chained bare `cd`s would
+            // resolve the second one inside the first crate's directory.
+            assert_eq!(
+                repro,
+                "(cd crates/fno && cargo +1.94.1 fmt --all) && (cd crates/fno-agent && cargo +1.94.1 fmt --all)"
+            );
         }
-        other => panic!("expected Auto, got {other:?}"),
+        other => panic!("expected Escalate, got {other:?}"),
     }
 
     let f = classify(&ctx("cargo fmt --check (pinned)", "log unavailable"), false);
     assert_eq!(f.signature, "rustfmt-drift");
     match f.remedy {
-        Remedy::Auto { run, .. } => assert_eq!(run.len(), 2, "{run:?}"),
-        other => panic!("expected Auto, got {other:?}"),
+        Remedy::Escalate { repro } => {
+            assert!(repro.contains("crates/fno-agent"), "{repro}");
+            assert!(repro.contains("crates/fno"), "{repro}");
+        }
+        other => panic!("expected Escalate, got {other:?}"),
     }
 
     // The Python lint and type gates are gone with `cli/src`: their logs
@@ -127,9 +131,16 @@ echo '[]'
     )
 }
 
+/// An empty repository at `dir`: the read of its index runs the real git.
+fn real_repo(dir: &Path) {
+    std::fs::create_dir_all(dir).unwrap();
+    assert!(crate::git_test_helpers::git_init(dir));
+}
+
 /// A stub `git` recording every invocation. `dirty` decides what
 /// `status --porcelain` answers.
 fn stub_git(dir: &Path, branch: &str, dirty: bool) -> std::path::PathBuf {
+    real_repo(dir);
     let porcelain = if dirty { "echo ' M src/x.rs'" } else { ":" };
     write_exec(
         dir,
@@ -165,45 +176,6 @@ touch "$D/fixed"
 exit 0
 "#,
     );
-}
-
-/// A stub `cargo` that always succeeds and never touches the tree. It
-/// stands for a remedy whose red does not reproduce locally.
-fn stub_cargo_noop(dir: &Path) {
-    std::fs::create_dir_all(dir.join("crates/fno-agent")).unwrap();
-    std::fs::create_dir_all(dir.join("crates/fno")).unwrap();
-    write_exec(
-        dir,
-        "cargo",
-        r#"#!/bin/sh
-D="$(dirname "$0")"
-echo "cargo $*" >> "$D/cargo.log"
-exit 0
-"#,
-    );
-}
-
-/// A stub `git` whose `commit` always fails, standing for a rejecting
-/// pre-commit hook or a signing failure.
-fn stub_git_commit_fails(dir: &Path, branch: &str) -> std::path::PathBuf {
-    write_exec(
-        dir,
-        "git",
-        &format!(
-            r#"#!/bin/sh
-D="$(dirname "$0")"
-echo "git $*" >> "$D/git.log"
-case "$1 $2" in
-  "rev-parse --abbrev-ref") echo {branch}; exit 0 ;;
-  "status --porcelain") if [ -f "$D/fixed" ]; then echo ' M src/x.rs'; fi; exit 0 ;;
-esac
-case "$1" in
-  commit) echo "pre-commit hook refused" >&2; exit 1 ;;
-esac
-exit 0
-"#
-        ),
-    )
 }
 
 fn log_of(dir: &Path, name: &str) -> String {
@@ -316,73 +288,15 @@ fn remedy_rows() {
     assert_eq!(run_heal(&args_for(d, &["--apply"])), EXIT_CWD_REFUSAL);
     assert_eq!(log_of(d, "cargo.log"), "");
 
+    // A clean status is no answer when the index itself cannot be read.
     let tmp = tempfile::tempdir().unwrap();
     let d = tmp.path();
     stub_gh(d, false);
     stub_git(d, "feature/x", false);
     stub_cargo(d);
-    run_heal(&args_for(d, &["--apply"]));
-    let git = log_of(d, "git.log");
-    assert_eq!(git.matches("git commit").count(), 1, "{git}");
-    assert_eq!(git.matches("git push").count(), 1, "{git}");
-
-    let tmp = tempfile::tempdir().unwrap();
-    let d = tmp.path();
-    // The pre-push re-read reports a check still running.
-    stub_gh(d, true);
-    stub_git(d, "feature/x", false);
-    stub_cargo(d);
-    let code = run_heal(&args_for(d, &["--apply"]));
-    assert_eq!(code, EXIT_IN_FLIGHT);
-    let git = log_of(d, "git.log");
-    assert_eq!(git.matches("git commit").count(), 1, "the fix is kept");
-    assert!(!git.contains("git push"), "but never pushed: {git}");
-
-    // `dirty` is a WHOLE-WORKTREE question and the remedies share one
-    // worktree, so an earlier remedy's uncommitted edit made a later
-    // no-op remedy read as dirty and take credit for work it did not do.
-    // Each remedy is measured against its own before/after now.
-    let tmp = tempfile::tempdir().unwrap();
-    let d = tmp.path();
-    stub_gh(d, false);
-    stub_git(d, "feature/x", false);
-    stub_cargo_noop(d);
-
-    let mut findings = vec![classify(
-        &ctx("cargo fmt --check (pinned)", "log unavailable"),
-        false,
-    )];
-    let args = parse_args(&args_for(d, &["--apply"])).unwrap();
-    // The tree is already dirty when the remedy runs, exactly as it would
-    // be after a previous finding's fix.
-    std::fs::write(d.join("fixed"), "").unwrap();
-
-    let healed = apply_auto(&args, &mut findings);
-    assert!(
-        healed.is_empty(),
-        "a no-op remedy is never healed: {healed:?}"
-    );
-    assert!(
-        matches!(&findings[0].remedy, Remedy::Escalate { repro } if repro.contains("changed nothing")),
-        "{:?}",
-        findings[0].remedy
-    );
-
-    // The fix is in the worktree but no commit and no push happened, so
-    // the check is still red on the remote. Exiting 0 there is the false
-    // green the no-op arm was written to close, left open on this path.
-    let tmp = tempfile::tempdir().unwrap();
-    let d = tmp.path();
-    stub_gh(d, false);
-    stub_git_commit_fails(d, "feature/x");
-    stub_cargo(d);
-
-    let code = run_heal(&args_for(d, &["--apply"]));
-    assert_ne!(code, EXIT_CLEAN, "a failed commit is not a clean PR");
-    assert!(
-        !log_of(d, "git.log").contains("git push"),
-        "and nothing is pushed"
-    );
+    std::fs::write(d.join(".git/index"), "not an index").unwrap();
+    assert_eq!(run_heal(&args_for(d, &["--apply"])), EXIT_CWD_REFUSAL);
+    assert_eq!(log_of(d, "cargo.log"), "");
 
     // --dry-run rehearses --all --apply; on the single-PR path it would
     // silently mean "the report you already get without --apply".
@@ -408,6 +322,7 @@ fn remedy_rows() {
 /// answers run_one's branch/porcelain/commit/push questions inside it.
 fn stub_git_drive(dir: &Path) -> std::path::PathBuf {
     let wt = dir.join("wt");
+    real_repo(&wt);
     let wt = wt.to_string_lossy().into_owned();
     write_exec(
         dir,
@@ -676,6 +591,33 @@ fn rerun_holds_for_runnerless_incident() {
 // ── the rebase triggers ───────────────────────────────────────────────
 
 // ── the detached drive loop ───────────────────────────────────────────
+
+/// Only the detached run counts as unattended, and it says so with a flag on
+/// itself. The flag reaches its push and nothing else it starts, so a worker
+/// that the run dispatches keeps its hooks.
+#[test]
+fn a_detached_run_marks_itself_and_its_push_unattended() {
+    let tmp = tempfile::tempdir().unwrap();
+    let argv = drive_args(tmp.path(), &["--detach"]);
+    let typed = parse_args(&argv).unwrap();
+    assert!(!typed.unattended);
+    assert_eq!(push_args(&typed), ["do", "pr", "push"]);
+
+    let started = std::cell::RefCell::new(Vec::new());
+    let clear = || crate::loops_pause::DispatchPause::Clear;
+    run_detached(&typed, &argv, &clear, &|child| {
+        started.borrow_mut().extend(child.to_vec());
+        Ok(1)
+    });
+    let started = started.into_inner();
+    let [_, command, rest @ ..] = &started[..] else {
+        panic!("a detached run starts one child: {started:?}");
+    };
+    assert_eq!(command, "pr-heal");
+    let child = parse_args(rest).unwrap();
+    assert!(child.unattended && !child.detach);
+    assert_eq!(push_args(&child), ["do", "pr", "push", "--unattended"]);
+}
 
 /// The drive-loop gh with PR 1 red on the closure gate. The branch rides
 /// `stub_git_drive`'s worktree branch (x-1111 is letter-free but never

@@ -205,6 +205,18 @@ pub(crate) fn codex_watch_target(
     )
 }
 
+/// Whether a wake can arrive: a codex thread must be loaded, and every other
+/// harness resumes through the daemon.
+pub(super) fn daemon_can_reach(
+    author_harness: Option<&str>,
+    manifest: &str,
+    session_id: &str,
+) -> bool {
+    codex_watch_target(author_harness, manifest, session_id).map_or(true, |thread| {
+        crate::codex_inject::thread_loaded(&thread) == Ok(true)
+    })
+}
+
 /// AC4-EDGE: the daemon cannot reach the thread (absent daemon, or up daemon
 /// with the thread unloaded). Today's block behavior is the status quo, so
 /// the refusal names the channel, not a watcher ritual codex cannot run.

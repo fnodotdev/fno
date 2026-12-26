@@ -323,7 +323,7 @@ fn pass_walks_every_stage_once() {
         "{calls}"
     );
     assert!(
-        calls.contains("fno agents claim release node:x-aaaa --holder github:stranger"),
+        calls.contains("fno agent claim release node:x-aaaa --holder github:stranger"),
         "{calls}"
     );
     assert!(

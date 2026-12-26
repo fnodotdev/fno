@@ -1,15 +1,17 @@
 //! The session-preserving Codex daemon upgrade transaction.
 //!
 //! A stale daemon (live version older than the installed CLI) upgrades ONLY
-//! here: under the provider-daemon lock, after every loaded thread proves
-//! readable and safe, through the vendor restart command, with the old
-//! incarnation's end, the new version, the initialize handshake, the config
+//! here, and so does one that was born outside the desktop login and lost the
+//! GitHub login with it ([`crate::codex_daemon_login`]): under the
+//! provider-daemon lock, after every loaded thread proves readable and safe,
+//! through the vendor swap command, with the old incarnation's end, the new version, the initialize handshake, the config
 //! bytes, and every snapshot id verified after. On any post-restart failure
 //! the receipt reads `failed` with the ids it cannot read back. Never a
 //! success-shaped line. Never a blind retry. This module is the ONLY caller
 //! of the vendor restart (exactly one writer).
 
-use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
+use crate::bounded_cmd::OutputBounded;
+use crate::codex_daemon_login::{read_login, report, DaemonLogin};
 use crate::codex_daemon_readiness::{codex_daemon_readiness, CodexDaemonReadiness, VersionVerdict};
 use crate::codex_inject::{
     connect_app_server, loaded_list_request_json, parse_loaded_list_response,
@@ -41,6 +43,18 @@ pub enum HoldKind {
     NotStale,
     /// The provider-daemon lock is held elsewhere.
     LockBusy,
+    /// This process runs outside the desktop login, and the new server would
+    /// inherit that session for life.
+    OutsideDesktop,
+}
+
+/// Which vendor command swaps the server. A plain restart keeps the updater,
+/// whose next update starts a server in the updater's own session, so a lost
+/// login needs the command that replaces both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Swap {
+    Upgrade,
+    Rebirth,
 }
 
 /// The transaction's outcome. `upgraded` requires EVERY verification to
@@ -144,6 +158,10 @@ fn readiness_json(r: &crate::codex_daemon_readiness::CodexDaemonReadiness) -> se
     })
 }
 
+/// How long the server gets for one answer. The restart holds its lock across
+/// these reads, so a server that never answers must not hold it for good.
+const ANSWER_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// Walk `thread/loaded/list` page by page, then `thread/read` each id.
 /// A thread that answers with an unreadable cwd or status reads `None`s -
 /// the refusal classifier decides. Bounded paging, same cap as the loaded
@@ -161,8 +179,10 @@ pub(crate) async fn snapshot_threads(socket: &Path) -> Result<Vec<SnapshotThread
         ))
         .await
         .map_err(|e| format!("send: {e}"))?;
-        let raw = read_until_id(&mut stream, &serde_json::json!(request_id))
+        let id_sent = serde_json::json!(request_id);
+        let raw = tokio::time::timeout(ANSWER_LIMIT, read_until_id(&mut stream, &id_sent))
             .await
+            .unwrap_or(Err("no answer in time"))
             .map_err(|e| format!("read: {e}"))?;
         let (page, next_cursor) =
             parse_loaded_list_response(&raw).map_err(|e| format!("loaded list: {e:?}"))?;
@@ -180,8 +200,10 @@ pub(crate) async fn snapshot_threads(socket: &Path) -> Result<Vec<SnapshotThread
         ))
         .await
         .map_err(|e| format!("send: {e}"))?;
-        let raw = read_until_id(&mut stream, &serde_json::json!(request_id))
+        let id_sent = serde_json::json!(request_id);
+        let raw = tokio::time::timeout(ANSWER_LIMIT, read_until_id(&mut stream, &id_sent))
             .await
+            .unwrap_or(Err("no answer in time"))
             .map_err(|e| format!("read: {e}"))?;
         threads.push(SnapshotThread {
             id,
@@ -211,13 +233,21 @@ pub async fn codex_daemon_upgrade_transaction() -> UpgradeOutcome {
         return UpgradeOutcome::Absent;
     }
     let before = codex_daemon_readiness();
-    if matches!(before.verdict, VersionVerdict::Current) {
+    let adapter = CodexDaemonAdapter::from_environment();
+    let login = read_login(&adapter.control_socket()).await;
+    report(&login);
+    let swap = if matches!(login, DaemonLogin::Lost { .. }) {
+        Swap::Rebirth
+    } else {
+        Swap::Upgrade
+    };
+    if swap == Swap::Upgrade && matches!(before.verdict, VersionVerdict::Current) {
         return UpgradeOutcome::ReusedCurrent {
             installed: before.installed_version.clone(),
             live: before.live_version.clone(),
         };
     }
-    if !matches!(before.verdict, VersionVerdict::Stale) {
+    if swap == Swap::Upgrade && !matches!(before.verdict, VersionVerdict::Stale) {
         return UpgradeOutcome::Held {
             kind: HoldKind::NotStale,
             reason: "readiness is not readable enough to upgrade on".to_string(),
@@ -226,7 +256,17 @@ pub async fn codex_daemon_upgrade_transaction() -> UpgradeOutcome {
             pid: before.pid,
         };
     }
-    let adapter = CodexDaemonAdapter::from_environment();
+    if let Some(manager) = crate::launchd_labels::outside_desktop_session() {
+        return UpgradeOutcome::Held {
+            kind: HoldKind::OutsideDesktop,
+            reason: format!(
+                "this shell runs in the launchd {manager} session, and a server started here has no GitHub login; run `fno restart` in a terminal on this Mac's desktop"
+            ),
+            installed: before.installed_version.clone(),
+            live: before.live_version.clone(),
+            pid: before.pid,
+        };
+    }
     let _lock = match crate::harness_daemon::try_acquire_lock(&adapter.lock_path()) {
         Ok(Some(lock)) => lock,
         Ok(None) => {
@@ -248,13 +288,14 @@ pub async fn codex_daemon_upgrade_transaction() -> UpgradeOutcome {
             }
         }
     };
-    snapshot_and_swap(&adapter, before).await
+    snapshot_and_swap(&adapter, before, swap).await
 }
 
 /// Snapshot, classify, restart through the vendor command, verify.
 async fn snapshot_and_swap(
     adapter: &CodexDaemonAdapter,
     before: CodexDaemonReadiness,
+    swap: Swap,
 ) -> UpgradeOutcome {
     let mut snapshot = match snapshot_threads(&adapter.control_socket()).await {
         Ok(threads) => threads,
@@ -291,14 +332,22 @@ async fn snapshot_and_swap(
         }
         Some(Ok(window)) => window,
     };
-    if let Err(reason) = codex_bin().and_then(|bin| vendor_restart(&bin)) {
+    if let Err(reason) = codex_bin().and_then(|bin| vendor_restart(&bin, swap)) {
         return UpgradeOutcome::Failed {
             reason,
             threads: snapshot,
             missing_ids: Vec::new(),
         };
     }
-    verify_after_restart(adapter, before, snapshot, config_before, window_before).await
+    verify_after_restart(
+        adapter,
+        before,
+        snapshot,
+        config_before,
+        window_before,
+        swap,
+    )
+    .await
 }
 
 /// Post-restart verification. Every check reads live state; nothing is
@@ -309,6 +358,7 @@ async fn verify_after_restart(
     snapshot: Vec<SnapshotThread>,
     config_before: Option<Vec<u8>>,
     window_before: Option<String>,
+    swap: Swap,
 ) -> UpgradeOutcome {
     let after = codex_daemon_readiness();
     let config_after = read_config_bytes();
@@ -346,18 +396,37 @@ async fn verify_after_restart(
             missing_ids: Vec::new(),
         };
     }
-    let post = match snapshot_threads(&adapter.control_socket()).await {
-        Ok(post) => post,
-        Err(reason) => {
-            return UpgradeOutcome::Failed {
-                reason,
-                threads: snapshot,
-                missing_ids: Vec::new(),
+    let deadline = std::time::Instant::now() + THREAD_RECOVERY;
+    let missing = loop {
+        let post = match snapshot_threads(&adapter.control_socket()).await {
+            Ok(post) => post,
+            Err(reason) => {
+                return UpgradeOutcome::Failed {
+                    reason,
+                    threads: snapshot,
+                    missing_ids: Vec::new(),
+                }
             }
+        };
+        let missing = missing_ids(&snapshot, &post);
+        if missing.is_empty() || std::time::Instant::now() >= deadline {
+            break missing;
         }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     };
-    let missing = missing_ids(&snapshot, &post);
-    if !matches!(after.verdict, VersionVerdict::Current) {
+    if swap == Swap::Rebirth {
+        let login = read_login(&adapter.control_socket()).await;
+        report(&login);
+        if login != DaemonLogin::Reaches {
+            return UpgradeOutcome::Failed {
+                reason: format!(
+                    "the restarted daemon does not prove a GitHub login (read {login:?})"
+                ),
+                threads: snapshot,
+                missing_ids: missing,
+            };
+        }
+    } else if !matches!(after.verdict, VersionVerdict::Current) {
         return UpgradeOutcome::Failed {
             reason: "the restarted daemon does not read as the installed version".to_string(),
             threads: snapshot,
@@ -385,32 +454,65 @@ async fn verify_after_restart(
 #[path = "codex_daemon_upgrade_tests.rs"]
 mod tests;
 
-/// The vendor restart command: `codex app-server daemon restart` under the
-/// resolved CODEX_HOME, holding the launching terminal's Rex markers out.
-/// The restarted app-server hosts every codex thread, so a swap born in a
+/// The vendor drains the old server for as long as its settings allow, 300 s
+/// at most, then starts the next. A kill in between leaves no server at all.
+const VENDOR_SWAP_SECS: u64 = 420;
+
+/// The new server answers `initialize` before it has loaded its saved threads
+/// back. Measured on codex 0.180.0: none listed at once, all within 9 s.
+const THREAD_RECOVERY: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The longest one swap takes, from the vendor command to the last thread.
+pub(crate) const SWAP_LIMIT_SECS: u64 = VENDOR_SWAP_SECS + THREAD_RECOVERY.as_secs();
+
+/// The one provider setting `bootstrap` overwrites instead of keeping.
+#[derive(Default, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct DaemonSettings {
+    remote_control_enabled: bool,
+}
+
+/// The vendor swap command: `codex app-server daemon restart`, or `bootstrap`
+/// for [`Swap::Rebirth`], under the resolved CODEX_HOME, holding the launching
+/// terminal's Rex markers out. The restarted app-server hosts every codex thread, so a swap born in a
 /// Rex pane must not fossil REX_* into it. Split from `vendor_restart` so
 /// the env contract is unit-testable.
-fn vendor_restart_command(codex: &Path) -> std::process::Command {
+fn vendor_restart_command(codex: &Path, swap: Swap) -> std::process::Command {
     let mut cmd = std::process::Command::new(codex);
-    cmd.args(["app-server", "daemon", "restart"]);
+    cmd.args(["app-server", "daemon"]);
+    match swap {
+        Swap::Upgrade => {
+            cmd.arg("restart");
+        }
+        Swap::Rebirth => {
+            cmd.arg("bootstrap");
+            let settings = codex_home().join("app-server-daemon/settings.json");
+            let settings: DaemonSettings = std::fs::read(settings)
+                .ok()
+                .and_then(|raw| serde_json::from_slice(&raw).ok())
+                .unwrap_or_default();
+            if settings.remote_control_enabled {
+                cmd.arg("--remote-control");
+            }
+        }
+    }
     cmd.env("CODEX_HOME", codex_home());
     crate::claims::scrub_terminal_host_env(&mut cmd);
     cmd
 }
 
 /// Run the vendor restart command with the resolved CODEX_HOME. NEVER a hand
-/// signal to the pid: `codex app-server daemon restart` is the vendor's own
-/// swap and the only mutation this transaction performs. Blocking call; the
-/// vendor command is expected to be prompt.
-fn vendor_restart(codex: &Path) -> Result<(), String> {
+/// signal to the pid: the vendor's own swap is the only mutation this
+/// transaction performs. Blocking call.
+fn vendor_restart(codex: &Path, swap: Swap) -> Result<(), String> {
     // The vendor command is a blocking subprocess and the transaction holds the
     // provider flock across it inside the async runtime, so the wait runs on
     // its own thread: a slow restart parks that thread, never a runtime
     // worker.
     let codex = codex.to_path_buf();
     let waited = std::thread::spawn(move || {
-        let mut cmd = vendor_restart_command(&codex);
-        cmd.output_bounded(LOCAL_SECS)
+        let mut cmd = vendor_restart_command(&codex, swap);
+        cmd.output_bounded(VENDOR_SWAP_SECS)
             .map_err(|e| format!("run codex: {e}"))
     });
     let output = waited
@@ -420,7 +522,11 @@ fn vendor_restart(codex: &Path) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!(
-            "codex app-server daemon restart failed (rc={})",
+            "codex app-server daemon {} failed (rc={})",
+            match swap {
+                Swap::Upgrade => "restart",
+                Swap::Rebirth => "bootstrap",
+            },
             output.status.code().unwrap_or(-1)
         ))
     }

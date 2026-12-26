@@ -257,7 +257,7 @@ pub(crate) fn bounded_output(
 pub(crate) fn agents_call(command: &[&str], payload: Option<&Value>) -> Result<Value, String> {
     let display = command.join(" ");
     let Some(binary) = crate::digest_overlay::fno_agent_bin_auto() else {
-        return Err("the fno-agent binary was not found; reinstall fno, run `fno doctor update --rust`, or set FNO_AGENT_BIN".to_string());
+        return Err("the fno-agent binary was not found; reinstall fno, run `fno update --rust`, or set FNO_AGENT_BIN".to_string());
     };
     let mut cmd = crate::process_admission::std_command(&binary);
     cmd.args(command);

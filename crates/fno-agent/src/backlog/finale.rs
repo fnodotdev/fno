@@ -1134,7 +1134,10 @@ pub fn run_pick(tail: &[String]) -> i32 {
         .iter()
         .filter(|e| {
             let s = e.get("status").and_then(Value::as_str).unwrap_or("");
-            s == "ready" || (include_ideas && s == "idea") || (include_blocked && s == "blocked")
+            s == "ready"
+                || (include_ideas && s == "idea")
+                || (include_blocked && s == "blocked")
+                || graph_store::live_status(e) == Some("ready")
         })
         .cloned()
         .collect();

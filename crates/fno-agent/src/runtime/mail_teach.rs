@@ -33,18 +33,21 @@ fn teach_path_at(root: &Path, session: &str) -> PathBuf {
     lesson_path_at(root, Lesson::Mail, session)
 }
 
-/// One stamp per lesson: the fmail read command and the using-fno preamble share
-/// the "due once, again after compaction" rule, each in its own directory.
+/// One stamp per lesson: the fmail read command, the using-fno preamble and
+/// the tracked-work section share the "due once, again after compaction"
+/// rule, each in its own directory.
 #[derive(Clone, Copy)]
 pub enum Lesson {
     Mail,
     UsingFno,
+    TrackedWork,
 }
 
 fn lesson_path_at(root: &Path, lesson: Lesson, session: &str) -> PathBuf {
     let dir = match lesson {
         Lesson::Mail => "mail_teach",
         Lesson::UsingFno => "using_fno_teach",
+        Lesson::TrackedWork => "tracked_work_teach",
     };
     root.join(dir).join(format!("{session}.json"))
 }

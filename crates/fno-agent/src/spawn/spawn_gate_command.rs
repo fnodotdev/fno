@@ -385,7 +385,7 @@ mod probe {
         {
             let receipt = refusal.receipt.unwrap_or(Value::Null);
             let message = format!(
-                "registry schema {} ahead of schema {} this fno understands; run fno doctor update",
+                "registry schema {} ahead of schema {} this fno understands; run fno update",
                 receipt
                     .get("on_disk")
                     .map(|v| v.to_string())

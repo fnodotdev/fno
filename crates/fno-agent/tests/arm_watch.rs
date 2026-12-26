@@ -99,7 +99,11 @@ fn a_failing_arm_past_threshold_sends_one_notice() {
     assert_eq!(sends[0].0, "control plane: needs attention");
     assert!(sends[0].1.contains("lead_wake"), "{}", sends[0].1);
     assert!(sends[0].1.contains("2000s"), "{}", sends[0].1);
-    assert!(sends[0].1.contains("fno agent status"), "{}", sends[0].1);
+    assert!(
+        sends[0].1.contains("fno agent session status"),
+        "{}",
+        sends[0].1
+    );
     std::fs::remove_file(&store).ok();
 }
 
@@ -385,7 +389,7 @@ fn a_cut_notice_says_how_many_lines_it_cut() {
     });
     let last = bodies[0].lines().last().unwrap();
     assert!(
-        last.starts_with('+') && last.ends_with("more: fno agent status"),
+        last.starts_with('+') && last.ends_with("more: fno agent session status"),
         "{last}"
     );
     assert!(bodies[0].len() <= 600, "{}", bodies[0].len());

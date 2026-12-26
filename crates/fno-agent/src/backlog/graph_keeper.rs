@@ -1399,8 +1399,8 @@ fn handle_write_status(state: &StoreState, params: &Value) -> Result<Value, Stor
 }
 
 /// The board mode's reply over `entries`: shared by the `ready` op and the
-/// `rows` op's `board_claimed` option, so one load serves both answers.
-fn board_reply(
+/// board rows read, so one load serves both answers.
+pub(crate) fn board_reply(
     entries: &[Value],
     claimed: &std::collections::BTreeSet<String>,
     now_ms: i64,
@@ -1610,6 +1610,7 @@ fn row_query(params: &Value) -> Result<crate::backlog::RowQuery, StoreError> {
             .and_then(Value::as_bool)
             .unwrap_or(true),
         with_blockers: true,
+        raw: false,
     })
 }
 
@@ -1638,9 +1639,7 @@ fn query_entries(
 fn project_fields(rows: &mut [Value], fields: Option<&[String]>) {
     if let Some(fields) = fields {
         for row in rows {
-            if let Some(object) = row.as_object_mut() {
-                object.retain(|key, _| fields.contains(key));
-            }
+            super::keep_fields(row, fields);
         }
     }
 }
@@ -3198,6 +3197,13 @@ fn handle_api(state: &StoreState, params: &Value) -> Result<Value, StoreError> {
     let store = crate::backlog::api::Store::new(&state.graph);
     if matches!(op, "node" | "nodes" | "rows") {
         let _gate = state.gate.read().unwrap_or_else(|e| e.into_inner());
+        if let Some(read) = crate::backlog::board_rows::BoardRows::of(params) {
+            let mut text = Vec::new();
+            return read
+                .write_result(&state.graph, crate::claims::now_ms(), &mut text)
+                .and_then(|_| Ok(serde_json::from_slice(&text)?))
+                .map_err(|error| sqlite_unreadable(state, error.to_string()));
+        }
         let mut query = row_query(params)?;
         if op == "node" {
             query.filter.id_in = Some(vec![param_str(params, "id")?.into()]);
@@ -3338,20 +3344,10 @@ fn api_read_op(
         "rows" => {
             let mut served = rows.to_vec();
             crate::node_reading::attach_reading(&mut served);
-            let mut reply = json!({
+            Ok(json!({
                 "rows": project(served),
                 "version": api::version(store)?,
-            });
-            // `board_claimed` opts in to the board facts over these same
-            // rows, so a reader that wants both loads the graph once.
-            if let Value::Array(ids) = &params["board_claimed"] {
-                let claimed = ids.iter().filter_map(Value::as_str).map(str::to_string);
-                let board = board_reply(rows, &claimed.collect(), crate::claims::now_ms());
-                if let Some(obj) = reply.as_object_mut() {
-                    obj.insert("board".into(), board);
-                }
-            }
-            Ok(reply)
+            }))
         }
         _ => unreachable!("handle_api routes node/nodes/rows here"),
     }

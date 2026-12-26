@@ -28,6 +28,10 @@ struct Fake {
     garbage: Option<String>,
     /// Whether SIGINT was held pending during the last live `plugin add`.
     sigint_held_on_live_add: Option<bool>,
+    /// Whether `cache_dir(live, MARKETPLACE)` already existed, non-empty,
+    /// at the start of each live `plugin add fno@fno`: AC2-HP, the live
+    /// folder stays in place through the call that replaces it.
+    fno_cache_present_at_add: Vec<bool>,
     /// List a plugin freshly added in the live home without its
     /// `marketplaceSource`.
     drop_market_source: bool,
@@ -63,6 +67,7 @@ impl Fake {
             fail: None,
             garbage: None,
             sigint_held_on_live_add: None,
+            fno_cache_present_at_add: Vec::new(),
             drop_market_source: false,
             live: tmp.join("codex-home"),
         }
@@ -78,6 +83,11 @@ impl Fake {
                 libc::sigismember(&mask, libc::SIGINT) == 1
             };
             self.sigint_held_on_live_add = Some(held);
+            if argv.get(3).map(String::as_str) == Some(PLUGIN_ID) {
+                let present = fs::read_dir(cache_dir(home, MARKETPLACE))
+                    .is_ok_and(|mut entries| entries.next().is_some());
+                self.fno_cache_present_at_add.push(present);
+            }
         }
         let joined = argv.join(" ");
         if let Some((target, left)) = &mut self.fail {
@@ -117,8 +127,10 @@ impl Fake {
                     .collect();
                 ran(0, json!({"marketplaces": rows}), "")
             }
-            ["codex", "plugin", "list", "--json"] => ran(0, json!({"installed": reg.plugins}), ""),
-            ["codex", "plugin", "list", "--available", "--marketplace", m, "--json"] => {
+            ["codex", "plugin", "list", "--json", NO_REMOTE] => {
+                ran(0, json!({"installed": reg.plugins}), "")
+            }
+            ["codex", "plugin", "list", "--available", "--marketplace", m, "--json", NO_REMOTE] => {
                 let root = reg
                     .marketplaces
                     .iter()
@@ -177,6 +189,13 @@ impl Fake {
             ["codex", "plugin", "marketplace", "upgrade", ..] => ran(0, json!({}), ""),
             ["codex", "plugin", "remove", id, "--json"] => {
                 reg.plugins.retain(|row| row["pluginId"] != *id);
+                // Real Codex 0.180.0 deletes the live cache folder on
+                // remove; a fake that only dropped the registry row hid
+                // the bug where a refresh's remove+add left a gap with
+                // no folder in it at all.
+                if let Some((_, market_name)) = id.split_once('@') {
+                    let _ = fs::remove_dir_all(cache_dir(home, market_name));
+                }
                 ran(0, json!({}), "")
             }
             ["codex", "plugin", "add", id, "--json"] => {
@@ -215,6 +234,12 @@ impl Fake {
                 if row_key(&market) == market_name && !drop_source {
                     row["marketplaceSource"] = market["marketplaceSource"].clone();
                 }
+                // Real Codex swaps an already-installed copy in place (two
+                // renames); it never ends up with two registry rows for
+                // the same plugin id just because `add` ran with no
+                // preceding `remove` (the exact case a market_ok refresh
+                // now takes).
+                reg.plugins.retain(|row| row["pluginId"] != *id);
                 reg.plugins.push(row);
                 ran(0, json!({}), "")
             }
@@ -377,6 +402,78 @@ fn a_failed_switch_restores_the_working_install_and_its_bytes() {
     assert_eq!(inspect_with(&mut fake)["status"], "fresh");
 }
 
+/// AC2-HP: a refresh of the same version never leaves the live `fno`
+/// marketplace cache missing during the `plugin add` that replaces it, and
+/// the quarantine copy it took is gone once the refresh lands.
+#[test]
+fn a_refresh_keeps_the_live_cache_in_place_through_the_add() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut fake = Fake::new(tmp.path());
+    let stage = plugin_source(&tmp.path().join("stage"), "0.3.0");
+    converge_with(&mut fake, "dev", Some(&stage), false).unwrap();
+    assert!(version_cache(&fake.live, "0.3.0").is_dir());
+
+    let done = converge_with(&mut fake, "dev", Some(&stage), true).unwrap();
+    assert_eq!(done.action, "refreshed");
+    // The first add (fresh install) finds no cache yet; the refresh's add
+    // is the one this task guards, and it must find the live folder.
+    assert_eq!(
+        fake.fno_cache_present_at_add,
+        vec![false, true],
+        "the refresh add found the live cache still in place"
+    );
+    assert!(version_cache(&fake.live, "0.3.0").is_dir());
+    let stranded: usize = fs::read_dir(owned_dir(&fake.live))
+        .unwrap()
+        .flatten()
+        .filter(|e| {
+            e.file_name()
+                .to_str()
+                .is_some_and(|n| n.starts_with(".fno."))
+        })
+        .count();
+    assert_eq!(stranded, 0, "the copy quarantine is cleaned up on success");
+}
+
+/// AC2-HP: the same remove-skip that covers a refresh also covers a
+/// selected-plugin repair with no refresh flag at all - a disabled row
+/// with the right marketplace source still needs only `plugin add`, never
+/// a teardown first.
+#[test]
+fn a_disabled_row_repairs_through_the_add_with_no_refresh() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut fake = Fake::new(tmp.path());
+    let stage = plugin_source(&tmp.path().join("stage"), "0.3.0");
+    converge_with(&mut fake, "dev", Some(&stage), false).unwrap();
+    assert!(version_cache(&fake.live, "0.3.0").is_dir());
+
+    fake.homes
+        .get_mut(&fake.live)
+        .unwrap()
+        .plugins
+        .iter_mut()
+        .find(|row| row["pluginId"] == PLUGIN_ID)
+        .unwrap()["enabled"] = json!(false);
+
+    converge_with(&mut fake, "dev", Some(&stage), false).unwrap();
+    assert!(
+        !fake
+            .live_calls()
+            .iter()
+            .any(|c| c.starts_with("codex plugin remove")),
+        "market_ok held, so no remove ran for the repair: {:?}",
+        fake.live_calls()
+    );
+    let reg = fake.homes.get(&fake.live).unwrap();
+    let row = reg
+        .plugins
+        .iter()
+        .find(|row| row["pluginId"] == PLUGIN_ID)
+        .unwrap();
+    assert_eq!(row["enabled"], json!(true), "the add re-enabled the plugin");
+    assert!(version_cache(&fake.live, "0.3.0").is_dir());
+}
+
 #[test]
 fn a_failed_rollback_is_persisted_and_named_first() {
     let tmp = tempfile::tempdir().unwrap();
@@ -503,7 +600,7 @@ fn a_stable_pin_moves_to_the_sparse_release_and_a_failed_move_goes_back() {
     fake.fail_as_timeout = true;
     let err = converge_with(&mut fake, "release", None, false).unwrap_err();
     assert_eq!(err.stage, "plugin-add");
-    assert!(release_failure(&err).contains(RELEASE_REMEDY));
+    assert!(door_failure(&err, RELEASE_REMEDY).contains(RELEASE_REMEDY));
     let live = fake.live_calls();
     assert!(
         live.contains(
@@ -531,7 +628,7 @@ fn a_stable_pin_moves_to_the_sparse_release_and_a_failed_move_goes_back() {
 }
 
 #[test]
-fn a_list_that_times_out_skips_before_a_change_and_retries_in_a_rollback() {
+fn a_list_that_times_out_fails_before_a_change_and_retries_in_a_rollback() {
     let tmp = tempfile::tempdir().unwrap();
     let mut fake = Fake::new(tmp.path());
     let stage = plugin_source(&tmp.path().join("stage"), "0.3.0");
@@ -542,7 +639,8 @@ fn a_list_that_times_out_skips_before_a_change_and_retries_in_a_rollback() {
     fake.fail_as_timeout = true;
     fake.fail = Some(("codex plugin marketplace list --json".into(), 1));
     let err = converge_with(&mut fake, "dev", Some(&stage), true).unwrap_err();
-    assert!(skipped_under_load(&err), "{err}");
+    assert_eq!(err.stage, "marketplace-list");
+    assert!(door_failure(&err, DEV_REMEDY).contains(DEV_REMEDY));
     assert!(!receipt_path(&fake.live).exists());
     assert_eq!(fs::read(marker_path(&fake.live)).unwrap(), marker);
     assert_eq!(fs::read(fake.live.join("config.toml")).unwrap(), config);
@@ -563,7 +661,7 @@ fn a_list_that_times_out_skips_before_a_change_and_retries_in_a_rollback() {
         &mut |argv: &[String], h: &Path| {
             let rollback_list = slow_once
                 && h == home
-                && argv.join(" ") == "codex plugin list --json"
+                && argv.join(" ") == "codex plugin list --json --disable=remote_plugin"
                 && fake.live_calls().iter().any(|c| c.contains("plugin add"));
             if rollback_list {
                 slow_once = false;
@@ -598,13 +696,15 @@ fn every_refusal_lands_before_the_live_install_moves() {
     };
 
     // Unreadable live state.
-    fake.garbage = Some("codex plugin list --json".into());
+    fake.garbage = Some("codex plugin list --json --disable=remote_plugin".into());
     let err = converge_with(&mut fake, "release", None, false).unwrap_err();
     assert_eq!(err.stage, "plugin-list");
     assert!(untouched(&fake));
 
     // A candidate Codex cannot parse never replaces the working channel.
-    fake.garbage = Some("codex plugin list --available --marketplace fno --json".into());
+    fake.garbage = Some(
+        "codex plugin list --available --marketplace fno --json --disable=remote_plugin".into(),
+    );
     let err = converge_with(&mut fake, "release", None, false).unwrap_err();
     assert_eq!(err.stage, "candidate-plugin-list");
     assert!(untouched(&fake));
@@ -617,6 +717,35 @@ fn every_refusal_lands_before_the_live_install_moves() {
     let err = converge_with(&mut fake, "release", None, false).unwrap_err();
     assert_eq!(err.stage, "cache-quarantine");
     assert!(untouched(&fake));
+}
+
+/// Hook trust approves a bundle on this verdict, so only the bytes the last
+/// converge staged may pass it.
+#[test]
+fn only_the_bytes_the_last_converge_staged_read_as_staged() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut fake = Fake::new(tmp.path());
+    let stage = plugin_source(&tmp.path().join("stage"), "0.3.0");
+    converge_with(&mut fake, "dev", Some(&stage), false).unwrap();
+    let home = fake.live.clone();
+    let bundle = version_cache(&home, "0.3.0");
+    assert_eq!(unstaged_reason(&home, &bundle), None);
+
+    let elsewhere = plugin_source(&tmp.path().join("elsewhere"), "0.3.0");
+    let reason = unstaged_reason(&home, &elsewhere).unwrap();
+    assert!(reason.contains("outside the fno plugin cache"), "{reason}");
+
+    fs::write(bundle.join("skills/target/SKILL.md"), "# edited\n").unwrap();
+    let reason = unstaged_reason(&home, &bundle).unwrap();
+    assert!(reason.contains(DEV_REMEDY), "{reason}");
+
+    // A marker from before the digest was recorded vouches for nothing.
+    converge_with(&mut fake, "dev", Some(&stage), true).unwrap();
+    assert_eq!(unstaged_reason(&home, &bundle), None);
+    let old = json!({"channel": "dev", "marketplace": MARKETPLACE, "source": stage});
+    fs::write(marker_path(&home), old.to_string()).unwrap();
+    let reason = unstaged_reason(&home, &bundle).unwrap();
+    assert!(reason.contains("recorded no digest"), "{reason}");
 }
 
 impl Registry {

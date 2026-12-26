@@ -144,11 +144,21 @@ fn derived_and_owned_fields_refuse_naming_their_owner() {
     let (_d, graph) = write_graph(&[node("x-1", json!({}))]);
     let status = refusal_of(&graph, &req("x-1", None, &[("status", "done")]));
     assert!(status.contains("--status"), "{status}");
-    let done = refusal_of(&graph, &req("x-1", None, &[("done_means", "green")]));
-    assert!(
-        done.contains("fno backlog update x-1 'done_means=<text>'"),
-        "{done}"
-    );
+    let before = graph_store::base_version(&graph).unwrap();
+    for (field, remedy) in [
+        ("done_means", "done_means"),
+        ("audience", "audience"),
+        ("why", "why"),
+        ("context", "details"),
+    ] {
+        let message = refusal_of(&graph, &req("x-1", None, &[(field, "green")]));
+        assert!(message.contains("Omit --set"), "{message}");
+        assert!(
+            message.contains(&format!("fno backlog update x-1 '{remedy}=<text>'")),
+            "{message}"
+        );
+    }
+    assert_eq!(graph_store::base_version(&graph).unwrap(), before);
     let children = refusal_of(&graph, &req("x-1", None, &[("children", "[]")]));
     assert!(children.contains("parent=<id>"), "{children}");
     let completed = refusal_of(&graph, &req("x-1", None, &[("completed_at", "2026-09-13")]));
@@ -389,5 +399,56 @@ fn deferral_uses_session_identity_for_guard_and_authorship() {
             result.unwrap();
             assert_eq!(row.get("deferred_by"), Some(&json!("worker")));
         }
+    }
+}
+
+/// The door's scoped plan stores what a plan over every row stores, for a park,
+/// both ways of leaving one, and a plain field.
+#[test]
+fn a_scoped_patch_stores_the_same_rows_as_the_whole_graph_recompute() {
+    use super::write_scope::tests::{stored, World};
+    let world = World::new();
+    let whole = world.graph("whole");
+    let scoped = world.graph("scoped");
+    let leave = |node: &str, direction: &str| PatchRequest {
+        leave: Some(direction.to_string()),
+        ..req(node, None, &[])
+    };
+    let steps = [
+        req(
+            "x-000a",
+            Some("deferred"),
+            &[("deferred_reason", "waits on a vendor")],
+        ),
+        leave("x-000a", "deferred"),
+        leave("x-000e", "superseded"),
+        req("x-000b", None, &[("size", "S")]),
+    ];
+    for step in &steps {
+        let before = stored(&scoped);
+        let (base_version, snapshot) = graph_store::read_snapshot(&whole).unwrap();
+        let planned = plan(snapshot.rows, None, step).unwrap();
+        let input = MutateInput {
+            entries: planned.working,
+            canonical_path: None,
+            base_version,
+            plan_rungs: Some(planned.rungs),
+        };
+        graph_store::locked_mutate(&whole, input, DEFAULT_LOCK_TIMEOUT).unwrap();
+        let ask = write_scope::ScopeAsk {
+            node: &step.node,
+            ..Default::default()
+        };
+        assert!(write_scope::read_scoped(&scoped, &ask).unwrap().is_some());
+        apply(&scoped, step).unwrap();
+        let clean = |graph: &Path| {
+            let mut rows = stored(graph);
+            for row in &mut rows {
+                row.as_object_mut().unwrap().remove("deferred_at");
+            }
+            rows
+        };
+        assert_ne!(stored(&scoped), before, "{step:?}: the write landed");
+        assert_eq!(clean(&scoped), clean(&whole), "{step:?}");
     }
 }

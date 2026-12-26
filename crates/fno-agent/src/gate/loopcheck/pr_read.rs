@@ -360,7 +360,16 @@ fn repo_slug_from_row_url(url: Option<&str>) -> Option<String> {
 /// node's only numbered row is its fno-web docs PR.
 pub(crate) fn session_node_pr_repo(cwd: &Path, pr: u64) -> Option<String> {
     let node_id = session_node_id(cwd)?;
-    let store = crate::backlog::api::Store::new(&crate::graph_get::graph_path_for(cwd));
+    let graph = crate::graph_get::graph_path_for(cwd);
+    if let Ok(Some(links)) = crate::backlog::node_pr_links(&graph, &node_id) {
+        let rows: Vec<_> = links
+            .iter()
+            .map(|(number, url)| (*number, None, false, url.as_deref()))
+            .collect();
+        return pr_repo_from_rows(&rows, pr);
+    }
+    // A slug, or a node the typed table does not hold.
+    let store = crate::backlog::api::Store::new(&graph);
     let node = match crate::backlog::api::node(&store, &node_id) {
         Ok(Some(n)) => n,
         _ => return None,
@@ -808,6 +817,9 @@ pub(super) fn read_pr_info(
     // the emitted review_coverage row). The local attestation axis reads the
     // project rotations plus the global journal's slug-scoped mirrors; any
     // git failure answers not-tiled and today's rule stands alone.
+    let pinned_identity =
+        node_pr_repo.map(|slug| format!("github.com/{}", slug.trim_start_matches("github.com/")));
+    let repo_slug = pinned_identity.as_deref().unwrap_or(repo_slug);
     let events_text = review_journal_text(events_path, global_events_path, repo_slug);
     let mut tiling = compute_range_tiling(
         git_bin,
@@ -1000,9 +1012,14 @@ pub(super) fn read_pr_info(
     // scan filters on the number; the events file is project-wide) stands
     // in, so a re-read from a manifest-less cwd classifies against the
     // historical author instead of landing every local verdict Unmeasured.
-    let carried_author = author_session
-        .map(str::to_string)
-        .or_else(|| carry_author_session_forward(&events_text, number));
+    let carried_author = author_session.map(str::to_string).or_else(|| {
+        carry_author_session_forward(
+            &events_text,
+            number,
+            repo_slug,
+            &crate::backlog::pr_link::repo_alias_map(Some(cwd)),
+        )
+    });
     let author_session = carried_author.as_deref();
     let (
         latest_review_ts,

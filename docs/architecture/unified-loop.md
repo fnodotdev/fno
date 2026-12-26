@@ -120,9 +120,9 @@ pub struct ProjectJournalPath(pub PathBuf);  // writes are FATAL
 pub struct GlobalJournalPath(pub PathBuf);   // writes are best-effort
 ```
 
-**Project journal (`<repo-root>/.fno/events.jsonl`) is authoritative.**
+**Project journal (`~/.fno/spaces/<repo>/events.jsonl`) is authoritative.**
 
-Worktrees symlink that path to the canonical checkout's journal, and a write failure there stops dispatch loudly (`LoopError::Journal`).
+`paths::project_journal` answers that path for every worktree of a repo, and a write failure there stops dispatch loudly (`LoopError::Journal`). The older `<repo-root>/.fno/events.jsonl` is read for history only. An arm tick row goes to the journals the arms readout reads, never to the project journal.
 
 An unobservable walk that continues spending compute is worse than stopping.
 
@@ -160,7 +160,7 @@ Envelope shape for all loop-runtime events:
 | `termination` | hook | session allows exit (TerminationReason) |
 | `loop_check_watch_idle` | hook | a `<watching>` Claude session idles non-terminally on its tag (reason `ci`, `review`, `merge_slot`, `outside_hold` or `local`; `pr` is null when the tag names no PR); the idle reads no PR state. The fire returns `allow` with `termination_reason: null` and extends the claim lease, so the session parks until its harness-tracked watcher fires instead of re-blocking every tick. Claude-only: a `FNO_DRIVER_LIB` loop-run child exits on allow, and codex/gemini have no self-wake on background-task exit (their daemon-consumer waker ships separately), so both keep today's block behavior. The gate itself parks the same way without a tag (reason `quota`, `pr` null): a failed gh read whose primary bucket sits at 0 earns an allow whose window is the bucket's own reset from the gh budget ledger (REST) or the live exempt probe (GraphQL), and the daemon's expiry arm re-wakes the session at the reset. Harnesses the daemon cannot resume (a `FNO_DRIVER_LIB` loop-run child, an unknown harness) keep the block: an allow they can never be re-woken from strands the run. |
 
-**A wait on a person has no timer.** `<watching reason="person" on="<question id>|lead|freeze">` ends the turn after the gate checks that the named thing is still open. It ends no run, so nothing is finalized. A `person_park` row in `loop_check_question_gate` records it. Once the question closes, the freeze lifts or another session pushes a head to its branch, the daemon's park sweep (`park_sweep.rs`) wakes the session. The first turn after a park ends it, so a session that dies in that turn recovers like any other. A session the daemon cannot wake never parks. A parked session with no registry row is raised to the node's lead. A park on a lead or a freeze that two of the lead's beats pass over becomes one blocker, and that blocker climbs. The same wait on two stops in a row with no changed fact raises one too, and its watch keeps running. The waits `ci`, `merge_slot` and `local` never count.
+**A wait on a person has no timer.** `<watching reason="person" on="<question id>|lead|freeze">` ends the turn after the gate checks that the named thing is still open. It ends no run, so nothing is finalized. A `person_park` row in `loop_check_question_gate` records it. Once the question closes, the freeze lifts or another session pushes a head to its branch, the daemon's park sweep (`park_sweep.rs`) wakes the session. The first turn after a park ends it, so a session that dies in that turn recovers like any other. A session the daemon cannot wake never parks. A parked session with no registry row is raised to the node's lead. A park on a live lead that two of its beats pass over sends that lead one mail and opens no row. When the lead is gone, the park becomes one blocker, and that blocker climbs. No lead can end a wait on the user. So nothing is sent while the user has a question open on the node, or holds or froze its PR. Two beats count again from the user's answer. A park on a freeze asks the user, who alone lifts it, once two beats pass. A session that resumes under a new id keeps its park, because its registry row lists the ids it had before. The same wait on two stops in a row with no changed fact raises a blocker too. A hold that a live lead set raises none. The watch keeps running ([who hears it](attention-items.md)). The waits `ci`, `merge_slot` and `local` never count. When a registry row names an open node, its worker parks the same way with no manifest. That stop is never blocked. When the gate refuses the park, the turn ends with no park row.
 
 **A watch outlives its watcher.** A restarted host has lost it. The expiry arm then wakes the Claude session. Once the bound plus two minutes passed, it does the same. It joins on the `harness_session_id` the row carries. A wake with no turn after it is sent twice more, five minutes apart, and then raised to the node's lead.
 
@@ -247,7 +247,7 @@ The dedupe key is a hash of the sorted stalled row set. It is not the session an
 1. *Liveness, fail closed.* Transcript truth via `resolve_session_truth`, never a registry state word. Only `done` and `unknown`/`not-found` count as absence. `stalled` belongs to the watchdog. `unknown`/`no-records` and `resolver-error` are instrument failures, not absences.
 2. *Triggers, best first.* An answered escalation: the question journal (not the mail bus - the answer's delivery mail addresses the holder's full session id, which no mailbox scan covers) holds a closed-with-answer question whose asker is the holder, closed after the sidecar's `answered_cursor`. The answer is the wake prompt, the cursor seeds at the lead's birth (`created_at`), one answer delivers per tick, and it skips only the debounce, never the ceiling. Mail: undrained bus rows addressed to the holder or to any project in the scope. Both holder spellings are scanned, the registry name and the reply-handle short id. Measured on the live bus, replies carry the short id. A name-only scan reads a permanent zero. Board change: a sha256 over the scope's `(id, status, _kanban_column, priority)` rows, compared against a `.fno/leads/<scope>.wake.json` sidecar; the sidecar stores the rows beside the hash so the wake prompt can carry the added/changed/removed diff (`--wake-detail`) instead of a whole-board re-read. A first observation stores and wakes nothing. Backstop: a timer re-check, kept so a missed event cannot strand a scope forever. It approximates the two event triggers. The 1800s interval is a policy choice, not a measurement.
 3. *Gate, bill, dispatch.* Every trigger passes `admit_wake`. It decides and bills the rolling 24h ledger under one lock, so two overlapping ticks cannot both dispatch. Ceiling 32 wakes per scope per window, about 1.5x the worst measured day. Debounce 15m: a lead woken inside it is still working under its own in-session arm. The bill lands BEFORE the dispatch. A crash between them costs one slot of 32. The reverse costs an unbounded respawn storm. The dispatch is `loop run --driver lead --scope <scope> --wake --wake-reason <reason> --wake-holder <the stale holder's session id>`, detached. A mail wake adds `--wake-address <matched inbox>`; a board or answer wake adds `--wake-detail <diff or answer>`, capped at 2000 chars. The woken session is fresh and cannot derive the dead holder's address itself. The holder names the registry row's session id - the routing key is the id, never the mutable display name - for the row the wake already outranked by transcript. An ordinary wake neither spends nor is refused by the failure-retry `respawn_count` budget. A holder whose session is GONE (`unknown`/`not-found`, not parked `done`) is replaced, not woken: the dispatch adds `--wake-successor`, bills `respawn_count` like any walk respawn, refuses at the respawn ceiling before billing the wake ledger, and journals `lead_spawned_successor`. A `ceiling` refusal raises one marker-deduped operator question. That refusal is exactly the silent stranding this phase exists to end.
-4. *The wake drains what woke it.* The walk's continue prompt carries the reason. A mail-woken lead is told to run `fno agent mail unread` BEFORE its first board read. The waking message is not a board row. No board read will surface it. A respawn that never reads the mail reproduces the original failure with more processes.
+4. *The wake drains what woke it.* The walk's continue prompt carries the reason. A mail-woken lead is told to run `fno mail unread` BEFORE its first board read. The waking message is not a board row. No board read will surface it. A respawn that never reads the mail reproduces the original failure with more processes.
 
 **The daemon caveat.** The wake arm runs inside the fno-agent daemon, so a machine without a live daemon has no waker at all. Turning `lead.wake_enabled` on does not change that. An operator who enables the key and sees no wakes checks the daemon first (`fno agent session status` reads `daemon: serving pid=...`).
 
@@ -269,7 +269,7 @@ So a plan can declare `done_probes` in its `## Gate records` fence. Legacy front
 
 ```yaml
 done_probes:
-  - "fno agent mail unread --json | grep -q groom"
+  - "fno mail unread --json | grep -q groom"
 ```
 
 `loop-check` runs them as the **final** conjunct, only once every other conjunct already holds, and refuses `DonePRGreen` until each exits 0.
@@ -357,7 +357,7 @@ Every worktree resolves its local journal from the worktree root, and setup syml
 
 `review_coverage` still goes to **both** the project and global logs with the full `host/owner/repo` identity. Cross-project readers cannot confuse repositories sharing a final path segment.
 
-The project symlink removes the former cross-worktree visibility dependency. The global `~/.fno/events.jsonl` stays a cross-project mirror, not the mechanism that makes sibling worktrees agree.
+One project journal per repo removes the former cross-worktree visibility dependency. The global `~/.fno/events.jsonl` stays a cross-project mirror, not the mechanism that makes sibling worktrees agree.
 
 Two sibling worktrees on the same exact HEAD share attestations by design. Session identity records whether the coverage came from the author or another reviewer.
 `finalize.rs` reads the project log alone (`coverage_satisfied_in_latest_event`) because finalize is invoked by the loop-check that just wrote the event, in that same directory; if finalize ever gains a caller that can stand elsewhere, that read becomes the same bug.
@@ -522,7 +522,7 @@ Three consequences flow from this:
 
 1. The `termination` event emitted by the worker's stop hook carries `session_id = session_key`, which `Journal::find_termination` matches against `unit.session_key`.
 
-   Cross-worktree delivery works because each worktree journal symlinks to the canonical repository journal. The global `~/.fno/events.jsonl` mirror remains a fallback for cross-project observation.
+   Cross-worktree delivery works because every worktree of a repo writes one project journal. The global `~/.fno/events.jsonl` mirror remains a fallback for cross-project observation.
 
    `find_termination` scans the project journal first, then falls back to the global mirror.
 

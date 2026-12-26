@@ -42,7 +42,7 @@ Use it to surface something fno already draws, such as the backlog board, as par
 
 A view mod is data all the way down: headings, text, lists, key-value rows, and tables with pointer-keyed columns. No program of yours runs. When the panel is content you can write down, such as release notes or a cheat sheet, use it. A table or a list can also take its rows from a known fno read. See [Live rows](#live-rows). The desktop app draws the blocks in its detail pane. In the mux TUI, the Mods popup's "Open in a pane" runs `fno config plugin open hello-view/release-notes`, which prints the same blocks as text and redraws every 5 seconds.
 
-The view kind needs an fno built after it landed. When `fno config plugin verify` says `unknown field view`, your fno is older: `fno doctor` names the lag and `fno doctor update` installs a current build.
+The view kind needs an fno built after it landed. When `fno config plugin verify` says `unknown field view`, your fno is older: `fno doctor` names the lag and `fno update` installs a current build.
 
 ## A minimal pack with one view mod
 

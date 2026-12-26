@@ -6,7 +6,7 @@ use super::*;
 use crate::harness::Harness;
 
 /// `agent.report` — the inside-leg state push (inside-out E3.2). A per-turn hook
-/// calls `fno agent report --session-id <uuid> --seq <n> --state
+/// calls `fno agent registry report --session-id <uuid> --seq <n> --state
 /// working|blocked|done [--reason ...] [--ttl-ms <n>]`; the daemon stamps
 /// `received_at` and STORES the report on the matching registry row's
 /// [`RegistryEntry::inside_leg`] field (contract v2 / X2). Storage-only: the

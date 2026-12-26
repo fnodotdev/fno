@@ -22,18 +22,17 @@ fn probes_of(doc: &str) -> Vec<String> {
 
 #[test]
 fn parses_block_list() {
-    let doc = fm("done_probes:\n  - \"fno agent mail list --since 24h | grep -q groom\"\n  - 'echo ok'\nstatus: ready");
+    let doc = fm("done_probes:\n  - \"fno mail list --since 24h | grep -q groom\"\n  - 'echo ok'\nstatus: ready");
     assert_eq!(
         probes_of(&doc),
         vec![
-            "fno agent mail list --since 24h | grep -q groom".to_string(),
+            "fno mail list --since 24h | grep -q groom".to_string(),
             "echo ok".to_string()
         ]
     );
     // AC2-HP: the body form yields the same two probes.
-    let doc = body(
-        "done_probes:\n  - \"fno agent mail list --since 24h | grep -q groom\"\n  - 'echo ok'",
-    );
+    let doc =
+        body("done_probes:\n  - \"fno mail list --since 24h | grep -q groom\"\n  - 'echo ok'");
     assert_eq!(probes_of(&doc).len(), 2);
     assert_eq!(probes_of(&doc).last().map(String::as_str), Some("echo ok"));
 }

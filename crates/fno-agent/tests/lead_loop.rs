@@ -209,12 +209,12 @@ fn lead_prepare_fixture(cwd: &Path, home: &Path, board_spec: &Path) {
             home,
             "escalate-mock",
             &format!(
-                "if [ \"$1\" = \"agents\" ] && [ \"$2\" = \"hq\" ] && [ \"$4\" = \"drain\" ]; \
+                "if [ \"$1\" = \"agent\" ] && [ \"$2\" = \"hq\" ] && [ \"$4\" = \"drain\" ]; \
                  then\n\
                  \x20 {}\n\
                  \x20 exit 0\n\
                  fi\n\
-                 if [ \"$1\" = \"agents\" ] && [ \"$2\" = \"hq\" ] && [ \"$3\" = \"escalate\" ]; then\n\
+                 if [ \"$1\" = \"agent\" ] && [ \"$2\" = \"hq\" ] && [ \"$3\" = \"escalate\" ]; then\n\
                  \x20 echo q-mock\n\
                  \x20 exit 0\n\
                  fi\n\
@@ -380,10 +380,7 @@ fn an_unacked_stand_down_turn_blocks_a_clean_board() {
     assert_eq!(d["termination_reason"], serde_json::Value::Null);
     let reason = d["reason"].as_str().unwrap();
     assert!(reason.contains("turn-stand-down"), "reason: {reason}");
-    assert!(
-        reason.contains("fno inbox operator ack"),
-        "reason: {reason}"
-    );
+    assert!(reason.contains("fno inbox user ack"), "reason: {reason}");
 }
 
 #[test]

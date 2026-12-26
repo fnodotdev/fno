@@ -1,6 +1,6 @@
 # Cross-agent bus log
 
-> **Superseded.** This document records the Group 3/4 bus substrate. Its markdown thread was the durable-first write. The `messages.jsonl` log is now durable-first, and messaging uses `fno agent mail`. The command names and write-order below are historical. The log and cursor substrate carries forward.
+> **Superseded.** This document records the Group 3/4 bus substrate. Its markdown thread was the durable-first write. The `messages.jsonl` log is now durable-first, and messaging uses `fno mail`. The command names and write-order below are historical. The log and cursor substrate carries forward.
 
 The wire contract (envelope, versions, threads, addresses, delivery states, the log and the lanes) is `crates/fno-mail/SPEC.md`. Where this page and that spec differ, the spec wins.
 
@@ -97,7 +97,7 @@ Project/cwd is demoted from address to resolver. `fno agent send --to-project X 
 
 ## Role-destination addressing (anycast over the role)
 
-`fno agent mail send --to-lead <scope> <msg>` addresses the ROLE, not the session. The holder is resolved from the registry at SEND time. The resolver is `resolve_to_lead` in `crates/fno-agent/src/runtime/mail_cli/send/lanes.rs`. It matches `role_scope` by trimmed equality. The Python alias widening was a documented simplification dropped in the port. The message rides the single positional, `-b`, or `--body-file`. A second positional is the only refused form.
+`fno mail send --to-lead <scope> <msg>` addresses the ROLE, not the session. The holder is resolved from the registry at SEND time. The resolver is `resolve_to_lead` in `crates/fno-agent/src/runtime/mail_cli/send/lanes.rs`. It matches `role_scope` by trimmed equality. The Python alias widening was a documented simplification dropped in the port. The message rides the single positional, `-b`, or `--body-file`. A second positional is the only refused form.
 
 Succession moves the role row. It does not move the mail handle a peer learned while that handle was titled. So a handle send after an departure reaches the wrong session. Both failures are silent: the message was delivered, a session woke, and it answered.
 
@@ -128,7 +128,7 @@ Two gates, in order, for `to_rank`. With no resolved recipient session id, the a
 
 ## Job-address lane
 
-`fno agent mail send node:<id> <msg>` (or `pr:<n>`, normalized to `node:<id>` by the graph lookup) addresses the WORK, not the process. The lane lives in `crates/fno-agent/src/runtime/mail_cli/send/lanes.rs`.
+`fno mail send node:<id> <msg>` (or `pr:<n>`, normalized to `node:<id>` by the graph lookup) addresses the WORK, not the process. The lane lives in `crates/fno-agent/src/runtime/mail_cli/send/lanes.rs`.
 
 A job address outlives its holder. That is the structural fix for the dead-handle strand. A session handle expired faster than the message. Mail to it then piled up on a queue the dead session never drained.
 
@@ -156,10 +156,10 @@ A send routes through `write_durable_thread` in `mail_cli/send/mod.rs`. That inc
 <!-- docs-drift-ok -->
 **Rollout / stale install:** A stale installed `fno` still exposed the removed `fno inbox send` command during Group 4. A fresh install removed it and pointed to `fno agent send`.
 
-`fno doctor` detects command skew between the installed snapshot and source. If it reports stale, run `fno doctor update` to pick up the cutover.
+`fno doctor` detects command skew between the installed snapshot and source. If it reports stale, run `fno update` to pick up the cutover.
 
 <!-- docs-drift-ok -->
-The legacy copy command `fno agent mail migrate-bus` copied old markdown threads into the canonical log once. It is retired, because every thread now lands on the bus first.
+The legacy copy command `fno mail migrate-bus` copied old markdown threads into the canonical log once. It is retired, because every thread now lands on the bus first.
 
 ## What is NOT in this group
 
@@ -183,7 +183,7 @@ Same-project by-name delivery was the unfinished half of the bus: `fno agent sen
 
 ## Fleet announcements (one bus line)
 
-One announcement is ONE `kind: "announce"` envelope on the shared bus. It is appended under the same sidecar flock every Python appender uses. The writer is `crates/fno-agent/src/backlog/announce.rs`, reached as `fno agent mail admin team` or the binary-direct `fno agent mail announce send`. Sending costs one write at any fleet size. The old per-recipient `dispatch_send` loop (37 sends in 19 minutes, 18 durable copies no one proved read) is gone.
+One announcement is ONE `kind: "announce"` envelope on the shared bus. It is appended under the same sidecar flock every Python appender uses. The writer is `crates/fno-agent/src/backlog/announce.rs`, reached as `fno mail admin team` or the binary-direct `fno mail announce send`. Sending costs one write at any fleet size. The old per-recipient `dispatch_send` loop (37 sends in 19 minutes, 18 durable copies no one proved read) is gone.
 
 **Envelope.** Key order matches `to_json_line`. `to: "fleet:<scope>"` and `to_kind: "fleet"` mean no Python address can ever equal it, so `scan_unread` and every addressed-mail reader cannot deliver it. `meta` carries `scope`, `audience` (the snapshot), `subject`, `expires_at`, `urgent`, `supersedes`.
 
@@ -204,7 +204,7 @@ One announcement is ONE `kind: "announce"` envelope on the shared bus. It is app
 **Boundaries.** Claude: `inject-announce.sh` on SessionStart and UserPromptSubmit, with a SessionStart source of `compact` mapped to the compact boundary. Codex: UserPromptSubmit, PostCompact, and section 6a of `session-start.sh`. The target loop reads natively in `nudge.rs` at its block paths. opencode reads in `experimental.chat.system.transform`. pi reads in `before_agent_start`, the pre-turn event whose returned message is injected into the session. A plain Stop is not a delivery boundary (the turn is over). Urgent wake for idle sessions is wave 4 and waits on the wake-lane fix it depends on.
 
 
-**Projection.** The whole-log `fno inbox view` projection is removed, and no command replaces it one for one. `fno agent mail unread [-n NAME] [--json]` shows the bus rows addressed to one name after its ack cursor. The bus log file is created `0o600`, because it holds message bodies. The mode is set at create only, so an older log keeps its prior mode.
+**Projection.** The projection of the whole log is removed, and no command replaces it one for one. `fno mail unread [-n NAME] [--json]` shows the bus rows addressed to one name after its ack cursor. The bus log file is created `0o600`, because it holds message bodies. The mode is set at create only, so an older log keeps its prior mode.
 
 ## Code map
 

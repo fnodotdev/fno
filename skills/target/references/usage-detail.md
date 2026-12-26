@@ -9,7 +9,7 @@ When invoked with no arguments, use AskUserQuestion wizard:
 **Input type:**
 1. **Idea** — describe, `/blueprint` will write the plan
 2. **Plan by path** — you have a plan file or folder ready
-3. **Pick from backlog** — run `/triage` inline and propose the top-ranked pending node from `~/.fno/graph.json` with rationale. Requires the `triage` skill.
+3. **Pick from backlog** — run `/triage` inline and propose the top-ranked pending node from the backlog graph with rationale. Requires the `triage` skill.
 
 For option 3, run the triage flow:
 

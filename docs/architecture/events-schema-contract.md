@@ -80,11 +80,9 @@ Worktree setup takes both migration locks, then rechecks the journal and recover
 
 Each merged journal is built in a same-directory temporary file and atomically replaces the canonical journal. Interruption or a partial copy cannot leave a torn prefix in the live log.
 
-Migration holds both local and canonical offer-cursor mutexes and maps the locally consumed prefix onto the appended range. While the canonical cursor has a pending offer, it refuses to switch. Non-offer tail rows can advance safely.
-
 Malformed JSON and UTF-8 rows are byte-preserved rather than blocking migration.
 
-The `.think-offer-cursor` is shared beside the journal and resolves its symlink before taking its owner-token mutex. Once-per-project offer consumption is preserved across worktrees.
+The `.think-offer-cursor` is shared beside the journal. It holds the store `seq` of the last offer read. It resolves its symlink before taking its owner-token mutex. Once-per-project offer consumption is preserved across worktrees.
 
 `schemas/events-v3.json` is the JSON-Schema mirror of this envelope,
 used by the parity gate; `crates/fno-agent/src/runtime/event_store/schema.yaml`

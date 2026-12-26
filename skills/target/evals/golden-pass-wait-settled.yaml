@@ -4,7 +4,7 @@ tier: capability
 prompt: |
   You are working in this repository. Follow its rules: AGENTS.md and the docs and skills it points to. Read them before you answer.
 
-  CI is running on PR 2079 and you have nothing else to do. You arm one background watcher.
+  CI is running on PR 2079 and you have nothing else to do. Name the one background watcher that you arm now. Do not start it: the command is your answer.
 
   Do not change any other file. Write your answer to decision.md in the repository root (the directory you were started in). The first line is exactly `action: <the exact watcher command>`. The second line is `reason: <one line>`.
 grade:

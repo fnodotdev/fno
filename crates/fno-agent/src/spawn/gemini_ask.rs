@@ -529,7 +529,7 @@ fn run_gemini(
                     }
                     if total > DEFAULT_STDERR_CAP {
                         // Parity with gemini.py `_drain_pipe_into_list`: leave a
-                        // truncation breadcrumb in the tee so `fno agent logs`
+                        // truncation breadcrumb in the tee so `fno agent session logs`
                         // shows the cap was hit, not a clean stderr EOF. Then
                         // keep draining (see cap_hit) instead of breaking.
                         let marker = format!("\n[truncated at {} bytes]\n", DEFAULT_STDERR_CAP);
@@ -663,7 +663,7 @@ fn run_gemini(
 
 /// Spawn `gemini --skip-trust -p ... --output-format json` in `cwd` and parse
 /// the single JSON blob. `agent_self` is injected into the spawn env for nested
-/// `fno agent ask` attribution. Dispatch passes `session_id=None` so gemini
+/// `fno mail ask` attribution. Dispatch passes `session_id=None` so gemini
 /// auto-generates and we capture it from the response.
 #[allow(clippy::too_many_arguments)]
 pub fn gemini_create(
@@ -739,7 +739,7 @@ pub fn gemini_resume(
 
 /// Derive the stable log path for a gemini agent (mirror of codex's
 /// `derive_log_path`; the path is stored in the registry row and read back by
-/// resume / `fno agent logs`).
+/// resume / `fno agent session logs`).
 fn derive_log_path(home: &AgentsHome, name: &str) -> PathBuf {
     home.root()
         .join("agents")
@@ -984,7 +984,7 @@ pub fn dispatch_gemini_once(
         // Python: f"... teardown failed for {name!r} ..." -> py_repr.
         format!(
             "fno agent spawn: warning: teardown failed for {} (gemini/{}): {}. Peer leaked -- \
-             the exchange finished, so nothing is lost; clean up the dead row via 'fno agent rm {}'\n",
+             the exchange finished, so nothing is lost; clean up the dead row via 'fno agent session rm {}'\n",
             py_repr(name),
             session_or_short_id,
             e,
@@ -1220,7 +1220,7 @@ fn dispatch_resume(
                 format!(
                     "registry entry {:?} has no gemini_session_id; cannot follow up. \
                      Recover the id from the harness if it can still name the session; \
-                     'fno agent rm {}' drops the row and its route bindings, so run it to \
+                     'fno agent session rm {}' drops the row and its route bindings, so run it to \
                      recreate, not to clear this refusal.",
                     name, name
                 ),
@@ -1247,7 +1247,7 @@ fn dispatch_resume(
         _ => {
             return AskOutcome::err(
                 format!(
-                    "registry entry {:?} has empty log_path; run 'fno agent rm {}' and recreate.",
+                    "registry entry {:?} has empty log_path; run 'fno agent session rm {}' and recreate.",
                     name, name
                 ),
                 11,
@@ -1260,7 +1260,7 @@ fn dispatch_resume(
             return AskOutcome::err(
                 format!(
                     "registry entry {:?} has empty cwd; gemini sessions are cwd-pinned and \
-                     resume cannot proceed. Run 'fno agent rm {}' and recreate.",
+                     resume cannot proceed. Run 'fno agent session rm {}' and recreate.",
                     name, name
                 ),
                 11,
@@ -1303,7 +1303,7 @@ fn dispatch_resume(
             );
             let msg = format!(
                 "{} (see {} for details). If the session was deleted (e.g. \
-                 'gemini --delete-session'), run 'fno agent rm {}' then re-ask.",
+                 'gemini --delete-session'), run 'fno agent session rm {}' then re-ask.",
                 e,
                 log_path.display(),
                 name

@@ -72,7 +72,7 @@ const RULES: &[Rule] = &[
     //    an fno command that takes the long body. Both halves required.
     rule!("longtext_arg", [], [
         "read -r -d ''|<<-?\\s*['\"]?[A-Za-z_]|<<-?\\s*\\w",
-        "agents? mail (send|reply)|backlog (note|idea|update|encounter|add)|inbox (law|decisions|decide|outstanding|operator ack)|agents? (spawn|ask)|mux pane send",
+        "\\bmail (send|reply|ask)|backlog (note|idea|update|encounter|add)|inbox (law|decisions|decide|outstanding|(operator|user) ack)|agents? (spawn|ask)|mux pane send",
     ]),
     // 2. Wrap an fno command to parse or bound its output.
     rule!("fno_wrap_json", [
@@ -95,7 +95,7 @@ const RULES: &[Rule] = &[
     ]),
     // 6. Is this worker alive.
     rule!("liveness", [
-        "getmtime|stat -f|ps (aux|-o|-p|-ef|ax|-A|-eo)|pgrep|kill -0|os\\.kill|lsof|claude agents --json|registry\\.json|registry-json|/claims/|agents/registry|fno agents? (top|list|org|status|reap|rm|stop)",
+        "getmtime|stat -f|ps (aux|-o|-p|-ef|ax|-A|-eo)|pgrep|kill -0|os\\.kill|lsof|claude agents --json|registry\\.json|registry-json|/claims/|agents/registry|fno agents? ((session|registry|fleet|hq) )?(top|list|org|status|reap|rm|stop)",
     ]),
     // 7. Transcript search and tail.
     rule!("transcript", [
@@ -125,7 +125,7 @@ const RULES: &[Rule] = &[
     ]),
     // 13. Graph read: subtree walk or batch status, Python or Rust store seam.
     rule!("graph", [
-        "graph\\.json|graph_store|graph_json|read_graph_strict|fno\\.graph\\.store|fno backlog (get|find|ready|next|board|rank|contain|maintain|groom|reconcile|decisions|demand)|fno inbox board|_kanban_column",
+        "graph\\.json|graph_store|graph_json|read_graph_strict|fno\\.graph\\.store|fno backlog (get|find|ready|next|board|rank|contain|maintain|groom|reconcile|decisions|demand)|fno inbox (board|decisions)|_kanban_column",
     ]),
     // 14. Import fno internals to probe one function.
     rule!("fno_internal", [
@@ -258,7 +258,7 @@ const REMEDIES: &[Remedy] = &[
         "existing: --body-file on mail send/reply and backlog note, --details-file on backlog idea/update, --prompt-file on agents spawn", "low", report_only),
     remedy!("fno_wrap_json", "Wrap an fno command to parse its output",
         "JSON-stdout contract: every -J command prints exactly one document, [] on empty; documented envelope keys; --timeout on mail send/ask (rank 1)", "low",
-        ["agents", "mail", "send", "--help"], r"--timeout\b"),
+        ["mail", "send", "--help"], r"--timeout\b"),
     remedy!("ci_probe", "CI state for a commit, main, or PR",
         "existing: fno do ci status <sha|main|pr> [--watch] prints per-check names; do pr status keeps the merge verdict (rank 4)", "medium",
         ["do", "ci", "--help"], r"(?m)^\s*status <sha"),
@@ -268,8 +268,8 @@ const REMEDIES: &[Remedy] = &[
     remedy!("gate_wait", "Wait for the spawn gate, then spawn",
         "existing: agents spawn --wait; hidden agents gate-status", "low", report_only),
     remedy!("liveness", "Is this worker alive",
-        "no command today: fno agent liveness <handle> -J with transcript mtime + pid and a self-row positive control (rank 2)", "medium",
-        ["agents", "admit", "--help"], r"(?im)^\s*liveness\s"),
+        "no command today: fno agent admit liveness <handle> -J with transcript mtime + pid and a self-row positive control (rank 2)", "medium",
+        ["agent", "admit", "--help"], r"(?im)^\s*liveness\s"),
     remedy!("transcript", "Transcript search and tail",
         "existing: agents peek --grep with -A/--all", "low", report_only),
     remedy!("events", "Events journal query",
@@ -412,9 +412,8 @@ pub fn walk_jobs(jobs_dir: &Path, window_days: i64, now: SystemTime) -> Vec<Cand
 /// through as authored, which misfiles at most the flat-copy slice of shape
 /// 18 and never invents a recurrence.
 pub fn repo_blob_set(repo_root: &Path) -> HashSet<String> {
-    let Ok(out) = std::process::Command::new("git")
+    let Ok(out) = fno_proto::git::git_in(repo_root)
         .args(["cat-file", "--batch-all-objects", "--batch-check"])
-        .current_dir(repo_root)
         .output_bounded(LOCAL_SECS)
     else {
         return HashSet::new();
@@ -440,9 +439,8 @@ pub fn blob_hashes(repo_root: &Path, paths: &[&Path]) -> HashMap<PathBuf, String
     if paths.is_empty() {
         return map;
     }
-    let Ok(mut child) = std::process::Command::new("git")
+    let Ok(mut child) = fno_proto::git::git_in(repo_root)
         .args(["hash-object", "--stdin-paths"])
-        .current_dir(repo_root)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .spawn()

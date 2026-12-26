@@ -36,7 +36,7 @@ Parse the first argument token:
     /fno:ship pr merged    run the post-merge ritual on an already-merged PR
   ```
 
-  The caller meant `fno do pr merge` and the command REFUSES. Read the refusal text. It names the sanctioned override. Those levers are the superuser's. A worker escalates to the lead or superuser instead of pulling one. The one exception: the user approved in chat. A worker records those exact words at the head subject the refusal names, through the decision door (`fno inbox decisions set ... --rationale 'user in chat: ...'`). The head grant then reads granted. Never route around a gate refusal. Do not synthesize a config file. Do not flip a shared config key for the call's duration. Do not export a merge-time env var. Do not export TARGET_AUTO_MERGE before any run. Agent-origin and unattended runs scrub it anyway. Two workers improvised the first three moves within sixty seconds of each other on 2026-08-19. One left a global merge switch ON machine-wide mid-merge. That exposure is not reversible the way a merge is.
+  The caller meant `fno do pr merge` and the command REFUSES. Read the refusal text. It names the sanctioned override. Those levers are the superuser's. A worker escalates to the lead or superuser instead of pulling one. The one exception: the user approved in chat. A worker records those exact words at the head subject the refusal names, through the decision door (`fno inbox decisions set ... --quote '...' --why '...'`). The head grant then reads granted. Never route around a gate refusal. Do not synthesize a config file. Do not flip a shared config key for the call's duration. Do not export a merge-time env var. Do not export TARGET_AUTO_MERGE before any run. Agent-origin and unattended runs scrub it anyway. Two workers improvised the first three moves within sixty seconds of each other on 2026-08-19. One left a global merge switch ON machine-wide mid-merge. That exposure is not reversible the way a merge is.
 
 - **any other non-empty token** -> this is an unknown mode (likely a typo). Do NOT default, do NOT guess. Print:
 
@@ -114,7 +114,7 @@ Load [create.md](create.md) and execute it in this same context. The flow is dra
 
 ### 2c. Mirror the local verdict and post the round's review after create
 
-Use the PR URL and number returned by create. Confirm its repository, branch and head match the held `--comment` round. Before the write, name the PR and reviewed SHA and describe what will be visible. The caller posts a formal GitHub COMMENT review, including every finding and any inline comments. Clean rounds also post a summary. A configured `review.bot_identity` can also submit a verdict such as APPROVE.
+Use the PR URL and number returned by create. Confirm its repository, branch and head match the held `--comment` round. Before the write, name the PR and reviewed SHA and describe what will be visible. The caller posts a formal GitHub COMMENT review, including every finding this PR brought and any inline comments. On a repo that is not private, an older finding shows only as a count. A failed visibility read counts as not private. Clean rounds also post a summary. A configured `review.bot_identity` can also submit a verdict such as APPROVE.
 
 Check that the request covers those identities and the findings are safe to share with the repository audience. If authorization is missing or the target differs, keep the attestation local and report why. For an authorized match, run this command once on its own.
 

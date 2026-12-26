@@ -27,11 +27,46 @@ impl Tokens {
             cache_write: self.cache_write.saturating_sub(base.cache_write),
         }
     }
+
+    pub(crate) fn sum(self) -> u64 {
+        self.input + self.output + self.cache_read + self.cache_write
+    }
+
+    pub(crate) fn add(&mut self, more: Tokens) {
+        self.input += more.input;
+        self.output += more.output;
+        self.cache_read += more.cache_read;
+        self.cache_write += more.cache_write;
+    }
+
+    /// Codex counts the cached part inside `input`. Four apart classes hold
+    /// each token once, so they add up.
+    fn apart(self) -> Tokens {
+        Tokens {
+            input: self
+                .input
+                .saturating_sub(self.cache_read + self.cache_write),
+            ..self
+        }
+    }
+}
+
+/// Where a token was spent: the local day and the model, each None when the
+/// row does not say.
+pub(crate) type CellKey = (Option<chrono::NaiveDate>, Option<String>);
+
+/// The local day of a transcript row.
+fn local_day(row: &Value) -> Option<chrono::NaiveDate> {
+    let at = chrono::DateTime::from_timestamp(turn_ts_epoch(row)? as i64, 0)?;
+    Some(at.with_timezone(&chrono::Local).date_naive())
 }
 
 #[derive(Debug, Default, Clone)]
 pub(crate) struct Activity {
     pub(crate) tokens: Tokens,
+    /// The same tokens by local day and model, with the cached part of a
+    /// codex input counted once. Whole only when one fold read every row.
+    pub(crate) cells: BTreeMap<CellKey, Tokens>,
     pub(crate) lines_added: u64,
     pub(crate) lines_removed: u64,
     pub(crate) tool_errors: BTreeMap<&'static str, u64>,
@@ -201,6 +236,10 @@ pub(crate) struct ActivityFold {
     /// One vote per fresh assistant row's model id; the mode wins at
     /// finish(), so a mid-session slot cutover cannot mislabel the row.
     model_votes: BTreeMap<String, u64>,
+    /// The model of the latest codex turn_context row, and the running
+    /// total the last token_count row carried.
+    codex_model: Option<String>,
+    codex_total: Tokens,
 }
 
 impl ActivityFold {
@@ -280,7 +319,7 @@ impl ActivityFold {
                 // The contradiction also asks for no requestId: a real
                 // Anthropic row always carries one, so its vote survives
                 // even on the unlikely all-digit id shape.
-                if let Some(m) = row
+                let model = row
                     .get("message")
                     .and_then(|m| m.get("model"))
                     .and_then(|v| v.as_str())
@@ -297,8 +336,8 @@ impl ActivityFold {
                             .unwrap_or("")
                             .is_empty();
                         !(request_unstamped && m.starts_with("claude"))
-                    })
-                {
+                    });
+                if let Some(m) = model {
                     *self.model_votes.entry(m.to_string()).or_insert(0) += 1;
                 }
                 if let Some(usage) = row
@@ -307,10 +346,15 @@ impl ActivityFold {
                     .filter(|u| u.is_object())
                 {
                     let f = |k: &str| usage.get(k).and_then(|v| v.as_u64()).unwrap_or(0);
-                    self.act.tokens.input += f("input_tokens");
-                    self.act.tokens.output += f("output_tokens");
-                    self.act.tokens.cache_read += f("cache_read_input_tokens");
-                    self.act.tokens.cache_write += f("cache_creation_input_tokens");
+                    let spent = Tokens {
+                        input: f("input_tokens"),
+                        output: f("output_tokens"),
+                        cache_read: f("cache_read_input_tokens"),
+                        cache_write: f("cache_creation_input_tokens"),
+                    };
+                    self.act.tokens.add(spent);
+                    let cell = (local_day(row), model.map(str::to_string));
+                    self.act.cells.entry(cell).or_default().add(spent);
                 }
             }
         }
@@ -400,12 +444,26 @@ impl ActivityFold {
             (Some("turn_context"), _) => {
                 if let Some(m) = payload.get("model").and_then(|v| v.as_str()) {
                     *self.model_votes.entry(m.to_string()).or_insert(0) += 1;
+                    self.codex_model = Some(m.to_string());
                 }
             }
             (Some("event_msg"), Some("token_count")) => {
                 if let Some(total) = codex_token_total(row) {
                     act.tokens = total;
                     self.tokens_seen = true;
+                    let total = total.apart();
+                    // A total that fell means the session began its count
+                    // again: all of it is new.
+                    let grown = if total.sum() < self.codex_total.sum() {
+                        total
+                    } else {
+                        total.since(self.codex_total)
+                    };
+                    self.codex_total = total;
+                    if grown.sum() > 0 {
+                        let cell = (local_day(row), self.codex_model.clone());
+                        act.cells.entry(cell).or_default().add(grown);
+                    }
                 }
             }
             (Some("event_msg"), Some("turn_aborted")) => act.aborted_turns += 1,

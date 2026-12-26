@@ -202,7 +202,7 @@ pub(crate) fn observe(
             screen_fp: None,
         });
     }
-    if snapshot.is_known() && snapshot.warning_text().is_empty() {
+    if snapshot.is_known() {
         for path in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
             let path = path.path();
             let json = path.extension().is_some_and(|e| e == "json");
@@ -492,7 +492,6 @@ fn follow_up_argv(w: &Waiting, node: &str) -> Vec<String> {
     );
     [
         "fno",
-        "agents",
         "mail",
         "send",
         "--raw",

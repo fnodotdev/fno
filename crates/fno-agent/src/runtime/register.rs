@@ -1,10 +1,10 @@
-//! The `fno agent register` client command: the /fno-me self-service join.
+//! The `fno agent registry register` client command: the /fno-me self-service join.
 //!
 //! Port of the Python `cmd_register` front (cli.py) over
 //! `registry.register_existing_session`'s command path: resolve the ambient
 //! harness identity with the owned-identity ladder, then mint or refresh the
 //! caller's own idle roster row under the shared registry lock, so peers can
-//! `fno agent mail send` the canonical handle. Client-side and daemon-free:
+//! `fno mail send` the canonical handle. Client-side and daemon-free:
 //! the command starts nothing, matching the registry-json posture.
 //!
 //! Contract pinned by `tests/golden/register/` (captured from the Python leg).
@@ -48,7 +48,9 @@ pub fn run_register(args: &[String], home: &AgentsHome) -> i32 {
                 }
             },
             "-h" | "--help" => {
-                println!("usage: fno agent register [--json] [--delivery-policy bus-only|off]");
+                println!(
+                    "usage: fno agent registry register [--json] [--delivery-policy bus-only|off]"
+                );
                 return 0;
             }
             other => {
@@ -307,7 +309,7 @@ written once. Mail escalation reads it, so this session is still treated as '{o}
         };
         println!(
             "joined the mesh as {name}{policy_note} - peers can now reach you with \
-`fno agent mail send {name} \"...\"`"
+`fno mail send {name} \"...\"`"
         );
     }
     0

@@ -9,7 +9,7 @@
 #       random v4 UUID from the one mint
 #   (d) No TARGET_SESSION_ID + CODEX_THREAD_ID => per-target session id is
 #       unique while the thread id remains owner metadata
-#   (e) The mint door answers nothing => init refuses naming fno doctor update
+#   (e) The mint door answers nothing => init refuses naming fno update
 #
 # Exit codes:
 #   0  all scenarios passed
@@ -285,7 +285,7 @@ SESSION_ID_F=$(grep '^session_id:' "${TMP_D}/space/target-state.md" | sed 's/^se
 pass "(d): NoWork and shipped terminal boundaries both rotate claimless runs"
 
 # ── (e) The mint door answers nothing => init refuses, writes no manifest ──
-log "(e): FNO_TEST_MINT_FAIL=1 => init exits nonzero naming fno doctor update"
+log "(e): FNO_TEST_MINT_FAIL=1 => init exits nonzero naming fno update"
 
 make_repo TMP_E
 _ALL_TMPS+=("$TMP_E")
@@ -306,8 +306,8 @@ _ALL_TMPS+=("$TMP_E")
 
 [[ ! -f "${TMP_E}/space/target-state.md" ]] \
   || fail "(e): target-state.md was written despite a failed mint"
-grep -q "fno doctor update" "${TMP_E}/init-stderr.txt" \
-  || fail "(e): refusal stderr does not name fno doctor update"
+grep -q "fno update" "${TMP_E}/init-stderr.txt" \
+  || fail "(e): refusal stderr does not name fno update"
 pass "(e): a mint failure refuses init and names the remedy"
 
 # ── (f)-(h) pi: the stub answers nothing, so init fails open to the shell twin ─

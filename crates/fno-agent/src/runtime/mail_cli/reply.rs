@@ -52,26 +52,18 @@ fn is_legacy_handle(token: &str) -> bool {
         && rest.chars().all(|c| c.is_ascii_hexdigit())
 }
 
-/// A `<project>/<arm>` sender name (`fno/quiet-recovery`): a system arm, never
-/// a session alias or a legacy `<harness>-<hex>` token.
-fn is_system_sender(token: &str) -> bool {
-    token
-        .split_once('/')
-        .is_some_and(|(project, arm)| !project.is_empty() && !arm.is_empty())
-}
-
 /// typer's usage block for this command; every parameter refusal rides it.
 fn usage_error(detail: &str) -> i32 {
-    eprintln!("Usage: fno agent mail reply [OPTIONS] [BODY_ARG]");
-    eprintln!("Try 'fno agent mail reply --help' for help.");
+    eprintln!("Usage: fno mail reply [OPTIONS] [BODY_ARG]");
+    eprintln!("Try 'fno mail reply --help' for help.");
     eprintln!();
     eprintln!("Error: {detail}");
     2
 }
 
 /// The two reply forms, spelled the way a corrected command prints them.
-const REPLY_FORMS: &str = "Reply forms: fno agent mail reply --to <msg-id> <body>, or \
-     fno agent mail reply <msg-id> <body>";
+const REPLY_FORMS: &str = "Reply forms: fno mail reply --to <msg-id> <body>, or \
+     fno mail reply <msg-id> <body>";
 
 /// The msg-id shapes this leaf answers (`fmail-` minted today, `msg-` the
 /// pre-widening ids still resolving off migrated chats rows). A leading
@@ -123,7 +115,7 @@ fn display_arg(a: &str) -> String {
 fn unknown_arg_error(token: &str, args: &[String]) -> i32 {
     match suggest_flag(token) {
         Some(flag) => {
-            let mut corrected: Vec<String> = vec!["fno agent mail reply".to_string()];
+            let mut corrected: Vec<String> = vec!["fno mail reply".to_string()];
             for a in args {
                 corrected.push(if a == token {
                     flag.to_string()
@@ -137,7 +129,7 @@ fn unknown_arg_error(token: &str, args: &[String]) -> i32 {
             ))
         }
         None => usage_error(&format!(
-            "Unknown argument: '{token}'. 'fno agent mail reply --help' lists the flags."
+            "Unknown argument: '{token}'. 'fno mail reply --help' lists the flags."
         )),
     }
 }
@@ -536,9 +528,11 @@ fn directed_lane_reply(
         } else if to_kind == "session" {
             require_resolution = true;
         }
-    } else if is_system_sender(&target) {
+    } else if crate::system_sender::is_system_sender(&target) {
         // A scheduler arm (`fno/quiet-recovery`) has no session behind it, so
         // discovery can only mis-match it. The durable floor keeps the reply.
+        // `is_system_sender`'s permissive `fno/` shape, not the small
+        // `SYSTEM_ARMS` table: most real arms are never added to it.
         let asker = if target == crate::help_router::SENDER {
             str_field("body").and_then(|body| help_asker(&body))
         } else {

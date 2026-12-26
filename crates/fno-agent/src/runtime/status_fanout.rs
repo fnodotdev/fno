@@ -110,7 +110,7 @@ pub struct SinkConfig {
     pub cloudevents: bool,
     pub enabled: bool,
     /// `lead-mail` only: the team scope the mail anycasts over (the same
-    /// string `fno agent mail send --to-lead` takes). Required for the kind,
+    /// string `fno mail send --to-lead` takes). Required for the kind,
     /// like url/url_env for the webhooks.
     pub scope: Option<String>,
 }

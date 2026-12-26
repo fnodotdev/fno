@@ -911,9 +911,8 @@ fn read_skill_files(repo_root: &Path, skill_id: &str) -> Vec<(String, String)> {
 /// git blob hash of the working-tree file, or "unknown" (best-effort
 /// skill-version identity: an absent hash is never a blocker).
 fn blob_hash(repo_root: &Path, rel_path: &str) -> String {
-    match Command::new("git")
+    match fno_proto::git::git_in(repo_root)
         .args(["hash-object", rel_path])
-        .current_dir(repo_root)
         .output_bounded(LOCAL_SECS)
     {
         Ok(out) if out.status.success() => {
@@ -1356,9 +1355,8 @@ fn apply_and_open_pr(args: &OpenArgs) -> Result<(Option<i64>, String), OpenError
     }
 
     let git = |git_args: &[&str]| -> Result<(), OpenError> {
-        let out = Command::new("git")
+        let out = fno_proto::git::git_in(repo_root)
             .args(git_args)
-            .current_dir(repo_root)
             .output_bounded(LOCAL_SECS)
             .map_err(|e| OpenError::Transient(e.to_string()))?;
         if !out.status.success() {

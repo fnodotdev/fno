@@ -8,7 +8,7 @@
 use crate::harness::{AsHarness, Harness};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -388,10 +388,78 @@ fn stop_leg_from_events(
     }
 }
 
+/// The ambient session marker for `harness`. A caller passing `--session`
+/// explicitly never reaches this; it is the bare-env-var fallback an
+/// unwrapped Stop hook or a direct `loop readiness` call relies on. The
+/// claude arm previously read only `CLAUDE_SESSION_ID`, the legacy name,
+/// and never the canonical `CLAUDE_CODE_SESSION_ID` a live Claude Code
+/// session actually exports: a background job with no `--session` resolved
+/// to an empty session and failed the stop leg under its own id. Literal
+/// per-harness `env::var` calls, not a table walk, so
+/// `scripts/ci/check_env_registry.py` keeps seeing each name's read site
+/// (it does not follow a name through a loop-bound variable).
+fn ambient_session_marker(harness: &str) -> Option<String> {
+    match harness {
+        "codex" => std::env::var("CODEX_THREAD_ID").ok(),
+        "claude" => std::env::var("CLAUDE_CODE_SESSION_ID")
+            .ok()
+            .or_else(|| std::env::var("CLAUDE_SESSION_ID").ok()),
+        "gemini" => std::env::var("GEMINI_SESSION_ID").ok(),
+        _ => None,
+    }
+    .filter(|v| !v.trim().is_empty())
+}
+
+/// The project directory the session's own registry row names, read by
+/// `(harness, harness_session_id)`. `None` when no row holds this exact
+/// session or the registry is unreadable.
+fn registry_cwd(harness: &str, session: &str) -> Option<PathBuf> {
+    let home = crate::paths::AgentsHome::from_env_opt()?;
+    let registry = crate::state::load_registry(&home.registry_json()).ok()?;
+    registry
+        .entries
+        .iter()
+        .find(|e| {
+            e.harness.as_deref() == Some(harness)
+                && e.harness_session_id.as_deref() == Some(session)
+        })
+        .map(|e| PathBuf::from(e.cwd.as_str()))
+}
+
 fn stop_leg(harness: &str, session: &str, cwd: &Path) -> ReadinessLeg {
     if session.trim().is_empty() {
         return ReadinessLeg::unreadable("exact harness session id is unavailable");
     }
+    let primary = stop_leg_at(harness, session, cwd);
+    if primary.state == LegState::Ready {
+        return primary;
+    }
+    // A cross-project role (an L0 lead scope spans projects) can run `fno
+    // agent hq init` from any directory, so the invocation cwd is not
+    // necessarily where the SessionStart hook wrote this exact session's
+    // context_snapshot. The invocation cwd is tried first - and returned
+    // as-is on success - so an ordinary same-project call never pays for,
+    // or is steered by, a registry row whose `cwd` field was never meant to
+    // answer this question. Only a failed primary read falls back to the
+    // project the session's own registry row names.
+    let registry_cwd = match registry_cwd(harness, session) {
+        Some(found) if found.as_path() != cwd => found,
+        _ => return primary,
+    };
+    let secondary = stop_leg_at(harness, session, &registry_cwd);
+    if secondary.state == LegState::Ready {
+        return secondary;
+    }
+    // Both reads failed: name both folders so a human sees where it
+    // looked, not only the directory the command happened to run from.
+    let reason = primary.reason.unwrap_or_default();
+    ReadinessLeg::blocked(format!(
+        "{reason} (also checked {})",
+        registry_cwd.display()
+    ))
+}
+
+fn stop_leg_at(harness: &str, session: &str, cwd: &Path) -> ReadinessLeg {
     let path = crate::paths::events_path(cwd);
     let query = crate::event_store::EventQuery::of_types(READINESS_EVENT_TYPES);
     let events = match crate::event_store::journal_text_checked(&path, &query) {
@@ -449,12 +517,7 @@ pub fn run(args: &[String]) -> i32 {
         flag(args, "--session")
             .filter(|session| !session.trim().is_empty())
             .or_else(|| std::env::var("FNO_HARNESS_SESSION_ID").ok())
-            .or_else(|| match harness.as_str() {
-                "codex" => std::env::var("CODEX_THREAD_ID").ok(),
-                "claude" => std::env::var("CLAUDE_SESSION_ID").ok(),
-                "gemini" => std::env::var("GEMINI_SESSION_ID").ok(),
-                _ => None,
-            })
+            .or_else(|| ambient_session_marker(&harness))
             .unwrap_or_default()
     };
     let owner = flag(args, "--continuation-owner")

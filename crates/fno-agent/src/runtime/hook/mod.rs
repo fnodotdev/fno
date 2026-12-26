@@ -14,6 +14,7 @@ pub mod bg_process_guard;
 pub mod bin_install_guard;
 pub mod broad_kill_guard;
 pub mod buddy_statusline;
+pub mod correction_gate;
 pub mod diff_budget;
 pub mod edit_integrity;
 pub mod front;
@@ -23,6 +24,7 @@ pub mod git_protection;
 pub mod join_partition_guard;
 pub mod lead_guard;
 pub mod lead_guard_wire;
+pub mod permission_denied;
 pub mod permission_relay;
 pub mod pr_attribution;
 pub mod pretool_host;
@@ -64,6 +66,7 @@ pub fn dispatch(args: &[String]) -> i32 {
         Some("git-protection") => git_protection::run(&args[1..]),
         Some("join-partition-guard") => join_partition_guard::run(&args[1..]),
         Some("lead-guard") => lead_guard::run(&args[1..]),
+        Some("permission-denied") => permission_denied::run(args.get(1..).unwrap_or(&[])),
         Some("permission-relay") => permission_relay::run(args.get(1..).unwrap_or(&[])),
         Some("pr-attribution") => pr_attribution::run(&args[1..]),
         Some("pretooluse-bash") => pretooluse_bash::run(&args[1..]),
@@ -85,7 +88,7 @@ pub fn dispatch(args: &[String]) -> i32 {
         Some("write-gate") => write_gate::run(&args[1..]),
         other => {
             eprintln!(
-                "fno-agent hook: unknown entry {other:?}; expected backlog-impostor, bg-process-guard, bin-install-guard, broad-kill-guard, diff-budget, edit-integrity, effect-guard, front, gate, git-protection, join-partition-guard, lead-guard, permission-relay, posttooluse-bash, pretool, pretooluse-bash, prompt, recursive-grep-guard, rules, sandbox-guest, sandbox-run, save-session, send-message-guard, session-state, subagent-worktree-guard, task-boundary, test-run-guard, worktree-relocation-allow, write-gate or stop"
+                "fno-agent hook: unknown entry {other:?}; expected backlog-impostor, bg-process-guard, bin-install-guard, broad-kill-guard, diff-budget, edit-integrity, effect-guard, front, gate, git-protection, join-partition-guard, lead-guard, permission-denied, permission-relay, posttooluse-bash, pretool, pretooluse-bash, prompt, recursive-grep-guard, rules, sandbox-guest, sandbox-run, save-session, send-message-guard, session-state, subagent-worktree-guard, task-boundary, test-run-guard, worktree-relocation-allow, write-gate or stop"
             );
             2
         }
@@ -312,7 +315,7 @@ pub(crate) fn emit_block(reason: &str) -> i32 {
 
 /// One control-plane arm row for this fire. The row carries the fire's
 /// session id: `emit_tick` writes one row per SPACE with no session key of
-/// its own, so a reader of `fno agent status` sees only the space's newest
+/// its own, so a reader of `fno agent session status` sees only the space's newest
 /// fire and cannot tell a lead's own row from a neighbor's - the misread
 /// that once sent a drain-reserve fix chasing a driver=target
 /// misclassification for days.

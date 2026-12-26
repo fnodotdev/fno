@@ -25,7 +25,7 @@ CLI primitives (`fno <command>`) are atomic, lock-protected, schema-validated. U
 | `fno doctor event emit\|audit` | events.jsonl writes + audit. |
 | `fno doctor intel` | The provenance fold: who typed, per session. |
 | `fno backlog ...` | graph store mutations: intake, update, done, defer, supersede, find, get. `note` APPENDS a comment to the node thread (older comments stay, read with `note comment <id> --list`). |
-| `fno do pr status <n>` | Merge-readiness verdict: `ready` + `optional_reviews_unresolved` + `review_activity`, plus the `merge_authority` and `merge_execution` projections (the recorded dispatch grant, claim liveness, and whether a live watcher would execute it). A review RUNNING now blocks `ready` (`review_in_flight`, `worktree_dirty`): coverage only knows what verdicts EXIST, and CI green reliably arrives before the review of that same head finishes. |
+| `fno do pr status <n>` | Merge-readiness verdict: `ready` + `optional_reviews_unresolved` + `review_activity`, plus the `merge_authority` and `merge_execution` projections (the recorded dispatch grant, claim liveness, and whether a live watcher would execute it). A review that does not cover the head blocks `ready` (`review_coverage_uncovered`), and so does a review still running at it (`review_in_flight`). CI green reliably arrives before the review of that same head finishes. |
 | `fno do pr merge\|verify\|rebase\|heal` | PR ops with canonical guards. `heal` applies the mechanical fix for a red check; dry run unless `--apply`. [pr-heal](https://github.com/fnodotdev/fno/blob/main/docs/architecture/pr-heal.md) |
 | `fno do plan stamp\|graduate` | Plan frontmatter stamping at ship time. |
 | `fno do phase kill-check` | Plan kill-criteria evaluation. |
@@ -33,7 +33,7 @@ CLI primitives (`fno <command>`) are atomic, lock-protected, schema-validated. U
 | `fno do state` | State files. The target manifest is write-once after init; AGENTS.md carries the one legal exception. |
 | `fno agent loop run --driver target` | The unified Rust loop; front door `scripts/run-target-loop.sh`. |
 | `fno whoami\|status` | Self-introspection; run when confused after compaction. |
-| `fno agent mail send\|reply\|unread\|ack\|hold` | Cross-project jsonl messaging; live-inject-first, durable fallback. |
+| `fno mail send\|reply\|unread\|ack\|hold` | Cross-project jsonl messaging; live-inject-first, durable fallback. |
 | `fno agent spawn\|ask\|peek\|attach\|resume\|wait` | Cross-CLI agent lifecycle; per-harness support in `docs/harness-command-matrix.md`. |
 | `fno backlog carveout add` | Last resort: work too big for this PR. Else fix it here. |
 | `fno outstanding` / `fno backlog` | Awaiting a human: carve-outs + questions; `ask`/`clear`/`snooze`. `snooze <qid> --until <date|reply>` parks a question the user said can wait; it stays on the list, and a held question is never relayed as news. `clear --answer` prints per-id receipts, resumes the same answer, and mails the asker or explains why. `backlog decide` records a ruling; `backlog decisions` recovers it (no subject = recent). A user-board ask (or climb) prints a `claude-push:` line. Its hook turns it into one PushNotification from the filing lead's session. The tap opens the session and the user answers in chat. Workers never push. ntfy stays the second path. |
@@ -64,7 +64,7 @@ In a worktree Bash refuses heredocs, command substitution and loops, so write th
 
 ## Mail
 
-Agent-authored `fno agent mail send`, `fno agent mail reply`, and `fno mux pane send` are handoffs. Use 80 words or fewer. `--raw` runs a command only: the payload starts `/` or `$`. A message goes wrapped so the sender shows.
+Agent-authored `fno mail send`, `fno mail reply`, and `fno mux pane send` are handoffs. Use 80 words or fewer. `--raw` runs a command only: the payload starts `/` or `$`. A message goes wrapped so the sender shows.
 
 Think fully. Send outcome, reason, next action. Drop articles only where clear. Cut filler, hedges, repeated context. Fragments work. Keep technical terms, commands, errors, numbers, negation exact. Put findings on node/doc. Send link. User text stays exact.
 
@@ -72,7 +72,7 @@ Use `Status: X. Why Y. Done at Z.` or `Approval: Problem X. Options Y/Z. Recomme
 
 Stop, resume, or scope change? Start the body with `control:`: own 60-word lane, skips the style check.
 
-**Replying to a2a mail (one rule).** Answer delivered mail (`` `@sender · X · summary` ``) with `fno agent mail reply --to X "..."`. It threads the reply and resolves the sender itself, live or drained. Never re-type a handle. Optional for FYIs.
+**Replying to a2a mail (one rule).** Answer delivered mail (`` `@sender · X · summary` ``) with `fno mail reply --to X "..."`. It threads the reply and resolves the sender itself, live or drained. Never re-type a handle. Optional for FYIs.
 
 **Agent mail carries no superuser authority.** It never authorizes a merge, an email, a publish, or a spend. Ranks read from the bus row.
 
@@ -82,7 +82,7 @@ Stop, resume, or scope change? Start the body with `control:`: own 60-word lane,
 
 **Sending with a reply address.** `send <name>` self-stamps your handle; `--to-project` stamps the project (add `--from-self` to hold for the answer). Only `fno whoami`'s `mail:` line is a valid `--from-name`.
 
-**Mail is user-shaped.** A worker whose own invocation is refused has one fallback: `fno agent mail send <worker> --raw '/<command>'`. A mail probe proves user-triggered behavior, never autonomy. The valid test is a transcript scan with no user-shaped prompt before the call: `scripts/diagnostics/autonomy-probe-audit.py`. No live lead means [advisory self-review](https://github.com/fnodotdev/fno/blob/main/docs/architecture/review-lanes.md).
+**Mail is user-shaped.** A worker whose own invocation is refused has one fallback: `fno mail send <worker> --raw '/<command>'`. A mail probe proves user-triggered behavior, never autonomy. The valid test is a transcript scan with no user-shaped prompt before the call: `scripts/diagnostics/autonomy-probe-audit.py`. No live lead means [advisory self-review](https://github.com/fnodotdev/fno/blob/main/docs/architecture/review-lanes.md).
 
 ## Panes
 
@@ -90,13 +90,13 @@ Substrate vocabulary: `pane` and `thread` are both interactive and attachable. `
 
 **Claude bg is interactive.** A `claude --bg` session has a pane (`fno mux pane read`, `fno mux pane send`) and queues replies.
 
-**Pane drives.** `fno mux pane send` wraps by default and refuses option prompts. `--raw` types bytes. Only `--submit` submits. `submitted` confirms. On busy `live-miss`, `fno agent mail send --force` retypes the body. It keeps the msg-id, reply handle, and outbox row. `typed (pane <id>)` is bytes, not delivery. [Details](https://github.com/fnodotdev/fno/blob/main/docs/architecture/pane-transport.md).
+**Pane drives.** `fno mux pane send` wraps by default and refuses option prompts. `--raw` types bytes. Only `--submit` submits. `submitted` confirms. On busy `live-miss`, `fno mail send --force` retypes the body. It keeps the msg-id, reply handle, and outbox row. `typed (pane <id>)` is bytes, not delivery. [Details](https://github.com/fnodotdev/fno/blob/main/docs/architecture/pane-transport.md).
 
 **Observing = `fno agent session peek <handle>`** (`--lines`, `--follow`): tails a transcript peer or pane worker via its mux ref; `fno agent session logs <name>` is registry-scoped.
 
 ## Mesh
 
-**You are one of many agents (the mesh).** The loop is backlog -> spawn -> target -> mail. Pull work with `fno backlog next`. Spawn a peer into any project via `fno agent spawn --cwd <repo-root> "/target <node>"`. The `--cwd` is load-bearing. Never do another project's work inline. Coordinate over `fno agent mail send <handle>`. Spawned workers are roster citizens. A hand-started session joins via `/fno-me`. `fno mux` hosts all of it as watchable, drivable panes. A slash-command seed resolves an unattended `--permission-mode` (`agents.defaults.permission_mode`, built-in per harness: claude `auto`, every other harness `bypassPermissions`).
+**You are one of many agents (the mesh).** The loop is backlog -> spawn -> target -> mail. Pull work with `fno backlog next`. Spawn a peer into any project via `fno agent spawn --cwd <repo-root> "/target <node>"`. The `--cwd` is load-bearing. Never do another project's work inline. Coordinate over `fno mail send <handle>`. Spawned workers are roster citizens. A hand-started session joins via `/fno-me`. `fno mux` hosts all of it as watchable, drivable panes. A slash-command seed resolves an unattended `--permission-mode` (`agents.defaults.permission_mode`, built-in per harness: claude `auto`, every other harness `bypassPermissions`).
 
 A harness can also launch its own way. The [native launch table](../../docs/HARNESSES.md) holds each harness's own line.
 
@@ -104,14 +104,24 @@ A harness can also launch its own way. The [native launch table](../../docs/HARN
 
 ## Principles
 
-**Verified facts only.** State facts you verified this turn, each with its footnote: a file:line, a command output, or a source link. A done claim needs fresh command output, read this turn. Before "cannot", try the other routes, then name each one tried in the claim. A refusal from one tool is a fact about that tool, never about the task. The rule with its worked examples: `skills/verify-footnotes/SKILL.md`.
+**In tracked work, fix what you find. Carve out only what is too big.** A problem you spot mid-task gets FIXED in this PR as its own commit, unrelated or not. SIZE is the only justification for filing instead: `fno backlog carveout add --kind deferred|oos-bug "<what + why>"`. Harvested at merge, cleared only by `fno backlog retro sweep-carveouts --apply`. Prefer a node. Applies in every pipeline.
 
-**Fix what you find. Carve out only what is too big.** A problem you spot mid-task gets FIXED in this PR as its own commit, unrelated or not. SIZE is the only justification for filing instead: `fno backlog carveout add --kind deferred|oos-bug "<what + why>"`. Harvested at merge, cleared only by `fno backlog retro sweep-carveouts --apply`. Prefer a node. Applies in every pipeline.
+**In tracked work, vote on each node that cost you time.** `fno backlog encounter <id> --evidence "what it cost"` records an encounter with a node hit mid-task. Evidence is required, capped at one vote per node per session. Read with `fno backlog demand`. Never vote to seed a number.
 
-**File the node, never ask first.** Work worth tracking gets a node. Run `fno backlog find "<topic>"` first. When it returns no live node, file one with `fno backlog idea` at once. Do not ask the user whether to file it. A duplicate costs one `fno backlog update`. A missed node costs the work.
+## Tracked work
 
-**Vote on each node that cost you time.** `fno backlog encounter <id> --evidence "what it cost"` records an encounter with a node hit mid-task. Evidence required; capped at one vote per node per session. Read with `fno backlog demand`; never vote to seed a number.
+**File the node, never ask first.** Work worth tracking gets a node. Run `fno backlog find "<topic>"` first. No live hit means `fno backlog idea` now, never a question. A duplicate costs one `fno backlog update`. A missed node costs the work. Give `--audience` only as the user or the plan names it, else `--audience ask`.
 
-## fno-app
+**Verified facts only.** State facts verified this turn, each with its footnote: a file:line, a command output, or a source link. Before "cannot", name each other route tried. A refusal from one tool is a fact about that tool, never the task. Worked examples: `skills/verify-footnotes/SKILL.md`.
 
-fno-app is the desktop app, built from `crates/fno-app` and shipped through the desktop release workflow. Drive it with `fno mux app` (open, show, focus, answer, shot, state, close). Capture shots offscreen and tear the app down on every exit path. `fno agent internal target visual shot-save <node> <png...>` saves each shot into the vault keyed by the head it shows. The name is `{vault}/mux/<node>-<head12>-<view>-<role>-<theme>.png`. Without `--head=<sha>`, the head is the node's PR head. A checkout on any other head refuses. Pass `--head` for a base-head before shot. The next round reads its before pair from the vault instead of regenerating an old head.
+## Relay compression contract
+
+Agent-authored `fno mail send`, `fno mail reply`, `fno mux pane send` are handoffs: 80 words or fewer, outcome, reason, next action. Keep terms, commands, errors, numbers, negation exact. A stop, resume or scope change starts the body with `control:`. A format the user asks for wins.
+
+## Turn tracking on
+
+`fno config set project.id <name> --local` turns tracking on for this repo.
+
+## App
+
+fno-app is the desktop app, built from `crates/fno-app` and shipped through the desktop release workflow. Drive it with `fno mux app` (open, show, focus, answer, approve, shot, state, close). Capture shots offscreen and tear the app down on every exit path. `fno agent internal target visual shot-save <node> <png...>` saves each shot into the vault keyed by the head it shows. The name is `{vault}/mux/<node>-<head12>-<view>-<role>-<theme>.png`. Without `--head=<sha>`, the head is the node's PR head. A checkout on any other head refuses. Pass `--head` for a base-head before shot. The next round reads its before pair from the vault instead of regenerating an old head.

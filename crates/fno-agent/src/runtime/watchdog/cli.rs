@@ -1,4 +1,4 @@
-//! `fno agent watchdog`: the operator's unfinished-work report, and the explicit
+//! `fno agent fleet watchdog`: the operator's unfinished-work report, and the explicit
 //! doors to the internal recovery lanes.
 
 use super::apply::{apply_verdict, outcome_event, SKIPPED};
@@ -7,13 +7,14 @@ use super::sweep::{
     provider_outage_lines, run_sweep, union_signature, utc_stamp, verdict_signature,
     write_sweep_file, SweepWrite,
 };
-use super::{unknown_provider_report, Verdict, KEEPER, LEAVE, RECOVERABLE, VERDICTS};
+use super::tail::{tail_facts, TAIL_RECORDS};
+use super::{unknown_provider_report, Verdict, KEEPER, LEAVE, RECOVERABLE, VERDICTS, WAKE};
 use crate::backlog::worked::FleetRow;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-const USAGE: &str = "usage: fno agent watchdog [--json] [--apply] [--apply-all] [--only VERDICT] [--since DURATION] [--cwd DIR] [--session-id UUID] [--mail HANDLE]";
+const USAGE: &str = "usage: fno agent fleet watchdog [--json] [--apply] [--apply-all] [--only VERDICT] [--since DURATION] [--cwd DIR] [--session-id UUID] [--mail HANDLE]";
 
 #[derive(Default)]
 struct Args {
@@ -177,7 +178,7 @@ fn run_recoverable_lane(args: &Args, now: f64) -> i32 {
     use super::recoverable as rec;
     if let Some(session_id) = args.session_id.as_deref().filter(|s| !s.is_empty()) {
         if !rec::is_canonical_full_uuid(session_id) {
-            eprintln!("fno agent watchdog: --session-id requires one canonical full UUID");
+            eprintln!("fno agent fleet watchdog: --session-id requires one canonical full UUID");
             return 2;
         }
     }
@@ -188,7 +189,7 @@ fn run_recoverable_lane(args: &Args, now: f64) -> i32 {
     ) {
         (Ok(recency), Ok(scope)) => (recency, scope),
         (Err(exc), _) | (_, Err(exc)) => {
-            eprintln!("fno agent watchdog: {exc}");
+            eprintln!("fno agent fleet watchdog: {exc}");
             return 2;
         }
     };
@@ -250,7 +251,9 @@ fn run_recoverable_lane(args: &Args, now: f64) -> i32 {
         if args.json_out {
             print_json(&payload);
         } else {
-            eprintln!("fno agent watchdog: session {session_id} is not one recoverable candidate");
+            eprintln!(
+                "fno agent fleet watchdog: session {session_id} is not one recoverable candidate"
+            );
         }
         return 3;
     }
@@ -322,7 +325,7 @@ fn run_verdict_lanes(args: &Args, now: f64) -> i32 {
     if let Some(refused) = payload.get("refused").and_then(Value::as_str) {
         // A zero-row roster is an unreadable instrument: write no sweep file and
         // advance no gate, so staleness reads loud. The warnings say why.
-        eprintln!("fno agent watchdog: {refused}");
+        eprintln!("fno agent fleet watchdog: {refused}");
         for warning in payload
             .get("warnings")
             .and_then(Value::as_array)
@@ -337,8 +340,13 @@ fn run_verdict_lanes(args: &Args, now: f64) -> i32 {
     let all = payload_verdicts(&payload);
     let mut pairs: Vec<(Verdict, FleetRow)> = all.into_iter().zip(rows).collect();
     let mut shown_counts = payload.get("counts").cloned().unwrap_or_else(|| json!({}));
-    if let Some(only) = args.only.as_deref() {
-        pairs.retain(|(v, _)| v.verdict == only);
+    let named = args.session_id.as_deref();
+    let filtered = args.only.is_some() || named.is_some();
+    if filtered {
+        pairs.retain(|(v, _)| {
+            args.only.as_deref().is_none_or(|only| v.verdict == only)
+                && named.is_none_or(|id| v.row_id == id)
+        });
         // A filtered view must not report the full sweep's counts.
         let mut counts = serde_json::Map::new();
         for (v, _) in &pairs {
@@ -358,11 +366,11 @@ fn run_verdict_lanes(args: &Args, now: f64) -> i32 {
     // was already published, or the next tick re-emits every filtered-out row.
     let shown_verdicts: Vec<&Verdict> = pairs.iter().map(|(v, _)| v).collect();
     let mut events_payload = payload.clone();
-    if args.only.is_some() {
+    if filtered {
         events_payload["verdicts"] = json!(shown_verdicts);
     }
     let prev_events = last_events_signature();
-    let stamp = if args.only.is_some() {
+    let stamp = if filtered {
         union_signature(&[&prev_events, &verdict_signature(&events_payload)])
     } else {
         verdict_signature(&events_payload)
@@ -441,7 +449,19 @@ fn run_verdict_lanes(args: &Args, now: f64) -> i32 {
     }
     let lanes = if args.apply_all { "all" } else { "wake" };
     let mut results: Vec<Value> = Vec::new();
+    let mut unnamed = 0usize;
     for (v, row) in &pairs {
+        if v.verdict == WAKE {
+            // A quiet session is most often parked on a person, so a wake is a
+            // choice about one session whose last turn was read.
+            if named.is_none() {
+                unnamed += 1;
+                continue;
+            }
+            let last = tail_facts(&v.row_id, &row.cwd, &row.agent, TAIL_RECORDS)
+                .map_or_else(String::new, |facts| facts.last_text);
+            eprintln!("last turn of {}: {last}", v.name);
+        }
         let (outcome, detail) = apply_verdict(v, lanes, &row.cwd, None, row.node.as_deref());
         results.push(json!({
             "row_id": v.row_id,
@@ -465,8 +485,14 @@ fn run_verdict_lanes(args: &Args, now: f64) -> i32 {
             json!({"row_id": v.row_id, "verdict": v.verdict, "detail": detail, "outcome": outcome}),
         );
     }
+    if let (Some(id), true) = (named, pairs.is_empty()) {
+        eprintln!("no row for session {id}");
+    }
+    if unnamed > 0 {
+        eprintln!("{unnamed} quiet session(s) not woken: name one with --session-id UUID");
+    }
     let mut document = json!({"results": results});
-    if args.apply_all && args.only.is_none() {
+    if args.apply_all && !filtered {
         // Keeper collection rides --apply-all and the full surface only: a
         // filtered run must not widen its destructive scope.
         let lane = super::keeper::discover();
@@ -489,7 +515,7 @@ fn run_verdict_lanes(args: &Args, now: f64) -> i32 {
     0
 }
 
-/// `fno agent watchdog`, nested under the census action.
+/// `fno agent fleet watchdog`, nested under the census action.
 pub fn run(args: &[String]) -> i32 {
     let parsed = match parse_args(args) {
         Ok(Some(parsed)) => parsed,
@@ -498,14 +524,14 @@ pub fn run(args: &[String]) -> i32 {
             return 0;
         }
         Err(message) => {
-            eprintln!("fno agent watchdog: {message}");
+            eprintln!("fno agent fleet watchdog: {message}");
             eprintln!("{USAGE}");
             return 2;
         }
     };
     if let Some(only) = parsed.only.as_deref() {
         if !VERDICTS.contains(&only) {
-            eprintln!("fno agent watchdog: unknown verdict '{only}'");
+            eprintln!("fno agent fleet watchdog: unknown verdict '{only}'");
             return 2;
         }
     }

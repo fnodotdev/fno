@@ -340,7 +340,7 @@
       "tier": "advanced",
       "question": "",
       "default_source": "",
-      "doc": "Canonical-sync incantation run via `bash -lc` after a merge (e.g. `git fetch origin main && git merge --ff-only origin/main && fno doctor update && fno agent session restart`). Unset = off."
+      "doc": "Canonical-sync incantation run via `bash -lc` after a merge (e.g. `git fetch origin main && git merge --ff-only origin/main && fno update && fno restart`). Unset = off."
     },
     {
       "path": "post_merge.sync_paths",
@@ -1726,7 +1726,7 @@
       "tier": "advanced",
       "question": "",
       "default_source": "",
-      "doc": "How far an enabled watchdog lane goes: report (default; publish the unfinished-work report: in_progress nodes with free claims, done branches ahead of origin/main, dirty ownerless worktrees, and ownerless open PRs (a PR whose owner reads unknown waits 24h), each finding naming its clearing command) | wake (report, plus resume positively stalled sessions) | handoff (also permit a proved cross-provider outage transaction). Reroute never fires from a tick; it needs a manual `fno agent fleet watchdog --apply-all`."
+      "doc": "How far an enabled watchdog lane goes: report (default; publish the unfinished-work report: in_progress nodes with free claims, done branches ahead of origin/main, dirty ownerless worktrees, and ownerless open PRs (a PR whose owner reads unknown waits 24h), each finding naming its clearing command) | wake (report, plus restart a session that is stuck on a 429 or signed out) | handoff (also permit a proved cross-provider outage transaction). A quiet session is woken only by hand, with `fno agent fleet watchdog --apply --session-id`."
     },
     {
       "path": "recovery.watchdog.mail_to",

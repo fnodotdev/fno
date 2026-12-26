@@ -1,5 +1,114 @@
 use super::*;
 
+/// The whole start path with the profile in force: the start asks for it, the
+/// turn sends no policy that would replace it, and a repo whose git does not
+/// answer starts nothing. A thread that has the profile no longer takes no turn.
+#[tokio::test(flavor = "current_thread")]
+async fn a_bounded_thread_runs_under_the_profile_or_does_not_start() {
+    let _guard = crate::path_test_guard();
+    let daemon = crate::codex_fake_daemon::FakeDaemon::start(crate::codex_fake_daemon::Behavior {
+        loses_profile: true,
+        ..crate::codex_fake_daemon::Behavior::quick()
+    });
+    let repo = tempfile::tempdir().unwrap();
+    let made = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(repo.path())
+        .status();
+    assert!(made.is_ok_and(|status| status.success()));
+    // Stands in for codex: the repo's own config closes the temp folder, and
+    // codex reads that config only in a repo it trusts.
+    let bin = tempfile::tempdir().unwrap();
+    let answer = r#"#!/bin/sh
+case "$*" in *trust_level*) ;; *) echo open tmpdir ;; esac
+echo asked
+"#;
+    crate::write_exec_stub(bin.path(), "codex", answer);
+    let path = crate::path_with(bin.path());
+    let _path = crate::claims::EnvVarGuard::set("PATH", path.to_str().unwrap());
+    let temp = tempfile::tempdir().unwrap();
+    let _temp = crate::claims::EnvVarGuard::set("TMPDIR", temp.path().to_str().unwrap());
+    crate::codex_profile::IN_FORCE.set(true);
+    let bounded = CodexPosture::bounded();
+    let mut thread = CodexThread::start(repo.path(), None, &bounded, None)
+        .await
+        .expect("thread starts");
+    let seed = thread.first_message("go".to_string());
+    assert!(seed.starts_with("go\n\n") && seed.contains("$TMPDIR"));
+    assert_eq!(thread.first_message(String::new()), "");
+    thread.drive_turn("go").await.expect("turn");
+    let refused_turn = thread.drive_turn("on").await;
+    assert!(matches!(refused_turn, Err(ThreadDriverError::NoProfile)));
+    assert_eq!(thread.turn_policy_source(), "profile", "the row keeps it");
+    // The same through the actor, which drives a real worker.
+    let other = CodexThread::start(repo.path(), None, &bounded, None).await;
+    let actor = other
+        .expect("another thread")
+        .into_actor(Arc::new(|_| {}), Arc::new(|_| {}));
+    let turn = actor.submit("go".to_string()).await.expect("a turn");
+    turn.await.expect("an answer").expect("a completed turn");
+    let turn = actor.submit("on".to_string()).await.expect("a command");
+    let why = turn.await.expect("an answer").expect_err("no turn");
+    assert!(
+        why.contains("`fno mail ask` opens the thread again"),
+        "{why}"
+    );
+    crate::write_exec_stub(bin.path(), "codex", crate::codex_sockets::LEAKY_CODEX);
+    let leaky = CodexThread::start(repo.path(), None, &bounded, None).await;
+    let leaky = leaky
+        .err()
+        .expect("no thread with open sockets")
+        .to_string();
+    // A Linux machine where codex runs nothing under the profile, and one where
+    // it runs nothing at all.
+    let no_profile = "#!/bin/sh\ncase \"$*\" in *\" -P \"*) exit 1 ;; esac\necho asked\n";
+    for codex in [no_profile, "#!/bin/sh\nexit 1\n"] {
+        crate::write_exec_stub(bin.path(), "codex", codex);
+        crate::codex_hidden::MOUNTS.set(true);
+        let without = profile_for(repo.path(), Default::default(), Vec::new());
+        crate::codex_hidden::MOUNTS.set(false);
+        assert!(without.is_ok_and(|profile| profile.is_none()), "{codex}");
+    }
+    crate::write_exec_stub(bin.path(), "codex", answer);
+    std::fs::write(repo.path().join(".git/HEAD"), "broken").unwrap();
+    let refused = CodexThread::start(repo.path(), None, &bounded, None).await;
+    let line = |cwd: &Path| crate::codex_profile::older_setting_note(cwd).unwrap_or_default();
+    let (unanswered, no_repo) = (line(repo.path()), line(&std::env::temp_dir()));
+    let typed = crate::codex_profile::Typed::default();
+    let relative = profile_for(repo.path(), typed, vec!["../shared".into()]);
+    crate::codex_profile::IN_FORCE.set(false);
+
+    let start = daemon.first_params("thread/start").expect("a thread/start");
+    let name = start.get("permissions").and_then(Value::as_str).unwrap();
+    let profile = start.pointer(&format!("/config/permissions/{name}"));
+    let entry = |key: &str| profile.and_then(|profile| profile.pointer(key));
+    let shared = temp.path().canonicalize().unwrap();
+    let files = entry("/filesystem").and_then(Value::as_object).unwrap();
+    assert!(!files.contains_key(shared.to_str().unwrap()), "{start}");
+    assert!(entry("/network/unix_sockets").is_some(), "{start}");
+    let switch = start.pointer("/config/features.network_proxy.enabled");
+    assert_eq!(switch, Some(&json!(true)));
+    assert!(leaky.contains("left local sockets open"), "{leaky}");
+    assert_eq!(entry("/network/enabled"), Some(&json!(true)));
+    assert!(start.get("sandbox").is_none(), "{start}");
+    let turn = daemon.first_params("turn/start").expect("a turn/start");
+    assert!(turn.get("sandboxPolicy").is_none(), "{turn}");
+    assert!(turn.get("permissions").is_none(), "{turn}");
+    let frames = daemon.received();
+    let turns = frames
+        .iter()
+        .filter(|f| f.pointer("/method") == Some(&json!("turn/start")));
+    let kinds: Vec<_> = turns
+        .map(|turn| turn.pointer("/params/sandboxPolicy/type"))
+        .collect();
+    assert_eq!(kinds, [None, None], "no turn carries the older policy");
+    assert!(refused.is_err());
+    assert!(unanswered.contains("git gave no answer"), "{unanswered}");
+    assert!(no_repo.contains("is not in a git repo"), "{no_repo}");
+    let relative = relative.expect_err("a thread takes a full path");
+    assert!(relative.to_string().contains("--add-dir ../shared"));
+}
+
 #[test]
 fn compaction_lifecycle_parser_reads_thread_and_item_identity() {
     let started = serde_json::json!({
@@ -62,6 +171,7 @@ fn control_resume_does_not_override_existing_thread_policy() {
         7,
         "thread-full-id",
         Path::new("/worktrees/feature"),
+        None,
     ))
     .unwrap();
     assert_eq!(value["method"], "thread/resume");
@@ -107,6 +217,7 @@ fn permission_mode_yolo_reaches_a_full_access_frame() {
         &yolo,
         None,
         None,
+        None,
     ))
     .unwrap();
     assert_eq!(frame["params"]["sandbox"], "danger-full-access");
@@ -120,6 +231,7 @@ fn permission_mode_yolo_reaches_a_full_access_frame() {
         std::path::Path::new("/tmp/w"),
         None,
         &paired,
+        None,
         None,
         None,
     ))
@@ -141,6 +253,7 @@ fn thread_resume_carries_the_recorded_sandbox_posture() {
         None,
         &full,
         None,
+        None,
     ))
     .unwrap();
     assert_eq!(full["params"]["sandbox"], "danger-full-access");
@@ -152,6 +265,7 @@ fn thread_resume_carries_the_recorded_sandbox_posture() {
         std::path::Path::new("/tmp/w"),
         None,
         &read_only,
+        None,
         None,
     ))
     .unwrap();
@@ -218,6 +332,7 @@ fn thread_start_frame_carries_hook_trust_bypass() {
         &CodexPosture::bounded(),
         None,
         config_with_hook_trust_bypass(None, true).as_ref(),
+        None,
     ))
     .unwrap();
     assert_eq!(frame["params"]["config"]["bypass_hook_trust"], true);
@@ -241,6 +356,7 @@ fn resume_and_control_frames_carry_hook_trust_bypass() {
         None,
         &CodexPosture::bounded(),
         config_with_hook_trust_bypass(None, true).as_ref(),
+        None,
     ))
     .unwrap();
     assert_eq!(frame["params"]["config"]["bypass_hook_trust"], true);
@@ -248,6 +364,7 @@ fn resume_and_control_frames_carry_hook_trust_bypass() {
         2,
         "thread-b",
         std::path::Path::new("/tmp/w"),
+        None,
         true,
     ))
     .unwrap();
@@ -272,6 +389,7 @@ fn unknown_codex_keeps_hook_trust_frames_byte_identical() {
         &CodexPosture::bounded(),
         None,
         config_with_hook_trust_bypass(None, false).as_ref(),
+        None,
     ))
     .unwrap();
     // The bypass key is the protocol-skew surface, not the config map
@@ -285,6 +403,7 @@ fn unknown_codex_keeps_hook_trust_frames_byte_identical() {
         None,
         &CodexPosture::bounded(),
         config_with_hook_trust_bypass(Some(&caller_config), false).as_ref(),
+        None,
     ))
     .unwrap();
     assert_eq!(
@@ -294,7 +413,8 @@ fn unknown_codex_keeps_hook_trust_frames_byte_identical() {
     assert!(resumed["params"]["config"]
         .get("bypass_hook_trust")
         .is_none());
-    let control = thread_resume_control_request_json(2, "thread-b", std::path::Path::new("/tmp/w"));
+    let control =
+        thread_resume_control_request_json(2, "thread-b", std::path::Path::new("/tmp/w"), None);
     let expected = json!({
         "id": 2,
         "method": "thread/resume",
@@ -384,6 +504,7 @@ fn thread_start_turns_memory_off_unless_the_caller_sets_it() {
         &CodexPosture::bounded(),
         None,
         None,
+        None,
     ))
     .unwrap();
     assert_eq!(
@@ -404,10 +525,38 @@ fn thread_resume_turns_memory_off_unless_the_caller_sets_it() {
         None,
         &CodexPosture::bounded(),
         None,
+        None,
     ))
     .unwrap();
     assert_eq!(
         frame.pointer("/params/config/features.memories"),
         Some(&json!(false))
     );
+}
+
+/// The server's answer can take away from a request, never add to it.
+#[test]
+fn a_bounded_request_never_echoes_a_wider_answer() {
+    let roots = vec!["/more".to_string()];
+    for (mode, answer, want) in [
+        (
+            "workspace-write:never",
+            "dangerFullAccess",
+            "workspaceWrite",
+        ),
+        ("workspace-write:never", "readOnly", "readOnly"),
+        ("read-only:never", "workspaceWrite", "readOnly"),
+        (
+            "danger-full-access:never",
+            "workspaceWrite",
+            "workspaceWrite",
+        ),
+    ] {
+        let asked = CodexPosture::from_record(Some(mode), None);
+        let answer = json!({"type": answer});
+        let (policy, _) = turn_policy(Some(&answer), &asked, &roots).unwrap();
+        assert_eq!(policy.pointer("/type"), Some(&json!(want)), "{mode}");
+        let has_roots = policy.to_string().contains("/more");
+        assert_eq!(has_roots, want == "workspaceWrite", "{policy}");
+    }
 }

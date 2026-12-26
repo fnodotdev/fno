@@ -294,12 +294,20 @@ fn provider_count_counts_live_rows_of_the_provider_only() {
             live_row("c", "zai", Some(4_194_321)),
             // other provider: not this lane
             live_row("d", "codex", Some(std::process::id())),
+            // live pid, no incarnation token, no pane: it holds its seat
+            format!(
+                r#"{{"name":"e","provider":"zai","cwd":"/tmp","status":"live","created_at":"2026-01-01T00:00:00Z","pid":{}}}"#,
+                std::process::id()
+            ),
         ],
     );
     let mut warnings = Vec::new();
     let reading = provider_live_count(&reg, "zai", None, &mut warnings).unwrap();
-    assert_eq!(reading.count, 2, "two live zai rows");
-    assert_eq!(reading.counted, vec!["a".to_string(), "b".to_string()]);
+    assert_eq!(reading.count, 3, "three live zai rows");
+    assert_eq!(
+        reading.counted,
+        vec!["a".to_string(), "b".to_string(), "e".to_string()]
+    );
     assert!(
         reading.parked.is_empty(),
         "no parked rows in the plain fixture"
@@ -548,16 +556,16 @@ fn registry_schema_floor_controls_forward_read_and_latches_skew_event() {
     assert_eq!(receipt["min_writer"], min_writer);
     assert_eq!(receipt["writer_rev"], "writer-a");
     assert_eq!(receipt["reader_rev"], env!("FNO_AGENT_GIT_REV"));
-    assert_eq!(receipt["remedy"], "fno doctor update");
+    assert_eq!(receipt["remedy"], "fno update");
     assert!(warnings[0].contains("writer-a"));
     assert!(warnings[0].contains(env!("FNO_AGENT_GIT_REV")));
-    assert!(warnings[0].contains("fno doctor update"));
+    assert!(warnings[0].contains("fno update"));
 
     let err = check_registry_schema(&reg, &mut warnings).unwrap_err();
     let receipt = err.receipt.unwrap();
     assert_eq!(receipt["writer_rev"], "writer-a");
     assert_eq!(receipt["reader_rev"], env!("FNO_AGENT_GIT_REV"));
-    assert_eq!(receipt["remedy"], "fno doctor update");
+    assert_eq!(receipt["remedy"], "fno update");
     let journal = dir.join("floor/events.jsonl");
     let event_rows = crate::events::committed_journal_text(&journal)
         .lines()

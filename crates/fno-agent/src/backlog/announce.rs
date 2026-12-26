@@ -42,7 +42,7 @@ const WAKE_KIND: &str = "announce-wake";
 /// Rate limit: 6 announcements per sender per rolling hour, counted from the
 /// bus itself (no second state file to drift).
 const HOURLY_LIMIT: usize = 6;
-const DEFAULT_EXPIRES: &str = "24h";
+pub(crate) const DEFAULT_EXPIRES: &str = "24h";
 const MAX_EXPIRES: Duration = Duration::from_secs(7 * 24 * 3600);
 
 /// Paths this command reads/writes, resolved once so tests can pin every root
@@ -280,7 +280,7 @@ pub(crate) fn append_line(live: &Path, obj: &Value, chats_dir: &Path) -> Result<
 /// [`fence_test_bus`], on both files the append writes: the bus line and the
 /// chats mirror. A fixture that passes explicit paths but leaves the env
 /// unpinned used to leak the mirror into `~/.fno/chats` silently.
-fn fence_test_store(path: &Path) -> Result<(), String> {
+pub(crate) fn fence_test_store(path: &Path) -> Result<(), String> {
     if !cfg!(test) {
         return Ok(());
     }
@@ -684,24 +684,39 @@ fn send_announcement_in(
     })
 }
 
-/// One urgent `all`-scope announcement from an in-crate operator door (the
-/// test hold). Same line, rate limit and supersede as `announce send`.
-pub(crate) fn announce_all(from: &str, subject: &str, body: &str) -> Result<String, String> {
-    let paths = AnnouncePaths::from_env_opt().ok_or("no agents home")?;
-    fence_test_bus(&paths.bus_live)?;
+/// One urgent announcement, scoped and timed as the caller names, from an
+/// in-crate operator door. Same line, rate limit and supersede as `announce
+/// send`: a later call with the same `scope` and `subject` supersedes the
+/// standing row, which is how a caller withdraws one. The error rides the
+/// same `(code, message)` shape [`send_announcement`] already returns, so
+/// this adds no new bare-`String`-error signature (docs/rust-style.md R6).
+pub(crate) fn announce_scope(
+    from: &str,
+    scope: &str,
+    subject: &str,
+    body: &str,
+    expires_raw: &str,
+) -> Result<String, (i32, String)> {
+    let paths = AnnouncePaths::from_env_opt().ok_or((1, "no agents home".to_string()))?;
+    fence_test_bus(&paths.bus_live).map_err(|e| (1, e))?;
     let args = SendArgs {
-        scope: "all".into(),
+        scope: scope.into(),
         subject: subject.into(),
-        expires_raw: DEFAULT_EXPIRES.into(),
+        expires_raw: expires_raw.into(),
         urgent: true,
         from: from.into(),
         sender_kind: "operator".into(),
         from_session: None,
         json_out: false,
     };
-    send_announcement(&args, body, &paths, None)
-        .map(|receipt| receipt.id)
-        .map_err(|(_, message)| message)
+    send_announcement(&args, body, &paths, None).map(|receipt| receipt.id)
+}
+
+/// One urgent `all`-scope announcement at the default TTL (the test hold,
+/// succession, incident claim). Thin wrapper over [`announce_scope`],
+/// dropping its error code.
+pub(crate) fn announce_all(from: &str, subject: &str, body: &str) -> Result<String, String> {
+    announce_scope(from, "all", subject, body, DEFAULT_EXPIRES).map_err(|(_, message)| message)
 }
 
 /// A test build must never mail the live fleet: the bus has to sit under the
@@ -840,8 +855,9 @@ fn save_cursor(state_root: &Path, dir: &str, session_id: &str, seen: &HashSet<St
 }
 
 /// How long a cursor writer waits for another writer on the same file before
-/// proceeding unlocked (the bound merge_hold's PlanLock uses).
-const CURSOR_LOCK_TIMEOUT: Duration = Duration::from_secs(10);
+/// proceeding unlocked. A hook runs this inside 2 s, and a hook that is cut
+/// off prints nothing, so the wait stays well under that.
+const CURSOR_LOCK_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Serialized read-modify-write of one cursor file. The flock on the cursor
 /// dir's `.lock` spans load through save: without it two overlapping reads

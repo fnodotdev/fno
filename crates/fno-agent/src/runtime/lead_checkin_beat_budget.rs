@@ -6,7 +6,7 @@ use crate::lead_checkin::Reading;
 use serde_json::Value;
 
 /// Wall-clock ceiling for one child a reader spawns. The worst clean call
-/// measured 8s (`fno agent list --json`); the ceiling holds at fourteen
+/// measured 8s (`fno agent session list --json`); the ceiling holds at fourteen
 /// times that and still sits far inside the 55-minute wake interval that
 /// judges a missed beat.
 pub(crate) const READER_CALL_BUDGET: std::time::Duration = std::time::Duration::from_secs(120);

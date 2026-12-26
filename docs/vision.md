@@ -37,7 +37,7 @@ Every agent works from one backlog. Work is a node in a dependency graph. One li
 
 Agents send mail. A worker tells its lead what it found. A lead asks the user a question. Mail is durable, so a message waits for an agent that is not running yet.
 
-- `fno agent mail`: send, reply, and read between any two agents or the user.
+- `fno mail`: send, reply, and read between any two agents or the user.
 - The question queue: a decision an agent cannot make goes to one list for the user.
 - Threads and portals: every background worker is a session the user can open and talk to.
 - `fno agent fleet feed`: one ordered view of what every agent did and asked.

@@ -67,6 +67,8 @@ pub(crate) struct DoctorReport {
     pub(crate) daemon_drift: Option<Value>,
     #[serde(default)]
     pub(crate) index_lock: Option<String>,
+    #[serde(default)]
+    pub(crate) unfinished_restart: Option<String>,
     #[serde(default, deserialize_with = "opt_string")]
     pub(crate) gh_proxy_shim: Option<String>,
     #[serde(default, deserialize_with = "opt_string")]
@@ -212,6 +214,8 @@ pub(crate) struct ArmRow {
     pub(crate) producer_evidence: Option<String>,
     #[serde(default, deserialize_with = "opt_string")]
     pub(crate) arm: Option<String>,
+    #[serde(default, deserialize_with = "opt_string")]
+    pub(crate) cause: Option<String>,
     #[serde(default, deserialize_with = "opt_i64")]
     pub(crate) age_s: Option<i64>,
     #[serde(default, deserialize_with = "opt_i64")]
@@ -226,6 +230,8 @@ pub(crate) struct FdLimit {
     pub(crate) verdict: Option<String>,
     #[serde(default)]
     pub(crate) soft: Option<Value>,
+    #[serde(default)]
+    pub(crate) hard: Option<Value>,
     #[serde(default, deserialize_with = "opt_i64")]
     pub(crate) threshold: Option<i64>,
     #[serde(default, deserialize_with = "opt_value_present")]
@@ -272,6 +278,8 @@ pub(crate) struct Surface {
     pub(crate) codex_hooks_dual: Option<Value>,
     #[serde(default, deserialize_with = "opt_vec_lenient")]
     pub(crate) codex_hooks_foreign_json: Option<Vec<Value>>,
+    #[serde(default, deserialize_with = "opt_struct")]
+    pub(crate) codex_plugin_hooks: Option<PluginHooksTrust>,
 }
 
 #[derive(Deserialize, Default)]
@@ -536,6 +544,10 @@ pub(crate) struct HookFailure {
 pub(crate) struct CodexAppServer {
     #[serde(default, deserialize_with = "opt_bool")]
     pub(crate) present: Option<bool>,
+    #[serde(default, deserialize_with = "opt_string")]
+    pub(crate) login_lost: Option<String>,
+    #[serde(default, deserialize_with = "opt_string")]
+    pub(crate) sandbox_note: Option<String>,
 }
 
 /// The `--codex-hooks` arm's result payload.

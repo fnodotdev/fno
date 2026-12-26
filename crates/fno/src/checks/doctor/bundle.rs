@@ -19,7 +19,6 @@ fn script_for(command: &str) -> Option<&'static str> {
 /// The `resolve_repo_root` precedence (fno/paths.py:96): the
 /// `FNO_REPO_ROOT` pin, then `git rev-parse --show-toplevel`, then cwd.
 pub(crate) fn resolve_repo_root() -> PathBuf {
-    use std::process::Command;
     if let Some(pin) = std::env::var_os("FNO_REPO_ROOT") {
         let path = PathBuf::from(pin);
         if let Ok(resolved) = path.canonicalize() {
@@ -28,9 +27,8 @@ pub(crate) fn resolve_repo_root() -> PathBuf {
         return path;
     }
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    if let Ok(out) = Command::new("git")
+    if let Ok(out) = fno_proto::git::git_in(&cwd)
         .args(["rev-parse", "--show-toplevel"])
-        .current_dir(&cwd)
         .output_bounded(LOCAL_SECS)
     {
         if out.status.code() == Some(0) {

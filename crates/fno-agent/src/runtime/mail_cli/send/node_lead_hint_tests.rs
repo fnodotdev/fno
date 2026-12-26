@@ -6,5 +6,5 @@ fn hint_names_the_lead_and_the_retry() {
     assert!(line.contains("fb-4908"), "{line}");
     assert!(line.contains("'8e0f05fb'"), "{line}");
     assert!(line.contains("lead of fno-books is sess-lead"), "{line}");
-    assert!(line.ends_with("fno agent mail send sess-lead"), "{line}");
+    assert!(line.ends_with("fno mail send sess-lead"), "{line}");
 }

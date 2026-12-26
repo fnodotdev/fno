@@ -190,7 +190,7 @@ fn argv_head(
     extra_owned: &[String],
 ) -> Vec<String> {
     let mut argv: Vec<String> = [
-        "agents",
+        "agent",
         "spawn",
         "--name",
         name,

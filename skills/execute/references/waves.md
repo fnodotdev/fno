@@ -203,7 +203,7 @@ fi
 # A joined worker filters the pull to its own band. Neither env export
 # (FNO_WORKER_BAND, FNO_WORKER_NAME) reaches a daemon-forked worker, so the
 # fallback resolves the roster name from the registry binding (`fno agent
-# whoami`'s name field - the registry row resolve_task_holder also reads)
+# registry whoami`'s name field - the registry row resolve_task_holder also reads)
 # and looks up the band table the join brief carries. The brief exists only
 # in a joined worktree, which gates the whole path; a lone target matches no
 # row and stays unfiltered.

@@ -210,9 +210,9 @@ fn an_unreadable_or_partial_roster_keeps_everything() {
         ),
         (
             "partial",
-            Box::new(|| ClaudeAgentsSnapshot::Known {
+            Box::new(|| ClaudeAgentsSnapshot::Unknown {
                 rows: vec![],
-                warnings: vec!["2 rows skipped".to_string()],
+                warnings: vec!["a live row has no id".to_string()],
             }) as Box<dyn Fn() -> ClaudeAgentsSnapshot>,
         ),
     ] {

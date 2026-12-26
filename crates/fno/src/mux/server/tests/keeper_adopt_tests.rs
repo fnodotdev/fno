@@ -290,17 +290,11 @@ fn keeper_handshake_is_bounded_and_names_the_keepers_death() {
         eprintln!("SKIPPING the spawn road: no python3 for the fake keeper");
         return;
     }
-    let fake = dir.join("kz-fake-keeper.py");
-    std::fs::write(
-        &fake,
+    let fake = crate::write_exec_stub(
+        &dir,
+        "kz-fake-keeper.py",
         "#!/usr/bin/env python3\nimport socket, os, signal, sys\nargs = sys.argv[1:]\nsock = args[args.index(\"--sock\") + 1]\ns = socket.socket(socket.AF_UNIX)\ns.bind(sock)\ns.listen(1)\nc, _ = s.accept()\nc.recv(1)\nos.kill(os.getpid(), signal.SIGKILL)\n",
-    )
-    .unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    );
     let permit = crate::process_admission::admit_fleet().expect("test permit");
     let (tx2, _rx2) = tokio::sync::mpsc::channel(64);
     let (exit_tx2, _exit_rx2) = tokio::sync::mpsc::channel(4);

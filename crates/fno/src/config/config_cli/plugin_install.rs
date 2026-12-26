@@ -42,7 +42,7 @@ pub fn run(args: &[OsString]) -> i32 {
         Err(_) => {
             eprintln!(
                 "fno config plugin install: the fno-agent binary was not found. \
-Reinstall fno, run `fno doctor update --rust`, or set FNO_AGENT_BIN."
+Reinstall fno, run `fno update --rust`, or set FNO_AGENT_BIN."
             );
             return 2;
         }

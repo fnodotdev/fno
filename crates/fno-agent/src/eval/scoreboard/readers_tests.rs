@@ -103,6 +103,28 @@ fn a_corrupt_store_reads_empty_and_the_touch_feed_reaches_the_scoreboard() {
         coverage.paths
     );
 
+    // A merge no loop performed is a touch only the project journal holds.
+    let _spaces = crate::claims::EnvVarGuard::set(
+        "FNO_SPACES_DIR",
+        dir.join("spaces").to_str().expect("utf-8 temp path"),
+    );
+    let repo = dir.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let merge = serde_json::json!({
+        "ts": "2026-12-01T13:00:00Z",
+        "type": "human_touch",
+        "source": "backlog",
+        "data": {"graph_node_id": "x5678", "source": "merge", "resolution": "ok"}
+    });
+    crate::event_store::append_envelope(
+        &crate::paths::project_journal(&repo),
+        &merge.to_string(),
+        None,
+    )
+    .expect("the merge touch lands");
+    let (events, _) = read_events_with_coverage(&touch_paths(&paths, &repo), &kinds);
+    assert_eq!(events.len(), 2, "the merge touch is counted: {events:?}");
+
     // The mirrored twin folds once: the same row also in the state-root
     // ephemeral sibling must not double the count.
     std::fs::write(dir.join("events.jsonl.ephemeral"), format!("{row}\n")).unwrap();

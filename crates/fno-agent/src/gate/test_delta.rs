@@ -2,7 +2,6 @@
 
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 #[derive(Default, Debug, PartialEq, Eq)]
 struct LanguageDelta {
@@ -304,9 +303,8 @@ fn scope_refusal_line(net: &ScopeNet, base: &str) -> String {
 }
 
 pub fn diff_range(git_bin: &str, dir: &Path, range: &str) -> Result<String, String> {
-    let output = Command::new(git_bin)
-        .args(["diff", "--unified=0", range, "--", "*.py", "*.rs", "*.sh"])
-        .current_dir(dir)
+    let args = ["diff", "--unified=0", range, "--", "*.py", "*.rs", "*.sh"];
+    let output = fno_proto::git::tool_in(git_bin, &args, dir)
         .output_bounded(LOCAL_SECS)
         .map_err(|err| format!("could not run git diff: {err}"))?;
     if output.status.success() {
@@ -630,9 +628,8 @@ pub fn census(diff: &str) -> DiffCensus {
 /// Python test files git tracks, for the same-stem owner match. An empty
 /// list is legal: a repo without Python tests maps no Python owners.
 pub fn python_test_files(root: &Path) -> Vec<String> {
-    let output = Command::new("git")
+    let output = fno_proto::git::git_in(root)
         .args(["ls-files", "*.py"])
-        .current_dir(root)
         .output_bounded(LOCAL_SECS);
     match output {
         Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout)

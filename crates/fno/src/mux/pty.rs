@@ -386,6 +386,11 @@ pub struct LocalPty {
     input_tx: std::sync::mpsc::SyncSender<Vec<u8>>,
     child: Mutex<Box<dyn portable_pty::Child + Send + Sync>>,
     exit_note: Mutex<Option<String>>,
+    // The raw code behind `exit_note`'s formatted string, cached at the same
+    // moment (`is_child_alive`): `Some(0)` success, `Some(n)` failure, `None`
+    // while still alive OR force-killed before it exited on its own (the
+    // latter is reported unknown, never success, by `PtyShell::exit_code`).
+    exit_code: Mutex<Option<i32>>,
     reader_done: Arc<AtomicBool>,
     // Shell-integration rc temp dir, held purely for cleanup (RAII): dropped
     // when the pane closes / the server exits. `None` for non-shell / off panes.
@@ -604,6 +609,8 @@ impl LocalPty {
                         .to_string()
                         .replace("Exited with code ", "exit code ")
                 });
+                let mut code = self.exit_code.lock().unwrap_or_else(|e| e.into_inner());
+                code.get_or_insert_with(|| status.exit_code() as i32);
                 false
             }
             Ok(None) => true,
@@ -622,6 +629,13 @@ impl LocalPty {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+    }
+
+    /// The raw code behind [`Self::exit_note`]. `None` while the child is
+    /// still alive, or if it was force-killed before `is_child_alive` ever
+    /// observed it exit on its own.
+    pub fn exit_code(&self) -> Option<i32> {
+        *self.exit_code.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// True only after the child is dead and the PTY reader has enqueued every
@@ -654,6 +668,16 @@ impl PtyShell {
                 .unwrap_or_else(|e| e.into_inner())
                 .as_ref()
                 .map(|code| format!("exit code {code}")),
+        }
+    }
+
+    /// The raw code behind [`Self::exit_note`]. `None` while the child is
+    /// still alive, or for a keeper whose socket died without ever relaying
+    /// an `Exited` frame (the lost-keeper case: unknown, never success).
+    pub fn exit_code(&self) -> Option<i32> {
+        match self {
+            PtyShell::Local(local) => local.exit_code(),
+            PtyShell::Keeper(keeper) => *keeper.exit_code.lock().unwrap_or_else(|e| e.into_inner()),
         }
     }
     #[allow(clippy::too_many_arguments)]
@@ -2104,6 +2128,7 @@ fn base_command(
     // A server a hook lazy-started carries the hook's FNO_HOOK_CONTEXT=1; a
     // session born in its pane is no hook and must be able to join fno.
     cmd.env_remove("FNO_HOOK_CONTEXT");
+    cmd.env_remove(crate::join_marker::NO_JOIN_ENV);
     cmd.env("FNO_SERVER", session);
     cmd.env("FNO_SESSION", session);
     cmd.env("FNO_PANE", pane_id.to_string());
@@ -2370,6 +2395,7 @@ fn wire(
         input_tx,
         child: Mutex::new(child),
         exit_note: Mutex::new(None),
+        exit_code: Mutex::new(None),
         reader_done,
         _shell_rc: shell_rc,
     })
@@ -2504,6 +2530,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert_eq!(pane.exit_note().as_deref(), Some("exit code 12"));
+        assert_eq!(pane.exit_code(), Some(12));
         server.join().unwrap();
         let _ = std::fs::remove_file(path);
     }
@@ -2520,6 +2547,79 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert_eq!(pane.exit_note().as_deref(), Some("exit code 2"));
+        assert_eq!(pane.exit_code(), Some(2));
+    }
+
+    #[test]
+    fn lost_keeper_socket_reads_exited_with_no_exit_code() {
+        // The socket dies with no `KEEPER_TAG_EXITED` frame - a lost keeper,
+        // never a finished child. `exit_code()` must stay `None` so the wait
+        // path reports `Unknown`, never a default `Success`.
+        let (peer, stream) = std::os::unix::net::UnixStream::pair().unwrap();
+        let keeper = KeeperPty::for_test(stream, None);
+        drop(peer);
+        let pane = PtyShell::Keeper(keeper);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        while pane.is_child_alive() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(
+            !pane.is_child_alive(),
+            "the dropped socket must read as exited"
+        );
+        assert_eq!(pane.exit_note(), None);
+        assert_eq!(pane.exit_code(), None);
+    }
+
+    #[test]
+    fn local_pty_exit_code_distinguishes_success_from_failure() {
+        // The LocalPty fallback path (no keeper): the raw code behind
+        // `exit_note`, cached at the same `is_child_alive` call.
+        let (tx, _rx) = tokio::sync::mpsc::channel(64);
+        let (exit_tx, _exit_rx) = tokio::sync::mpsc::channel(4);
+        let ok = PtyShell::spawn_cmd(
+            &[
+                "/bin/sh".to_string(),
+                "-c".to_string(),
+                "exit 0".to_string(),
+            ],
+            24,
+            80,
+            None,
+            "main",
+            0,
+            tx,
+            exit_tx,
+        )
+        .expect("a real shell must spawn");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while ok.is_child_alive() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(ok.exit_code(), Some(0));
+
+        let (tx, _rx) = tokio::sync::mpsc::channel(64);
+        let (exit_tx, _exit_rx) = tokio::sync::mpsc::channel(4);
+        let failed = PtyShell::spawn_cmd(
+            &[
+                "/bin/sh".to_string(),
+                "-c".to_string(),
+                "exit 7".to_string(),
+            ],
+            24,
+            80,
+            None,
+            "main",
+            1,
+            tx,
+            exit_tx,
+        )
+        .expect("a real shell must spawn");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while failed.is_child_alive() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(failed.exit_code(), Some(7));
     }
 
     #[test]

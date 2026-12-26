@@ -1771,7 +1771,7 @@ fn resolve_slot_walk(payload: &Value, judged: &mut Option<Value>) -> Value {
                     // probe, and the payload carries no per-vendor age, so the
                     // suffix names the source alone.
                     chain.push(json!(format!(
-                        "slot skip {} provider {vendor} at {current} of {cap}{}; holders: fno agent provider-cap status; free one: fno agent stop <name>; queue: fno agent provider-cap decide <lane> --answer wait",
+                        "slot skip {} provider {vendor} at {current} of {cap}{}; holders: fno agent admit provider-cap status; free one: fno agent session stop <name>; queue: fno agent admit provider-cap decide <lane> --answer wait",
                         lane_label(rung, row_name),
                         evidence_suffix("gate-probe", ""),
                     )));

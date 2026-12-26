@@ -46,11 +46,15 @@ def test_codex_postcompact_reads_its_own_plugin_root_and_emits_a_system_message(
         encoding="utf-8",
     )
     # A foreign CLAUDE_PLUGIN_ROOT must lose to Codex's own PLUGIN_ROOT.
+    # FNO_POSTCOMPACT_SID_LOG: every resolve writes a diagnostic line
+    # (postcompact_log_resolution); pin it to tmp_path so this test never
+    # writes into the real user's ~/.fno/hook-logs.
     hook_env = {
         **os.environ,
         "FNO_PLATFORM": "codex",
         "PLUGIN_ROOT": str(plugin),
         "CLAUDE_PLUGIN_ROOT": str(tmp_path / "foreign-claude-plugin"),
+        "FNO_POSTCOMPACT_SID_LOG": str(tmp_path / "sid-resolve.jsonl"),
     }
     result = subprocess.run(
         [str(ROOT / "hooks" / "target-postcompact-reinject.sh")],

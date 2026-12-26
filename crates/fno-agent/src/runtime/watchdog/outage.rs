@@ -417,9 +417,17 @@ pub fn read_tail_entries(path: Option<&Path>) -> Option<Vec<Value>> {
 }
 
 /// `accounts.<id>.reset_timezone`, the reader the collectors take: only a
-/// naive reset stamp needs it.
-pub fn reset_timezone_reader(cwd: &Path) -> impl Fn(&str) -> Option<String> + '_ {
-    move |account: &str| crate::accounts::state::record_reset_timezone(cwd, account)
+/// naive reset stamp needs it. The records load once, here, not once a record.
+pub fn reset_timezone_reader(cwd: &Path) -> impl Fn(&str) -> Option<String> {
+    let accounts = crate::accounts::records::load(None, cwd).ok();
+    move |account: &str| {
+        accounts
+            .as_ref()?
+            .by_id(account)?
+            .reset_timezone
+            .clone()
+            .filter(|tz| !tz.is_empty())
+    }
 }
 
 /// Read raw assistant records without consulting liveness projections.
@@ -468,13 +476,13 @@ pub fn collect_transcript_evidence(
             }));
             continue;
         }
-        let path = transcript_path_for(identity);
+        // Resolving a path walks the transcript store; only a refusal names it.
         let Some(parsed) = entries_for(&identity.row_id) else {
             refusals.push(json!({
                 "row_id": identity.row_id,
                 "reason": "transcript_unreadable",
                 "harness": identity.harness,
-                "path": path_text(path),
+                "path": path_text(transcript_path_for(identity)),
                 "count": 1,
             }));
             continue;

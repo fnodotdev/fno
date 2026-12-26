@@ -6,11 +6,7 @@
 //! rule (see rubric.rs). Every other kind: the same worktree end-state
 //! always grades the same.
 
-/// The directory holding a build of the graded ref's `fno-agent` pair. The
-/// gate sets it; a grader's `fno` then runs that build and not the deployed one.
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
-
-pub const HEAD_BIN_ENV: &str = "FNO_EVALS_HEAD_BIN";
 
 pub struct CheckResult {
     pub kind: String,
@@ -149,14 +145,6 @@ fn grade_exit(
     }
     if let Some(r) = base_ref {
         cmd.env("FNO_EVALS_BASE_REF", r);
-    }
-    // The gate builds the ref's binaries and names their directory here. Only
-    // the grader's `fno` follows it: the runner and a worker keep the deployed
-    // pair, so the run itself is never head code.
-    if let Some(dir) = std::env::var_os(HEAD_BIN_ENV) {
-        let dir = std::path::Path::new(&dir);
-        cmd.env("FNO_AGENT_BIN", dir.join("fno-agent"));
-        cmd.env("FNO_AGENT_WORKER", dir.join(crate::lane::IMAGE_NAME));
     }
     if let Some(dir) = bin_dir {
         let mut dirs = vec![dir.to_path_buf()];
@@ -354,9 +342,7 @@ fn grade_rubric(
         (Some(rel), _) => std::fs::read_to_string(workdir.join(rel))
             .map_err(|e| format!("cannot read work product {rel}: {e}")),
         (None, true) => match base_ref {
-            Some(base) => std::process::Command::new("/usr/bin/git")
-                .args(["diff", base])
-                .current_dir(workdir)
+            Some(base) => fno_proto::git::tool_in("/usr/bin/git", &["diff", base], workdir)
                 .output_bounded(LOCAL_SECS)
                 .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
                 .map_err(|e| format!("git diff failed: {e}")),

@@ -327,7 +327,7 @@ pub(super) fn peek_argv(name: &str) -> Vec<String> {
     }
     vec![
         "fno".to_string(),
-        "agents".to_string(),
+        "agent".to_string(),
         "session".to_string(),
         "peek".to_string(),
         name.to_string(),
@@ -415,7 +415,7 @@ pub(super) fn locate_argv_with(
         ))
     ));
     lines.push(String::new());
-    lines.push(format!("what reaches it: fno agent mail send {}", row.name));
+    lines.push(format!("what reaches it: fno mail send {}", row.name));
     #[cfg(test)]
     capture_locate_screen(&lines);
     let mut argv = vec![

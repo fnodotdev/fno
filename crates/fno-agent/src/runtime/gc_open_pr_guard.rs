@@ -94,6 +94,47 @@ pub fn open_pr_verdict(
     }
 }
 
+/// The open PR on the branch checked out at `cwd`, for a worker whose node
+/// records no `pr_number`: `Some(Some(pr))` an open PR, `Some(None)` none
+/// open or no branch to ask about (a removed tree, a folder git does not
+/// know, a detached head), `None` an unreadable GitHub answer. Bounded; the
+/// caller caches per cwd.
+pub(crate) fn branch_open_pr(cwd: &str) -> Option<Option<u64>> {
+    use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
+    #[derive(serde::Deserialize)]
+    struct Pull {
+        number: u64,
+    }
+    if !std::path::Path::new(cwd).is_dir() {
+        return Some(None);
+    }
+    let out = fno_proto::git::git_in(cwd)
+        .args(["branch", "--show-current"])
+        .output_bounded(LOCAL_SECS)
+        .ok()?;
+    if !out.status.success() {
+        return Some(None);
+    }
+    let branch = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if branch.is_empty() {
+        return Some(None);
+    }
+    let path = format!("repos/{{owner}}/{{repo}}/pulls?head={{owner}}:{branch}&state=open");
+    let read = crate::loopcheck::bounded_read(
+        "gh".as_ref(),
+        &["api", &path],
+        std::path::Path::new(cwd),
+        "gc-sweep",
+        std::time::Duration::from_secs(30),
+    )
+    .ok()?;
+    if !read.status.success() {
+        return None;
+    }
+    let pulls: Vec<Pull> = serde_json::from_slice(&read.stdout).ok()?;
+    Some(pulls.first().map(|pull| pull.number))
+}
+
 /// Does the fno graph hold an OPEN PR on any node this row's session names?
 /// The liveness sweeps' busy read: a worker whose node carries a
 /// recorded `pr_number` with no recorded merge is waiting on a CI run or a
@@ -234,7 +275,7 @@ pub(crate) fn hold_open_pr_reaps(
         to_retire.remove(&name);
         let sid = e.harness_session_id.clone().unwrap_or_default();
         // The resume task rides the row's own dispatch identity: a driver
-        // row names its target loop, so `fno agent resume` lands on the
+        // row names its target loop, so `fno agent session resume` lands on the
         // session that owns the PR. A helper row that merely resolves to
         // the node (a wake spawn, a keyed peer) has no loop to resume, so
         // it is kept and named in the report without a task.
@@ -255,7 +296,7 @@ pub(crate) fn hold_open_pr_reaps(
                 &e.cwd,
                 &text,
                 (!sid.is_empty())
-                    .then(|| format!("fno agent resume {sid}"))
+                    .then(|| format!("fno agent session resume {sid}"))
                     .as_deref(),
                 Some(&node),
             ) {

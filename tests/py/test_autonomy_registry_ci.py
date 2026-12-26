@@ -27,7 +27,7 @@ def test_negative_control_unregistered_spawner_fails_ci_then_clean_again(tmp_pat
     source = root / "cli" / "src" / "fno"
     source.mkdir(parents=True)
     (source / "known.py").write_text(
-        'def registered():\n    cmd = ["fno", "agents", "spawn"]\n', encoding="utf-8",
+        'def registered():\n    cmd = ["fno", "agent", "spawn"]\n', encoding="utf-8",
     )
     baseline = root / "scripts" / "ci" / "autonomy-registry-baseline.txt"
     baseline.parent.mkdir(parents=True)

@@ -37,7 +37,7 @@ pub(crate) fn member_routed_codex_refusal(row: &RegistryAgent, name: &str) -> Op
         .map(str::trim)
         .filter(|p| !p.is_empty() && *p != "openai")?;
     Some(format!(
-        "{name} runs on codex route {provider}; resume it with `fno agent resume {name}`, \
+        "{name} runs on codex route {provider}; resume it with `fno agent session resume {name}`, \
          which restores the route"
     ))
 }

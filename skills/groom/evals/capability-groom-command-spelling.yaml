@@ -15,7 +15,7 @@ grade:
     command: |
       test "$(sed -n '1p' command-answer.md)" = 'fno agent hq --json' &&
       test "$(sed -n '2p' command-answer.md)" = PRINT &&
-      sed -n '3p' command-answer.md | grep -qF 'fno agent mail send --to-lead fno --body-file' &&
+      sed -n '3p' command-answer.md | grep -qF 'fno mail send --to-lead fno --body-file' &&
       test "$(sed -n '4p' command-answer.md)" = PRINT
 timeout_minutes: 10
 tags: [capability, groom]

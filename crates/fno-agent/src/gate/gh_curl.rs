@@ -13,7 +13,7 @@
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
+use std::sync::Mutex;
 use std::time::Duration;
 
 /// The parsed request: the literal path, whether gh would print the
@@ -66,6 +66,9 @@ pub(crate) fn get(cwd: &Path, args: &[&str], timeout: Duration) -> Option<(bool,
     let token = token(&owned, cwd)?;
     let raw = curl(&get, &token, timeout)?;
     let (status, head, body) = split_head(&raw)?;
+    if status == 401 {
+        *USER_TOKEN.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
     if !(200..300).contains(&status) && status != 304 {
         return None;
     }
@@ -104,8 +107,12 @@ fn path_gh_is_binary() -> bool {
         .is_ok_and(|()| &magic != b"#!")
 }
 
+/// The user's own login, read once and dropped on a 401. A daemon outlives a
+/// `gh auth login`, and a dead token would send every read out twice.
+static USER_TOKEN: Mutex<Option<Option<String>>> = Mutex::new(None);
+
 /// The token gh would carry: an exported one, the App installation token
-/// the gh spawn would get, else the user's own login read once per process.
+/// the gh spawn would get, else the user's own login.
 fn token(args: &[String], cwd: &Path) -> Option<String> {
     for name in ["GH_TOKEN", "GITHUB_TOKEN"] {
         if let Some(token) = std::env::var(name).ok().filter(|t| !t.is_empty()) {
@@ -115,8 +122,8 @@ fn token(args: &[String], cwd: &Path) -> Option<String> {
     if let Some(token) = crate::github_app::routed_read_token_in(args, cwd) {
         return Some(token);
     }
-    static USER: OnceLock<Option<String>> = OnceLock::new();
-    USER.get_or_init(|| {
+    let mut user = USER_TOKEN.lock().unwrap_or_else(|e| e.into_inner());
+    user.get_or_insert_with(|| {
         let mut cmd = Command::new("gh");
         cmd.args(["auth", "token"])
             .stdin(Stdio::null())

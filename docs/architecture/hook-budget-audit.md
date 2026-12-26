@@ -99,10 +99,11 @@ The table lists every distinct configured command variant. A command used by bot
 | `worktree-remove.sh` | Claude WorktreeRemove | Removes a managed worktree using its lifecycle contract. |
 | `worktree-env-reload.sh` | Claude CwdChanged and FileChanged (environment-file matcher) | Reloads environment state after directory or environment-file changes. |
 | `session-start-using-fno.sh` | Claude SessionStart | Injects Footnote command usage guidance. |
-| `context-run.sh claude-session-start` | Claude SessionStart | Starts the Claude session context collection and injection. |
+| `context-run.sh claude-session-start` | Claude SessionStart | Starts the Claude session context collection and injection (cached per cwd). |
+| `context-run.sh claude-session-start-live` | Claude SessionStart | Runs the session-identity producers (mail drain, whoami, model attestation, lead/target reinject) live, every time - never cached, since a cache hit would replay a different session's answer. |
 | `context-run.sh codex-session-start` | Codex SessionStart with `FNO_PLATFORM=codex` | Starts the Codex session context collection and injection. |
-| `context-run.sh codex-post-compact` | Codex PostCompact with `FNO_PLATFORM=codex` | Rebuilds Codex context after compaction. |
-| `context-run.sh codex-whoami` | Codex SessionStart (`startup`) | Injects the Codex session identity at startup. |
+| `context-run.sh codex-post-compact` | Codex PostCompact with `FNO_PLATFORM=codex` | Rebuilds Codex context after compaction, live (never cached: every producer here is session-identity-bound). |
+| `context-run.sh codex-whoami` | Codex SessionStart (`startup`) | Injects the Codex session identity at startup, live (never cached, for the same reason). |
 | `codex-app-server-nudge-session-start.sh` | Codex SessionStart | Nudges Codex app-server startup when its session is not ready. |
 
 The six commands under the Bash matcher used to launch three shell shims and three Python scripts. Each shell shim started `fno-agent` again. The shared dispatcher removes five registration commands per harness. It runs the three Rust decisions in its own process and invokes the existing Python guards as children. This preserves their source code, event rows, and order.

@@ -1949,6 +1949,9 @@ pub struct EventQuery {
     pub head_sha: Option<String>,
     pub repo: Option<String>,
     pub source: Option<String>,
+    /// Keep a row whose line holds one of these texts, matched byte for byte.
+    /// Empty keeps each row.
+    pub names: Vec<String>,
     /// Rejected rows (imports that failed validation) are excluded unless
     /// asked for by name; a gate never satisfies itself on one.
     pub include_rejected: bool,
@@ -2025,6 +2028,13 @@ impl EventQuery {
         }
         if let Some(v) = self.source.clone() {
             push("source = ?".into(), Box::new(v));
+        }
+        if !self.names.is_empty() {
+            let holds = vec!["instr(line, ?) > 0"; self.names.len()].join(" OR ");
+            where_clauses.push(format!("({holds})"));
+            for name in &self.names {
+                args.push(Box::new(name.clone()));
+            }
         }
         if !self.include_rejected {
             where_clauses.push("reject_reason IS NULL".into());
@@ -2150,6 +2160,41 @@ pub fn count_session_rows(
     conn.query_row(&sql, refs.as_slice(), |r| r.get::<_, i64>(0))
         .map(|n| n.max(0) as u64)
         .map_err(|e| EventStoreError::sql(e))
+}
+
+/// The count of committed rows whose type ends with `suffix` at or after
+/// `since_ms`, rejected rows included, or `None` when no store with an
+/// events table answers (the caller keeps its text read). The
+/// `events_type_ts` covering index answers it without reading one `line`,
+/// so a multi-gigabyte store costs milliseconds. Lines the sync has not yet
+/// taken are not counted; the next read after the sync counts them.
+pub fn count_type_suffix_since(
+    journal: &Path,
+    suffix: &str,
+    since_ms: i64,
+) -> Result<Option<u64>, EventStoreError> {
+    let store = store_path(journal);
+    if !store.is_file() {
+        return Ok(None);
+    }
+    let conn = open_read(&store)?;
+    if !store_has_events(&conn)? {
+        return Ok(None);
+    }
+    let escaped: String = suffix
+        .chars()
+        .flat_map(|c| match c {
+            '\\' | '%' | '_' => vec!['\\', c],
+            _ => vec![c],
+        })
+        .collect();
+    conn.query_row(
+        "SELECT COUNT(*) FROM events WHERE type LIKE ? ESCAPE '\\' AND ts_ms >= ?",
+        params![format!("%{escaped}"), since_ms],
+        |r| r.get::<_, i64>(0),
+    )
+    .map(|n| Some(n.max(0) as u64))
+    .map_err(|e| EventStoreError::sql_at(&store, e))
 }
 
 /// The newest `limit` committed, accepted lines of one type set for one
@@ -2517,6 +2562,17 @@ pub(crate) fn review_text(journal: &Path) -> String {
     journal_text(journal, REVIEW_EVENT_TYPES)
 }
 
+/// [`review_text`] for a caller that keeps the lines holding `name`. Live
+/// lines the store has not ingested all come back: the caller still checks.
+#[allow(dead_code)] // used by fno-agent; the fno copy stays byte-identical
+pub(crate) fn review_text_naming(journal: &Path, name: &str) -> String {
+    let query = EventQuery {
+        names: vec![name.to_string()],
+        ..EventQuery::of_types(REVIEW_EVENT_TYPES)
+    };
+    journal_text_matching(journal, &query)
+}
+
 /// The journal text for `types`, complete across rotation generations, in
 /// commit order.
 ///
@@ -2552,18 +2608,20 @@ pub fn journal_text_since(journal: &Path, types: &[&str], since_ms: i64) -> Stri
 /// One repo's `review_attestation` rows. Coverage rows are four fifths of
 /// the machine journal's review bytes, so a reader that keeps attestations
 /// alone asks the store for them. Live lines the store has not ingested
-/// carry no columns yet and all come back: the caller still checks the repo.
+/// carry no columns yet and all come back: the caller still checks the repo
+/// and the `names` (see [`EventQuery::names`]).
 #[allow(dead_code)] // used by fno-agent; the fno copy stays byte-identical
-pub(crate) fn repo_attestation_text(journal: &Path, repo: &str) -> String {
+pub(crate) fn repo_attestation_text(journal: &Path, repo: &str, names: &[&str]) -> String {
     let query = EventQuery {
         repo: Some(repo.to_string()),
+        names: names.iter().map(|name| name.to_string()).collect(),
         ..EventQuery::of_types(&["review_attestation"])
     };
     journal_text_matching(journal, &query)
 }
 
 /// [`journal_text_checked`] with the degrade [`journal_text`] documents.
-fn journal_text_matching(journal: &Path, query: &EventQuery) -> String {
+pub(crate) fn journal_text_matching(journal: &Path, query: &EventQuery) -> String {
     let live = live_journal(journal);
     let routed = routed_root_journal(&live);
     journal_text_checked(journal, query).unwrap_or_else(|err| {
@@ -2718,7 +2776,7 @@ pub fn journal_text_checked(journal: &Path, q: &EventQuery) -> Result<String, Ev
 
 /// The arms-fold reduction for one journal's store, computed inside SQLite so
 /// a fold that consumes a handful of per-arm maxima never parses the window.
-/// `fno agent status` paid a ~95k-row `serde_json::Value` parse per read at
+/// `fno agent session status` paid a ~95k-row `serde_json::Value` parse per read at
 /// fleet scale (two ordered-map folds over seven days of tick rows) where the
 /// store already holds the `(type, ts_ms)` index the fold rides; this reads
 /// the maxima and the starvation verdict in the store and hands back only the

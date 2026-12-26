@@ -11,7 +11,6 @@
 
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// The common dir of `cwd`, with `rev_parse` running `git rev-parse <args>` in
 /// `cwd` and returning stdout on exit 0. `None` outside a repo.
@@ -34,13 +33,16 @@ where
     })
 }
 
+/// The `git -c` value of a commit or a push that fno makes with nobody
+/// present: that one git command runs no hook. A commit or a push that a
+/// person or a worker starts never carries it.
+pub(crate) const NO_HOOKS: &str = "core.hooksPath=/dev/null";
+
 /// The common dir of `cwd` from the `git` on PATH; `None` outside a repo or on
 /// any failure.
 pub fn common_dir(cwd: &Path) -> Option<PathBuf> {
     common_dir_with(cwd, |args| {
-        let out = Command::new("git")
-            .arg("-C")
-            .arg(cwd)
+        let out = fno_proto::git::git_at(cwd)
             .arg("rev-parse")
             .args(args)
             .output_bounded(LOCAL_SECS)

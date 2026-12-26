@@ -149,9 +149,25 @@ fn fno_json_inner(
     args: &[&str],
     timeout_secs: Option<u64>,
 ) -> Result<Vec<u8>, ReadFailed> {
-    let shown = format!("fno {}", args.join(" "));
+    command_output(&door, args, None, timeout_secs)
+}
+
+pub fn command_output(
+    door: &std::path::Path,
+    args: &[&str],
+    project: Option<&std::path::Path>,
+    timeout_secs: Option<u64>,
+) -> Result<Vec<u8>, ReadFailed> {
+    let shown = format!(
+        "{} {}",
+        door.file_name().unwrap_or_default().to_string_lossy(),
+        args.join(" ")
+    );
     let mut cmd = crate::process_admission::std_command(door);
     cmd.args(args).stdin(std::process::Stdio::null());
+    if let Some(project) = project {
+        cmd.current_dir(project);
+    }
     let result = match timeout_secs {
         Some(secs) => crate::process_admission::output_bounded(&mut cmd, secs),
         None => crate::process_admission::std_output(&mut cmd),
@@ -253,7 +269,13 @@ pub fn remove(pack: &str) -> Result<(), ReadFailed> {
 /// pane, so FNO_PANE is unset and the focused pane rides as `--at`. `server`
 /// names the mux server the pane opens on.
 pub fn pane_argv(fno_text: &str, args: &[&str], anchor: u64, server: Option<&str>) -> Vec<String> {
-    let script = r#"fno="$1"; shift; "$fno" config plugin "$@"; printf '\n[exit %s] press enter to close\n' "$?"; read -r _"#;
+    let mut command = vec![fno_text.to_string(), "config".into(), "plugin".into()];
+    command.extend(args.iter().map(|s| s.to_string()));
+    command_pane_argv(&command, anchor, server)
+}
+
+pub fn command_pane_argv(command: &[String], anchor: u64, server: Option<&str>) -> Vec<String> {
+    let script = r#""$@"; printf '\n[exit %s] press enter to close\n' "$?"; read -r _"#;
     let mut argv: Vec<String> = ["mux", "pane", "run"].map(String::from).into();
     if let Some(server) = server {
         argv.extend(["--server".to_string(), server.to_string()]);
@@ -261,8 +283,8 @@ pub fn pane_argv(fno_text: &str, args: &[&str], anchor: u64, server: Option<&str
     argv.extend(["--split", "right", "--at"].map(String::from));
     argv.push(anchor.to_string());
     argv.extend(["--", "sh", "-c"].map(String::from));
-    argv.extend([script, "sh", fno_text].map(String::from));
-    argv.extend(args.iter().map(|a| a.to_string()));
+    argv.extend([script, "sh"].map(String::from));
+    argv.extend(command.iter().cloned());
     argv
 }
 
@@ -275,11 +297,21 @@ pub fn run_in_pane(
     anchor: u64,
     server: Option<&str>,
 ) -> Result<(), ReadFailed> {
+    let command = door_argv(args);
+    run_command_in_pane(&command, what, anchor, server)
+}
+
+pub fn run_command_in_pane(
+    command: &[String],
+    what: &str,
+    anchor: u64,
+    server: Option<&str>,
+) -> Result<(), ReadFailed> {
     if anchor == 0 {
         return Err(ReadFailed("No pane to split yet".into()));
     }
     let fno = fno_door();
-    let argv = pane_argv(&fno.to_string_lossy(), args, anchor, server);
+    let argv = command_pane_argv(command, anchor, server);
     let mut cmd = crate::process_admission::std_command(&fno);
     cmd.args(&argv).stdin(std::process::Stdio::null());
     let out = crate::process_admission::std_output(&mut cmd)
@@ -321,13 +353,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn bounded_read_reports_a_child_that_never_answers() {
-        use std::os::unix::fs::PermissionsExt;
-
         let dir = std::env::temp_dir().join(format!("fno-plugin-read-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let child = dir.join("fno");
-        std::fs::write(&child, "#!/bin/sh\nsleep 5\n").unwrap();
-        std::fs::set_permissions(&child, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let child = crate::write_exec_stub(&dir, "fno", "#!/bin/sh\nsleep 5\n");
         let error = fno_json_inner(child, &LS, Some(1)).unwrap_err();
         assert_eq!(error.0, "fno config plugin ls --json gave no answer in 1s");
         let _ = std::fs::remove_dir_all(dir);
@@ -345,11 +373,14 @@ mod tests {
         let tail: Vec<&str> = argv
             .iter()
             .rev()
-            .take(3)
+            .take(5)
             .rev()
             .map(String::as_str)
             .collect();
-        assert_eq!(tail, ["/bin/fno", "install", "https://x/y"]);
+        assert_eq!(
+            tail,
+            ["/bin/fno", "config", "plugin", "install", "https://x/y"]
+        );
         assert_eq!(
             door_for("/opt/x/fno".into()),
             std::path::PathBuf::from("/opt/x/fno")

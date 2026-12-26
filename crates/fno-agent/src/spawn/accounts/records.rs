@@ -758,9 +758,8 @@ pub(crate) fn resolve_repo_root(cwd: &Path) -> PathBuf {
     if let Some(pin) = std::env::var_os("FNO_REPO_ROOT").filter(|p| !p.is_empty()) {
         return crate::paths::resolve_loose(Path::new(&pin));
     }
-    let Ok(out) = std::process::Command::new("git")
+    let Ok(out) = fno_proto::git::git_in(cwd)
         .args(["rev-parse", "--show-toplevel"])
-        .current_dir(cwd)
         .output_bounded(LOCAL_SECS)
     else {
         return cwd.to_path_buf();

@@ -79,7 +79,7 @@
 "worker" = "the delivery worker phases retired with the worker-family port; their native answers: `fno do pr create` (ship), `fno do pr wait --until review` (external), `fno backlog reconcile` (reconcile), `fno agent spawn` (blueprint dispatch)"
 "posture" = "`fno config set` - it writes the same stance keys (auto_merge.*, active_backlog.enabled) through the same atomic writer"
 "tokens" = "`fno whoami context` and `fno whoami cost` - session context and cost/usage already cover the token-burn diagnosis"
-"upgrade" = "`fno doctor update` - the identical command `upgrade` duplicated; every `fno upgrade` call was a spelling of `fno doctor update`"
+"upgrade" = "`fno update` - the identical command `upgrade` duplicated; every `fno upgrade` call was a spelling of it"
 
 # --- The agents fold: five dead leaves left the user CLI when the group
 # nested under twelve entries. The fno-agent binary keeps its own arms.

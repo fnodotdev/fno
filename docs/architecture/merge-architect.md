@@ -10,7 +10,7 @@ The diff and filenames come from an immutable base/head comparison through GitHu
 
 `fits` allows the decision to continue. `misses_plan` requires quotes from each named unmet acceptance criterion. `off_vision` requires a quote from its named principle or vision source. The parser checks each quote against that source. A quote from another criterion or from the diff cannot create a hold.
 
-The holding codes are `architect_misses_plan` and `architect_off_vision`. Missing inputs, unavailable readers, timeouts and invalid replies produce `architect_unavailable` warnings. Process evidence alone cannot create an architect hold.
+The holding codes are `architect_misses_plan`, `architect_off_vision` and `architect_plan_missing`. A plan unreadable at its own recorded path is tried again by name inside the project's plans folder. A folder-shaped plan is also tried by its parent folder plus name. A plan found either way still judges normally, and stderr names the file used. A plan absent from both places holds as `architect_plan_missing`, cleared by the same live head grant as the other two codes. Missing inputs, unavailable readers, timeouts and invalid replies otherwise produce `architect_unavailable` warnings. Process evidence alone cannot create any other architect hold.
 
 ## Store and concurrency
 

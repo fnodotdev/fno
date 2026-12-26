@@ -293,7 +293,7 @@ pub fn splice_route(argv: &mut Vec<String>, route: &CodexRoute) {
     argv.splice(1..1, route.config_args.clone());
 }
 
-/// the `fno agent resume` door. For a codex row, resolve the route
+/// the `fno agent session resume` door. For a codex row, resolve the route
 /// from TODAY's config and splice its tokens into `argv` after the binary;
 /// `None` for a non-codex row, `Ok(None)` for an unrouted one.
 pub fn resume_route(
@@ -320,7 +320,7 @@ pub fn refusal_line(entry: &Value, row_name: &str, reason: &str) -> String {
         .and_then(Value::as_str)
         .unwrap_or("");
     format!(
-        "fno agent resume: refused: {row_name} was launched on codex route \
+        "fno agent session resume: refused: {row_name} was launched on codex route \
          {provider}, and it cannot be restored ({reason}); not relaunching on \
          codex's default provider"
     )

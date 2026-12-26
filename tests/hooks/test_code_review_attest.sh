@@ -107,6 +107,12 @@ fi
 export CLASSIFY_BIN
 cat > "$BIN/fno-stub" <<STUB
 #!/usr/bin/env bash
+if [[ "\$*" == "do review read --print-branch" ]]; then
+  b="\$(git rev-parse --abbrev-ref HEAD 2>/dev/null)"
+  [[ -n "\$b" && "\$b" != "HEAD" ]] || exit 3
+  printf '%s\n' "\$b"
+  exit 0
+fi
 if [[ "\${1:-}" == "doctor" && "\${2:-}" == "event" && "\${3:-}" == "emit" ]]; then
   if [[ "\${FNO_TEST_EMIT_FAIL:-}" == "1" ]]; then
     echo "injected event emit failure" >&2
@@ -115,7 +121,7 @@ if [[ "\${1:-}" == "doctor" && "\${2:-}" == "event" && "\${3:-}" == "emit" ]]; t
   printf '%s\n' "\$*" >> "$EMITTED"
   exit 0
 fi
-if [[ "\${1:-}" == "agents" && "\${2:-}" == "claim" && "\${3:-}" == "list" ]]; then
+if [[ "\${1:-}" == "agent" && "\${2:-}" == "claim" && "\${3:-}" == "list" ]]; then
   [[ "\${FNO_TEST_CLAIM_LIST_FAIL:-}" == "1" ]] && exit 19
   [[ "\${FNO_TEST_CLAIM_LIST_MALFORMED:-}" == "1" ]] && printf '%s\n' '{malformed' && exit 0
   [[ "\${FNO_TEST_CLAIM_ROW_MALFORMED:-}" == "1" ]] \

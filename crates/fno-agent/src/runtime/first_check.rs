@@ -450,7 +450,7 @@ pub(crate) fn run_pass(
             if progress {
                 check.finished = true;
             } else {
-                let text = format!("worker {}: no progress {}m after spawn. Evidence: {evidence}. First-check notice {} of 2. Inspect fno agent peek {}.", check.name, (now - check.born_at) / 60_000, check.notices + 1, check.name);
+                let text = format!("worker {}: no progress {}m after spawn. Evidence: {evidence}. First-check notice {} of 2. Inspect fno agent session peek {}.", check.name, (now - check.born_at) / 60_000, check.notices + 1, check.name);
                 send_notice(&mut *runner, "fno-first-check", &check.parent, &text)?;
                 notice_event(home, row, check.notices + 1);
                 if let Some((to, line)) = row.and_then(consult_worker_line) {
@@ -611,7 +611,6 @@ pub(crate) fn send_mail(
 ) -> Result<(), SendFailure> {
     let argv: Vec<String> = [
         "fno",
-        "agents",
         "mail",
         "send",
         "--from-name",
@@ -655,12 +654,15 @@ pub(crate) fn send_notice(
     }
 }
 
-pub(crate) type Pass = fn(&AgentsHome, i64, crate::burn_watch::Runner<'_>) -> Result<(), String>;
+pub(crate) type PassResult = Result<(), String>;
+pub(crate) type Pass = fn(&AgentsHome, i64, crate::burn_watch::Runner<'_>) -> PassResult;
 
-/// A 60s daemon arm with one pass in flight. The first check and the
-/// first-turn watch (`spawn_watch`) both tick on it.
+/// A daemon arm with one pass in flight, every 60s unless [`Arm::every`] says
+/// otherwise. The first check and the first-turn watch (`spawn_watch`) both
+/// tick on it.
 pub(crate) struct Arm {
     last: Instant,
+    interval: Duration,
     in_flight: Arc<AtomicBool>,
     label: &'static str,
     pass: Pass,
@@ -675,20 +677,24 @@ impl Arm {
         let now = Instant::now();
         Self {
             last: now.checked_sub(Duration::from_secs(60)).unwrap_or(now),
+            interval: Duration::from_secs(60),
             in_flight: Arc::new(AtomicBool::new(false)),
             label,
             pass,
         }
     }
 
+    pub(crate) fn every(self, interval: Duration) -> Self {
+        Self { interval, ..self }
+    }
+
     pub(crate) fn tick(&mut self, home: AgentsHome) {
-        if self.last.elapsed() < Duration::from_secs(60)
-            || self.in_flight.swap(true, Ordering::SeqCst)
-        {
+        if self.last.elapsed() < self.interval || self.in_flight.swap(true, Ordering::SeqCst) {
             return;
         }
         self.last = Instant::now();
         let (flag, label, pass) = (self.in_flight.clone(), self.label, self.pass);
+        let interval = self.interval;
         tokio::task::spawn_blocking(move || {
             let _gate = crate::runtime::arm_pass::Gate::new(
                 flag,
@@ -696,9 +702,10 @@ impl Arm {
                     "spawn-watch" => "spawn_watch",
                     "prompt-wait" => "prompt_wait",
                     "headless-exit" => "headless_exit",
+                    "codex-trust" => "codex_trust",
                     _ => "first_check",
                 },
-                std::time::Duration::from_secs(60),
+                interval,
             );
             if let Err(e) = pass(&home, claims::now_ms(), &mut crate::burn_watch::run_command) {
                 eprintln!("{label}: {e}");

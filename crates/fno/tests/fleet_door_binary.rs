@@ -1,4 +1,4 @@
-//! The fleet spellings (`fno do loops`, `fno agents autonomy`; the root
+//! The fleet spellings (`fno do loops`, `fno agent admit autonomy`; the root
 //! `fno loops` is retired and exits 2) exec `fno-agent`, never the worker binary. The worker
 //! answers any of these argvs with its "pass a lane" usage and exit 2, and a
 //! caller that fails closed on that exit reads it as a real state: the eval
@@ -34,7 +34,7 @@ fn fleet_doors_exec_fno_agent_with_their_action_words() {
     let cases: [(&[&str], &str); 2] = [
         (&["do", "loops", "status"], "loops status"),
         (
-            &["agents", "autonomy", "status"],
+            &["agent", "admit", "autonomy", "status"],
             "spawn-overlay autonomy status",
         ),
     ];

@@ -256,7 +256,8 @@
     {
      "name": "context",
      "default": {
-      "artifacts": {}
+      "artifacts": {},
+      "repeat_rules": false
      }
     },
     {
@@ -1639,6 +1640,10 @@
     {
      "name": "artifacts",
      "default": {}
+    },
+    {
+     "name": "repeat_rules",
+     "default": false
     }
    ]
   },
@@ -4031,6 +4036,10 @@
     {
      "name": "file_nodes",
      "default": true
+    },
+    {
+     "name": "parent",
+     "default": null
     }
    ]
   },
@@ -4040,7 +4049,8 @@
     {
      "name": "refusal_fold",
      "default": {
-      "file_nodes": true
+      "file_nodes": true,
+      "parent": null
      }
     }
    ]
@@ -4402,6 +4412,7 @@
   "mux.wheel_passthrough_rate",
   "mux.remote_hosts",
   "context.artifacts",
+  "context.repeat_rules",
   "loops",
   "parallel.max_lanes",
   "auto_merge.enabled",

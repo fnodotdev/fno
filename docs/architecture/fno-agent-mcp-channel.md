@@ -2,7 +2,7 @@
 
 > **Partly retired.** The Python ask legs this page's send ladder names (`ask_followup`, `ask_followup_via_mcp`, `MCPChannelSendError` in `harnesses/claude.py`) were ported to the Rust runtime and deleted (the ask-adapter port, 2026-09-02). `mcp_channel_reachable` survives for the spawn surface. The page stays as the design record of the demotion ladder it once drove.
 
-The MCP channel backend gives `fno agent mail ask` a second send path that rides on Anthropic's sanctioned `claude/channel` capability instead of the reverse-engineered `messagingSocketPath` Unix-domain socket. Both backends are supported indefinitely; the dispatcher prefers MCP when available and falls back to the socket on probe failure. The user-visible reply is identical regardless of which backend delivered the message — only the wire transport differs.
+The MCP channel backend gives `fno mail ask` a second send path that rides on Anthropic's sanctioned `claude/channel` capability instead of the reverse-engineered `messagingSocketPath` Unix-domain socket. Both backends are supported indefinitely; the dispatcher prefers MCP when available and falls back to the socket on probe failure. The user-visible reply is identical regardless of which backend delivered the message — only the wire transport differs.
 
 Parent: [fno-agent-registry-and-dispatch.md](fno-agent-registry-and-dispatch.md). The socket path it complements: [fno-agent-followup.md](fno-agent-followup.md).
 
@@ -10,7 +10,7 @@ Parent: [fno-agent-registry-and-dispatch.md](fno-agent-registry-and-dispatch.md)
 
 ```
 +--------------------+        +-----------------+        +--------------+
-|   fno agent mail ask   |        | footnote side- |        |  channel_    |
+|   fno mail ask   |        | footnote side- |        |  channel_    |
 |     (CLI caller)   |--Unix->|  car daemon     |--Unix->|  server      |
 |                    |  sock  |  (per-user)     |  push  |  (per-       |
 |                    |        |                 | -down  |   session,   |
@@ -30,7 +30,7 @@ Both the per-user sidecar daemon and the per-session channel-server child ship i
 - **Sidecar (`mcp/sidecar.rs`)** is fno-owned. Lazy-start / lazy-exit. The bind path resolves to `$XDG_RUNTIME_DIR/fno/sidecar.sock` if set, else the state dir's `sidecar.sock` (`$FNO_SIDECAR_SOCKET` overrides both). Single-leader via socket-bind exclusivity. Idle-exits after 30 minutes with zero registered channels.
 - **Channel server (`mcp/server.rs`)** is CC-owned. CC spawns the child as a stdio subprocess from an MCP config entry. The entry names the fno image's worker lane (`fno agent internal runtime worker --mcp-exec serve --session-id <id> --channel-name <name>`). fno has no `start`/`stop` for it. The plugin tree itself carries no `.mcp.json` today: an operator wiring the channel adds that config entry by hand.
 
-The sidecar exists because CC spawns one channel server per session and they don't share pipes. Without a per-user rendezvous, external `fno agent mail ask` pokes from sibling processes cannot reach the right channel server. The sidecar holds an in-memory `session_id -> writer` map and routes pokes to the registered child.
+The sidecar exists because CC spawns one channel server per session and they don't share pipes. Without a per-user rendezvous, external `fno mail ask` pokes from sibling processes cannot reach the right channel server. The sidecar holds an in-memory `session_id -> writer` map and routes pokes to the registered child.
 
 ## Routing decision tree
 
@@ -103,4 +103,4 @@ The pin lives in the characterization tests in `crates/fno-agent/src/runtime/mcp
 - Sidecar logs land under `$XDG_STATE_HOME/fno/sidecar.log` (default `~/.local/state/fno/sidecar.log`). The lazy-start appends there.
 - The sidecar state file (`sidecar-state.json`) is flushed on SIGTERM but not on SIGKILL. Channel servers re-register on next session boot; the registry's `mcp_channel_id` is the persistent source of truth.
 - macOS AF_UNIX path limit is 104 chars. Long `$HOME` values are rare in practice, but the operator-visible error (`AF_UNIX path too long`) is transparent.
-- The send command answers natively. `fno agent mcp send --session-id <id>` (envelope on stdin, exit 0/1/2) execs the worker's `--mcp-exec send` lane. The reachability probe rides `--mcp-exec status`. Run the sidecar by hand with `fno agent internal runtime worker --mcp-exec sidecar`.
+- The send command answers natively. `fno mail admin mcp send --session-id <id>` (envelope on stdin, exit 0/1/2) execs the worker's `--mcp-exec send` lane. The reachability probe rides `--mcp-exec status`. Run the sidecar by hand with `fno agent internal runtime worker --mcp-exec sidecar`.

@@ -55,7 +55,12 @@ fn gc_sweep_keeps_the_open_pr_driver_without_a_termination_and_alerts_a_terminat
             "a headless one-shot row is never held, even with an open PR"
         );
     }
+    let _env = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let sandbox = tmp_home("gc-open-pr-guard");
+    let spaces = sandbox.root().join("spaces");
+    let _spaces = crate::claims::EnvVarGuard::set("FNO_SPACES_DIR", spaces.to_str().unwrap());
     let home = AgentsHome::at(sandbox.root().join("agents"));
     home.ensure_root().unwrap();
     let emitter = EventEmitter::new(home.events_jsonl(), "daemon");
@@ -132,8 +137,10 @@ fn gc_sweep_keeps_the_open_pr_driver_without_a_termination_and_alerts_a_terminat
 
     // The alert row recorded its dispatch termination in its repo's journal;
     // the keep row's repo holds none.
+    let journal = crate::paths::project_journal(&alert_repo);
+    std::fs::create_dir_all(journal.parent().unwrap()).unwrap();
     std::fs::write(
-        alert_repo.join(".fno/events.jsonl"),
+        &journal,
         format!(
             r#"{{"ts":"2026-07-24T00:00:00Z","type":"termination","source":"loop","data":{{"session_id":"target-run-x-2b1d","reason":"DonePRGreen","message":"done"}}}}"#
         ),
@@ -190,7 +197,7 @@ fn gc_sweep_keeps_the_open_pr_driver_without_a_termination_and_alerts_a_terminat
         .find(|t| t.lane == "reap-keep" && t.node == "x-2b1c")
         .expect("reap-keep task filed");
     assert!(keep_task.text.contains("PR 4242"), "{}", keep_task.text);
-    assert_eq!(keep_task.run, "fno agent resume keep-harness-uuid");
+    assert_eq!(keep_task.run, "fno agent session resume keep-harness-uuid");
     let reaps = read_events(&home);
     assert!(
         reaps.iter().any(|e| e["type"] == "worker_reap_refused"

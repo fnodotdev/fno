@@ -117,7 +117,7 @@ fn ac1_an_exit_code_refusal_stamps_command_and_bucket_and_a_plain_failure_lands_
     let mail_refusal = "Exit code 1\nmessage blocked by the style rules.\nrule 2 (one meaning per word): filler \"Thanks.\"\n1 of 1 messages blocked";
     let fx = fixture(&[
         assistant("a1", NOW + 1, "Sending."),
-        tool_row("toolA", "fno agent mail send x \"a; b\""),
+        tool_row("toolA", "fno mail send x \"a; b\""),
         result_row("toolA", mail_refusal),
     ]);
     pass(&fx, MAX_ROWS_PER_TICK, NOW);
@@ -126,7 +126,7 @@ fn ac1_an_exit_code_refusal_stamps_command_and_bucket_and_a_plain_failure_lands_
     assert_eq!(got[0]["corrected_by"], "machine");
     assert_eq!(got[0]["kind"], "refused");
     assert_eq!(got[0]["refusal_class"], "command_failed");
-    assert_eq!(got[0]["command"], "fno agent mail send");
+    assert_eq!(got[0]["command"], "fno mail send");
     assert_eq!(got[0]["refusal_bucket"], "style_lint");
     assert_eq!(
         got[0]["signature"],

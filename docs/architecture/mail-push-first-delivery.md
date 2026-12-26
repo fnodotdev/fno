@@ -7,21 +7,21 @@ This makes delivery push instead of pull, and closes the matching sender-side ho
 ## Two changes, one node
 
 **Receive (push).** The `UserPromptSubmit` hook, `hooks/inject-mail-notify.sh`, gates cheaply (session identity, bus-log stat, binary on PATH, the one load-aware hook budget) and then relays the envelope the native command `fno agent internal mail notify-self --bus-dir <bus> --session <sid>` prints, through fd 3 and byte-for-byte, as `additionalContext`.
-The payload includes each message id and `fno agent mail reply --to <id>` guidance, so the recipient sees the mail without discovering or running a drain command.
+The payload includes each message id and `fno mail reply --to <id>` guidance, so the recipient sees the mail without discovering or running a drain command.
 `UserPromptSubmit` already fires every turn, so delivery uses an active boundary that already exists and adds no daemon or poll loop.
 
-**Send (honesty).** The turn-boundary render carries the sent-unclaimed nag again. The first native port dropped it: the cancelled Python run never reached that scan once. The line is back as one scan behind the landed-read budget. An empty outbox returns before any transcript read, so a session that only reads pays nothing for it. `fno agent mail sent [--unclaimed]` prints the same predicate. There is no `mail status` command.
+**Send (honesty).** The turn-boundary render carries the sent-unclaimed nag again. The first native port dropped it: the cancelled Python run never reached that scan once. The line is back as one scan behind the landed-read budget. An empty outbox returns before any transcript read, so a session that only reads pays nothing for it. `fno mail admin sent [--unclaimed]` prints the same predicate. There is no `mail status` command.
 Before the push boundary existed, `queued (durable)` was the last thing a sender ever heard, so silence read as delivered; the turn-boundary delivery is what closed that, not the nag line.
 
 ## `fno agent internal mail notify-self` (native hook-output command)
 
 <!-- docs-drift-ok -->
-The first implementation shelled from the hook to the Python `fno agent mail notify-self`.
+The first implementation shelled from the hook to the Python `fno mail notify-self`.
 
 The interpreter start alone outran the hook budget on a loaded machine: 46 of 46 recorded runs were cancelled at the budget and nothing ever delivered.
 The command is native Rust now (`crates/fno-agent/src/runtime/mail_notify_self.rs`), dispatched from `client.rs` before the tokio runtime builds, so a fire answers in microseconds; the shell layer is a cheap gate around it.
 <!-- docs-drift-ok -->
-The Python leg is deleted with the boundary it served: `fno agent mail notify-self` is no longer a command, so the Rust command is the only renderer for this payload and the two can no longer drift.
+The Python leg is deleted with the boundary it served: `fno mail notify-self` is no longer a command, so the Rust command is the only renderer for this payload and the two can no longer drift.
 
 The command reuses `drain-self`'s identity path (`canonical_handle` -> unread scan) and the same forward-only consume cursor.
 It renders the complete `UserPromptSubmit` JSON envelope in Rust, writes and flushes that envelope, and only then advances the cursor through the last rendered message.
@@ -33,7 +33,7 @@ Hosted recovery does not change this cursor. A lost inject returns at the recipi
 There is no notify cursor: `SessionStart` and `UserPromptSubmit` race on the one canonical cursor, and whichever successfully drains first makes the other silent.
 
 - **Inbound:** unread envelopes addressed to the canonical session handle -> complete bodies, ids, and reply guidance inside a hook-owned `<system-reminder>` frame, followed by acknowledgement after flush.
-- **Sent-unclaimed:** part of the boundary path again. The render appends one line naming the hosted and durable sends not yet proven `landed`, aged past `config.inbox.unclaimed_ttl` (default 1800s). The scan never advances a recipient cursor. Its only write is the sender-side `landed` bus receipt a proven transcript landing records, so later scans skip the read. The same predicate stays listable with `fno agent mail sent --unclaimed`.
+- **Sent-unclaimed:** part of the boundary path again. The render appends one line naming the hosted and durable sends not yet proven `landed`, aged past `config.inbox.unclaimed_ttl` (default 1800s). The scan never advances a recipient cursor. Its only write is the sender-side `landed` bus receipt a proven transcript landing records, so later scans skip the read. The same predicate stays listable with `fno mail admin sent --unclaimed`.
 
 ## Tool-boundary delivery
 
@@ -57,7 +57,7 @@ The achievable guarantee is therefore at-least-once display around process failu
 
 Live injection is a bracketed paste into the recipient's input buffer. For a worker that is correct: a BUSY recipient records the paste as a submit-time queue-operation row. It reads the row at its next turn boundary (pinned at `crates/fno-agent/src/runtime/mail_inject.rs`). For a session with a human at the keyboard it is a defect. The paste lands mid-sentence in the box the operator is typing into. Two live specimens on 2026-08-14, both inside the operator's own reports of the bug.
 
-The fix is a recipient-level delivery policy, not a heuristic: `delivery_policy: bus-only` on the agents registry row. It is a lane capability with no end. A do-not-disturb hold is a different thing: one record per session in the fno-mail hold store, always with an end. `fno agent mail hold --on|--for|--minutes` sets it, capped at `mail.hold.max_minutes` (default 480).
+The fix is a recipient-level delivery policy, not a heuristic: `delivery_policy: bus-only` on the agents registry row. It is a lane capability with no end. A do-not-disturb hold is a different thing: one record per session in the fno-mail hold store, always with an end. `fno mail admin hold --on|--for|--minutes` sets it, capped at `mail.hold.max_minutes` (default 480).
 
 - **Who sets it:** the session itself, once: `fno agent registry register --delivery-policy bus-only` (in the human-attended session). `--delivery-policy off` clears it. A later flagless re-register preserves the stamp. The re-firing SessionStart hook cannot silently revert the recipient to injectable.
 - **What senders see:** The name, job, and registered-agent lanes show `queued (durable)` with the bus-only reason. No recovery warning or send-time escalation follows. The queue drains through the turn-boundary push (`fno agent internal mail notify-self`).

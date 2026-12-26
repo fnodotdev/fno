@@ -149,9 +149,9 @@ ctx="$(printf '%s' "$out" | jq -r '.hookSpecificOutput.additionalContext // empt
 event_name="$(printf '%s' "$out" | jq -r '.hookSpecificOutput.hookEventName // empty' 2>/dev/null)"
 closes="$(printf '%s' "$ctx" | grep -o '</system-reminder>' | wc -l | tr -d ' ')"
 if [[ "$j_rc" -eq 0 && "$event_name" == "UserPromptSubmit" && "$out" != *$'\n'* ]] \
-    && [[ "$ctx" == "<system-reminder>"$'\n'"[fno agent mail] 2 message(s) for $HANDLE:"* ]] \
+    && [[ "$ctx" == "<system-reminder>"$'\n'"[fno mail] 2 message(s) for $HANDLE:"* ]] \
     && [[ "$ctx" == *"--- from lead"* && "$ctx" == *"id:msg-j1"* && "$ctx" == *"id:msg-j2"* ]] \
-    && [[ "$ctx" == *'fno agent mail reply --to <id> --body'* ]] \
+    && [[ "$ctx" == *'fno mail reply --to <id> --body'* ]] \
     && [[ "$ctx" == *"[/system-reminder]"* && "$closes" -eq 1 ]] \
     && [[ "$ctx" != *"drain-self"* ]]; then
     ok "journey delivery: envelope, defang, and reply guidance render for $HANDLE"
@@ -197,7 +197,7 @@ mkdir -p "$JF/db/mail/bus"
 printf '%s\n' "$msg1" > "$JF/db/mail/bus/messages.jsonl"
 out="$(journey_run "$JF" "$STDIN_OK")" && jf_rc=0 || jf_rc=$?
 jf_cursor="$(jq -r '.last_seen_id' "$JF/db/mail/bus/cursors/$SID.json" 2>/dev/null)"
-if [[ "$jf_rc" -eq 0 && "$out" == *"[fno agent mail] 1 message(s) for $HANDLE"* ]] \
+if [[ "$jf_rc" -eq 0 && "$out" == *"[fno mail] 1 message(s) for $HANDLE"* ]] \
     && [[ "$jf_cursor" == "msg-j1" ]]; then
     ok "journey folded layout: the real door delivers into <root>/db/mail/bus"
 else

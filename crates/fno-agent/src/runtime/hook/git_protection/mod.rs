@@ -280,7 +280,7 @@ impl RealProbes {
     }
 
     fn exe(&self, args: &[&str], timeout: Duration) -> Exec {
-        let exe = std::env::current_exe().map_err(|e| format!("no binary path ({e})"))?;
+        let exe = crate::agent_binary::resolve();
         self.read_program(exe.as_os_str(), args, timeout)
     }
 
@@ -326,7 +326,7 @@ impl Probes for RealProbes {
                 };
                 eprintln!(
                     "[fno closure trailer] could not read branch node ids ({cause}); \
-                     run fno doctor update --rust"
+                     run fno update --rust"
                 );
                 Vec::new()
             }

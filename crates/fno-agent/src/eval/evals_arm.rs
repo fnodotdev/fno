@@ -499,9 +499,9 @@ fn parse_summary(raw: Option<&str>) -> Summary {
 type Spawner<'a> = &'a dyn Fn(&[String]) -> Result<u32, String>;
 
 pub(crate) fn self_exe() -> String {
-    std::env::current_exe()
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|_| "fno-agent".into())
+    crate::agent_binary::resolve()
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// kill(pid, 0): existence probe, no signal delivered. rc==0 reads as alive;
@@ -913,9 +913,17 @@ pub(crate) fn origin_key_rows(
     graph: &Path,
     prefix: &str,
 ) -> Result<Vec<std::collections::BTreeMap<String, Value>>, String> {
+    let ids = crate::backlog::ids_by_origin(graph, prefix).map_err(|e| e.to_string())?;
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
     crate::graph_store::read_rows_where(
         graph,
         &crate::backlog::RowQuery {
+            filter: crate::backlog::api::NodeFilter {
+                id_in: Some(ids),
+                ..Default::default()
+            },
             fields: Some(
                 ["id", "status", "origin_evidence", "completed_at"]
                     .into_iter()

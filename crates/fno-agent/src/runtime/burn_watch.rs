@@ -2,14 +2,14 @@
 //!
 //! A worker can burn hours and dollars while its node's `touched_at` and its
 //! branch sit flat; nothing else in the fleet reads cost against progress.
-//! This arm samples every live session carrying an open execute phase: metered
-//! spend, branch head, commit count and newest commit time (`git` in the
-//! worker's own checkout: the node's target manifest and the session's live
-//! node claim name its worktree, and a checkout the arm cannot resolve
-//! leaves the pass unmeasured, never main's), and the node's `touched_at`
-//! beside its newest thread row
-//! (graph; a note resets the untouched clock without standing the ladder
-//! down as progress). Progress on any axis
+//! This arm samples every live session carrying an open execute phase, across
+//! every node it is open on: metered spend, branch head, commit count and
+//! newest commit time (`git` in each node's own checkout: the node's target
+//! manifest and the session's live node claim name its worktree, and a node
+//! whose checkout the arm cannot find leaves the session's set, never read
+//! from main's), and each node's `touched_at` beside its newest thread row
+//! (graph; any note resets the untouched clock, and only a note the session
+//! wrote itself quiets the spend arm, for one interval). Progress on any axis
 //! resets the ladder; a flat sample where spend grew, or where BOTH the node
 //! and the branch aged past the idle ceiling, wakes the worker (a fresh
 //! commit is progress even when the node row is ancient - the row only moves
@@ -27,12 +27,14 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::mail_envelope::{render_turn_at, RenderRefused};
+use crate::mail_header::{classify, Framing};
 use crate::paths::AgentsHome;
 use crate::spawn_gate::LiveRead;
 
@@ -54,7 +56,7 @@ const RUN_TIMEOUT: Duration = Duration::from_secs(30);
 /// The resume argv's own bound. The parked revive waits inside the command
 /// (roster polls plus content confirms) before the respawn returns, so the
 /// 30 s budget would cut it short by construction; 180 s is the bound
-/// `fno agent watchdog` gives the same command.
+/// `fno agent fleet watchdog` gives the same command.
 const RESUME_RUN_TIMEOUT: Duration = Duration::from_secs(180);
 
 /// A mail send's bound. A send can try two live rungs (the socket inject,
@@ -66,12 +68,10 @@ const MAIL_SEND_RUN_TIMEOUT: Duration =
 
 /// The bound for one daemon subprocess, by command.
 pub(crate) fn run_timeout(argv: &[String]) -> Duration {
-    match (
-        argv.get(2).map(String::as_str),
-        argv.get(3).map(String::as_str),
-    ) {
-        (Some("resume"), _) | (Some("session"), Some("resume")) => RESUME_RUN_TIMEOUT,
-        (Some("mail"), Some("send")) => MAIL_SEND_RUN_TIMEOUT,
+    let words: Vec<&str> = argv.iter().skip(1).map(String::as_str).collect();
+    match words.as_slice() {
+        ["agent", "session", "resume", ..] => RESUME_RUN_TIMEOUT,
+        ["mail", "send", ..] => MAIL_SEND_RUN_TIMEOUT,
         _ => RUN_TIMEOUT,
     }
 }
@@ -103,6 +103,10 @@ pub struct Sample {
     /// row carried a parsable stamp. A thread row does not move
     /// `touched_at`, so the age arm reads it beside the row stamp.
     pub last_thread_at: Option<i64>,
+    /// Newest note the sampled session wrote itself, as epoch seconds. Only
+    /// this note stands the spend arm down: a lead's or a peer's note does
+    /// not speak for the worker's spend.
+    pub own_note_at: Option<i64>,
     /// Newest commit time on the sampled HEAD as epoch seconds, read from
     /// the same probe as `head`.
     pub last_commit_at: Option<i64>,
@@ -121,6 +125,8 @@ pub struct BurnState {
     pub touched_at: Option<i64>,
     #[serde(default)]
     pub last_thread_at: Option<i64>,
+    #[serde(default)]
+    pub own_note_at: Option<i64>,
     #[serde(default)]
     pub last_commit_at: Option<i64>,
     #[serde(default)]
@@ -223,6 +229,7 @@ pub fn decide(
         commits: sample.commits,
         touched_at: sample.touched_at,
         last_thread_at: sample.last_thread_at,
+        own_note_at: sample.own_note_at,
         last_commit_at: sample.last_commit_at,
         ..BurnState::default()
     };
@@ -241,22 +248,7 @@ pub fn decide(
             (Some(_), None)
         );
     if probe_died {
-        next = BurnState {
-            cost_usd: prev.cost_usd,
-            head: prev.head.clone(),
-            commits: prev.commits,
-            touched_at: prev.touched_at,
-            last_thread_at: prev.last_thread_at,
-            last_commit_at: prev.last_commit_at,
-            attempts: prev.attempts,
-            escalated: prev.escalated,
-            last_wake_at: prev.last_wake_at,
-            task_key: prev.task_key.clone(),
-            task_cwd: prev.task_cwd.clone(),
-            escalation_noted: prev.escalation_noted,
-            first_edit_noted: prev.first_edit_noted,
-        };
-        return (Decision::Hold, next);
+        return (Decision::Hold, prev.clone());
     }
     // Progress is POSITIVE change: (Some, Some) that differ, or an axis
     // APPEARING (None -> Some) where real work became measurable.
@@ -279,13 +271,19 @@ pub fn decide(
         return (Decision::StandDown, next);
     }
     // Flat, probes read: the two burn arms. The untouched clock reads the
-    // node row stamp beside the newest thread row: a note (the notice's own
-    // taught remedy) resets the clock, while `touch_moved` and the spend arm
-    // stay keyed on the row stamp so talk never masks real progress.
-    let spend_grew = match (prev.cost_usd, sample.cost_usd) {
-        (Some(before), Some(now)) => now - before >= spend_min,
-        _ => false,
-    };
+    // node row stamp beside the newest thread row, so any note resets it. A
+    // note the worker wrote itself (the notice's own taught remedy) also
+    // quiets the spend arm, for one interval only: the next spend with no
+    // commit and no new note fires again.
+    let own_noted = moved(
+        &stringified(prev.own_note_at),
+        &stringified(sample.own_note_at),
+    );
+    let spend_grew = !own_noted
+        && match (prev.cost_usd, sample.cost_usd) {
+            (Some(before), Some(now)) => now - before >= spend_min,
+            _ => false,
+        };
     let node_aged = sample
         .touched_at
         .max(sample.last_thread_at)
@@ -342,9 +340,10 @@ struct ScopedSession {
 /// What the pass knows about one node.
 #[derive(Debug, Clone, Default)]
 struct NodeFacts {
-    status: String,
     touched_at: Option<i64>,
     last_thread_at: Option<i64>,
+    /// Each note's writing session and stamp, for the own-note read.
+    notes: Vec<(String, i64)>,
     pr_number: Option<u64>,
     first_execute_at: Option<i64>,
 }
@@ -363,11 +362,11 @@ fn session_model(row: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Open execute sessions on open nodes, joined to their node: the arm's
-/// scope. The store returns node rows; the workers sit under each node's
-/// `sessions` array, so the walk goes inside.
-fn scope_sessions(rows: &[Value]) -> BTreeMap<String, ScopedSession> {
-    let mut out = BTreeMap::new();
+/// Open execute sessions on open nodes, each with every node it is open on:
+/// the arm's scope. The store returns node rows; the workers sit under each
+/// node's `sessions` array, so the walk goes inside.
+fn scope_sessions(rows: &[Value]) -> BTreeMap<String, Vec<ScopedSession>> {
+    let mut out: BTreeMap<String, Vec<ScopedSession>> = BTreeMap::new();
     for row in rows {
         if row
             .get("status")
@@ -388,17 +387,18 @@ fn scope_sessions(rows: &[Value]) -> BTreeMap<String, ScopedSession> {
                 continue;
             }
             if let Some(sid) = session.get("session_id").and_then(Value::as_str) {
-                out.insert(
-                    sid.to_string(),
-                    ScopedSession {
-                        node: node.to_string(),
-                        observed_model: session_model(session),
-                        started_at: session
-                            .get("started_at")
-                            .and_then(Value::as_str)
-                            .and_then(parse_epoch),
-                    },
-                );
+                let held = out.entry(sid.to_string()).or_default();
+                if held.iter().any(|h| h.node == node) {
+                    continue;
+                }
+                held.push(ScopedSession {
+                    node: node.to_string(),
+                    observed_model: session_model(session),
+                    started_at: session
+                        .get("started_at")
+                        .and_then(Value::as_str)
+                        .and_then(parse_epoch),
+                });
             }
         }
     }
@@ -411,29 +411,34 @@ fn parse_epoch(raw: &str) -> Option<i64> {
         .map(|t| t.timestamp())
 }
 
-/// Open nodes by id; unparsable stamps read None and can never feed the age
-/// arm.
+/// Nodes by id; unparsable stamps read None and can never feed the age arm.
 fn node_facts(rows: &[Value]) -> HashMap<String, NodeFacts> {
     let mut out: HashMap<String, NodeFacts> = HashMap::new();
     for row in rows {
-        let (Some(id), Some(status)) = (
-            row.get("id").and_then(Value::as_str),
-            row.get("status").and_then(Value::as_str),
-        ) else {
+        let Some(id) = row.get("id").and_then(Value::as_str) else {
             continue;
         };
         let touched_at = row
             .get("touched_at")
             .and_then(Value::as_str)
             .and_then(parse_epoch);
-        let last_thread_at = row
+        let stamped: Vec<(Option<&str>, i64)> = row
             .get("progress_notes")
             .and_then(Value::as_array)
-            .and_then(|rows| {
+            .map(|rows| {
                 rows.iter()
-                    .filter_map(|r| r.get("ts").and_then(Value::as_str).and_then(parse_epoch))
-                    .max()
-            });
+                    .filter_map(|r| {
+                        let ts = r.get("ts").and_then(Value::as_str).and_then(parse_epoch)?;
+                        Some((r.get("source_session_id").and_then(Value::as_str), ts))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let last_thread_at = stamped.iter().map(|(_, ts)| *ts).max();
+        let notes = stamped
+            .into_iter()
+            .filter_map(|(sid, ts)| Some((sid?.to_string(), ts)))
+            .collect();
         let first_execute_at = row
             .get("sessions")
             .and_then(Value::as_array)
@@ -452,9 +457,9 @@ fn node_facts(rows: &[Value]) -> HashMap<String, NodeFacts> {
         out.insert(
             id.to_string(),
             NodeFacts {
-                status: status.to_string(),
                 touched_at,
                 last_thread_at,
+                notes,
                 pr_number: row.get("pr_number").and_then(Value::as_u64),
                 first_execute_at,
             },
@@ -826,22 +831,25 @@ fn no_edits_yet(cwd: &str, base: &str, runner: Runner) -> Option<bool> {
 
 /// The first-edit deadline: a worker whose own execute row opened at least
 /// `minutes` ago and whose checkout still holds no work. The node's earliest
-/// execute start would fire at once for a fresh worker on a resumed node.
+/// execute start would fire at once for a fresh worker on a resumed node. A
+/// node with a PR has its first edit, and the checkout read here need not be
+/// the one the PR came from.
 /// Returns the note naming the gate the arm can read without a transcript.
 fn first_edit_overdue(
-    node: &str,
+    scoped: &ScopedSession,
+    pr_number: Option<u64>,
     sid: &str,
     harness: &str,
     cwd: &str,
-    started_at: Option<i64>,
     minutes: i64,
     runner: Runner,
     now_epoch: i64,
 ) -> Option<String> {
-    if minutes <= 0 {
+    if minutes <= 0 || pr_number.is_some() {
         return None;
     }
-    let age_min = (now_epoch - started_at?) / 60;
+    let node = &scoped.node;
+    let age_min = (now_epoch - scoped.started_at?) / 60;
     if age_min < minutes {
         return None;
     }
@@ -870,7 +878,7 @@ fn first_edit_overdue(
     Some(format!(
         "{SENDER_LINE} Stuck: node {node}, session {sid} on {harness} has made no edit \
          {age_min}m after its execute phase opened (no commit past {base}, clean tree in \
-         {cwd}). Gate it is on: {gate}. Read it with `fno agent logs {sid}`. The deadline \
+         {cwd}). Gate it is on: {gate}. Read it with `fno agent session logs {sid}`. The deadline \
          is {minutes}m; this note is sent once per worker."
     ))
 }
@@ -890,7 +898,6 @@ fn note_owner(
     let delivered = owner.is_some_and(|lead_scope| {
         let argv = vec![
             "fno".to_string(),
-            "agents".to_string(),
             "mail".to_string(),
             "send".to_string(),
             "--from-name".to_string(),
@@ -957,7 +964,7 @@ fn wake_text(node: &str, reason: &str) -> String {
 fn escalation_text(node: &str, sid: &str, reason: &str, attempts: u32) -> String {
     format!(
         "burn-watch: burning worker on {node}, session {sid}: {reason} across \
-         {attempts} wakes. Resume it with `fno agent resume {sid}`, stop it, or \
+         {attempts} wakes. Resume it with `fno agent session resume {sid}`, stop it, or \
          requeue the node; the fleet task closes itself when progress lands."
     )
 }
@@ -1155,16 +1162,6 @@ pub(crate) fn wake_reached(sent: bool, lane: &str) -> bool {
     sent || lane == "durable"
 }
 
-pub(crate) fn wake_with_text(
-    sid: &str,
-    busy: bool,
-    text: &str,
-    sender: &str,
-    runner: Runner,
-) -> (bool, &'static str) {
-    wake_with_text_journaling(sid, busy, text, sender, runner, &mut journal_wake_mail)
-}
-
 /// The mail id the send door printed, when it wrote a row: an `fmail-` token
 /// with a valid id after it. A send that printed one left a durable copy.
 fn printed_mail_id(stdout: &str) -> Option<&str> {
@@ -1175,17 +1172,36 @@ fn printed_mail_id(stdout: &str) -> Option<&str> {
     fno_mail::address::is_mail_id(token).then_some(token)
 }
 
-/// The delivery record for a wake the resume leg typed after the send door
-/// refused before it wrote a row. The row carries a fresh `fmail-` id and a
-/// `hosted` delivery mark, so Messages shows the notice and the recipient's
-/// drain, which matches `to` against a mail name, never types it a second
-/// time.
-fn journal_wake_mail(sender: &str, sid: &str, text: &str) -> Option<String> {
-    let id = crate::announce::new_msg_id();
+/// Ids of wakes whose resume has not landed yet, by session, sender and text.
+/// The callers try a failed wake again on every pass, and each try reuses its
+/// row.
+static UNLANDED: LazyLock<Mutex<HashMap<[String; 3], String>>> = LazyLock::new(Default::default);
+
+/// The turn a resume types: the header line a delivered mail has, then `text`.
+fn wake_turn(id: &str, sender: &str, sid: &str, text: &str) -> Result<String, RenderRefused> {
+    let input = serde_json::json!({
+        "mode": "wrap",
+        "id": id,
+        "from": sender,
+        "to": sid,
+        "to_session": sid,
+        "origin": "scheduler",
+        "body": text,
+    });
+    render_turn_at(&input, &AgentsHome::shared_registry_json())
+        .map(|turn| turn.as_str().to_string())
+}
+
+/// The mail row for a wake the send door refused before it wrote one. It is
+/// recorded before the resume, because the claude resume refuses a header the
+/// store does not back. Once the turn landed, the `hosted` mark shows the
+/// delivery in Messages and keeps the recipient's drain from typing the
+/// notice a second time.
+fn record_wake_mail(id: &str, sender: &str, sid: &str, text: &str, landed: bool) {
     let mut env = fno_mail::envelope::Envelope::new(
-        &id,
+        id,
         &crate::announce::now_iso(),
-        &id,
+        id,
         sender,
         sid,
         "send",
@@ -1196,41 +1212,72 @@ fn journal_wake_mail(sender: &str, sid: &str, text: &str) -> Option<String> {
     env.word_count = Some(text.split_whitespace().count() as i64);
     let mut value = env.into_value();
     if let Some(obj) = value.as_object_mut() {
-        obj.insert("delivery".to_string(), serde_json::json!("hosted"));
         obj.insert("meta".to_string(), serde_json::json!({"to_session": sid}));
-    }
-    match crate::announce::append_line(
-        &crate::mail_paths::live_bus_log(),
-        &value,
-        &crate::chats::chats_dir(),
-    ) {
-        Ok(()) => Some(id),
-        Err(e) => {
-            eprintln!("wake: delivery row refused: {e}");
-            None
+        if landed {
+            obj.insert("delivery".to_string(), serde_json::json!("hosted"));
         }
+    }
+    let chats = crate::chats::chats_dir();
+    let stored = if landed {
+        crate::announce::append_line(&crate::mail_paths::live_bus_log(), &value, &chats)
+    } else {
+        crate::announce::fence_test_store(&chats)
+            .and_then(|()| crate::chats::record(&chats, &value).map(|_| ()))
+    };
+    if let Err(e) = stored {
+        eprintln!("wake: mail row refused: {e}");
     }
 }
 
-/// `wake_with_text` with the journal write injected. A send that refused
-/// without a durable copy still falls back to the resume that types the
-/// text. When that resume lands, `journal` records the delivery as one mail
-/// row with an id, so the notice shows in Messages. A refused journal write
-/// only warns: the wake already reached the session.
-fn wake_with_text_journaling(
+/// One fno line on its way to a session outside the send door: headed, with
+/// its row in the mail store.
+pub(crate) struct HeadedTurn {
+    id: String,
+    sender: String,
+    sid: String,
+    body: String,
+    turn: String,
+}
+
+impl HeadedTurn {
+    pub(crate) fn new(sid: &str, sender: &str, body: &str) -> Result<Self, RenderRefused> {
+        let id = crate::announce::new_msg_id();
+        let turn = wake_turn(&id, sender, sid, body)?;
+        record_wake_mail(&id, sender, sid, body, false);
+        Ok(Self {
+            id,
+            sender: sender.to_string(),
+            sid: sid.to_string(),
+            body: body.to_string(),
+            turn,
+        })
+    }
+
+    pub(crate) fn text(&self) -> &str {
+        &self.turn
+    }
+
+    pub(crate) fn landed(self) {
+        record_wake_mail(&self.id, &self.sender, &self.sid, &self.body, true);
+    }
+}
+
+/// Wake a session with `text`: mail first, then the resume. Both legs deliver
+/// the same turn, headed with the sender and the mail id, so no wake reads as
+/// words the user typed. A `text` that already starts with a header keeps it
+/// and gets no second one.
+pub(crate) fn wake_with_text(
     sid: &str,
     busy: bool,
     text: &str,
     sender: &str,
     runner: Runner,
-    journal: &mut dyn FnMut(&str, &str, &str) -> Option<String>,
 ) -> (bool, &'static str) {
     if crate::retired_lead::refuses_wake(sid) {
         return (false, "retired-lead");
     }
     let mail_argv = vec![
         "fno".to_string(),
-        "agents".to_string(),
         "mail".to_string(),
         "send".to_string(),
         "--from-name".to_string(),
@@ -1244,26 +1291,55 @@ fn wake_with_text_journaling(
     if crate::mail_inject::mail_send_accepted(code, &stdout) {
         return (true, "mail");
     }
+    let printed = printed_mail_id(&stdout);
     let durable = crate::mail_inject::mail_send_receipt(&stdout).contains("durable")
         || crate::mail_inject::mail_send_queued_for_drain(&stdout)
-        || printed_mail_id(&stdout).is_some();
+        || printed.is_some();
     if durable && busy {
         return (false, "durable");
     }
+    let headed = classify(text) == Framing::Header;
+    let key = [sid, sender, text].map(str::to_string);
+    let unlanded = || UNLANDED.lock().unwrap_or_else(|e| e.into_inner());
+    let id = match printed {
+        Some(id) => id.to_string(),
+        None => {
+            let kept = unlanded().get(&key).cloned();
+            kept.unwrap_or_else(crate::announce::new_msg_id)
+        }
+    };
+    let turn = if headed {
+        text.to_string()
+    } else {
+        match wake_turn(&id, sender, sid, text) {
+            Ok(turn) => turn,
+            // The bare text would land as the user's own words, so nothing is
+            // typed.
+            Err(why) => {
+                eprintln!("wake: no turn for {sid} from {sender}: {why}");
+                return (false, if durable { "durable" } else { "resume" });
+            }
+        }
+    };
+    let owns_row = !headed && !durable;
+    if owns_row {
+        record_wake_mail(&id, sender, sid, text, false);
+    }
     let mut resume_argv = vec![
         "fno".to_string(),
-        "agents".to_string(),
+        "agent".to_string(),
+        "session".to_string(),
         "resume".to_string(),
         sid.to_string(),
         "--message".to_string(),
-        text.to_string(),
+        turn,
         "--from-name".to_string(),
         sender.to_string(),
     ];
     if durable {
         resume_argv.insert(4, "--message-already-queued".to_string());
     }
-    let (code, _, _) = runner(&resume_argv, "");
+    let (code, resumed, _) = runner(&resume_argv, "");
     if durable && code != 0 {
         // The mail leg already queued the bytes durably, so a
         // not-delivered resume leaves the copy with the recipient's
@@ -1273,32 +1349,88 @@ fn wake_with_text_journaling(
         // pass re-mailed the same unchanged set.
         return (false, "durable");
     }
-    if code == 0 && !durable {
-        journal(sender, sid, text);
+    if owns_row && code == 0 {
+        unlanded().remove(&key);
+        // A working session takes the text by mail, under that mail's own row.
+        if printed_mail_id(&resumed).is_none() {
+            record_wake_mail(&id, sender, sid, text, true);
+        }
+    } else if owns_row {
+        unlanded().insert(key, id);
     }
     (code == 0, "resume")
 }
 
-fn sample_session(
+/// The nodes a session holds whose checkout exists on disk, each with that
+/// checkout. A node whose folder is gone leaves the set: an empty probe on
+/// it would hold the whole session for as long as its row stays open.
+fn held_checkouts<'a>(
+    held: &'a [ScopedSession],
+    cwds: &HashMap<String, Vec<ManifestCwd>>,
+    claims: &[ClaimCwd],
     sid: &str,
-    node: &str,
-    cwd: &str,
+    entry_cwd: &str,
+) -> Vec<(&'a ScopedSession, String)> {
+    held.iter()
+        .filter_map(|scoped| {
+            resolve_worker_cwd(cwds, claims, sid, &scoped.node, entry_cwd)
+                .filter(|cwd| Path::new(cwd).is_dir())
+                .map(|cwd| (scoped, cwd))
+        })
+        .collect()
+}
+
+/// The session's current work: the node it opened last. Notices, counters
+/// and owner notes name it, never a parked older node.
+fn current_work<'a>(
+    checkouts: &'a [(&'a ScopedSession, String)],
+) -> Option<(&'a ScopedSession, &'a str)> {
+    checkouts
+        .iter()
+        .max_by_key(|(s, _)| s.started_at)
+        .map(|(s, cwd)| (*s, cwd.as_str()))
+}
+
+/// One sample across every node the session holds, spend aside: progress on
+/// any of them is the session's progress. Each checkout is probed once, so
+/// two nodes in one folder count once. A probe that fails in a folder that
+/// exists blanks its axis, and `decide` holds.
+fn sample_held(
+    sid: &str,
+    checkouts: &[(&ScopedSession, String)],
     facts: &HashMap<String, NodeFacts>,
-    home: &AgentsHome,
     runner: Runner,
 ) -> Sample {
-    let (head, commits, last_commit_at) = git_progress(cwd, runner);
+    let folders: std::collections::BTreeSet<&str> =
+        checkouts.iter().map(|(_, cwd)| cwd.as_str()).collect();
+    // One folder keeps the bare sha, so a state file written before the fold
+    // reads no head move.
+    let keyed = folders.len() > 1;
+    let mut heads = Some(Vec::new());
+    let mut commits = Some(0u64);
+    let mut last_commit_at = None;
+    for cwd in folders {
+        let (head, count, at) = git_progress(cwd, runner);
+        heads = heads.zip(head).map(|(mut all, h)| {
+            all.push(if keyed { format!("{cwd}:{h}") } else { h });
+            all
+        });
+        commits = commits.zip(count).map(|(a, b)| a + b);
+        last_commit_at = last_commit_at.max(at);
+    }
+    let held_facts = || checkouts.iter().filter_map(|(s, _)| facts.get(&s.node));
     Sample {
-        cost_usd: session_cost_exact(
-            &home.otel_dir().join("otel.db"),
-            &crate::paths_cli::global_events_json(Path::new(cwd)),
-            sid,
-        ),
-        head,
+        cost_usd: None,
+        head: heads.map(|all| all.join(",")),
         commits,
         last_commit_at,
-        touched_at: facts.get(node).and_then(|f| f.touched_at),
-        last_thread_at: facts.get(node).and_then(|f| f.last_thread_at),
+        touched_at: held_facts().filter_map(|f| f.touched_at).max(),
+        last_thread_at: held_facts().filter_map(|f| f.last_thread_at).max(),
+        own_note_at: held_facts()
+            .flat_map(|f| f.notes.iter())
+            .filter(|(writer, _)| writer == sid)
+            .map(|(_, ts)| *ts)
+            .max(),
     }
 }
 
@@ -1496,6 +1628,55 @@ fn save_noted(home: &AgentsHome, sid: &str, sent: &Noted) {
     }
 }
 
+/// The node fields one pass reads.
+const PASS_FIELDS: [&str; 14] = [
+    "deferred_kind",
+    "id",
+    "type",
+    "parent",
+    "project",
+    "cwd",
+    "status",
+    "touched_at",
+    "sessions",
+    "pr_number",
+    "progress_notes",
+    "completed_at",
+    "superseded_by",
+    "deferred_at",
+];
+
+/// The pass fields read from the store, never the shared slot: every wake,
+/// note, task and removal decides on these. `ids` narrows the read to those
+/// nodes; None reads every node.
+fn store_rows(graph: &Path, ids: Option<Vec<String>>) -> Option<Vec<Value>> {
+    crate::graph_store::read_rows_where(
+        graph,
+        &crate::backlog::RowQuery {
+            filter: crate::backlog::api::NodeFilter {
+                id_in: ids,
+                ..Default::default()
+            },
+            fields: Some(PASS_FIELDS.map(str::to_string).to_vec()),
+            with_blockers: true,
+            ..Default::default()
+        },
+    )
+    .ok()
+}
+
+/// Every node a live session is open on: the store read decides which of
+/// them still holds it.
+fn acting_nodes(rows: &[Value], live: impl Fn(&str) -> bool) -> Vec<String> {
+    scope_sessions(rows)
+        .into_iter()
+        .filter(|(sid, _)| live(sid.as_str()))
+        .flat_map(|(_, held)| held.into_iter().map(|scoped| scoped.node))
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
 /// The pass body, behind `maybe_tick`'s cadence gate. `runner` and
 /// `busy_for` are injected so tests stage the world; `claims_root` injects
 /// the claims store the pass folds, `None` for the machine default.
@@ -1512,40 +1693,14 @@ fn run_pass(
     claims_root: Option<&Path>,
 ) {
     let graph = crate::gc_sweep::graph_path(home);
-    let store = crate::backlog::api::Store::new(&graph);
-    let Ok(rows) = crate::graph_store::read_rows_where(
-        &store.graph,
-        &crate::backlog::RowQuery {
-            fields: Some(
-                [
-                    "deferred_kind",
-                    "id",
-                    "type",
-                    "parent",
-                    "project",
-                    "cwd",
-                    "status",
-                    "touched_at",
-                    "sessions",
-                    "pr_number",
-                    "progress_notes",
-                    "completed_at",
-                    "superseded_by",
-                    "deferred_at",
-                ]
-                .into_iter()
-                .map(str::to_string)
-                .collect(),
-            ),
-            with_blockers: true,
-            ..Default::default()
-        },
-    )
-    .map_err(|error| crate::backlog::api::ApiError(error.to_string())) else {
+    // The shared rows pick the candidates and route owner notes. They can be
+    // BACKGROUND_MAX_AGE old, so each act decides on rows read from the store.
+    let Ok(shared) = crate::gc_sweep::graph_snapshot::advisory(|| {
+        crate::gc_sweep::graph_snapshot::working_rows(&graph)
+    }) else {
         return;
     };
-    let scope = scope_sessions(&rows);
-    let facts = node_facts(&rows);
+    let candidates = scope_sessions(&shared);
     let mut warnings = Vec::new();
     let cwds = manifest_cwds(&crate::paths::space_dir(config_cwd));
     let claims = node_claim_cwds(claims_root);
@@ -1567,7 +1722,7 @@ fn run_pass(
                     Some("registry unreadable; sweep held"),
                     Some(&format!(
                         "scope {} sessions; registry read: {e}",
-                        scope.len()
+                        candidates.len()
                     )),
                     BURN_WATCH_INTERVAL_S,
                 );
@@ -1584,29 +1739,37 @@ fn run_pass(
             live.entry(sid).or_insert(entry);
         }
     }
+    let acting = acting_nodes(&shared, |sid| live.contains_key(sid));
+    let rows = if acting.is_empty() {
+        Vec::new()
+    } else {
+        match store_rows(&graph, Some(acting)) {
+            Some(rows) => rows,
+            None => return,
+        }
+    };
+    let scope = scope_sessions(&rows);
+    let facts = node_facts(&rows);
     let mut acted = 0u64;
     let mut notes = 0u64;
     let mut skip: Option<String> = None;
     let mut sampled: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut owners: Option<HashMap<String, String>> = None;
-    for (sid, scoped) in &scope {
-        let node = scoped.node.as_str();
+    for (sid, held) in &scope {
         let Some(entry) = live.get(sid) else { continue };
-        let resolved = resolve_worker_cwd(&cwds, &claims, sid, node, &entry.cwd);
-        let Some(cwd) = resolved.as_deref() else {
+        let checkouts = held_checkouts(held, &cwds, &claims, sid, &entry.cwd);
+        let Some((scoped, cwd)) = current_work(&checkouts) else {
             continue;
         };
-        // A node that left the open set is the reaper's question, not ours.
-        if !facts
-            .get(node)
-            .map(|f| is_open_status(&f.status))
-            .unwrap_or(false)
-        {
-            continue;
-        }
+        let node = scoped.node.as_str();
         sampled.insert(sid.clone());
         let prev = load_state(home, sid);
-        let sample = sample_session(sid, node, cwd, &facts, home, runner);
+        let mut sample = sample_held(sid, &checkouts, &facts, runner);
+        sample.cost_usd = session_cost_exact(
+            &home.otel_dir().join("otel.db"),
+            &crate::paths_cli::global_events_json(Path::new(cwd)),
+            sid,
+        );
         let (decision, mut next) = decide(prev.as_ref(), &sample, now_epoch, idle_s, spend_min);
         match decision {
             Decision::FirstSight => {}
@@ -1651,7 +1814,7 @@ fn run_pass(
                     &key,
                     cwd,
                     &escalation_text(node, sid, &reason, next.attempts),
-                    Some(&format!("fno agent resume {sid}")),
+                    Some(&format!("fno agent session resume {sid}")),
                     Some(node),
                 ) {
                     eprintln!("burn-watch: task refused: {e}");
@@ -1698,7 +1861,13 @@ fn run_pass(
                 .or(entry.requested_model.as_deref())
                 .unwrap_or("unknown");
             let text = escalation_note_text(node, sid, harness, model, &counters, &tripped);
-            let owner = node_owner(config_cwd, &home.registry_json(), &rows, &mut owners, node);
+            let owner = node_owner(
+                config_cwd,
+                &home.registry_json(),
+                &shared,
+                &mut owners,
+                node,
+            );
             note_owner(
                 home,
                 runner,
@@ -1721,16 +1890,22 @@ fn run_pass(
         if !next.first_edit_noted {
             let harness = entry.harness.as_deref().unwrap_or("unknown");
             if let Some(text) = first_edit_overdue(
-                node,
+                scoped,
+                facts.get(node).and_then(|facts| facts.pr_number),
                 sid,
                 harness,
                 cwd,
-                scoped.started_at,
                 thresholds.first_edit_minutes,
                 runner,
                 now_epoch,
             ) {
-                let owner = node_owner(config_cwd, &home.registry_json(), &rows, &mut owners, node);
+                let owner = node_owner(
+                    config_cwd,
+                    &home.registry_json(),
+                    &shared,
+                    &mut owners,
+                    node,
+                );
                 note_owner(
                     home,
                     runner,
@@ -1739,7 +1914,7 @@ fn run_pass(
                     cwd,
                     node,
                     &format!("no first edit on {node}"),
-                    &format!("fno agent logs {sid}"),
+                    &format!("fno agent session logs {sid}"),
                 );
                 next.first_edit_noted = true;
                 notes += 1;
@@ -1757,6 +1932,7 @@ fn run_pass(
     }
     // A session that left the scope loses its ladder and its filed task,
     // exactly as the pr-nudge ladder drops state beside its rows.
+    let mut leaving: Vec<(String, std::path::PathBuf)> = Vec::new();
     if let Ok(entries) = std::fs::read_dir(home.burn_watch_dir()) {
         for entry in entries.flatten() {
             let Some(name) = entry.file_name().to_str().map(str::to_string) else {
@@ -1765,26 +1941,45 @@ fn run_pass(
             let Some(sid) = name.strip_suffix(".json") else {
                 continue;
             };
-            if sampled.contains(sid) {
-                continue;
+            if !sampled.contains(sid) {
+                leaving.push((sid.to_string(), entry.path()));
             }
-            if let Ok(Some(state)) =
-                std::fs::read(entry.path()).map(|b| serde_json::from_slice::<BurnState>(&b).ok())
-            {
-                if let (Some(key), Some(task_cwd)) = (state.task_key, state.task_cwd) {
-                    if let Err(e) = crate::fleet_task::close(
-                        &crate::provider_cap::questions_path(home),
-                        SENDER,
-                        &key,
-                        &task_cwd,
-                        "row left the open execute scope",
-                        SENDER,
-                    ) {
-                        eprintln!("burn-watch: task close refused: {e}");
-                    }
+        }
+    }
+    // The candidates came from shared rows, which can miss a session that
+    // joined since: the store decides who left. An unreadable store holds
+    // the sweep, as an unreadable registry does.
+    if !leaving.is_empty() {
+        let now = store_rows(&graph, None).map(|rows| scope_sessions(&rows));
+        leaving.retain(|(sid, _)| {
+            now.as_ref().is_some_and(|now| {
+                !now.get(sid).is_some_and(|held| {
+                    live.get(sid).is_some_and(|entry| {
+                        !held_checkouts(held, &cwds, &claims, sid, &entry.cwd).is_empty()
+                    })
+                })
+            })
+        });
+    }
+    for (_, path) in leaving {
+        if let Ok(Some(state)) =
+            std::fs::read(&path).map(|b| serde_json::from_slice::<BurnState>(&b).ok())
+        {
+            if let (Some(key), Some(task_cwd)) = (state.task_key, state.task_cwd) {
+                if let Err(e) = crate::fleet_task::close(
+                    &crate::provider_cap::questions_path(home),
+                    SENDER,
+                    &key,
+                    &task_cwd,
+                    "row left the open execute scope",
+                    SENDER,
+                ) {
+                    eprintln!("burn-watch: task close refused: {e}");
                 }
             }
-            let _ = std::fs::remove_file(entry.path());
+        }
+        if let Err(e) = std::fs::remove_file(&path) {
+            eprintln!("burn-watch: state remove refused: {e}");
         }
     }
     crate::tick_ledger::emit_tick(
@@ -1795,7 +1990,7 @@ fn run_pass(
         skip.as_deref(),
         Some(&format!(
             "scope {} sessions, escalation notes {}",
-            scope.len(),
+            candidates.len(),
             notes
         )),
         BURN_WATCH_INTERVAL_S,

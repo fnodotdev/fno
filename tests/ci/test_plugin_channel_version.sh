@@ -73,8 +73,17 @@ if entry is None:
     fail.append("fno entry missing")
 else:
     src = entry.get("source") or {}
-    if src.get("source") != "github" or src.get("repo") != "fnodotdev/fno":
-        fail.append("fno source is not the github repo")
+    src_kind = src.get("source")
+    if src_kind == "github":
+        if src.get("repo") != "fnodotdev/fno":
+            fail.append("fno source is not the github repo")
+    elif src_kind == "git-subdir":
+        if src.get("url") != "https://github.com/fnodotdev/fno.git":
+            fail.append("fno git-subdir source is not the github repo")
+        if src.get("path") != "plugin-dist/fno":
+            fail.append("fno git-subdir source does not pin the release payload path")
+    else:
+        fail.append(f"fno source kind is neither github nor git-subdir; got {src_kind!r}")
     if "version" in entry:
         fail.append("fno entry carries a version field; plugin.json is the one version")
     ref, sha = src.get("ref", ""), src.get("sha", "")

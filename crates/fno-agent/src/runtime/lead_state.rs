@@ -852,7 +852,7 @@ pub(crate) fn arm_manifest(
         return Err(format!(
             "a promoted lead manifest needs a full session uuid, got {}: the stop hook matches \
              the manifest id against the transcript basename, and a short id or row name matches \
-             no transcript, so the gate would arm dead. Re-arm with fno agent role once the \
+             no transcript, so the gate would arm dead. Re-arm with fno agent hq promote once the \
              session has self-identified.",
             crate::claude_ask::py_repr(session)
         ));

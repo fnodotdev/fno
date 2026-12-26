@@ -100,9 +100,7 @@ fn line_closes_quoted_scalar(raw: &str) -> bool {
 }
 
 pub(crate) fn git_worktree_paths(cwd: &Path) -> Result<Vec<PathBuf>, ManifestLookupError> {
-    let output = std::process::Command::new("git")
-        .arg("-C")
-        .arg(cwd)
+    let output = fno_proto::git::git_at(cwd)
         .args(["worktree", "list", "--porcelain"])
         .output_bounded(LOCAL_SECS)
         .map_err(|_| ManifestLookupError::WorktreeList)?;

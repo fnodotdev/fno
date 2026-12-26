@@ -41,7 +41,7 @@ const WORKTREE_REMOVE_SCRIPT: &str = "hooks/worktree-remove.sh";
 const PLUGIN_MARKER: &str = "hooks/helpers/init-target-state.sh";
 const GEMINI_HOOK_NAME: &str = "fno-session-start";
 const FOOTNOTE_STATE_WRITES_RULE: &str = "Footnote State Writes: Allow only fno commands whose complete effect stays within ~/.fno state, such as fno inbox decisions set, fno doctor event emit, and local backlog updates. Exclude backlog advance or dispatch, PR operations, Claude Code settings, credentials, OS or GitHub permissions, and sandbox controls. Permit fno agent spawn only to start a local Footnote worker; this does not approve commands later run by that worker or remote hosts.";
-const FOOTNOTE_ROLE_GRANTS_RULE: &str = "Footnote Role Grants: Allow fno agent hq promote, fno agent hq grant, and fno agent role only for Footnote role changes stored under ~/.fno. This does not grant OS, GitHub, or Claude Code permissions, edit credentials or settings, or disable sandbox controls.";
+const FOOTNOTE_ROLE_GRANTS_RULE: &str = "Footnote Role Grants: Allow fno agent hq promote, fno agent hq grant, and fno agent hq promote only for Footnote role changes stored under ~/.fno. This does not grant OS, GitHub, or Claude Code permissions, edit credentials or settings, or disable sandbox controls.";
 
 const FOOTNOTE_REVIEW_ATTESTATION_RULE: &str = "Footnote Review Attestation: Allow bash skills/review/scripts/emit-attestation.sh when this session has itself just run /fno:review or /code-review on the current HEAD and passes the verdict that review reached. The script only appends a head-pinned review_attestation row to ~/.fno state; it merges nothing and approves nothing on GitHub. This does not clear emitting a pass over unresolved findings, emitting with no review run, or any other PR, merge, credential, or settings change.";
 const AUTO_MODE_RULES: [(&str, &str); 3] = [
@@ -119,9 +119,8 @@ pub(crate) fn env_path(key: &str) -> Option<PathBuf> {
 }
 
 fn git_line(dir: &Path, args: &[&str]) -> Option<String> {
-    let out = std::process::Command::new("git")
+    let out = fno_proto::git::git_in(dir)
         .args(args)
-        .current_dir(dir)
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .output_bounded(LOCAL_SECS)

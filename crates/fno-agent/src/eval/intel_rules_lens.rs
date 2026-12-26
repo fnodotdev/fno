@@ -560,7 +560,8 @@ pub(crate) fn run_lens(
         since_ms: since,
         ..crate::event_store::EventQuery::of_types(&["decision_span"])
     };
-    let rows = match crate::event_store::query_events(&journal, &query) {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let rows = match crate::law_match::project_rows_in(&cwd, &query) {
         Ok(rows) => rows
             .into_iter()
             .map(|r| (r.ts_ms, r.line))
@@ -575,7 +576,6 @@ pub(crate) fn run_lens(
         crate::intel_insights::SampleRequest::N(n) => Some(*n),
         crate::intel_insights::SampleRequest::All => None,
     };
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let laws = live_laws();
     if score_now {
         let n = laws.as_ref().map_or(0, |laws| {

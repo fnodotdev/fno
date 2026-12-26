@@ -360,7 +360,7 @@ pub fn dispatch_agent_name(
     )
 }
 
-/// The `fno agent name` assembly: `--command`/`--source` select the dispatch
+/// The `fno agent registry name` assembly: `--command`/`--source` select the dispatch
 /// form; a positional prefix alone is the legacy form. `prefix`/`node_id` are
 /// the CLI positionals AFTER the one-positional-binds-the-node rule.
 pub fn bridge_name(
@@ -746,7 +746,7 @@ pub(crate) fn worker_mint(
 
 /// `fno-agent name-mint [prefix] <node> [--slug S] [--qualifier Q]
 /// [--discriminator D] [--source S] [--command V]`: the bridge, byte-compatible
-/// with `fno agent name`. Prints the name; exit 2 usage, 3 refusal.
+/// with `fno agent registry name`. Prints the name; exit 2 usage, 3 refusal.
 pub fn run_name_mint(args: &[String]) -> i32 {
     if args
         .iter()
@@ -798,11 +798,12 @@ pub fn name_model_from_env() -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
-/// `fno agent name [prefix] <node>`: the routed bridge, the same mint as
+/// `fno agent registry name [prefix] <node>`: the routed bridge, the same mint as
 /// `name-mint` with the model read from the env. Exit 3 (never 2) is the
 /// naming refusal; 2 is a usage error, which a stale install also returns.
 pub fn run_agents_name(args: &[String]) -> i32 {
-    const USAGE: &str = "usage: fno agent name [prefix] <node-id> [--slug S] [--qualifier Q] \
+    const USAGE: &str =
+        "usage: fno agent registry name [prefix] <node-id> [--slug S] [--qualifier Q] \
                          [--discriminator D] [--source S] [--command C]";
     const VALUE_FLAGS: [&str; 6] = [
         "--slug",
@@ -841,7 +842,7 @@ pub fn run_agents_name(args: &[String]) -> i32 {
     }
     let pos = positionals(args);
     if pos.is_empty() {
-        eprintln!("error: a node id is required: fno agent name [prefix] <node-id>");
+        eprintln!("error: a node id is required: fno agent registry name [prefix] <node-id>");
         return 2;
     }
     if pos.len() > 2 {

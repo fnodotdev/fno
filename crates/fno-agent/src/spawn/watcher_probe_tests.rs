@@ -23,9 +23,9 @@ fn warn_set_covers_the_down_words_and_spares_deliberate_offs() {
     let wedged = warning_line(&verdict("wedged", "fno do pr watch refresh", false));
     assert!(wedged.contains("fno do pr watch refresh"));
     assert!(!wedged.contains("install --ensure"));
-    let merge_cut = warning_line(&verdict("unhealthy", "fno agent status", true));
-    assert!(merge_cut.contains("fno agent status"));
+    let merge_cut = warning_line(&verdict("unhealthy", "fno agent session status", true));
+    assert!(merge_cut.contains("fno agent session status"));
     assert!(!merge_cut.contains("install --ensure"));
-    let tail_streak = warning_line(&verdict("unhealthy", "fno agent status", false));
+    let tail_streak = warning_line(&verdict("unhealthy", "fno agent session status", false));
     assert!(!tail_streak.contains("no settle mail"));
 }

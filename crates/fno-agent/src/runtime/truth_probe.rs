@@ -4,7 +4,7 @@
 //! crate: the probe resolves the handle, reads the tail through per-file
 //! cursors, and decodes the answer through the same [`parse_truth_payload`]
 //! the wire always used, so the Rust list emitter reports the identical
-//! reading the `fno agent truth` command renders. No child process
+//! reading the `fno agent fleet truth` command renders. No child process
 //! starts on this path.
 //!
 //! Moved out of `claude_ask` because it answers a different question. That file
@@ -465,14 +465,14 @@ fn ask_daemon(
     if budget.is_zero() {
         return None;
     }
-    let sock = crate::client::client_sock(&crate::paths::AgentsHome::from_env());
-    let result = crate::protocol::blocking_call(
-        &sock,
+    let response = crate::client::blocking_ask(
+        &crate::paths::AgentsHome::from_env(),
         "agent.truth",
         serde_json::json!({ "handles": handles }),
         budget,
-    )?;
-    let answers = result.get("answers")?.as_object()?;
+    )
+    .ok()?;
+    let answers = response.result()?.get("answers")?.as_object()?;
     Some(
         answers
             .iter()

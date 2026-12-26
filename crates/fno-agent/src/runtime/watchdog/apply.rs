@@ -1,9 +1,7 @@
 //! Apply lanes: the watchdog owns the decision, never the mechanism.
 
 use super::tail::{tail_facts, CONFIRM_RECORDS, TAIL_RECORDS};
-use super::{
-    branch_commit_count, sandbox_denial_text, Verdict, SANDBOX_BLOCKED, SILENCE, STRANDED, WAKE,
-};
+use super::{branch_commit_count, sandbox_denial_text, Verdict, SANDBOX_BLOCKED, STRANDED, WAKE};
 use crate::harness::{AsHarness, Harness};
 use std::path::Path;
 use std::process::{Command, Output};
@@ -38,7 +36,7 @@ pub(crate) fn outcome_event(outcome: &str) -> &'static str {
 /// The one fno-door spawner in this module: every watchdog lane that shells
 /// the CLI builds its Command here, so the seam crossing stays a single
 /// baselined site.
-fn fno_command(args: &[&str], cwd: &str) -> Command {
+pub(super) fn fno_command(args: &[&str], cwd: &str) -> Command {
     let mut command = Command::new(crate::scrape::fno_bin());
     command.args(args);
     if !cwd.is_empty() {
@@ -81,13 +79,8 @@ pub(crate) fn apply_verdict(
     node: Option<&str>,
 ) -> (String, String) {
     let in_lane = match lanes {
-        "wake" => v.verdict == WAKE || v.verdict == SILENCE || v.verdict == STRANDED,
-        "all" => {
-            v.verdict == WAKE
-                || v.verdict == SILENCE
-                || v.verdict == STRANDED
-                || v.verdict == SANDBOX_BLOCKED
-        }
+        "wake" => v.verdict == WAKE || v.verdict == STRANDED,
+        "all" => v.verdict == WAKE || v.verdict == STRANDED || v.verdict == SANDBOX_BLOCKED,
         _ => false,
     };
     if !in_lane {
@@ -106,36 +99,17 @@ pub(crate) fn apply_verdict(
     apply_wake(v, cwd, agent, None)
 }
 
-/// Move a stranded row off the capped provider. A row found after the window
-/// already reset goes straight back to its own route instead: moving it to the
-/// native lane and returning it on the next tick would stop the session that
-/// just started. Otherwise the route it left is journalled for the tick to
-/// restore, and the spawning lead is told.
+/// Move a stranded row off the capped provider, by hand. The tick starts the
+/// same move through [`super::restart`].
 fn apply_stranded(v: &Verdict, cwd: &str, agent: &str) -> (String, String) {
-    let (current, lead) = super::stranded::current_view(&v.row_id, cwd);
-    let origin = current.filter(|r| r != STRANDED_ROUTE);
     let capped_epoch =
-        tail_facts(&v.row_id, cwd, agent, TAIL_RECORDS, &[]).and_then(|f| f.last_event_epoch);
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0.0, |d| d.as_secs_f64());
-    if let (Some(origin), Some(epoch)) = (&origin, capped_epoch) {
-        if super::stranded::window_passed(epoch, now) {
-            return apply_wake(v, cwd, agent, Some(origin.as_str()));
-        }
-    }
-    let result = apply_wake(v, cwd, agent, Some(STRANDED_ROUTE));
-    if result.0 == "applied" {
-        if let (Some(origin), Some(epoch)) = (origin, capped_epoch) {
-            super::stranded::record(&v.row_id, origin.clone(), epoch);
-            if let Some(lead) = lead {
-                let body = format!(
-                    "{} hit a provider 429 and sat silent. Moved it to {STRANDED_ROUTE}; it returns to {origin} after the window.",
-                    v.name
-                );
-                super::stranded::mail_lead(&lead, cwd, &body);
-            }
-        }
+        tail_facts(&v.row_id, cwd, agent, TAIL_RECORDS).and_then(|f| f.last_event_epoch);
+    let now_s = super::sweep::now_epoch_s();
+    let routes = super::stranded::routes(cwd).unwrap_or_default();
+    let (route, home) = super::stranded::plan(routes.get(&v.row_id), capped_epoch, now_s);
+    let result = apply_wake(v, cwd, agent, Some(&route));
+    if let ("applied", Some(entry)) = (result.0.as_str(), home) {
+        super::stranded::moved(&v.row_id, &v.name, cwd, entry);
     }
     result
 }
@@ -182,7 +156,7 @@ fn apply_sandbox_blocked(v: &Verdict, cwd: &str, node: Option<&str>) -> (String,
         }
         Some(_) => {}
     }
-    let facts = tail_facts(&v.row_id, cwd, "codex", TAIL_RECORDS, &[]);
+    let facts = tail_facts(&v.row_id, cwd, "codex", TAIL_RECORDS);
     if sandbox_denial_text(facts.as_ref()).is_none() {
         return (
             "refused".to_string(),
@@ -191,7 +165,8 @@ fn apply_sandbox_blocked(v: &Verdict, cwd: &str, node: Option<&str>) -> (String,
     }
     let output = run_fno(
         &[
-            "agents",
+            "agent",
+            "session",
             "rm",
             &v.row_id,
             "--force",
@@ -221,10 +196,11 @@ fn apply_sandbox_blocked(v: &Verdict, cwd: &str, node: Option<&str>) -> (String,
 }
 
 fn apply_wake(v: &Verdict, cwd: &str, agent: &str, route: Option<&str>) -> (String, String) {
-    let before = tail_facts(&v.row_id, cwd, agent, TAIL_RECORDS, &[]);
+    let before = tail_facts(&v.row_id, cwd, agent, TAIL_RECORDS);
     let before_epoch = before.and_then(|f| f.last_event_epoch);
     let mut args = vec![
-        "agents",
+        "agent",
+        "session",
         "resume",
         &v.row_id,
         "--message",
@@ -303,7 +279,7 @@ fn confirm_wake_landed(
         if attempt > 0 {
             std::thread::sleep(CONFIRM_INTERVAL);
         }
-        let Some(facts) = tail_facts(row_id, cwd, agent, CONFIRM_RECORDS, &[]) else {
+        let Some(facts) = tail_facts(row_id, cwd, agent, CONFIRM_RECORDS) else {
             continue;
         };
         if confirm_in_records(&facts.records, message, before_epoch) {
@@ -321,7 +297,7 @@ pub(crate) fn confirm_in_records(
     before_epoch: Option<f64>,
 ) -> bool {
     records.iter().any(|(epoch, text)| {
-        text == message
+        crate::mail_header::display_body(text) == message
             && match before_epoch {
                 None => true,
                 Some(before) => epoch.is_some_and(|e| e > before),

@@ -46,7 +46,7 @@ A meaning not derivable from the read site stays `unclear: <file:line>`, never i
 | `EDITOR` | rs | The editor the board's full description edit runs in; `vi` when unset. |
 | `EVENTS_FILE` | rs | unclear: crates/fno-agent/src/gate/verify_evidence.rs:932 |
 | `FNO_ACTOR_KIND` | rs | The launcher stamp a machine arm's parent sets on its child so `decision_trace::actor_kind` reads `sweep` for work with no ambient session (merge_close.rs `run_reconcile`, hook/stop.rs `spawn_finalize_detached`). Only the exact value `sweep` is honored; any other value falls through to session resolution. |
-| `FNO_ADMISSION_RECEIPT` | rs | A file the cargo doors append one JSON row to (cargo pid, worktree, wait, signal) when a signal ends an admission wait (test_run.rs `admission_interrupted`). The evals gate sets it on its build, one file per slot, so an admission stop reads apart from a compiler failure. Unset, no row is written. |
+| `FNO_ADMISSION_RECEIPT` | rs | A file the cargo doors append one JSON row to (cargo pid, worktree, wait, signal) when a signal ends an admission wait (test_run.rs `admission_interrupted`). A caller sets it to tell an admission stop from a compiler failure. Unset, no row is written. |
 | `FNO_AGENT_ANSWER_MINUTES` | rs | The conversation mail-hold backstop in minutes: a hold armed on the user's last real message ends this long after it, whichever comes first with the Stop grace. Unset, the global config's `mail.hold.answer_minutes` reads; unset too, the default is 10. A value below 1 coerces to the default, one above 1440 clamps to 1440 (mail_hold.rs answer_minutes). |
 | `FNO_AGENT_BIN` | rs | Explicit override path to the fno-agent binary; unset, empty, or non-executable falls through to the search rather than failing. |
 | `FNO_AGENT_DAEMON_BIN` | rs | unclear: crates/fno-agent/src/client.rs:125 |
@@ -133,7 +133,6 @@ A meaning not derivable from the read site stays `unclear: <file:line>`, never i
 | `FNO_E2E_DROP_RESIZE_FRAME` | rs | E2E fault seam: with `FNO_E2E` set, drops the first n (default 1) keeper resize frames the server sends, holding panes at their pre-change sizes the way a full keeper frame queue or a pre-ResizeAck keeper build would; the 1s grid reconciliation pass then converges the diff. |
 | `FNO_E2E_PTY_OUTPUT_DELAY_MS` | rs | unclear: crates/fno/src/mux/pty.rs:1873 |
 | `FNO_EVALS_GRADER` | rs | set on an eval grade command: the cargo run door admits its test binary instead of refusing it as an agent test |
-| `FNO_EVALS_HEAD_BIN` | rs | The change gate sets it to the directory of a fresh fno-agent build. An eval grader's `fno` then runs that build and not the deployed one. |
 | `FNO_EVALS_SEALED` | rs | a sealed golden worker's spawn: drops the state grants |
 | `FNO_EVAL_WORKER` | rs | set to `1` on every eval worker and grader shell, sealed or not; a daemon lazy-started from one drops the eval pins and starts in the agents home |
 | `FNO_EVENTS_PATH` | rs | Redirects the agents journal (events.jsonl) to one file; the hermetic guard honors it on both legs. |
@@ -214,6 +213,7 @@ A meaning not derivable from the read site stays `unclear: <file:line>`, never i
 | `FNO_NODE_CLAIM_HOLDER` | rs | unclear: crates/fno-agent/src/backlog/session_cli.rs:370 |
 | `FNO_NOTIFY_SIGNALS` | rs | unclear: crates/fno-agent/src/runtime/operator_notice.rs:82 |
 | `FNO_NO_CANONICAL_CONFIG` | rs | unclear: crates/fno/src/ui/digest_overlay.rs:992 |
+| `FNO_NO_JOIN` | rs | A look-only fno command sets it, so the fno calls it starts never join the session. A mux pane clears it. |
 | `FNO_NO_OPEN` | rs | unclear: crates/fno-agent/src/backlog/projections.rs:949 |
 | `FNO_NUDGE_DISABLED` | rs | unclear: crates/fno-agent/src/runtime/nudge.rs:32 |
 | `FNO_OBSERVER_GH_CAP` | rs | crates/fno-agent/src/runtime/observer/mod.rs `gh_cap` |
@@ -255,10 +255,11 @@ A meaning not derivable from the read site stays `unclear: <file:line>`, never i
 | `FNO_RECLAIM_BACKUPS_DAYS` | rs | Overrides `reclaim.backups_retention_days` for the reclaim sweep's `backups_retention` lane: the days a `backups/state-root-migration` stamp dir may sit before the sweep reaps it, newest 5 always kept, and only past a zero-missing audit verdict (`FNO_RECLAIM_BACKUPS_AUDIT`). Zero reads as disabled; unset (or unparsable) falls through to the config knob and, when both are unset, the lane is report-only. Lets a test or an ops session arm the retention without editing global config. |
 | `FNO_RECLAIM_STATE_ROOT` | rs | unclear: crates/fno-agent/src/spawn/plugin_install.rs:22 |
 | `FNO_RECLAIM_TEMP_ROOT` | rs | unclear: crates/fno-agent/src/runtime/reclaim.rs:80 |
+| `FNO_REGEN_GENERATED_COPIES` | rs | Regenerate-on-build escape for every tracked generated copy `build.rs` checks (the plain twins, the capability and reach TOMLs, the events schema and its limits, the spliced and byte copies): unset or any value but `1` keeps the build checking them (drift fails the build); `1` restores writing so a drift can be regenerated and committed. |
 | `FNO_REGISTRY_ALLOW_ROW_LOSS` | rs | Set to 1 when a registry write that drops live rows is deliberate. The bulk-loss guard refuses otherwise. |
 | `FNO_RELEASE_REPO` | rs | The `owner/repo` whose `bin-cache` pre-release `fno update` downloads the CI-built binaries from; the default is fnodotdev/fno (`crates/fno/src/install/update_prebuilt.rs`, `crates/fno-agent/src/runtime/sync_canonical.rs`, `scripts/install/fno.sh`), pending the GitHub repo rename. The curl installer reads the same name for the nightly. |
 | `FNO_RELEASE_STAMP` | rs | Set by scripts/release/sync-version.sh in CI when it stamps the release version into the workspace; a stamped build reads the tree clean in both build.rs files instead of baking -dirty. |
-| `FNO_REPO_ROOT` | rs | unclear: the storage-root ladder reads it first (crates/fno-agent/src/backlog/outstanding.rs); the decision matcher reads it to place the project events journal (crates/fno-agent/src/backlog/law_match.rs). |
+| `FNO_REPO_ROOT` | rs | unclear: the storage-root ladder reads it first (crates/fno-agent/src/backlog/outstanding.rs); the decision matcher reads it to pick the repo whose space holds the project journal (crates/fno-agent/src/backlog/law_match.rs). |
 | `FNO_REVIEW_HOLD_GH` | rs | Overrides the gh binary the review-hold door's PR head read shells out to (review_hold.rs `pr_head_ref_and_oid`); unset resolves plain `gh`. A test suite pins a stub here so no real gh call escapes the sandbox. |
 | `FNO_REVIEW_INVOCATION_ID` | rs | unclear: crates/fno/src/mux/mux_cli.rs:6090 |
 | `FNO_REVIEW_ROUND` | rs | The verified round a --verify-fixes pass declares, carried to the disposition comment when the shell producer emits; the attest flow's function argument outranks it. Set by skills/review/scripts/emit-attestation.sh, read in crates/fno-agent/src/gate/review_findings.rs `resolve_round`. |
@@ -300,7 +301,6 @@ A meaning not derivable from the read site stays `unclear: <file:line>`, never i
 | `FNO_STYLE_ENFORCE` | rs | Zero disables the mail style gate and the encounter prose check at their readers (send vet_body, send_raw, team, pane-prepare, encounter_cli.rs:115); any other value enforces. |
 | `FNO_SUBAGENT_LIVE_SECONDS` | rs | Positive seconds a sidechain transcript counts as active on mtime (default 600); the Rust check-in held-subagents reading reads it directly (subagent_hold.rs), and the `fno agent fleet top --subagents` scan (agents_top.rs) reads it through the same `live_threshold`. |
 | `FNO_SUPERVISOR_SOCKET` | rs | Pins the daemon socket a client connects to. Inside a sandbox the relay sets it to the guest's socket (`/tmp/fno/supervisor.sock`), which forwards only status, report and session report. Set, the client never forks a daemon of its own. Unset, the client uses the agents home socket. |
-| `FNO_REGEN_GENERATED_COPIES` | rs | Regenerate-on-build escape for every tracked generated copy `build.rs` checks (the plain twins, the capability and reach TOMLs, the events schema and its limits, the spliced and byte copies): unset or any value but `1` keeps the build checking them (drift fails the build); `1` restores writing so a drift can be regenerated and committed. |
 | `FNO_TASK_CONTEXT_FILE` | rs | Absolute path to the executing attempt's bound task-context binding; a declared value gates `fno do target init`, embeds into written handoff receipts, and rides spawn payloads (rendered natively). |
 | `FNO_TEST_BOOT_EPOCH_MS` | rs | Test seam: pins the host boot epoch in ms, so fixtures that fabricate pre-boot transcript history keep it quiet under the awake-idle clamp instead of reading fresh from a young boot. |
 | `FNO_TEST_BUILD_IDLE_SECS` | rs | Test seam: seconds a build-admit waiter lets the `build:cargo` holder run no compile before it takes the slot (default 30), so admission tests need not wait out the real window. |
@@ -348,9 +348,9 @@ A meaning not derivable from the read site stays `unclear: <file:line>`, never i
 | `FNO_VERBOSE` | rs | Set to 1 to print non-fatal notes that are quiet by default: the registry provenance heal and the loop-runtime global mirror failure. |
 | `FNO_VERIFY_GIT_BIN` | rs | unclear: crates/fno-agent/src/gate/verify_evidence.rs:906 |
 | `FNO_WHOAMI_SEAM_CHILD` | rs | Set by the front door on the child it runs for `fno whoami`, so the child takes the plain Python forward instead of the receipt seam (crates/fno/src/cli/whoami_seam.rs). |
-| `FNO_WORKER_ADD_DIRS` | rs | Set by the spawn seam to the worker's writable-dir grants (state root, claims and registry dirs, the plans dir, the guarded vault slice beside it); the argv builders read it into `--add-dir` pairs (`crates/fno-agent/src/spawn/claude_ask.rs state_dirs_from_env`). |
+| `FNO_WORKER_ADD_DIRS` | rs | Set by the spawn seam to the worker's writable-dir grants (the named state-root and agents-home folders, never the root; the plans dir; the guarded vault slice beside it); the argv builders read it into `--add-dir` pairs (`crates/fno-agent/src/spawn/claude_ask.rs state_dirs_from_env`). |
 | `FNO_WORKER_NAME` | rs | The spawned worker's name: the task-grain claim metadata reads it back (crates/fno-agent/src/backlog/task.rs). |
-| `FNO_WORKTREE_POLICY` | rs | Overrides the resolved worktree policy from env, above every config layer; the dispatcher sets it to never for a spawn into an undeclared repo. |
+| `FNO_WORKTREE_POLICY` | rs | Overrides the resolved worktree policy from env, above every config layer; the dispatcher sets it to never for a spawn into an undeclared repo, and the evals runner for each fenced worker. |
 | `GEMINI_SANDBOX` | rs | unclear: crates/fno-agent/src/spawn/gemini_ask.rs:103 |
 | `GEMINI_SESSION_ID` | rs | Gemini's provider session id, used by exact-session loop readiness. |
 | `GH_HOST` | rs | gh's host for a literal API path. The merge gate's curl transport answers a `gh api` read only when it is unset or `github.com`; any other host keeps the gh spawn. |
@@ -358,6 +358,7 @@ A meaning not derivable from the read site stays `unclear: <file:line>`, never i
 | `GITHUB_ACTIONS` | rs | Folds the smoke step headers into ::group:: in CI: crates/fno-agent/src/gate/test_smoke.rs |
 | `GITHUB_EVENT_BEFORE` | rs | The hook-tombstones deletion range on a push to main: crates/fno/src/checks/repo_lint.rs. |
 | `GITHUB_TOKEN` | rs | Same as GH_TOKEN for gh_login: presence reads as no machine login, so the keyed rows stay off. |
+| `GIT_SSH_VARIANT` | rs | git's own name for the kind of ssh program. It tells whether the program takes the options of OpenSSH (crates/fno-agent/src/spawn/codex_sockets.rs). |
 | `GLOBAL_EVENTS_PATH` | rs | unclear: crates/fno-agent/src/runtime/hook/stop.rs:462 |
 | `GROK_HOME` | rs | grok's base directory, sessions live under its `sessions` child: crates/fno-agent/src/runtime/grok_store.rs:18 |
 | `GROK_SESSION_ID` | rs | fallback session id when a grok Stop payload omits sessionId: crates/fno-agent/src/runtime/hook/stop.rs:150 |
@@ -389,6 +390,7 @@ A meaning not derivable from the read site stays `unclear: <file:line>`, never i
 | `SMOKE_CHANGED_RECEIPT` | rs | Overrides the changed-mode receipt path: crates/fno-agent/src/gate/test_changed.rs |
 | `SMOKE_FAILURE_RECORD` | rs | Overrides the failure-record path: crates/fno-agent/src/gate/test_smoke.rs |
 | `SMOKE_REGISTRY_FILE` | rs | Test seam naming a JSON registry ({"steps": [[name, cwd, cmd], ...]}): crates/fno-agent/src/gate/test_smoke.rs |
+| `SSH_AUTH_SOCK` | rs | The socket of the ssh agent, set by the system or by you. A bounded codex worker can use that agent (crates/fno-agent/src/spawn/codex_sockets.rs). |
 | `SSH_CONNECTION` | rs | Set by sshd to `client_ip client_port server_ip server_port`. `fno mux serve --observe` names the watcher `user from client_ip` from it. |
 | `STATE_FILE` | rs | unclear: crates/fno-agent/src/gate/kill_criteria.rs:57 |
 | `TARGET_ABORT_REASON` | rs | unclear: crates/fno-agent/src/runtime/ledger_register.rs:617 |

@@ -35,16 +35,16 @@ A rung whose holder session equals the asker is skipped, so a worker never route
 
 The daemon arm beats every 300 s over each workspace project root's `.fno/.reconcile-result.json` and `.fno/.orphan-plans-result.json`, plus the config root itself. A repo outside the workspace map still reaches an owner. Each warning resolves through the ladder. One deduped mail per owner goes through `fno/notice-router` (the system-sender lane, with the resume fallback). The mail carries the same cause text the hook printed. A held-node warning keeps the result row's refusal line verbatim as the cause. The node, the reason, and the remedy command then reach the reader. The dedupe store is the `notice-route` condition in `~/.fno/agents/conditions/open.json` ([fleet signal](fleet-signal.md)): a sha256 over the sorted `kind:node:cause` triples, kept 24 h. A durable-queued mail counts as delivered and records: the bytes sit in the worker's queue and land at the next turn. A busy lead's unchanged set sends once instead of once per beat. The arm renames each consumed result file to `.shown`, the rename the hook did before. A user-rung group files one question page through `fno inbox outstanding ask --question-file`. The page's title heading is the refusal line, and question-intake stores that heading as the question. The ask passes `--subject` with the same line, so the intake's subject+node dedup applies. A repeat pass over the same held node and reason finds the open page in the question index. It rewrites the page file in place instead of filing a new ask. This holds while the question stays open.
 
-The session-start hook keeps only its trigger duty: the retro-pending advisory, the pr-watch self-heal, and the throttled reconcile fire.
+The session-start hook keeps only its trigger duty: the stuck-harvest advisory, the pr-watch self-heal, and the throttled reconcile fire. The advisory prints for a retro sentinel that is older than 24 hours or has no readable age.
 
 ## The repeat-failure and banner fold
 
-An hourly pass reads the trailing 7 days of every `~/.fno/spaces/*/events.jsonl`. The allowlist is event types ending `_failed` or `_dropped`. The key is type plus the normalized error. Digits, hex runs, uuids and absolute paths collapse to one token, capped at 160 chars. Rules:
+An hourly pass reads the trailing 7 days of every `~/.fno/spaces/*/events.db`. A store nobody wrote in that time is skipped on its file time. The allowlist is event types ending `_failed` or `_dropped`. The key is type plus the normalized error. A type with no `error` uses its `reason`, then its `stage`. Digits, hex runs, uuids and absolute paths collapse to one token, capped at 160 chars. Rules:
 
-- 3 rows of one key in 24 h file one bug node tagged `failure-key:<sha8>`. The details carry the first ts, the last ts, and the count. An open node for the key takes one encounter instead, at most once per pass.
+- 3 rows of one key in 24 h file one bug node tagged `failure-key-<sha8>`. The details carry the first ts, the last ts, and the count. The fold asks the graph for that tag before it files, so one key never gets two nodes. An open node for the key takes one encounter instead, at most once per pass.
 - A done node whose key recurs after `completed_at` reopens to triage.
 - A 24 h count doubling over the prior 24 h mails the owner a question once per day. So does a 3-day-old node still growing.
 - Steady-noise types (`transition_rejected`, `graph_status_drift`) file only past three times their 7-day daily average.
-- A warning producer whose one content_hash reached 3 distinct sessions inside 24 h folds as `banner_repeated:<producer id>`.
+- A warning producer whose one content_hash reached 3 distinct sessions inside 24 h folds as `banner_repeated:<producer id>`. A producer that printed nothing never counts.
 
 The fold ledger is `~/.fno/state/notice-route/fold.json`. The node still carries the tag a human can grep. A merge resets the count window to `completed_at` (the reopen rule reads it), and recurrence reopens.

@@ -52,9 +52,8 @@ fn now_ms() -> i64 {
 /// runs from a worktree, so `git rev-parse HEAD` answers without GitHub;
 /// None on any failure sends the tick down the network path.
 pub(super) fn local_head_sha(cwd: &Path) -> Option<String> {
-    let out = std::process::Command::new("git")
+    let out = fno_proto::git::git_in(cwd)
         .args(["rev-parse", "HEAD"])
-        .current_dir(cwd)
         .output_bounded(LOCAL_SECS)
         .ok()?;
     let sha = String::from_utf8_lossy(&out.stdout).trim().to_string();
@@ -879,9 +878,10 @@ impl WaitCall<'_> {
         let on_red = |payload: &Value| {
             step.set("the red-run cancel");
             let head = payload.get("head").and_then(Value::as_str).unwrap_or("");
-            cancel_in_flight("gh", cwd, pr, head)
+
+            cancel_in_flight("gh", cwd, pr, head, self.slug_override.as_deref())
         };
-        wait_status(
+        let (code, stdout, mut stderr) = wait_status(
             pr,
             self.until,
             expect_head,
@@ -891,88 +891,118 @@ impl WaitCall<'_> {
             on_red,
             sleep_secs,
             clock,
-        )
+        );
+        // An unsettled or red end can be the CI tier's own cancel. Say so,
+        // or the reader hunts for a failure that is not there.
+        #[derive(serde::Deserialize, Default)]
+        struct LastTick {
+            head: Option<String>,
+        }
+        if matches!(code, 1 | 2) {
+            step.set("the slot pause read");
+            // A tick that prints no JSON names no head, so no pause is read.
+            let tick: LastTick = serde_json::from_str(&stdout).unwrap_or_default();
+            let head = tick.head.unwrap_or_default();
+            if let Some(note) = crate::ci_tier::slot_pause(cwd, pr, &head) {
+                stderr.push_str(&format!("wait: {note}\n"));
+            }
+        }
+        (code, stdout, stderr)
     }
 }
 
-/// Whether the red holds no live verdict. A cancelled check is no result,
-/// so a red made only of cancelled checks reads pending here. Otherwise:
-/// whether every failure in the live `latest` rows predates its run's
-/// current attempt. A rerun keeps the run id and restarts the run clock,
-/// so a failed job that completed before `run_started_at` is the old
+/// Whether the red holds no live verdict: the one rule behind every red
+/// cancel (the wait, the daemon's `ci_cadence` arm and the push guard).
+///
+/// A cancelled check is no result, so a red made only of cancelled checks
+/// reads pending here. The ci-required aggregate only sums up the rows
+/// beside it, so those rows decide. When none of them failed, the aggregate
+/// is out of date while anything runs, or once a rerun has passed after it.
+/// Otherwise: whether every failure in the live `latest` rows predates its
+/// run's current attempt. A rerun keeps the run id and restarts the run
+/// clock, so a failed job that completed before `run_started_at` is the old
 /// attempt's. Two windows serve that red: a cached status row minted
 /// before the rerun, and the check-runs list before the rerun mints its
 /// jobs. Live rows with no failure at all are stale too: the red was the
 /// cache's. With nothing left in flight an old failure is final, as after
 /// a partial rerun. A failed row with no completion time or no listed run
 /// is never stale.
-fn red_is_stale(latest: &[Value], runs: &[Value]) -> bool {
-    let started: std::collections::HashMap<u64, &str> = runs
-        .iter()
-        .filter_map(|run| {
-            Some((
-                run.get("id")?.as_u64()?,
-                run.get("run_started_at")?.as_str()?,
-            ))
-        })
-        .collect();
-    fn bucket(row: &Value) -> &str {
-        row.get("bucket").and_then(Value::as_str).unwrap_or("")
+pub(crate) fn red_is_stale(latest: &[Value], runs: &[Value]) -> bool {
+    #[derive(serde::Deserialize, Default)]
+    #[serde(default, rename_all = "camelCase")]
+    struct Row {
+        name: Option<String>,
+        workflow: Option<String>,
+        bucket: Option<String>,
+        link: Option<String>,
+        completed_at: Option<String>,
     }
+    #[derive(serde::Deserialize, Default)]
+    #[serde(default)]
+    struct Run {
+        id: Option<u64>,
+        status: Option<String>,
+        conclusion: Option<String>,
+        run_attempt: Option<u64>,
+        run_started_at: Option<String>,
+        updated_at: Option<String>,
+    }
+    let rows: Vec<Row> = latest.iter().map(crate::lenient_de::parse).collect();
+    let runs: Vec<Run> = runs.iter().map(crate::lenient_de::parse).collect();
+    let run_of = |row: &Row| {
+        let id = crate::pr_push::run_id(row.link.as_deref()?)?;
+        runs.iter().find(|run| run.id == Some(id))
+    };
     // A cancelled attempt can leave its jobs reading `fail`, though the run
     // itself concluded `cancelled`: a ghost, no result, so it is no failure.
-    #[derive(serde::Deserialize)]
-    struct RunRef {
-        id: Option<u64>,
-        conclusion: Option<String>,
-    }
-    #[derive(serde::Deserialize)]
-    struct RowLink {
-        link: Option<String>,
-    }
-    let cancelled_runs: std::collections::HashSet<u64> = runs
+    let (aggregate, failed): (Vec<&Row>, Vec<&Row>) = rows
         .iter()
-        .filter_map(|run| serde_json::from_value::<RunRef>(run.clone()).ok())
-        .filter(|run| run.conclusion.as_deref() == Some("cancelled"))
-        .filter_map(|run| run.id)
-        .collect();
-    let failed: Vec<&Value> = latest
-        .iter()
-        .filter(|row| bucket(row) == "fail")
-        .filter(|row| {
-            let link = serde_json::from_value::<RowLink>((*row).clone())
-                .ok()
-                .and_then(|r| r.link)
-                .unwrap_or_default();
-            !crate::pr_push::run_id(&link).is_some_and(|id| cancelled_runs.contains(&id))
-        })
-        .collect();
+        .filter(|row| row.bucket.as_deref() == Some("fail"))
+        .filter(|row| run_of(row).and_then(|run| run.conclusion.as_deref()) != Some("cancelled"))
+        .partition(|row| is_aggregate(row.name.as_deref(), row.workflow.as_deref()));
     // A queued rerun shows in the runs listing before it mints a check row.
-    let in_flight = latest
+    let in_flight = rows.iter().any(|row| {
+        !matches!(
+            row.bucket.as_deref(),
+            Some("pass" | "fail" | "skipping" | "cancel")
+        )
+    }) || runs
         .iter()
-        .any(|row| !matches!(bucket(row), "pass" | "fail" | "skipping" | "cancel"))
-        || runs
-            .iter()
-            .any(|run| run.get("status").and_then(Value::as_str) != Some("completed"));
+        .any(|run| run.status.as_deref() != Some("completed"));
     if failed.is_empty() {
-        return true;
+        let rerun_passed_after = |done: &str| {
+            runs.iter().any(|run| {
+                run.run_attempt.unwrap_or(1) > 1
+                    && run.conclusion.as_deref() == Some("success")
+                    && run.updated_at.as_deref().is_some_and(|at| at > done)
+            })
+        };
+        return in_flight
+            || aggregate.iter().all(|row| {
+                row.completed_at
+                    .as_deref()
+                    .is_some_and(|done| !done.is_empty() && rerun_passed_after(done))
+            });
     }
     in_flight
         && failed.iter().all(|row| {
-            let done = row.get("completedAt").and_then(Value::as_str).unwrap_or("");
-            let link = row.get("link").and_then(Value::as_str).unwrap_or("");
-            match crate::pr_push::run_id(link).and_then(|id| started.get(&id)) {
-                Some(attempt_start) => !done.is_empty() && done < *attempt_start,
-                None => false,
-            }
+            let done = row.completed_at.as_deref().unwrap_or("");
+            run_of(row)
+                .and_then(|run| run.run_started_at.as_deref())
+                .is_some_and(|attempt_start| !done.is_empty() && done < attempt_start)
         })
 }
 
-/// Whether every failed row is the ci-required aggregate itself. The row
-/// matches by its workflow file or by its job name. The aggregate fails
-/// seconds after a hold label lands, and the runs listing can lag the
-/// check-runs listing then: the row's workflow falls back to its check-suite
-/// id, and the file test alone would read the hold as a real failure.
+/// Whether a check row is the ci-required aggregate, by its job name or its
+/// workflow file. The aggregate fails seconds after a hold label lands, and
+/// the runs listing can lag the check-runs listing then: the row's workflow
+/// falls back to its check-suite id, so the file test alone would miss it.
+fn is_aggregate(name: Option<&str>, workflow: Option<&str>) -> bool {
+    name == Some(super::AGGREGATE_JOB)
+        || workflow.is_some_and(|file| file.ends_with("/ci-required.yml"))
+}
+
+/// Whether every failed row is the ci-required aggregate itself.
 fn hold_only_red(latest: &[Value]) -> bool {
     let failed: Vec<crate::pr_status::de::RowTail> = latest
         .iter()
@@ -980,14 +1010,9 @@ fn hold_only_red(latest: &[Value]) -> bool {
         .filter(|row| row.bucket.as_deref() == Some("fail"))
         .collect();
     !failed.is_empty()
-        && failed.iter().all(|row| {
-            row.name.as_deref() == Some(super::AGGREGATE_JOB)
-                || row
-                    .workflow
-                    .as_deref()
-                    .unwrap_or("")
-                    .ends_with("/ci-required.yml")
-        })
+        && failed
+            .iter()
+            .all(|row| is_aggregate(row.name.as_deref(), row.workflow.as_deref()))
 }
 
 /// Whether the pull request carries the `pr-hold` label, the same read the
@@ -1014,7 +1039,8 @@ fn pr_hold_label_live(gh_bin: &str, cwd: &Path, pr: u64) -> bool {
 /// None when the live rows show the red belongs to an earlier attempt, or
 /// when the red is the pr-hold label speaking through the ci-required
 /// aggregate with no real failing row beside it - a red no commit on this
-/// branch heals, so the wait keeps polling until the hold releases.
+/// branch heals, so the wait keeps polling until the hold releases. The
+/// same aggregate-only red over runs the CI tier paused is None too.
 /// A failed read or cancel is printed, never hidden. The cancel lands one
 /// `ci_wait_cancel` row naming its cause: the failing checks, the head,
 /// the PR, and each run's result.
@@ -1023,7 +1049,17 @@ pub(crate) fn cancel_in_flight(
     cwd: &Path,
     pr: u64,
     head: &str,
+    repo: Option<&str>,
 ) -> Option<Vec<String>> {
+    if let (Some(asked), Some(local)) = (repo, super::cache::git_slug(cwd)) {
+        if !crate::backlog::pr_link::same_repo_slug(
+            asked,
+            &local,
+            &crate::backlog::pr_link::repo_alias_map(Some(cwd)),
+        ) {
+            return Some(Vec::new());
+        }
+    }
     let short: String = head.chars().take(8).collect();
     // pr.cancel_red_run = false leaves the runs in flight everywhere: the
     // wait reads the red verdict as final and cancels nothing (a sharded
@@ -1064,33 +1100,20 @@ pub(crate) fn cancel_in_flight(
     // in-flight read lives in `cancellable_rows`.
     let rows = crate::pr_status::cancellable_rows(rows);
     let latest = crate::check_supersession::latest_per_name(&Value::Array(rows));
-    // The hold-only shape: the aggregate is red because the pr-hold label
-    // is live, and no row beside it failed. The red is the hold itself, the
-    // same class as an outside hold's red one filter up, so cancel nothing
-    // and keep polling until the hold releases; the reruns a cancel bought
-    // would red again on the same label. A real failing row beside the
-    // hold, or a label read that answers empty, cancels as today.
-    if hold_only_red(latest.as_array().map(Vec::as_slice).unwrap_or(&[]))
-        && pr_hold_label_live(gh_bin, cwd, pr)
-    {
+    // An unreadable runs listing proves no attempt old: the law's cancel runs.
+    let listing = crate::pr_push::head_runs(gh_bin, cwd, head).unwrap_or_default();
+    let live = latest.as_array().map(Vec::as_slice).unwrap_or(&[]);
+    if red_is_stale(live, &listing) {
         return None;
     }
-    // An unreadable runs listing proves nothing stale: the law's cancel runs.
-    let listing: Vec<Value> = crate::pr_push::gh_api_pages_conditional(
-        gh_bin,
-        cwd,
-        &format!("repos/{{owner}}/{{repo}}/actions/runs?head_sha={head}&per_page=100"),
-    )
-    .unwrap_or_default()
-    .iter()
-    .filter_map(|page| page.get("workflow_runs").and_then(Value::as_array))
-    .flatten()
-    .cloned()
-    .collect();
-    if red_is_stale(
-        latest.as_array().map(Vec::as_slice).unwrap_or(&[]),
-        &listing,
-    ) {
+    // Nothing runs and the aggregate alone is red. Two reds are not final
+    // and no commit on this branch heals them: a live pr-hold label, which
+    // would red a rerun too, and a slot pause, whose runs the tier cancelled
+    // and reruns. Keep polling. A label read that answers empty is no hold.
+    if hold_only_red(live)
+        && (pr_hold_label_live(gh_bin, cwd, pr)
+            || crate::ci_tier::slot_pause_in(cwd, pr, head, &listing).is_some())
+    {
         return None;
     }
     let pending: Vec<&Value> = latest

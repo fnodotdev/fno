@@ -29,12 +29,12 @@ The loop closes through the same `footnote.ts` in the pi agent dir. If that file
 
 ## Get the result back
 
-- `fno agent list` and `fno agent peek <name>` read the row and its latest turn.
+- `fno agent session list` and `fno agent session peek <name>` read the row and its latest turn.
 - `pi --session <id>`, run from the session's own cwd, rejoins it by hand.
 
 ## Known refusals
 
-- The spawn `--resume` fork door is retired. Revive the same row by name with `fno agent resume <name>`.
+- The spawn `--resume` fork door is retired. Revive the same row by name with `fno agent session resume <name>`.
 - An unmeasured substrate. Spawn names it and stops.
 
 Back to [the harness choice table](../../../skills/agent/SKILL.md#launch-a-worker).

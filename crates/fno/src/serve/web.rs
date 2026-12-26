@@ -508,6 +508,7 @@ fn status_web(session: &str, socket: &Path) -> i32 {
     if !tcp_answers(bind, port) {
         println!("  note:    port {port} is not answering (bridge may be mid-start or wedged)");
     }
+    crate::remote::phone_link::status();
     // Sibling sessions: the measured pain was TWO bridges nobody could find.
     // One line each for the other sessions this server's socket dir records.
     let dir = socket.parent().map(|p| p.to_path_buf());
@@ -1273,7 +1274,7 @@ async fn trace_model(
 /// Every served page refuses to be framed (so a leaked URL cannot be laid
 /// under another site's click) and sends no referrer (so the token in its
 /// URL never leaves in a link click).
-fn html_response(body: String) -> Response {
+pub(super) fn html_response(body: String) -> Response {
     (
         [
             (header::CONTENT_TYPE, "text/html; charset=utf-8"),
@@ -2224,7 +2225,7 @@ fn start_team_republish(out: &Path) {
     tokio::spawn(async move {
         let fno = std::env::current_exe().unwrap_or_else(|_| "fno".into());
         let mut cmd = crate::process_admission::tokio_command(&fno);
-        cmd.args(["agents", "hq", "chart", "rundown", "--out"])
+        cmd.args(["agent", "hq", "chart", "rundown", "--out"])
             .arg(&out);
         cmd.stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
@@ -4173,14 +4174,11 @@ console.log("backlog page helpers: 25 cases ok");
             async move { raw_request(addr, &head, body).await }
         };
         let stub_log = std::env::temp_dir().join("fno-hq-mine-do-stub-log");
-        let stub = std::env::temp_dir().join("fno-hq-mine-do-stub.sh");
-        std::fs::write(
-            &stub,
-            format!("#!/bin/sh\necho \"$@\" >> {}\nexit 0\n", stub_log.display()),
-        )
-        .unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let stub = crate::write_exec_stub(
+            &std::env::temp_dir(),
+            "fno-hq-mine-do-stub.sh",
+            &format!("#!/bin/sh\necho \"$@\" >> {}\nexit 0\n", stub_log.display()),
+        );
         let _ = std::fs::remove_file(&stub_log);
         let mut st = answer_state(true, None);
         st.hq.first.set(()).unwrap();

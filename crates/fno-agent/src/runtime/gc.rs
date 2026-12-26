@@ -76,11 +76,21 @@ pub struct GcRow {
     /// The tail of the transcript ends the work: a `<promise>` with no newer
     /// user turn after it. Such a row waits only the grace, never the window.
     pub tail_done: bool,
+    /// The tail of the transcript is a pending question to the user (the
+    /// `your-move` signal, `session_truth::classify_tail`) with no newer user
+    /// turn after it. True outranks `tail_done`/a self-reported done state:
+    /// the row is kept unconditionally, because a question is exactly what a
+    /// "done" report would contradict.
+    pub waiting_on_user: bool,
     /// A live or suspect work-claim whose holder pid answered names this
     /// session as its holder.
     pub live_claim: Option<String>,
     /// The `(node, pr)` THIS session drives and the PR still reads open.
     pub open_pr: Option<(String, u64)>,
+    /// The node this session holds an open execute row on, whose record
+    /// names no PR, where the read for an open PR on the session's branch
+    /// answered nothing. Unread is not evidence the PR is gone.
+    pub open_pr_unread: Option<String>,
     /// A live newer peer drives the same PR, so this row's open-PR keep does
     /// not apply.
     pub peer_drives_pr: bool,
@@ -106,8 +116,8 @@ pub const PLANNING_COMPLETE_STATUSES: [&str; 5] =
     ["done", "ready", "in_progress", "in_review", "shipped"];
 
 /// Statuses that finish a planning assignment with NO marker: a node that
-/// moved to `deferred` or `superseded` has nothing left to plan.
-pub const PLANNING_MOVED_ON_STATUSES: [&str; 2] = ["deferred", "superseded"];
+/// is done, or moved to `deferred` or `superseded`, has nothing left to plan.
+pub const PLANNING_MOVED_ON_STATUSES: [&str; 3] = ["done", "deferred", "superseded"];
 
 /// The idle window for a PLANNER row (law d-aecc0fdc): 20 quiet minutes.
 pub const PLANNING_IDLE_RETIRE_SECS: i64 = 1200;
@@ -127,11 +137,27 @@ pub fn paused_reason(
     project: Option<&str>,
     rulings: &[serde_json::Value],
 ) -> Option<String> {
+    paused_reason_with(node, status, project, rulings, &|token| {
+        crate::numbers::resolve_node(token)
+    })
+}
+
+/// [`paused_reason`] over the caller's number resolver, for a pass that asks
+/// about many nodes over one ruling set.
+pub(crate) fn paused_reason_with(
+    node: &str,
+    status: &str,
+    project: Option<&str>,
+    rulings: &[serde_json::Value],
+    resolve: &dyn Fn(&str) -> Option<String>,
+) -> Option<String> {
     // An `idea` node stays live: a planner works one before it moves on.
     if matches!(status, "deferred" | "superseded") {
         return Some(format!("node {node} {status}"));
     }
-    if let Some((id, _)) = crate::codex_watch::quiet::parked_by_newest_ruling_text(rulings, node) {
+    if let Some((id, _)) =
+        crate::codex_watch::quiet::parked_by_newest_ruling_text_with(rulings, node, resolve)
+    {
         return Some(format!("node {node} parked by {id}"));
     }
     let project = project.filter(|p| !p.is_empty())?;
@@ -175,6 +201,12 @@ pub const DONE_NODE_IDLE_RETIRE_SECS: i64 = 1_800;
 /// machine, ages 0 to 73 hours).
 pub const EXIT_ROW_REAP_SECS: i64 = 7_200;
 
+/// A pending question keeps a row whatever its age (`KeepReason::WaitingOnUser`),
+/// but not forever: past this many idle seconds the keep lifts and the row
+/// falls through to its ordinary idle window, so a session that ended on a
+/// casual question is not held for good.
+pub const WAITING_ON_USER_CAP_SECS: i64 = 72 * 3_600;
+
 /// WHICH positive fact holds a [`GcAction::Keep`] row. Removal is the
 /// default, so an unknown fact never keeps a row: there is no variant for
 /// one.
@@ -194,6 +226,12 @@ pub enum KeepReason {
     /// Law d-defa43c7: the transcript shows no fno skill call. A brainstorm
     /// between the user and an agent is kept whatever its age.
     Brainstorm,
+    /// The transcript tail is a pending question to the user, read straight
+    /// from the row's own transcript rather than trusted from a self-report.
+    WaitingOnUser,
+    /// K3 unread: the branch read for the PR an unrecorded node's worker
+    /// drives answered nothing.
+    OpenPrUnread { node: String },
 }
 
 impl KeepReason {
@@ -206,6 +244,10 @@ impl KeepReason {
             KeepReason::OpenPr { .. } => "open pr",
             KeepReason::Teamed => "teamed",
             KeepReason::Brainstorm => "brainstorm: no fno skill in the transcript",
+            KeepReason::WaitingOnUser => "waiting on user: pending question in the transcript tail",
+            KeepReason::OpenPrUnread { .. } => {
+                "open pr unread: the branch PR read answered nothing"
+            }
         }
     }
 }
@@ -245,6 +287,12 @@ pub fn gc_decide(row: &GcRow, grace_secs: i64) -> (GcAction, Option<KeepReason>)
             return (GcAction::Keep, Some(KeepReason::OpenPr { node, pr }));
         }
     }
+    if let Some(node) = &row.open_pr_unread {
+        if row.paused.is_none() {
+            let node = node.clone();
+            return (GcAction::Keep, Some(KeepReason::OpenPrUnread { node }));
+        }
+    }
     // A recorded exit past the guard retires whatever the transcript says:
     // the brainstorm keep (law d-defa43c7) and the idle window protect rows
     // whose death is inferred, and this row's death is a stored probe result.
@@ -253,6 +301,21 @@ pub fn gc_decide(row: &GcRow, grace_secs: i64) -> (GcAction, Option<KeepReason>)
         .is_some_and(|age| age >= EXIT_ROW_REAP_SECS)
     {
         return (GcAction::Retire, None);
+    }
+    // A pending question in the row's own transcript outranks a self-report:
+    // `tail_done`/`reported_done` answering "done" is exactly what a live
+    // question contradicts, so this keep holds whatever `tail_done` or the
+    // idle window would otherwise say, like Teamed, LiveClaim and OpenPr
+    // above - but it is not forever: past the cap it falls through to the
+    // ordinary checks below, so a session that ended on a casual question
+    // is not held for good.
+    if row.waiting_on_user
+        && row
+            .transcript_age_s
+            .or(row.report_age_s)
+            .is_none_or(|age| age < WAITING_ON_USER_CAP_SECS)
+    {
+        return (GcAction::Keep, Some(KeepReason::WaitingOnUser));
     }
     if row.fno_skill == Some(false) && !row.eval_finished && row.origin.as_deref() != Some("spawn")
     {
@@ -293,6 +356,45 @@ fn origin_idle_window(row: &GcRow, grace_secs: i64) -> i64 {
     }
 }
 
+/// Which window/basis fired a `Retire` verdict, for the receipt. Pure over
+/// the same fields `gc_decide` reads, and the branches mirror
+/// `origin_idle_window`'s own so the two can never disagree. Call only when
+/// `gc_decide` answered `Retire`; on any other row this names a window the
+/// row was not actually held to.
+pub fn retire_rule(row: &GcRow, grace_secs: i64) -> String {
+    if let Some(age) = row.exited_age_s {
+        if age >= EXIT_ROW_REAP_SECS {
+            return format!("exit stamp past {EXIT_ROW_REAP_SECS}s: age {age}s");
+        }
+    }
+    if row.waiting_on_user {
+        if let Some(age) = row.transcript_age_s.or(row.report_age_s) {
+            if age >= WAITING_ON_USER_CAP_SECS {
+                return format!(
+                    "waiting-on-user cap past {WAITING_ON_USER_CAP_SECS}s: idle {age}s"
+                );
+            }
+        }
+    }
+    let spawned = row.origin.as_deref() == Some("spawn");
+    let basis = if row.tail_done {
+        "grace (tail done)"
+    } else if row.eval_finished {
+        "grace (eval finished)"
+    } else if spawned && row.planner {
+        "planner idle window"
+    } else if spawned {
+        "spawn idle window"
+    } else {
+        "skill idle window"
+    };
+    let window = idle_window(row, grace_secs);
+    match row.transcript_age_s.or(row.report_age_s) {
+        Some(age) => format!("{basis}: idle {age}s past {window}s"),
+        None => format!("{basis}: window {window}s, no clock"),
+    }
+}
+
 /// The tree verdict for a row the policy just retired. Runs ONLY on Retire:
 /// row retirement makes a tree eligible and never bypasses the bucket.
 pub fn tree_action(row: &GcRow) -> TreeAction {
@@ -309,12 +411,12 @@ pub fn tree_action(row: &GcRow) -> TreeAction {
     }
 }
 
-/// The one handle a row is both PROBED and REPORTED under. `fno agent truth`
+/// The one handle a row is both PROBED and REPORTED under. `fno agent fleet truth`
 /// resolves a row by short_id or by name, so the fallback is a real handle,
 /// not a display string. Written once so the sweep never probes under one
 /// name and reports under another.
 pub fn row_handle(e: &crate::state::RegistryEntry) -> String {
-    // The session id resolves for BOTH populations (`fno agent truth`
+    // The session id resolves for BOTH populations (`fno agent fleet truth`
     // answers a full harness session id for registry and roster rows alike);
     // an fno short id resolves for registry rows only, so a roster-only
     // row probed under its short id always answered not-found and the
@@ -364,7 +466,7 @@ pub fn probe_entry_ages(
 
 // --- the sweep shells -------------------------------------------------------
 // The two triggers behind the pure decision above: the daemon's idle tick and
-// the manual `fno agent reap` command both shell these. The sweep body lives in
+// the manual `fno agent registry reap` command both shell these. The sweep body lives in
 // `gc_sweep.rs`; these resolve the production seams (graph read, store index,
 // stop lane) and call it.
 
@@ -453,7 +555,7 @@ pub fn gc_sweep(
     summary
 }
 
-/// `fno agent reap --release <row>`: the same production seams as
+/// `fno agent registry reap --release <row>`: the same production seams as
 /// [`gc_sweep`], with one release ruling riding the pass. The
 /// settle runs first exactly as the real sweep runs it, so a do row the
 /// batch can fill is already filled before the row pass reads the graph.
@@ -493,7 +595,7 @@ pub fn gc_sweep_release(
     summary
 }
 
-/// `fno agent reap --dry-run`: classify exactly as [`gc_sweep`] does, name
+/// `fno agent registry reap --dry-run`: classify exactly as [`gc_sweep`] does, name
 /// every row under exactly one bucket, mutate nothing - a reaper an operator
 /// cannot rehearse is one they will not run.
 pub fn gc_sweep_dry_run(home: &AgentsHome, grace_secs: i64) -> gc_sweep::GcSummary {
@@ -1201,6 +1303,20 @@ pub fn maybe_state_sweep(
     });
 }
 
+/// Elapsed wall time and child-launch count since the previous mark, read
+/// off the in-flight pass named `arm`. Lets one sweep report which of its
+/// stages actually pays for the governor's cost_ns, instead of one opaque
+/// total: `arm_pass::launches_for` returns the live, still-growing count
+/// for the pass that is on the stack when this runs.
+fn stage_mark(arm: &str, launches_before: &mut u64, clock: &mut Instant) -> (u64, u64) {
+    let elapsed_ms = clock.elapsed().as_millis() as u64;
+    *clock = Instant::now();
+    let now = crate::runtime::arm_pass::launches_for(arm).unwrap_or(*launches_before);
+    let delta = now.saturating_sub(*launches_before);
+    *launches_before = now;
+    (elapsed_ms, delta)
+}
+
 pub fn maybe_retirement_sweep(
     last_sweep: &mut Instant,
     in_flight: &Arc<AtomicBool>,
@@ -1211,12 +1327,6 @@ pub fn maybe_retirement_sweep(
     interval: Duration,
     hold_gate: fn(&AgentsHome) -> Option<String>,
     tab_sweep: impl FnOnce() -> crate::reap_render::MuxSweep + Send + 'static,
-    roster_sweep: fn(
-        &AgentsHome,
-        &Path,
-        i64,
-        crate::agents_config::RosterScope,
-    ) -> crate::roster_reap::RosterReapSummary,
     team_sweep: fn(&AgentsHome, &Path) -> crate::team_reap::TeamReap,
 ) {
     if last_sweep.elapsed() < interval || in_flight.swap(true, Ordering::SeqCst) {
@@ -1245,14 +1355,27 @@ pub fn maybe_retirement_sweep(
 
         let grace_secs = crate::agents_config::retire_grace_secs(&grace_cwd) as i64;
         let retain_days = crate::agents_config::reap_receipt_retain_days(&grace_cwd);
+        // Per-stage cost, read off the pass this closure is already running
+        // under: which stage's launches and wall time the governor's
+        // cost_ns is actually paying for, instead of one opaque total.
+        let mut stage_launches =
+            crate::runtime::arm_pass::launches_for("retirement_sweep").unwrap_or(0);
+        let mut stage_clock = Instant::now();
+        let mut stages: Vec<(&'static str, u64, u64)> = Vec::with_capacity(7);
         // The dead-team sweep runs BEFORE the registry sweep: a vacated
         // team frees the territory this tick, so the registry pass reads a
         // world that already answers for it.
         let teams = team_sweep(&home, &grace_cwd);
+        let (ms, launches) = stage_mark("retirement_sweep", &mut stage_launches, &mut stage_clock);
+        stages.push(("teams", ms, launches));
         // A zombie row's claims release first, so this tick's registry sweep
         // can reap the row they were holding.
         crate::session_zombie::sweep(&home, &emitter, &grace_cwd);
+        let (ms, launches) = stage_mark("retirement_sweep", &mut stage_launches, &mut stage_clock);
+        stages.push(("zombie", ms, launches));
         let summary = gc_sweep(&home, &emitter, grace_secs, retain_days);
+        let (ms, launches) = stage_mark("retirement_sweep", &mut stage_launches, &mut stage_clock);
+        stages.push(("gc", ms, launches));
         // Locked Decision 5: the nudge ladder rides the daemon's retire arm
         // only, after the sweep that classified the open-PR rows. A manual
         // command run never nudges; its dry run prints the plan. The ladder's
@@ -1260,14 +1383,18 @@ pub fn maybe_retirement_sweep(
         // dead-worker rows, in one slice so `cleanup_state_files` sees both.
         let ladder_rows = summary.open_pr_rows.clone();
         crate::pr_nudge::run_ladder(&home, &emitter, &ladder_rows, grace_secs);
+        let (ms, launches) = stage_mark("retirement_sweep", &mut stage_launches, &mut stage_clock);
+        stages.push(("nudge", ms, launches));
         unowned_sweeps(&home, &emitter, &grace_cwd);
-        // The roster sweep runs AFTER the registry sweep: a row the registry
-        // sweep retires this pass is already gone from the registry the
-        // roster sweep loads. A session the roster sweep removes becomes a
-        // corpse for the NEXT registry pass, through `origin_corpse`.
-        let scope = crate::agents_config::roster_scope(&grace_cwd);
-        let roster = roster_sweep(&home, &grace_cwd, grace_secs, scope);
-        let scope_off = scope == crate::agents_config::RosterScope::Off;
+        let (ms, launches) = stage_mark("retirement_sweep", &mut stage_launches, &mut stage_clock);
+        stages.push(("unowned", ms, launches));
+        // The roster-clear stage moved to its own cadence (`maybe_roster_sweep`,
+        // arm "roster_sweep"), decoupled from this arm's gc-dominated
+        // self-throttle. roster_reap already defers to
+        // whatever the fno registry currently says (an owned row is the
+        // registry sweep's business), so running it off this pass costs it
+        // nothing - a row this pass retires this tick just reads gone on
+        // roster's own next pass, same as any other external registry change.
         let mut builds_reclaimed = 0usize;
         let mut builds_bytes = 0u64;
         let mut builds_unread = false;
@@ -1281,6 +1408,8 @@ pub fn maybe_retirement_sweep(
             builds_bytes += report.reclaimed_bytes;
             builds_unread |= report.unread.is_some();
         }
+        let (ms, launches) = stage_mark("retirement_sweep", &mut stage_launches, &mut stage_clock);
+        stages.push(("builds", ms, launches));
         let builds_detail = if builds_unread {
             "builds=unread".to_string()
         } else {
@@ -1291,24 +1420,13 @@ pub fn maybe_retirement_sweep(
         // cadence, so the operator never runs the manual
         // reap command just to clear tabs.
         let mux = tab_sweep();
+        let (ms, launches) = stage_mark("retirement_sweep", &mut stage_launches, &mut stage_clock);
+        stages.push(("mux", ms, launches));
         let mux_detail = match &mux {
             crate::reap_render::MuxSweep::Ran { receipt } => {
                 format!("mux=ran closed={}", receipt.closed)
             }
             other => format!("mux={}", other.state()),
-        };
-        let roster_detail = if scope_off {
-            "off".to_string()
-        } else if roster.instrument_unread {
-            "unreadable".to_string()
-        } else {
-            format!(
-                "enumerated {} retired {} kept {} refused {}",
-                roster.enumerated,
-                roster.retired.len(),
-                roster.kept.len(),
-                roster.refused.len()
-            )
         };
         let teams_detail = if teams.unread.is_some() {
             "teams=unreadable".to_string()
@@ -1323,14 +1441,14 @@ pub fn maybe_retirement_sweep(
         // binary install keeps sweeping with the old code, and only the
         // tick can show it.
         let detail = format!(
-            "roster={roster_detail} {mux_detail} {teams_detail} {builds_detail} held={} build={}",
+            "{mux_detail} {teams_detail} {builds_detail} held={} build={}",
             summary.holds.len(),
             crate::gc_verify::current_rev()
         );
-        // `acted` counts BOTH sweeps' retirements: the registry sweep's and
-        // the roster sweep's. A tick that retired only roster sessions reads
-        // acted>0, never a held zero.
-        let acted = summary.retired.len() + roster.retired.len() + builds_reclaimed;
+        // `acted` counts the registry sweep's own retirements; the
+        // roster-clear stage now reports its own `acted` on its own tick
+        // (see `maybe_roster_sweep`).
+        let acted = summary.retired.len() + builds_reclaimed;
         // A zero-acted tick says which zero it was: a sweep that could not
         // read its registry, nothing classified, or work judged and held.
         let skip_reason = if acted == 0 {
@@ -1367,7 +1485,7 @@ pub fn maybe_retirement_sweep(
         // one `retire_holds` row beside the tick, so a fleet question reads
         // the event stream instead of parsing bucket counts. Zero holds
         // writes nothing.
-        let holds: Vec<&gc_sweep::Hold> = summary.holds.iter().chain(roster.holds.iter()).collect();
+        let holds: Vec<&gc_sweep::Hold> = summary.holds.iter().collect();
         if !holds.is_empty() {
             let _ = journal.append(
                 "retire_holds",
@@ -1385,6 +1503,147 @@ pub fn maybe_retirement_sweep(
                 }),
             );
         }
+        // Per-stage cost breakdown for this tick: which of the sweep's own
+        // stages spent the launches and wall time the governor's gaps()
+        // charges "retirement_sweep" for. One row per tick, never gated on
+        // any threshold, so a quiet tick is as visible as a costly one.
+        let _ = journal.append(
+            "retire_stage_cost",
+            serde_json::json!({
+                "scheduler": "daemon",
+                "stages": stages
+                    .iter()
+                    .map(|(stage, ms, launches)| serde_json::json!({
+                        "stage": stage, "ms": ms, "launches": launches,
+                    }))
+                    .collect::<Vec<_>>(),
+            }),
+        );
+    });
+}
+
+/// The roster-clear stage's own cadence: a finished session
+/// used to wait behind `retirement_sweep`'s gc-dominated self-throttle,
+/// which climbed toward a 7200s ceiling (`gc` was 85 of 95 launches and
+/// 89% of the wall time in one measured pass, `arm_pass.rs`'s per-name
+/// cost_ns throttle; that ceiling is now 600s, with gc's own launches cut).
+/// `roster_reap` already defers to whatever the fno registry
+/// currently says - an owned row is the registry sweep's business, and it
+/// keeps that row with that reason - so it tolerates running out of step
+/// with the gc stage: a row gc has not yet retired this tick just reads
+/// "owned" and is kept, retried on this sweep's own next (much shorter)
+/// pass. Named as its own arm ("roster_sweep") so its tiny cost_ns is
+/// never folded into `retirement_sweep`'s, and the governor's water-filling
+/// (`arm_pass::shares`) keeps its small demand at its nominal interval even
+/// while `retirement_sweep` is slowed.
+pub const ROSTER_SWEEP_INTERVAL: Duration = Duration::from_secs(300);
+
+pub fn maybe_roster_sweep(
+    last_sweep: &mut Instant,
+    in_flight: &Arc<AtomicBool>,
+    home: AgentsHome,
+    grace_cwd: PathBuf,
+    events: PathBuf,
+    hold_gate: fn(&AgentsHome) -> Option<String>,
+    roster_sweep: fn(
+        &AgentsHome,
+        &Path,
+        i64,
+        crate::agents_config::RosterScope,
+    ) -> crate::roster_reap::RosterReapSummary,
+) {
+    if last_sweep.elapsed() < ROSTER_SWEEP_INTERVAL || in_flight.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    *last_sweep = Instant::now();
+    let flag = Arc::clone(in_flight);
+    tokio::task::spawn_blocking(move || {
+        let _gate =
+            crate::runtime::arm_pass::Gate::new(flag, "roster_sweep", ROSTER_SWEEP_INTERVAL);
+        let emitter = EventEmitter::new(events, "daemon");
+        // The same boot-revival hold the registry sweep honors (moved out of
+        // that arm's shared gate, which used to cover this stage too): a
+        // reboot ages every transcript past every window, so a sweep that
+        // runs before the boot pass finishes would retire the fleet the
+        // revival exists to bring back. roster_reap reads the same
+        // quiet-transcript signal, so it needs the same hold on its own.
+        if let Some(reason) = hold_gate(&home) {
+            let _ = emitter.emit(
+                "retire_held_for_boot_revival",
+                &serde_json::json!({"reason": reason, "arm": "roster_sweep"}),
+            );
+            crate::boot_revival::start(&home);
+            return;
+        }
+        let mut stage_launches =
+            crate::runtime::arm_pass::launches_for("roster_sweep").unwrap_or(0);
+        let mut stage_clock = Instant::now();
+        let grace_secs = crate::agents_config::retire_grace_secs(&grace_cwd) as i64;
+        let scope = crate::agents_config::roster_scope(&grace_cwd);
+        let scope_off = scope == crate::agents_config::RosterScope::Off;
+        let roster = roster_sweep(&home, &grace_cwd, grace_secs, scope);
+        let (ms, launches) = stage_mark("roster_sweep", &mut stage_launches, &mut stage_clock);
+        let roster_detail = if scope_off {
+            "off".to_string()
+        } else if roster.instrument_unread {
+            "unreadable".to_string()
+        } else {
+            format!(
+                "enumerated {} retired {} kept {} refused {}",
+                roster.enumerated,
+                roster.retired.len(),
+                roster.kept.len(),
+                roster.refused.len()
+            )
+        };
+        let detail = format!("roster={roster_detail}");
+        let acted = roster.retired.len();
+        let skip_reason = if acted == 0 {
+            Some(if roster.instrument_unread {
+                "registry_unreadable"
+            } else {
+                "no_rows"
+            })
+        } else {
+            None
+        };
+        let journal = crate::loop_runtime::Journal::new_raw(
+            home.events_jsonl(),
+            crate::daemon::global_events_path(&home),
+        );
+        crate::tick_ledger::emit_tick(
+            &journal,
+            "roster",
+            "daemon",
+            acted as u64,
+            skip_reason,
+            Some(&detail),
+            ROSTER_SWEEP_INTERVAL.as_secs(),
+        );
+        if !roster.holds.is_empty() {
+            let _ = journal.append(
+                "retire_holds",
+                serde_json::json!({
+                    "scheduler": "daemon",
+                    "holds": roster.holds
+                        .iter()
+                        .map(|h| {
+                            serde_json::json!({
+                                "id": h.id, "reason": h.reason, "detail": h.detail,
+                                "age_s": h.age_s, "escalated": h.escalated,
+                            })
+                        })
+                        .collect::<Vec<_>>(),
+                }),
+            );
+        }
+        let _ = journal.append(
+            "retire_stage_cost",
+            serde_json::json!({
+                "scheduler": "daemon",
+                "stages": [serde_json::json!({"stage": "roster", "ms": ms, "launches": launches})],
+            }),
+        );
     });
 }
 
@@ -1537,7 +1796,6 @@ mod tests {
                 Duration::from_secs(300),
                 crate::boot_revival::hold_reason,
                 || crate::reap_render::MuxSweep::Skipped,
-                noop_roster_sweep,
                 noop_team_sweep,
             );
             // A second tick inside the window is refused by the elapsed
@@ -1552,7 +1810,6 @@ mod tests {
                 Duration::from_secs(300),
                 crate::boot_revival::hold_reason,
                 || crate::reap_render::MuxSweep::Skipped,
-                noop_roster_sweep,
                 noop_team_sweep,
             );
             let rows = wait_for_retire_row(&home.events_jsonl());
@@ -1608,7 +1865,6 @@ mod tests {
                 Duration::from_secs(300),
                 injected_hold_gate,
                 || crate::reap_render::MuxSweep::Skipped,
-                noop_roster_sweep,
                 noop_team_sweep,
             );
             let held = wait_for_event(&home.events_jsonl(), "retire_held_for_boot_revival");
@@ -1660,7 +1916,6 @@ mod tests {
                 Duration::from_secs(300),
                 injected_hold_gate,
                 || crate::reap_render::MuxSweep::Skipped,
-                noop_roster_sweep,
                 noop_team_sweep,
             );
             // The proceed leg runs the real probes; on a runner with no
@@ -1672,19 +1927,12 @@ mod tests {
     }
 
     /// One retirement pass against a temp home, through the real spawn
-    /// path, returning the tick row it landed. The tab and roster sweeps
-    /// arrive as seams, so no test reaches the shared mux or the live
-    /// claude roster.
+    /// path, returning the tick row it landed. The tab sweep arrives as a
+    /// seam, so no test reaches the shared mux.
     fn run_retire_pass_and_read_tick(
         dir: &std::path::Path,
         home: &AgentsHome,
         tab_sweep: impl FnOnce() -> crate::reap_render::MuxSweep + Send + 'static,
-        roster_sweep: fn(
-            &AgentsHome,
-            &std::path::Path,
-            i64,
-            crate::agents_config::RosterScope,
-        ) -> crate::roster_reap::RosterReapSummary,
     ) -> serde_json::Value {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -1704,7 +1952,6 @@ mod tests {
                 Duration::from_secs(300),
                 crate::boot_revival::hold_reason,
                 tab_sweep,
-                roster_sweep,
                 noop_team_sweep,
             );
             // The production seams probe staged rows through real
@@ -1728,10 +1975,8 @@ mod tests {
         // AC5-HP: the tab sweep rides the retire pass and the tick's detail
         // carries its receipt; the default argv carries no used-shells flag.
         let (dir, home) = retirement_sweep_tmp_home("mux-ran");
-        let row = run_retire_pass_and_read_tick(
-            &dir,
-            &home,
-            || crate::reap_render::MuxSweep::Ran {
+        let row =
+            run_retire_pass_and_read_tick(&dir, &home, || crate::reap_render::MuxSweep::Ran {
                 receipt: crate::reap_render::PruneReceipt {
                     closed: 2,
                     would_close: 0,
@@ -1739,9 +1984,7 @@ mod tests {
                     sessions_unreachable: Vec::new(),
                     notice: None,
                 },
-            },
-            noop_roster_sweep,
-        );
+            });
         assert_eq!(row["data"]["acted"], 0);
         assert_eq!(row["data"]["skip_reason"], "no_rows");
         assert!(
@@ -1919,7 +2162,6 @@ mod tests {
                 Duration::from_secs(300),
                 crate::boot_revival::hold_reason,
                 || crate::reap_render::MuxSweep::Skipped,
-                noop_roster_sweep,
                 noop_team_sweep,
             );
             // The production age probe pays a real subprocess on this
@@ -1927,6 +2169,7 @@ mod tests {
             // can land long past the 5 s deadline the empty-home tests use.
             wait_for_line(&home.events_jsonl(), "\"arm\":\"retire\"", 90);
             wait_for_line(&home.events_jsonl(), "\"type\":\"retire_holds\"", 90);
+            wait_for_line(&home.events_jsonl(), "\"type\":\"retire_stage_cost\"", 90);
         });
         let holds_row = crate::events::committed_journal_text(&home.events_jsonl())
             .lines()
@@ -1938,7 +2181,135 @@ mod tests {
         assert_eq!(holds[0]["id"], "bp-x-h1-a");
         assert_eq!(holds[0]["reason"], "probe unread");
         assert_eq!(holds_row["data"]["scheduler"], "daemon");
+        // Every stage the sweep ran names its own launches and wall time,
+        // so a slow tick is diagnosed by stage instead of guessed at.
+        #[derive(serde::Deserialize, Debug)]
+        struct StageEntry {
+            stage: String,
+        }
+        #[derive(serde::Deserialize, Debug)]
+        struct StageCostData {
+            stages: Vec<StageEntry>,
+        }
+        #[derive(serde::Deserialize, Debug)]
+        struct StageCostRow {
+            data: StageCostData,
+        }
+        let cost_row: StageCostRow = crate::events::committed_journal_text(&home.events_jsonl())
+            .lines()
+            .find(|l| l.contains("\"type\":\"retire_stage_cost\""))
+            .map(|l| serde_json::from_str(l).unwrap())
+            .expect("one retire_stage_cost row per tick");
+        let names: Vec<&str> = cost_row
+            .data
+            .stages
+            .iter()
+            .map(|s| s.stage.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            ["teams", "zombie", "gc", "nudge", "unowned", "builds", "mux"],
+            "{cost_row:?}"
+        );
         let _ = std::fs::remove_dir_all(dir.path());
+    }
+
+    // --- the roster-clear sweep arm (its own cadence,
+    // decoupled from the gc-dominated retirement_sweep arm above) ---
+
+    #[test]
+    fn roster_sweep_runs_on_its_own_cadence_and_dedupes_within_its_window() {
+        let (dir, home) = retirement_sweep_tmp_home("roster-own-cadence");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        rt.block_on(async {
+            let in_flight = Arc::new(AtomicBool::new(false));
+            let mut last = Instant::now() - Duration::from_secs(301);
+            crate::gc::maybe_roster_sweep(
+                &mut last,
+                &in_flight,
+                home.clone(),
+                dir.clone(),
+                home.events_jsonl(),
+                crate::boot_revival::hold_reason,
+                noop_roster_sweep,
+            );
+            wait_for_line(&home.events_jsonl(), "\"arm\":\"roster\"", 5);
+            // A second call inside the 300s window is refused: no second row,
+            // independent of whatever retirement_sweep's own window is doing.
+            crate::gc::maybe_roster_sweep(
+                &mut last,
+                &in_flight,
+                home.clone(),
+                dir.clone(),
+                home.events_jsonl(),
+                crate::boot_revival::hold_reason,
+                noop_roster_sweep,
+            );
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let rows = crate::events::committed_journal_text(&home.events_jsonl())
+                .lines()
+                .filter(|l| {
+                    l.contains("\"type\":\"control_plane_tick\"")
+                        && l.contains("\"arm\":\"roster\"")
+                })
+                .count();
+            assert_eq!(
+                rows, 1,
+                "two ticks in one window must yield one roster sweep"
+            );
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn roster_sweep_names_its_own_stage_cost_row() {
+        let (dir, home) = retirement_sweep_tmp_home("roster-stage-cost");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        rt.block_on(async {
+            let in_flight = Arc::new(AtomicBool::new(false));
+            let mut last = Instant::now() - Duration::from_secs(301);
+            crate::gc::maybe_roster_sweep(
+                &mut last,
+                &in_flight,
+                home.clone(),
+                dir.clone(),
+                home.events_jsonl(),
+                crate::boot_revival::hold_reason,
+                noop_roster_sweep,
+            );
+            wait_for_line(&home.events_jsonl(), "\"type\":\"retire_stage_cost\"", 5);
+        });
+        #[derive(serde::Deserialize, Debug)]
+        struct StageEntry {
+            stage: String,
+        }
+        #[derive(serde::Deserialize, Debug)]
+        struct StageCostData {
+            stages: Vec<StageEntry>,
+        }
+        #[derive(serde::Deserialize, Debug)]
+        struct StageCostRow {
+            data: StageCostData,
+        }
+        let cost_row: StageCostRow = crate::events::committed_journal_text(&home.events_jsonl())
+            .lines()
+            .find(|l| l.contains("\"type\":\"retire_stage_cost\""))
+            .map(|l| serde_json::from_str(l).unwrap())
+            .expect("one retire_stage_cost row for the roster sweep");
+        let names: Vec<&str> = cost_row
+            .data
+            .stages
+            .iter()
+            .map(|s| s.stage.as_str())
+            .collect();
+        assert_eq!(names, ["roster"], "{cost_row:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Poll for a journal line until `secs` elapse (the retire_holds row is
@@ -2292,8 +2663,10 @@ mod tests {
             planner: false,
             fno_skill: Some(true),
             tail_done: false,
+            waiting_on_user: false,
             live_claim: None,
             open_pr: None,
+            open_pr_unread: None,
             peer_drives_pr: false,
             paused: None,
             eval_finished: false,
@@ -2381,6 +2754,110 @@ mod tests {
         assert_eq!(
             gc_decide(&unclocked, GRACE),
             (GcAction::Keep, Some(KeepReason::NoClock))
+        );
+    }
+
+    /// A pending question in the transcript tail outranks a self-reported
+    /// done state (`tail_done`) and the window: the row is kept whatever its
+    /// age, because the self-report is exactly what the question
+    /// contradicts. A live specimen reaped at 19 idle minutes had said it
+    /// was waiting on the user.
+    #[test]
+    fn waiting_on_user_outranks_tail_done_and_wins_unconditionally() {
+        // A two-hour-old question still counts: `tail_finding` passes
+        // `classify_tail` no age at all, so a row's own idle time never
+        // makes the your-move/watching word itself read stale.
+        let asking = GcRow {
+            waiting_on_user: true,
+            tail_done: true,
+            transcript_age_s: Some(2 * 3_600),
+            ..retiring()
+        };
+        assert_eq!(
+            gc_decide(&asking, GRACE),
+            (GcAction::Keep, Some(KeepReason::WaitingOnUser))
+        );
+        // Still kept one second under the cap.
+        let near_cap = GcRow {
+            transcript_age_s: Some(WAITING_ON_USER_CAP_SECS - 1),
+            ..asking.clone()
+        };
+        assert_eq!(
+            gc_decide(&near_cap, GRACE),
+            (GcAction::Keep, Some(KeepReason::WaitingOnUser))
+        );
+        // At the cap the keep lifts and the row falls through to its
+        // ordinary idle window (here, tail_done's grace) - not kept for
+        // good just because the last turn was a question.
+        let past_cap = GcRow {
+            transcript_age_s: Some(WAITING_ON_USER_CAP_SECS),
+            ..asking.clone()
+        };
+        assert_eq!(gc_decide(&past_cap, GRACE), (GcAction::Retire, None));
+        assert_eq!(
+            retire_rule(&past_cap, GRACE),
+            format!(
+                "waiting-on-user cap past {WAITING_ON_USER_CAP_SECS}s: idle {WAITING_ON_USER_CAP_SECS}s"
+            )
+        );
+        // With no pending question, the exact same row retires as before:
+        // this keep adds a case, it never removes one.
+        let not_asking = GcRow {
+            waiting_on_user: false,
+            ..asking
+        };
+        assert_eq!(gc_decide(&not_asking, GRACE), (GcAction::Retire, None));
+    }
+
+    #[test]
+    fn retire_rule_names_the_window_and_basis_that_fired() {
+        // A spawned row whose tail reads done collapses to the grace window,
+        // and 1140s (19 idle minutes) clears a 900s grace though it would
+        // not clear any other named window.
+        let grace_collapsed = GcRow {
+            tail_done: true,
+            transcript_age_s: Some(1140),
+            ..retiring()
+        };
+        assert_eq!(gc_decide(&grace_collapsed, GRACE), (GcAction::Retire, None));
+        assert_eq!(
+            retire_rule(&grace_collapsed, GRACE),
+            "grace (tail done): idle 1140s past 900s"
+        );
+
+        let spawn_window = GcRow {
+            tail_done: false,
+            transcript_age_s: Some(SPAWN_IDLE_RETIRE_SECS + 1),
+            // Open work, not retiring()'s own AllDone: that state clamps
+            // idle_window to DONE_NODE_IDLE_RETIRE_SECS (1800s), which would
+            // test the clamp instead of the plain spawn window this case
+            // names.
+            work: WorkState::Open {
+                node: "N1".into(),
+                status: "in_progress".into(),
+            },
+            ..retiring()
+        };
+        assert_eq!(gc_decide(&spawn_window, GRACE), (GcAction::Retire, None));
+        assert_eq!(
+            retire_rule(&spawn_window, GRACE),
+            format!(
+                "spawn idle window: idle {}s past {SPAWN_IDLE_RETIRE_SECS}s",
+                SPAWN_IDLE_RETIRE_SECS + 1
+            )
+        );
+
+        let exited = GcRow {
+            exited_age_s: Some(EXIT_ROW_REAP_SECS + 5),
+            ..retiring()
+        };
+        assert_eq!(gc_decide(&exited, GRACE), (GcAction::Retire, None));
+        assert_eq!(
+            retire_rule(&exited, GRACE),
+            format!(
+                "exit stamp past {EXIT_ROW_REAP_SECS}s: age {}s",
+                EXIT_ROW_REAP_SECS + 5
+            )
         );
     }
 
