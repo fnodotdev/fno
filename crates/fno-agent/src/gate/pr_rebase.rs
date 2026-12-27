@@ -247,8 +247,8 @@ pub(crate) fn phase_a(base: &str, cwd: &Path, git_bin: &str) -> (i32, Value) {
     // (1) Refuse on protected branches. A branch read that fails leaves the
     // name unknown, so it refuses too: an unread name is never pushable.
     let curr = match run_git(git_bin, &["rev-parse", "--abbrev-ref", "HEAD"], cwd, false) {
-        Ok((true, out, _)) => out.trim().to_string(),
-        Ok((false, _, stderr)) | Err(stderr) => {
+        Ok((0, out, _)) => out.trim().to_string(),
+        Ok((_, _, stderr)) | Err(stderr) => {
             let stderr = stderr.trim();
             eprintln!("Error: git branch read failed ({stderr}); refusing");
             return (
@@ -268,8 +268,8 @@ pub(crate) fn phase_a(base: &str, cwd: &Path, git_bin: &str) -> (i32, Value) {
     // (2) Tree guard. A status read that fails is named, never read as
     // uncommitted changes: the caller must know the tree could not be read.
     let status = match run_git(git_bin, &["status", "--porcelain"], cwd, false) {
-        Ok((true, out, _)) => out.trim().to_string(),
-        Ok((false, _, stderr)) | Err(stderr) => {
+        Ok((0, out, _)) => out.trim().to_string(),
+        Ok((_, _, stderr)) | Err(stderr) => {
             let stderr = stderr.trim();
             eprintln!("Error: git status failed ({stderr})");
             return (
