@@ -187,6 +187,10 @@ pub struct GcSummary {
     /// when it did not run. The daemon arm reports teams through its detail
     /// line, the manual command fills this field.
     pub teams: Option<crate::team_reap::TeamReap>,
+    /// The person-park read (`park_sweep::sweep_keeps`) could not fully
+    /// answer this pass. Removal stays the default: nothing else is kept on
+    /// it, and the read error rides here and in the tick detail, never silent.
+    pub parks_unreadable: Option<String>,
 }
 
 /// One open-PR row the nudge ladder reads (Locked Decision 7): the row, the
@@ -2490,6 +2494,14 @@ pub(crate) fn run_with_release(
             .unwrap_or_default(),
     };
     let stopped = lead_stopped_sessions(home);
+    // One read per pass: the person parks that hold their registry rows.
+    // Removal is the default (gc.rs): an unreadable store keeps nothing,
+    // a failed questions read keeps lead and freeze parks, and the error
+    // is named, never silent.
+    let (parks, park_error) = crate::park_sweep::sweep_keeps(home, now * 1000);
+    if let Some(error) = park_error {
+        summary.parks_unreadable = Some(error.to_string());
+    }
     for e in &registry.entries {
         if e.role_level.is_some() {
             staged.push(None);
@@ -2839,6 +2851,10 @@ pub(crate) fn run_with_release(
                 .as_deref()
                 .and_then(crate::tick_ledger::parse_rfc3339_unix)
                 .map(|at| (now - at as i64).max(0)),
+            person_park: parks
+                .iter()
+                .find(|park| park.is(sid))
+                .map(|park| park.on.clone()),
         };
         let (action, reason) = gc_decide(&row, grace_secs);
         if action == GcAction::Keep {
@@ -2907,6 +2923,23 @@ pub(crate) fn run_with_release(
                             busy,
                         });
                     }
+                }
+                Some(KeepReason::PersonPark { on }) => {
+                    let detail = format!("parked on {on}");
+                    summary.kept_other.push((
+                        id.clone(),
+                        KeepReason::PersonPark { on: on.clone() }
+                            .as_str()
+                            .to_string(),
+                    ));
+                    summary.holds.push(Hold {
+                        id,
+                        reason: KeepReason::PersonPark { on }.as_str(),
+                        detail,
+                        age_s: hold_age_s,
+                        age_basis: hold_age_basis,
+                        escalated: false,
+                    });
                 }
                 // Brainstorm and NoClock render under their reason string.
                 other => {
