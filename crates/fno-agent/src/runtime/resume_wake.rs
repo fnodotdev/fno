@@ -2056,9 +2056,8 @@ where
             return Some(code);
         }
         // The registry must read what the revive just made true.
-        let row_name = entry
-            .get("name")
-            .and_then(Value::as_str)
+        let row_name = entry["name"]
+            .as_str()
             .filter(|s| !s.is_empty())
             .unwrap_or(name);
         if !matches!(mark_revived_live(home, row_name, session_uuid), Ok(true)) {
