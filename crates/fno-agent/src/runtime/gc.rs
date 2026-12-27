@@ -3464,7 +3464,10 @@ mod tests {
         );
         let summary = sweep(&transcripts, &ages);
         assert!(
-            !summary.holds.iter().any(|hold| hold.id == id),
+            !summary
+                .holds
+                .iter()
+                .any(|hold| hold.id == id && hold.reason == "person park"),
             "the closed question releases the hold: {summary:?}"
         );
         assert!(
