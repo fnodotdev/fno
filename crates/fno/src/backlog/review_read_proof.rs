@@ -63,6 +63,7 @@ pub(crate) struct Section {
     pub path: String,
     pub start: usize,
     pub end: usize,
+    header: String,
     hunks: Vec<Vec<String>>,
 }
 
@@ -70,9 +71,64 @@ fn cap(line: &str) -> String {
     line.trim_end().chars().take(LINE_CAP).collect()
 }
 
+/// A path as git prints it, with C-style quoting undone: git quotes a path
+/// that holds a byte outside plain ASCII, a quote, a backslash or a control.
+pub(crate) fn unquote(name: &str) -> String {
+    let Some(inner) = name.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else {
+        return name.to_string();
+    };
+    let mut bytes = Vec::new();
+    let mut chars = inner.chars().peekable();
+    let push = |bytes: &mut Vec<u8>, c: char| {
+        let mut buf = [0; 4];
+        bytes.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+    };
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            push(&mut bytes, c);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => bytes.push(b'\n'),
+            Some('t') => bytes.push(b'\t'),
+            Some('r') => bytes.push(b'\r'),
+            Some(digit @ '0'..='7') => {
+                let mut value = digit.to_digit(8).unwrap_or(0);
+                for _ in 0..2 {
+                    match chars.peek().and_then(|c| c.to_digit(8)) {
+                        Some(next) => {
+                            chars.next();
+                            value = value * 8 + next;
+                        }
+                        None => break,
+                    }
+                }
+                bytes.push(u8::try_from(value).unwrap_or(b'?'));
+            }
+            Some(other) => push(&mut bytes, other),
+            None => {}
+        }
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// The new-side path a `diff --git` header names, unquoted.
+fn header_path(header: &str, files: &[String]) -> String {
+    if let Some(at) = header.rfind(" \"b/") {
+        let path = unquote(header.get(at + 1..).unwrap_or_default());
+        return path.strip_prefix("b/").unwrap_or(&path).to_string();
+    }
+    files
+        .iter()
+        .map(|f| unquote(f))
+        .find(|f| header.ends_with(&format!(" b/{f}")))
+        .unwrap_or_else(|| header.rsplit(" b/").next().unwrap_or(header).to_string())
+}
+
 /// The diff split into files. `files` names the paths the scope changes; a
 /// section takes the one its `diff --git` header ends with. `start..end` is
-/// the section's byte range in `diff`.
+/// the section's byte range in `diff`. A file with no hunk (binary, rename,
+/// mode change) counts as read only once its header line was shown.
 pub(crate) fn sections(diff: &str, files: &[String]) -> Vec<Section> {
     let mut out: Vec<Section> = Vec::new();
     let mut offset = 0;
@@ -82,15 +138,11 @@ pub(crate) fn sections(diff: &str, files: &[String]) -> Vec<Section> {
             if let Some(last) = out.last_mut() {
                 last.end = offset;
             }
-            let path = files
-                .iter()
-                .find(|f| header.ends_with(&format!(" b/{f}")))
-                .cloned()
-                .unwrap_or_else(|| header.rsplit(" b/").next().unwrap_or(header).to_string());
             out.push(Section {
-                path,
+                path: header_path(header, files),
                 start: offset,
                 end: diff.len(),
+                header: cap(line),
                 hunks: Vec::new(),
             });
         } else if let Some(section) = out.last_mut() {
@@ -106,20 +158,33 @@ pub(crate) fn sections(diff: &str, files: &[String]) -> Vec<Section> {
         }
         offset += raw.len();
     }
+    for section in out.iter_mut().filter(|s| s.hunks.is_empty()) {
+        section.hunks.push(vec![section.header.clone()]);
+    }
     out
 }
 
-/// A tool result's lines as they compare: the Read tool's line-number prefix
-/// removed, then capped. The second view also drops a leading diff marker,
-/// so a diff read covers context and added lines while a removal keeps `-`.
-fn views(text: &str) -> [Vec<String>; 2] {
-    let lines: Vec<&str> = text.lines().map(strip_number).collect();
-    let plain = lines.iter().map(|l| cap(l)).collect();
-    let unmarked = lines
-        .iter()
-        .map(|l| cap(l.strip_prefix([' ', '+']).unwrap_or(l)))
-        .collect();
-    [plain, unmarked]
+/// A tool result's lines as they compare, capped. Each line is taken as
+/// printed and with the Read tool's line-number prefix removed, since a file
+/// line can itself start with digits and a tab. The marked views keep a
+/// leading diff marker; the unmarked views drop a leading space or `+`, so a
+/// diff read covers context and added lines while a removal keeps `-`.
+fn views(text: &str) -> [Vec<String>; 4] {
+    let raw: Vec<&str> = text.lines().collect();
+    let stripped: Vec<&str> = raw.iter().map(|l| strip_number(l)).collect();
+    let marked = |lines: &[&str]| -> Vec<String> { lines.iter().map(|l| cap(l)).collect() };
+    let unmarked = |lines: &[&str]| -> Vec<String> {
+        lines
+            .iter()
+            .map(|l| cap(l.strip_prefix([' ', '+']).unwrap_or(l)))
+            .collect()
+    };
+    [
+        marked(&raw),
+        unmarked(&raw),
+        marked(&stripped),
+        unmarked(&stripped),
+    ]
 }
 
 /// `   12\t` or `12→` at the start of a Read result line.
@@ -197,8 +262,8 @@ impl<'a> Coverage<'a> {
     }
 
     fn add(&mut self, text: &str) {
-        let [plain, unmarked] = views(text);
-        let indexes = [index(&plain), index(&unmarked)];
+        let views = views(text);
+        let indexes = views.iter().map(|view| index(view)).collect::<Vec<_>>();
         for (section, marks) in self.sections.iter().zip(&mut self.covered) {
             for (hunk, covered) in section.hunks.iter().zip(marks.iter_mut()) {
                 if covered.iter().all(|c| *c) {
@@ -266,14 +331,14 @@ struct Payload {
 }
 
 /// Every text leaf of a tool result. A string that holds JSON (codex wraps
-/// some outputs that way) is opened too.
+/// some outputs that way) is opened too, and its raw text is kept.
 fn leaves(value: Value, out: &mut Vec<String>) {
     match value {
         Value::String(text) => {
             let trimmed = text.trim_start();
             if trimmed.starts_with('{') || trimmed.starts_with('[') {
                 if let Ok(inner) = serde_json::from_str::<Value>(trimmed) {
-                    return leaves(inner, out);
+                    leaves(inner, out);
                 }
             }
             out.push(text);
@@ -294,7 +359,8 @@ fn leaves(value: Value, out: &mut Vec<String>) {
     }
 }
 
-/// The tool-result texts one transcript line carries. Inputs are skipped.
+/// The tool-result texts one transcript line carries. Inputs are skipped,
+/// and so is a failed call: its result repeats what the session typed.
 fn results(line: Line) -> Vec<String> {
     let mut out = Vec::new();
     match (line.kind.as_str(), line.message, line.payload) {
@@ -321,6 +387,7 @@ fn results(line: Line) -> Vec<String> {
         }
         _ => {}
     }
+    out.retain(|text| !text.trim_start().starts_with("<tool_use_error>"));
     out
 }
 
@@ -493,6 +560,60 @@ mod tests {
             let path = dir.join(format!("{}.jsonl", name.replace(' ', "-")));
             std::fs::write(&path, lines.join("\n") + "\n").unwrap();
             let got = unread(&sections, &[path], later, 60).unwrap();
+            assert_eq!(got, want.to_vec(), "{name}");
+        }
+        let json_lines: Vec<String> = std::iter::once("{".to_string())
+            .chain((0..8).map(|i| format!("  \"k{i}\": {i}{}", if i < 7 { "," } else { "" })))
+            .chain(std::iter::once("}".to_string()))
+            .collect();
+        let json_text = json_lines.join("\n");
+        let binary = "diff --git a/bin.png b/bin.png";
+        let mut more = String::from("diff --git \"a/\\303\\244.json\" \"b/\\303\\244.json\"\nnew file mode 100644\n--- /dev/null\n+++ \"b/\\303\\244.json\"\n@@ -0,0 +1,10 @@\n");
+        json_lines
+            .iter()
+            .for_each(|l| more.push_str(&format!("+{l}\n")));
+        more.push_str(&format!(
+            "{binary}\nnew file mode 100644\nBinary files /dev/null and b/bin.png differ\n"
+        ));
+        let tsv_at = more.len();
+        more.push_str("diff --git a/t.tsv b/t.tsv\n--- a/t.tsv\n+++ b/t.tsv\n@@ -1,10 +1,10 @@\n");
+        (1..10).for_each(|i| more.push_str(&format!(" {i}\tstep{i}\n")));
+        more.push_str("-10\told\n+10\tnew\n");
+        let tsv = more.get(tsv_at..).unwrap();
+        let more_files = [
+            "\"\\303\\244.json\"".to_string(),
+            "bin.png".to_string(),
+            "t.tsv".to_string(),
+        ];
+        let more_sections = sections(&more, &more_files);
+        assert_eq!(
+            more_sections.first().map(|s| s.path.as_str()),
+            Some("\u{e4}.json"),
+            "quoted path"
+        );
+        let failed =
+            format!("<tool_use_error>String to replace not found in file.\nString: {json_text}");
+        let more_rows: Vec<(&str, Vec<String>, &[&str])> = vec![
+            (
+                "json file, binary header and digit-tab lines",
+                vec![result(&json_text), result(binary), result(tsv)],
+                &[],
+            ),
+            (
+                "binary header never shown",
+                vec![result(&json_text), result(tsv)],
+                &["bin.png"],
+            ),
+            (
+                "failed edit repeats typed text",
+                vec![result(&failed), result(binary), result(tsv)],
+                &["\u{e4}.json"],
+            ),
+        ];
+        for (name, lines, want) in more_rows {
+            let path = dir.join(format!("{}.jsonl", name.replace(' ', "-")));
+            std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+            let got = unread(&more_sections, &[path], later, 60).unwrap();
             assert_eq!(got, want.to_vec(), "{name}");
         }
         let proven = json!([{"path": "a.rs", "proof": "transcript"}]);

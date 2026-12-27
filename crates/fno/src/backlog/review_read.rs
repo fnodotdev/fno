@@ -518,7 +518,7 @@ pub(crate) fn emit_refusal(
     let unread = transcripts(session, harness)
         .and_then(|paths| proof::unread(&sections, &paths, deadline, PROOF_SECS));
     match unread {
-        Ok(unread) if unread.is_empty() => Ok(served.files),
+        Ok(unread) if unread.is_empty() => Ok(served.files.iter().map(|f| proof::unquote(f)).collect()),
         Ok(unread) => refuse(not_found(&unread)),
         Err(why) => refuse(format!("a clean code-review pass needs proof that the round's scope reached this review's context, and {why}. A read that cannot be checked never passes. {}", unproven_next(&why))),
     }
@@ -689,13 +689,14 @@ fn file_part(bytes: &[u8], files: &[String], path: &str) -> Result<Vec<u8>, i32>
     if let Some(part) = part {
         return Ok(part.as_bytes().to_vec());
     }
-    if files.iter().any(|f| f == path) {
+    let names: Vec<String> = files.iter().map(|f| proof::unquote(f)).collect();
+    if names.iter().any(|f| f == path) {
         eprintln!("error: the scoped diff has no section for {path}");
         return Err(3);
     }
     eprintln!(
         "error: {path} is not a file of this round's scope. Files in scope:\n{}",
-        files.join("\n")
+        names.join("\n")
     );
     Err(2)
 }
