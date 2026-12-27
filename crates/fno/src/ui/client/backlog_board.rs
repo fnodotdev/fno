@@ -447,6 +447,16 @@ impl BoardView {
             self.last_probe,
         ))
     }
+
+    /// The board as it paints while its first read runs, begun at `started`.
+    /// The snapshot's loading view shoots this state.
+    pub(crate) fn mark_first_read(&mut self, started: Instant) {
+        self.inputs = None;
+        self.body = None;
+        self.errors.clear();
+        self.inflight = true;
+        self.last_probe = Some(started);
+    }
 }
 
 /// At most ONE fold in flight, armed by `want` or by the 2 s probe clock

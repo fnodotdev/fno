@@ -190,6 +190,9 @@ pub enum ViewKind {
     MessagesAsks,
     /// The board on the asks row in topic mode: one row per topic.
     MessagesAsksTopics,
+    /// The Messages board while its first read runs: the spin frame, the
+    /// seconds and skeleton rows.
+    MessagesLoading,
     /// The PR review overlay over the fixture diff, with two staged comments.
     ReviewDiff,
     /// The PR review as a right split beside the chat panes.
@@ -203,6 +206,8 @@ pub enum ViewKind {
     BacklogKanban,
     /// The backlog board full screen in graph view, details pane beside it.
     BacklogGraph,
+    /// The backlog board full screen while its first read runs.
+    BacklogLoading,
     /// The prefix+f navigator filtered by the first agent row's PR number.
     NavigatorPr,
     /// The prefix+f navigator filtered by the model name `opus`.
@@ -512,6 +517,7 @@ const VIEW_TABLE: &[(&str, ViewKind)] = &[
     ("messages-you-thread", ViewKind::MessagesYouThread),
     ("messages-asks", ViewKind::MessagesAsks),
     ("messages-asks-topics", ViewKind::MessagesAsksTopics),
+    ("messages-loading", ViewKind::MessagesLoading),
     ("review-diff", ViewKind::ReviewDiff),
     ("review-panel", ViewKind::ReviewPanel),
     ("review-panel-drag", ViewKind::ReviewPanelDrag),
@@ -519,6 +525,7 @@ const VIEW_TABLE: &[(&str, ViewKind)] = &[
     ("backlog-search", ViewKind::BacklogSearch),
     ("backlog-kanban", ViewKind::BacklogKanban),
     ("backlog-graph", ViewKind::BacklogGraph),
+    ("backlog-loading", ViewKind::BacklogLoading),
     ("navigator-pr", ViewKind::NavigatorPr),
     ("navigator-model", ViewKind::NavigatorModel),
     ("navigator-menu", ViewKind::NavigatorMenu),
@@ -1457,9 +1464,43 @@ fn stage_gathered(
         | Some(ViewKind::BacklogSearch)
         | Some(ViewKind::BacklogKanban)
         | Some(ViewKind::BacklogGraph) => backlog_shot(runtime, view, kind)?,
+        Some(ViewKind::MessagesLoading) | Some(ViewKind::BacklogLoading) => {
+            loading_shot(runtime, view, kind)?
+        }
         _ => return Ok(false),
     }
     Ok(true)
+}
+
+/// A board while its first read runs, 12 s in: no gather lands, so the
+/// frame shows the moving read a slow store shows.
+fn loading_shot(
+    runtime: &tokio::runtime::Runtime,
+    view: &mut View,
+    kind: Option<&ViewKind>,
+) -> Result<(), ShotError> {
+    let now = std::time::Instant::now();
+    let started = now
+        .checked_sub(std::time::Duration::from_secs(12))
+        .unwrap_or(now);
+    if matches!(kind, Some(ViewKind::MessagesLoading)) {
+        crate::client::messages_view::open(view);
+        let b = view
+            .messages_board
+            .as_mut()
+            .ok_or("the messages board did not open")?;
+        b.inflight = true;
+        b.last_poll = Some(started);
+        return Ok(());
+    }
+    view.sideline_view = crate::view_store::SidelineView::Backlog;
+    runtime.block_on(super::backlog_board::fold_once(view));
+    view.board_full = true;
+    view.backlog_board
+        .as_mut()
+        .ok_or("the backlog board did not open")?
+        .mark_first_read(started);
+    Ok(())
 }
 
 fn bell_shot(
@@ -3118,6 +3159,7 @@ mod tests {
             ("messages-you-thread", ViewKind::MessagesYouThread),
             ("messages-asks", ViewKind::MessagesAsks),
             ("messages-asks-topics", ViewKind::MessagesAsksTopics),
+            ("messages-loading", ViewKind::MessagesLoading),
             ("review-diff", ViewKind::ReviewDiff),
             ("review-panel", ViewKind::ReviewPanel),
             ("review-panel-drag", ViewKind::ReviewPanelDrag),
@@ -3125,6 +3167,7 @@ mod tests {
             ("backlog-search", ViewKind::BacklogSearch),
             ("backlog-kanban", ViewKind::BacklogKanban),
             ("backlog-graph", ViewKind::BacklogGraph),
+            ("backlog-loading", ViewKind::BacklogLoading),
             ("navigator-pr", ViewKind::NavigatorPr),
             ("navigator-model", ViewKind::NavigatorModel),
             ("navigator-menu", ViewKind::NavigatorMenu),
