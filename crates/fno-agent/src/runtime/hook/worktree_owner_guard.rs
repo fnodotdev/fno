@@ -140,7 +140,7 @@ pub(super) fn verdict(
         return None;
     }
     let why = (probes.live)(&record, &owner, &tree)?;
-    if joined(me, &node, &tree, probes.registry) {
+    if joined(me, &tree, probes.registry) {
         return None;
     }
     Some(format!(
@@ -152,34 +152,44 @@ pub(super) fn verdict(
     ))
 }
 
-/// True when `me` is a recorded joiner of `node` in `tree`. `fno backlog join`
-/// writes the node's brief into the tree before it spawns, and the spawn door
-/// records each joiner's registry row: its session id, a joiner name for the
-/// node, and the tree as its cwd. A name or env value alone proves nothing,
-/// so the row must carry all three. The partition sandbox, on or off, plays
-/// no part. A joined tree whose registry will not read is doubt and allows.
+/// True when `me` is a recorded joiner of a node joined in `tree`. `fno
+/// backlog join` writes one brief per node into the holder's tree before it
+/// spawns, named by node id whatever the tree's folder is called, and the
+/// spawn door records each joiner's registry row: its session id, a joiner
+/// name for the node, and the tree as its cwd. A name or env value alone
+/// proves nothing, so the row must carry all three. The partition sandbox,
+/// on or off, plays no part. Doubt allows: a joined tree whose registry will
+/// not read, or a joiner row here whose session id is not recorded yet.
 pub(super) fn joined(
     me: &str,
-    node: &str,
     tree: &Path,
     registry: &dyn Fn() -> Option<Vec<RegistryEntry>>,
 ) -> bool {
-    if !tree
-        .join(".fno/join-briefs")
-        .join(format!("{node}.md"))
-        .is_file()
-    {
+    let nodes: Vec<String> = std::fs::read_dir(tree.join(".fno/join-briefs"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "md"))
+        .filter_map(|p| p.file_stem()?.to_str().map(str::to_string))
+        .collect();
+    if nodes.is_empty() {
         return false;
     }
     let Some(rows) = registry() else {
         return true;
     };
-    let prefixes = crate::backlog::advance_join::joiner_name_prefixes(node);
-    rows.iter().any(|row| {
-        row.harness_session_id.as_deref() == Some(me)
-            && prefixes.iter().any(|p| row.name.starts_with(p.as_str()))
-            && !row.cwd.is_empty()
-            && crate::paths::resolve_loose(Path::new(&row.cwd)) == tree
+    nodes.iter().any(|node| {
+        let prefixes = crate::backlog::advance_join::joiner_name_prefixes(node);
+        rows.iter()
+            .filter(|row| prefixes.iter().any(|p| row.name.starts_with(p.as_str())))
+            .filter(|row| {
+                !row.cwd.is_empty() && crate::paths::resolve_loose(Path::new(&row.cwd)) == tree
+            })
+            .any(|row| match row.harness_session_id.as_deref() {
+                None | Some("") => true,
+                Some(sid) => sid == me,
+            })
     })
 }
 
