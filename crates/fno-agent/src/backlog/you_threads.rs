@@ -715,8 +715,9 @@ struct YouEntry {
 /// computed before it holds no worker mail at all.
 /// Bumped to 7: the dispatch seed drops a spawned session's first user row,
 /// so entries computed before it carry an item the seeded walk never opens.
-/// Bumped to 8: codex hook prompts, skill bodies and shell echoes read as
-/// machine rows, so entries computed before it hold them as asks.
+/// Bumped to 8: codex hook prompts, skill bodies and shell echoes, fno
+/// daemon notices, `control:` relays and pasted mail read as machine rows,
+/// so entries computed before it hold them as asks.
 const YOU_CACHE_VERSION: u32 = 8;
 
 /// The loaded cache plus its lock discipline. `save` is best effort: an

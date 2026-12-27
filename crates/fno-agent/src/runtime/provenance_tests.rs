@@ -49,6 +49,32 @@ fn codex_hook_prompts_skill_bodies_and_shell_echoes_are_machine_rows() {
     assert!(classify("why did the <hook_prompt> row show up as my ask?").is_ok());
 }
 
+/// Rows fno itself types into a pane, measured on the requests board
+/// 2026-12-27: daemon notices and retries, `control:` relays, and pasted
+/// cross-session mail the mux cut at its paste cap.
+#[test]
+fn fno_relays_and_pasted_mail_are_not_operator_words() {
+    let notice = "Automatic notice from the fno daemon burn-watch arm, not a person. Commit what the work produced.";
+    let retry =
+        "Automatic retry from the fno daemon pr-nudge arm, not a person. A hold outranks it.";
+    let control =
+        "control: The previous worker stopped with unfinished work. Continue the assigned node.";
+    for relay in [notice, retry, control] {
+        assert_eq!(classify(relay), Err("relay_envelope"), "{relay}");
+    }
+    let cut = "<pasted_content id=\"6d8f\">\n<cross-session-message from-name=\"fno/pr-nudge\">\nAutomatic retry from the fno daemon pr-nudge arm\n</pasted_content id=\"6d8f\">\n\nessage>";
+    assert_eq!(classify(cut), Err("pasted_mail"));
+    assert_eq!(
+        classify("<pasted_content id=\"0539\">"),
+        Err("no_user_text")
+    );
+    // Words the user typed around a paste stay, mail or not.
+    let asked = "what is this nudge about?\n<pasted_content id=\"6d8f\">\n<cross-session-message from-name=\"fno/pr-nudge\">\nretry\n</cross-session-message>\n</pasted_content id=\"6d8f\">";
+    assert!(classify(asked).is_ok());
+    assert!(classify("<pasted_content id=\"6ae1\">\n#643 opened\n</pasted_content id=\"6ae1\">\nwhat are we doing about these PRs?").is_ok());
+    assert!(classify("Automatic retries keep failing, from the fno daemon logs?").is_ok());
+}
+
 #[test]
 fn a_pasted_block_of_mail_is_injected_but_quoted_mail_is_operator() {
     // The whole composer body is one pasted mail: the header sits behind
