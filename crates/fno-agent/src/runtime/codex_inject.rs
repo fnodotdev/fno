@@ -24,6 +24,7 @@
 //! Protocol map verified against `~/code/tools/codex/codex-rs/` (app-server-protocol
 //! rpc.rs / v2/turn.rs, app-server-client remote.rs initialize handshake).
 
+use crate::codex_sockets::Kept;
 use crate::harness::Harness;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -242,11 +243,20 @@ impl crate::harness_daemon::HarnessDaemonAdapter for CodexDaemonAdapter {
         // The daemon is a detached service: its startup output must never
         // land on the spawning client's stdout, whose bytes are the reply
         // stream by contract (`.status()` inherits, and an inherited child
-        // printed its banner straight into a one-shot spawn's reply).
+        // printed its banner straight into a one-shot spawn's reply). Stderr
+        // rides a temp file, not a pipe: a pipe would park the read when the
+        // detached daemon inherits the write end, while the file gives the
+        // child an independent handle this process only reads after
+        // `.status()` returns (the fno daemon boot's stderr log, same shape).
+        let boot_stderr = tempfile::NamedTempFile::new()
+            .map_err(|error| format!("codex app-server daemon start: {error}"))?;
+        let boot_stderr_child = boot_stderr
+            .reopen()
+            .map_err(|error| format!("codex app-server daemon start: {error}"))?;
         let mut cmd = std::process::Command::new("codex");
         cmd.args(["app-server", "daemon", "start"])
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
+            .stderr(std::process::Stdio::from(boot_stderr_child));
         // The daemon hosts every codex thread, so the launching terminal's
         // Rex markers must not fossil into it (same rule as the supervisor
         // birth, which carries them out through the identity scrub).
@@ -258,10 +268,15 @@ impl crate::harness_daemon::HarnessDaemonAdapter for CodexDaemonAdapter {
             .status()
             .map_err(|error| format!("codex app-server daemon start: {error}"))?;
         if !status.success() {
-            return Err(format!(
-                "codex app-server daemon start exited {}",
-                status.code().unwrap_or(1)
-            ));
+            let code = status.code().unwrap_or(1);
+            let reason = std::fs::read_to_string(boot_stderr.path())
+                .map(|raw| boot_stderr_line(&raw))
+                .unwrap_or_default();
+            return Err(if reason.is_empty() {
+                format!("codex app-server daemon start exited {code}")
+            } else {
+                format!("codex app-server daemon start exited {code}: {reason}")
+            });
         }
         let deadline = std::time::Instant::now() + Duration::from_secs(15);
         loop {
@@ -279,6 +294,18 @@ impl crate::harness_daemon::HarnessDaemonAdapter for CodexDaemonAdapter {
             std::thread::sleep(Duration::from_millis(100));
         }
     }
+}
+
+/// The cap on the stderr line a failed daemon start appends to its error.
+const BOOT_STDERR_LINE_CAP: usize = 240;
+
+/// The last non-empty stderr line a failed daemon start wrote, capped: the
+/// reason codex printed, without the rest of its log.
+fn boot_stderr_line(raw: &str) -> String {
+    crate::attention_arm::last_line(raw)
+        .chars()
+        .take(BOOT_STDERR_LINE_CAP)
+        .collect()
 }
 
 fn json_u64(value: &serde_json::Value) -> Option<u64> {
@@ -568,15 +595,16 @@ pub fn turn_start_request_json_with_policy(
 /// 2026-09-14 on codex 0.154.0: the reply carries `sandbox` and the thread's
 /// rollout does not grow.
 ///
-/// `saved` defines the profile a saved thread names, so a server that dropped
-/// the thread can load it again.
+/// `config` is the load's own config: a worker thread's worker config, or the
+/// saved profile a fenced thread loads under. `None` keeps the frame without
+/// a `config` key, as today for the user's own thread.
 pub fn thread_resume_probe_json(
     id: u64,
     thread_id: &str,
-    saved: Option<&serde_json::Map<String, serde_json::Value>>,
+    config: Option<&serde_json::Map<String, serde_json::Value>>,
 ) -> String {
-    let params = match saved {
-        Some(saved) => json!({"threadId": thread_id, "excludeTurns": true, "config": saved}),
+    let params = match config {
+        Some(config) => json!({"threadId": thread_id, "excludeTurns": true, "config": config}),
         None => json!({"threadId": thread_id, "excludeTurns": true}),
     };
     json!({"id": id, "method": "thread/resume", "params": params}).to_string()
@@ -2017,21 +2045,49 @@ async fn round_trip(
     read_until_id(stream, &serde_json::json!(id)).await
 }
 
-/// What the registry row of a thread records: the full-access posture and the
-/// roots its spawn was granted. An empty grant on a registered row is the
-/// sealed record (`spawn_seam::export_worker_dirs` publishes nothing under
-/// `FNO_EVALS_SEALED=1`), so the row, not the sender's env, decides `sealed`.
+/// What a registered thread was started with, from [`crate::launch_access`]. An
+/// empty grant is the sealed record (`spawn_seam::export_worker_dirs` publishes
+/// nothing under `FNO_EVALS_SEALED=1`), so it, not the sender's env, decides
+/// `sealed`.
 #[derive(Clone)]
 struct ThreadRecord {
+    settled: crate::launch_access::Settled,
     name: String,
+    /// Without a record and a turn this is only what the row says, and the
+    /// server must say it too, see [`confirm_full_access`].
     full_access: bool,
     granted_roots: Vec<String>,
     /// The folders a person added to the spawn.
     typed_roots: Vec<String>,
+    /// The row's own `-c bypass_hook_trust=...` choice, split out so a load
+    /// can honor it without carrying every config key.
+    bypass_hook_trust: Option<serde_json::Value>,
     /// The thread ran under the bounded profile, now or earlier.
     had_profile: bool,
     /// Someone stopped the worker, and nothing opened it since.
     stopped: bool,
+}
+
+impl ThreadRecord {
+    /// What each mail turn of a thread with a bounded record carries, unless the
+    /// profile rules. The server is not asked, so no answer can widen it. `now`
+    /// is the policy of the last turn.
+    fn own_policy(&self, now: Option<&serde_json::Value>) -> Option<serde_json::Value> {
+        let row = &self.settled.row;
+        if self.full_access || self.settled.basis != crate::launch_access::Basis::Record {
+            return None;
+        }
+        let posture = crate::codex_posture::CodexPosture::from_record(
+            row.requested_permission_mode.as_deref(),
+            row.sandbox_posture.as_deref(),
+        );
+        let roots = delivery_roots(Some(self), Path::new(&row.cwd));
+        Some(crate::codex_thread::requested_policy(
+            posture.sandbox,
+            now,
+            &roots,
+        ))
+    }
 }
 
 /// The row for `thread_id`. A `None` home (tests, stray callers) and a row miss
@@ -2046,16 +2102,26 @@ async fn recorded_thread(thread_id: &str) -> Result<Option<ThreadRecord>, &'stat
         };
         let registry =
             crate::state::load_registry(&home.registry_json()).map_err(|_| ROW_UNREAD)?;
-        let entry = registry.find_name_or_full_session_id(&thread_id);
-        Ok(entry.map(|entry| ThreadRecord {
-            name: entry.name.clone(),
-            full_access: crate::codex_posture::entry_posture_is_full_access(entry),
-            granted_roots: entry.granted_writable_roots.clone(),
-            typed_roots: crate::codex_thread::parse_harness_args(&entry.harness_args)
-                .map(|carry| carry.add_dirs)
+        let Some(entry) = registry.find_name_or_full_session_id(&thread_id) else {
+            return Ok(None);
+        };
+        let settled = crate::launch_access::settle(entry, &thread_id)?;
+        let row = &settled.row;
+        let is_full = crate::codex_posture::entry_posture_is_full_access;
+        let no_turn_yet = settled.basis == crate::launch_access::Basis::NoTurnYet;
+        let carry = crate::codex_thread::parse_harness_args(&row.harness_args);
+        Ok(Some(ThreadRecord {
+            name: row.name.clone(),
+            full_access: is_full(row) || (no_turn_yet && is_full(entry)),
+            granted_roots: row.granted_writable_roots.clone(),
+            typed_roots: carry
+                .as_ref()
+                .map(|carry| carry.add_dirs.clone())
                 .unwrap_or_default(),
-            had_profile: entry.turn_policy_source.as_deref() == Some(crate::codex_profile::IN_ROW),
-            stopped: entry.is_stopped_on_purpose(),
+            bypass_hook_trust: carry.ok().and_then(|carry| carry.bypass_hook_trust),
+            had_profile: row.turn_policy_source.as_deref() == Some(crate::codex_profile::IN_ROW),
+            stopped: row.is_stopped_on_purpose(),
+            settled,
         }))
     })
     .await
@@ -2085,24 +2151,64 @@ fn rollout_policy_to_wire(policy: &serde_json::Value) -> Option<serde_json::Valu
     }
 }
 
+/// The folder a registered thread was started in, else `asked`.
+pub(crate) async fn settled_cwd(thread_id: &str, asked: PathBuf) -> Result<PathBuf, &'static str> {
+    let record = recorded_thread(thread_id).await?;
+    Ok(record.map_or(asked, |record| PathBuf::from(record.settled.row.cwd)))
+}
+
 /// What the newest turn in a rollout ran under, and what codex saved since.
 #[derive(Default)]
-struct LastTurn {
+pub(crate) struct LastTurn {
     /// The rollout showed a turn. A new thread has none yet.
-    found: bool,
+    pub(crate) found: bool,
+    /// There is no rollout, or it was read to its first line without a turn. A
+    /// store or rollout that cannot be read sets neither this nor `found`.
+    pub(crate) none_yet: bool,
     policy: Option<serde_json::Value>,
     /// The bounded profile was active in that turn, or codex saved it for the
     /// next one, as after a revival. A load then needs its definition, and the
     /// next turn carries no policy.
-    fenced: bool,
+    pub(crate) fenced: bool,
     /// codex saved another setting after the profile.
     dropped: bool,
-    cwd: Option<PathBuf>,
+    /// The folder of the turn, or of the thread's start before the first one.
+    pub(crate) cwd: Option<PathBuf>,
 }
 
 impl LastTurn {
     fn open(&self) -> crate::codex_profile::Open {
         crate::codex_profile::Open::recorded(self.policy.as_ref())
+    }
+
+    /// The sandbox of that turn, as a start names it. `None` when the rollout
+    /// does not say it.
+    pub(crate) fn sandbox(&self) -> Option<&'static str> {
+        match policy_type(self.policy.as_ref()?)? {
+            "dangerFullAccess" => Some("danger-full-access"),
+            "readOnly" => Some("read-only"),
+            _ => Some("workspace-write"),
+        }
+    }
+
+    /// Whether the next turn may go out, and with full access when the record
+    /// says so. Without a record this turn stands.
+    fn settle(&mut self, record: Option<&ThreadRecord>) -> Result<(), &'static str> {
+        if self.lost_profile(record) {
+            return Err(NO_PROFILE);
+        }
+        let Some(record) = record else {
+            return Ok(());
+        };
+        let is_recorded = record.settled.basis == crate::launch_access::Basis::Record;
+        if is_recorded && record.full_access {
+            self.policy = Some(json!({"type": "dangerFullAccess"}));
+        } else if is_recorded && self.sandbox() == Some("danger-full-access") {
+            self.policy = None;
+        } else if record.full_access && self.policy.is_none() && !self.none_yet {
+            return Err(ACCESS_UNREAD);
+        }
+        Ok(())
     }
 
     /// The thread had the profile and has it no longer. The older policy is
@@ -2169,6 +2275,10 @@ const ATTACH_HOLD: std::time::Duration = std::time::Duration::from_secs(60);
 /// sandbox allows. A message for it is queued, and the next try asks again.
 const NO_SANDBOX_ANSWER: &str = "codex-gave-no-sandbox-answer";
 
+/// Why a fenced thread stays unloaded when codex would leave local sockets open
+/// to it. `fno doctor` says what to do.
+const OPEN_SOCKETS: &str = "codex-leaves-sockets-open";
+
 /// Why a fenced thread stays unloaded when its folder is gone, as after a
 /// prune: there is nothing to build its profile from.
 const NO_FOLDER: &str = "thread-folder-missing";
@@ -2176,6 +2286,9 @@ const NO_FOLDER: &str = "thread-folder-missing";
 /// The thread had the bounded profile, and another client gave it another
 /// setting. fno sends no turn there: a person answers in the pane.
 pub(crate) const NO_PROFILE: &str = "thread-has-no-current-profile";
+
+/// codex does not confirm the access of a full-access thread, so its mail waits.
+pub(crate) const ACCESS_UNREAD: &str = "codex-file-names-no-access";
 
 /// The registry did not say whether the thread had the profile.
 const ROW_UNREAD: &str = "registry-unread";
@@ -2194,11 +2307,14 @@ pub(crate) const NOT_REOPENED: &str = "thread-not-reopened";
 pub(crate) fn thread_waits(reason: &str) -> bool {
     let known = [
         NO_SANDBOX_ANSWER,
+        OPEN_SOCKETS,
         NO_FOLDER,
         NO_PROFILE,
         STOPPED,
         NOT_REOPENED,
         ROW_UNREAD,
+        ACCESS_UNREAD,
+        crate::launch_access::RECORD_UNREAD,
         TURN_UNACKED,
     ];
     reason.split(';').any(|token| known.contains(&token))
@@ -2279,15 +2395,15 @@ async fn ask_pane_client(thread_id: &str, started: Option<u64>) -> PaneClient {
     }
 }
 
-/// Whether a held thread has the bounded profile, as the server says. codex
-/// saves a thread at its first turn and answers no resume before that. A name
-/// saves it too, so a thread with no turn gets the name of its worker first.
-async fn ask_profile(
+/// What the server says about a held thread. codex saves a thread at its first
+/// turn and answers no resume before that. A name saves it too, so a thread
+/// with no turn gets the name of its worker first.
+async fn ask_held(
     sink: &mut AppServerSink,
     stream: &mut AppServerStream,
     thread_id: &str,
-    unknown: Option<&str>,
-) -> Result<(), &'static str> {
+    no_turn: Option<&str>,
+) -> Result<String, &'static str> {
     use crate::codex_thread::{parse_thread_start_response, ThreadStartError};
     let probe = || thread_resume_probe_json(THREAD_RESUME_ID, thread_id, None);
     let mut raw = round_trip(sink, stream, THREAD_RESUME_ID, probe())
@@ -2295,7 +2411,7 @@ async fn ask_profile(
         .map_err(|_| NO_SANDBOX_ANSWER)?;
     let unsaved = matches!(parse_thread_start_response(&raw),
         Err(ThreadStartError::Server(why)) if why.contains("no rollout found"));
-    if let Some(name) = unknown.filter(|_| unsaved) {
+    if let Some(name) = no_turn.filter(|_| unsaved) {
         let params = json!({"threadId": thread_id, "name": name});
         let frame = json!({"id": THREAD_NAME_ID, "method": "thread/name/set", "params": params});
         round_trip(sink, stream, THREAD_NAME_ID, frame.to_string())
@@ -2305,10 +2421,24 @@ async fn ask_profile(
             .await
             .map_err(|_| NO_SANDBOX_ANSWER)?;
     }
+    Ok(raw)
+}
+
+/// Whether a held thread has the bounded profile, as the server says.
+async fn ask_profile(
+    sink: &mut AppServerSink,
+    stream: &mut AppServerStream,
+    thread_id: &str,
+    unknown: Option<&str>,
+) -> Result<(), &'static str> {
+    let raw = ask_held(sink, stream, thread_id, unknown).await?;
     if crate::codex_profile::reply_is_fenced(&raw) {
+        if let Some(dir) = crate::codex_profile::temp_of_reply(&raw) {
+            crate::codex_profile::renew(&dir).ok();
+        }
         return Ok(());
     }
-    let answered = parse_thread_start_response(&raw).is_ok();
+    let answered = crate::codex_thread::parse_thread_start_response(&raw).is_ok();
     Err(if answered {
         NO_PROFILE
     } else {
@@ -2338,19 +2468,73 @@ pub(crate) async fn wait_for_saved_profile(thread_id: &str) {
 /// The config that lets the server load `thread_id` when it holds it no
 /// longer: the bounded profile's definition, with the roots its row records.
 /// `None` for a thread without the profile, which would load under the profile
-/// when its resume carries one.
+/// when its resume carries one. The record rides along, so a caller that loads
+/// with a worker config needs no second registry read.
+async fn saved_thread_config_and_record(
+    thread_id: &str,
+    cwd: &Path,
+) -> Result<
+    (
+        Option<serde_json::Map<String, serde_json::Value>>,
+        Option<ThreadRecord>,
+    ),
+    &'static str,
+> {
+    let last = last_rollout_turn(thread_id).await;
+    if !last.fenced {
+        return Ok((None, None));
+    }
+    let record = recorded_thread(thread_id).await?;
+    let saved = profile_config(record.clone(), cwd.to_path_buf(), last.open())
+        .await
+        .map(Some)?;
+    Ok((saved, record))
+}
+
+/// [`saved_thread_config_and_record`] without the record, for a caller that
+/// wants only the profile's pure definition.
 pub(crate) async fn saved_thread_config(
     thread_id: &str,
     cwd: &Path,
 ) -> Result<Option<serde_json::Map<String, serde_json::Value>>, &'static str> {
-    let last = last_rollout_turn(thread_id).await;
-    if !last.fenced {
+    saved_thread_config_and_record(thread_id, cwd)
+        .await
+        .map(|(saved, _)| saved)
+}
+
+/// The config a mail or wake load carries. A spawn row's load is the row's
+/// bypass choice over the saved profile, under
+/// [`crate::codex_thread::worker_config`], so the loaded thread trusts fno's
+/// hooks like one the driver started. A row alone is not a worker: a session
+/// a person joined by hand (origin operator) or one the healer adopted keeps
+/// today's frame, the saved profile and no more. A thread with neither a
+/// saved profile nor a spawn row is the user's own, and keeps today's frame
+/// without a `config` key.
+async fn worker_load_config(
+    record: Option<&ThreadRecord>,
+    saved: Option<&serde_json::Map<String, serde_json::Value>>,
+    cwd: &Path,
+) -> Result<Option<serde_json::Map<String, serde_json::Value>>, &'static str> {
+    let is_spawn =
+        record.is_some_and(|record| record.settled.row.origin.as_deref() == Some("spawn"));
+    if saved.is_none() && !is_spawn {
         return Ok(None);
     }
-    let record = recorded_thread(thread_id).await.unwrap_or(None);
-    profile_config(record, cwd.to_path_buf(), last.open())
-        .await
-        .map(Some)
+    match record {
+        Some(record) if is_spawn => {
+            let mut base = saved.cloned().unwrap_or_default();
+            if let Some(bypass) = record.bypass_hook_trust.clone() {
+                base.insert("bypass_hook_trust".to_string(), bypass);
+            }
+            let cwd = cwd.to_path_buf();
+            tokio::task::spawn_blocking(move || {
+                Ok::<_, &'static str>(crate::codex_thread::worker_config(Some(&base), &cwd))
+            })
+            .await
+            .unwrap_or(Err("io-error"))
+        }
+        _ => Ok(saved.cloned()),
+    }
 }
 
 /// The profile a saved thread in `cwd` is loaded with, read off the async
@@ -2366,10 +2550,14 @@ async fn profile_config(
             return Err(NO_FOLDER);
         }
         let roots = profile_roots(record.as_ref(), &cwd);
-        crate::codex_profile::Open::saved(&cwd, had)
+        let profile = crate::codex_profile::Open::saved(&cwd, had)
             .and_then(|open| crate::codex_profile::definition(&cwd, &roots, open))
-            .map(|definition| crate::codex_profile::resume_config(&definition))
-            .ok_or(NO_SANDBOX_ANSWER)
+            .ok_or(NO_SANDBOX_ANSWER)?;
+        match profile.check(&Default::default(), &cwd) {
+            Kept::Yes => Ok(crate::codex_profile::resume_config(&profile)),
+            Kept::Unknown => Err(NO_SANDBOX_ANSWER),
+            Kept::No(_) => Err(OPEN_SOCKETS),
+        }
     })
     .await
     .unwrap_or(Err(NO_SANDBOX_ANSWER))
@@ -2377,7 +2565,9 @@ async fn profile_config(
 
 /// Load `thread_id` on the shared server when its last turn ran under the
 /// bounded profile, call `loaded`, and watch the thread for [`ATTACH_HOLD`].
-/// Any other thread needs nothing and is left alone.
+/// The load carries the thread's worker config, so its fno hooks are trusted
+/// whichever fno client loads it. Any other thread needs nothing and is left
+/// alone.
 pub(crate) async fn load_saved_thread(
     thread_id: String,
     loaded: impl FnOnce(),
@@ -2385,13 +2575,14 @@ pub(crate) async fn load_saved_thread(
     let Some(cwd) = last_rollout_turn(&thread_id).await.cwd else {
         return Ok(());
     };
-    let Some(saved) = saved_thread_config(&thread_id, &cwd).await? else {
+    let (Some(saved), record) = saved_thread_config_and_record(&thread_id, &cwd).await? else {
         return Ok(());
     };
+    let config = worker_load_config(record.as_ref(), Some(&saved), &cwd).await?;
     let socket = codex_app_server_socket_path();
     let load = async {
         let (mut sink, mut stream) = connect_app_server(&socket).await?;
-        let frame = thread_resume_probe_json(THREAD_RESUME_ID, &thread_id, Some(&saved));
+        let frame = thread_resume_probe_json(THREAD_RESUME_ID, &thread_id, config.as_ref());
         let raw = round_trip(&mut sink, &mut stream, THREAD_RESUME_ID, frame).await?;
         if crate::codex_profile::reply_is_fenced(&raw) {
             Ok((sink, stream))
@@ -2437,21 +2628,35 @@ fn profile_roots(record: Option<&ThreadRecord>, cwd: &Path) -> Vec<String> {
 /// codex turn/start policy is per-turn on the deployed server, so a turn that
 /// carries none runs under the thread-START posture; echoing the last policy
 /// is what keeps a steered thread where it was. `None` when no rollout
-/// resolves, the newest `turn_context` lies past the scan bound, or its
-/// policy is unreadable: an unreadable newest record stops the scan and the
-/// caller falls back to the probe, never echoes an older turn's policy.
+/// resolves, it has no `turn_context`, or the newest one's policy is
+/// unreadable: an unreadable newest record stops the scan and the caller
+/// falls back to the probe, never echoes an older turn's policy. The scan has
+/// no bound: one turn can write any amount.
 async fn last_rollout_turn(thread_id: &str) -> LastTurn {
     let thread_id = thread_id.to_string();
-    tokio::task::spawn_blocking(move || {
-        let path = crate::codex_store::codex_rollout_path(None, &thread_id)?;
+    tokio::task::spawn_blocking(move || read_last_turn(&thread_id))
+        .await
+        .unwrap_or_default()
+}
+
+/// [`last_rollout_turn`] for a caller that may block.
+pub(crate) fn read_last_turn(thread_id: &str) -> LastTurn {
+    let read = || {
+        let Some(path) = crate::codex_store::find_codex_rollout(None, thread_id).ok()? else {
+            return Some(LastTurn {
+                none_yet: true,
+                ..Default::default()
+            });
+        };
         let len = std::fs::metadata(&path).ok()?.len();
         // The settings that codex saved after that turn, newest first.
         let saved = std::cell::RefCell::new(Vec::new());
-        crate::session_truth::cursor::scan_back_for(
+        let start = std::cell::RefCell::new(None);
+        let turn = crate::session_truth::cursor::scan_back_for(
             &path,
             len,
-            "turn_context|thread_settings_applied",
-            crate::session_truth::CODEX_MODEL_SCAN_LIMIT,
+            "turn_context|thread_settings_applied|session_meta",
+            len,
             &|line| {
                 let named = serde_json::from_str::<ProfileLine>(line).ok();
                 if let Some(ours) = named.as_ref().and_then(ProfileLine::saved_ours) {
@@ -2459,7 +2664,20 @@ async fn last_rollout_turn(thread_id: &str) -> LastTurn {
                     return None;
                 }
                 let rec: serde_json::Value = serde_json::from_str(line).ok()?;
-                if rec.get("type")?.as_str()? != "turn_context" {
+                let kind = rec.get("type")?.as_str()?;
+                let cwd = rec
+                    .pointer("/payload/cwd")
+                    .and_then(serde_json::Value::as_str)
+                    .map(PathBuf::from);
+                if kind == "session_meta" {
+                    *start.borrow_mut() = Some(LastTurn {
+                        none_yet: true,
+                        cwd,
+                        ..Default::default()
+                    });
+                    return None;
+                }
+                if kind != "turn_context" {
                     return None;
                 }
                 let saved = saved.borrow();
@@ -2469,22 +2687,40 @@ async fn last_rollout_turn(thread_id: &str) -> LastTurn {
                 // an older turn's policy never echoes through it.
                 Some(LastTurn {
                     found: true,
+                    none_yet: false,
                     policy: rec
                         .pointer("/payload/sandbox_policy")
                         .and_then(rollout_policy_to_wire),
                     fenced: had,
                     dropped: had && saved.first() == Some(&false),
-                    cwd: rec
-                        .pointer("/payload/cwd")
-                        .and_then(serde_json::Value::as_str)
-                        .map(PathBuf::from),
+                    cwd,
                 })
             },
-        )
-    })
-    .await
-    .unwrap_or(None)
-    .unwrap_or_default()
+        );
+        turn.or_else(|| start.into_inner())
+    };
+    read().unwrap_or_default()
+}
+
+/// A row says full access and no turn is on file, so only the server knows. A
+/// thread that it dropped has no answer, because a load would give it one.
+async fn confirm_full_access(
+    sink: &mut AppServerSink,
+    stream: &mut AppServerStream,
+    thread_id: &str,
+    name: &str,
+    cwd_hint: Option<&Path>,
+) -> Result<(), &'static str> {
+    let (_, is_held) = cwd_and_held(sink, stream, thread_id, cwd_hint).await;
+    if !is_held {
+        return Err(ACCESS_UNREAD);
+    }
+    let raw = ask_held(sink, stream, thread_id, Some(name)).await?;
+    let sandbox = crate::codex_thread::parse_resolved_sandbox(&raw);
+    match sandbox.as_ref().and_then(policy_type) {
+        Some("dangerFullAccess") => Ok(()),
+        _ => Err(ACCESS_UNREAD),
+    }
 }
 
 fn policy_type(policy: &serde_json::Value) -> Option<&str> {
@@ -2500,12 +2736,14 @@ fn policy_type(policy: &serde_json::Value) -> Option<&str> {
 /// this lane never narrows a thread. A failed read is NOT a delivery failure:
 /// the turn still goes out, policy-less. Measured 2026-09-14 on codex 0.154.0:
 /// resume on a loaded thread answers Ok carrying `sandbox`, and the rollout
-/// does not grow. A registry row recording full access, or a rollout whose
-/// last turn ran full access, re-asserts it instead: the turn carries
-/// `{"type":"dangerFullAccess"}` and the probe is skipped, so an out-of-band
-/// narrowing is healed by the next delivered turn. The grant is the row's
-/// recorded roots plus the roots resolved from the thread's cwd, never the
-/// sender's `FNO_WORKER_ADD_DIRS`.
+/// does not grow. A rollout whose last turn ran full access re-asserts it
+/// instead: the turn carries `{"type":"dangerFullAccess"}` and the probe is
+/// skipped. The record of the thread's start decides before the rollout and the
+/// server do: a bounded one gives its own policy, see [`ThreadRecord::own_policy`].
+/// Without a record and a turn the server must say it, and the turn goes out
+/// policy-less. The grant is the recorded roots plus the roots resolved from the
+/// thread's cwd, never the sender's `FNO_WORKER_ADD_DIRS`.
+#[allow(clippy::too_many_lines)]
 async fn inject(
     sock: &Path,
     thread_id: &str,
@@ -2516,20 +2754,28 @@ async fn inject(
     let record = recorded_thread(thread_id)
         .await
         .map_err(ReviewStartError::Reason)?;
-    // A full-access row decides the posture alone: the rollout read buys
-    // nothing and is skipped outright.
-    let turn = if record.as_ref().is_some_and(|r| r.full_access) {
-        LastTurn::default()
-    } else {
-        let turn = last_rollout_turn(thread_id).await;
-        if turn.lost_profile(record.as_ref()) {
-            return Err(ReviewStartError::Reason(NO_PROFILE));
-        }
-        turn
-    };
+    if let Some((record, home)) = record
+        .as_ref()
+        .zip(crate::paths::AgentsHome::from_env_opt())
+    {
+        record.settled.report(&home);
+    }
+    let mut turn = last_rollout_turn(thread_id).await;
+    turn.settle(record.as_ref())
+        .map_err(ReviewStartError::Reason)?;
+    let unconfirmed = record
+        .as_ref()
+        .filter(|r| r.full_access && turn.policy.is_none());
     let unknown = turn.unknown(record.as_ref());
     let mut fenced = turn.fenced || unknown.is_some();
+    let own = record
+        .as_ref()
+        .filter(|_| !fenced)
+        .and_then(|record| record.own_policy(turn.policy.as_ref()));
     let last = turn.policy;
+    // The turn request below shadows `turn`, so the rollout's folder is
+    // captured here for the load a dropped thread needs.
+    let rollout_cwd = turn.cwd.clone();
     let (mut sink, mut stream) = connect_app_server(sock)
         .await
         .map_err(ReviewStartError::Reason)?;
@@ -2537,9 +2783,13 @@ async fn inject(
     let mut policy = None;
     // What a fenced thread needs when the server holds it no longer.
     let mut unloaded = None;
-    if record.as_ref().is_some_and(|r| r.full_access)
-        || last.as_ref().and_then(policy_type) == Some("dangerFullAccess")
-    {
+    if let Some(row) = unconfirmed {
+        confirm_full_access(&mut sink, &mut stream, thread_id, &row.name, cwd_hint)
+            .await
+            .map_err(ReviewStartError::Reason)?;
+    } else if own.is_some() {
+        policy = own;
+    } else if last.as_ref().and_then(policy_type) == Some("dangerFullAccess") {
         policy = Some(json!({"type": "dangerFullAccess"}));
     } else if let Some(echo) = last
         .as_ref()
@@ -2570,18 +2820,35 @@ async fn inject(
                 // posture, never the last turn's.
                 let sandbox = match last {
                     Some(sandbox) => Some(sandbox),
-                    None => round_trip(
-                        &mut sink,
-                        &mut stream,
-                        THREAD_RESUME_ID,
-                        thread_resume_probe_json(THREAD_RESUME_ID, thread_id, None),
-                    )
-                    .await
-                    .ok()
-                    .and_then(|raw| {
-                        fenced = is_held && crate::codex_profile::reply_is_fenced(&raw);
-                        crate::codex_thread::parse_resolved_sandbox(&raw)
-                    }),
+                    None => {
+                        // The probe can load a dropped thread, so an unheld
+                        // one carries the worker config under the same rule
+                        // the load does. A held thread is loaded already, and
+                        // keeps the frame it was loaded with.
+                        let probe_config = if is_held {
+                            None
+                        } else {
+                            worker_load_config(record.as_ref(), None, Path::new(&cwd))
+                                .await
+                                .map_err(ReviewStartError::Reason)?
+                        };
+                        round_trip(
+                            &mut sink,
+                            &mut stream,
+                            THREAD_RESUME_ID,
+                            thread_resume_probe_json(
+                                THREAD_RESUME_ID,
+                                thread_id,
+                                probe_config.as_ref(),
+                            ),
+                        )
+                        .await
+                        .ok()
+                        .and_then(|raw| {
+                            fenced = is_held && crate::codex_profile::reply_is_fenced(&raw);
+                            crate::codex_thread::parse_resolved_sandbox(&raw)
+                        })
+                    }
                 };
                 // This lane never narrows: only a workspaceWrite posture is
                 // widened. A dangerFullAccess or readOnly probe answer goes
@@ -2603,6 +2870,8 @@ async fn inject(
         Err(ReviewStartError::Reason("thread-not-loaded")) => {
             // Only an explicit rejection permits replay; an unacked turn may
             // already be running.
+            // The folder comes off `unloaded` before the match moves it.
+            let unloaded_folder = unloaded.as_ref().map(|(cwd, _)| cwd.clone());
             let saved = match unloaded {
                 Some((cwd, had)) => Some(
                     profile_config(record.clone(), cwd, had)
@@ -2611,7 +2880,26 @@ async fn inject(
                 ),
                 None => None,
             };
-            load_dropped_thread(&mut sink, &mut stream, thread_id, saved.as_ref()).await?;
+            // The load builds its config against the row's folder, else the
+            // rollout's, else the turn's.
+            let cwd = record
+                .as_ref()
+                .map(|record| PathBuf::from(record.settled.row.cwd.as_str()))
+                .filter(|cwd| !cwd.as_os_str().is_empty())
+                .or(unloaded_folder)
+                .or_else(|| rollout_cwd.clone().map(PathBuf::from))
+                .unwrap_or_default();
+            let config = worker_load_config(record.as_ref(), saved.as_ref(), &cwd)
+                .await
+                .map_err(ReviewStartError::Reason)?;
+            load_dropped_thread(
+                &mut sink,
+                &mut stream,
+                thread_id,
+                config.as_ref(),
+                saved.is_some(),
+            )
+            .await?;
             start_turn(&mut sink, &mut stream, &turn, unanswered).await
         }
         result => result,
@@ -2640,15 +2928,19 @@ async fn cwd_and_held(
     }
 }
 
-/// Have the server load a thread it dropped. `saved` defines the profile of a
-/// fenced thread. Resume metadata avoids the history frame cap.
+/// Have the server load a thread it dropped. `config` is the load's own
+/// config: a worker thread's worker config, or the saved profile a fenced
+/// thread loads under. `expects_profile` holds for a thread loaded under the
+/// bounded profile, whose reply must come back fenced. Resume metadata avoids
+/// the history frame cap.
 async fn load_dropped_thread(
     sink: &mut AppServerSink,
     stream: &mut AppServerStream,
     thread_id: &str,
-    saved: Option<&serde_json::Map<String, serde_json::Value>>,
+    config: Option<&serde_json::Map<String, serde_json::Value>>,
+    expects_profile: bool,
 ) -> Result<(), ReviewStartError> {
-    let frame = thread_resume_probe_json(THREAD_RESUME_ID, thread_id, saved);
+    let frame = thread_resume_probe_json(THREAD_RESUME_ID, thread_id, config);
     let raw = round_trip(sink, stream, THREAD_RESUME_ID, frame)
         .await
         .map_err(ReviewStartError::Reason)?;
@@ -2662,7 +2954,7 @@ async fn load_dropped_thread(
     if confirmed != thread_id {
         return Err(ReviewStartError::Reason("thread-resume-mismatch"));
     }
-    if saved.is_some() && !crate::codex_profile::reply_is_fenced(&raw) {
+    if expects_profile && !crate::codex_profile::reply_is_fenced(&raw) {
         return Err(ReviewStartError::Reason(NO_PROFILE));
     }
     Ok(())

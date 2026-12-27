@@ -265,12 +265,23 @@ pub fn command_file_name(command: &str) -> String {
     format!("fno:{command}.md")
 }
 
+/// The prose a `/fno:<command>` seed means, shared by the installed command
+/// file (opencode's own interactive expansion fills `$ARGUMENTS` in from the
+/// typed line) and the headless one-shot seed builder (`opencode_ask.rs`),
+/// which has no interactive expansion to lean on and must fill `arguments`
+/// in itself before handing the result to `opencode run` as plain prose.
+pub fn command_seed_prose(command: &str, arguments: &str) -> String {
+    format!(
+        "Load the footnote skill \"{command}\" with the skill tool, then execute it \
+         in this session with these arguments:\n\n{arguments}\n"
+    )
+}
+
 fn command_stub(command: &str, description: &str) -> Vec<u8> {
     format!(
-        "---\ndescription: {}\n---\n\
-         Load the footnote skill \"{command}\" with the skill tool, then execute it \
-         in this session with these arguments:\n\n$ARGUMENTS\n",
-        yaml_quote(description)
+        "---\ndescription: {}\n---\n{}",
+        yaml_quote(description),
+        command_seed_prose(command, "$ARGUMENTS")
     )
     .into_bytes()
 }

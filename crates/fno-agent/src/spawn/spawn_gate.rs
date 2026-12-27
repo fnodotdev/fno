@@ -2260,7 +2260,7 @@ fn decide_gate(
                                 (_, Some(was), _) => format!(
                                     "{slots}/{cap} ok (learned cap {was} yields: CPU and RAM have room)"
                                 ),
-                                _ => format!("{slots}/{cap} ok"),
+                                _ => crate::spawn_gate_slots::slots_ok(slots, cap),
                             };
                             axes_read.insert("slots".into(), serde_json::json!(slot_reading));
                             // Re-checked on dequeue for the same reason the RAM floor is: a

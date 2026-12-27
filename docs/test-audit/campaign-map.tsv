@@ -857,6 +857,7 @@ G3	crates/fno-agent/src/gate/pr_watch/dispatch.rs	rs	23
 G3	crates/fno-agent/src/gate/pr_watch/install.rs	rs	2
 G3	crates/fno-agent/src/gate/pr_watch/render.rs	rs	2
 G3	crates/fno-agent/src/gate/pr_watch/state.rs	rs	5
+G3	crates/fno-agent/src/gate/pr_watch/status_tests.rs	rs	2
 G3	crates/fno-agent/src/gate/pr_watch/tick.rs	rs	5
 G3	crates/fno-agent/src/gate/pr_worktree.rs	rs	1
 G2	crates/fno-agent/src/runtime/prompt_wait.rs	rs	1
@@ -1282,7 +1283,6 @@ G3	crates/fno-agent/tests/pr_rebase_note.rs	rs	2
 G3	crates/fno-agent/tests/pr_watch_heal_parity.rs	rs	1
 G3	crates/fno-agent/tests/pr_watch_install_parity.rs	rs	4
 G3	crates/fno-agent/tests/pr_watch_refresh_parity.rs	rs	1
-G3	crates/fno-agent/tests/pr_watch_status_parity.rs	rs	1
 G3	crates/fno-agent/tests/pr_watch_tick_parity.rs	rs	1
 G2	crates/fno-agent/tests/project_parity.rs	rs	1
 G2	crates/fno-agent/tests/provider_cap_transcript_resolution.rs	rs	1

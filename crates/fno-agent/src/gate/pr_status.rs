@@ -752,6 +752,7 @@ pub(crate) fn read_pr<P: GhProbe>(
         "html_url": pulls_view.html_url.clone().unwrap_or(Value::Null),
         "body": pulls_view.body.clone().unwrap_or(Value::Null),
         "auto_merge": pulls_view.auto_merge.clone().unwrap_or(Value::Null),
+        "comments": pulls.pointer("/comments").cloned().unwrap_or(Value::Null),
         // The raw listing rerun recovery and the workflow mapping share.
         "workflowRuns": scan.listing,
     }))
@@ -807,7 +808,7 @@ fn graphql_pr_read<P: GhProbe>(
     };
     let query = format!(
         "query{{repository(owner:\"{owner}\",name:\"{repo}\"){{pullRequest(number:{pr}){{\
-number state merged mergedAt url body autoMergeRequest isDraft \
+number state merged mergedAt url body autoMergeRequest isDraft comments{{totalCount}} \
 headRefOid headRefName baseRefName mergeable mergeStateStatus \
 statusCheckRollup(first:100){{totalCount nodes{{\
 __typename \
@@ -911,6 +912,7 @@ fn parse_graphql_pr(stdout: &str, pr: u64) -> Result<Value, RestReason> {
         "html_url": pull_view.url.clone().unwrap_or(Value::Null),
         "body": pull_view.body.clone().unwrap_or(Value::Null),
         "auto_merge": pull_view.autoMergeRequest.clone().unwrap_or(Value::Null),
+        "comments": pull.pointer("/comments/totalCount").cloned().unwrap_or(Value::Null),
         // Null = the listing was never read (see the fn doc): the unmeasured
         // fact reads null as no-evidence, never as "no runs".
         "workflowRuns": Value::Null,

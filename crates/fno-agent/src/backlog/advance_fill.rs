@@ -672,9 +672,9 @@ pub fn run_schedule_shadow(args: &[String]) -> i32 {
 }
 
 const FILL_USAGE: &str =
-    "usage: fno-agent backlog lane-fill [--max N] [-p P] [--mission M] [--claim] [--json]";
+    "usage: fno backlog lane-fill [--max N] [-p P] [--mission M] [--claim] [--json]";
 const SHADOW_USAGE: &str =
-    "usage: fno-agent backlog schedule-shadow [--max N] [-p P] [--mission M] [--json]";
+    "usage: fno backlog schedule-shadow [--max N] [-p P] [--mission M] [--json]";
 
 struct FillArgs {
     max_lanes: usize,

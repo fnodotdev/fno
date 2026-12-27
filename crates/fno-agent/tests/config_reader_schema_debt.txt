@@ -1,3 +1,30 @@
-# Reader key paths missing from crates/fno/config_schema.json when the gate
-# landed. Shrink-only: delete a line when its key joins the schema. `*` is a
-# path segment the reader builds at run time.
+# Reader key paths kept out of crates/fno/config_schema.json on purpose.
+# A schema leaf is a key `fno config set` writes, and an agent session runs
+# that command too. `*` is a path segment the reader builds at run time.
+# Delete a line when its key joins the schema.
+
+# Grants a permission; `config set` does not take it yet.
+# Adds MCP tools to every claude worker.
+agents.claude.mcp_config
+# Turns on merges that leave the machine.
+merge_queue.enabled
+
+# Raises spend or changes what may merge; `config set` does not take
+# these keys yet.
+# Which merge queue runs the merge.
+merge_queue.provider
+# How many PRs one queued merge batch takes.
+merge_queue.max_batch
+# The workflow that gates a queued merge.
+merge_queue.gate_workflow
+# Turns eval judge spawns on.
+evals.rubric.judges
+# Prices a lane for the eval change gate's daily cap.
+evals.gate.lane_usd
+
+# Kept out on purpose too, but read outside the scanned helpers, so the gate
+# cannot list them as entries. Each stays a comment with its reason.
+# unattended.enabled: switches the posture to unattended
+#   (crates/fno-agent/src/gate/review_capability.rs).
+# budget.attended.*, budget.unattended.*, budget.team.cost_cap_usd: wall-clock
+#   and cost caps that raise spend (crates/fno-agent/src/gate/loopcheck/settings.rs).

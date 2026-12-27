@@ -782,7 +782,10 @@ fn run_sync_with_shell(deps: &Deps, cwd: &Path, pr: u64, shell: &ShellRun) -> Sy
 
     // 1. Unset command -> clean no-op (opt-in).
     if cfg.sync_command.trim().is_empty() {
-        stdout.push("post-merge sync: not configured".to_string());
+        stdout.push(
+            "post-merge sync: not configured; set post_merge.sync_command in config.toml"
+                .to_string(),
+        );
         return (0, stdout, stderr);
     }
 

@@ -487,23 +487,51 @@ fn emit_pr_watch(view: &de::DoctorReport, err: bool) {
     let verdict = pw.and_then(|p| p.verdict.as_deref()).unwrap_or_default();
     let detail = pw.and_then(|p| p.detail.as_deref()).unwrap_or_default();
     if verdict == "dead" || verdict == "wedged" {
-        let fix = pw.and_then(|p| p.fix.as_deref()).unwrap_or_default();
-        let fallback = if verdict == "dead" {
-            "fno do pr watch install"
-        } else {
-            "fno do pr watch refresh"
-        };
-        let fix = if fix.is_empty() { fallback } else { fix };
-        emit(err, &format!(
-            "fno doctor: pr-watch {verdict} ({}); run `{fix}`, then verify with `fno do pr watch status`.",
-            detail
-        ));
+        // pr_watch_down_line filters an empty fix itself, so no Option dance here.
+        let fix = pw.and_then(|p| p.fix.as_deref());
+        emit(
+            err,
+            &pr_watch_down_line(&verdict, &detail, fix, cfg!(target_os = "macos")),
+        );
     } else if verdict == "healthy-pending" {
         emit(
             err,
             &format!("fno doctor: pr-watch installed, awaiting first tick ({detail})."),
         );
     }
+}
+
+/// The one sentence that says pr_watch cannot run on this OS. fno-agent's
+/// verdict detail carries it verbatim off macOS, so renderers append it
+/// only when an older agent's detail does not already have it.
+const PR_WATCH_MACOS_ONLY: &str = "The PR watcher's schedule exists on macOS only.";
+
+/// The pr-watch down-line. Off macOS there is no fix to name: install and
+/// refresh drive launchctl and cannot run here, so the fallback would send
+/// the person to a command that does nothing on that OS, the same trap
+/// emit_observer_unavailable already avoids. The `macos` argument is
+/// injected for tests; the caller passes the host OS.
+fn pr_watch_down_line(verdict: &str, detail: &str, fix: Option<&str>, macos: bool) -> String {
+    if !macos {
+        // A deployed fno-agent older than this renderer still names the
+        // launchd fix in its detail; the sentence then has to be said here.
+        let tail = if detail.contains("macOS only") {
+            String::new()
+        } else {
+            format!("; {PR_WATCH_MACOS_ONLY}")
+        };
+        return format!("fno doctor: pr-watch {verdict} ({detail}){tail}");
+    }
+    let fix = fix
+        .filter(|f| !f.is_empty())
+        .unwrap_or(if verdict == "dead" {
+            "fno do pr watch install"
+        } else {
+            "fno do pr watch refresh"
+        });
+    format!(
+        "fno doctor: pr-watch {verdict} ({detail}); run `{fix}`, then verify with `fno do pr watch status`."
+    )
 }
 
 /// One line per fleet process in the macOS background band, and the count that
@@ -665,6 +693,26 @@ fn emit_observer_unavailable(view: &de::DoctorReport, err: bool) {
     if !standing {
         return;
     }
+    let detail = pw.and_then(|p| p.detail.as_deref()).unwrap_or_default();
+    if !cfg!(target_os = "macos") {
+        // The PR watcher's only schedule is a macOS launchd agent (no cron
+        // fallback exists for it, unlike `groom`): off macOS there is no
+        // fix to name, so naming one (`fno config set pr_watch.enabled
+        // true`) would send the person to a command that changes a config
+        // key and starts nothing.
+        let platform = if detail.contains("macOS only") {
+            String::new()
+        } else {
+            format!(" {PR_WATCH_MACOS_ONLY}")
+        };
+        emit(
+            err,
+            &format!(
+                "fno doctor: observer_unavailable - auto_merge.grant=dispatch is standing, but the PR watcher is {verdict} ({detail}); recorded grants will not execute.{platform}"
+            ),
+        );
+        return;
+    }
     let fix = pw
         .and_then(|p| p.fix.as_deref())
         .filter(|f| !f.is_empty())
@@ -672,8 +720,7 @@ fn emit_observer_unavailable(view: &de::DoctorReport, err: bool) {
     emit(
         err,
         &format!(
-            "fno doctor: observer_unavailable - auto_merge.grant=dispatch is standing, but the PR watcher is {verdict} ({}); recorded grants will not execute. Run `{fix}`, then verify with `fno do pr watch status`.",
-            pw.and_then(|p| p.detail.as_deref()).unwrap_or_default()
+            "fno doctor: observer_unavailable - auto_merge.grant=dispatch is standing, but the PR watcher is {verdict} ({detail}); recorded grants will not execute. Run `{fix}`, then verify with `fno do pr watch status`."
         ),
     );
 }
@@ -688,6 +735,32 @@ fn emit_fd_limit(view: &de::DoctorReport, err: bool) {
         .map(|v| v.to_string())
         .unwrap_or_else(|| "null".into());
     let floor = fd.and_then(|f| f.threshold).unwrap_or(1024);
+    if !cfg!(target_os = "macos") {
+        // Off macOS, `verdict == "low"` only fires when the hard limit is
+        // also at or under the floor (see `fd_low_verdict` in
+        // `collectors.rs`): fno already raises a raisable soft limit for
+        // the workers it starts, so reaching here means the hard limit
+        // itself needs raising, which fno cannot do for the user.
+        let hard = fd
+            .and_then(|f| f.hard.as_ref())
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| "null".into());
+        emit(
+            err,
+            &format!(
+                "fno doctor: open-file limit is {soft} soft / {hard} hard in THIS process (floor {floor})."
+            ),
+        );
+        emit(
+            err,
+            "The hard limit is at or under the floor, so fno cannot raise it for the workers it starts.",
+        );
+        emit(
+            err,
+            "Raise the hard limit: add `<user> hard nofile 65536` to /etc/security/limits.conf (or a file under /etc/security/limits.d/), then log in again. A systemd unit instead sets `LimitNOFILE=65536`.",
+        );
+        return;
+    }
     let launchd = fd.and_then(|f| f.launchd_soft.as_ref());
     if launchd.is_none() {
         emit(
@@ -988,6 +1061,20 @@ fn emit_launch_agents(view: &de::DoctorReport, err: bool) {
         emit(
             err,
             "fno doctor: LaunchAgent health: not applicable (no launchctl on this host).",
+        );
+    }
+    for agent in agents.map(|a| a.old.as_slice()).unwrap_or_default() {
+        let fix = if agent.label.contains("pr-watcher") {
+            "fno do pr watch refresh"
+        } else {
+            "fno backlog groom --refresh-agent"
+        };
+        emit(
+            err,
+            &format!(
+                "fno doctor: LaunchAgent {} calls `{}`, which is now `{}`, so it does nothing. Run `{fix}` to rewrite it.",
+                agent.label, agent.old, agent.new
+            ),
         );
     }
     for entry in agents.and_then(|a| a.dead.as_deref()).into_iter().flatten() {
@@ -1508,5 +1595,24 @@ mod tests {
                 "  cause: nothing reads it",
             ]
         );
+    }
+
+    #[test]
+    fn pr_watch_down_line_says_the_platform_sentence_once() {
+        let sentence = "The PR watcher's schedule exists on macOS only.";
+        let current = pr_watch_down_line("dead", sentence, None, false);
+        assert_eq!(current, format!("fno doctor: pr-watch dead ({sentence})"));
+        let older_agent = pr_watch_down_line("dead", "launchd agent not loaded", None, false);
+        assert!(
+            older_agent.ends_with(&format!("; {sentence}")),
+            "{older_agent}"
+        );
+        let macos = pr_watch_down_line(
+            "dead",
+            "agent not loaded",
+            Some("fno do pr watch install"),
+            true,
+        );
+        assert!(macos.contains("run `fno do pr watch install`"), "{macos}");
     }
 }

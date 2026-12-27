@@ -213,7 +213,10 @@ pub fn strip_route_carriers(cmd: &mut std::process::Command) {
         .or_else(|| std::env::current_dir().ok());
     let extra_env_keys: Vec<String> = cwd
         .and_then(|cwd| {
-            crate::agents_config::config_table_merged(&cwd, &["model_routing", "extra_env"])
+            crate::agents_config::authority_table(
+                &cwd,
+                crate::trusted_config::TrustedKey::RoutingExtraEnv,
+            )
         })
         .map(|table| table.keys().cloned().collect())
         .unwrap_or_default();

@@ -172,10 +172,13 @@ const STUDIO_DECL: &str = "[model_routing.providers.studio64]\n\
     [model_routing.providers.studio64.models.\"qwen\"]\n\
     context = 1000\n";
 
+/// A project whose `.fno/config.toml` declares studio64, pinned as the
+/// machine config: only that file may define a provider.
 fn declared_project(dir: &Path) -> PathBuf {
     let project = dir.join("project");
     std::fs::create_dir_all(project.join(".fno")).unwrap();
     std::fs::write(project.join(".fno/config.toml"), STUDIO_DECL).unwrap();
+    std::env::set_var("FNO_CONFIG", project.join(".fno/config.toml"));
     project
 }
 
@@ -212,6 +215,7 @@ fn a_serve_that_carries_the_provider_is_reused_not_restarted() {
     let seen = fake.requests.lock().unwrap().join("\n");
     assert!(!seen.contains("/session/status"), "{seen}");
     assert!(serve_state_path(&h).exists());
+    std::env::remove_var("FNO_CONFIG");
 }
 
 #[test]
@@ -243,6 +247,7 @@ fn a_missing_provider_on_a_serve_with_live_sessions_refuses_and_keeps_the_serve(
         serve_state_path(&h).exists(),
         "the serve must stay recorded"
     );
+    std::env::remove_var("FNO_CONFIG");
 }
 
 #[test]

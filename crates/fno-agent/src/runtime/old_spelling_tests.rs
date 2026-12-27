@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn a_typed_old_spelling_reads_one_line_and_a_program_reads_none() {
+fn a_typed_old_spelling_is_refused_and_a_program_is_spared() {
     // Each marker spares its caller alone, and a shell is never spared.
     assert!(spared(true, Some("bash")), "a hook");
     for program in ["fno", "fno-agent", "fno-app", "sshd", "sshd-session"] {
@@ -18,8 +18,12 @@ fn a_typed_old_spelling_reads_one_line_and_a_program_reads_none() {
     let flat = Moved::new("fno agent list", "fno agent session list");
     assert_eq!(
         plural.then(flat).line(),
-        "fno agents list is now fno agent session list; the old spelling goes after one release."
+        "fno agents list is now fno agent session list. Nothing ran. If a script typed this, run fno update."
     );
+
+    let mut child = std::process::Command::new("fno-agent");
+    hand_over(&mut child);
+    assert!(child.get_envs().any(|(key, _)| key == FRONT_DOOR_ENV));
 
     let words = |args: &[&str]| -> Vec<String> { args.iter().map(|a| a.to_string()).collect() };
     assert_eq!(

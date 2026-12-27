@@ -117,11 +117,13 @@ pub fn gather(ask: &Value, cwd: &Path) -> Inputs {
         defaults: cfg(&["agents", "defaults"]),
         // The registered-command table. The leg this ports read a
         // dispatch key no config model defines, so it never fired.
-        dispatch_commands: crate::agents_config::config_value_deep(
-            cwd,
-            &["dispatch", "command_registry"],
-        )
-        .unwrap_or_else(|| toml::Value::Table(toml::map::Map::new())),
+        dispatch_commands: toml::Value::Table(
+            crate::agents_config::authority_table(
+                cwd,
+                crate::trusted_config::TrustedKey::DispatchCommandRegistry,
+            )
+            .unwrap_or_default(),
+        ),
         env_node,
         facts: ask.get("facts").cloned().unwrap_or_else(|| json!({})),
         leads: cfg(&["agents", "leads"]),

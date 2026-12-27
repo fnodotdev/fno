@@ -491,6 +491,13 @@ jobs:
         timeout-minutes: 5
         run: bash tests/ci/test_image_leaks_hosts.sh
 
+      # Stub binary and throwaway home only: the probe never touches the real
+      # agents home and no real daemon starts.
+      - name: Lead-checkin probe stops its sandbox daemon
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: bash tests/ci/test_lead_checkin_probe_cleanup.sh
+
       - name: Commit identities are on the allowlist
         if: ${{ !cancelled() }}
         timeout-minutes: 5

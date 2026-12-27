@@ -194,7 +194,7 @@ pub fn check(cwd: &Path, harness: &str, substrate: &str) -> Result<bool, (i32, S
     }
     let p = policy(cwd).map_err(|e| (2, format!("[sandbox] refused: {e}")))?;
     for n in &p.notices {
-        eprintln!("fno-agent spawn: [sandbox] notice: {n}");
+        eprintln!("fno agent spawn: [sandbox] notice: {n}");
     }
     match p.provider {
         Provider::None => Ok(false),
@@ -385,9 +385,7 @@ pub fn sandboxed(cmd: Command) -> Command {
         engine_host: plan.host.clone(),
         argv,
     };
-    let exe = std::env::current_exe()
-        .map(|p| p.display().to_string())
-        .unwrap_or_else(|_| "fno-agent".to_string());
+    let exe = crate::agent_binary::resolve().display().to_string();
     let wrapped = args.to_argv(&exe);
     let mut out = Command::new(&exe);
     out.args(wrapped.get(1..).unwrap_or(&[]));

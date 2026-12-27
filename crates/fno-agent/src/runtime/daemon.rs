@@ -1110,7 +1110,7 @@ pub async fn bind_supervisor_socket(
     }
     let _ = std::fs::remove_file(&sock);
 
-    let listener = match UnixListener::bind(&sock) {
+    let listener = match connection::bind_main(home) {
         Ok(l) => l,
         Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
             // Defensive: should be unreachable while we hold the lock.
@@ -1213,6 +1213,7 @@ pub async fn run(home: AgentsHome, opts: DaemonOptions) -> Result<(), DaemonErro
         }
         Err(e) => return Err(e),
     };
+    let doors = connection::Doors::open(listener, &home);
     crate::truth_probe::start_daemon_warm(&home);
     let sock_path = home.supervisor_sock();
     let bound_ino = std::fs::metadata(&sock_path).ok().map(|m| m.ino());
@@ -1430,21 +1431,10 @@ pub async fn run(home: AgentsHome, opts: DaemonOptions) -> Result<(), DaemonErro
     // `daemon_exited` can tell an abnormal ending from a graceful one.
     let exit_reason: &str = loop {
         tokio::select! {
-            accepted = listener.accept() => {
-                if let Ok((stream, _)) = accepted {
+            accepted = doors.accept() => {
+                if let Ok((stream, door)) = accepted {
                     last_activity = Instant::now();
-                    // Serve each connection in its own task so a slow or hung
-                    // client cannot block the accept loop, SIGTERM, or other
-                    // clients (Gemini high). Shared state is advisory-lock
-                    // protected, so concurrent handling is safe.
-                    let ctx = Arc::clone(&ctx);
-                    let admission = Arc::clone(&request_admission);
-                    let live = Arc::clone(&live_conns);
-                    live.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    tokio::spawn(async move {
-                        connection::serve_connection(ctx, admission, stream).await;
-                        live.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-                    });
+                    connection::serve(&ctx, &request_admission, &live_conns, stream, door);
                 }
             }
             _ = sigterm.recv() => {
@@ -1583,7 +1573,7 @@ pub async fn run(home: AgentsHome, opts: DaemonOptions) -> Result<(), DaemonErro
         .map(|ino| socket_inode_matches(&sock_path, ino))
         .unwrap_or(true);
     if still_ours {
-        let _ = std::fs::remove_file(&sock_path);
+        connection::remove_sockets(&ctx.home);
     }
     crate::quiet_retire::log_exit(exit_reason);
     emit_state(&ctx.emitter, DaemonState::Exited);
@@ -2220,7 +2210,7 @@ async fn spawn_claude_stream_lane(
             return Response::err(
                 req.id,
                 ErrorCode::InvalidParams,
-                "claude has no fresh interactive host; adopt an idle session: `fno agent promote <name> --from <session-uuid> --provider claude`",
+                "claude has no fresh interactive host; adopt an idle session: `fno agent registry adopt <session-uuid>`",
             );
         }
     };

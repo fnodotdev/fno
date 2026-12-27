@@ -230,6 +230,8 @@ pub(crate) struct FdLimit {
     pub(crate) verdict: Option<String>,
     #[serde(default)]
     pub(crate) soft: Option<Value>,
+    #[serde(default)]
+    pub(crate) hard: Option<Value>,
     #[serde(default, deserialize_with = "opt_i64")]
     pub(crate) threshold: Option<i64>,
     #[serde(default, deserialize_with = "opt_value_present")]
@@ -378,6 +380,16 @@ pub(crate) struct LaunchAgents {
     pub(crate) applicable: Option<bool>,
     #[serde(default, deserialize_with = "opt_vec_lenient")]
     pub(crate) dead: Option<Vec<DeadEntry>>,
+    #[serde(default)]
+    pub(crate) old: Vec<OldAgent>,
+}
+
+/// One installed launch agent that calls an old spelling.
+#[derive(Deserialize)]
+pub(crate) struct OldAgent {
+    pub(crate) label: String,
+    pub(crate) old: String,
+    pub(crate) new: String,
 }
 
 #[derive(Deserialize, Default)]

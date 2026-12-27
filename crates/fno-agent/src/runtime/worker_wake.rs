@@ -203,17 +203,15 @@ fn run_pass_with(
             report_skip(dry_run, row, "stopped");
             continue;
         }
-        let mut disabled: Vec<String> = [
-            ["recovery", "enabled"].as_slice(),
-            ["autonomy", "enabled"].as_slice(),
-        ]
-        .iter()
-        .filter(|keys| {
-            crate::agents_config::config_lookup(Path::new(&row.cwd), keys).and_then(|v| v.as_bool())
-                == Some(false)
-        })
-        .map(|keys| keys.join("."))
-        .collect();
+        let recovery =
+            crate::agents_config::config_lookup(Path::new(&row.cwd), &["recovery", "enabled"]);
+        let mut disabled: Vec<String> = Vec::new();
+        if recovery.and_then(|v| v.as_bool()) == Some(false) {
+            disabled.push("recovery.enabled".to_string());
+        }
+        if !crate::agents_config::autonomy_enabled(Path::new(&row.cwd)) {
+            disabled.push("autonomy.enabled".to_string());
+        }
         if !crate::autonomy_policy::restart_allowed(Path::new(&row.cwd)) {
             disabled.push("autonomy.mode".to_string());
         }

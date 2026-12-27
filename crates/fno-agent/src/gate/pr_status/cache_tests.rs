@@ -820,6 +820,19 @@ fn a_row_minted_in_another_repo_never_serves_the_home_checkout() {
 }
 
 #[test]
+fn a_hold_only_or_outside_hold_red_is_not_one_the_session_can_fix() {
+    let red = |failures: Value, hold: Option<&str>| {
+        fixable_red(&json!({"verdict": "red", "failures": failures, "ci_hold": hold}))
+    };
+    assert!(!red(json!([{"check": "ci-required"}]), Some("pr_hold")));
+    assert!(red(
+        json!([{"check": "build"}, {"check": "ci-required"}]),
+        None
+    ));
+    assert!(!red(json!([{"check": "fno-sh-fresh"}]), None));
+}
+
+#[test]
 fn the_warmer_names_the_repo_it_warms() {
     let dir = temp_cache_dir("warmer-repo");
     let capture = dir.join("argv");
@@ -827,7 +840,7 @@ fn the_warmer_names_the_repo_it_warms() {
         &dir,
         "agent",
         &format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" \"marker=$FNO_FRONT_DOOR\" > '{}'\n",
             capture.display()
         ),
     );
@@ -838,5 +851,9 @@ fn the_warmer_names_the_repo_it_warms() {
     let args = std::fs::read_to_string(capture).unwrap();
     assert!(args.lines().any(|arg| arg == "Docs/Repo#469"), "{args}");
     assert!(!args.lines().any(|arg| arg == "469"));
+    assert!(
+        args.contains("marker=1"),
+        "an orphan must not read as typed"
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }

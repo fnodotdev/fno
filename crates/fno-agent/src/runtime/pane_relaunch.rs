@@ -278,6 +278,30 @@ pub(crate) fn print_relaunch_command(
     }
 }
 
+/// `cwd`, or for a pinned codex pane the folder of its session: the row that the
+/// caller read only shows one, see [`crate::launch_access::folder`].
+fn pinned_folder(
+    harness: &str,
+    session_id: &str,
+    cwd: Option<String>,
+    pin_cd: bool,
+) -> Result<Option<String>, i32> {
+    let Some(shown) = cwd
+        .as_deref()
+        .filter(|_| pin_cd && harness.as_harness() == Harness::Codex)
+    else {
+        return Ok(cwd);
+    };
+    let folder = crate::launch_access::folder(session_id, shown).map_err(|why| {
+        eprintln!(
+            "resume-argv: the folder of codex session {session_id} is unread ({why}); resume it \
+             with `fno agent session resume <row> --cwd <path>`"
+        );
+        crate::reentry::REENTRY_REFUSED_EXIT
+    })?;
+    Ok(Some(folder))
+}
+
 /// The `fno-agent resume-argv` command: render one harness's
 /// interactive-resume argv through the ONE builder the CLI command lane uses,
 /// so the mux gesture consumes the same argv instead of re-deriving the
@@ -369,6 +393,10 @@ pub fn run_resume_argv(rest: &[String]) -> i32 {
             }
         }
     }
+    let cwd = match pinned_folder(harness, session_id, cwd, pin_cd) {
+        Ok(cwd) => cwd,
+        Err(code) => return code,
+    };
     match build_resume_argv_split(harness, session_id, cwd.as_deref(), pin_cd) {
         Some(argv) => {
             if json {

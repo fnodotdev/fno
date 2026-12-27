@@ -1176,7 +1176,7 @@ impl Lane for DaemonDeliverLane<'_> {
     fn deliver(&self, turn: &TurnText, _t: &Target, reason_out: &mut Vec<String>) -> DeliveryState {
         let LiveCtx { row, from_name, .. } = self.0;
         let wrapped = turn.render(self.newline_rule());
-        let result = daemon_rpc(
+        let result = daemon_answer(
             "agent.deliver",
             json!({
                 "name": str_field(row, "name"),
@@ -1184,8 +1184,14 @@ impl Lane for DaemonDeliverLane<'_> {
                 "from_name": from_name,
             }),
         );
-        let Some(result) = result else {
-            return DeliveryState::failed("no-daemon");
+        let result = match result {
+            Ok(result) => result,
+            Err((crate::protocol::ErrorCode::InvalidStatus, why)) => {
+                eprintln!("fno-agent deliver demoted: {why}; message queued durable");
+                reason_out.push("daemon-refused".to_string());
+                return DeliveryState::failed("daemon-refused");
+            }
+            Err(_) => return DeliveryState::failed("no-daemon"),
         };
         let state = deliver_answer_state(&result);
         if !state.reached() {

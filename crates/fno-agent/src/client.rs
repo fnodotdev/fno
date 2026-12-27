@@ -247,8 +247,14 @@ pub async fn ensure_daemon(home: &AgentsHome, lane: &LaneLaunch) -> Result<(), C
         };
     }
     let sock = home.supervisor_sock();
-    if UnixStream::connect(&sock).await.is_ok() {
-        return Ok(());
+    match UnixStream::connect(&sock).await {
+        Ok(_) => return Ok(()),
+        // A sandboxed worker starts no daemon either.
+        Err(e) if is_closed_here(&e) => {
+            connect(home).await?;
+            return Ok(());
+        }
+        Err(_) => {}
     }
     if let Some(hold) = crate::hold_marker::read_hold(home) {
         return Err(ClientError::DaemonHeld(hold.refusal()));
@@ -566,6 +572,55 @@ pub(crate) fn sock_pinned() -> bool {
     std::env::var_os("FNO_SUPERVISOR_SOCKET").is_some_and(|v| !v.is_empty())
 }
 
+/// Whether the system keeps this process off the daemon's main socket, as it
+/// does in a sandbox. Only that answer counts: a daemon that is down or slow
+/// gives another one.
+fn is_closed_here(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::PermissionDenied && !sock_pinned()
+}
+
+/// The error for a second socket that nobody answers.
+fn no_second_socket(error: std::io::Error) -> std::io::Error {
+    match error.kind() {
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused => {
+            std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "this sandbox closes the daemon's main socket, and its socket for sandboxed \
+                 workers does not answer. The daemon is down, or older than this fno",
+            )
+        }
+        _ => error,
+    }
+}
+
+/// Connect to the daemon, on its socket for sandboxed workers when the main
+/// one is closed to this process.
+async fn connect(home: &AgentsHome) -> std::io::Result<UnixStream> {
+    match UnixStream::connect(client_sock(home)).await {
+        Err(e) if is_closed_here(&e) => UnixStream::connect(home.sandboxed_sock())
+            .await
+            .map_err(no_second_socket),
+        answer => answer,
+    }
+}
+
+/// [`crate::protocol::blocking_response`] from the daemon, on the socket that
+/// is open to this process. It never starts a daemon.
+pub fn blocking_ask(
+    home: &AgentsHome,
+    method: &str,
+    params: Value,
+    budget: Duration,
+) -> std::io::Result<Response> {
+    let ask = crate::protocol::blocking_response;
+    match ask(&client_sock(home), method, params.clone(), budget) {
+        Err(e) if is_closed_here(&e) => {
+            ask(&home.sandboxed_sock(), method, params, budget).map_err(no_second_socket)
+        }
+        answer => answer,
+    }
+}
+
 /// Send one request to the daemon (lazy-starting it first) and return the
 /// response.
 pub async fn call(
@@ -579,7 +634,7 @@ pub async fn call(
         return call_if_running(home, req).await;
     }
     ensure_daemon(home, lane).await?;
-    let mut conn = UnixStream::connect(client_sock(home)).await?;
+    let mut conn = connect(home).await?;
     write_request_bounded(&mut conn, req, WRITE_TIMEOUT).await?;
     read_response_bounded(&mut conn, &req.method, response_deadline()).await
 }
@@ -588,7 +643,7 @@ pub async fn call(
 /// `status` uses this so it reports a down daemon (exit 13) rather than booting
 /// one just to describe it as up (AC10-ERR).
 pub async fn call_if_running(home: &AgentsHome, req: &Request) -> Result<Response, ClientError> {
-    let mut conn = match UnixStream::connect(client_sock(home)).await {
+    let mut conn = match connect(home).await {
         Ok(c) => c,
         // Only "nothing is listening" means the daemon is down. A permission
         // error or a non-socket at the path is a real fault that must surface

@@ -644,8 +644,8 @@ fn a_red_spares_the_run_hosting_the_bell_shots_job() {
     let shots = row("bell panel snapshot shots", 301);
     let lint = row("lint", 301);
     let other = row("hook latency", 302);
-    assert_eq!(cancellable_runs(&[&shots, &lint, &other]), vec![302]);
-    assert_eq!(cancellable_runs(&[&lint, &other]), vec![301, 302]);
+    assert_eq!(cancellable_runs(&[&shots, &lint, &other], &[]), vec![302]);
+    assert_eq!(cancellable_runs(&[&lint, &other], &[]), vec![301, 302]);
 }
 
 #[test]

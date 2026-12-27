@@ -142,6 +142,7 @@ fn env_for_api_key(
             ) {
                 ClaudeRoute::Routed { env, .. } => Ok(env),
                 ClaudeRoute::Skipped { .. } => Err(refuse("route unavailable")),
+                ClaudeRoute::Refused { notices } => Err(refuse(&notices.join("; "))),
             };
         }
     }
@@ -208,12 +209,16 @@ pub fn launch_env(
     let root = root.map_or_else(|| staging::providers_root(cwd), Path::to_path_buf);
     let accounts = load(repo_root, cwd)?;
     let Some(record) = accounts.by_id(provider_id) else {
+        let message =
+            records::ignored_record_note(repo_root, cwd, provider_id).unwrap_or_else(|| {
+                format!(
+                    "Provider '{provider_id}' is not configured. \
+                 Check config.providers.records in settings.yaml."
+                )
+            });
         return Err(EnvError {
             kind: EnvErrorKind::NotFound,
-            message: format!(
-                "Provider '{provider_id}' is not configured. \
-                 Check config.providers.records in settings.yaml."
-            ),
+            message,
         });
     };
     // A config-dir account lives in its own dir, whatever its auth; falling

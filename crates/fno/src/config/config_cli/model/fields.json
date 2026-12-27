@@ -449,6 +449,9 @@
       },
       "remote": {
        "pull_interval_secs": 15
+      },
+      "thread_permission": {
+       "hold_minutes": 30
       }
      }
     },
@@ -618,7 +621,14 @@
       "schedule_days": 7,
       "stale_days": 7,
       "scratch_threshold": 3,
-      "scratch_window_days": 28
+      "scratch_window_days": 28,
+      "drafter": {
+       "max_per_day": 5
+      },
+      "labels": {
+       "go_parent": null,
+       "max_sessions_per_day": 40
+      }
      }
     },
     {
@@ -769,7 +779,8 @@
       "viewer": "panel",
       "wheel_lines": 1,
       "wheel_passthrough_rate": 3,
-      "remote_hosts": []
+      "remote_hosts": [],
+      "themes": {}
      }
     },
     {
@@ -802,7 +813,8 @@
       "implementation_guard": "refuse",
       "write_roots": [],
       "checkin_interval": "55m",
-      "checkin_text": "lead check-in. Run fno agent hq checkin: it gathers the check-in readings, prints them, diffs the last beat, and journals lead_checkin. Then act on the printout per the lead skill. When nothing changed and coverage is full, print 'no change' and stop. This beat is a heartbeat. "
+      "checkin_text": "lead check-in. Run fno agent hq checkin: it gathers the check-in readings, prints them, diffs the last beat, and journals lead_checkin. Then act on the printout per the lead skill. When nothing changed and coverage is full, print 'no change' and stop. This beat is a heartbeat. ",
+      "quiet_worker_minutes": 30
      }
     },
     {
@@ -896,7 +908,9 @@
     {
      "name": "fleet",
      "default": {
-      "owner": null
+      "owner": null,
+      "name": null,
+      "role": null
      }
     },
     {
@@ -936,6 +950,26 @@
       "questions": {},
       "judge": {
        "tags_file": ""
+      }
+     }
+    },
+    {
+     "name": "notify",
+     "default": {
+      "signals": [],
+      "min_interval_s": 300,
+      "arm_failing_after_s": 1800,
+      "arm_starved_after_s": 604800
+     }
+    },
+    {
+     "name": "executors",
+     "default": {
+      "impeccable": {
+       "critique_target": 35,
+       "critique_floor": 25,
+       "max_iterations_per_task": 8,
+       "backlog_filings_per_iteration": 3
       }
      }
     }
@@ -1960,6 +1994,12 @@
     {
      "name": "footprint_vault_root",
      "default": null
+    },
+    {
+     "name": "thread_permission",
+     "default": {
+      "hold_minutes": 30
+     }
     }
    ]
   },
@@ -2366,6 +2406,19 @@
     {
      "name": "scratch_window_days",
      "default": 28
+    },
+    {
+     "name": "drafter",
+     "default": {
+      "max_per_day": 5
+     }
+    },
+    {
+     "name": "labels",
+     "default": {
+      "go_parent": null,
+      "max_sessions_per_day": 40
+     }
     }
    ]
   },
@@ -2698,6 +2751,10 @@
     {
      "name": "remote_hosts",
      "default": []
+    },
+    {
+     "name": "themes",
+     "default": {}
     }
    ]
   },
@@ -2760,6 +2817,10 @@
     {
      "name": "enabled",
      "default": true
+    },
+    {
+     "name": "scope",
+     "default": null
     }
    ]
   },
@@ -2830,6 +2891,10 @@
     {
      "name": "checkin_text",
      "default": "lead check-in. Run fno agent hq checkin: it gathers the check-in readings, prints them, diffs the last beat, and journals lead_checkin. Then act on the printout per the lead skill. When nothing changed and coverage is full, print 'no change' and stop. This beat is a heartbeat. "
+    },
+    {
+     "name": "quiet_worker_minutes",
+     "default": 30
     }
    ]
   },
@@ -4027,6 +4092,14 @@
     {
      "name": "owner",
      "default": null
+    },
+    {
+     "name": "name",
+     "default": null
+    },
+    {
+     "name": "role",
+     "default": null
     }
    ]
   },
@@ -4127,6 +4200,93 @@
     {
      "name": "tags_file",
      "default": ""
+    }
+   ]
+  },
+  "ThreadPermissionBlock": {
+   "extra": "ignore",
+   "fields": [
+    {
+     "name": "hold_minutes",
+     "default": 30
+    }
+   ]
+  },
+  "EvalsDrafterBlock": {
+   "extra": "ignore",
+   "fields": [
+    {
+     "name": "max_per_day",
+     "default": 5
+    }
+   ]
+  },
+  "EvalsLabelsBlock": {
+   "extra": "ignore",
+   "fields": [
+    {
+     "name": "go_parent",
+     "default": null
+    },
+    {
+     "name": "max_sessions_per_day",
+     "default": 40
+    }
+   ]
+  },
+  "NotifyBlock": {
+   "extra": "ignore",
+   "fields": [
+    {
+     "name": "signals",
+     "default": []
+    },
+    {
+     "name": "min_interval_s",
+     "default": 300
+    },
+    {
+     "name": "arm_failing_after_s",
+     "default": 1800
+    },
+    {
+     "name": "arm_starved_after_s",
+     "default": 604800
+    }
+   ]
+  },
+  "ExecutorsBlock": {
+   "extra": "ignore",
+   "fields": [
+    {
+     "name": "impeccable",
+     "default": {
+      "critique_target": 35,
+      "critique_floor": 25,
+      "max_iterations_per_task": 8,
+      "backlog_filings_per_iteration": 3
+     }
+    }
+   ]
+  },
+  "ImpeccableBlock": {
+   "extra": "ignore",
+   "fields": [
+    {
+     "name": "critique_target",
+     "default": 35
+    },
+    {
+     "name": "critique_floor",
+     "default": 25
+    },
+    {
+     "name": "max_iterations_per_task",
+     "default": 8
+    },
+    {
+     "name": "backlog_filings_per_iteration",
+     "default": 3
     }
    ]
   }
@@ -4575,6 +4735,22 @@
   "fnod.url",
   "fnod.timeout_ms",
   "fnod.questions",
-  "fnod.judge.tags_file"
+  "fnod.judge.tags_file",
+  "fleet.name",
+  "fleet.role",
+  "evals.drafter.max_per_day",
+  "evals.labels.go_parent",
+  "evals.labels.max_sessions_per_day",
+  "lead.quiet_worker_minutes",
+  "agents.thread_permission.hold_minutes",
+  "notify.signals",
+  "notify.min_interval_s",
+  "notify.arm_failing_after_s",
+  "notify.arm_starved_after_s",
+  "mux.themes",
+  "executors.impeccable.critique_target",
+  "executors.impeccable.critique_floor",
+  "executors.impeccable.max_iterations_per_task",
+  "executors.impeccable.backlog_filings_per_iteration"
  ]
 }

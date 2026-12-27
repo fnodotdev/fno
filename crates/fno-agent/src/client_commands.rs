@@ -2021,8 +2021,14 @@ pub fn run_resume(rest: &[String], home: &AgentsHome) -> i32 {
         crate::reentry::resolve_resume_cwd(&ClaudeHome::from_env(), recorded_cwd, claude_uuid)
             .to_string_lossy()
             .into_owned()
-    } else {
+    } else if matches!(&route, ResumeRoute::ServerResume) {
+        // The daemon's delivery settles a thread's folder, and queues its mail.
         recorded_cwd.to_string()
+    } else {
+        match crate::resume_route::recorded_folder(harness, entry, recorded_cwd) {
+            Ok(folder) => folder,
+            Err(code) => return code,
+        }
     };
     let cwd: &str = &resolved_cwd;
     let session_id = resume_session_id(entry, harness);
@@ -2130,6 +2136,7 @@ pub fn run_resume(rest: &[String], home: &AgentsHome) -> i32 {
             transition,
             None,
             Some(cwd),
+            Some(home),
         ) {
             Ok(plan) => reentry_plan = Some(plan.carry_pins(&mut argv)),
             Err(reason) => {
@@ -2481,6 +2488,7 @@ pub fn run_recover(rest: &[String], home: &AgentsHome) -> i32 {
         crate::reentry::ReentryTransition::Recover,
         select_session.as_deref(),
         None,
+        (!print_command).then_some(home),
     ) {
         Ok(plan) => plan,
         Err(reason) => {
@@ -2641,7 +2649,7 @@ pub fn run_adopt(rest: &[String], home: &AgentsHome) -> i32 {
         Ok(v) => v,
         Err(code) => {
             if code == 2 && rest.is_empty() {
-                eprintln!("fno-agent: usage: fno-agent adopt <session-id | 8-hex short id>");
+                eprintln!("usage: fno agent registry adopt <session-id | 8-hex short id>");
                 eprintln!(
                     "fno agent registry adopt: accepts a harness session id or its 8-hex short id; resolves the registry, .fno/target-state.md, then harness stores."
                 );
@@ -2697,7 +2705,7 @@ pub fn run_adopt(rest: &[String], home: &AgentsHome) -> i32 {
                             || format!("last_message_at={stamp} (unparseable or ahead of now)"),
                             |age| {
                                 format!(
-                                    "last_activity_age_s={age} (from the newest transcript entry, mtime fallback, read before the row write)"
+                                    "last_message_age_s={age} (from the newest transcript entry, mtime fallback, read before the row write)"
                                 )
                             },
                         ),
@@ -3714,6 +3722,17 @@ mod tests {
         crate::state::update_registry(&home.registry_json(), |registry| {
             registry.entries.push(entry);
         })
+        .unwrap();
+        let _env = crate::claims::test_env_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _home = crate::claims::EnvVarGuard::set("HOME", &dir.path().to_string_lossy());
+        let project = dir.path().join(".claude/projects/p");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(
+            project.join("11111111-2222-3333-4444-555555555555.jsonl"),
+            r#"{"type":"user","permissionMode":"auto"}"#,
+        )
         .unwrap();
 
         let code = run_recover(

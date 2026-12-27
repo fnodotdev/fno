@@ -65,6 +65,11 @@ async fn bind_supervisor_socket_concurrent_only_one_survives() {
     }
     assert_eq!(ok_count, 1, "exactly one bind must survive the race");
     assert_eq!(already_running, 7);
+    // On Linux the known name leads into the folder that a sandbox hides.
+    let known = home.supervisor_sock();
+    let is_link = std::fs::read_link(&known).is_ok();
+    assert_eq!(is_link, cfg!(target_os = "linux"));
+    assert!(std::os::unix::net::UnixStream::connect(&known).is_ok());
     drop(results);
     std::fs::remove_dir_all(home.root()).ok();
 }
@@ -953,7 +958,11 @@ pub(super) fn probe_with_verdict(
         basis: Some("transcript".into()),
         last_activity_age_s: Some(12.0),
         last_activity_basis: None,
-        last_event_at: Some("2026-08-15T17:00:00+00:00".into()),
+        // Twelve seconds old on the real clock too, matching the awake age.
+        last_event_at: Some(
+            (chrono::Utc::now() - chrono::Duration::seconds(12))
+                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        ),
         last_message: Some("Still growing (101 lines, 26 percent through the pytest run)".into()),
         observed_model: Value::Null,
         provider_refusal: None,
@@ -1217,6 +1226,7 @@ fn list_row_key_set_matches_shared_contract() {
         // (x-7955) AC9-HP: the recorded lane rides verbatim, so a reader
         // can tell a paneless pane row from a thread row.
         e.substrate = Some("thread".into());
+        e.command_code = Some("t".into());
     })
     .unwrap();
     let ctx = test_ctx(home.clone(), PathBuf::from("fno"));
@@ -1485,10 +1495,14 @@ async fn switchboard_refuses_replaced_recipient_identity() {
 /// of `body`. The fake lives in [`crate::codex_fake_daemon`]: one
 /// implementation of the protocol, shared with the integration tests.
 async fn with_fake_codex_daemon(
-    behavior: crate::codex_fake_daemon::Behavior,
+    mut behavior: crate::codex_fake_daemon::Behavior,
     body: impl std::future::Future<Output = ()>,
 ) {
     let _guard = crate::path_test_guard();
+    // The real server names the sandbox of each thread it starts.
+    behavior
+        .thread_sandbox
+        .get_or_insert(json!({"type": "workspaceWrite"}));
     let _daemon = crate::codex_fake_daemon::FakeDaemon::start(behavior);
     body.await;
 }

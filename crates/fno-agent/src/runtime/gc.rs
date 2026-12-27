@@ -107,6 +107,12 @@ pub struct GcRow {
     /// [`EXIT_ROW_REAP_SECS`] it outranks the brainstorm and idle-window
     /// keeps, which protect rows whose death is only inferred.
     pub exited_age_s: Option<i64>,
+    /// The session's newest stop is an open person park (`park_sweep`): it
+    /// waits on a question, a lead, or a freeze. The park holds the row
+    /// while the wait is open, so the wake the wait later buys finds a
+    /// row; `Some` carries the park's `on`. `None` when no live park
+    /// names the row's session.
+    pub person_park: Option<String>,
 }
 
 /// The statuses that complete a PLANNING assignment: the plan was written
@@ -155,13 +161,23 @@ pub(crate) fn paused_reason_with(
     if matches!(status, "deferred" | "superseded") {
         return Some(format!("node {node} {status}"));
     }
-    if let Some((id, _)) =
-        crate::codex_watch::quiet::parked_by_newest_ruling_text_with(rulings, node, resolve)
-    {
-        return Some(format!("node {node} parked by {id}"));
+    if let Some(park) = node_park_with(node, rulings, resolve) {
+        return Some(park);
     }
     let project = project.filter(|p| !p.is_empty())?;
     project_pause_ruling(rulings, project).map(|id| format!("project {project} paused by {id}"))
+}
+
+/// The lead's park on `node` alone, the one pause shape that holds a seat
+/// rather than freeing it: the reap sweep keeps a parked worker's open-PR
+/// keep, where a deferred node or a paused project lifts it.
+pub(crate) fn node_park_with(
+    node: &str,
+    rulings: &[serde_json::Value],
+    resolve: &dyn Fn(&str) -> Option<String>,
+) -> Option<String> {
+    crate::codex_watch::quiet::parked_by_newest_ruling_text_with(rulings, node, resolve)
+        .map(|(id, _)| format!("node {node} parked by {id}"))
 }
 
 /// The newest live ruling whose subject is `project`, taken when it pauses:
@@ -232,6 +248,11 @@ pub enum KeepReason {
     /// K3 unread: the branch read for the PR an unrecorded node's worker
     /// drives answered nothing.
     OpenPrUnread { node: String },
+    /// The session's newest stop is an open person park: a question, a
+    /// lead, or a freeze. It holds until the park sweep reads the wait as
+    /// over (the question closed, the park ended), so the wake that ends
+    /// the wait finds its row.
+    PersonPark { on: String },
 }
 
 impl KeepReason {
@@ -248,6 +269,7 @@ impl KeepReason {
             KeepReason::OpenPrUnread { .. } => {
                 "open pr unread: the branch PR read answered nothing"
             }
+            KeepReason::PersonPark { .. } => "person park",
         }
     }
 }
@@ -292,6 +314,19 @@ pub fn gc_decide(row: &GcRow, grace_secs: i64) -> (GcAction, Option<KeepReason>)
             let node = node.clone();
             return (GcAction::Keep, Some(KeepReason::OpenPrUnread { node }));
         }
+    }
+    // An open person park holds the row whatever the idle clocks say: the
+    // session's newest stop is a wait on a person, and the wake that wait
+    // later buys needs a row to land on. Measured 2026-12-27: two parked
+    // rows were reaped at one tick, and the answer's wake found nothing. A
+    // recorded exit does not lift the keep either: a parked Exited row is
+    // what a revive lifts back to Live. The park sweep releases it when the
+    // wait is over (the question closed, the park ended) and keeps it an
+    // hour past that settle, so the close's wakes find their row, and its
+    // 30-day window is the backstop.
+    if let Some(on) = &row.person_park {
+        let on = on.clone();
+        return (GcAction::Keep, Some(KeepReason::PersonPark { on }));
     }
     // A recorded exit past the guard retires whatever the transcript says:
     // the brainstorm keep (law d-defa43c7) and the idle window protect rows
@@ -1440,11 +1475,14 @@ pub fn maybe_retirement_sweep(
         // The running build rides every tick: a daemon that outlived a
         // binary install keeps sweeping with the old code, and only the
         // tick can show it.
-        let detail = format!(
+        let mut detail = format!(
             "{mux_detail} {teams_detail} {builds_detail} held={} build={}",
             summary.holds.len(),
             crate::gc_verify::current_rev()
         );
+        if let Some(error) = &summary.parks_unreadable {
+            detail.push_str(&format!(" parks_unreadable={error}"));
+        }
         // `acted` counts the registry sweep's own retirements; the
         // roster-clear stage now reports its own `acted` on its own tick
         // (see `maybe_roster_sweep`).
@@ -2671,6 +2709,7 @@ mod tests {
             paused: None,
             eval_finished: false,
             exited_age_s: None,
+            person_park: None,
         }
     }
 
@@ -3288,6 +3327,263 @@ mod tests {
                 "{name}: {summary:?}"
             );
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The measured failure (2026-12-27): a spawn row whose newest stop was
+    /// an open person park was reaped by the hourly clean-up, so the wake
+    /// its answer bought found no row. The keep holds the row while the
+    /// park is open; a withdrawn question releases it to the idle window.
+    #[test]
+    fn a_person_park_holds_the_row_until_its_question_closes() {
+        use std::collections::HashMap;
+        use std::io::Write as _;
+        let dir = std::env::temp_dir().join(format!(
+            "fno-gc-person-park-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        // The agents home sits UNDER dir so the parent() reads the sweep
+        // makes (global events, questions) land inside this sandbox: the
+        // home keeps the journals here, where the test stages them.
+        let home = AgentsHome::at(dir.join("agents"));
+        home.ensure_root().unwrap();
+        const DAY: i64 = 86_400;
+        let at = |hours: i64| (chrono::Utc::now() - chrono::Duration::hours(hours)).to_rfc3339();
+        let stage_transcript = |name: &str| {
+            let path = dir.join(format!("{name}.jsonl"));
+            std::fs::write(
+                &path,
+                serde_json::json!({"type": "response_item", "payload": {"type": "message",
+                    "role": "user", "content": [{"type": "text", "text": "$fno:target x-park-node"}]}})
+                .to_string()
+                    + "\n",
+            )
+            .unwrap();
+            path
+        };
+        // A spawn-origin skill row quiet past its one idle hour would retire
+        // absent the keep.
+        let name = "t-person-park-hold";
+        let mut e = crate::state::RegistryEntry::default();
+        e.name = name.to_string();
+        e.short_id = name.to_string();
+        e.origin = Some("spawn".into());
+        e.harness = Some("codex".into());
+        e.harness_session_id = Some("sid-parked".into());
+        e.cwd = dir.to_string_lossy().to_string();
+        e.created_at =
+            chrono::DateTime::from_timestamp(crate::daemon::now_epoch_secs() - 3 * DAY, 0)
+                .unwrap()
+                .format("%Y-%m-%dT%H:%M:%SZ")
+                .to_string();
+        let transcript = stage_transcript(name);
+        let mut transcripts = HashMap::from([(name.to_string(), vec![transcript])]);
+        let mut ages = HashMap::from([(row_handle(&e), Some(2 * DAY))]);
+        let parked_row_base = e.clone();
+        crate::state::update_registry(&home.registry_json(), |r| r.entries.push(e)).unwrap();
+        let stage = |path: &std::path::Path, row: serde_json::Value| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .unwrap();
+            writeln!(file, "{row}").unwrap();
+        };
+        stage(
+            &crate::daemon::global_events_path(&home),
+            serde_json::json!({"ts": at(30), "type": "loop_check_question_gate",
+                "source": "hook", "data": {"session_id": "run-parked",
+                "harness_session_id": "sid-parked", "gate": "person_park",
+                "held": ["D4441"], "node": "x-park-node"}}),
+        );
+        stage(
+            &crate::provider_cap::questions_path(&home),
+            serde_json::json!({"ts": at(31), "type": "operator_question",
+                "source": "target", "data": {"question_id": "D4441",
+                "session_id": "s-lead", "node": "x-park-node"}}),
+        );
+        let id = row_label(&crate::state::RegistryEntry {
+            name: name.to_string(),
+            short_id: name.to_string(),
+            ..Default::default()
+        });
+        let graph = gc_sweep::GraphRead::default();
+        let emitter = crate::events::EventEmitter::new(std::path::PathBuf::new(), "daemon");
+        let sweep = |transcripts: &HashMap<String, Vec<std::path::PathBuf>>,
+                     ages: &HashMap<String, Option<i64>>| {
+            gc_sweep::run(
+                &home,
+                &emitter,
+                GRACE,
+                true,
+                7,
+                &|_h| Some(graph.clone()),
+                &|en| transcripts.get(&en.name).cloned(),
+                &|entries| {
+                    entries
+                        .iter()
+                        .map(|en| (row_handle(en), ages.get(&row_handle(en)).copied().flatten()))
+                        .collect::<HashMap<_, _>>()
+                },
+                &|_e| true,
+                &|_e| crate::daemon::CascadeOutcome::NotApplicable,
+                &|_e| crate::daemon::CascadeOutcome::NotApplicable,
+                &no_agents,
+                &|_e| (None, None),
+                &|_e| None,
+            )
+        };
+        let summary = sweep(&transcripts, &ages);
+        assert!(
+            summary.holds.iter().any(|hold| hold.id == id
+                && hold.reason == "person park"
+                && hold.detail == "parked on D4441"),
+            "the open park names its hold: {summary:?}"
+        );
+        assert!(
+            !summary
+                .needs_live_stop
+                .iter()
+                .chain(&summary.dry_run_unverified)
+                .chain(&summary.retired)
+                .any(|(retired_id, _)| retired_id == &id),
+            "the parked row must not retire: {summary:?}"
+        );
+        // The question closed two hours back, withdrawn: past the one-hour
+        // settle hold, so the wait is over and the row retires as before.
+        stage(
+            &crate::provider_cap::questions_path(&home),
+            serde_json::json!({"ts": at(2), "type": "operator_question_closed",
+                "source": "target", "data": {"question_id": "D4441",
+                "answer": "", "closed_by": "s-lead"}}),
+        );
+        let summary = sweep(&transcripts, &ages);
+        assert!(
+            !summary
+                .holds
+                .iter()
+                .any(|hold| hold.id == id && hold.reason == "person park"),
+            "the closed question releases the hold: {summary:?}"
+        );
+        assert!(
+            summary
+                .needs_live_stop
+                .iter()
+                .chain(&summary.dry_run_unverified)
+                .chain(&summary.retired)
+                .any(|(retired_id, _)| retired_id == &id),
+            "the released row retires: {summary:?}"
+        );
+        // A close minutes old still holds its row: the asker's mail and
+        // wakes fire after the close, and a sweep inside that first hour
+        // would reap the row they lift.
+        let fresh_name = "t-person-park-fresh";
+        let mut fresh_row = parked_row_base.clone();
+        fresh_row.name = fresh_name.to_string();
+        fresh_row.short_id = fresh_name.to_string();
+        fresh_row.harness_session_id = Some("sid-fresh".into());
+        let fresh_id = row_label(&fresh_row);
+        ages.insert(row_handle(&fresh_row), Some(2 * DAY));
+        crate::state::update_registry(&home.registry_json(), |r| r.entries.push(fresh_row))
+            .unwrap();
+        let fresh_transcript = stage_transcript(fresh_name);
+        transcripts.insert(fresh_name.to_string(), vec![fresh_transcript]);
+        stage(
+            &crate::daemon::global_events_path(&home),
+            serde_json::json!({"ts": at(1), "type": "loop_check_question_gate",
+                "source": "hook", "data": {"session_id": "run-fresh",
+                "harness_session_id": "sid-fresh", "gate": "person_park",
+                "held": ["D6661"], "node": "x-park-node"}}),
+        );
+        stage(
+            &crate::provider_cap::questions_path(&home),
+            serde_json::json!({"ts": at(2), "type": "operator_question",
+                "source": "target", "data": {"question_id": "D6661",
+                "session_id": "s-lead", "node": "x-park-node"}}),
+        );
+        stage(
+            &crate::provider_cap::questions_path(&home),
+            serde_json::json!({"ts": at(0), "type": "operator_question_closed",
+                "source": "target", "data": {"question_id": "D6661", "answer": "",
+                "closed_by": "s-lead"}}),
+        );
+        let summary = sweep(&transcripts, &ages);
+        assert!(
+            summary
+                .holds
+                .iter()
+                .any(|hold| hold.id == fresh_id && hold.reason == "person park"),
+            "the fresh close still holds: {summary:?}"
+        );
+        assert!(
+            !summary
+                .needs_live_stop
+                .iter()
+                .chain(&summary.dry_run_unverified)
+                .chain(&summary.retired)
+                .any(|(retired_id, _)| retired_id == &fresh_id),
+            "the fresh-settled row must not retire: {summary:?}"
+        );
+        // A twin asked before the window still holds the wait: the row
+        // parked on the duplicate must not retire while the twin stands
+        // open, whatever its age.
+        let twin_name = "t-person-park-twin";
+        let mut twin_row = parked_row_base;
+        twin_row.name = twin_name.to_string();
+        twin_row.short_id = twin_name.to_string();
+        twin_row.harness_session_id = Some("sid-twin".into());
+        let twin_id = row_label(&twin_row);
+        ages.insert(row_handle(&twin_row), Some(2 * DAY));
+        crate::state::update_registry(&home.registry_json(), |r| r.entries.push(twin_row)).unwrap();
+        let twin_transcript = stage_transcript(twin_name);
+        transcripts.insert(twin_name.to_string(), vec![twin_transcript]);
+        stage(
+            &crate::daemon::global_events_path(&home),
+            serde_json::json!({"ts": at(20), "type": "loop_check_question_gate",
+                "source": "hook", "data": {"session_id": "run-twin",
+                "harness_session_id": "sid-twin", "gate": "person_park",
+                "held": ["D5551"], "node": "x-park-node"}}),
+        );
+        stage(
+            &crate::provider_cap::questions_path(&home),
+            serde_json::json!({"ts": at(5), "type": "operator_question",
+                "source": "target", "data": {"question_id": "D5551",
+                "session_id": "s-lead", "node": "x-park-node"}}),
+        );
+        stage(
+            &crate::provider_cap::questions_path(&home),
+            serde_json::json!({"ts": at(4), "type": "operator_question_closed",
+                "source": "target", "data": {"question_id": "D5551", "answer": "",
+                "closed_by": "s-lead", "duplicate_of": "D5500"}}),
+        );
+        stage(
+            &crate::provider_cap::questions_path(&home),
+            serde_json::json!({"ts": at(2000), "type": "operator_question",
+                "source": "target", "data": {"question_id": "D5500",
+                "session_id": "s-lead", "node": "x-park-node"}}),
+        );
+        let summary = sweep(&transcripts, &ages);
+        assert!(
+            summary
+                .holds
+                .iter()
+                .any(|hold| hold.id == twin_id && hold.reason == "person park"),
+            "the twin asked before the window still holds: {summary:?}"
+        );
+        assert!(
+            !summary
+                .needs_live_stop
+                .iter()
+                .chain(&summary.dry_run_unverified)
+                .chain(&summary.retired)
+                .any(|(retired_id, _)| retired_id == &twin_id),
+            "the twin-held row must not retire: {summary:?}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

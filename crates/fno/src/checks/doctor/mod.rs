@@ -858,6 +858,9 @@ fn run_home(args: &[String]) -> i32 {
         for line in crate::must_enable::doctor_lines(&must_enable) {
             echo_stdout(&line);
         }
+        if let Some(line) = report::busy_primary_line(&report::graph_store_path()) {
+            echo_stdout(&line);
+        }
         if !fix {
             if let Some(line) = report::preamble_budget_line(src.as_ref().and_then(|p| p.to_str()))
             {

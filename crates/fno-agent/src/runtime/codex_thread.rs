@@ -32,6 +32,7 @@ use crate::codex_inject::{
     parse_loaded_list_response, parse_review_start_response, review_start_request_json,
     AppServerSink, AppServerStream, ReviewDelivery, ReviewTarget, MAX_LOADED_PAGES,
 };
+use crate::codex_posture::CodexSandbox;
 use crate::thread_permission::Answer;
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -157,12 +158,10 @@ pub enum ThreadDriverError {
     Timeout,
     #[error("codex app-server protocol: {0}")]
     Protocol(String),
-    #[error(
-        "{}: its sandbox setting was changed, so no turn started. `fno mail ask` opens the thread \
-         again with its recorded limits",
-        crate::codex_inject::NO_PROFILE
-    )]
-    NoProfile,
+    #[error("{token}: {0}", token = crate::codex_inject::NO_PROFILE)]
+    NoProfile(String),
+    #[error("no turn started: neither the codex server nor the thread's grants name its sandbox")]
+    NoSandbox,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -627,13 +626,46 @@ fn posture_roots(policy: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Whether the server's answer allows more than `requested`. An answer can take
+/// away from a request, never add to it.
+fn is_wider(resolved: &Value, requested: CodexSandbox) -> bool {
+    let within: &[&str] = match requested {
+        CodexSandbox::DangerFullAccess => return false,
+        CodexSandbox::WorkspaceWrite => &["workspaceWrite", "readOnly"],
+        CodexSandbox::ReadOnly => &["readOnly"],
+    };
+    let name = resolved.pointer("/type").and_then(Value::as_str);
+    !name.is_some_and(|name| within.contains(&name))
+}
+
+/// A bounded request as a turn carries it. `now`, what the thread has, gives the
+/// details of the same sandbox, and no root.
+pub(crate) fn requested_policy(
+    requested: CodexSandbox,
+    now: Option<&Value>,
+    roots: &[String],
+) -> Value {
+    let name = requested.as_policy_type();
+    let same = now.filter(|now| now.pointer("/type").and_then(Value::as_str) == Some(name));
+    let mut policy = same
+        .cloned()
+        .unwrap_or_else(|| json!({"type": name, "networkAccess": false}));
+    if requested != CodexSandbox::WorkspaceWrite {
+        return policy;
+    }
+    if let Some(fields) = policy.as_object_mut() {
+        fields.remove("writableRoots");
+    }
+    sandbox_policy_with_roots(&policy, roots)
+}
+
 /// The `turn/start` sandboxPolicy: the thread's RESOLVED posture echoed with
 /// its roots widened, or - when the server named no sandbox at all - the
 /// recorded REQUEST built into a policy, marked `requested` so no reader can
 /// mistake a replayed request for a server answer. The return pairs the
-/// policy with its source (`resolved` / `requested`); `None` sends no policy
-/// key at all, which keeps a bounded request with no roots on today's exact
-/// frame.
+/// policy with its source (`resolved` / `requested`). `None` is a bounded
+/// request with no roots that no server answered: a thread with the profile
+/// sends no policy key then, and any other thread takes no turn.
 ///
 /// This is where the old frame narrowed a full-access thread: the resolved
 /// posture was filtered to `workspaceWrite` and a missing one was fabricated
@@ -646,6 +678,10 @@ pub(crate) fn turn_policy(
     requested: &CodexPosture,
     state_dirs: &[String],
 ) -> Option<(Value, &'static str)> {
+    if resolved.is_some_and(|resolved| is_wider(resolved, requested.sandbox)) {
+        let policy = requested_policy(requested.sandbox, None, state_dirs);
+        return Some((policy, "requested"));
+    }
     if let Some(resolved) = resolved {
         return Some(match resolved.get("type").and_then(Value::as_str) {
             Some("workspaceWrite") => (sandbox_policy_with_roots(resolved, state_dirs), "resolved"),
@@ -790,6 +826,7 @@ pub fn parse_resolved_sandbox(raw: &str) -> Option<Value> {
 }
 
 use crate::codex_profile::Profile;
+use crate::codex_sockets::Kept;
 
 pub use crate::codex_posture::{resolve_thread_posture, CodexPosture};
 
@@ -955,9 +992,13 @@ pub struct CodexThread {
     state_dirs: Vec<String>,
     /// The bounded profile is active, so turns carry no policy of their own.
     fenced: bool,
+    /// The thread's own temp folder, which each turn needs to be there.
+    temp: Option<PathBuf>,
     /// The thread had the bounded profile and has it no longer, so it takes no
     /// turn from fno.
     lost_profile: bool,
+    /// Why, where the machine is the reason and not another client.
+    why_lost: Option<String>,
     /// The sandbox posture the server resolved for this thread, echoed back on
     /// every per-turn override so the grant widens the roots and changes
     /// nothing else. `None` when the thread is not `workspaceWrite`.
@@ -1044,6 +1085,7 @@ impl CodexThread {
             .map(str::to_string);
         driver.state_dirs = granted;
         driver.fenced = confirm_profile(profile.is_some(), &response)?;
+        driver.temp = crate::codex_profile::temp_of_reply(&response);
         driver.requested = posture.clone();
         driver.resolved_sandbox = parse_resolved_sandbox(&response);
         driver.resolved_sandbox_type = parse_resolved_sandbox_type(&response);
@@ -1096,7 +1138,9 @@ impl CodexThread {
                 "harness_session_id is required for codex resume".into(),
             ));
         }
-        let cwd = cwd.into();
+        let cwd = crate::codex_inject::settled_cwd(thread_id, cwd.into())
+            .await
+            .map_err(|reason| ThreadDriverError::Protocol(reason.into()))?;
         let mut driver = Self::launch(cwd.clone()).await?;
         let definition = crate::codex_inject::saved_thread_config(thread_id, &cwd)
             .await
@@ -1113,6 +1157,7 @@ impl CodexThread {
         driver.thread_id = confirmed_id;
         driver.rollout_path = PathBuf::from(rollout_path);
         driver.fenced = crate::codex_profile::reply_is_fenced(&response);
+        driver.temp = crate::codex_profile::temp_of_reply(&response);
         driver.resolved_sandbox = parse_resolved_sandbox(&response);
         driver.resolved_sandbox_type = parse_resolved_sandbox_type(&response);
         Ok(driver)
@@ -1172,6 +1217,7 @@ impl CodexThread {
         // A thread the server still holds keeps the setting it started with, and
         // its turns then carry the older policy.
         driver.fenced = crate::codex_profile::reply_is_fenced(&response);
+        driver.temp = crate::codex_profile::temp_of_reply(&response);
         driver.requested = posture.clone();
         driver.resolved_sandbox = resumed_sandbox(profile.is_some(), &response);
         driver.resolved_sandbox_type = parse_resolved_sandbox_type(&response);
@@ -1221,7 +1267,9 @@ impl CodexThread {
             effort: None,
             state_dirs: Vec::new(),
             fenced: false,
+            temp: None,
             lost_profile: false,
+            why_lost: None,
             requested: CodexPosture::bounded(),
             resolved_sandbox: None,
             resolved_sandbox_type: None,
@@ -1330,6 +1378,16 @@ impl CodexThread {
         }
     }
 
+    /// The seed as the worker gets it: one under the profile is told where its
+    /// temp files go.
+    pub(crate) fn first_message(&self, seed: String) -> String {
+        if self.fenced {
+            crate::codex_profile::add_start_line(&seed)
+        } else {
+            seed
+        }
+    }
+
     /// Images the next `turn/start` attaches beside its text.
     pub fn attach_seed_images(&mut self, images: Vec<String>) {
         self.seed_images = images;
@@ -1346,20 +1404,44 @@ impl CodexThread {
 
     /// The thread's row says that it ran under the profile. When the server
     /// holds it without the profile now, it takes no turn.
-    pub(crate) fn had_profile(&mut self) {
+    pub(crate) async fn had_profile(&mut self) {
         self.lost_profile = !self.fenced;
+        if self.lost_profile {
+            self.why_lost = why_no_profile(&self.cwd).await;
+        }
+    }
+
+    fn no_profile(&self) -> ThreadDriverError {
+        ThreadDriverError::NoProfile(match &self.why_lost {
+            Some(why) => {
+                format!("{why}. This thread keeps its recorded limits, so no turn started")
+            }
+            None => {
+                "its sandbox setting was changed, so no turn started. `fno mail ask` opens the \
+                     thread again with its recorded limits"
+                    .to_string()
+            }
+        })
     }
 
     /// What a turn's policy is built from. A fenced thread names nothing, so
-    /// its turns carry no policy: one would replace the profile.
+    /// its turns carry no policy: one would replace the profile. Its temp folder
+    /// is renewed for the turn.
     fn turn_grant(&self) -> Result<(&[String], Option<&Value>), ThreadDriverError> {
         if self.lost_profile {
-            return Err(ThreadDriverError::NoProfile);
+            return Err(self.no_profile());
         }
         Ok(if self.fenced {
+            if let Some(dir) = &self.temp {
+                crate::codex_profile::renew(dir).ok();
+            }
             (&[], None)
         } else {
-            (&self.state_dirs, self.resolved_sandbox.as_ref())
+            let grant = (self.state_dirs.as_slice(), self.resolved_sandbox.as_ref());
+            if turn_policy(grant.1, &self.requested, grant.0).is_none() {
+                return Err(ThreadDriverError::NoSandbox);
+            }
+            grant
         })
     }
 
@@ -2915,6 +2997,9 @@ pub struct HarnessCarry {
     pub permission_mode: Option<String>,
     /// `--image`/`-i`: local images the seed turn attaches.
     pub images: Vec<String>,
+    /// The row's own `-c bypass_hook_trust=...` value, split out so a load
+    /// can honor the operator's choice without carrying every config key.
+    pub bypass_hook_trust: Option<Value>,
 }
 
 /// Parse the fenced `--` tokens a spawn routed to this lane. Only the
@@ -2943,7 +3028,16 @@ pub fn parse_harness_args(tokens: &[String]) -> Result<HarnessCarry, String> {
         effort: None,
         permission_mode: None,
         images: Vec::new(),
+        bypass_hook_trust: None,
     };
+    fn carry_config_value(carry: &mut HarnessCarry, key: &str, value: Value) {
+        // The bypass value rides alone on ThreadRecord, so a load can honor
+        // the operator's own choice without carrying every `-c` key.
+        if key == "bypass_hook_trust" {
+            carry.bypass_hook_trust = Some(value.clone());
+        }
+        carry.config.insert(key.to_string(), value);
+    }
     let mut values = tokens.iter();
     while let Some(token) = values.next() {
         let (flag, inline): (&str, Option<&str>) = match token.split_once('=') {
@@ -2999,13 +3093,13 @@ pub fn parse_harness_args(tokens: &[String]) -> Result<HarnessCarry, String> {
                 let Some((key, raw)) = pair.split_once('=') else {
                     return Err(format!("config value {pair:?} is not key=value"));
                 };
-                carry.config.insert(key.to_string(), toml_value(raw));
+                carry_config_value(&mut carry, key, toml_value(raw));
             }
             ("--config", Some(rest)) => {
                 let Some((key, raw)) = rest.split_once('=') else {
                     return Err(format!("config value {rest:?} is not key=value"));
                 };
-                carry.config.insert(key.to_string(), toml_value(raw));
+                carry_config_value(&mut carry, key, toml_value(raw));
             }
             _ => {
                 return Err(format!(
@@ -3113,6 +3207,21 @@ fn config_with_memories_off(
     Some(merged)
 }
 
+/// The config any fno client loads a worker thread with: the caller's base,
+/// the hook-trust bypass, memories and other plugins off, the MCP merge.
+/// `None` when nothing survives the empty filter, so a frame keeps no
+/// `config` key. Read off the async loop: it reads two config files, and the
+/// first call in a process runs `codex --version`.
+pub(crate) fn worker_config(
+    base: Option<&serde_json::Map<String, Value>>,
+    cwd: &Path,
+) -> Option<serde_json::Map<String, Value>> {
+    let config = config_with_hook_trust_bypass(base, thread_hook_trust_bypass());
+    let config = config_with_memories_off(config);
+    merged_thread_config(config.as_ref(), |name| codex_defines_mcp_server(name, cwd))
+        .filter(|config| !config.is_empty())
+}
+
 fn wants_profile(posture: &CodexPosture) -> bool {
     posture.sandbox == crate::codex_posture::CodexSandbox::WorkspaceWrite
         && crate::codex_profile::worth_asking()
@@ -3159,12 +3268,20 @@ fn profile_for(
         )));
     }
     typed.roots.extend(granted);
-    let Some(open) = crate::codex_profile::Open::thread(cwd, &typed) else {
-        return Err(ThreadDriverError::Protocol(
+    let no_answer = || {
+        ThreadDriverError::Protocol(
             "codex did not say what your sandbox settings allow, so the worker's sandbox cannot \
              be built. Try again"
                 .into(),
-        ));
+        )
+    };
+    let open = match crate::codex_profile::Open::thread(cwd, &typed) {
+        Some(open) => open,
+        // A Linux machine can refuse codex its mounts, and codex then runs
+        // nothing. The worker starts as it does without the profile, and the
+        // spawn printed a line.
+        None if crate::codex_hidden::mounts() => return Ok(None),
+        None => return Err(no_answer()),
     };
     let profile = crate::codex_profile::definition(cwd, &typed.roots, open);
     if profile.is_none() && crate::codex_profile::is_in_a_repo(cwd) {
@@ -3173,7 +3290,19 @@ fn profile_for(
             cwd.display()
         )));
     }
-    Ok(profile)
+    match profile.as_ref().map(|profile| profile.check(&typed, cwd)) {
+        Some(Kept::No(why)) => Err(ThreadDriverError::Protocol(why)),
+        Some(Kept::Unknown) if crate::codex_hidden::mounts() => Ok(None),
+        Some(Kept::Unknown) => Err(no_answer()),
+        Some(Kept::Yes) | None => Ok(profile),
+    }
+}
+
+/// [`crate::codex_blocked::why_no_profile`] off the async loop.
+pub(crate) async fn why_no_profile(cwd: &Path) -> Option<String> {
+    let cwd = cwd.to_path_buf();
+    let why = tokio::task::spawn_blocking(move || crate::codex_blocked::why_no_profile(&cwd));
+    why.await.ok().flatten()
 }
 
 /// The sandbox a resumed thread's turns echo. A bounded thread that comes back
@@ -3209,8 +3338,7 @@ fn thread_start_request_with_options(
     config: Option<&serde_json::Map<String, Value>>,
     profile: Option<&Profile>,
 ) -> String {
-    let config = config_with_hook_trust_bypass(config, thread_hook_trust_bypass());
-    let config = config_with_memories_off(config);
+    let config = worker_config(config, cwd);
     let mut params = json!({
         "cwd": cwd,
         "sandbox": posture.sandbox.as_scalar(),
@@ -3222,10 +3350,7 @@ fn thread_start_request_with_options(
     if let Some(project_id) = project_id.filter(|id| !id.is_empty()) {
         params["projectId"] = json!(project_id);
     }
-    if let Some(config) =
-        merged_thread_config(config.as_ref(), |name| codex_defines_mcp_server(name, cwd))
-            .filter(|config| !config.is_empty())
-    {
+    if let Some(config) = config {
         params["config"] = Value::Object(config);
     }
     if let Some(profile) = profile {
@@ -3243,8 +3368,7 @@ fn thread_resume_request_with_options(
     config: Option<&serde_json::Map<String, Value>>,
     profile: Option<&Profile>,
 ) -> String {
-    let config = config_with_hook_trust_bypass(config, thread_hook_trust_bypass());
-    let config = config_with_memories_off(config);
+    let config = worker_config(config, cwd);
     let mut params = json!({
         "threadId": thread_id,
         "excludeTurns": true,
@@ -3255,10 +3379,7 @@ fn thread_resume_request_with_options(
     if let Some(model) = model.filter(|model| !model.is_empty()) {
         params["model"] = json!(model);
     }
-    if let Some(config) =
-        merged_thread_config(config.as_ref(), |name| codex_defines_mcp_server(name, cwd))
-            .filter(|config| !config.is_empty())
-    {
+    if let Some(config) = config {
         params["config"] = Value::Object(config);
     }
     if let Some(profile) = profile {

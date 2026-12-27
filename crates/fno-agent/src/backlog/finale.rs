@@ -1779,7 +1779,13 @@ pub fn run_requeue(tail: &[String]) -> i32 {
                 reachability,
                 samples,
                 last_event_at: payload.get("last_event_at").cloned().unwrap_or(Value::Null),
-                age: humanize_age(payload.get("last_activity_age_s").and_then(Value::as_i64)),
+                age: humanize_age(
+                    crate::truth_probe::real_age_from(
+                        payload.get("last_event_at").and_then(Value::as_str),
+                        now_s,
+                    )
+                    .map(|a| a as i64),
+                ),
                 row_idle_s: do_row_idle_s(&entry, r, now_s),
             },
         ));

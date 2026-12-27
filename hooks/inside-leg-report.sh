@@ -26,5 +26,5 @@ case "$EVENT" in
   *) EVENT="UserPromptSubmit" ;;
 esac
 HOOK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-printf '%s' "$INPUT" | "$HOOK_DIR/session-state.sh" claude "$EVENT"
+printf '%s' "$INPUT" 2>/dev/null | "$HOOK_DIR/session-state.sh" claude "$EVENT"
 exit 0

@@ -10,8 +10,12 @@ set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
 python3 - <<'PY'
+import os
+import pathlib
 import re
+import subprocess
 import sys
+import tempfile
 
 try:
     import yaml
@@ -157,6 +161,40 @@ check(main_bins_cc.get("cancel-in-progress") is False,
       "main-binaries never cancels a build in flight; a merge burst would publish nothing")
 check("github.sha" in str(main_bins_cc.get("group", "")),
       "main-binaries groups runs per commit, so no pending run is displaced")
+
+# The publish step runs for real against a fake gh that logs its calls.
+upload = next(step["run"] for step in main_bins["jobs"]["publish"]["steps"]
+              if "fno-bin-latest.txt" in step.get("run", ""))
+FAKE_GH = '''#!/usr/bin/env bash
+echo "$*" >> "$CALLS"
+case "$*" in
+  *"release download"*) echo "oldrev linux-x64" ;;
+  *compare*) echo "$REL" ;;
+  *"--jq .id"*) echo 1 ;;
+esac
+'''
+for ref, rel, writes in (("refs/heads/feature/x", "ahead", False),
+                         ("refs/heads/feature/x", "diverged", False),
+                         ("refs/heads/main", "ahead", True),
+                         ("refs/heads/main", "diverged", True),
+                         ("refs/heads/main", "behind", False)):
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        (root / "dist").mkdir()
+        (root / "dist/fno-agent-linux-x64.tar.gz").write_text("bin")
+        (root / "dist/fno-symbols-linux-x64.tar.gz").write_text("sym")
+        (root / "gh").write_text(FAKE_GH)
+        (root / "gh").chmod(0o755)
+        env = dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}", CALLS=f"{tmp}/calls",
+                   REL=rel, REPO="o/r", REV="newrev", PACK="pack", GITHUB_REF=ref, GITHUB_SHA="sha")
+        done = subprocess.run(["bash", "-c", upload], cwd=tmp, env=env,
+                              capture_output=True, text=True, check=False)
+        uploads = [line for line in (root / "calls").read_text().splitlines()
+                   if line.startswith("release upload")]
+        check(done.returncode == 0
+              and any("fno-bin-newrev-linux-x64.tar.gz" in line for line in uploads)
+              and any(line.endswith(" fno-bin-latest.txt") for line in uploads) == writes,
+              f"main-binaries on {ref}, {rel}: tarballs go up, manifest {'moves' if writes else 'stays'}")
 
 publish = load(".github/workflows/crates-publish.yml")
 publish_jobs = publish["jobs"]

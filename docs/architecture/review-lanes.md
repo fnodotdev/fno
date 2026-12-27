@@ -537,6 +537,26 @@ This records WHOSE process rendered a verdict; the role-routing note in
 and states the claim this makes measurable: keep the reviewer off the authoring
 worker; a role table cannot enforce it.
 
+## A refused review record
+
+The harness can refuse the call that records a review, or the review itself. The refused call never starts, so the emitter reports nothing. The `PermissionDenied` hook (`hooks/review-refused.sh`) writes a `review_refused` row for the repo and branch, and its `refused` field says `record` or `review`. The node gets a note and an open PR gets one comment. A PR opened later carries the same line in its body.
+
+While the refusal stands:
+
+- The emitter refuses a record from any other session, a fail included. A successor after a handover is another session. A retraction of an earlier pass stays open to every session.
+- The refused session can record a fail. After a refused record, it can pass only after it ran `fno do review read` again at that head. The same call sent again is refused.
+- The merge door holds with `review_refused`. If the review rounds are used up, it still holds. A pass recorded at the head before the refusal clears it. CI keeps running.
+
+A refused `fno do review read` and a refused review skill call both count as a refused review. If the skill call names an open PR, the row is for that PR's branch. A command that reads and records in one call is a refused record. So read first, and record in a second call.
+
+Two things lift a refused record: a later pass from the refused session, or the user's answer. Only the user's answer lifts a refused review, because a new read is the refused step itself. That session can still record a fail. For the answer, the lead files a question with `fno inbox outstanding ask` and the subject `review-refused:<repo>#<branch>`. The question file carries class `law-change` or `gate-override`. Any other class refuses, because those are the two ladders that end with the user. `fno inbox decide` on the subject accepts only an operator or chat-attested lane. An agent or lead ruling there refuses and names this ask route. The user answers it on the board, or in chat and a session closes it with `--authority chat_attested --quote`. An answer that starts with `Allow` lifts the refusal. A lead's own answer does not, and neither does one from a phone. If the log cannot be read, the emitter and the merge door both refuse.
+
+A refusal lives in the log of one machine. A merge from another machine sees only the line on the PR. So the merge door reads the PR body and the comments of our own account. A line holds the merge unless this machine's log has the same refusal. The log then decides. The line carries a short hash that names the refusal without naming the session. Only the user's later answer on the merging machine lifts a line from another one, because every agent can write on the PR. An answer given on the other machine does not arrive here. Merge from that machine instead.
+
+If the PR has no comments, the door makes no extra read. If they cannot be read, the merge door refuses. An edit can remove the line from the body, so a refusal from before the PR opened holds only while that line stays.
+
+Two refusals leave no row. If a person rejects the prompt, Claude Code sends no event. Other harnesses have no such event wired. An event without a verdict, because the checker was unavailable, is no refusal.
+
 ## The in-flight review hold
 
 The review-hold claim records a running review. A hold that names the PR head holds the merge, and `ready` reads false. A hold on an older head, worktree edits and read failures are warning evidence. A running review does not disarm a queue that is already armed. Review coverage describes verdicts already recorded for a head.
@@ -619,6 +639,8 @@ When the head of the PR on GitHub is the reviewed head, the read compares the wh
 
 For a repository on GitHub, the diff comes from fno's own git store, `trust/objects.git` under the state root. fno copies the commits, folders and files of the range into that store and reads the diff there. If an object does not match its name, the read stops and says so, and no receipt is recorded. A worker that cannot write the store gets the diff from the daemon. Other repositories are read in place.
 
-Coverage uses the same store. The local repository can say that an earlier review still covers a head. fno then asks the store the same question, with the base branch as GitHub has it, and the store's answer counts. fno remembers it for the head and its merge base, so it stays when the base branch moves. A later `fno do pr status` does not use the store or the network for it. A stop check waits 10 seconds for the store at most. With no answer the head reads as not measured.
+Two facts must hold before the daemon answers a worker. The session was spawned for the node that its branch names. The repository is the origin of a project under `work.workspaces` in the person's own config. Else it refuses, and the refusal says how to add the project. A node gets 20 rows and 200 different questions about commits a day.
+
+Coverage uses the same store. The local repository can say that an earlier review still covers a head. fno then asks the store the same question, with the base branch as GitHub has it, and the store's answer counts. fno remembers it for the head and its merge base, so it stays when the base branch moves. A later `fno do pr status` does not use the store or the network for it. A stop check waits 10 seconds for the store at most. With no answer the head reads as not measured. That is also what a worker reads in a repository that is not a project in the config.
 
 The attestation record measures from the same base. `emit-attestation.sh` asks `fno do review read --base`, and a receipt for the head answers that with no network read. The local `origin/HEAD` cannot select the base of the record either. A clone made from another checkout points that ref at the branch the checkout was on.

@@ -56,7 +56,7 @@
 "claim lane-count" = "`fno agent claim list` - it shows the live claims this counted"
 "resume receipt version" = "nothing - the schema version had no reader; `fno do resume receipt validate` fails on a version it cannot read"
 "runtime probe" = "`fno doctor` - the live environment-health check"
-"runtime reap-dead-workers" = "`fno agent reap` - the live dead-row GC, and the same sweep the daemon runs on its idle tick"
+"runtime reap-dead-workers" = "`fno agent registry reap` - the live dead-row GC, and the same sweep the daemon runs on its idle tick"
 "state list-fields" = "nothing - the field list had no reader; the schema is `cli/src/fno/schemas`"
 "state path" = "nothing - it resolved only `ledger`, and nothing called it. The ledger file it named is gone"
 "state validate" = "nothing - `fno do state set` validates on write, which is where an invalid field is actually stopped"
