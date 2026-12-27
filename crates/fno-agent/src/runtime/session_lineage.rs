@@ -3,15 +3,20 @@
 //!
 //! `/clear` and a fork mint a new id. The new transcript names the old one in
 //! a `derived-from` line, and nothing else links them: a bg worker runs as
-//! `claude bg-spare`, so no argv names a parent. Only `via` `fork` or `clear`
-//! continues a conversation. `resume` and `compact` name the same id, and
-//! `launch` and `subprocess` name the session that started this one, which is
-//! another conversation. The ancestors list is a set, not an order: a third
-//! `/clear` listed the direct parent, then the root, then the middle.
+//! `claude bg-spare`, so no argv names a parent. `resume` and `compact` name
+//! the same id, and `launch` and `subprocess` name the session that started
+//! this one. The ancestors list is a set, not an order: a third `/clear`
+//! listed the direct parent, then the root, then the middle.
 //!
-//! A row, role or claim moves only to a successor of a parent a row already
-//! holds and that no live claude process records. An unknown parent, a live
-//! parent and an unreadable roster move nothing.
+//! Only `clear` continues a conversation, so only `clear` moves a row, role
+//! or claim. A fork is a copy: claude forks only a session that still runs,
+//! so the parent keeps its row even after it stops. The move also needs a
+//! parent a row already holds and that no live claude process records. An
+//! unknown parent, a live parent and an unreadable roster move nothing.
+//!
+//! The worktree owner guard only allows, so it reads wider: a writer the
+//! owner cleared, forked, launched or ran as a subprocess is the owner's own
+//! helper and writes in its tree.
 
 use crate::events::EventEmitter;
 use crate::harness::Harness;
@@ -59,12 +64,12 @@ fn records(transcript: &Path) -> Vec<Record> {
         .collect()
 }
 
-/// The sessions `me` continues: every `fork` or `clear` ancestor whose id is
-/// a full uuid other than `me`, once each.
-pub(crate) fn continued_from(me: &str, transcript: &Path) -> Vec<String> {
+/// Every ancestor whose `via` is in `vias` and whose id is a full uuid other
+/// than `me`, once each.
+fn ancestors(me: &str, transcript: &Path, vias: &[&str]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for origin in records(transcript).into_iter().flat_map(|r| r.sessions) {
-        if !matches!(origin.via.as_str(), "fork" | "clear") {
+        if !vias.contains(&origin.via.as_str()) {
             continue;
         }
         let Some(id) = origin
@@ -80,8 +85,14 @@ pub(crate) fn continued_from(me: &str, transcript: &Path) -> Vec<String> {
     out
 }
 
-/// True when the session writing `transcript`, or a `fork` or `clear`
-/// ancestor it names, is `owner`. Ancestor transcripts sit beside it.
+/// The sessions `me` continues: its `clear` ancestors.
+pub(crate) fn continued_from(me: &str, transcript: &Path) -> Vec<String> {
+    ancestors(me, transcript, &["clear"])
+}
+
+/// True when the session writing `transcript`, or an ancestor it names by
+/// `clear`, `fork`, `launch` or `subprocess`, is `owner`. Ancestor
+/// transcripts sit beside it.
 pub(crate) fn derives_from(transcript: &Path, owner: &str) -> bool {
     let dir = transcript
         .parent()
@@ -97,7 +108,7 @@ pub(crate) fn derives_from(transcript: &Path, owner: &str) -> bool {
     for _ in 0..LINEAGE_DEPTH {
         let mut next = Vec::new();
         for (id, file) in frontier.drain(..) {
-            for parent in continued_from(&id, &file) {
+            for parent in ancestors(&id, &file, &["clear", "fork", "launch", "subprocess"]) {
                 if parent == owner {
                     return true;
                 }
@@ -167,15 +178,13 @@ fn disposable(entry: &RegistryEntry) -> bool {
 }
 
 /// Move the claude row holding `parent` to `me`, under the registry lock. The
-/// transport key stays, and the pid stays only for `/clear`, which keeps the
-/// process: a fork's own pid is unknown here, and none beats a dead one. A
+/// pid and transport key stay: `/clear` keeps the process and its job id. A
 /// row the successor's `/clear` report minted is this same conversation and
 /// is dropped; any other row naming `me` refuses the move.
 pub(crate) fn succeed(
     entries: &mut Vec<RegistryEntry>,
     parent: &str,
     me: &str,
-    same_process: bool,
 ) -> Option<RegistryEntry> {
     let names_me = |e: &RegistryEntry| {
         e.harness_session_id.as_deref() == Some(me) || e.claude_session_uuid.as_deref() == Some(me)
@@ -190,10 +199,6 @@ pub(crate) fn succeed(
         return None;
     }
     row.claude_session_uuid = Some(me.to_string());
-    if !same_process {
-        row.pid = None;
-        row.pid_start_time = None;
-    }
     if row.session_id.as_deref() == Some(parent) {
         row.session_id = Some(me.to_string());
     }
@@ -342,11 +347,9 @@ pub(crate) fn follow(
     let registry = home.registry_json();
     let entries = crate::state::load_registry(&registry).ok()?.entries;
     let parent = dead_held_parent(&entries, me, transcript, running)?;
-    let moved = crate::state::update_registry(&registry, |r| {
-        succeed(&mut r.entries, &parent, me, source == "clear")
-    })
-    .ok()
-    .flatten()?;
+    let moved = crate::state::update_registry(&registry, |r| succeed(&mut r.entries, &parent, me))
+        .ok()
+        .flatten()?;
     let mut errors = repoint_targets(&target_manifests(&moved), &parent, me, moved.pid, None);
     // A joined parent's successor is joined by the same word.
     let joined = crate::join_marker::is_joined(home.root(), "claude", &parent)

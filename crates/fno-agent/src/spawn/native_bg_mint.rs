@@ -96,7 +96,7 @@ pub(crate) fn mint_missing_native_bg(
     // for rows born before their transcript existed. The write closure
     // re-decides both under the lock.
     let mut prepared = Vec::new();
-    // (child, parent, child pid): a session that continues a stopped one
+    // (child, parent, child pid): a `/clear` successor of a stopped session
     // takes its row, never a new one.
     let mut forks: Vec<(String, String, Option<u32>)> = Vec::new();
     let mut deferred = false;

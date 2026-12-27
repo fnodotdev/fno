@@ -3,8 +3,8 @@ use super::*;
 const PARENT: &str = "3feca5b6-585e-479f-a88c-cb83bce0444e";
 const CHILD: &str = "8789fe29-0e28-4d8e-aa00-8171920ce205";
 
-/// A claude session that continues a stopped one takes the parent's row,
-/// and the parent never mints a second one.
+/// A `/clear` successor of a stopped session takes the parent's row, and
+/// the parent never mints a second one.
 #[test]
 fn a_forked_native_row_keeps_one_row() {
     let mut worker =

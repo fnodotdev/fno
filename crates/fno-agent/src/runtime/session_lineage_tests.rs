@@ -33,11 +33,11 @@ fn row(name: &str, session: &str) -> RegistryEntry {
 }
 
 #[test]
-fn only_fork_and_clear_ancestors_continue_a_conversation() {
+fn only_clear_continues_a_conversation_and_the_guard_reads_every_starter() {
     let dir = tempfile::tempdir().unwrap();
     let cases: [(&str, Option<&str>, bool); 8] = [
         ("clear", Some(PARENT), true),
-        ("fork", Some(PARENT), true),
+        ("fork", Some(PARENT), false),
         ("subprocess", Some(PARENT), false),
         ("launch", Some(LAUNCHER), false),
         ("resume", Some(PARENT), false),
@@ -59,7 +59,8 @@ fn only_fork_and_clear_ancestors_continue_a_conversation() {
     let me = transcript(dir.path(), ME, &format!("{chain}{chain}"));
     assert_eq!(continued_from(ME, &me), vec![PARENT, ROOT]);
 
-    // Lineage follows sibling transcripts; a launcher is not an ancestor.
+    // The guard follows sibling transcripts and every starter: a fork, and a
+    // helper its owner launched, write in the owner's tree.
     let me = transcript(
         dir.path(),
         ME,
@@ -68,7 +69,9 @@ fn only_fork_and_clear_ancestors_continue_a_conversation() {
     transcript(dir.path(), PARENT, &line(&[("fork", Some(ROOT))]));
     assert!(derives_from(&me, PARENT));
     assert!(derives_from(&me, ROOT));
-    assert!(!derives_from(&me, LAUNCHER));
+    assert!(derives_from(&me, LAUNCHER));
+    let resumed = transcript(dir.path(), ME, &line(&[("resume", Some(PARENT))]));
+    assert!(!derives_from(&resumed, PARENT));
     assert!(!derives_from(&dir.path().join("missing.jsonl"), PARENT));
 }
 
@@ -92,8 +95,11 @@ fn a_parent_moves_only_when_one_row_holds_it_and_no_process_records_it() {
     }
     let unknown = vec![row("other", ROOT)];
     assert_eq!(dead_held_parent(&unknown, ME, &path, &stopped), None);
-    let subprocess = transcript(dir.path(), ME, &line(&[("subprocess", Some(PARENT))]));
-    assert_eq!(dead_held_parent(&held, ME, &subprocess, &stopped), None);
+    // A copy of a live lead stays a copy after the lead stops: the role stays.
+    for via in ["fork", "subprocess", "launch"] {
+        let copy = transcript(dir.path(), ME, &line(&[(via, Some(PARENT))]));
+        assert_eq!(dead_held_parent(&held, ME, &copy, &stopped), None, "{via}");
+    }
     // Two held ancestors are two candidate rows: nothing moves.
     let both = transcript(
         dir.path(),
@@ -113,9 +119,9 @@ fn a_succession_keeps_the_row_and_its_role_and_drops_the_fresh_mint() {
     worker.related_session_id = Some(ME.into());
     let mut minted = row("cc-aa1e9a89", ME);
     minted.start_source = Some("clear".into());
-    let mut entries = vec![worker.clone(), minted];
+    let mut entries = vec![worker, minted];
 
-    let moved = succeed(&mut entries, PARENT, ME, true).expect("moved");
+    let moved = succeed(&mut entries, PARENT, ME).expect("moved");
     assert_eq!(entries.len(), 1);
     assert_eq!(moved.name, "lead-fno");
     assert_eq!(moved.harness_session_id.as_deref(), Some(ME));
@@ -128,11 +134,6 @@ fn a_succession_keeps_the_row_and_its_role_and_drops_the_fresh_mint() {
         ("9e67b052", Some(34367))
     );
 
-    // A fork is another process: the parent's pid does not ride along.
-    let mut entries = vec![worker];
-    let forked = succeed(&mut entries, PARENT, ME, false).expect("moved");
-    assert_eq!(forked.pid, None);
-
     // A row the successor did not just mint by `/clear` already names it:
     // a resumed session's own row, or one with work. Nothing moves.
     let mut owned = row("other", ME);
@@ -140,7 +141,7 @@ fn a_succession_keeps_the_row_and_its_role_and_drops_the_fresh_mint() {
     let resumed = row("resumed", ME);
     for holder in [owned, resumed] {
         let mut entries = vec![row("w", PARENT), holder];
-        assert!(succeed(&mut entries, PARENT, ME, true).is_none());
+        assert!(succeed(&mut entries, PARENT, ME).is_none());
         assert_eq!(entries.len(), 2);
     }
 }
