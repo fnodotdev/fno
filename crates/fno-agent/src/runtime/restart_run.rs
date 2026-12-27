@@ -547,12 +547,20 @@ async fn restart_legs(
         Ok(out) => serde_json::from_slice(&out.stdout).ok().or(None),
         Err(_) => None,
     };
+    let mux_kill: Option<MuxKill> = mux_summary
+        .as_ref()
+        .and_then(|v| serde_json::from_value(v.clone()).ok());
     let mux_failed = match &mux_out {
         Ok(out) => !out.status.success(),
         Err(_) => true,
     };
+    if let Some(kill) = &mux_kill {
+        for line in mux_server_lines(kill) {
+            say(&line);
+        }
+    }
     if mux_failed {
-        eprintln!("fno restart: the mux leg failed; its refusal is above.");
+        eprintln!("{}", mux_failed_line(mux_kill.as_ref()));
     }
 
     // The post-mux keeper refresh. The pre-kill cycle above cannot
@@ -561,7 +569,7 @@ async fn restart_legs(
     // a PROVEN kill, run the stale-keeper cycle again on this binary; a
     // keeper still busy is reported spared and fails the command, never a
     // force-kill.
-    let post_mux = post_mux_kill(&mux_summary);
+    let post_mux = post_mux_kill(&mux_kill);
     let (post_mux_keepers, post_mux_unproven) = if post_mux {
         let (cycled2, _stale2) = crate::census::cycle_stale_store_keepers().await;
         // The stale-pane-keeper note belongs to the pre-kill pass only (pane
@@ -607,29 +615,23 @@ async fn restart_legs(
             }));
         }
     }
-    if let Some(mux) = &mux_summary {
-        if let Some(sessions) = mux.get("sessions").and_then(serde_json::Value::as_array) {
-            for session in sessions {
-                let name = session
-                    .get("session")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or("?");
-                if session.get("killed").and_then(serde_json::Value::as_bool) == Some(true) {
-                    components.push(json!({
-                        "kind": "mux-server",
-                        "name": name,
-                        "old_pid": serde_json::Value::Null,
-                        "new_pid": "unchanged",
-                    }));
-                }
-                if let Some(rows) = session
-                    .get("preserved")
-                    .and_then(serde_json::Value::as_array)
-                {
-                    preserved.extend(rows.iter().cloned());
-                }
-            }
+    for session in mux_kill.iter().flat_map(|m| &m.sessions) {
+        if session.killed {
+            components.push(json!({
+                "kind": "mux-server",
+                "name": session.session,
+                "old_pid": serde_json::Value::Null,
+                "new_pid": "unchanged",
+            }));
+        } else {
+            components.push(json!({
+                "kind": "mux-server",
+                "name": session.session,
+                "result": "skipped",
+                "unkept": session.unkept,
+            }));
         }
+        preserved.extend(session.preserved.iter().cloned());
     }
     let summary = json!({
         "daemon": if code == 0 { "restarted" } else { "failed" },
@@ -725,16 +727,77 @@ fn skipped_legs_line(mux: bool) -> String {
 /// killed session. Report-only rows, a failed mux leg, and a lost summary all
 /// read as "not proven", so the pass never launches without a kill that could
 /// have orphaned a keeper.
-fn post_mux_kill(mux_summary: &Option<serde_json::Value>) -> bool {
-    mux_summary
+fn post_mux_kill(mux_kill: &Option<MuxKill>) -> bool {
+    mux_kill
         .as_ref()
-        .and_then(|m| m.get("sessions"))
-        .and_then(serde_json::Value::as_array)
-        .is_some_and(|sessions| {
-            sessions
-                .iter()
-                .any(|s| s.get("killed").and_then(serde_json::Value::as_bool) == Some(true))
+        .is_some_and(|m| m.sessions.iter().any(|s| s.killed))
+}
+
+/// The `fno mux kill-server --json` object, read once. Only the per-session
+/// rows matter here; the raw object still rides the summary whole.
+#[derive(Debug, serde::Deserialize)]
+struct MuxKill {
+    #[serde(default)]
+    sessions: Vec<MuxKillSession>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct MuxKillSession {
+    session: String,
+    killed: bool,
+    #[serde(default)]
+    preserved: Vec<serde_json::Value>,
+    /// Set on a refused row; an older `fno` omits it.
+    #[serde(default)]
+    unkept: Option<usize>,
+}
+
+/// One line per mux server the kill reached: restarted with its kept panes,
+/// or skipped with its unkept count, so a refusal on one server never reads
+/// as the whole leg failing.
+fn mux_server_lines(kill: &MuxKill) -> Vec<String> {
+    kill.sessions
+        .iter()
+        .map(|s| {
+            if s.killed {
+                format!(
+                    "fno restart: mux server {}: restarted ({} kept pane(s) preserved).",
+                    s.session,
+                    s.preserved.len()
+                )
+            } else {
+                match s.unkept {
+                    Some(n) => format!(
+                        "fno restart: mux server {}: skipped, {n} unkept pane(s).",
+                        s.session
+                    ),
+                    None => format!(
+                        "fno restart: mux server {}: skipped, unkept pane(s).",
+                        s.session
+                    ),
+                }
+            }
         })
+        .collect()
+}
+
+/// The mux-leg failure line: the skipped servers by name when the kill
+/// refused some, else the generic line (a lost summary, a wedged server).
+fn mux_failed_line(kill: Option<&MuxKill>) -> String {
+    let skipped: Vec<&str> = kill
+        .iter()
+        .flat_map(|m| &m.sessions)
+        .filter(|s| !s.killed)
+        .map(|s| s.session.as_str())
+        .collect();
+    if skipped.is_empty() {
+        "fno restart: the mux leg failed; its refusal is above.".to_string()
+    } else {
+        format!(
+            "fno restart: skipped mux server(s) {} (unkept panes); the others restarted.",
+            skipped.join(", ")
+        )
+    }
 }
 
 /// The keeper-cycle receipts (shared by the full restart and the
