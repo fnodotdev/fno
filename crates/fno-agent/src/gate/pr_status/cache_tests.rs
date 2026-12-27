@@ -822,11 +822,7 @@ fn a_row_minted_in_another_repo_never_serves_the_home_checkout() {
 #[test]
 fn a_hold_only_or_outside_hold_red_is_not_one_the_session_can_fix() {
     let red = |failures: Value, hold: Option<&str>| {
-        let mut out = json!({"verdict": "red", "failures": failures});
-        if let Some(reason) = hold {
-            out["ci_hold"] = json!(reason);
-        }
-        fixable_red(&out)
+        fixable_red(&json!({"verdict": "red", "failures": failures, "ci_hold": hold}))
     };
     assert!(!red(json!([{"check": "ci-required"}]), Some("pr_hold")));
     assert!(red(
