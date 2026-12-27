@@ -286,26 +286,57 @@ const MAIL_CLOSES: [&str; 2] = ["</cross-session-message>", "</fno_mail>"];
 /// A turn's pasted blocks and the text typed around them: `typed[i + 1]`
 /// follows `pastes[i]`. The mux closes a block with its id
 /// (`</pasted_content id="..">`), and an unclosed block runs to the end.
-fn split_pastes(text: &str) -> (Vec<&str>, Vec<&str>) {
-    let (mut pastes, mut typed) = (Vec::new(), Vec::new());
+fn split_pastes(text: &str) -> (Vec<&str>, Vec<&str>, Vec<&str>) {
+    let (mut pastes, mut typed, mut opens) = (Vec::new(), Vec::new(), Vec::new());
     let mut rest = text;
     while let Some(open) = rest.find(PASTE_OPEN) {
         typed.push(rest.get(..open).unwrap_or(""));
         let tag = rest.get(open..).unwrap_or("");
         let Some(body) = tag.find('>').and_then(|i| tag.get(i + 1..)) else {
             pastes.push("");
-            return (pastes, typed);
+            opens.push("");
+            return (pastes, typed, opens);
         };
+        opens.push(
+            tag.get(PASTE_OPEN.len()..tag.len() - body.len() - 1)
+                .unwrap_or("")
+                .trim(),
+        );
         let Some(close) = body.find(PASTE_CLOSE) else {
             pastes.push(body);
-            return (pastes, typed);
+            return (pastes, typed, opens);
         };
         pastes.push(body.get(..close).unwrap_or(""));
         let tail = body.get(close..).unwrap_or("");
         rest = tail.find('>').and_then(|i| tail.get(i + 1..)).unwrap_or("");
     }
     typed.push(rest);
-    (pastes, typed)
+    (pastes, typed, opens)
+}
+
+const MAIL_REPLY_LEAD: &str = "reply: fno mail reply --to ";
+
+/// A header-format mail the mux split into several pastes of one id: the
+/// last part sits outside any block and ends on the reply line that names
+/// the header's own mail id.
+fn is_split_header_mail(pastes: &[&str], opens: &[&str], tail: &str) -> bool {
+    let Some(first) = pastes.first().map(|p| p.trim_start()) else {
+        return false;
+    };
+    let head = first.lines().next().unwrap_or("");
+    let same_id = opens
+        .first()
+        .is_some_and(|o| o.contains("id=") && opens.iter().all(|x| x == o));
+    let reply_id = tail
+        .trim_end()
+        .lines()
+        .next_back()
+        .and_then(|l| l.trim().strip_prefix(MAIL_REPLY_LEAD))
+        .map(str::trim);
+    pastes.len() >= 2
+        && same_id
+        && crate::mail_header::is_header_line(head)
+        && reply_id.is_some_and(|id| !id.is_empty() && head.contains(id))
 }
 
 fn is_pasted_mail(paste: &str) -> bool {
@@ -336,10 +367,13 @@ fn paste_verdict(text: &str) -> Option<&'static str> {
     if !text.contains(PASTE_OPEN) {
         return None;
     }
-    let (pastes, typed) = split_pastes(text);
+    let (pastes, typed, opens) = split_pastes(text);
     let words = typed.iter().enumerate().any(|(i, t)| {
         let before = i.checked_sub(1).and_then(|p| pastes.get(p));
-        !t.trim().is_empty() && !before.is_some_and(|paste| is_mail_overflow(t, paste))
+        let split_tail = i + 1 == typed.len() && is_split_header_mail(&pastes, &opens, t);
+        !t.trim().is_empty()
+            && !split_tail
+            && !before.is_some_and(|paste| is_mail_overflow(t, paste))
     });
     if words {
         None

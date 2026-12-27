@@ -91,6 +91,24 @@ fn a_pasted_block_of_mail_is_injected_but_quoted_mail_is_operator() {
 }
 
 #[test]
+fn a_header_mail_split_across_pastes_is_injected_but_other_tails_stay() {
+    let head = "<pasted_content id=\"03af\">\n`@folio · fmail-abc123def456 · hi`\nfirst part\n</pasted_content id=\"03af\">";
+    let more = "<pasted_content id=\"03af\">\nsecond part\n</pasted_content id=\"03af\">";
+    let reply = "last part\nreply: fno mail reply --to fmail-abc123def456";
+    assert_eq!(
+        classify(&format!("{head}\n\n{more}\n\n{reply}")),
+        Err("pasted_mail")
+    );
+    // Another id, another mail id, or a typed word anywhere keeps the turn.
+    let other = more.replace("03af", "99ff");
+    assert!(classify(&format!("{head}\n\n{other}\n\n{reply}")).is_ok());
+    let wrong = reply.replace("abc123def456", "000000000000");
+    assert!(classify(&format!("{head}\n\n{more}\n\n{wrong}")).is_ok());
+    assert!(classify(&format!("{head}\n\nthanks\n\n{more}\n\n{reply}")).is_ok());
+    assert!(classify(&format!("{head}\n\n{more}\n\n{reply}\nand also do X")).is_ok());
+}
+
+#[test]
 fn a_turn_matching_a_bus_row_addressed_here_is_relay() {
     let bus = bus_index(json!([{
         "v": 1, "id": "msg-1", "ts": "2026-09-16T11:00:00Z",
