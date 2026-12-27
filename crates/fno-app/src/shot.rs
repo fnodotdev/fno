@@ -52,6 +52,22 @@ const RAISE_POLL: Duration = Duration::from_millis(16);
 /// color precision re-arms on a present.
 const RAISE_SETTLE: Duration = Duration::from_millis(50);
 
+/// The Mods page states a shot's file name can ask for. A longer name comes
+/// before a name it contains.
+const MODS_STATES: &[&str] = &[
+    "connectors",
+    "skills-failed",
+    "skills-limited",
+    "skills-empty",
+    "skills",
+    "confirm",
+    "failed",
+    "sign-in",
+    "layout",
+    "shipped",
+    "fno",
+];
+
 pub fn run(opts: ShotOptions) -> i32 {
     let hold = opts.hold;
     SHOT_SIZE.get_or_init(|| opts.size);
@@ -147,22 +163,11 @@ pub fn run(opts: ShotOptions) -> i32 {
                 cx,
             );
             if let Some(state) = mods_state {
-                let state = [
-                    "connectors",
-                    "skills-failed",
-                    "skills-limited",
-                    "skills-empty",
-                    "skills",
-                    "confirm",
-                    "failed",
-                    "sign-in",
-                    "layout",
-                    "shipped",
-                    "fno",
-                ]
-                .into_iter()
-                .find(|s| state.contains(s))
-                .unwrap_or("plugins");
+                let state = MODS_STATES
+                    .iter()
+                    .copied()
+                    .find(|s| state.contains(s))
+                    .unwrap_or("plugins");
                 root.update(cx, |root, _| {
                     crate::mods::seed_claude_shot(&mut root.ext, state);
                     root.main = MainView::Mods;
