@@ -107,16 +107,6 @@ pub(crate) fn bridge_url(base: &str, path: &str, query: &str, token: &str) -> St
     format!("{base}{path}{query}#t={token}")
 }
 
-/// The URL a start print shows. The access code rides only to a terminal: a
-/// launchd bridge sends stdout to a log file, and a log is not a secret store.
-pub(crate) fn printed_bridge_url(base: &str, token: &str, terminal: bool) -> String {
-    if terminal {
-        bridge_url(base, "/", "", token)
-    } else {
-        format!("{base}/")
-    }
-}
-
 /// Print the pasteable per-pane URL. Exit codes follow the mux commands'
 /// (0 printed, 1 no usable bridge).
 pub(crate) fn print_pane_url(command: &str, session: &str, pane: u64) -> i32 {

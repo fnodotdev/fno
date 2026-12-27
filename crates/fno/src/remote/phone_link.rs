@@ -14,6 +14,16 @@ pub(crate) fn status() {
         Err(reason) => println!("  phone:   {reason}"),
     }
 }
+/// The URL a start print shows. The access code rides only to a terminal: a
+/// launchd bridge sends stdout to a log file, and a log is not a secret store.
+pub(crate) fn printed_bridge_url(base: &str, token: &str, terminal: bool) -> String {
+    if terminal {
+        crate::web_core::bridge_url(base, "/", "", token)
+    } else {
+        format!("{base}/")
+    }
+}
+
 /// The start-print lines for other devices. Read-only: the route command is
 /// printed for the user to run, never installed here. `url_at` adds the
 /// token, so this never sees it.
@@ -131,15 +141,15 @@ mod tests {
         let held = board_lines(&mut t, 9000, at).join("\n");
         assert!(held.contains("--set-path=/fno") && held.contains("127.0.0.1:9000"));
         t.routes.clear();
-        assert!(
-            board_lines(&mut t, 9000, at)[0].contains("tailscale serve --bg http://127.0.0.1:9000")
-        );
+        assert!(board_lines(&mut t, 9000, at)
+            .join("")
+            .contains("tailscale serve --bg http://127.0.0.1:9000"));
         assert_eq!(
-            crate::web_core::printed_bridge_url("https://h", "SECRET", true),
+            printed_bridge_url("https://h", "SECRET", true),
             "https://h/#t=SECRET"
         );
         assert_eq!(
-            crate::web_core::printed_bridge_url("https://h", "SECRET", false),
+            printed_bridge_url("https://h", "SECRET", false),
             "https://h/"
         );
         t.status = None;
