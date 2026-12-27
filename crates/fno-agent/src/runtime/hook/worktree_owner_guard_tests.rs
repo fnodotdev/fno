@@ -8,12 +8,12 @@ const NODE: &str = "x-owner-guard-fixture";
 type Live = dyn Fn(&ClaimRecord, &str, &Path) -> Option<String>;
 type Lineage = dyn Fn(&str) -> bool;
 
-/// `<base>/fno/<node>` with a legacy in-tree manifest naming `owner`, or
+/// `<base>/repo/<node>` with a legacy in-tree manifest naming `owner`, or
 /// none when `owner` is empty.
 fn tree(owner: &str) -> (tempfile::TempDir, PathBuf, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let base = dir.path().join("worktrees");
-    let tree = base.join("fno").join(NODE);
+    let tree = base.join("repo").join(NODE);
     std::fs::create_dir_all(tree.join(".fno")).unwrap();
     if !owner.is_empty() {
         let manifest = format!("---\nharness: claude\nharness_session_id: {owner}\n---\n");
