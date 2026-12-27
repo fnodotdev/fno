@@ -866,6 +866,14 @@ jobs:
               perl -i -pe "s/(${name} = \{ path = \"\.\.\/${name}\", version = \")[^\"]*(\")/\${1}${new}\${2}/" "crates/${dependent}/Cargo.toml"
             done
             for cf in crates/fno-mail/Cargo.toml crates/fno-proto/Cargo.toml crates/fno-agent/Cargo.toml crates/fno/Cargo.toml crates/fno-app/Cargo.toml; do
+              # Each crate carries its own standalone Cargo.lock, not a
+              # shared workspace one. A lockfile that never named the
+              # raised crate (fno-mail and fno-proto do not depend on
+              # fno-agent) has no package for cargo update to find, and it
+              # exits 101 under set -e. Only update a lockfile that already
+              # names the crate.
+              lock="${cf%.toml}.lock"
+              grep -q "name = \"${name}\"" "$lock" || continue
               cargo update --manifest-path "$cf" --workspace -p "$name" --precise "$new"
             done
             echo "${name} raised ${old} -> ${new}"
