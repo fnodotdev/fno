@@ -132,8 +132,7 @@ impl RowData {
         blocks.chain(&self.node).cloned().collect()
     }
 
-    /// The one Close mapping for a close row: both readers of the questions
-    /// journal take it from here, so a new Close field lands once.
+    /// The one Close mapping for a close row, shared by both journal readers.
     fn close(&mut self, at_ms: i64) -> Close {
         Close {
             answer: self.answer.take().unwrap_or_default(),
@@ -227,19 +226,31 @@ pub(crate) fn current_parks(home: &AgentsHome, now_ms: i64) -> Result<Vec<Park>,
 /// current parks whose wait is still open. A question park leaves when its
 /// question settled: it closed (answered or withdrawn), or the wait moved
 /// to a standing twin that closed or was never asked. A `lead` or `freeze`
-/// park stays while the park itself is current. A read that fails returns
-/// the error, so the caller can fail to no keep and retire as before.
-pub(crate) fn sweep_keeps(home: &AgentsHome, now_ms: i64) -> Result<Vec<Park>, SweepError> {
-    let mut parks = current_parks(home, now_ms)?;
+/// park stays while the park itself is current. A failed read keeps the
+/// default: a failed first read leaves no parks, a failed questions read
+/// keeps the lead and freeze parks, whose hold never consults that
+/// journal, and drops the question parks, and either way the error rides
+/// back so the summary records it.
+pub(crate) fn sweep_keeps(home: &AgentsHome, now_ms: i64) -> (Vec<Park>, Option<SweepError>) {
+    let mut parks = match current_parks(home, now_ms) {
+        Ok(parks) => parks,
+        Err(error) => return (Vec::new(), Some(error)),
+    };
     if parks.is_empty() {
-        return Ok(parks);
+        return (parks, None);
     }
-    let (asked, closed) = settled_questions(home, now_ms)?;
+    let (asked, closed) = match settled_questions(home, now_ms) {
+        Ok(pair) => pair,
+        Err(error) => {
+            parks.retain(|park| matches!(park.on.as_str(), "lead" | "freeze"));
+            return (parks, Some(error));
+        }
+    };
     parks.retain(|park| match park.on.as_str() {
         "lead" | "freeze" => true,
         on => !settled(&asked, &closed, on),
     });
-    Ok(parks)
+    (parks, None)
 }
 
 /// The question ids asked in the window, and their closes (first one wins).

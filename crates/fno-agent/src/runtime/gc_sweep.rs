@@ -187,9 +187,9 @@ pub struct GcSummary {
     /// when it did not run. The daemon arm reports teams through its detail
     /// line, the manual command fills this field.
     pub teams: Option<crate::team_reap::TeamReap>,
-    /// The person-park read (`park_sweep::sweep_keeps`) could not answer
-    /// this pass. Removal stays the default: nothing is kept on it, and the
-    /// read error rides here and in the tick detail, never silent.
+    /// The person-park read (`park_sweep::sweep_keeps`) could not fully
+    /// answer this pass. Removal stays the default: nothing else is kept on
+    /// it, and the read error rides here and in the tick detail, never silent.
     pub parks_unreadable: Option<String>,
 }
 
@@ -2495,16 +2495,13 @@ pub(crate) fn run_with_release(
     };
     let stopped = lead_stopped_sessions(home);
     // One read per pass: the person parks that hold their registry rows.
-    // An unreadable store keeps nothing: removal is the default (gc.rs),
-    // so the row retires as before, and the read error is named, never
-    // silent.
-    let parks = match crate::park_sweep::sweep_keeps(home, now * 1000) {
-        Ok(parks) => parks,
-        Err(error) => {
-            summary.parks_unreadable = Some(error.to_string());
-            Vec::new()
-        }
-    };
+    // Removal is the default (gc.rs): an unreadable store keeps nothing,
+    // a failed questions read keeps lead and freeze parks, and the error
+    // is named, never silent.
+    let (parks, park_error) = crate::park_sweep::sweep_keeps(home, now * 1000);
+    if let Some(error) = park_error {
+        summary.parks_unreadable = Some(error.to_string());
+    }
     for e in &registry.entries {
         if e.role_level.is_some() {
             staged.push(None);
