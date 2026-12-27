@@ -67,6 +67,12 @@ fn a_withdrawn_control_send_frees_its_words_and_the_refusal_names_the_way_out() 
 fn write_durable_thread_stamps_control_pending_only_for_control_bodies() {
     let scratch = tempfile::tempdir().unwrap();
     let _bus = EnvVarGuard::set("FNO_BUS_DIR", scratch.path().to_str().unwrap());
+    // The durable append also writes the chats index, resolved off
+    // FNO_AGENT_HOME: left ambient, that index lands outside `scratch`
+    // under the real home instead of failing closed.
+    let agents_home = scratch.path().join("agents-home");
+    std::fs::create_dir_all(&agents_home).unwrap();
+    let _home = EnvVarGuard::set(crate::paths::HOME_ENV, agents_home.to_str().unwrap());
     let flag = scratch
         .path()
         .join("control-pending")
