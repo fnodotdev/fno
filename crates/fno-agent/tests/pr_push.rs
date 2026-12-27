@@ -234,7 +234,7 @@ fn tmpdir() -> (tempfile::TempDir, PathBuf) {
 #[test]
 fn total_deadline_reports_the_stopped_step_and_heads() {
     let (_t, d) = tmpdir();
-    write_exec(&d, "git", "#!/bin/sh\ncase \"$1\" in\n  rev-parse) echo feedface00000 ;;\n  fetch) sleep 30 ;;\n  ls-remote) echo 'deadbeef00000 refs/heads/feature/x' ;;\nesac\n");
+    write_exec(&d, "git", "#!/bin/sh\ncase \"$1\" in\n  rev-parse) echo feedface00000 ;;\n  branch) echo feature/x; exit 0 ;;\n  fetch) sleep 30 ;;\n  ls-remote) echo 'deadbeef00000 refs/heads/feature/x' ;;\nesac\n");
     let started = std::time::Instant::now();
     let (code, out, err) = run_command(&d, &["--timeout", "5s"]);
     let receipt = format!("{out}\n{err}");
