@@ -438,6 +438,8 @@ masks the real status, so a broken command reads as a pass.
 
 **Emit stdout on success, never a silent flag.** A PASS with empty stdout reads as vacuous and is held to `SKIP`.
 
+The validator refuses a probe whose every stdout-reaching command is silent (`grep -q`, `rg -q`, `git grep -q`, `test`, `[`, `[[`, `git diff --quiet`, a bare assignment). End it with `&& echo '<what passed>'`.
+
 `grep -q`/`-s` and any other output-suppressing predicate silently blocks a probe that can otherwise pass forever.
 
 Use `grep -o` (or a bare `grep -c` presence assert, or any predicate that prints the thing it matched) so a real pass carries evidence.
@@ -449,7 +451,7 @@ A declaration in any other shape (a multi-line inline list, say) refuses done as
 "probes undeterminable" rather than passing as if you had declared nothing -
 declaring a gate the loop cannot read must never read as no gate.
 
-**Portability refusals at plan validation.** The validator refuses three measured probe shapes outright.
+**Portability refusals at plan validation.** The validator refuses four measured probe shapes outright.
 
 A `\b` boundary in a `grep -E` pattern matches nothing on macOS because BSD regex has none in ERE. Use a bracket boundary.
 
@@ -457,7 +459,11 @@ A plain `grep -P` flag fails under `/usr/bin/grep` with exit 2 while interactive
 
 `grep -c` piped into a zero-count check reads as failure under the pipefail wrapper.
 
+A probe silent on success reads as `SKIP` at the stop check, so the finished worker cannot stop.
+
 Each refusal message names the portable rewrite.
+
+**Compare with the merge base, never the moving tip.** `git diff --quiet origin/main -- <file>` compares with main's current tip. Once the PR merges, `! git diff --quiet origin/main -- <file>` fails for good, and an untouched-file assert fails when anyone else changes the file on main. Write `git diff --quiet origin/main...HEAD -- <file>` (three dots compare from the merge base) or `git diff --quiet "$(git merge-base origin/main HEAD)" -- <file>`.
 
 **Constraints.** At most 3 probes (a gate, not a test suite); each gets a 60s
 native timeout and its whole process group is killed past it; a missing binary

@@ -1529,12 +1529,30 @@ else
 fi
 
 PLAN_PROBE_CLEAN="$TMPDIR_BASE/probe_clean.md"
-probe_fixture "$PLAN_PROBE_CLEAN" $'done_probes:\n  - "git grep -q -E \'(^|[^[:alnum:]_])goal([^[:alnum:]_]|$)\' -- \'*.py\'"\n  - "awk \'/goal/{n++} END{print n+0; exit n>0}\' x.txt"\n  - "grep -c goal x.txt"\n  - "grep -o goal x.txt"\n  - "git grep -q \'\\bgoal\\b\' -- \'*.py\'"'
+probe_fixture "$PLAN_PROBE_CLEAN" $'done_probes:\n  - "git grep -q -E \'(^|[^[:alnum:]_])goal([^[:alnum:]_]|$)\' -- \'*.py\' && echo ok"\n  - "awk \'/goal/{n++} END{print n+0; exit n>0}\' x.txt"\n  - "grep -c goal x.txt"\n  - "grep -o goal x.txt"\n  - "git grep -q \'\\bgoal\\b\' -- \'*.py\' && echo ok"'
 OUTPUT=$(bash "$VALIDATE" "$PLAN_PROBE_CLEAN" 2>&1) && EXIT_CODE=0 || EXIT_CODE=$?
 if [[ $EXIT_CODE -eq 0 ]]; then
     pass "AC15e: clean probes (bracket boundary, counting awk, bare grep -c, grep -o, BRE git grep) pass untouched"
 else
     fail "AC15e: clean probes should pass (exit $EXIT_CODE): $OUTPUT"
+fi
+
+# A probe whose every stdout-reaching command is silent reads as SKIP at the
+# stop check. Refused only when provable: an echo anywhere, or a top-level ||, clears it.
+PLAN_PROBE_SILENT="$TMPDIR_BASE/probe_silent.md"
+probe_fixture "$PLAN_PROBE_SILENT" $'done_probes:\n  - "test \\"$(rg -c x f)\\" -ge 1 && rg -q y f && ! git diff --quiet origin/main...HEAD -- f"'
+OUT_SILENT=$(bash "$VALIDATE" "$PLAN_PROBE_SILENT" 2>&1) && EXIT_SILENT=0 || EXIT_SILENT=$?
+PLAN_PROBE_ECHO="$TMPDIR_BASE/probe_echo.md"
+probe_fixture "$PLAN_PROBE_ECHO" $'done_probes:\n  - "test \\"$(rg -c x f)\\" -ge 1 && rg -q y f && echo ok"'
+bash "$VALIDATE" "$PLAN_PROBE_ECHO" >/dev/null 2>&1 && EXIT_ECHO=0 || EXIT_ECHO=$?
+PLAN_PROBE_EARLY="$TMPDIR_BASE/probe_early.md"
+probe_fixture "$PLAN_PROBE_EARLY" $'done_probes:\n  - "n=$(rg -c x f); echo \\"$n\\"; test \\"$n\\" -ge 1"'
+bash "$VALIDATE" "$PLAN_PROBE_EARLY" >/dev/null 2>&1 && EXIT_EARLY=0 || EXIT_EARLY=$?
+if [[ $EXIT_SILENT -eq 1 ]] && grep -q "silent on success" <<< "$OUT_SILENT" \
+    && [[ $EXIT_ECHO -eq 0 && $EXIT_EARLY -eq 0 ]]; then
+    pass "AC15g: a provably silent probe is refused; an echo after or before the silent commands clears it"
+else
+    fail "AC15g: silent probe exit $EXIT_SILENT, echo-tail exit $EXIT_ECHO, early-echo exit $EXIT_EARLY: $OUT_SILENT"
 fi
 
 PLAN_PROBE_INLINE="$TMPDIR_BASE/probe_inline.md"

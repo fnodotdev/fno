@@ -58,6 +58,77 @@ _probe_scan() {
     '
 }
 
+# One raw probe entry on stdin. Exit 0 and print the last command when the
+# probe provably prints nothing on success: no top-level ||, and every command
+# whose stdout reaches the probe's stdout is silent. The stop check reads a
+# silent exit-0 as SKIP. Exit 1 when it cannot prove that.
+_probe_silent_tail() {
+    awk '
+        function trim(s) { sub(/^[[:space:]]+/, "", s); sub(/[[:space:]]+$/, "", s); return s }
+        function unq(s,   q, n, i, c, d, o) {
+            s = trim(s); n = length(s); q = substr(s, 1, 1)
+            if (n >= 2 && (q == "\"" || q == "\047") && substr(s, n, 1) == q) {
+                s = substr(s, 2, n - 2); n = length(s); o = ""
+                for (i = 1; i <= n; i++) {
+                    c = substr(s, i, 1); d = substr(s, i + 1, 1)
+                    if (q == "\"" && c == "\\" && (d == "\"" || d == "\\")) { o = o d; i++; continue }
+                    if (q == "\047" && c == "\047" && d == "\047") { o = o c; i++; continue }
+                    o = o c
+                }
+                return o
+            }
+            return s
+        }
+        function silent(s,   t, w, k, a) {
+            s = trim(s); sub(/^![[:space:]]*/, "", s)
+            if (s ~ /^(test|\[|\[\[)[[:space:]]/) return 1
+            if (s ~ /^(git[[:space:]]+)?(grep|rg|egrep)[[:space:]]/)
+                return (s ~ /[[:space:]]-[A-Za-z]*q[A-Za-z]*([[:space:]]|$)/ || s ~ /[[:space:]]--quiet([[:space:]]|$)/)
+            if (s ~ /^git[[:space:]]+([^[:space:]]+[[:space:]]+)*diff[[:space:]]/) {
+                k = split(s, w, /[[:space:]]+/)
+                for (a = 1; a <= k; a++) if (w[a] == "--quiet") return 1
+                return 0
+            }
+            if (s ~ /^[A-Za-z_][A-Za-z0-9_]*=[^[:space:]]/) {
+                t = s
+                gsub(/"[^"]*"/, "", t); gsub(/\$\([^)]*\)/, "", t); gsub("\047[^\047]*\047", "", t)
+                return (t !~ /[[:space:]]/)
+            }
+            return 0
+        }
+        NR == 1 {
+            if ($0 ~ /^(done_probes|close_probes):/) exit 1
+            cmd = unq($0); n = length(cmd); ns = 0; cur = ""; op = ""; sp = 0; i = 1
+            while (i <= n) {
+                c = substr(cmd, i, 1); two = substr(cmd, i, 2); top = sp ? st[sp] : ""
+                if (top == "\047") { cur = cur c; i++; if (c == "\047") sp--; continue }
+                if (c == "\\" && i < n) { cur = cur two; i += 2; continue }
+                if (top == "\"") {
+                    if (two == "$(") { st[++sp] = "("; cur = cur two; i += 2; continue }
+                    if (c == "\"") sp--
+                    cur = cur c; i++; continue
+                }
+                if (c == "\047" || c == "\"" || c == "(") { st[++sp] = c; cur = cur c; i++; continue }
+                if (c == ")" && top == "(") { sp--; cur = cur c; i++; continue }
+                if (sp == 0) {
+                    t = (two == "&&" || two == "||") ? two : ((c == ";" || c == "|") ? c : "")
+                    if (t != "") {
+                        seg[++ns] = trim(cur); sop[ns] = op; op = t; cur = ""; i += length(t); continue
+                    }
+                }
+                cur = cur c; i++
+            }
+            seg[++ns] = trim(cur); sop[ns] = op
+            for (i = 1; i <= ns; i++) if (sop[i] == "||") exit 1
+            for (i = 1; i <= ns; i++) {
+                if (i < ns && sop[i + 1] == "|") continue
+                if (!silent(seg[i])) exit 1
+            }
+            print seg[ns]; exit 0
+        }
+    '
+}
+
 _is_quick_plan() {
     _fm_has "^[[:space:]]*kind:[[:space:]]*['\"]?quick-plan['\"]?([[:space:]]*(#.*)?)?$"
 }
@@ -546,6 +617,9 @@ if [[ -f "$PLAN_DIR" ]]; then
             fi
             if [[ "$_plain" =~ $_probe_re_grep[[:alnum:]]*c([^[:alnum:]]|$) && "$_entry" == *'|'* ]]; then
                 error "probe pipes grep -c; grep -c exits 1 on a zero count and the runner wraps probes in set -o pipefail, so an absence-asserting pipe like grep -c x | grep -o ^0$ never passes; assert absence with awk '/pat/{n++} END{print n+0; exit n>0}' which prints the count, or assert presence with a bare grep -c"
+            fi
+            if _silent_tail=$(_probe_silent_tail <<< "$_entry"); then
+                error "probe is silent on success: its last command \`$_silent_tail\` prints nothing and nothing else in it prints, so the stop check reads its pass as SKIP and the finished worker cannot stop; end it with && echo '<what passed>', or swap grep -q for grep -o"
             fi
         done < <(_probe_scan "$PLAN_DIR")
         if _fm_has '^dispatch_hold:'; then
