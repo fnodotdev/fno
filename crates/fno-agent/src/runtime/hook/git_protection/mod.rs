@@ -72,6 +72,68 @@ pub fn run(_args: &[String]) -> i32 {
     }
 }
 
+/// The directories a Bash command commits or pushes in, in order. A git
+/// segment runs in its `-C` dir, else where the last top-level `cd` left the
+/// shell, else `cwd`. `fno do pr push` is a push.
+pub(crate) fn commit_push_dirs(command: &str, cwd: &Path) -> Vec<PathBuf> {
+    let mut here = cwd.to_path_buf();
+    let mut out = Vec::new();
+    for seg in segments::top_level_segments(command) {
+        let argv = segments::effective_argv(&seg);
+        let base = argv
+            .first()
+            .map(|t| segments::base_lower(t))
+            .unwrap_or_default();
+        if base == "cd" {
+            let target = argv.iter().skip(1).find(|a| !a.starts_with('-'));
+            here = match target {
+                Some(dir) => here.join(home_expanded(dir)),
+                None => home_expanded("~"),
+            };
+        } else if let Some(dir) = commit_push_dir(&argv, &base, &here) {
+            out.push(dir);
+        }
+    }
+    out
+}
+
+fn commit_push_dir(argv: &[String], base: &str, here: &Path) -> Option<PathBuf> {
+    if base == "fno" {
+        let sub: Vec<&str> = argv.iter().skip(1).take(3).map(String::as_str).collect();
+        return (sub == ["do", "pr", "push"]).then(|| here.to_path_buf());
+    }
+    if base != "git" {
+        return None;
+    }
+    let sub = segments::strip_git_global_opts(argv);
+    if !matches!(sub.get(1).map(String::as_str), Some("commit" | "push")) {
+        return None;
+    }
+    // Only the global options before the subcommand: `git commit -C <rev>`
+    // reuses a message and names no directory.
+    let globals = argv.get(1..argv.len() + 1 - sub.len()).unwrap_or_default();
+    let mut dir = here.to_path_buf();
+    let mut tokens = globals.iter();
+    while let Some(tok) = tokens.next() {
+        if tok == "-C" {
+            if let Some(next) = tokens.next() {
+                dir = dir.join(home_expanded(next));
+            }
+        }
+    }
+    Some(dir)
+}
+
+fn home_expanded(dir: &str) -> PathBuf {
+    let home = std::env::var("HOME").unwrap_or_default();
+    match dir.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => {
+            PathBuf::from(format!("{home}{rest}"))
+        }
+        _ => PathBuf::from(dir),
+    }
+}
+
 /// The verdict for one payload with the real probes.
 pub(super) fn judge(payload: &Value, cwd: &Path) -> Verdict {
     let probes = RealProbes {
