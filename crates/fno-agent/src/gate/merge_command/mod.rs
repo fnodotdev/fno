@@ -1373,7 +1373,7 @@ fn is_repo_slug(raw: &str) -> bool {
 
 /// `https://github.com/owner/repo/pull/N[/...]` or `owner/repo#N`: the repo
 /// slug and the PR number text.
-fn qualified_operand(arg: &str) -> Option<(String, String)> {
+pub(crate) fn qualified_operand(arg: &str) -> Option<(String, String)> {
     let (slug, number) = match arg
         .strip_prefix("https://github.com/")
         .or_else(|| arg.strip_prefix("http://github.com/"))
@@ -1419,7 +1419,7 @@ fn repo_mismatch(named: Option<&str>, origin: Option<&str>, pr: i64) -> Option<S
     })
 }
 
-fn is_pr_number(raw: &str) -> bool {
+pub(crate) fn is_pr_number(raw: &str) -> bool {
     let mut chars = raw.chars();
     matches!(chars.next(), Some(c) if c.is_ascii_digit() && c != '0')
         && chars.all(|c| c.is_ascii_digit())
