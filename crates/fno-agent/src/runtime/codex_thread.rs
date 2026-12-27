@@ -2997,6 +2997,9 @@ pub struct HarnessCarry {
     pub permission_mode: Option<String>,
     /// `--image`/`-i`: local images the seed turn attaches.
     pub images: Vec<String>,
+    /// The row's own `-c bypass_hook_trust=...` value, split out so a load
+    /// can honor the operator's choice without carrying every config key.
+    pub bypass_hook_trust: Option<Value>,
 }
 
 /// Parse the fenced `--` tokens a spawn routed to this lane. Only the
@@ -3025,7 +3028,16 @@ pub fn parse_harness_args(tokens: &[String]) -> Result<HarnessCarry, String> {
         effort: None,
         permission_mode: None,
         images: Vec::new(),
+        bypass_hook_trust: None,
     };
+    fn carry_config_value(carry: &mut HarnessCarry, key: &str, value: Value) {
+        // The bypass value rides alone on ThreadRecord, so a load can honor
+        // the operator's own choice without carrying every `-c` key.
+        if key == "bypass_hook_trust" {
+            carry.bypass_hook_trust = Some(value.clone());
+        }
+        carry.config.insert(key.to_string(), value);
+    }
     let mut values = tokens.iter();
     while let Some(token) = values.next() {
         let (flag, inline): (&str, Option<&str>) = match token.split_once('=') {
@@ -3081,13 +3093,13 @@ pub fn parse_harness_args(tokens: &[String]) -> Result<HarnessCarry, String> {
                 let Some((key, raw)) = pair.split_once('=') else {
                     return Err(format!("config value {pair:?} is not key=value"));
                 };
-                carry.config.insert(key.to_string(), toml_value(raw));
+                carry_config_value(&mut carry, key, toml_value(raw));
             }
             ("--config", Some(rest)) => {
                 let Some((key, raw)) = rest.split_once('=') else {
                     return Err(format!("config value {rest:?} is not key=value"));
                 };
-                carry.config.insert(key.to_string(), toml_value(raw));
+                carry_config_value(&mut carry, key, toml_value(raw));
             }
             _ => {
                 return Err(format!(
@@ -3193,6 +3205,21 @@ fn config_with_memories_off(
         merged.entry("plugins".to_string()).or_insert(plugins);
     }
     Some(merged)
+}
+
+/// The config any fno client loads a worker thread with: the caller's base,
+/// the hook-trust bypass, memories and other plugins off, the MCP merge.
+/// `None` when nothing survives the empty filter, so a frame keeps no
+/// `config` key. Read off the async loop: it reads two config files, and the
+/// first call in a process runs `codex --version`.
+pub(crate) fn worker_config(
+    base: Option<&serde_json::Map<String, Value>>,
+    cwd: &Path,
+) -> Option<serde_json::Map<String, Value>> {
+    let config = config_with_hook_trust_bypass(base, thread_hook_trust_bypass());
+    let config = config_with_memories_off(config);
+    merged_thread_config(config.as_ref(), |name| codex_defines_mcp_server(name, cwd))
+        .filter(|config| !config.is_empty())
 }
 
 fn wants_profile(posture: &CodexPosture) -> bool {
@@ -3311,8 +3338,7 @@ fn thread_start_request_with_options(
     config: Option<&serde_json::Map<String, Value>>,
     profile: Option<&Profile>,
 ) -> String {
-    let config = config_with_hook_trust_bypass(config, thread_hook_trust_bypass());
-    let config = config_with_memories_off(config);
+    let config = worker_config(config, cwd);
     let mut params = json!({
         "cwd": cwd,
         "sandbox": posture.sandbox.as_scalar(),
@@ -3324,10 +3350,7 @@ fn thread_start_request_with_options(
     if let Some(project_id) = project_id.filter(|id| !id.is_empty()) {
         params["projectId"] = json!(project_id);
     }
-    if let Some(config) =
-        merged_thread_config(config.as_ref(), |name| codex_defines_mcp_server(name, cwd))
-            .filter(|config| !config.is_empty())
-    {
+    if let Some(config) = config {
         params["config"] = Value::Object(config);
     }
     if let Some(profile) = profile {
@@ -3345,8 +3368,7 @@ fn thread_resume_request_with_options(
     config: Option<&serde_json::Map<String, Value>>,
     profile: Option<&Profile>,
 ) -> String {
-    let config = config_with_hook_trust_bypass(config, thread_hook_trust_bypass());
-    let config = config_with_memories_off(config);
+    let config = worker_config(config, cwd);
     let mut params = json!({
         "threadId": thread_id,
         "excludeTurns": true,
@@ -3357,10 +3379,7 @@ fn thread_resume_request_with_options(
     if let Some(model) = model.filter(|model| !model.is_empty()) {
         params["model"] = json!(model);
     }
-    if let Some(config) =
-        merged_thread_config(config.as_ref(), |name| codex_defines_mcp_server(name, cwd))
-            .filter(|config| !config.is_empty())
-    {
+    if let Some(config) = config {
         params["config"] = Value::Object(config);
     }
     if let Some(profile) = profile {
