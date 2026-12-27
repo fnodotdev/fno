@@ -3349,6 +3349,18 @@ mod tests {
         home.ensure_root().unwrap();
         const DAY: i64 = 86_400;
         let at = |hours: i64| (chrono::Utc::now() - chrono::Duration::hours(hours)).to_rfc3339();
+        let stage_transcript = |name: &str| {
+            let path = dir.join(format!("{name}.jsonl"));
+            std::fs::write(
+                &path,
+                serde_json::json!({"type": "response_item", "payload": {"type": "message",
+                    "role": "user", "content": [{"type": "text", "text": "$fno:target x-park-node"}]}})
+                .to_string()
+                    + "\n",
+            )
+            .unwrap();
+            path
+        };
         // A spawn-origin skill row quiet past its one idle hour would retire
         // absent the keep.
         let name = "t-person-park-hold";
@@ -3364,17 +3376,10 @@ mod tests {
                 .unwrap()
                 .format("%Y-%m-%dT%H:%M:%SZ")
                 .to_string();
-        let transcript = dir.join(format!("{name}.jsonl"));
-        std::fs::write(
-            &transcript,
-            serde_json::json!({"type": "response_item", "payload": {"type": "message",
-                "role": "user", "content": [{"type": "text", "text": "$fno:target x-park-node"}]}})
-            .to_string()
-                + "\n",
-        )
-        .unwrap();
-        let transcripts = HashMap::from([(name.to_string(), vec![transcript])]);
-        let ages = HashMap::from([(row_handle(&e), Some(2 * DAY))]);
+        let transcript = stage_transcript(name);
+        let mut transcripts = HashMap::from([(name.to_string(), vec![transcript])]);
+        let mut ages = HashMap::from([(row_handle(&e), Some(2 * DAY))]);
+        let twin_row_base = e.clone();
         crate::state::update_registry(&home.registry_json(), |r| r.entries.push(e)).unwrap();
         let stage = |path: &std::path::Path, row: serde_json::Value| {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -3405,27 +3410,31 @@ mod tests {
         });
         let graph = gc_sweep::GraphRead::default();
         let emitter = crate::events::EventEmitter::new(std::path::PathBuf::new(), "daemon");
-        let summary = gc_sweep::run(
-            &home,
-            &emitter,
-            GRACE,
-            true,
-            7,
-            &|_h| Some(graph.clone()),
-            &|en| transcripts.get(&en.name).cloned(),
-            &|entries| {
-                entries
-                    .iter()
-                    .map(|en| (row_handle(en), ages.get(&row_handle(en)).copied().flatten()))
-                    .collect::<HashMap<_, _>>()
-            },
-            &|_e| true,
-            &|_e| crate::daemon::CascadeOutcome::NotApplicable,
-            &|_e| crate::daemon::CascadeOutcome::NotApplicable,
-            &no_agents,
-            &|_e| (None, None),
-            &|_e| None,
-        );
+        let sweep = |transcripts: &HashMap<String, Vec<std::path::PathBuf>>,
+                     ages: &HashMap<String, Option<i64>>| {
+            gc_sweep::run(
+                &home,
+                &emitter,
+                GRACE,
+                true,
+                7,
+                &|_h| Some(graph.clone()),
+                &|en| transcripts.get(&en.name).cloned(),
+                &|entries| {
+                    entries
+                        .iter()
+                        .map(|en| (row_handle(en), ages.get(&row_handle(en)).copied().flatten()))
+                        .collect::<HashMap<_, _>>()
+                },
+                &|_e| true,
+                &|_e| crate::daemon::CascadeOutcome::NotApplicable,
+                &|_e| crate::daemon::CascadeOutcome::NotApplicable,
+                &no_agents,
+                &|_e| (None, None),
+                &|_e| None,
+            )
+        };
+        let summary = sweep(&transcripts, &ages);
         assert!(
             summary.holds.iter().any(|hold| hold.id == id
                 && hold.reason == "person park"
@@ -3449,27 +3458,7 @@ mod tests {
                 "source": "target", "data": {"question_id": "D4441",
                 "answer": "", "closed_by": "s-lead"}}),
         );
-        let summary = gc_sweep::run(
-            &home,
-            &emitter,
-            GRACE,
-            true,
-            7,
-            &|_h| Some(graph.clone()),
-            &|en| transcripts.get(&en.name).cloned(),
-            &|entries| {
-                entries
-                    .iter()
-                    .map(|en| (row_handle(en), ages.get(&row_handle(en)).copied().flatten()))
-                    .collect::<HashMap<_, _>>()
-            },
-            &|_e| true,
-            &|_e| crate::daemon::CascadeOutcome::NotApplicable,
-            &|_e| crate::daemon::CascadeOutcome::NotApplicable,
-            &no_agents,
-            &|_e| (None, None),
-            &|_e| None,
-        );
+        let summary = sweep(&transcripts, &ages);
         assert!(
             !summary.holds.iter().any(|hold| hold.id == id),
             "the closed question releases the hold: {summary:?}"
@@ -3482,6 +3471,61 @@ mod tests {
                 .chain(&summary.retired)
                 .any(|(retired_id, _)| retired_id == &id),
             "the released row retires: {summary:?}"
+        );
+        // A twin asked before the window still holds the wait: the row
+        // parked on the duplicate must not retire while the twin stands
+        // open, whatever its age.
+        let twin_name = "t-person-park-twin";
+        let mut twin_row = twin_row_base;
+        twin_row.name = twin_name.to_string();
+        twin_row.short_id = twin_name.to_string();
+        twin_row.harness_session_id = Some("sid-twin".into());
+        let twin_id = row_label(&twin_row);
+        ages.insert(row_handle(&twin_row), Some(2 * DAY));
+        crate::state::update_registry(&home.registry_json(), |r| r.entries.push(twin_row)).unwrap();
+        let twin_transcript = stage_transcript(twin_name);
+        transcripts.insert(twin_name.to_string(), vec![twin_transcript]);
+        stage(
+            &crate::daemon::global_events_path(&home),
+            serde_json::json!({"ts": at(20), "type": "loop_check_question_gate",
+                "source": "hook", "data": {"session_id": "run-twin",
+                "harness_session_id": "sid-twin", "gate": "person_park",
+                "held": ["D5551"], "node": "x-park-node"}}),
+        );
+        stage(
+            &crate::provider_cap::questions_path(&home),
+            serde_json::json!({"ts": at(5), "type": "operator_question",
+                "source": "target", "data": {"question_id": "D5551",
+                "session_id": "s-lead", "node": "x-park-node"}}),
+        );
+        stage(
+            &crate::provider_cap::questions_path(&home),
+            serde_json::json!({"ts": at(4), "type": "operator_question_closed",
+                "source": "target", "data": {"question_id": "D5551", "answer": "",
+                "closed_by": "s-lead", "duplicate_of": "D5500"}}),
+        );
+        stage(
+            &crate::provider_cap::questions_path(&home),
+            serde_json::json!({"ts": at(2000), "type": "operator_question",
+                "source": "target", "data": {"question_id": "D5500",
+                "session_id": "s-lead", "node": "x-park-node"}}),
+        );
+        let summary = sweep(&transcripts, &ages);
+        assert!(
+            summary
+                .holds
+                .iter()
+                .any(|hold| hold.id == twin_id && hold.reason == "person park"),
+            "the twin asked before the window still holds: {summary:?}"
+        );
+        assert!(
+            !summary
+                .needs_live_stop
+                .iter()
+                .chain(&summary.dry_run_unverified)
+                .chain(&summary.retired)
+                .any(|(retired_id, _)| retired_id == &twin_id),
+            "the twin-held row must not retire: {summary:?}"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

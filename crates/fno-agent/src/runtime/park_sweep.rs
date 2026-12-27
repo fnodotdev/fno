@@ -225,7 +225,7 @@ pub(crate) fn current_parks(home: &AgentsHome, now_ms: i64) -> Result<Vec<Park>,
 /// The parks that should hold a registry row in the hourly clean-up: the
 /// current parks whose wait is still open. A question park leaves when its
 /// question settled: it closed (answered or withdrawn), or the wait moved
-/// to a standing twin that closed or was never asked. A `lead` or `freeze`
+/// to a standing twin that no longer stands open. A `lead` or `freeze`
 /// park stays while the park itself is current. A failed read keeps the
 /// default: a failed first read leaves no parks, a failed questions read
 /// keeps the lead and freeze parks, whose hold never consults that
@@ -239,7 +239,7 @@ pub(crate) fn sweep_keeps(home: &AgentsHome, now_ms: i64) -> (Vec<Park>, Option<
     if parks.is_empty() {
         return (parks, None);
     }
-    let (asked, closed) = match settled_questions(home, now_ms) {
+    let (closed, open_now) = match settled_questions(home, now_ms) {
         Ok(pair) => pair,
         Err(error) => {
             parks.retain(|park| matches!(park.on.as_str(), "lead" | "freeze"));
@@ -248,51 +248,46 @@ pub(crate) fn sweep_keeps(home: &AgentsHome, now_ms: i64) -> (Vec<Park>, Option<
     };
     parks.retain(|park| match park.on.as_str() {
         "lead" | "freeze" => true,
-        on => !settled(&asked, &closed, on),
+        on => !settled(&closed, &open_now, on),
     });
     (parks, None)
 }
 
-/// The question ids asked in the window, and their closes (first one wins).
+/// The closes in the window (first one wins), and the questions that stand
+/// open now, with no age bound: a twin asked before the window still holds
+/// the wait on it.
 fn settled_questions(
     home: &AgentsHome,
     now_ms: i64,
-) -> Result<(HashSet<String>, HashMap<String, Close>), SweepError> {
+) -> Result<(HashMap<String, Close>, HashSet<String>), SweepError> {
     let index = crate::provider_cap::questions_path(home);
-    let query = since(
-        &["operator_question", CLOSED_EVENT],
-        now_ms.saturating_sub(WINDOW_MS),
-    );
-    let mut asked = HashSet::new();
+    let query = since(&[CLOSED_EVENT], now_ms.saturating_sub(WINDOW_MS));
     let mut closed: HashMap<String, Close> = HashMap::new();
     for (_, ts_ms, mut row) in rows(&index, &query)? {
         let Some(id) = row.data.question_id.take() else {
             continue;
         };
-        match row.kind.as_str() {
-            CLOSED_EVENT => {
-                closed.entry(id).or_insert(row.data.close(ts_ms));
-            }
-            "operator_question" => {
-                asked.insert(id);
-            }
-            _ => {}
-        }
+        closed.entry(id).or_insert(row.data.close(ts_ms));
     }
-    Ok((asked, closed))
+    let journals = std::slice::from_ref(&index);
+    let open_now: HashSet<String> = crate::needs::open_questions_raw(journals)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Row>(line).ok())
+        .filter_map(|row| row.data.question_id)
+        .collect();
+    Ok((closed, open_now))
 }
 
-/// Whether a question's wait is over, mirroring `Records::answered`: the
-/// question itself must have a close, and the twin that stands after the
-/// duplicate chain must be closed or never asked. A twin asked but still
-/// open keeps the wait on it.
-fn settled(asked: &HashSet<String>, closed: &HashMap<String, Close>, question: &str) -> bool {
+/// Whether a question's wait is over: the question itself must have a
+/// close, and the twin that stands after the duplicate chain must no
+/// longer be open, whatever its age.
+fn settled(closed: &HashMap<String, Close>, open_now: &HashSet<String>, question: &str) -> bool {
     if !closed.contains_key(question) {
         return false;
     }
     let stands =
         crate::question_clear::standing_twin(question, &|id| closed.get(id)?.duplicate_of.clone());
-    closed.contains_key(&stands) || !asked.contains(&stands)
+    closed.contains_key(&stands) || !open_now.contains(&stands)
 }
 
 /// Give each park the id its session has now. A session that resumed under a
