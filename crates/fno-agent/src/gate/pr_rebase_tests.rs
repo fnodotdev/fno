@@ -133,3 +133,52 @@ fn guardrail_classification() {
         assert_eq!(refused.is_some(), expect_refused, "{path}");
     }
 }
+
+#[test]
+fn phase_a_names_a_failed_status_read_not_uncommitted_changes() {
+    let _path = crate::path_test_guard();
+    let tmp = tempfile::tempdir().unwrap();
+    let work = init_repo_with_origin(tmp.path());
+    git(&work, &["checkout", "-b", "feat"]);
+    // A delegating stub: the branch read answers, the status read fails.
+    // The guard names the failed read; it never reports uncommitted changes.
+    let body = format!(
+        "#!/bin/sh\nREAL=\"{}\"\nif [ \"$1\" = \"status\" ]; then echo 'fatal: bad object HEAD' >&2; exit 128; fi\nexec \"$REAL\" \"$@\"\n",
+        git_exe()
+    );
+    let stub = crate::write_exec_stub(tmp.path(), "git-status-fail", &body);
+    let (rc, v) = phase_a("origin/main", &work, stub.to_str().unwrap());
+    assert_eq!(rc, 2);
+    assert_eq!(str_field(&v, "status"), "status_read_failed");
+    assert!(
+        str_field(&v, "reason").contains("git status failed"),
+        "{}",
+        str_field(&v, "reason")
+    );
+    // The rebase never started.
+    assert!(!work.join(".git/rebase-merge").exists());
+}
+
+#[test]
+fn phase_a_refuses_when_the_branch_read_fails() {
+    let _path = crate::path_test_guard();
+    let tmp = tempfile::tempdir().unwrap();
+    let work = init_repo_with_origin(tmp.path());
+    git(&work, &["checkout", "-b", "feat"]);
+    // Same delegation, but the branch read itself fails: the refusal is
+    // exit 3 "refused", never an unknown branch read as pushable.
+    let body = format!(
+        "#!/bin/sh\nREAL=\"{}\"\nif [ \"$1\" = \"rev-parse\" ]; then echo 'fatal: bad object HEAD' >&2; exit 128; fi\nexec \"$REAL\" \"$@\"\n",
+        git_exe()
+    );
+    let stub = crate::write_exec_stub(tmp.path(), "git-revparse-fail", &body);
+    let (rc, v) = phase_a("origin/main", &work, stub.to_str().unwrap());
+    assert_eq!(rc, 3);
+    assert_eq!(str_field(&v, "status"), "refused");
+    assert!(
+        str_field(&v, "reason").contains("git branch read failed"),
+        "{}",
+        str_field(&v, "reason")
+    );
+    assert!(!work.join(".git/rebase-merge").exists());
+}

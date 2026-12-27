@@ -1003,22 +1003,41 @@ fn findings_for(
 /// Both are named in one message: a caller who is on the wrong branch AND
 /// dirty should learn that in one run, not two.
 fn refuse_wrong_worktree(a: &Args, head_ref: &str) -> Option<String> {
-    let branch = run(
+    let mut reasons = Vec::new();
+    match run(
         &a.git_bin,
         &["rev-parse", "--abbrev-ref", "HEAD"],
         &a.cwd,
         READ_TIMEOUT,
-    )
-    .map(|(_, out, _)| out.trim().to_string())
-    .unwrap_or_default();
-    let status = run(&a.git_bin, &["status", "--porcelain"], &a.cwd, READ_TIMEOUT);
-    let dirty = !status.is_ok_and(|(ok, out, _)| ok && out.trim().is_empty());
-    let mut reasons = Vec::new();
-    if branch != head_ref {
-        reasons.push(format!("on branch {branch}, the PR's head is {head_ref}"));
+    ) {
+        Ok((true, out, _)) => {
+            let branch = out.trim();
+            if branch != head_ref {
+                reasons.push(format!("on branch {branch}, the PR's head is {head_ref}"));
+            }
+        }
+        Ok((false, _, stderr)) | Err(stderr) => {
+            let stderr = stderr.trim();
+            reasons.push(if stderr.is_empty() {
+                "the git branch read failed".to_string()
+            } else {
+                format!("the git branch read failed ({stderr})")
+            });
+        }
     }
-    if dirty {
-        reasons.push("the worktree has uncommitted changes".to_string());
+    match run(&a.git_bin, &["status", "--porcelain"], &a.cwd, READ_TIMEOUT) {
+        Ok((true, out, _)) if !out.trim().is_empty() => {
+            reasons.push("the worktree has uncommitted changes".to_string())
+        }
+        Ok((false, _, stderr)) | Err(stderr) => {
+            let stderr = stderr.trim();
+            reasons.push(if stderr.is_empty() {
+                "the git status read failed".to_string()
+            } else {
+                format!("the git status read failed ({stderr})")
+            });
+        }
+        Ok(_clean) => {}
     }
     // `git status` does not say whether a nested repository holds work.
     match fno_proto::git::nested_repos(std::path::Path::new(&a.cwd), None) {

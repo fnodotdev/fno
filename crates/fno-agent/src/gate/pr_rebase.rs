@@ -11,7 +11,9 @@
 //!           status "refused"        (guardrails blocked auto-resolve)
 //!           status "fetch_failed"   (git fetch failed)
 //!     2  -> status "dirty"          (working tree has uncommitted changes)
-//!     3  -> status "refused"        (called from main/master/develop/dev)
+//!           status "status_read_failed" (git status could not be read)
+//!     3  -> status "refused"        (called from main/master/develop/dev, or
+//!           the branch read failed)
 //!     42 -> status "needs_resolver" (guardrails passed; caller invokes the agent)
 //!
 //! PHASE B (`--continue`): assume the agent staged + committed resolutions.
@@ -242,10 +244,19 @@ fn phase_b_continue(base: &str, cwd: &Path, git_bin: &str) -> (i32, Value) {
 
 /// Initial rebase onto `base`.
 pub(crate) fn phase_a(base: &str, cwd: &Path, git_bin: &str) -> (i32, Value) {
-    // (1) Refuse on protected branches.
-    let curr = run_git(git_bin, &["rev-parse", "--abbrev-ref", "HEAD"], cwd, false)
-        .map(|(_, out, _)| out.trim().to_string())
-        .unwrap_or_default();
+    // (1) Refuse on protected branches. A branch read that fails leaves the
+    // name unknown, so it refuses too: an unread name is never pushable.
+    let curr = match run_git(git_bin, &["rev-parse", "--abbrev-ref", "HEAD"], cwd, false) {
+        Ok((true, out, _)) => out.trim().to_string(),
+        Ok((false, _, stderr)) | Err(stderr) => {
+            let stderr = stderr.trim();
+            eprintln!("Error: git branch read failed ({stderr}); refusing");
+            return (
+                3,
+                json!({"status": "refused", "base": base, "reason": format!("git branch read failed ({stderr})")}),
+            );
+        }
+    };
     if PROTECTED.contains(&curr.as_str()) {
         eprintln!("Error: refusing to rebase on protected branch '{curr}'");
         return (
@@ -254,10 +265,20 @@ pub(crate) fn phase_a(base: &str, cwd: &Path, git_bin: &str) -> (i32, Value) {
         );
     }
 
-    // (2) Dirty tree guard.
-    let status = run_git(git_bin, &["status", "--porcelain"], cwd, false);
-    let dirty = !status.is_ok_and(|(code, out, _)| code == 0 && out.trim().is_empty());
-    if dirty {
+    // (2) Tree guard. A status read that fails is named, never read as
+    // uncommitted changes: the caller must know the tree could not be read.
+    let status = match run_git(git_bin, &["status", "--porcelain"], cwd, false) {
+        Ok((true, out, _)) => out.trim().to_string(),
+        Ok((false, _, stderr)) | Err(stderr) => {
+            let stderr = stderr.trim();
+            eprintln!("Error: git status failed ({stderr})");
+            return (
+                2,
+                json!({"status": "status_read_failed", "base": base, "reason": format!("git status failed ({stderr})")}),
+            );
+        }
+    };
+    if !status.is_empty() {
         eprintln!("Error: working tree has uncommitted changes");
         return (
             2,

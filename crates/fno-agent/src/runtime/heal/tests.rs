@@ -822,3 +822,49 @@ fn a_heal_task_files_against_the_node_the_pr_binds_not_the_branch_name() {
         Some("x-bbbb")
     );
 }
+
+/// The minimal Args a guard-level test needs; every knob off.
+fn bare_args(cwd: &Path, git_bin: &str) -> Args {
+    Args {
+        pr: None,
+        apply: false,
+        all: false,
+        playbook: false,
+        dry_run: false,
+        detach: false,
+        unattended: false,
+        status: false,
+        armed: false,
+        gh_bin: "gh".to_string(),
+        git_bin: git_bin.to_string(),
+        cwd: cwd.to_path_buf(),
+        roots: vec![cwd.to_path_buf()],
+        deadline: None,
+        read_bound: READ_TIMEOUT,
+        bin_dir: String::new(),
+        claims_root: String::new(),
+        events_file: String::new(),
+    }
+}
+
+#[test]
+fn wrong_worktree_refusal_names_a_failed_read_not_uncommitted_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    // A failed status read is named: an unread tree is never reported as
+    // uncommitted changes.
+    let body = "#!/bin/sh\ncase \"$1 $2\" in\n  \"rev-parse --abbrev-ref\") echo feat; exit 0 ;;\n  \"status --porcelain\") echo 'fatal: bad object HEAD' >&2; exit 128 ;;\nesac\nexit 0\n";
+    let git = write_exec(dir.path(), "git", body);
+    let a = bare_args(dir.path(), git.to_str().unwrap());
+    let refusal = refuse_wrong_worktree(&a, "feat").expect("a refusal");
+    assert!(refusal.contains("the git status read failed"), "{refusal}");
+    assert!(!refusal.contains("uncommitted changes"), "{refusal}");
+
+    // A failed branch read is named too: an unknown branch name is never
+    // reported as the wrong branch.
+    let body = "#!/bin/sh\ncase \"$1 $2\" in\n  \"rev-parse --abbrev-ref\") echo 'fatal: bad object HEAD' >&2; exit 128 ;;\nesac\nexit 0\n";
+    let git = write_exec(dir.path(), "git-branch-fail", body);
+    let a = bare_args(dir.path(), git.to_str().unwrap());
+    let refusal = refuse_wrong_worktree(&a, "feat").expect("a refusal");
+    assert!(refusal.contains("the git branch read failed"), "{refusal}");
+    assert!(!refusal.contains("on branch ,"), "{refusal}");
+}
