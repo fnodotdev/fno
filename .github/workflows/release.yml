@@ -818,6 +818,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          TARGET: ${{ steps.stamp.outputs.target }}
         run: |
           set -euo pipefail
           branch="version-sync/${TAG}"
@@ -836,19 +837,23 @@ jobs:
           bash scripts/release/sync-version.sh --check
 
           # Each self-versioned crate (sync-version.sh never stamps these)
-          # that the "crates.io (stable only)" step a few steps up just
-          # published keeps naming that now-published version on main. Left
-          # alone, the next PR that touches that crate's source is refused
-          # by check-publish-freshness.sh before it can even raise the
-          # version itself - fno-proto hit exactly this in the v0.0.24
-          # version-sync (a prior change had already moved it off its
-          # published tree with no bump, caught only once the preflight
-          # below ran). Raise every crate whose tree already differs from
-          # its published copy by one patch, reusing the same tree-vs-
-          # registry check the freshness gate runs. The check reads this
-          # branch's own working tree, so a retried run that already bumped
-          # a crate here reads its now-unpublished version and skips it -
-          # every retry computes the same target, never a double-bump.
+          # can lag main. The "crates.io (stable only)" step below has not
+          # run yet at this point in the job - it publishes AFTER this step,
+          # not before - so a crates.io probe here always reads 404 for a
+          # crate TARGET is about to publish, never flags it as stale, and
+          # the raise that case needs never fires. Compare this branch's
+          # tree against TARGET (the exact commit the tag points at and the
+          # crates.io step is about to publish from) instead of the
+          # registry. fno-agent bumps on nearly every stable release by
+          # convention, so raise it whenever its version here still equals
+          # TARGET's, tree changed or not. fno-mail and fno-proto change
+          # rarely, so raise them only when their version still equals
+          # TARGET's AND their crate folder differs from TARGET - that
+          # difference is what would otherwise ship unraised (fno-proto hit
+          # exactly this in the v0.0.24 version-sync, caught only once the
+          # preflight ran afterward). A retried run reads the version this
+          # step already raised, which no longer equals TARGET's, so every
+          # retry computes the same result and never double-bumps.
           raised=""
           bump_crate() { # bump_crate <name>
             local name="$1" old new
@@ -866,9 +871,21 @@ jobs:
             echo "${name} raised ${old} -> ${new}"
             raised="${raised:+$raised, }${name} ${old} -> ${new}"
           }
-          while IFS= read -r stale_name; do
-            [ -n "$stale_name" ] && bump_crate "$stale_name"
-          done < <(bash scripts/release/check-publish-freshness.sh --list-stale)
+          crate_version() { # crate_version <name> - this crate's version in the working tree
+            perl -ne 'if(/^version = "(.*)"/){print $1; exit}' "crates/${1}/Cargo.toml"
+          }
+          target_version() { # target_version <name> - this crate's version at TARGET
+            git show "${TARGET}:crates/${1}/Cargo.toml" | perl -ne 'if(/^version = "(.*)"/){print $1; exit}'
+          }
+          if [ "$(crate_version fno-agent)" = "$(target_version fno-agent)" ]; then
+            bump_crate fno-agent
+          fi
+          for name in fno-mail fno-proto; do
+            if [ "$(crate_version "$name")" = "$(target_version "$name")" ] \
+               && ! git diff --quiet "${TARGET}" HEAD -- "crates/${name}"; then
+              bump_crate "$name"
+            fi
+          done
 
           if git diff --quiet; then
             echo "main already carries ${VERSION}; nothing to sync"
@@ -890,7 +907,7 @@ jobs:
             compare="https://github.com/${GITHUB_REPOSITORY}/compare/${DEFAULT_BRANCH}...${branch}"
             if ! pr_url=$(gh pr create --head "$branch" \
               --title "chore(release): sync main's version to ${VERSION}" \
-              --body "Stamps the crate manifests and lockfiles and the plugin manifests to ${VERSION}, the version just promoted to ${TAG}.${raised:+ Also raises ${raised}, so main no longer names a version this release just published on crates.io.} release-version.sh skips released v<src> tags, so the nightly math moves past ${VERSION} while main carries it; the rc base passes it only when a later bump lands.
+              --body "Stamps the crate manifests and lockfiles and the plugin manifests to ${VERSION}, the version just promoted to ${TAG}.${raised:+ Also raises ${raised}: each of these still named the version TARGET (${TARGET}) carries, which the crates.io step below is about to publish.} release-version.sh skips released v<src> tags, so the nightly math moves past ${VERSION} while main carries it; the rc base passes it only when a later bump lands.
 
           No backlog work item: this is release automation with no node to close. Auto-merge is off in this repository, so a lead approves the CI run and merges this PR directly on GitHub - not through \`fno do pr merge\`, which refuses a PR that binds no node."); then
               echo "::warning::version-sync PR not opened: gh pr create refused (most often the repo setting that lets Actions create PRs is off). Branch ${branch} is pushed; open it by hand: ${compare}"
