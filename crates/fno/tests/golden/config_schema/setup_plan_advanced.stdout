@@ -2131,7 +2131,7 @@
       "tier": "advanced",
       "question": "",
       "default_source": "",
-      "doc": "Status-fanout subscribers: list of {name, type (json-webhook|text-webhook|backlog-progress), events, match, url|url_env, template, field, cloudevents, enabled}."
+      "doc": "Status-fanout subscribers: list of {name, type (json-webhook|text-webhook|backlog-progress|lead-mail), events, match, url|url_env, template, field, cloudevents, enabled, scope}. scope names the team a lead-mail sink mails."
     },
     {
       "path": "status_fanout.interval_secs",

@@ -25,7 +25,7 @@ repo_aliases = {}
 done_probes = []
 # Per-loop level overrides: {<name>: {level: report|assisted|unattended}} (default report).
 loops = {}
-# Status-fanout subscribers: list of {name, type (json-webhook|text-webhook|backlog-progress), events, match, url|url_env, template, field, cloudevents, enabled}.
+# Status-fanout subscribers: list of {name, type (json-webhook|text-webhook|backlog-progress|lead-mail), events, match, url|url_env, template, field, cloudevents, enabled, scope}. scope names the team a lead-mail sink mails.
 status_sinks = []
 # While set, fno and fno-agent append debug breadcrumbs to logs/debug.log in the state folder and print that path on startup.
 debug = false
@@ -548,6 +548,10 @@ context_bytes = 400000
 # Seconds between remote-store pulls by the daemon's mail arm. Read from the global config only. A value of 0 or below keeps the default.
 pull_interval_secs = 15
 
+[agents.thread_permission]
+# Minutes an opencode thread's permission ask waits for an answer before it is rejected.
+hold_minutes = 30
+
 [process_admission]
 # Maximum fno-attributed OS processes admitted by the native pre-spawn gate; counts processes, not agents or panes (default 400).
 max_processes = 400
@@ -731,6 +735,16 @@ lane = "zai-flash"
 [evals.propose]
 # Per-cycle USD cap on the propose-and-prove loop's base and candidate cohorts, priced at the run lane's evals.gate.lane_usd entry. Over cap the cycle drops candidates from the last; a cap that fits no candidate refuses the cycle.
 cycle_usd = 10.0
+
+[evals.drafter]
+# Most golden drafts the drafter writes per day. 0 turns the drafter off. config set takes 0 up to this default; a higher value goes in the config file by hand.
+max_per_day = 5
+
+[evals.labels]
+# Backlog node the label pass files its go findings under. Unset files them with no parent.
+# go_parent = <unset>   # optional; no default
+# Most sessions the daily label pass scores. config set takes 0 up to this default; a higher value goes in the config file by hand.
+max_sessions_per_day = 40
 
 [recovery]
 # Enable the bg-session recovery sweep: provider failover on swap-class deaths plus close-surfacing for finished-but-lingering sessions (rides the pr_watch tick). Assumes bypass workers (the config.agents.defaults.permission_mode built-in for autonomous dispatch, answered per harness: claude rides auto, every other harness rides bypassPermissions); a non-bypass worker cannot run autonomously and is not resumed.
@@ -929,6 +943,8 @@ wheel_lines = 1
 wheel_passthrough_rate = 3
 # ssh names the mux probes and lists on its Remote Hosts page: a tailnet name, a host or user@host. Added from the mux with + host. Default empty.
 remote_hosts = []
+# Named mux color themes, one [mux.themes.<name>] table each, mapping a role to a color. config set takes the whole table at once.
+themes = {}
 
 [mux.restore]
 # Rebuild named held panes for pane-substrate workers after a mux server restart; focusing a held pane resumes its persisted harness session (default on).
@@ -1005,6 +1021,8 @@ write_roots = []
 checkin_interval = "55m"
 # The /loop prompt text a lead self-injects at each check-in (default: run fno agent hq checkin, which gathers the readings, diffs the last beat, and journals lead_checkin; print 'no change' when idle).
 checkin_text = "lead check-in. Run fno agent hq checkin: it gathers the check-in readings, prints them, diffs the last beat, and journals lead_checkin. Then act on the printout per the lead skill. When nothing changed and coverage is full, print 'no change' and stop. This beat is a heartbeat. "
+# Minutes a worker may go without a turn before the lead's answer read calls it quiet.
+quiet_worker_minutes = 30
 
 [accounts]
 # Name of the account record currently active for provider rotation.
@@ -1113,6 +1131,10 @@ first_edit_minutes = 20
 [fleet]
 # The person's display name, as a nonblank token. A display name, never proof: the law door's wide-scope gate reads the certificate. Read from the global config only.
 # owner = <unset>   # optional; no default
+# This machine's display name on its fleet row. Unset shows the host name. Read from the global config only.
+# name = <unset>   # optional; no default
+# This machine's fleet role on its beacon row. Unset reads as worker. Read from the global config only.
+# role = <unset>   # optional; no default
 
 [friction.refusal_fold]
 # While true, the refusal fold files a backlog node for each recurring refusal. Set false to fold without filing.
@@ -1145,4 +1167,24 @@ questions = {}
 [fnod.judge]
 # Path to the judge decision tags file.
 tags_file = ""
+
+[notify]
+# Signals the notify_watch arm samples. Default empty: the arm samples nothing.
+signals = []
+# Seconds a changed token waits before the same change may notify again.
+min_interval_s = 300
+# Seconds an arm stays failing before the operator is told, and the floor between arm notices. 0 reads as the default.
+arm_failing_after_s = 1800
+# Seconds an armed loop may tick without acting before the arms table calls it starved. 0 reads as the default; capped at the telemetry retention.
+arm_starved_after_s = 604800
+
+[executors.impeccable]
+# Critique score the frontend executor works toward. Read from the project file only: set it with -l.
+critique_target = 35
+# Lowest critique score the frontend executor accepts. Read from the project file only: set it with -l.
+critique_floor = 25
+# Most critique passes the frontend executor runs on one task. Read from the project file only: set it with -l.
+max_iterations_per_task = 8
+# Most backlog nodes one critique pass files. Read from the project file only: set it with -l.
+backlog_filings_per_iteration = 3
 

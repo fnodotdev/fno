@@ -11,8 +11,8 @@ event_rules
 # Turns on merges that leave the machine.
 merge_queue.enabled
 
-# Raises spend or changes what may merge. Settable by a person only, and no
-# check yet tells a person from an agent, so the schema leaves them out.
+# Raises spend or changes what may merge. A person sets these keys, so
+# config set leaves them out.
 # Which merge queue runs the merge.
 merge_queue.provider
 # How many PRs one queued merge batch takes.
@@ -21,8 +21,7 @@ merge_queue.max_batch
 merge_queue.gate_workflow
 # Turns eval judge spawns on.
 evals.rubric.judges
-# Prices a lane for the eval change gate's daily cap. Writable through the
-# evals.gate block on main; it gets no leaf until that check exists.
+# Prices a lane for the eval change gate's daily cap.
 evals.gate.lane_usd
 
 # Kept out on purpose too, but read outside the scanned helpers, so the gate
