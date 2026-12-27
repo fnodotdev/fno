@@ -281,37 +281,54 @@ fn run_effective_window(args: &[String]) -> i32 {
     0
 }
 
-fn run_context_probe(args: &[String]) -> i32 {
-    let mut transcript = None;
-    let mut session = std::env::var("CODEX_THREAD_ID")
-        .or_else(|_| std::env::var("FNO_HARNESS_SESSION_ID"))
-        .unwrap_or_default();
-    let mut json_output = false;
-    let mut summary = false;
+struct ProbeArgs {
+    transcript: Option<String>,
+    session: String,
+    json_output: bool,
+    summary: bool,
+}
+
+fn parse_probe_args(args: &[String]) -> Result<ProbeArgs, i32> {
+    let mut parsed = ProbeArgs {
+        transcript: None,
+        session: std::env::var("CODEX_THREAD_ID")
+            .or_else(|_| std::env::var("FNO_HARNESS_SESSION_ID"))
+            .unwrap_or_default(),
+        json_output: false,
+        summary: false,
+    };
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
         if crate::json_output::is_flag(arg) {
-            json_output = true;
+            parsed.json_output = true;
             continue;
         }
         match arg.as_str() {
-            "--transcript" => transcript = rest.next().map(String::as_str),
-            "--summary" => summary = true,
-            "--session" => {
-                session = rest
-                    .next()
-                    .map(String::as_str)
-                    .unwrap_or_default()
-                    .to_string()
-            }
+            "--transcript" => parsed.transcript = rest.next().cloned(),
+            "--summary" => parsed.summary = true,
+            "--session" => parsed.session = rest.next().cloned().unwrap_or_default(),
             other => {
                 eprintln!("context-run --probe: unknown argument `{other}`");
-                return 2;
+                return Err(2);
             }
         }
     }
+    Ok(parsed)
+}
+
+fn run_context_probe(args: &[String]) -> i32 {
+    let probe = match parse_probe_args(args) {
+        Ok(probe) => probe,
+        Err(code) => return code,
+    };
+    let ProbeArgs {
+        transcript,
+        session,
+        json_output,
+        summary,
+    } = probe;
     let transcript = match transcript {
-        Some(t) => t.to_string(),
+        Some(t) => t,
         None => {
             // The deleted leg self-resolved the caller's transcript when the
             // flag was omitted (self_stamp's resolve_own_transcript): the
