@@ -2210,7 +2210,7 @@ async fn spawn_claude_stream_lane(
             return Response::err(
                 req.id,
                 ErrorCode::InvalidParams,
-                "claude has no fresh interactive host; adopt an idle session: `fno agent promote <name> --from <session-uuid> --provider claude`",
+                "claude has no fresh interactive host; adopt an idle session: `fno agent registry adopt <session-uuid>`",
             );
         }
     };

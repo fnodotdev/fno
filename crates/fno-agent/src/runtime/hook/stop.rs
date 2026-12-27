@@ -555,6 +555,13 @@ fn run_owned(
             crate::finalize::prior_releasing_finalize(&events_path(&owner_cwd), &manifest_session)
         };
         if released.is_some() {
+            // A finished run can still wait on a person. With no park row,
+            // quiet recovery reads that wait as a dead worker and revives it.
+            crate::loopcheck::park_visitor(
+                hook_cwd,
+                &fire.resolve_ids,
+                fire.last_assistant_message.as_deref(),
+            );
             emit_stop_decision(
                 hook_cwd,
                 fire,

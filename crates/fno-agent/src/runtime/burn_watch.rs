@@ -1145,6 +1145,20 @@ pub(crate) fn node_owner(
     cache.as_ref()?.get(node).cloned()
 }
 
+/// What a session waits on while it is parked on a person. A park record the
+/// pass could not read proves no park, so the wake still goes: a lost wake
+/// strands a worker, and an extra one costs one turn.
+fn parked_on<'a>(
+    parks: &'a Result<Vec<crate::park_sweep::Park>, crate::park_sweep::SweepError>,
+    sid: &str,
+) -> Option<&'a str> {
+    let parks = parks.as_ref().ok()?;
+    parks
+        .iter()
+        .find(|park| park.is(sid))
+        .map(|park| park.on.as_str())
+}
+
 /// One wake: mail the report; when the lane could not take it, fall back to
 /// the content-confirmed resume. A durable receipt means the message lands
 /// at the worker's next turn, so a mid-turn worker never takes a resume
@@ -1755,6 +1769,7 @@ fn run_pass(
     let mut skip: Option<String> = None;
     let mut sampled: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut owners: Option<HashMap<String, String>> = None;
+    let mut parks = None;
     for (sid, held) in &scope {
         let Some(entry) = live.get(sid) else { continue };
         let checkouts = held_checkouts(held, &cwds, &claims, sid, &entry.cwd);
@@ -1793,18 +1808,33 @@ fn run_pass(
                 next.escalated = false;
             }
             Decision::Wake(reason) => {
-                let (landed, via) = wake(sid, node, busy_for(sid), &reason, runner);
-                next.attempts += 1;
-                next.last_wake_at = Some(now_epoch);
-                let _ = emitter.emit(
-                    "burn_watch_wake",
-                    &serde_json::json!({
-                        "session_id": sid, "node": node,
-                        "attempt": next.attempts, "delivered": landed, "via": via,
-                        "reason": reason,
-                    }),
-                );
-                acted += 1;
+                let parks = parks.get_or_insert_with(|| {
+                    crate::park_sweep::current_parks(home, now_epoch.saturating_mul(1000))
+                });
+                if let Some(on) = parked_on(parks, sid) {
+                    // Each answer to a notice is spend, so a notice to a
+                    // session that waits on a person fires the next one.
+                    let _ = emitter.emit(
+                        "burn_watch_skipped",
+                        &serde_json::json!({
+                            "session_id": sid, "node": node,
+                            "reason": "parked_on_person", "on": on,
+                        }),
+                    );
+                } else {
+                    let (landed, via) = wake(sid, node, busy_for(sid), &reason, runner);
+                    next.attempts += 1;
+                    next.last_wake_at = Some(now_epoch);
+                    let _ = emitter.emit(
+                        "burn_watch_wake",
+                        &serde_json::json!({
+                            "session_id": sid, "node": node,
+                            "attempt": next.attempts, "delivered": landed, "via": via,
+                            "reason": reason,
+                        }),
+                    );
+                    acted += 1;
+                }
             }
             Decision::Escalate(reason) => {
                 let key = format!("burning worker on {node}");

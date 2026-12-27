@@ -82,6 +82,18 @@ pub(crate) struct Skipped {
     pub cross_node: u64,
 }
 
+/// One agent response inside an ask group: the session that answered,
+/// when, the reply excerpt, and the transcript that carries it. The
+/// evidence chain a reader walks to check the row's judged outcome.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub(crate) struct ResponseRef {
+    pub session: String,
+    pub name: String,
+    pub ts: String,
+    pub reply: String,
+    pub transcript: String,
+}
+
 /// One merged ask. `key` is `node:<id>` once linked, else `ask:<earliest
 /// turn id>`; `aliases` keeps every turn id, so a reader that stored an
 /// `ask:` key finds the row after it links.
@@ -101,6 +113,12 @@ pub(crate) struct RequestRow {
     pub node_status: Option<String>,
     pub node_completed_at: Option<String>,
     pub reply_excerpt: String,
+    /// Every agent response across the group's asks, oldest first.
+    pub responses: Vec<ResponseRef>,
+    /// `solved`, `lost`, `forgotten` or `open`: the judged outcome.
+    pub outcome: &'static str,
+    /// The observed facts the judgment rests on.
+    pub outcome_why: String,
     /// `new`, `no_node`, `linked`, `stalled`, `done` or `regression`.
     pub state: &'static str,
     pub days_unaddressed: i64,
@@ -336,6 +354,103 @@ pub(crate) fn fold(
     Fold { rows, skipped }
 }
 
+/// The judged outcome and the facts behind it, from what the row already
+/// observed. A closed node reads solved unless the ask came back after the
+/// close, or the node went quiet: both read forgotten. A reply the operator
+/// asked again past reads forgotten too. Silence with no node reads lost.
+/// Everything still in flight reads open. `turns` is oldest first.
+fn judge(
+    state: &str,
+    node: Option<&str>,
+    node_status: Option<&str>,
+    completed: Option<&str>,
+    turns: &[&AskTurn],
+    ask_count: usize,
+) -> (&'static str, String) {
+    let date = |ts: &str| ts.get(0..10).unwrap_or(ts).to_string();
+    let id = node.unwrap_or("?");
+    let status = node_status.unwrap_or("open");
+    let newest = turns.last().copied();
+    match state {
+        "done" => (
+            "solved",
+            format!(
+                "node {id} closed {}",
+                completed
+                    .map(|c| date(c))
+                    .unwrap_or_else(|| "without a close date".into()),
+            ),
+        ),
+        "regression" => (
+            "forgotten",
+            format!(
+                "node {id} closed {}, asked again {}",
+                completed.map(|c| date(c)).unwrap_or_else(|| "?".into()),
+                newest.map(|t| date(&t.ts)).unwrap_or_else(|| "?".into()),
+            ),
+        ),
+        "stalled" => (
+            "forgotten",
+            format!("node {id} {status} took the ask and has not moved since"),
+        ),
+        "linked" => ("open", format!("node {id} {status} holds the ask")),
+        "no_node" => {
+            // The reply a repeat forgot is one that came before the newest
+            // ask: a reply on the newest turn itself is still fresh, not
+            // forgotten evidence, so it reads open.
+            let answered = turns
+                .split_last()
+                .and_then(|(_newest, earlier)| {
+                    earlier
+                        .iter()
+                        .rev()
+                        .find(|t| !t.reply_excerpt.is_empty())
+                        .map(|t| (t, true))
+                })
+                .or_else(|| {
+                    turns
+                        .iter()
+                        .rev()
+                        .find(|t| !t.reply_excerpt.is_empty())
+                        .map(|t| (t, false))
+                });
+            match answered {
+                Some((t, true)) if ask_count > 1 => (
+                    "forgotten",
+                    format!(
+                        "reply {} in {}, asked again {}",
+                        date(&t.ts),
+                        t.session_id,
+                        newest.map(|t| date(&t.ts)).unwrap_or_else(|| "?".into()),
+                    ),
+                ),
+                Some((t, _)) => ("open", format!("reply {} in {}", date(&t.ts), t.session_id)),
+                None => (
+                    "lost",
+                    format!(
+                        "no reply and no node since {}",
+                        newest.map(|t| date(&t.ts)).unwrap_or_else(|| "?".into()),
+                    ),
+                ),
+            }
+        }
+        _ => ("open", format!("asked {ask_count}x, awaiting a reply")),
+    }
+}
+
+/// The session name a response line shows: the registry name, or none. A
+/// name that is empty or echoes the session id is the enumerator's fallback,
+/// not a name, so it clears and the boards show their unnamed-session label
+/// while the id stays in the web title for provenance.
+fn display_name(session: &str, name: &str) -> String {
+    let id_short = session.get(0..8).unwrap_or(session);
+    if name.is_empty() || name == session || name == id_short {
+        String::new()
+    } else {
+        name.to_string()
+    }
+}
+
 /// One group's row. `group` holds the turns oldest first (the walk sorts
 /// them) with each turn's own link kind.
 fn row_for(
@@ -391,6 +506,24 @@ fn row_for(
         (None, None) => String::new(),
     };
     let ask_count = sessions.len();
+    let responses: Vec<ResponseRef> = turns
+        .iter()
+        .map(|t| ResponseRef {
+            session: t.session_id.clone(),
+            name: display_name(&t.session_id, &t.name),
+            ts: t.ts.clone(),
+            reply: t.reply_excerpt.clone(),
+            transcript: t.transcript.clone(),
+        })
+        .collect();
+    let (outcome, outcome_why) = judge(
+        state,
+        node.as_deref(),
+        facts.and_then(|n| n.status.as_deref()),
+        facts.and_then(|n| n.completed_at.as_deref()),
+        &turns,
+        ask_count,
+    );
     RequestRow {
         key,
         aliases: turns.iter().map(|t| t.turn_id.clone()).collect(),
@@ -407,6 +540,9 @@ fn row_for(
         node,
         node_link,
         reply_excerpt: newest.map(|t| t.reply_excerpt.clone()).unwrap_or_default(),
+        responses,
+        outcome,
+        outcome_why,
         state,
         days_unaddressed: days,
         rank_score: days * ask_count as i64,

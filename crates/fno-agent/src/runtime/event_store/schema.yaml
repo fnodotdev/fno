@@ -3996,6 +3996,22 @@ event_types:
         reason:
           type: string
 
+  - name: burn_watch_skipped
+    description: "The burn arm would have waked a worker, but the worker is parked on a person (a question, its lead's order or a merge freeze), so no notice was sent. on names what it waits on, as the park row holds it."
+    sources: [daemon]
+    data:
+      required: [session_id, node, reason, on]
+      properties:
+        session_id:
+          type: string
+        node:
+          type: string
+        reason:
+          type: string
+          enum: [parked_on_person]
+        on:
+          type: string
+
   - name: loop_check_watch_expiry_wake
     description: "The daemon disposed of one watch: it delivered or durably queued a wake for an expired watch, or the codex waker accepted a settle inject, or the watch was dropped because its thread left the roster - after confirming the session still owns the same live node claim. It never kills the watched task; a repeat is suppressed by watch_event_id."
     sources: [daemon]

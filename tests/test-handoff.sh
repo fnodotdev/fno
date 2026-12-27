@@ -27,6 +27,8 @@
 #   $SCENARIO_DIR/fno-event-emit-rc    -> rc for fno doctor event emit
 
 set -uo pipefail
+# The test drives fno-agent itself, so it stands for the front door.
+export FNO_FRONT_DOOR=1
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SCRIPT="$REPO_ROOT/skills/target/scripts/handoff.sh"

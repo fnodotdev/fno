@@ -255,9 +255,9 @@ pub use spawn::{
 };
 use spawn::{bounded_spawn, lifecycle_child, spawn_gate_spend};
 pub(crate) use spawn::{
-    cap_liveness, claude_access, codex_hidden, codex_sockets, launch_access, opencode_pane_grant,
-    resolve_tier, session_origin, spawn_floor, spawn_gate_open_prs, spawn_gate_probe,
-    spawn_gate_queue, spawn_gate_slots,
+    cap_liveness, claude_access, codex_blocked, codex_hidden, codex_sockets, launch_access,
+    opencode_pane_grant, resolve_tier, session_origin, spawn_floor, spawn_gate_open_prs,
+    spawn_gate_probe, spawn_gate_queue, spawn_gate_slots,
 };
 
 use serde::{Deserialize, Serialize};
@@ -1452,6 +1452,8 @@ pub const KNOWN_EVENT_KINDS: &[&str] = &[
     // task through the pr-nudge store.
     "burn_watch_wake",
     "burn_watch_escalated",
+    // A wake the burn arm held because its worker is parked on a person.
+    "burn_watch_skipped",
     "loop_check_watch_expiry_wake",
     "agent_spawn_failed",
     // A codex thread was auto-resumed with no reconstructible state-root grant

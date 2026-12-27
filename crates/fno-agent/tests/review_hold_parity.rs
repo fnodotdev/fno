@@ -208,6 +208,7 @@ fn seed_hold(fx: &Fixture, ttl_ms: u64) {
         // pid classifies suspect instead of live.
         .args(["--pid", &std::process::id().to_string()])
         .current_dir(&fx.repo)
+        .env("FNO_FRONT_DOOR", "1")
         .env("HOME", &fx.home)
         .env("FNO_STATE_DIR", fx.root.join("state"))
         .env("FNO_SPACES_DIR", fx.root.join("state/spaces"))
@@ -476,6 +477,7 @@ fn pr_acquire_records_resolved_head() {
 fn door(fx: &Fixture, payload: serde_json::Value) -> serde_json::Value {
     let mut cmd = Command::new(fx.bin_path());
     cmd.args(["claim", "review-hold"]);
+    cmd.env("FNO_FRONT_DOOR", "1");
     cmd.current_dir(&fx.repo);
     cmd.env("HOME", &fx.home);
     cmd.env("FNO_STATE_DIR", fx.root.join("state"));

@@ -1,8 +1,8 @@
-//! An old command spelling: the one line it prints, and who is spared it.
+//! An old command spelling: the one line that refuses it, and who is spared.
 //!
-//! Each command has one spelling. An old one still runs, and the person or
-//! agent who typed it reads the new one on stderr. A program that started
-//! before an update cannot change what it calls, so it reads nothing.
+//! Each command has one spelling. A typed old one runs nothing and names the
+//! new one on stderr. A program that started before an update cannot change
+//! what it calls, so its call still runs and prints nothing.
 
 /// Set by the `fno` front door on its exec into `fno-agent`. An exec keeps
 /// the shell as the parent, so the parent name cannot show the hand-over.
@@ -35,18 +35,28 @@ impl Moved {
 
     pub fn line(&self) -> String {
         format!(
-            "{} is now {}; the old spelling goes after one release.",
+            "{} is now {}. Nothing ran. If a script typed this, run fno update.",
             self.old, self.new
         )
     }
 
-    /// Print the line, unless a program called.
-    pub fn tell(&self) {
+    /// Whether the caller must stop here: a typed old spelling prints the
+    /// line, and a program's call goes on.
+    #[must_use]
+    pub fn refuse(&self) -> bool {
         let hook = std::env::var_os("FNO_HOOK_CONTEXT").is_some_and(|v| !v.is_empty());
-        if !spared(hook, parent_name().as_deref()) {
+        let typed = !spared(hook, parent_name().as_deref());
+        if typed {
             eprintln!("{}", self.line());
         }
+        typed
     }
+}
+
+/// Mark a child that outlives this process. Its parent can be gone before it
+/// reads who called, and an orphan would read as typed.
+pub fn hand_over(command: &mut std::process::Command) {
+    command.env(FRONT_DOOR_ENV, "1");
 }
 
 /// True when a program called, not a person or an agent: a hook, an fno
@@ -80,7 +90,7 @@ fn process_name(pid: libc::pid_t) -> Option<String> {
 }
 
 /// The `fno-agent` words a person has an `fno` command for. The other words
-/// serve hooks, scripts and the daemon, and print nothing.
+/// serve hooks, scripts and the daemon, and never refuse here.
 pub const DIRECT: &[(&str, &str)] = &[
     ("adopt", "fno agent registry adopt"),
     ("announce", "fno mail announce"),

@@ -400,11 +400,11 @@ fn lock_restart(home: &AgentsHome) -> std::io::Result<Option<crate::chokepoint::
 
 fn write_note(home: &AgentsHome, line: &str) {
     if let Err(error) = std::fs::write(home.restart_note(), line) {
-        eprintln!("fno agent restart: cannot write its note: {error}");
+        eprintln!("fno restart: cannot write its note: {error}");
     }
 }
 
-/// What `fno agent status` and `fno doctor` print while the newest unattended
+/// What `fno agent session status` and `fno doctor` print while the newest unattended
 /// restart has not succeeded. It names no repair while a restart runs: a plain
 /// one does not wait, so the advice would start a second beside it.
 pub fn unfinished_restart(home: &AgentsHome) -> Option<String> {
@@ -416,7 +416,7 @@ pub fn unfinished_restart(home: &AgentsHome) -> Option<String> {
     if matches!(lock_restart(home), Ok(None)) {
         return Some(line.to_string());
     }
-    Some(format!("{line}; run `fno agent restart`"))
+    Some(format!("{line}; run `fno restart`"))
 }
 
 /// Every leg of one restart: the exit code, and the cause when it failed.
