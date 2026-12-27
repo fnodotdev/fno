@@ -120,24 +120,3 @@ fn bash_commits_and_pushes_resolve_to_the_dir_they_run_in() {
         assert_eq!(got, want, "{command}");
     }
 }
-
-#[test]
-fn lineage_follows_clear_and_fork_lines_through_sibling_transcripts() {
-    let dir = tempfile::tempdir().unwrap();
-    let line = |via: &str, id: &str| {
-        format!(
-            "{{\"type\":\"derived-from\",\"v\":1,\"sessions\":[{{\"type\":\"unknown\",\"id\":null,\"via\":\"launch\"}},{{\"type\":\"claude_code_session\",\"id\":\"{id}\",\"via\":\"{via}\"}}]}}\n"
-        )
-    };
-    let me = dir.path().join("c.jsonl");
-    std::fs::write(
-        &me,
-        format!("{{\"type\":\"user\"}}\n{}", line("clear", "b")),
-    )
-    .unwrap();
-    std::fs::write(dir.path().join("b.jsonl"), line("fork", OWNER)).unwrap();
-    assert_eq!(ancestors(&me), vec!["b".to_string()]);
-    assert!(descends_from(&me, OWNER));
-    assert!(!descends_from(&me, OTHER));
-    assert!(!descends_from(&dir.path().join("missing.jsonl"), OWNER));
-}

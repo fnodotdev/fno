@@ -5,16 +5,12 @@
 //! It runs on every write of every session, so it allows on any doubt. Only
 //! positive evidence that the owner runs (`predecessor::live`) refuses; a
 //! failed read, a missing manifest, or a path outside every worktree base
-//! allows. A session that `/clear` or a forked resume restarted under a new
-//! id names its old id in a `derived-from` transcript line, and a writer
-//! descended from the owner is the owner.
+//! allows. A session that `/clear` or a fork restarted under a new id is the
+//! owner when `session_lineage::derives_from` reads the owner among its
+//! ancestors.
 
 use serde::Deserialize;
-use std::io::BufRead;
 use std::path::{Path, PathBuf};
-
-/// How many `derived-from` hops the lineage read follows.
-const LINEAGE_DEPTH: usize = 8;
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
@@ -39,20 +35,6 @@ fn lenient_input<'de, D: serde::Deserializer<'de>>(d: D) -> Result<ToolInput, D:
     Ok(serde_json::from_value(v).unwrap_or_default())
 }
 
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct Derived {
-    #[serde(rename = "type")]
-    kind: String,
-    sessions: Vec<Ancestor>,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct Ancestor {
-    id: Option<String>,
-}
-
 /// The reads the verdict makes outside the payload, so tests run without a
 /// fleet: whether the writer descends from a session, and whether a session
 /// runs.
@@ -67,7 +49,7 @@ pub fn run(_args: &[String]) -> i32 {
     let cwd = PathBuf::from(&payload.cwd);
     let transcript = PathBuf::from(&payload.transcript_path);
     let probes = Probes {
-        descends_from: &|owner| descends_from(&transcript, owner),
+        descends_from: &|owner| crate::session_lineage::derives_from(&transcript, owner),
         live: &crate::gate::predecessor::live,
     };
     let bases = || super::worktree_relocation_allow::bases(&cwd);
@@ -137,51 +119,6 @@ pub(super) fn verdict(
          hands the tree to you.",
         tree.display()
     ))
-}
-
-/// True when the transcript at `transcript`, or an ancestor it names in a
-/// `derived-from` line, names `owner`. Ancestor transcripts sit beside it.
-fn descends_from(transcript: &Path, owner: &str) -> bool {
-    let dir = transcript
-        .parent()
-        .map(Path::to_path_buf)
-        .unwrap_or_default();
-    let mut frontier = vec![transcript.to_path_buf()];
-    let mut seen = std::collections::HashSet::new();
-    for _ in 0..LINEAGE_DEPTH {
-        let mut next = Vec::new();
-        for file in frontier.drain(..) {
-            for id in ancestors(&file) {
-                if id == owner {
-                    return true;
-                }
-                if seen.insert(id.clone()) {
-                    next.push(dir.join(format!("{id}.jsonl")));
-                }
-            }
-        }
-        if next.is_empty() {
-            return false;
-        }
-        frontier = next;
-    }
-    false
-}
-
-/// Every session id a transcript's `derived-from` lines name.
-pub(super) fn ancestors(transcript: &Path) -> Vec<String> {
-    let Ok(file) = std::fs::File::open(transcript) else {
-        return Vec::new();
-    };
-    std::io::BufReader::new(file)
-        .lines()
-        .map_while(Result::ok)
-        .filter(|line| line.contains("\"derived-from\""))
-        .filter_map(|line| serde_json::from_str::<Derived>(&line).ok())
-        .filter(|d| d.kind == "derived-from")
-        .flat_map(|d| d.sessions)
-        .filter_map(|a| a.id.filter(|id| !id.is_empty()))
-        .collect()
 }
 
 #[cfg(test)]
