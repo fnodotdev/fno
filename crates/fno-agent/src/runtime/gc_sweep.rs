@@ -445,6 +445,9 @@ pub struct GraphRead {
     /// recorded: the same three answers as [`GraphRead::pr_reads`].
     /// Production leaves it empty; tests stage answers here.
     pub extra_reads: HashMap<String, Option<bool>>,
+    /// Staged live rulings for the pause and park rules. Production leaves
+    /// it `None` and reads the machine's decision store once per pass.
+    pub staged_rulings: Option<Vec<Value>>,
     /// Node id -> the node's declared `plan_path`, verbatim from the graph
     /// row. The merged-lag release reads delivery through it: the last
     /// merge is one ship, the plan's promise is the whole delivery.
@@ -823,6 +826,7 @@ fn read_graph_entries_uncached(home: &AgentsHome) -> Option<GraphRead> {
         branch_prs: HashMap::new(),
         open_extras,
         extra_reads: HashMap::new(),
+        staged_rulings: None,
     })
 }
 
@@ -2467,9 +2471,12 @@ pub(crate) fn run_with_release(
     let finished_evals = crate::eval_reap::finished_eval_workers();
     // One read each per pass: the live rulings the pause rule reads, and the
     // sessions a lead stopped on purpose. An unreadable store pauses nothing.
-    let rulings = crate::decision_index::default_store_live()
-        .map(|index| index.rows)
-        .unwrap_or_default();
+    let rulings = match graph.as_ref().and_then(|g| g.staged_rulings.clone()) {
+        Some(staged) => staged,
+        None => crate::decision_index::default_store_live()
+            .map(|index| index.rows)
+            .unwrap_or_default(),
+    };
     let stopped = lead_stopped_sessions(home);
     for e in &registry.entries {
         if e.role_level.is_some() {
@@ -2665,8 +2672,22 @@ pub(crate) fn run_with_release(
                 &rulings,
             ),
             _ => None,
-        }
-        .or_else(|| {
+        };
+        // A lead's node park holds the seat for an answer: it never lifts
+        // the open-PR keep (law D1528); the nudge ladder reads the park on
+        // its own. A deferred node, a paused project and a lead stop still
+        // lift the keep.
+        let parked = match (&verdict.work, &paused) {
+            (WorkState::Open { node, status }, Some(_))
+                if !matches!(status.as_str(), "deferred" | "superseded") =>
+            {
+                crate::gc::node_park_with(node, &rulings, &|token| {
+                    crate::numbers::resolve_node(token)
+                })
+            }
+            _ => None,
+        };
+        let paused = paused.filter(|_| parked.is_none()).or_else(|| {
             stopped
                 .contains(&sid.to_ascii_lowercase())
                 .then(|| "stopped by its lead".to_string())
@@ -2749,6 +2770,12 @@ pub(crate) fn run_with_release(
             && open_pr
                 .as_ref()
                 .is_none_or(|(node, _)| work_node == Some(node.as_str()));
+        // A parked row whose PRs all settled takes the paused window.
+        let row_paused = paused.clone().or_else(|| {
+            parked
+                .clone()
+                .filter(|_| open_pr.is_none() && open_pr_unread.is_none())
+        });
         let pid_gone = e.pid.is_some_and(crate::daemon::pid_is_gone);
         // A transcript written inside the grace keeps the row whatever its
         // ends say, so only a quiet row pays the head and tail reads.
@@ -2789,7 +2816,7 @@ pub(crate) fn run_with_release(
             open_pr,
             open_pr_unread,
             peer_drives_pr: peer_releases_keep,
-            paused: paused.clone(),
+            paused: row_paused,
             eval_finished: crate::eval_reap::is_finished_eval_row(
                 &e.name,
                 Some(sid),

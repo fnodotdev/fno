@@ -462,3 +462,97 @@ fn gc_sweep_keeps_a_session_while_any_pr_on_any_executed_node_is_open() {
     }
     std::fs::remove_dir_all(home.root()).ok();
 }
+
+/// The 27 Dec 02:03Z shape: a finished worker adopted back by its lead,
+/// node in review with a null merge_status, one ended execute row, and
+/// additional_prs naming the primary again plus a docs PR in another repo.
+/// The lead parked the node to wait on the user's answer. A park never
+/// lifts the open-PR keep or the unread keep; a parked worker whose PRs
+/// all settled still leaves.
+#[test]
+fn gc_sweep_keeps_a_parked_worker_while_its_pr_reads_open_or_unread() {
+    let sandbox = tmp_home("gc-parked-open-pr");
+    let home = AgentsHome::at(sandbox.root().join("agents"));
+    home.ensure_root().unwrap();
+    let emitter = EventEmitter::new(home.events_jsonl(), "daemon");
+    let cases = [
+        ("x-ea9d", 1801, "park0001", "open-uuid", Some(true)),
+        ("x-157f", 1800, "park0002", "unread-uuid", None),
+        ("x-m3rg", 1790, "park0003", "merged-uuid", Some(false)),
+    ];
+    let docs = |pr: u64| format!("https://github.com/owner/docs/pull/{pr}");
+    let primary = |pr: u64| format!("https://github.com/owner/repo/pull/{pr}");
+    let nodes: Vec<Value> = cases
+        .iter()
+        .map(|(node, pr, _, sid, _)| {
+            json!({
+                "id": node, "status": "in_review", "pr_number": pr, "merge_status": null,
+                "additional_prs": [
+                    {"number": 508, "url": docs(*pr), "note": "docs"},
+                    {"number": pr, "url": primary(*pr)},
+                ],
+                "sessions": [{"session_id": sid, "phase": "execute", "harness": "claude",
+                    "started_at": "2026-12-25T09:06:12Z", "ended_at": "2026-12-25T12:04:06Z"}],
+            })
+        })
+        .collect();
+    stage_graph(sandbox.root(), Value::Array(nodes));
+    let mut cwds = Vec::new();
+    for (node, _, short, sid, _) in cases {
+        let repo = home.root().join(short);
+        std::fs::create_dir_all(repo.join(".fno")).unwrap();
+        assert!(crate::git_test_helpers::git_init(&repo));
+        let mut row = bg_claude_row(&format!("app-{node}"), short);
+        row.created_at = "2026-12-27T01:53:30Z".into();
+        row.cwd = repo.to_string_lossy().into_owned();
+        row.log_path = Some(stale_log(&repo));
+        row.harness_session_id = Some(sid.into());
+        cwds.push(row.cwd.clone());
+        state::update_registry(&home.registry_json(), |r| r.entries.push(row)).unwrap();
+    }
+
+    let mut graph = gc_sweep::read_graph_entries(&home).expect("staged graph reads");
+    let mut rulings = Vec::new();
+    for ((node, pr, _, _, read), cwd) in cases.iter().zip(cwds) {
+        graph.pr_reads.insert((cwd, *pr), *read);
+        graph.extra_reads.insert(docs(*pr), Some(false));
+        graph.extra_reads.insert(primary(*pr), *read);
+        rulings.push(json!({
+            "subject": node, "ts": "2026-12-25T17:33:58Z", "decision_id": format!("D-{node}"),
+            "decision": "Park: the work is finished and the worker waits for the user's answer",
+        }));
+    }
+    graph.staged_rulings = Some(rulings);
+    let summary = staged_sweep(
+        &home,
+        &emitter,
+        0,
+        Some(graph),
+        &|e| {
+            e.log_path
+                .as_deref()
+                .map(|p| vec![std::path::PathBuf::from(p)])
+        },
+        &|_| (None, None),
+    );
+
+    let kept = |id: &str, node: &str| {
+        summary
+            .kept_open_pr
+            .iter()
+            .any(|(kid, knode)| kid == id && knode == node)
+    };
+    assert!(
+        kept("park0001", "x-ea9d"),
+        "a park keeps an open PR's worker: {summary:#?}"
+    );
+    assert!(
+        kept("park0002", "x-157f"),
+        "a park keeps an unread PR's worker: {summary:#?}"
+    );
+    assert!(
+        summary.retired.iter().any(|(id, _)| id == "park0003"),
+        "a parked worker whose PRs all settled still leaves: {summary:#?}"
+    );
+    std::fs::remove_dir_all(home.root()).ok();
+}

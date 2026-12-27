@@ -155,13 +155,23 @@ pub(crate) fn paused_reason_with(
     if matches!(status, "deferred" | "superseded") {
         return Some(format!("node {node} {status}"));
     }
-    if let Some((id, _)) =
-        crate::codex_watch::quiet::parked_by_newest_ruling_text_with(rulings, node, resolve)
-    {
-        return Some(format!("node {node} parked by {id}"));
+    if let Some(park) = node_park_with(node, rulings, resolve) {
+        return Some(park);
     }
     let project = project.filter(|p| !p.is_empty())?;
     project_pause_ruling(rulings, project).map(|id| format!("project {project} paused by {id}"))
+}
+
+/// The lead's park on `node` alone, the one pause shape that holds a seat
+/// rather than freeing it: the reap sweep keeps a parked worker's open-PR
+/// keep, where a deferred node or a paused project lifts it.
+pub(crate) fn node_park_with(
+    node: &str,
+    rulings: &[serde_json::Value],
+    resolve: &dyn Fn(&str) -> Option<String>,
+) -> Option<String> {
+    crate::codex_watch::quiet::parked_by_newest_ruling_text_with(rulings, node, resolve)
+        .map(|(id, _)| format!("node {node} parked by {id}"))
 }
 
 /// The newest live ruling whose subject is `project`, taken when it pauses:
