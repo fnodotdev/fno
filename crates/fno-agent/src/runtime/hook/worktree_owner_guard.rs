@@ -122,7 +122,7 @@ pub(super) fn verdict(
     me: &str,
     probes: &Probes,
 ) -> Option<String> {
-    let real = existing_real(target)?;
+    let real = crate::paths::resolve_loose(target);
     let (tree, node) = super::worktree_relocation_allow::candidate_under(bases, &real)?;
     let manifest = crate::gate::target_start::worktree_manifest(&tree)?;
     let (owner, record) = crate::gate::predecessor::manifest_owner(&manifest, &node)?;
@@ -137,22 +137,6 @@ pub(super) fn verdict(
          hands the tree to you.",
         tree.display()
     ))
-}
-
-/// The canonical form of `path`'s nearest existing ancestor with the rest
-/// appended, so a new file resolves to the tree it lands in.
-fn existing_real(path: &Path) -> Option<PathBuf> {
-    let mut probe = path.to_path_buf();
-    let mut tail = Vec::new();
-    loop {
-        if let Ok(real) = probe.canonicalize() {
-            return Some(tail.iter().rev().fold(real, |acc, part| acc.join(part)));
-        }
-        tail.push(probe.file_name()?.to_os_string());
-        if !probe.pop() {
-            return None;
-        }
-    }
 }
 
 /// True when the transcript at `transcript`, or an ancestor it names in a
