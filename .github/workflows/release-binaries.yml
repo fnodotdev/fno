@@ -130,8 +130,8 @@ jobs:
 
       - name: Add swap (linux)
         if: startsWith(matrix.target.name, 'linux')
-        # A fat_lto build of fno needs more than the 16 GB of the runner, and a
-        # runner without memory shuts down with no message.
+        # A fat_lto build of fno took 26 GB on arm64 and 14 GB on x64, and the
+        # runner has 16. Without memory it shuts down with no message.
         run: |
           df -h /
           sudo fallocate -l 16G /fno-build.swap
