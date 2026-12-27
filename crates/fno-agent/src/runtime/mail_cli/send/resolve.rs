@@ -165,22 +165,6 @@ pub(super) fn reachable_from_registry(token: &str) -> (Vec<ReachableSession>, bo
     (hits, true)
 }
 
-/// A registry row's own `name` field, not a session id -- `token_matches`
-/// above and every `reachable_from_*` source match the latter only, so a
-/// registered display name with no live session anywhere still reads as no
-/// hit. The reply leaf's bare-handle refusal needs this name-shaped match
-/// too: a name this machine's registry still carries is not a dead end the
-/// way an unknown one is, even long offline.
-/// `pub(crate)`: the reply leaf's refusal gate reads it.
-pub(crate) fn registry_has_name(target: &str) -> bool {
-    let registry = AgentsHome::shared_registry_json();
-    let Ok(rows) = crate::client_commands::load_registry_entries(&registry) else {
-        return false;
-    };
-    rows.iter()
-        .any(|row| opt_str_field(row, "name").as_deref() == Some(target))
-}
-
 /// Python `_reachable_from_transcripts`: `<uuid>.jsonl` files inside the
 /// claude projects subdirs. An absent root is a definitive empty; an
 /// unreadable root is a failure.

@@ -24,9 +24,7 @@ use std::path::PathBuf;
 use crate::mail_cli::ack::load_messages;
 use crate::mail_cli::send;
 use crate::mail_cli::send::lanes::{name_lane_send, NameLane, NameLaneArgs};
-use crate::mail_cli::send::resolve::{
-    is_full_session_id, registry_has_name, resolve_reachable, ReachResult,
-};
+use crate::mail_cli::send::resolve::{is_full_session_id, resolve_reachable, ReachResult};
 
 /// Valid `--kind` values.
 const VALID_KINDS: [&str; 4] = ["fyi", "heads-up", "question", "send"];
@@ -543,12 +541,6 @@ fn directed_lane_reply(
         if let Some(asker) = asker {
             target = asker;
         } else {
-            // `is_system_sender`'s shape test cannot tell a scheduler arm
-            // (no session behind it; the floor IS the mailbox something
-            // else polls) from a live session's own bare --from-self name
-            // whose registry lookup never stamped `from_session`: refusing
-            // here on the shape alone risks breaking the arm's intentional
-            // floor. Left as a known gap, tracked on the backlog.
             return floor_to(
                 &target,
                 body_text,
@@ -707,49 +699,9 @@ fn route_ladder(
             "Invalid value: retired sender handle '{target}' cannot be resolved uniquely"
         ));
     }
-    // Every arm above already ruled target out as locally resolvable:
-    // refuse rather than floor it to an address no later drain can ever
-    // match.
-    if let Some(code) = refuse_unresolvable_bare_handle(target, to_msg) {
-        return code;
-    }
     // AC1-FR: the original sender is no longer live -> durable floor
     // addressed to their canonical handle, still drainable.
     floor_to(target, body_text, from_project, to_msg, origin)
-}
-
-/// `target` carries no host (no '@', no ':') and the caller has already
-/// confirmed -- not merely failed to check -- that nothing on this machine
-/// resolves it: refuse, naming the fuller address when the answered
-/// message's store row still carries the sender's real session. `None`
-/// when `target` is host-qualified and the caller's own floor should run.
-fn refuse_unresolvable_bare_handle(target: &str, to_msg: &str) -> Option<i32> {
-    // A full session id, or a short session-head prefix, carries no '@' and
-    // no ':' either, but it is not a dead end the way an unknown display
-    // name is: a closed session can come back and read its own durable
-    // floor by that same id or prefix. Same floor for a name this machine's
-    // registry still carries, however long offline: that name's mailbox is
-    // still a drain any later reader can find, unlike a name nothing here
-    // ever knew.
-    if target.contains('@')
-        || target.contains(':')
-        || crate::session_truth::is_session_id_prefix(target)
-        || registry_has_name(target)
-    {
-        return None;
-    }
-    let hint = crate::chats::message_from_session(to_msg)
-        .filter(|s| s != target)
-        .map(|session| {
-            format!(
-                " The answered message's sender session was '{session}'; reply with its full session@host address."
-            )
-        })
-        .unwrap_or_default();
-    Some(usage_error(&format!(
-        "Invalid value: sender handle '{target}' carries no host and is not known on this \
-         machine, so the reply cannot land. Nothing was sent.{hint}"
-    )))
 }
 
 /// The durable-floor rung: `_name_lane_send(recipient=target)`.
