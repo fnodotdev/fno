@@ -19,8 +19,8 @@
 //! * `2` a run in flight on a not-yet-red head (nothing pushed)
 //! * `3` a refusal the caller must fix (protected, dirty, conflict,
 //!   remote-only commits)
-//! * `4` a read error (fetch failed, status read failed, check read
-//!   failed, compare failed, push failed)
+//! * `4` a read error (fetch failed, branch read failed, status read
+//!   failed, check read failed, compare failed, push failed)
 //!
 //! When the remote head's latest rows already carry a failure, a run still
 //! testing it holds a CI slot the fix waits behind. User law 2026-10-09:
@@ -607,6 +607,19 @@ fn status_fail(err: &str) -> i32 {
         err.trim().to_string()
     };
     eprintln!("pr-push: git status failed ({err}); nothing pushed");
+    4
+}
+
+/// The exit-4 refusal for a branch read that failed; nothing pushed. The
+/// protected-branch check needs the branch name, so an unread name never
+/// reads as a pushable one.
+fn branch_fail(err: &str) -> i32 {
+    let err = if err.trim().is_empty() {
+        "git rev-parse exited nonzero".to_string()
+    } else {
+        err.trim().to_string()
+    };
+    eprintln!("pr-push: git branch read failed ({err}); nothing pushed");
     4
 }
 
@@ -1995,15 +2008,17 @@ pub fn run_push(argv: &[String]) -> i32 {
     }
 
     // (1) Protected-branch and dirty-tree refusals, exit 3.
-    let branch = run_labeled(
+    let branch = match run_labeled(
         "pr-push",
         &git,
         &["rev-parse", "--abbrev-ref", "HEAD"],
         &cwd,
         READ_TIMEOUT,
-    )
-    .map(|(_, out, _)| out.trim().to_string())
-    .unwrap_or_default();
+    ) {
+        Ok((true, out, _)) => out.trim().to_string(),
+        Ok((false, _, stderr)) => return branch_fail(&stderr),
+        Err(diagnostic) => return branch_fail(&diagnostic),
+    };
     if PROTECTED.contains(&branch.as_str()) {
         eprintln!("pr-push: refusing to push the protected branch '{branch}'");
         return 3;

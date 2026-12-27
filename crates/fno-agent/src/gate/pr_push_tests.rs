@@ -83,6 +83,41 @@ fn run_push_stops_as_a_read_error_when_git_status_fails() {
     assert!(!log.contains(" push"), "nothing pushed: {log}");
 }
 
+#[test]
+fn run_push_stops_as_a_read_error_when_branch_read_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    // The branch read itself fails, so the protected-branch check has no
+    // name to check. The push stops as a read error; an unknown name is
+    // never read as a pushable one.
+    let body = "#!/bin/sh\nD=\"$(dirname \"$0\")\"\necho \"git $*\" >> \"$D/git.log\"\ncase \"$1 $2\" in\n  \"rev-parse --abbrev-ref\") echo 'fatal: bad object HEAD' >&2; exit 128 ;;\nesac\nexit 0\n";
+    let git = write_exec(dir.path(), "git", body);
+    let argv = [
+        "--cwd",
+        dir.path().to_str().unwrap(),
+        "--git-bin",
+        git.to_str().unwrap(),
+        "--no-preflight",
+        "--stamps-dir",
+        dir.path().join("stamps").to_str().unwrap(),
+    ]
+    .map(str::to_string);
+    assert_eq!(run_push(&argv), 4);
+    let log = std::fs::read_to_string(dir.path().join("git.log")).unwrap();
+    assert!(
+        log.contains("rev-parse --abbrev-ref"),
+        "the guard read the branch: {log}"
+    );
+    assert!(
+        !log.contains("status --porcelain"),
+        "stopped before the status read: {log}"
+    );
+    assert!(
+        !log.contains(" fetch"),
+        "stopped before the fetch leg: {log}"
+    );
+    assert!(!log.contains(" push"), "nothing pushed: {log}");
+}
+
 /// A fake gh: green rust-ci check runs, an empty status read, a failed
 /// cli-ci run with no check-run link, and a jobs read answering zero.
 /// A `fail-runs` flag file makes the runs listing exit non-zero.
