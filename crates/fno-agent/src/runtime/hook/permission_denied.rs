@@ -7,6 +7,7 @@
 
 use super::bg_process_guard::{shlex_tokens, strip_heredocs};
 use super::test_run_guard::{basename, segments};
+use crate::gate::merge_command::{is_pr_number, qualified_operand};
 use crate::review_refusal::{pr_branch, standing, Refusal, Refused};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -50,17 +51,17 @@ pub fn run(_args: &[String]) -> i32 {
         let input = &payload.tool_input;
         let call = match payload.tool_name.as_str() {
             _ if !is_refusal(&payload.reason) => None,
-            "Bash" => merge_call(&input.command)
-                .map(|target| (Refused::Merge, payload.cwd.clone(), target))
+            "Bash" => merge_call(&input.command, &payload.cwd)
+                .map(|(dir, target)| (Refused::Merge, dir, Some(target)))
                 .or_else(|| {
                     refused_step(&input.command, &payload.cwd).map(|(what, dir)| (what, dir, None))
                 }),
             "Skill" => reviewed_pr(&input.skill, &input.args)
-                .map(|pr| (Refused::Review, payload.cwd.clone(), pr)),
+                .map(|named| (Refused::Review, payload.cwd.clone(), named.map(Target::Pr))),
             _ => None,
         };
-        if let Some((refused, dir, pr)) = call {
-            record(refused, &dir, pr.as_deref(), &payload.session_id);
+        if let Some((refused, dir, target)) = call {
+            record(refused, &dir, target.as_ref(), &payload.session_id);
         }
     }
     0
@@ -145,13 +146,27 @@ pub(crate) fn refused_step(command: &str, cwd: &Path) -> Option<(Refused, PathBu
     Some((Refused::Review, read?))
 }
 
-/// The PR a refused Bash command would merge, when the command is a merge
-/// call. `Some(None)` is a bare `gh pr merge` or `fno do pr merge`, which
-/// merges the checkout's own PR. `Some(Some(target))` names the PR: a
-/// number, a URL, or a synthesized URL for a `gh api` merge call whose path
-/// names a repository. `None` is no merge call.
-pub(crate) fn merge_call(command: &str) -> Option<Option<String>> {
+/// What a refused merge call names: a PR by number or URL, a branch, or the
+/// checkout's own PR.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Target {
+    Pr(String),
+    Branch(String),
+    Checkout,
+}
+
+/// The PR (or branch) a refused Bash command would merge, and the checkout
+/// whose repo reads it: `merge_call` follows `cd`, as `refused_step` does.
+/// `None` is no merge call.
+pub(crate) fn merge_call(command: &str, cwd: &Path) -> Option<(PathBuf, Target)> {
+    let mut dir = cwd.to_path_buf();
     for segment in segments(&shlex_tokens(&strip_heredocs(command))?) {
+        if let [cd, to, ..] = segment.as_slice() {
+            if cd == "cd" {
+                dir = at(&dir, to);
+                continue;
+            }
+        }
         let Some((head, rest)) = lead_split(segment) else {
             continue;
         };
@@ -161,7 +176,7 @@ pub(crate) fn merge_call(command: &str) -> Option<Option<String>> {
             _ => None,
         };
         if let Some(target) = target {
-            return Some(target);
+            return Some((dir, target));
         }
     }
     None
@@ -169,26 +184,35 @@ pub(crate) fn merge_call(command: &str) -> Option<Option<String>> {
 
 /// The PR the words after `gh` name for a merge, or `None` when `gh` starts
 /// something else.
-fn gh_merge_target(rest: &[String]) -> Option<Option<String>> {
+fn gh_merge_target(rest: &[String]) -> Option<Target> {
     match rest.first()?.as_str() {
         "pr" => {
             if rest.get(1).map(String::as_str) != Some("merge") {
                 return None;
             }
             let tail = &rest[2..];
-            (!tail.iter().any(|w| is_help(w))).then(|| positional_target(tail))
+            if tail.iter().any(|w| is_help(w)) {
+                return None;
+            }
+            // A bare --disable-auto only turns auto-merge off; it merges
+            // nothing.
+            if tail.iter().any(|w| w == "--disable-auto")
+                && !tail
+                    .iter()
+                    .any(|w| matches!(w.as_str(), "--merge" | "--rebase" | "--squash"))
+            {
+                return None;
+            }
+            gh_pr_target(tail)
         }
-        "api" => rest[1..]
-            .iter()
-            .find(|w| !w.starts_with('-') && w.contains('/'))
-            .and_then(|path| api_merge_target(path)),
+        "api" => gh_api_merge_target(rest),
         _ => None,
     }
 }
 
 /// The PR the words after `fno` name for a merge, or `None` when `fno`
 /// starts something else.
-fn fno_merge_target(rest: &[String]) -> Option<Option<String>> {
+fn fno_merge_target(rest: &[String]) -> Option<Target> {
     if rest.first().map(String::as_str) != Some("do")
         || rest.get(1).map(String::as_str) != Some("pr")
         || rest.get(2).map(String::as_str) != Some("merge")
@@ -196,7 +220,98 @@ fn fno_merge_target(rest: &[String]) -> Option<Option<String>> {
         return None;
     }
     let tail = rest.get(3..)?;
-    (!tail.iter().any(|w| is_help(w))).then(|| positional_target(tail))
+    if tail.iter().any(|w| is_help(w)) {
+        return None;
+    }
+    let (repo, target) = named_target(tail, &FNO_MERGE_VALUE_FLAGS);
+    let Some(target) = target else {
+        return Some(Target::Checkout); // bare: the checkout's own PR
+    };
+    if let Some((slug, number)) = qualified_operand(&target) {
+        return Some(Target::Pr(pr_url(&slug, &number))); // a URL or `owner/repo#N`
+    }
+    if let (Some(slug), number) = (repo.as_deref(), plain_number(&target)) {
+        return Some(Target::Pr(pr_url(slug, number)));
+    }
+    if is_pr_number(&target) {
+        return Some(Target::Pr(target)); // a number read in the checkout's repo
+    }
+    None // fno reads no branch: a non-PR operand cannot merge
+}
+
+/// `gh pr merge` flags whose next word is a value, never the PR or the repo.
+const GH_MERGE_VALUE_FLAGS: [&str; 9] = [
+    "-b",
+    "--body",
+    "-t",
+    "--subject",
+    "-F",
+    "--body-file",
+    "-A",
+    "--author-email",
+    "--match-head-commit",
+];
+
+/// The value flags of `fno do pr merge`, from its own parser
+/// (`merge_command::run_flow`): each takes the next word unless spelled
+/// `--flag=value`.
+const FNO_MERGE_VALUE_FLAGS: [&str; 2] = ["--gh-read-secs", "--flow-ceiling-secs"];
+
+/// The PR the tail of `gh pr merge` names. The first positional is the PR, a
+/// number or a URL, or the branch to merge. `-R`/`--repo` names the repo in
+/// all four spellings and turns a bare number into the PR's URL. A value
+/// flag's word never reads as the PR.
+fn gh_pr_target(tail: &[String]) -> Option<Target> {
+    let (repo, target) = named_target(tail, &GH_MERGE_VALUE_FLAGS);
+    let Some(target) = target else {
+        return Some(Target::Checkout); // bare: the checkout's own PR
+    };
+    if target.contains("://") {
+        return Some(Target::Pr(target)); // a URL names its own repo
+    }
+    if let (Some(slug), number) = (repo.as_deref(), plain_number(&target)) {
+        return Some(Target::Pr(pr_url(slug, number)));
+    }
+    if is_pr_number(&target) {
+        return Some(Target::Pr(target)); // a number read in the checkout's repo
+    }
+    Some(Target::Branch(target)) // `gh pr merge <branch>`
+}
+
+/// The repo flag value and the first positional of a merge tail: `-R o/r`,
+/// `--repo o/r`, `--repo=o/r` and `-R=o/r` all name the repo, and a value
+/// flag's word is neither.
+fn named_target(tail: &[String], value_flags: &[&str]) -> (Option<String>, Option<String>) {
+    let (mut repo, mut target) = (None, None);
+    let mut pending_repo = false;
+    let mut skip = false;
+    for word in tail {
+        if pending_repo {
+            pending_repo = false;
+            repo.get_or_insert(word.clone());
+            continue;
+        }
+        if skip {
+            skip = false;
+            continue;
+        }
+        match word
+            .strip_prefix("--repo=")
+            .or_else(|| word.strip_prefix("-R="))
+        {
+            Some(slug) => {
+                repo.get_or_insert(slug.to_string());
+            }
+            None => match word.as_str() {
+                "-R" | "--repo" => pending_repo = true,
+                w if value_flags.contains(&w) => skip = true,
+                w if w.starts_with('-') => {}
+                _ if target.is_none() => target = Some(word.clone()),
+                _ => {}
+            },
+        }
+    }
+    (repo, target)
 }
 
 /// Whether a word asks for help instead of running the step.
@@ -204,28 +319,37 @@ fn is_help(word: &str) -> bool {
     word == "--help" || word == "-h"
 }
 
-/// The first word of the merge call that names the PR: not a flag and not
-/// the value of the `-R`/`--repo` flag.
-fn positional_target(rest: &[String]) -> Option<String> {
-    let mut skip = false;
-    for word in rest {
-        if skip {
-            skip = false;
-            continue;
-        }
-        match word.as_str() {
-            "-R" | "--repo" => skip = true,
-            w if w.starts_with('-') => {}
-            _ => return Some(word.clone()),
-        }
-    }
-    None
+fn plain_number(t: &str) -> Option<&str> {
+    is_pr_number(t).then_some(t)
 }
 
-/// The PR a `gh api` merge call would merge: `repos/<owner>/<repo>/pulls/<n>/merge`,
+/// The PR URL for a repo slug and a number, the shape `named_pr` reads.
+fn pr_url(slug: &str, number: &str) -> String {
+    format!("https://github.com/{slug}/pull/{number}")
+}
+
+/// A `gh api` merge call merges only with an explicit PUT: the same path
+/// with no method is a GET that asks whether the PR is already merged.
+fn gh_api_merge_target(rest: &[String]) -> Option<Target> {
+    if !is_put(rest) {
+        return None;
+    }
+    rest.iter().find_map(|w| api_path_target(w))
+}
+
+fn is_put(rest: &[String]) -> bool {
+    rest.windows(2)
+        .any(|w| (w[0] == "-X" || w[0] == "--method") && w[1].eq_ignore_ascii_case("PUT"))
+        || rest
+            .iter()
+            .any(|w| w.eq_ignore_ascii_case("-XPUT") || w.eq_ignore_ascii_case("--method=PUT"))
+}
+
+/// The PR a `gh api` word would merge: `repos/<owner>/<repo>/pulls/<n>/merge`,
 /// before or after a URL host, with `{owner}/{repo}` literals naming the
-/// checkout's repo.
-fn api_merge_target(path: &str) -> Option<Option<String>> {
+/// checkout's repo. A word that parses as no merge path is `None`, so the
+/// first merge path wins and a `-H` header never does.
+fn api_path_target(path: &str) -> Option<Target> {
     let path = path.strip_prefix("repos/").unwrap_or(path);
     let path = path
         .split_once("/repos/")
@@ -238,11 +362,9 @@ fn api_merge_target(path: &str) -> Option<Option<String>> {
     let number = parts[3].parse::<u64>().ok()?;
     let (owner, repo) = (parts[0], parts[1]);
     if owner.starts_with('{') || repo.starts_with('{') {
-        return Some(Some(number.to_string()));
+        return Some(Target::Pr(number.to_string()));
     }
-    Some(Some(format!(
-        "https://github.com/{owner}/{repo}/pull/{number}"
-    )))
+    Some(Target::Pr(pr_url(owner, &number.to_string())))
 }
 
 fn at(dir: &Path, path: &str) -> PathBuf {
@@ -272,27 +394,45 @@ fn named_pr(dir: &Path, target: &str) -> Option<(String, Pr)> {
     (pr.state == "open").then_some((repo, pr))
 }
 
-fn record(refused: Refused, dir: &Path, target: Option<&str>, session: &str) {
-    let git = |args: &[&str]| output(dir, &[&["git"][..], args].concat(), 5);
-    let (repo, branch, head, mut pr) = if let Some(target) = target {
-        // A wrong branch would hold somebody else's merge, so no guess here.
-        let Some((repo, pr)) = named_pr(dir, target) else {
-            eprintln!("permission-denied: no open PR {target} could be read, so its refused review is not recorded");
-            return;
-        };
-        (repo, pr.head.r#ref.clone(), pr.head.sha.clone(), Some(pr))
-    } else {
-        let base = || {
-            let head = git(&["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]);
-            Ok::<_, std::convert::Infallible>(head.unwrap_or_else(|| "origin/main".into()))
-        };
-        let branch = pr_branch(git, base).ok().flatten();
-        let repo = crate::finalize::repo_identity_from_git_remote(dir);
-        let (Some(branch), Some(repo)) = (branch, repo) else {
-            return;
-        };
-        let head = git(&["rev-parse", "HEAD"]).unwrap_or_default();
-        (repo, branch, head, None)
+fn record(refused: Refused, dir: &Path, target: Option<&Target>, session: &str) {
+    let what = refused.name();
+    let (repo, branch, head, mut pr) = match target {
+        Some(Target::Pr(t)) => {
+            if let Some((repo, pr)) = named_pr(dir, t) {
+                (repo, pr.head.r#ref.clone(), pr.head.sha.clone(), Some(pr))
+            } else if is_pr_number(t) {
+                // GitHub did not name it. The checkout's own open PR is that
+                // PR only when its number matches; anything else holds
+                // nobody, so no guess here.
+                let Some((repo, branch, head)) = checkout_identity(dir) else {
+                    refused_unread(what, t);
+                    return;
+                };
+                let Some(pr) =
+                    branch_open_pr(dir, &repo, &branch).filter(|pr| pr.number.to_string() == t)
+                else {
+                    refused_unread(what, t);
+                    return;
+                };
+                (repo, pr.head.r#ref.clone(), pr.head.sha.clone(), Some(pr))
+            } else {
+                refused_unread(what, t);
+                return;
+            }
+        }
+        Some(Target::Branch(b)) => {
+            let Some(repo) = crate::finalize::repo_identity_from_git_remote(dir) else {
+                return;
+            };
+            let head = output(dir, &["git", "rev-parse", "HEAD"], 5).unwrap_or_default();
+            (repo, b.clone(), head, None)
+        }
+        _ => {
+            let Some((repo, branch, head)) = checkout_identity(dir) else {
+                return;
+            };
+            (repo, branch, head, None)
+        }
     };
     let journal = crate::loopcheck::default_global_events_path();
     let told = standing(&journal, dir, &repo, &branch, None)
@@ -339,14 +479,40 @@ fn record(refused: Refused, dir: &Path, target: Option<&str>, session: &str) {
         return;
     };
     if pr.is_none() {
-        let open = format!("repos/{slug}/pulls?state=open&head={owner}:{branch}");
-        pr = output(dir, &["gh", "api", &open], 15)
-            .and_then(|text| serde_json::from_str::<Vec<Pr>>(&text).ok())
-            .and_then(|prs| prs.into_iter().next());
+        pr = branch_open_pr(dir, &repo, &branch);
     }
     if let Some(pr) = pr {
         let path = format!("repos/{slug}/issues/{}/comments", pr.number);
         let body = format!("body={}", refusal.pr_line(&repo, &branch));
         output(dir, &["gh", "api", &path, "-X", "POST", "-f", &body], 15);
     }
+}
+/// The message for a PR GitHub will not name: the hold depends on reading it.
+fn refused_unread(what: &str, target: &str) {
+    eprintln!(
+        "permission-denied: no open PR {target} could be read, so its refused {what} is not recorded"
+    );
+}
+
+/// The checkout's branch, repo identity and HEAD: what a bare merge call binds to.
+fn checkout_identity(dir: &Path) -> Option<(String, String, String)> {
+    let git = |args: &[&str]| output(dir, &[&["git"][..], args].concat(), 5);
+    let head = git(&["rev-parse", "HEAD"]).unwrap_or_default();
+    let base = || {
+        let head = git(&["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]);
+        Ok::<_, std::convert::Infallible>(head.unwrap_or_else(|| "origin/main".into()))
+    };
+    let branch = pr_branch(git, base).ok().flatten()?;
+    let repo = crate::finalize::repo_identity_from_git_remote(dir)?;
+    Some((repo, branch, head))
+}
+
+/// The checkout branch's open PR, by the head-branch lookup.
+fn branch_open_pr(dir: &Path, repo: &str, branch: &str) -> Option<Pr> {
+    let (_, slug) = repo.split_once('/')?;
+    let owner = slug.split_once('/')?.0;
+    let open = format!("repos/{slug}/pulls?state=open&head={owner}:{branch}");
+    output(dir, &["gh", "api", &open], 15)
+        .and_then(|text| serde_json::from_str::<Vec<Pr>>(&text).ok())
+        .and_then(|prs| prs.into_iter().next())
 }

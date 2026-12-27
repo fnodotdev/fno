@@ -1,5 +1,5 @@
 use super::*;
-use crate::hook::permission_denied::{is_refusal, merge_call, refused_step, reviewed_pr};
+use crate::hook::permission_denied::{is_refusal, merge_call, refused_step, reviewed_pr, Target};
 use serde_json::json;
 
 const REPO: &str = "github.com/o/r";
@@ -242,36 +242,116 @@ fn a_line_on_the_pr_holds_the_merge_when_this_log_has_no_such_refusal() {
 /// it, only the user's word lifts it, and the detector names the merge forms.
 #[test]
 fn a_refused_merge_holds_until_the_user_answers_it() {
-    // The detector sees the fno door, gh pr merge named by number or URL,
-    // the gh api merge path, and the bare form for the checkout's own PR.
-    // --help asks for help, and a mention inside a quoted word is no call.
-    let call = merge_call;
-    assert_eq!(call("fno do pr merge 1911"), Some(Some("1911".into())));
-    assert_eq!(call("gh pr merge 1911"), Some(Some("1911".into())));
+    // The detector sees the fno door, gh pr merge named by number, URL or
+    // branch, and the gh api merge path with an explicit method. Value
+    // flags, -R in four spellings, cd and the headers are part of the
+    // reading. --help asks for help, --disable-auto merges nothing, and a
+    // mention inside a quoted word is no call.
+    let w = std::path::Path::new("/w");
+    let call = |command: &str| merge_call(command, w).map(|(_, target)| target);
+    let dir_of = |out: Option<(std::path::PathBuf, Target)>| out.map(|(dir, _)| dir);
+    assert_eq!(
+        call("fno do pr merge 1911"),
+        Some(Target::Pr("1911".into()))
+    );
+    assert_eq!(call("gh pr merge 1911"), Some(Target::Pr("1911".into())));
     assert_eq!(
         call("gh pr merge https://github.com/o/r/pull/1911"),
-        Some(Some("https://github.com/o/r/pull/1911".into()))
+        Some(Target::Pr("https://github.com/o/r/pull/1911".into()))
     );
     assert_eq!(
-        call("gh api repos/o/r/pulls/1911/merge"),
-        Some(Some("https://github.com/o/r/pull/1911".into()))
+        call("gh pr merge 1911 -R o/r"),
+        Some(Target::Pr("https://github.com/o/r/pull/1911".into()))
+    );
+    assert_eq!(
+        call("gh pr merge 1911 --repo o/r"),
+        Some(Target::Pr("https://github.com/o/r/pull/1911".into()))
+    );
+    assert_eq!(
+        call("gh pr merge --repo=o/r 1911"),
+        Some(Target::Pr("https://github.com/o/r/pull/1911".into()))
+    );
+    assert_eq!(
+        call("gh pr merge -R=o/r 1911"),
+        Some(Target::Pr("https://github.com/o/r/pull/1911".into()))
+    );
+    assert_eq!(call("gh pr merge"), Some(Target::Checkout));
+    assert_eq!(call("gh pr merge -R o/r"), Some(Target::Checkout));
+    assert_eq!(
+        call("gh pr merge --squash --delete-branch"),
+        Some(Target::Checkout)
+    );
+    assert_eq!(
+        call("gh pr merge --match-head-commit abc 1911"),
+        Some(Target::Pr("1911".into()))
+    );
+    assert_eq!(
+        call("gh pr merge -b hi 1911"),
+        Some(Target::Pr("1911".into()))
+    );
+    assert_eq!(
+        call("gh pr merge feature/x"),
+        Some(Target::Branch("feature/x".into()))
+    );
+    // A GET asks whether the PR is already merged; only an explicit PUT
+    // merges.
+    assert_eq!(call("gh api repos/o/r/pulls/1911/merge"), None);
+    assert_eq!(
+        call("gh api -X PUT repos/o/r/pulls/1911/merge"),
+        Some(Target::Pr("https://github.com/o/r/pull/1911".into()))
+    );
+    assert_eq!(
+        call("gh api -XPUT repos/o/r/pulls/1911/merge"),
+        Some(Target::Pr("https://github.com/o/r/pull/1911".into()))
+    );
+    assert_eq!(
+        call("gh api --method PUT repos/o/r/pulls/1911/merge"),
+        Some(Target::Pr("https://github.com/o/r/pull/1911".into()))
+    );
+    assert_eq!(
+        call("gh api --method=PUT repos/o/r/pulls/1911/merge"),
+        Some(Target::Pr("https://github.com/o/r/pull/1911".into()))
+    );
+    // A -H header carries slashes; the first word that parses is the path.
+    assert_eq!(
+        call("gh api -H \"Accept: application/vnd.github+json\" -X PUT repos/o/r/pulls/1911/merge"),
+        Some(Target::Pr("https://github.com/o/r/pull/1911".into()))
     );
     assert_eq!(
         call("gh api -X PUT https://api.github.com/repos/o/r/pulls/1911/merge"),
-        Some(Some("https://github.com/o/r/pull/1911".into()))
+        Some(Target::Pr("https://github.com/o/r/pull/1911".into()))
     );
     assert_eq!(
-        call("gh api repos/{owner}/{repo}/pulls/1911/merge"),
-        Some(Some("1911".into()))
+        call("gh api -X PUT repos/{owner}/{repo}/pulls/1911/merge"),
+        Some(Target::Pr("1911".into()))
     );
-    assert_eq!(call("gh pr merge"), Some(None));
-    assert_eq!(call("gh pr merge --squash --delete-branch"), Some(None));
-    assert_eq!(call("gh pr merge 1911 -R o/r"), Some(Some("1911".into())));
-    assert_eq!(call("gh pr merge -R o/r"), Some(None));
+    assert_eq!(
+        call("fno do pr merge o/r#1911"),
+        Some(Target::Pr("https://github.com/o/r/pull/1911".into()))
+    );
+    assert_eq!(
+        call("fno do pr merge --gh-read-secs 5 1911"),
+        Some(Target::Pr("1911".into()))
+    );
+    assert_eq!(
+        call("fno do pr merge --flow-ceiling-secs=9 --repo o/r 1911"),
+        Some(Target::Pr("https://github.com/o/r/pull/1911".into()))
+    );
+    assert_eq!(
+        call("fno do pr merge --repo=o/r 1911"),
+        Some(Target::Pr("https://github.com/o/r/pull/1911".into()))
+    );
+    // cd names the checkout whose repo reads the PR.
+    assert_eq!(
+        dir_of(merge_call("cd /tmp/o && gh pr merge 1911", w)),
+        Some(std::path::PathBuf::from("/w/tmp/o"))
+    );
     for no_call in [
         "gh pr merge --help",
         "fno do pr merge 1911 --help",
         "gh api --help",
+        "gh api -X PUT repos/o/r/pulls/1911",
+        "gh pr merge --disable-auto",
         "gh pr create --title t",
         "fno do pr status 1911",
         "echo \"gh pr merge 1911\"",
