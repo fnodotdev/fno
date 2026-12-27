@@ -950,9 +950,9 @@ for a lead ruling inside its own scope; omit the flag to resolve it from this se
             "decide: refused. '{subject}' is a review-refused subject: only the user's \
 answer lifts a refused review record, and this lane records a row no merge gate \
 reads. Nothing was recorded. Ask route: the lead files fno inbox outstanding ask \
-\"Allow the refused review record on <branch>?\" --subject '{subject}' --option \
-\"Allow it\" --option \"Keep it refused\" --scope internal --why \"<the check's \
-reason>\". The user answers on the board or in chat. An answer that starts with \
+--node <node> --subject '{subject}' --question-file <file> --scope internal --why \
+\"<the check's reason>\". The question file carries class law-change and why_user \
+law-change. The user answers on the board or in chat. An answer that starts with \
 Allow lifts it."
         );
         return 3;
