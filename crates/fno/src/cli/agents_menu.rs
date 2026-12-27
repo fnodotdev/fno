@@ -716,14 +716,14 @@ fn listed<'a>(path: &[&str], node: &'a Node) -> Vec<&'a Node> {
 }
 
 /// The menu of one group: every listed child, one line each. An unlisted
-/// spelling still answers, so the footer says so when the group holds one.
+/// spelling names its replacement, and the footer says so when the group holds one.
 pub fn menu(path: &[&str], node: &Node) -> String {
     let shown = listed(path, node);
     let width = shown.iter().map(|c| c.name.len()).max().unwrap_or(0);
     let footer = if shown.len() == node.children.len() {
         "Nothing is hidden: this list is the whole group."
     } else {
-        "Retired spellings still answer for one release; they are not listed."
+        "A retired spelling names its replacement; it is not listed."
     };
     let mut text = format!(
         "Usage: {} <command> [args]\n\n{} - {}\n\nCommands:\n",
@@ -1291,7 +1291,7 @@ mod tests {
             assert!(!mail.contains(&format!("  {word} ")), "{mail}");
         }
         assert!(
-            mail.contains("Retired spellings still answer for one release"),
+            mail.contains("A retired spelling names its replacement"),
             "{mail}"
         );
         let fleet = menu(&["fleet"], node(&["fleet"]));

@@ -152,9 +152,8 @@ fn fno_agents_table_leaves_answer_help() {
         if node.retired {
             continue;
         }
-        // The mail group sits in this table and is typed at the root.
-        let root = (path.first() != Some(&"mail")).then_some("agent");
-        let mut args: Vec<&str> = root.into_iter().chain(path.iter().copied()).collect();
+        let typed = fno::cli::agents_menu::spelled(&path);
+        let mut args: Vec<&str> = typed.split_whitespace().skip(1).collect();
         args.push("--help");
         let out = run(bin, &args);
         let stdout = String::from_utf8_lossy(&out.stdout);
