@@ -561,7 +561,8 @@ fn gc_sweep_keeps_a_parked_worker_while_its_pr_reads_open_or_unread() {
 /// executed and shipped the first node (primary merged, extra open), then
 /// shipped a follow-up node filed mid-work whose primary is that extra. It
 /// holds while the follow-up PR reads open or unread, and leaves once every
-/// PR reads merged or closed.
+/// PR reads merged or closed. A lead's later ship row on the first node
+/// never counts as a later wave.
 #[test]
 fn gc_sweep_keeps_a_worker_whose_open_pr_sits_on_a_node_it_only_shipped() {
     let (dir, home) = super::staged_graph_home();
@@ -598,7 +599,10 @@ fn gc_sweep_keeps_a_worker_whose_open_pr_sits_on_a_node_it_only_shipped() {
                         "ship",
                         "2026-12-27T01:10:40Z",
                         json!("2026-12-27T01:47:31Z")
-                    )
+                    ),
+                    // A lead that links the PR later stamps a ship row: no hand-on.
+                    json!({"phase": "ship", "harness": "claude", "session_id": "lead0001",
+                           "started_at": "2026-12-27T04:00:00Z", "ended_at": null})
                 ])
             ),
             node(
@@ -615,8 +619,8 @@ fn gc_sweep_keeps_a_worker_whose_open_pr_sits_on_a_node_it_only_shipped() {
         graph
             .do_nodes
             .get("df2cb0c4")
-            .is_some_and(|nodes| nodes.contains("x-a5c0")),
-        "a ship row alone attributes the follow-up node: {:?}",
+            .is_some_and(|nodes| nodes.contains("x-a5c0") && nodes.contains("x-a402")),
+        "a ship row alone attributes, and a later ship row never hands on: {:?}",
         graph.do_nodes
     );
     assert!(

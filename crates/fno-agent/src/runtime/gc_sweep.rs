@@ -684,10 +684,13 @@ fn read_graph_entries_uncached(home: &AgentsHome) -> Option<GraphRead> {
         // is judged over the node's whole planner set, never one row
         // alone.
         let mut planning_rows: Vec<(String, Option<u64>)> = Vec::new();
-        // Every execute or ship row as (session, started, ended): `ended` is
-        // `None` for an open row and `Some(None)` for an unparseable stamp. A
-        // ship row counts: a follow-up node filed mid-work carries only one.
-        let mut execute_rows: Vec<(String, Option<u64>, Option<Option<u64>>)> = Vec::new();
+        // Every execute or ship row as (session, started, ended, execute):
+        // `ended` is `None` for an open row and `Some(None)` for an
+        // unparseable stamp. A ship row attributes, since a follow-up node
+        // filed mid-work carries only one, but never hands on: a lead that
+        // links a finished worker's PR stamps one.
+        type WaveRow = (String, Option<u64>, Option<Option<u64>>, bool);
+        let mut execute_rows: Vec<WaveRow> = Vec::new();
         for row in rows {
             let sid = row.get("session_id").and_then(Value::as_str).map(str::trim);
             let Some(sid) = sid.filter(|s| !s.is_empty()) else {
@@ -711,7 +714,8 @@ fn read_graph_entries_uncached(home: &AgentsHome) -> Option<GraphRead> {
                     .as_str()
                     .filter(|at| !at.trim().is_empty())
                     .map(crate::tick_ledger::parse_rfc3339_unix);
-                execute_rows.push((sid.to_ascii_lowercase(), started, ended));
+                let execute = facts.phase.as_str() == Some("execute");
+                execute_rows.push((sid.to_ascii_lowercase(), started, ended, execute));
             }
             let phase = row
                 .get("phase")
@@ -752,21 +756,23 @@ fn read_graph_entries_uncached(home: &AgentsHome) -> Option<GraphRead> {
         }
         // Locked Decision 3: a session that did the work on a node is the
         // session whose PR it is, its ended rows included. One exception: a
-        // later wave. When another session's execute or ship row started
-        // after every such row of this one ended, the node's open PRs are that
+        // later wave. When another session's execute row started after
+        // every execute or ship row of this one ended, the node's open PRs are that
         // later worker's, and a finished earlier wave is not held for them.
         // An open row, an unparseable stamp or an overlap keeps attribution.
-        for (sid_l, _, _) in &execute_rows {
-            let own = execute_rows.iter().filter(|(other, _, _)| other == sid_l);
+        for (sid_l, _, _, _) in &execute_rows {
+            let own = execute_rows
+                .iter()
+                .filter(|(other, _, _, _)| other == sid_l);
             let last_end = own
-                .map(|(_, _, ended)| match ended {
+                .map(|(_, _, ended, _)| match ended {
                     Some(Some(at)) => Some(*at),
                     _ => None,
                 })
                 .try_fold(0u64, |acc, at| at.map(|at| acc.max(at)));
             let handed_on = last_end.is_some_and(|end| {
-                execute_rows.iter().any(|(other, started, _)| {
-                    other != sid_l && started.is_some_and(|started| started > end)
+                execute_rows.iter().any(|(other, started, _, execute)| {
+                    *execute && other != sid_l && started.is_some_and(|started| started > end)
                 })
             });
             if !handed_on {
