@@ -19,7 +19,7 @@
 .controls button.count{display:inline-flex;align-items:center;gap:6px;color:var(--text);font-variant-numeric:tabular-nums}.controls button.count[aria-pressed="false"]{color:var(--overlay1);border-style:dashed}
 .dot{width:7px;height:7px;flex:none;display:inline-block}.controls span.count{display:inline-flex;align-items:center;gap:6px;padding:3px 8px;min-height:26px;border:1px solid var(--surface0);font-size:12px;font-variant-numeric:tabular-nums}
 #banners:empty{display:none}.banner{padding:4px 10px;border:1px solid var(--yellow);color:var(--yellow)}
-.fleet{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:10px}
+.fleet{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:10px}.fleet .ph{grid-column:1/-1}
 .host{display:grid;grid-template-columns:120px minmax(0,1fr);gap:16px;align-items:center;padding:10px 12px;background:var(--mantle);border:1px solid var(--surface0)}.host canvas{width:120px;height:120px}
 .hinfo{display:flex;flex-direction:column;gap:5px;min-width:0}.hname{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}.hname b{font-size:14px;font-weight:700}.hname span{font-size:11px;color:var(--overlay1)}
 .live{display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--green)}.live i{width:7px;height:7px;background:var(--green)}.live.stale{color:var(--yellow)}.live.stale i{background:var(--yellow)}
@@ -65,7 +65,7 @@ body[data-density="compact"] .wrap{gap:6px;padding-top:6px}body[data-density="co
 <div class="wrap">
   <div id="banners"></div>
   <section class="panel" id="mine" hidden aria-label="Mine"></section>
-  <section class="fleet" id="machines" aria-label="Machines"><p class="empty">reading the fleet</p><div class="fno-skel"></div><div class="fno-skel"></div><div class="fno-skel"></div></section>
+  <section class="fleet" id="machines" aria-label="Machines"><div class="ph"><p class="empty">reading the fleet</p><div class="fno-skel"></div><div class="fno-skel"></div><div class="fno-skel"></div></div></section>
   <div class="filters" id="chips"><label>Machine</label></div>
   <div class="view" id="view-synapse">
     <section class="stage" aria-label="Fleet synapse map"><canvas id="cv"></canvas>
@@ -1038,6 +1038,14 @@ async function load() {
     if (res.status === 401 && window.fnoTokenRejected) window.fnoTokenRejected();
     const why = res.status === 401 ? (token ? "token rejected" : "no token in this tab") + "; open the URL the bridge printed" : "model.json not reachable: " + res.status;
     loading.fail(why);
+    // A first read that failed: the placeholders stop saying "reading".
+    if (!lastModel) {
+      for (const p of document.querySelectorAll("p.empty")) {
+        if (!p.textContent.startsWith("reading")) continue;
+        p.textContent = "not read: " + why;
+        for (const s of p.parentElement.querySelectorAll(".fno-skel")) s.remove();
+      }
+    }
     const retry = el("button", "chip", "retry");
     retry.onclick = load;
     document.getElementById("banners").replaceChildren(el("div", "banner", why + " "), retry);
