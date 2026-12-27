@@ -258,19 +258,16 @@ pub fn project_local_backlog_value_at(
     None
 }
 
-/// `config.autonomy.enabled`, default TRUE (the AutonomyBlock default: the
-/// switch arms off only when named). A NON-MAPPING autonomy block is the
-/// Python validation failure and fails safe to FALSE, the one read that
-/// resolves every gate off.
+/// `config.autonomy.enabled`, default TRUE: the switch arms off only when
+/// named. A project file can switch it off and never back on, and a
+/// malformed machine value fails safe to FALSE, the one read that resolves
+/// every gate off.
 pub fn autonomy_master_enabled(project_root: Option<&Path>) -> bool {
-    let doc = load_merged(project_root);
-    match doc.get("autonomy") {
-        Some(serde_json::Value::Object(_)) => {
-            coerce_bool(doc.get("autonomy").and_then(|a| a.get("enabled")), true)
-        }
-        Some(_) => false,
-        None => true,
-    }
+    let cwd = project_root
+        .map(Path::to_path_buf)
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_default();
+    crate::agents_config::autonomy_enabled(&cwd)
 }
 
 /// `config.auto_continue.enabled`, default FALSE (the AutoContinueBlock

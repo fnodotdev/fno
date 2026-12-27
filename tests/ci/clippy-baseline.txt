@@ -9974,7 +9974,6 @@ crates/fno-agent/src/spawn/provider_cap_commands.rs	clippy::let_underscore_must_
 crates/fno-agent/src/spawn/provider_cap_commands.rs	clippy::let_underscore_must_use	let _ = child.wait();
 crates/fno-agent/src/spawn/provider_cap_commands.rs	clippy::let_underscore_must_use	let _ = out.read_to_string(&mut buf);
 crates/fno-agent/src/spawn/provider_cap_commands.rs	clippy::too_many_lines	fn real_deps() -> crate::provider_cap::LeaveDeps {
-crates/fno-agent/src/spawn/provider_route.rs	clippy::too_many_lines	pub fn claude_route_with(
 crates/fno-agent/src/spawn/retask.rs	clippy::indexing_slicing	Some(exact[0])
 crates/fno-agent/src/spawn/retask.rs	clippy::indexing_slicing	if transition["classification"] != json!("succession") {
 crates/fno-agent/src/spawn/retask.rs	clippy::indexing_slicing	if transition["lineage_recorded"] != json!(true) {

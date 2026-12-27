@@ -276,7 +276,10 @@ pub(crate) fn resolve_review_inputs(
                 merged.peers = scope.peers;
             }
             if scope.peer_identity.is_some() {
-                merged.peer_identity = scope.peer_identity;
+                // The identity a peer review counts under comes from the
+                // machine config alone.
+                let key = crate::trusted_config::TrustedKey::ReviewPeerIdentity;
+                crate::agents_config::print_notes_once(&[key.ignored_note(&scope_path)]);
             }
             if scope.done_probes.is_some() {
                 // Presence, not non-emptiness: a project `done_probes = []`

@@ -20,8 +20,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::OnceLock;
 
-use crate::agents_config::config_table_merged;
+use crate::agents_config::{authority_table, trusted_routing};
 use crate::model_env_scrub::MODEL_ENV_KEYS;
+use crate::trusted_config::TrustedKey;
 
 /// How a provider speaks. A record without `protocol` reads `Anthropic`,
 /// the same default Python applies.
@@ -126,9 +127,9 @@ impl RouteCtx {
     }
 }
 
-/// The answer `claude_route` gives: a routed env, or a skip with the
-/// fail-safe notices. One enum, so "a route plus a refusal" cannot be
-/// written.
+/// The answer `claude_route` gives: a routed env, a skip with the
+/// fail-safe notices, or a refusal. One enum, so "a route plus a refusal"
+/// cannot be written.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClaudeRoute {
     Routed {
@@ -137,6 +138,11 @@ pub enum ClaudeRoute {
         notices: Vec<String>,
     },
     Skipped {
+        notices: Vec<String>,
+    },
+    /// The named provider exists only in a project file the route ignored.
+    /// No lane falls back to another model: the spawn stops.
+    Refused {
         notices: Vec<String>,
     },
 }
@@ -543,7 +549,7 @@ pub fn providers(cwd: &Path) -> BTreeMap<String, ProviderRecord> {
     for (name, raw) in builtin_providers() {
         out.insert(name.clone(), raw.clone());
     }
-    let config_table = config_table_merged(cwd, &["model_routing", "providers"]);
+    let config_table = authority_table(cwd, TrustedKey::RoutingProviders);
     if let Some(table) = config_table {
         for (name, value) in &table {
             let Some(record) = value.as_table() else {
@@ -584,11 +590,10 @@ pub fn claude_permission_mode(record: &ProviderRecord) -> Option<String> {
         .map(str::to_string)
 }
 
-/// The one named record under a caller-pinned block: the built-in preset
-/// under the block's `model_routing.providers.<name>` overlay, the same
-/// merge [`providers`] runs against the config stack. A dispatch caller
-/// holds settings a repository settings file owns, which the stack never
-/// answers; the block rides the payload so this owner still merges it.
+/// The one named record under a routing block: the built-in preset under
+/// the block's `providers.<name>` overlay, the same merge [`providers`]
+/// runs. Production builds the block from the machine config alone
+/// ([`trusted_routing`]).
 fn record_from_block(block: &toml::Table, name: &str) -> Option<ProviderRecord> {
     let overlay = block
         .get("providers")
@@ -605,22 +610,6 @@ fn record_from_block(block: &toml::Table, name: &str) -> Option<ProviderRecord> 
             .overlay(overlay),
     };
     Some(raw.fold_tiers())
-}
-
-/// The record source a route build reads: the caller-pinned block when one
-/// rides the payload, else the config stack at `cwd`.
-fn record_for(block: Option<&toml::Table>, cwd: &Path, name: &str) -> Option<ProviderRecord> {
-    match block {
-        Some(block) => record_from_block(block, name),
-        None => provider_record(cwd, name),
-    }
-}
-
-/// A payload's `block` JSON as the `toml::Table` the merge reads. A JSON
-/// round trip, because the settings dumps these blocks carry hold only the
-/// scalars and tables TOML has; None when the field is absent or unsuitable.
-pub fn block_from_json(value: &serde_json::Value) -> Option<toml::Table> {
-    serde_json::from_value(value.clone()).ok()
 }
 
 /// The record as the `toml::Table` the footnote-harness endpoint readers
@@ -756,14 +745,20 @@ impl ClaudeRoute {
             ClaudeRoute::Skipped { notices } => {
                 serde_json::json!({ "route": serde_json::Value::Null, "notices": notices })
             }
+            ClaudeRoute::Refused { notices } => serde_json::json!({
+                "route": serde_json::Value::Null,
+                "notices": notices,
+                "refused": true,
+            }),
         }
     }
 }
 
 /// Build the routed `ANTHROPIC_*` env for an explicit `(provider, model)`,
-/// port of `_route_for_target`. Fail-safe, never refuses: every
-/// misconfiguration answers `Skipped` with the Python leg's notice text.
-/// The role-to-target lookup and the business-role errors stay in Python.
+/// port of `_route_for_target`. Every misconfiguration answers `Skipped`
+/// with the Python leg's notice text, except a provider only a project file
+/// defines: that answers `Refused`, so no caller runs the spawn on the
+/// primary model instead.
 pub fn claude_route(
     cwd: &Path,
     provider: &str,
@@ -771,7 +766,13 @@ pub fn claude_route(
     ctx: &RouteCtx,
     env_get: &dyn Fn(&str) -> Option<String>,
 ) -> ClaudeRoute {
-    claude_route_with(None, cwd, provider, model, ctx, env_get)
+    let ignored = crate::agents_config::ignored_entry(cwd, TrustedKey::RoutingProviders, provider);
+    if let Some(note) = ignored {
+        return ClaudeRoute::Refused {
+            notices: vec![note],
+        };
+    }
+    claude_route_with(&trusted_routing(cwd), provider, model, ctx, env_get)
 }
 
 /// The model pin every claude route carries: each model key names the
@@ -864,14 +865,9 @@ pub(crate) fn is_local_host(host: &str) -> bool {
     private_v4 || host == "localhost" || host.ends_with(".local")
 }
 
-/// [`claude_route`] with a caller-pinned routing block. When a Python caller
-/// holds settings a repository settings file owns (`dispatch` hands the
-/// account repository's `model_routing` over), the block rides the payload
-/// and REPLACES the config stack as both overlay sources - the same
-/// preset-under-overlay merge, one precedence layer up.
-pub fn claude_route_with(
-    block: Option<&toml::Table>,
-    cwd: &Path,
+/// [`claude_route`] over one routing block: `providers` and `extra_env`.
+fn claude_route_with(
+    block: &toml::Table,
     provider: &str,
     model: &str,
     ctx: &RouteCtx,
@@ -888,7 +884,7 @@ pub fn claude_route_with(
         "falling back to the primary Anthropic model"
     };
     let model = model.trim();
-    let record = match record_for(block, cwd, provider) {
+    let record = match record_from_block(block, provider) {
         Some(record) => record,
         // Anthropic is a claude worker's own lane: no record, no endpoint and
         // no key override, only the model pin `-H claude --model` sets. A
@@ -960,6 +956,19 @@ pub fn claude_route_with(
             )],
         };
     }
+    routed(block, record, provider, model, &base_url, key)
+}
+
+/// The env a route that passed every check carries: the model pins, the
+/// compact window, the endpoint and key, the tier map and `extra_env`.
+fn routed(
+    block: &toml::Table,
+    record: ProviderRecord,
+    provider: &str,
+    model: &str,
+    base_url: &str,
+    key: String,
+) -> ClaudeRoute {
     let declared = record.decl.models.get(model);
     let pinned = declared
         .and_then(|d| d.names.anthropic.as_deref())
@@ -970,26 +979,19 @@ pub fn claude_route_with(
         env.extend(zai_compact_env());
     } else if !declared_window.is_empty() {
         env.extend(declared_window);
-    } else if is_local_host(&base_url_host(&base_url)) {
+    } else if is_local_host(&base_url_host(base_url)) {
         env.extend(local_compact_env());
     }
     if declared.is_some_and(|d| d.thinking == Some(false)) {
         env.insert("MAX_THINKING_TOKENS".to_string(), "0".to_string());
     }
-    env.insert("ANTHROPIC_BASE_URL".to_string(), base_url.clone());
+    env.insert("ANTHROPIC_BASE_URL".to_string(), base_url.to_string());
     env.insert("ANTHROPIC_AUTH_TOKEN".to_string(), key);
     for (alias, tier_model) in &record.tier_models {
         env.insert(alias.env_key(), tier_model.clone());
     }
-    let extra_env = match block {
-        Some(block) => block
-            .get("extra_env")
-            .and_then(toml::Value::as_table)
-            .cloned(),
-        None => config_table_merged(cwd, &["model_routing", "extra_env"]),
-    };
-    if let Some(extra) = extra_env {
-        for (k, v) in &extra {
+    if let Some(extra) = block.get("extra_env").and_then(toml::Value::as_table) {
+        for (k, v) in extra {
             if let Some(text) = scalar_string(v) {
                 env.insert(k.clone(), text);
             }

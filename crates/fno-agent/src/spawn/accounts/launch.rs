@@ -85,9 +85,10 @@ pub fn dispatch(
     let resolved = records::load(Some(workdir), workdir)
         .map_err(|e| e.to_string())
         .and_then(|accounts| {
-            let record = accounts
-                .by_id(account)
-                .ok_or("not a registered provider record")?;
+            let record = accounts.by_id(account).ok_or_else(|| {
+                records::ignored_record_note(Some(workdir), workdir, account)
+                    .unwrap_or_else(|| "not a registered provider record".to_string())
+            })?;
             let got = record.harness.trim();
             if got != harness {
                 let got = if got.is_empty() { "<no harness>" } else { got };
