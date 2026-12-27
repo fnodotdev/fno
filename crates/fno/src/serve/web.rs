@@ -180,7 +180,7 @@ struct AppState {
     /// Where a direct-local click lands. `None` records nothing.
     click_journal: Option<PathBuf>,
     /// The cached backlog read model (`None` until the first gather).
-    model: Arc<tokio::sync::Mutex<Option<CachedModel>>>,
+    model: Arc<ModelCache>,
     /// Fires on Ctrl-C so every ws loop ends and axum's graceful shutdown can
     /// complete: an open browser tab holds a connection that never closes on
     /// its own, so without this arm the bridge hangs past the signal and the
@@ -193,6 +193,13 @@ struct CachedModel {
     version: Option<i64>,
     at: Instant,
     inputs: Arc<backlog_model::Inputs>,
+}
+
+#[derive(Default)]
+struct ModelCache {
+    held: tokio::sync::Mutex<Option<CachedModel>>,
+    /// An aged read is gathering behind the served one.
+    regathering: AtomicBool,
 }
 
 /// The rundown page path plus whether its root resolved FAITHFULLY (see
@@ -2091,30 +2098,51 @@ async fn hq_mine_do(
     }
 }
 
-/// The gathered inputs, cached under [`backlog_model::REGATHER_AFTER`] while
-/// the store version holds; the lock is held for the whole call so one
-/// gather runs at a time. A gather with a failed source read is returned
-/// uncached, so the next request retries it.
+/// The gathered inputs. A moved store version gathers now, under the lock,
+/// so an edit shows on the next read. An age past
+/// [`backlog_model::REGATHER_AFTER`] alone serves the held inputs at once
+/// and gathers behind them, one gather at a time. A gather with a failed
+/// source read is returned uncached, so the next request retries it.
 async fn model_inputs(st: &AppState) -> Arc<backlog_model::Inputs> {
-    let mut cached = st.model.lock().await;
+    let mut cached = st.model.held.lock().await;
     if let Some(c) = cached.as_ref() {
-        if c.at.elapsed() < backlog_model::REGATHER_AFTER {
-            let moved = match c.version {
-                // An external backend has no version: age alone gates it.
-                None => false,
-                Some(v) => {
-                    let graph = crate::backlog_view::graph_path();
-                    tokio::task::spawn_blocking(move || crate::store_client::version(&graph))
-                        .await
-                        .map(|r| r.ok() != Some(v))
-                        .unwrap_or(true)
-                }
-            };
-            if !moved {
-                return c.inputs.clone();
+        let moved = match c.version {
+            // An external backend has no version: age alone gates it.
+            None => false,
+            Some(v) => {
+                let graph = crate::backlog_view::graph_path();
+                tokio::task::spawn_blocking(move || crate::store_client::version(&graph))
+                    .await
+                    .map(|r| r.ok() != Some(v))
+                    .unwrap_or(true)
             }
+        };
+        if !moved {
+            if c.at.elapsed() >= backlog_model::REGATHER_AFTER
+                && !st.model.regathering.swap(true, Ordering::AcqRel)
+            {
+                let st = st.clone();
+                tokio::spawn(async move {
+                    let (_, fresh) = gather_inputs(&st).await;
+                    if fresh.is_some() {
+                        *st.model.held.lock().await = fresh;
+                    }
+                    st.model.regathering.store(false, Ordering::Release);
+                });
+            }
+            return c.inputs.clone();
         }
     }
+    let (inputs, fresh) = gather_inputs(st).await;
+    if fresh.is_some() {
+        *cached = fresh;
+    }
+    inputs
+}
+
+/// One gather of the backlog inputs, and the cache entry it earns: `None`
+/// when a source read failed.
+async fn gather_inputs(st: &AppState) -> (Arc<backlog_model::Inputs>, Option<CachedModel>) {
     let (agents, roster_error) = match layout_agents(&st.snap) {
         Some(agents) => (agents, None),
         None => (
@@ -2125,7 +2153,7 @@ async fn model_inputs(st: &AppState) -> Arc<backlog_model::Inputs> {
     let graph = crate::backlog_view::graph_path();
     let mut inputs = backlog_model::gather(&graph, agents).await;
     if inputs.rows_error.is_some() {
-        return Arc::new(inputs);
+        return (Arc::new(inputs), None);
     }
     if let Some(e) = roster_error {
         inputs.errors.push(e);
@@ -2133,12 +2161,12 @@ async fn model_inputs(st: &AppState) -> Arc<backlog_model::Inputs> {
     backlog_model::read_search_sources(&mut inputs, false);
     let version = inputs.version;
     let inputs = Arc::new(inputs);
-    *cached = Some(CachedModel {
+    let fresh = CachedModel {
         version,
         at: Instant::now(),
         inputs: inputs.clone(),
-    });
-    inputs
+    };
+    (inputs, Some(fresh))
 }
 
 /// The roster from the snapshot's last `Layout` JSON
@@ -4250,7 +4278,7 @@ console.log("backlog page helpers: 25 cases ok");
         rows: Vec<serde_json::Value>,
     ) -> std::sync::Arc<backlog_model::Inputs> {
         let inputs = std::sync::Arc::new(backlog_model::fixture(rows));
-        *st.model.lock().await = Some(CachedModel {
+        *st.model.held.lock().await = Some(CachedModel {
             version: None,
             at: std::time::Instant::now(),
             inputs: std::sync::Arc::clone(&inputs),
