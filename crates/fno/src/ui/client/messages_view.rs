@@ -44,6 +44,39 @@ fn tab_seg(label: &str, active: bool, focused: bool) -> TSeg {
     seg(format!(" {label} "), role)
 }
 
+/// One list row of column 1.
+fn tree_row_line(row: &TreeRow) -> TLine {
+    match row {
+        TreeRow::Asks { pending } => TLine::of(&[
+            seg(
+                if *pending > 0 {
+                    format!("{pending}")
+                } else {
+                    String::new()
+                },
+                TextStyle::ERROR,
+            ),
+            seg(" ", TextStyle::Meta),
+            seg("You", TextStyle::Item),
+        ]),
+        TreeRow::Channel(scope) => TLine::of(&[seg(
+            format!("fleet:{}", channel_label(scope)),
+            TextStyle::Badge,
+        )]),
+        TreeRow::Agent { name, live, .. } => TLine::of(&[
+            seg("  ", TextStyle::Meta),
+            seg(
+                name.clone(),
+                if *live {
+                    TextStyle::Item
+                } else {
+                    TextStyle::Meta
+                },
+            ),
+        ]),
+    }
+}
+
 /// The cell span each strip tab owns, from the labels in paint order and
 /// the separator width between them. The click map reads the same spans.
 fn tab_spans(start: usize, labels: &[&str], sep: usize) -> Vec<std::ops::Range<usize>> {
@@ -1206,38 +1239,17 @@ impl MessagesBoard {
         }
         lines.push(TLine::meta(""));
         for (i, row) in rows.iter().enumerate() {
-            let mut line = match row {
-                TreeRow::Asks { pending } => TLine::of(&[
-                    seg(
-                        if *pending > 0 {
-                            format!("{pending}")
-                        } else {
-                            String::new()
-                        },
-                        TextStyle::ERROR,
-                    ),
-                    seg(" ", TextStyle::Meta),
-                    seg("You", TextStyle::Item),
-                ]),
-                TreeRow::Channel(scope) => TLine::of(&[seg(
-                    format!("fleet:{}", channel_label(scope)),
-                    TextStyle::Badge,
-                )]),
-                TreeRow::Agent { name, live, .. } => TLine::of(&[
-                    seg("  ", TextStyle::Meta),
-                    seg(
-                        name.clone(),
-                        if *live {
-                            TextStyle::Item
-                        } else {
-                            TextStyle::Meta
-                        },
-                    ),
-                ]),
-            };
+            let mut line = tree_row_line(row);
             line.band = i == self.cursors[0];
             lines.push(line);
         }
+        lines.extend(self.older_line(wrap_w));
+        lines
+    }
+
+    /// The list's last line while older chats sit outside the window: the
+    /// count and the day, or the wider read in flight.
+    fn older_line(&self, wrap_w: usize) -> Vec<TLine> {
         if let Some((chats, since, _)) = self.older() {
             let text = if self.widening {
                 crate::lattice::reading_line("reading older chats", self.last_poll)
@@ -1247,9 +1259,9 @@ impl MessagesBoard {
                     .unwrap_or_default();
                 format!("{chats} older chats before {day} \u{b7} j past the end reads them")
             };
-            lines.extend(TLine::meta(text).wrap(wrap_w));
+            return TLine::meta(text).wrap(wrap_w);
         }
-        lines
+        Vec::new()
     }
 
     /// Column 2: the tab strip, then the active tab's rows. Placeholders
