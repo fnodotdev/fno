@@ -9,7 +9,7 @@ use std::process::Command;
 #[test]
 fn guarded_push_refuses_a_protected_branch_and_runs_no_push() {
     let dir = tempfile::tempdir().unwrap();
-    let body = "#!/bin/sh\nD=\"$(dirname \"$0\")\"\necho \"git $*\" >> \"$D/git.log\"\ncase \"$1 $2\" in\n  \"rev-parse --abbrev-ref\") echo main; exit 0 ;;\nesac\necho pushed\nexit 0\n";
+    let body = "#!/bin/sh\nD=\"$(dirname \"$0\")\"\necho \"git $*\" >> \"$D/git.log\"\ncase \"$1 $2\" in\n  \"branch --show-current\") echo main; exit 0 ;;\nesac\necho pushed\nexit 0\n";
     let git = write_exec(dir.path(), "git", body);
     let ctx = PushCtx {
         git_bin: git.to_string_lossy().into_owned(),
@@ -41,21 +41,21 @@ fn guarded_push_refuses_a_protected_branch_and_runs_no_push() {
         // no name to check.
         (
             "branch-read-fails",
-            "#!/bin/sh\nD=\"$(dirname \"$0\")\"\necho \"git $*\" >> \"$D/git.log\"\ncase \"$1 $2\" in\n  \"rev-parse --abbrev-ref\") echo 'fatal: bad object HEAD' >&2; exit 128 ;;\nesac\nexit 0\n",
+            "#!/bin/sh\nD=\"$(dirname \"$0\")\"\necho \"git $*\" >> \"$D/git.log\"\ncase \"$1 $2\" in\n  \"branch --show-current\") echo 'fatal: bad object HEAD' >&2; exit 128 ;;\nesac\nexit 0\n",
             false,
         ),
-        // A read that exits 0 and prints no name (ambiguous HEAD) is the
+        // A read that exits 0 and prints no name (a detached HEAD) is the
         // same read error: no name is never a pushable branch.
         (
             "branch-read-empty",
-            "#!/bin/sh\nD=\"$(dirname \"$0\")\"\necho \"git $*\" >> \"$D/git.log\"\nif [ \"$1 $2\" = \"rev-parse --abbrev-ref\" ]; then exit 0; fi\nexit 0\n",
+            "#!/bin/sh\nD=\"$(dirname \"$0\")\"\necho \"git $*\" >> \"$D/git.log\"\nif [ \"$1 $2\" = \"branch --show-current\" ]; then exit 0; fi\nexit 0\n",
             false,
         ),
         // The branch read answers (non-protected); the status read fails,
         // so the tree's state is unknown.
         (
             "status-read-fails",
-            "#!/bin/sh\nD=\"$(dirname \"$0\")\"\necho \"git $*\" >> \"$D/git.log\"\ncase \"$1 $2\" in\n  \"rev-parse --abbrev-ref\") echo feat; exit 0 ;;\n  \"status --porcelain\") echo 'fatal: bad object HEAD' >&2; exit 128 ;;\nesac\nexit 0\n",
+            "#!/bin/sh\nD=\"$(dirname \"$0\")\"\necho \"git $*\" >> \"$D/git.log\"\ncase \"$1 $2\" in\n  \"branch --show-current\") echo feat; exit 0 ;;\n  \"status --porcelain\") echo 'fatal: bad object HEAD' >&2; exit 128 ;;\nesac\nexit 0\n",
             true,
         ),
     ];
@@ -75,7 +75,7 @@ fn guarded_push_refuses_a_protected_branch_and_runs_no_push() {
         assert_eq!(run_push(&argv), 4, "{name}");
         let case_log = std::fs::read_to_string(case_dir.path().join("git.log")).unwrap();
         assert!(
-            case_log.contains("rev-parse --abbrev-ref"),
+            case_log.contains("branch --show-current"),
             "{name}: the guard read the branch: {case_log}"
         );
         assert_eq!(
@@ -109,15 +109,15 @@ fn guarded_push_refuses_a_protected_branch_and_runs_no_push() {
             "git status failed",
         ),
         (
-            "phase-revparse-fails",
-            format!("#!/bin/sh\nREAL=\"{real}\"\nif [ \"$1\" = \"rev-parse\" ]; then echo 'fatal: bad object HEAD' >&2; exit 128; fi\nexec \"$REAL\" \"$@\"\n"),
+            "phase-branchread-fails",
+            format!("#!/bin/sh\nREAL=\"{real}\"\nif [ \"$1\" = \"branch\" ]; then echo 'fatal: bad object HEAD' >&2; exit 128; fi\nexec \"$REAL\" \"$@\"\n"),
             3,
             "refused",
             "git branch read failed",
         ),
         (
-            "phase-revparse-empty",
-            format!("#!/bin/sh\nREAL=\"{real}\"\nif [ \"$1\" = \"rev-parse\" ]; then exit 0; fi\nexec \"$REAL\" \"$@\"\n"),
+            "phase-branchread-empty",
+            format!("#!/bin/sh\nREAL=\"{real}\"\nif [ \"$1\" = \"branch\" ]; then exit 0; fi\nexec \"$REAL\" \"$@\"\n"),
             3,
             "refused",
             "git branch read failed",
@@ -160,6 +160,56 @@ fn guarded_push_refuses_a_protected_branch_and_runs_no_push() {
     }
 }
 
+/// A tag named like a protected branch skews `rev-parse --abbrev-ref`
+/// (git answers `heads/main` to dodge the tag), so both guards read
+/// `branch --show-current`. With the tag planted on a real main checkout,
+/// each guard still refuses, and the refusal quotes `main`.
+#[test]
+fn a_tag_named_main_on_branch_main_still_refuses_push_and_rebase() {
+    let _path = crate::path_test_guard();
+    // Rebase leg: the tag sits on the checked-out main.
+    let tmp = tempfile::tempdir().unwrap();
+    let work = init_repo_with_origin(tmp.path());
+    let real = git_exe();
+    git(&work, &["tag", "main"]);
+    let (rc, v) = phase_a("origin/main", &work, &real);
+    assert_eq!(rc, 3);
+    assert_eq!(str_field(&v, "status"), "refused");
+    assert!(
+        str_field(&v, "reason").contains("on protected branch 'main'"),
+        "{}",
+        str_field(&v, "reason")
+    );
+    assert!(
+        !work.join(".git/rebase-merge").exists(),
+        "no rebase started"
+    );
+
+    // Push leg: the same-shaped repo refuses before anything pushes.
+    let dir = tempfile::tempdir().unwrap();
+    let repo = init_repo_with_origin(dir.path());
+    git(&repo, &["tag", "main"]);
+    let ctx = PushCtx {
+        git_bin: real,
+        gh_bin: "gh".to_string(),
+        fno_bin: "fno".to_string(),
+        cwd: repo,
+        stamps_dir: dir.path().to_path_buf(),
+        force: true,
+        lease: None,
+        remote_branch: None,
+        source: None,
+        unattended: false,
+    };
+    let failed = match guarded_push(&ctx, "") {
+        PushOutcome::PushFailed(msg) => msg,
+        PushOutcome::Pushed { .. } => panic!("the tagged main pushed"),
+        PushOutcome::InFlight { .. } => panic!("in-flight before the guard"),
+        PushOutcome::Unreadable(msg) => panic!("unreadable: {msg}"),
+    };
+    assert!(failed.contains("protected branch 'main'"), "{failed}");
+}
+
 #[test]
 fn guarded_push_answers_unreadable_when_the_branch_read_fails_or_names_nothing() {
     // guarded_push's protected-branch check needs a name; a read that
@@ -168,17 +218,17 @@ fn guarded_push_answers_unreadable_when_the_branch_read_fails_or_names_nothing()
     let cases: [(&str, &str, &str); 3] = [
         (
             "branch-read-fails",
-            "#!/bin/sh\nD=\"$(dirname \"$0\")\"\necho \"git $*\" >> \"$D/git.log\"\ncase \"$1 $2\" in\n  \"rev-parse --abbrev-ref\") echo 'fatal: bad object HEAD' >&2; exit 128 ;;\nesac\nexit 0\n",
+            "#!/bin/sh\nD=\"$(dirname \"$0\")\"\necho \"git $*\" >> \"$D/git.log\"\ncase \"$1 $2\" in\n  \"branch --show-current\") echo 'fatal: bad object HEAD' >&2; exit 128 ;;\nesac\nexit 0\n",
             "git branch read failed (fatal: bad object HEAD)",
         ),
         (
             "branch-read-silent-fails",
-            "#!/bin/sh\nD=\"$(dirname \"$0\")\"\necho \"git $*\" >> \"$D/git.log\"\ncase \"$1 $2\" in\n  \"rev-parse --abbrev-ref\") exit 128 ;;\nesac\nexit 0\n",
-            "git branch read failed (git rev-parse exited nonzero)",
+            "#!/bin/sh\nD=\"$(dirname \"$0\")\"\necho \"git $*\" >> \"$D/git.log\"\ncase \"$1 $2\" in\n  \"branch --show-current\") exit 128 ;;\nesac\nexit 0\n",
+            "git branch read failed (git branch exited nonzero)",
         ),
         (
             "branch-read-empty",
-            "#!/bin/sh\nD=\"$(dirname \"$0\")\"\necho \"git $*\" >> \"$D/git.log\"\nif [ \"$1 $2\" = \"rev-parse --abbrev-ref\" ]; then exit 0; fi\nexit 0\n",
+            "#!/bin/sh\nD=\"$(dirname \"$0\")\"\necho \"git $*\" >> \"$D/git.log\"\nif [ \"$1 $2\" = \"branch --show-current\" ]; then exit 0; fi\nexit 0\n",
             "git branch read failed (empty branch name)",
         ),
     ];
@@ -205,7 +255,7 @@ fn guarded_push_answers_unreadable_when_the_branch_read_fails_or_names_nothing()
         };
         assert_eq!(msg, want_msg, "{name}");
         let log = std::fs::read_to_string(dir.path().join("git.log")).unwrap();
-        assert!(log.contains("rev-parse --abbrev-ref"), "{name}: {log}");
+        assert!(log.contains("branch --show-current"), "{name}: {log}");
         assert!(!log.contains(" push"), "{name}: nothing pushed: {log}");
     }
 }
