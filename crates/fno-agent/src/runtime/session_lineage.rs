@@ -214,6 +214,11 @@ fn target_manifests(row: &RegistryEntry) -> Vec<PathBuf> {
     out
 }
 
+/// Why a node claim stayed with the parent: the claim store's own words.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub(crate) struct ClaimMoveError(String);
+
 /// Hand `node:<node>` from `target-session:<parent>` to `target-session:<me>`.
 /// `Ok(false)` when another holder has it.
 pub(crate) fn move_node_claim(
@@ -221,13 +226,13 @@ pub(crate) fn move_node_claim(
     parent: &str,
     me: &str,
     root: Option<&Path>,
-) -> Result<bool, String> {
+) -> Result<bool, ClaimMoveError> {
     let key = format!("node:{node}");
     let root = root
         .map(Path::to_path_buf)
         .or_else(|| crate::claims_root::claims_root_for(&key));
-    let path = crate::claims::claim_path(&key, root.as_deref())?;
-    let Some(observed) = crate::claim_store::read_at_path(&path)? else {
+    let path = crate::claims::claim_path(&key, root.as_deref()).map_err(ClaimMoveError)?;
+    let Some(observed) = crate::claim_store::read_at_path(&path).map_err(ClaimMoveError)? else {
         return Ok(false);
     };
     if observed.holder != format!("target-session:{parent}") {
@@ -236,7 +241,9 @@ pub(crate) fn move_node_claim(
     let mut claim = observed.clone();
     claim.holder = format!("target-session:{me}");
     claim.session_id = Some(me.to_string());
-    Ok(crate::claim_store::replace_observed_at(&path, &observed, &claim)?.is_some())
+    let replaced = crate::claim_store::replace_observed_at(&path, &observed, &claim)
+        .map_err(ClaimMoveError)?;
+    Ok(replaced.is_some())
 }
 
 /// Re-point each target manifest naming `parent`, and its node claim, at
@@ -266,9 +273,8 @@ pub(crate) fn repoint_targets(
         let Some(node) = node else {
             continue;
         };
-        match move_node_claim(&node, parent, me, claims_root) {
-            Ok(_) => {}
-            Err(e) => errors.push(format!("node:{node}: {e}")),
+        if let Err(e) = move_node_claim(&node, parent, me, claims_root) {
+            errors.push(format!("node:{node}: {e}"));
         }
     }
     errors
@@ -329,8 +335,13 @@ pub(crate) fn follow(
         .ok()
         .flatten()?;
     let mut errors = repoint_targets(&target_manifests(&moved), &parent, me, moved.pid, None);
-    if crate::join_marker::is_joined(home.root(), "claude", &parent) {
-        if let Err(e) = crate::join_marker::write_marker(home.root(), "claude", me, "succession") {
+    // A joined parent's successor is joined by the same word.
+    let joined = crate::join_marker::is_joined(home.root(), "claude", &parent)
+        .then(|| crate::join_marker::marker_path(home.root(), "claude", &parent))
+        .flatten()
+        .and_then(|path| std::fs::read_to_string(path).ok());
+    if let Some(word) = joined {
+        if let Err(e) = crate::join_marker::write_marker(home.root(), "claude", me, word.trim()) {
             errors.push(format!("join marker: {e}"));
         }
     }
