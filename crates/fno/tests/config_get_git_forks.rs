@@ -4,7 +4,7 @@
 //! Every config read re-derives the candidate chain several times, and each
 //! derivation used to re-ask the main checkout: a counting `git` shim on
 //! PATH logged 9 forks for one `fno config get` (8 for `config set`, 2 for
-//! `config unset`) on 2026-12-27. The memo on
+//! `config unset`). The memo on
 //! `config_cli::canonical_repo_root` is the fix this test holds in place:
 //! the shim log must stay non-empty (the shim really intercepted git, so an
 //! env mistake cannot vacuously pass) and carry at most one worktree-list
