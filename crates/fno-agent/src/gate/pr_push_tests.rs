@@ -53,96 +53,60 @@ fn guarded_push_refuses_a_protected_branch_and_runs_no_push() {
 }
 
 #[test]
-fn run_push_stops_as_a_read_error_when_git_status_fails() {
-    let dir = tempfile::tempdir().unwrap();
-    // The branch read answers (non-protected); the status read fails, so the
-    // tree's state is unknown. The push stops as a read error before any
-    // later leg runs; it never treats the unread tree as clean.
-    let body = "#!/bin/sh\nD=\"$(dirname \"$0\")\"\necho \"git $*\" >> \"$D/git.log\"\ncase \"$1 $2\" in\n  \"rev-parse --abbrev-ref\") echo feat; exit 0 ;;\n  \"status --porcelain\") echo 'fatal: bad object HEAD' >&2; exit 128 ;;\nesac\nexit 0\n";
-    let git = write_exec(dir.path(), "git", body);
-    let argv = [
-        "--cwd",
-        dir.path().to_str().unwrap(),
-        "--git-bin",
-        git.to_str().unwrap(),
-        "--no-preflight",
-        "--stamps-dir",
-        dir.path().join("stamps").to_str().unwrap(),
-    ]
-    .map(str::to_string);
-    assert_eq!(run_push(&argv), 4);
-    let log = std::fs::read_to_string(dir.path().join("git.log")).unwrap();
-    assert!(
-        log.contains("status --porcelain"),
-        "the guard read status: {log}"
-    );
-    assert!(
-        !log.contains(" fetch"),
-        "stopped before the fetch leg: {log}"
-    );
-    assert!(!log.contains(" push"), "nothing pushed: {log}");
-}
-
-#[test]
-fn run_push_stops_as_a_read_error_when_branch_read_fails() {
-    let dir = tempfile::tempdir().unwrap();
-    // The branch read itself fails, so the protected-branch check has no
-    // name to check. The push stops as a read error; an unknown name is
-    // never read as a pushable one.
-    let body = "#!/bin/sh\nD=\"$(dirname \"$0\")\"\necho \"git $*\" >> \"$D/git.log\"\ncase \"$1 $2\" in\n  \"rev-parse --abbrev-ref\") echo 'fatal: bad object HEAD' >&2; exit 128 ;;\nesac\nexit 0\n";
-    let git = write_exec(dir.path(), "git", body);
-    let argv = [
-        "--cwd",
-        dir.path().to_str().unwrap(),
-        "--git-bin",
-        git.to_str().unwrap(),
-        "--no-preflight",
-        "--stamps-dir",
-        dir.path().join("stamps").to_str().unwrap(),
-    ]
-    .map(str::to_string);
-    assert_eq!(run_push(&argv), 4);
-    let log = std::fs::read_to_string(dir.path().join("git.log")).unwrap();
-    assert!(
-        log.contains("rev-parse --abbrev-ref"),
-        "the guard read the branch: {log}"
-    );
-    assert!(
-        !log.contains("status --porcelain"),
-        "stopped before the status read: {log}"
-    );
-    assert!(
-        !log.contains(" fetch"),
-        "stopped before the fetch leg: {log}"
-    );
-    assert!(!log.contains(" push"), "nothing pushed: {log}");
-
-    // A read that exits 0 and prints no name (ambiguous HEAD) is the same
-    // read error: no name is never a pushable branch.
-    let dir2 = tempfile::tempdir().unwrap();
-    let body = "#!/bin/sh\nD=\"$(dirname \"$0\")\"\necho \"git $*\" >> \"$D/git.log\"\nif [ \"$1 $2\" = \"rev-parse --abbrev-ref\" ]; then exit 0; fi\nexit 0\n";
-    let git = write_exec(dir2.path(), "git", body);
-    let argv = [
-        "--cwd",
-        dir2.path().to_str().unwrap(),
-        "--git-bin",
-        git.to_str().unwrap(),
-        "--no-preflight",
-        "--stamps-dir",
-        dir2.path().join("stamps").to_str().unwrap(),
-    ]
-    .map(str::to_string);
-    assert_eq!(run_push(&argv), 4);
-    let log = std::fs::read_to_string(dir2.path().join("git.log")).unwrap();
-    assert!(
-        log.contains("rev-parse --abbrev-ref"),
-        "the guard read the branch: {log}"
-    );
-    assert!(
-        !log.contains(" fetch"),
-        "stopped before the fetch leg: {log}"
-    );
-    assert!(!log.contains(" push"), "nothing pushed: {log}");
+fn run_push_stops_as_a_read_error_when_a_git_read_fails() {
+    let cases: [(&str, &str, bool); 3] = [
+        // The branch read itself fails, so the protected-branch check has
+        // no name to check.
+        (
+            "branch-read-fails",
+            "#!/bin/sh\nD=\"$(dirname \"$0\")\"\necho \"git $*\" >> \"$D/git.log\"\ncase \"$1 $2\" in\n  \"rev-parse --abbrev-ref\") echo 'fatal: bad object HEAD' >&2; exit 128 ;;\nesac\nexit 0\n",
+            false,
+        ),
+        // A read that exits 0 and prints no name (ambiguous HEAD) is the
+        // same read error: no name is never a pushable branch.
+        (
+            "branch-read-empty",
+            "#!/bin/sh\nD=\"$(dirname \"$0\")\"\necho \"git $*\" >> \"$D/git.log\"\nif [ \"$1 $2\" = \"rev-parse --abbrev-ref\" ]; then exit 0; fi\nexit 0\n",
+            false,
+        ),
+        // The branch read answers (non-protected); the status read fails,
+        // so the tree's state is unknown.
+        (
+            "status-read-fails",
+            "#!/bin/sh\nD=\"$(dirname \"$0\")\"\necho \"git $*\" >> \"$D/git.log\"\ncase \"$1 $2\" in\n  \"rev-parse --abbrev-ref\") echo feat; exit 0 ;;\n  \"status --porcelain\") echo 'fatal: bad object HEAD' >&2; exit 128 ;;\nesac\nexit 0\n",
+            true,
+        ),
+    ];
+    for (name, body, status_ran) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let git = write_exec(dir.path(), "git", body);
+        let argv = [
+            "--cwd",
+            dir.path().to_str().unwrap(),
+            "--git-bin",
+            git.to_str().unwrap(),
+            "--no-preflight",
+            "--stamps-dir",
+            dir.path().join("stamps").to_str().unwrap(),
+        ]
+        .map(str::to_string);
+        assert_eq!(run_push(&argv), 4, "{name}");
+        let log = std::fs::read_to_string(dir.path().join("git.log")).unwrap();
+        assert!(
+            log.contains("rev-parse --abbrev-ref"),
+            "{name}: the guard read the branch: {log}"
+        );
+        assert_eq!(
+            log.contains("status --porcelain"),
+            status_ran,
+            "{name}: {log}"
+        );
+        assert!(
+            !log.contains(" fetch"),
+            "{name}: stopped before the fetch leg: {log}"
+        );
+        assert!(!log.contains(" push"), "{name}: nothing pushed: {log}");
+    }
 }
 
 /// A fake gh: green rust-ci check runs, an empty status read, a failed

@@ -135,67 +135,60 @@ fn guardrail_classification() {
 }
 
 #[test]
-fn phase_a_names_a_failed_status_read_not_uncommitted_changes() {
+fn phase_a_names_a_failed_read_not_a_misread() {
     let _path = crate::path_test_guard();
     let tmp = tempfile::tempdir().unwrap();
     let work = init_repo_with_origin(tmp.path());
     git(&work, &["checkout", "-b", "feat"]);
-    // A delegating stub: the branch read answers, the status read fails.
-    // The guard names the failed read; it never reports uncommitted changes.
-    let body = format!(
-        "#!/bin/sh\nREAL=\"{}\"\nif [ \"$1\" = \"status\" ]; then echo 'fatal: bad object HEAD' >&2; exit 128; fi\nexec \"$REAL\" \"$@\"\n",
-        git_exe()
-    );
-    let stub = crate::write_exec_stub(tmp.path(), "git-status-fail", &body);
-    let (rc, v) = phase_a("origin/main", &work, stub.to_str().unwrap());
-    assert_eq!(rc, 2);
-    assert_eq!(str_field(&v, "status"), "status_read_failed");
-    assert!(
-        str_field(&v, "reason").contains("git status failed"),
-        "{}",
-        str_field(&v, "reason")
-    );
-    // The rebase never started.
-    assert!(!work.join(".git/rebase-merge").exists());
-}
-
-#[test]
-fn phase_a_refuses_when_the_branch_read_fails() {
-    let _path = crate::path_test_guard();
-    let tmp = tempfile::tempdir().unwrap();
-    let work = init_repo_with_origin(tmp.path());
-    git(&work, &["checkout", "-b", "feat"]);
-    // Same delegation, but the branch read itself fails: the refusal is
-    // exit 3 "refused", never an unknown branch read as pushable.
-    let body = format!(
-        "#!/bin/sh\nREAL=\"{}\"\nif [ \"$1\" = \"rev-parse\" ]; then echo 'fatal: bad object HEAD' >&2; exit 128; fi\nexec \"$REAL\" \"$@\"\n",
-        git_exe()
-    );
-    let stub = crate::write_exec_stub(tmp.path(), "git-revparse-fail", &body);
-    let (rc, v) = phase_a("origin/main", &work, stub.to_str().unwrap());
-    assert_eq!(rc, 3);
-    assert_eq!(str_field(&v, "status"), "refused");
-    assert!(
-        str_field(&v, "reason").contains("git branch read failed"),
-        "{}",
-        str_field(&v, "reason")
-    );
-    assert!(!work.join(".git/rebase-merge").exists());
-
-    // A read that exits 0 and prints no name (ambiguous HEAD) refuses the
-    // same way: no name is never a pushable branch.
-    let body = format!(
-        "#!/bin/sh\nREAL=\"{}\"\nif [ \"$1\" = \"rev-parse\" ]; then exit 0; fi\nexec \"$REAL\" \"$@\"\n",
-        git_exe()
-    );
-    let stub = crate::write_exec_stub(tmp.path(), "git-revparse-empty", &body);
-    let (rc, v) = phase_a("origin/main", &work, stub.to_str().unwrap());
-    assert_eq!(rc, 3);
-    assert_eq!(str_field(&v, "status"), "refused");
-    assert!(
-        str_field(&v, "reason").contains("git branch read failed"),
-        "{}",
-        str_field(&v, "reason")
-    );
-    assert!(!work.join(".git/rebase-merge").exists());
+    let cases: [(&str, String, i32, &str, &str); 3] = [
+        // The status read fails: the guard names the failed read; it never
+        // reports uncommitted changes.
+        (
+            "git-status-fail",
+            format!(
+                "#!/bin/sh\nREAL=\"{}\"\nif [ \"$1\" = \"status\" ]; then echo 'fatal: bad object HEAD' >&2; exit 128; fi\nexec \"$REAL\" \"$@\"\n",
+                git_exe()
+            ),
+            2,
+            "status_read_failed",
+            "git status failed",
+        ),
+        // The branch read itself fails: the refusal is exit 3 "refused",
+        // never an unknown branch read as pushable.
+        (
+            "git-revparse-fail",
+            format!(
+                "#!/bin/sh\nREAL=\"{}\"\nif [ \"$1\" = \"rev-parse\" ]; then echo 'fatal: bad object HEAD' >&2; exit 128; fi\nexec \"$REAL\" \"$@\"\n",
+                git_exe()
+            ),
+            3,
+            "refused",
+            "git branch read failed",
+        ),
+        // A read that exits 0 and prints no name (ambiguous HEAD) refuses
+        // the same way: no name is never a pushable branch.
+        (
+            "git-revparse-empty",
+            format!(
+                "#!/bin/sh\nREAL=\"{}\"\nif [ \"$1\" = \"rev-parse\" ]; then exit 0; fi\nexec \"$REAL\" \"$@\"\n",
+                git_exe()
+            ),
+            3,
+            "refused",
+            "git branch read failed",
+        ),
+    ];
+    for (name, body, expect_rc, expect_status, expect_reason) in cases {
+        let stub = crate::write_exec_stub(tmp.path(), name, &body);
+        let (rc, v) = phase_a("origin/main", &work, stub.to_str().unwrap());
+        assert_eq!(rc, expect_rc, "{name}");
+        assert_eq!(str_field(&v, "status"), expect_status, "{name}");
+        assert!(
+            str_field(&v, "reason").contains(expect_reason),
+            "{}",
+            str_field(&v, "reason")
+        );
+        // The rebase never started.
+        assert!(!work.join(".git/rebase-merge").exists(), "{name}");
+    }
 }
