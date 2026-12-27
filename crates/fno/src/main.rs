@@ -2023,25 +2023,9 @@ fn front_door_argv(mut args: Vec<OsString>) -> Vec<OsString> {
         eprintln!("{line}");
         fno::cli_usage::exit(2);
     }
-    let moved = fno::command_names::rewrite_old(&mut args);
-    fno::command_names::route_agent_root(&mut args);
-    // `fno mail ...` is the agents mail group at the root: rewrite it to the
-    // nested spelling so every door below sees the argv it owns.
-    let mail_at = args
-        .iter()
-        .take_while(|a| *a == "-J" || *a == "--json")
-        .count();
-    if args.get(mail_at).and_then(|a| a.to_str()) == Some("mail") {
-        args.insert(mail_at, OsString::from("agents"));
-    }
-    // One line for an old spelling, before any door can answer or exit.
-    let nested = fno::agents_menu::moved_from(&args);
-    let moved = match (moved, nested) {
-        (Some(first), Some(next)) => Some(first.then(next)),
-        (first, next) => first.or(next),
-    };
-    if let Some(moved) = moved {
-        moved.tell();
+    // A typed old spelling refuses before any door can answer.
+    if fno::agents_menu::route(&mut args).is_some_and(|moved| moved.refuse()) {
+        fno::cli_usage::exit(2);
     }
     // The bridge: a wheel install that has not yet moved
     // runs the move here and execs the binary install's front door with this

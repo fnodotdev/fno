@@ -7609,7 +7609,7 @@ crates/fno-agent/src/runtime/loop_target.rs	clippy::too_many_lines	fn run_loop_c
 crates/fno-agent/src/runtime/loops_pause.rs	clippy::indexing_slicing	Some("arm") => return crate::pane_loop::run_arm(&args[1..]),
 crates/fno-agent/src/runtime/loops_pause.rs	clippy::indexing_slicing	Some("armed") => return crate::pane_loop::run_armed(&args[1..]),
 crates/fno-agent/src/runtime/loops_pause.rs	clippy::indexing_slicing	Some("disarm") => return crate::pane_loop::run_disarm(&args[1..]),
-crates/fno-agent/src/runtime/loops_pause.rs	clippy::indexing_slicing	eprintln!("fno-agent loops {action}: {}", output["error"]);
+crates/fno-agent/src/runtime/loops_pause.rs	clippy::indexing_slicing	eprintln!("fno agent loop control {action}: {}", output["error"]);
 crates/fno-agent/src/runtime/loops_pause.rs	clippy::indexing_slicing	if args[i] == "--who" {
 crates/fno-agent/src/runtime/loops_pause.rs	clippy::indexing_slicing	if let Some(mail_leg) = output["lifted"]
 crates/fno-agent/src/runtime/loops_pause.rs	clippy::indexing_slicing	if output["state"] == "paused" {
@@ -7737,7 +7737,6 @@ crates/fno-agent/src/runtime/mail_cli/hold.rs	clippy::too_many_lines	pub fn run_
 crates/fno-agent/src/runtime/mail_cli/hold.rs	clippy::too_many_lines	pub(crate) fn release(session_id: &str, held_for_s: i64) -> Value {
 crates/fno-agent/src/runtime/mail_cli/mod.rs	clippy::indexing_slicing	"ack" => ack::run_ack(&rest[1..]),
 crates/fno-agent/src/runtime/mail_cli/mod.rs	clippy::indexing_slicing	"drain-self" => drain_self::run_drain_self(&rest[1..]),
-crates/fno-agent/src/runtime/mail_cli/mod.rs	clippy::indexing_slicing	"hold" | "dnd" => hold::run_hold(&rest[1..]),
 crates/fno-agent/src/runtime/mail_cli/mod.rs	clippy::indexing_slicing	"hold-release" => hold::run_hold_release(&rest[1..]),
 crates/fno-agent/src/runtime/mail_cli/mod.rs	clippy::indexing_slicing	"pane-prepare" => pane_prepare::run(&rest[1..]),
 crates/fno-agent/src/runtime/mail_cli/mod.rs	clippy::indexing_slicing	"reply" => reply::run(&rest[1..]),

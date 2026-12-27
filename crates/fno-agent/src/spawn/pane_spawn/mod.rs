@@ -457,7 +457,7 @@ pub fn run_pane_spawn(
     // here. A required provider sandboxes only --as headless, so a pane
     // on one refuses instead of opening.
     if let Err((code, reason)) = crate::sandbox_launch::check(&ctx.cwd, &ctx.provider, "pane") {
-        eprintln!("fno-agent spawn: {reason}");
+        eprintln!("fno agent spawn: {reason}");
         return code;
     }
     if let Some(line) = pane_refusal_for(&ctx.provider) {

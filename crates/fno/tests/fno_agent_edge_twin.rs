@@ -224,9 +224,10 @@ fn a_link_named_fno_agent_makes_fno_the_agent_program() {
     }
     let home = dir.path().join("home");
     std::fs::create_dir(&home).unwrap();
-    let run = |program: &std::path::Path, args: &[&str]| {
+    let call = |program: &std::path::Path, args: &[&str], marks: &[(&str, &str)]| {
         let out = std::process::Command::new(program)
             .args(args)
+            .envs(marks.iter().copied())
             .env("HOME", &home)
             .env("FNO_AGENT_HOME", home.join("agents"))
             .env_remove("FNO_AGENT_BIN")
@@ -241,6 +242,7 @@ fn a_link_named_fno_agent_makes_fno_the_agent_program() {
             String::from_utf8_lossy(&out.stderr).into_owned(),
         )
     };
+    let run = |program: &std::path::Path, args: &[&str]| call(program, args, &[]);
     let link = dir.path().join("fno-agent");
     let agent = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../fno-agent/target/debug/fno-agent")
@@ -249,12 +251,26 @@ fn a_link_named_fno_agent_makes_fno_the_agent_program() {
     for args in [
         &["version", "--json"][..],
         &["--help"],
-        &["backlog", "get", "--help"],
         &["no-such-word"],
         // This one starts itself again.
         &["select-read", "undispatched"],
     ] {
         assert_eq!(run(&link, args), run(&agent, args), "{args:?}");
+    }
+    // Under either name a typed word with an `fno` command refuses, and the
+    // same call from a hook or the front door runs.
+    let help = ["backlog", "get", "--help"];
+    for program in [&link, &agent] {
+        let (code, stdout, refusal) = run(program, &help);
+        assert_eq!((code, stdout.as_str()), (Some(2), ""));
+        assert_eq!(
+            refusal,
+            "fno-agent backlog is now fno backlog. Nothing ran. If a script typed this, run fno update.\n"
+        );
+        for mark in ["FNO_HOOK_CONTEXT", "FNO_FRONT_DOOR"] {
+            let (code, _, stderr) = call(program, &help, &[(mark, "1")]);
+            assert_eq!(code, Some(0), "{mark}: {stderr}");
+        }
     }
     let (code, version, _) = run(&link, &["version", "--json"]);
     assert_eq!(code, Some(0));

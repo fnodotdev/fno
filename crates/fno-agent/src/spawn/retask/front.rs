@@ -445,7 +445,7 @@ fn parse_args(args: &[String]) -> Result<CliArgs, String> {
         }
     }
     if worker.is_empty() {
-        return Err("usage: fno-agent rename retask <worker> --node <id> [--model M] [--effort E] [--registry PATH]".to_string());
+        return Err("usage: fno agent registry retask <worker> --node <id> [--model M] [--effort E] [--registry PATH]".to_string());
     }
     if node.is_empty() {
         return Err("retask needs --node".to_string());

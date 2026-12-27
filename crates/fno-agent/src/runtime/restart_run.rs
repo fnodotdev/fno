@@ -267,11 +267,11 @@ pub fn render_restart(
 pub async fn run_hold(reason: &str, json: bool) -> i32 {
     let home = AgentsHome::from_env();
     if reason.trim().is_empty() {
-        eprintln!("fno-agent restart: --hold needs a reason, so the refused caller can read why");
+        eprintln!("fno restart: --hold needs a reason, so the refused caller can read why");
         return 2;
     }
     if let Err(e) = crate::hold_marker::place_hold(&home, reason) {
-        eprintln!("fno-agent restart: cannot write the hold marker: {e}");
+        eprintln!("fno restart: cannot write the hold marker: {e}");
         return 1;
     }
     use crate::client::DaemonStop;
@@ -279,7 +279,7 @@ pub async fn run_hold(reason: &str, json: bool) -> i32 {
         Ok(DaemonStop::Exited { pid } | DaemonStop::Escalated { pid }) => (Some(pid), 0),
         Ok(DaemonStop::WasDown) => (None, 0),
         Err(e) => {
-            eprintln!("fno-agent restart: hold placed, but the stop failed: {e}");
+            eprintln!("fno restart: hold placed, but the stop failed: {e}");
             (None, 1)
         }
     };
@@ -306,14 +306,14 @@ pub async fn run_release(json: bool) -> i32 {
     let lifted = match crate::hold_marker::release_hold(&home) {
         Ok(prior) => prior,
         Err(e) => {
-            eprintln!("fno-agent restart: cannot remove the hold marker: {e}");
+            eprintln!("fno restart: cannot remove the hold marker: {e}");
             return 1;
         }
     };
     let started = match daemon_lane() {
         Some(lane) => crate::client::ensure_daemon(&home, &lane).await,
         None => {
-            eprintln!("fno-agent restart: {}", RestartError::LaneMissing);
+            eprintln!("fno restart: {}", RestartError::LaneMissing);
             return 1;
         }
     };
@@ -400,11 +400,11 @@ fn lock_restart(home: &AgentsHome) -> std::io::Result<Option<crate::chokepoint::
 
 fn write_note(home: &AgentsHome, line: &str) {
     if let Err(error) = std::fs::write(home.restart_note(), line) {
-        eprintln!("fno agent restart: cannot write its note: {error}");
+        eprintln!("fno restart: cannot write its note: {error}");
     }
 }
 
-/// What `fno agent status` and `fno doctor` print while the newest unattended
+/// What `fno agent session status` and `fno doctor` print while the newest unattended
 /// restart has not succeeded. It names no repair while a restart runs: a plain
 /// one does not wait, so the advice would start a second beside it.
 pub fn unfinished_restart(home: &AgentsHome) -> Option<String> {
@@ -416,7 +416,7 @@ pub fn unfinished_restart(home: &AgentsHome) -> Option<String> {
     if matches!(lock_restart(home), Ok(None)) {
         return Some(line.to_string());
     }
-    Some(format!("{line}; run `fno agent restart`"))
+    Some(format!("{line}; run `fno restart`"))
 }
 
 /// Every leg of one restart: the exit code, and the cause when it failed.

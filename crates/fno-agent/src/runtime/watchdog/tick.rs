@@ -706,7 +706,7 @@ pub fn run(args: &[String]) -> i32 {
         _ => None,
     };
     let Some(budget) = budget else {
-        eprintln!("usage: fno-agent census watchdog-tick --budget-s SECONDS");
+        eprintln!("usage: fno agent fleet census watchdog-tick --budget-s SECONDS");
         return 2;
     };
     let clock = Clock {
@@ -730,7 +730,7 @@ pub fn run_tail(args: &[String]) -> i32 {
             "--cwd" => cwd_arg = args[index + 1].clone(),
             "--harness" => harness = Some(args[index + 1].clone()),
             other => {
-                eprintln!("fno-agent census watchdog-tail: unknown flag {other}");
+                eprintln!("fno agent fleet census watchdog-tail: unknown flag {other}");
                 return 2;
             }
         }

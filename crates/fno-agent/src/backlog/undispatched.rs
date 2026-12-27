@@ -19,7 +19,7 @@ pub(crate) const CLAIMS_UNREADABLE_KEY_NOT_A_STRING: &str =
     "claims unreadable: claim key is not a string";
 
 const USAGE: &str =
-    "usage: fno-agent backlog undispatched [--project P] [--roadmap-id R] [--parent ID] [--mission M]";
+    "usage: fno backlog undispatched [--project P] [--roadmap-id R] [--parent ID] [--mission M]";
 
 /// Transitive children of `parent_id` over the `parent` edge.
 fn descendants(entries: &[Value], parent_id: &str) -> BTreeSet<String> {

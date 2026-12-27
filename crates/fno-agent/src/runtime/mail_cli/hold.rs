@@ -1,9 +1,8 @@
-//! The hold front commands: `hold` (alias `dnd`) and `hold-release`.
+//! The hold front commands: `hold` and `hold-release`.
 //!
 //! Both read and write the session's hold record in the fno-mail hold
-//! store. The receipt and help name do-not-disturb (DND);
-//! the command stays `hold` with `dnd` accepted as an alias everywhere the
-//! front dispatches.
+//! store. The receipt and help name do-not-disturb (DND); the command
+//! is `hold`.
 
 use crate::mail_header::{render_held_release, HeldMessage, HeldRelease};
 use crate::mail_hold::{clock_description, hold_store, live_hold, max_hold, put_hold};
@@ -52,7 +51,7 @@ const HOLD_USAGE: &str =
   --off        lift do-not-disturb and deliver what it held
   --status     say whether do-not-disturb is on";
 
-/// `hold` (alias `dnd`): write this session's hold record. A bare call
+/// `hold`: write this session's hold record. A bare call
 /// prints usage and writes nothing: an arm is always a choice the caller
 /// names, never a default a stray call falls into. Every hold has an end:
 /// `--on` asks for the ceiling, and a longer ask is capped there.

@@ -37,7 +37,8 @@ jobs:
   build:
     name: binary ${{ matrix.target.name }}
     runs-on: ${{ matrix.target.runs-on }}
-    timeout-minutes: 120
+    # The whole-program build of fno takes over 100 minutes on a macOS runner.
+    timeout-minutes: ${{ startsWith(matrix.target.name, 'macos') && 180 || 120 }}
     strategy:
       fail-fast: false
       matrix:
@@ -128,6 +129,18 @@ jobs:
         # both tools; cargo-zigbuild locates zig through `python -m ziglang`.
         run: python3 -m pip install --quiet cargo-zigbuild
 
+      - name: Add swap (linux)
+        if: startsWith(matrix.target.name, 'linux')
+        # A fat_lto build of fno took 26 GB on arm64 and 14 GB on x64, and the
+        # runner has 16. Without memory it shuts down with no message.
+        run: |
+          df -h /
+          sudo fallocate -l 16G /fno-build.swap
+          sudo chmod 600 /fno-build.swap
+          sudo mkswap /fno-build.swap
+          sudo swapon /fno-build.swap
+          free -m
+
       - name: Build the fno binary
         # It holds the whole fno-agent program, with the versions in
         # crates/fno/Cargo.lock.
@@ -148,7 +161,22 @@ jobs:
           # by dropping every symbol, before the split step can save them. Linux
           # only: the setting is part of each dependency's fingerprint, and the
           # macOS legs share their cache with the paint build.
-          if [ "$RUNNER_OS" = Linux ]; then export CARGO_PROFILE_RELEASE_STRIP=none; fi
+          if [ "$RUNNER_OS" = Linux ]; then
+            export CARGO_PROFILE_RELEASE_STRIP=none
+            # Memory and swap in use, printed at each new peak: a runner that
+            # dies leaves its last number in the log.
+            (
+              peak=0
+              while sleep 5; do
+                used="$(awk '/^(MemTotal|SwapTotal):/ {n += $2} /^(MemAvailable|SwapFree):/ {n -= $2} END {print int(n / 1024)}' /proc/meminfo)"
+                if [ "$used" -gt "$((peak + 200))" ]; then
+                  peak="$used"
+                  echo "build-memory peak_mb=$peak $(awk '/^(MemAvailable|SwapFree):/ {printf "%s%d ", $1, $2 / 1024}' /proc/meminfo)"
+                fi
+              done
+            ) &
+            trap 'kill %1' EXIT
+          fi
           if [ "$FAT_LTO" = true ]; then export CARGO_PROFILE_RELEASE_LTO=fat; fi
           ${{ matrix.target.cargo }} --release --target ${{ matrix.target.rust-target }} -p fno --bin fno
 
