@@ -128,12 +128,17 @@ trap 'exit 143' TERM
 # clonefile is copy-on-write, so the sandbox costs no real disk until the
 # beat writes into it. Volatile files (daemon sockets, SQLite wal/shm) may
 # vanish mid-clone; the required-inputs check below is what gates the run.
-cp -cR "$HOME_DIR" "$SANDBOX/agents" 2>/dev/null
+# -c is APFS clonefile and GNU cp has no such flag, so a failed clone falls
+# back to a deep copy.
+if ! cp -cR "$HOME_DIR" "$SANDBOX/agents" 2>/dev/null; then
+    rm -rf "$SANDBOX/agents"
+    cp -R "$HOME_DIR" "$SANDBOX/agents"
+fi
 if [ ! -d "$SANDBOX/agents" ]; then
     echo "probe: agents home clone failed" >&2
     exit 2
 fi
-cp -c "$GRAPH" "$SANDBOX/graph.db" || { echo "probe: graph clone failed" >&2; exit 2; }
+cp -c "$GRAPH" "$SANDBOX/graph.db" || cp "$GRAPH" "$SANDBOX/graph.db" || { echo "probe: graph clone failed" >&2; exit 2; }
 # registry.json is a fence directory once the graph table owns it. Accept it
 # only beside the cloned graph.db that holds the rows; a bare directory is
 # an empty registry, so the probe refuses it by name.
