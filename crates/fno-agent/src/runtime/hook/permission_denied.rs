@@ -116,7 +116,7 @@ pub(crate) fn refused_step(command: &str, cwd: &Path) -> Option<(Refused, PathBu
                 continue;
             }
         }
-        let Some((head, rest)) = lead_split(segment) else {
+        let Some((head, rest)) = lead_split(&segment) else {
             continue;
         };
         let records = match basename(head) {
@@ -169,7 +169,7 @@ pub(crate) fn merge_call(command: &str, cwd: &Path) -> Option<(PathBuf, Target)>
                 continue;
             }
         }
-        let Some((head, rest)) = lead_split(segment) else {
+        let Some((head, rest)) = lead_split(&segment) else {
             continue;
         };
         let target = match basename(head) {
@@ -367,9 +367,9 @@ fn is_put(rest: &[String]) -> bool {
     rest.windows(2).any(|w| {
         matches!(
             w,
-            [flag, verb]
+            [flag, method]
                 if (flag.as_str() == "-X" || flag.as_str() == "--method")
-                    && verb.eq_ignore_ascii_case("PUT")
+                    && method.eq_ignore_ascii_case("PUT")
         )
     }) || rest
         .iter()
