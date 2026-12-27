@@ -99,6 +99,8 @@ is that contested or ambiguous liveness degrades to **skip**, never to
   false-positive every run.) A `suspect` claim, or fresh activity, makes init
   refuse as `contested` (`RESULT: BLOCKED`) rather than steal.
 
+A claim fences acquire. The `worktree-owner-guard` fences writes: a session that never acquired anything still cannot edit, commit or push in a tree whose manifest names another live session (see [session-liveness](session-liveness.md)).
+
 The live lockfile holder is the only ownership truth: the `target_claim_*`
 manifest fields are an init-time snapshot and graph `status: claimed` names no
 holder, so all guidance compares `fno agent claim status` against the session's own

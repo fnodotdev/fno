@@ -880,7 +880,7 @@ fn run_setup_worktree_hook(repo_root: &Path, worktree_path: &Path) -> (i32, Stri
 /// The manifest for a worktree: the worktree slice of the space when that
 /// exists, else the checkout-local `.fno/target-state.md`, else None. A
 /// symlinked manifest reads as absent (the init helper owns that file).
-fn worktree_manifest(wt_path: &Path) -> Option<PathBuf> {
+pub(crate) fn worktree_manifest(wt_path: &Path) -> Option<PathBuf> {
     let space = crate::paths::worktree_space_dir(wt_path).join("target-state.md");
     if space.is_file() && !space.is_symlink() {
         return Some(space);
@@ -1862,7 +1862,7 @@ fn release_early_claim(claim: &Option<EarlyClaim>) {
 
 /// The minimal record shape the park printer reads, for a holder named by an
 /// acquire refusal rather than read off disk.
-fn placeholder_record(key: &str) -> crate::claims::ClaimRecord {
+pub(super) fn placeholder_record(key: &str) -> crate::claims::ClaimRecord {
     crate::claims::ClaimRecord {
         schema_version: 1,
         key: key.to_string(),
@@ -1895,25 +1895,16 @@ fn takeover_refusal(node: &str, wt_path: &Path, manifest: &Path) -> Option<Strin
             verdict.detail
         ));
     }
-    let content = std::fs::read_to_string(manifest).unwrap_or_default();
-    let field = |key: &str| crate::hook::stop::first_raw_field(&content, &[key]);
-    let Some(session) = field("harness_session_id") else {
+    let Some((session, record)) = super::predecessor::manifest_owner(manifest, node) else {
         return Some(
             "it has unfinished work and its manifest names no session. A human must \
              clear it, then retry."
                 .to_string(),
         );
     };
-    let holder = format!("target-session:{session}");
-    if session_holder().as_deref() == Some(holder.as_str()) {
+    if session_holder().as_deref() == Some(record.holder.as_str()) {
         return None;
     }
-    let record = crate::claims::ClaimRecord {
-        holder,
-        session_id: Some(session.clone()),
-        harness: field("harness"),
-        ..placeholder_record(&format!("node:{node}"))
-    };
     super::predecessor::hold(&record, &session, wt_path).map(|why| {
         format!(
             "it holds unfinished work of session {session}, and {why}. Nothing was \
