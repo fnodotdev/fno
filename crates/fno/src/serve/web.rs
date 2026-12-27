@@ -615,7 +615,7 @@ fn print_start(
         )
     );
     if !terminal {
-        println!("  access code not printed (stdout is not a terminal): run `fno mux view <selector> --url` for the full link.");
+        println!("  access code not printed (stdout is not a terminal): `fno mux view <selector> --url` prints the loopback link with it. No command prints the tailnet link with it.");
     }
     if wide {
         println!(

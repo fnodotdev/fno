@@ -1,5 +1,5 @@
 //! Read-only phone-link diagnostics. Never install a route or change invites.
-use crate::remote::tailnet::{CliTailnet, Route, Tailnet};
+use crate::remote::tailnet::{Backend, CliTailnet, Route, Tailnet};
 use crate::trusted_config::{Rows, TrustedFile, TrustedKey};
 use crate::web_invites::{InviteSource, Role};
 
@@ -32,9 +32,26 @@ pub(crate) fn board_lines(
     port: u16,
     url_at: impl Fn(&str) -> String,
 ) -> Vec<String> {
-    let Some(name) = tailnet.status().ok().and_then(|s| s.dns_name) else {
+    let Ok(status) = tailnet.status() else {
         return Vec::new();
     };
+    let Some(name) = status.dns_name else {
+        return Vec::new();
+    };
+    let (state, fix) = match &status.backend {
+        Backend::Running => ("", ""),
+        Backend::NeedsLogin => ("NeedsLogin", "Run: tailscale up"),
+        Backend::NeedsMachineAuth => (
+            "NeedsMachineAuth",
+            "Ask a tailnet admin to approve this machine",
+        ),
+        Backend::Other(word) => (word.as_str(), "Run: tailscale up"),
+    };
+    if !state.is_empty() {
+        return vec![format!(
+            "  other devices: Tailscale is not running (state {state}). {fix}"
+        )];
+    }
     let Ok(routes) = tailnet.routes() else {
         return Vec::new();
     };
@@ -152,6 +169,9 @@ mod tests {
             printed_bridge_url("https://h", "SECRET", false),
             "https://h/"
         );
+        t.status.as_mut().unwrap().backend = Backend::Other("Stopped".into());
+        let stopped = board_lines(&mut t, 9000, at).join("");
+        assert!(stopped.contains("state Stopped") && stopped.contains("tailscale up"));
         t.status = None;
         assert!(board_lines(&mut t, 9000, at).is_empty());
         assert_eq!(t.installs, 0);

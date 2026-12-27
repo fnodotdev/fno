@@ -90,7 +90,7 @@ The bridge binds to loopback by default. This default is deliberate. It does not
 
 To reach the view from a phone, use one of these three methods.
 
-- **A private network such as tailscale.** Keep the loopback bind. Start prints a "this Mac only" link. If a `tailscale serve` route reaches the port, it also prints a tailnet link. With no route, it prints the `tailscale serve` command to run. Run it, then open the printed tailnet link. The tailnet link is read-only, and the bridge never changes a route itself.
+- **A private network such as tailscale.** Keep the loopback bind. Start prints a "this Mac only" link. If a `tailscale serve` route reaches the port, it also prints a tailnet link. With no route, it prints the `tailscale serve` command to run. Run it, then open the printed tailnet link. The tailnet link is read-only, and the bridge never changes a route itself. A bridge with no terminal, such as the launchd agent, prints no access code. Its output goes to a log file. Run `fno mux view <selector> --url` for the loopback link with the code. No command prints the tailnet link with the code.
 - **An SSH tunnel.** Leave the bind address on loopback. Forward the port with `ssh -L 8722:127.0.0.1:8722 <host>`. Then open `http://127.0.0.1:8722/#t=<token>` on the local machine. Keep the token: a URL without it shows no pane. The backlog writes keep working over a tunnel, because the bridge itself is still bound to loopback. Whoever uses the tunnel counts as you: invites do not apply, and their clicks record as yours. A launch through the tunnel runs on the far host. The confirm names that machine, so read it before you press Start.
 - **A reverse proxy you already run.** Terminate TLS at the proxy. The bridge does no TLS of its own.
 
