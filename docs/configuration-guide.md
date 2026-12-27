@@ -388,7 +388,7 @@ Keys live in a flat `config.toml` (`.fno/config.toml` project-local, `~/.fno/con
 | `mux.wheel_passthrough_rate` | int | `3` | advanced | Wheel ticks forwarded per 100ms to a pane whose app DOES own the mouse (default 3). The app scrolls its own step per tick, so this caps how fast a trackpad flick moves a Claude Code / Codex pane. Raise it if a deliberate notch scroll ever drops. |
 | `mux.remote_hosts` | list[str] | `[]` | never | ssh names the mux probes and lists on its Remote Hosts page: a tailnet name, a host or user@host. Added from the mux with + host. Default empty. |
 | `loops` | dict[str, LoopEntry] | `{}` | advanced | Per-loop level overrides: {<name>: {level: report\|assisted\|unattended}} (default report). |
-| `status_sinks` | list[StatusSinkConfig] | `[]` | advanced | Status-fanout subscribers: list of {name, type (json-webhook\|text-webhook\|backlog-progress), events, match, url\|url_env, template, field, cloudevents, enabled}. |
+| `status_sinks` | list[StatusSinkConfig] | `[]` | advanced | Status-fanout subscribers: list of {name, type (json-webhook\|text-webhook\|backlog-progress\|lead-mail), events, match, url\|url_env, template, field, cloudevents, enabled, scope}. scope names the team a lead-mail sink mails. |
 | `status_fanout.interval_secs` | int | `5` | advanced | Seconds between status-fanout ticks per project (daemon host). |
 | `status_fanout.http_timeout_secs` | int | `5` | advanced | Bounded per-webhook HTTP timeout for a status sink. |
 | `status_fanout.retries` | int | `2` | advanced | Retry budget per webhook dispatch before drop/short-circuit. |
@@ -461,3 +461,19 @@ Keys live in a flat `config.toml` (`.fno/config.toml` project-local, `~/.fno/con
 | `fnod.timeout_ms` | int | `500` | never | Timeout in milliseconds for fnod scoring. |
 | `fnod.questions` | dict[str, Any] | `{}` | never | Question overrides keyed by question id. |
 | `fnod.judge.tags_file` | str | `` | never | Path to the judge decision tags file. |
+| `fleet.name` | str (optional) | _(none)_ | never | This machine's display name on its fleet row. Unset shows the host name. Read from the global config only. |
+| `fleet.role` | str (optional) | _(none)_ | never | This machine's fleet role on its beacon row. Unset reads as worker. Read from the global config only. |
+| `evals.drafter.max_per_day` | int | `5` | never | Most golden drafts the drafter writes per day. 0 turns the drafter off. config set takes 0 up to this default; a higher value goes in the config file by hand. |
+| `evals.labels.go_parent` | str (optional) | _(none)_ | never | Backlog node the label pass files its go findings under. Unset files them with no parent. |
+| `evals.labels.max_sessions_per_day` | int | `40` | never | Most sessions the daily label pass scores. config set takes 0 up to this default; a higher value goes in the config file by hand. |
+| `lead.quiet_worker_minutes` | int | `30` | never | Minutes a worker may go without a turn before the lead's answer read calls it quiet. |
+| `agents.thread_permission.hold_minutes` | int | `30` | never | Minutes an opencode thread's permission ask waits for an answer before it is rejected. |
+| `notify.signals` | list[str] | `[]` | never | Signals the notify_watch arm samples. Default empty: the arm samples nothing. |
+| `notify.min_interval_s` | int | `300` | never | Seconds a changed token waits before the same change may notify again. |
+| `notify.arm_failing_after_s` | int | `1800` | never | Seconds an arm stays failing before the operator is told, and the floor between arm notices. 0 reads as the default. |
+| `notify.arm_starved_after_s` | int | `604800` | never | Seconds an armed loop may tick without acting before the arms table calls it starved. 0 reads as the default; capped at the telemetry retention. |
+| `mux.themes` | dict[str, Any] | `{}` | never | Named mux color themes, one [mux.themes.<name>] table each, mapping a role to a color. config set takes the whole table at once. |
+| `executors.impeccable.critique_target` | int | `35` | never | Critique score the frontend executor works toward. Read from the project file only: set it with -l. |
+| `executors.impeccable.critique_floor` | int | `25` | never | Lowest critique score the frontend executor accepts. Read from the project file only: set it with -l. |
+| `executors.impeccable.max_iterations_per_task` | int | `8` | never | Most critique passes the frontend executor runs on one task. Read from the project file only: set it with -l. |
+| `executors.impeccable.backlog_filings_per_iteration` | int | `3` | never | Most backlog nodes one critique pass files. Read from the project file only: set it with -l. |
