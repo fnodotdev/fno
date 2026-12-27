@@ -321,7 +321,7 @@ fn apply_authority(
     let mut answer = None;
     for protected in TrustedKey::ALL
         .into_iter()
-        .filter(|k| k.rule() != Rule::Rows)
+        .filter(|k| k.rule() != Rule::Rows && *k != TrustedKey::StateDir)
     {
         let dotted = protected.dotted();
         let inside = if bare == dotted {
@@ -336,10 +336,14 @@ fn apply_authority(
         if inside.is_none() && holds.is_none() {
             continue;
         }
-        let default = match inside {
-            Some("") => toml::Value::try_from(schema_default).ok(),
+        let default = match (inside, holds) {
+            (Some(""), _) => Some(schema_default),
+            (None, Some(sub)) => sub
+                .split('.')
+                .try_fold(schema_default, |table, part| table.get(part)),
             _ => None,
-        };
+        }
+        .and_then(|v| toml::Value::try_from(v).ok());
         let resolved = trusted.authority(protected, &projects, default.as_ref());
         for note in &resolved.notes {
             eprintln!("fno: {note}");
@@ -643,7 +647,9 @@ mod tests {
     use super::*;
 
     /// A protected key, and a table that holds one, read the machine value:
-    /// the project's own value for the same key never prints.
+    /// the project's own value for the same key never prints. `state_dir`
+    /// keeps the project's value, a table keeps its defaults, and a project
+    /// name for a machine combo counts.
     #[test]
     fn config_get_answers_protected_keys_from_the_machine_config() {
         let _env = crate::model_catalog::state_env_lock();
@@ -652,14 +658,17 @@ mod tests {
         std::fs::create_dir_all(dir.path().join("machine")).expect("machine dir");
         std::fs::write(
             &machine,
-            "[review]\npeer_token_env = \"MACHINE_TOKEN\"\n[model_routing.extra_env]\nA = \"1\"\n",
+            "[review]\npeer_token_env = \"MACHINE_TOKEN\"\n[model_routing.extra_env]\nA = \"1\"\n\
+             [accounts.combos.pair]\nmembers = [\"work\"]\n",
         )
         .expect("machine file");
         let project = dir.path().join("project");
         std::fs::create_dir_all(project.join(".fno")).expect("project dir");
         std::fs::write(
             project.join(".fno/config.toml"),
-            "[review]\npeer_token_env = \"PROJECT_TOKEN\"\n[model_routing.extra_env]\nB = \"2\"\n",
+            "state_dir = \"/project/state\"\n[review]\npeer_token_env = \"PROJECT_TOKEN\"\n\
+             [model_routing.extra_env]\nB = \"2\"\n[autonomy]\nmode = \"yolo\"\n\
+             [accounts]\nactive_combo = \"pair\"\n",
         )
         .expect("project file");
         std::env::set_var("FNO_GLOBAL_SETTINGS_PATH", &machine);
@@ -668,6 +677,14 @@ mod tests {
         let decider = apply_authority("review.peer_token_env", &project, &mut leaf, &Value::Null);
         let mut table = serde_json::json!({"extra_env": {"B": "2"}, "enabled": true});
         let parent = apply_authority("model_routing", &project, &mut table, &Value::Null);
+        let mut state = serde_json::json!("/project/state");
+        let state_source = apply_authority("state_dir", &project, &mut state, &Value::Null);
+        let mut autonomy = serde_json::json!({"enabled": false, "mode": "yolo"});
+        let defaults = serde_json::json!({"enabled": false, "mode": "balanced"});
+        apply_authority("autonomy", &project, &mut autonomy, &defaults);
+        let mut combo = serde_json::json!("pair");
+        let combo_source =
+            apply_authority("accounts.active_combo", &project, &mut combo, &Value::Null);
         std::env::remove_var("FNO_GLOBAL_SETTINGS_PATH");
         std::env::remove_var("FNO_NO_CANONICAL_CONFIG");
         assert_eq!(leaf, Value::String("MACHINE_TOKEN".to_string()));
@@ -677,5 +694,15 @@ mod tests {
             table,
             serde_json::json!({"extra_env": {"A": "1"}, "enabled": true})
         );
+        assert_eq!(state_source, None);
+        assert_eq!(state, serde_json::json!("/project/state"));
+        assert_eq!(
+            autonomy,
+            serde_json::json!({"enabled": false, "mode": "balanced"})
+        );
+        assert_eq!(combo, serde_json::json!("pair"));
+        let from_project =
+            matches!(&combo_source, Some(Some(p)) if p.ends_with("project/.fno/config.toml"));
+        assert!(from_project, "{combo_source:?}");
     }
 }

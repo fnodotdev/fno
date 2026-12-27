@@ -214,7 +214,10 @@ impl TrustedKey {
                         .and_then(|word| order.iter().position(|o| *o == word.trim()))
                         .unwrap_or(0)
                 };
-                let ceiling = machine.map_or(order.len(), rank);
+                // No machine value and no default: the strictest word is
+                // the ceiling, so a reader that forgets its default reads
+                // strict.
+                let ceiling = machine.map_or(0, rank);
                 let at = rank(project);
                 // The canonical word, never the project's own text: a reader
                 // that parses the raw text by other rules could read it looser.
@@ -571,7 +574,9 @@ impl TrustedFile {
                 Read::Invalid(fault) if !key.machine_only() => return denied(fault),
                 Read::Invalid(_) => continue,
             };
-            let tight = key.tighten(out.value.as_ref(), &project, &|_| false);
+            let tight = key.tighten(out.value.as_ref(), &project, &|name: &str| {
+                self.knows(key, name)
+            });
             if tight.ignored {
                 out.notes.push(key.ignored_note(file));
             } else {
@@ -593,15 +598,7 @@ impl TrustedFile {
         project_files: &[PathBuf],
         name: &str,
     ) -> Option<String> {
-        let names = |value: &Value| match value {
-            Value::Table(table) => table.contains_key(name),
-            Value::Array(rows) => rows
-                .iter()
-                .filter_map(Value::as_table)
-                .flat_map(|row| row.iter())
-                .any(|(field, id)| field == "id" && id.as_str() == Some(name)),
-            _ => false,
-        };
+        let names = |value: &Value| names_in(value, name);
         if let Read::Value(machine) = self.value(key) {
             if names(&machine) {
                 return None;
@@ -612,6 +609,31 @@ impl TrustedFile {
             .filter(|file| !self.is(file))
             .find(|file| matches!(file_value(file, key), Read::Value(value) if names(&value)))
             .map(|file| key.ignored_note(file))
+    }
+}
+
+impl TrustedFile {
+    /// Whether `name`, a project's [`Rule::Names`] value for `key`, names a
+    /// combo or an account record this file defines.
+    fn knows(&self, key: TrustedKey, name: &str) -> bool {
+        let list = match key {
+            TrustedKey::AccountsActiveCombo => TrustedKey::AccountsCombos,
+            _ => TrustedKey::AccountsRecords,
+        };
+        matches!(self.value(list), Read::Value(value) if names_in(&value, name))
+    }
+}
+
+/// A table keyed by `name`, or a list of rows one of which has `id = name`.
+fn names_in(value: &Value, name: &str) -> bool {
+    match value {
+        Value::Table(table) => table.contains_key(name),
+        Value::Array(rows) => rows
+            .iter()
+            .filter_map(Value::as_table)
+            .flat_map(|row| row.iter())
+            .any(|(field, id)| field == "id" && id.as_str() == Some(name)),
+        _ => false,
     }
 }
 

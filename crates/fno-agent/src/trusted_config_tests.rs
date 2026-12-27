@@ -167,6 +167,12 @@ fn hostile_project_authority_table() {
         };
         assert_eq!(tight, want, "{key:?} did not narrow");
     }
+    let unset = AutonomyMode.tighten(None, &toml_value(r#""yolo""#), &known);
+    let strict = Tightened {
+        value: None,
+        ignored: true,
+    };
+    assert_eq!(unset, strict, "no ceiling read as the loosest word");
 
     let dir = tempfile::tempdir().unwrap();
     let (machine, project) = (dir.path().join("m.toml"), dir.path().join("p.toml"));
