@@ -1624,10 +1624,8 @@ pub fn run_task(
     // the gate probe out blocks every attempt before a worker spends its
     // timeout against it. A route with no probeable server probes nothing.
     let route_block = if task.prompt.is_some() {
-        lane.filter(|l| !l.route.is_empty()).and_then(|l| {
-            let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-            crate::spawn::server_probe::route_block_reason(&cwd, &l.route)
-        })
+        lane.filter(|l| !l.route.is_empty())
+            .and_then(|l| crate::spawn::server_probe::route_block_reason(repo_root, &l.route))
     } else {
         None
     };
