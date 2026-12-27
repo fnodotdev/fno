@@ -29,6 +29,8 @@ pub struct HqCache {
     state: tokio::sync::Mutex<Board>,
     /// The first read: every request before it waits on the same one.
     pub first: tokio::sync::OnceCell<()>,
+    /// A requests read is running: a refresh starts no second one.
+    pub requests_running: std::sync::atomic::AtomicBool,
 }
 
 /// One open question as the board shows it: the fold's item plus the live
@@ -86,6 +88,9 @@ pub struct Board {
     requests: Vec<crate::requests_model::RequestRow>,
     /// The last requests read failed; `requests` is the last good list.
     requests_error: Option<String>,
+    /// False until the first requests read lands: the panel shows its
+    /// loading state, never an empty list.
+    requests_read: bool,
     read_at: Option<Instant>,
 }
 
@@ -195,11 +200,11 @@ impl Board {
         self.read_at = Some(now);
     }
 
-    /// Store the requests fold of one refresh. A failed requests read keeps
-    /// the last good rows, matching the fleet and question reads. The caller
-    /// holds the board guard across record() and this, so readers never see
-    /// a fresh read_at beside the previous refresh's requests.
+    /// Store one requests read. It lands after the refresh that started it,
+    /// so the board never waits on it. A failed read keeps the last good
+    /// rows, matching the fleet and question reads.
     pub fn record_requests(&mut self, requests: crate::requests_model::RequestsRead) {
+        self.requests_read = true;
         match requests {
             crate::requests_model::RequestsRead::Rows(rows) => {
                 self.requests = rows;
@@ -372,6 +377,7 @@ impl Board {
             "machines": self.good.as_ref().map_or_else(|| json!([]), |(_, m, _)| m.clone()),
             "requests": json!(self.requests),
             "requests_error": json!(self.requests_error),
+            "requests_reading": !self.requests_read,
             "request_topics": json!(topics),
             "waiting": waiting,
         })
@@ -923,8 +929,16 @@ mod tests {
             1,
             &[],
         );
+        assert_eq!(
+            board.model().pointer("/requests_reading"),
+            Some(&json!(true))
+        );
         board.record_requests(crate::requests_model::RequestsRead::Rows(good));
         assert!(board.requests_error().is_none());
+        assert_eq!(
+            board.model().pointer("/requests_reading"),
+            Some(&json!(false))
+        );
         assert_eq!(
             board
                 .model()

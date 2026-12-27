@@ -1491,20 +1491,27 @@ async fn hq_decisions(
 async fn refresh_hq(st: AppState) {
     use super::web_timing::timed;
     let (inputs, gather) = timed("gather", model_inputs(&st)).await;
-    let ((fleet, f), (questions, q), (mine, m), (requests, r)) = tokio::join!(
+    let ((fleet, f), (questions, q), (mine, m)) = tokio::join!(
         timed("fleet", crate::client::org_seats::read_fleet()),
         timed("questions", crate::needs_overlay::questions_now()),
-        timed("mine", crate::needs_overlay::mine_now()),
-        timed("requests", crate::requests_model::gather())
+        timed("mine", crate::needs_overlay::mine_now())
     );
-    super::web_timing::record_hq(vec![gather, f, q, m, r]);
+    super::web_timing::record_hq(vec![gather, f, q, m]);
     let measured_at = chrono::Utc::now().timestamp().max(0) as u64;
     let agents = layout_agents(&st.snap).unwrap_or_default();
-    // One guard across both writes: a reader must never see the fresh
-    // read_at beside the previous refresh's requests.
-    let mut board = st.hq.board().await;
-    board.record(fleet, questions, mine, &inputs, measured_at, &agents);
-    board.record_requests(requests);
+    st.hq
+        .board()
+        .await
+        .record(fleet, questions, mine, &inputs, measured_at, &agents);
+    // The requests read can outlast the page's first read by many seconds,
+    // so it lands on its own; one runs at a time.
+    if !st.hq.requests_running.swap(true, Ordering::AcqRel) {
+        tokio::spawn(async move {
+            let requests = crate::requests_model::gather().await;
+            st.hq.board().await.record_requests(requests);
+            st.hq.requests_running.store(false, Ordering::Release);
+        });
+    }
 }
 
 /// `GET /backlog/model.json`: the whole board as JSON behind the token.

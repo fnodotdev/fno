@@ -159,11 +159,16 @@ function banners(model) {
 }
 
 let reqTopics = false;
+let reqPoll;
 function requests(model) {
   const box = document.getElementById("requests");
   box.replaceChildren();
   const btn = document.getElementById("req-topics");
   btn.onclick = () => { reqTopics = !reqTopics; btn.setAttribute("aria-pressed", String(reqTopics)); requests(model); };
+  if (model.requests_reading && !(model.requests || []).length) {
+    box.append(el("p", "empty", "reading the asks"), el("div", "fno-skel"), el("div", "fno-skel"), el("div", "fno-skel"));
+    return;
+  }
   if (model.requests_error && !(model.requests || []).length) box.append(el("p", "empty", "thoughts not read: " + model.requests_error));
   const rows = model.requests || [];
   if (!reqTopics) {
@@ -1044,6 +1049,9 @@ async function load() {
   canAnswer = model.writable === true;
   lastModel = model;
   header(model); banners(model); requests(model); planning(model); waiting(model); machines(model); seats(model);
+  // The asks read lands after the rest: look again soon while it runs.
+  clearTimeout(reqPoll);
+  if (model.requests_reading) reqPoll = setTimeout(load, 5000);
   // A /hq?question=<id> link opens that card once, after the first read.
   if (wantQuestion) {
     const id = wantQuestion;
