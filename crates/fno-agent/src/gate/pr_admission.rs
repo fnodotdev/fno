@@ -18,9 +18,9 @@ pub const HOLD_DECISION: &str = "do not merge this pull request";
 pub const HOLD_LABEL: &str = "pr-hold";
 
 /// Whether the pull request carries the `pr-hold` label, the same read the
-/// ci-required job itself makes. A failed or unreadable read answers false,
-/// so the cancel keeps running: an unreadable label state must not disable
-/// the fail-fast cancel.
+/// ci-required job itself makes. A failed or unreadable read answers false:
+/// an unreadable label state must neither disable the wait's fail-fast cancel
+/// nor stand a quiet worker's recovery down.
 pub(crate) fn hold_label_live(gh_bin: &str, cwd: &Path, pr: u64) -> bool {
     let raw = crate::pr_push::gh_api(
         gh_bin,
