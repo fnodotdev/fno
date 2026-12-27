@@ -1,6 +1,8 @@
 // Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
 #![allow(clippy::disallowed_methods)]
 use super::*;
+use crate::gate::pr_rebase::phase_a;
+use crate::gate::pr_rebase::tests::{git as run_git, git_exe, init_repo_with_origin, str_field};
 use crate::write_exec_stub as write_exec;
 use std::process::Command;
 
@@ -30,6 +32,112 @@ fn guarded_push_refuses_a_protected_branch_and_runs_no_push() {
     assert!(failed.contains("protected branch 'main'"), "{failed}");
     let log = std::fs::read_to_string(dir.path().join("git.log")).unwrap();
     assert!(!log.contains(" push"), "no git push ran: {log}");
+
+    // The same contract holds one leg earlier, at the run_push guard: an
+    // unread branch or tree is a read error (exit 4), never a pushable
+    // state. No fetch or push runs past it.
+    let unread: [(&str, &str, bool); 3] = [
+        // The branch read itself fails, so the protected-branch check has
+        // no name to check.
+        (
+            "branch-read-fails",
+            "#!/bin/sh\nD=\"$(dirname \"$0\")\"\necho \"git $*\" >> \"$D/git.log\"\ncase \"$1 $2\" in\n  \"rev-parse --abbrev-ref\") echo 'fatal: bad object HEAD' >&2; exit 128 ;;\nesac\nexit 0\n",
+            false,
+        ),
+        // A read that exits 0 and prints no name (ambiguous HEAD) is the
+        // same read error: no name is never a pushable branch.
+        (
+            "branch-read-empty",
+            "#!/bin/sh\nD=\"$(dirname \"$0\")\"\necho \"git $*\" >> \"$D/git.log\"\nif [ \"$1 $2\" = \"rev-parse --abbrev-ref\" ]; then exit 0; fi\nexit 0\n",
+            false,
+        ),
+        // The branch read answers (non-protected); the status read fails,
+        // so the tree's state is unknown.
+        (
+            "status-read-fails",
+            "#!/bin/sh\nD=\"$(dirname \"$0\")\"\necho \"git $*\" >> \"$D/git.log\"\ncase \"$1 $2\" in\n  \"rev-parse --abbrev-ref\") echo feat; exit 0 ;;\n  \"status --porcelain\") echo 'fatal: bad object HEAD' >&2; exit 128 ;;\nesac\nexit 0\n",
+            true,
+        ),
+    ];
+    for (name, body, status_ran) in unread {
+        let case_dir = tempfile::tempdir().unwrap();
+        let stub = write_exec(case_dir.path(), "git", body);
+        let argv = [
+            "--cwd",
+            case_dir.path().to_str().unwrap(),
+            "--git-bin",
+            stub.to_str().unwrap(),
+            "--no-preflight",
+            "--stamps-dir",
+            case_dir.path().join("stamps").to_str().unwrap(),
+        ]
+        .map(str::to_string);
+        assert_eq!(run_push(&argv), 4, "{name}");
+        let case_log = std::fs::read_to_string(case_dir.path().join("git.log")).unwrap();
+        assert!(
+            case_log.contains("rev-parse --abbrev-ref"),
+            "{name}: the guard read the branch: {case_log}"
+        );
+        assert_eq!(
+            case_log.contains("status --porcelain"),
+            status_ran,
+            "{name}: {case_log}"
+        );
+        assert!(
+            !case_log.contains(" fetch"),
+            "{name}: stopped before the fetch leg: {case_log}"
+        );
+        assert!(
+            !case_log.contains(" push"),
+            "{name}: nothing pushed: {case_log}"
+        );
+    }
+
+    // phase_a owes the same stop: a failed or empty read names the read
+    // error and starts no rebase.
+    let _path = crate::path_test_guard();
+    let phase_dir = tempfile::tempdir().unwrap();
+    let work = init_repo_with_origin(phase_dir.path());
+    run_git(&work, &["checkout", "-b", "feat"]);
+    let real = git_exe();
+    let phase_cases: [(&str, String, i32, &str, &str); 3] = [
+        (
+            "phase-status-fails",
+            format!("#!/bin/sh\nREAL=\"{real}\"\nif [ \"$1\" = \"status\" ]; then echo 'fatal: bad object HEAD' >&2; exit 128; fi\nexec \"$REAL\" \"$@\"\n"),
+            2,
+            "status_read_failed",
+            "git status failed",
+        ),
+        (
+            "phase-revparse-fails",
+            format!("#!/bin/sh\nREAL=\"{real}\"\nif [ \"$1\" = \"rev-parse\" ]; then echo 'fatal: bad object HEAD' >&2; exit 128; fi\nexec \"$REAL\" \"$@\"\n"),
+            3,
+            "refused",
+            "git branch read failed",
+        ),
+        (
+            "phase-revparse-empty",
+            format!("#!/bin/sh\nREAL=\"{real}\"\nif [ \"$1\" = \"rev-parse\" ]; then exit 0; fi\nexec \"$REAL\" \"$@\"\n"),
+            3,
+            "refused",
+            "git branch read failed",
+        ),
+    ];
+    for (name, body, want_rc, want_status, want_reason) in phase_cases {
+        let stub = write_exec(phase_dir.path(), name, &body);
+        let (rc, v) = phase_a("origin/main", &work, stub.to_str().unwrap());
+        assert_eq!(rc, want_rc, "{name}");
+        assert_eq!(str_field(&v, "status"), want_status, "{name}");
+        assert!(
+            str_field(&v, "reason").contains(want_reason),
+            "{name}: {}",
+            str_field(&v, "reason")
+        );
+        assert!(
+            !work.join(".git/rebase-merge").exists(),
+            "{name}: no rebase started"
+        );
+    }
 
     // A renamed branch pushes to the open PR head, not the stale upstream.
     // Local `feat-new` tracks `feat-old`; the open PR's head decides the
