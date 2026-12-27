@@ -75,7 +75,7 @@ fno is now one program, so an install takes less space. An old spelling of a com
 
 ### Reviews and merges
 
-- If Claude Code's permission check refuses a review or its record, `fno do pr merge` does not merge the pull request. To clear a refused record, the same session reviews again, or you allow it. Only you can clear a refused review (#1817, #1821, #1825).
+- If Claude Code's permission check refuses a review or its record, `fno do pr merge` refuses the merge. To clear a refused record, the same session reviews again, or you allow it. Only you can clear a refused review (#1817, #1821, #1825).
 - When you approve a screen in the chat, the pull request no longer asks you again (#1869).
 - A hold on one pull request no longer ends because another pull request of the same item merged (#1824).
 - `fno do pr push` no longer stops a slow push after 5 minutes. The whole command has 15, and `--timeout` can raise that (#1857).
