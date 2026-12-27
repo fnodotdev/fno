@@ -32,6 +32,46 @@ fn bus_index(rows: Value) -> BusIndex {
 }
 
 #[test]
+fn harness_rows_fno_relays_and_pasted_mail_are_not_operator_words() {
+    let hook = "<hook_prompt hook_run_id=\"stop:77:/h/codex-hooks.json\">continue working; no completion signal.</hook_prompt>";
+    assert_eq!(classify(hook), Err("stop_hook"));
+    let skill = "<skill>\n<name>fno:target</name>\n<path>/p/SKILL.md</path>\nbody\n</skill>";
+    assert_eq!(classify(skill), Err("skill_body"));
+    assert_eq!(
+        classify("<user_shell_command>\n<command>ls</command>\n</user_shell_command>"),
+        Err("bash_echo")
+    );
+    assert_eq!(
+        kind_from_reason("skill_body"),
+        Provenance::Harness(HarnessKind::SkillBody)
+    );
+    // A person naming the tag mid-sentence is still the person.
+    assert!(classify("why did the <hook_prompt> row show up as my ask?").is_ok());
+    // fno's own rows typed into a pane, measured on the requests board
+    // 2026-12-27: daemon notices and retries, `control:` relays, and pasted
+    // mail the mux cut at its paste cap.
+    let notice = "Automatic notice from the fno daemon burn-watch arm, not a person. Commit what the work produced.";
+    let retry =
+        "Automatic retry from the fno daemon pr-nudge arm, not a person. A hold outranks it.";
+    let control =
+        "control: The previous worker stopped with unfinished work. Continue the assigned node.";
+    for relay in [notice, retry, control] {
+        assert_eq!(classify(relay), Err("relay_envelope"), "{relay}");
+    }
+    let cut = "<pasted_content id=\"6d8f\">\n<cross-session-message from-name=\"fno/pr-nudge\">\nAutomatic retry from the fno daemon pr-nudge arm\n</pasted_content id=\"6d8f\">\n\nessage>";
+    assert_eq!(classify(cut), Err("pasted_mail"));
+    assert_eq!(
+        classify("<pasted_content id=\"0539\">"),
+        Err("no_user_text")
+    );
+    // Words the user typed around a paste stay, mail or not.
+    let asked = "what is this nudge about?\n<pasted_content id=\"6d8f\">\n<cross-session-message from-name=\"fno/pr-nudge\">\nretry\n</cross-session-message>\n</pasted_content id=\"6d8f\">";
+    assert!(classify(asked).is_ok());
+    assert!(classify("<pasted_content id=\"6ae1\">\n#643 opened\n</pasted_content id=\"6ae1\">\nwhat are we doing about these PRs?").is_ok());
+    assert!(classify("Automatic retries keep failing, from the fno daemon logs?").is_ok());
+}
+
+#[test]
 fn a_pasted_block_of_mail_is_injected_but_quoted_mail_is_operator() {
     // The whole composer body is one pasted mail: the header sits behind
     // the wrapper, so it must be unwrapped before the header check.

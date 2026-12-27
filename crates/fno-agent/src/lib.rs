@@ -1032,11 +1032,11 @@ mod tests {
             }
         }
 
-        // The allowed files: production binary repair (install_verify), eight
+        // The allowed files: production binary repair (install_verify), nine
         // production dir modes (paths, fleet_incident, chats, the
         // session-state pin dir, the mcp sidecar's socket-parent tightening,
         // the sandbox guest's socket dir, the sandbox transcript dir, the
-        // saved-sessions dir),
+        // saved-sessions dir, the You store's dir),
         // two dir-mode
         // restores in tests (claims, operator_turns); the bin test target
         // cannot see a cfg(test) lib fn (client_tests); and the plan writer's
@@ -1058,6 +1058,7 @@ mod tests {
             ("sandbox/guest.rs", 1),
             ("sandbox/transcript.rs", 1),
             ("runtime/hook/save_session.rs", 1),
+            ("backlog/you_threads.rs", 1),
             ("runtime/state_layout_move.rs", 1),
             ("spawn/codex_profile.rs", 1),
             ("runtime/state_layout.rs", 1),
