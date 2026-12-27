@@ -198,8 +198,30 @@ struct CachedModel {
 #[derive(Default)]
 struct ModelCache {
     held: tokio::sync::Mutex<Option<CachedModel>>,
-    /// An aged read is gathering behind the served one.
+    /// A gather is running behind the served rows.
     regathering: AtomicBool,
+    /// The viewer just acted through `/backlog/act`: the next read gathers
+    /// before it answers, so the edit shows.
+    edited: AtomicBool,
+}
+
+/// What one backlog read does with the held inputs.
+#[derive(Debug, PartialEq)]
+enum ModelPlan {
+    /// The held rows answer; nothing is due.
+    Serve,
+    /// The held rows answer at once and a gather runs behind them.
+    ServeAndRegather,
+    /// Gather before answering: nothing is held, or the viewer just edited.
+    Gather,
+}
+
+fn model_plan(held: bool, edited: bool, stale: bool) -> ModelPlan {
+    match (held && !edited, stale) {
+        (false, _) => ModelPlan::Gather,
+        (true, true) => ModelPlan::ServeAndRegather,
+        (true, false) => ModelPlan::Serve,
+    }
 }
 
 /// The rundown page path plus whether its root resolved FAITHFULLY (see
@@ -1580,7 +1602,12 @@ async fn backlog_model(
     if raw.iter().any(|(k, v)| k == "keys" && v == "1") {
         board.search_keys = Some(crate::search_query::keys_json());
     }
-    super::web_timing::with_steps(json_response(&board), &[gather])
+    let mut body = serde_json::to_value(&board).unwrap_or_default();
+    if let Some(obj) = body.as_object_mut() {
+        let refreshing = st.model.regathering.load(Ordering::Acquire);
+        obj.insert("refreshing".into(), serde_json::json!(refreshing));
+    }
+    super::web_timing::with_steps(json_response(&body), &[gather])
 }
 
 /// `GET /backlog/node.json?id=<id>`: one node's answer behind the token.
@@ -1875,7 +1902,9 @@ async fn backlog_act(
         Ok(p) => p,
         Err((code, msg)) => return plain_status(code, &msg),
     };
-    json_response(&run_planned(&st, &id, planned).await)
+    let answer = run_planned(&st, &id, planned).await;
+    st.model.edited.store(true, Ordering::Release);
+    json_response(&answer)
 }
 
 /// `POST /ui/click`: one click or tap a served page reports, as the control's
@@ -2098,40 +2127,51 @@ async fn hq_mine_do(
     }
 }
 
-/// The gathered inputs. A moved store version gathers now, under the lock,
-/// so an edit shows on the next read. An age past
-/// [`backlog_model::REGATHER_AFTER`] alone serves the held inputs at once
-/// and gathers behind them, one gather at a time. A gather with a failed
-/// source read is returned uncached, so the next request retries it.
+/// The gathered inputs. Held rows answer at once; an age past
+/// [`backlog_model::REGATHER_AFTER`] or a moved store version starts one
+/// gather behind them, and the answer says `refreshing` until it lands.
+/// Only a read after the viewer's own edit gathers first. A gather with a
+/// failed source read is returned uncached, so the next request retries it.
 async fn model_inputs(st: &AppState) -> Arc<backlog_model::Inputs> {
     let mut cached = st.model.held.lock().await;
-    if let Some(c) = cached.as_ref() {
-        let moved = match c.version {
-            // An external backend has no version: age alone gates it.
-            None => false,
-            Some(v) => {
-                let graph = crate::backlog_view::graph_path();
-                tokio::task::spawn_blocking(move || crate::store_client::version(&graph))
-                    .await
-                    .map(|r| r.ok() != Some(v))
-                    .unwrap_or(true)
-            }
-        };
-        if !moved {
-            if c.at.elapsed() >= backlog_model::REGATHER_AFTER
-                && !st.model.regathering.swap(true, Ordering::AcqRel)
-            {
+    let edited = st.model.edited.swap(false, Ordering::AcqRel);
+    let stale = match cached.as_ref() {
+        Some(c) if !edited => {
+            c.at.elapsed() >= backlog_model::REGATHER_AFTER
+                || match c.version {
+                    // An external backend has no version: age alone gates it.
+                    None => false,
+                    Some(v) => {
+                        let graph = crate::backlog_view::graph_path();
+                        tokio::task::spawn_blocking(move || crate::store_client::version(&graph))
+                            .await
+                            .map(|r| r.ok() != Some(v))
+                            .unwrap_or(true)
+                    }
+                }
+        }
+        _ => false,
+    };
+    match (model_plan(cached.is_some(), edited, stale), cached.as_ref()) {
+        (ModelPlan::Serve, Some(c)) => return c.inputs.clone(),
+        (ModelPlan::ServeAndRegather, Some(c)) => {
+            if !st.model.regathering.swap(true, Ordering::AcqRel) {
                 let st = st.clone();
                 tokio::spawn(async move {
+                    let started = Instant::now();
                     let (_, fresh) = gather_inputs(&st).await;
-                    if fresh.is_some() {
-                        *st.model.held.lock().await = fresh;
+                    let mut held = st.model.held.lock().await;
+                    // A gather that began before a newer one landed keeps
+                    // its hands off: the newer rows stay.
+                    if fresh.is_some() && held.as_ref().is_none_or(|h| h.at <= started) {
+                        *held = fresh;
                     }
                     st.model.regathering.store(false, Ordering::Release);
                 });
             }
             return c.inputs.clone();
         }
+        _ => {}
     }
     let (inputs, fresh) = gather_inputs(st).await;
     if fresh.is_some() {
@@ -4302,6 +4342,7 @@ console.log("backlog page helpers: 25 cases ok");
             ],
         )
         .await;
+        let model = std::sync::Arc::clone(&st.model);
         let (addr, server) = serve_state(st).await;
         let get = |addr: std::net::SocketAddr, login: &str| {
             let head = format!(
@@ -4316,13 +4357,35 @@ console.log("backlog page helpers: 25 cases ok");
             "{reply}"
         );
         assert!(!reply.contains("\"x-oth\""), "{reply}");
+        assert!(reply.contains("\"refreshing\":false"), "{reply}");
+        // A gather behind the held rows: they still answer, marked.
+        model.regathering.store(true, Ordering::Release);
         let reply = get(addr, "pat@example.com").await;
         assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
         assert!(
             reply.contains("\"x-oth\""),
             "the star invite reads whole: {reply}"
         );
+        assert!(reply.contains("\"refreshing\":true"), "{reply}");
         server.abort();
+    }
+
+    #[test]
+    fn held_rows_answer_unless_the_viewer_just_edited() {
+        // (held, edited, stale) -> plan
+        for (held, edited, stale, want) in [
+            (true, false, false, ModelPlan::Serve),
+            (true, false, true, ModelPlan::ServeAndRegather),
+            (true, true, false, ModelPlan::Gather),
+            (true, true, true, ModelPlan::Gather),
+            (false, false, false, ModelPlan::Gather),
+        ] {
+            assert_eq!(
+                model_plan(held, edited, stale),
+                want,
+                "{held} {edited} {stale}"
+            );
+        }
     }
 
     #[tokio::test]

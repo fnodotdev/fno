@@ -975,6 +975,10 @@ function laneKeyOf(card, lanesBy, parents, byId) {
   let board = null;
   let seenVersion;
   let pollTimer = 0;
+  // Held rows answered while the bridge gathers: the bar moves and the page
+  // looks again soon, until a fresh answer lands.
+  let refreshTimer = 0;
+  let refreshShown = false;
   let dead = false;
   let openId = initial.get("node") || "";
   // A launch link (`?node=<id>&launch=target|blueprint[&machine=<name>]`)
@@ -2776,6 +2780,13 @@ function laneKeyOf(card, lanesBy, parents, byId) {
     seenVersion = next.version;
     if (openId && prevVersion !== undefined && next.version !== prevVersion) {
       openNode(openId);
+    }
+    clearTimeout(refreshTimer);
+    if (next.refreshing) refreshTimer = setTimeout(fetchBoard, 1500);
+    if (loading && next.refreshing !== refreshShown) {
+      refreshShown = !!next.refreshing;
+      if (refreshShown) loading.start("refreshing the board");
+      else loading.done();
     }
   }
   for (const b of controls.querySelectorAll("button[data-lanes]")) {

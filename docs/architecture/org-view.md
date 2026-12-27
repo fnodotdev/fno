@@ -44,6 +44,8 @@ A view that is still reading says so, and it moves. The mux Messages tab and the
 
 Each first read is bounded at its source. `fno agent internal mail threads` opens only the chat files written inside its 7-day window and parses each line once. The answer's `older` block counts the chats it left unread. The Messages list names them at its end, and `j` past the last row widens every later read to the block's `next_since`. That step reaches back at least to the newest unread chat, so a quiet month never ends the list. The web backlog list answers 200 rows, sorted on the bridge before the cut, and asks the next 200 as the page nears its end. HQ decisions answer 100 rows a page, filtered on the bridge.
 
+A read never waits on a slow source the page already has. When held backlog rows are over 30 s old or the store moved, the bridge serves them and gathers once behind them. The answer reads `refreshing`. The page then moves its bar and asks again in 1.5 s. Only the read after the viewer's own `/backlog/act` gathers first, so the edit shows. HQ's asks read lands on its own, one at a time: the Thoughts panel holds its skeleton until it does. Code: `model_plan` and `refresh_hq` in `crates/fno/src/serve/web.rs`.
+
 `/hq/model.json` and `/backlog/model.json` carry a `Server-Timing` header that names each step and its milliseconds (`gather`, `fleet`, `questions`, `mine`). `fno agent internal mail threads --format json --timings` prints one `mail-threads timing <stage> <ms>` stderr line per stage. `bash scripts/ops/web-load-probe.sh` times each first read against its bound and exits 1 past any of them.
 
 ## Local and remote seats
