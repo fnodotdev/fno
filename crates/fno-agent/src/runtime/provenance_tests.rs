@@ -32,6 +32,24 @@ fn bus_index(rows: Value) -> BusIndex {
 }
 
 #[test]
+fn codex_hook_prompts_skill_bodies_and_shell_echoes_are_machine_rows() {
+    let hook = "<hook_prompt hook_run_id=\"stop:77:/h/codex-hooks.json\">continue working; no completion signal.</hook_prompt>";
+    assert_eq!(classify(hook), Err("stop_hook"));
+    let skill = "<skill>\n<name>fno:target</name>\n<path>/p/SKILL.md</path>\nbody\n</skill>";
+    assert_eq!(classify(skill), Err("skill_body"));
+    assert_eq!(
+        classify("<user_shell_command>\n<command>ls</command>\n</user_shell_command>"),
+        Err("bash_echo")
+    );
+    assert_eq!(
+        kind_from_reason("skill_body"),
+        Provenance::Harness(HarnessKind::SkillBody)
+    );
+    // A person naming the tag mid-sentence is still the person.
+    assert!(classify("why did the <hook_prompt> row show up as my ask?").is_ok());
+}
+
+#[test]
 fn a_pasted_block_of_mail_is_injected_but_quoted_mail_is_operator() {
     // The whole composer body is one pasted mail: the header sits behind
     // the wrapper, so it must be unwrapped before the header check.

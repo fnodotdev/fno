@@ -30,6 +30,12 @@ pub(crate) const SKIP_RULES: &[(&str, &str)] = &[
     ("<task-notification>", "task_notification"),
     ("<bash-input>", "bash_echo"),
     ("<bash-stdout>", "bash_echo"),
+    // Codex writes its stop-hook feedback, an invoked skill's body and a
+    // `!` shell echo as user rows. Measured 2026-12-27 over a 30-day reach:
+    // 5,607 hook rows, 283 skill bodies and 3 echoes walked as asks.
+    ("<hook_prompt", "stop_hook"),
+    ("<skill>", "skill_body"),
+    ("<user_shell_command", "bash_echo"),
     ("[Request interrupted by user", "interrupt_marker"),
     (
         "This session is being continued from a previous conversation",
@@ -456,6 +462,7 @@ fn kind_from_reason(reason: &str) -> Provenance {
         "bash_echo" => Provenance::Harness(HarnessKind::BashEcho),
         "interrupt_marker" => Provenance::Harness(HarnessKind::InterruptMarker),
         "stop_hook" => Provenance::Harness(HarnessKind::StopHook),
+        "skill_body" => Provenance::Harness(HarnessKind::SkillBody),
         // synthetic, no_user_text, and any future reason: machine-shaped.
         _ => Provenance::Harness(HarnessKind::Synthetic),
     }

@@ -126,6 +126,55 @@ pub(crate) struct RequestRow {
     pub rank_score: i64,
 }
 
+/// How many replied responses a board row carries: the web row lists the
+/// newest four.
+const BOARD_RESPONSES: usize = 4;
+
+/// What the boards show of one row: the fields they render, the newest
+/// replied responses, and how many responses replied in all.
+#[derive(Debug, Serialize, PartialEq)]
+pub(crate) struct BoardRow<'a> {
+    pub text: &'a str,
+    pub ask_count: usize,
+    pub first_ts: &'a str,
+    pub last_ts: &'a str,
+    pub node: Option<&'a str>,
+    pub node_status: Option<&'a str>,
+    pub state: &'static str,
+    pub days_unaddressed: i64,
+    pub reply_excerpt: &'a str,
+    pub outcome: &'static str,
+    pub outcome_why: &'a str,
+    pub replied: usize,
+    pub responses: Vec<&'a ResponseRef>,
+}
+
+impl RequestRow {
+    pub(crate) fn board(&self) -> BoardRow<'_> {
+        let replied: Vec<&ResponseRef> = self
+            .responses
+            .iter()
+            .filter(|r| !r.reply.trim().is_empty())
+            .collect();
+        let skip = replied.len().saturating_sub(BOARD_RESPONSES);
+        BoardRow {
+            text: &self.text,
+            ask_count: self.ask_count,
+            first_ts: &self.first_ts,
+            last_ts: &self.last_ts,
+            node: self.node.as_deref(),
+            node_status: self.node_status.as_deref(),
+            state: self.state,
+            days_unaddressed: self.days_unaddressed,
+            reply_excerpt: &self.reply_excerpt,
+            outcome: self.outcome,
+            outcome_why: &self.outcome_why,
+            replied: replied.len(),
+            responses: replied.into_iter().skip(skip).collect(),
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Fold {
     pub rows: Vec<RequestRow>,

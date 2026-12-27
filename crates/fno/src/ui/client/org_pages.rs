@@ -453,7 +453,7 @@ fn request_row_lines(r: &crate::requests_model::RequestRow, width: usize) -> Vec
         };
         out2.push(meta(format!(
             "      responses: {} \u{b7} latest {} {}",
-            replied.len(),
+            r.replied.unwrap_or(replied.len()),
             latest.ts.get(0..10).unwrap_or(&latest.ts),
             handle
         )));
