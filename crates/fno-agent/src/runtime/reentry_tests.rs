@@ -1034,3 +1034,60 @@ fn resolve_reentry_persists_recovered_route_on_the_row() {
     assert_eq!(stored.model, None);
     std::fs::remove_dir_all(&home_dir).ok();
 }
+
+/// One transcript for `sid` under the project dir that stands for `folder`,
+/// whose cwd records read `cwds` oldest first.
+fn stage_cwds(home: &ClaudeHome, folder: &std::path::Path, sid: &str, cwds: &[&std::path::Path]) {
+    let project = home
+        .projects_dir()
+        .join(crate::claude_ask::claude_cwd_slug(folder));
+    std::fs::create_dir_all(&project).unwrap();
+    let lines: String = cwds
+        .iter()
+        .map(|cwd| {
+            format!(
+                "{{\"type\":\"user\",\"cwd\":{:?}}}\n",
+                cwd.to_str().unwrap()
+            )
+        })
+        .collect();
+    std::fs::write(project.join(format!("{sid}.jsonl")), lines).unwrap();
+}
+
+#[test]
+fn resume_cwd_rows() {
+    const SID: &str = "11111111-2222-4333-8444-555555555555";
+    let base = tempfile::tempdir().unwrap();
+    let root = base.path().canonicalize().unwrap();
+    let live = root.join("live-tree");
+    let other = root.join("other-tree");
+    let recorded = root.join("canonical");
+    let gone = root.join("gone-tree");
+    for dir in [&live, &other, &recorded] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let home = |name: &str| ClaudeHome::at(&root.join(name));
+
+    let h = home("h1");
+    stage_cwds(&h, &live, SID, &[&live]);
+    let got = choose_resume_cwd(&h, recorded.to_str().unwrap(), SID);
+    assert_eq!(got.path, live);
+    assert!(got.line.contains(live.to_str().unwrap()));
+
+    let h = home("h2");
+    stage_cwds(&h, &gone, SID, &[&other, &gone]);
+    let got = choose_resume_cwd(&h, recorded.to_str().unwrap(), SID);
+    assert_eq!(got.path, recorded);
+    assert!(got.line.contains(&format!(
+        "{} is gone; resuming in {}",
+        gone.display(),
+        recorded.display()
+    )));
+
+    let h = home("h3");
+    std::fs::create_dir_all(live.join(".git")).unwrap();
+    let sub = live.join("removed").join("deep");
+    stage_cwds(&h, &sub, SID, &[&sub]);
+    let got = choose_resume_cwd(&h, recorded.to_str().unwrap(), SID);
+    assert_eq!(got.path, live);
+}
