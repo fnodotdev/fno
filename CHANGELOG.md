@@ -109,6 +109,7 @@ Two features are still in progress, and both are off. Turn one on in the mux: op
 
 - On Ubuntu 24.04 with its default settings, Codex's own sandbox cannot start. `fno doctor` prints the fix.
 - The schedule that watches pull requests runs on macOS only (#1853).
+- An OpenCode worker starts and does its task, but fno does not list it or send it mail yet.
 
 ## [0.0.24] - 2026-12-26
 
