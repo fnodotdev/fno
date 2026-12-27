@@ -279,22 +279,10 @@ pub fn window_reading(model: &str, cwd: &Path) -> WindowReading {
 /// with, through `model_routing.providers.<name>.extra_env`.
 pub const ENV_MAX_CONTEXT_TOKENS: &str = "CLAUDE_CODE_MAX_CONTEXT_TOKENS";
 
-/// The model ids Claude Code knows natively, so it ignores
-/// `CLAUDE_CODE_MAX_CONTEXT_TOKENS` for them. The glm entries of
-/// [`window_for_model`] stay out on purpose: glm is not a Claude Code model,
-/// so a glm seat with the var set really runs at the var.
+/// Claude Code serves every model id carrying `claude-` natively, and it
+/// ignores `CLAUDE_CODE_MAX_CONTEXT_TOKENS` for those ids.
 fn claude_code_known(model: &str) -> bool {
-    [
-        "opus-5",
-        "sonnet-5",
-        "fable-5",
-        "opus-4-8",
-        "opus-4-7",
-        "opus-4-6",
-        "sonnet-4-6",
-    ]
-    .iter()
-    .any(|known| model.contains(known))
+    model.contains("claude-")
 }
 
 /// Claude Code honors `CLAUDE_CODE_MAX_CONTEXT_TOKENS` only for a model id it
