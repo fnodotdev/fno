@@ -2705,7 +2705,7 @@ pub fn run_adopt(rest: &[String], home: &AgentsHome) -> i32 {
                             || format!("last_message_at={stamp} (unparseable or ahead of now)"),
                             |age| {
                                 format!(
-                                    "last_activity_age_s={age} (from the newest transcript entry, mtime fallback, read before the row write)"
+                                    "last_message_age_s={age} (from the newest transcript entry, mtime fallback, read before the row write)"
                                 )
                             },
                         ),

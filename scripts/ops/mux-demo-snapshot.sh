@@ -1020,19 +1020,26 @@ fi
 cat >"$ROOT/fleetbin/agents-stub.py" <<'PY'
 import json, os, socket, struct, sys, time
 path, sids = sys.argv[1], sys.argv[2:5]
-# The last column is seconds since the agent last acted, so no two read alike.
+epoch = int(os.environ.get("FNO_DEMO_EPOCH", "0") or 0)
+
+def stamp(secs):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(secs))
+
+# The last two columns are seconds since the agent last acted: the awake age
+# the daemon serves, then the real age its `last_event_at` stamp gives. They
+# differ only for scribe, silent since twelve days before a reboot 3h51m ago.
 rows = [
-    ("archer", sids[1], 8130, 402000, 64),
-    ("scout", sids[0], 4497, 184000, 380),
-    ("reviewer", sids[2], 312, 21000, 175),
-    ("pager", None, 126, 52000, 840),
-    ("scribe", None, 88, 9000, 2290),
+    ("archer", sids[1], 8130, 402000, 64, 64),
+    ("scout", sids[0], 4497, 184000, 380, 380),
+    ("reviewer", sids[2], 312, 21000, 175, 175),
+    ("pager", None, 126, 52000, 840, 840),
+    ("scribe", None, 88, 9000, 13904, 1049795),
 ]
 static_names = {r[0] for r in rows}
 agents = []
-for name, sid, cost, tokens, age in rows:
+for name, sid, cost, tokens, age, real_age in rows:
     row = {"name": name, "session_cost_cents": cost, "session_tokens": tokens,
-           "last_activity_age_s": age}
+           "last_activity_age_s": age, "last_event_at": stamp(epoch - real_age)}
     if sid:
         row["harness_session_id"] = sid
     agents.append(row)
@@ -1043,7 +1050,6 @@ def launched_rows():
     out = []
     db = os.environ.get("FNO_DEMO_GRAPH", "")
     projects = os.environ.get("FNO_CLAUDE_PROJECTS_DIR", "")
-    epoch = int(os.environ.get("FNO_DEMO_EPOCH", "0") or 0)
     if not db or not projects:
         return out
     import sqlite3
@@ -1065,7 +1071,9 @@ def launched_rows():
                 projects, (src.get("cwd") or "").replace("/", "-"), sid + ".jsonl"
             ) if sid and src.get("cwd") else ""
             if transcript and os.path.exists(transcript):
-                row["last_activity_age_s"] = max(0, epoch - int(os.stat(transcript).st_mtime))
+                moved = int(os.stat(transcript).st_mtime)
+                row["last_activity_age_s"] = max(0, epoch - moved)
+                row["last_event_at"] = stamp(moved)
                 inp = outp = 0
                 model = None
                 with open(transcript) as f:

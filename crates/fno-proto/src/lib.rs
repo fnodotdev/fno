@@ -1620,8 +1620,11 @@ pub struct AgentRow {
     /// the reachability probe at its last run - the one surface that never
     /// lied about a live session. `updated_at` is a registry stamp that
     /// reconciliation can refresh with no worker activity behind it; this
-    /// field is the honest age. `None` = the probe did not answer, and an
-    /// absent reading sorts youngest (never floats a row to the top).
+    /// field is the honest age. It is real time from the served
+    /// `last_event_at`, not the daemon's awake clock, so a session silent
+    /// across a reboot shows its whole silence. `None` = the probe did not
+    /// answer, and an absent reading sorts youngest (never floats a row to
+    /// the top).
     /// `#[serde(default)]` keeps a v47 reader wire-tolerant.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_activity_age_s: Option<u64>,
