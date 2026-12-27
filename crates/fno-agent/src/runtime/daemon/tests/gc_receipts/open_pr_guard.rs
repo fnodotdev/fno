@@ -556,3 +556,97 @@ fn gc_sweep_keeps_a_parked_worker_while_its_pr_reads_open_or_unread() {
     );
     std::fs::remove_dir_all(home.root()).ok();
 }
+
+/// The 27 Dec 05:26Z specimen, rows as the graph held them: the worker
+/// executed and shipped the first node (primary merged, extra open), then
+/// shipped a follow-up node filed mid-work whose primary is that extra. It
+/// holds while the follow-up PR reads open or unread, and leaves once every
+/// PR reads merged or closed.
+#[test]
+fn gc_sweep_keeps_a_worker_whose_open_pr_sits_on_a_node_it_only_shipped() {
+    let (dir, home) = super::staged_graph_home();
+    let node = |id: &str, pr: u64, merge: Value, extras: Value, sessions: Value| {
+        json!({
+            "id": id, "title": id, "slug": id, "type": "feature",
+            "status": "in_review", "priority": "p1",
+            "created_at": "2026-12-19T10:25:26+00:00",
+            "pr_number": pr,
+            "pr_url": format!("https://github.com/fnodotdev/fno/pull/{pr}"),
+            "merge_status": merge, "additional_prs": extras, "sessions": sessions,
+        })
+    };
+    let row = |phase: &str, started: &str, ended: Value| {
+        json!({"phase": phase, "harness": "claude", "session_id": "df2cb0c4",
+               "started_at": started, "ended_at": ended})
+    };
+    let extra_url = "https://github.com/fnodotdev/fno/pull/1876";
+    super::stage_graph(
+        dir.path(),
+        json!([
+            node(
+                "x-a402",
+                1874,
+                json!("merged"),
+                json!([{"number": 1876, "url": extra_url}]),
+                json!([
+                    row(
+                        "execute",
+                        "2026-12-27T01:04:30Z",
+                        json!("2026-12-27T01:36:04Z")
+                    ),
+                    row(
+                        "ship",
+                        "2026-12-27T01:10:40Z",
+                        json!("2026-12-27T01:47:31Z")
+                    )
+                ])
+            ),
+            node(
+                "x-a5c0",
+                1876,
+                Value::Null,
+                json!([]),
+                json!([row("ship", "2026-12-27T01:42:29Z", Value::Null)])
+            ),
+        ]),
+    );
+    let graph = gc_sweep::read_graph_entries(&home).expect("staged graph reads");
+    assert!(
+        graph
+            .do_nodes
+            .get("df2cb0c4")
+            .is_some_and(|nodes| nodes.contains("x-a5c0")),
+        "a ship row alone attributes the follow-up node: {:?}",
+        graph.do_nodes
+    );
+    assert!(
+        graph
+            .open_extras
+            .get("x-a402")
+            .is_some_and(|e| e.iter().any(|(n, _)| *n == 1876)),
+        "another node's open primary still counts as an open extra: {:?}",
+        graph.open_extras
+    );
+    let verdict = |follow_up: Option<bool>| {
+        gc_sweep::session_open_pr(
+            &graph,
+            "df2cb0c4",
+            None,
+            "/repo",
+            &mut |pr, _| if pr == 1876 { follow_up } else { Some(false) },
+            &mut |_, _| follow_up,
+        )
+    };
+    assert!(matches!(
+        verdict(Some(true)),
+        gc_sweep::OpenPrVerdict::Holds { pr: 1876, .. }
+    ));
+    assert!(matches!(
+        verdict(None),
+        gc_sweep::OpenPrVerdict::Unread { pr: 1876, .. }
+    ));
+    assert!(matches!(
+        verdict(Some(false)),
+        gc_sweep::OpenPrVerdict::Settled { .. }
+    ));
+}
