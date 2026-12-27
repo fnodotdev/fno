@@ -535,7 +535,7 @@ fn not_found(unread: &[String]) -> String {
     if unread.len() > NAMED {
         named.push_str(&format!(" (+{} more)", unread.len() - NAMED));
     }
-    format!("a clean code-review pass needs the round's scope to have reached this review's context, and this session's tool results do not hold these files whole: {named}. Next: `fno do review read --file {}`, one call per file named, read all of its output, then emit again.", unread[0])
+    format!("a clean code-review pass needs the round's scope to have reached this review's context, and this session's tool results do not hold these files whole: {named}. Next: `fno do review read --file {}`, one call per file named, read all of its output, then emit again.", unread.first().map_or("<path>", String::as_str))
 }
 
 fn unproven_next(why: &Unproven) -> &'static str {
@@ -677,6 +677,29 @@ fn write_receipt(receipt: &Receipt) -> bool {
         .is_ok()
 }
 
+/// The part of the served diff that `--file <path>` prints, or the exit
+/// code that refuses it.
+fn file_part(bytes: &[u8], files: &[String], path: &str) -> Result<Vec<u8>, i32> {
+    let text = String::from_utf8_lossy(bytes);
+    let sections = proof::sections(&text, files);
+    let part = sections
+        .iter()
+        .find(|s| s.path == path)
+        .and_then(|s| text.get(s.start..s.end));
+    if let Some(part) = part {
+        return Ok(part.as_bytes().to_vec());
+    }
+    if files.iter().any(|f| f == path) {
+        eprintln!("error: the scoped diff has no section for {path}");
+        return Err(3);
+    }
+    eprintln!(
+        "error: {path} is not a file of this round's scope. Files in scope:\n{}",
+        files.join("\n")
+    );
+    Err(2)
+}
+
 const HELP: &str =
     "Usage: fno do review read [--file <path> | --base | --print-branch | --receipt | --resolve [<review args>]]
 
@@ -772,26 +795,14 @@ pub fn run(args: &[OsString]) -> i32 {
     let bounded = fno_agent::trust_store::is_bounded();
     let brokered = bounded.then(|| brokered_diff(&session, &scope)).flatten();
     let bytes = brokered.as_deref().unwrap_or(&served.diff);
-    let text;
-    let shown = match &file {
-        None => bytes,
-        Some(path) => {
-            text = String::from_utf8_lossy(bytes).into_owned();
-            let sections = proof::sections(&text, &served.files);
-            let Some(section) = sections.iter().find(|s| s.path == *path) else {
-                if served.files.contains(path) {
-                    eprintln!("error: the scoped diff has no section for {path}");
-                    return 3;
-                }
-                eprintln!(
-                    "error: {path} is not a file of this round's scope. Files in scope:\n{}",
-                    served.files.join("\n")
-                );
-                return 2;
-            };
-            text[section.start..section.end].as_bytes()
-        }
+    let part = file
+        .as_deref()
+        .map(|path| file_part(bytes, &served.files, path));
+    let part = match part.transpose() {
+        Ok(part) => part,
+        Err(code) => return code,
     };
+    let shown = part.as_deref().unwrap_or(bytes);
     let mut out = std::io::stdout().lock();
     if out.write_all(shown).and_then(|()| out.flush()).is_err() {
         eprintln!("error: could not write the diff");

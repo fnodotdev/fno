@@ -300,6 +300,13 @@ fn missing_receipt(
     crate::backlog::review_read::emit_refusal(session, harness, &claim).map(Some)
 }
 
+/// The emitting session's harness, as the event context names it.
+#[derive(serde::Deserialize, Default)]
+struct EmitHarness {
+    #[serde(default)]
+    harness: String,
+}
+
 /// A permission check may have refused a review record on this branch. Then
 /// only the refused session may pass, and only after it read the diff again.
 /// A retraction takes a pass away, so it stays open to every session.
@@ -404,8 +411,8 @@ pub(super) fn run(args: &[OsString], json_mode: bool) -> i32 {
             eprintln!("error: attester_session_id supplied as '{supplied}' but this process resolves to '{resolved}'. Drop the field; the emitter stamps it. No event emitted.");
             return 1;
         }
-        let harness = ctx["harness"].as_str().unwrap_or_default();
-        let proven = match missing_receipt(&data, resolved, harness) {
+        let harness = serde_json::from_value::<EmitHarness>(ctx.clone()).unwrap_or_default();
+        let proven = match missing_receipt(&data, resolved, &harness.harness) {
             Ok(proven) => proven,
             Err(crate::backlog::review_read::Refusal(refusal)) => {
                 eprintln!("error: {refusal} No event emitted.");

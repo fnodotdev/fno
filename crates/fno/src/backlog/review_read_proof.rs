@@ -97,10 +97,10 @@ pub(crate) fn sections(diff: &str, files: &[String]) -> Vec<Section> {
             if line.starts_with("@@") {
                 section.hunks.push(Vec::new());
             } else if let Some(hunk) = section.hunks.last_mut() {
-                match line.as_bytes().first() {
-                    Some(b' ' | b'+') => hunk.push(cap(&line[1..])),
-                    Some(b'-') => hunk.push(cap(line)),
-                    _ => {}
+                if let Some(body) = line.strip_prefix([' ', '+']) {
+                    hunk.push(cap(body));
+                } else if line.starts_with('-') {
+                    hunk.push(cap(line));
                 }
             }
         }
@@ -125,11 +125,10 @@ fn views(text: &str) -> [Vec<String>; 2] {
 /// `   12\t` or `12→` at the start of a Read result line.
 fn strip_number(line: &str) -> &str {
     let rest = line.trim_start();
-    let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
-    if digits == 0 {
+    let after = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+    if after.len() == rest.len() {
         return line;
     }
-    let after = &rest[digits..];
     after
         .strip_prefix('\t')
         .or_else(|| after.strip_prefix('→'))
@@ -151,7 +150,11 @@ fn cover(hunk: &[String], covered: &mut [bool], at: &HashMap<&str, Vec<usize>>) 
     let mut close = |end: usize, len: usize| {
         let start = end + 1 - len;
         if len >= FLOOR || len == n || start == 0 || end == n - 1 {
-            covered[start..=end].iter_mut().for_each(|c| *c = true);
+            covered
+                .iter_mut()
+                .take(end + 1)
+                .skip(start)
+                .for_each(|c| *c = true);
         }
     };
     let mut prev: HashMap<usize, usize> = HashMap::new();
@@ -173,7 +176,7 @@ fn cover(hunk: &[String], covered: &mut [bool], at: &HashMap<&str, Vec<usize>>) 
         }
         prev = cur;
     }
-    for (_, len) in prev {
+    for len in prev.into_values() {
         close(n - 1, len);
     }
 }
@@ -194,8 +197,8 @@ impl<'a> Coverage<'a> {
     }
 
     fn add(&mut self, text: &str) {
-        let views = views(text);
-        let indexes = [index(&views[0]), index(&views[1])];
+        let [plain, unmarked] = views(text);
+        let indexes = [index(&plain), index(&unmarked)];
         for (section, marks) in self.sections.iter().zip(&mut self.covered) {
             for (hunk, covered) in section.hunks.iter().zip(marks.iter_mut()) {
                 if covered.iter().all(|c| *c) {
@@ -243,16 +246,7 @@ struct Line {
 #[derive(Deserialize)]
 struct Message {
     #[serde(default)]
-    content: Content,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(untagged)]
-enum Content {
-    Blocks(Vec<Block>),
-    #[default]
-    None,
-    Other(serde::de::IgnoredAny),
+    content: Value,
 }
 
 #[derive(Deserialize)]
@@ -307,11 +301,14 @@ fn results(line: Line) -> Vec<String> {
         (
             "user",
             Some(Message {
-                content: Content::Blocks(blocks),
+                content: Value::Array(items),
             }),
             _,
         ) => {
-            for block in blocks.into_iter().filter(|b| b.kind == "tool_result") {
+            let blocks = items
+                .into_iter()
+                .filter_map(|item| serde_json::from_value::<Block>(item).ok());
+            for block in blocks.filter(|b| b.kind == "tool_result") {
                 let mut texts = Vec::new();
                 leaves(block.content, &mut texts);
                 out.push(texts.join("\n"));
@@ -434,29 +431,38 @@ mod tests {
         b.iter()
             .skip(6)
             .for_each(|l| diff.push_str(&format!(" {l}\n")));
-        let files = vec!["a.rs".to_string(), "b.rs".to_string()];
-        let both = &["a.rs", "b.rs"][..];
+        let files = ["a.rs".to_string(), "b.rs".to_string()];
+        let both: &[&str] = &["a.rs", "b.rs"];
         let split = diff.find("diff --git a/b").unwrap();
         let (a_part, b_part) = diff.split_at(split);
         let lines: Vec<String> = diff.lines().map(str::to_string).collect();
-        let head = lines[..20].join("\n");
+        let windows = lines.split_at(25);
+        let head = lines
+            .iter()
+            .take(20)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n");
         let grep: String = a.iter().step_by(3).cloned().collect::<Vec<_>>().join("\n");
-        let mut b_file = b[..6].to_vec();
+        let mut b_file: Vec<String> = b.iter().take(6).cloned().collect();
         b_file.push(long.clone());
-        b_file.extend(b[6..].iter().cloned());
+        b_file.extend(b.iter().skip(6).cloned());
         let b_cut: String = b_part
             .lines()
             .map(|l| l.chars().take(LINE_CAP + 1).collect::<String>())
             .collect::<Vec<_>>()
             .join("\n");
-        let cut = format!("{}\n... 9000 bytes omitted ...\n", &diff[..diff.len() / 2]);
+        let cut = format!(
+            "{}\n... 9000 bytes omitted ...\n",
+            diff.get(..diff.len() / 2).unwrap()
+        );
         let rows: Vec<(&str, Vec<String>, &[&str])> = vec![
             ("whole read", vec![result(&diff)], &[]),
             (
                 "windows",
                 vec![
-                    result(&numbered(&lines[..25], 1)),
-                    result(&numbered(&lines[25..], 26)),
+                    result(&numbered(windows.0, 1)),
+                    result(&numbered(windows.1, 26)),
                 ],
                 &[],
             ),
