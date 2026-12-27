@@ -171,7 +171,7 @@ fn a_tag_named_main_on_branch_main_still_refuses_push_and_rebase() {
     let tmp = tempfile::tempdir().unwrap();
     let work = init_repo_with_origin(tmp.path());
     let real = git_exe();
-    git(&work, &["tag", "main"]);
+    run_git(&work, &["tag", "main"]);
     let (rc, v) = phase_a("origin/main", &work, &real);
     assert_eq!(rc, 3);
     assert_eq!(str_field(&v, "status"), "refused");
@@ -188,7 +188,7 @@ fn a_tag_named_main_on_branch_main_still_refuses_push_and_rebase() {
     // Push leg: the same-shaped repo refuses before anything pushes.
     let dir = tempfile::tempdir().unwrap();
     let repo = init_repo_with_origin(dir.path());
-    git(&repo, &["tag", "main"]);
+    run_git(&repo, &["tag", "main"]);
     let ctx = PushCtx {
         git_bin: real,
         gh_bin: "gh".to_string(),
