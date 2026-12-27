@@ -454,7 +454,12 @@ impl TrustedFile {
     pub fn value(&self, key: TrustedKey) -> Read {
         match self {
             Self::Untrusted(rule) => Read::Invalid(Fault::Untrusted(rule)),
-            Self::Pin(path) => file_value(path, key),
+            // A pin that names no file sets no key. Only a grant list must
+            // find its pin: a missing one grants nothing.
+            Self::Pin(path) => match file_value(path, key) {
+                Read::Invalid(Fault::Missing(_)) if key.rule() != Rule::Rows => Read::Absent,
+                read => read,
+            },
             Self::Global(path) => match file_value(path, key) {
                 Read::Invalid(Fault::Missing(_)) => Read::Absent,
                 read => read,

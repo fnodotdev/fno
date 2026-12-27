@@ -429,6 +429,8 @@ fn effect_verdict_door_reads_the_request_the_hook_filed() {
     let db = root.join("approvals.db");
     let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     std::env::set_var("FNO_SPACES_DIR", root.join("spaces"));
+    // Only the machine config names who may approve.
+    std::env::set_var("FNO_CONFIG", root.join(".fno/config.toml"));
     let payload = publish_payload(&root, &db, "toolu_first");
     assert!(judge(&payload, &root).is_some());
     let conn = open_db(&db).unwrap();
@@ -447,6 +449,7 @@ fn effect_verdict_door_reads_the_request_the_hook_filed() {
         }),
     );
     let receipt = serde_json::from_str::<serde_json::Value>(&out).unwrap();
+    std::env::remove_var("FNO_CONFIG");
     assert_eq!(receipt["verdict"], "allow", "{out}");
     std::env::remove_var("FNO_SPACES_DIR");
 }

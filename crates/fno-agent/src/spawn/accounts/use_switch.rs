@@ -580,7 +580,9 @@ fn lookup(
     }
     let accounts = records::load(repo_root, cwd).map_err(|e| format!("error: {e}"))?;
     let Some(record) = accounts.by_id(id).cloned() else {
-        return Err(format!("error: account '{id}' not found"));
+        let line = records::ignored_record_note(repo_root, cwd, id)
+            .unwrap_or_else(|| format!("account '{id}' not found"));
+        return Err(format!("error: {line}"));
     };
     // A config-dir account has no shared-slot snapshot to materialize.
     if let Some(dir) = &record.config_dir {

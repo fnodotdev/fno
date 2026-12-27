@@ -6,8 +6,6 @@
 # Grants a permission; a project file or an agent could set it.
 # Adds MCP tools to every claude worker.
 agents.claude.mcp_config
-# Turns guard rules off.
-event_rules
 # Turns on merges that leave the machine.
 merge_queue.enabled
 
