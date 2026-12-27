@@ -5877,7 +5877,7 @@
    "wizard": "never",
    "question": "",
    "default_source": "default",
-   "doc": "Auto-approve routine worker file work: while true, a new spawn gets Claude Code permission rules that allow reads and edits in its own worktree and plan folder. Claude Code still applies deny and ask rules first, and secret and settings names keep their prompt. Off by default. A worker's entry to its own worktree never needs this setting. Only you turn it on, with `fno config set user.auto_approve_routine true` in an interactive terminal. A command with no terminal cannot set it. That check slows an agent down and does not stop one with a Bash tool, so the Bash permission is the real guard.",
+   "doc": "Auto-approve routine worker file work: while true, a new spawn gets Claude Code permission rules that allow reads and edits in its own worktree and plan folder. Claude Code still applies deny and ask rules first, and secret and settings names keep their prompt. Off by default. A worker's entry to its own worktree never needs this setting. Only you turn it on, with `fno config set user.auto_approve_routine true` in your own terminal or mux pane. Config set refuses turning it on from a call that runs inside an agent session or has no terminal. Turning it off is open to any caller. That check does not cover every route an agent has, so the Bash permission is the real guard.",
    "edit": "toggle"
   },
   {
@@ -8567,7 +8567,7 @@
    "wizard": "never",
    "question": "",
    "default_source": "",
-   "doc": "Daily USD cap on the daemon's evals change gate over the lanes evals.gate.lane_usd prices. 0 turns the gate off.",
+   "doc": "Daily USD cap on the daemon's evals change gate over the lanes evals.gate.lane_usd prices. 0 turns the gate off. Config set and config unset refuse a raised cap, or a lowered or removed lane price, from a call that runs inside an agent session. A tighter cap is open to any caller.",
    "edit": "editor"
   },
   {
