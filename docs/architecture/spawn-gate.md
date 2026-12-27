@@ -25,7 +25,7 @@ No key outranks another. Each cap is its own refusal, so the limit that binds no
 | `agents.profiles.blueprint.max_live` | blueprint threads; limits blueprint spawns only, so it never binds |
 | `agents.max_open_prs` | open PRs; holds new target seats only |
 
-The machine gates (`agents.min_free_gb`, `agents.max_swap_pct`, `agents.max_fleet_cpu_share`) refuse on top of every count, and the sentence names them first when one refuses. `build.agent_freeze` stops agents from compiling and is no worker limit. `parallel.max_lanes` is read by nothing: `fno backlog dispatch-lanes` takes its width from the gate's headroom, and `--max` overrides it.
+The machine gates (`agents.min_free_gb`, `agents.max_swap_pct`, `agents.max_fleet_cpu_share`) refuse on top of every count. When one refuses, the sentence names it first. `build.agent_freeze` stops agents from compiling and is no worker limit. `parallel.max_lanes` is read by nothing: `fno backlog dispatch-lanes` takes its width from the gate's headroom, and `--max` overrides it.
 
 ## Claims cross the boundary owned by the caller
 
