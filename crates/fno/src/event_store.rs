@@ -2297,14 +2297,25 @@ fn store_has_events(conn: &Connection) -> Result<bool, EventStoreError> {
 /// The no-store read: the journal that was named. A rotated path must
 /// yield its own bytes, not the live file live_journal folds it into -
 /// folding double-counted the live lines under the rotation's name
-/// and blamed a corrupt live line on the rotation.
-fn read_journal_text_direct(journal: &Path, live: &Path) -> Result<String, EventStoreError> {
+/// and blamed a corrupt live line on the rotation. The lines run the
+/// query's type filter; an absent file reads as empty and an unreadable
+/// file is the error it always was.
+fn read_journal_text_direct(
+    journal: &Path,
+    live: &Path,
+    tail_allowed: Option<&[String]>,
+    tail_typeless_ok: bool,
+) -> Result<String, EventStoreError> {
     let direct = if journal.is_file() { journal } else { live };
-    match std::fs::read_to_string(direct) {
-        Ok(text) => Ok(text),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
-        Err(err) => Err(EventStoreError::io_at(direct, err)),
+    let text = match std::fs::read_to_string(direct) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(String::new()),
+        Err(err) => return Err(EventStoreError::io_at(direct, err)),
+    };
+    if let Some(allowed) = tail_allowed {
+        return Ok(filter_lines(&text, allowed, tail_typeless_ok));
     }
+    Ok(text)
 }
 
 /// Recovery provenance is read metadata. The canonical envelope stays unchanged.
@@ -2564,7 +2575,8 @@ pub(crate) fn review_text(journal: &Path) -> String {
 }
 
 /// [`review_text`] for a caller that keeps the lines holding `name`. Live
-/// lines the store has not ingested all come back: the caller still checks.
+/// lines the store has not ingested run the type filter only (they carry no
+/// columns yet): the caller still checks.
 #[allow(dead_code)] // used by fno-agent; the fno copy stays byte-identical
 pub(crate) fn review_text_naming(journal: &Path, name: &str) -> String {
     let query = EventQuery {
@@ -2585,8 +2597,9 @@ pub(crate) fn review_text_naming(journal: &Path, name: &str) -> String {
 /// before it answers, so the raw bytes never serve a read directly; a caller
 /// that must see the failure calls [`journal_text_checked`]. Any other
 /// journal's store failure reads the whole journal family, oldest generation
-/// first, so the degrade is never shorter than the store's own answer; the
-/// degrade notice names the failed store and the family that answered.
+/// first, under the query's type filter, so the degrade is never shorter
+/// than the store's own answer; the degrade notice names the failed store
+/// and the family that answered.
 pub fn journal_text(journal: &Path, types: &[&str]) -> String {
     journal_text_since(journal, types, i64::MIN)
 }
@@ -2609,8 +2622,8 @@ pub fn journal_text_since(journal: &Path, types: &[&str], since_ms: i64) -> Stri
 /// One repo's `review_attestation` rows. Coverage rows are four fifths of
 /// the machine journal's review bytes, so a reader that keeps attestations
 /// alone asks the store for them. Live lines the store has not ingested
-/// carry no columns yet and all come back: the caller still checks the repo
-/// and the `names` (see [`EventQuery::names`]).
+/// carry no columns yet, so only the type filter runs on them: the caller
+/// still checks the repo and the `names` (see [`EventQuery::names`]).
 #[allow(dead_code)] // used by fno-agent; the fno copy stays byte-identical
 pub(crate) fn repo_attestation_text(journal: &Path, repo: &str, names: &[&str]) -> String {
     let query = EventQuery {
@@ -2635,13 +2648,29 @@ pub(crate) fn journal_text_matching(journal: &Path, query: &EventQuery) -> Strin
         // the failed store and the family that answered. A family file that
         // itself cannot be read leaves the degrade empty: the store failure
         // above is the named cause and the read must not fail twice.
-        let fallback = family_fallback_text(&live).unwrap_or_default();
+        let (tail_allowed, tail_typeless_ok) = tail_filter(query);
+        let fallback = family_fallback_text(&live, tail_allowed.as_deref(), tail_typeless_ok)
+            .unwrap_or_default();
         eprintln!(
             "{}",
             degrade_notice(&store_path(&live), &err.to_string(), &live)
         );
         fallback
     })
+}
+
+/// The tail type filter one query runs: the expanded allowed set (`None`
+/// reads all) and whether a line with no `"type"` value passes. One builder
+/// so the store-backed tail and the fallback readers run the same rule the
+/// store half runs in SQL.
+fn tail_filter(q: &EventQuery) -> (Option<Vec<String>>, bool) {
+    let allowed = if q.types.is_empty() {
+        None
+    } else {
+        Some(query_types_with_aliases(&q.types))
+    };
+    let typeless_ok = q.types.iter().any(|t| t.is_empty());
+    (allowed, typeless_ok)
 }
 
 /// [`journal_text`] for a full [`EventQuery`], with a failed read reported as
@@ -2655,6 +2684,7 @@ pub fn journal_text_checked(journal: &Path, q: &EventQuery) -> Result<String, Ev
     let live = live_journal(journal);
     let routed = routed_root_journal(&live);
     let store = store_path(&live);
+    let (tail_allowed, tail_typeless_ok) = tail_filter(q);
     if routed && live.is_file() && stray_has_uningested_bytes(&live, &store) {
         // A routed family's raw file is a stray: bytes a pre-store writer
         // (or fixture) left at the retired root. A read checks the ingest
@@ -2672,7 +2702,12 @@ pub fn journal_text_checked(journal: &Path, q: &EventQuery) -> Result<String, Ev
             }
             // A stray that is not a readable file (a directory parked on the
             // name) reads as the refusal it is.
-            return read_journal_text_direct(journal, &live);
+            return read_journal_text_direct(
+                journal,
+                &live,
+                tail_allowed.as_deref(),
+                tail_typeless_ok,
+            );
         }
         // No store: a caller that NAMED a rotated path keeps the
         // single-segment read it always got (the day arm enumerates
@@ -2682,9 +2717,14 @@ pub fn journal_text_checked(journal: &Path, q: &EventQuery) -> Result<String, Ev
         // rotated legacy chain read as zero verdicts. An unreadable file is
         // the error it always was.
         if journal.file_name() != live.file_name() {
-            return read_journal_text_direct(journal, &live);
+            return read_journal_text_direct(
+                journal,
+                &live,
+                tail_allowed.as_deref(),
+                tail_typeless_ok,
+            );
         }
-        return family_fallback_text(&live);
+        return family_fallback_text(&live, tail_allowed.as_deref(), tail_typeless_ok);
     }
     let conn = open_read(&store)?;
     if !store_has_events(&conn)? {
@@ -2701,7 +2741,7 @@ pub fn journal_text_checked(journal: &Path, q: &EventQuery) -> Result<String, Ev
         // Err fallback. The family read is the honest shape for a store that
         // never was one: the raw journal bytes are the only order of record,
         // and an unreadable file is the error it always was.
-        return family_fallback_text(&live);
+        return family_fallback_text(&live, tail_allowed.as_deref(), tail_typeless_ok);
     }
     let recovery = has_recovery_history(&conn)?;
     let (sql, args) = q.build_sql(recovery);
@@ -2746,12 +2786,6 @@ pub fn journal_text_checked(journal: &Path, q: &EventQuery) -> Result<String, Ev
     // pushed after the store rows would out-vote a newer pass with a stale
     // one. The live tail stays after the store rows: those bytes are newer
     // than the last sync.
-    let tail_allowed = if q.types.is_empty() {
-        None
-    } else {
-        Some(query_types_with_aliases(&q.types))
-    };
-    let tail_typeless_ok = q.types.iter().any(|t| t.is_empty());
     for (_, gen) in generation_files(&live) {
         append_uningested_lines(
             &mut text,
@@ -3338,8 +3372,14 @@ fn append_uningested_lines(
 /// so a failed store read is never shorter than the store's own answer. A
 /// generation that is absent is skipped; a file that exists and cannot be
 /// read (a directory parked on the name, invalid UTF-8) is the error it
-/// always was - fail closed, never a silent empty.
-fn family_fallback_text(live: &Path) -> Result<String, EventStoreError> {
+/// always was - fail closed, never a silent empty. A query with types runs
+/// the tail read's filter (`filter_lines`); no types reads all, byte for
+/// byte.
+fn family_fallback_text(
+    live: &Path,
+    tail_allowed: Option<&[String]>,
+    tail_typeless_ok: bool,
+) -> Result<String, EventStoreError> {
     let mut text = String::new();
     let mut sources = generation_files(live)
         .into_iter()
@@ -3349,9 +3389,13 @@ fn family_fallback_text(live: &Path) -> Result<String, EventStoreError> {
     for path in sources {
         match std::fs::read_to_string(&path) {
             Ok(part) => {
-                text.push_str(&part);
-                if !part.is_empty() && !part.ends_with('\n') {
-                    text.push('\n');
+                if let Some(allowed) = tail_allowed {
+                    text.push_str(&filter_lines(&part, allowed, tail_typeless_ok));
+                } else {
+                    text.push_str(&part);
+                    if !part.is_empty() && !part.ends_with('\n') {
+                        text.push('\n');
+                    }
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -3359,6 +3403,26 @@ fn family_fallback_text(live: &Path) -> Result<String, EventStoreError> {
         }
     }
     Ok(text)
+}
+
+/// The filtered render of one journal file: the complete lines
+/// `tail_line_wanted` keeps, each with its newline. Incomplete trailing
+/// bytes wait for their newline, the way the tail read already does.
+fn filter_lines(text: &str, tail_allowed: &[String], tail_typeless_ok: bool) -> String {
+    let complete_end = text.rfind('\n').map_or(0, |i| i + 1);
+    let mut out = String::new();
+    for piece in text[..complete_end].split('\n') {
+        if piece.is_empty() {
+            continue;
+        }
+        let probe = piece.strip_suffix('\r').unwrap_or(piece);
+        if !tail_line_wanted(probe.as_bytes(), Some(tail_allowed), tail_typeless_ok) {
+            continue;
+        }
+        out.push_str(piece);
+        out.push('\n');
+    }
+    out
 }
 
 /// The one-line degrade notice: which store failed, why, and which journal

@@ -458,3 +458,44 @@ fn count_type_suffix_since_counts_windowed_suffix_rows_and_none_without_store() 
         Some(2)
     );
 }
+
+/// The store-less family read runs the query's type filter: only the
+/// requested type answers (plus the typeless lines `of_types` admits), and
+/// no types still reads all. The premise check pins the read to the
+/// no-store arm, so the test cannot pass through a store it did not mean
+/// to exercise.
+#[test]
+fn journal_text_types_filter_the_no_store_family_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let live = dir.path().join("events.jsonl");
+    let now = chrono::Utc::now();
+    let at = |hours: i64| {
+        (now - chrono::Duration::hours(hours)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    };
+    append(
+        &live,
+        &[
+            checkin(&at(3), "x-aaaa", "wanted checkin"),
+            json!({"ts": at(2), "type": "mux_pane_counters",
+                   "source": "mux", "data": {"panes": []}}),
+            json!({"ts": at(1), "source": "loop", "data": {"scope": "x-aaaa"}}),
+        ],
+    );
+    assert!(!store_path(&live).exists(), "the fixture writes no store");
+    let text = journal_text_checked(&live, &EventQuery::of_types(&["lead_checkin"])).unwrap();
+    assert!(
+        text.contains("wanted checkin"),
+        "the requested type answers: {text}"
+    );
+    assert!(
+        !text.contains("mux_pane_counters"),
+        "another type drops: {text}"
+    );
+    assert_eq!(
+        text.lines().count(),
+        2,
+        "the wanted row and the typeless one pass; the other type drops"
+    );
+    let all = journal_text_checked(&live, &EventQuery::default()).unwrap();
+    assert_eq!(all.lines().count(), 3, "no types reads all");
+}
