@@ -447,6 +447,7 @@ fn warmer_command(exe: PathBuf, cwd: &Path, slug: &str, pr: u64) -> std::process
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
+    crate::old_spelling::hand_over(&mut command);
     command
 }
 

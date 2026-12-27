@@ -716,7 +716,7 @@ fn cwd_key(cwd: &Path) -> String {
 // re-measures the down state before any swap.
 // ---------------------------------------------------------------------------
 
-const DAEMON_HEALED: &str = "[fno] the fno-agent daemon is down: fired fno-agent restart --if-down in the background to start it; it serves within a few seconds. Run that command by hand if it stays down.";
+const DAEMON_HEALED: &str = "[fno] the fno daemon was down. A restart runs in the background and serves within a few seconds. Run `fno restart --if-down` by hand if it stays down.";
 
 fn daemon_liveness_leg(_args: &[String]) -> i32 {
     let Some(bin) = super::fno_agent_bin() else {
@@ -730,6 +730,7 @@ fn daemon_liveness_leg(_args: &[String]) -> i32 {
     // Detached, never waited on: a slow boot finishes in the background.
     let mut cmd = Command::new(bin);
     cmd.args(["restart", "--if-down"]);
+    crate::old_spelling::hand_over(&mut cmd);
     super::detach(cmd);
     super::emit_context("SessionStart", DAEMON_HEALED);
     0

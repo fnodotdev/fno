@@ -14,6 +14,8 @@
 #   FNO_JOURNEY_RECEIPT_DIR        receipt dir (default ~/.fno/codex-journey)
 
 set -euo pipefail
+# The test drives fno-agent itself, so it stands for the front door.
+export FNO_FRONT_DOOR=1
 cd "$(dirname "$0")/.."
 
 OLD_BIN="${CODEX_OLD_BIN:-}"

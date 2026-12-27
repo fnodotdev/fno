@@ -31,7 +31,8 @@ if [ -z "$bin" ]; then
   bin="$(command -v fno-agent || true)"
 fi
 if [ -n "$bin" ] && [ -x "$bin" ]; then
-  out="$("$bin" do pr base-lineage-check "$PR" 2>&1)"
+  # The job builds fno-agent alone, so this script stands for the front door.
+  out="$(FNO_FRONT_DOOR=1 "$bin" do pr base-lineage-check "$PR" 2>&1)"
   rc=$?
 else
   out="fno-agent binary not found (set FNO_AGENT_BIN or install fno)"

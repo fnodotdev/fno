@@ -152,17 +152,16 @@ fn fno_agents_table_leaves_answer_help() {
         if node.retired {
             continue;
         }
-        let mut args: Vec<&str> = std::iter::once("agent")
-            .chain(path.iter().copied())
-            .collect();
+        let typed = fno::cli::agents_menu::spelled(&path);
+        let mut args: Vec<&str> = typed.split_whitespace().skip(1).collect();
         args.push("--help");
         let out = run(bin, &args);
         let stdout = String::from_utf8_lossy(&out.stdout);
         let usages = usage_lines(&stdout);
         if out.status.code() != Some(0) || usages.len() != 1 {
             failures.push(format!(
-                "fno agent {} --help exited {:?}; stdout: {}; stderr: {}",
-                path.join(" "),
+                "fno {} exited {:?}; stdout: {}; stderr: {}",
+                args.join(" "),
                 out.status.code(),
                 stdout.lines().next().unwrap_or(""),
                 String::from_utf8_lossy(&out.stderr)
@@ -180,7 +179,7 @@ fn fno_agents_table_leaves_answer_help() {
     let nested = run(bin, &["config", "accounts", "show", "--help"]);
     assert_eq!(nested.status.code(), Some(0));
     assert!(String::from_utf8_lossy(&nested.stdout).contains("fno config accounts show"));
-    let plugins = run(bin, &["config", "plugins", "-h"]);
+    let plugins = run(bin, &["config", "plugin", "-h"]);
     assert_eq!(plugins.status.code(), Some(0));
     assert!(String::from_utf8_lossy(&plugins.stdout).contains("Commands:"));
 }
@@ -255,6 +254,11 @@ fn fno_tsv_rows_answer_help() {
         let out = run(bin, &args);
         assert_eq!(out.status.code(), Some(0), "fno {} --help", group.join(" "));
         let menu = String::from_utf8(out.stdout).expect("group help is UTF-8");
+        // These topics list commands that are typed without the topic word.
+        let mut typed = group.clone();
+        if let ["backlog", "admin" | "link" | "move"] = args.get(..2).unwrap_or_default() {
+            typed.truncate(1);
+        }
         let rows = menu
             .split_once("Commands:")
             .map_or(menu.as_str(), |(_, rows)| rows);
@@ -270,14 +274,14 @@ fn fno_tsv_rows_answer_help() {
             }
             let expected = format!(
                 "fno {}",
-                group
+                typed
                     .iter()
                     .map(String::as_str)
                     .chain([name])
                     .collect::<Vec<_>>()
                     .join(" ")
             );
-            let mut args: Vec<&str> = group.iter().map(String::as_str).collect();
+            let mut args: Vec<&str> = typed.iter().map(String::as_str).collect();
             args.extend([name, "--help"]);
             let out = run(bin, &args);
             let stdout = String::from_utf8_lossy(&out.stdout);
@@ -291,7 +295,7 @@ fn fno_tsv_rows_answer_help() {
                 ));
             }
             if name != "help" && out.status.code() == Some(0) && stdout.contains("\nCommands:\n") {
-                let mut child = group.clone();
+                let mut child = typed.clone();
                 child.push(name.into());
                 if child.len() > 8 {
                     failures.push(format!("group nesting exceeded eight levels: {expected}"));
@@ -353,18 +357,12 @@ fn fno_tsv_rows_answer_help() {
     for (old, new) in fno::command_names::moved_rows() {
         let mut old_args: Vec<&str> = old.split_whitespace().collect();
         old_args.push("--help");
-        let mut new_args: Vec<&str> = new.split_whitespace().collect();
-        new_args.push("--help");
-        let before = run(bin, &old_args);
-        let after = run(bin, &new_args);
-        assert_eq!(before.status.code(), after.status.code(), "{old} -> {new}");
-        assert_eq!(before.stdout, after.stdout, "{old} -> {new}");
-        let notice =
-            format!("fno {old} is now fno {new}; the old spelling goes after one release.\n");
+        let out = run(bin, &old_args);
+        assert_eq!(out.status.code(), Some(2), "{old} -> {new}");
+        assert!(out.stdout.is_empty(), "{old} ran");
         assert_eq!(
-            String::from_utf8_lossy(&before.stderr),
-            format!("{notice}{}", String::from_utf8_lossy(&after.stderr)),
-            "{old}"
+            String::from_utf8_lossy(&out.stderr),
+            format!("fno {old} is now fno {new}. Nothing ran. If a script typed this, run fno update.\n"),
         );
     }
     let bad = run(bin, &["config", "paths", "bogus"]);

@@ -326,7 +326,8 @@ jobs:
           if [ ! -x target/debug/fno-agent ]; then
             cargo build --locked
           fi
-          target/debug/fno-agent backlog collisions prs --pr "${{ github.event.pull_request.number }}" --json > "$RUNNER_TEMP/collisions.json"
+          # The job builds fno-agent alone, so this step stands for the front door.
+          FNO_FRONT_DOOR=1 target/debug/fno-agent backlog collisions prs --pr "${{ github.event.pull_request.number }}" --json > "$RUNNER_TEMP/collisions.json"
           count="$(jq '.collisions | length' "$RUNNER_TEMP/collisions.json")"
           if [ "$count" -gt 0 ]; then
             echo "### File collisions with other open PRs" >> "$GITHUB_STEP_SUMMARY"

@@ -1030,6 +1030,20 @@ fn emit_launch_agents(view: &de::DoctorReport, err: bool) {
             "fno doctor: LaunchAgent health: not applicable (no launchctl on this host).",
         );
     }
+    for agent in agents.map(|a| a.old.as_slice()).unwrap_or_default() {
+        let fix = if agent.label.contains("pr-watcher") {
+            "fno do pr watch refresh"
+        } else {
+            "fno backlog groom --refresh-agent"
+        };
+        emit(
+            err,
+            &format!(
+                "fno doctor: LaunchAgent {} calls `{}`, which is now `{}`, so it does nothing. Run `{fix}` to rewrite it.",
+                agent.label, agent.old, agent.new
+            ),
+        );
+    }
     for entry in agents.and_then(|a| a.dead.as_deref()).into_iter().flatten() {
         let label = entry.label.as_deref().unwrap_or("?");
         let remedy = if label == crate::setup_services::pr_watcher_label() {
