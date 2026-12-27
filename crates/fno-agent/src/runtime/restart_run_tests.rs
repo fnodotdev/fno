@@ -171,7 +171,7 @@ fn post_mux_pass_needs_a_proven_kill() {
 fn mux_server_lines_per_server() {
     let kill: super::MuxKill = serde_json::from_value(serde_json::json!({ "sessions": [
         { "session": "main", "killed": true, "preserved": [{}, {}], "ended": [] },
-        { "session": "x-ae7d-spike", "killed": false, "unkept": 6, "refusal": "..." },
+        { "session": "spike", "killed": false, "unkept": 6, "refusal": "..." },
         { "session": "wedge", "killed": false, "failed": true },
     ] }))
     .unwrap();
@@ -179,14 +179,14 @@ fn mux_server_lines_per_server() {
         super::mux_server_lines(&kill),
         vec![
             "fno restart: mux server main: restarted (2 kept pane(s) preserved).".to_string(),
-            "fno restart: mux server x-ae7d-spike: skipped, 6 unkept pane(s).".to_string(),
+            "fno restart: mux server spike: skipped, 6 unkept pane(s).".to_string(),
             "fno restart: mux server wedge: the kill failed; it still runs the old build."
                 .to_string(),
         ]
     );
     let failed = super::mux_failed_line(Some(&kill));
     assert!(
-        failed.contains("x-ae7d-spike") && !failed.contains("main"),
+        failed.contains("spike") && !failed.contains("main"),
         "{failed}"
     );
     assert_eq!(
