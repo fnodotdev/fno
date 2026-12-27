@@ -252,10 +252,10 @@ fn a_declared_local_model_names_its_window_apps_off_and_the_harness_args() {
     let _ = std::fs::remove_dir_all(&fx.dir);
 }
 
-/// A provider only a project file defines refuses on both lanes: neither
-/// runs the spawn on a builtin endpoint or the primary model instead.
+/// A provider only a project file defines refuses on every lane: none runs
+/// the spawn on a builtin endpoint or the primary model instead.
 #[test]
-fn a_project_only_provider_refuses_on_claude_and_codex() {
+fn a_project_only_provider_refuses_on_claude_codex_and_opencode() {
     use crate::provider_route::{claude_route, ClaudeRoute, RouteCtx};
     let fx = fixture();
     std::env::remove_var("FNO_CONFIG");
@@ -272,9 +272,12 @@ fn a_project_only_provider_refuses_on_claude_and_codex() {
     let key = |_: &str| Some("k".to_string());
     let role = RouteCtx::Role("tidy".to_string());
     let claude = claude_route(fx.cwd(), "zai", "glm-5.3", &role, &key);
+    let opencode = crate::opencode_local::resolve(fx.cwd(), "zai/glm-5.3", None, &key);
     std::env::remove_var("FNO_GLOBAL_SETTINGS_PATH");
     std::env::remove_var("FNO_NO_CANONICAL_CONFIG");
     assert!(refused, "{codex:?}");
     assert!(matches!(claude, ClaudeRoute::Refused { .. }), "{claude:?}");
+    let opencode_refused = matches!(&opencode, Err(e) if e.0.contains("model_routing.providers"));
+    assert!(opencode_refused, "{opencode:?}");
     let _ = std::fs::remove_dir_all(&fx.dir);
 }
