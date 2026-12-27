@@ -3347,10 +3347,8 @@ mod tests {
                 .as_nanos()
         ));
         // The agents home sits UNDER dir so the parent() reads the sweep
-        // makes (global events, questions) land inside this sandbox. A
-        // store left beside the shared temp-root journal answers reads
-        // from the store and hides freshly staged lines: the sweep sees
-        // no park and no error.
+        // makes (global events, questions) land inside this sandbox: the
+        // home keeps the journals here, where the test stages them.
         let home = AgentsHome::at(dir.join("agents"));
         home.ensure_root().unwrap();
         const DAY: i64 = 86_400;

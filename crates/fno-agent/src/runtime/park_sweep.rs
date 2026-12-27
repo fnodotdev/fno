@@ -269,6 +269,9 @@ fn settled_questions(
     let query = since(&[CLOSED_EVENT], now_ms.saturating_sub(WINDOW_MS));
     let mut closed: HashMap<String, Close> = HashMap::new();
     for (_, ts_ms, mut row) in rows(&index, &query)? {
+        if row.kind != CLOSED_EVENT {
+            continue;
+        }
         let Some(id) = row.data.question_id.take() else {
             continue;
         };
