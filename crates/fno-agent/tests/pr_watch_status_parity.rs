@@ -19,7 +19,16 @@
 //! golden is rendered through a mask that replaces RFC3339 stamps with
 //! `<TS>` and relative ages (`Ns ago`) with `<AGE>s ago` first - the golden
 //! describes the rule tree, not this run's clock.
+//!
+//! macOS only: the goldens freeze the retired Python-leg contract, whose
+//! fixtures all present a launchd plist, and the status verdict now says
+//! plainly off macOS that the schedule is macOS-only (fix null). CI runs
+//! this suite on Linux, so an ungated file would fail there against goldens
+//! that describe a machine that cannot exist. The deliberate off-macOS
+//! verdict is pinned by `verdict_on(macos = false)` unit tests in
+//! status_tests.rs instead (the OS-gated test pattern hook_latency.rs uses).
 
+#![cfg(target_os = "macos")]
 // Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
 #![allow(clippy::disallowed_methods)]
 use std::path::{Path, PathBuf};

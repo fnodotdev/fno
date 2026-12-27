@@ -63,3 +63,54 @@ fn a_failing_arm_under_a_clean_streak_is_named_and_never_reads_as_zero_broken_ti
     assert!(streak.contains("each of the last 3 ticks"), "{streak}");
     assert_eq!(wedged_cause(2, 3, None), None);
 }
+fn platform_inputs() -> Inputs {
+    Inputs {
+        cfg: Cfg {
+            enabled: true,
+            ..Default::default()
+        },
+        loaded: true,
+        launch_agents_dir: PathBuf::new(),
+        plist_mtime: None,
+        now: 0.0,
+        events: PathBuf::new(),
+        watcher_state: PathBuf::new(),
+        cwd: PathBuf::new(),
+    }
+}
+
+fn empty_marks() -> Marks {
+    Marks {
+        last_tick: None,
+        last_attempt: None,
+        last_end: None,
+        completed_tick: None,
+        recent_ends: Vec::new(),
+        merge_scan: None,
+        arm_rows: Vec::new(),
+    }
+}
+
+#[test]
+fn verdict_on_reads_the_platform_verdict_off_macos_and_keeps_the_macos_arms() {
+    let leg = LegFacts {
+        stale: false,
+        failing: None,
+    };
+    let v = verdict_on(&platform_inputs(), &empty_marks(), &leg, false);
+    assert_eq!(v.word, "dead");
+    assert_eq!(v.detail, "The PR watcher's schedule exists on macOS only.");
+    assert_eq!(v.fix, None);
+    let mut disabled = platform_inputs();
+    disabled.cfg.enabled = false;
+    let v = verdict_on(&disabled, &empty_marks(), &leg, false);
+    assert_eq!(
+        v.word, "dead",
+        "the platform gate sits before the enabled check, so a disabled config reads the platform verdict too"
+    );
+    assert_eq!(v.detail, "The PR watcher's schedule exists on macOS only.");
+    let v = verdict_on(&platform_inputs(), &empty_marks(), &leg, true);
+    assert_eq!(v.word, "dead");
+    assert_eq!(v.detail, "enabled but no LaunchAgent plist installed");
+    assert_eq!(v.fix, Some("fno do pr watch install".to_string()));
+}

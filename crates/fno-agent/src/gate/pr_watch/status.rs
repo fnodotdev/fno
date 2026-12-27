@@ -624,6 +624,10 @@ pub(crate) struct Verdict {
 }
 
 pub(crate) fn verdict(inp: &Inputs, marks: &Marks, leg: &LegFacts) -> Verdict {
+    verdict_on(inp, marks, leg, cfg!(target_os = "macos"))
+}
+
+pub(crate) fn verdict_on(inp: &Inputs, marks: &Marks, leg: &LegFacts, macos: bool) -> Verdict {
     let interval = inp.cfg.interval_seconds;
     let threshold = 2 * interval.max(1);
     let base = Verdict {
@@ -635,6 +639,20 @@ pub(crate) fn verdict(inp: &Inputs, marks: &Marks, leg: &LegFacts) -> Verdict {
         pr_lane_cut: false,
         fleet_tail: None,
     };
+    // The only schedule the watcher has is a macOS launchd agent (no cron
+    // fallback exists for it, unlike `groom`), so off macOS every answer the
+    // rule tree below computes is fiction: launchctl is absent, the plist is
+    // missing, and `install`/`refresh` cannot run. Say the platform fact
+    // plainly (the way setup_daemon_agent does for the daemon) and name no
+    // fix. The word stays inside the frozen set; `disabled` would invite
+    // re-enabling a watcher this OS can never run.
+    if !macos {
+        return Verdict {
+            word: "dead".into(),
+            detail: "The PR watcher's schedule exists on macOS only.".into(),
+            ..base
+        };
+    }
     if !inp.cfg.enabled {
         return Verdict {
             word: "disabled".into(),
