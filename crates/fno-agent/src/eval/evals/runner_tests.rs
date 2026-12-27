@@ -73,6 +73,61 @@ fn a_timeout_exit_reads_started_and_scores_a_failed_grade() {
         Some(false),
         "a sealed wrong answer still reads as a failed grade"
     );
+    // The unreachable-server shape: a worker that started, timed out, and
+    // shows zero model turns met a server that would not serve. The grader
+    // failing on the empty transcript must not read as a failed grade,
+    // which is how an unreachable server scored 0 of 3.
+    let mut sealed_no_answer = sealed_fail.clone();
+    sealed_no_answer["obs"]["model_turns"] = json!(0);
+    let verdict = crate::eval_attempt::classify(&sealed_no_answer, None);
+    assert_eq!((verdict.status, verdict.graded), ("unavailable", None));
+    assert!(verdict.retryable);
+    // A pass with no model behind it is not a grade either.
+    let mut sealed_pass_no_answer = sealed_pass.clone();
+    sealed_pass_no_answer["obs"]["model_turns"] = json!(0);
+    assert_eq!(
+        crate::eval_attempt::classify(&sealed_pass_no_answer, None).status,
+        "unavailable",
+        "a pass with no model behind it is not a grade"
+    );
+    // A timed-out worker with model turns keeps the stall verdict: the
+    // sealed artifact is what the eval grades.
+    let mut sealed_with_turns = sealed_fail.clone();
+    sealed_with_turns["obs"]["model_turns"] = json!(2);
+    assert_eq!(
+        crate::eval_attempt::classify(&sealed_with_turns, None).graded,
+        Some(false),
+        "a timed-out worker with model turns still grades on its sealed artifact"
+    );
+    // The heal: an older row carries the zero-turn tell only in its
+    // top-level lane evidence (a read transcript, no observed model, no
+    // usage). The real cohort rows that scored graded(false) carried
+    // exactly this shape.
+    let healed = json!({
+        "obs": {
+            "fixture_prepared": true, "worker_required": true, "worker_started": true,
+            "worker_timed_out": true, "worker_sealed": true,
+            "grader_ran": true, "grader_passed": false,
+        },
+        "lane_status": "substituted",
+        "observed_session_id": "1048d390",
+        "observed_model": null,
+        "usage": null,
+    });
+    let verdict = crate::eval_attempt::classify(&healed, None);
+    assert_eq!(
+        verdict.status, "unavailable",
+        "a zero-turn row heals at read time"
+    );
+    assert!(verdict.retryable);
+    // The tell must not fire when a model answered: usage present.
+    let mut answered = healed.clone();
+    answered["usage"] = json!({"input": 10, "output": 5, "cache_read": 0, "cache_write": 0});
+    assert_eq!(
+        crate::eval_attempt::classify(&answered, None).graded,
+        Some(false),
+        "a timed-out worker a model answered still reads as a failed grade"
+    );
 
     let refused = json!({"obs": {
         "fixture_prepared": true, "worker_required": true, "worker_started": false,

@@ -1620,6 +1620,17 @@ pub fn run_task(
     // harness version, so a pinned-version read never guesses.
     let harness_version =
         crate::ledger_register::probe_harness_version(spawn_harness.unwrap_or_default());
+    // One probe per run: a lane whose server refuses a connection or times
+    // the gate probe out blocks every attempt before a worker spends its
+    // timeout against it. A route with no probeable server probes nothing.
+    let route_block = if task.prompt.is_some() {
+        lane.filter(|l| !l.route.is_empty()).and_then(|l| {
+            let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+            crate::spawn::server_probe::route_block_reason(&cwd, &l.route)
+        })
+    } else {
+        None
+    };
     // A run that dies before a verdict is an infra failure, not a grade: it
     // reruns once, and a second death leaves the live runs to decide.
     let mut queue: std::collections::VecDeque<(u32, u32)> = (0..repeat).map(|i| (i, 0)).collect();
@@ -1743,6 +1754,12 @@ pub fn run_task(
                         "not run: seat {seat} is held by a spawn-gate refusal until epoch {until:.0}"
                     );
                     gate_blocked = true;
+                } else if let Some(down) = &route_block {
+                    // The route's server is down: launch nothing, so the
+                    // attempts read unavailable and the last good baseline
+                    // survives.
+                    reason = down.clone();
+                    gate_blocked = true;
                 } else {
                     let res = default_spawn(prompt, dir, timeout_s, worker_provider, lane, &flags);
                     if !res.ok {
@@ -1837,6 +1854,11 @@ pub fn run_task(
         obs.insert("grader_ran".into(), json!(outcome.is_some()));
         if let Some(o) = &outcome {
             obs.insert("grader_passed".into(), json!(o.passed));
+        }
+        if let Some(fields) = &lane_fields {
+            if let Some(turns) = fields["model_turns"].as_u64() {
+                obs.insert("model_turns".into(), json!(turns));
+            }
         }
         if let Some(name) = &worker_name {
             obs.insert("worker".into(), json!(name));
