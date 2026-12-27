@@ -549,7 +549,7 @@ event_types:
           description: "The emitting session's harness (claude | codex | gemini | opencode | agy), stamped by the event writer from session context. session_id still names the target run. Omitted when the emitting harness is unresolved."
         read_files:
           type: array
-          description: "On a clean code-review pass only: one entry per file of the round's scope, each `{path, proof}`, where proof `transcript` means the emitting session's harness transcript holds every hunk of that file in text a tool returned. Stamped by the emit chokepoint (`fno event emit`), never taken from the caller. A later round starts at this head only when this field is present. OPTIONAL: its absence means the event predates the field or the record is not a clean code-review pass."
+          description: "On a clean code-review pass only: one entry per file of the round's scope, each `{path, proof}`, where proof `transcript` means the emitting session's harness transcript holds every hunk of that file in text a tool returned. Stamped by the emit chokepoint (`fno doctor event emit`), never taken from the caller. A later round starts at this head only when this field is present. OPTIONAL: its absence means the event predates the field or the record is not a clean code-review pass."
           items: { type: object }
         repo:
           type: string
