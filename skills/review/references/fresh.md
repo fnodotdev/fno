@@ -36,7 +36,7 @@ Dispatch exactly ONE fresh subagent, a type that starts with an empty context. N
 Per harness the dispatch primitive is:
 
 - claude: the `Agent` tool with `subagent_type: general-purpose`
-- codex: `spawn_agent` (no doc states the child's starting context, and the capability registry records no measured fresh path on codex, so a fresh stamp on codex is the caller's claim to defend)
+- codex: `spawn_agent`. No doc states the child's starting context. The registry records no measured fresh path on codex. A fresh stamp on codex is the caller's claim to defend.
 - opencode: the `task` tool of the installed fno plugin (1.x)
 
 ## Phase F3 - the three outcomes

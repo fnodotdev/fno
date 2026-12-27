@@ -21,7 +21,7 @@ metadata:
 | `pr` | PR exists + CI green + required bot reviewed, no unaddressed blocking finding (`DonePRGreen`) | the `pr` router ([pr.md](references/pr.md); `create` / `check` / `merged`) |
 | `doc` (alias `artifact`) | brief written to `config.research.output_dir` + `fno doctor evals grade` green (`DoneAdvisory`) | [doc.md](references/doc.md), in this same context |
 
-Before `pr create`, run `/fno:review <size> --comment` (Codex `$fno:review`) on the final local HEAD, in this session, as the [`/fno:target` spine](../target/SKILL.md) orders. `pr create` opens the PR from that reviewed head. It does not review.
+Before `pr create`, run `/fno:review <size> --comment` (Codex `$fno:review`) on the final local HEAD, in this session or in one fresh reviewer when `review.posture` is `independent_review` (see [phase-bodies.md](../target/references/phase-bodies.md) Review Phase (4)), as the [`/fno:target` spine](../target/SKILL.md) orders. `pr create` opens the PR from that reviewed head. It does not review.
 
 ## The membership test (load-bearing)
 
