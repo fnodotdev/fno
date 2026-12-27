@@ -299,17 +299,22 @@ fn x0d87_live_replacement_pr_holds_the_early_allow() {
     );
 }
 
-/// The park fold: a deferred or superseded node ends the worker's turn
-/// without the no-PR block, whatever wrote the park - the specimen node
-/// carried no author stamp at all, so the fold reads the park status as the
-/// ruling and never the author. A live or unreadable PR row still blocks,
-/// and unshipped local work still holds with "open no PR".
+/// The park fold's full contract. A deferred node folds when its
+/// deferred_by stamp is absent, JSON null, the literal "null", or another
+/// session's id; it keeps the block for a self-authored deferral, unknown,
+/// empty, blank, or a non-string value, and when the session id is missing.
+/// Superseded folds only when every recorded PR row positively reads closed
+/// (stamped or live); a merged row keeps the tail's early allow without a
+/// REST read (DonePRGreen), an open row keeps the block, and unshipped
+/// local work still holds with "open no PR".
 #[test]
 fn parked_stop_allows_whatever_author_wrote_it_and_only_closed_prs() {
     let restore_home = std::env::var_os("FNO_HOME").unwrap_or_default();
     let restore_state = std::env::var_os("FNO_STATE_DIR").unwrap_or_default();
     // (label, status, deferred_by, prs, allow); a None deferred_by leaves the
     // stamp out of the extras entirely, as an automatic deferral writes.
+    // Allow rows retire DoneAdvisory ("parked"), except superseded-merged-row,
+    // which retires DonePRGreen ("without the REST read") off the stamp.
     for (label, status, deferred_by, prs, allow) in [
         (
             "no-author-stamp",
@@ -326,11 +331,18 @@ fn parked_stop_allows_whatever_author_wrote_it_and_only_closed_prs() {
             true,
         ),
         (
+            "no-harness-another-author",
+            "deferred",
+            Some(serde_json::json!("lead")),
+            serde_json::json!([]),
+            false,
+        ),
+        (
             "self-author",
             "deferred",
             Some(serde_json::json!("worker")),
             serde_json::json!([]),
-            true,
+            false,
         ),
         (
             "null-author",
@@ -340,32 +352,39 @@ fn parked_stop_allows_whatever_author_wrote_it_and_only_closed_prs() {
             true,
         ),
         (
+            "literal-null-author",
+            "deferred",
+            Some(serde_json::json!("null")),
+            serde_json::json!([]),
+            true,
+        ),
+        (
             "empty-author",
             "deferred",
             Some(serde_json::json!("")),
             serde_json::json!([]),
-            true,
+            false,
         ),
         (
             "blank-author",
             "deferred",
             Some(serde_json::json!("  ")),
             serde_json::json!([]),
-            true,
+            false,
         ),
         (
             "unknown-author",
             "deferred",
             Some(serde_json::json!("unknown")),
             serde_json::json!([]),
-            true,
+            false,
         ),
         (
             "numeric-author",
             "deferred",
             Some(serde_json::json!(17)),
             serde_json::json!([]),
-            true,
+            false,
         ),
         (
             "remoteless",
@@ -452,11 +471,18 @@ fn parked_stop_allows_whatever_author_wrote_it_and_only_closed_prs() {
             true,
         ),
         (
+            "superseded-read-closed",
+            "superseded",
+            Some(serde_json::json!("lead")),
+            serde_json::json!([{"number":42,"url":"https://github.com/acme/widget/pull/42"}]),
+            true,
+        ),
+        (
             "superseded-merged-row",
             "superseded",
             Some(serde_json::json!("lead")),
             serde_json::json!([{"number":42,"merge_status":"merged"}]),
-            false,
+            true,
         ),
         (
             "superseded-open-row",
@@ -475,15 +501,19 @@ fn parked_stop_allows_whatever_author_wrote_it_and_only_closed_prs() {
             row["deferred_by"] = author.clone();
         }
         let (tmp, manifest, transcript) = stamped_rig("x-park", "worker", row);
-        let manifest_text = fs::read_to_string(&manifest).unwrap().replace(
-            "session_id: worker\n",
-            "session_id: worker\nharness_session_id: worker\n",
-        );
-        fs::write(&manifest, manifest_text).unwrap();
+        // The rig stamps every manifest with the harness session id; the
+        // no-harness row omits it so the gate cannot answer "who deferred".
+        if label != "no-harness-another-author" {
+            let manifest_text = fs::read_to_string(&manifest).unwrap().replace(
+                "session_id: worker\n",
+                "session_id: worker\nharness_session_id: worker\n",
+            );
+            fs::write(&manifest, manifest_text).unwrap();
+        }
         let gh = make_script(
             tmp.path(),
             "gh",
-            if label == "read-closed" {
+            if label == "read-closed" || label == "superseded-read-closed" {
                 r#"case "$*" in
 *search/issues*) echo '{"items":[]}' ;;
 *) echo '{"state":"CLOSED","number":42}' ;;
@@ -505,10 +535,21 @@ esac"#;
 *porcelain*) ;;
 *) echo local-head ;;
 esac"#;
+        // The merged-row tail carries the shipped-work hold the done-node
+        // terminal evaluates, so its git must read shipped: HEAD at its push
+        // target and a clean tree.
+        let shipped_git = r#"case "$*" in
+  *"@{push}"*) echo sha1111111111111111111111111111111111111111 ;;
+  *"rev-parse"*) echo sha1111111111111111111111111111111111111111 ;;
+  *"porcelain"*) exit 0 ;;
+  *) echo deadbeefdeadbeefdeadbeefdeadbeef00000001 ;;
+esac"#;
         let git = make_script(
             tmp.path(),
             "git",
-            if label == "remoteless" {
+            if label == "superseded-merged-row" {
+                shipped_git
+            } else if label == "remoteless" {
                 remoteless_git
             } else if label == "dirty" || label == "unpushed" {
                 if label == "dirty" {
@@ -560,8 +601,23 @@ esac"#
             decision.message
         );
         if allow {
-            assert_eq!(decision.termination_reason.as_deref(), Some("DoneAdvisory"));
-            assert!(decision.message.contains("parked"));
+            if label == "superseded-merged-row" {
+                assert_eq!(
+                    decision.termination_reason.as_deref(),
+                    Some("DonePRGreen"),
+                    "{label}: {}",
+                    decision.message
+                );
+                assert!(decision.message.contains("without the REST read"));
+            } else {
+                assert_eq!(
+                    decision.termination_reason.as_deref(),
+                    Some("DoneAdvisory"),
+                    "{label}: {}",
+                    decision.message
+                );
+                assert!(decision.message.contains("parked"));
+            }
         }
     }
     // Fail closed: the bound node missing from the store (the same None the
