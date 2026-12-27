@@ -498,7 +498,9 @@ fn parked_stop_allows_whatever_author_wrote_it_and_only_closed_prs() {
             "deferred_reason":"waiting", "additional_prs":prs
         });
         if let Some(author) = deferred_by {
-            row["deferred_by"] = author.clone();
+            row.as_object_mut()
+                .unwrap()
+                .insert("deferred_by".to_string(), author);
         }
         let (tmp, manifest, transcript) = stamped_rig("x-park", "worker", row);
         // The rig stamps every manifest with the harness session id; the
