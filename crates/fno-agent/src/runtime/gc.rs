@@ -3477,7 +3477,7 @@ mod tests {
         // wakes fire after the close, and a sweep inside that first hour
         // would reap the row they lift.
         let fresh_name = "t-person-park-fresh";
-        let mut fresh_row = parked_row_base;
+        let mut fresh_row = parked_row_base.clone();
         fresh_row.name = fresh_name.to_string();
         fresh_row.short_id = fresh_name.to_string();
         fresh_row.harness_session_id = Some("sid-fresh".into());
