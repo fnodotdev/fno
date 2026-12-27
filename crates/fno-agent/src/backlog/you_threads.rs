@@ -718,7 +718,7 @@ struct YouEntry {
 /// Bumped to 8: codex hook prompts, skill bodies and shell echoes, fno
 /// daemon notices, `control:` relays and pasted mail read as machine rows,
 /// so entries computed before it hold them as asks.
-const YOU_CACHE_VERSION: u32 = 8;
+const YOU_CACHE_VERSION: u32 = 9;
 
 /// The loaded cache plus its lock discipline. `save` is best effort: an
 /// unwritable cache degrades the next projection to a full re-walk.
