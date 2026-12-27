@@ -156,19 +156,26 @@ pub(crate) fn dead_held_parent(
     (verdict == SessionTransition::Succession).then(|| parent.clone())
 }
 
-/// A row the successor's own report minted moments ago: no role, no node.
+/// A row a `/clear` successor's own report minted moments ago: no role, no
+/// node, no history.
 fn disposable(entry: &RegistryEntry) -> bool {
-    entry.role_level.is_none() && entry.role_scope.is_none() && entry.node.is_none()
+    entry.start_source.as_deref() == Some("clear")
+        && entry.role_level.is_none()
+        && entry.role_scope.is_none()
+        && entry.node.is_none()
+        && entry.predecessor_session_ids.is_empty()
 }
 
 /// Move the claude row holding `parent` to `me`, under the registry lock. The
-/// pid and transport key stay: `/clear` keeps the process and its job id. A
-/// row the successor's report minted is this same conversation and is
-/// dropped; any other row naming `me` refuses the move.
+/// transport key stays, and the pid stays only for `/clear`, which keeps the
+/// process: a fork's own pid is unknown here, and none beats a dead one. A
+/// row the successor's `/clear` report minted is this same conversation and
+/// is dropped; any other row naming `me` refuses the move.
 pub(crate) fn succeed(
     entries: &mut Vec<RegistryEntry>,
     parent: &str,
     me: &str,
+    same_process: bool,
 ) -> Option<RegistryEntry> {
     let names_me = |e: &RegistryEntry| {
         e.harness_session_id.as_deref() == Some(me) || e.claude_session_uuid.as_deref() == Some(me)
@@ -183,6 +190,10 @@ pub(crate) fn succeed(
         return None;
     }
     row.claude_session_uuid = Some(me.to_string());
+    if !same_process {
+        row.pid = None;
+        row.pid_start_time = None;
+    }
     if row.session_id.as_deref() == Some(parent) {
         row.session_id = Some(me.to_string());
     }
@@ -331,9 +342,11 @@ pub(crate) fn follow(
     let registry = home.registry_json();
     let entries = crate::state::load_registry(&registry).ok()?.entries;
     let parent = dead_held_parent(&entries, me, transcript, running)?;
-    let moved = crate::state::update_registry(&registry, |r| succeed(&mut r.entries, &parent, me))
-        .ok()
-        .flatten()?;
+    let moved = crate::state::update_registry(&registry, |r| {
+        succeed(&mut r.entries, &parent, me, source == "clear")
+    })
+    .ok()
+    .flatten()?;
     let mut errors = repoint_targets(&target_manifests(&moved), &parent, me, moved.pid, None);
     // A joined parent's successor is joined by the same word.
     let joined = crate::join_marker::is_joined(home.root(), "claude", &parent)

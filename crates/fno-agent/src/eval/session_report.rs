@@ -350,19 +350,6 @@ pub(crate) fn handle_session_report(
         str_field(p, "agent_substrate").as_deref(),
     );
 
-    // A claude session no row holds may continue one a row holds. A typed
-    // `claude --bg --resume <old>` line recorded its target at launch, and
-    // that record proves it here; the transcript's own lineage record lands
-    // after this report and is read by `session_lineage::spawn_follow`.
-    let fork_parent = launch_record
-        .as_ref()
-        .and_then(|record| record.launch.resume.clone())
-        .filter(|parent| {
-            harness.as_harness() == Harness::Claude
-                && pending_mint.is_some()
-                && parent != &session_id
-        });
-
     // A claude session reporting against an id a row ALREADY holds
     // (`pending_mint` is `None` exactly in that case, per
     // `native_adopt::prepare_mint`) may now run as a live `claude --bg` job
@@ -456,26 +443,6 @@ pub(crate) fn handle_session_report(
         }
         let Some(mut find) = find_row(&r.entries, &harness, &session_id, agent_self.as_deref())
         else {
-            if let Some(i) = fork_parent.as_ref().and_then(|parent| {
-                crate::native_adopt::bind_fork_child(&mut r.entries, parent, &session_id, None)
-            }) {
-                let entry = &mut r.entries[i];
-                entry.last_report_at = Some(now_stamp.clone());
-                if let Some(tp) = &transcript_path {
-                    entry.transcript_path = Some(tp.clone());
-                }
-                if sandbox_transcript.is_some() {
-                    entry.sandbox_transcript = sandbox_transcript.clone();
-                }
-                if let Some(src) = &source {
-                    entry.start_source = Some(src.clone());
-                }
-                row_name = Some(entry.name.clone());
-                outcome = Outcome::Stored {
-                    related_filled: false,
-                };
-                return;
-            }
             match &pending_mint {
                 // A retirement that landed after the pre-read still wins.
                 Some(mint)

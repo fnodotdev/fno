@@ -111,10 +111,11 @@ fn a_succession_keeps_the_row_and_its_role_and_drops_the_fresh_mint() {
     worker.short_id = "9e67b052".into();
     worker.pid = Some(34367);
     worker.related_session_id = Some(ME.into());
-    let minted = row("cc-aa1e9a89", ME);
-    let mut entries = vec![worker, minted];
+    let mut minted = row("cc-aa1e9a89", ME);
+    minted.start_source = Some("clear".into());
+    let mut entries = vec![worker.clone(), minted];
 
-    let moved = succeed(&mut entries, PARENT, ME).expect("moved");
+    let moved = succeed(&mut entries, PARENT, ME, true).expect("moved");
     assert_eq!(entries.len(), 1);
     assert_eq!(moved.name, "lead-fno");
     assert_eq!(moved.harness_session_id.as_deref(), Some(ME));
@@ -127,12 +128,21 @@ fn a_succession_keeps_the_row_and_its_role_and_drops_the_fresh_mint() {
         ("9e67b052", Some(34367))
     );
 
-    // A row with work of its own already names the successor: nothing moves.
+    // A fork is another process: the parent's pid does not ride along.
+    let mut entries = vec![worker];
+    let forked = succeed(&mut entries, PARENT, ME, false).expect("moved");
+    assert_eq!(forked.pid, None);
+
+    // A row the successor did not just mint by `/clear` already names it:
+    // a resumed session's own row, or one with work. Nothing moves.
     let mut owned = row("other", ME);
     owned.node = Some("x-1".into());
-    let mut entries = vec![row("w", PARENT), owned];
-    assert!(succeed(&mut entries, PARENT, ME).is_none());
-    assert_eq!(entries.len(), 2);
+    let resumed = row("resumed", ME);
+    for holder in [owned, resumed] {
+        let mut entries = vec![row("w", PARENT), holder];
+        assert!(succeed(&mut entries, PARENT, ME, true).is_none());
+        assert_eq!(entries.len(), 2);
+    }
 }
 
 #[test]
