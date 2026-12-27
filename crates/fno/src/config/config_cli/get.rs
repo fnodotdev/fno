@@ -336,14 +336,14 @@ fn apply_authority(
         if inside.is_none() && holds.is_none() {
             continue;
         }
-        let default = match (inside, holds) {
+        let shipped = match (inside, holds) {
             (Some(""), _) => Some(schema_default),
             (None, Some(sub)) => sub
                 .split('.')
                 .try_fold(schema_default, |table, part| table.get(part)),
             _ => None,
-        }
-        .and_then(|v| toml::Value::try_from(v).ok());
+        };
+        let default = shipped.and_then(|v| toml::Value::try_from(v).ok());
         let resolved = trusted.authority(protected, &projects, default.as_ref());
         for note in &resolved.notes {
             eprintln!("fno: {note}");
@@ -358,15 +358,17 @@ fn apply_authority(
             answer = Some(resolved.source);
         } else if let Some(sub) = holds {
             let parts: Vec<&str> = sub.split('.').collect();
-            set_at(value, &parts, machine);
+            let fallback = shipped.cloned().unwrap_or(Value::Null);
+            set_at(value, &parts, machine.unwrap_or(fallback));
         }
     }
     answer
 }
 
-/// Put `new` at `parts` inside `value`, or drop the entry when `new` is
-/// `None`. A missing parent leaves `value` as it is.
-fn set_at(value: &mut Value, parts: &[&str], new: Option<Value>) {
+/// Put `new` at `parts` inside `value`, in place so the table keeps its key
+/// order. An absent entry is added only for a real value, and a missing
+/// parent leaves `value` as it is.
+fn set_at(value: &mut Value, parts: &[&str], new: Value) {
     let Some((last, head)) = parts.split_last() else {
         return;
     };
@@ -377,15 +379,15 @@ fn set_at(value: &mut Value, parts: &[&str], new: Option<Value>) {
             None => return,
         }
     }
-    if let Some(table) = cur.as_object_mut() {
-        match new {
-            Some(new) => {
-                table.insert(last.to_string(), new);
-            }
-            None => {
-                table.remove(*last);
-            }
+    let Some(table) = cur.as_object_mut() else {
+        return;
+    };
+    match table.get_mut(*last) {
+        Some(slot) => *slot = new,
+        None if !new.is_null() => {
+            table.insert(last.to_string(), new);
         }
+        None => {}
     }
 }
 

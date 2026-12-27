@@ -86,11 +86,10 @@ fn pin_machine_config(
     crate::claims::EnvVarGuard,
     std::sync::MutexGuard<'static, ()>,
 ) {
-    let lock = crate::claims::test_env_lock()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+    use crate::claims::{test_env_lock, EnvVarGuard};
+    let lock = test_env_lock().lock().unwrap_or_else(|e| e.into_inner());
     let path = dir.join(".fno/config.toml");
-    let pin = crate::claims::EnvVarGuard::set("FNO_CONFIG", &path.display().to_string());
+    let pin = EnvVarGuard::set("FNO_CONFIG", &path.display().to_string());
     (pin, lock)
 }
 

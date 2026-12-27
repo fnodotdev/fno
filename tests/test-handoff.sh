@@ -1391,6 +1391,11 @@ case "$1 $2" in
     esac ;;
 esac
 echo "fno $*" >> "${CALL_LOG:-/dev/null}"
+# The autonomy master switch is on, so the run reaches the rung read.
+if [ "${1:-} ${2:-}" = "config get" ]; then
+  echo True
+  exit 0
+fi
 if [ "${1:-} ${2:-} ${3:-}" = "do plan rung" ]; then
   echo "No such command 'rung'." >&2
   exit 2
