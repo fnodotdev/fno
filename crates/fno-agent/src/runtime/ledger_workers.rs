@@ -180,11 +180,11 @@ fn worker_row(row: &Value, now: &str) -> String {
             )
         })
         .unwrap_or_default();
-    let stamp = row.get("last_event_at").and_then(Value::as_str);
-    let age = crate::truth_probe::real_age_from_now(stamp)
+    let event_at = row.get("last_event_at").and_then(Value::as_str);
+    let real_age = crate::truth_probe::real_age_from_now(event_at)
         .map_or_else(|| "unknown".to_string(), |a| format!("{a:.0}"));
     let activity = format!(
-        "{} · {age} seconds old ({})",
+        "{} · {real_age} seconds old ({})",
         text(row, "last_event_at"),
         text(row, "last_activity_basis")
     );

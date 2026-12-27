@@ -89,6 +89,11 @@ impl TruthProbe {
         real_age_from(self.last_event_at.as_deref(), now_s)
     }
 
+    /// [`Self::real_age_s`] against the wall clock.
+    pub fn real_age_now(&self) -> Option<f64> {
+        self.real_age_s(now_epoch_s())
+    }
+
     /// The age on the clock its reader named.
     pub fn age_on(&self, clock: AgeClock) -> Option<f64> {
         match clock {
