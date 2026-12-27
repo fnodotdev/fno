@@ -715,7 +715,7 @@ const HELP: &str =
   filtered or discarded does not count, and neither does text the session
   typed itself. Reads in windows or one file at a time add up. The emit
   names each file it did not find whole. Claude and codex sessions are
-  checked; on any other harness a clean record is refused.
+  checked. On any other harness, a clean record is refused.
 
 Exit codes: 0 served and recorded, 2 bad usage or a refused request, 3 git, the journals or the
 session identity gave no answer, or the range is not the PR.
