@@ -5,8 +5,8 @@
 //! agent (loud on failure, never reverting the config).
 
 use super::{
-    deep_set, final_value, is_merge_gating, locked_update, optout_release_command, parse_argv,
-    prepare_leases, refuse_bad_lanes, resolve_parent_block, storage_parts, target_path,
+    deep_set, default_at, final_value, is_merge_gating, locked_update, optout_release_command,
+    parse_argv, prepare_leases, refuse_bad_lanes, resolve_parent_block, storage_parts, target_path,
     validate_block, warn_retired_root, Lease, LeaseBook, Parsed, Refusal, Res,
 };
 use crate::config_cli::model::{self, py_repr, py_str};
@@ -14,7 +14,7 @@ use crate::trusted_config::TrustedKey;
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -78,6 +78,7 @@ pub fn set_values(
         let mut blocks: Vec<(Vec<String>, String)> = Vec::new();
         for (key, owner, field) in &resolved {
             let (value, block) = final_value(key, &values[key], owner, field)?;
+            refuse_over_default(key, &value, &target)?;
             deep_set(&mut data, &storage_parts(key), value.clone());
             refuse_bad_lanes(&data, key)?;
             finals.push((key.clone(), value));
@@ -134,6 +135,34 @@ fn refuse_project_grant(keys: &[String]) -> Res<()> {
     Err(Refusal::new(
         format!(
             "{key} grants access, so a project file cannot set it. Nothing was written. Set it for this machine: fno config set {key} '<value>'"
+        ),
+        1,
+    ))
+}
+
+/// Limits where a higher value raises spend. `config set` takes each one up
+/// to its default, so an agent can only lower it. The loader reads the file
+/// with no cap, so a person raises one by editing the file.
+const CAPPED_AT_DEFAULT: [&str; 2] = [
+    "evals.drafter.max_per_day",
+    "evals.labels.max_sessions_per_day",
+];
+
+fn refuse_over_default(key: &str, value: &Value, target: &Path) -> Res<()> {
+    let dotted = storage_parts(key).join(".");
+    if !CAPPED_AT_DEFAULT.contains(&dotted.as_str()) {
+        return Ok(());
+    }
+    let (Some(got), Some(cap)) = (value.as_i64(), default_at(key).0.as_i64()) else {
+        return Ok(());
+    };
+    if got <= cap {
+        return Ok(());
+    }
+    Err(Refusal::new(
+        format!(
+            "{dotted} = {got} is above its default {cap}, and a higher value raises spend, so config set refuses it. Nothing was written. A person raises it by editing {}",
+            target.display()
         ),
         1,
     ))
@@ -720,6 +749,39 @@ mod tests {
             Some(value) => std::env::set_var("FNO_REPO_ROOT", value),
             None => std::env::remove_var("FNO_REPO_ROOT"),
         }
+    }
+
+    /// Keys a runtime reader consumes are settable. A spend limit takes 0 up
+    /// to its default and refuses more, and a permission key stays unknown.
+    #[test]
+    fn set_takes_reader_keys_and_caps_a_spend_limit_at_its_default() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pin = dir.path().join("config.toml");
+        let _env = crate::model_catalog::state_env_lock();
+        std::env::set_var("FNO_CONFIG", &pin);
+        let set = |key: &str, value: &str| {
+            set_values(&[(key.to_string(), value.to_string())], "global", None)
+        };
+        set("fleet.name", "box1").expect("fleet.name set");
+        set("evals.drafter.max_per_day", "0").expect("the drafter turns off");
+        set("evals.labels.max_sessions_per_day", "40").expect("the default itself is taken");
+        let Err(over) = set("evals.drafter.max_per_day", "6") else {
+            panic!("a value above the default was taken");
+        };
+        assert_eq!(over.code, 1);
+        assert!(
+            over.message.contains(&pin.display().to_string()),
+            "{}",
+            over.message
+        );
+        let Err(grant) = set("merge_queue.enabled", "true") else {
+            panic!("a permission key was taken");
+        };
+        assert_eq!(grant.message, "unknown config key 'merge_queue.enabled'");
+        let written = std::fs::read_to_string(&pin).expect("config written");
+        assert!(written.contains("name = \"box1\""), "{written}");
+        assert!(written.contains("max_per_day = 0"), "{written}");
+        std::env::remove_var("FNO_CONFIG");
     }
 
     /// Three blocks shipped without model specs in the fields.json models
