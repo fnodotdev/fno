@@ -1548,11 +1548,18 @@ bash "$VALIDATE" "$PLAN_PROBE_ECHO" >/dev/null 2>&1 && EXIT_ECHO=0 || EXIT_ECHO=
 PLAN_PROBE_EARLY="$TMPDIR_BASE/probe_early.md"
 probe_fixture "$PLAN_PROBE_EARLY" $'done_probes:\n  - "n=$(rg -c x f); echo \\"$n\\"; test \\"$n\\" -ge 1"'
 bash "$VALIDATE" "$PLAN_PROBE_EARLY" >/dev/null 2>&1 && EXIT_EARLY=0 || EXIT_EARLY=$?
+PLAN_PROBE_OR="$TMPDIR_BASE/probe_or.md"
+probe_fixture "$PLAN_PROBE_OR" $'done_probes:\n  - "rg -q x f || test -f y"'
+bash "$VALIDATE" "$PLAN_PROBE_OR" >/dev/null 2>&1 && EXIT_OR=0 || EXIT_OR=$?
+PLAN_PROBE_CMT="$TMPDIR_BASE/probe_cmt.md"
+probe_fixture "$PLAN_PROBE_CMT" $'done_probes:\n  - "rg -q x f"  # why'
+OUT_CMT=$(bash "$VALIDATE" "$PLAN_PROBE_CMT" 2>&1) && EXIT_CMT=0 || EXIT_CMT=$?
 if [[ $EXIT_SILENT -eq 1 ]] && grep -q "silent on success" <<< "$OUT_SILENT" \
-    && [[ $EXIT_ECHO -eq 0 && $EXIT_EARLY -eq 0 ]]; then
-    pass "AC15g: a provably silent probe is refused; an echo after or before the silent commands clears it"
+    && [[ $EXIT_ECHO -eq 0 && $EXIT_EARLY -eq 0 && $EXIT_OR -eq 0 ]] \
+    && [[ $EXIT_CMT -eq 1 ]] && grep -q "silent on success" <<< "$OUT_CMT"; then
+    pass "AC15g: a provably silent probe is refused, even with a trailing YAML comment; an echo before or after, or a top-level ||, clears it"
 else
-    fail "AC15g: silent probe exit $EXIT_SILENT, echo-tail exit $EXIT_ECHO, early-echo exit $EXIT_EARLY: $OUT_SILENT"
+    fail "AC15g: silent probe exit $EXIT_SILENT, echo-tail exit $EXIT_ECHO, early-echo exit $EXIT_EARLY, or-form exit $EXIT_OR, comment exit $EXIT_CMT: $OUT_SILENT"
 fi
 
 PLAN_PROBE_INLINE="$TMPDIR_BASE/probe_inline.md"

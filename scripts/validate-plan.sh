@@ -67,15 +67,16 @@ _probe_silent_tail() {
         function trim(s) { sub(/^[[:space:]]+/, "", s); sub(/[[:space:]]+$/, "", s); return s }
         function unq(s,   q, n, i, c, d, o) {
             s = trim(s); n = length(s); q = substr(s, 1, 1)
-            if (n >= 2 && (q == "\"" || q == "\047") && substr(s, n, 1) == q) {
-                s = substr(s, 2, n - 2); n = length(s); o = ""
-                for (i = 1; i <= n; i++) {
-                    c = substr(s, i, 1); d = substr(s, i + 1, 1)
-                    if (q == "\"" && c == "\\" && (d == "\"" || d == "\\")) { o = o d; i++; continue }
-                    if (q == "\047" && c == "\047" && d == "\047") { o = o c; i++; continue }
-                    o = o c
+            if (q != "\"" && q != "\047") return s
+            o = ""
+            for (i = 2; i <= n; i++) {
+                c = substr(s, i, 1); d = substr(s, i + 1, 1)
+                if (q == "\"" && c == "\\" && (d == "\"" || d == "\\")) { o = o d; i++; continue }
+                if (c == q) {
+                    if (q == "\047" && d == "\047") { o = o c; i++; continue }
+                    return (substr(s, i + 1) ~ /^[[:space:]]*(#.*)?$/) ? o : s
                 }
-                return o
+                o = o c
             }
             return s
         }
@@ -619,7 +620,10 @@ if [[ -f "$PLAN_DIR" ]]; then
                 error "probe pipes grep -c; grep -c exits 1 on a zero count and the runner wraps probes in set -o pipefail, so an absence-asserting pipe like grep -c x | grep -o ^0$ never passes; assert absence with awk '/pat/{n++} END{print n+0; exit n>0}' which prints the count, or assert presence with a bare grep -c"
             fi
             if _silent_tail=$(_probe_silent_tail <<< "$_entry"); then
-                error "probe is silent on success: its last command \`$_silent_tail\` prints nothing and nothing else in it prints, so the stop check reads its pass as SKIP and the finished worker cannot stop; end it with && echo '<what passed>', or swap grep -q for grep -o"
+                _silent_fix="end it with && echo '<what passed>'"
+                [[ "$_silent_tail" =~ ^(git[[:space:]]+)?(grep|rg|egrep)[[:space:]] ]] \
+                    && _silent_fix="$_silent_fix, or swap -q for -o"
+                error "probe is silent on success: its last command \`$_silent_tail\` prints nothing and nothing else in it prints, so the stop check reads its pass as SKIP and the finished worker cannot stop; $_silent_fix"
             fi
         done < <(_probe_scan "$PLAN_DIR")
         if _fm_has '^dispatch_hold:'; then

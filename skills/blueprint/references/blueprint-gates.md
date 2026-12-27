@@ -463,7 +463,7 @@ A probe silent on success reads as `SKIP` at the stop check, so the finished wor
 
 Each refusal message names the portable rewrite.
 
-**Compare with the merge base, never the moving tip.** `git diff --quiet origin/main -- <file>` compares with main's current tip. Once the PR merges, `! git diff --quiet origin/main -- <file>` fails for good. When anyone else changes the file on main, an untouched-file assert fails too. Write `git diff --quiet origin/main...HEAD -- <file>` (three dots compare from the merge base) or `git diff --quiet "$(git merge-base origin/main HEAD)" -- <file>`.
+**Compare with the merge base, never the moving tip.** `git diff --quiet origin/main -- <file>` compares with main's current tip. Once the PR merges, `! git diff --quiet origin/main -- <file>` fails for good. When anyone else changes the file on main, an untouched-file assert fails too. Write `git diff --quiet origin/main...HEAD -- <file>` (three dots compare from the merge base) or `git diff --quiet "$(git merge-base origin/main HEAD)" -- <file>`. A changed-file assert (`! git diff --quiet origin/main...HEAD -- <file>`) keeps passing only after a squash merge, which is how fno merges. After a fast-forward or merge-commit merge, HEAD is an ancestor of main and either form compares nothing. An untouched-file assert passes either way.
 
 **Constraints.** At most 3 probes (a gate, not a test suite); each gets a 60s
 native timeout and its whole process group is killed past it; a missing binary
