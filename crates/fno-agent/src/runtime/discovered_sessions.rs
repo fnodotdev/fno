@@ -56,7 +56,7 @@ struct TruthPayload {
     #[serde(default)]
     last_event_at: Option<String>,
     #[serde(default)]
-    observed_model: Value,
+    observed_model: Option<Value>,
     #[serde(default)]
     provider_refusal: Option<String>,
 }
@@ -71,7 +71,7 @@ impl TruthReading {
                 .unwrap_or_else(|| "unknown".to_string()),
             age_s: parsed.last_activity_age_s.map(|age| age as i64),
             last_event_at: parsed.last_event_at,
-            observed_model: parsed.observed_model,
+            observed_model: parsed.observed_model.unwrap_or(Value::Null),
             provider_refusal: parsed.provider_refusal,
         }
     }
