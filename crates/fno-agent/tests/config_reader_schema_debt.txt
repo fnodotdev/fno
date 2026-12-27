@@ -24,3 +24,10 @@ evals.rubric.judges
 # Prices a lane for the eval change gate's daily cap. Writable through the
 # evals.gate block on main; it gets no leaf until that check exists.
 evals.gate.lane_usd
+
+# Kept out on purpose too, but read outside the scanned helpers, so the gate
+# cannot list them as entries. Each stays a comment with its reason.
+# unattended.enabled: switches the posture to unattended
+#   (crates/fno-agent/src/gate/review_capability.rs).
+# budget.attended.*, budget.unattended.*, budget.team.cost_cap_usd: wall-clock
+#   and cost caps that raise spend (crates/fno-agent/src/gate/loopcheck/settings.rs).

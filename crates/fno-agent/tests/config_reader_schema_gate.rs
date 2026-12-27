@@ -13,8 +13,9 @@
 //! `let name = |..|` closure reads the string literals the same file passes
 //! in that position, so a `config_text("name")` wrapper is checked as
 //! `fleet.name`. Any other non-literal segment (a loop variable, a `format!`,
-//! a wrapper no caller passes a literal) matches any schema segment. A path below a `dict[...]` leaf matches that
-//! leaf. A path shorter than a leaf (a section read) matches any leaf under it.
+//! a wrapper no caller passes a literal) matches any schema segment. A path
+//! below a `dict[...]` leaf matches that leaf. A path shorter than a leaf (a
+//! section read) matches any leaf under it.
 //!
 //! `config_reader_schema_debt.txt` lists the paths kept out of the schema on
 //! purpose, each under its reason. A new miss fails, and a listed path the

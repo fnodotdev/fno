@@ -155,6 +155,7 @@ Project-local settings (`.fno/config.toml`) under `[executors.impeccable]`, set 
 |-----|---------|--------|
 | `critique_target` | `35` | Score gate (out of 40). Loop exits SUCCESS at or above this. The executor also reads the legacy spelling `critique_threshold`. |
 | `max_iterations_per_task` | `8` | Per-task ceiling. Loop exits FAILED at this iteration. |
+
 Surface inference reads the environment, not config: `AUTO_ROUTE_FRONTEND` in `resolve-executor.sh` takes the common falsey spellings (`false`, `False`, `FALSE`, `0`, `no`, `No`).
 
 ## Files

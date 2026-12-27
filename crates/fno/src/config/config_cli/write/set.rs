@@ -78,7 +78,6 @@ pub fn set_values(
         let mut blocks: Vec<(Vec<String>, String)> = Vec::new();
         for (key, owner, field) in &resolved {
             let (value, block) = final_value(key, &values[key], owner, field)?;
-            refuse_over_default(key, &value, &target)?;
             deep_set(&mut data, &storage_parts(key), value.clone());
             refuse_bad_lanes(&data, key)?;
             finals.push((key.clone(), value));
@@ -89,6 +88,7 @@ pub fn set_values(
                 }
             }
         }
+        refuse_over_default(&existing, &data, &target)?;
         for (parts, owner) in &blocks {
             validate_block(&data, parts, owner)?;
         }
@@ -148,17 +148,23 @@ const CAPPED_AT_DEFAULT: [&str; 2] = [
     "evals.labels.max_sessions_per_day",
 ];
 
-fn refuse_over_default(key: &str, value: &Value, target: &Path) -> Res<()> {
-    let dotted = storage_parts(key).join(".");
-    if !CAPPED_AT_DEFAULT.contains(&dotted.as_str()) {
-        return Ok(());
-    }
-    let (Some(got), Some(cap)) = (value.as_i64(), default_at(key).0.as_i64()) else {
+/// Read on the whole file after the batch lands, so a write of the parent
+/// block (`evals.drafter '{..}'`) meets the same cap. A value already in the
+/// file passes untouched: only a change above the default refuses.
+fn refuse_over_default(before: &Value, after: &Value, target: &Path) -> Res<()> {
+    let at = |doc: &Value, dotted: &str| {
+        dotted
+            .split('.')
+            .try_fold(doc, |node, part| node.get(part))
+            .and_then(Value::as_i64)
+    };
+    let Some((dotted, got, cap)) = CAPPED_AT_DEFAULT.iter().find_map(|dotted| {
+        let got = at(after, dotted)?;
+        let cap = default_at(dotted).0.as_i64()?;
+        (got > cap && at(before, dotted) != Some(got)).then_some((dotted, got, cap))
+    }) else {
         return Ok(());
     };
-    if got <= cap {
-        return Ok(());
-    }
     Err(Refusal::new(
         format!(
             "{dotted} = {got} is above its default {cap}, and a higher value raises spend, so config set refuses it. Nothing was written. A person raises it by editing {}",
@@ -765,15 +771,20 @@ mod tests {
         set("fleet.name", "box1").expect("fleet.name set");
         set("evals.drafter.max_per_day", "0").expect("the drafter turns off");
         set("evals.labels.max_sessions_per_day", "40").expect("the default itself is taken");
-        let Err(over) = set("evals.drafter.max_per_day", "6") else {
-            panic!("a value above the default was taken");
-        };
-        assert_eq!(over.code, 1);
-        assert!(
-            over.message.contains(&pin.display().to_string()),
-            "{}",
-            over.message
-        );
+        for (key, value) in [
+            ("evals.drafter.max_per_day", "6"),
+            ("evals.drafter", r#"{"max_per_day": 6}"#),
+        ] {
+            let Err(over) = set(key, value) else {
+                panic!("{key} = {value} raised a limit past its default");
+            };
+            assert_eq!(over.code, 1);
+            assert!(
+                over.message.contains(&pin.display().to_string()),
+                "{}",
+                over.message
+            );
+        }
         let Err(grant) = set("merge_queue.enabled", "true") else {
             panic!("a permission key was taken");
         };
