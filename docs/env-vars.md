@@ -412,7 +412,6 @@ A meaning not derivable from the read site stays `unclear: <file:line>`, never i
 | `TMPDIR` | rs | Temp base (events writer); the session-state entry falls back to it for the runtime pin dir when XDG_RUNTIME_DIR is unset (session_state.rs). |
 | `USER` | rs | unclear: crates/fno-agent/src/spawn/accounts/store.rs:280 |
 | `USERNAME` | rs | unclear: crates/fno-agent/src/spawn/accounts/store.rs:280 |
-| `USERPROFILE` | rs | unclear: crates/fno-agent/src/gate/publish_review.rs:195 |
 | `UV_CACHE_DIR` | rs | Authoritative uv cache directory: the cache root a bounded codex worker is granted as a writable root; set but missing grants nothing (no fallback, uv reads exactly this variable). |
 | `UV_PROJECT_ENVIRONMENT` | rs | The venv path an `uv sync` would write; the spawn-door venv guard holds a worktree whose value resolves into the canonical checkout, so a worktree install cannot rewrite the canonical cli venv's scripts. |
 | `UV_TOOL_BIN_DIR` | rs | The uv tool bin folder. The hook front looks for the fno binary there after PATH, as hooks/lib/fno-bin.sh did. |
