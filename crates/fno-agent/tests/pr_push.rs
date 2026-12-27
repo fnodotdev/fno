@@ -36,7 +36,8 @@ fn log_of(dir: &Path, name: &str) -> String {
 /// touches `counted` (the integration happened), so the receipt reads
 /// behind-before=3 behind-after=0 on an integrating push and 3/3 on one that
 /// integrates nothing. Write `docs-diff` to make `diff --name-only` report one
-/// path under `docs/`, so the push door owes its doc gates.
+/// path under `docs/`, so the push door owes its doc gates. The branch read
+/// (`branch --show-current`) answers `feature/x` unconditionally.
 fn stub_git(dir: &Path) {
     write_exec(
         dir,
@@ -45,6 +46,7 @@ fn stub_git(dir: &Path) {
 D="$(dirname "$0")"
 echo "git $*" >> "$D/git.log"
 case "$1" in
+  branch) echo feature/x; exit 0 ;;
   rev-parse)
     case "$2" in
       --abbrev-ref)
