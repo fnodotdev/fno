@@ -167,7 +167,7 @@ pub fn run_arm(args: &[String]) -> i32 {
             0
         }
         Err(message) => {
-            eprintln!("fno-agent loops arm: {message}");
+            eprintln!("fno agent loop control arm: {message}");
             2
         }
     }
@@ -242,7 +242,7 @@ pub fn run_disarm(args: &[String]) -> i32 {
             0
         }
         Err(message) => {
-            eprintln!("fno-agent loops disarm: {message}");
+            eprintln!("fno agent loop control disarm: {message}");
             2
         }
     }

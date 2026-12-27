@@ -117,7 +117,7 @@ pub fn run(args: &[String]) -> i32 {
                 match args.get(index) {
                     Some(value) => style_exception = Some(value.to_string()),
                     None => {
-                        eprintln!("fno-agent mail send: --style-exception needs a value");
+                        eprintln!("fno mail send: --style-exception needs a value");
                         return 2;
                     }
                 }
@@ -127,13 +127,13 @@ pub fn run(args: &[String]) -> i32 {
                 match args.get(index) {
                     Some(value) => origin = Some(value.to_string()),
                     None => {
-                        eprintln!("fno-agent mail send: --origin needs a value");
+                        eprintln!("fno mail send: --origin needs a value");
                         return 2;
                     }
                 }
             }
             other if other.starts_with('-') => {
-                eprintln!("fno-agent mail send: unknown argument {other:?}");
+                eprintln!("fno mail send: unknown argument {other:?}");
                 return 2;
             }
             _ => positionals.push(arg),
@@ -141,7 +141,7 @@ pub fn run(args: &[String]) -> i32 {
         index += 1;
     }
     if positionals.len() != 2 {
-        eprintln!("usage: fno-agent mail send [--check] [--self-ok] [--review-request] [--style-exception <reason>] [--origin <origin>] <name> <payload>");
+        eprintln!("usage: fno mail send [--check] [--self-ok] [--review-request] [--style-exception <reason>] [--origin <origin>] <name> <payload>");
         return 2;
     }
     let name = positionals[0].as_str();

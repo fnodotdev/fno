@@ -234,6 +234,28 @@ pub fn command_help(command: &str) -> Option<&'static str> {
     }
 }
 
+/// What `--help` prints for `command`, under the name a person types. A command
+/// with a full help body owns its `--help`; the one-line table entry stays for
+/// the top-level list.
+pub fn help_text(command: &str) -> Option<String> {
+    if let Some(body) = command_help(command) {
+        return Some(match body.split_once(" - ") {
+            Some((path, _)) if path.starts_with("fno ") => {
+                format!("Usage: {path} [args]\n\n{body}")
+            }
+            _ => body.to_string(),
+        });
+    }
+    let usage = command_usage(command)?;
+    let new = crate::old_spelling::DIRECT
+        .iter()
+        .find(|(old, _)| *old == command);
+    Some(match (new, usage.strip_prefix(command)) {
+        (Some((_, new)), Some(rest)) => format!("usage: {new}{rest}"),
+        _ => format!("usage: fno-agent {usage}"),
+    })
+}
+
 #[cfg(test)]
 #[path = "usage_tests.rs"]
 mod tests;
