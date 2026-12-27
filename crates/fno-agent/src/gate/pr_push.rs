@@ -575,24 +575,6 @@ pub(crate) fn run_id(link: &str) -> Option<u64> {
     re.captures(link)?.get(1)?.as_str().parse().ok()
 }
 
-/// The worktree's porcelain status, for the dirty guard.
-pub(crate) fn porcelain(git_bin: &str, cwd: &Path) -> String {
-    run_labeled(
-        "pr-push",
-        git_bin,
-        &["status", "--porcelain"],
-        cwd,
-        READ_TIMEOUT,
-    )
-    .map(|(_, out, _)| out.trim().to_string())
-    .unwrap_or_default()
-}
-
-/// Whether the worktree carries uncommitted changes.
-pub(crate) fn dirty(git_bin: &str, cwd: &Path) -> bool {
-    !porcelain(git_bin, cwd).is_empty()
-}
-
 // ── the guarded push ────────────────────────────────────────────────────────
 
 /// One bounded git read for the remote compare. `ok=false` means git ran
@@ -614,6 +596,17 @@ fn compare_fail(remote_ref: &str, err: &str) -> i32 {
         err.to_string()
     };
     eprintln!("pr-push: could not compare with {remote_ref} ({err}); nothing pushed");
+    4
+}
+
+/// The exit-4 refusal for a status read that failed; nothing pushed.
+fn status_fail(err: &str) -> i32 {
+    let err = if err.trim().is_empty() {
+        "git status exited nonzero".to_string()
+    } else {
+        err.trim().to_string()
+    };
+    eprintln!("pr-push: git status failed ({err}); nothing pushed");
     4
 }
 
@@ -2015,8 +2008,20 @@ pub fn run_push(argv: &[String]) -> i32 {
         eprintln!("pr-push: refusing to push the protected branch '{branch}'");
         return 3;
     }
-    let dirty = dirty(&git, &cwd);
-    if dirty {
+    // A status read that fails is a read error, the fetch's class: a tree
+    // git could not read is unknown, never clean, so nothing pushes off it.
+    let status = match run_labeled(
+        "pr-push",
+        &git,
+        &["status", "--porcelain"],
+        &cwd,
+        READ_TIMEOUT,
+    ) {
+        Ok((true, out, _)) => out.trim().to_string(),
+        Ok((false, _, stderr)) => return status_fail(&stderr),
+        Err(diagnostic) => return status_fail(&diagnostic),
+    };
+    if !status.is_empty() {
         eprintln!("pr-push: refusing: working tree has uncommitted changes");
         return 3;
     }
