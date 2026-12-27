@@ -872,13 +872,15 @@ fn settle_within(
     if row.as_ref().is_some_and(|r| !names_a_session(r)) {
         // A short id is not a session the role manifest can match, so the
         // role stays with its holder and the lane's mint stamp is undone.
-        let _ = crate::state::update_registry(&home.registry_json(), |reg| {
+        if let Err(e) = crate::state::update_registry(&home.registry_json(), |reg| {
             if let Some(r) = reg.entries.iter_mut().find(|r| r.name == name) {
                 r.role_level = None;
                 r.role_scope = None;
                 r.role_grantor = None;
             }
-        });
+        }) {
+            eprintln!("spawn: clearing the role stamped on {name} failed: {e}");
+        }
         eprintln!(
             "spawn: {name} named no harness session within {}s; the role over {} stays with its \
              holder. Stop {name} and hand off again, or grant it with fno agent hq promote.",
