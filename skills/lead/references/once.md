@@ -369,7 +369,7 @@ Confirm with `fno config get auto_continue.enabled` and arm it if the track is m
 A role over an epic arms the mission by itself: the grant sets `mission_active` and emits `mission_activated` with `source: role`.
 So `fno backlog advance --epic` is the dispatch lever, not the activation step - the epic it names is already a mission.
 
-The command is idempotent and respects `config.parallel.max_lanes` per project, but it dispatches real workers.
+The command is idempotent and its width is the spawn gate's headroom, but it dispatches real workers.
 Cap it when the wave is wider than you meant to fund.
 
 **Hand out a held node's remaining waves.**

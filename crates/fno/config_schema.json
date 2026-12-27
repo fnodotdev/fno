@@ -8292,7 +8292,7 @@
    "wizard": "advanced",
    "question": "",
    "default_source": "",
-   "doc": "Deprecated and ignored: the epic advance's width derives from spawn-gate headroom (agents.max_live, provider lanes). The key stays parseable for one release; delete it from config.",
+   "doc": "Deprecated and read by nothing: lane width comes from spawn-gate headroom (see `fno agent admit status`). The key stays parseable for one release; delete it from config.",
    "edit": "editor"
   },
   {

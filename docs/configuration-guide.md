@@ -255,7 +255,7 @@ Keys live in a flat `config.toml` (`.fno/config.toml` project-local, `~/.fno/con
 | `active_backlog.failure_limit` | int | `3` | advanced | Consecutive dispatch failures before a node is parked. |
 | `active_backlog.max_concurrent` | int | `1` | never | Global ceiling on concurrent converge runs across all missions. |
 | `active_backlog.mission` | str (optional) | _(none)_ | never | Scope the drain daemon to a single mission's nodes. |
-| `parallel.max_lanes` | int | `1` | advanced | Deprecated and ignored: the epic advance's width derives from spawn-gate headroom (agents.max_live, provider lanes). The key stays parseable for one release; delete it from config. |
+| `parallel.max_lanes` | int | `1` | advanced | Deprecated and read by nothing: lane width comes from spawn-gate headroom (see `fno agent admit status`). The key stays parseable for one release; delete it from config. |
 | `auto_merge.enabled` | bool | `false` | always | Auto-merge a PR once CI is green AND the review posture is satisfied. There is no 'external review' step unless the review posture demands one: with review.posture below self_review (the floor) the merge refuses and names the rung to set. Read review.posture for what the rung requires before enabling this. |
 | `auto_merge.grant` | str | `none` | advanced | WHO may merge once enabled passes (actor scope): 'none' = humans only via `fno do pr merge`; 'dispatch' = autonomously dispatched /target workers may merge too. Replaces the deprecated dispatch.auto_merge bool. Any unknown value degrades to 'none'. |
 | `auto_merge.merge_strategy` | str | `squash` | advanced | Merge strategy: merge \| squash \| rebase. Defaults to squash: the public repo is squash-only. |

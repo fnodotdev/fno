@@ -630,12 +630,12 @@ The worker re-derives its proposals by running read-only `fno backlog maintain` 
 
 ## Parallel lanes
 
-With `config.parallel.max_lanes >= 2`, the active-backlog daemon dispatches up to that many ready nodes concurrently, each as an isolated bg worktree lane. When file surfaces are disjoint, same-domain nodes co-schedule: the dispatch is collision-gated. Merges stay serialized (`fno do pr merge` takes a repo-wide lock, and holds a stale-base PR for `fno do pr rebase` while lanes run). This covers immediate merges. A queued `--auto` merge lands asynchronously on GitHub's side. If you use `require_checks_pass`, pair lanes with branch protection requiring up-to-date branches.
+The spawn gate sets how many lanes run at once: `fno backlog dispatch-lanes` fills up to the gate's headroom (`fno agent admit status` names the limit), and `--max N` overrides it. Each lane is an isolated bg worktree. When file surfaces are disjoint, same-domain nodes co-schedule: the dispatch is collision-gated. Merges stay serialized (`fno do pr merge` takes a repo-wide lock, and holds a stale-base PR for `fno do pr rebase` while lanes run). This covers immediate merges. A queued `--auto` merge lands asynchronously on GitHub's side. If you use `require_checks_pass`, pair lanes with branch protection requiring up-to-date branches.
 
 ```bash
 fno backlog lane-fill --max 3      # preview which nodes would dispatch as lanes
 fno backlog dispatch-lanes         # manually fire one lane-fill round
-fno backlog lanes                  # rollup: live lanes vs the cap, per-node status
+fno backlog lanes                  # rollup: live lanes vs live lanes plus gate headroom, per-node status
 ```
 
 `dispatch-lanes` uses the same axis names as `fno agent spawn`: `-H/--harness` selects the CLI binary and `-P/--provider` selects the model vendor. For example, `fno backlog dispatch-lanes -H claude -P zai --model "glm-5.3-flash[1m]"` launches Claude lanes routed to Z.ai.

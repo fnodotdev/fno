@@ -4,9 +4,10 @@ use super::advance_cli::{s, spawn_error};
 use serde_json::{json, Value};
 use std::path::Path;
 
-/// The lane width the spawn gate allows right now: its headroom, never below 1.
-pub(super) fn gate_width() -> u64 {
-    gate_headroom().max(1)
+/// The lane count a run asks for: `--max` wins, else the gate's headroom
+/// (read only then), never below 1.
+fn requested_width(max: Option<i64>, headroom: impl FnOnce() -> u64) -> usize {
+    max.map_or_else(|| headroom().max(1) as usize, |n| n.max(0) as usize)
 }
 
 /// How many more workers the spawn gate admits now.
@@ -75,7 +76,7 @@ pub fn run_lanes(args: &[String]) -> i32 {
         eprintln!("dispatch-lanes: invalid model, harness or provider axis");
         return 2;
     }
-    let requested = max.map_or_else(|| gate_width() as usize, |n| n.max(0) as usize);
+    let requested = requested_width(max, gate_headroom);
     match lanes(
         requested,
         project.as_deref(),
@@ -263,3 +264,7 @@ fn lanes(
     fill.insert("skipped".into(), json!(receipts.len() - dispatched));
     Ok(json!({"lanes":receipts,"fill":fill}))
 }
+
+#[cfg(test)]
+#[path = "advance_lanes_tests.rs"]
+mod tests;
