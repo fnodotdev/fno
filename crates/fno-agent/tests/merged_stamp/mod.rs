@@ -356,7 +356,7 @@ fn parked_stop_allows_whatever_author_wrote_it_and_only_closed_prs() {
             "deferred",
             Some(serde_json::json!("null")),
             serde_json::json!([]),
-            true,
+            false,
         ),
         (
             "empty-author",
@@ -461,7 +461,7 @@ fn parked_stop_allows_whatever_author_wrote_it_and_only_closed_prs() {
             "superseded",
             None,
             serde_json::json!([]),
-            true,
+            false,
         ),
         (
             "superseded-closed-rows",

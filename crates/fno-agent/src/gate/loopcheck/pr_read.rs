@@ -530,19 +530,16 @@ pub(super) fn node_done_terminal(
         Ok(Some(n)) => n,
         _ => return None,
     };
-    // A parked node ends the worker's turn without the no-PR block, under
-    // the 27 Dec correction. A deferred node folds when its deferred_by
-    // stamp is absent or null - an automatic deferral writes no author, and
-    // the specimen wedged exactly there - or names another session. A stamp
-    // reading self keeps the block: a worker never defers its own way past
-    // the gate. Unknown, empty, blank, or a non-string stamp keeps the block
-    // too: an author-shaped value that reads as nothing proves nothing.
-    // Superseded needs no author read - a supersession is an operator act -
-    // and folds only when every recorded PR row reads closed; every other
-    // superseded shape keeps the tail below, where a merged row keeps its
-    // early allow without a REST read. Every fold still requires the rows
-    // to positively read closed: an open, unreadable, or missing PR state
-    // keeps the block.
+    // A parked node ends the worker's turn without the no-PR block. A
+    // deferred node folds when its deferred_by stamp is absent or null -
+    // an automatic deferral writes no author, and the specimen wedged
+    // exactly there - or names another session. A self, unknown, empty,
+    // blank, or non-string stamp keeps the block, and the literal "null"
+    // keeps it too. Superseded folds only when at least one recorded PR
+    // row exists and every row reads closed; every other superseded shape
+    // keeps the tail below, where a merged row keeps its early allow
+    // without a REST read. An open, unreadable, or missing PR state keeps
+    // the block.
     if node.status == Status::Deferred {
         #[derive(serde::Deserialize)]
         struct DeferredAuthor {
@@ -558,7 +555,7 @@ pub(super) fn node_done_terminal(
         let stamp = author.as_deref().map(str::trim);
         let folds = match stamp {
             None => true,
-            Some(v) if v.eq_ignore_ascii_case("null") => true,
+            Some(v) if v.eq_ignore_ascii_case("null") => false,
             Some(v) if v.is_empty() || v.eq_ignore_ascii_case("unknown") => false,
             Some(v) => match session_id {
                 Some(session) if !session.trim().is_empty() && session != "unknown" => v != session,
@@ -572,6 +569,7 @@ pub(super) fn node_done_terminal(
             .then_some(DoneNodeTerminal::Parked);
     }
     if node.status == Status::Superseded
+        && !numbered_pr_rows(&node).is_empty()
         && all_rows_read_closed(&node, gh_bin, cwd, repo_slug, node_id)
     {
         return Some(DoneNodeTerminal::Parked);
