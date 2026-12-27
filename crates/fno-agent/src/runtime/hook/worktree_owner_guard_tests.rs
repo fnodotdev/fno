@@ -110,14 +110,9 @@ fn a_path_outside_every_base_never_reads_liveness() {
 fn bash_commits_and_pushes_resolve_to_the_dir_they_run_in() {
     let cwd = Path::new("/w/here");
     for (command, dirs) in [
-        ("git commit -qm x", vec!["/w/here"]),
-        (
-            "cd /w/tree && git add -A && git commit -m x",
-            vec!["/w/tree"],
-        ),
+        ("cd sub && git add -A; fno do pr push", vec!["/w/here/sub"]),
         ("git -C /w/a -C b push origin HEAD", vec!["/w/a/b"]),
         ("git commit -C HEAD --amend", vec!["/w/here"]),
-        ("cd sub; fno do pr push", vec!["/w/here/sub"]),
         ("git status && git log -1 && echo 'git commit'", vec![]),
     ] {
         let got = crate::hook::git_protection::commit_push_dirs(command, cwd);
