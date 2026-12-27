@@ -183,7 +183,7 @@ The target ship step runs the review round before the PR opens. The default roun
 
 ## Worker self-review
 
-Workers run the fno review skill inline in the session and worktree that built the diff: `$fno:review <level>` on Codex and `/fno:review <level>` on Claude. If that invocation refuses, report the literal refusal and stop. Do not mail a lead to fire a review command or spawn a reviewer.
+Workers run the fno review skill inline in the session and worktree that built the diff: `$fno:review <level>` on Codex and `/fno:review <level>` on Claude. The lane is inline by default. When `review.posture` is `independent_review`, the round runs in one fresh reviewer subagent instead (see [phase-bodies.md](../../skills/target/references/phase-bodies.md) Review Phase (4)). If that invocation refuses, report the literal refusal and stop. Do not mail a lead to fire a review command or spawn a reviewer session.
 
 ## Why (wrapped) mail cannot carry a command
 
