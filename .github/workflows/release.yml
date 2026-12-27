@@ -29,7 +29,8 @@ name: release
 #              inputs.sha) in the approved job: crates.io, the tag,
 #              the GitHub Release, the Homebrew tap, and the catalog pin
 #              the plugin marketplaces resolve (a squash PR the job opens
-#              and auto-merges). Main is not pushed directly: a
+#              and leaves for a lead to merge - this repository does not
+#              allow auto-merge). Main is not pushed directly: a
 #              repository rule rejects the release job's push, and
 #              release-version.sh skips every released v<src> instead.
 #
@@ -523,7 +524,7 @@ jobs:
     environment: ${{ needs.resolve.outputs.channel == 'stable' && 'release' || 'release-rc' }}
     permissions:
       contents: write
-      pull-requests: write # open and auto-merge the catalog pin PR
+      pull-requests: write # open the catalog pin PR and the version-sync PR
       statuses: write # stamp stacked-base-guard on the pin branch
     env:
       GH_TOKEN: ${{ github.token }}
@@ -761,15 +762,15 @@ jobs:
             # pull requests" gates this call. Off, the push above already
             # landed the pin on its branch, so a refusal here is only the
             # PR door, not the pin: warn (job summary + annotation) with the
-            # compare link for a person to open by hand, and end green. A
-            # failed push (above) or a failed publish (elsewhere in this
-            # job) still ends red.
+            # compare link for a person to open by hand, and end the step
+            # green regardless - a failed push (above) or a failed publish
+            # (elsewhere in this job) is what would end this red.
             compare="https://github.com/${GITHUB_REPOSITORY}/compare/${DEFAULT_BRANCH}...${branch}"
-            if ! pr=$(gh pr create --head "$branch" \
+            if ! pr_url=$(gh pr create --head "$branch" \
               --title "chore(release): pin the plugin catalogs to ${TAG}" \
               --body "Moves the fno entry in both catalogs to ${TAG} (${TARGET}) and bumps the plugin manifests to ${VERSION}.
 
-          No backlog work item: this is release automation with no node to close. Merge through GitHub directly (this job's own \`gh pr merge --squash --auto\`, already armed above) - not through \`fno do pr merge\`, which refuses a PR that binds no node."); then
+          No backlog work item: this is release automation with no node to close. Auto-merge is off in this repository, so a lead approves the CI run and merges this PR directly on GitHub - not through \`fno do pr merge\`, which refuses a PR that binds no node."); then
               echo "::warning::pin PR not opened: gh pr create refused (most often the repo setting that lets Actions create PRs is off). Branch ${branch} is pushed; open it by hand: ${compare}"
               {
                 echo "### :warning: pin PR not opened"
@@ -777,14 +778,20 @@ jobs:
               } >> "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
+            pr="${pr_url##*/}"
           fi
           head=$(git rev-parse HEAD)
           git merge-base --is-ancestor "origin/${DEFAULT_BRANCH}" HEAD
           gh api --method POST "repos/${GITHUB_REPOSITORY}/statuses/${head}" \
             -f state=success -f context=stacked-base-guard \
             -f description="base is the default branch (${DEFAULT_BRANCH})"
-          gh pr merge "$pr" --squash --auto
-          echo "pin PR: ${pr} (auto-merge armed at ${head})"
+          pr_url="https://github.com/${GITHUB_REPOSITORY}/pull/${pr}"
+          {
+            echo "### Plugin catalog pin: PR #${pr}"
+            echo "${pr_url}"
+            echo "Next, once CI is green: \`gh pr merge ${pr} --squash\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "pin PR: ${pr_url} - next: gh pr merge ${pr} --squash"
 
       - name: Homebrew tap (stable only)
         # Independent of the pin step: a pin PR that cannot open must not skip
@@ -807,7 +814,7 @@ jobs:
         # repo without rc tags the rc math can regress below the shipped
         # stable. Same mechanics as the catalog pin above: a GITHUB_TOKEN PR
         # fires no CI events, so this step posts the required
-        # stacked-base-guard context itself and arms auto-merge.
+        # stacked-base-guard context itself.
         env:
           GH_TOKEN: ${{ github.token }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
@@ -828,48 +835,64 @@ jobs:
           bash scripts/release/sync-version.sh "$VERSION"
           bash scripts/release/sync-version.sh --check
 
-          # fno-agent self-versions (sync-version.sh never stamps it), but
-          # the "crates.io (stable only)" step a few steps up just published
-          # it at whatever version main named going into this release. Left
-          # alone, main keeps naming that now-published version, so the
-          # next PR that touches crates/fno-agent is refused by
-          # check-publish-freshness.sh before it can even raise the version
-          # itself. Raise it by one patch here. Read the pre-release version
-          # from origin/main, not this branch's working tree - a retried run
-          # continues an already-bumped branch, and re-reading that would
-          # double-bump - so every retry computes the same target.
-          agent_toml="crates/fno-agent/Cargo.toml"
-          agent_ver="$(git show "origin/${DEFAULT_BRANCH}:${agent_toml}" | perl -ne 'if(/^version = "(.*)"/){print $1; exit}')"
-          agent_new="$(perl -e 'my ($maj,$min,$patch)=split /\./, $ARGV[0]; print "$maj.$min.".($patch+1)' "$agent_ver")"
-          perl -i -pe "s/^version = \".*\"/version = \"${agent_new}\"/" "$agent_toml"
-          perl -i -pe "s/(fno-agent = \{ path = \"\.\.\/fno-agent\", version = \")[^\"]*(\")/\${1}${agent_new}\${2}/" crates/fno/Cargo.toml
-          for cf in crates/fno-agent/Cargo.toml crates/fno/Cargo.toml crates/fno-app/Cargo.toml; do
-            cargo update --manifest-path "$cf" --workspace -p fno-agent --precise "$agent_new"
-          done
-          echo "fno-agent raised ${agent_ver} -> ${agent_new}"
+          # Each self-versioned crate (sync-version.sh never stamps these)
+          # that the "crates.io (stable only)" step a few steps up just
+          # published keeps naming that now-published version on main. Left
+          # alone, the next PR that touches that crate's source is refused
+          # by check-publish-freshness.sh before it can even raise the
+          # version itself - fno-proto hit exactly this in the v0.0.24
+          # version-sync (a prior change had already moved it off its
+          # published tree with no bump, caught only once the preflight
+          # below ran). Raise every crate whose tree already differs from
+          # its published copy by one patch, reusing the same tree-vs-
+          # registry check the freshness gate runs. The check reads this
+          # branch's own working tree, so a retried run that already bumped
+          # a crate here reads its now-unpublished version and skips it -
+          # every retry computes the same target, never a double-bump.
+          raised=""
+          bump_crate() { # bump_crate <name>
+            local name="$1" old new
+            local toml="crates/${name}/Cargo.toml"
+            old="$(perl -ne 'if(/^version = "(.*)"/){print $1; exit}' "$toml")"
+            new="$(perl -e 'my ($maj,$min,$patch)=split /\./, $ARGV[0]; print "$maj.$min.".($patch+1)' "$old")"
+            perl -i -pe "s/^version = \".*\"/version = \"${new}\"/" "$toml"
+            for dependent in fno-agent fno; do
+              [ "$dependent" = "$name" ] && continue
+              perl -i -pe "s/(${name} = \{ path = \"\.\.\/${name}\", version = \")[^\"]*(\")/\${1}${new}\${2}/" "crates/${dependent}/Cargo.toml"
+            done
+            for cf in crates/fno-mail/Cargo.toml crates/fno-proto/Cargo.toml crates/fno-agent/Cargo.toml crates/fno/Cargo.toml crates/fno-app/Cargo.toml; do
+              cargo update --manifest-path "$cf" --workspace -p "$name" --precise "$new"
+            done
+            echo "${name} raised ${old} -> ${new}"
+            raised="${raised:+$raised, }${name} ${old} -> ${new}"
+          }
+          while IFS= read -r stale_name; do
+            [ -n "$stale_name" ] && bump_crate "$stale_name"
+          done < <(bash scripts/release/check-publish-freshness.sh --list-stale)
 
           if git diff --quiet; then
-            echo "main already carries ${VERSION} and fno-agent ${agent_new}; nothing to sync"
+            echo "main already carries ${VERSION}; nothing to sync"
             exit 0
           fi
-          # The branch is cut fresh here and only the two steps above wrote
-          # to it, so staging every tracked modification stages exactly
-          # those surfaces.
+          # The branch is cut fresh here and only the steps above wrote to
+          # it, so staging every tracked modification stages exactly those
+          # surfaces.
           git add -u
-          git commit -m "chore(release): sync main's version to ${VERSION}, raise fno-agent to ${agent_new}"
+          git commit -m "chore(release): sync main's version to ${VERSION}${raised:+, raise ${raised}}"
           git push origin "$branch"
           pr=$(gh pr list --head "$branch" --state open --json number --jq '.[0].number' 2>/dev/null || true)
           if [ -z "$pr" ]; then
             # Same posture as the plugin-pin step above: a refusal here is
             # only the PR door, not the sync, which is already pushed. Warn
-            # and end green; a failed push (above) or a failed publish
-            # (elsewhere in this job) still ends red.
+            # and end the step green regardless - a failed push (above) or
+            # a failed publish (elsewhere in this job) is what would end
+            # this red.
             compare="https://github.com/${GITHUB_REPOSITORY}/compare/${DEFAULT_BRANCH}...${branch}"
-            if ! pr=$(gh pr create --head "$branch" \
+            if ! pr_url=$(gh pr create --head "$branch" \
               --title "chore(release): sync main's version to ${VERSION}" \
-              --body "Stamps the crate manifests and lockfiles and the plugin manifests to ${VERSION}, the version just promoted to ${TAG}, and raises fno-agent to ${agent_new} so it no longer names the version this release just published. release-version.sh skips released v<src> tags, so the nightly math moves past ${VERSION} while main carries it; the rc base passes it only when a later bump lands.
+              --body "Stamps the crate manifests and lockfiles and the plugin manifests to ${VERSION}, the version just promoted to ${TAG}.${raised:+ Also raises ${raised}, so main no longer names a version this release just published on crates.io.} release-version.sh skips released v<src> tags, so the nightly math moves past ${VERSION} while main carries it; the rc base passes it only when a later bump lands.
 
-          No backlog work item: this is release automation with no node to close. Merge through GitHub directly (this job's own \`gh pr merge --squash --auto\`, already armed above) - not through \`fno do pr merge\`, which refuses a PR that binds no node."); then
+          No backlog work item: this is release automation with no node to close. Auto-merge is off in this repository, so a lead approves the CI run and merges this PR directly on GitHub - not through \`fno do pr merge\`, which refuses a PR that binds no node."); then
               echo "::warning::version-sync PR not opened: gh pr create refused (most often the repo setting that lets Actions create PRs is off). Branch ${branch} is pushed; open it by hand: ${compare}"
               {
                 echo "### :warning: version-sync PR not opened"
@@ -877,14 +900,20 @@ jobs:
               } >> "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
+            pr="${pr_url##*/}"
           fi
           head=$(git rev-parse HEAD)
           git merge-base --is-ancestor "origin/${DEFAULT_BRANCH}" HEAD
           gh api --method POST "repos/${GITHUB_REPOSITORY}/statuses/${head}" \
             -f state=success -f context=stacked-base-guard \
             -f description="base is the default branch (${DEFAULT_BRANCH})"
-          gh pr merge "$pr" --squash --auto
-          echo "version-sync PR: ${pr} (auto-merge armed at ${head})"
+          pr_url="https://github.com/${GITHUB_REPOSITORY}/pull/${pr}"
+          {
+            echo "### Version sync: PR #${pr}"
+            echo "${pr_url}"
+            echo "Next, once CI is green: \`gh pr merge ${pr} --squash\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "version-sync PR: ${pr_url} - next: gh pr merge ${pr} --squash"
 
       - name: crates.io (stable only)
         # The registry leg runs LAST: the GitHub Release, the binaries and

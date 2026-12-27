@@ -11,6 +11,11 @@
 #                  stamps fno) and the dependency rule: a dependency bump is
 #                  an fno bump, so published fno must never name an
 #                  unpublished dependency.
+#   --list-stale   Informational, never refuses: prints the name of each
+#                  self-versioned crate whose tree differs from its
+#                  published copy, one per line, so a caller can raise it
+#                  instead of failing on it. Used by release.yml's
+#                  version-sync step after a stable publish.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
@@ -77,7 +82,7 @@ tree_matches_registry() { # tree_matches_registry <name> <version>
   if [ ! -f "$pkg/Cargo.toml.orig" ]; then
     echo "  warn: $name $ver tarball carries no Cargo.toml.orig; manifest unchecked" >&2
   elif ! cmp -s "$pkg/Cargo.toml.orig" "$dir/Cargo.toml"; then
-    echo "  differs: crates/$name/Cargo.toml"
+    echo "  differs: crates/$name/Cargo.toml" >&2
     return 1
   fi
 
@@ -90,7 +95,7 @@ tree_matches_registry() { # tree_matches_registry <name> <version>
       Cargo.toml|.cargo_vcs_info.json|Cargo.lock|Cargo.toml.orig) continue ;;
     esac
     if ! cmp -s "$pkg/$p" "$dir/$p"; then
-      echo "  differs: crates/$name/$p"
+      echo "  differs: crates/$name/$p" >&2
       differs=1
     fi
   done < <(tar -tzf "$work/c.crate" | sed -n "s|^${name}-${ver}/||p" | grep -v '/$')
@@ -100,6 +105,8 @@ tree_matches_registry() { # tree_matches_registry <name> <version>
 mode="pr"
 if [ "${1:-}" = "--include-fno" ]; then
   mode="release"
+elif [ "${1:-}" = "--list-stale" ]; then
+  mode="list-stale"
 fi
 
 crates="$SELF_VERSIONED"
@@ -107,26 +114,49 @@ if [ "$mode" = "release" ]; then
   crates="$crates fno"
 fi
 
+# list-stale's stdout is a clean, parseable crate-name list for a caller to
+# act on; every informational line below goes to stderr in that mode only,
+# so the two existing modes keep logging to stdout exactly as before.
+info() {
+  if [ "$mode" = "list-stale" ]; then
+    echo "$@" >&2
+  else
+    echo "$@"
+  fi
+}
+
 refused=()
+stale=()
 bad=0
 for name in $crates; do
   ver="$(manifest_version "$name")"
   code="$(probe "$name" "$ver")" || code=000
   if [ "$code" = "404" ] || [ "$code" = "000" ]; then
-    echo "ok: $name $ver is not on crates.io; it publishes fresh"
+    info "ok: $name $ver is not on crates.io; it publishes fresh"
     continue
   fi
   if [ "$code" != "200" ]; then
-    echo "  warn: crates.io probe for $name $ver answered $code; assuming unchanged"
+    info "  warn: crates.io probe for $name $ver answered $code; assuming unchanged"
     continue
   fi
   if ! tree_matches_registry "$name" "$ver"; then
-    refused+=("$name $ver is already on crates.io and its tree changed; bump crates/$name/Cargo.toml")
-    bad=1
+    if [ "$mode" = "list-stale" ]; then
+      stale+=("$name")
+    else
+      refused+=("$name $ver is already on crates.io and its tree changed; bump crates/$name/Cargo.toml")
+      bad=1
+    fi
   else
-    echo "ok: $name $ver matches the published copy"
+    info "ok: $name $ver matches the published copy"
   fi
 done
+
+if [ "$mode" = "list-stale" ]; then
+  for name in "${stale[@]:-}"; do
+    [ -n "$name" ] && printf '%s\n' "$name"
+  done
+  exit 0
+fi
 
 # Release mode only: a dependency bump is an fno bump. fno must be
 # unpublished whenever one of its library dependencies is, so the published
