@@ -875,6 +875,8 @@ pub(crate) struct CachedFacts {
     /// A red this PR can fix: a red made only of outside holds or the pr-hold
     /// aggregate is not one.
     pub red: bool,
+    /// Every check on the head has answered.
+    pub settled: bool,
     /// The facts two stops are compared on.
     pub world: String,
 }
@@ -904,6 +906,7 @@ pub(crate) fn cached_facts(cwd: &Path, pr: u64, repo: Option<&str>) -> Option<Ca
     let head = out["head"].as_str().unwrap_or_default().to_string();
     Some(CachedFacts {
         red: fixable_red(out),
+        settled: out["settled"].as_bool() == Some(true),
         world: format!(
             "{head}|{}|{}|{}",
             fact("/pr_state"),

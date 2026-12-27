@@ -1384,7 +1384,7 @@ pub fn run_update(args: &[String]) -> i32 {
     let (req, graph, json_out) = match parse_args(args) {
         Ok(parsed) => parsed,
         Err((code, message)) => {
-            eprintln!("fno-agent backlog update: {message}");
+            eprintln!("fno backlog update: {message}");
             return code;
         }
     };

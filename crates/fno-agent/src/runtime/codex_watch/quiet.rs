@@ -1,8 +1,10 @@
 //! Read-confirmed recovery for unfinished workers. Runs under the settle arm's
 //! existing cadence and one-in-flight gate; a quiet transcript is not death.
 
+use crate::backlog_ready::{hold_verdict_receipt, RowLookup};
 use crate::harness::Harness;
 use crate::paths::AgentsHome;
+use crate::pr_status::cache::CachedFacts;
 use crate::state::RegistryEntry;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -71,6 +73,10 @@ struct Episode {
     /// row revives the session, so a later finalization emits again.
     #[serde(default)]
     terminal_skip: Option<String>,
+    /// The merge hold the ladder last stood down for, so a hold emits one
+    /// quiet_worker_skip and a lifted one lets the ladder act again.
+    #[serde(default)]
+    hold_skip: Option<String>,
 }
 
 /// A tool call the transcript shows open: a `tool_use` with no `tool_result`
@@ -422,13 +428,13 @@ enum Action {
     Stop(&'static str),
 }
 
-/// Fold the terminal reading into the ladder verdict: a finished run's
-/// nudge, resume and help become a one-shot skip (one `quiet_worker_skip`
-/// per new reason, persisted in the episode), and a revival clears the
-/// persisted reason so a later finalization emits again. The `Some` side of
-/// the pair names the reason to emit now. Stop passes through: freeing a
-/// finished seat is not a request against the pool.
-fn terminal_hold(
+/// Fold a stand-down reading (a terminal run, a merge hold) into the ladder
+/// verdict: a quiet worker's nudge, resume and help become a one-shot skip
+/// (one `quiet_worker_skip` per new reason, persisted in the episode), and
+/// a revival clears the persisted reason so a later reading emits again. The
+/// `Some` side of the pair names the reason to emit now. Stop passes
+/// through: freeing a finished seat is not a request against the pool.
+fn stand_down(
     decision: Action,
     terminal: Option<&str>,
     skip: &mut Option<String>,
@@ -445,6 +451,50 @@ fn terminal_hold(
         }
         (_, decision) => (decision, None),
     }
+}
+
+#[derive(Deserialize, Default)]
+struct BoundPr {
+    #[serde(default, deserialize_with = "crate::lenient_de::opt_string")]
+    id: Option<String>,
+    #[serde(default, deserialize_with = "crate::lenient_de::opt_u64")]
+    pr_number: Option<u64>,
+}
+
+/// The node rows one pass read, by id.
+struct PassRows<'a>(&'a [Value]);
+
+impl RowLookup for PassRows<'_> {
+    fn row(&self, id: &str) -> Option<&Value> {
+        self.0
+            .iter()
+            .find(|row| crate::lenient_de::parse::<BoundPr>(row).id.as_deref() == Some(id))
+    }
+}
+
+/// Why a worker with nothing left to do sits under a merge hold, or `None`.
+/// A hold counts only on an open node with a bound PR whose newest stored
+/// status is settled with no fixable red: a lead sets a node hold while the
+/// worker still builds, so the hold alone proves nothing. A failed status,
+/// node or label read is no hold, and recovery runs as before.
+fn merge_hold(
+    row: &Value,
+    rows: &impl RowLookup,
+    facts: impl FnOnce(u64) -> Option<CachedFacts>,
+    label: impl FnOnce(u64) -> bool,
+) -> Option<String> {
+    if closed(row).is_some() {
+        return None;
+    }
+    let pr = crate::lenient_de::parse::<BoundPr>(row).pr_number?;
+    let status = facts(pr)?;
+    if !status.settled || status.red {
+        return None;
+    }
+    if let Some(hold) = hold_verdict_receipt(row, rows).filter(|r| r.held && !r.unavailable) {
+        return Some(hold.guard_reason);
+    }
+    label(pr).then(|| format!("pr-hold label on #{pr}"))
 }
 
 /// The reason a node is closed to its worker, or `None` while work remains.
@@ -1342,6 +1392,18 @@ impl<'a> QuietPass<'a> {
         }
         Some(QuietObservation { path, tail, dead })
     }
+    /// The merge hold on the worker's bound PR, read only on a tick the
+    /// ladder wants to act. A failed read of any kind is no hold.
+    fn hold_reading(&self, entry: &RegistryEntry, node: &str) -> Option<String> {
+        let rows = PassRows(self.rows);
+        let cwd = Path::new(&entry.cwd);
+        merge_hold(
+            rows.row(node)?,
+            &rows,
+            |pr| crate::pr_status::cache::cached_facts(cwd, pr, None),
+            |pr| crate::pr_admission::hold_label_live("gh", cwd, pr),
+        )
+    }
     fn shield(
         &self,
         worker: QuietWorker<'_>,
@@ -1361,13 +1423,26 @@ impl<'a> QuietPass<'a> {
         let worked_ms = self.hosts.get(sid).and_then(|host| host.worked_ms);
         let terminal = terminal_run(&self.watches, sid, worked_ms);
         let (decision, skip_reason) =
-            terminal_hold(decision, terminal.as_deref(), &mut episode.terminal_skip);
+            stand_down(decision, terminal.as_deref(), &mut episode.terminal_skip);
         if let Some(reason) = skip_reason {
             self.emitter
                 .emit(
                     "quiet_worker_skip",
                     &json!({"session_id": sid, "node": node,
                     "reason": format!("run terminal ({reason}); quiet-recovery stands down")}),
+                )
+                .map_err(|e| e.to_string())?;
+        }
+        let held = matches!(decision, Action::Nudge(_) | Action::Recover | Action::Help)
+            .then(|| self.hold_reading(entry, node))
+            .flatten();
+        let (decision, skip_reason) = stand_down(decision, held.as_deref(), &mut episode.hold_skip);
+        if let Some(reason) = skip_reason {
+            self.emitter
+                .emit(
+                    "quiet_worker_skip",
+                    &json!({"session_id": sid, "node": node,
+                    "reason": format!("merge hold ({reason}); quiet-recovery stands down")}),
                 )
                 .map_err(|e| e.to_string())?;
         }

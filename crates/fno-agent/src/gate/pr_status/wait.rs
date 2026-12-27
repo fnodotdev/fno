@@ -1015,26 +1015,6 @@ fn hold_only_red(latest: &[Value]) -> bool {
             .all(|row| is_aggregate(row.name.as_deref(), row.workflow.as_deref()))
 }
 
-/// Whether the pull request carries the `pr-hold` label, the same read the
-/// ci-required job itself makes. A failed or unreadable read answers false,
-/// so the cancel keeps running: an unreadable label state must not disable
-/// the fail-fast cancel.
-fn pr_hold_label_live(gh_bin: &str, cwd: &Path, pr: u64) -> bool {
-    let raw = crate::pr_push::gh_api(
-        gh_bin,
-        cwd,
-        &format!("repos/{{owner}}/{{repo}}/issues/{pr}/labels"),
-        &[],
-    );
-    let raw = match raw {
-        Ok(raw) => raw,
-        Err(_) => return false,
-    };
-    let labels: Vec<crate::pr_status::de::LabelTail> =
-        serde_json::from_str(&raw).unwrap_or_default();
-    labels.iter().any(|l| l.name.as_deref() == Some("pr-hold"))
-}
-
 /// Cancel the Actions runs still testing a red `head`, one line per run;
 /// None when the live rows show the red belongs to an earlier attempt, or
 /// when the red is the pr-hold label speaking through the ci-required
@@ -1111,7 +1091,7 @@ pub(crate) fn cancel_in_flight(
     // would red a rerun too, and a slot pause, whose runs the tier cancelled
     // and reruns. Keep polling. A label read that answers empty is no hold.
     if hold_only_red(live)
-        && (pr_hold_label_live(gh_bin, cwd, pr)
+        && (crate::pr_admission::hold_label_live(gh_bin, cwd, pr)
             || crate::ci_tier::slot_pause_in(cwd, pr, head, &listing).is_some())
     {
         return None;

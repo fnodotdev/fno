@@ -1252,7 +1252,7 @@ fn a_session_without_terminal_rows_decides_on_the_ordinary_ladder() {
         activity: 100,
         ..Default::default()
     };
-    let (decision, skip_reason) = terminal_hold(
+    let (decision, skip_reason) = stand_down(
         action(&mut episode, &tail, 4000, true, false),
         terminal_run(&watching, sid, None).as_deref(),
         &mut episode.terminal_skip,
@@ -1309,7 +1309,7 @@ fn mission_complete_finalizes_by_kind_when_no_reason_is_carried() {
 fn the_terminal_hold_emits_once_per_reason_and_stops_pass_through() {
     let mut skip = None;
     // Pass one: the finished run's stage-1 nudge becomes a skip, emitted once.
-    let (decision, emit_now) = terminal_hold(Action::Nudge(1), Some("DonePRGreen"), &mut skip);
+    let (decision, emit_now) = stand_down(Action::Nudge(1), Some("DonePRGreen"), &mut skip);
     assert_eq!(decision, Action::Wait, "the nudge holds on a finished run");
     assert_eq!(
         emit_now.as_deref(),
@@ -1317,19 +1317,19 @@ fn the_terminal_hold_emits_once_per_reason_and_stops_pass_through() {
         "the first pass names the reason to emit"
     );
     // Pass two over the same verdict is silent.
-    let (decision, emit_now) = terminal_hold(Action::Recover, Some("DonePRGreen"), &mut skip);
+    let (decision, emit_now) = stand_down(Action::Recover, Some("DonePRGreen"), &mut skip);
     assert_eq!(decision, Action::Wait, "the resume holds too");
     assert_eq!(
         emit_now, None,
         "an unchanged hold emits nothing on later passes"
     );
     // A revival clears the persisted reason and the ladder acts again.
-    let (decision, emit_now) = terminal_hold(Action::Nudge(1), None, &mut skip);
+    let (decision, emit_now) = stand_down(Action::Nudge(1), None, &mut skip);
     assert_eq!(decision, Action::Nudge(1), "a revived session climbs again");
     assert_eq!(emit_now, None);
     assert_eq!(skip, None, "the revival clears the persisted reason");
     // A second finalization under a new reason emits again.
-    let (decision, emit_now) = terminal_hold(Action::Help, Some("NoProgress"), &mut skip);
+    let (decision, emit_now) = stand_down(Action::Help, Some("NoProgress"), &mut skip);
     assert_eq!(decision, Action::Wait);
     assert_eq!(
         emit_now.as_deref(),
@@ -1339,7 +1339,7 @@ fn the_terminal_hold_emits_once_per_reason_and_stops_pass_through() {
     // Seat hygiene passes through untouched: a closed node still stops.
     let mut stop_skip = None;
     let (decision, emit_now) =
-        terminal_hold(Action::Stop("done"), Some("DonePRGreen"), &mut stop_skip);
+        stand_down(Action::Stop("done"), Some("DonePRGreen"), &mut stop_skip);
     assert_eq!(
         decision,
         Action::Stop("done"),
@@ -1350,6 +1350,63 @@ fn the_terminal_hold_emits_once_per_reason_and_stops_pass_through() {
         stop_skip, None,
         "the pass-through leaves the skip state alone"
     );
+}
+
+#[test]
+fn a_merge_hold_stands_quiet_recovery_down() {
+    let plan_dir = tempfile::tempdir().unwrap();
+    let hold =
+        json!({"reason": "r", "release_when": "w", "review_on": "2099-01-01", "set_by": "lead"});
+    let node = |extra: Value| {
+        let mut row = json!({"id": "x-h", "status": "in_progress", "pr_number": 7});
+        row.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        row
+    };
+    // (settled, red) is the stored status; None is no stored status.
+    let read = |row: &Value, stored: Option<(bool, bool)>, label: bool| {
+        let rows = PassRows(std::slice::from_ref(row));
+        let facts = |_| {
+            stored.map(|(settled, red)| CachedFacts {
+                head: "h".into(),
+                red,
+                settled,
+                world: String::new(),
+            })
+        };
+        merge_hold(row, &rows, facts, |_| label)
+    };
+    let green = Some((true, false));
+    let held = node(json!({"dispatch_hold": hold}));
+    assert_eq!(
+        read(&held, green, false).as_deref(),
+        Some("dispatch-hold:x-h")
+    );
+    let open = node(json!({}));
+    assert_eq!(
+        read(&open, green, true).as_deref(),
+        Some("pr-hold label on #7")
+    );
+    assert_eq!(read(&open, green, false), None, "a lifted hold reads none");
+    // A failed read of any kind is no hold.
+    let missing_plan = plan_dir.path().join("plan.md");
+    let unreadable = node(json!({"plan_path": missing_plan.to_string_lossy()}));
+    assert_eq!(read(&unreadable, green, false), None);
+    assert_eq!(read(&open, None, true), None, "no stored status");
+    // A hold proves nothing while the worker still has work.
+    assert_eq!(read(&held, Some((true, true)), true), None, "fixable red");
+    assert_eq!(read(&held, Some((false, false)), true), None, "unsettled");
+    assert_eq!(read(&node(json!({"status": "done"})), green, true), None);
+    assert_eq!(read(&node(json!({"pr_number": null})), green, true), None);
+    // The ladder holds once per hold, then acts again once it lifts.
+    let mut skip = None;
+    let (decision, emit_now) = stand_down(Action::Recover, Some("dispatch-hold:x-h"), &mut skip);
+    assert_eq!((decision, emit_now.is_some()), (Action::Wait, true));
+    let (decision, emit_now) = stand_down(Action::Recover, Some("dispatch-hold:x-h"), &mut skip);
+    assert_eq!((decision, emit_now), (Action::Wait, None));
+    let (decision, _) = stand_down(Action::Recover, None, &mut skip);
+    assert_eq!(decision, Action::Recover);
 }
 
 #[test]

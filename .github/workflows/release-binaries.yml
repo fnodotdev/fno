@@ -37,7 +37,8 @@ jobs:
   build:
     name: binary ${{ matrix.target.name }}
     runs-on: ${{ matrix.target.runs-on }}
-    timeout-minutes: 120
+    # The whole-program build of fno takes over 100 minutes on a macOS runner.
+    timeout-minutes: ${{ startsWith(matrix.target.name, 'macos') && 180 || 120 }}
     strategy:
       fail-fast: false
       matrix:
