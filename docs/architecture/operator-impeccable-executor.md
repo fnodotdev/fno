@@ -78,8 +78,7 @@ and would misroute to `frontend-executor` if the directory matched
 unconditionally. Next.js App Router files are still caught correctly via
 the `.tsx`/`.jsx` arms regardless of directory.
 
-The implementation is `scripts/lib/infer-task-executor.sh`. It is bash 3.2
-compatible (macOS default) and reads file paths from stdin.
+The implementation is the native `executor-route surface` door. `skills/execute/scripts/resolve-executor.sh` pipes the task's file paths to it on stdin.
 
 ## The frontend-executor inner loop
 
@@ -167,7 +166,7 @@ Surface inference reads the environment, not config: `AUTO_ROUTE_FRONTEND` in `r
 | `skills/execute/scripts/resolve-executor.sh` | this plan | env-var-driven resolver shim |
 | `skills/execute/scripts/run-critique-loop.sh` | this plan | testable shell port of agent loop |
 | `agents/frontend-executor.md` | this plan | sonnet subagent definition |
-| `scripts/lib/infer-task-executor.sh` | this plan | surface inference helper |
+| `skills/execute/scripts/resolve-executor.sh` | this plan | calls the `executor-route surface` door for surface inference |
 | `tests/operator/test_executor_resolution.sh` | this plan | three-tier resolver tests |
 | `tests/operator/test_surface_inference.sh` | this plan | locked pattern tests |
 | `tests/operator/test_critique_loop.sh` | this plan | convergence + drift detection |

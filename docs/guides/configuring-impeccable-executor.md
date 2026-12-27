@@ -58,7 +58,7 @@ Where the loader looks, in order:
 
 1. Project root: `PRODUCT.md`
 2. `.agents/context/PRODUCT.md`
-3. `docs/PRODUCT.md`
+3. `<project>/docs/PRODUCT.md`
 
 To create one, run `/impeccable teach` in your project directory and follow the
 prompts. The file needs to be substantive (over 200 chars); a placeholder with
