@@ -113,6 +113,7 @@ impl Tail {
     fn rested(&self) -> bool {
         self.ended && !self.failed && self.open_calls.is_empty()
     }
+
     /// True while an open tool call has not yet passed its own timeout. The
     /// call's timeout is its bound: past it, the call is stale, and the
     /// ladder reads the worker quiet again.
@@ -155,6 +156,7 @@ struct ToolItem {
 #[derive(Deserialize)]
 struct ToolMessage {
     content: Option<Vec<ToolItem>>,
+    #[serde(default, deserialize_with = "crate::lenient_de::opt_string")]
     stop_reason: Option<String>,
 }
 

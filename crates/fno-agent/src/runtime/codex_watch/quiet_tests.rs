@@ -1416,6 +1416,12 @@ fn a_merge_hold_stands_quiet_recovery_down() {
     );
     let revived = format!(r#"{{"type":"user",{stamp},"message":{{"content":[]}}}}"#);
     assert!(rested(&[&ended]), "the specimen: an ended turn");
+    let trailer = format!(r#"{{"type":"system","subtype":"turn_duration",{stamp}}}"#);
+    let attached = format!(r#"{{"type":"attachment",{stamp}}}"#);
+    assert!(
+        rested(&[&ended, &attached, &trailer]),
+        "the rows a real turn leaves after its end keep it ended"
+    );
     assert!(!rested(&[&cut_off]), "a turn cut off mid-way");
     assert!(!rested(&[&open_call]), "a call still open");
     assert!(!rested(&[&ended, &revived]), "work resumed after the turn");
