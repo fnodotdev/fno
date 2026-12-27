@@ -244,7 +244,7 @@ fn a_line_on_the_pr_holds_the_merge_when_this_log_has_no_such_refusal() {
 fn a_refused_merge_holds_until_the_user_answers_it() {
     // The detector sees the fno door, gh pr merge named by number, URL or
     // branch, and the gh api merge path with an explicit method. Value
-    // flags, -R in four spellings, cd and the headers are part of the
+    // flags, -R in its spellings, cd and the headers are part of the
     // reading. --help asks for help, --disable-auto merges nothing, and a
     // mention inside a quoted word is no call.
     let w = std::path::Path::new("/w");
@@ -275,8 +275,19 @@ fn a_refused_merge_holds_until_the_user_answers_it() {
         call("gh pr merge -R=o/r 1911"),
         Some(Target::Pr("https://github.com/o/r/pull/1911".into()))
     );
+    // The value can ride attached, and a github.com host before the slug
+    // drops.
+    assert_eq!(
+        call("gh pr merge -Ro/r 1911"),
+        Some(Target::Pr("https://github.com/o/r/pull/1911".into()))
+    );
+    assert_eq!(
+        call("gh pr merge -R github.com/o/r 1911"),
+        Some(Target::Pr("https://github.com/o/r/pull/1911".into()))
+    );
     assert_eq!(call("gh pr merge"), Some(Target::Checkout));
-    assert_eq!(call("gh pr merge -R o/r"), Some(Target::Checkout));
+    // gh itself refuses a merge that names a repo and no PR.
+    assert_eq!(call("gh pr merge -R o/r"), None);
     assert_eq!(
         call("gh pr merge --squash --delete-branch"),
         Some(Target::Checkout)
@@ -291,7 +302,12 @@ fn a_refused_merge_holds_until_the_user_answers_it() {
     );
     assert_eq!(
         call("gh pr merge feature/x"),
-        Some(Target::Branch("feature/x".into()))
+        Some(Target::Branch(None, "feature/x".into()))
+    );
+    // The branch merge carries the repo -R names.
+    assert_eq!(
+        call("gh pr merge feature/x -R o/r"),
+        Some(Target::Branch(Some("o/r".into()), "feature/x".into()))
     );
     // A GET asks whether the PR is already merged; only an explicit PUT
     // merges.

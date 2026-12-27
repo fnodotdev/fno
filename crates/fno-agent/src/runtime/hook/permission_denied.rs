@@ -151,7 +151,9 @@ pub(crate) fn refused_step(command: &str, cwd: &Path) -> Option<(Refused, PathBu
 #[derive(Debug, PartialEq)]
 pub(crate) enum Target {
     Pr(String),
-    Branch(String),
+    /// A branch to merge, with the repo `-R` named when it does: a branch
+    /// of another repo must not hold this checkout's branch.
+    Branch(Option<String>, String),
     Checkout,
 }
 
@@ -185,12 +187,8 @@ pub(crate) fn merge_call(command: &str, cwd: &Path) -> Option<(PathBuf, Target)>
 /// The PR the words after `gh` name for a merge, or `None` when `gh` starts
 /// something else.
 fn gh_merge_target(rest: &[String]) -> Option<Target> {
-    match rest.first()?.as_str() {
-        "pr" => {
-            if rest.get(1).map(String::as_str) != Some("merge") {
-                return None;
-            }
-            let tail = &rest[2..];
+    match rest {
+        ["pr", "merge", tail @ ..] => {
             if tail.iter().any(|w| is_help(w)) {
                 return None;
             }
@@ -205,7 +203,7 @@ fn gh_merge_target(rest: &[String]) -> Option<Target> {
             }
             gh_pr_target(tail)
         }
-        "api" => gh_api_merge_target(rest),
+        ["api", ..] => gh_api_merge_target(rest),
         _ => None,
     }
 }
@@ -230,7 +228,7 @@ fn fno_merge_target(rest: &[String]) -> Option<Target> {
     if let Some((slug, number)) = qualified_operand(&target) {
         return Some(Target::Pr(pr_url(&slug, &number))); // a URL or `owner/repo#N`
     }
-    if let (Some(slug), number) = (repo.as_deref(), plain_number(&target)) {
+    if let (Some(slug), Some(number)) = (repo.as_deref(), plain_number(&target)) {
         return Some(Target::Pr(pr_url(slug, number)));
     }
     if is_pr_number(&target) {
@@ -264,18 +262,20 @@ const FNO_MERGE_VALUE_FLAGS: [&str; 2] = ["--gh-read-secs", "--flow-ceiling-secs
 fn gh_pr_target(tail: &[String]) -> Option<Target> {
     let (repo, target) = named_target(tail, &GH_MERGE_VALUE_FLAGS);
     let Some(target) = target else {
-        return Some(Target::Checkout); // bare: the checkout's own PR
+        // Bare, no -R: the checkout's own PR. With a repo and no PR, gh
+        // itself refuses, so there is nothing to record.
+        return repo.is_none().then_some(Target::Checkout);
     };
     if target.contains("://") {
         return Some(Target::Pr(target)); // a URL names its own repo
     }
-    if let (Some(slug), number) = (repo.as_deref(), plain_number(&target)) {
+    if let (Some(slug), Some(number)) = (repo.as_deref(), plain_number(&target)) {
         return Some(Target::Pr(pr_url(slug, number)));
     }
     if is_pr_number(&target) {
         return Some(Target::Pr(target)); // a number read in the checkout's repo
     }
-    Some(Target::Branch(target)) // `gh pr merge <branch>`
+    Some(Target::Branch(repo, target)) // `gh pr merge <branch>`, -R names its repo
 }
 
 /// The repo flag value and the first positional of a merge tail: `-R o/r`,
@@ -295,23 +295,44 @@ fn named_target(tail: &[String], value_flags: &[&str]) -> (Option<String>, Optio
             skip = false;
             continue;
         }
-        match word
-            .strip_prefix("--repo=")
-            .or_else(|| word.strip_prefix("-R="))
-        {
-            Some(slug) => {
-                repo.get_or_insert(slug.to_string());
-            }
-            None => match word.as_str() {
-                "-R" | "--repo" => pending_repo = true,
-                w if value_flags.contains(&w) => skip = true,
-                w if w.starts_with('-') => {}
-                _ if target.is_none() => target = Some(word.clone()),
-                _ => {}
-            },
+        // `-R o/r`, `-R=o/r`, `-Ro/r` and `--repo=o/r` all name the repo.
+        let attached = word
+            .strip_prefix("-R")
+            .and_then(|rest| rest.strip_prefix('=').or(Some(rest)))
+            .filter(|slug| !slug.is_empty());
+        if let Some(slug) = attached.or_else(|| word.strip_prefix("--repo=")) {
+            repo.get_or_insert(repo_slug(slug));
+            continue;
+        }
+        match word.as_str() {
+            "-R" | "--repo" => pending_repo = true,
+            w if value_flags.contains(&w) => skip = true,
+            w if w.starts_with('-') => {}
+            _ if target.is_none() => target = Some(word.clone()),
+            _ => {}
         }
     }
     (repo, target)
+}
+
+/// The repo a `-R` value names: `github.com/o/r` drops its host, gh's
+/// default; another host keeps it.
+fn repo_slug(value: &str) -> String {
+    match value.split_once('/') {
+        Some((host, rest)) if host.eq_ignore_ascii_case("github.com") && rest.contains('/') => {
+            rest.to_string()
+        }
+        _ => value.to_string(),
+    }
+}
+
+/// The qualified `host/owner/repo` the hold rows key on: a slug with a host
+/// keeps it, a bare slug is github.com.
+fn qualified_slug(slug: &str) -> String {
+    match slug.split_once('/') {
+        Some((_, rest)) if rest.contains('/') => slug.to_string(),
+        _ => format!("github.com/{slug}"),
+    }
 }
 
 /// Whether a word asks for help instead of running the step.
@@ -323,9 +344,14 @@ fn plain_number(t: &str) -> Option<&str> {
     is_pr_number(t).then_some(t)
 }
 
-/// The PR URL for a repo slug and a number, the shape `named_pr` reads.
+/// The PR URL for a repo slug and a number, the shape `named_pr` reads. A
+/// slug that carries a host keeps it; a bare slug is github.com, gh's
+/// default.
 fn pr_url(slug: &str, number: &str) -> String {
-    format!("https://github.com/{slug}/pull/{number}")
+    match slug.split_once('/') {
+        Some((_, rest)) if rest.contains('/') => format!("https://{slug}/pull/{number}"),
+        _ => format!("https://github.com/{slug}/pull/{number}"),
+    }
 }
 
 /// A `gh api` merge call merges only with an explicit PUT: the same path
@@ -338,11 +364,16 @@ fn gh_api_merge_target(rest: &[String]) -> Option<Target> {
 }
 
 fn is_put(rest: &[String]) -> bool {
-    rest.windows(2)
-        .any(|w| (w[0] == "-X" || w[0] == "--method") && w[1].eq_ignore_ascii_case("PUT"))
-        || rest
-            .iter()
-            .any(|w| w.eq_ignore_ascii_case("-XPUT") || w.eq_ignore_ascii_case("--method=PUT"))
+    rest.windows(2).any(|w| {
+        matches!(
+            w,
+            [flag, verb]
+                if (flag.as_str() == "-X" || flag.as_str() == "--method")
+                    && verb.eq_ignore_ascii_case("PUT")
+        )
+    }) || rest
+        .iter()
+        .any(|w| w.eq_ignore_ascii_case("-XPUT") || w.eq_ignore_ascii_case("--method=PUT"))
 }
 
 /// The PR a `gh api` word would merge: `repos/<owner>/<repo>/pulls/<n>/merge`,
@@ -356,15 +387,17 @@ fn api_path_target(path: &str) -> Option<Target> {
         .map(|(_, rest)| rest)
         .unwrap_or(path);
     let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
-    if parts.len() < 5 || parts[2] != "pulls" || parts[4] != "merge" {
+    let [owner, repo, "pulls", n, "merge", ..] = parts.as_slice() else {
         return None;
-    }
-    let number = parts[3].parse::<u64>().ok()?;
-    let (owner, repo) = (parts[0], parts[1]);
+    };
+    let number = n.parse::<u64>().ok()?;
     if owner.starts_with('{') || repo.starts_with('{') {
         return Some(Target::Pr(number.to_string()));
     }
-    Some(Target::Pr(pr_url(owner, &number.to_string())))
+    Some(Target::Pr(pr_url(
+        &format!("{owner}/{repo}"),
+        &number.to_string(),
+    )))
 }
 
 fn at(dir: &Path, path: &str) -> PathBuf {
@@ -398,31 +431,21 @@ fn record(refused: Refused, dir: &Path, target: Option<&Target>, session: &str) 
     let what = refused.name();
     let (repo, branch, head, mut pr) = match target {
         Some(Target::Pr(t)) => {
-            if let Some((repo, pr)) = named_pr(dir, t) {
-                (repo, pr.head.r#ref.clone(), pr.head.sha.clone(), Some(pr))
-            } else if is_pr_number(t) {
-                // GitHub did not name it. The checkout's own open PR is that
-                // PR only when its number matches; anything else holds
-                // nobody, so no guess here.
-                let Some((repo, branch, head)) = checkout_identity(dir) else {
-                    refused_unread(what, t);
-                    return;
-                };
-                let Some(pr) =
-                    branch_open_pr(dir, &repo, &branch).filter(|pr| pr.number.to_string() == t)
-                else {
-                    refused_unread(what, t);
-                    return;
-                };
-                (repo, pr.head.r#ref.clone(), pr.head.sha.clone(), Some(pr))
-            } else {
+            let Some((repo, pr)) = named_pr(dir, t) else {
                 refused_unread(what, t);
                 return;
-            }
+            };
+            (repo, pr.head.r#ref.clone(), pr.head.sha.clone(), Some(pr))
         }
-        Some(Target::Branch(b)) => {
-            let Some(repo) = crate::finalize::repo_identity_from_git_remote(dir) else {
-                return;
+        Some(Target::Branch(slug, b)) => {
+            let repo = match slug {
+                Some(slug) => qualified_slug(&slug),
+                None => {
+                    let Some(repo) = crate::finalize::repo_identity_from_git_remote(dir) else {
+                        return;
+                    };
+                    repo
+                }
             };
             let head = output(dir, &["git", "rev-parse", "HEAD"], 5).unwrap_or_default();
             (repo, b.clone(), head, None)
@@ -472,10 +495,7 @@ fn record(refused: Refused, dir: &Path, target: Option<&Target>, session: &str) 
         };
         crate::backlog::note_public::run(&[node, text, "--quiet".into()]);
     }
-    let Some((slug, owner)) = repo
-        .split_once('/')
-        .and_then(|(_, slug)| Some((slug, slug.split_once('/')?.0)))
-    else {
+    let Some((_, slug)) = repo.split_once('/') else {
         return;
     };
     if pr.is_none() {
