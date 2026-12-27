@@ -481,6 +481,20 @@ fn journal_text_types_filter_the_no_store_family_read() {
             json!({"ts": at(1), "source": "loop", "data": {"scope": "x-aaaa"}}),
         ],
     );
+    // The last row carries no trailing newline, the way single-row fixture
+    // writes do: the filtered read must still answer it.
+    let mut fh = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&live)
+        .unwrap();
+    write!(
+        fh,
+        "{}",
+        json!({"ts": at(0), "type": "lead_checkin", "source": "loop",
+               "data": {"scope": "x-aaaa", "change": "wanted last line no newline"}})
+    )
+    .unwrap();
+    drop(fh);
     assert!(!store_path(&live).exists(), "the fixture writes no store");
     let text = journal_text_checked(&live, &EventQuery::of_types(&["lead_checkin"])).unwrap();
     assert!(
@@ -488,14 +502,18 @@ fn journal_text_types_filter_the_no_store_family_read() {
         "the requested type answers: {text}"
     );
     assert!(
+        text.contains("wanted last line no newline"),
+        "a final row with no newline still answers: {text}"
+    );
+    assert!(
         !text.contains("mux_pane_counters"),
         "another type drops: {text}"
     );
     assert_eq!(
         text.lines().count(),
-        2,
-        "the wanted row and the typeless one pass; the other type drops"
+        3,
+        "the two wanted rows and the typeless one pass; the other type drops"
     );
     let all = journal_text_checked(&live, &EventQuery::default()).unwrap();
-    assert_eq!(all.lines().count(), 3, "no types reads all");
+    assert_eq!(all.lines().count(), 4, "no types reads all");
 }

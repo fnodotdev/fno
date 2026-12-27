@@ -3405,13 +3405,13 @@ fn family_fallback_text(
     Ok(text)
 }
 
-/// The filtered render of one journal file: the complete lines
-/// `tail_line_wanted` keeps, each with its newline. Incomplete trailing
-/// bytes wait for their newline, the way the tail read already does.
+/// The filtered render of one journal file: every line `tail_line_wanted`
+/// keeps, each with its newline. The last line counts even when its
+/// newline is missing: the unfiltered read answers it, so the filter
+/// never drops what the whole-file read would keep.
 fn filter_lines(text: &str, tail_allowed: &[String], tail_typeless_ok: bool) -> String {
-    let complete_end = text.rfind('\n').map_or(0, |i| i + 1);
     let mut out = String::new();
-    for piece in text[..complete_end].split('\n') {
+    for piece in text.split('\n') {
         if piece.is_empty() {
             continue;
         }
