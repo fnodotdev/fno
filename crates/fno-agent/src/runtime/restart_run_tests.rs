@@ -154,10 +154,43 @@ fn down_gate_swaps_only_a_measured_down_daemon() {
 /// summary, and a failed leg read as not-proven.
 #[test]
 fn post_mux_pass_needs_a_proven_kill() {
-    let killed = serde_json::json!({ "sessions": [ { "session": "main", "killed": true } ] });
-    let spared = serde_json::json!({ "sessions": [ { "session": "main", "killed": false } ] });
-    assert!(super::post_mux_kill(&Some(killed)));
-    assert!(!super::post_mux_kill(&Some(spared)));
+    let parse = |v: serde_json::Value| Some(serde_json::from_value::<super::MuxKill>(v).unwrap());
+    let killed =
+        parse(serde_json::json!({ "sessions": [ { "session": "main", "killed": true } ] }));
+    let spared =
+        parse(serde_json::json!({ "sessions": [ { "session": "main", "killed": false } ] }));
+    assert!(super::post_mux_kill(&killed));
+    assert!(!super::post_mux_kill(&spared));
     assert!(!super::post_mux_kill(&None));
-    assert!(!super::post_mux_kill(&Some(serde_json::json!({}))));
+    assert!(!super::post_mux_kill(&parse(serde_json::json!({}))));
+}
+
+/// One server refusing on unkept panes is named and skipped; the others
+/// still read as restarted, and a lost summary keeps the generic line.
+#[test]
+fn mux_server_lines_per_server() {
+    let kill: super::MuxKill = serde_json::from_value(serde_json::json!({ "sessions": [
+        { "session": "main", "killed": true, "preserved": [{}, {}], "ended": [] },
+        { "session": "spike", "killed": false, "unkept": 6, "refusal": "..." },
+        { "session": "wedge", "killed": false, "failed": true },
+    ] }))
+    .unwrap();
+    assert_eq!(
+        super::mux_server_lines(&kill),
+        vec![
+            "fno restart: mux server main: restarted (2 kept pane(s) preserved).".to_string(),
+            "fno restart: mux server spike: skipped, 6 unkept pane(s).".to_string(),
+            "fno restart: mux server wedge: the kill failed; it still runs the old build."
+                .to_string(),
+        ]
+    );
+    let failed = super::mux_failed_line(Some(&kill));
+    assert!(
+        failed.contains("spike") && !failed.contains("main"),
+        "{failed}"
+    );
+    assert_eq!(
+        super::mux_failed_line(None),
+        "fno restart: the mux leg failed; its refusal is above."
+    );
 }
