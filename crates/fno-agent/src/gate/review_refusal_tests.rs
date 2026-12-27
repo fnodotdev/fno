@@ -341,10 +341,11 @@ fn a_refused_merge_holds_until_the_user_answers_it() {
         call("fno do pr merge --repo=o/r 1911"),
         Some(Target::Pr("https://github.com/o/r/pull/1911".into()))
     );
-    // cd names the checkout whose repo reads the PR.
+    // cd names the checkout whose repo reads the PR. An absolute cd
+    // re-roots, as the shell's own cd does.
     assert_eq!(
         dir_of(merge_call("cd /tmp/o && gh pr merge 1911", w)),
-        Some(std::path::PathBuf::from("/w/tmp/o"))
+        Some(std::path::PathBuf::from("/tmp/o"))
     );
     for no_call in [
         "gh pr merge --help",

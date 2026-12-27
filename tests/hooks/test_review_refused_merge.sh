@@ -5,8 +5,8 @@
 # WHY THIS FILE EXISTS. The hook pre-filters its stdin by substring before
 # the agent binary ever sees the payload. A pattern missing from that filter
 # loses every refusal of that form, and the Rust unit tests cannot show the
-# gap: they call the detector directly and pass with no script in sight. PR
-# 1756's refused merge was exactly this shape. The test drives the REAL hook
+# gap: they call the detector directly and pass with no script in sight. A
+# real refused merge was lost to exactly this gap. The test drives the REAL hook
 # with a fake binary, so "did the call reach it?" reads a file this test
 # owns, and a form the filter swallows fails here.
 #
