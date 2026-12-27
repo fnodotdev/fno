@@ -616,8 +616,8 @@ impl TrustedFile {
 impl TrustedFile {
     /// Whether `name`, a project's [`Rule::Names`] value for `key`, names a
     /// combo or an account record this file defines. It reads the accounts
-    /// block where the account loader finds it: `accounts`, then the older
-    /// `providers`, each at the top or under `config`.
+    /// block where the account loader finds it in a config.toml: `accounts`,
+    /// else the older `providers`.
     fn knows(&self, key: TrustedKey, name: &str) -> bool {
         let field = match key {
             TrustedKey::AccountsActiveCombo => "combos",
@@ -632,14 +632,9 @@ impl TrustedFile {
         let Ok(table) = text.parse::<toml::Table>() else {
             return false;
         };
-        let wrapper = table.get("config").and_then(Value::as_table);
-        let block = ["accounts", "providers"].into_iter().find_map(|section| {
-            [table.get(section), wrapper.and_then(|w| w.get(section))]
-                .into_iter()
-                .flatten()
-                .find_map(Value::as_table)
-        });
-        block
+        ["accounts", "providers"]
+            .into_iter()
+            .find_map(|section| table.get(section).and_then(Value::as_table))
             .and_then(|block| block.get(field))
             .is_some_and(|list| names_in(list, name))
     }
