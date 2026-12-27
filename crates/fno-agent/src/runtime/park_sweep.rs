@@ -131,6 +131,17 @@ impl RowData {
         let blocks = self.blocks.iter().flatten();
         blocks.chain(&self.node).cloned().collect()
     }
+
+    /// The one Close mapping for a close row: both readers of the questions
+    /// journal take it from here, so a new Close field lands once.
+    fn close(&mut self, at_ms: i64) -> Close {
+        Close {
+            answer: self.answer.take().unwrap_or_default(),
+            reason: self.reason.take().unwrap_or_default(),
+            duplicate_of: self.duplicate_of.take(),
+            at_ms,
+        }
+    }
 }
 
 fn rows(journal: &Path, query: &EventQuery) -> Result<Vec<(String, i64, Row)>, SweepError> {
@@ -249,12 +260,7 @@ fn settled_questions(
         };
         match row.kind.as_str() {
             CLOSED_EVENT => {
-                closed.entry(id).or_insert(Close {
-                    answer: row.data.answer.unwrap_or_default(),
-                    reason: row.data.reason.unwrap_or_default(),
-                    duplicate_of: row.data.duplicate_of,
-                    at_ms: ts_ms,
-                });
+                closed.entry(id).or_insert(row.data.close(ts_ms));
             }
             "operator_question" => {
                 asked.insert(id);
@@ -574,12 +580,7 @@ impl Records {
             };
             match row.kind.as_str() {
                 CLOSED_EVENT => {
-                    records.closed.entry(id).or_insert(Close {
-                        answer: row.data.answer.unwrap_or_default(),
-                        reason: row.data.reason.unwrap_or_default(),
-                        duplicate_of: row.data.duplicate_of,
-                        at_ms: ts_ms,
-                    });
+                    records.closed.entry(id).or_insert(row.data.close(ts_ms));
                 }
                 "operator_question" => {
                     records.asked.insert(id.clone());
