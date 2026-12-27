@@ -654,7 +654,7 @@ fn a_second_hourly_scan_files_no_duplicate() {
         matches!(first.as_slice(), [FoldAction::FileNode { key: filed, .. }] if *filed == key),
         "{first:?}"
     );
-    state.filed(&key, "x-1", now);
+    state.filed(&key, "x-1", now, Some(3));
     save_fold_state(&state);
 
     let later = now + FOLD_INTERVAL_S as i64;
@@ -673,4 +673,92 @@ fn a_second_hourly_scan_files_no_duplicate() {
         Some("x-1")
     );
     assert_eq!(node_tagged(&rows, &failure_tag("other:key")), None);
+}
+
+#[test]
+fn a_superseded_key_names_its_live_successor_or_stays_quiet() {
+    let now = 1_700_000_000_i64;
+    let day = NOTICE_OPEN_SECS;
+    let key = fold_key("agent_send_failed", "unknown-name");
+    let row = |age: i64| FoldRow {
+        ts: now - age,
+        etype: "agent_send_failed".to_string(),
+        error: "unknown-name".to_string(),
+        node: None,
+    };
+    let done_at = |age: i64| {
+        chrono::DateTime::from_timestamp(now - age, 0)
+            .unwrap()
+            .to_rfc3339()
+    };
+    let graph = |status: &str, done_age: i64| {
+        vec![
+            serde_json::json!({"id": "x-ca4f", "status": "superseded", "superseded_by": "x-64f2",
+                "details": "Folded by notice_route: 368 rows of agent_send_failed:unknown-name in 24h (first 1, last 2)."}),
+            serde_json::json!({"id": "x-64f2", "status": status, "completed_at": done_at(done_age)}),
+        ]
+    };
+    let bound = |node: &str| {
+        let mut state = FoldState::default();
+        state.keys.insert(
+            key.clone(),
+            KeyState {
+                node: Some(node.to_string()),
+                created_at: Some(now - 5 * day),
+                ..Default::default()
+            },
+        );
+        state
+    };
+    let run = |rows: &[Value], node: &str, recent: i64, prior: i64| {
+        let mut state = bound(node);
+        refresh_from_rows(&mut state, rows, now);
+        let mut seen: Vec<FoldRow> = (0..recent).map(|i| row(100 + i)).collect();
+        seen.extend((0..prior).map(|i| row(day + 100 + i)));
+        fold_pass(&seen, &mut state, now)
+    };
+    let asks = |actions: &[FoldAction], want: &str| {
+        actions
+            .iter()
+            .any(|a| matches!(a, FoldAction::Question { node, .. } if node == want))
+    };
+
+    // A: the successor is open, so the question names it, never x-ca4f.
+    let open = run(&graph("open", 2 * day), "x-ca4f", 4, 1);
+    assert!(asks(&open, "x-64f2"), "{open:?}");
+    assert!(!asks(&open, "x-ca4f"), "{open:?}");
+
+    // B: the successor is done and 5 rows is far under 368 filed: silence.
+    let quiet = run(&graph("done", 2 * day), "x-ca4f", 5, 1);
+    assert!(quiet.is_empty(), "{quiet:?}");
+
+    // C: a real doubling of the filed count reopens the live node.
+    let loud = run(&graph("done", 2 * day), "x-ca4f", 200, 1);
+    assert!(
+        loud.iter()
+            .any(|a| matches!(a, FoldAction::Reopen { node, .. } if node == "x-64f2")),
+        "{loud:?}"
+    );
+
+    // D: a never-superseded open node still asks on a doubling.
+    let plain = [serde_json::json!({"id": "x-9", "status": "open"})];
+    assert!(asks(&run(&plain, "x-9", 4, 2), "x-9"));
+
+    // E: a chain ending on a missing row leaves the entry as it was.
+    let dangling =
+        [serde_json::json!({"id": "x-ca4f", "status": "superseded", "superseded_by": "x-gone"})];
+    let mut state = bound("x-ca4f");
+    refresh_from_rows(&mut state, &dangling, now);
+    let ks = &state.keys[&key];
+    assert_eq!(ks.node.as_deref(), Some("x-ca4f"));
+    assert!(ks.completed_at.is_none() && ks.filed_count.is_none());
+
+    // F: a residual that outlives the week is told once as a regression.
+    let stale = run(&graph("done", 8 * day), "x-ca4f", 5, 1);
+    assert!(
+        stale
+            .iter()
+            .any(|a| matches!(a, FoldAction::Reopen { node, .. } if node == "x-64f2")),
+        "{stale:?}"
+    );
 }

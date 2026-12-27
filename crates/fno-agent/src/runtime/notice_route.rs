@@ -844,15 +844,19 @@ pub(crate) struct KeyState {
     pub(crate) completed_at: Option<i64>,
     pub(crate) last_encounter_ts: i64,
     pub(crate) last_question_ts: i64,
+    /// The 24h row count the node was filed on, the baseline a later
+    /// "far below" reads against.
+    pub(crate) filed_count: Option<u64>,
 }
 
 impl FoldState {
     /// The key has a node from here on, so later passes add to that node.
-    fn filed(&mut self, key: &str, node: &str, now: i64) {
+    fn filed(&mut self, key: &str, node: &str, now: i64, count: Option<u64>) {
         let entry = self.keys.entry(key.to_string()).or_default();
         entry.node = Some(node.to_string());
         entry.created_at = Some(now);
         entry.completed_at = None;
+        entry.filed_count = count;
     }
 }
 
@@ -938,6 +942,46 @@ pub(crate) fn steady_noise(etype: &str) -> bool {
     etype == "transition_rejected" || etype == "graph_status_drift"
 }
 
+/// A done node whose key now runs at under half the count it was filed on
+/// and has been done under a week: the fix held, so the fold neither
+/// reopens nor asks. Past the week a recurrence that never stopped is told
+/// once as a regression, never left quiet for good.
+fn is_quiet(ks: &KeyState, n24: u64, now: i64) -> bool {
+    ks.completed_at
+        .is_some_and(|done_at| now - done_at < 7 * NOTICE_OPEN_SECS)
+        && ks.filed_count.is_some_and(|filed| n24 * 2 < filed)
+}
+
+/// The question leg: the 24h count doubling over the prior 24h (or a
+/// 3-day-old node still growing), once per day per key. The node named is
+/// the filed one; an unfilled key questions nothing.
+fn question_leg(
+    key: &str,
+    entry: Option<&KeyState>,
+    prior: &[&&FoldRow],
+    n24: u64,
+    now: i64,
+) -> Option<FoldAction> {
+    let prior_n = prior.len() as u64;
+    let doubling = prior_n > 0 && n24 >= 2 * prior_n;
+    let aged_unclaimed = entry.is_some_and(|ks| {
+        let age_ok = ks
+            .created_at
+            .is_some_and(|c| now - c >= 3 * NOTICE_OPEN_SECS);
+        age_ok && n24 > prior_n
+    });
+    let ks = entry?;
+    let node = ks.node.clone()?;
+    let asked_recently = now - ks.last_question_ts < NOTICE_OPEN_SECS;
+    if !(doubling || aged_unclaimed) || n24 < 3 || asked_recently {
+        return None;
+    }
+    Some(FoldAction::Question {
+        key: key.to_string(),
+        node,
+    })
+}
+
 /// The pure fold core over the trailing 7 days of rows. One decision per
 /// key with enough rows to act on; the shell layer executes the actions
 /// (create, encounter, reopen, mail, question) and the tests read them.
@@ -977,6 +1021,9 @@ pub(crate) fn fold_pass(rows: &[FoldRow], state: &mut FoldState, now: i64) -> Ve
         let first_ts = c24.iter().map(|r| r.ts).min().unwrap_or(now);
         let last_ts = c24.iter().map(|r| r.ts).max().unwrap_or(now);
         let entry = state.keys.get(key).cloned();
+        if entry.as_ref().is_some_and(|ks| is_quiet(ks, n24, now)) {
+            continue;
+        }
         // The row's own node hint: a failure naming its node routes to
         // that node's owner even before the fold's own node exists.
         let hint = c24.iter().find_map(|r| r.node.clone());
@@ -1024,37 +1071,8 @@ pub(crate) fn fold_pass(rows: &[FoldRow], state: &mut FoldState, now: i64) -> Ve
                 }
             },
         }
-        // The question leg: the 24h count doubling over the prior 24h (or
-        // a 3-day-old node still growing), once per day per key. The node
-        // named is the filed one; an unfilled key questions nothing.
-        let prior_n = prior.len() as u64;
-        let doubling = prior_n > 0 && n24 >= 2 * prior_n;
-        let aged_unclaimed = match &state.keys.get(key) {
-            Some(ks) => {
-                let age_ok = ks
-                    .created_at
-                    .is_some_and(|c| now - c >= 3 * NOTICE_OPEN_SECS);
-                age_ok && n24 > prior_n
-            }
-            None => false,
-        };
-        let node_named = state.keys.get(key).and_then(|ks| ks.node.clone());
-        if (doubling || aged_unclaimed) && n24 >= 3 {
-            if let Some(node) = node_named {
-                if now
-                    - state
-                        .keys
-                        .get(key)
-                        .map(|ks| ks.last_question_ts)
-                        .unwrap_or(0)
-                    >= NOTICE_OPEN_SECS
-                {
-                    actions.push(FoldAction::Question {
-                        key: key.clone(),
-                        node,
-                    });
-                }
-            }
+        if let Some(action) = question_leg(key, state.keys.get(key), &prior, n24, now) {
+            actions.push(action);
         }
     }
     actions
@@ -1447,7 +1465,7 @@ fn execute_fold(
                     }
                 };
                 if let Some(node) = known {
-                    state.filed(&key, &node, now);
+                    state.filed(&key, &node, now, None);
                     save_fold_state(state);
                     continue;
                 }
@@ -1481,7 +1499,7 @@ fn execute_fold(
                     continue;
                 };
                 // Saved at once: a daemon that stops mid-pass keeps the filing.
-                state.filed(&key, &node, now);
+                state.filed(&key, &node, now, Some(count));
                 save_fold_state(state);
                 // The failing node's own owner reads it first, when the row
                 // named one.
@@ -1608,19 +1626,44 @@ fn refresh_completion(state: &mut FoldState, now: i64) {
     let Ok(rows) = crate::graph_store::read_rows(&graph) else {
         return;
     };
+    refresh_from_rows(state, &rows, now);
+}
+
+/// The refresh over rows already read. A key bound to a superseded node is
+/// rebound to the live end of its chain, and done is read from that head.
+/// A chain that ends on a missing row or overruns the hop bound leaves the
+/// entry as it was.
+fn refresh_from_rows(state: &mut FoldState, rows: &[Value], now: i64) {
+    let by_id: std::collections::HashMap<&str, &Value> = rows
+        .iter()
+        .filter_map(|r| RowFacts::id_of(r).map(|id| (id, r)))
+        .collect();
     for ks in state.keys.values_mut() {
-        let Some(node) = &ks.node else { continue };
-        let Some(row) = rows
-            .iter()
-            .find(|r| RowFacts::id_of(r) == Some(node.as_str()))
+        let Some(node) = ks.node.clone() else {
+            continue;
+        };
+        let Some(origin) = by_id.get(node.as_str()).copied() else {
+            continue;
+        };
+        let Ok((head, head_id)) = crate::graph_store::supersession_head(origin, &node, &by_id)
         else {
             continue;
         };
-        if row.get("status").and_then(Value::as_str) == Some("done") {
+        if ks.filed_count.is_none() {
+            ks.filed_count = folded_count(origin);
+        }
+        if head_id != node {
+            ks.node = Some(head_id);
+            ks.completed_at = None;
+        }
+        let Some(facts) = RowFacts::of(head) else {
+            continue;
+        };
+        if facts.status().as_str() == Some("done") {
             if ks.completed_at.is_none() {
-                ks.completed_at = row
-                    .get("completed_at")
-                    .and_then(Value::as_str)
+                ks.completed_at = facts
+                    .completed_at()
+                    .as_str()
                     .and_then(parse_iso)
                     .or(Some(now));
             }
@@ -1628,6 +1671,13 @@ fn refresh_completion(state: &mut FoldState, now: i64) {
             ks.completed_at = None;
         }
     }
+}
+
+/// The count a fold-filed node was filed on, read from its details line.
+fn folded_count(row: &Value) -> Option<u64> {
+    let details = RowFacts::of(row)?.details().as_str()?;
+    let (_, rest) = details.split_once("Folded by notice_route: ")?;
+    rest.split_whitespace().next()?.parse().ok()
 }
 
 /// The hourly fold: scan, decide, execute, persist. Returns (acted, skip).

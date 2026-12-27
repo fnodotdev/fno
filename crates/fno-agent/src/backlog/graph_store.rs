@@ -928,12 +928,12 @@ fn is_completed(entry: &Value) -> bool {
 
 pub(crate) const MAX_CHAIN_HOPS: usize = 8;
 
-/// Follow a superseded blocker to the node that actually owns the work
-/// (the `superseded_by` chain, bounded so a cycle reads as an unknown dep
+/// The live end of a node's `superseded_by` chain: the node that owns the
+/// work (the chain, bounded so a cycle reads as an unknown dep
 /// instead of looping). `Ok` carries the effective entry and id; `Err`
 /// carries the last id visited when the chain hits a missing row or
 /// overruns the hop bound.
-fn effective_blocker<'a>(
+pub(crate) fn supersession_head<'a>(
     blocker: &'a Value,
     blocker_id: &str,
     by_id: &std::collections::HashMap<&str, &'a Value>,
@@ -970,7 +970,7 @@ pub fn compute_readiness(
             return ("unknown-dep".to_string(), Some(bid.to_string()));
         };
         if !is_completed(blocker) {
-            let (effective, effective_id) = match effective_blocker(blocker, bid, by_id) {
+            let (effective, effective_id) = match supersession_head(blocker, bid, by_id) {
                 Ok(pair) => pair,
                 // Chain overrun or missing link (a cycle in disguise): the
                 // last id visited is the honest name for what holds this edge.
@@ -1096,7 +1096,7 @@ pub fn settle_blocked_by_edges(
                     }
                     continue;
                 }
-                let (effective, effective_id) = match effective_blocker(target, bid, &by_id) {
+                let (effective, effective_id) = match supersession_head(target, bid, &by_id) {
                     Ok(pair) => pair,
                     Err(last_id) => {
                         receipts.push(json_receipt(
