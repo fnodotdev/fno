@@ -62,6 +62,10 @@ fn stub_gh(dir: &std::path::Path) -> PathBuf {
         r#"#!/bin/sh
 D="$(dirname "$0")"
 for a in "$@"; do case "$a" in
+  */actions/runs/*/cancel)
+    echo "$a" >> "$D/cancelled.log"
+    echo '{}'
+    exit 0 ;;
   */check-runs/*/annotations)
     if [ -f "$D/fail-timeout-annotations" ]; then
       echo "gh: annotation read failed" >&2
@@ -76,6 +80,10 @@ for a in "$@"; do case "$a" in
     fi
     if [ -f "$D/cancel-run" ]; then
       echo '{"check_runs":[{"id":124,"name":"cancelled","status":"completed","conclusion":"cancelled","output":{"annotations_count":0},"started_at":"2026-09-19T06:00:00Z","completed_at":"2026-09-19T06:10:00Z","html_url":"https://github.com/o/r/actions/runs/124/job/457","check_suite":{"id":89}}]}'
+      exit 0
+    fi
+    if [ -f "$D/dispatch-red" ]; then
+      echo '{"check_runs":[{"id":401,"name":"node-closure","status":"completed","conclusion":"failure","output":{"annotations_count":0},"started_at":"2026-12-27T10:00:00Z","completed_at":"2026-12-27T10:05:00Z","html_url":"https://github.com/o/r/actions/runs/301/job/1","check_suite":{"id":11}},{"id":402,"name":"rust-ci","status":"in_progress","conclusion":null,"started_at":"2026-12-27T10:01:00Z","completed_at":null,"html_url":"https://github.com/o/r/actions/runs/302/job/2","check_suite":{"id":12}},{"id":403,"name":"release build","status":"in_progress","conclusion":null,"started_at":"2026-12-27T10:02:00Z","completed_at":null,"html_url":"https://github.com/o/r/actions/runs/303/job/3","check_suite":{"id":13}}]}'
       exit 0
     fi
     if [ -f "$D/hold-red" ]; then
@@ -107,6 +115,10 @@ for a in "$@"; do case "$a" in
     if [ -f "$D/fail-runs" ]; then
       echo "gh: runs read failed" >&2
       exit 1
+    fi
+    if [ -f "$D/dispatch-red" ]; then
+      echo '{"total_count":3,"workflow_runs":[{"id":301,"event":"pull_request","name":"guards","check_suite_id":11,"status":"completed","conclusion":"failure","created_at":"2026-12-27T10:00:00Z","run_started_at":"2026-12-27T10:00:00Z"},{"id":302,"event":"pull_request","name":"rust-ci","check_suite_id":12,"status":"in_progress","conclusion":null,"created_at":"2026-12-27T10:01:00Z","run_started_at":"2026-12-27T10:01:00Z"},{"id":303,"event":"workflow_dispatch","name":"cli-ci","check_suite_id":13,"status":"in_progress","conclusion":null,"created_at":"2026-12-27T10:02:00Z","run_started_at":"2026-12-27T10:02:00Z"}]}'
+      exit 0
     fi
     if [ -f "$D/hold-red" ]; then
       echo '{"total_count":2,"workflow_runs":[{"id":310,"name":"channel","check_suite_id":21,"path":".github/workflows/install-channel.yml","status":"completed","conclusion":"failure","created_at":"2026-11-08T10:00:00Z","run_started_at":"2026-11-08T10:00:00Z"},{"id":311,"name":"rust-ci","check_suite_id":22,"path":".github/workflows/rust-ci.yml","status":"in_progress","conclusion":null,"created_at":"2026-11-08T10:01:00Z","run_started_at":"2026-11-08T10:01:00Z"}]}'
@@ -174,6 +186,39 @@ fn an_evals_gate_red_arms_no_push_cancel() {
             .expect("a live run is in flight");
         assert_eq!(flight.red, red, "{name}: {flight:?}");
     }
+}
+
+/// A run a person started by hand (`workflow_dispatch`) on a red head is no
+/// part of the PR's verdict: the push arm and the wait's cancel both spare it
+/// and still cancel the superseded `pull_request` run.
+#[test]
+fn a_red_cancel_spares_a_hand_started_run_on_both_arms() {
+    let dir = tempfile::tempdir().unwrap();
+    let gh = stub_gh(dir.path());
+    std::fs::write(dir.path().join("dispatch-red"), b"").unwrap();
+    let flight = in_flight(&flight_ctx(&gh, dir.path()), "feature/x", "abc123")
+        .unwrap()
+        .expect("live runs are in flight");
+    assert!(flight.red, "{flight:?}");
+    assert_eq!(flight.runs, vec![302], "the push arm must spare run 303");
+
+    let lines = crate::pr_status::wait::cancel_in_flight(
+        gh.to_str().unwrap(),
+        dir.path(),
+        4254,
+        "abc123",
+        None,
+    )
+    .expect("the red head cancels");
+    let said = lines.join("\n");
+    assert!(said.contains("run 302"), "{said}");
+    assert!(!said.contains("303"), "{said}");
+    let posted = std::fs::read_to_string(dir.path().join("cancelled.log")).unwrap();
+    assert!(posted.contains("/runs/302/cancel"), "{posted}");
+    assert!(
+        !posted.contains("303"),
+        "the wait arm cancelled run 303: {posted}"
+    );
 }
 
 /// A finished run's annotations never change, so the second pass must not ask

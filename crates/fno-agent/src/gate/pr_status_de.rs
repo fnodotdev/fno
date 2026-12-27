@@ -84,6 +84,16 @@ pub(crate) struct RowTail {
     pub(crate) workflow: Option<String>,
 }
 
+/// One run of the head's `actions/runs` listing, cut to the fields the red
+/// cancel sorts by: the run id and the event that started it.
+#[derive(Deserialize, Default)]
+pub(crate) struct RunEvent {
+    #[serde(default)]
+    pub(crate) id: u64,
+    #[serde(default, deserialize_with = "opt_string")]
+    pub(crate) event: Option<String>,
+}
+
 /// One element of the issue-labels read (`repos/<slug>/issues/<n>/labels`).
 #[derive(Deserialize, Default)]
 pub(crate) struct LabelTail {

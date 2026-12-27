@@ -554,6 +554,19 @@ pub(crate) fn pending_run_ids(rows: &[&Value]) -> Vec<u64> {
     runs
 }
 
+/// The ids of the head's runs a person started by hand (`workflow_dispatch`).
+/// A red elsewhere on the head never cancels them: they have no part in the
+/// PR's verdict, and a release build lost to a red PR run starts over. A
+/// superseded `pull_request` run still goes.
+pub(crate) fn dispatch_run_ids(listing: &[Value]) -> Vec<u64> {
+    listing
+        .iter()
+        .map(crate::lenient_de::parse::<crate::pr_status::de::RunEvent>)
+        .filter(|run| run.event.as_deref() == Some("workflow_dispatch"))
+        .map(|run| run.id)
+        .collect()
+}
+
 /// The Actions run id out of a check's `link`: the cancel endpoint speaks
 /// runs, not jobs.
 pub(crate) fn run_id(link: &str) -> Option<u64> {
@@ -1151,7 +1164,11 @@ pub(crate) fn in_flight(ctx: &PushCtx, branch: &str, head: &str) -> Result<Optio
         .unwrap_or("")
         .to_string();
     let job = job_id(first.get("link").and_then(|v| v.as_str()).unwrap_or(""));
-    let runs = pending_run_ids(&pending);
+    let dispatched = dispatch_run_ids(&listing);
+    let runs = pending_run_ids(&pending)
+        .into_iter()
+        .filter(|id| !dispatched.contains(id))
+        .collect();
     Ok(Some(Flight {
         check,
         job,
