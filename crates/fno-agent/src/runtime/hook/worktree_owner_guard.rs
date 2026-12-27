@@ -7,8 +7,10 @@
 //! failed read, a missing manifest, or a path outside every worktree base
 //! allows. A session that `/clear` or a forked resume restarted under a new
 //! id names its old id in a `derived-from` transcript line, and a writer
-//! descended from the owner is the owner.
+//! descended from the owner is the owner. A recorded joiner of the tree's
+//! node shares the tree by design and writes too.
 
+use crate::state::RegistryEntry;
 use serde::Deserialize;
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
@@ -54,11 +56,12 @@ struct Ancestor {
 }
 
 /// The reads the verdict makes outside the payload, so tests run without a
-/// fleet: whether the writer descends from a session, and whether a session
-/// runs.
+/// fleet: whether the writer descends from a session, whether a session
+/// runs, and the registry rows, `None` when unreadable.
 pub(super) struct Probes<'a> {
     pub(super) descends_from: &'a dyn Fn(&str) -> bool,
     pub(super) live: &'a dyn Fn(&crate::claims::ClaimRecord, &str, &Path) -> Option<String>,
+    pub(super) registry: &'a dyn Fn() -> Option<Vec<RegistryEntry>>,
 }
 
 pub fn run(_args: &[String]) -> i32 {
@@ -69,6 +72,12 @@ pub fn run(_args: &[String]) -> i32 {
     let probes = Probes {
         descends_from: &|owner| descends_from(&transcript, owner),
         live: &crate::gate::predecessor::live,
+        registry: &|| {
+            let home = crate::paths::AgentsHome::from_env_opt()?;
+            crate::state::load_registry(&home.registry_json())
+                .ok()
+                .map(|r| r.entries)
+        },
     };
     let bases = || super::worktree_relocation_allow::bases(&cwd);
     match judge(&payload, &bases, &probes) {
@@ -115,7 +124,8 @@ fn targets(payload: &Payload, cwd: &Path) -> Vec<PathBuf> {
 }
 
 /// Why `me` may not write `target`, or `None`. The liveness read runs only
-/// when the tree's manifest names another session.
+/// when the tree's manifest names another session, the joiner read only when
+/// that session runs.
 pub(super) fn verdict(
     target: &Path,
     bases: &[PathBuf],
@@ -130,6 +140,9 @@ pub(super) fn verdict(
         return None;
     }
     let why = (probes.live)(&record, &owner, &tree)?;
+    if joined(me, &tree, probes.registry) {
+        return None;
+    }
     Some(format!(
         "{} belongs to session {owner}, and {why}. Two sessions writing one tree \
          lose each other's edits. Nothing was written. Ask its lead to stop that \
@@ -137,6 +150,47 @@ pub(super) fn verdict(
          hands the tree to you.",
         tree.display()
     ))
+}
+
+/// True when `me` is a recorded joiner of a node joined in `tree`. `fno
+/// backlog join` writes one brief per node into the holder's tree before it
+/// spawns, named by node id whatever the tree's folder is called, and the
+/// spawn door records each joiner's registry row: its session id, a joiner
+/// name for the node, and the tree as its cwd. A name or env value alone
+/// proves nothing, so the row must carry all three. The partition sandbox,
+/// on or off, plays no part. Doubt allows: a joined tree whose registry will
+/// not read, or a joiner row here whose session id is not recorded yet.
+pub(super) fn joined(
+    me: &str,
+    tree: &Path,
+    registry: &dyn Fn() -> Option<Vec<RegistryEntry>>,
+) -> bool {
+    let nodes: Vec<String> = std::fs::read_dir(tree.join(".fno/join-briefs"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "md"))
+        .filter_map(|p| p.file_stem()?.to_str().map(str::to_string))
+        .collect();
+    if nodes.is_empty() {
+        return false;
+    }
+    let Some(rows) = registry() else {
+        return true;
+    };
+    nodes.iter().any(|node| {
+        let prefixes = crate::backlog::advance_join::joiner_name_prefixes(node);
+        rows.iter()
+            .filter(|row| prefixes.iter().any(|p| row.name.starts_with(p.as_str())))
+            .filter(|row| {
+                !row.cwd.is_empty() && crate::paths::resolve_loose(Path::new(&row.cwd)) == tree
+            })
+            .any(|row| match row.harness_session_id.as_deref() {
+                None | Some("") => true,
+                Some(sid) => sid == me,
+            })
+    })
 }
 
 /// True when the transcript at `transcript`, or an ancestor it names in a

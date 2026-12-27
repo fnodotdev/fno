@@ -1,5 +1,6 @@
 use super::*;
 use crate::claims::ClaimRecord;
+use crate::state::RegistryEntry;
 
 const OWNER: &str = "a0a0a0a0-0000-4000-8000-00000000000a";
 const OTHER: &str = "b0b0b0b0-0000-4000-8000-00000000000b";
@@ -41,12 +42,37 @@ fn unrelated(_: &str) -> bool {
     false
 }
 
+fn no_registry() -> Option<Vec<RegistryEntry>> {
+    Some(Vec::new())
+}
+
+/// The registry row the spawn door records for a worker.
+fn row(name: &str, session: &str, cwd: &Path) -> RegistryEntry {
+    RegistryEntry {
+        name: name.to_string(),
+        harness_session_id: Some(session.to_string()).filter(|s| !s.is_empty()),
+        cwd: cwd.to_string_lossy().into_owned(),
+        ..Default::default()
+    }
+}
+
+/// The brief `fno backlog join` writes into the tree before it spawns.
+fn join_brief(tree: &Path, node: &str) {
+    std::fs::create_dir_all(tree.join(".fno/join-briefs")).unwrap();
+    std::fs::write(
+        tree.join(format!(".fno/join-briefs/{node}.md")),
+        "# brief\n",
+    )
+    .unwrap();
+}
+
 #[test]
 fn a_write_into_a_live_owners_tree_is_refused_with_the_owner_and_handover() {
     let (_dir, base, tree) = tree(OWNER);
     let probes = Probes {
         descends_from: &unrelated,
         live: &live,
+        registry: &no_registry,
     };
     let bases = || vec![base.clone()];
     let edit = payload(
@@ -83,6 +109,7 @@ fn the_owner_its_descendant_a_dead_owner_and_a_released_tree_all_write() {
         let probes = Probes {
             descends_from,
             live,
+            registry: &no_registry,
         };
         assert_eq!(verdict(&target, &[base.clone()], me, &probes), None, "{me}");
     }
@@ -90,6 +117,7 @@ fn the_owner_its_descendant_a_dead_owner_and_a_released_tree_all_write() {
     let probes = Probes {
         descends_from: &unrelated,
         live: &live,
+        registry: &no_registry,
     };
     assert_eq!(verdict(&released.join("a"), &[base], OTHER, &probes), None);
 }
@@ -100,6 +128,7 @@ fn a_path_outside_every_base_never_reads_liveness() {
     let probes = Probes {
         descends_from: &|_| panic!("lineage read outside the bases"),
         live: &|_, _, _| panic!("liveness read outside the bases"),
+        registry: &|| panic!("registry read outside the bases"),
     };
     let elsewhere = tempfile::tempdir().unwrap();
     let bases = vec![elsewhere.path().to_path_buf()];
@@ -140,4 +169,82 @@ fn lineage_follows_clear_and_fork_lines_through_sibling_transcripts() {
     assert!(descends_from(&me, OWNER));
     assert!(!descends_from(&me, OTHER));
     assert!(!descends_from(&dir.path().join("missing.jsonl"), OWNER));
+}
+
+#[test]
+fn a_recorded_joiner_writes_with_the_partition_sandbox_on_or_off() {
+    let (_dir, base, tree) = tree(OWNER);
+    join_brief(&tree, NODE);
+    let joiner = format!("jn-t-{NODE}-2");
+    let rows = || Some(vec![row(&joiner, OTHER, &tree)]);
+    let probes = Probes {
+        descends_from: &unrelated,
+        live: &live,
+        registry: &rows,
+    };
+    let target = tree.join("src/band.rs");
+    assert_eq!(verdict(&target, &[base.clone()], OTHER, &probes), None);
+    std::fs::create_dir_all(tree.join(".fno/join-partition")).unwrap();
+    assert_eq!(verdict(&target, &[base.clone()], OTHER, &probes), None);
+    let unrecorded = || Some(vec![row(&joiner, "", &tree)]);
+    let unreadable = || -> Option<Vec<RegistryEntry>> { None };
+    let doubts: [&dyn Fn() -> Option<Vec<RegistryEntry>>; 2] = [&unreadable, &unrecorded];
+    for registry in doubts {
+        let doubt = Probes {
+            descends_from: &unrelated,
+            live: &live,
+            registry,
+        };
+        assert_eq!(verdict(&target, &[base.clone()], OTHER, &doubt), None);
+    }
+}
+
+#[test]
+fn a_joiner_of_a_holder_tree_named_for_no_node_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().join("worktrees");
+    let tree = base.join("repo").join("pr-1653-clippy");
+    std::fs::create_dir_all(tree.join(".fno")).unwrap();
+    let manifest = format!("---\nharness: claude\nharness_session_id: {OWNER}\n---\n");
+    std::fs::write(tree.join(".fno/target-state.md"), manifest).unwrap();
+    join_brief(&tree, NODE);
+    let joiner = format!("jn-t-{NODE}-1");
+    let rows = || Some(vec![row(&joiner, OTHER, &tree)]);
+    let probes = Probes {
+        descends_from: &unrelated,
+        live: &live,
+        registry: &rows,
+    };
+    let target = tree.join("src/band.rs");
+    assert_eq!(verdict(&target, &[base.clone()], OTHER, &probes), None);
+    let stranger = "c0c0c0c0-0000-4000-8000-00000000000c";
+    let why = verdict(&target, &[base], stranger, &probes);
+    assert!(why.is_some_and(|w| w.contains(OWNER)));
+}
+
+#[test]
+fn a_stranger_with_a_joiner_name_or_a_row_elsewhere_is_still_refused() {
+    let (_dir, base, tree) = tree(OWNER);
+    let elsewhere = tempfile::tempdir().unwrap();
+    let joiner = format!("jn-t-{NODE}-2");
+    let target = tree.join("src/band.rs");
+    let cases: [(bool, Vec<RegistryEntry>); 4] = [
+        (false, vec![row(&joiner, OTHER, &tree)]),
+        (true, vec![row(&joiner, OWNER, &tree)]),
+        (true, vec![row("t-x-other-1", OTHER, &tree)]),
+        (true, vec![row(&joiner, OTHER, elsewhere.path())]),
+    ];
+    for (brief, rows) in cases {
+        if brief {
+            join_brief(&tree, NODE);
+        }
+        let registry = || Some(rows.clone());
+        let probes = Probes {
+            descends_from: &unrelated,
+            live: &live,
+            registry: &registry,
+        };
+        let why = verdict(&target, &[base.clone()], OTHER, &probes);
+        assert!(why.is_some_and(|w| w.contains(OWNER)), "{brief} {rows:?}");
+    }
 }
