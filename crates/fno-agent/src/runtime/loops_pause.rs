@@ -674,14 +674,14 @@ fn release_mail(owned_session: Option<&str>) -> (String, String) {
 }
 
 fn loops_usage() {
-    println!("usage: fno-agent loops paused|status [--json] | pause-all [--who W] [--ttl D|--ttl-ms N] [--reason R] [--json] | resume-all [--json] | arm --session <id> --every <N>m|h|d -- <prompt> | disarm --session <id> | armed [--json] | table [--json|--markdown] | skill-diff-tick --skill <name> | skill-diff-reconcile [--pr-number N]\nFor a smaller halt: fno agent audit incident stop --session <full-id>|--territory <scope> --reason <why>");
+    println!("usage: fno agent loop control paused|status [--json] | pause-all [--who W] [--ttl D|--ttl-ms N] [--reason R] [--json] | resume-all [--json] | arm --session <id> --every <N>m|h|d -- <prompt> | disarm --session <id> | armed [--json] | table [--json|--markdown] | skill-diff-tick --skill <name> | skill-diff-reconcile [--pr-number N]\nFor a smaller halt: fno agent audit incident stop --session <full-id>|--territory <scope> --reason <why>");
 }
 
 /// Compute the `(action, output)` pair through breaker state and the mail
 /// child. `Err(code)` is a bad-arguments or unknown-action early exit.
 fn decide_loops(args: &[String]) -> Result<(String, Value), i32> {
     let Some(action) = args.first().map(String::as_str) else {
-        eprintln!("fno-agent loops: expected paused, pause-all, resume-all, status, table, arm, disarm, or armed");
+        eprintln!("fno agent loop control: expected paused, pause-all, resume-all, status, table, arm, disarm, or armed");
         return Err(2);
     };
     let rest = &args[1..];
@@ -693,7 +693,7 @@ fn decide_loops(args: &[String]) -> Result<(String, Value), i32> {
             let options = match parse_pause_options(rest) {
                 Ok(options) => options,
                 Err(error) => {
-                    eprintln!("fno-agent loops pause-all: {error}");
+                    eprintln!("fno agent loop control pause-all: {error}");
                     return Err(2);
                 }
             };
@@ -744,7 +744,7 @@ fn decide_loops(args: &[String]) -> Result<(String, Value), i32> {
             let expires_at = match crate::fleet_incident::expires_after(ttl_ms) {
                 Ok(expires_at) => expires_at,
                 Err(error) => {
-                    eprintln!("fno-agent loops pause-all: {error}");
+                    eprintln!("fno agent loop control pause-all: {error}");
                     return Err(2);
                 }
             };
@@ -877,7 +877,7 @@ fn decide_loops(args: &[String]) -> Result<(String, Value), i32> {
             })
         }
         _ => {
-            eprintln!("fno-agent loops: unknown action {action}");
+            eprintln!("fno agent loop control: unknown action {action}");
             return Err(2);
         }
     };
@@ -943,7 +943,7 @@ pub fn run_loops(args: &[String]) -> i32 {
     };
     let action = action.as_str();
     if output.get("error").is_some() {
-        eprintln!("fno-agent loops {action}: {}", output["error"]);
+        eprintln!("fno agent loop control {action}: {}", output["error"]);
         return 1;
     }
     if json_out {

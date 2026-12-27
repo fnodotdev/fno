@@ -7609,7 +7609,7 @@ crates/fno-agent/src/runtime/loop_target.rs	clippy::too_many_lines	fn run_loop_c
 crates/fno-agent/src/runtime/loops_pause.rs	clippy::indexing_slicing	Some("arm") => return crate::pane_loop::run_arm(&args[1..]),
 crates/fno-agent/src/runtime/loops_pause.rs	clippy::indexing_slicing	Some("armed") => return crate::pane_loop::run_armed(&args[1..]),
 crates/fno-agent/src/runtime/loops_pause.rs	clippy::indexing_slicing	Some("disarm") => return crate::pane_loop::run_disarm(&args[1..]),
-crates/fno-agent/src/runtime/loops_pause.rs	clippy::indexing_slicing	eprintln!("fno-agent loops {action}: {}", output["error"]);
+crates/fno-agent/src/runtime/loops_pause.rs	clippy::indexing_slicing	eprintln!("fno agent loop control {action}: {}", output["error"]);
 crates/fno-agent/src/runtime/loops_pause.rs	clippy::indexing_slicing	if args[i] == "--who" {
 crates/fno-agent/src/runtime/loops_pause.rs	clippy::indexing_slicing	if let Some(mail_leg) = output["lifted"]
 crates/fno-agent/src/runtime/loops_pause.rs	clippy::indexing_slicing	if output["state"] == "paused" {

@@ -194,7 +194,7 @@ pub fn check(cwd: &Path, harness: &str, substrate: &str) -> Result<bool, (i32, S
     }
     let p = policy(cwd).map_err(|e| (2, format!("[sandbox] refused: {e}")))?;
     for n in &p.notices {
-        eprintln!("fno-agent spawn: [sandbox] notice: {n}");
+        eprintln!("fno agent spawn: [sandbox] notice: {n}");
     }
     match p.provider {
         Provider::None => Ok(false),

@@ -369,6 +369,21 @@ pub(crate) fn folder(projects: &[PathBuf], session: &str) -> Option<PathBuf> {
     found
 }
 
+/// The newest `cwd` record of the newest transcript of `session`, whether or
+/// not that folder still exists.
+pub(crate) fn newest_cwd(projects: &[PathBuf], session: &str) -> Option<PathBuf> {
+    #[derive(Deserialize)]
+    struct Line {
+        cwd: Option<PathBuf>,
+    }
+    let file = transcripts(projects, session).pop()?;
+    let bytes = tail(&file).ok()?;
+    let found = bytes
+        .rsplit(|byte| *byte == b'\n')
+        .find_map(|line| serde_json::from_slice::<Line>(line).ok()?.cwd);
+    found
+}
+
 /// What a start leaves behind: the record and the event of its access, or the
 /// line to the one who can settle a refusal.
 pub(crate) fn after_plan(

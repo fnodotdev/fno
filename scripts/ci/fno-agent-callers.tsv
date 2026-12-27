@@ -75,7 +75,6 @@ scripts/ci/check-oos-tracked.sh	1
 scripts/ci/check-prescribed-commands.sh	1
 scripts/ci/command-collapse-map.tsv	1
 scripts/ci/preflight.sh	4
-scripts/ci/retired-commands.txt	2
 scripts/diagnostics/command-callers.py	1
 scripts/diagnostics/guard-corpus-sweep.py	2
 scripts/lib/auto-complete.sh	1
@@ -111,7 +110,7 @@ skills/target/evals/golden-review-before-pr.yaml	1
 skills/target/scripts/context-probe.sh	1
 skills/target/scripts/handoff.sh	3
 skills/target/scripts/lib/events.sh	1
-tests/ci/clippy-baseline.txt	5
+tests/ci/clippy-baseline.txt	4
 tests/ci/test_preflight.sh	1
 tests/ci/test_smoke_modes.sh	1
 tests/codex-shared-daemon-version-journey.sh	1
