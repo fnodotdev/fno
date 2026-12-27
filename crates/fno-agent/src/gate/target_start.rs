@@ -1512,6 +1512,33 @@ fn rebind_manifest_for_successor(manifest: &Path, node: &str) {
     }
 }
 
+/// The same successor write for a claude successor the caller proved from
+/// its transcript lineage, not from a node claim it holds. `Ok(false)` when
+/// the manifest names another session.
+pub(crate) fn rebind_manifest_to(
+    manifest: &Path,
+    predecessor: &str,
+    successor: &str,
+    pid: Option<u32>,
+) -> std::io::Result<bool> {
+    let Some(_lock) = crate::claim_cli::manifest_refresh::lock_manifest(manifest) else {
+        return Err(std::io::Error::other("the manifest stayed locked"));
+    };
+    let content = std::fs::read_to_string(manifest)?;
+    let Some(out) = rebind_manifest_content_for_successor(
+        &content,
+        predecessor,
+        successor,
+        "claude_session_id",
+        pid,
+        &crate::daemon::now_rfc3339_like(),
+    ) else {
+        return Ok(false);
+    };
+    crate::claim_cli::manifest_refresh::atomic_write(manifest, &out)?;
+    Ok(true)
+}
+
 /// `(verdict, state word, record)` for `node:<id>` from THIS session's view:
 /// verdict in {ours, foreign_live, dead_predecessor, free}. Liveness is
 /// pid-based, so a busy owner whose TTL lapsed still reads live. Read-only;
