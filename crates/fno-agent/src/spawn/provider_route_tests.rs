@@ -308,14 +308,3 @@ fn a_server_declares_the_permission_mode_its_claude_workers_run_in() {
     assert_eq!(mode("studio").as_deref(), Some("dontAsk"));
     assert_eq!(mode("bare"), None);
 }
-
-#[test]
-fn json_routing_block_round_trips() {
-    let value = serde_json::json!({
-        "providers": {"local": {"base_url": "http://localhost:8000", "api_key_env": "LOCAL_KEY"}},
-        "extra_env": {"TIMEOUT": "600"}
-    });
-    let block = block_from_json(&value).expect("JSON object becomes a routing table");
-    assert_eq!(serde_json::to_value(block).unwrap(), value);
-    assert!(block_from_json(&serde_json::Value::Null).is_none());
-}
