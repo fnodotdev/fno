@@ -820,6 +820,19 @@ fn a_row_minted_in_another_repo_never_serves_the_home_checkout() {
 }
 
 #[test]
+fn a_hold_only_or_outside_hold_red_is_not_one_the_session_can_fix() {
+    let red = |failures: Value, hold: Option<&str>| {
+        fixable_red(&json!({"verdict": "red", "failures": failures, "ci_hold": hold}))
+    };
+    assert!(!red(json!([{"check": "ci-required"}]), Some("pr_hold")));
+    assert!(red(
+        json!([{"check": "build"}, {"check": "ci-required"}]),
+        None
+    ));
+    assert!(!red(json!([{"check": "fno-sh-fresh"}]), None));
+}
+
+#[test]
 fn the_warmer_names_the_repo_it_warms() {
     let dir = temp_cache_dir("warmer-repo");
     let capture = dir.join("argv");
