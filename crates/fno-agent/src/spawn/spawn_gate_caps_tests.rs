@@ -2,7 +2,7 @@ use super::*;
 
 fn rows_for_probe() -> Vec<Value> {
     let mut rows = vec![
-        json!({"name": "fleet-rows", "measured": "3", "threshold": "32", "verdict": "pass", "key": "agents.max_live"}),
+        json!({"name": "fleet-rows", "measured": "1", "threshold": "32", "verdict": "pass", "key": "agents.max_live"}),
         json!({"name": "provider-lane", "measured": "0 (zai)", "threshold": "2", "verdict": "pass", "key": "agents.provider_limits.zai.lanes"}),
         json!({"name": "provider-lane", "measured": "7 (anthropic)", "threshold": "uncapped", "verdict": "pass", "key": "agents.provider_limits.anthropic.lanes"}),
         count_row("territory", "19 (team-x)".into(), 20, TERRITORY_KEY.into()),
@@ -17,34 +17,61 @@ fn rows_for_probe() -> Vec<Value> {
     rows
 }
 
+fn accepted(headroom: u64, rows: Vec<Value>) -> Value {
+    json!({"verdict": "accepted", "headroom": headroom, "binding": binding_of(&rows), "rows": rows})
+}
+
 #[test]
-fn the_binding_cap_is_the_row_with_the_least_room_and_skips_blueprint() {
+fn only_the_fleet_row_binds_so_a_scoped_cap_never_answers_for_all() {
     let binding = binding_of(&rows_for_probe());
-    assert_eq!(binding["key"], TERRITORY_KEY);
-    assert_eq!(binding["headroom"], 1);
+    assert_eq!(binding["key"], "agents.max_live");
+    assert_eq!(binding["headroom"], 31);
+}
+
+#[test]
+fn a_full_territory_and_two_zai_lanes_leave_the_count_at_31() {
+    let mut rows = rows_for_probe();
+    rows.retain(|r| r["name"] != "territory");
+    let mut full = count_row("territory", "20 (team-x)".into(), 20, TERRITORY_KEY.into());
+    full["scope"] = json!("team-x");
+    rows.push(full);
+    annotate(&mut rows);
+    let out = human(&accepted(31, rows));
+    let mut lines = out.lines();
+    assert_eq!(
+        lines.next(),
+        Some("31 more workers can start now; agents.max_live = 32 limits that (1 running).")
+    );
+    assert_eq!(
+        lines.next(),
+        Some("Fewer for some: zai 2 (agents.provider_limits.zai.lanes), team-x 0 (agents.max_live_per_territory).")
+    );
+    assert!(out.contains("agents.max_live = 32  used 1  left 31"));
+    assert_eq!(out.lines().last(), Some(FREEZE_NOTE));
+}
+
+#[test]
+fn a_cpu_hold_is_named_in_place_of_max_live() {
+    let mut answer = accepted(0, rows_for_probe());
+    answer["headroom_note"] = json!("cpu admission hold, headroom capped at 0");
+    let first = human(&answer)
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .to_string();
+    assert_eq!(
+        first,
+        "0 more workers can start now: cpu admission hold, headroom capped at 0."
+    );
 }
 
 #[test]
 fn an_unreadable_territory_never_nulls_the_binding() {
     let mut rows = rows_for_probe();
     rows.retain(|r| r["name"] != "territory");
-    rows.push(json!({"name": "territory", "measured": "unknown", "threshold": "20", "verdict": "unknown", "key": TERRITORY_KEY}));
+    rows.push(json!({"name": "territory", "measured": "unknown", "threshold": "20", "verdict": "unknown", "key": TERRITORY_KEY, "scope": "territories"}));
     annotate(&mut rows);
-    assert_eq!(binding_of(&rows)["key"], "agents.provider_limits.zai.lanes");
-}
-
-#[test]
-fn the_human_read_opens_with_the_sentence_and_ends_with_the_freeze_note() {
-    let mut answer = json!({"verdict": "accepted", "headroom": 29, "rows": rows_for_probe()});
-    answer["binding"] = binding_of(&rows_for_probe());
-    let out = human(&answer);
-    let mut lines = out.lines();
-    assert_eq!(
-        lines.next(),
-        Some("1 more worker can start now; agents.max_live_per_territory = 20 limits that (measured 19 (team-x)).")
-    );
-    assert!(out.contains("agents.max_live = 32  used 3  left 29"));
-    assert_eq!(out.lines().last(), Some(FREEZE_NOTE));
+    assert_eq!(binding_of(&rows)["key"], "agents.max_live");
 }
 
 #[test]

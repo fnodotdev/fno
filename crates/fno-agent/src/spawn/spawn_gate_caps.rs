@@ -10,6 +10,7 @@ use crate::agents_config;
 
 const LEARNED_KEY: &str = "agents.capacity (learned cap below agents.max_live)";
 const TERRITORY_KEY: &str = "agents.max_live_per_territory";
+const OPEN_PR_SCOPE: &str = "new target workers";
 const COUNT_ROWS: [&str; 3] = ["provider-lane", "fleet-rows", "territory"];
 const MACHINE_REASONS: [&str; 5] = [
     "ram_floor",
@@ -56,6 +57,7 @@ fn territory_cap_rows(cwd: &Path, registry_path: &Path) -> Vec<Value> {
                     "threshold": row.get("cap").and_then(Value::as_u64).unwrap_or(u64::from(default_cap)).to_string(),
                     "verdict": "unknown",
                     "key": TERRITORY_KEY,
+                    "scope": if scope.is_empty() { "territories" } else { scope },
                     "note": text(row, "reason"),
                 }));
             }
@@ -69,16 +71,15 @@ fn territory_cap_rows(cwd: &Path, registry_path: &Path) -> Vec<Value> {
                 .and_then(Value::as_u64)
                 .and_then(|c| u32::try_from(c).ok())
                 .unwrap_or(default_cap);
-            Some(count_row("territory", format!("{live} ({scope})"), cap, key))
+            let mut row = count_row("territory", format!("{live} ({scope})"), cap, key);
+            row["scope"] = json!(scope);
+            Some(row)
         })
         .collect();
     if rows.is_empty() {
-        rows.push(count_row(
-            "territory",
-            "0".into(),
-            default_cap,
-            TERRITORY_KEY.into(),
-        ));
+        let mut row = count_row("territory", "0".into(), default_cap, TERRITORY_KEY.into());
+        row["scope"] = json!("territories");
+        rows.push(row);
     }
     rows
 }
@@ -100,6 +101,7 @@ fn blueprint_row(cwd: &Path, answer: &Value) -> Value {
         agents_config::blueprint_max_live(cwd),
         "agents.profiles.blueprint.max_live".into(),
     );
+    row["scope"] = json!("blueprint");
     row["note"] = json!("limits blueprint spawns only");
     row
 }
@@ -110,13 +112,15 @@ fn open_pr_row(cwd: &Path) -> Value {
     if cap == 0 {
         return json!({
             "name": "open-prs", "measured": "not read", "threshold": "disabled",
-            "verdict": "pass", "key": key, "note": "0 disables; limits new target seats only",
+            "verdict": "pass", "key": key, "scope": OPEN_PR_SCOPE,
+            "note": "0 disables; limits new target seats only",
         });
     }
     let Some(open) = crate::spawn_gate_open_prs::open_pr_count(cwd) else {
         return json!({
             "name": "open-prs", "measured": "unreadable", "threshold": cap.to_string(),
-            "verdict": "unknown", "key": key, "note": "limits new target seats only",
+            "verdict": "unknown", "key": key, "scope": OPEN_PR_SCOPE,
+            "note": "limits new target seats only",
         });
     };
     let mut row = count_row("open-prs", open.to_string(), cap, key.into());
@@ -127,6 +131,7 @@ fn open_pr_row(cwd: &Path) -> Value {
         "pass"
     });
     row["left"] = json!((u64::from(cap) + 1).saturating_sub(open as u64));
+    row["scope"] = json!(OPEN_PR_SCOPE);
     row["note"] = json!("limits new target seats only");
     row
 }
@@ -153,6 +158,13 @@ fn annotate(rows: &mut [Value]) {
         ) else {
             continue;
         };
+        if name == "provider-lane" {
+            let provider = text(row, "measured")
+                .split_once('(')
+                .map(|(_, rest)| rest.trim_end_matches(')').to_string())
+                .unwrap_or_default();
+            row["scope"] = json!(provider);
+        }
         row["used"] = json!(used);
         row["cap"] = json!(cap);
         if row.get("left").is_none() {
@@ -161,15 +173,15 @@ fn annotate(rows: &mut [Value]) {
     }
 }
 
-/// The count row with the least room: the cap that binds now. A blueprint
-/// cap limits blueprint spawns only, so it never binds the general answer.
+/// The row that limits every worker: `fleet-rows`, the user's `max_live` or the
+/// learned cap under it. Every other row names a scope and limits only the
+/// workers in it, so it never answers for all of them.
 fn binding_of(rows: &[Value]) -> Value {
-    let binding = rows
+    let fleet = rows
         .iter()
-        .filter(|r| text(r, "name") != "blueprint")
-        .filter_map(|r| Some((r.get("left")?.as_u64()?, r)))
-        .min_by_key(|(left, _)| *left);
-    match binding {
+        .find(|r| text(r, "name") == "fleet-rows")
+        .and_then(|r| Some((r.get("left")?.as_u64()?, r)));
+    match fleet {
         Some((left, row)) => json!({
             "name": text(row, "name"),
             "key": text(row, "key"),
@@ -220,23 +232,39 @@ fn plain_sentence(answer: &Value) -> String {
         );
     }
     let headroom = answer.get("headroom").and_then(Value::as_u64);
-    match answer.get("binding").filter(|b| !b.is_null()) {
-        Some(b) => {
-            let left = b.get("headroom").and_then(Value::as_u64).unwrap_or(0);
-            let n = headroom.map_or(left, |h| h.min(left));
-            let noun = if n == 1 { "worker" } else { "workers" };
-            format!(
-                "{n} more {noun} can start now; {} = {} limits that (measured {}).",
-                text(b, "key"),
-                text(b, "threshold"),
-                text(b, "measured"),
-            )
-        }
-        None => match headroom {
+    let Some(b) = answer.get("binding").filter(|b| !b.is_null()) else {
+        return match headroom {
             Some(n) => format!("{n} more workers can start now; no count limit binds."),
             None => "The gate did not answer, so how many workers can start is unknown.".into(),
-        },
+        };
+    };
+    let n = headroom.unwrap_or_else(|| b.get("headroom").and_then(Value::as_u64).unwrap_or(0));
+    let noun = if n == 1 { "worker" } else { "workers" };
+    let limit = format!(
+        "{} = {} limits that ({} running)",
+        text(b, "key"),
+        text(b, "threshold"),
+        text(b, "measured"),
+    );
+    match answer.get("headroom_note").and_then(Value::as_str) {
+        Some(hold) => format!("{n} more {noun} can start now: {hold}."),
+        None => format!("{n} more {noun} can start now; {limit}."),
     }
+}
+
+/// Scoped limits with less room than the fleet-wide count: each limits only
+/// its own workers, so it is a second line and never the answer.
+fn fewer_line(answer: &Value) -> Option<String> {
+    let n = answer.get("headroom").and_then(Value::as_u64)?;
+    let rows = answer.get("rows").and_then(Value::as_array)?;
+    let parts: Vec<String> = rows
+        .iter()
+        .filter(|r| !text(r, "scope").is_empty())
+        .filter_map(|r| Some((r.get("left")?.as_u64()?, r)))
+        .filter(|(left, _)| *left < n)
+        .map(|(left, r)| format!("{} {left} ({})", text(r, "scope"), text(r, "key")))
+        .collect();
+    (!parts.is_empty()).then(|| format!("Fewer for some: {}.", parts.join(", ")))
 }
 
 fn row_line(row: &Value) -> String {
@@ -248,8 +276,12 @@ fn row_line(row: &Value) -> String {
         .get("used")
         .and_then(Value::as_u64)
         .map_or_else(|| text(row, "measured").to_string(), |n| n.to_string());
+    let scope = match text(row, "scope") {
+        "" => String::new(),
+        scope => format!("  for {scope}"),
+    };
     format!(
-        "  {} = {}  used {used}  left {left}",
+        "  {} = {}  used {used}  left {left}{scope}",
         text(row, "key"),
         text(row, "threshold")
     )
@@ -258,6 +290,7 @@ fn row_line(row: &Value) -> String {
 /// The human read: the plain sentence, one row per limit, then the freeze note.
 pub(crate) fn human(answer: &Value) -> String {
     let mut lines = vec![plain_sentence(answer)];
+    lines.extend(fewer_line(answer));
     lines.extend(
         answer
             .get("rows")

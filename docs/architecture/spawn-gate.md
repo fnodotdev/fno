@@ -15,7 +15,7 @@ Two modes:
 
 ## Which key limits how many workers run
 
-No key outranks another. Each cap is its own refusal, so the limit that binds now is the one with the least room. `fno agent admit status` opens with one sentence naming it, then prints one row per limit with key, value, used and left. `--json`, or any pipe, prints the JSON for scripts. Its `rows[]` carry `used`, `cap` and `left`, and `binding` names the row with the least room.
+Only `agents.max_live`, or the learned cap under it, limits every worker. `fno agent admit status` opens with one sentence: how many more workers can start, and that key. A CPU hold names itself in place of the key. A limit with a scope limits only the workers in it, so it never answers for all. When one has less room than the count, a second line reads `Fewer for some:` and names each scope. Rows print one per limit with key, value, used and left. `--json`, or any pipe, prints the JSON for scripts. Its `rows[]` carry `used`, `cap`, `left` and `scope`, and `binding` is the fleet row.
 
 | Key | Counts |
 |---|---|
