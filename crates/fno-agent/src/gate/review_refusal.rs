@@ -1,4 +1,5 @@
-//! A review, or a review record, that the harness's permission check refused.
+//! A review, a review record, or a merge call that the harness's permission
+//! check refused.
 //!
 //! The refused call never starts, so the review emitter cannot report it. A
 //! `PermissionDenied` hook writes the `review_refused` row instead, and this
@@ -41,6 +42,7 @@ pub enum Unread {
 pub enum Refused {
     Record,
     Review,
+    Merge,
 }
 
 impl Refused {
@@ -48,6 +50,7 @@ impl Refused {
         match self {
             Refused::Record => "record",
             Refused::Review => "review",
+            Refused::Merge => "merge",
         }
     }
 
@@ -55,6 +58,7 @@ impl Refused {
         match self {
             Refused::Record => "review record",
             Refused::Review => "review",
+            Refused::Merge => "merge",
         }
     }
 }
@@ -218,15 +222,18 @@ fn standing_with(
     passes.retain(|(_, data)| data.verdict.as_deref() == Some("pass"));
     let allowed = allowed(&subject(repo, branch))?;
     found.retain(|refusal| {
-        let answered = passes.iter().any(|(at, data)| {
-            if *at > refusal.at_ms {
-                refusal.refused == Refused::Record
-                    && !refusal.session.is_empty()
-                    && data.attester_session_id.as_deref() == Some(refusal.session.as_str())
-            } else {
-                head.is_some() && data.head_sha.as_deref() == head
-            }
-        });
+        // A refused merge has no record to redo: no pass answers it. Only the
+        // user's answer lifts it, below.
+        let answered = refusal.refused != Refused::Merge
+            && passes.iter().any(|(at, data)| {
+                if *at > refusal.at_ms {
+                    refusal.refused == Refused::Record
+                        && !refusal.session.is_empty()
+                        && data.attester_session_id.as_deref() == Some(refusal.session.as_str())
+                } else {
+                    head.is_some() && data.head_sha.as_deref() == head
+                }
+            });
         !answered && allowed.is_none_or(|at| at <= refusal.at_ms)
     });
     Ok(found)
@@ -259,7 +266,12 @@ pub fn emit_refusal(
     branch: &str,
 ) -> Option<String> {
     let standing = match state {
-        Ok(standing) => standing,
+        Ok(mut standing) => {
+            // A refused merge holds the merge doors, not the record gate: a
+            // pass may still be recorded, and it lifts nothing.
+            standing.retain(|r| r.refused != Refused::Merge);
+            standing
+        }
         Err(why) => {
             return Some(format!(
                 "whether a review record on this branch was refused is unknown: {why}."
@@ -360,9 +372,13 @@ fn probe_with(
     match standing_with(journal, &repo, branch, Some(&facts.head_sha), &allowed) {
         Ok(refusals) if refusals.is_empty() => {}
         Ok(refusals) => {
-            let review = refusals.iter().any(|r| r.refused == Refused::Review);
-            let (what, again) = if review {
+            let (what, again) = if refusals.iter().any(|r| r.refused == Refused::Review) {
                 (Refused::Review, "")
+            } else if refusals.iter().any(|r| r.refused == Refused::Merge) {
+                // A refused merge lifts on the user's answer only, so the
+                // record door's read-again hint would promise a lift that
+                // never comes for the merge hold itself.
+                (Refused::Merge, "")
             } else {
                 (
                     Refused::Record,
@@ -472,6 +488,10 @@ const PR_LINE: &str = "Review record refused: a permission check refused a revie
 /// The same for a refused review, which the refused session cannot lift.
 const PR_REVIEW_LINE: &str = "Review refused: a permission check refused a review of this branch. The merge waits until a person allows it.";
 
+/// The same for a refused merge call. Public text: it says only that the
+/// merge stays held until a person answers.
+const PR_MERGE_LINE: &str = "Merge refused: a permission check refused a merge of this branch. The merge waits until a person allows it.";
+
 /// A refusal line as read back from a PR.
 struct Line {
     mark: String,
@@ -493,6 +513,7 @@ impl Refusal {
         let line = match self.refused {
             Refused::Record => PR_LINE,
             Refused::Review => PR_REVIEW_LINE,
+            Refused::Merge => PR_MERGE_LINE,
         };
         format!(
             "{line} (ref {} {})",
@@ -510,6 +531,7 @@ fn lines(text: &str) -> Vec<Line> {
             let line = line.trim_end();
             line.strip_prefix(PR_LINE)
                 .or_else(|| line.strip_prefix(PR_REVIEW_LINE))
+                .or_else(|| line.strip_prefix(PR_MERGE_LINE))
         })
         .map(|rest| {
             let named = rest.trim().strip_prefix("(ref ");

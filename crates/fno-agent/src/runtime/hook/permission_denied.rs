@@ -1,9 +1,9 @@
-//! `fno-agent hook permission-denied`: record a refused review.
+//! `fno-agent hook permission-denied`: record a refused review or merge call.
 //!
 //! Claude Code sends `PermissionDenied` when its automatic check refuses a
-//! call. This entry acts only on a call that would have read or recorded a review.
-//! It writes the `review_refused` row, then tells the node and the open PR.
-//! It prints nothing and always exits 0: the refusal already happened.
+//! call. This entry acts only on a call that would have read or recorded a review,
+//! or merged. It writes the `review_refused` row, then tells the node and the open
+//! PR. It prints nothing and always exits 0: the refusal already happened.
 
 use super::bg_process_guard::{shlex_tokens, strip_heredocs};
 use super::test_run_guard::{basename, segments};
@@ -50,9 +50,11 @@ pub fn run(_args: &[String]) -> i32 {
         let input = &payload.tool_input;
         let call = match payload.tool_name.as_str() {
             _ if !is_refusal(&payload.reason) => None,
-            "Bash" => {
-                refused_step(&input.command, &payload.cwd).map(|(what, dir)| (what, dir, None))
-            }
+            "Bash" => merge_call(&input.command)
+                .map(|target| (Refused::Merge, payload.cwd.clone(), target))
+                .or_else(|| {
+                    refused_step(&input.command, &payload.cwd).map(|(what, dir)| (what, dir, None))
+                }),
             "Skill" => reviewed_pr(&input.skill, &input.args)
                 .map(|pr| (Refused::Review, payload.cwd.clone(), pr)),
             _ => None,
@@ -135,6 +137,109 @@ pub(crate) fn refused_step(command: &str, cwd: &Path) -> Option<(Refused, PathBu
     Some((Refused::Review, read?))
 }
 
+/// The PR a refused Bash command would merge, when the command is a merge
+/// call. `Some(None)` is a bare `gh pr merge` or `fno do pr merge`, which
+/// merges the checkout's own PR. `Some(Some(target))` names the PR: a
+/// number, a URL, or a synthesized URL for a `gh api` merge call whose path
+/// names a repository. `None` is no merge call.
+pub(crate) fn merge_call(command: &str) -> Option<Option<String>> {
+    for segment in segments(&shlex_tokens(&strip_heredocs(command))?) {
+        let lead = segment
+            .iter()
+            .position(|word| !(LEADS.contains(&basename(word)) || word.contains('=')));
+        let Some((head, rest)) = lead.and_then(|i| segment.get(i..)?.split_first()) else {
+            continue;
+        };
+        let target = match basename(head) {
+            "gh" => gh_merge_target(rest),
+            "fno" => fno_merge_target(rest),
+            _ => None,
+        };
+        if let Some(target) = target {
+            return Some(target);
+        }
+    }
+    None
+}
+
+/// The PR the words after `gh` name for a merge, or `None` when `gh` starts
+/// something else.
+fn gh_merge_target(rest: &[String]) -> Option<Option<String>> {
+    match rest.first()?.as_str() {
+        "pr" => {
+            if rest.get(1).map(String::as_str) != Some("merge") {
+                return None;
+            }
+            let tail = &rest[2..];
+            (!tail.iter().any(|w| is_help(w))).then(|| positional_target(tail))
+        }
+        "api" => rest[1..]
+            .iter()
+            .find(|w| !w.starts_with('-') && w.contains('/'))
+            .and_then(|path| api_merge_target(path)),
+        _ => None,
+    }
+}
+
+/// The PR the words after `fno` name for a merge, or `None` when `fno`
+/// starts something else.
+fn fno_merge_target(rest: &[String]) -> Option<Option<String>> {
+    if rest.first().map(String::as_str) != Some("do")
+        || rest.get(1).map(String::as_str) != Some("pr")
+        || rest.get(2).map(String::as_str) != Some("merge")
+    {
+        return None;
+    }
+    let tail = rest.get(3..)?;
+    (!tail.iter().any(|w| is_help(w))).then(|| positional_target(tail))
+}
+
+/// Whether a word asks for help instead of running the step.
+fn is_help(word: &str) -> bool {
+    word == "--help" || word == "-h"
+}
+
+/// The first word of the merge call that names the PR: not a flag and not
+/// the value of the `-R`/`--repo` flag.
+fn positional_target(rest: &[String]) -> Option<String> {
+    let mut skip = false;
+    for word in rest {
+        if skip {
+            skip = false;
+            continue;
+        }
+        match word.as_str() {
+            "-R" | "--repo" => skip = true,
+            w if w.starts_with('-') => {}
+            _ => return Some(word.clone()),
+        }
+    }
+    None
+}
+
+/// The PR a `gh api` merge call would merge: `repos/<owner>/<repo>/pulls/<n>/merge`,
+/// before or after a URL host, with `{owner}/{repo}` literals naming the
+/// checkout's repo.
+fn api_merge_target(path: &str) -> Option<Option<String>> {
+    let path = path.strip_prefix("repos/").unwrap_or(path);
+    let path = path
+        .split_once("/repos/")
+        .map(|(_, rest)| rest)
+        .unwrap_or(path);
+    let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    if parts.len() < 5 || parts[2] != "pulls" || parts[4] != "merge" {
+        return None;
+    }
+    let number = parts[3].parse::<u64>().ok()?;
+    let (owner, repo) = (parts[0], parts[1]);
+    if owner.starts_with('{') || repo.starts_with('{') {
+        return Some(Some(number.to_string()));
+    }
+    Some(Some(format!(
+        "https://github.com/{owner}/{repo}/pull/{number}"
+    )))
+}
+
 fn at(dir: &Path, path: &str) -> PathBuf {
     match (path.strip_prefix("~/"), std::env::var_os("HOME")) {
         (Some(rest), Some(home)) => PathBuf::from(home).join(rest),
@@ -208,10 +313,18 @@ fn record(refused: Refused, dir: &Path, target: Option<&str>, session: &str) {
         return;
     }
     if let Some(node) = node {
-        let what = refused.name();
-        let text = format!(
-            "A permission check refused this session's {what} on {branch}. No other session may record a review there until the user allows it."
-        );
+        let text = match &refused {
+            // Public text for a merge names the hold and nothing else.
+            Refused::Merge => format!(
+                "A permission check refused this session's merge call on {branch}. The merge stays held until the user answers."
+            ),
+            other => {
+                let what = other.name();
+                format!(
+                    "A permission check refused this session's {what} on {branch}. No other session may record a review there until the user allows it."
+                )
+            }
+        };
         crate::backlog::note_public::run(&[node, text, "--quiet".into()]);
     }
     let Some((slug, owner)) = repo

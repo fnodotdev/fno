@@ -26,6 +26,12 @@ struct FakeGitHub {
     /// Set once the queue lands the merge. Until then an armed PR is pending.
     calls: RefCell<Vec<Vec<String>>>,
     head: RefCell<String>,
+    /// A standing merge refusal the door's probe reports, as the real
+    /// `review_refusal::probe` does when the hook has recorded one nobody
+    /// lifted. `None` keeps the default clear.
+    refusal: RefCell<Option<String>>,
+    /// Queue entries the effect attempted, queue configured or not.
+    enqueues: RefCell<Vec<String>>,
 }
 
 impl FakeGitHub {
@@ -35,7 +41,14 @@ impl FakeGitHub {
             armed: RefCell::new(false),
             calls: RefCell::new(Vec::new()),
             head: RefCell::new(HEAD.to_string()),
+            refusal: RefCell::new(None),
+            enqueues: RefCell::new(Vec::new()),
         }
+    }
+
+    /// The user has not answered the refused merge yet.
+    fn refuse_merges(&self, reason: &str) {
+        *self.refusal.borrow_mut() = Some(reason.to_string());
     }
 
     /// GitHub's queue lands the merge, some time after the arm.
@@ -51,6 +64,10 @@ impl FakeGitHub {
             .filter(|args| args.first().map(String::as_str) == Some("pr"))
             .cloned()
             .collect()
+    }
+
+    fn queue_entries(&self) -> Vec<String> {
+        self.enqueues.borrow().clone()
     }
 }
 
@@ -76,6 +93,21 @@ impl Probes for FakeGitHub {
     }
     fn review_hold(&self, _cwd: &Path, _pr: u64) -> ProbeOutcome {
         ProbeOutcome::Clear
+    }
+    fn review_refused(&self, _cwd: &Path, _facts: &PrFacts) -> ProbeOutcome {
+        match &*self.refusal.borrow() {
+            Some(reason) => ProbeOutcome::Refused(reason.clone()),
+            None => ProbeOutcome::Clear,
+        }
+    }
+    fn merge_queue(
+        &self,
+        _cwd: &Path,
+        _facts: &PrFacts,
+        head: &str,
+    ) -> Option<Result<Option<String>, String>> {
+        self.enqueues.borrow_mut().push(head.to_string());
+        None
     }
     fn base_lineage(&self, _cwd: &Path, _facts: &PrFacts) -> ProbeOutcome {
         ProbeOutcome::Clear
@@ -253,4 +285,30 @@ fn a_push_after_the_arm_is_never_re_armed_on_the_new_head() {
         }
     );
     assert_eq!(gh.merge_calls().len(), 1);
+}
+
+#[test]
+fn a_refused_merge_holds_both_doors_until_the_user_answers() {
+    let gh = FakeGitHub::open();
+    gh.refuse_merges(
+        "review_refused: a permission check refused a merge on feature/x-c676. \
+         Merge from the machine that refused it, or get the user's answer here.",
+    );
+
+    // The merge door holds, and the end-of-turn arm holds behind the same
+    // decide. Neither spends a request: no `gh pr merge`, no queue entry.
+    for effect in [Effect::Merge, Effect::Arm] {
+        let held = run(&gh, &ask(effect));
+        assert_eq!(held.word(), "held", "{effect:?}");
+        assert!(
+            held.detail().contains("refused a merge"),
+            "{}",
+            held.detail()
+        );
+    }
+    assert!(
+        gh.merge_calls().is_empty() && gh.queue_entries().is_empty(),
+        "no request and no queue entry is spent on a held merge"
+    );
+    assert_eq!(gh.state.borrow().as_str(), "OPEN");
 }

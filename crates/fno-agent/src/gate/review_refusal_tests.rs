@@ -1,5 +1,5 @@
 use super::*;
-use crate::hook::permission_denied::{is_refusal, refused_step, reviewed_pr};
+use crate::hook::permission_denied::{is_refusal, merge_call, refused_step, reviewed_pr};
 use serde_json::json;
 
 const REPO: &str = "github.com/o/r";
@@ -236,4 +236,96 @@ fn a_line_on_the_pr_holds_the_merge_when_this_log_has_no_such_refusal() {
     log(&journal, 130, "review_attestation", pass);
     assert!(clear(own()));
     assert!(holds(posted()));
+}
+
+/// A refused merge call binds the hold to the PR's branch: no pass answers
+/// it, only the user's word lifts it, and the detector names the merge forms.
+#[test]
+fn a_refused_merge_holds_until_the_user_answers_it() {
+    // The detector sees the fno door, gh pr merge named by number or URL,
+    // the gh api merge path, and the bare form for the checkout's own PR.
+    // --help asks for help, and a mention inside a quoted word is no call.
+    let call = merge_call;
+    assert_eq!(call("fno do pr merge 1911"), Some(Some("1911".into())));
+    assert_eq!(call("gh pr merge 1911"), Some(Some("1911".into())));
+    assert_eq!(
+        call("gh pr merge https://github.com/o/r/pull/1911"),
+        Some(Some("https://github.com/o/r/pull/1911".into()))
+    );
+    assert_eq!(
+        call("gh api repos/o/r/pulls/1911/merge"),
+        Some(Some("https://github.com/o/r/pull/1911".into()))
+    );
+    assert_eq!(
+        call("gh api -X PUT https://api.github.com/repos/o/r/pulls/1911/merge"),
+        Some(Some("https://github.com/o/r/pull/1911".into()))
+    );
+    assert_eq!(
+        call("gh api repos/{owner}/{repo}/pulls/1911/merge"),
+        Some(Some("1911".into()))
+    );
+    assert_eq!(call("gh pr merge"), Some(None));
+    assert_eq!(call("gh pr merge --squash --delete-branch"), Some(None));
+    assert_eq!(call("gh pr merge 1911 -R o/r"), Some(Some("1911".into())));
+    assert_eq!(call("gh pr merge -R o/r"), Some(None));
+    for no_call in [
+        "gh pr merge --help",
+        "fno do pr merge 1911 --help",
+        "gh api --help",
+        "gh pr create --title t",
+        "fno do pr status 1911",
+        "echo \"gh pr merge 1911\"",
+        "fno mail send lead \"gh pr merge 1911 was refused\"",
+    ] {
+        assert_eq!(call(no_call), None, "{no_call}");
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let journal = tmp.path().join("events.jsonl");
+    let state = |head, allowed| standing_with(&journal, REPO, "b", head, |_| Ok(allowed));
+    let pass = |session: &str, head: &str| json!({"reviewer": "code-review", "verdict": "pass", "repo": REPO, "branch": "b", "head_sha": head, "session_id": "t", "attester_session_id": session});
+    log(&journal, 50, "review_attestation", pass("other", "h1"));
+    log(
+        &journal,
+        100,
+        EVENT,
+        json!({"repo": REPO, "branch": "b", "session_id": "me", "head_sha": "h2", "refused": "merge", "node": ""}),
+    );
+
+    // The hold stands at every head: a pass recorded before it answers a
+    // record, never a merge, and the refused session's own pass lifts
+    // nothing.
+    assert_eq!(state(Some("h2"), None).unwrap().len(), 1);
+    assert_eq!(state(Some("h1"), None).unwrap().len(), 1);
+    assert_eq!(state(None, None).unwrap().len(), 1);
+    log(&journal, 130, "review_attestation", pass("me", "h2"));
+    assert_eq!(state(None, None).unwrap().len(), 1);
+
+    // The merge hold binds no record gate: while it stands, another session
+    // may still record a pass.
+    let emit = Emit {
+        session: "other",
+        pass: true,
+        read_at_ms: Some(200_000),
+    };
+    assert_eq!(emit_refusal(state(None, None), &emit, REPO, "b"), None);
+
+    // The user's word lifts it when it is later. An agent's word, an earlier
+    // word, and a pass do not.
+    let ts = |at: i64| {
+        chrono::DateTime::from_timestamp(at, 0)
+            .unwrap()
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    };
+    let answer = |at: String, lane: &str, text: &str| json!({"ts": at, "lane": lane, "lifecycle": "live", "decision": text, "proven": true});
+    let ruling = |answers: &[serde_json::Value]| {
+        allowed_in(json!({"decisions": answers}).to_string().as_bytes()).unwrap()
+    };
+    assert_eq!(ruling(&[answer(ts(140), "agent", "Allow the merge")]), None);
+    assert_eq!(state(None, Some(99_000)).unwrap().len(), 1);
+    assert!(
+        state(None, ruling(&[answer(ts(140), "user", "Allow the merge")]))
+            .unwrap()
+            .is_empty()
+    );
 }
