@@ -450,10 +450,11 @@ pub(crate) fn session_node_pr_target(cwd: &Path) -> (Option<String>, Option<Stri
         .unwrap_or((None, None))
 }
 
-/// The manifest node's completion shape read from the graph store: a done or
-/// superseded node with no PR records, or one whose recorded PRs are
-/// settled with at least one merged row. Returns None for an open node, an
-/// unreadable store, or any live PR row so the caller keeps the normal gate.
+/// The manifest node's completion shape read from the graph store: a parked
+/// node (deferred or superseded) whose recorded PRs all read closed, a done
+/// node with no PR records, or one whose recorded PRs are settled with at
+/// least one merged row. Returns None for an open node, an unreadable store,
+/// or any live PR row so the caller keeps the normal gate.
 ///
 /// This is the done-worker early allow: once the store records the merge, the
 /// gate's REST read can only re-learn a fact it already knows, and under a
@@ -465,14 +466,13 @@ pub(crate) fn session_node_pr_target(cwd: &Path) -> (Option<String>, Option<Stri
 /// own reopen-history rule.
 pub(super) enum DoneNodeTerminal {
     NoPr,
-    Deferred,
+    Parked,
     Merged(i64),
 }
 
 pub(super) fn node_done_terminal(
     cwd: &Path,
     node_id: Option<&str>,
-    session_id: Option<&str>,
     gh_bin: &str,
     repo_slug: &str,
 ) -> Option<DoneNodeTerminal> {
@@ -483,27 +483,13 @@ pub(super) fn node_done_terminal(
         Ok(Some(n)) => n,
         _ => return None,
     };
-    if node.status == Status::Deferred {
-        let session_id = session_id?;
-        #[derive(serde::Deserialize)]
-        struct DeferredAuthor {
-            deferred_by: Option<String>,
-        }
-        let author = serde_json::from_value::<DeferredAuthor>(Value::Object(node.extras))
-            .ok()?
-            .deferred_by?;
-        let author = author.trim();
-        if author.is_empty()
-            || author.eq_ignore_ascii_case("unknown")
-            || author.eq_ignore_ascii_case("null")
-            || session_id.trim().is_empty()
-            || session_id == "unknown"
-            || author == session_id
-        {
-            return None;
-        }
-        // Every record must positively read closed; history and missing numbers
-        // cannot hide an open, merged, or unreadable PR.
+    // A parked node ends the worker's turn without the no-PR block. The park
+    // status is the ruling - whoever stamped it (another session, the worker
+    // itself, an automatic deferral with no author stamp) - so no deferred_by
+    // read gates the fold. Every record must still positively read closed;
+    // history and missing numbers cannot hide an open, merged, or unreadable
+    // PR, and a merged row retires through the full REST read instead.
+    if matches!(node.status, Status::Deferred | Status::Superseded) {
         let all_closed = node
             .primary_pr
             .iter()
@@ -536,9 +522,9 @@ pub(super) fn node_done_terminal(
                     && read_live_fixes_pr(gh_bin, cwd, repo, node_id, number)
                         .is_some_and(|replacement| replacement.is_none())
             });
-        return all_closed.then_some(DoneNodeTerminal::Deferred);
+        return all_closed.then_some(DoneNodeTerminal::Parked);
     }
-    if !matches!(node.status, Status::Done | Status::Superseded) {
+    if node.status != Status::Done {
         return None;
     }
     let rows = numbered_pr_rows(&node);
