@@ -31,6 +31,8 @@ pub mod review_prior_head;
 #[cfg(feature = "app")]
 pub mod review_read;
 #[cfg(feature = "app")]
+pub(crate) mod review_read_proof;
+#[cfg(feature = "app")]
 mod review_resolve;
 #[cfg(feature = "app")]
 pub mod search_query;

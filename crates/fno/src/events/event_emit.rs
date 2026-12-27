@@ -279,18 +279,25 @@ fn push(
 
 /// A clean `code-review` pass needs a receipt from `fno do review read`: the
 /// same session served the round's whole diff at this head, and the emit's own
-/// `head_sha` and `branch` must match that receipt. The rest of the emit's data
-/// (round, flags, counts, execution context) relaxes nothing.
-fn missing_receipt(data: &Map<String, Value>, session: &str) -> Option<String> {
+/// `head_sha` and `branch` must match that receipt. The round's scope must
+/// also have reached the session's context, as its harness transcript shows.
+/// The rest of the emit's data (round, flags, counts, execution context)
+/// relaxes nothing. Ok holds the files proven read, or none for a record
+/// this check does not gate.
+fn missing_receipt(
+    data: &Map<String, Value>,
+    session: &str,
+    harness: &str,
+) -> Result<Option<Vec<String>>, crate::backlog::review_read::Refusal> {
     let text = |key| data.get(key).and_then(Value::as_str).unwrap_or_default();
     if text("reviewer") != "code-review" || text("verdict") != "pass" {
-        return None;
+        return Ok(None);
     }
     let claim = crate::backlog::review_read::Claim {
         head: text("head_sha"),
         branch: text("branch"),
     };
-    crate::backlog::review_read::emit_refusal(session, &claim)
+    crate::backlog::review_read::emit_refusal(session, harness, &claim).map(Some)
 }
 
 /// A permission check may have refused a review record on this branch. Then
@@ -397,10 +404,26 @@ pub(super) fn run(args: &[OsString], json_mode: bool) -> i32 {
             eprintln!("error: attester_session_id supplied as '{supplied}' but this process resolves to '{resolved}'. Drop the field; the emitter stamps it. No event emitted.");
             return 1;
         }
-        let refusal = missing_receipt(&data, resolved).or_else(|| refused_record(&data, resolved));
-        if let Some(refusal) = refusal {
+        let harness = ctx["harness"].as_str().unwrap_or_default();
+        let proven = match missing_receipt(&data, resolved, harness) {
+            Ok(proven) => proven,
+            Err(crate::backlog::review_read::Refusal(refusal)) => {
+                eprintln!("error: {refusal} No event emitted.");
+                return 1;
+            }
+        };
+        if let Some(refusal) = refused_record(&data, resolved) {
             eprintln!("error: {refusal} No event emitted.");
             return 1;
+        }
+        // Only the emit's own proof writes this field.
+        data.remove("read_files");
+        if let Some(files) = proven {
+            let files: Vec<Value> = files
+                .iter()
+                .map(|path| json!({"path": path, "proof": "transcript"}))
+                .collect();
+            data.insert("read_files".into(), Value::Array(files));
         }
         data.insert("attester_session_id".into(), json!(resolved));
         data.insert("attester_witness".into(), ctx["attester_witness"].clone());

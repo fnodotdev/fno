@@ -11,6 +11,8 @@ pub(crate) struct PriorHead {
     pub ts: String,
     pub sha: String,
     pub journal: String,
+    /// A passing record at this head carries `read_files`: its read was proven.
+    pub proven: bool,
 }
 
 /// The newest passing `review_attestation` on `branch` whose `head_sha` is
@@ -24,10 +26,14 @@ pub(crate) fn resolve_prior_head(
 ) -> Result<Option<PriorHead>, Vec<String>> {
     let mut refused: Vec<String> = Vec::new();
     let mut newest: Option<PriorHead> = None;
+    let mut proven = std::collections::BTreeSet::new();
     for journal in journals {
         let row = match branch_row(journal, branch, head) {
-            Ok(Some(row)) => row,
-            Ok(None) => continue,
+            Ok((Some(row), shas)) => {
+                proven.extend(shas);
+                row
+            }
+            Ok((None, _)) => continue,
             Err(error) => {
                 refused.push(format!("{}: {error}", journal.display()));
                 continue;
@@ -54,8 +60,12 @@ pub(crate) fn resolve_prior_head(
                 ts,
                 sha,
                 journal: journal.display().to_string(),
+                proven: false,
             });
         }
+    }
+    if let Some(found) = newest.as_mut() {
+        found.proven = proven.contains(&found.sha);
     }
     if refused.is_empty() {
         Ok(newest)
@@ -72,14 +82,14 @@ enum BranchReadError {
     Sql(#[from] rusqlite::Error),
 }
 
-fn branch_row(
-    journal: &Path,
-    branch: &str,
-    head: &str,
-) -> Result<Option<serde_json::Value>, BranchReadError> {
+/// The newest passing row on `branch` at another head, and the heads whose
+/// passing rows carry a proven read.
+type BranchRows = (Option<serde_json::Value>, Vec<String>);
+
+fn branch_row(journal: &Path, branch: &str, head: &str) -> Result<BranchRows, BranchReadError> {
     let store = crate::event_store::store_path(journal);
     if !journal.exists() && !store.exists() {
-        return Ok(None);
+        return Ok((None, Vec::new()));
     }
     crate::event_store::import_all(journal)?;
     let conn = crate::event_store::open_read(&store)?;
@@ -95,6 +105,7 @@ fn branch_row(
     )?;
     let rows = stmt.query_map([branch], |row| row.get::<_, String>(0))?;
     let mut last = None;
+    let mut proven = Vec::new();
     for line in rows {
         let line = line?;
         let Ok(row) = serde_json::from_str::<serde_json::Value>(&line) else {
@@ -114,10 +125,15 @@ fn branch_row(
             && !matches("head_sha", head)
             && !matches("head_sha", "")
         {
+            let read_files = crate::event_cli::field_lookup(&row, "read_files");
+            if super::review_read_proof::proven_record(read_files) {
+                let sha = crate::event_cli::field_lookup(&row, "head_sha");
+                proven.extend(sha.and_then(|v| v.as_str()).map(str::to_string));
+            }
             last = Some(row);
         }
     }
-    Ok(last)
+    Ok((last, proven))
 }
 
 /// RFC3339 ts to millis for cross-journal ordering; an unparsable ts sorts
