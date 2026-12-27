@@ -126,7 +126,8 @@ impl AgeClock {
 /// that hold the served row rather than a probe.
 pub(crate) fn real_age_from(stamp: Option<&str>, now_s: f64) -> Option<f64> {
     let at = crate::session_truth::parse_stamp(stamp?)?;
-    Some((now_s - at).max(0.0))
+    // Whole seconds, like the served awake age beside it.
+    Some((now_s - at).max(0.0).floor())
 }
 
 /// [`real_age_from`] against the wall clock.
