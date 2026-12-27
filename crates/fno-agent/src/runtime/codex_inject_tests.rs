@@ -1092,6 +1092,7 @@ async fn mail_to_a_fenced_thread_sends_no_policy_and_only_it_resumes_with_a_defi
         full_access: false,
         granted_roots: Vec::new(),
         typed_roots: Vec::new(),
+        bypass_hook_trust: None,
         had_profile,
         stopped: false,
     };

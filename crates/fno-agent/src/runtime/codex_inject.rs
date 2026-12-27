@@ -2118,7 +2118,7 @@ async fn recorded_thread(thread_id: &str) -> Result<Option<ThreadRecord>, &'stat
                 .as_ref()
                 .map(|carry| carry.add_dirs.clone())
                 .unwrap_or_default(),
-            bypass_hook_trust: carry.and_then(|carry| carry.bypass_hook_trust),
+            bypass_hook_trust: carry.ok().and_then(|carry| carry.bypass_hook_trust),
             had_profile: row.turn_policy_source.as_deref() == Some(crate::codex_profile::IN_ROW),
             stopped: row.is_stopped_on_purpose(),
             settled,
