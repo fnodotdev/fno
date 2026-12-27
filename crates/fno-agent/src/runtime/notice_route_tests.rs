@@ -749,7 +749,7 @@ fn a_superseded_key_names_its_live_successor_or_stays_quiet() {
         [serde_json::json!({"id": "x-ca4f", "status": "superseded", "superseded_by": "x-gone"})];
     let mut state = bound("x-ca4f");
     refresh_from_rows(&mut state, &dangling, now);
-    let ks = &state.keys[&key];
+    let ks = state.keys.get(&key).unwrap();
     assert_eq!(ks.node.as_deref(), Some("x-ca4f"));
     assert!(ks.completed_at.is_none() && ks.filed_count.is_none());
 
