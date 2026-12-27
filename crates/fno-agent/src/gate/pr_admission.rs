@@ -16,6 +16,26 @@ pub const HOLD_DECISION: &str = "do not merge this pull request";
 /// while the hold is live and D3383's ruleset requirement gates every
 /// merge endpoint, outside fno included.
 pub const HOLD_LABEL: &str = "pr-hold";
+
+/// Whether the pull request carries the `pr-hold` label, the same read the
+/// ci-required job itself makes. A failed or unreadable read answers false,
+/// so the cancel keeps running: an unreadable label state must not disable
+/// the fail-fast cancel.
+pub(crate) fn hold_label_live(gh_bin: &str, cwd: &Path, pr: u64) -> bool {
+    let raw = crate::pr_push::gh_api(
+        gh_bin,
+        cwd,
+        &format!("repos/{{owner}}/{{repo}}/issues/{pr}/labels"),
+        &[],
+    );
+    let raw = match raw {
+        Ok(raw) => raw,
+        Err(_) => return false,
+    };
+    let labels: Vec<crate::pr_status::de::LabelTail> =
+        serde_json::from_str(&raw).unwrap_or_default();
+    labels.iter().any(|l| l.name.as_deref() == Some(HOLD_LABEL))
+}
 const INSIDE: [&str; 3] = ["OWNER", "MEMBER", "COLLABORATOR"];
 const WRITE_ACCESS: [&str; 3] = ["admin", "maintain", "write"];
 
