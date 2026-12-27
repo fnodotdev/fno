@@ -54,13 +54,16 @@ pub(crate) async fn probe_truth_map() -> Option<HashMap<String, TruthReading>> {
     let result = crate::agents_view::agent_list_rpc(&crate::agents_view::supervisor_sock_path())
         .await
         .ok()?;
-    truth_map_from_list(&result)
+    truth_map_from_list(&result, crate::digest_overlay::now_secs())
 }
 
 /// The pure half of the probe: the `agent.list` result's rows into the
 /// truth map. Split from the transport so the row contract has a unit test
 /// that needs no socket.
-fn truth_map_from_list(result: &serde_json::Value) -> Option<HashMap<String, TruthReading>> {
+fn truth_map_from_list(
+    result: &serde_json::Value,
+    now_s: u64,
+) -> Option<HashMap<String, TruthReading>> {
     let mut map = HashMap::new();
     for row in result.get("agents")?.as_array()? {
         // A malformed row is skipped, not fatal: one bad entry must not cost
@@ -81,10 +84,15 @@ fn truth_map_from_list(result: &serde_json::Value) -> Option<HashMap<String, Tru
             .get("basis")
             .and_then(|v| v.as_str())
             .map(str::to_string);
+        // The real time since the last turn, off the served stamp. The served
+        // `last_activity_age_s` is the awake clock, which idles from boot and
+        // would show a session silent for days as hours old after a reboot.
         let age_s = row
-            .get("last_activity_age_s")
-            .and_then(|v| v.as_f64())
-            .map(|f| f as u64);
+            .get("last_event_at")
+            .and_then(|v| v.as_str())
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+            .and_then(|at| u64::try_from(at.timestamp()).ok())
+            .map(|at| now_s.saturating_sub(at));
         let cost_cents = row.get("session_cost_cents").and_then(|v| v.as_u64());
         let tokens = row.get("session_tokens").and_then(|v| v.as_u64());
         let compaction_count = row.get("compaction_count").and_then(|v| v.as_u64());
@@ -205,7 +213,8 @@ mod truth_probe_cadence {
         let result: serde_json::Value = serde_json::from_str(
             r#"{"agents": [
                 {"name": "row-a", "harness_session_id": "sess-1",
-                 "basis": "transcript", "last_activity_age_s": 12.0,
+                 "basis": "transcript", "last_activity_age_s": 13904.0,
+                 "last_event_at": "2026-12-14T22:00:00Z",
                  "session_cost_cents": 7, "session_tokens": 9001,
                  "compaction_count": 2,
                  "session_input_tokens": 100, "session_output_tokens": 40,
@@ -219,7 +228,8 @@ mod truth_probe_cadence {
             ]}"#,
         )
         .unwrap();
-        let map = super::truth_map_from_list(&result).expect("parses");
+        // 2026-12-27T01:53:00Z: twelve days after the row's last turn.
+        let map = super::truth_map_from_list(&result, 1_798_336_380).expect("parses");
         assert_eq!(map.len(), 3, "malformed rows are skipped, not fatal");
         assert_eq!(
             map.get("row-c").and_then(|c| c.observed_model.as_deref()),
@@ -231,7 +241,7 @@ mod truth_probe_cadence {
         );
         let a = map.get("sess-1").expect("identity-first key");
         assert_eq!(a.basis.as_deref(), Some("transcript"));
-        assert_eq!(a.age_s, Some(12));
+        assert_eq!(a.age_s, Some(1_050_780), "the real age, not the awake one");
         assert_eq!(a.cost_cents, Some(7));
         assert_eq!(a.tokens, Some(9001));
         assert_eq!(a.compaction_count, Some(2));
@@ -247,7 +257,7 @@ mod truth_probe_cadence {
             "a row that serves no breakdown reads as absence, never zero"
         );
         assert!(
-            super::truth_map_from_list(&serde_json::json!({})).is_none(),
+            super::truth_map_from_list(&serde_json::json!({}), 0).is_none(),
             "no agents key is a refused answer, not an empty map"
         );
     }
