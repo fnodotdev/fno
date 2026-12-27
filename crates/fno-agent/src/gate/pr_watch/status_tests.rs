@@ -101,16 +101,139 @@ fn verdict_on_reads_the_platform_verdict_off_macos_and_keeps_the_macos_arms() {
     assert_eq!(v.word, "dead");
     assert_eq!(v.detail, "The PR watcher's schedule exists on macOS only.");
     assert_eq!(v.fix, None);
+    // enabled=false is true on every OS: the enabled gate reads before the
+    // platform gate, so a disabled watcher stays disabled and quiet.
     let mut disabled = platform_inputs();
     disabled.cfg.enabled = false;
-    let v = verdict_on(&disabled, &empty_marks(), &leg, false);
-    assert_eq!(
-        v.word, "dead",
-        "the platform gate sits before the enabled check, so a disabled config reads the platform verdict too"
-    );
-    assert_eq!(v.detail, "The PR watcher's schedule exists on macOS only.");
+    for macos in [false, true] {
+        let v = verdict_on(&disabled, &empty_marks(), &leg, macos);
+        assert_eq!(v.word, "disabled");
+        assert_eq!(v.detail, "pr_watch.enabled=false");
+        assert_eq!(v.fix, None);
+    }
     let v = verdict_on(&platform_inputs(), &empty_marks(), &leg, true);
     assert_eq!(v.word, "dead");
     assert_eq!(v.detail, "enabled but no LaunchAgent plist installed");
     assert_eq!(v.fix, Some("fno do pr watch install".to_string()));
+}
+
+const GOLDEN_NOW: f64 = 1_800_000_000.0;
+
+fn iso_before(secs: f64) -> String {
+    chrono::DateTime::from_timestamp(GOLDEN_NOW as i64 - secs as i64, 0)
+        .unwrap()
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, false)
+}
+
+fn end_at(secs: f64, outcome: &str) -> EndRec {
+    EndRec::from_value(
+        Some(&iso_before(secs)),
+        &json!({"outcome": outcome, "phase": "sweep", "duration_s": 12.3}),
+    )
+}
+
+/// The five fixture states the retired macOS-only parity run froze under
+/// `tests/golden/pr-watch-status/`, moved in-crate so they hold on every OS
+/// CI builds: the rule tree runs here over `verdict_on` with `macos` true,
+/// the fact the binary path used to inherit from the host.
+#[test]
+fn the_retired_status_golden_states_hold_in_crate_on_every_os() {
+    let leg = LegFacts {
+        stale: false,
+        failing: None,
+    };
+
+    // No plist reads dead; install is the fix.
+    let inp = Inputs {
+        now: GOLDEN_NOW,
+        plist_mtime: None,
+        ..platform_inputs()
+    };
+    let v = verdict_on(&inp, &empty_marks(), &leg, true);
+    assert_eq!(v.word, "dead");
+    assert_eq!(v.detail, "enabled but no LaunchAgent plist installed");
+    assert_eq!(v.fix.as_deref(), Some("fno do pr watch install"));
+
+    // A fresh tick reads healthy, and the JSON the hook and the doctor read
+    // keeps the Python byte shape: key order included, fix null when absent.
+    let fresh_end = end_at(62.0, "ok");
+    let marks = Marks {
+        last_tick: Some(iso_before(60.0)),
+        last_attempt: Some(iso_before(61.0)),
+        last_end: Some(fresh_end.clone()),
+        completed_tick: Some((iso_before(60.0), 1)),
+        recent_ends: vec![fresh_end],
+        merge_scan: Some(MergeScan {
+            completed: true,
+            completed_at: iso_before(60.0),
+            scanned: json!(3),
+        }),
+        ..empty_marks()
+    };
+    let inp = Inputs {
+        now: GOLDEN_NOW,
+        plist_mtime: Some(GOLDEN_NOW - 120.0),
+        ..platform_inputs()
+    };
+    let v = verdict_on(&inp, &marks, &leg, true);
+    assert_eq!(v.word, "healthy");
+    assert_eq!(v.detail, "last tick 60s ago");
+    assert_eq!(
+        build_json(&v, &marks, &inp),
+        format!(
+            r#"{{"enabled": true, "verdict": "healthy", "detail": "last tick 60s ago", "fix": null, "loaded": true, "last_tick": "{}", "interval_seconds": 600, "bounce_pending": false, "merge_scan": {{"completed": true, "completed_at": "{}", "scanned": 3}}}}"#,
+            iso_before(60.0),
+            iso_before(60.0)
+        )
+    );
+
+    // A bounce over three broken ticks reads wedged: a bounce is not a cure.
+    let marks = Marks {
+        last_tick: Some(iso_before(800.0)),
+        last_attempt: Some(iso_before(801.0)),
+        last_end: Some(end_at(698.0, "timeout")),
+        recent_ends: vec![
+            end_at(700.0, "timeout"),
+            end_at(699.0, "timeout"),
+            end_at(698.0, "timeout"),
+        ],
+        ..empty_marks()
+    };
+    let inp = Inputs {
+        now: GOLDEN_NOW,
+        plist_mtime: Some(GOLDEN_NOW),
+        ..platform_inputs()
+    };
+    let v = verdict_on(&inp, &marks, &leg, true);
+    assert_eq!(v.word, "wedged");
+    assert_eq!(
+        v.detail,
+        "bounced 0s ago over 3 consecutive broken ticks; last completed tick 800s ago; \
+         no tick has ended since the bounce, so it is not yet a cure"
+    );
+    assert_eq!(v.fix.as_deref(), Some("fno agent session status"));
+
+    // A stale last tick reads dead.
+    let marks = Marks {
+        last_tick: Some(iso_before(7200.0)),
+        last_end: Some(end_at(7202.0, "ok")),
+        ..empty_marks()
+    };
+    let inp = Inputs {
+        now: GOLDEN_NOW,
+        plist_mtime: Some(GOLDEN_NOW - 7300.0),
+        ..platform_inputs()
+    };
+    let v = verdict_on(&inp, &marks, &leg, true);
+    assert_eq!(v.word, "dead");
+    assert_eq!(v.detail, "last tick 7200s ago (> 2x interval 1200s)");
+    assert_eq!(v.fix.as_deref(), Some("fno do pr watch install"));
+
+    // The human readout renders the verdict the JSON carries.
+    let (text, _err) = render_text(&inp, &marks, &v);
+    assert!(
+        text.contains("Verdict:      dead (last tick 7200s ago (> 2x interval 1200s))\n"),
+        "{text}"
+    );
+    assert!(text.contains("Last tick outcome: ok (12.3s)\n"), "{text}");
 }

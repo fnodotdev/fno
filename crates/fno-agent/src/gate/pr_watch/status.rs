@@ -3,10 +3,11 @@
 //! Port of the Python `liveness_report` / `liveness_report_live` pair in
 //! `cli/src/fno/pr_watch/_install.py`, retired in the same change that
 //! landed this module (the port protocol,
-//! docs/architecture/dual-implementation-inventory.md). The parity test
-//! `tests/pr_watch_status_parity.rs` freezes the JSON verdict keys, the
-//! `dead` and `wedged` verdict words, and the human readout against goldens
-//! captured from the Python leg. The tick-state facts ride the arms fold
+//! docs/architecture/dual-implementation-inventory.md). The five fixture
+//! states the macOS-only parity run froze as goldens now run in-crate in
+//! `status_tests.rs` over `verdict_on`, so they hold on every OS CI builds:
+//! the binary path inherits the host platform, the in-crate run injects it.
+//! The tick-state facts ride the arms fold
 //! (`tick_ledger::read_arms` + `explain`) - the leg the 2026-09-15 verdict
 //! split taught the fleet to trust - while the install-state facts the arms
 //! table cannot see (config enabled, plist, launchctl load state) stay
@@ -639,24 +640,26 @@ pub(crate) fn verdict_on(inp: &Inputs, marks: &Marks, leg: &LegFacts, macos: boo
         pr_lane_cut: false,
         fleet_tail: None,
     };
-    // The only schedule the watcher has is a macOS launchd agent (no cron
-    // fallback exists for it, unlike `groom`), so off macOS every answer the
-    // rule tree below computes is fiction: launchctl is absent, the plist is
-    // missing, and `install`/`refresh` cannot run. Say the platform fact
-    // plainly (the way setup_daemon_agent does for the daemon) and name no
-    // fix. The word stays inside the frozen set; `disabled` would invite
-    // re-enabling a watcher this OS can never run.
-    if !macos {
-        return Verdict {
-            word: "dead".into(),
-            detail: "The PR watcher's schedule exists on macOS only.".into(),
-            ..base
-        };
-    }
+    // The enabled check reads first: `enabled=false` is true on every OS, so
+    // a disabled watcher stays disabled and quiet everywhere, and doctor
+    // never tells a Linux user whose watcher is simply off that it is dead.
     if !inp.cfg.enabled {
         return Verdict {
             word: "disabled".into(),
             detail: "pr_watch.enabled=false".into(),
+            ..base
+        };
+    }
+    // Past the enabled gate, off macOS every answer the rule tree below
+    // computes is fiction: the only schedule the watcher has is a macOS
+    // launchd agent (no cron fallback exists for it, unlike `groom`), so
+    // launchctl is absent, the plist is missing, and `install`/`refresh`
+    // cannot run. Say the platform fact plainly (the way setup_daemon_agent
+    // does for the daemon) and name no fix.
+    if !macos {
+        return Verdict {
+            word: "dead".into(),
+            detail: "The PR watcher's schedule exists on macOS only.".into(),
             ..base
         };
     }
