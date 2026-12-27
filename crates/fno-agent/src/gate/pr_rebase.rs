@@ -424,4 +424,4 @@ pub fn run_rebase(argv: &[String]) -> i32 {
 
 #[cfg(test)]
 #[path = "pr_rebase_tests.rs"]
-mod tests;
+pub(crate) mod tests;

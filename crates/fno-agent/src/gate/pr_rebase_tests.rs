@@ -6,7 +6,7 @@ use super::*;
 /// this process mutate PATH concurrently, so a by-name spawn can lose
 /// the race and die with ENOENT; two CI runs each lost one random
 /// pr_rebase test that way before this resolved up front.
-fn git_exe() -> String {
+pub(crate) fn git_exe() -> String {
     use std::sync::OnceLock;
     static GIT: OnceLock<String> = OnceLock::new();
     GIT.get_or_init(|| {
@@ -23,7 +23,7 @@ fn git_exe() -> String {
 }
 
 /// Run git in `cwd`, asserting success, returning stdout.
-fn git(cwd: &Path, args: &[&str]) -> String {
+pub(crate) fn git(cwd: &Path, args: &[&str]) -> String {
     let out = std::process::Command::new(git_exe())
         .args(args)
         .current_dir(cwd)
@@ -41,7 +41,7 @@ fn git(cwd: &Path, args: &[&str]) -> String {
 
 /// A work repo whose `origin` is a local bare remote with a main branch.
 /// `.fno/` is ignored so a test's project config never dirties the tree.
-fn init_repo_with_origin(tmp: &Path) -> PathBuf {
+pub(crate) fn init_repo_with_origin(tmp: &Path) -> PathBuf {
     let bare = tmp.join("origin.git");
     git(
         tmp,
@@ -80,7 +80,7 @@ fn make_conflict(tmp: &Path, conflict_file: &str) -> PathBuf {
     work
 }
 
-fn str_field(v: &Value, key: &str) -> String {
+pub(crate) fn str_field(v: &Value, key: &str) -> String {
     v.get(key)
         .and_then(|x| x.as_str())
         .unwrap_or("")
@@ -131,64 +131,5 @@ fn guardrail_classification() {
     for (path, expect_refused) in cases {
         let refused = check_guardrails(&[path.to_string()], tmp.path());
         assert_eq!(refused.is_some(), expect_refused, "{path}");
-    }
-}
-
-#[test]
-fn phase_a_names_a_failed_read_not_a_misread() {
-    let _path = crate::path_test_guard();
-    let tmp = tempfile::tempdir().unwrap();
-    let work = init_repo_with_origin(tmp.path());
-    git(&work, &["checkout", "-b", "feat"]);
-    let cases: [(&str, String, i32, &str, &str); 3] = [
-        // The status read fails: the guard names the failed read; it never
-        // reports uncommitted changes.
-        (
-            "git-status-fail",
-            format!(
-                "#!/bin/sh\nREAL=\"{}\"\nif [ \"$1\" = \"status\" ]; then echo 'fatal: bad object HEAD' >&2; exit 128; fi\nexec \"$REAL\" \"$@\"\n",
-                git_exe()
-            ),
-            2,
-            "status_read_failed",
-            "git status failed",
-        ),
-        // The branch read itself fails: the refusal is exit 3 "refused",
-        // never an unknown branch read as pushable.
-        (
-            "git-revparse-fail",
-            format!(
-                "#!/bin/sh\nREAL=\"{}\"\nif [ \"$1\" = \"rev-parse\" ]; then echo 'fatal: bad object HEAD' >&2; exit 128; fi\nexec \"$REAL\" \"$@\"\n",
-                git_exe()
-            ),
-            3,
-            "refused",
-            "git branch read failed",
-        ),
-        // A read that exits 0 and prints no name (ambiguous HEAD) refuses
-        // the same way: no name is never a pushable branch.
-        (
-            "git-revparse-empty",
-            format!(
-                "#!/bin/sh\nREAL=\"{}\"\nif [ \"$1\" = \"rev-parse\" ]; then exit 0; fi\nexec \"$REAL\" \"$@\"\n",
-                git_exe()
-            ),
-            3,
-            "refused",
-            "git branch read failed",
-        ),
-    ];
-    for (name, body, expect_rc, expect_status, expect_reason) in cases {
-        let stub = crate::write_exec_stub(tmp.path(), name, &body);
-        let (rc, v) = phase_a("origin/main", &work, stub.to_str().unwrap());
-        assert_eq!(rc, expect_rc, "{name}");
-        assert_eq!(str_field(&v, "status"), expect_status, "{name}");
-        assert!(
-            str_field(&v, "reason").contains(expect_reason),
-            "{}",
-            str_field(&v, "reason")
-        );
-        // The rebase never started.
-        assert!(!work.join(".git/rebase-merge").exists(), "{name}");
     }
 }
