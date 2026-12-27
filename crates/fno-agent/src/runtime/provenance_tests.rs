@@ -32,7 +32,7 @@ fn bus_index(rows: Value) -> BusIndex {
 }
 
 #[test]
-fn codex_hook_prompts_skill_bodies_and_shell_echoes_are_machine_rows() {
+fn harness_rows_fno_relays_and_pasted_mail_are_not_operator_words() {
     let hook = "<hook_prompt hook_run_id=\"stop:77:/h/codex-hooks.json\">continue working; no completion signal.</hook_prompt>";
     assert_eq!(classify(hook), Err("stop_hook"));
     let skill = "<skill>\n<name>fno:target</name>\n<path>/p/SKILL.md</path>\nbody\n</skill>";
@@ -47,13 +47,9 @@ fn codex_hook_prompts_skill_bodies_and_shell_echoes_are_machine_rows() {
     );
     // A person naming the tag mid-sentence is still the person.
     assert!(classify("why did the <hook_prompt> row show up as my ask?").is_ok());
-}
-
-/// Rows fno itself types into a pane, measured on the requests board
-/// 2026-12-27: daemon notices and retries, `control:` relays, and pasted
-/// cross-session mail the mux cut at its paste cap.
-#[test]
-fn fno_relays_and_pasted_mail_are_not_operator_words() {
+    // fno's own rows typed into a pane, measured on the requests board
+    // 2026-12-27: daemon notices and retries, `control:` relays, and pasted
+    // mail the mux cut at its paste cap.
     let notice = "Automatic notice from the fno daemon burn-watch arm, not a person. Commit what the work produced.";
     let retry =
         "Automatic retry from the fno daemon pr-nudge arm, not a person. A hold outranks it.";
