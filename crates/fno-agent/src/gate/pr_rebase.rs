@@ -257,6 +257,14 @@ pub(crate) fn phase_a(base: &str, cwd: &Path, git_bin: &str) -> (i32, Value) {
             );
         }
     };
+    // A read that exits 0 and prints no name (ambiguous HEAD) is no name.
+    if curr.is_empty() {
+        eprintln!("Error: git branch read failed (empty branch name); refusing");
+        return (
+            3,
+            json!({"status": "refused", "base": base, "reason": "git branch read failed (empty branch name)"}),
+        );
+    }
     if PROTECTED.contains(&curr.as_str()) {
         eprintln!("Error: refusing to rebase on protected branch '{curr}'");
         return (

@@ -181,4 +181,21 @@ fn phase_a_refuses_when_the_branch_read_fails() {
         str_field(&v, "reason")
     );
     assert!(!work.join(".git/rebase-merge").exists());
+
+    // A read that exits 0 and prints no name (ambiguous HEAD) refuses the
+    // same way: no name is never a pushable branch.
+    let body = format!(
+        "#!/bin/sh\nREAL=\"{}\"\nif [ \"$1\" = \"rev-parse\" ]; then exit 0; fi\nexec \"$REAL\" \"$@\"\n",
+        git_exe()
+    );
+    let stub = crate::write_exec_stub(tmp.path(), "git-revparse-empty", &body);
+    let (rc, v) = phase_a("origin/main", &work, stub.to_str().unwrap());
+    assert_eq!(rc, 3);
+    assert_eq!(str_field(&v, "status"), "refused");
+    assert!(
+        str_field(&v, "reason").contains("git branch read failed"),
+        "{}",
+        str_field(&v, "reason")
+    );
+    assert!(!work.join(".git/rebase-merge").exists());
 }

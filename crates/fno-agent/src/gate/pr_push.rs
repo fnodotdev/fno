@@ -2019,6 +2019,10 @@ pub fn run_push(argv: &[String]) -> i32 {
         Ok((false, _, stderr)) => return branch_fail(&stderr),
         Err(diagnostic) => return branch_fail(&diagnostic),
     };
+    // A read that exits 0 and prints no name (ambiguous HEAD) is no name.
+    if branch.is_empty() {
+        return branch_fail("empty branch name");
+    }
     if PROTECTED.contains(&branch.as_str()) {
         eprintln!("pr-push: refusing to push the protected branch '{branch}'");
         return 3;

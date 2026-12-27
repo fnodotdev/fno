@@ -1012,7 +1012,11 @@ fn refuse_wrong_worktree(a: &Args, head_ref: &str) -> Option<String> {
     ) {
         Ok((true, out, _)) => {
             let branch = out.trim();
-            if branch != head_ref {
+            if branch.is_empty() {
+                // A read that exits 0 and prints no name (ambiguous HEAD)
+                // is a failed read, never a phantom wrong-branch line.
+                reasons.push("the git branch read failed (empty branch name)".to_string());
+            } else if branch != head_ref {
                 reasons.push(format!("on branch {branch}, the PR's head is {head_ref}"));
             }
         }

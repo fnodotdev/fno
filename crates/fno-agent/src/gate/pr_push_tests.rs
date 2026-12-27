@@ -116,6 +116,33 @@ fn run_push_stops_as_a_read_error_when_branch_read_fails() {
         "stopped before the fetch leg: {log}"
     );
     assert!(!log.contains(" push"), "nothing pushed: {log}");
+
+    // A read that exits 0 and prints no name (ambiguous HEAD) is the same
+    // read error: no name is never a pushable branch.
+    let dir2 = tempfile::tempdir().unwrap();
+    let body = "#!/bin/sh\nD=\"$(dirname \"$0\")\"\necho \"git $*\" >> \"$D/git.log\"\nif [ \"$1 $2\" = \"rev-parse --abbrev-ref\" ]; then exit 0; fi\nexit 0\n";
+    let git = write_exec(dir2.path(), "git", body);
+    let argv = [
+        "--cwd",
+        dir2.path().to_str().unwrap(),
+        "--git-bin",
+        git.to_str().unwrap(),
+        "--no-preflight",
+        "--stamps-dir",
+        dir2.path().join("stamps").to_str().unwrap(),
+    ]
+    .map(str::to_string);
+    assert_eq!(run_push(&argv), 4);
+    let log = std::fs::read_to_string(dir2.path().join("git.log")).unwrap();
+    assert!(
+        log.contains("rev-parse --abbrev-ref"),
+        "the guard read the branch: {log}"
+    );
+    assert!(
+        !log.contains(" fetch"),
+        "stopped before the fetch leg: {log}"
+    );
+    assert!(!log.contains(" push"), "nothing pushed: {log}");
 }
 
 /// A fake gh: green rust-ci check runs, an empty status read, a failed

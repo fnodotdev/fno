@@ -867,4 +867,14 @@ fn wrong_worktree_refusal_names_a_failed_read_not_uncommitted_changes() {
     let refusal = refuse_wrong_worktree(&a, "feat").expect("a refusal");
     assert!(refusal.contains("the git branch read failed"), "{refusal}");
     assert!(!refusal.contains("on branch ,"), "{refusal}");
+
+    // A read that exits 0 and prints no name (ambiguous HEAD) is a failed
+    // read here too, never a phantom "on branch ," line.
+    let body =
+        "#!/bin/sh\nif [ \"$1 $2\" = \"rev-parse --abbrev-ref\" ]; then exit 0; fi\nexit 0\n";
+    let git = write_exec(dir.path(), "git-branch-empty", body);
+    let a = bare_args(dir.path(), git.to_str().unwrap());
+    let refusal = refuse_wrong_worktree(&a, "feat").expect("a refusal");
+    assert!(refusal.contains("the git branch read failed"), "{refusal}");
+    assert!(!refusal.contains("on branch ,"), "{refusal}");
 }
