@@ -80,7 +80,7 @@ fn a_timeout_exit_reads_started_and_scores_a_failed_grade() {
     let mut sealed_no_answer = sealed_fail.clone();
     if let Some(o) = sealed_no_answer
         .get_mut("obs")
-        .and_then(Value::as_object_mut)
+        .and_then(serde_json::Value::as_object_mut)
     {
         o.insert("model_turns".into(), json!(0));
     }
@@ -91,7 +91,7 @@ fn a_timeout_exit_reads_started_and_scores_a_failed_grade() {
     let mut sealed_pass_no_answer = sealed_pass.clone();
     if let Some(o) = sealed_pass_no_answer
         .get_mut("obs")
-        .and_then(Value::as_object_mut)
+        .and_then(serde_json::Value::as_object_mut)
     {
         o.insert("model_turns".into(), json!(0));
     }
@@ -105,7 +105,7 @@ fn a_timeout_exit_reads_started_and_scores_a_failed_grade() {
     let mut sealed_with_turns = sealed_fail.clone();
     if let Some(o) = sealed_with_turns
         .get_mut("obs")
-        .and_then(Value::as_object_mut)
+        .and_then(serde_json::Value::as_object_mut)
     {
         o.insert("model_turns".into(), json!(2));
     }
