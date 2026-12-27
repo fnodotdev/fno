@@ -154,9 +154,9 @@ When the base is the state root itself, the ruled destination is `<state_dir>/sp
 
 ## Resuming a session that moved into a worktree
 
-Claude Code owns a bare `claude --resume`. It restores the `worktree-state` binding from any folder, and prints its own notice when the tree is gone (measured on 2.1.358). Its folder-trust and relocation dialogs are its own.
+Claude Code owns a bare `claude --resume`. It restores the `worktree-state` binding from any folder. If the tree is gone, it prints its own notice (measured on 2.1.358). Its folder-trust and relocation dialogs are its own.
 
-fno owns `fno agent session resume`, `--print-command`, mux row taps, boot revival and quiet salvage, and all of them go through one resolver, `resolve_resume_cwd`. It takes the newest transcript's `cwd` record. When that tree is gone it uses the first live checkout above it, else the row's recorded cwd, and never an older record, which is a folder the session already left. It prints one stderr line naming the folder, either `fno agent session resume: resuming in <path> (<source>)` or `fno agent session resume: <gone> is gone; resuming in <recorded> (the folder the row recorded)`.
+fno owns `fno agent session resume`, `--print-command`, mux row taps, boot revival and quiet salvage. All of them go through one resolver, `resolve_resume_cwd`. It takes the newest transcript's `cwd` record. If that tree is gone, it uses the first live checkout above it, else the row's recorded cwd. An older record is a folder the session already left, so it is never used. The resolver prints one stderr line naming the folder: `fno agent session resume: resuming in <path> (<source>)`. For a gone tree the line is `fno agent session resume: <gone> is gone; resuming in <recorded> (the folder the row recorded)`.
 
 ## Removal
 
