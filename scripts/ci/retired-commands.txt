@@ -95,9 +95,9 @@ inbox law inspect|fno inbox decisions <subject> --lane law|d-e1eec854
 fno agent dispatch|fno agent spawn --node <id>|d-496680aa
 fno dispatch|fno agent spawn --node <id>|d-496680aa
 # d-fe66560a: hidden command roots are not allowed at all. The loaded-thread
-# answer rides fno-agent list --json --harness codex as the codex_loaded
+# answer rides fno agent session list --json --harness codex as the codex_loaded
 # block; a caller-facing string may never teach the bare command.
-codex-loaded-threads|fno-agent list --json --no-discovered --harness codex (the codex_loaded block)|d-fe66560a
+codex-loaded-threads|fno agent session list --json --no-discovered --harness codex (the codex_loaded block)|d-fe66560a
 
 # The one lead skill: the one-wave pass is lead --once.
 lead-for-a-day|/fno:lead --once <scope>|the one-lead-skill fold

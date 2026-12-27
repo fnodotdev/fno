@@ -1680,7 +1680,7 @@ fn client_spawn(
     )?;
     if seed.sandboxed {
         if let Err((code, reason)) = fno_agent::sandbox_launch::arm(home, &seed.cwd) {
-            eprintln!("fno-agent spawn: [sandbox] refused: {reason}");
+            eprintln!("fno agent spawn: [sandbox] refused: {reason}");
             if let Some(g) = gate_guard.as_mut() {
                 g.release();
             }
@@ -1750,7 +1750,7 @@ fn spawn_lane<'p>(home: &AgentsHome, params: &'p Value, name: &str) -> Result<Sp
     // A payload command the node does not derive runs as named, with a notice.
     let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     if let Some(notice) = fno_agent::node_seed::spawn_payload_command_notice(params, &cwd) {
-        eprintln!("fno-agent spawn: notice: {notice}");
+        eprintln!("fno agent spawn: notice: {notice}");
     }
 
     let provider_param = params.get("provider").and_then(|v| v.as_str());
@@ -1951,7 +1951,7 @@ fn spawn_seed(params: &Value, lane: &SpawnLane<'_>) -> Result<SpawnSeed, i32> {
         match fno_agent::sandbox_launch::check(&cwd, lane.provider, lane.public_substrate) {
             Ok(sandboxed) => sandboxed,
             Err((code, reason)) => {
-                eprintln!("fno-agent spawn: {reason}");
+                eprintln!("fno agent spawn: {reason}");
                 return Err(code);
             }
         };
@@ -1975,7 +1975,7 @@ fn spawn_seed(params: &Value, lane: &SpawnLane<'_>) -> Result<SpawnSeed, i32> {
         // The receipt names the laws the seed carries: stderr keeps
         // stdout/JSON clean for the line-by-line receipt consumers.
         eprintln!(
-            "fno-agent spawn: seed carries {} active fleet decision(s): {}",
+            "fno agent spawn: seed carries {} active fleet decision(s): {}",
             fleet_laws.len(),
             fleet_laws.join("; ")
         );
