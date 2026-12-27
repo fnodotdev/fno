@@ -242,6 +242,18 @@ pub fn write_policies(graph: &PlanGraph, bands: &[String]) -> BTreeMap<String, V
         .collect()
 }
 
+/// The name prefixes a joiner of `node` carries, whether minted from the node
+/// id or its bare hex.
+pub(crate) fn joiner_name_prefixes(node: &str) -> [String; 4] {
+    let hex = node.rsplit('-').next().unwrap_or(node);
+    [
+        format!("j-{node}-"),
+        format!("jn-t-{node}-"),
+        format!("j-{hex}-"),
+        format!("jn-t-{hex}-"),
+    ]
+}
+
 fn live_joiners(node: &str) -> Vec<String> {
     let Some(home) = crate::paths::AgentsHome::from_env_opt() else {
         return Vec::new();
@@ -249,13 +261,7 @@ fn live_joiners(node: &str) -> Vec<String> {
     let Ok(reg) = crate::state::load_registry(&home.registry_json()) else {
         return Vec::new();
     };
-    let hex = node.rsplit('-').next().unwrap_or(node);
-    let prefixes = [
-        format!("j-{node}-"),
-        format!("jn-t-{node}-"),
-        format!("j-{hex}-"),
-        format!("jn-t-{hex}-"),
-    ];
+    let prefixes = joiner_name_prefixes(node);
     let candidates = reg
         .entries
         .iter()

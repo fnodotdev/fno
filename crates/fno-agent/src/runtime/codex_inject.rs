@@ -243,11 +243,20 @@ impl crate::harness_daemon::HarnessDaemonAdapter for CodexDaemonAdapter {
         // The daemon is a detached service: its startup output must never
         // land on the spawning client's stdout, whose bytes are the reply
         // stream by contract (`.status()` inherits, and an inherited child
-        // printed its banner straight into a one-shot spawn's reply).
+        // printed its banner straight into a one-shot spawn's reply). Stderr
+        // rides a temp file, not a pipe: a pipe would park the read when the
+        // detached daemon inherits the write end, while the file gives the
+        // child an independent handle this process only reads after
+        // `.status()` returns (the fno daemon boot's stderr log, same shape).
+        let boot_stderr = tempfile::NamedTempFile::new()
+            .map_err(|error| format!("codex app-server daemon start: {error}"))?;
+        let boot_stderr_child = boot_stderr
+            .reopen()
+            .map_err(|error| format!("codex app-server daemon start: {error}"))?;
         let mut cmd = std::process::Command::new("codex");
         cmd.args(["app-server", "daemon", "start"])
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
+            .stderr(std::process::Stdio::from(boot_stderr_child));
         // The daemon hosts every codex thread, so the launching terminal's
         // Rex markers must not fossil into it (same rule as the supervisor
         // birth, which carries them out through the identity scrub).
@@ -259,10 +268,15 @@ impl crate::harness_daemon::HarnessDaemonAdapter for CodexDaemonAdapter {
             .status()
             .map_err(|error| format!("codex app-server daemon start: {error}"))?;
         if !status.success() {
-            return Err(format!(
-                "codex app-server daemon start exited {}",
-                status.code().unwrap_or(1)
-            ));
+            let code = status.code().unwrap_or(1);
+            let reason = std::fs::read_to_string(boot_stderr.path())
+                .map(|raw| boot_stderr_line(&raw))
+                .unwrap_or_default();
+            return Err(if reason.is_empty() {
+                format!("codex app-server daemon start exited {code}")
+            } else {
+                format!("codex app-server daemon start exited {code}: {reason}")
+            });
         }
         let deadline = std::time::Instant::now() + Duration::from_secs(15);
         loop {
@@ -280,6 +294,18 @@ impl crate::harness_daemon::HarnessDaemonAdapter for CodexDaemonAdapter {
             std::thread::sleep(Duration::from_millis(100));
         }
     }
+}
+
+/// The cap on the stderr line a failed daemon start appends to its error.
+const BOOT_STDERR_LINE_CAP: usize = 240;
+
+/// The last non-empty stderr line a failed daemon start wrote, capped: the
+/// reason codex printed, without the rest of its log.
+fn boot_stderr_line(raw: &str) -> String {
+    crate::attention_arm::last_line(raw)
+        .chars()
+        .take(BOOT_STDERR_LINE_CAP)
+        .collect()
 }
 
 fn json_u64(value: &serde_json::Value) -> Option<u64> {

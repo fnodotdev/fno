@@ -145,6 +145,40 @@ fn origin_of(base_url: &str) -> String {
     base.strip_suffix("/v1").unwrap_or(base).to_string()
 }
 
+/// Why the eval gate must not launch a worker on this route, when the
+/// route's declared server is down: the probe refused a connection or ran
+/// out its second. The lane walk's skip rule holds: a hosted vendor preset
+/// with no declared probe paths is never probed, and a route with no
+/// record or no endpoint answers `None`, so the gate proceeds exactly as
+/// before.
+pub(crate) fn route_block_reason(cwd: &Path, route: &str) -> Option<String> {
+    let name = route.split([',', '/']).next()?.trim().to_lowercase();
+    if name.is_empty() {
+        return None;
+    }
+    let record = provider_record(cwd, &name)?;
+    let paths = &record.decl.endpoints;
+    if paths.health.is_none() && paths.metrics.is_none() && is_vendor_preset(&name) {
+        return None;
+    }
+    let endpoint = record
+        .endpoint_for("anthropic")
+        .or_else(|| record.endpoint_for("openai"))?;
+    let origin = origin_of(&endpoint.base_url);
+    match state_of(
+        &origin,
+        paths,
+        record.decl.lifecycle.start.as_deref(),
+        &curl_reply,
+    ) {
+        Some(ServerState::Down { start }) => Some(match start {
+            Some(s) => format!("server {origin} is down; start it: {s}"),
+            None => format!("server {origin} refused or timed out after {PROBE_SECS}s"),
+        }),
+        _ => None,
+    }
+}
+
 /// The `server_states` payload map: one entry per named provider that is a
 /// declared server and is not up and clear. A hosted vendor preset with no
 /// probe paths is never probed.

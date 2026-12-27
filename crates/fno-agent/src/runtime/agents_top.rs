@@ -476,6 +476,7 @@ fn worker_rows(
         .iter()
         .filter_map(|e| e.harness_session_id.as_deref().map(|sid| (sid, e)))
         .collect();
+    let clock = crate::truth_probe::AgeClock::real_now();
     let mut out: Vec<Value> = census
         .workers
         .iter()
@@ -490,6 +491,7 @@ fn worker_rows(
             let progress = Some(entry.map_or("no-live-row", |e| {
                 crate::daemon::list_rows::progress_from_truth(
                     probe,
+                    clock,
                     outcome,
                     &w.harness,
                     e.route_settings_path.as_deref(),
@@ -530,13 +532,13 @@ fn worker_rows(
                 "status": if harness_blocked {
                     json!("blocked")
                 } else {
-                    json!(crate::daemon::list_rows::rendered_status_from_truth(probe))
+                    json!(crate::daemon::list_rows::rendered_status_from_truth(probe, clock))
                 },
-                "status_age_s": probe.and_then(|p| p.last_activity_age_s),
+                "status_age_s": probe.and_then(|p| p.age_on(clock)),
                 "stored_status": w.stored_status,
                 "status_basis": w.status_basis,
                 "progress": progress,
-                "progress_age_s": entry.and(probe).and_then(|p| p.last_activity_age_s),
+                "progress_age_s": entry.and(probe).and_then(|p| p.age_on(clock)),
                 "reach": opt_str(probe.and_then(|p| p.reachability.as_deref())),
                 "reach_basis": opt_str(probe.and_then(|p| p.basis.as_deref())),
                 // The session's claim or graph row first, the registry row's
