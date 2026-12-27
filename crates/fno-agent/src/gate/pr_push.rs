@@ -610,15 +610,23 @@ fn status_fail(err: &str) -> i32 {
     4
 }
 
+/// The reason a branch read failed: the trimmed git stderr, or the
+/// fallback when git answered nothing. One owner, so the exit-4 guard
+/// and the Unreadable outcome never drift apart in the reason they
+/// report for the same failed read.
+fn branch_read_why(err: &str) -> String {
+    if err.trim().is_empty() {
+        "git rev-parse exited nonzero".to_string()
+    } else {
+        err.trim().to_string()
+    }
+}
+
 /// The exit-4 refusal for a branch read that failed; nothing pushed. The
 /// protected-branch check needs the branch name, so an unread name never
 /// reads as a pushable one.
 fn branch_fail(err: &str) -> i32 {
-    let err = if err.trim().is_empty() {
-        "git rev-parse exited nonzero".to_string()
-    } else {
-        err.trim().to_string()
-    };
+    let err = branch_read_why(err);
     eprintln!("pr-push: git branch read failed ({err}); nothing pushed");
     4
 }
@@ -875,13 +883,9 @@ fn push_branch(ctx: &PushCtx) -> Result<String, PushOutcome> {
             ) {
                 Ok((true, out, _)) => out.trim().to_string(),
                 Ok((false, _, err)) | Err(err) => {
-                    let why = if err.trim().is_empty() {
-                        "git rev-parse exited nonzero".to_string()
-                    } else {
-                        err.trim().to_string()
-                    };
                     return Err(PushOutcome::Unreadable(format!(
-                        "git branch read failed ({why})"
+                        "git branch read failed ({})",
+                        branch_read_why(&err)
                     )));
                 }
             };
