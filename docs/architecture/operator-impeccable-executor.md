@@ -91,7 +91,7 @@ craft -> critique -> score parse -> next-subcommand parse -> loop
 
 Termination conditions:
 
-- **Convergence**: score crosses `config.executors.impeccable.critique_threshold`
+- **Convergence**: score crosses `executors.impeccable.critique_target`
   (default 35/40). Loop exits SUCCESS.
 - **Ceiling**: iteration count reaches `max_iterations_per_task`
   (default 8). Loop exits FAILED with `reason=max_iterations_reached`.
@@ -149,18 +149,13 @@ field is omitted entirely when no impeccable tasks ran.
 
 ## Configuration surface
 
-Project-local settings (`.fno/config.toml`) under
-`config.executors.impeccable`:
+Project-local settings (`.fno/config.toml`) under `[executors.impeccable]`, set with `fno config set -l`:
 
 | Key | Default | Effect |
 |-----|---------|--------|
-| `critique_threshold` | `35` | Score gate (out of 40). Loop exits SUCCESS at or above this. |
+| `critique_target` | `35` | Score gate (out of 40). Loop exits SUCCESS at or above this. The executor also reads the legacy spelling `critique_threshold`. |
 | `max_iterations_per_task` | `8` | Per-task ceiling. Loop exits FAILED at this iteration. |
-| `auto_route_frontend` | `true` | When false, surface inference is disabled; tasks without explicit executor default to `tdd`. |
-
-The `auto_route_frontend` falsey gate accepts the common YAML spellings
-(`false`, `False`, `FALSE`, `0`, `no`, `No`) since YAML readers stringify
-booleans inconsistently.
+Surface inference reads the environment, not config: `AUTO_ROUTE_FRONTEND` in `resolve-executor.sh` takes the common falsey spellings (`false`, `False`, `FALSE`, `0`, `no`, `No`).
 
 ## Files
 
