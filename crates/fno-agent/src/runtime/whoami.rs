@@ -1359,7 +1359,13 @@ fn context_reading(ident: &crate::spawn_context::OwnedIdentity) -> Option<(u64, 
     let harness = ident.harness.as_deref()?;
     let path = own_transcript(sid, harness)?;
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let payload = crate::context_run::transcript_reading(&path, &session, &cwd).ok()?;
+    let payload = crate::context_run::transcript_reading(
+        &path,
+        &session,
+        &cwd,
+        crate::context_window::env_max_context_tokens(),
+    )
+    .ok()?;
     let used = payload.get("used_tokens")?.as_u64()?;
     let window = payload.get("window_tokens")?.as_u64()?;
     let pct = payload.get("used_pct")?.as_u64()?;

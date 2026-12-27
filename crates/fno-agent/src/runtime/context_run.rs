@@ -330,7 +330,12 @@ fn run_context_probe(args: &[String]) -> i32 {
         }
     };
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let payload = match transcript_reading(Path::new(transcript.as_str()), &session, &cwd) {
+    let payload = match transcript_reading(
+        Path::new(transcript.as_str()),
+        &session,
+        &cwd,
+        crate::context_window::env_max_context_tokens(),
+    ) {
         Ok(payload) => payload,
         Err(error) => {
             if error.starts_with("effective context window unreadable:") {
@@ -345,6 +350,7 @@ fn run_context_probe(args: &[String]) -> i32 {
             payload["window_measured_at"].as_str().unwrap_or("")
         ),
         Some("harness") => " [harness window]".to_string(),
+        Some("env") => format!(" [env {}]", crate::context_window::ENV_MAX_CONTEXT_TOKENS),
         _ => " [unmeasured default]".to_string(),
     };
     if summary {
@@ -393,6 +399,7 @@ pub(crate) fn transcript_reading(
     transcript: &Path,
     session: &str,
     cwd: &Path,
+    max_context_env: Option<String>,
 ) -> Result<Value, String> {
     let session = crate::context_window::rollout_session_id(transcript)
         .unwrap_or_else(|| session.to_string());
@@ -411,9 +418,18 @@ pub(crate) fn transcript_reading(
                 }
             }
         } else {
-            let reading = crate::context_window::window_reading(&usage.model, cwd);
+            let reading = crate::context_window::session_window_reading(
+                &usage.model,
+                cwd,
+                max_context_env.as_deref(),
+            );
+            let env_supplied = reading.evidence.as_deref().is_some_and(|evidence| {
+                evidence.starts_with(crate::context_window::ENV_MAX_CONTEXT_TOKENS)
+            });
             let source = if reading.measured_at.is_some() {
                 "measured"
+            } else if env_supplied {
+                "env"
             } else {
                 "unmeasured"
             };

@@ -130,3 +130,45 @@ fn ac1_hp_a_dated_row_supplies_the_window_with_provenance() {
     assert_eq!(reading.measured_at.as_deref(), Some("2026-09-17"));
     assert_eq!(reading.evidence.as_deref(), Some("vendor doc"));
 }
+
+#[test]
+fn the_session_env_window_applies_only_where_claude_code_honors_the_var() {
+    // The harness gate: a [1m] id and an id Claude Code knows ignore the var.
+    assert_eq!(
+        super::env_window_override("glm-5.3-flash[1m]", Some("262144")),
+        None
+    );
+    assert_eq!(
+        super::env_window_override("claude-opus-5-6", Some("262144")),
+        None
+    );
+    // An unknown, suffix-free id honors a positive value.
+    assert_eq!(
+        super::env_window_override("glm-free-seat", Some("262144")),
+        Some(262_144)
+    );
+    // A value that is not a positive number is ignored.
+    assert_eq!(super::env_window_override("glm-free-seat", Some("0")), None);
+    assert_eq!(
+        super::env_window_override("glm-free-seat", Some("-5")),
+        None
+    );
+    assert_eq!(
+        super::env_window_override("glm-free-seat", Some("soon")),
+        None
+    );
+    assert_eq!(super::env_window_override("glm-free-seat", None), None);
+    // The session reading layers the env over the row and ladder reading.
+    let reading =
+        super::session_window_reading("probe-model-x", std::path::Path::new("."), Some("262144"));
+    assert_eq!(reading.tokens, 262_144);
+    assert_eq!(
+        reading.evidence.as_deref(),
+        Some("CLAUDE_CODE_MAX_CONTEXT_TOKENS=262144")
+    );
+    // Without the var it reads exactly what it reads today.
+    let reading = super::session_window_reading("probe-model-x", std::path::Path::new("."), None);
+    assert_eq!(reading.tokens, super::DEFAULT_CONTEXT_WINDOW);
+    assert_eq!(reading.measured_at, None);
+    assert_eq!(reading.evidence, None);
+}
