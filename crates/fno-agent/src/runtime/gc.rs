@@ -3346,7 +3346,12 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ));
-        let home = AgentsHome::at(&dir);
+        // The agents home sits UNDER dir so the parent() reads the sweep
+        // makes (global events, questions) land inside this sandbox. A
+        // store left beside the shared temp-root journal answers reads
+        // from the store and hides freshly staged lines: the sweep sees
+        // no park and no error.
+        let home = AgentsHome::at(dir.join("agents"));
         home.ensure_root().unwrap();
         const DAY: i64 = 86_400;
         let at = |hours: i64| (chrono::Utc::now() - chrono::Duration::hours(hours)).to_rfc3339();
