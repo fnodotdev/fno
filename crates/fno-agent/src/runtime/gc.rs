@@ -321,8 +321,9 @@ pub fn gc_decide(row: &GcRow, grace_secs: i64) -> (GcAction, Option<KeepReason>)
     // rows were reaped at one tick, and the answer's wake found nothing. A
     // recorded exit does not lift the keep either: a parked Exited row is
     // what a revive lifts back to Live. The park sweep releases it when the
-    // wait is over (the question closed, the park ended), and its 30-day
-    // window is the backstop.
+    // wait is over (the question closed, the park ended) and keeps it an
+    // hour past that settle, so the close's wakes find their row, and its
+    // 30-day window is the backstop.
     if let Some(on) = &row.person_park {
         let on = on.clone();
         return (GcAction::Keep, Some(KeepReason::PersonPark { on }));
@@ -3379,7 +3380,7 @@ mod tests {
         let transcript = stage_transcript(name);
         let mut transcripts = HashMap::from([(name.to_string(), vec![transcript])]);
         let mut ages = HashMap::from([(row_handle(&e), Some(2 * DAY))]);
-        let twin_row_base = e.clone();
+        let parked_row_base = e.clone();
         crate::state::update_registry(&home.registry_json(), |r| r.entries.push(e)).unwrap();
         let stage = |path: &std::path::Path, row: serde_json::Value| {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -3450,11 +3451,11 @@ mod tests {
                 .any(|(retired_id, _)| retired_id == &id),
             "the parked row must not retire: {summary:?}"
         );
-        // The question closes, withdrawn: the wait is over, so the row
-        // retires as before.
+        // The question closed two hours back, withdrawn: past the one-hour
+        // settle hold, so the wait is over and the row retires as before.
         stage(
             &crate::provider_cap::questions_path(&home),
-            serde_json::json!({"ts": at(0), "type": "operator_question_closed",
+            serde_json::json!({"ts": at(2), "type": "operator_question_closed",
                 "source": "target", "data": {"question_id": "D4441",
                 "answer": "", "closed_by": "s-lead"}}),
         );
@@ -3472,11 +3473,61 @@ mod tests {
                 .any(|(retired_id, _)| retired_id == &id),
             "the released row retires: {summary:?}"
         );
+        // A close minutes old still holds its row: the asker's mail and
+        // wakes fire after the close, and a sweep inside that first hour
+        // would reap the row they lift.
+        let fresh_name = "t-person-park-fresh";
+        let mut fresh_row = parked_row_base;
+        fresh_row.name = fresh_name.to_string();
+        fresh_row.short_id = fresh_name.to_string();
+        fresh_row.harness_session_id = Some("sid-fresh".into());
+        let fresh_id = row_label(&fresh_row);
+        ages.insert(row_handle(&fresh_row), Some(2 * DAY));
+        crate::state::update_registry(&home.registry_json(), |r| r.entries.push(fresh_row))
+            .unwrap();
+        let fresh_transcript = stage_transcript(fresh_name);
+        transcripts.insert(fresh_name.to_string(), vec![fresh_transcript]);
+        stage(
+            &crate::daemon::global_events_path(&home),
+            serde_json::json!({"ts": at(1), "type": "loop_check_question_gate",
+                "source": "hook", "data": {"session_id": "run-fresh",
+                "harness_session_id": "sid-fresh", "gate": "person_park",
+                "held": ["D6661"], "node": "x-park-node"}}),
+        );
+        stage(
+            &crate::provider_cap::questions_path(&home),
+            serde_json::json!({"ts": at(2), "type": "operator_question",
+                "source": "target", "data": {"question_id": "D6661",
+                "session_id": "s-lead", "node": "x-park-node"}}),
+        );
+        stage(
+            &crate::provider_cap::questions_path(&home),
+            serde_json::json!({"ts": at(0), "type": "operator_question_closed",
+                "source": "target", "data": {"question_id": "D6661", "answer": "",
+                "closed_by": "s-lead"}}),
+        );
+        let summary = sweep(&transcripts, &ages);
+        assert!(
+            summary
+                .holds
+                .iter()
+                .any(|hold| hold.id == fresh_id && hold.reason == "person park"),
+            "the fresh close still holds: {summary:?}"
+        );
+        assert!(
+            !summary
+                .needs_live_stop
+                .iter()
+                .chain(&summary.dry_run_unverified)
+                .chain(&summary.retired)
+                .any(|(retired_id, _)| retired_id == &fresh_id),
+            "the fresh-settled row must not retire: {summary:?}"
+        );
         // A twin asked before the window still holds the wait: the row
         // parked on the duplicate must not retire while the twin stands
         // open, whatever its age.
         let twin_name = "t-person-park-twin";
-        let mut twin_row = twin_row_base;
+        let mut twin_row = parked_row_base;
         twin_row.name = twin_name.to_string();
         twin_row.short_id = twin_name.to_string();
         twin_row.harness_session_id = Some("sid-twin".into());
