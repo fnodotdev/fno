@@ -1296,3 +1296,22 @@ fn no_token_anywhere_leaves_the_boot_env_empty() {
     let blank_probe = github_credential_env_from(None, None, || Some("\n".into()));
     assert!(blank_probe.is_empty());
 }
+
+#[test]
+fn boot_stderr_line_takes_the_last_non_empty_line_or_stays_empty() {
+    assert_eq!(
+        boot_stderr_line("warning: config unreadable\n\nfatal: bad config file\n"),
+        "fatal: bad config file"
+    );
+    assert_eq!(boot_stderr_line("   \n\t\n"), "");
+    assert_eq!(boot_stderr_line(""), "");
+}
+
+#[test]
+fn boot_stderr_line_caps_the_line_length() {
+    let long = format!("x{}", "x".repeat(BOOT_STDERR_LINE_CAP + 80));
+    assert_eq!(
+        boot_stderr_line(&long).chars().count(),
+        BOOT_STDERR_LINE_CAP
+    );
+}
