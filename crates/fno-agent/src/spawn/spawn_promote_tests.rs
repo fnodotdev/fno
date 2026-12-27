@@ -174,6 +174,97 @@ fn a_bare_hand_off_draws_the_successor_name_at_plan() {
     }
 }
 
+/// A rehearsal and a successor that never comes up both leave the three
+/// stores as they were: the name claims, the name history and the roles.
+#[test]
+fn a_hand_off_that_never_completes_changes_nothing() {
+    let guard = PlanEnvGuard::take();
+    guard.clear_identity();
+    let tmp = tempfile::tempdir().unwrap();
+    let agents = tmp.path().join("agents");
+    std::fs::create_dir_all(&agents).unwrap();
+    let registry = agents.join("registry.json");
+    let holder = json!({"name": "kara", "status": "live", "role_scope": "alpha", "role_level": 2,
+        "cwd": tmp.path().display().to_string(), "harness": "claude",
+        "harness_session_id": "hand-off-uuid-1", "created_at": "2026-11-06T00:00:00Z"});
+    crate::registry_store::seed_raw(
+        &registry,
+        json!({"schema_version": 4, "agents": [holder.clone()]}).to_string(),
+    );
+    std::fs::write(
+        tmp.path().join("config.toml"),
+        "[[work.workspaces.main.projects]]\nname = \"alpha\"\npath = \"/repo/alpha\"\n",
+    )
+    .unwrap();
+    std::env::set_var(crate::paths::HOME_ENV, &agents);
+    std::env::set_var("FNO_CONFIG", tmp.path().join("config.toml"));
+    std::env::set_var("FNO_HOME", tmp.path());
+    std::env::set_var("FNO_CLAIMS_ROOT", tmp.path().join("claims"));
+    std::env::set_var("FNO_STATE_DIR", tmp.path().join("state"));
+    std::env::set_var("FNO_HARNESS_NAME", "claude");
+    std::env::set_var("FNO_HARNESS_SESSION_ID", "hand-off-uuid-1");
+    std::env::set_var("CLAUDE_CODE_SESSION_ID", "hand-off-uuid-1");
+    let doc_dir = crate::paths_cli::handoffs_dir(&std::env::current_dir().unwrap());
+    std::fs::create_dir_all(&doc_dir).unwrap();
+    let today = chrono::Utc::now().date_naive();
+    std::fs::write(
+        doc_dir.join("canon-role-alpha.md"),
+        format!(
+            "## Merge order and why\n<!-- fno:session -->\n- {today} 12:00Z: handed the fleet to kara; parked the open threads.\n<!-- /fno:session -->\n"
+        ),
+    )
+    .unwrap();
+
+    let claims = |root: &std::path::Path| -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(root)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    let names_store = agents.join("team_names.json");
+    let history_before = std::fs::read(&names_store).ok();
+    let claims_before = claims(&tmp.path().join("claims"));
+    let registry_before = std::fs::read(&registry).unwrap();
+
+    let mut params = json!({"promote": ["alpha"], "hand_off": true, "dry_run": true});
+    let mut name = String::new();
+    let promotion = plan(&mut params, &mut name, "bg")
+        .unwrap_or_else(|code| panic!("the dry-run hand-off refused with exit {code}"))
+        .expect("the dry-run hand-off planned nothing");
+    assert_eq!(promotion.ask["plan"]["outcome"].as_str(), Some("succeeded"));
+    assert_eq!(name, "", "a dry run draws no name");
+    assert_eq!(claims(&tmp.path().join("claims")), claims_before);
+    assert_eq!(std::fs::read(&names_store).ok(), history_before);
+    assert_eq!(std::fs::read(&registry).unwrap(), registry_before);
+
+    // The launched successor never names a session, and the lane stamped
+    // the role at mint.
+    let successor = json!({"name": "zed", "status": "live", "role_scope": "alpha", "role_level": 2,
+        "short_id": "abcd1234", "cwd": tmp.path().display().to_string(), "harness": "claude",
+        "created_at": "2026-11-06T00:01:00Z"});
+    crate::registry_store::seed_raw(
+        &registry,
+        json!({"schema_version": 4, "agents": [holder, successor]}).to_string(),
+    );
+    assert_eq!(
+        settle_within(Some(&promotion), 0, "zed", std::time::Duration::ZERO),
+        0
+    );
+    let reg = crate::state::load_registry(&registry).unwrap();
+    assert_eq!(
+        reg.find("kara").unwrap().role_scope.as_deref(),
+        Some("alpha"),
+        "the predecessor keeps the role"
+    );
+    assert_eq!(reg.find("zed").unwrap().role_scope, None);
+    assert_eq!(reg.find("zed").unwrap().role_level, None);
+    assert_eq!(std::fs::read(&names_store).ok(), history_before);
+}
+
 /// Pin the census chain the ambient walk reads, starting at this test
 /// process's real ppid, and clear the tty override on drop. The guards
 /// live in `claims::proof_tests` so the two test surfaces share one
