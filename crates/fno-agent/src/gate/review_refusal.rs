@@ -288,7 +288,11 @@ pub fn emit_refusal(
 
 fn user_lift(repo: &str, branch: &str, what: &str) -> String {
     format!(
-        "To have it allowed, ask the user: the lead files fno inbox outstanding ask \"Allow the refused {what} on {branch}?\" --subject '{}' --option \"Allow it\" --option \"Keep it refused\" --scope internal --why \"<the check's reason>\". The user answers on the board or in chat. An answer that starts with Allow lifts it.",
+        "To have it allowed, ask the user: the lead files fno inbox outstanding ask \
+--node <node> --subject '{}' --question-file <file> --scope internal --why \"<the \
+check's reason>\". The question asks whether to allow the refused {what} on {branch}, \
+and its frontmatter carries class law-change and why_user law-change. The user \
+answers on the board or in chat. An answer that starts with Allow lifts it.",
         subject(repo, branch)
     )
 }
