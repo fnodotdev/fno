@@ -115,6 +115,34 @@ fn verdict_on_reads_the_platform_verdict_off_macos_and_keeps_the_macos_arms() {
     assert_eq!(v.word, "dead");
     assert_eq!(v.detail, "enabled but no LaunchAgent plist installed");
     assert_eq!(v.fix, Some("fno do pr watch install".to_string()));
+    // quiet_skip is the heal's first gate after the disabled skip: off a
+    // launchd host there is no launchd schedule to bounce, so an enabled
+    // watcher reads the platform refusal and a launchd host proceeds. The
+    // parity fixtures ride the LaunchAgents pin, so their macOS receipts
+    // hold on Linux CI; these asserts run the pinless product path.
+    // config_candidates reads <cwd>/.fno/config.toml, so the enabled fixture
+    // lives there, under the env lock parallel tests take before touching
+    // FNO_CONFIG.
+    let _env = crate::claims::test_env_lock().lock().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join(".fno")).unwrap();
+    std::fs::write(
+        dir.path().join(".fno/config.toml"),
+        "[pr_watch]\nenabled = true\n",
+    )
+    .unwrap();
+    assert_eq!(
+        crate::gate::pr_watch::heal::quiet_skip(dir.path(), false),
+        Some((
+            "pr-watch heal: the PR watcher's schedule exists on macOS only; nothing to heal\n"
+                .to_string(),
+            0
+        ))
+    );
+    assert_eq!(
+        crate::gate::pr_watch::heal::quiet_skip(dir.path(), true),
+        None
+    );
 }
 
 const GOLDEN_NOW: f64 = 1_800_000_000.0;

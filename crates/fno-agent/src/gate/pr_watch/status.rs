@@ -5,8 +5,10 @@
 //! landed this module (the port protocol,
 //! docs/architecture/dual-implementation-inventory.md). The five fixture
 //! states the macOS-only parity run froze as goldens now run in-crate in
-//! `status_tests.rs` over `verdict_on`, so they hold on every OS CI builds:
-//! the binary path inherits the host platform, the in-crate run injects it.
+//! `status_tests.rs` over `verdict_on`, so they hold on every OS CI builds.
+//! The binary path reads `launchd_host()` - macOS, or a test that pinned
+//! its own LaunchAgents dir - so the launchd-mechanics goldens keep running
+//! on the Linux runner while a real Linux host reads the platform verdict.
 //! The tick-state facts ride the arms fold
 //! (`tick_ledger::read_arms` + `explain`) - the leg the 2026-09-15 verdict
 //! split taught the fleet to trust - while the install-state facts the arms
@@ -624,8 +626,17 @@ pub(crate) struct Verdict {
     pub fleet_tail: Option<String>,
 }
 
+/// True where the watcher's launchd schedule can exist: macOS itself, or a
+/// test that pinned its own LaunchAgents dir. The parity fixtures ride that
+/// pin, so the launchd mechanics goldens keep running on the Linux runner
+/// while a real Linux host (no pin, no schedule) reads the platform verdict
+/// and refuses the heal.
+pub(crate) fn launchd_host() -> bool {
+    cfg!(target_os = "macos") || std::env::var_os("FNO_TEST_PR_WATCH_LAUNCH_AGENTS_DIR").is_some()
+}
+
 pub(crate) fn verdict(inp: &Inputs, marks: &Marks, leg: &LegFacts) -> Verdict {
-    verdict_on(inp, marks, leg, cfg!(target_os = "macos"))
+    verdict_on(inp, marks, leg, launchd_host())
 }
 
 pub(crate) fn verdict_on(inp: &Inputs, marks: &Marks, leg: &LegFacts, macos: bool) -> Verdict {

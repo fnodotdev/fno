@@ -16,11 +16,6 @@
 //! `healthy-pending` on the verdict tree both legs share. The bounce cases
 //! never touch the real launchctl: `FNO_TEST_PR_WATCH_LAUNCHCTL` scripts
 //! the steps on both legs, the way the load-state pin does for status.
-//!
-//! The enabled goldens freeze macOS behavior: past the disabled skip the
-//! heal refuses off macOS with the platform line (the schedule is a launchd
-//! agent; there is nothing to bounce), so on Linux CI the same fixtures pin
-//! that refusal instead of the macOS receipts.
 
 // Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
 #![allow(clippy::disallowed_methods)]
@@ -309,26 +304,7 @@ fn pr_watch_heal_goldens() {
             exit: rust.exit,
             streams: rust.streams.into_iter().map(|s| masked(&s, &dir)).collect(),
         };
-        // The enabled goldens hold only where the schedule exists: off macOS
-        // every enabled fixture takes the platform refusal before the
-        // verdict tree runs, so Linux CI pins those bytes instead - one
-        // assertion per enabled fixture, each proving the case stops at the
-        // gate and never reaches launchctl.
-        if !case.enabled || cfg!(target_os = "macos") {
-            assert_golden("pr-watch-heal", case.label, &rust, None);
-        } else {
-            assert_eq!(
-                rust.exit,
-                Some(0),
-                "[{}] the refusal stays quiet",
-                case.label
-            );
-            assert_eq!(
-                rust.streams.first().map(String::as_str),
-                Some("pr-watch heal: the PR watcher's schedule exists on macOS only; nothing to heal\n"),
-                "[{}] an enabled watcher off macOS reads the platform refusal",
-                case.label
-            );
-        }
+        let oracle = None;
+        assert_golden("pr-watch-heal", case.label, &rust, oracle);
     }
 }

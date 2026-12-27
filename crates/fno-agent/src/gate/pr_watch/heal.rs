@@ -26,7 +26,7 @@ const FLIGHT_TTL_MS: i64 = 5 * 60 * 1000;
 /// verdict the tree computes below is fiction and the bounce it would
 /// prescribe cannot run (the status command names the same fact). Both skips
 /// stay quiet exit 0: the SessionStart hook must never see a traceback.
-fn quiet_skip(cwd: &Path, macos: bool) -> Option<(String, i32)> {
+pub(crate) fn quiet_skip(cwd: &Path, macos: bool) -> Option<(String, i32)> {
     if !as_bool(cfg_lookup(cwd, &["pr_watch", "enabled"]), false) {
         return Some(("pr-watch heal: disabled; nothing to heal\n".to_string(), 0));
     }
@@ -69,7 +69,7 @@ pub(crate) fn leaf_output(args: &[String]) -> (String, i32) {
         i += 1;
     }
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    if let Some(skip) = quiet_skip(&cwd, cfg!(target_os = "macos")) {
+    if let Some(skip) = quiet_skip(&cwd, status::launchd_host()) {
         return skip;
     }
 
