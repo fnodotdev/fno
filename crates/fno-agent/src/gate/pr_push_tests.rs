@@ -200,7 +200,7 @@ fn a_red_cancel_spares_a_hand_started_run_on_both_arms() {
         .unwrap()
         .expect("live runs are in flight");
     assert!(flight.red, "{flight:?}");
-    assert_eq!(flight.runs, vec![302], "the push arm cancels run 303");
+    assert_eq!(flight.runs, vec![302], "the push arm must spare run 303");
 
     let lines = crate::pr_status::wait::cancel_in_flight(
         gh.to_str().unwrap(),
