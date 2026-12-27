@@ -156,6 +156,20 @@ impl TrustedKey {
         self.machine_only() && self != Self::StateDir
     }
 
+    /// The line a project write of a machine-only key refuses with.
+    pub fn project_write_refusal(self) -> String {
+        let name = self.dotted();
+        let mut text = format!(
+            "{name} is set by the machine config only, so a project file cannot set it. Nothing was written."
+        );
+        if self.suggests_global_write() {
+            text.push_str(&format!(
+                " Set it for this machine: fno config set {name} '<value>'"
+            ));
+        }
+        text
+    }
+
     /// Whether a line about this key may name the global write. One machine
     /// table that reaches every worker on it is never offered as a copy
     /// target.

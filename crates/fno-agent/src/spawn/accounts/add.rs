@@ -106,6 +106,11 @@ pub fn run(args: &[String]) -> i32 {
             return 2;
         }
     };
+    if args.scope.as_deref() == Some("project") {
+        let key = crate::trusted_config::TrustedKey::AccountsRecords;
+        eprintln!("error: {}", key.project_write_refusal());
+        return 1;
+    }
     let missing = |what: &str| {
         eprintln!("error: missing {what}");
         2

@@ -131,16 +131,7 @@ fn refuse_project_grant(keys: &[String]) -> Res<()> {
     else {
         return Ok(());
     };
-    let name = key.dotted();
-    let mut text = format!(
-        "{name} is set by the machine config only, so a project file cannot set it. Nothing was written."
-    );
-    if key.suggests_global_write() {
-        text.push_str(&format!(
-            " Set it for this machine: fno config set {name} '<value>'"
-        ));
-    }
-    Err(Refusal::new(text, 1))
+    Err(Refusal::new(key.project_write_refusal(), 1))
 }
 
 /// Limits where a higher value raises spend. `config set` takes each one up
@@ -607,6 +598,28 @@ mod tests {
                 names_command,
                 "{key}"
             );
+        }
+        // The account writers refuse a project scope the same way.
+        let argv = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        for (command, code) in [
+            (
+                "combos add",
+                fno_agent::accounts::combos::run(&argv(&["add", "pair", "--scope", "project"])),
+            ),
+            (
+                "combos update",
+                fno_agent::accounts::combos::run(&argv(&["update", "pair", "--scope", "project"])),
+            ),
+            (
+                "combos remove",
+                fno_agent::accounts::combos::run(&argv(&["remove", "pair", "--scope", "project"])),
+            ),
+            (
+                "add",
+                fno_agent::accounts::add::run(&argv(&["acct", "--scope", "project"])),
+            ),
+        ] {
+            assert_ne!(code, 0, "{command} --scope project wrote");
         }
         assert!(!project.join(".fno/config.toml").exists());
         let narrowed = set("guards.preset", "strict");

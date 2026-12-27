@@ -19,7 +19,7 @@ You must run the loop only against plans you have read or trust the author of. S
 
 ## What a project file can change
 
-A repository's `.fno/config.toml` is read, but it never gives fno more authority than your machine config. The machine config is `~/.fno/config.toml`, or the absolute `.toml` file `FNO_CONFIG` names.
+For the keys in the table below, a repository's `.fno/config.toml` never gives fno more authority than your machine config. The machine config is `~/.fno/config.toml`, or the absolute `.toml` file `FNO_CONFIG` names.
 
 | Key | What a project value can do |
 |---|---|
@@ -34,7 +34,7 @@ A repository's `.fno/config.toml` is read, but it never gives fno more authority
 | `autonomy.allow`, `dispatch.allowed_commands`, `approvals.authorized_principals` | drop entries the machine grants |
 | `accounts.active`, `accounts.active_combo` | name a machine record or combo |
 
-The reader ignores a wider project value and prints one line naming the key and the file. An unknown word reads as the strictest one. An unreadable machine file grants nothing. `fno config set --local` refuses a machine-only key and writes nothing. A spawn that names a provider or account only a project file defines refuses. It never runs on another model.
+The reader ignores a wider project value and prints one line naming the key and the file. An unknown word reads as the strictest one. An unreadable machine file grants nothing. `fno config set --local` and the account writers refuse a machine-only key and write nothing. A spawn that names a provider or account only a project file defines refuses. It never runs on another model.
 
 ## What a sandboxed worker cannot do
 
