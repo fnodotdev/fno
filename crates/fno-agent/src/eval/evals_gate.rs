@@ -1295,6 +1295,17 @@ fn short_cause(short: &[String]) -> Option<String> {
     })
 }
 
+/// Six names, then a count: a big bank cannot bloat the note.
+fn capped_names(names: &[impl AsRef<str>]) -> String {
+    let shown: Vec<&str> = names.iter().take(6).map(|n| n.as_ref()).collect();
+    let more = names.len() - shown.len();
+    if more > 0 {
+        format!("{} and {more} more", shown.join(", "))
+    } else {
+        shown.join(", ")
+    }
+}
+
 /// TOML writes the budget as a float or an integer; a string read alone missed both.
 pub(crate) fn config_daily_usd(repo: &Path) -> f64 {
     match crate::agents_config::config_value_deep(repo, &["evals", "gate", "daily_usd"]) {
@@ -1723,7 +1734,29 @@ fn finish_main(p: &Paths, d: &Deps, state: &mut State, seat: &Seat, cohort: &str
         .filter(|tasks| !tasks.is_empty());
     // A run whose workers were refused is no baseline, and it spends a try: a
     // spawn failure that never clears must not relaunch the cohort all day.
-    if let Some(cause) = short_cause(&short_tasks(p, cohort, expected.as_deref().unwrap_or(&[]))) {
+    // When every task is short, the cohort is down as a whole: the note names
+    // the kept baseline instead of listing short tasks.
+    let expected_tasks: &[String] = expected.as_deref().unwrap_or(&[]);
+    let short = short_tasks(p, cohort, expected_tasks);
+    if !short.is_empty() && short.len() == expected_tasks.len() {
+        let kept = state
+            .seat(seat)
+            .baseline
+            .clone()
+            .unwrap_or_else(|| "none".to_string());
+        return main_failed(
+            d,
+            state,
+            seat,
+            cohort,
+            format!(
+                "wrote no grade: all {} gate tasks hold unavailable attempts under {REPEATS} grades ({}); baseline kept: {kept}",
+                expected_tasks.len(),
+                capped_names(&short),
+            ),
+        );
+    }
+    if let Some(cause) = short_cause(&short) {
         return main_failed(d, state, seat, cohort, format!("wrote no grade: {cause}"));
     }
     if let Some(expected) = expected {
@@ -1737,13 +1770,7 @@ fn finish_main(p: &Paths, d: &Deps, state: &mut State, seat: &Seat, cohort: &str
             let tail = log_tail(&p.state_dir.join(MAIN_LOG));
             // The named list rides the note, so a big bank cannot bloat the
             // state: six names, then a count.
-            let shown: Vec<&str> = missing.iter().take(6).copied().collect();
-            let more = missing.len() - shown.len();
-            let names = if more > 0 {
-                format!("{} and {more} more", shown.join(", "))
-            } else {
-                shown.join(", ")
-            };
+            let names = capped_names(&missing);
             return main_failed(
                 d,
                 state,
