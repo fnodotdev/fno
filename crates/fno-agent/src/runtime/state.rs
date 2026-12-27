@@ -2852,6 +2852,11 @@ where
 /// which left the record there. It must not read as stopped once it is quiet.
 /// An older sweep also wrote live over a stop for an open PR. The row looks the
 /// same then, so that stop is lost, once, at the update.
+///
+/// A row of any harness that left Exited outlived its stop: the record says
+/// fno stopped it, and it now runs. Every stop-command lands Exited, so one on
+/// a running row is a leftover. A terminal-sweep stop on a row that stayed live
+/// is a dying row and stays.
 fn drop_outlived_stops(before: &[RegistryEntry], after: &mut [RegistryEntry]) {
     let at_work: std::collections::HashMap<&str, Option<&StopRecord>> = before
         .iter()
@@ -2859,10 +2864,22 @@ fn drop_outlived_stops(before: &[RegistryEntry], after: &mut [RegistryEntry]) {
         .filter(|b| is_non_terminal(b.status) && b.status != AgentStatus::Orphaned)
         .map(|b| (b.name.as_str(), b.stop.as_ref()))
         .collect();
+    let was_running: std::collections::HashSet<&str> = before
+        .iter()
+        .filter(|b| b.status.is_drive_eligible())
+        .map(|b| b.name.as_str())
+        .collect();
     for entry in after {
         if entry.is_stopped_on_purpose()
             && at_work.get(entry.name.as_str()) == Some(&entry.stop.as_ref())
         {
+            entry.stop = None;
+        }
+        let revived = entry.status.is_drive_eligible()
+            && entry.stop.as_ref().is_some_and(|stop| {
+                stop.by == "stop-command" || !was_running.contains(entry.name.as_str())
+            });
+        if revived {
             entry.stop = None;
         }
     }
