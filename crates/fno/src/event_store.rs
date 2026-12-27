@@ -3408,7 +3408,9 @@ fn family_fallback_text(
 /// The filtered render of one journal file: every line `tail_line_wanted`
 /// keeps, each with its newline. The last line counts even when its
 /// newline is missing: the unfiltered read answers it, so the filter
-/// never drops what the whole-file read would keep.
+/// never drops what the whole-file read would keep. The scan is bytes and
+/// the store parses, so a dropped line that fails serde counts typeless
+/// there, and `tail_typeless_ok` keeps it here the same way.
 fn filter_lines(text: &str, tail_allowed: &[String], tail_typeless_ok: bool) -> String {
     let mut out = String::new();
     for piece in text.split('\n') {
@@ -3416,7 +3418,9 @@ fn filter_lines(text: &str, tail_allowed: &[String], tail_typeless_ok: bool) -> 
             continue;
         }
         let probe = piece.strip_suffix('\r').unwrap_or(piece);
-        if !tail_line_wanted(probe.as_bytes(), Some(tail_allowed), tail_typeless_ok) {
+        let wanted = tail_line_wanted(probe.as_bytes(), Some(tail_allowed), tail_typeless_ok)
+            || (tail_typeless_ok && serde_json::from_str::<serde::de::IgnoredAny>(probe).is_err());
+        if !wanted {
             continue;
         }
         out.push_str(piece);
