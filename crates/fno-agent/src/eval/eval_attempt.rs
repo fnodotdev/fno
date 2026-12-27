@@ -133,6 +133,13 @@ fn bool_field(obs: &Map<String, Value>, key: &str) -> Option<bool> {
     obs.get(key).and_then(Value::as_bool)
 }
 
+/// The value-typed read off the obs map itself: classify_obs holds the map,
+/// not the row, so its non-bool fields go through here off the string-key
+/// ratchet (docs/rust-style.md R1).
+fn obs_field<'a>(obs: &'a Map<String, Value>, key: &str) -> &'a Value {
+    obs.get(key).unwrap_or(&Value::Null)
+}
+
 /// Classify one history row from its structured `obs` evidence.
 pub fn classify(row: &Value, expected_rev: Option<&str>) -> Verdict {
     let obs = match row.get("obs").and_then(Value::as_object) {
@@ -156,7 +163,7 @@ pub fn classify(row: &Value, expected_rev: Option<&str>) -> Verdict {
         _ => None,
     };
     // Older rows carry the zero-model tell only in their top-level lane evidence, so injecting the count here reclassifies every stored row with that tell at read time, without touching the history file. A row that already carries a turn count classifies from its own evidence.
-    if j_field(obs, "model_turns").is_null() && lane_says_zero_turns(row) {
+    if obs_field(obs, "model_turns").is_null() && lane_says_zero_turns(row) {
         let mut healed = obs.clone();
         healed.insert("model_turns".into(), json!(0));
         return Verdict {
@@ -210,7 +217,7 @@ fn classify_obs(obs: &Map<String, Value>) -> Verdict {
     // unreachable server 0 of 3, so this arm outranks the grader verdict.
     if bool_field(obs, "worker_timed_out") == Some(true)
         && bool_field(obs, "worker_started") == Some(true)
-        && j_field(obs, "model_turns").as_u64() == Some(0)
+        && obs_field(obs, "model_turns").as_u64() == Some(0)
     {
         return retry("unavailable");
     }
