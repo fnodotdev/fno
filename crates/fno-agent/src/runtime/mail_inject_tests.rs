@@ -757,9 +757,16 @@ fn a_resumed_row_drops_its_stop_and_holds_mail_at_the_picker() {
         });
         r.entries.push(RegistryEntry {
             status: crate::AgentStatus::Live,
-            stop: stop("terminal-sweep"),
             ..claude("wk-dying", "sess-dying")
         });
+    })
+    .unwrap();
+    // The sweep stops a row that was already running, so the stop lands in a
+    // write after the row exists.
+    crate::state::update_registry(&reg, |r| {
+        for e in r.entries.iter_mut().filter(|e| e.name == "wk-dying") {
+            e.stop = stop("terminal-sweep");
+        }
     })
     .unwrap();
     let hold = |sid: &str| session_hold(&reg, &base, sid, 1_798_329_600_000);
