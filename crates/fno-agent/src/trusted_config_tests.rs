@@ -61,3 +61,150 @@ fn trusted_file_pin_table() {
     ));
     assert_eq!(file.rows(TrustedKey::WebInvites), Rows::Absent);
 }
+
+fn toml_value(text: &str) -> Value {
+    let mut table: toml::Table = format!("x = {text}").parse().unwrap();
+    table.remove("x").unwrap()
+}
+
+/// One row per authority key: the machine value, then a project value that
+/// would widen it.
+fn widening_rows() -> Vec<(TrustedKey, &'static str, &'static str)> {
+    use TrustedKey::*;
+    vec![
+        (
+            ApprovalPrincipals,
+            r#"{ outbound = ["ops"] }"#,
+            r#"{ "*" = ["intruder"] }"#,
+        ),
+        (StateDir, r#""/machine""#, r#""/branch""#),
+        (GuardsPreset, r#""standard""#, r#""off""#),
+        (EventRules, "{ stop = true }", "{ stop = false }"),
+        (AutonomyMode, r#""ask""#, r#""yolo""#),
+        (AutonomyAllow, r#"["restart"]"#, r#"["restart", "merge"]"#),
+        (AutonomyEnabled, "false", "true"),
+        (
+            DispatchAllowedCommands,
+            r#"["/target"]"#,
+            r#"["/target", "/x"]"#,
+        ),
+        (DispatchCommandRegistry, "{}", "{ x = {} }"),
+        (DispatchCommand, r#""m""#, r#""p""#),
+        (
+            RoutingProviders,
+            r#"{ a = { base_url = "https://m" } }"#,
+            r#"{ a = { base_url = "https://p" } }"#,
+        ),
+        (RoutingExtraEnv, r#"{ A = "1" }"#, r#"{ B = "2" }"#),
+        (AccountsRecords, r#"[{ id = "m" }]"#, r#"[{ id = "p" }]"#),
+        (AccountsCombos, "{ m = {} }", "{ p = {} }"),
+        (AccountsFailover, "{ on = 1 }", "{ on = 2 }"),
+        (AccountsActive, r#""m""#, r#""p""#),
+        (AccountsActiveCombo, r#""m""#, r#""p""#),
+        (AccountsAutoSwitch, "false", "true"),
+        (ReviewBotIdentity, r#""m""#, r#""p""#),
+        (ReviewBotTokenEnv, r#""M""#, r#""P""#),
+        (ReviewPeerIdentity, r#""m""#, r#""p""#),
+        (ReviewPeerTokenEnv, r#""M""#, r#""P""#),
+    ]
+}
+
+/// A project file can narrow an authority key and never widen one: a value
+/// that would widen leaves the machine value in force with one line naming
+/// the key, and an unreadable machine file grants nothing.
+#[test]
+fn hostile_project_authority_table() {
+    let known = |name: &str| name == "m2";
+    let rows = widening_rows();
+    for key in TrustedKey::ALL
+        .into_iter()
+        .filter(|k| k.rule() != Rule::Rows)
+    {
+        assert!(rows.iter().any(|(k, ..)| *k == key), "{key:?} has no row");
+    }
+    for (key, machine, project) in rows {
+        let machine = toml_value(machine);
+        let tight = key.tighten(Some(&machine), &toml_value(project), &known);
+        let want = Tightened {
+            value: Some(machine),
+            ignored: true,
+        };
+        assert_eq!(tight, want, "{key:?} widened");
+    }
+    use TrustedKey::*;
+    // (key, machine, project, the value in force)
+    for (key, machine, project, kept) in [
+        (
+            ApprovalPrincipals,
+            r#"{ outbound = ["ops", "lead"] }"#,
+            r#"{ outbound = ["ops"] }"#,
+            r#"{ outbound = ["ops"] }"#,
+        ),
+        (GuardsPreset, r#""standard""#, r#""strict""#, r#""strict""#),
+        (GuardsPreset, r#""standard""#, r#""\"off\"""#, r#""strict""#),
+        (AutonomyMode, r#""yolo""#, r#""ask""#, r#""ask""#),
+        (AutonomyMode, r#""balanced""#, r#""nonsense""#, r#""ask""#),
+        (
+            AutonomyAllow,
+            r#"["restart", "merge"]"#,
+            r#"["merge"]"#,
+            r#"["merge"]"#,
+        ),
+        (AutonomyEnabled, "true", "false", "false"),
+        (
+            DispatchAllowedCommands,
+            r#"["/target", "/think"]"#,
+            "[]",
+            "[]",
+        ),
+        (AccountsActive, r#""m""#, r#""m2""#, r#""m2""#),
+        (AccountsAutoSwitch, "true", "false", "false"),
+    ] {
+        let tight = key.tighten(Some(&toml_value(machine)), &toml_value(project), &known);
+        let want = Tightened {
+            value: Some(toml_value(kept)),
+            ignored: false,
+        };
+        assert_eq!(tight, want, "{key:?} did not narrow");
+    }
+    let unset = AutonomyMode.tighten(None, &toml_value(r#""yolo""#), &known);
+    let strict = Tightened {
+        value: None,
+        ignored: true,
+    };
+    assert_eq!(unset, strict, "no ceiling read as the loosest word");
+
+    let dir = tempfile::tempdir().unwrap();
+    let (machine, project) = (dir.path().join("m.toml"), dir.path().join("p.toml"));
+    let file = TrustedFile::Pin(machine.clone());
+    let projects = [project.clone()];
+    std::fs::write(
+        &project,
+        "guards.preset = \"off\"\nmodel_routing.extra_env.B = \"2\"\n",
+    )
+    .unwrap();
+    // No machine value: the shipped default is the ceiling.
+    std::fs::write(&machine, "").unwrap();
+    let standard = toml_value(r#""standard""#);
+    let got = file.authority(GuardsPreset, &projects, Some(&standard));
+    assert_eq!(got.value, Some(standard.clone()));
+    assert_eq!(got.notes.len(), 1);
+    assert!(
+        got.notes.join("\n").contains("guards.preset")
+            && got.notes.join("\n").contains("fno config set")
+    );
+    let env = file.authority(RoutingExtraEnv, &projects, None);
+    assert_eq!(env.value, None);
+    assert!(
+        !env.notes.join("\n").contains("fno config set"),
+        "{:?}",
+        env.notes
+    );
+    // An unreadable machine file grants nothing, whatever the project says.
+    std::fs::write(&machine, "not toml [").unwrap();
+    let got = file.authority(GuardsPreset, &projects, Some(&standard));
+    assert_eq!(got.value, Some(toml_value(r#""strict""#)));
+    assert!(got.notes.join("\n").contains("grants nothing"));
+    let got = file.authority(AutonomyEnabled, &[], Some(&Value::Boolean(true)));
+    assert_eq!(got.value, Some(Value::Boolean(false)));
+}

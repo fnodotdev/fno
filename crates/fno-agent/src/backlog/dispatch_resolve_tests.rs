@@ -142,3 +142,32 @@ fn the_listing_unions_roots_and_plugins() {
     let listing = skills_for_harness_in(&[root_a, root_b], &plugins);
     assert_eq!(listing, vec!["fno:review", "target", "think"]);
 }
+
+/// The node update door and dispatch read one allowed-command answer: a
+/// command the machine list names passes both, and one it does not name is
+/// refused by both.
+#[test]
+fn allowed_commands_write_and_dispatch_agree() {
+    let _env = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let pin = dir.path().join("config.toml");
+    let cwd = dir.path().to_path_buf();
+    for (body, listed) in [
+        (
+            "[dispatch]\nallowed_commands = [\"/target\", \"/zzcustom\"]\n",
+            true,
+        ),
+        ("[dispatch]\nallowed_commands = [\"/target\"]\n", false),
+        ("", false),
+    ] {
+        std::fs::write(&pin, body).unwrap();
+        std::env::set_var("FNO_CONFIG", &pin);
+        let (refusal, _) = crate::backlog::fields::dispatch_command_gate("zzcustom");
+        let dispatch = allowed_commands(&cwd).iter().any(|c| c == "/zzcustom");
+        std::env::remove_var("FNO_CONFIG");
+        assert_eq!(dispatch, listed, "{body}");
+        assert_eq!(refusal.is_none(), listed, "{body}");
+    }
+}

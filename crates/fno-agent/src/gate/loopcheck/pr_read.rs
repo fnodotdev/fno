@@ -1295,15 +1295,20 @@ pub(super) fn read_pr_info(
         // The lane identities whose review output always gates:
         // a peer or bot-mirror login configured under review.* posts its
         // findings on real PR threads, so its root comments collect with a
-        // `comment` severity when no badge parses.
-        let lane_identities: Vec<String> = ["peer_identity", "bot_identity"]
-            .iter()
-            .filter_map(|key| {
-                crate::agents_config::config_value_deep(cwd, &["review", key])
-                    .and_then(|v| v.as_str().map(str::to_string))
-            })
-            .filter(|s| !s.is_empty())
-            .collect();
+        // `comment` severity when no badge parses. Both come from the
+        // machine config alone.
+        use crate::trusted_config::TrustedKey;
+        let lane_identities: Vec<String> = [
+            TrustedKey::ReviewPeerIdentity,
+            TrustedKey::ReviewBotIdentity,
+        ]
+        .into_iter()
+        .filter_map(|key| {
+            crate::agents_config::authority(cwd, key, None)
+                .and_then(|v| v.as_str().map(str::to_string))
+        })
+        .filter(|s| !s.is_empty())
+        .collect();
 
         // Read 4: inline review comments (NEW in step 2). Codex's P1s land on
         // the /pulls/N/comments REST endpoint, which `gh pr view --json
