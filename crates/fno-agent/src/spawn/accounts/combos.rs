@@ -494,7 +494,9 @@ fn test(name: &str, cwd: &Path, out: Out) -> Out {
 
 fn use_combo(args: Args, cwd: &Path, out: Out) -> Out {
     let name = args.name.unwrap_or_default();
-    let scope = args.scope.unwrap_or_else(|| "global".to_string());
+    // The pointer names a machine combo per project. The connections screen
+    // sends no scope, so a global default would switch every project.
+    let scope = args.scope.unwrap_or_else(|| "project".to_string());
     match records::load_combos(Some(cwd), cwd) {
         Ok(combos) if combos.iter().any(|c| c.name == name) => {}
         Ok(_) => return out.fail(&format!("error: combo {} not found", py_repr(&name))),
@@ -574,4 +576,31 @@ fn update(args: Args, cwd: &Path, out: Out) -> Out {
         py_list_repr(&providers)
     ));
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `combos use` with no scope writes the project file and leaves the
+    /// machine file alone.
+    #[test]
+    fn combos_use_defaults_to_the_project_file() {
+        let _env = crate::claims::test_env_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let machine = dir.path().join("machine.toml");
+        let body = "[[accounts.records]]\nid = \"a\"\n\n[accounts.combos.pair]\nstrategy = \"fallback\"\nproviders = [\"a\"]\n";
+        std::fs::write(&machine, body).unwrap();
+        let project = dir.path().join("project");
+        std::fs::create_dir_all(project.join(".fno")).unwrap();
+        let _pin = crate::claims::EnvVarGuard::set("FNO_CONFIG", &machine.display().to_string());
+        let _pwd = crate::claims::EnvVarGuard::set("PWD", &project.display().to_string());
+        let out = run_in(&["use".to_string(), "pair".to_string()], &project);
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        let written = std::fs::read_to_string(project.join(".fno/config.toml")).unwrap();
+        assert!(written.contains("active_combo"), "{written}");
+        assert_eq!(std::fs::read_to_string(&machine).unwrap(), body);
+    }
 }

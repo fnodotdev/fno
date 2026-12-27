@@ -533,6 +533,11 @@ case "$subcmd1 $subcmd2" in
   "agents rm")
     exit 0
     ;;
+  "config get")
+    # The autonomy master switch reads the real answer: a stub that printed
+    # nothing would park every case.
+    exec "$FNO_FRONT_REAL" "$@"
+    ;;
   whoami*)
     # Delegate to the REAL implementation. The context-probe shim resolves to
     # `fno whoami context`, so a stub that silently no-ops it via the *) catch-all

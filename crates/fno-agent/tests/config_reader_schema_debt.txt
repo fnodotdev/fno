@@ -3,14 +3,14 @@
 # that command too. `*` is a path segment the reader builds at run time.
 # Delete a line when its key joins the schema.
 
-# Grants a permission; a project file or an agent could set it.
+# Grants a permission; `config set` does not take it yet.
 # Adds MCP tools to every claude worker.
 agents.claude.mcp_config
 # Turns on merges that leave the machine.
 merge_queue.enabled
 
-# Raises spend or changes what may merge. A person sets these keys, so
-# config set leaves them out.
+# Raises spend or changes what may merge; `config set` does not take
+# these keys yet.
 # Which merge queue runs the merge.
 merge_queue.provider
 # How many PRs one queued merge batch takes.

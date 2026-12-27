@@ -216,10 +216,12 @@ impl TrustedKey {
                         .unwrap_or(0)
                 };
                 let ceiling = machine.map_or(order.len(), rank);
-                if rank(project) <= ceiling {
-                    counts(project.clone())
-                } else {
-                    ignored
+                let at = rank(project);
+                // The canonical word, never the project's own text: a reader
+                // that parses the raw text by other rules could read it looser.
+                match order.get(at) {
+                    Some(word) if at <= ceiling => counts(Value::String(word.to_string())),
+                    _ => ignored,
                 }
             }
             Rule::FalseWins => {

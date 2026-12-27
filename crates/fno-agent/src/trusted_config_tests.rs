@@ -132,25 +132,37 @@ fn hostile_project_authority_table() {
         assert_eq!(tight, want, "{key:?} widened");
     }
     use TrustedKey::*;
-    for (key, machine, project) in [
+    // (key, machine, project, the value in force)
+    for (key, machine, project, kept) in [
         (
             ApprovalPrincipals,
             r#"{ outbound = ["ops", "lead"] }"#,
             r#"{ outbound = ["ops"] }"#,
+            r#"{ outbound = ["ops"] }"#,
         ),
-        (GuardsPreset, r#""standard""#, r#""strict""#),
-        (AutonomyMode, r#""yolo""#, r#""ask""#),
-        (AutonomyMode, r#""balanced""#, r#""nonsense""#),
-        (AutonomyAllow, r#"["restart", "merge"]"#, r#"["merge"]"#),
-        (AutonomyEnabled, "true", "false"),
-        (DispatchAllowedCommands, r#"["/target", "/think"]"#, "[]"),
-        (AccountsActive, r#""m""#, r#""m2""#),
-        (AccountsAutoSwitch, "true", "false"),
+        (GuardsPreset, r#""standard""#, r#""strict""#, r#""strict""#),
+        (GuardsPreset, r#""standard""#, r#""\"off\"""#, r#""strict""#),
+        (AutonomyMode, r#""yolo""#, r#""ask""#, r#""ask""#),
+        (AutonomyMode, r#""balanced""#, r#""nonsense""#, r#""ask""#),
+        (
+            AutonomyAllow,
+            r#"["restart", "merge"]"#,
+            r#"["merge"]"#,
+            r#"["merge"]"#,
+        ),
+        (AutonomyEnabled, "true", "false", "false"),
+        (
+            DispatchAllowedCommands,
+            r#"["/target", "/think"]"#,
+            "[]",
+            "[]",
+        ),
+        (AccountsActive, r#""m""#, r#""m2""#, r#""m2""#),
+        (AccountsAutoSwitch, "true", "false", "false"),
     ] {
-        let project = toml_value(project);
-        let tight = key.tighten(Some(&toml_value(machine)), &project, &known);
+        let tight = key.tighten(Some(&toml_value(machine)), &toml_value(project), &known);
         let want = Tightened {
-            value: Some(project),
+            value: Some(toml_value(kept)),
             ignored: false,
         };
         assert_eq!(tight, want, "{key:?} did not narrow");
