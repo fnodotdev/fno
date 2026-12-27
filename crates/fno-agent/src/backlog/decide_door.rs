@@ -936,6 +936,27 @@ for a lead ruling inside its own scope; omit the flag to resolve it from this se
     if waiver_hit && provenance.authority_source.as_deref() != Some("operator") {
         return decide_waiver_refusal(&subject);
     }
+    // A review-refused subject lifts on the user's own voice alone: the
+    // merge gate reads lane user (review_refusal::allowed_in), so an agent,
+    // role or grant row here is a ruling no gate reads. The ask door takes
+    // the question to the user instead; the refusal names that route.
+    if crate::review_refusal::is_subject(&subject)
+        && !matches!(
+            provenance.authority_source.as_deref(),
+            Some("operator") | Some("chat_attested")
+        )
+    {
+        eprintln!(
+            "decide: refused. '{subject}' is a review-refused subject: only the user's \
+answer lifts a refused review record, and this lane records a row no merge gate \
+reads. Nothing was recorded. Ask route: the lead files fno inbox outstanding ask \
+\"Allow the refused review record on <branch>?\" --subject '{subject}' --option \
+\"Allow it\" --option \"Keep it refused\" --scope internal --why \"<the check's \
+reason>\". The user answers on the board or in chat. An answer that starts with \
+Allow lifts it."
+        );
+        return 3;
+    }
     // The correction lane: overturning is the user lane. The gate reads the
     // RESOLVED authority, the same reading the waiver gate takes.
     let overturns = door
