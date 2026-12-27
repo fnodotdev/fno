@@ -66,21 +66,32 @@ pub(crate) fn primary_index(entries: &[Value]) -> PrimaryIndex {
 /// command's job, and the sweep's settle pass reads one PR only for an entry
 /// these rules cannot settle.
 pub(crate) fn additional_pr_open(extra: &Value, node_id: &str, primaries: &PrimaryIndex) -> bool {
-    if matches!(
+    additional_pr_unmerged(extra, primaries)
+        && !extra_holders(extra, primaries)
+            .is_some_and(|holders| holders.iter().any(|(holder, _)| holder != node_id))
+}
+
+/// Rules 1 and 2 alone: the PR is not recorded merged or closed. The
+/// open-PR reap keep reads this, not [`additional_pr_open`]: rule 3 hands
+/// the PR to the other node's worker, and a session with no execute or
+/// ship row there would otherwise hold on nothing.
+pub(crate) fn additional_pr_unmerged(extra: &Value, primaries: &PrimaryIndex) -> bool {
+    !matches!(
         extra.get("merge_status").and_then(Value::as_str),
         Some("merged") | Some("closed")
-    ) {
-        return false;
-    }
-    let Some(url) = extra.get("url").and_then(Value::as_str) else {
-        return true;
-    };
-    let Some(holders) = primaries.get(&normalize_url(url)) else {
-        return true;
-    };
-    !holders.iter().any(|(holder, merge_status)| {
-        merge_status.as_deref() == Some("merged") || holder != node_id
+    ) && !extra_holders(extra, primaries).is_some_and(|holders| {
+        holders
+            .iter()
+            .any(|(_, merge_status)| merge_status.as_deref() == Some("merged"))
     })
+}
+
+fn extra_holders<'a>(
+    extra: &Value,
+    primaries: &'a PrimaryIndex,
+) -> Option<&'a Vec<(String, Option<String>)>> {
+    let url = extra.get("url").and_then(Value::as_str)?;
+    primaries.get(&normalize_url(url))
 }
 
 /// One planned stamp: the node, the PR, and the recorded outcome. A stamp

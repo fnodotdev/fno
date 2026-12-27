@@ -410,10 +410,11 @@ pub struct GraphRead {
     /// Node id -> recorded `pr_number` (Locked Decision 1). `None` when the
     /// node carries no PR; absent when the node itself is unknown.
     pub pr_number: HashMap<String, Option<u64>>,
-    /// Lowercased session id -> the node ids where the session has a `do`
-    /// row, ENDED OR NOT (Locked Decision 3): a session that ever did the
-    /// work on a node is the session whose PR it is - unless another
-    /// session's execute row on the node started after all of its own ended.
+    /// Lowercased session id -> the node ids where the session has an
+    /// execute or ship row, ENDED OR NOT (Locked Decision 3): a session that
+    /// ever did or shipped the work on a node is the session whose PR it is -
+    /// unless another session's row on the node started after all of its own
+    /// ended.
     /// That later wave owns the node's open PRs.
     pub do_nodes: HashMap<String, std::collections::HashSet<String>>,
     /// Lowercased session id -> the node ids where THIS session's own
@@ -437,8 +438,9 @@ pub struct GraphRead {
     /// `None` unreadable. Production leaves it empty and resolves misses
     /// through [`crate::gc_open_pr_guard::branch_open_pr`].
     pub branch_prs: HashMap<String, Option<Option<u64>>>,
-    /// Node id -> every `additional_prs` entry still open under the settle
-    /// rules in [`crate::additional_prs`], as `(number, url)`. The open-PR
+    /// Node id -> every `additional_prs` entry not recorded merged or
+    /// closed ([`crate::additional_prs::additional_pr_unmerged`]), as
+    /// `(number, url)`, another node's open primary included. The open-PR
     /// keep reads each by its url: a merged primary never settles them.
     pub open_extras: HashMap<String, Vec<(u64, String)>>,
     /// Staged per-pass answers for an additional PR, keyed by its url as
@@ -682,9 +684,13 @@ fn read_graph_entries_uncached(home: &AgentsHome) -> Option<GraphRead> {
         // is judged over the node's whole planner set, never one row
         // alone.
         let mut planning_rows: Vec<(String, Option<u64>)> = Vec::new();
-        // Every execute row as (session, started, ended): `ended` is `None`
-        // for an open row and `Some(None)` for an unparseable stamp.
-        let mut execute_rows: Vec<(String, Option<u64>, Option<Option<u64>>)> = Vec::new();
+        // Every execute or ship row as (session, started, ended, execute):
+        // `ended` is `None` for an open row and `Some(None)` for an
+        // unparseable stamp. A ship row attributes, since a follow-up node
+        // filed mid-work carries only one, but never hands on: a lead that
+        // links a finished worker's PR stamps one.
+        type WaveRow = (String, Option<u64>, Option<Option<u64>>, bool);
+        let mut execute_rows: Vec<WaveRow> = Vec::new();
         for row in rows {
             let sid = row.get("session_id").and_then(Value::as_str).map(str::trim);
             let Some(sid) = sid.filter(|s| !s.is_empty()) else {
@@ -696,8 +702,8 @@ fn read_graph_entries_uncached(home: &AgentsHome) -> Option<GraphRead> {
                     .or_default()
                     .push(node_id.to_string());
             }
-            if let Some(facts) =
-                SessionFacts::of(row).filter(|f| f.phase.as_str() == Some("execute"))
+            if let Some(facts) = SessionFacts::of(row)
+                .filter(|f| matches!(f.phase.as_str(), Some("execute" | "ship")))
             {
                 let started = facts
                     .started_at
@@ -708,7 +714,8 @@ fn read_graph_entries_uncached(home: &AgentsHome) -> Option<GraphRead> {
                     .as_str()
                     .filter(|at| !at.trim().is_empty())
                     .map(crate::tick_ledger::parse_rfc3339_unix);
-                execute_rows.push((sid.to_ascii_lowercase(), started, ended));
+                let execute = facts.phase.as_str() == Some("execute");
+                execute_rows.push((sid.to_ascii_lowercase(), started, ended, execute));
             }
             let phase = row
                 .get("phase")
@@ -750,20 +757,22 @@ fn read_graph_entries_uncached(home: &AgentsHome) -> Option<GraphRead> {
         // Locked Decision 3: a session that did the work on a node is the
         // session whose PR it is, its ended rows included. One exception: a
         // later wave. When another session's execute row started after
-        // every execute row of this one ended, the node's open PRs are that
+        // every execute or ship row of this one ended, the node's open PRs are that
         // later worker's, and a finished earlier wave is not held for them.
         // An open row, an unparseable stamp or an overlap keeps attribution.
-        for (sid_l, _, _) in &execute_rows {
-            let own = execute_rows.iter().filter(|(other, _, _)| other == sid_l);
+        for (sid_l, _, _, _) in &execute_rows {
+            let own = execute_rows
+                .iter()
+                .filter(|(other, _, _, _)| other == sid_l);
             let last_end = own
-                .map(|(_, _, ended)| match ended {
+                .map(|(_, _, ended, _)| match ended {
                     Some(Some(at)) => Some(*at),
                     _ => None,
                 })
                 .try_fold(0u64, |acc, at| at.map(|at| acc.max(at)));
             let handed_on = last_end.is_some_and(|end| {
-                execute_rows.iter().any(|(other, started, _)| {
-                    other != sid_l && started.is_some_and(|started| started > end)
+                execute_rows.iter().any(|(other, started, _, execute)| {
+                    *execute && other != sid_l && started.is_some_and(|started| started > end)
                 })
             });
             if !handed_on {
@@ -911,12 +920,15 @@ fn pr_facts(
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        let open: Vec<&Value> = additional
+        let additional_open = additional
             .iter()
             .filter(|extra| crate::additional_prs::additional_pr_open(extra, node_id, &primaries))
-            .collect();
-        let additional_open = open.len();
-        for extra in open {
+            .count();
+        // The keep's list skips rule 3: another node's primary still holds here.
+        let unmerged = additional
+            .iter()
+            .filter(|extra| crate::additional_prs::additional_pr_unmerged(extra, &primaries));
+        for extra in unmerged {
             // An entry that does not parse keeps, as the url-less one does.
             let extra = serde_json::from_value::<ExtraPrRef>(extra.clone()).unwrap_or(ExtraPrRef {
                 number: None,
