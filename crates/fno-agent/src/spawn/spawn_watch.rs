@@ -210,17 +210,17 @@ pub fn settle_refused(home: &AgentsHome, caller: Option<&str>, name: &str, reaso
     );
 }
 
-/// [`settle_refused`] for a refusal the spawn gate returned. The reason is
-/// the receipt's, else the event's: the machine brake carries it only in the
-/// event.
-pub fn settle_gate_refusal(
-    home: &AgentsHome,
-    caller: Option<&str>,
-    name: &str,
-    refusal: &crate::spawn_gate::Refusal,
-) {
-    let reason = crate::spawn_gate::refusal_reason(refusal);
-    settle_refused(home, caller, name, reason);
+/// [`settle_refused`] for an exit that launched nothing: every pre-launch
+/// refusal, and `--dry-run`/`--print`. The caller is resolved here, so each
+/// client choke point settles with one call.
+pub fn settle_unlaunched(home: &AgentsHome, name: &str, code: i32) {
+    let caller = crate::spawn_promote::caller_session_id(home);
+    settle_refused(
+        home,
+        caller.as_deref(),
+        name,
+        &format!("refused before launch (exit {code})"),
+    );
 }
 
 /// The cross-host relay to `host` returned its receipt (`fno agent spawn
@@ -304,11 +304,13 @@ fn adopt(home: &AgentsHome, now: i64) {
 /// beside the hook's record of the same call. One launch keeps one watch:
 /// the later record folds into the earlier watch from that caller and
 /// harness, inside the gate's wait, whose name matches or is not yet known.
+/// A closed watch never takes it, and the nearest earlier one wins.
 fn twin(known: &[(PathBuf, Watch)], r: &Record) -> Option<PathBuf> {
     let name = r.launch.name.as_deref()?;
     let fits = |w: &Watch| {
         w.caller == r.launcher_session
             && w.harness == r.launch.harness
+            && !w.closed
             && w.called_at_ms < r.launched_at_ms
             && r.launched_at_ms - w.called_at_ms <= GATE_WAIT_MS
     };
@@ -317,7 +319,7 @@ fn twin(known: &[(PathBuf, Watch)], r: &Record) -> Option<PathBuf> {
             .iter()
             .filter(|(_, w)| fits(w) && (w.name.as_deref() == Some(name)) == named)
             .filter(|(_, w)| named || w.name.is_none())
-            .min_by_key(|(_, w)| w.called_at_ms)
+            .max_by_key(|(_, w)| w.called_at_ms)
             .map(|(p, _)| p.clone())
     };
     pick(true).or_else(|| pick(false))
