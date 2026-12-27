@@ -2578,7 +2578,7 @@ pub(crate) async fn load_saved_thread(
     let (Some(saved), record) = saved_thread_config_and_record(&thread_id, &cwd).await? else {
         return Ok(());
     };
-    let config = worker_load_config(record.as_ref(), saved.as_ref(), &cwd).await?;
+    let config = worker_load_config(record.as_ref(), Some(&saved), &cwd).await?;
     let socket = codex_app_server_socket_path();
     let load = async {
         let (mut sink, mut stream) = connect_app_server(&socket).await?;
@@ -2885,7 +2885,7 @@ async fn inject(
                 .as_ref()
                 .map(|record| PathBuf::from(record.settled.row.cwd.as_str()))
                 .filter(|cwd| !cwd.as_os_str().is_empty())
-                .or_else(|| unloaded_folder)
+                .or(unloaded_folder)
                 .or_else(|| rollout_cwd.clone().map(PathBuf::from))
                 .unwrap_or_default();
             let config = worker_load_config(record.as_ref(), saved.as_ref(), &cwd)
