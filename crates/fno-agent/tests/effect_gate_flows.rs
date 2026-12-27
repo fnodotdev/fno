@@ -46,6 +46,28 @@ fn sample_request(created: &str, expires: &str) -> EffectRequest {
 /// env-mutating tests, the way src's test_env_lock does inside cfg(test).
 static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// Pins `FNO_CONFIG` for one test, restoring the prior value on drop. Only
+/// the machine config names who may approve, so a test whose approvals
+/// must count pins the file it seeds. Hold [`ENV_LOCK`] first.
+struct PinRestore(Option<std::ffi::OsString>);
+
+impl PinRestore {
+    fn pin(path: &std::path::Path) -> Self {
+        let prior = Self(std::env::var_os("FNO_CONFIG"));
+        std::env::set_var("FNO_CONFIG", path);
+        prior
+    }
+}
+
+impl Drop for PinRestore {
+    fn drop(&mut self) {
+        match self.0.take() {
+            Some(value) => std::env::set_var("FNO_CONFIG", value),
+            None => std::env::remove_var("FNO_CONFIG"),
+        }
+    }
+}
+
 fn seed_approved(conn: &rusqlite::Connection, digest: &str, principal: &str) {
     conn.execute(
         "INSERT INTO decisions (request_digest, deciding_principal_id, decision, decided_at) VALUES (?,?,?,?)",
@@ -62,6 +84,8 @@ fn seed_approved(conn: &rusqlite::Connection, digest: &str, principal: &str) {
 fn submit_and_verdict_enforce_the_authorization_rules() {
     let root = tmp_root("store");
     write_config(&root, AUTHORIZED_CONFIG);
+    let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _pin = PinRestore::pin(&root.join(".fno/config.toml"));
     let conn = open_db(&root.join("approvals.db")).unwrap();
     let request = sample_request("2026-09-29T12:00:00+00:00", "2099-01-01T00:00:00+00:00");
     let now = chrono::Utc::now();
@@ -173,6 +197,7 @@ fn hook_and_door_flows_refuse_recover_and_allow() {
     );
 
     let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _pin = PinRestore::pin(&root.join(".fno/config.toml"));
     std::env::set_var("FNO_SPACES_DIR", root.join("spaces"));
     let refusal = judge(&payload, &root).unwrap();
     assert!(refusal.contains("external.communication"), "{refusal}");
@@ -325,6 +350,7 @@ fn approved_request_admits_a_retry_with_a_new_tool_use_id() {
     let db = root.join("approvals.db");
     let payload = publish_payload(&root, &db, "toolu_first");
     let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _pin = PinRestore::pin(&root.join(".fno/config.toml"));
     std::env::set_var("FNO_SPACES_DIR", root.join("spaces"));
     let refusal = judge(&payload, &root).unwrap();
     assert!(refusal.contains("needs approval"), "{refusal}");
@@ -389,15 +415,6 @@ fn refusal_names_the_config_key_when_no_policy_is_configured() {
     std::fs::write(&absent, "[unrelated]\nkey = 1\n").unwrap();
     let configured = root.join("ok.toml");
     std::fs::write(&configured, AUTHORIZED_CONFIG).unwrap();
-    struct PinRestore(Option<std::ffi::OsString>);
-    impl Drop for PinRestore {
-        fn drop(&mut self) {
-            match self.0.take() {
-                Some(value) => std::env::set_var("FNO_CONFIG", value),
-                None => std::env::remove_var("FNO_CONFIG"),
-            }
-        }
-    }
     let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _pin = PinRestore(std::env::var_os("FNO_CONFIG"));
     std::env::set_var("FNO_SPACES_DIR", root.join("spaces"));

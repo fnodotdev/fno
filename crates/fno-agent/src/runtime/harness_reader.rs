@@ -34,8 +34,9 @@ const LIVE_SPAWN_TIMEOUT_S: u64 = 75;
 /// The env pins a live journey strips from every child it spawns, beside the
 /// two it SETS (`FNO_HOME`, `HOME`): the harness config roots and the fno
 /// state pins that would otherwise reach the real fleet from inside a proof.
-const AMBIENT_PINS: [&str; 18] = [
+const AMBIENT_PINS: [&str; 19] = [
     "FNO_CONFIG",
+    "FNO_GLOBAL_SETTINGS_PATH",
     "FNO_AGENT_HOME",
     "FNO_REPO_ROOT",
     "FNO_SPACES_DIR",
