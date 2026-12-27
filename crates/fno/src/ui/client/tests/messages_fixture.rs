@@ -1520,7 +1520,7 @@ async fn messages_list_names_older_chats_and_j_past_the_end_widens() {
     let text: Vec<String> = b.tree_column(100).iter().map(|l| l.to_string()).collect();
     assert!(
         text.iter()
-            .any(|l| l.starts_with("2 older chats before 2026-11-01")),
+            .any(|l| l.starts_with("2 older chats before 2026-11-01")), // fixture-date-ok: day of the fixed since
         "{text:?}"
     );
     b.col = Col::Tree;
