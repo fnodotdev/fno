@@ -76,6 +76,17 @@ pub(crate) fn is_refusal(reason: &str) -> bool {
 /// Words that can stand before the command itself.
 const LEADS: [&str; 9] = ["bash", "sh", "env", "(", "{", "!", "if", "then", "do"];
 
+/// The command of a segment with the leads and env assignments stripped: the
+/// head word and the words after it. `None` when every word is a lead or an
+/// assignment.
+fn lead_split(segment: &[String]) -> Option<(&String, &[String])> {
+    let lead = segment
+        .iter()
+        .position(|word| !(LEADS.contains(&basename(word)) || word.contains('=')));
+    let (head, rest) = lead.and_then(|i| segment.get(i..)?.split_first())?;
+    Some((head, rest))
+}
+
 /// What a review skill call reviews: `Some(None)` is the checkout itself and
 /// `Some(Some(pr))` the PR it names, a number or a URL. `None` is no review:
 /// another skill, or a mode of the review skill that gives no verdict on code.
@@ -104,10 +115,7 @@ pub(crate) fn refused_step(command: &str, cwd: &Path) -> Option<(Refused, PathBu
                 continue;
             }
         }
-        let lead = segment
-            .iter()
-            .position(|word| !(LEADS.contains(&basename(word)) || word.contains('=')));
-        let Some((head, rest)) = lead.and_then(|i| segment.get(i..)?.split_first()) else {
+        let Some((head, rest)) = lead_split(segment) else {
             continue;
         };
         let records = match basename(head) {
@@ -144,10 +152,7 @@ pub(crate) fn refused_step(command: &str, cwd: &Path) -> Option<(Refused, PathBu
 /// names a repository. `None` is no merge call.
 pub(crate) fn merge_call(command: &str) -> Option<Option<String>> {
     for segment in segments(&shlex_tokens(&strip_heredocs(command))?) {
-        let lead = segment
-            .iter()
-            .position(|word| !(LEADS.contains(&basename(word)) || word.contains('=')));
-        let Some((head, rest)) = lead.and_then(|i| segment.get(i..)?.split_first()) else {
+        let Some((head, rest)) = lead_split(segment) else {
             continue;
         };
         let target = match basename(head) {
