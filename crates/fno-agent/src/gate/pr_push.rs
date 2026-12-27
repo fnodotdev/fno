@@ -856,22 +856,42 @@ pub(crate) fn guarded_push(ctx: &PushCtx, head: &str) -> PushOutcome {
 }
 
 /// The local branch a push names: the bound remote branch for a bound
-/// source, else HEAD's own name.
+/// source, else HEAD's own name. A read that fails, or answers no name,
+/// is Unreadable: an empty name would slip past the protected-branch
+/// check and read as pushable.
 fn push_branch(ctx: &PushCtx) -> Result<String, PushOutcome> {
     match (&ctx.source, &ctx.remote_branch) {
         (Some(_), Some(target)) => Ok(target.clone()),
         (Some(_), None) => Err(PushOutcome::PushFailed(
             "a bound source needs a bound remote branch; nothing pushed".into(),
         )),
-        _ => Ok(run_labeled(
-            "pr-push",
-            &ctx.git_bin,
-            &["rev-parse", "--abbrev-ref", "HEAD"],
-            &ctx.cwd,
-            READ_TIMEOUT,
-        )
-        .map(|(_, out, _)| out.trim().to_string())
-        .unwrap_or_default()),
+        _ => {
+            let name = match run_labeled(
+                "pr-push",
+                &ctx.git_bin,
+                &["rev-parse", "--abbrev-ref", "HEAD"],
+                &ctx.cwd,
+                READ_TIMEOUT,
+            ) {
+                Ok((true, out, _)) => out.trim().to_string(),
+                Ok((false, _, err)) | Err(err) => {
+                    let why = if err.trim().is_empty() {
+                        "git rev-parse exited nonzero".to_string()
+                    } else {
+                        err.trim().to_string()
+                    };
+                    return Err(PushOutcome::Unreadable(format!(
+                        "git branch read failed ({why})"
+                    )));
+                }
+            };
+            if name.is_empty() {
+                return Err(PushOutcome::Unreadable(
+                    "git branch read failed (empty branch name)".into(),
+                ));
+            }
+            Ok(name)
+        }
     }
 }
 

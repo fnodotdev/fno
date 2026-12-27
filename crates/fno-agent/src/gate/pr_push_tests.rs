@@ -160,6 +160,56 @@ fn guarded_push_refuses_a_protected_branch_and_runs_no_push() {
     }
 }
 
+#[test]
+fn guarded_push_answers_unreadable_when_the_branch_read_fails_or_names_nothing() {
+    // guarded_push's protected-branch check needs a name; a read that
+    // fails, or answers none, must refuse at that boundary the way the
+    // other reads do, never hand the guard an empty pushable name.
+    let cases: [(&str, &str, &str); 3] = [
+        (
+            "branch-read-fails",
+            "#!/bin/sh\nD=\"$(dirname \"$0\")\"\necho \"git $*\" >> \"$D/git.log\"\ncase \"$1 $2\" in\n  \"rev-parse --abbrev-ref\") echo 'fatal: bad object HEAD' >&2; exit 128 ;;\nesac\nexit 0\n",
+            "git branch read failed (fatal: bad object HEAD)",
+        ),
+        (
+            "branch-read-silent-fails",
+            "#!/bin/sh\nD=\"$(dirname \"$0\")\"\necho \"git $*\" >> \"$D/git.log\"\ncase \"$1 $2\" in\n  \"rev-parse --abbrev-ref\") exit 128 ;;\nesac\nexit 0\n",
+            "git branch read failed (git rev-parse exited nonzero)",
+        ),
+        (
+            "branch-read-empty",
+            "#!/bin/sh\nD=\"$(dirname \"$0\")\"\necho \"git $*\" >> \"$D/git.log\"\nif [ \"$1 $2\" = \"rev-parse --abbrev-ref\" ]; then exit 0; fi\nexit 0\n",
+            "git branch read failed (empty branch name)",
+        ),
+    ];
+    for (name, body, want_msg) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let git = write_exec(dir.path(), "git", body);
+        let ctx = PushCtx {
+            git_bin: git.to_string_lossy().into_owned(),
+            gh_bin: "gh".to_string(),
+            fno_bin: "fno".to_string(),
+            cwd: dir.path().to_path_buf(),
+            stamps_dir: dir.path().to_path_buf(),
+            force: true,
+            lease: None,
+            remote_branch: None,
+            source: None,
+            unattended: false,
+        };
+        let msg = match guarded_push(&ctx, "") {
+            PushOutcome::Unreadable(msg) => msg,
+            PushOutcome::Pushed { .. } => panic!("{name}: an unread branch pushed"),
+            PushOutcome::InFlight { .. } => panic!("{name}: in-flight before the guard"),
+            PushOutcome::PushFailed(msg) => panic!("{name}: push-failed: {msg}"),
+        };
+        assert_eq!(msg, want_msg, "{name}");
+        let log = std::fs::read_to_string(dir.path().join("git.log")).unwrap();
+        assert!(log.contains("rev-parse --abbrev-ref"), "{name}: {log}");
+        assert!(!log.contains(" push"), "{name}: nothing pushed: {log}");
+    }
+}
+
 /// A fake gh: green rust-ci check runs, an empty status read, a failed
 /// cli-ci run with no check-run link, and a jobs read answering zero.
 /// A `fail-runs` flag file makes the runs listing exit non-zero.
