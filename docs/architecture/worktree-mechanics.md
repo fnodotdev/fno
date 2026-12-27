@@ -152,6 +152,12 @@ A harness or Codex substrate with no native worktree transition degrades to the 
 
 When the base is the state root itself, the ruled destination is `<state_dir>/spaces/worktrees/<repo>/<name>` (the state-root folder ruling, 2026-10-16). It is one of the eight ruled state-root categories, so the root stays closed at eight top-level names. New worktrees use it. Live checkouts never move. The allocation default flips in the worktrees-base relocation slice. Until that lands, allocations keep the spelling above and both bases stay readable.
 
+## Resuming a session that moved into a worktree
+
+Claude Code owns a bare `claude --resume`. It restores the `worktree-state` binding from any folder, and prints its own notice when the tree is gone (measured on 2.1.358). Its folder-trust and relocation dialogs are its own.
+
+fno owns `fno agent session resume`, `--print-command`, mux row taps, boot revival and quiet salvage, and all of them go through one resolver, `resolve_resume_cwd`. It takes the newest transcript's `cwd` record. When that tree is gone it uses the first live checkout above it, else the row's recorded cwd, and never an older record, which is a folder the session already left. It prints one stderr line naming the folder, either `fno agent session resume: resuming in <path> (<source>)` or `fno agent session resume: <gone> is gone; resuming in <recorded> (the folder the row recorded)`.
+
 ## Removal
 
 ```bash
