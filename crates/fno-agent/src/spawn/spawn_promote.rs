@@ -873,7 +873,7 @@ fn settle_within(
         // A short id is not a session the role manifest can match, so the
         // role stays with its holder and the lane's mint stamp is undone.
         if let Err(e) = crate::state::update_registry(&home.registry_json(), |reg| {
-            if let Some(r) = reg.entries.iter_mut().find(|r| r.name == name) {
+            if let Some(r) = reg.find_mut(name) {
                 r.role_level = None;
                 r.role_scope = None;
                 r.role_grantor = None;
@@ -883,7 +883,9 @@ fn settle_within(
         }
         eprintln!(
             "spawn: {name} named no harness session within {}s; the role over {} stays with its \
-             holder. Stop {name} and hand off again, or grant it with fno agent hq promote.",
+             holder. A pane whose harness reports no session id (a claude happy pane, a codex or \
+             opencode pane that has not bound, grok, agy, gemini) cannot take a role by hand-off. \
+             Hand off to a thread, or run fno agent hq promote once the id lands.",
             wait.as_secs(),
             promotion.scope
         );
