@@ -172,6 +172,7 @@ fn mux_server_lines_per_server() {
     let kill: super::MuxKill = serde_json::from_value(serde_json::json!({ "sessions": [
         { "session": "main", "killed": true, "preserved": [{}, {}], "ended": [] },
         { "session": "x-ae7d-spike", "killed": false, "unkept": 6, "refusal": "..." },
+        { "session": "wedge", "killed": false, "failed": true },
     ] }))
     .unwrap();
     assert_eq!(
@@ -179,6 +180,8 @@ fn mux_server_lines_per_server() {
         vec![
             "fno restart: mux server main: restarted (2 kept pane(s) preserved).".to_string(),
             "fno restart: mux server x-ae7d-spike: skipped, 6 unkept pane(s).".to_string(),
+            "fno restart: mux server wedge: the kill failed; it still runs the old build."
+                .to_string(),
         ]
     );
     let failed = super::mux_failed_line(Some(&kill));

@@ -565,6 +565,16 @@ pub fn kill_selector(selector: kill_policy::Selector, json: bool) -> i32 {
         if matches!(outcome.path, KillPath::Unrecoverable) {
             eprintln!("{}", outcome.note);
             exit = EXIT_ERROR;
+            // The server still runs: never a restarted row.
+            summary["sessions"]
+                .as_array_mut()
+                .expect("array")
+                .push(serde_json::json!({
+                    "session": session,
+                    "killed": false,
+                    "failed": true,
+                }));
+            continue;
         }
         let (preserved, ended) = match &measured {
             Some(panes) => (

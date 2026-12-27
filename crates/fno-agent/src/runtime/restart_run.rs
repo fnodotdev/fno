@@ -627,7 +627,7 @@ async fn restart_legs(
             components.push(json!({
                 "kind": "mux-server",
                 "name": session.session,
-                "result": "skipped",
+                "result": if session.failed { "failed" } else { "skipped" },
                 "unkept": session.unkept,
             }));
         }
@@ -750,6 +750,9 @@ struct MuxKillSession {
     /// Set on a refused row; an older `fno` omits it.
     #[serde(default)]
     unkept: Option<usize>,
+    /// The kill itself failed and the server still runs.
+    #[serde(default)]
+    failed: bool,
 }
 
 /// One line per mux server the kill reached: restarted with its kept panes,
@@ -764,6 +767,11 @@ fn mux_server_lines(kill: &MuxKill) -> Vec<String> {
                     "fno restart: mux server {}: restarted ({} kept pane(s) preserved).",
                     s.session,
                     s.preserved.len()
+                )
+            } else if s.failed {
+                format!(
+                    "fno restart: mux server {}: the kill failed; it still runs the old build.",
+                    s.session
                 )
             } else {
                 match s.unkept {
@@ -781,21 +789,21 @@ fn mux_server_lines(kill: &MuxKill) -> Vec<String> {
         .collect()
 }
 
-/// The mux-leg failure line: the skipped servers by name when the kill
-/// refused some, else the generic line (a lost summary, a wedged server).
+/// The mux-leg failure line: the servers left on the old build by name,
+/// else the generic line (a lost summary, a wedged server).
 fn mux_failed_line(kill: Option<&MuxKill>) -> String {
-    let skipped: Vec<&str> = kill
+    let left: Vec<&str> = kill
         .iter()
         .flat_map(|m| &m.sessions)
         .filter(|s| !s.killed)
         .map(|s| s.session.as_str())
         .collect();
-    if skipped.is_empty() {
+    if left.is_empty() {
         "fno restart: the mux leg failed; its refusal is above.".to_string()
     } else {
         format!(
-            "fno restart: skipped mux server(s) {} (unkept panes); the others restarted.",
-            skipped.join(", ")
+            "fno restart: mux server(s) {} were not restarted (see above); the others were.",
+            left.join(", ")
         )
     }
 }
