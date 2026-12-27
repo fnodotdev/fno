@@ -1,0 +1,23 @@
+{
+  "name": "fno",
+  "interface": {
+    "displayName": "Footnote Release"
+  },
+  "plugins": [
+    {
+      "name": "fno",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/fnodotdev/fno.git",
+        "path": "plugin-dist/fno",
+        "ref": "v0.0.24",
+        "sha": "81bdb2f7324ab5f15b3af42c4c97dd29aa4ab6a1"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

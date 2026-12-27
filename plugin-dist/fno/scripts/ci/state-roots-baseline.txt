@@ -1,0 +1,100 @@
+# state-roots-baseline.txt - the ratchet for `fno doctor lint state-roots`.
+#
+# Epic R4 rules that every fno state access resolves against a DECLARED
+# root. Eighty-four sites already build one by hand. Migrating them is not
+# this gate's job (the Rust journal sites are, the duplication half is
+#), so they are held here with an owner and a reason while the gate
+# stops the next one appearing.
+# FORMAT, tab-separated:  RULE<TAB>path<TAB>key<TAB>owner<TAB>reason
+#   RULE   A = a hand-built `<root>/.fno/<state file>` path.
+#          B = a zero-argument lru_cache/cache over a reader that resolves a
+#              state root (R5).
+#          C = a Rust join of a name onto a state root that
+#              docs/state-root-layout.tsv carries no row for.
+#   key    rule A: the state filename. rule B: the function name.
+#          rule C: the joined name's first segment.
+#   owner  the node that owns draining it, or `unowned`.
+# The key is (RULE, path, key) and deliberately carries NO line number: a line
+# number moves on every unrelated edit above it, so a line-keyed baseline
+# churns, and churn teaches people to regenerate the file, which is how a
+# ratchet stops ratcheting. The stated cost is that two hand-built paths for
+# the same state file in one module drain as one entry.
+# THE GATE FAILS IN BOTH DIRECTIONS, and the second is the load-bearing half:
+# a hit not listed here fails, AND a line listed here whose site no longer
+# matches fails with "fixed, remove this line". Without the second direction a
+# drained line becomes a permanent exemption.
+# There is no --update flag on purpose. Adding a line is a deliberate act with
+# an owner attached, in a diff a reviewer reads.
+A	crates/fno-agent/src/gate/attest.rs	target-state.md	unowned	the retract arm's manifest-identity read, ported verbatim from the deleted Python producer; target-state.md has NO resolver today (STATE_FILES records resolver=None). That gap is the finding; a resolver must exist before this can drain.
+A	crates/fno-agent/src/backlog/cutover.rs	target-state.md	unowned	the unclaim arm's invoking-holder read; target-state.md has NO resolver today (STATE_FILES records resolver=None). That gap is the finding; a resolver must exist before this can drain.
+A	crates/fno/src/config/config_doctor/post_merge.rs	target-state.md	unowned	the post-merge oracle's in-flight-session probe, ported verbatim from the deleted Python config doctor; target-state.md has NO resolver today (STATE_FILES records resolver=None). That gap is the finding; a resolver must exist before this can drain.
+A	crates/fno/src/config/config_doctor/mod.rs	claims	unowned	the doctor's claim-store probe and state-roots receipt resolve global_claims_dir (FNO_CLAIMS_ROOT, else $HOME); the fno crate has no claims resolver to call, so the join is the port of fno-agent claims_root::global_claims_dir.
+A	crates/fno-agent/src/backlog/active_backlog.rs	events.jsonl	unowned	surviving Rust ProjectJournalPath site; owns draining these and carries a standing warning against re-adding the events pin here.
+A	crates/fno-agent/src/runtime/claims.rs	events.jsonl	unowned	surviving Rust ProjectJournalPath site; owns draining these and carries a standing warning against re-adding the events pin here.
+A	crates/fno-agent/src/runtime/daemon.rs	target-state.md	unowned	target-state.md has NO resolver today (STATE_FILES records resolver=None). That gap is the finding; a resolver must exist before this can drain.
+A	crates/fno-agent/src/gate/finalize.rs	events.jsonl	unowned	surviving Rust ProjectJournalPath site; owns draining these and carries a standing warning against re-adding the events pin here.
+A	crates/fno-agent/src/runtime/hook/stop.rs	target-state.md	unowned	the legacy checkout fallback beside state_path.rs and the delivery-pending worktree scan; target-state.md has NO resolver today (STATE_FILES records resolver=None).
+A	crates/fno-agent/src/gate/kill_criteria.rs	target-state.md	unowned	target-state.md has NO resolver today (STATE_FILES records resolver=None). That gap is the finding; a resolver must exist before this can drain.
+A	crates/fno-agent/src/runtime/loop_target.rs	events.jsonl	unowned	surviving Rust ProjectJournalPath site; owns draining these and carries a standing warning against re-adding the events pin here.
+A	crates/fno-agent/src/runtime/loop_target.rs	target-state.md	unowned	target-state.md has NO resolver today (STATE_FILES records resolver=None). That gap is the finding; a resolver must exist before this can drain.
+A	crates/fno-agent/src/gate/loopcheck.rs	events.jsonl	unowned	surviving Rust ProjectJournalPath site; owns draining these and carries a standing warning against re-adding the events pin here.
+A	crates/fno-agent/src/gate/loopcheck/authorship.rs	target-state.md	unowned	the manifest author read moved here from loopcheck.rs with the authorship wiring; the Rust side cannot call the Python resolver (fno.paths.target_state_path), so the hand-built fallback stays a declared root until a Rust resolver exists.
+A	crates/fno-agent/src/gate/loopcheck/pr_read.rs	target-state.md	unowned	the session_node_id read for the cwd-only callers (pr wait, review-coverage); the Rust side cannot call the Python resolver (fno.paths.target_state_path), so the hand-built fallback stays a declared root until a Rust resolver exists.
+A	crates/fno-agent/src/runtime/manifest_lookup.rs	target-state.md	unowned	target-state.md has NO resolver today (STATE_FILES records resolver=None). That gap is the finding; a resolver must exist before this can drain.
+A	crates/fno-agent/src/runtime/worktree_reapable.rs	target-state.md	unowned	the done-node arm reads ANOTHER worktree's manifest by name (same class as manifest_lookup.rs beside this line); target-state.md has NO resolver today, so this site drains when that resolver lands.
+A	crates/fno-agent/src/runtime/worktree/stranded.rs	target-state.md	unowned	the resolve tier reads the worktree's own manifest for its graph_node_id line (same class as manifest_lookup.rs and worktree_reapable.rs); target-state.md has NO resolver today, so this site drains when that resolver lands.
+A	crates/fno-agent/src/runtime/state_path.rs	target-state.md	unowned	this module IS the hook-facing resolver; the hand-built line is the one-release legacy checkout fallback and drains when it retires.
+A	crates/fno-agent/src/spawn/spawn_gate.rs	claims	unowned	call the resolver STATE_FILES names for this file.
+A	crates/fno/src/config/config_cli/history.rs	events.jsonl	unowned	the native journal reader's global fallback; the Rust door cannot call the Python resolver (fno.paths.project_events_json), so the hand-built read stays a declared root until a Rust resolver exists.
+A	crates/fno/src/install/doctor_update.rs	target-state.md	unowned	the native updater's IN_PROGRESS guard reads the repo it stands in; the Rust side cannot call the Python resolver (fno.paths.target_state_path), so the hand-built read stays a declared root until a Rust resolver exists.
+A	crates/fno/src/ui/agents_view.rs	claims	unowned	call the resolver STATE_FILES names for this file.
+A	crates/fno/src/install/doctor_update_tests.rs	target-state.md	unowned	the guard test writes the manifest the command reads; the Rust side cannot call the Python resolver (fno.paths.target_state_path), so the fixture path stays a declared root until a Rust resolver exists.
+A	crates/fno-agent/src/spawn/spawn_gate_territory_tests.rs	claims	unowned	call the resolver STATE_FILES names for this file.
+A	crates/fno-agent/src/backlog/create_cli.rs	target-state.md	unowned	the create port moved the Python session-provenance manifest read verbatim (node_builder.py carried the same cwd join). target-state.md has NO resolver today (STATE_FILES records resolver=None); drains with the provenance port that lands a resolver.
+A	crates/fno-agent/src/backlog/worked.rs	target-state.md	unowned	the worked port moved the Python recovery._node_id_from_worktree manifest read verbatim (cwd join in recovery.py:676). No resolver today, the same gap birth.rs carries; drains when a manifest resolver lands.
+A	crates/fno-agent/src/backlog/birth.rs	target-state.md	unowned	the create port moved the Python spawn_think manifest read verbatim (cwd join in spawn_think.py). No resolver today; drains with the provenance port.
+A	crates/fno-agent/src/backlog/drift_emit.rs	events.jsonl	unowned	the global journal read under HOME; the project leg uses paths::project_journal.
+A	crates/fno-agent/src/backlog/drift_emit.rs	target-state.md	unowned	read_state_frontmatter reads a plan's target-state.md for the session-satisfied emit (the Python twin's reader, ported). No resolver today; drains when a manifest resolver lands.
+A	crates/fno-agent/src/backlog/epic.rs	events.jsonl	unowned	the global mirror under HOME; the child project legs use paths::project_journal.
+A	crates/fno-agent/src/runtime/mail_cli/drain_self.rs	target-state.md	unowned	the drain-self port's held-job scan reads the manifest at the session cwd (the parity golden seeds this exact path); the space-first resolver would move the read to another checkout, so the hand-built path stays a declared root until the golden moves with it.
+A	crates/fno-agent/src/gate/review_policy.rs	target-state.md	unowned	the assurance port moved the deleted policy leg's default manifest read verbatim (the cwd join); the golden parity pins the fallback bytes, so this row drains when the capture re-freezes onto a Rust manifest resolver (the same gap theother target-state rows name).
+A	crates/fno-agent/src/gate/target_init.rs	target-state.md	unowned	the lane-reconcile port reads the manifest at the pre-space checkout path its Python twin named (repo_root .fno join); a space-regime run no-ops the same way; drains when a legacy manifest resolver lands
+A	crates/fno-agent/src/gate/target_orient.rs	target-state.md	unowned	the manifest read keeps the Python reader's space-first-legacy-fallback order with the legacy leg hand-built (no native target_state_path_or_legacy resolver exists); drains when that resolver lands
+A	crates/fno-agent/src/gate/target_start.rs	target-state.md	unowned	the start port binds existing manifests with the Python reader's space-first-legacy-fallback order, legacy leg hand-built (no native target_state_path_or_legacy resolver exists); drains when that resolver lands
+A	crates/fno-agent/src/runtime/observer/isolation.rs	events.jsonl	unowned	the detective scan must name the real state files it polices; a resolver here would make the scan read the state it is scanning.
+A	crates/fno-agent/src/runtime/observer/isolation.rs	target-state.md	unowned	the detective scan must name the real state files it polices; a resolver here would make the scan read the state it is scanning.
+A	crates/fno-agent/src/runtime/observer/mod.rs	events.jsonl	unowned	read_scratch_cost reads the run rows of the ISOLATED scratch journal inside the throwaway replay worktree, not the ambient one.
+A	crates/fno/src/checks/doctor/report/advisors.rs	target-state.md	unowned	the armed-manifest scan reads EVERY worktree's manifest, a directory shape the single-path resolver cannot serve; drains when target_state_path grows a walker.
+A	crates/fno-agent/src/runtime/whoami.rs	target-state.md	unowned	the manifest-identity read keeps its deleted Python twin's hand-built legacy path (no native target_state_path_or_legacy resolver exists); drains when that resolver lands
+A	crates/fno-agent/src/runtime/state/cli.rs	target-state.md	unowned	the state door's legacy fallback: the python oracle answered .fno/target-state.md whenever the space manifest is absent (target_state_path_or_legacy), and the parity goldens freeze that answer; the shared resolver answers the space path in that case (the hooks' migration contract), so the door builds the legacy path by hand. Drains only if the door's contract moves off the oracle.
+A	crates/fno/src/events/event_emit.rs	events.jsonl	unowned	the native event emitter appends the project journal its deleted Python twin wrote; no crate journal resolver exists yet, so the hand-built join stays a declared root until one lands.
+A	crates/fno/src/events/event_emit.rs	target-state.md	unowned	the protocol-envelope stamp reads the session manifest at the cwd, ported verbatim from the deleted Python emitter; target-state.md has NO resolver today (STATE_FILES records resolver=None).
+C	crates/fno-agent/src/runtime/attention_arm.rs	answered.json	unowned	a subfolder's own state_dir, not the state root; rule C matches by name
+C	crates/fno-agent/src/runtime/attention_arm.rs	questions.json	unowned	a subfolder's own state_dir, not the state root; rule C matches by name
+C	crates/fno-agent/src/runtime/attention_chat/mod.rs	chat.json	unowned	a subfolder's own state_dir, not the state root; rule C matches by name
+C	crates/fno-agent/src/runtime/attention_http.rs	deliveries.json	unowned	a subfolder's own state_dir, not the state root; rule C matches by name
+C	crates/fno-agent/src/runtime/attention_http.rs	sink-health.json	unowned	a subfolder's own state_dir, not the state root; rule C matches by name
+C	crates/fno-agent/src/runtime/attention_reply.rs	replies.json	unowned	a subfolder's own state_dir, not the state root; rule C matches by name
+C	crates/fno-agent/src/runtime/codex_fake_daemon.rs	app-server.pid	unowned	a subfolder's own state_dir, not the state root; rule C matches by name
+C	crates/fno-agent/src/runtime/event_rules.rs	judge.jsonl	unowned	a subfolder's own state_dir, not the state root; rule C matches by name
+C	crates/fno-agent/src/runtime/harness_reader.rs	probe-nonce	unowned	a subfolder's own state_dir, not the state root; rule C matches by name
+C	crates/fno-agent/src/runtime/mcp/sidecar.rs	sidecar-state.json	unowned	a subfolder's own state_dir, not the state root; rule C matches by name
+C	crates/fno-agent/src/runtime/mcp/sidecar.rs	sidecar.sock	unowned	a subfolder's own state_dir, not the state root; rule C matches by name
+C	crates/fno-agent/src/runtime/observer/isolation.rs	memory	unowned	a subfolder's own state_dir, not the state root; rule C matches by name
+A	crates/fno-agent/src/runtime/hook/front/post_tool.rs	target-state.md	unowned	the claim-heartbeat leg keeps the legacy checkout fallback its script read beside state_path::resolve; target-state.md has no resolver, as for hook/stop.rs above.
+A	crates/fno-agent/src/backlog/announce_tests.rs	messages.jsonl	unowned	test fixture hand-builds messages.jsonl; moved verbatim from the parent's inline tests by the package-size test motion.
+A	crates/fno-agent/src/backlog/drift_emit_tests.rs	target-state.md	unowned	read_state_frontmatter reads a plan's target-state.md for the session-satisfied emit (the Python twin's reader, ported). No resolver today; drains when a manifest resolver lands; site moved verbatim from crates/fno-agent/src/backlog/drift_emit.rs by the package-size test motion.
+A	crates/fno-agent/src/backlog/wave_ready_tests.rs	target-state.md	unowned	test fixture hand-builds target-state.md; moved verbatim from the parent's inline tests by the package-size test motion.
+A	crates/fno-agent/src/backlog/worked_tests.rs	target-state.md	unowned	the worked port moved the Python recovery._node_id_from_worktree manifest read verbatim (cwd join in recovery.py:676). No resolver today, the same gap birth.rs carries; drains when a manifest resolver lands; site moved verbatim from crates/fno-agent/src/backlog/worked.rs by the package-size test motion.
+A	crates/fno-agent/src/numbers_migrate_apply_tests.rs	events.jsonl	unowned	test fixture hand-builds events.jsonl; moved verbatim from the parent's inline tests by the package-size test motion.
+A	crates/fno-agent/src/paths_tests.rs	registry.json	unowned	test fixture hand-builds registry.json; moved verbatim from the parent's inline tests by the package-size test motion.
+A	crates/fno-agent/src/paths_tests.rs	events.jsonl	unowned	test fixture hand-builds events.jsonl; moved verbatim from the parent's inline tests by the package-size test motion.
+A	crates/fno-agent/src/runtime/arm_repair_tests.rs	claims	unowned	test fixture hand-builds claims; moved verbatim from the parent's inline tests by the package-size test motion.
+A	crates/fno-agent/src/runtime/claims_release_stopped_tests.rs	events.jsonl	unowned	test fixture hand-builds events.jsonl; moved verbatim from the parent's inline tests by the package-size test motion.
+A	crates/fno-agent/src/runtime/registry_guard_tests.rs	registry.json	unowned	test fixture hand-builds registry.json; moved verbatim from the parent's inline tests by the package-size test motion.
+A	crates/fno-agent/src/runtime/stuck_work_tests.rs	claims	unowned	test fixture hand-builds claims; moved verbatim from the parent's inline tests by the package-size test motion.
+A	crates/fno-agent/src/runtime/worktree_reapable_tests.rs	target-state.md	unowned	the done-node arm reads ANOTHER worktree's manifest by name (same class as manifest_lookup.rs beside this line); target-state.md has NO resolver today, so this site drains when that resolver lands; site moved verbatim from crates/fno-agent/src/runtime/worktree_reapable.rs by the package-size test motion.
+A	crates/fno-agent/src/spawn/spawn_compose_tests.rs	claims	unowned	test fixture hand-builds claims; moved verbatim from the parent's inline tests by the package-size test motion.
+A	crates/fno-agent/src/spawn/spawn_gate_command_tests.rs	claims	unowned	test fixture hand-builds claims; moved verbatim from the parent's inline tests by the package-size test motion.
+A	crates/fno-agent/src/spawn/spawn_gate_lanes_tests.rs	claims	unowned	test fixture hand-builds claims; moved verbatim from the parent's inline tests by the package-size test motion.
+A	crates/fno-agent/src/spawn/spawn_gate_tests.rs	claims	unowned	call the resolver STATE_FILES names for this file; site moved verbatim from crates/fno-agent/src/spawn/spawn_gate.rs by the package-size test motion.

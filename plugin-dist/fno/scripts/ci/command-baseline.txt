@@ -1,0 +1,318 @@
+# Known command surface held by the CI ratchet.
+# Every invocable leaf command, one per line, sorted: the pinned registry rows
+# (visible AND hidden, recursed to leaves) plus the Rust front's mux + version surface.
+# Remove or add a line only in the same PR that removes or adds the command.
+#
+# ALLOCATE THE ACTION FIRST. A new action must have a row in
+# scripts/ci/command-collapse-map.tsv before this file can regenerate, or the lint
+# refuses with `collapsed action inventory drifted ... code-only=[...]`. Copy a
+# neighbouring row: tier T1 keeps the pre-collapse typing, and the refs column
+# comes from the sweep in scripts/diagnostics/command-callers.py, not from a guess.
+# The map's contract test pins the inventory count, so that number moves in the
+# same PR. Two separate branches hit this within one hour on 2026-08-13, which
+# is why it is written here rather than learned twice.
+#
+# To regenerate after an intentional change:
+#   cargo build --manifest-path crates/fno/Cargo.toml --bin fno
+#   crates/fno/target/debug/fno doctor lint command-ratchet --update
+# then commit this file in that PR. Run the checkout's own binary: the update
+# logic lives in the same build CI gates, and a stale installed `fno` can
+# regenerate from a differently shaped inventory.
+# A deliberate addition carries a PR-body line:
+#   command-exception: <rationale>
+# (an explicit rationale keeps the exception reviewable).
+# Two PRs that each add a command both edit this file; the merge conflict is the
+# intended review moment, not tooling noise.
+#
+# A leaf carrying hidden options lists them inline as `!--flag` tokens
+# (e.g. `mail send !--provider`); leaves with none stay single-token. Hidden options
+# and deprecated aliases are the ungated axis this ratchet guards, so a new
+# hidden option on an existing command carries its own PR-body line:
+#   flag-exception: <rationale>
+# (same shape as `command-exception:`; removals are free and need no line).
+#
+# Scope: the hidden-option coverage reads the pinned registry rows only. The Rust front's COMMANDS are
+# read from its dispatchers and cross-checked against the live binary, but its
+# FLAGS are not enumerated, so a hidden flag on a mux command is invisible to this
+# gate. The lint output names that boundary on every green run.
+#
+# The fno-agent rows are enumerated live from the binary's own dispatch
+# source and defended in both directions (agents_surface): a command cannot be
+# added or deleted silently. A dispatched command the unknown-command refusal
+# does not name is operator-invisible; its deliberate invisibility is
+# recorded in scripts/ci/agents-hidden-commands.tsv. The hidden commands retire
+# into nested groups per the fno-agent debt row in menu-caps-debt.tsv; a
+# fold PR regenerates this file in the same change.
+backlog
+backlog advance
+backlog done
+backlog get
+backlog next
+backlog queued
+bundle
+config
+config accounts
+config get
+config set
+cost
+delivery evaluate
+do
+doctor
+evals
+fno-agent
+fno-agent active-backlog-receipt
+fno-agent adopt
+fno-agent announce
+fno-agent ask
+fno-agent attach
+fno-agent attest
+fno-agent authorized-merge
+fno-agent backlog
+fno-agent backlog-orphan-plans
+fno-agent bash-census
+fno-agent board
+fno-agent canonical-check
+fno-agent census
+fno-agent chats
+fno-agent claim
+fno-agent claim adopt-flags
+fno-agent claim acquire
+fno-agent claim backlog
+fno-agent claim birth
+fno-agent claim export
+fno-agent claim flight-acquire
+fno-agent claim flight-release
+fno-agent claim lane-acquire
+fno-agent claim lane-count
+fno-agent claim lane-reconcile
+fno-agent claim lane-release
+fno-agent claim list
+fno-agent claim long-holds
+fno-agent claim main-red
+fno-agent claim queue
+fno-agent claim read-path
+fno-agent claim reap
+fno-agent claim refresh
+fno-agent claim release
+fno-agent claim release-stopped
+fno-agent claim review-hold
+fno-agent claim root
+fno-agent claim session-pid
+fno-agent claim status
+fno-agent claim sweep
+fno-agent claude-birth-exec
+fno-agent claude-birth-exec revive-proof
+fno-agent codex-assign-project
+fno-agent commands
+fno-agent compaction
+fno-agent component-verdict
+fno-agent context-run
+fno-agent day
+fno-agent delivery-evaluate
+fno-agent detect
+fno-agent digest
+fno-agent distress-scan
+fno-agent do
+fno-agent do ci
+fno-agent do diff
+fno-agent do pr
+fno-agent do show
+fno-agent drive-authority
+fno-agent evals
+fno-agent evals-arm
+fno-agent evals-attempt
+fno-agent evals-macro
+fno-agent evals-trend
+fno-agent evidence-gate
+fno-agent executor-route
+fno-agent fallback-chain
+fno-agent feed
+fno-agent finalize
+fno-agent fleet-incident
+fno-agent fleet-task
+fno-agent gh
+fno-agent gh-adapter
+fno-agent gh-cache
+fno-agent harness-beat
+fno-agent harness-matrix
+fno-agent harness-probe
+fno-agent harness-roster
+fno-agent help
+fno-agent honesty-sweep
+fno-agent hook
+fno-agent intel
+fno-agent journal-text
+fno-agent judge
+fno-agent kill-check
+fno-agent launch-workdir
+fno-agent lead-checkin
+fno-agent lead-escalation-text
+fno-agent lead-history
+fno-agent lead-rundown
+fno-agent lead-shape
+fno-agent lead-state
+fno-agent list
+fno-agent logs
+fno-agent loop
+fno-agent loop-check
+fno-agent loops
+fno-agent machine-mail-send
+fno-agent mail
+fno-agent mail-backfill
+fno-agent mail-envelope
+fno-agent mail-hold
+fno-agent mail-inject
+fno-agent mail-notify-self
+fno-agent mail-receipt
+fno-agent mail-record
+fno-agent mail-remote
+fno-agent mail-teach
+fno-agent mail-threads
+fno-agent manifest-eval
+fno-agent manifest-for-session
+fno-agent name-codes
+fno-agent name-mint
+fno-agent name-parse
+fno-agent needs
+fno-agent node-bind
+fno-agent node-origin
+fno-agent node-route
+fno-agent notify-watch
+fno-agent org-fold
+fno-agent org-remote
+fno-agent org-vacancies
+fno-agent orphan-reap
+fno-agent pane-rebind
+fno-agent pending-session-row
+fno-agent permission-tokens
+fno-agent plan-cli
+fno-agent plugin-install
+fno-agent pr
+fno-agent pr-base-check
+fno-agent pr-base-lineage-check
+fno-agent pr-body-check
+fno-agent pr-closure-parse
+fno-agent pr-closure-render
+fno-agent pr-create
+fno-agent pr-heal
+fno-agent pr-heal list
+fno-agent pr-merge-result-check
+fno-agent pr-park
+fno-agent pr-push
+fno-agent pr-rebase
+fno-agent pr-cite-check
+fno-agent pr-verify
+fno-agent pr-watch
+fno-agent pr-worktree
+fno-agent probe-run
+fno-agent prove-it-verdicts
+fno-agent provider-cap
+fno-agent publish-review
+fno-agent question-clear
+fno-agent question-intake
+fno-agent reap
+fno-agent reclaim
+fno-agent reconcile
+fno-agent recover
+fno-agent reentry-plan
+fno-agent registry-commit
+fno-agent registry-json
+fno-agent release-notes
+fno-agent remote
+fno-agent rename
+fno-agent report
+fno-agent research
+fno-agent restart
+fno-agent resume
+fno-agent resume-argv
+fno-agent resume-receipt
+fno-agent review-coverage
+fno-agent review-level
+fno-agent review-policy
+fno-agent review-start
+fno-agent review-summary
+fno-agent revival-check
+fno-agent rm
+fno-agent roster-reap
+fno-agent route-slot
+fno-agent runbook-cli
+fno-agent sandbox-probe
+fno-agent scoreboard
+fno-agent scratch
+fno-agent select-read
+fno-agent session-backfill
+fno-agent session-start-bytes
+fno-agent source-pin
+fno-agent spawn
+fno-agent spawn-axes
+fno-agent spawn-gate
+fno-agent spawn-overlay
+fno-agent spawn-remote
+fno-agent stalls
+fno-agent state
+fno-agent state-cli
+fno-agent state-root
+fno-agent status
+fno-agent stop
+fno-agent stub-manifest
+fno-agent style-check
+fno-agent subscribe
+fno-agent surface-check
+fno-agent sync-canonical
+fno-agent target-blast-check
+fno-agent target-gates
+fno-agent target-init
+fno-agent target-start
+fno-agent target-status
+fno-agent task-context-gate
+fno-agent task-context-payload
+fno-agent task-context-prepare
+fno-agent task-context-revalidate
+fno-agent task-context-show
+fno-agent task-context-stage
+fno-agent term-shape
+fno-agent term-state
+fno-agent terminals
+fno-agent territory-rows
+fno-agent territory-verdict
+fno-agent test-delta
+fno-agent test-run
+fno-agent test-run doctor
+fno-agent test-run env
+fno-agent test-run sweep
+fno-agent think-dispatch
+fno-agent think-inspect
+fno-agent trace
+fno-agent update-journal
+fno-agent user-hours
+fno-agent verify-evidence
+fno-agent version
+fno-agent visual
+fno-agent wait
+fno-agent wake-context
+fno-agent wave
+fno-agent worked-nodes
+fno-agent worker-wake
+fno-agent workspace-register-worker
+fno-agent worktree-dispatch-pin
+fno-agent worktree-ensure
+fno-agent worktree-list
+fno-agent worktree-overlap-record
+fno-agent worktree-overlaps
+fno-agent worktree-policy
+fno-agent worktree-reapable
+fno-agent worktree-resolve-node
+fno-agent worktree-status
+fno-agent worktree-stranded
+help
+mux
+paths
+plan
+pr-watch
+resume
+uninstall
+update
+version
+whoami cost
+whoami ledger
+config setup

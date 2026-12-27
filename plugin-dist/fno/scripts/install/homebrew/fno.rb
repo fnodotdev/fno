@@ -1,0 +1,77 @@
+# Homebrew formula for the `fno` CLI - the brew install channel.
+#
+# This is the canonical source of the formula. It is copied verbatim into the
+# own tap repo (github.com/<owner>/homebrew-fno) so `brew install <owner>/fno/fno`
+# resolves it. Keeping the source here lets CI parse + audit it and lets the
+# brew clean-machine smoke (tests/smoke/brew_formula_smoke.sh) prove the
+# install + symlink mechanism against a freshly built release tarball.
+#
+# The binary-tarball flywheel (the wheel upgrade path): the formula installs
+# the release binary tarball (`fno-agent-macos-<arch>.tar.gz`, the same
+# artifact `fno update` verifies), so `brew upgrade` lands the binary install
+# directly and brew users ride the same channel the CLI updates from. No
+# Python dependency: the tarball carries one program and its link, and nothing
+# else, and the Python CLI (still shipped by the bridge wheel) self-provisions
+# on first use of a Python-side command. brew owns the keg + symlinks, so
+# `brew uninstall`/`brew upgrade` are clean (Locked Decisions 2 + 3).
+#
+# NOTE: this is the SEED snapshot. The live tap (fnodotdev/homebrew-fno, what
+# `brew install` reads) is auto-bumped on every release by
+# scripts/release/update-homebrew-formula.py ; these values are just the
+# last-release snapshot, not the source of truth.
+#
+# Deps: none beyond macOS. The binaries are self-contained (the linux legs
+# build musl-static; the macOS legs link the system libc), so the formula
+# carries no depends_on rows and no network setup beyond brew's own fetch.
+class Fno < Formula
+  desc "Autonomous delivery pipeline CLI (footnote)"
+  homepage "https://github.com/fnodotdev/fno"
+
+  # The x86_64 tarball is the top-level default so a `url` is ALWAYS defined -
+  # including on Linux, where the on_macos block is skipped. Homebrew validates
+  # url presence at load (before requirements), so without a top-level url a
+  # Linuxbrew user would hit a confusing `stable: url is missing` instead of
+  # the clean `depends_on :macos` refusal below. arm64 overrides this url
+  # inside on_macos.
+  url "https://github.com/fnodotdev/fno/releases/download/v0.0.16/fno-agent-macos-x64.tar.gz"
+  # Explicit version: the release tarball name carries no version, so pin it
+  # for `brew info`/upgrade and the tap's own audit.
+  version "0.0.16"
+  sha256 "2ee812fc2fccbce6f367f070a62f15a2628cbf85a4287970c40512aba68dfc57"
+  license "Apache-2.0"
+
+  depends_on :macos
+
+  on_macos do
+    on_arm do
+      url "https://github.com/fnodotdev/fno/releases/download/v0.0.16/fno-agent-macos-arm64.tar.gz"
+      sha256 "3676afe1e33ba130372cbc0fc57d0dd4b2ea0188c759b415be78a9f08a7582a3"
+    end
+  end
+
+  def install
+    # The release tarball carries the pair at its root (no wrapper dir), so
+    # brew's extraction lands them at buildpath. libexec holds them; the keg
+    # bin symlinks from there. The `fno-agent` symlink is the load-bearing
+    # step (Locked Decision 4): the CLI invokes the client by name on PATH.
+    # The `fno` symlink is the advertised front door: the Rust mux that owns
+    # `fno` on PATH, and the image every daemon and worker lane rides.
+    libexec.install "fno", "fno-agent"
+    bin.install_symlink libexec/"fno"
+    bin.install_symlink libexec/"fno-agent"
+  end
+
+  test do
+    # The front door runs from the keg bin: `mux ls --json` is native (no
+    # Python needed), and an empty session list is exactly `[]` - a stable
+    # marker on a clean runner where `mux ls` would print "no sessions".
+    assert_match "[]", shell_output("#{bin}/fno mux ls --json")
+
+    # Both Rust executables must be present + executable on the keg bin, or
+    # the front door or the paired client would 127 at runtime. Fail the
+    # test on any miss (no silent success for a half-installed CLI).
+    %w[fno fno-agent].each do |b|
+      assert_predicate bin/b, :executable?, "#{b} missing from the keg bin"
+    end
+  end
+end
