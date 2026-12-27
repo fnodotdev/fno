@@ -227,6 +227,16 @@ fn relay_lookup_key(token: &str) -> String {
     }
 }
 
+/// The probe ladder's non-codex rung names the harness it actually injected
+/// through: the agent the ladder discovered reaching for the token, else
+/// claude, the lane's own default when nothing named a harness. Pulled out
+/// of the ladder so the fallback is testable without the full ladder.
+fn probe_rung_harness(probe_agent: Option<&str>) -> String {
+    probe_agent
+        .map(str::to_string)
+        .unwrap_or_else(|| "claude".to_string())
+}
+
 /// The ONE choke point every delivery ladder rung
 /// lives in. Returns the lane outcome; the caller prints the exit refusals.
 #[allow(clippy::too_many_lines)]
@@ -543,12 +553,12 @@ machine, send to {token}@<host>."
                     &probe_target,
                     &wrapped,
                     Some(&mut reasons),
-                    None,
+                    probe_agent.as_deref(),
                     args.steer,
                 );
                 injected = lane_state.reached();
                 if injected {
-                    to_harness = Some("claude".to_string());
+                    to_harness = Some(probe_rung_harness(probe_agent.as_deref()));
                 }
                 if !injected && !reasons.is_empty() {
                     live_reason = Some(reasons.join(";"));
