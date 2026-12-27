@@ -2419,24 +2419,29 @@ mod tests {
                 newest_mtime: old_mtime
             }
         );
-        let block = older.to_json(first_since);
+        let next = old_mtime;
         assert_eq!(
-            block.get("chats"),
-            Some(&json!(1)),
-            "the list says older chats exist"
-        );
-        let next = block.get("next_since").and_then(Value::as_u64).unwrap();
-        assert_eq!(
-            next, old_mtime,
-            "a quiet month steps to the newest older chat, not 7 days"
+            older.to_json(first_since),
+            json!({
+                "chats": 1,
+                "since": first_since,
+                "newest_mtime": old_mtime,
+                "next_since": next,
+            }),
+            "the list says older chats exist, and a quiet month steps to the newest older chat, not 7 days"
         );
 
         let (widened, rest) = project_at(&chats, &[], now, Some(next));
         assert_eq!(ids(&widened), ["fmail-old", "fmail-new"]);
         assert_eq!(rest.chats, 0);
         assert_eq!(
-            rest.to_json(next).get("next_since"),
-            Some(&Value::Null),
+            rest.to_json(next),
+            json!({
+                "chats": 0,
+                "since": next,
+                "newest_mtime": 0,
+                "next_since": null,
+            }),
             "nothing older: the list ends"
         );
         let _ = std::fs::remove_dir_all(&root);
