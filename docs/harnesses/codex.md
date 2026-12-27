@@ -108,7 +108,7 @@ A Claude session that started on the Codex cache keeps loading it. Claude Code w
 
 Every 5 minutes the daemon compares the installed bundle and its trust rows with what it last saw. If they changed, it asks the running Codex whether it still trusts the hooks. A refusal that still stands on the next pass sends one mail to the head lead from `fno/codex-trust`. The daemon never refreshes the trust itself, because that approves a change nobody read. If Codex does not answer, it asks again on the next pass.
 
-A mail or wake load of a dropped worker thread carries the same worker config a driver start does. That config gives the thread the hook-trust bypass, codex memory off, and every plugin but one fno off. Whichever fno client loads the thread, its fno hooks run and its turn reports reach the daemon. A `codex resume <id> --remote unix://` portal is the exception: it sends no frame, so codex resumes the thread from its own saved config.
+A mail or wake load of a dropped worker thread carries the same worker config a driver start does. That config gives the thread the hook-trust bypass, codex memory off, and every plugin but one fno off. Whichever fno client loads the thread, its fno hooks run and its turn reports reach the daemon. A session a person joined by hand carries origin operator, and keeps its own hook review. A `codex resume <id> --remote unix://` portal is the exception: it sends no frame, so codex resumes the thread from its own saved config.
 
 The install and `fno update` refresh trust after every stage. If Codex still refuses a hook, `fno config plugin install codex` and the update both exit 1 and print `codex hook trust FAILED`. Plain `fno doctor` counts the refused hooks too.
 

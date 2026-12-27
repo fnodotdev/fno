@@ -2470,7 +2470,7 @@ pub(crate) async fn wait_for_saved_profile(thread_id: &str) {
 /// `None` for a thread without the profile, which would load under the profile
 /// when its resume carries one. The record rides along, so a caller that loads
 /// with a worker config needs no second registry read.
-pub(crate) async fn saved_thread_config_and_record(
+async fn saved_thread_config_and_record(
     thread_id: &str,
     cwd: &Path,
 ) -> Result<
@@ -2502,29 +2502,39 @@ pub(crate) async fn saved_thread_config(
         .map(|(saved, _)| saved)
 }
 
-/// The config a mail or wake load carries: the row's bypass choice over the
-/// saved profile, under [`crate::codex_thread::worker_config`], so the loaded
-/// thread trusts fno's hooks like one the driver started. A thread with
-/// neither a record nor a saved profile is the user's own, and keeps today's
-/// frame without a `config` key.
+/// The config a mail or wake load carries. A spawn row's load is the row's
+/// bypass choice over the saved profile, under
+/// [`crate::codex_thread::worker_config`], so the loaded thread trusts fno's
+/// hooks like one the driver started. A row alone is not a worker: a session
+/// a person joined by hand (origin operator) or one the healer adopted keeps
+/// today's frame, the saved profile and no more. A thread with neither a
+/// saved profile nor a spawn row is the user's own, and keeps today's frame
+/// without a `config` key.
 async fn worker_load_config(
     record: Option<&ThreadRecord>,
     saved: Option<&serde_json::Map<String, serde_json::Value>>,
     cwd: &Path,
 ) -> Result<Option<serde_json::Map<String, serde_json::Value>>, &'static str> {
-    if record.is_none() && saved.is_none() {
+    let is_spawn =
+        record.is_some_and(|record| record.settled.row.origin.as_deref() == Some("spawn"));
+    if saved.is_none() && !is_spawn {
         return Ok(None);
     }
-    let mut base = saved.cloned().unwrap_or_default();
-    if let Some(bypass) = record.and_then(|record| record.bypass_hook_trust.clone()) {
-        base.insert("bypass_hook_trust".to_string(), bypass);
+    match record {
+        Some(record) if is_spawn => {
+            let mut base = saved.cloned().unwrap_or_default();
+            if let Some(bypass) = record.bypass_hook_trust.clone() {
+                base.insert("bypass_hook_trust".to_string(), bypass);
+            }
+            let cwd = cwd.to_path_buf();
+            tokio::task::spawn_blocking(move || {
+                Ok::<_, &'static str>(crate::codex_thread::worker_config(Some(&base), &cwd))
+            })
+            .await
+            .unwrap_or(Err("io-error"))
+        }
+        _ => Ok(saved.cloned()),
     }
-    let cwd = cwd.to_path_buf();
-    tokio::task::spawn_blocking(move || {
-        Ok::<_, &'static str>(crate::codex_thread::worker_config(Some(&base), &cwd))
-    })
-    .await
-    .unwrap_or(Err("io-error"))
 }
 
 /// The profile a saved thread in `cwd` is loaded with, read off the async
@@ -2565,7 +2575,7 @@ pub(crate) async fn load_saved_thread(
     let Some(cwd) = last_rollout_turn(&thread_id).await.cwd else {
         return Ok(());
     };
-    let Some((saved, record)) = saved_thread_config_and_record(&thread_id, &cwd).await? else {
+    let (Some(saved), record) = saved_thread_config_and_record(&thread_id, &cwd).await? else {
         return Ok(());
     };
     let config = worker_load_config(record.as_ref(), saved.as_ref(), &cwd).await?;
@@ -2810,12 +2820,17 @@ async fn inject(
                 let sandbox = match last {
                     Some(sandbox) => Some(sandbox),
                     None => {
-                        // The probe can load a dropped thread, so it carries
-                        // the worker config under the same rule the load does.
-                        let probe_config =
+                        // The probe can load a dropped thread, so an unheld
+                        // one carries the worker config under the same rule
+                        // the load does. A held thread is loaded already, and
+                        // keeps the frame it was loaded with.
+                        let probe_config = if is_held {
+                            None
+                        } else {
                             worker_load_config(record.as_ref(), None, Path::new(&cwd))
                                 .await
-                                .map_err(ReviewStartError::Reason)?;
+                                .map_err(ReviewStartError::Reason)?
+                        };
                         round_trip(
                             &mut sink,
                             &mut stream,
@@ -2854,6 +2869,8 @@ async fn inject(
         Err(ReviewStartError::Reason("thread-not-loaded")) => {
             // Only an explicit rejection permits replay; an unacked turn may
             // already be running.
+            // The folder comes off `unloaded` before the match moves it.
+            let unloaded_folder = unloaded.as_ref().map(|(cwd, _)| cwd.clone());
             let saved = match unloaded {
                 Some((cwd, had)) => Some(
                     profile_config(record.clone(), cwd, had)
@@ -2868,7 +2885,7 @@ async fn inject(
                 .as_ref()
                 .map(|record| PathBuf::from(record.settled.row.cwd.as_str()))
                 .filter(|cwd| !cwd.as_os_str().is_empty())
-                .or_else(|| unloaded.as_ref().map(|(cwd, _)| cwd.clone()))
+                .or_else(|| unloaded_folder)
                 .or_else(|| rollout_cwd.clone().map(PathBuf::from))
                 .unwrap_or_default();
             let config = worker_load_config(record.as_ref(), saved.as_ref(), &cwd)

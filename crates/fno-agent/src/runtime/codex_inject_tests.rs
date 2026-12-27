@@ -1232,6 +1232,7 @@ async fn a_dropped_worker_thread_loads_with_its_fno_hooks_and_the_users_own_does
         entry.cwd = "/repo".to_string();
         entry.harness = Some("codex".to_string());
         entry.harness_session_id = Some("thread-worker".to_string());
+        entry.origin = Some("spawn".to_string());
         entry.harness_args = vec!["-c".to_string(), "bypass_hook_trust=true".to_string()];
         registry.entries.push(entry);
     })
@@ -1283,6 +1284,31 @@ async fn a_dropped_worker_thread_loads_with_its_fno_hooks_and_the_users_own_does
         ..crate::codex_fake_daemon::Behavior::quick()
     });
     let sent = deliver_via_codex_daemon("thread-own", "hello").await;
+    assert!(sent.is_ok(), "{sent:?}");
+    let load = daemon
+        .first_params("thread/resume")
+        .expect("the dropped thread was loaded");
+    assert!(load.get("config").is_none(), "{load}");
+
+    // A registry row alone is not a worker: a session a person joined by
+    // hand carries origin operator, and keeps its own hook review, so its
+    // frame also stays without a `config` key.
+    crate::state::update_registry(&registry, |registry| {
+        let mut entry = crate::state::RegistryEntry::default();
+        entry.name = "t-joined".to_string();
+        entry.cwd = "/repo".to_string();
+        entry.harness = Some("codex".to_string());
+        entry.harness_session_id = Some("thread-joined".to_string());
+        entry.origin = Some("operator".to_string());
+        registry.entries.push(entry);
+    })
+    .unwrap();
+    let daemon = crate::codex_fake_daemon::FakeDaemon::start(crate::codex_fake_daemon::Behavior {
+        thread_id: "thread-joined".to_string(),
+        cold_thread: true,
+        ..crate::codex_fake_daemon::Behavior::quick()
+    });
+    let sent = deliver_via_codex_daemon("thread-joined", "hello").await;
     assert!(sent.is_ok(), "{sent:?}");
     let load = daemon
         .first_params("thread/resume")
