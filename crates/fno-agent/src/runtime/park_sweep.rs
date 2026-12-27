@@ -212,6 +212,72 @@ pub(crate) fn current_parks(home: &AgentsHome, now_ms: i64) -> Result<Vec<Park>,
     Ok(out)
 }
 
+/// The parks that should hold a registry row in the hourly clean-up: the
+/// current parks whose wait is still open. A question park leaves when its
+/// question settled: it closed (answered or withdrawn), or the wait moved
+/// to a standing twin that closed or was never asked. A `lead` or `freeze`
+/// park stays while the park itself is current. A read that fails returns
+/// the error, so the caller can fail to no keep and retire as before.
+pub(crate) fn sweep_keeps(home: &AgentsHome, now_ms: i64) -> Result<Vec<Park>, SweepError> {
+    let mut parks = current_parks(home, now_ms)?;
+    if parks.is_empty() {
+        return Ok(parks);
+    }
+    let (asked, closed) = settled_questions(home, now_ms)?;
+    parks.retain(|park| match park.on.as_str() {
+        "lead" | "freeze" => true,
+        on => !settled(&asked, &closed, on),
+    });
+    Ok(parks)
+}
+
+/// The question ids asked in the window, and their closes (first one wins).
+fn settled_questions(
+    home: &AgentsHome,
+    now_ms: i64,
+) -> Result<(HashSet<String>, HashMap<String, Close>), SweepError> {
+    let index = crate::provider_cap::questions_path(home);
+    let query = since(
+        &["operator_question", CLOSED_EVENT],
+        now_ms.saturating_sub(WINDOW_MS),
+    );
+    let mut asked = HashSet::new();
+    let mut closed: HashMap<String, Close> = HashMap::new();
+    for (_, ts_ms, mut row) in rows(&index, &query)? {
+        let Some(id) = row.data.question_id.take() else {
+            continue;
+        };
+        match row.kind.as_str() {
+            CLOSED_EVENT => {
+                closed.entry(id).or_insert(Close {
+                    answer: row.data.answer.unwrap_or_default(),
+                    reason: row.data.reason.unwrap_or_default(),
+                    duplicate_of: row.data.duplicate_of,
+                    at_ms: ts_ms,
+                });
+            }
+            "operator_question" => {
+                asked.insert(id);
+            }
+            _ => {}
+        }
+    }
+    Ok((asked, closed))
+}
+
+/// Whether a question's wait is over, mirroring `Records::answered`: the
+/// question itself must have a close, and the twin that stands after the
+/// duplicate chain must be closed or never asked. A twin asked but still
+/// open keeps the wait on it.
+fn settled(asked: &HashSet<String>, closed: &HashMap<String, Close>, question: &str) -> bool {
+    if !closed.contains_key(question) {
+        return false;
+    }
+    let stands =
+        crate::question_clear::standing_twin(question, &|id| closed.get(id)?.duplicate_of.clone());
+    closed.contains_key(&stands) || !asked.contains(&stands)
+}
+
 /// Give each park the id its session has now. A session that resumed under a
 /// new id keeps its row, and the row lists the ids it had before.
 fn follow_resumes(parks: &mut [Park], registry: &crate::state::Registry) {
