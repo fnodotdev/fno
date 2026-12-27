@@ -14,7 +14,7 @@ use fno_agent::paths::AgentsHome;
 use fno_agent::protocol::{ErrorCode, Request, ResponsePayload};
 use fno_agent::provider::{known_providers_csv, KNOWN_PROVIDERS};
 use fno_agent::spawn::pane_origin::{apply_pane_origin_default, seatable_caller_pane};
-use fno_agent::usage::{command_help, command_usage, CLIENT_COMMAND_USAGE};
+use fno_agent::usage::{help_text, CLIENT_COMMAND_USAGE};
 use serde_json::{json, Map, Value};
 use std::io::IsTerminal;
 
@@ -490,18 +490,8 @@ fn command_help_exit(command: &str, args: &[String]) -> Option<i32> {
                 .any(|(name, _)| op.as_str() == *name)
         });
     if !status_leaf && !nested_overlay_op && is_help_request(args.get(1..).unwrap_or_default()) {
-        // A command with a full help body owns its --help; the one-line table
-        // entry stays for the top-level list.
-        if let Some(body) = command_help(command) {
-            if body.starts_with("fno agent ") || body.starts_with("fno mail ") {
-                println!("Usage: fno-agent {command} [args]\n\n{body}");
-            } else {
-                println!("{body}");
-            }
-            return Some(0);
-        }
-        if let Some(usage) = command_usage(command) {
-            println!("usage: fno-agent {usage}");
+        if let Some(text) = help_text(command) {
+            println!("{text}");
             return Some(0);
         }
     }
