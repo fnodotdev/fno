@@ -720,3 +720,69 @@ fn mail_inject_grok_keeper_refuses_a_duplicate_session_store() {
     assert_eq!(outcome, Err("duplicate-session-store"));
     std::fs::remove_dir_all(&base).ok();
 }
+
+#[test]
+fn a_resumed_row_drops_its_stop_and_holds_mail_at_the_picker() {
+    use crate::state::{InsideLegReport, InsideLegState, RegistryEntry, StopRecord};
+    let (home, base) = keeper_mail_home("resumed");
+    let reg = home.registry_json();
+    let blocked = || {
+        Some(InsideLegReport {
+            state: InsideLegState::Blocked,
+            reason: Some("permission".into()),
+            received_at: "2026-12-27T00:00:00Z".into(),
+            ..Default::default()
+        })
+    };
+    let stop = |by: &str| {
+        Some(StopRecord {
+            by: by.into(),
+            at: "2026-12-26T00:00:00Z".into(),
+            reason: None,
+        })
+    };
+    let claude = |name: &str, sid: &str| RegistryEntry {
+        name: name.into(),
+        harness: Some("claude".into()),
+        harness_session_id: Some(sid.into()),
+        inside_leg: blocked(),
+        ..default_row()
+    };
+    crate::state::update_registry(&reg, |r| {
+        r.entries.push(RegistryEntry {
+            status: crate::AgentStatus::Exited,
+            exited_at: Some("2026-12-26T00:00:01Z".into()),
+            stop: stop("stop-command"),
+            ..claude("wk-revived", "sess-revived")
+        });
+        r.entries.push(RegistryEntry {
+            status: crate::AgentStatus::Live,
+            stop: stop("terminal-sweep"),
+            ..claude("wk-dying", "sess-dying")
+        });
+    })
+    .unwrap();
+    let hold = |sid: &str| session_hold(&reg, &base, sid, 1_798_329_600_000);
+
+    assert_eq!(hold("sess-revived"), None, "a dead worker never holds mail");
+
+    crate::state::update_registry(&reg, |r| {
+        for e in r.entries.iter_mut().filter(|e| e.name == "wk-revived") {
+            e.status = crate::AgentStatus::Live;
+            e.exited_at = None;
+        }
+    })
+    .unwrap();
+    let rows = crate::state::load_registry(&reg).unwrap().entries;
+    let revived = rows.iter().find(|e| e.name == "wk-revived").unwrap();
+    assert!(revived.stop.is_none());
+    assert_eq!(
+        hold("sess-revived"),
+        Some("session-asking: permission".to_string())
+    );
+
+    let dying = rows.iter().find(|e| e.name == "wk-dying").unwrap();
+    assert!(dying.stop.is_some());
+    assert_eq!(hold("sess-dying"), None);
+    std::fs::remove_dir_all(&base).ok();
+}
