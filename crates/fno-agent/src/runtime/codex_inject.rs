@@ -2743,6 +2743,7 @@ fn policy_type(policy: &serde_json::Value) -> Option<&str> {
 /// Without a record and a turn the server must say it, and the turn goes out
 /// policy-less. The grant is the recorded roots plus the roots resolved from the
 /// thread's cwd, never the sender's `FNO_WORKER_ADD_DIRS`.
+#[allow(clippy::too_many_lines)]
 async fn inject(
     sock: &Path,
     thread_id: &str,
