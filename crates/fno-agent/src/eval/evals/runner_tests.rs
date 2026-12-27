@@ -78,13 +78,23 @@ fn a_timeout_exit_reads_started_and_scores_a_failed_grade() {
     // failing on the empty transcript must not read as a failed grade,
     // which is how an unreachable server scored 0 of 3.
     let mut sealed_no_answer = sealed_fail.clone();
-    sealed_no_answer["obs"]["model_turns"] = json!(0);
+    if let Some(o) = sealed_no_answer
+        .get_mut("obs")
+        .and_then(Value::as_object_mut)
+    {
+        o.insert("model_turns".into(), json!(0));
+    }
     let verdict = crate::eval_attempt::classify(&sealed_no_answer, None);
     assert_eq!((verdict.status, verdict.graded), ("unavailable", None));
     assert!(verdict.retryable);
     // A pass with no model behind it is not a grade either.
     let mut sealed_pass_no_answer = sealed_pass.clone();
-    sealed_pass_no_answer["obs"]["model_turns"] = json!(0);
+    if let Some(o) = sealed_pass_no_answer
+        .get_mut("obs")
+        .and_then(Value::as_object_mut)
+    {
+        o.insert("model_turns".into(), json!(0));
+    }
     assert_eq!(
         crate::eval_attempt::classify(&sealed_pass_no_answer, None).status,
         "unavailable",
@@ -93,7 +103,12 @@ fn a_timeout_exit_reads_started_and_scores_a_failed_grade() {
     // A timed-out worker with model turns keeps the stall verdict: the
     // sealed artifact is what the eval grades.
     let mut sealed_with_turns = sealed_fail.clone();
-    sealed_with_turns["obs"]["model_turns"] = json!(2);
+    if let Some(o) = sealed_with_turns
+        .get_mut("obs")
+        .and_then(Value::as_object_mut)
+    {
+        o.insert("model_turns".into(), json!(2));
+    }
     assert_eq!(
         crate::eval_attempt::classify(&sealed_with_turns, None).graded,
         Some(false),
@@ -122,7 +137,12 @@ fn a_timeout_exit_reads_started_and_scores_a_failed_grade() {
     assert!(verdict.retryable);
     // The tell must not fire when a model answered: usage present.
     let mut answered = healed.clone();
-    answered["usage"] = json!({"input": 10, "output": 5, "cache_read": 0, "cache_write": 0});
+    if let Some(o) = answered.as_object_mut() {
+        o.insert(
+            "usage".into(),
+            json!({"input": 10, "output": 5, "cache_read": 0, "cache_write": 0}),
+        );
+    }
     assert_eq!(
         crate::eval_attempt::classify(&answered, None).graded,
         Some(false),

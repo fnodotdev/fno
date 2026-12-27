@@ -1168,10 +1168,15 @@ pub fn observe(payload: &Value) -> Value {
                 fields["usage"] = u;
                 fields["usage_source"] = json!(o.source);
             }
-            fields["model_turns"] = match o.turns {
-                Some(t) => json!(t),
-                None => Value::Null,
-            };
+            if let Some(f) = fields.as_object_mut() {
+                f.insert(
+                    "model_turns".into(),
+                    match o.turns {
+                        Some(t) => json!(t),
+                        None => Value::Null,
+                    },
+                );
+            }
         }
     }
     fields
