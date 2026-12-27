@@ -1362,7 +1362,7 @@ fn emit(
     flow.push((err, format!("{}\n", row)));
 }
 
-pub(crate) fn is_repo_slug(raw: &str) -> bool {
+fn is_repo_slug(raw: &str) -> bool {
     match raw.split_once('/') {
         Some((owner, name)) => {
             !owner.is_empty() && !name.is_empty() && !name.contains('/') && !raw.contains('#')

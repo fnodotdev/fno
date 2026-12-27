@@ -188,7 +188,7 @@ pub(crate) fn merge_call(command: &str, cwd: &Path) -> Option<(PathBuf, Target)>
 /// something else.
 fn gh_merge_target(rest: &[String]) -> Option<Target> {
     match rest {
-        ["pr", "merge", tail @ ..] => {
+        [a, b, tail @ ..] if a == "pr" && b == "merge" => {
             if tail.iter().any(|w| is_help(w)) {
                 return None;
             }
@@ -203,7 +203,7 @@ fn gh_merge_target(rest: &[String]) -> Option<Target> {
             }
             gh_pr_target(tail)
         }
-        ["api", ..] => gh_api_merge_target(rest),
+        [a, ..] if a == "api" => gh_api_merge_target(rest),
         _ => None,
     }
 }
