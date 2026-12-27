@@ -566,7 +566,7 @@ pub fn run_new(tail: &[String]) -> i32 {
 const LANES_HELP: &str = "Usage: fno backlog lanes [--json|-J]
 
 One-read parallel-lane rollup: live lane-slot claims joined with their graph
-nodes (slug, status, PR), against the configured lane cap. Read-only.
+nodes (slug, status, PR), against the width the spawn gate allows now (live lanes plus its headroom). Read-only.
 ";
 
 pub fn run_lanes(tail: &[String]) -> i32 {
@@ -575,10 +575,6 @@ pub fn run_lanes(tail: &[String]) -> i32 {
         return 0;
     }
     let json_output = tail.iter().any(|a| a == "--json" || a == "-J");
-    let max_lanes = super::advance_settings::load_merged(None)
-        .pointer("/parallel/max_lanes")
-        .and_then(Value::as_i64)
-        .unwrap_or(1);
     // A graph read miss degrades to claims-only rows (the wheel's bare
     // except): the fleet shape still renders, node fields stay blank.
     let nodes: Map<String, Value> = {
@@ -623,6 +619,7 @@ pub fn run_lanes(tail: &[String]) -> i32 {
         }));
     }
     let active = lanes.len();
+    let max_lanes = active as u64 + super::advance_lanes::gate_headroom();
     if json_output {
         println!(
             "{}",

@@ -13,6 +13,20 @@ Two modes:
 - `gate` runs the full admission gate. Its payload is `{mode, name, substrate, force, no_wait, route_provider, account, caller_session, succession_scope, holder_pid, seed, session_phase}`. An admitted answer is `{status: "admitted", gate_key, gate_holder, worker_key, worker_holder}`. When a claim is not held, its key is null. A refusal is `{status: "refused", exit_code, receipt, event}`. When the seed first command or explicit `session_phase` label names review, the gate refuses. Seed commands use `spawn_phase.toml`.
 - `probe` is the read-only capacity reading. `fno agent admit status`, the lane readouts, `explain` and the advance width all consume it. The payload is `{mode: "probe", caller_session, only}`. Set `only: ["lanes"]` to skip the CPU and RAM reads. This is for callers already on the spawn path. The answer keeps the probe's verdict shape. It adds three blocks every reader consumes. `lanes` covers every capped provider and every provider a live row names, each `{cap, live, counted}`. `share` is `{leads, share, held, held_rows, unattributed}`. `rows` holds the explain Gate dicts in `{name, measured, threshold, verdict, key, note}` shape.
 
+## Which key limits how many workers run
+
+No key outranks another. Each cap is its own refusal, so the limit that binds now is the one with the least room. `fno agent admit status` opens with one sentence naming it, then prints one row per limit with key, value, used and left. `--json`, or any pipe, prints the JSON for scripts. Its `rows[]` carry `used`, `cap` and `left`, and `binding` names the row with the least room.
+
+| Key | Counts |
+|---|---|
+| `agents.max_live`, or the learned `agents.capacity` cap below it | live worker slots, leads excluded |
+| `agents.max_live_per_territory`, `agents.territory_caps.<scope>` | live node claims in one territory |
+| `agents.provider_limits.<p>.lanes` | live workers on one provider |
+| `agents.profiles.blueprint.max_live` | blueprint threads; limits blueprint spawns only, so it never binds |
+| `agents.max_open_prs` | open PRs; holds new target seats only |
+
+The machine gates (`agents.min_free_gb`, `agents.max_swap_pct`, `agents.max_fleet_cpu_share`) refuse on top of every count, and the sentence names them first when one refuses. `build.agent_freeze` stops agents from compiling and is no worker limit. `parallel.max_lanes` is read by nothing: `fno backlog dispatch-lanes` takes its width from the gate's headroom, and `--max` overrides it.
+
 ## Claims cross the boundary owned by the caller
 
 Every claim the command takes in gate mode is stamped with the PYTHON caller's pid. The holder reads `spawn-gate:<holder_pid>:<name>`. The native claim verdict therefore judges the real holder. It never judges the command process, which has already exited by the time dispatch returns. The command hands the held keys back in the admitted answer. The Python `GateGuard` releases them with the ordinary release path.

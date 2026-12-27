@@ -4,6 +4,19 @@ use super::advance_cli::{s, spawn_error};
 use serde_json::{json, Value};
 use std::path::Path;
 
+/// The lane width the spawn gate allows right now: its headroom, never below 1.
+pub(super) fn gate_width() -> u64 {
+    gate_headroom().max(1)
+}
+
+/// How many more workers the spawn gate admits now.
+pub(super) fn gate_headroom() -> u64 {
+    crate::spawn_gate_command::probe_answer(&json!({"mode": "probe"}))
+        .get("headroom")
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+}
+
 pub fn run_lanes(args: &[String]) -> i32 {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!("usage: fno backlog dispatch-lanes [--max N] [--project P|-p P] [--mission ID] [--model M|-m M] [--harness H|-H H] [--provider V] [--source ab|ac]");
@@ -62,14 +75,7 @@ pub fn run_lanes(args: &[String]) -> i32 {
         eprintln!("dispatch-lanes: invalid model, harness or provider axis");
         return 2;
     }
-    let requested = max
-        .unwrap_or_else(|| {
-            super::advance_settings::load_merged(None)
-                .pointer("/parallel/max_lanes")
-                .and_then(Value::as_i64)
-                .unwrap_or(1)
-        })
-        .max(0) as usize;
+    let requested = max.map_or_else(|| gate_width() as usize, |n| n.max(0) as usize);
     match lanes(
         requested,
         project.as_deref(),

@@ -12,7 +12,7 @@ const READ_USAGE: &[(&str, &str)] = &[
     ("stale-escalate", "[--json]"),
     ("friction-escalate", "[--json]"),
     ("distress-verdicts", "--sessions JSON"),
-    ("gate-status", ""),
+    ("gate-status", "[--json]"),
     ("codex-session-for-pid", "PID"),
     (
         "spawn-guard",
@@ -44,7 +44,7 @@ pub fn dispatch(args: &[String]) -> Option<i32> {
         "friction-escalate" => crate::stale_lane::run_friction(rest),
         "recovery-sweep" => crate::recovery_sweep::run_cli(rest),
         "distress-verdicts" => run_distress_verdicts(rest),
-        "gate-status" => run_gate_status(),
+        "gate-status" => run_gate_status(rest),
         "codex-session-for-pid" => run_codex_session_for_pid(rest),
         "discovered-json" => crate::discovered_sessions::run_discovered_json(rest),
         "spawn-guard" => run_spawn_guard(rest),
@@ -79,16 +79,27 @@ fn run_distress_verdicts(args: &[String]) -> i32 {
 
 /// The spawn gate's read-only capacity verdict. An unanswered gate is `unknown`,
 /// never saturation.
-fn run_gate_status() -> i32 {
+fn run_gate_status(args: &[String]) -> i32 {
+    use std::io::IsTerminal;
     let home = crate::paths::AgentsHome::from_env();
     let get = |key: &str| std::env::var(key).ok();
     let caller = crate::spawn_context::resolve_self_identity(&get, None, None, &home).session_id;
-    let answer = crate::spawn_gate_command::probe_answer(&json!({
+    let payload = json!({
         "mode": "probe",
         "caller_session": caller,
         "only": Value::Null,
-    }));
-    println!("{answer}");
+    });
+    let cwd = std::env::current_dir().unwrap_or_else(|_| ".".into());
+    let answer = crate::spawn_gate_caps::enrich(
+        &cwd,
+        &home.registry_json(),
+        crate::spawn_gate_command::probe_answer(&payload),
+    );
+    if args.iter().any(|a| a == "--json") || !std::io::stdout().is_terminal() {
+        println!("{answer}");
+    } else {
+        println!("{}", crate::spawn_gate_caps::human(&answer));
+    }
     0
 }
 

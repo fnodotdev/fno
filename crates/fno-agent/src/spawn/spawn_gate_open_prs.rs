@@ -123,6 +123,11 @@ fn count_open_prs(cwd: &Path) -> Result<OpenPrs, String> {
     })
 }
 
+/// The open non-draft PR count the gate reads, or `None` when GitHub does not answer.
+pub(crate) fn open_pr_count(cwd: &Path) -> Option<usize> {
+    count_open_prs(cwd).ok().map(|prs| prs.count)
+}
+
 /// The gate's read. Hard like the disk axis: `--force` does not lift it,
 /// because a forced seat still opens a PR into the same CI queue.
 pub(crate) fn open_pr_gate(config_cwd: &Path, input: &GateInput) -> Result<(), Refusal> {

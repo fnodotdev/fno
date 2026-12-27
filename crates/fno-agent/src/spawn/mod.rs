@@ -126,6 +126,7 @@ pub mod spawn_edge;
 pub(crate) mod spawn_floor;
 pub mod spawn_gate;
 pub mod spawn_gate_admission;
+pub(crate) mod spawn_gate_caps;
 pub mod spawn_gate_command;
 pub mod spawn_gate_forced;
 pub mod spawn_gate_lanes;

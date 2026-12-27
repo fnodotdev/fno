@@ -98,7 +98,7 @@ const ADMIT: &[Node] = &[
     command("guard", &["spawn-guard"], "The shared bg-dispatch guard and its mutex."),
     command("overlay", &["spawn-overlay"], "Harness-keyed spawn-defaults resolver over a stdin payload."),
     command("axes", &["spawn-axes"], "Spawn billing axes (route, account, model) over a stdin payload."),
-    command("status", &["gate-status"], "The spawn gate's read-only capacity verdict as JSON."),
+    command("status", &["gate-status"], "How many workers can start now and which config key limits it; --json for scripts."),
     command("revival", &["revival-check"], "Whether a spawn --resume revives an existing row."),
     command("fallback", &["fallback-chain"], "Failover chain walk over a stdin payload."),
     command("slot", &["route-slot"], "Delivery-slot resolver over a stdin payload."),

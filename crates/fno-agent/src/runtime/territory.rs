@@ -1122,14 +1122,6 @@ pub fn run_active_backlog_receipt(args: &[String]) -> i32 {
 // The readout projection (AC7)
 // ---------------------------------------------------------------------------
 
-/// The per-territory cap: `agents.max_live_per_territory`, default 4, coerced
-/// like every other positive-int knob.
-pub fn territory_cap(config_cwd: &Path) -> u32 {
-    config_lookup(config_cwd, &["agents", "max_live_per_territory"])
-        .map(|v| coerce_positive_int(&v, 4))
-        .unwrap_or(4)
-}
-
 /// Live and suspect node lockfiles are the single holder answer. `false`
 /// excludes claims proven stale; a failed directory scan stays unknown.
 fn live_node_claims_from(
@@ -1162,7 +1154,7 @@ pub(crate) fn live_held_in(node_ids: &HashSet<String>, held: &HashSet<String>) -
 /// answer (membership "unknown", live null), never the whole
 /// projection.
 pub fn territory_rows(config_cwd: &Path, registry_path: &Path) -> Vec<Value> {
-    let cap = territory_cap(config_cwd);
+    let cap = crate::agents_config::territory_max_live(config_cwd);
     let teams = match live_teams(registry_path) {
         Ok(teams) => teams,
         Err(TerritoryUnknown(reason)) => {
