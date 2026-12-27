@@ -19,8 +19,8 @@
 //! * `2` a run in flight on a not-yet-red head (nothing pushed)
 //! * `3` a refusal the caller must fix (protected, dirty, conflict,
 //!   remote-only commits)
-//! * `4` a read error (fetch failed, check read failed, compare failed,
-//!   push failed)
+//! * `4` a read error (fetch failed, status read failed, check read
+//!   failed, compare failed, push failed)
 //!
 //! When the remote head's latest rows already carry a failure, a run still
 //! testing it holds a CI slot the fix waits behind. User law 2026-10-09:
