@@ -936,14 +936,10 @@ impl YouStore {
         };
         // The store copies the operator's words out of the transcript
         // store, so it keeps that store's modes: 0700 folder, 0600 file.
-        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-        let private = std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(parent)
-            .and_then(|()| {
-                std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))
-            });
+        use std::os::unix::fs::PermissionsExt;
+        let private = std::fs::create_dir_all(parent).and_then(|()| {
+            std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))
+        });
         if private.is_err() {
             return;
         }
