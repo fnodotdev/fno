@@ -46,7 +46,7 @@ Options:
                        none).
   -f, --follow         Stream new records as the peer emits them (read-only).
   --ask                With --follow, send each line typed on stdin to the
-                       peer as `fno-agent ask <handle> <line>`. The one
+                       peer as `fno mail ask <handle> <line>`. The one
                        option that writes: it resumes the session by name.
   --grep TEXT          Only records carrying this token, within the --lines
                        window.

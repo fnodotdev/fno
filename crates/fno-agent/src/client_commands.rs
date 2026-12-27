@@ -2649,7 +2649,7 @@ pub fn run_adopt(rest: &[String], home: &AgentsHome) -> i32 {
         Ok(v) => v,
         Err(code) => {
             if code == 2 && rest.is_empty() {
-                eprintln!("fno-agent: usage: fno-agent adopt <session-id | 8-hex short id>");
+                eprintln!("usage: fno agent registry adopt <session-id | 8-hex short id>");
                 eprintln!(
                     "fno agent registry adopt: accepts a harness session id or its 8-hex short id; resolves the registry, .fno/target-state.md, then harness stores."
                 );

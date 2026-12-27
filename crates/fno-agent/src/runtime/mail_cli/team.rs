@@ -234,7 +234,7 @@ fn push_positional(message: &mut Option<String>, passthrough: &mut Vec<String>, 
 
 /// The team arm of the mail help, in the `mail` front's terse `println!` idiom.
 fn print_help() {
-    println!("fno-agent mail team - announce one body to a fleet scope as ONE bus line");
+    println!("fno mail admin team - announce one body to a fleet scope as ONE bus line");
     println!("  {USAGE}");
     println!("  --scope <all|leads|<role>|project:<p>>  fleet scope for the broadcast");
     println!("  --from-name <name>                      envelope identity (see send)");
