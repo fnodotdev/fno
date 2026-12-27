@@ -207,17 +207,22 @@ fn is_reply(turn: &AskTurn) -> bool {
     words < MIN_WORDS || (turn.after_question && words < MIN_WORDS_AFTER_QUESTION)
 }
 
-/// The first node id typed in the ask that names a node in the graph.
-fn mentioned(text: &str, nodes: &HashMap<&str, &NodeFacts>) -> Option<String> {
+/// Every node-id-shaped word typed in the ask, in order.
+fn typed_ids(text: &str) -> Vec<String> {
     static ID: OnceLock<regex::Regex> = OnceLock::new();
     let re = ID.get_or_init(|| {
         regex::Regex::new(r"\b[a-z][a-z0-9]{0,7}-[0-9a-f]{4,12}\b").expect("valid pattern")
     });
-    let lower = text.to_lowercase();
-    re.find_iter(&lower)
-        .map(|m| m.as_str())
-        .find(|id| nodes.contains_key(id))
-        .map(str::to_string)
+    re.find_iter(&text.to_lowercase())
+        .map(|m| m.as_str().to_string())
+        .collect()
+}
+
+/// The first node id typed in the ask that names a node in the graph.
+fn mentioned(text: &str, nodes: &HashMap<&str, &NodeFacts>) -> Option<String> {
+    typed_ids(text)
+        .into_iter()
+        .find(|id| nodes.contains_key(id.as_str()))
 }
 
 fn flat(text: &str, chars: usize) -> String {
@@ -638,12 +643,37 @@ pub(crate) fn load(
             sid,
         )));
     }
-    let rows = crate::backlog::decisions_cli::read_graph_entries().map_err(RequestsError::Graph)?;
-    let nodes: Vec<NodeFacts> = rows
-        .iter()
-        .filter_map(|row| NodeFacts::deserialize(row).ok())
-        .collect();
+    let mut ids: BTreeSet<String> = acks.values().cloned().collect();
+    ids.extend(turns.iter().flat_map(|t| typed_ids(&t.typed_text)));
+    let nodes = read_nodes(&ids)?;
     Ok(fold(&turns, &acks, &nodes, chrono::Utc::now().timestamp()))
+}
+
+/// The graph rows the fold can link: only the ids an ack or an ask names.
+/// The whole graph (7,000 nodes) cost 1.5 s of a 2 s warm read, measured
+/// 2026-12-27.
+fn read_nodes(ids: &BTreeSet<String>) -> Result<Vec<NodeFacts>, RequestsError> {
+    const ID_BATCH: usize = 400;
+    let graph = crate::graph_get::default_graph_path();
+    let ids: Vec<String> = ids.iter().cloned().collect();
+    let mut nodes = Vec::new();
+    for batch in ids.chunks(ID_BATCH) {
+        let query = crate::backlog::RowQuery {
+            filter: crate::backlog::api::NodeFilter {
+                id_in: Some(batch.to_vec()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let rows = crate::graph_store::read_rows_where(&graph, &query)
+            .map_err(|e| RequestsError::Graph(e.to_string()))?;
+        nodes.extend(
+            crate::backlog::api::rows_in(&rows)
+                .iter()
+                .filter_map(|row| NodeFacts::deserialize(row).ok()),
+        );
+    }
+    Ok(nodes)
 }
 
 #[cfg(test)]
