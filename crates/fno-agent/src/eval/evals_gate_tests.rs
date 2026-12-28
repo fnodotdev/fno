@@ -1335,18 +1335,9 @@ fn a_head_another_machine_posted_is_yielded_and_never_overwritten() {
         load_state(&dir_of(&w)).heads.get(SHA).map(String::as_str),
         Some(ELSEWHERE)
     );
-}
 
-/// `gate-retry` queues a held head and marks it, so it launches here
-/// whatever the live status reads, and the launch clears the mark.
-#[test]
-fn gate_retry_runs_a_yielded_head_here() {
-    let now = Utc::now();
-    let mut w = World::new("skills/x/SKILL.md\n");
-    w.with_baseline();
-    w.gate_status = "success".into();
-    w.tick(true, now);
-    assert!(w.spawns.borrow().is_empty());
+    // gate-retry queues the yielded head and marks it: it launches here
+    // though the live status still reads success, and the launch clears the mark.
     w.state(|s| {
         queue_head(s, SHA, now.timestamp());
         s.retried.insert(SHA.into());
