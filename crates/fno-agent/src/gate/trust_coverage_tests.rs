@@ -182,10 +182,12 @@ fn a_known_base_is_not_fetched_again_and_an_unknown_one_is_no_answer() {
     fixture.git(&["branch", "squash", &squash]);
     let remote = fixture.dir.path().join(format!("remotes/{REPO}.git"));
     fixture.git(&["push", "-q", remote.to_str().unwrap(), "squash:main"]);
-    std::fs::remove_dir_all(fixture.dir.path().join("remotes")).unwrap();
     let mut review = fixture.review();
     review.base_seen = squash.clone();
+    // The fetch of the squash needs the remote, so it goes before the
+    // refusal asks, whose remote is gone.
     assert!(fixture.answer(&review).is_ok());
+    std::fs::remove_dir_all(fixture.dir.path().join("remotes")).unwrap();
     review.base_seen = fixture.git(&["rev-parse", "main"]);
     assert!(fixture.answer(&review).is_ok());
     review.base_seen = fixture.head.clone();
