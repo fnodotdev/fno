@@ -280,7 +280,7 @@ fn no_cached_session_start_group_runs_a_session_bound_producer() {
     // itself, or any audience-filtered producer never runs in a cached
     // group. A cached replay of a lifted hold is the bug this guards.
     let mut leaked: Vec<String> = Vec::new();
-    for (name, group) in groups {
+    for (name, group) in &groups {
         if live.contains(&name.as_str()) {
             continue;
         }
