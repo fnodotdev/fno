@@ -26,6 +26,6 @@ Every `spawn` captures (best-effort, non-blocking) the worker's full resume UUID
 
 ## Observing a worker's state (the observability boundary)
 
-- **headless (one-shot):** codex/agy never surface a "waiting" state in the one-shot lane. When an action needs approval, codex auto-rejects it and continues; agy aborts the run. Watch via `fno agent session list` (status -> `exited`) and `fno agent session logs <name>`.
+- **headless (one-shot):** codex/agy never surface a "waiting" state in the one-shot lane. When an action needs approval, codex auto-rejects it and continues. agy aborts the run. Watch via `fno agent session list` (status -> `exited`) and `fno agent session logs <name>`.
 - **interactive (`-i`):** the TUI genuinely waits at approval prompts. Launched as a drivable pane: attach with `fno mux attach <session>` (the receipt names it).
 - **no proactive push** fires for a codex/agy worker today. When a claude `--bg` `/target` worker stalls, it does fire `fno inbox notify`.
