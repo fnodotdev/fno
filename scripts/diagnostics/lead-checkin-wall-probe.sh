@@ -1,7 +1,7 @@
 #!/bin/bash
 # Time one lead check-in beat against sandboxed copies of the real inputs.
 #
-# The beat writes its row journal, team-name stamp and refusal-trend ring on
+# The beat writes its row journal and team-name stamp on
 # every run, so measuring the deployed command against the live fleet mutates
 # state the next real beat keys on. This probe clones the agents home and the
 # backlog graph (APFS clonefile: near-instant, copy-on-write), points
