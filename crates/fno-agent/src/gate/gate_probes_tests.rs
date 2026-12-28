@@ -749,7 +749,7 @@ fn hold_named_by_its_pr_binds_across_projects() {
     let mut by_branch = facts(9);
     by_branch.head_ref = "feature/x-c9a1-fix".into();
     let mut by_closure = facts(9);
-    by_closure.head_ref = "docs/unrelated".into();
+    by_closure.head_ref = "docs/review-read-proof".into();
     by_closure.body = Some("Fixes x-c9a1".into());
     for named in [by_branch.clone(), by_closure] {
         match dispatch_hold_rows(Path::new("/repo"), &named, &row(true)) {
