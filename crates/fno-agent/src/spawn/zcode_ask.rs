@@ -117,6 +117,7 @@ fn run_turn(
     timeout: Option<Duration>,
     name: &str,
     session: Option<&str>,
+    home: Option<&AgentsHome>,
 ) -> Result<crate::zcode::ZcodeTurn, (String, i32)> {
     use std::process::Stdio;
 
@@ -136,6 +137,9 @@ fn run_turn(
     crate::spawn::git_identity::stamp(&mut cmd);
     // The one-shot identity every consumer keys on.
     cmd.env("FNO_AGENT_SUBSTRATE", "headless");
+    // The watch opt-in is this spawn's alone, so the child never passes it on
+    // to a spawn of its own.
+    cmd.env_remove(crate::claude_ask::SHOW_ROW_ENV);
     // Own process group so SIGTERM/SIGKILL/SIGINT reach zcode's children.
     unsafe {
         cmd.pre_exec(|| {
@@ -155,6 +159,21 @@ fn run_turn(
         };
 
     let pid = child.id();
+    // Stamp the row before the wait, so the fleet counts the run at once.
+    if let Some(home) = home {
+        let watch_row = std::env::var(crate::claude_ask::SHOW_ROW_ENV)
+            .ok()
+            .as_deref()
+            == Some("1");
+        crate::runtime::headless_row::stamp_spawn(
+            home,
+            name,
+            "zcode",
+            &cwd.to_string_lossy(),
+            pid,
+            watch_row,
+        );
+    }
     let _sigint_guard = crate::subprocess_ask::SigintForwarder::install(pid);
     let stdout_pipe = child.stdout.take().expect("stdout piped");
     let stderr_pipe = child.stderr.take().expect("stderr piped");
@@ -210,6 +229,10 @@ fn run_turn(
     watchdog.join();
     let stderr_text = stderr_handle.join().unwrap_or_default();
     let was_timed_out = watchdog.timed_out() || sigkill_escalated;
+    // The child is reaped, so the exit is observed: the row ends here.
+    if let Some(home) = home {
+        crate::runtime::headless_row::stamp_exit(home, name, Some(exit_code));
+    }
 
     if crate::subprocess_ask::ask_interrupted() {
         return Err(("interrupted".to_string(), 130));
@@ -271,7 +294,7 @@ pub fn dispatch_zcode_once(
         Ok(argv) => argv,
         Err(error) => return AskOutcome::error(error, 2),
     };
-    let turn = match run_turn(&argv, &log_path, cwd, timeout, name, None) {
+    let turn = match run_turn(&argv, &log_path, cwd, timeout, name, None, Some(home)) {
         Ok(turn) => turn,
         Err((error, code)) => {
             emit_event(
@@ -464,7 +487,15 @@ pub fn maybe_run_zcode_ask(
             return Some(2);
         }
     };
-    match run_turn(&argv, &log_path, &cwd, timeout, name, Some(&session_id)) {
+    match run_turn(
+        &argv,
+        &log_path,
+        &cwd,
+        timeout,
+        name,
+        Some(&session_id),
+        None,
+    ) {
         Ok(turn) => {
             print!("{}", turn.reply.unwrap_or_default());
             let _ = crate::state::update_registry(&home.registry_json(), |reg| {
