@@ -1935,8 +1935,7 @@ impl RegistryEntry {
     /// True when the row holds any session id a lane could recognize it
     /// by: the once-lane teardown's negation, so the spawn name alone
     /// retires a row that carries nothing of any run. An empty string is
-    /// no id (cv-dcd823ce: an empty thread id must never read as a
-    /// session).
+    /// no id: an empty thread id must never read as a session.
     pub fn holds_any_session_id(&self) -> bool {
         self.harness_session_id
             .as_deref()

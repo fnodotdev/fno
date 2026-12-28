@@ -192,8 +192,8 @@ fn finalize_create_row_adopts_the_sid_row_and_refuses_a_foreign_namesake() {
     const PID: u32 = 4242;
     let log = "agents/logs/spawn-name.jsonl";
 
-    // Adopt: the report-minted row keeps its name and status; only watch
-    // and log_path move.
+    // Adopt: the report-minted row keeps its name. Its status and result
+    // now read Exited and Finished, and watch and log_path fill in.
     let mut reg = Registry::default();
     reg.entries = vec![entry("report-name", "codex", Some(TURN))];
     let mut fresh = entry("spawn-name", "codex", None);

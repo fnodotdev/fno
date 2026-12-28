@@ -39,19 +39,26 @@ fn spawn_stamp_inserts_then_exit_stamp_retires_by_name() {
 
     // A failed turn removes its stamp row and disarms the exit watch, keyed
     // by name AND pid: a same-name row from another session (other pid, own
-    // sid) survives untouched. Removal by name alone would delete it.
+    // sid) survives untouched. Removal by name alone would delete it. Both
+    // rows land as the legacy file BEFORE the first store call: the first
+    // store call migrates the file into the graph store and the path
+    // becomes a fence folder no plain write reaches.
     let home = tmp_home("settle");
-    stamp_spawn(&home, "t-settle", "codex", "/w", 51, true, None);
-    {
-        let mut reg = state::load_registry(&home.registry_json()).unwrap();
-        let mut stranger = RegistryEntry::default();
-        stranger.name = "t-settle".into();
-        stranger.pid = Some(77);
-        stranger.harness_session_id = Some("sess_2c9d44ee-3333-4333-8333-333333333333".into());
-        reg.entries.push(stranger);
-        let json = serde_json::to_string(&reg).unwrap();
-        std::fs::write(home.registry_json(), json).unwrap();
-    }
+    let mut ours = RegistryEntry::default();
+    ours.name = "t-settle".into();
+    ours.harness = Some("codex".into());
+    ours.substrate = Some("headless".into());
+    ours.pid = Some(51);
+    ours.status = AgentStatus::Spawning;
+    ours.watch = true;
+    let mut stranger = RegistryEntry::default();
+    stranger.name = "t-settle".into();
+    stranger.pid = Some(77);
+    stranger.harness_session_id = Some("sess_2c9d44ee-3333-4333-8333-333333333333".into());
+    let mut reg = state::Registry::default();
+    reg.entries = vec![ours, stranger];
+    let json = serde_json::to_string(&reg).unwrap();
+    std::fs::write(home.registry_json(), json).unwrap();
     remove_spawn_stamp(&home, "t-settle", 51);
     let reg = state::load_registry(&home.registry_json()).unwrap();
     let stranger = reg

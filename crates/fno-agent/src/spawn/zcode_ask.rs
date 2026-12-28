@@ -159,22 +159,7 @@ fn run_turn(
         };
 
     let pid = child.id();
-    // The row exists from the first moment and carries the pid and the
-    // watch opt-in, so the child's session report joins it instead of
-    // minting a twin the end write would have to refuse.
-    if let Some((stamp_home, from_name, watch_row)) = watch_stamp {
-        crate::runtime::headless_row::stamp_spawn(
-            stamp_home,
-            name,
-            "zcode",
-            &cwd.to_string_lossy(),
-            pid,
-            watch_row,
-            None,
-        );
-        // If this lane dies before the wait returns, the daemon speaks for it.
-        crate::runtime::headless_exit_watch::arm(stamp_home, name, from_name, pid);
-    }
+    stamp_and_arm(watch_stamp, name, cwd, pid);
     let _sigint_guard = crate::subprocess_ask::SigintForwarder::install(pid);
     let stdout_pipe = child.stdout.take().expect("stdout piped");
     let stderr_pipe = child.stderr.take().expect("stderr piped");
@@ -230,12 +215,51 @@ fn run_turn(
     watchdog.join();
     let stderr_text = stderr_handle.join().unwrap_or_default();
     let was_timed_out = watchdog.timed_out() || sigkill_escalated;
+    let turn = settle_turn(
+        exit_code,
+        was_timed_out,
+        stdout_text,
+        stderr_text,
+        watch_stamp,
+        name,
+        pid,
+    )?;
+    Ok((turn, pid))
+}
 
-    // Past the wait the exit is observed, so an error return settles the
-    // stamp row and drops the watch record here; the end write settles the
-    // success path. Left alone, an error row would sit Spawning over a dead
-    // pid, and a node-bound watch record would page the lead for an exit
-    // the lane saw.
+/// Stamp the row and arm the daemon watch before the wait: the row exists
+/// from the child's first moment and carries the pid and the watch opt-in,
+/// so the child's session report joins it instead of minting a twin the end
+/// write would have to refuse.
+fn stamp_and_arm(watch_stamp: Option<(&AgentsHome, &str, bool)>, name: &str, cwd: &Path, pid: u32) {
+    if let Some((stamp_home, from_name, watch_row)) = watch_stamp {
+        crate::runtime::headless_row::stamp_spawn(
+            stamp_home,
+            name,
+            "zcode",
+            &cwd.to_string_lossy(),
+            pid,
+            watch_row,
+            None,
+        );
+        // If this lane dies before the wait returns, the daemon speaks for it.
+        crate::runtime::headless_exit_watch::arm(stamp_home, name, from_name, pid);
+    }
+}
+
+/// Past the wait the exit is observed, so an error return settles the stamp
+/// row and drops the watch record here: the end write settles the success
+/// path. Left alone, an error row would sit Spawning over a dead pid, and a
+/// node-bound watch record would page the lead for an exit the lane saw.
+fn settle_turn(
+    exit_code: i32,
+    was_timed_out: bool,
+    stdout_text: String,
+    stderr_text: String,
+    watch_stamp: Option<(&AgentsHome, &str, bool)>,
+    name: &str,
+    pid: u32,
+) -> Result<crate::zcode::ZcodeTurn, (String, i32)> {
     let settle = |code: i32| {
         if let Some((stamp_home, _, _)) = watch_stamp {
             crate::runtime::headless_row::stamp_exit(stamp_home, name, Some(code));
@@ -267,7 +291,7 @@ fn run_turn(
     if let Some((stamp_home, _, _)) = watch_stamp {
         crate::runtime::headless_exit_watch::disarm(stamp_home, name, pid);
     }
-    Ok((turn, pid))
+    Ok(turn)
 }
 
 fn derive_log_path(home: &AgentsHome, name: &str) -> PathBuf {
