@@ -334,11 +334,39 @@ fn ladder_run(argv: &[String], cwd: &str) -> (i32, String, String) {
     production_run(argv, cwd)
 }
 
+/// The nudge stage's per-part cpu: the first read (graph rows, live
+/// decisions, lead-stopped sessions) and the row loop. These two names,
+/// rendered by [`LadderParts::row`], are the one home of the nudge
+/// stage's part list.
+#[derive(Debug, Clone, Copy)]
+pub struct LadderParts {
+    pub first_read_cpu_ms: u64,
+    pub row_loop_cpu_ms: u64,
+}
+
+impl LadderParts {
+    /// The stage row's `parts`: each named part beside its cpu_ms.
+    pub(crate) fn row(&self) -> serde_json::Value {
+        serde_json::json!([
+            { "part": "first_read", "cpu_ms": self.first_read_cpu_ms },
+            { "part": "row_loop", "cpu_ms": self.row_loop_cpu_ms },
+        ])
+    }
+}
+
 /// The daemon arm: run the ladder over every open-PR row this sweep kept,
 /// then drop the state files of sessions that no longer carry one.
-pub fn run_ladder(home: &AgentsHome, emitter: &EventEmitter, rows: &[OpenPrRow], grace_secs: i64) {
+pub fn run_ladder(
+    home: &AgentsHome,
+    emitter: &EventEmitter,
+    rows: &[OpenPrRow],
+    grace_secs: i64,
+) -> LadderParts {
     let now = crate::daemon::now_epoch_secs();
+    let read_t = crate::runtime::arm_pass::stage_cpu_ns();
     let reads = SweepReads::read(home);
+    let first_read_cpu_ms = crate::runtime::arm_pass::cpu_ms_since(read_t);
+    let loop_t = crate::runtime::arm_pass::stage_cpu_ns();
     for row in rows {
         let held = merge_hold_in(home, row, &reads);
         let state = load_state(home, &row.session_id);
@@ -353,7 +381,12 @@ pub fn run_ladder(home: &AgentsHome, emitter: &EventEmitter, rows: &[OpenPrRow],
             &mut ladder_run,
         );
     }
+    let row_loop_cpu_ms = crate::runtime::arm_pass::cpu_ms_since(loop_t);
     cleanup_state_files(home, rows);
+    LadderParts {
+        first_read_cpu_ms,
+        row_loop_cpu_ms,
+    }
 }
 
 /// What every row of one sweep reads: the live decision index and the graph
