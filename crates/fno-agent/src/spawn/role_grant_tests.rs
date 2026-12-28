@@ -209,10 +209,14 @@ fn a_rebound_name_is_never_the_locked_row() {
 /// What a refused promote must leave as it was, read the same way before and
 /// after the call: each row's name and role fields through `load_registry`,
 /// the file names under the lead manifest folder and under `retired-leads`,
-/// and every role event in the home journal. A refused call can still import
+/// and every agent_role_vacated event the home's event store answers with,
+/// the JSONL file as the fallback read (the emitter commits to the store,
+/// never the text; promote() emits only the vacate event into this home).
+/// A refused call can still import
 /// the store and give a seeded row its fno_id, so the home's raw bytes are
-/// not comparable; the role facts are. The success test proves the reader is
-/// not blind: the same picture differs after a good hand-off.
+/// not comparable; the role facts are. The success test proves each facet
+/// the reader can see, one assert at a time; its manifest facet stays empty
+/// because the lead loop is off in that fixture.
 fn role_picture(
     home: &crate::paths::AgentsHome,
     root: &std::path::Path,
@@ -234,6 +238,7 @@ fn role_picture(
         let mut names: Vec<String> = std::fs::read_dir(dir)
             .into_iter()
             .flatten()
+            .flatten()
             .filter_map(|entry| entry.file_name().into_string().ok())
             .collect();
         names.sort();
@@ -253,11 +258,24 @@ fn role_picture(
     for name in names(&agents.join(crate::retired_lead::DIR)) {
         picture.push_str(&format!("retired/ {name}\n"));
     }
-    if let Ok(journal) = std::fs::read_to_string(home.events_jsonl()) {
-        for line in journal.lines() {
-            if line.contains("agent_role_vacated") || line.contains("agent_promoted") {
-                picture.push_str(&format!("event {line}\n"));
-            }
+    // The emitter commits to the event store, not to the text file, so the
+    // read goes through the store query and falls back to the file, the way
+    // succession_txn_tests::read_events_raw reads.
+    let journal = home.events_jsonl();
+    let raw = match crate::event_store::query_events(&journal, &Default::default()) {
+        Ok(rows) => rows
+            .iter()
+            .map(|r| r.line.clone())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        Err(_) => std::fs::read_to_string(&journal).unwrap_or_default(),
+    };
+    for line in raw.lines() {
+        // promote() emits only the vacate event into this journal; the
+        // agent_promoted emissions live in run_role's CLI wrapper and the
+        // user-grant path, and both write the trace events path instead.
+        if line.contains("agent_role_vacated") {
+            picture.push_str(&format!("event {line}\n"));
         }
     }
     picture
@@ -329,7 +347,6 @@ fn a_user_hands_a_role_to_a_live_session() {
         crate::claims::proof_tests::TtyGuard
     };
     let home = crate::paths::AgentsHome::from_env();
-    let before_picture = role_picture(&home, tmp.path(), &agents);
     let receipt = promote(&home, "lucia", &["x-own".to_string()], Some("valentina"))
         .expect("the user hands a live holder's scope to a live session");
     std::env::set_current_dir(prior_cwd).unwrap();
@@ -356,9 +373,17 @@ fn a_user_hands_a_role_to_a_live_session() {
         marker.exists(),
         "the vacated holder gets the retired-lead marker"
     );
-    // Blindness proof: the same reader that pins the refusals DOES see a
-    // good hand-off. Rows, manifest names and journal events all move.
-    assert_ne!(role_picture(&home, tmp.path(), &agents), before_picture);
+    // Blindness proof, facet by facet: the same reader that pins the
+    // refusals DOES see a good hand-off. The vacate event reaches the
+    // store it queries (promote() emits no agent_promoted; that event
+    // belongs to the role CLI wrapper and the user-grant path), and the
+    // old holder gets its retired-lead line. The manifest facet stays
+    // empty in this fixture: config.lead.enabled is unset and
+    // lead_loop_enabled defaults false, so arm_manifest answers None and
+    // arms nothing.
+    let after = role_picture(&home, tmp.path(), &agents);
+    assert!(after.contains("agent_role_vacated"), "{after}");
+    assert!(after.contains("retired/ s-v.json"), "{after}");
 }
 
 #[test]
