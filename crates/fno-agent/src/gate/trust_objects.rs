@@ -100,7 +100,7 @@ impl<'a> ObjectStore<'a> {
         // from before the base repository, or one where a write stopped
         // between the two inits and the line below, holds no such file.
         let alternates = store.dir.join("objects/info/alternates");
-        if store.is_spent() || !alternates.is_file() {
+        if store.dir.is_dir() && (store.is_spent() || !alternates.is_file()) {
             std::fs::remove_dir_all(&store.dir).map_err(|e| ObjectsError::Store(e.to_string()))?;
         }
         if !store.dir.join("HEAD").is_file() {
