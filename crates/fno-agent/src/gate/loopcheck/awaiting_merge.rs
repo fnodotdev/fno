@@ -69,7 +69,7 @@ fn parse_failing_job_names(jobs_json: &Value) -> Vec<String> {
 /// check. Empty PR-failing is never eligible (that is the DonePRGreen path,
 /// not here); any PR-unique failing check blocks the terminal (the
 /// session's own breakage).
-pub(super) fn is_pre_existing_main_red(pr_failing: &[String], main_failing: &[String]) -> bool {
+pub(crate) fn is_pre_existing_main_red(pr_failing: &[String], main_failing: &[String]) -> bool {
     if pr_failing.is_empty() {
         return false;
     }

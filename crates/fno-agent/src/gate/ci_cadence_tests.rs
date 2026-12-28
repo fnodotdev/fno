@@ -58,6 +58,10 @@ fn a_red_on_known_flakes_waits_or_reruns_once_and_any_other_red_is_real() {
     assert!(held.contains("pr.cancel_red_run=false"));
     assert!(held.contains("left running"));
     assert!(crate::backlog::style_check::check(&held, "mail", None).is_empty());
+    // A red main carries says nothing was cancelled and passes mail send.
+    let carried = main_carried_wake_text(42, SHA, 900, &names);
+    assert!(carried.contains("Nothing was cancelled") && !carried.contains('\n'));
+    assert!(crate::backlog::style_check::check(&carried, "mail", None).is_empty());
     // A slot pause names the tier, asks for no fix, and passes mail send.
     let passes = [json!({"ts": "2026-12-22T22:09:08Z", "data": {"cancelled": [
         {"pr": 42, "runs": [{"run": 31, "ok": true}, {"run": 32, "ok": true}]}]}})];

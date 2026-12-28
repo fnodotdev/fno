@@ -124,7 +124,7 @@ use async_wait::{arm_watch_hint, async_wait_class, conflicting_reason, merge_slo
 use authorship::carry_author_session_forward;
 pub use authorship::AttestationOrigin;
 use authorship::{classify_attestation_origin, default_attestation_origin};
-pub(crate) use awaiting_merge::main_head_failing_checks;
+pub(crate) use awaiting_merge::{is_pre_existing_main_red, main_head_failing_checks};
 use block_reason::{build_block_reason, sized_self_review_hint};
 pub(crate) use bot_nudge::bot_profile_logins;
 use bot_nudge::{
