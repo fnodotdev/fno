@@ -47,7 +47,7 @@ use crate::paths::AgentsHome;
 use crate::planning_lane::plan_file_exists;
 
 use crate::receipt::{
-    build_reap_receipt, expire_receipt_details, write_reap_receipt, EffectRecord, ReapReceipt,
+    build_reap_receipt, expire_receipt_pass, write_reap_receipt, EffectRecord, ReapReceipt,
 };
 use crate::state;
 
@@ -191,6 +191,46 @@ pub struct GcSummary {
     /// answer this pass. Removal stays the default: nothing else is kept on
     /// it, and the read error rides here and in the tick detail, never silent.
     pub parks_unreadable: Option<String>,
+    /// Receipt files this pass opened and parsed. The first pass after a
+    /// daemon start reads all of them; later passes read only files whose
+    /// stat changed or whose verdict the memory lacks.
+    pub receipt_reads: usize,
+    /// The gc stage's per-part cpu_ms, rendered by [`GcPartCpu::row`].
+    pub gc_parts: GcPartCpu,
+}
+
+/// The gc stage's part cpu clocks, in the order the pass runs them. These
+/// field names are the one home of the gc stage's part list; the tick row
+/// renders them beside their numbers via [`GcPartCpu::row`].
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct GcPartCpu {
+    /// Reading + expiring the reap receipts: one stat per remembered
+    /// receipt, a read only where the memory has none.
+    pub receipts: u64,
+    /// The stores every row's verdict reads: registry, graph, claims, run
+    /// rows.
+    pub shared_reads: u64,
+    /// The row pass itself: provenance, ages, holds, retire staging.
+    pub row_loop: u64,
+    /// Filled by the `gc_sweep` wrapper in `gc.rs`: the stale do-row and
+    /// ship-row settle that runs before `run`.
+    pub settle: u64,
+    /// Stopping live sessions, pruning trees, writing receipts.
+    pub commit: u64,
+}
+
+impl GcPartCpu {
+    /// The tick row's `parts`: each named part beside its cpu_ms, in run
+    /// order.
+    pub(crate) fn row(&self) -> serde_json::Value {
+        serde_json::json!([
+            { "part": "receipts", "cpu_ms": self.receipts },
+            { "part": "shared_reads", "cpu_ms": self.shared_reads },
+            { "part": "row_loop", "cpu_ms": self.row_loop },
+            { "part": "settle", "cpu_ms": self.settle },
+            { "part": "commit", "cpu_ms": self.commit },
+        ])
+    }
 }
 
 /// One open-PR row the nudge ladder reads (Locked Decision 7): the row, the
@@ -2295,13 +2335,19 @@ pub(crate) fn run_with_release(
     surface_preview: Option<&dyn Fn(&state::RegistryEntry) -> bool>,
 ) -> GcSummary {
     let mut summary = GcSummary::default();
+    let mut parts = GcPartCpu::default();
     // The retention pass runs on EVERY sweep, before the empty-registry early
     // return: receipts age out on their own clock. Any receipt this pass goes
     // on to write carries `reaped_at` of now, so it can never be this
     // expiry's victim.
     if !dry_run {
-        expire_reap_receipts(home, retain_days, &mut summary);
+        let receipts_t = crate::runtime::arm_pass::stage_cpu_ns();
+        expire_receipt_pass(home, retain_days, &mut summary);
+        parts.receipts = crate::runtime::arm_pass::cpu_ms_since(receipts_t);
     }
+    // The stores every row's verdict reads: registry, graph, claims, run
+    // rows. One read each, before the row loop starts.
+    let shared_t = crate::runtime::arm_pass::stage_cpu_ns();
     let (registry, registry_read) = match state::load_registry(&home.registry_json()) {
         Ok(r) => (r, true),
         Err(_) => (Default::default(), false),
@@ -2320,6 +2366,12 @@ pub(crate) fn run_with_release(
     summary.schema_skew = (registry.schema_version > state::REGISTRY_SCHEMA_VERSION)
         .then(|| (registry.schema_version, state::REGISTRY_SCHEMA_VERSION));
     if registry.entries.is_empty() {
+        // The shared-read part closes here too: the registry load and the
+        // schema check ran, so the row owes their cpu even on this path.
+        // The later close re-reads the same start and overwrites, so a
+        // non-empty pass never double-counts.
+        parts.shared_reads = crate::runtime::arm_pass::cpu_ms_since(shared_t);
+        summary.gc_parts = parts;
         return summary; // empty registry -> nothing to sweep
     }
     let graph = read_graph(home);
@@ -2399,6 +2451,8 @@ pub(crate) fn run_with_release(
     }
     // One run-row read per sweep: every receipt's enrichment reads these rows.
     let ledger = sweep_run_rows();
+    parts.shared_reads = crate::runtime::arm_pass::cpu_ms_since(shared_t);
+    let rows_t = crate::runtime::arm_pass::stage_cpu_ns();
     let mut receipts: std::collections::BTreeMap<String, ReapReceipt> =
         std::collections::BTreeMap::new();
     // Keyed by row name -> the `created_at` we evaluated. Applied under the
@@ -3477,10 +3531,13 @@ pub(crate) fn run_with_release(
         }
     }
 
+    parts.row_loop = crate::runtime::arm_pass::cpu_ms_since(rows_t);
     if to_retire.is_empty() {
+        summary.gc_parts = parts;
         return summary;
     }
     if dry_run {
+        summary.gc_parts = parts;
         for order in to_retire.values() {
             summary
                 .retired
@@ -3494,6 +3551,7 @@ pub(crate) fn run_with_release(
         return summary;
     }
 
+    let commit_t = crate::runtime::arm_pass::stage_cpu_ns();
     let report = commit_retirements(
         home,
         emitter,
@@ -3503,6 +3561,8 @@ pub(crate) fn run_with_release(
         &receipts,
         prune_tree,
     );
+    parts.commit = crate::runtime::arm_pass::cpu_ms_since(commit_t);
+    summary.gc_parts = parts;
     summary.retired = report.retired;
     summary.pruned = report.pruned;
     summary.prune_failed = report.prune_failed;
@@ -4081,91 +4141,6 @@ pub(crate) fn commit_retirements(
         }
     }
     report
-}
-
-/// Expire receipts older than `retain_days` in the sweep that also writes
-/// them: one pass both records and prunes. A receipt whose `reaped_at` is
-/// missing or unparseable is KEPT and named: a failed read is not evidence of
-/// age, and deleting on one destroys the handle this store exists to
-/// preserve.
-fn expire_reap_receipts(home: &AgentsHome, retain_days: u64, summary: &mut GcSummary) {
-    let dir = home.root().join("reap-receipts");
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-        return; // nothing was ever written: no store, no expiry
-    };
-    let now = row_timestamp(Some(&Value::String(crate::daemon::now_rfc3339_like())));
-    let Some(now) = now else {
-        return; // the clock itself unreadable: prune nothing
-    };
-    let window_secs = retain_days.saturating_mul(86_400);
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("json") {
-            continue;
-        }
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let read = std::fs::read(&path)
-            .map_err(|e| format!("receipt unreadable: {e}"))
-            .and_then(|raw| {
-                serde_json::from_slice::<ReapReceipt>(&raw)
-                    .map_err(|e| format!("receipt malformed: {e}"))
-            });
-        let mut receipt = match read {
-            Ok(receipt) => receipt,
-            Err(reason) => {
-                summary.kept_receipts.push((name, reason));
-                continue;
-            }
-        };
-        let reaped = match row_timestamp(Some(&Value::String(receipt.reaped_at.clone()))) {
-            Some(ts) => ts,
-            None => {
-                summary.kept_receipts.push((
-                    name,
-                    "reaped_at missing or unparseable; a failed read is not evidence of age"
-                        .to_string(),
-                ));
-                continue;
-            }
-        };
-        let age_secs = (now - reaped).num_seconds().max(0) as u64;
-        if age_secs > window_secs {
-            // Past the window: strip the expendable detail, keep the identity
-            // core. The mapping this store exists to preserve outlives the
-            // operation log (AC2-HP); deleting the file would destroy the
-            // only recovery record for a session that may still be resumable.
-            if expire_receipt_details(&mut receipt) {
-                // Rewrite IN PLACE: the expiry's job is to age THIS file's
-                // expendable detail, not to mint a second receipt at the
-                // canonical key while the original keeps its stale copy.
-                let body = match serde_json::to_vec_pretty(&receipt) {
-                    Ok(body) => body,
-                    Err(err) => {
-                        summary
-                            .kept_receipts
-                            .push((name, format!("expiry rewrite failed: {err}")));
-                        continue;
-                    }
-                };
-                match std::fs::write(&path, body) {
-                    Ok(()) => summary.expired_receipts.push(name),
-                    Err(err) => summary
-                        .kept_receipts
-                        .push((name, format!("expiry rewrite failed: {err}"))),
-                }
-            }
-            // Nothing expendable left: the receipt is already the identity
-            // core only; leave it byte-identical and name it as kept.
-            else {
-                summary
-                    .kept_receipts
-                    .push((name, "past retention window; identity core kept".into()));
-            }
-        }
-    }
 }
 
 fn lock_name(shared_root: &std::path::Path, path: &std::path::Path) -> String {
@@ -4947,7 +4922,7 @@ pub fn state_reap_has_failures(summary: &StateFilesReapSummary) -> bool {
             })
 }
 
-fn row_timestamp(value: Option<&Value>) -> Option<chrono::DateTime<chrono::Utc>> {
+pub(crate) fn row_timestamp(value: Option<&Value>) -> Option<chrono::DateTime<chrono::Utc>> {
     let raw = value?.as_str()?;
     chrono::DateTime::parse_from_rfc3339(raw)
         .ok()

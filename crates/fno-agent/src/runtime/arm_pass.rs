@@ -442,6 +442,31 @@ pub(crate) fn thread_cpu_ns() -> Option<u64> {
     }
 }
 
+/// The calling thread's cpu plus the cpu its pass has inherited from
+/// workers so far. `Pass::inherit` workers add their thread time to the
+/// pass counter when their thread ends, so a stage that joins workers
+/// sees their time in this total. `None` propagates: a caller without a
+/// cpu clock reports no number rather than an invented zero.
+pub(crate) fn stage_cpu_ns() -> Option<u64> {
+    let own = thread_cpu_ns()?;
+    let inherited = CURRENT.with(|current| {
+        current
+            .borrow()
+            .as_ref()
+            .map(|context| context.0.cpu.load(std::sync::atomic::Ordering::Relaxed))
+    });
+    Some(own.saturating_add(inherited.unwrap_or(0)))
+}
+
+/// Milliseconds of cpu since `start`, for a stage or part clock. A missing
+/// clock on either side reads 0: the row then carries the wall ms alone.
+pub(crate) fn cpu_ms_since(start: Option<u64>) -> u64 {
+    start
+        .zip(stage_cpu_ns())
+        .map(|(start, end)| end.saturating_sub(start) / 1_000_000)
+        .unwrap_or(0)
+}
+
 pub(crate) struct Pass {
     context: Context,
     started: Option<u64>,
