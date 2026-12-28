@@ -385,6 +385,76 @@ fn ac10_to_ac17_readers_dedupe_and_fold_decisions() {
     let ks = dangling.keys.get(&k).unwrap();
     assert_eq!(ks.node.as_deref(), Some("x-old"));
     assert_eq!(ks.completed_at, None);
+
+    // A key that reached a done successor through supersession stays
+    // silent on the small tail: 5 fresh rows reopen nothing, file
+    // nothing, and ask nothing. The flag rides the retarget.
+    let chain = vec![
+        serde_json::json!({"id": "x-old", "status": "superseded", "superseded_by": "x-mid"}),
+        serde_json::json!({"id": "x-mid", "status": "superseded", "superseded_by": "x-new"}),
+        serde_json::json!({"id": "x-new", "status": "done", "completed_at": done_ts}),
+    ];
+    let mut tail = FoldState::default();
+    tail.keys.insert(
+        k.clone(),
+        KeyState {
+            node: Some("x-old".to_string()),
+            created_at: Some(now - 5 * day),
+            ..Default::default()
+        },
+    );
+    refresh_from_rows(&mut tail, &chain, now);
+    let mut rows: Vec<FoldRow> = Vec::new();
+    for i in 0..5 {
+        rows.push(prow(100 + 10 * i as i64));
+    }
+    let actions = fold_pass(&rows, &mut tail, now);
+    assert!(
+        actions.is_empty(),
+        "a supersession-resolved done successor stays closed on a small tail: {actions:?}"
+    );
+
+    // The same retargeted key at the floor reopens the live successor
+    // once, and names it.
+    let mut ramp = FoldState::default();
+    ramp.keys.insert(
+        k.clone(),
+        KeyState {
+            node: Some("x-old".to_string()),
+            created_at: Some(now - 5 * day),
+            ..Default::default()
+        },
+    );
+    refresh_from_rows(&mut ramp, &chain, now);
+    let mut rows: Vec<FoldRow> = Vec::new();
+    for i in 0..20 {
+        rows.push(prow(100 + 10 * i as i64));
+    }
+    let actions = fold_pass(&rows, &mut ramp, now);
+    assert!(
+        matches!(
+            actions.as_slice(),
+            [FoldAction::Reopen { node, .. }] if node == "x-new"
+        ),
+        "20 fresh rows reopen the live successor once: {actions:?}"
+    );
+
+    // A ledger written before the flag carries no retargeted field and
+    // still loads; the serde default reads false.
+    let ledger = serde_json::json!({
+        "keys": {
+            "agent_send_failed:k": {
+                "node": "x-old",
+                "created_at": now - day,
+                "completed_at": null,
+                "last_encounter_ts": 0,
+                "last_question_ts": 0
+            }
+        }
+    });
+    let loaded: FoldState = serde_json::from_value(ledger).unwrap();
+    let ks = loaded.keys.get("agent_send_failed:k").unwrap();
+    assert!(!ks.retargeted);
 }
 
 #[test]

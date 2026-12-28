@@ -844,6 +844,11 @@ pub(crate) struct KeyState {
     pub(crate) completed_at: Option<i64>,
     pub(crate) last_encounter_ts: i64,
     pub(crate) last_question_ts: i64,
+    /// Set when refresh reached the node through `superseded_by`: the key
+    /// inherited its node, so it acts only at the floor. The default keeps
+    /// a stored ledger written before the field loadable.
+    #[serde(default)]
+    pub(crate) retargeted: bool,
 }
 
 impl FoldState {
@@ -853,6 +858,7 @@ impl FoldState {
         entry.node = Some(node.to_string());
         entry.created_at = Some(now);
         entry.completed_at = None;
+        entry.retargeted = false;
     }
 }
 
@@ -942,8 +948,10 @@ pub(crate) fn steady_noise(etype: &str) -> bool {
 /// trailing 24h. Measured over 40 days of stored history across the
 /// space stores: noise tails double at 3 to 15 rows and the observed
 /// false questions rode counts of 5 to 8, while every real ramp doubled
-/// at 23 rows or more. Below the floor a small doubling stays silent;
-/// the encounter and reopen arms keep their own bars.
+/// at 23 rows or more. The doubling question needs the floor for every
+/// key; a key that reached its node through supersession needs it
+/// before it acts at all, so a finished successor stays closed under a
+/// small tail.
 pub(crate) const QUESTION_MIN_ROWS: u64 = 20;
 
 /// The pure fold core over the trailing 7 days of rows. One decision per
@@ -985,6 +993,12 @@ pub(crate) fn fold_pass(rows: &[FoldRow], state: &mut FoldState, now: i64) -> Ve
         let first_ts = c24.iter().map(|r| r.ts).min().unwrap_or(now);
         let last_ts = c24.iter().map(|r| r.ts).max().unwrap_or(now);
         let entry = state.keys.get(key).cloned();
+        // A key that reached its node through supersession acts only at
+        // the floor: a finished successor stays closed under a small
+        // tail, and a small tail raises no alert of any kind.
+        if entry.as_ref().is_some_and(|ks| ks.retargeted) && n24 < QUESTION_MIN_ROWS {
+            continue;
+        }
         // The row's own node hint: a failure naming its node routes to
         // that node's owner even before the fold's own node exists.
         let hint = c24.iter().find_map(|r| r.node.clone());
@@ -1635,6 +1649,7 @@ fn refresh_from_rows(state: &mut FoldState, rows: &[Value], now: i64) {
         };
         if live != cached {
             ks.node = Some(live);
+            ks.retargeted = true;
         }
         let facts = RowFacts::of(row);
         if facts.and_then(|f| f.status().as_str()) == Some("done") {
