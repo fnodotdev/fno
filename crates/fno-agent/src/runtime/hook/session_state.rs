@@ -527,11 +527,9 @@ fn send_report(ev: &HookEvent, decision: &Decision, seq: u64) -> bool {
         .await
         {
             // Bound elapsed, or the daemon answered: the mark outcomes. A
-            // refusal is not a mark: false leaves the seq unmarked, so the
-            // leg's next report retries at the same seq.
-            Ok(Ok(crate::protocol::ResponsePayload::Ok(_)))
-            | Ok(Err(crate::client::ClientError::DaemonNotRunning)) => true,
-            Ok(Ok(crate::protocol::ResponsePayload::Err(_))) => false,
+            // refusal is not a mark, so the next fire sends this state again.
+            Ok(Ok(resp)) => !matches!(resp.payload, crate::protocol::ResponsePayload::Err(_)),
+            Ok(Err(crate::client::ClientError::DaemonNotRunning)) => true,
             Ok(Err(crate::client::ClientError::DaemonUnresponsive { .. })) => true,
             _ => false,
         }

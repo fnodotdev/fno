@@ -3169,14 +3169,13 @@ fn build_report_params(rest: &[String]) -> Result<Value, String> {
 
 /// `fno-agent report --session-id <uuid> --seq <n> --state
 /// working|blocked|done [--reason <text>] [--ttl-ms <n>]` -- the inside-leg state
-/// push (E3.2). A per-turn hook calls this; it builds the `agent.report` RPC and
-/// sends it to an ALREADY-RUNNING daemon (never lazy-starts one -- a hook must
-/// not boot the daemon). Fire-and-forget: a down daemon is exit 0 (no grid to
-/// report to), a wedged-but-live daemon that never answers is exit 0 too (the
-/// report is lost, not the turn), a successful store/drop is exit 0; a live
-/// daemon that refuses to store (registry write failed) is one stderr line
-/// and exit 1, and so is a real transport error; only a malformed invocation
-/// (exit 2) exits otherwise loud, so a per-turn hook rarely reds a turn.
+/// push (E3.2). It builds the `agent.report` RPC and sends it to an
+/// ALREADY-RUNNING daemon (never lazy-starts one). Exit codes: exit 2 is a
+/// malformed invocation; exit 1 is one stderr line, for a live daemon's
+/// refusal (registry write failed) or a transport error; exit 0 covers
+/// everything else (stored, dropped, a down daemon, a timeout -- the
+/// report is lost, not the turn). No hook calls this command: the turn
+/// hook sends its report in process (session_state::send_report).
 /// Bounded at its OWN short deadline,
 /// not `client::RESPONSE_DEADLINE` -- that one is sized for the human-facing
 /// blocking rm/stop RPCs, and inheriting it here would let a wedged daemon
