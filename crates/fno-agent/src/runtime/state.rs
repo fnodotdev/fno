@@ -2148,6 +2148,7 @@ pub(crate) fn finalize_create_row(
     } else {
         let mut row = new_entry.clone();
         row.status = AgentStatus::Exited;
+        row.watch = watch_row;
         row.result = Some(HeadlessResult::Finished);
         reg.entries.push(row);
         true
