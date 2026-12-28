@@ -2,7 +2,7 @@
 
 # Workflow routes (conditional recipes)
 
-Load this file only when the spawn is NOT a default claude pane build/seed: a named non-default provider or substrate, a model/effort/permission posture, or when observing a worker's state. The SKILL.md root carries the flow, the confirm policy, the hard rules, and the receipt contract; this file carries the per-provider and per-posture detail those triggers need.
+Load this file only when the spawn is NOT a default claude thread build/seed: a named non-default provider or substrate, a model/effort/permission posture, or when observing a worker's state. The SKILL.md root carries the flow, the confirm policy, the hard rules, and the receipt contract; this file carries the per-provider and per-posture detail those triggers need.
 
 ## The provider and substrate matrix
 
@@ -12,7 +12,7 @@ Load this file only when the spawn is NOT a default claude pane build/seed: a na
 | `codex` | `fno agent spawn` (default `thread`; `headless` -> `codex --exec`) | daemon-hosted app-server thread (default). Daemon pane on `--as pane`. | JSON `.short_id` |
 | `agy` | `fno agent spawn` (default `thread`; `headless` -> `agy -p`) | keeper-held pty thread (default). Daemon pane on `--as pane`. | JSON `.short_id` |
 
-The `gemini` provider keeps a headless one-shot lane only. A `gemini` spawn without `--as headless` refuses: the thread lane is not seatable. `agy` is a separate provider, not a rename. Its spawn support is native, and its default `thread` lane is keeper-held. There is no `gemini` to `agy` mapping. New dispatches name the provider they mean.
+The `gemini` provider keeps a headless one-shot lane only. A `gemini` spawn without `--as headless` refuses: the thread lane is not seatable. Google deprecated the Gemini CLI. Use `agy` for new work. `agy` is a separate provider, not a rename. Its spawn support is native, and its default `thread` lane is keeper-held. There is no `gemini` to `agy` mapping.
 
 All three create via `spawn`. The substrate axis selects the host. `thread` is the default where the harness seats one. It is a persistent continuation lane viewed through a portal. `pane` is owned-PTY drivable, the fallback for harnesses with no thread lane. `headless` is a one-shot: `claude -p`, `codex --exec`, `agy -p`. The per-harness support matrix, including refusals, lives in [thread-lanes.md](https://github.com/fnodotdev/fno/blob/main/docs/architecture/thread-lanes.md). This skill does not restate provider verdicts. A one-shot Q&A is the `headless` substrate. It subsumes the retired one-shot ask. Today's `ask` command is the sync lane to an existing worker. A codex/agy one-shot worker is a **single autonomous pass**, not the claude "refuse to stop until shipped" loop. Do not imply loop-grade completion guarantees for them.
 

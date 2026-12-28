@@ -78,7 +78,7 @@ The `--driver megawalk` arm and `loop_megawalk.rs` were removed on 2026-08-03; `
 | # | Path | Entry | Disposition | Closing PR |
 |---|---|---|---|---|
 | 1 | Claude control.sock inject | `mail_cli/send/engine.rs` | KEEP | — |
-| 2 | Owned-PTY worker.sock submit | `roundtrip.submit_via_worker` | RETIRED. The PTY worker lane is gone and no code carries the name | this PR |
+| 2 | Owned-PTY worker.sock submit | `roundtrip.submit_via_worker` | RETIRED. The PTY worker lane is gone and no code carries the name | closed |
 | 3 | Mux pane send | `mail_cli/send/lanes.rs` | KEEP | — |
 | 4 | Codex app-server inject | `mail_cli/send/engine.rs` | KEEP | — |
 | 5 | Wake-and-deliver revival | `mail_cli/send/engine.rs` | FIX with incarnation lease | OPEN |

@@ -247,7 +247,7 @@ A source install built before the Python removal refuses `fno update`. The insta
 curl -fsSL fno.sh | sh
 ```
 
-The script installs the release tarball into `~/.fno/install/bin` and links it from `~/.local/bin`. It puts the link directory at the front of `PATH` in your shell profile. The script never removes an old `~/.cargo/bin/fno`. Open a new terminal so the profile loads. In a new terminal, `~/.local/bin` comes first and `fno` resolves to the release. In a shell where `~/.cargo/bin` still comes first, the old cargo binary keeps winning. Remove it with `cargo uninstall fno`, or put `~/.local/bin` first in `PATH`.
+The script installs the release tarball into `~/.fno/install/bin` and links it from `~/.local/bin`. If `PATH` lacks the directory, the script adds `~/.local/bin` to your shell profile (set `FNO_NO_MODIFY_PATH` to skip it). The script never removes an old `~/.cargo/bin/fno`. Check which binary wins: open a new terminal and run `command -v fno`. If it prints `~/.cargo/bin/fno`, the old cargo binary still comes first. Remove it with `cargo uninstall fno`, or put `~/.local/bin` first in `PATH`.
 
 ### Move from the old Python wheel
 
