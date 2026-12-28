@@ -1196,6 +1196,9 @@ fn a_second_grader_holding_a_stale_state_never_reposts_a_settled_run() {
             tasks: vec!["g1".into()],
             skipped: Vec::new(),
             uncovered: Vec::new(),
+            graded_at_launch: 0,
+            scored_at_launch: 0,
+            lane: String::new(),
         });
     });
     let posts = RefCell::new(Vec::<String>::new());
@@ -1253,6 +1256,9 @@ fn a_second_grader_holding_a_stale_state_never_reposts_a_settled_run() {
         tasks: vec!["g1".into()],
         skipped: Vec::new(),
         uncovered: Vec::new(),
+        graded_at_launch: 0,
+        scored_at_launch: 0,
+        lane: String::new(),
     });
     settle_head_run(&paths, &deps, &mut stale, slug, &prs);
     assert_eq!(posts.borrow().len(), 1, "the stale grader must not repost");
