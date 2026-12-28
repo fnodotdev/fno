@@ -275,8 +275,13 @@ fn probe_cost(session: &str) -> Option<f64> {
 /// The running model from the transcript; None on any failure.
 fn probe_model(transcript: Option<&str>) -> Option<String> {
     let transcript = transcript.filter(|t| !t.is_empty())?;
-    let j =
-        crate::context_run::transcript_reading(Path::new(transcript), "", &super::cwd()).ok()?;
+    let j = crate::context_run::transcript_reading(
+        Path::new(transcript),
+        "",
+        &super::cwd(),
+        crate::context_window::env_max_context_tokens(),
+    )
+    .ok()?;
     model_of(Some(&j))
 }
 

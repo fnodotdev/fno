@@ -22,6 +22,7 @@ A meaning not derivable from the read site stays `unclear: <file:line>`, never i
 | `CLAUDECODE_SESSION_ID` | rs | The claude session id name Claude Code retired in the rename to `CLAUDE_CODE_SESSION_ID`; `identity::claude_env_session_id` reads it behind the current marker so older installs keep answering. |
 | `CLAUDE_CLI` | rs | unclear: crates/fno-agent/src/spawn/loop_dispatch.rs:186 |
 | `CLAUDE_CODE_ENTRYPOINT` | rs | Claude Code's entrypoint. `sdk-cli` marks a `claude -p` or SDK run. The session report mints no row for such a run unless fno spawned it. |
+| `CLAUDE_CODE_MAX_CONTEXT_TOKENS` | rs | The context window a spawn route sets for a session through `model_routing.providers.<name>.extra_env`; Claude Code honors it only for a model id it does not know that carries no `[1m]` suffix, and the meter applies the same gate (`context_window.rs` `env_window_override`). |
 | `CLAUDE_CODE_SESSION_ATTENDED` | rs | The Claude Code attended flag: `0` marks an unattended session, the second agent-cargo marker at the cargo admission doors. |
 | `CLAUDE_CODE_SESSION_ID` | rs | The current claude session id marker, first in claims' ambient table; `identity::claude_env_session_id` prefers it when it stamps an ask or a done. |
 | `CLAUDE_CODE_STOP_HOOK_BLOCK_CAP` | rs | Consecutive Stop-hook block cap the harness enforces before it force-ends the turn (Claude Code default 9). The run records whether the env override or the default bound. |

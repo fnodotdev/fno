@@ -886,10 +886,14 @@ fn measure_worker(
     msgs: Option<&[serde_json::Value]>,
 ) -> WorkerReading {
     let context = transcript.and_then(|path| {
+        // Another worker's row: this process's env never applies, so the
+        // session-env layer stays None and the reading falls to the row's
+        // own model and cwd.
         crate::context_run::transcript_reading(
             path,
             entry.harness_session_id.as_deref().unwrap_or(""),
             std::path::Path::new(&entry.cwd),
+            None,
         )
         .ok()
     });
