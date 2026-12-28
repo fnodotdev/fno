@@ -95,3 +95,52 @@ fn posture_rides_the_report_and_emits_one_change() {
     }
     std::fs::remove_dir_all(home.root()).ok();
 }
+
+/// AC2-ERR: a flush whose registry write fails stays silent: no
+/// `inside_leg_buffer_flushed`, because nothing was stored. The corrupt
+/// legacy body makes `update_registry` refuse at decode - the same refusal
+/// `update_registry_refuses_to_wipe_a_corrupt_registry` pins - and the
+/// flush-time lock is uncontended, so the failure is immediate, not the
+/// 10 s bound.
+#[test]
+fn failed_flush_write_emits_no_flushed_event() {
+    let home = short_home("flushfail");
+    let ctx = test_ctx(home.clone(), PathBuf::from("fno"));
+    crate::registry_store::seed_raw(
+        &home.registry_json(),
+        "{\"schema_version\": 3, \"agents\": [ BROKEN",
+    );
+    let mut buf = ctx.pending_inside_leg.lock().unwrap();
+    assert_eq!(
+        buffer_pending_report(
+            &mut buf,
+            "uuid-flushfail",
+            state::InsideLegReport {
+                state: state::InsideLegState::Working,
+                seq: 2,
+                reason: None,
+                received_at: crate::daemon::now_rfc3339_like(),
+                ttl_ms: None,
+                posture: None,
+            },
+        ),
+        BufferOutcome::Buffered
+    );
+    drop(buf);
+    flush_buffered_inside_leg(&ctx, "uuid-flushfail", "flushfail-row");
+    let journal = home.events_jsonl();
+    let _ = crate::event_store::import_all(&journal);
+    let rows =
+        crate::event_store::query_events(&journal, &crate::event_store::EventQuery::default())
+            .unwrap_or_default();
+    let flushed = rows
+        .iter()
+        .filter_map(|r| serde_json::from_str::<serde_json::Value>(&r.line).ok())
+        .filter(|e| e["type"] == "inside_leg_buffer_flushed")
+        .count();
+    assert_eq!(
+        flushed, 0,
+        "a failed write must not claim a flush: {rows:?}"
+    );
+    std::fs::remove_dir_all(home.root()).ok();
+}

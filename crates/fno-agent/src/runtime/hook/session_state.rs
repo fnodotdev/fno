@@ -491,8 +491,9 @@ fn now_secs() -> u64 {
 /// child process), bounded at 2 s: the daemon already stores `reason` and
 /// uses it as the notify body, so a non-empty Notification message reaches
 /// the operator's Waiting notification with no further plumbing. The answer
-/// mirrors the shell's mark-after-send: the exit-0 outcomes mark, a timeout
-/// or a real send failure never does.
+/// mirrors the shell's mark-after-send: the exit-0 outcomes mark, a timeout,
+/// a real send failure, or a daemon refusal to store (registry write failed)
+/// never does.
 fn send_report(ev: &HookEvent, decision: &Decision, seq: u64) -> bool {
     let mut params = serde_json::Map::new();
     params.insert("session_id".into(), json!(ev.session_id));
@@ -525,8 +526,12 @@ fn send_report(ev: &HookEvent, decision: &Decision, seq: u64) -> bool {
         )
         .await
         {
-            // Bound elapsed, or the daemon answered: the exit-0 outcomes.
-            Ok(Ok(_)) | Ok(Err(crate::client::ClientError::DaemonNotRunning)) => true,
+            // Bound elapsed, or the daemon answered: the mark outcomes. A
+            // refusal is not a mark: false leaves the seq unmarked, so the
+            // leg's next report retries at the same seq.
+            Ok(Ok(crate::protocol::ResponsePayload::Ok(_)))
+            | Ok(Err(crate::client::ClientError::DaemonNotRunning)) => true,
+            Ok(Ok(crate::protocol::ResponsePayload::Err(_))) => false,
             Ok(Err(crate::client::ClientError::DaemonUnresponsive { .. })) => true,
             _ => false,
         }
