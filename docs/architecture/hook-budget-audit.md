@@ -101,7 +101,8 @@ The table lists every distinct configured command variant. A command used by bot
 | `session-start-using-fno.sh` | Claude SessionStart | Injects Footnote command usage guidance. |
 | `context-run.sh claude-session-start` | Claude SessionStart | Starts the Claude session context collection and injection (cached per cwd). |
 | `context-run.sh claude-session-start-live` | Claude SessionStart | Runs the session-identity producers (announcements, mail drain, whoami, model attestation, lead/target reinject) live, every time - never cached, since a cache hit would replay a different session's answer. |
-| `context-run.sh codex-session-start` | Codex SessionStart with `FNO_PLATFORM=codex` | Starts the Codex session context collection and injection. |
+| `context-run.sh codex-session-start` | Codex SessionStart with `FNO_PLATFORM=codex` | Starts the Codex session context collection and injection (cached per cwd); the cached pass runs session-start.sh with `FNO_RUN_GROUP=codex-session-start`, so it skips registration and the mail-drain, outstanding and spawn-seed sections. |
+| `context-run.sh codex-session-start-live` | Codex SessionStart with `FNO_PLATFORM=codex` | Runs the session-identity producers (registration, mail drain, outstanding, spawn-seed envelope) live, every time - never cached, since a cache hit would replay a different session's answer. |
 | `context-run.sh codex-post-compact` | Codex PostCompact with `FNO_PLATFORM=codex` | Rebuilds Codex context after compaction, live (never cached: every producer here is session-identity-bound). |
 | `context-run.sh codex-whoami` | Codex SessionStart (`startup`) | Injects the Codex session identity at startup, live (never cached, for the same reason). |
 | `codex-app-server-nudge-session-start.sh` | Codex SessionStart | Nudges Codex app-server startup when its session is not ready. |
