@@ -3367,22 +3367,11 @@ pub(crate) fn run_with_release(
             .route
             .source
             .unwrap_or(node_route::NodeSource::Sessions);
-        // Why the policy retired it: the transcript tail, a finished eval,
-        // or the idle window it sat past.
-        let window = crate::gc::idle_window(&probed, grace_secs);
-        let why = if reported_done {
-            "session report says done".to_string()
-        } else if probed.tail_done {
-            "transcript ends in a promise".to_string()
-        } else if probed.eval_finished {
-            "eval attempt finished".to_string()
-        } else {
-            let idle = probed
-                .transcript_age_s
-                .or(probed.report_age_s)
-                .unwrap_or_default();
-            format!("idle {idle}s, past the {window}s window")
-        };
+        // Why the policy retired it: the rule `gc_decide` fired on, in
+        // `gc_decide`'s own order. An exit stamp or a waiting cap that ended
+        // the hold names itself, so a row that died on its recorded exit
+        // never reads as idle-past-the-window.
+        let why = crate::gc::retire_why(&probed, reported_done, grace_secs);
         let mut basis = match &probed.work {
             WorkState::AllDone { nodes } => {
                 let named = format!("every named node done: {}", nodes.join(", "));

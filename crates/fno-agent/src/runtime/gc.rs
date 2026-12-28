@@ -430,6 +430,39 @@ pub fn retire_rule(row: &GcRow, grace_secs: i64) -> String {
     }
 }
 
+/// The human reason a retired row's clean-up record carries: the rule
+/// `gc_decide` fired on, read in `gc_decide`'s own order. An exit stamp or a
+/// waiting-on-user cap that ended the hold outranks the transcript readings
+/// (a session report, a transcript promise, a finished eval), so a row that
+/// died on its recorded exit never reads as idle-past-the-window. Pure over
+/// the same fields `gc_decide` reads; call only when `gc_decide` answered
+/// `Retire`. `reported_done` is the sweep's own quiet-plus-report witness,
+/// which `GcRow` does not carry.
+pub fn retire_why(row: &GcRow, reported_done: bool, grace_secs: i64) -> String {
+    let rule = retire_rule(row, grace_secs);
+    let exited = row
+        .exited_age_s
+        .is_some_and(|age| age >= EXIT_ROW_REAP_SECS);
+    let cap_ended_hold = row.waiting_on_user
+        && row
+            .transcript_age_s
+            .or(row.report_age_s)
+            .is_some_and(|age| age >= WAITING_ON_USER_CAP_SECS);
+    if exited || cap_ended_hold {
+        return rule;
+    }
+    if reported_done {
+        return "session report says done".into();
+    }
+    if row.tail_done {
+        return "transcript ends in a promise".into();
+    }
+    if row.eval_finished {
+        return "eval attempt finished".into();
+    }
+    rule
+}
+
 /// The tree verdict for a row the policy just retired. Runs ONLY on Retire:
 /// row retirement makes a tree eligible and never bypasses the bucket.
 pub fn tree_action(row: &GcRow) -> TreeAction {
@@ -2896,6 +2929,45 @@ mod tests {
             format!(
                 "exit stamp past {EXIT_ROW_REAP_SECS}s: age {}s",
                 EXIT_ROW_REAP_SECS + 5
+            )
+        );
+
+        // The sweep's recorded reason defers to the same precedence: a row
+        // that died on its recorded exit names the stamp even when its tail
+        // reads done, so the basis never blames the idle window for it.
+        let exited_with_done_tail = GcRow {
+            exited_age_s: Some(EXIT_ROW_REAP_SECS + 5),
+            tail_done: true,
+            transcript_age_s: Some(30),
+            ..retiring()
+        };
+        assert_eq!(
+            gc_decide(&exited_with_done_tail, GRACE),
+            (GcAction::Retire, None)
+        );
+        assert_eq!(
+            retire_why(&exited_with_done_tail, true, GRACE),
+            format!(
+                "exit stamp past {EXIT_ROW_REAP_SECS}s: age {}s",
+                EXIT_ROW_REAP_SECS + 5
+            )
+        );
+
+        // The plain idle case names the same rule the receipt carries: the
+        // window's own name rides the basis, verbatim from retire_rule.
+        let idle_open = GcRow {
+            work: WorkState::Open {
+                node: "N1".into(),
+                status: "in_progress".into(),
+            },
+            ..retiring()
+        };
+        assert_eq!(gc_decide(&idle_open, GRACE), (GcAction::Retire, None));
+        assert_eq!(
+            retire_why(&idle_open, false, GRACE),
+            format!(
+                "spawn idle window: idle {}s past {SPAWN_IDLE_RETIRE_SECS}s",
+                SPAWN_IDLE_RETIRE_SECS + 1
             )
         );
     }
