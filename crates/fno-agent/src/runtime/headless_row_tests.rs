@@ -36,6 +36,36 @@ fn spawn_stamp_inserts_then_exit_stamp_retires_by_name() {
     assert_eq!(row.status, AgentStatus::Exited);
     assert_eq!(row.result, Some(HeadlessResult::Failed));
     std::fs::remove_dir_all(home.root()).ok();
+
+    // A failed turn removes its stamp row and disarms the exit watch, keyed
+    // by name AND pid: a same-name row from another session (other pid, own
+    // sid) survives untouched. Removal by name alone would delete it.
+    let home = tmp_home("settle");
+    stamp_spawn(&home, "t-settle", "codex", "/w", 51, true, None);
+    {
+        let mut reg = state::load_registry(&home.registry_json()).unwrap();
+        let mut stranger = RegistryEntry::default();
+        stranger.name = "t-settle".into();
+        stranger.pid = Some(77);
+        stranger.harness_session_id = Some("sess_2c9d44ee-3333-4333-8333-333333333333".into());
+        reg.entries.push(stranger);
+        let json = serde_json::to_string(&reg).unwrap();
+        std::fs::write(home.registry_json(), json).unwrap();
+    }
+    remove_spawn_stamp(&home, "t-settle", 51);
+    let reg = state::load_registry(&home.registry_json()).unwrap();
+    let stranger = reg
+        .entries
+        .iter()
+        .find(|e| e.name == "t-settle")
+        .expect("the stranger's row survives the stamp removal");
+    assert_eq!(stranger.pid, Some(77));
+    let stamp_gone = !reg
+        .entries
+        .iter()
+        .any(|e| e.name == "t-settle" && e.pid == Some(51));
+    assert!(stamp_gone, "our own stamp row is removed");
+    std::fs::remove_dir_all(home.root()).ok();
 }
 
 #[test]

@@ -8,9 +8,29 @@
 //! report joins the row by the same key, so a repeat of a verifier name
 //! grafts onto the older row by design, the report path's own rule.
 
+use std::path::Path;
+
 use crate::paths::AgentsHome;
 use crate::state::{self, HeadlessResult, RegistryEntry};
 use crate::AgentStatus;
+
+/// The once lane's pre-wait stamp plan: everything the runner needs to
+/// stamp the row at spawn (and remove it again when the turn fails),
+/// carried from the dispatch layer to the runner that owns the spawn. The
+/// ask and resume paths pass no plan, so a resume never touches a
+/// registry row it did not make.
+pub struct WatchStamp<'a> {
+    /// The agents home the registry and the exit watch live under.
+    pub home: &'a AgentsHome,
+    /// The spawn name the row carries.
+    pub name: &'a str,
+    /// The child's working directory, stamped on the row.
+    pub cwd: &'a Path,
+    /// The watcher name the exit-watch arm records.
+    pub from_name: &'a str,
+    /// The mux watch opt-in this spawn owns.
+    pub watch: bool,
+}
 
 /// Stamp the run's start onto the row `name` names, inserting the row when
 /// no row holds the name yet (the child's report has not landed). The child
@@ -105,6 +125,25 @@ pub fn stamp_exit(home: &AgentsHome, name: &str, exit_code: Option<i32>) {
     if let Err(error) = stamped {
         eprintln!("headless row stamp skipped (exit): {error}");
     }
+}
+
+/// A once lane whose turn failed removes the row it stamped pre-wait: a
+/// failed create leaves no row. Only this run's own stamp matches, keyed
+/// by name and pid together, so a stranger's row under the name (or a
+/// recycled-pid row of another run) survives. Best-effort, like the other
+/// stamps; the exit watch is disarmed either way so the daemon never
+/// speaks for the dead pid again.
+pub fn remove_spawn_stamp(home: &AgentsHome, name: &str, pid: u32) {
+    let removed = state::update_registry(&home.registry_json(), |reg| {
+        let before = reg.entries.len();
+        reg.entries
+            .retain(|e| !(e.name == name && e.pid == Some(pid)));
+        before != reg.entries.len()
+    });
+    if let Err(error) = removed {
+        eprintln!("headless row stamp removal skipped: {error}");
+    }
+    crate::runtime::headless_exit_watch::disarm(home, name, pid);
 }
 
 /// The row an exact name (then an alias) names. Spawn names are unique in

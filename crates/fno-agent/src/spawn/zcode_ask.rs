@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use crate::claude_ask::AskOutcome;
 use crate::paths::AgentsHome;
-use crate::state::{load_registry, update_registry, Registry, RegistryEntry};
+use crate::state::{finalize_create_row, load_registry, update_registry, RegistryEntry};
 
 use super::name_collision::{self as spawn_collision, Resolution};
 
@@ -421,7 +421,7 @@ pub fn dispatch_zcode_once(
     };
     let registry_path = home.registry_json();
     match update_registry(&registry_path, |reg| {
-        finalize_turn_row(reg, name, &new_entry, &session_id, turn_pid, watch_row)
+        finalize_create_row(reg, name, &new_entry, &session_id, turn_pid, watch_row)
     }) {
         Ok(true) => {}
         Ok(false) => {
@@ -455,62 +455,6 @@ pub fn dispatch_zcode_once(
         )
     });
     AskOutcome::reply(reply)
-}
-
-/// The end write for a stamped one-shot turn: adopt the row this turn
-/// produced (the pre-wait stamp, or the row the child's report minted or
-/// joined with the turn's sid), finalize it with the turn's facts, refuse a
-/// same-name row that holds neither our sid nor our pid, and fall back to a
-/// plain insert when no row exists. `true` means the registry took the row.
-fn finalize_turn_row(
-    reg: &mut Registry,
-    name: &str,
-    new_entry: &RegistryEntry,
-    turn_sid: &str,
-    turn_pid: u32,
-    watch_row: bool,
-) -> bool {
-    // The pid names the stamp row, and only a row of this run's own name
-    // may adopt by it: pids recycle onto older runs' rows.
-    if let Some(entry) = reg
-        .entries
-        .iter_mut()
-        .find(|e| e.holds_session_id(turn_sid) || (e.name == name && e.pid == Some(turn_pid)))
-    {
-        entry.status = crate::AgentStatus::Exited;
-        entry.watch = watch_row;
-        entry.log_path = new_entry.log_path.clone();
-        if entry.session_id.is_none() {
-            entry.session_id = new_entry.session_id.clone();
-        }
-        if entry.harness_session_id.as_deref().unwrap_or("").is_empty() {
-            entry.harness_session_id = new_entry.harness_session_id.clone();
-        }
-        if entry.short_id.is_empty() {
-            entry.short_id = new_entry.short_id.clone();
-        }
-        if entry.origin.is_none() {
-            entry.origin = new_entry.origin.clone();
-        }
-        if entry.provider.is_none() {
-            entry.provider = new_entry.provider.clone();
-        }
-        if entry.spawned_by_session.is_none() {
-            entry.spawned_by_session = new_entry.spawned_by_session.clone();
-        }
-        if entry.spawned_by_harness.is_none() {
-            entry.spawned_by_harness = new_entry.spawned_by_harness.clone();
-        }
-        if entry.spawned_by_cwd.is_none() {
-            entry.spawned_by_cwd = new_entry.spawned_by_cwd.clone();
-        }
-        true
-    } else if reg.find(name).is_some() {
-        false
-    } else {
-        reg.entries.push(new_entry.clone());
-        true
-    }
 }
 
 /// Client interceptor for the `ask` command on a zcode row: resume by name. The

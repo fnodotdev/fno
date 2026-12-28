@@ -181,11 +181,15 @@ fn holds_session_id_reads_any_identity_field_and_never_a_related_row() {
 fn finalize_create_row_adopts_the_sid_row_and_refuses_a_foreign_namesake() {
     // The end write of the codex and gemini create lanes: the row holding
     // this turn's sid is this run's, so the write takes it over in place
-    // (watch opt-in and log path) while the report's own facts stay. A
-    // same-name row holding nothing of this run refuses; with no row at
-    // all the lane inserts its own.
+    // (watch opt-in, log path, Exited + Finished) while the report's own
+    // facts stay. The pre-wait stamp row holds no sid, so the pid names it
+    // ours when the sid never joined. A same-name row holding nothing of
+    // this run refuses; with no row at all the lane inserts its own, and
+    // the once-path teardown retires rows by sid with a name fallback only
+    // for sid-less rows.
     const TURN: &str = "sess_6e0f11aa-1111-4111-8111-111111111111";
     const STRANGER: &str = "sess_7a1b22bb-2222-4222-8222-222222222222";
+    const PID: u32 = 4242;
     let log = "agents/logs/spawn-name.jsonl";
 
     // Adopt: the report-minted row keeps its name and status; only watch
@@ -199,6 +203,7 @@ fn finalize_create_row_adopts_the_sid_row_and_refuses_a_foreign_namesake() {
         "spawn-name",
         &fresh,
         TURN,
+        PID,
         true
     ));
     assert_eq!(reg.entries.len(), 1);
@@ -206,6 +211,40 @@ fn finalize_create_row_adopts_the_sid_row_and_refuses_a_foreign_namesake() {
     assert_eq!(row.name, "report-name");
     assert!(row.watch);
     assert_eq!(row.log_path.as_deref(), Some(log));
+    assert_eq!(row.result, Some(HeadlessResult::Finished));
+    assert_eq!(row.status, AgentStatus::Exited);
+
+    // Adopt by pid: the pre-wait stamp row holds no sid, so the pid names
+    // it ours; a recycled pid on another run's row must not take the adopt.
+    let mut stamped = entry("spawn-name", "codex", None);
+    stamped.pid = Some(PID);
+    stamped.watch = true;
+    let mut other_run = entry("other-run", "codex", None);
+    other_run.pid = Some(PID);
+    let mut reg = Registry::default();
+    reg.entries = vec![other_run, stamped];
+    assert!(finalize_create_row(
+        &mut reg,
+        "spawn-name",
+        &fresh,
+        TURN,
+        PID,
+        true
+    ));
+    assert_eq!(reg.entries.len(), 2);
+    let row = reg
+        .entries
+        .iter()
+        .find(|e| e.name == "spawn-name")
+        .expect("the stamp row is adopted");
+    assert!(row.watch);
+    assert_eq!(row.result, Some(HeadlessResult::Finished));
+    let recycled = reg
+        .entries
+        .iter()
+        .find(|e| e.name == "other-run")
+        .expect("the recycled-pid row survives");
+    assert_eq!(recycled.result, None);
 
     // Adopt over a same-name stranger: ours wins, the stranger is
     // untouched.
@@ -219,6 +258,7 @@ fn finalize_create_row_adopts_the_sid_row_and_refuses_a_foreign_namesake() {
         "spawn-name",
         &fresh,
         TURN,
+        PID,
         true
     ));
     let ours_row = reg
@@ -246,6 +286,7 @@ fn finalize_create_row_adopts_the_sid_row_and_refuses_a_foreign_namesake() {
         "spawn-name",
         &fresh2,
         TURN,
+        PID,
         true
     ));
     let row = reg.entries.first().expect("the foreign row survives");
@@ -264,10 +305,37 @@ fn finalize_create_row_adopts_the_sid_row_and_refuses_a_foreign_namesake() {
         "spawn-name",
         &inserted,
         TURN,
+        PID,
         true
     ));
     assert_eq!(reg.entries.len(), 1);
     let row = reg.entries.first().expect("the lane's row lands");
     assert_eq!(row.name, "spawn-name");
     assert!(row.watch);
+
+    // Once-path teardown: the turn's sid names the row to remove; a same-name
+    // stranger holding its own session survives with it, and the receipt's
+    // sid comes from the removed row. Without the sid key a by-name removal
+    // would delete the stranger's row.
+    let mut ours = entry("spawn-name", "codex", None);
+    ours.codex_session_id = Some(TURN.into());
+    let mut stranger = entry("spawn-name", "codex", None);
+    stranger.codex_session_id = Some(STRANGER.into());
+    let mut reg = Registry::default();
+    reg.entries = vec![ours, stranger];
+    let receipt = teardown_turn_row(&mut reg, "spawn-name", TURN);
+    assert_eq!(receipt.as_deref(), Some(TURN));
+    assert_eq!(reg.entries.len(), 1);
+    let left = reg.entries.first().expect("the stranger survives teardown");
+    assert!(left.holds_session_id(STRANGER));
+
+    // Name fallback: a sid-less stamp row under the name is this run's
+    // un-joined stamp, so the teardown retires it; the fallback never takes
+    // a row holding any sid.
+    let stamped = entry("spawn-name", "codex", None);
+    let mut reg = Registry::default();
+    reg.entries = vec![stamped];
+    let receipt = teardown_turn_row(&mut reg, "spawn-name", TURN);
+    assert_eq!(receipt, None);
+    assert!(reg.entries.is_empty());
 }

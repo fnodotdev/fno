@@ -53,7 +53,7 @@ fn fenced_args_cannot_replace_the_identity_or_posture() {
 }
 
 #[test]
-fn finalize_turn_row_adopts_by_sid_or_pid_and_refuses_a_foreign_namesake() {
+fn finalize_create_row_adopts_by_sid_or_pid_and_refuses_a_foreign_namesake() {
     // run_turn stamps the row pre-wait with the pid and the watch opt-in,
     // so the end write adopts the row this run holds by sid or pid, fills
     // the identity fields the stamp left default, and refuses a same-name
@@ -87,7 +87,7 @@ fn finalize_turn_row_adopts_by_sid_or_pid_and_refuses_a_foreign_namesake() {
     stamped.origin = Some("adopted".into());
     let mut reg = Registry::default();
     reg.entries = vec![other_run, stamped];
-    assert!(finalize_turn_row(
+    assert!(finalize_create_row(
         &mut reg,
         "turn-name",
         &fresh,
@@ -102,6 +102,7 @@ fn finalize_turn_row_adopts_by_sid_or_pid_and_refuses_a_foreign_namesake() {
         .find(|e| e.name == "turn-name")
         .expect("the stamp row survives");
     assert_eq!(row.status, crate::AgentStatus::Exited);
+    assert_eq!(row.result, Some(crate::state::HeadlessResult::Finished));
     assert!(row.watch);
     assert_eq!(row.log_path.as_deref(), Some("agents/logs/turn-name.jsonl"));
     assert_eq!(row.harness_session_id.as_deref(), Some(TURN));
@@ -123,7 +124,7 @@ fn finalize_turn_row_adopts_by_sid_or_pid_and_refuses_a_foreign_namesake() {
     joined.harness_session_id = Some(TURN.into());
     let mut reg = Registry::default();
     reg.entries = vec![joined];
-    assert!(finalize_turn_row(
+    assert!(finalize_create_row(
         &mut reg,
         "turn-name",
         &fresh,
@@ -133,6 +134,7 @@ fn finalize_turn_row_adopts_by_sid_or_pid_and_refuses_a_foreign_namesake() {
     ));
     let row = reg.entries.first().expect("the joined row survives");
     assert_eq!(row.status, crate::AgentStatus::Exited);
+    assert_eq!(row.result, Some(crate::state::HeadlessResult::Finished));
     assert!(!row.watch);
 
     // Refuse arm: a same-name row holding neither this sid nor this pid is
@@ -143,7 +145,7 @@ fn finalize_turn_row_adopts_by_sid_or_pid_and_refuses_a_foreign_namesake() {
     foreign.pid = Some(9999);
     let mut reg = Registry::default();
     reg.entries = vec![foreign];
-    assert!(!finalize_turn_row(
+    assert!(!finalize_create_row(
         &mut reg,
         "turn-name",
         &fresh,
@@ -159,7 +161,7 @@ fn finalize_turn_row_adopts_by_sid_or_pid_and_refuses_a_foreign_namesake() {
     // row.
     let mut reg = Registry::default();
     reg.entries = Vec::new();
-    assert!(finalize_turn_row(
+    assert!(finalize_create_row(
         &mut reg,
         "turn-name",
         &fresh,
@@ -171,4 +173,5 @@ fn finalize_turn_row_adopts_by_sid_or_pid_and_refuses_a_foreign_namesake() {
     let row = reg.entries.first().expect("the lane's row lands");
     assert_eq!(row.name, "turn-name");
     assert!(row.watch);
+    assert_eq!(row.result, Some(crate::state::HeadlessResult::Finished));
 }
