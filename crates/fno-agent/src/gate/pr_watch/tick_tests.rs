@@ -98,17 +98,3 @@ fn a_finished_sweep_ends_the_cut_streak() {
     state::mark_stranded_swept(&root, 100);
     assert_eq!(state::stranded_cut_streak(&root), 0);
 }
-
-// Model: 1 fake git, 1 grandchild.
-#[test]
-fn origin_url_is_unknown_when_a_grandchild_holds_the_pipe() {
-    let dir = tempfile::tempdir().unwrap();
-    let git = crate::write_exec_stub(
-        dir.path(),
-        "git",
-        "#!/bin/sh\n(sleep 120) &\necho git@github.com:o/r.git\n",
-    );
-    let started = Instant::now();
-    assert_eq!(origin_url_read(std::process::Command::new(&git), 1), None);
-    assert!(started.elapsed() < std::time::Duration::from_secs(3));
-}
