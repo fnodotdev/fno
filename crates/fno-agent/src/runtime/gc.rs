@@ -2329,6 +2329,7 @@ mod tests {
         #[derive(serde::Deserialize, Debug)]
         struct StagePart {
             part: String,
+            cpu_ms: u64,
         }
         #[derive(serde::Deserialize, Debug)]
         struct StageEntry {
@@ -2399,6 +2400,23 @@ mod tests {
                     entry.stage
                 );
             }
+        }
+        // Every part clock reads the same cpu counter inside its stage
+        // window, so the parts together never out-report their stage.
+        for name in ["gc", "nudge"] {
+            let row = cost_row
+                .data
+                .stages
+                .iter()
+                .find(|s| s.stage == name)
+                .expect("stage row");
+            let parts = row.parts.as_ref().expect("parts list");
+            let part_cpu: u64 = parts.iter().map(|p| p.cpu_ms).sum();
+            assert!(
+                part_cpu <= row.cpu_ms,
+                "{name} parts sum to {part_cpu} cpu_ms, above the stage's {}",
+                row.cpu_ms
+            );
         }
         let _ = std::fs::remove_dir_all(dir.path());
     }
