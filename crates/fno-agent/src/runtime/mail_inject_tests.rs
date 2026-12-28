@@ -793,3 +793,288 @@ fn a_resumed_row_drops_its_stop_and_holds_mail_at_the_picker() {
     assert_eq!(hold("sess-dying"), None);
     std::fs::remove_dir_all(&base).ok();
 }
+
+// --- bare /clear succession confirm ---
+
+const OLD_ID: &str = "aaaabbbb-1111-2222-3333-444444444444";
+const NEW_ID: &str = "ccccdddd-1111-2222-3333-444444444444";
+
+/// The successor transcript's `/clear` command row: type `user`, message
+/// content carrying the command-name tag, the way claude records a slash
+/// command. No timestamp field: the reader never reads one.
+fn clear_command_row(session: &str) -> String {
+    format!(
+        r#"{{"type":"user","sessionId":"{session}","message":{{"content":"<command-name>/clear</command-name>\n<command-message>clear</command-message>\n<command-args></command-args>"}}}}"#
+    )
+}
+
+/// A record naming the TEST process itself with its real create time: the
+/// only pid the production probe answers, so the holder check verifies it.
+fn live_holder_record(session: &str) -> String {
+    let pid = std::process::id();
+    let ms = crate::claims::process_create_time_ms(pid as i32).expect("this test process is live");
+    let start = chrono::DateTime::from_timestamp(ms / 1000, 0)
+        .expect("create time in range")
+        .naive_utc()
+        .format("%a %b %d %H:%M:%S %Y");
+    format!(r#"{{"pid":{pid},"sessionId":"{session}","procStart":"{start}","kind":"interactive"}}"#)
+}
+
+/// The same shape with a procStart that parses but names another
+/// incarnation of the pid: the recycle the reader must refuse.
+fn stale_holder_record(pid: u32, session: &str) -> String {
+    format!(
+        r#"{{"pid":{pid},"sessionId":"{session}","procStart":"Tue Mar 03 09:15:00 2026","kind":"interactive"}}"#
+    )
+}
+
+/// Stage one tempdir world: the projects subtree, the sessions dir, the
+/// old transcript with `old_body`, an optional successor transcript, and
+/// the per-pid records. Returns both transcript paths and the sessions
+/// dir. The caller removes the root when the block ends.
+fn stage_clear_fixtures(
+    root: &Path,
+    old_body: &str,
+    successor_body: Option<&str>,
+    records: &[(u32, String)],
+) -> (PathBuf, PathBuf, PathBuf) {
+    let projects = root.join("projects").join("enc-cwd");
+    let sessions = root.join("sessions");
+    std::fs::create_dir_all(&projects).unwrap();
+    std::fs::create_dir_all(&sessions).unwrap();
+    let old = projects.join(format!("{OLD_ID}.jsonl"));
+    std::fs::write(&old, old_body).unwrap();
+    let successor = projects.join(format!("{NEW_ID}.jsonl"));
+    if let Some(body) = successor_body {
+        std::fs::write(&successor, body).unwrap();
+    }
+    for (pid, record) in records {
+        std::fs::write(sessions.join(format!("{pid}.json")), record).unwrap();
+    }
+    (old, successor, sessions)
+}
+
+/// The poll-time reader the deliver path arms: pointed at the test
+/// process's own pid and the fixture sessions dir, boxed the same way
+/// production boxes it.
+fn flip_reader(
+    sessions_dir: &Path,
+) -> Option<Box<dyn FnMut() -> crate::claude_sessions::PidSession>> {
+    let dir = sessions_dir.to_path_buf();
+    Some(Box::new(move || {
+        crate::claude_sessions::session_record_flip(
+            std::slice::from_ref(&dir),
+            std::process::id(),
+            OLD_ID,
+            &|pid| crate::claims::process_create_time_ms(pid as i32),
+        )
+    }))
+}
+
+/// Drive the confirm loop as the claude deliver path does for a bare
+/// /clear: the succession landing composed with the real confirm loop,
+/// two one-millisecond polls, withdraw on silence.
+fn drive_clear_confirm(
+    old: &Path,
+    flip: Option<&mut dyn FnMut() -> crate::claude_sessions::PidSession>,
+    journal: &Path,
+) -> (DeliveryState, Fake) {
+    let mut transport = Fake { sent: Vec::new() };
+    let mut queued_seen = false;
+    let state = confirm_or_withdraw(
+        &mut transport,
+        2,
+        Duration::from_millis(1),
+        "/clear".chars().count(),
+        0,
+        journal,
+        "sess-under-test",
+        true,
+        || clear_succession_landing(old, "/clear", 0, &mut queued_seen, flip.as_deref_mut()),
+    );
+    (state, transport)
+}
+
+#[test]
+fn clear_succession_confirm_admits_flipped_pid_with_command_row() {
+    let root = std::env::temp_dir().join(format!("x807clr-t1-{}", std::process::id()));
+    let old_row = r#"{"type":"queue-operation","message":{"content":"/clear"}}"#;
+    let (old, successor, sessions) = stage_clear_fixtures(
+        &root,
+        old_row,
+        Some(clear_command_row(NEW_ID).as_str()),
+        &[],
+    );
+    std::fs::write(
+        sessions.join(format!("{}.json", std::process::id())),
+        live_holder_record(OLD_ID),
+    )
+    .unwrap();
+    let armed = clear_succession_setup(&old).expect("a proven live holder arms the arm");
+    assert_eq!(armed.old_session, OLD_ID);
+    assert_eq!(armed.holder_pid, std::process::id());
+    // The measured flip edits the record in place, so the reader must see
+    // it without a re-listing of the dir.
+    std::fs::write(
+        sessions.join(format!("{}.json", std::process::id())),
+        live_holder_record(NEW_ID),
+    )
+    .unwrap();
+    let mut flip = flip_reader(&sessions);
+    let (state, transport) =
+        drive_clear_confirm(&old, flip.as_deref_mut(), &root.join("events.jsonl"));
+    assert!(state.is_accepted(), "both facts confirm: {state:?}");
+    let ev = state.evidence().expect("accepted carries evidence");
+    assert_eq!(ev.record, successor.display().to_string());
+    assert_eq!(ev.turn_id, None);
+    assert!(
+        transport.sent.is_empty(),
+        "admitted before any CR or DEL: {:?}",
+        transport.sent
+    );
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn clear_succession_confirm_withholds_without_both_facts() {
+    // (a) Armed, but the record never flips: the reader answers Unchanged
+    // every poll, so neither fact lands and the confirm withdraws, DEL
+    // bytes included.
+    {
+        let root = std::env::temp_dir().join(format!("x807clr-t2a-{}", std::process::id()));
+        let (old, _successor, sessions) = stage_clear_fixtures(
+            &root,
+            "",
+            Some(clear_command_row(NEW_ID).as_str()),
+            &[(std::process::id(), live_holder_record(OLD_ID))],
+        );
+        assert!(clear_succession_setup(&old).is_some());
+        let mut flip = flip_reader(&sessions);
+        let journal = root.join("events.jsonl");
+        let (state, transport) = drive_clear_confirm(&old, flip.as_deref_mut(), &journal);
+        assert_eq!(state, DeliveryState::failed("not-confirmed"));
+        assert!(transport.sent.iter().any(|l| l == "\r"));
+        assert!(transport
+            .sent
+            .iter()
+            .any(|l| !l.is_empty() && l.chars().all(|c| c == '\u{7f}')));
+        std::fs::remove_dir_all(&root).ok();
+    }
+    // (b) The pid record flips, but the successor transcript holds no
+    // `/clear` command row: a user row that merely contains the text is
+    // not the command, and the confirm withdraws.
+    {
+        let root = std::env::temp_dir().join(format!("x807clr-t2b-{}", std::process::id()));
+        let decoy = format!(
+            r#"{{"type":"user","sessionId":"{NEW_ID}","message":{{"content":"the operator may run /clear next"}}}}"#
+        );
+        let (old, _successor, sessions) = stage_clear_fixtures(
+            &root,
+            "",
+            Some(decoy.as_str()),
+            &[(std::process::id(), live_holder_record(OLD_ID))],
+        );
+        assert!(clear_succession_setup(&old).is_some());
+        std::fs::write(
+            sessions.join(format!("{}.json", std::process::id())),
+            live_holder_record(NEW_ID),
+        )
+        .unwrap();
+        let mut flip = flip_reader(&sessions);
+        let journal = root.join("events.jsonl");
+        let (state, transport) = drive_clear_confirm(&old, flip.as_deref_mut(), &journal);
+        assert_eq!(state, DeliveryState::failed("not-confirmed"));
+        assert!(transport
+            .sent
+            .iter()
+            .any(|l| !l.is_empty() && l.chars().all(|c| c == '\u{7f}')));
+        std::fs::remove_dir_all(&root).ok();
+    }
+    // (c) Another pid's record names the new session: the reader is bound
+    // to the holder pid, so a stranger's record never answers and the
+    // confirm withdraws. The stranger's pid is a fixture file name only;
+    // no process by that pid is signalled or started.
+    {
+        let root = std::env::temp_dir().join(format!("x807clr-t2c-{}", std::process::id()));
+        let (old, _successor, sessions) = stage_clear_fixtures(
+            &root,
+            "",
+            Some(clear_command_row(NEW_ID).as_str()),
+            &[
+                (std::process::id(), live_holder_record(OLD_ID)),
+                (90210, stale_holder_record(90210, NEW_ID)),
+            ],
+        );
+        assert!(clear_succession_setup(&old).is_some());
+        let mut flip = flip_reader(&sessions);
+        let journal = root.join("events.jsonl");
+        let (state, transport) = drive_clear_confirm(&old, flip.as_deref_mut(), &journal);
+        assert_eq!(state, DeliveryState::failed("not-confirmed"));
+        std::fs::remove_dir_all(&root).ok();
+    }
+}
+
+#[test]
+fn clear_succession_confirm_refuses_recycled_and_unheld() {
+    // (d) A recycled pid: the record's procStart names another incarnation
+    // of the pid, so the holder check refuses to arm; a record flipped
+    // into the same recycled shape mid-flight is refused the same way.
+    {
+        let root = std::env::temp_dir().join(format!("x807clr-t2d-{}", std::process::id()));
+        let (old, _successor, sessions) = stage_clear_fixtures(
+            &root,
+            "",
+            Some(clear_command_row(NEW_ID).as_str()),
+            &[(
+                std::process::id(),
+                stale_holder_record(std::process::id(), OLD_ID),
+            )],
+        );
+        assert!(clear_succession_setup(&old).is_none());
+        std::fs::write(
+            sessions.join(format!("{}.json", std::process::id())),
+            live_holder_record(OLD_ID),
+        )
+        .unwrap();
+        assert!(clear_succession_setup(&old).is_some());
+        std::fs::write(
+            sessions.join(format!("{}.json", std::process::id())),
+            stale_holder_record(std::process::id(), NEW_ID),
+        )
+        .unwrap();
+        let mut flip = flip_reader(&sessions);
+        let journal = root.join("events.jsonl");
+        let (state, transport) = drive_clear_confirm(&old, flip.as_deref_mut(), &journal);
+        assert_eq!(state, DeliveryState::failed("not-confirmed"));
+        std::fs::remove_dir_all(&root).ok();
+    }
+    // (e) Not held: no session record names the old session, so the arm
+    // never starts and the confirm keeps today's shape - CR, withdraw,
+    // failed.
+    {
+        let root = std::env::temp_dir().join(format!("x807clr-t2e-{}", std::process::id()));
+        let (old, _successor, _sessions) = stage_clear_fixtures(&root, "", None, &[]);
+        assert!(clear_succession_setup(&old).is_none());
+        let journal = root.join("events.jsonl");
+        let (state, transport) = drive_clear_confirm(&old, None, &journal);
+        assert_eq!(state, DeliveryState::failed("not-confirmed"));
+        assert!(transport.sent.iter().any(|l| l == "\r"));
+        std::fs::remove_dir_all(&root).ok();
+    }
+}
+
+#[test]
+fn is_bare_clear_gates_the_succession_arm() {
+    // The gate is the exact trimmed word, never a framed envelope: every
+    // other payload keeps today's confirm.
+    assert!(is_bare_clear("/clear"));
+    assert!(is_bare_clear("  /clear\t\n"));
+    assert!(!is_bare_clear(""));
+    assert!(!is_bare_clear("/compact"));
+    assert!(!is_bare_clear("/clear keep the name"));
+    assert!(!is_bare_clear("please /clear now"));
+    assert!(!is_bare_clear("<fno_mail from=\"a\">/clear</fno_mail>"));
+    assert!(!is_bare_clear(
+        "<cross-session-message>/clear</cross-session-message>"
+    ));
+}

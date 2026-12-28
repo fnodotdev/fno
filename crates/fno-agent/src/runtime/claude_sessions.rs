@@ -80,6 +80,21 @@ fn record_paths(dir: &std::path::Path) -> Option<Vec<std::path::PathBuf>> {
     Some(paths)
 }
 
+/// One `<pid>.json` session record read at the parse boundary: only the
+/// fields the holder and flip readers need, unknown fields ignored.
+#[derive(serde::Deserialize)]
+struct SessionRecord {
+    #[serde(rename = "sessionId")]
+    session_id: Option<String>,
+    pid: Option<u64>,
+    #[serde(rename = "procStart")]
+    proc_start: Option<String>,
+    #[serde(rename = "kind")]
+    kind: Option<String>,
+    #[serde(rename = "jobId")]
+    job_id: Option<String>,
+}
+
 /// Which live claude process holds `session_id`, read from claude's own
 /// per-process records (one `<pid>.json` per running process under each
 /// root's sessions dir, removed on clean exit). `create_ms` answers the
@@ -115,52 +130,40 @@ pub(crate) fn session_record_holder(
             let Ok(raw) = std::fs::read_to_string(&path) else {
                 continue;
             };
-            let Ok(v) = serde_json::from_str::<Value>(&raw) else {
+            let Ok(rec) = serde_json::from_str::<SessionRecord>(&raw) else {
                 continue;
             };
-            if v.get("sessionId").and_then(Value::as_str) != Some(session_id) {
+            if rec.session_id.as_deref() != Some(session_id) {
                 continue;
             }
-            let Some(pid_val) = v.get("pid").and_then(Value::as_u64) else {
+            let Some(pid_val) = rec.pid else {
                 continue;
             };
             if pid_val == 0 || pid_val == 1 || pid_val > i32::MAX as u64 {
                 continue;
             }
             let pid = pid_val as u32;
-            let Some(ms) = create_ms(pid) else {
-                continue; // the process is gone: a crash leftover
-            };
-            let Some(raw_start) = v.get("procStart").and_then(Value::as_str) else {
-                unverified.get_or_insert((pid, "(missing)".into()));
-                continue;
-            };
-            // claude space-pads single-digit days ("Sep  1"); collapse the
-            // runs so one format parses both shapes.
-            let collapsed = raw_start.split_whitespace().collect::<Vec<_>>().join(" ");
-            match chrono::NaiveDateTime::parse_from_str(&collapsed, "%a %b %d %H:%M:%S %Y") {
-                Ok(start) => {
-                    let record_s = start.and_utc().timestamp();
-                    if (ms / 1000 - record_s).abs() <= 1 {
-                        if !verified.contains(&pid) {
-                            verified.push(pid);
-                        }
-                        if v.get("kind").and_then(Value::as_str) == Some("interactive") {
-                            verified_interactive.get_or_insert(pid);
-                        } else if verified_bg.is_none() {
-                            let job = v
-                                .get("jobId")
-                                .and_then(Value::as_str)
-                                .unwrap_or("?")
-                                .to_string();
-                            verified_bg = Some((job, pid));
-                        }
-                    }
-                    // else: the pid slot changed hands since the record -
-                    // a recycled pid is never the holder.
+            match proc_start_check(rec.proc_start.as_deref(), pid, create_ms) {
+                ProcStartCheck::Gone => continue, // the process is gone: a crash leftover
+                ProcStartCheck::Missing => {
+                    unverified.get_or_insert((pid, "(missing)".into()));
                 }
-                Err(_) => {
-                    unverified.get_or_insert((pid, raw_start.to_string()));
+                ProcStartCheck::Verified => {
+                    if !verified.contains(&pid) {
+                        verified.push(pid);
+                    }
+                    if rec.kind.as_deref() == Some("interactive") {
+                        verified_interactive.get_or_insert(pid);
+                    } else if verified_bg.is_none() {
+                        let job = rec.job_id.clone().unwrap_or_else(|| "?".to_string());
+                        verified_bg = Some((job, pid));
+                    }
+                }
+                // The pid slot changed hands since the record: a recycled
+                // pid is never the holder.
+                ProcStartCheck::Recycled => {}
+                ProcStartCheck::Unparsable(raw_start) => {
+                    unverified.get_or_insert((pid, raw_start));
                 }
             }
         }
@@ -208,6 +211,126 @@ pub(crate) fn session_record_holder(
         "no live claude process records session {short} ({dirs_read} record dir{} read)",
         if dirs_read == 1 { "" } else { "s" }
     ))
+}
+
+/// One record's `procStart` checked against the pid's real create time:
+/// the incarnation check [`session_record_holder`] and
+/// [`session_record_flip`] share, so a recycled pid reads the same way to
+/// both.
+enum ProcStartCheck {
+    /// The record's `procStart` matches the pid's create time.
+    Verified,
+    /// The pid slot changed hands since the record was written.
+    Recycled,
+    /// The pid has no create time: a crash leftover.
+    Gone,
+    /// The record carries no `procStart` at all.
+    Missing,
+    /// The record's `procStart` does not parse.
+    Unparsable(String),
+}
+
+fn proc_start_check(
+    proc_start: Option<&str>,
+    pid: u32,
+    create_ms: &dyn Fn(u32) -> Option<i64>,
+) -> ProcStartCheck {
+    let Some(ms) = create_ms(pid) else {
+        return ProcStartCheck::Gone;
+    };
+    let Some(raw_start) = proc_start else {
+        return ProcStartCheck::Missing;
+    };
+    // claude space-pads single-digit days ("Sep  1"); collapse the
+    // runs so one format parses both shapes.
+    let collapsed = raw_start.split_whitespace().collect::<Vec<_>>().join(" ");
+    match chrono::NaiveDateTime::parse_from_str(&collapsed, "%a %b %d %H:%M:%S %Y") {
+        Ok(start) => {
+            let record_s = start.and_utc().timestamp();
+            if (ms / 1000 - record_s).abs() <= 1 {
+                ProcStartCheck::Verified
+            } else {
+                ProcStartCheck::Recycled
+            }
+        }
+        Err(_) => ProcStartCheck::Unparsable(raw_start.to_string()),
+    }
+}
+
+/// The record answer one tracked pid gives a bare-`/clear` confirm that
+/// polls for its session id to roll over.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PidSession {
+    /// The record now names a session id other than the arming one.
+    Flipped(String),
+    /// The record still names the arming session id.
+    Unchanged,
+    /// The pid slot changed hands, so the record cannot be trusted.
+    Recycled,
+    /// The record cannot answer: unreadable dir, gone pid, bad `procStart`.
+    Unmeasured(String),
+}
+
+/// What the record of one tracked pid names now: the succession answer a
+/// bare-`/clear` confirm polls for. The pid arrives holder-verified from
+/// the arming read, so the record's own pid value matching it carries the
+/// pid-range check. Only a record whose `procStart` still matches the
+/// pid's create time may flip; a recycled pid reads
+/// [`PidSession::Recycled`] and never flips. Record content is re-read
+/// per call, so an in-place sessionId rewrite (the measured flip shape)
+/// is visible despite the cached path list.
+pub(crate) fn session_record_flip(
+    dirs: &[std::path::PathBuf],
+    pid: u32,
+    known_session: &str,
+    create_ms: &dyn Fn(u32) -> Option<i64>,
+) -> PidSession {
+    let mut dirs_read = 0usize;
+    for dir in dirs {
+        let Some(paths) = RECORD_DIRS.get_or_read(dir, record_paths) else {
+            continue;
+        };
+        dirs_read += 1;
+        for path in paths {
+            let Ok(raw) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let Ok(rec) = serde_json::from_str::<SessionRecord>(&raw) else {
+                continue;
+            };
+            if rec.pid != Some(pid as u64) {
+                continue;
+            }
+            return match proc_start_check(rec.proc_start.as_deref(), pid, create_ms) {
+                ProcStartCheck::Verified => {
+                    let Some(named) = rec.session_id.as_deref() else {
+                        return PidSession::Unmeasured(format!(
+                            "record of pid {pid} names no session id"
+                        ));
+                    };
+                    if named == known_session {
+                        PidSession::Unchanged
+                    } else {
+                        PidSession::Flipped(named.to_string())
+                    }
+                }
+                ProcStartCheck::Recycled => PidSession::Recycled,
+                ProcStartCheck::Gone => {
+                    PidSession::Unmeasured(format!("pid {pid} create time unreadable"))
+                }
+                ProcStartCheck::Missing => {
+                    PidSession::Unmeasured(format!("record of pid {pid} carries no procStart"))
+                }
+                ProcStartCheck::Unparsable(raw_start) => PidSession::Unmeasured(format!(
+                    "record of pid {pid} procStart {raw_start:?} does not parse"
+                )),
+            };
+        }
+    }
+    if dirs_read == 0 {
+        return PidSession::Unmeasured("no sessions dir readable".into());
+    }
+    PidSession::Unchanged
 }
 
 /// The `reentry-plan holder <session-id>...` action body: one holder read
