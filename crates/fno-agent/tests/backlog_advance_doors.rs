@@ -210,7 +210,10 @@ fn public_advance_preserves_disabled_receipt_and_validates_flag_combinations() {
         ],
         None,
     );
-    assert_eq!(decode(&out)["asked"]["status"], json!("in_progress"));
+    assert_eq!(
+        decode(&out).pointer("/asked/status"),
+        Some(&json!("in_progress"))
+    );
     let out = w.run(
         &[
             "backlog",
