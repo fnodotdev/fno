@@ -37,9 +37,11 @@ Options:
                 set of epics; the role level is derived.
   --hand-off-from HANDLE
                 Move the role over --scope from this live holder to HANDLE in
-                one write. Run by the holder, the attended user, or a lead
-                above the holder. A role that the user granted moves only by
-                the user or its holder. A refusal leaves every role as it was.
+                one write. Run by the attended user or a lead above the
+                holder. The holder itself omits this flag: promoting over its
+                own scope from its own session vacates its row in the same
+                write. A role that the user granted moves only by the user or
+                its holder. A refusal leaves every role as it was.
   --reclaim     Return the current holder's role to its recorded grantor.
   --help        Show this message and exit.
 ";
