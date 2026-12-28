@@ -116,6 +116,12 @@ fn a_young_row_minted_for_the_head_serves_fresh_tick() {
         ),
         crate::claims::EnvVarGuard::set("FNO_SPACES_DIR", dir.join("spaces").to_str().unwrap()),
     ];
+    // The gate's verdict fold reads the decision store, so the caller's
+    // self-verdict needs one that answers: an empty journal reads as an
+    // empty store, and every material hash below sees the same legs.
+    let state_home = dir.join("home");
+    std::fs::create_dir_all(&state_home).unwrap();
+    std::fs::write(state_home.join("decisions.jsonl"), "").unwrap();
     seed_row(&dir, "Owner--Repo-42-aaaaaaaa1111", "aaaaaaaa1111");
     let (code, stdout, stderr) = fresh_serve(
         &CaseProbe::zero_call("zero-network serve"),
@@ -268,6 +274,54 @@ fn a_young_row_minted_for_the_head_serves_fresh_tick() {
     assert!(stdout.contains("\"cached\":true"), "{stdout}");
     assert!(stdout.contains("merge_freeze_unreadable"), "{stdout}");
     assert!(stdout.contains("the freeze is unreadable"), "{stdout}");
+    // The second unavailable cause: the record reads and the decision
+    // store does not answer. The gate asks the same verdict the merge
+    // owner's probe asks, so this caller serves the marked row too. The
+    // old gate asked only the record read, which answers here, so the row
+    // refused and every status read went live to GitHub until the store
+    // returned. A fresh state root fails the store read: neither of its
+    // legs exists, and a store with neither leg is unreadable.
+    let broken_state = dir.join("broken-state");
+    std::fs::create_dir_all(&broken_state).unwrap();
+    let _broken = [
+        crate::claims::EnvVarGuard::set("FNO_STATE_DIR", broken_state.to_str().unwrap()),
+        crate::claims::EnvVarGuard::set("FNO_HOME", broken_state.to_str().unwrap()),
+    ];
+    std::fs::write(
+        agent_home.join("merge-freeze.json"),
+        r#"{"version":1,"subject":"old","set_by":"t","allow":[]}"#,
+    )
+    .unwrap();
+    let marked2 = marked.clone();
+    let obj2 = marked2.as_object_mut().unwrap();
+    let arch = obj2
+        .get_mut("architect")
+        .and_then(|v| v.as_object_mut())
+        .unwrap();
+    arch.insert(
+        "material".into(),
+        json!(crate::merge_architect::cache_material(
+            &dir,
+            "canonical/repo",
+            42,
+            "bbbbbbbb2222"
+        )),
+    );
+    write_row(&dir, "Owner--Repo-42-bbbbbbbb2222", &marked2);
+    let (code2, stdout2, _) = fresh_serve(
+        &CaseProbe::zero_call("marked row serves an unreadable decision store"),
+        &dir,
+        &dir,
+        "Owner/Repo",
+        "Owner--Repo",
+        "42",
+        now_secs(),
+        Some("bbbbbbbb2222"),
+    )
+    .expect("the caller's own fold is unavailable the same way, so the row answers");
+    assert_eq!(code2, 0);
+    assert!(stdout2.contains("\"cached\":true"), "{stdout2}");
+    assert!(stdout2.contains("merge_freeze_unreadable"), "{stdout2}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

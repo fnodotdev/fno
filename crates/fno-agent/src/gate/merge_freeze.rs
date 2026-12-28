@@ -340,14 +340,18 @@ fn store_at(home: &AgentsHome) -> Option<Store> {
     Some(Store { file, primary })
 }
 
-/// Whether THIS process's own freeze read fails: the gate a cache serve
-/// needs before it hands a caller a row whose freeze verdict came from a
-/// failed read. The record read fails for every caller alike, so no pr or
-/// repo is asked; the verdict fold is the walk's job, not this gate's.
-pub(crate) fn self_read_fails() -> bool {
+/// Whether THIS process's own freeze read is unavailable: the gate a cache
+/// serve needs before it hands a caller a row whose freeze verdict came
+/// from a failed read. The same verdict the merge owner's probe runs, so
+/// both causes count: an unreadable record and an unreadable decision
+/// store each leave the row's fail-closed answer as the caller's own.
+pub(crate) fn self_verdict_unavailable(pr: u64, repo: Option<&str>) -> bool {
     match Store::from_env() {
         Err(_) => true,
-        Ok(store) => read_record(&store).is_err(),
+        Ok(store) => matches!(
+            verdict_for_in(&store, Some(pr), repo, &at_subjects),
+            Verdict::Unavailable { .. }
+        ),
     }
 }
 
