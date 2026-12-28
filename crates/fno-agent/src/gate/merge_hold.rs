@@ -61,8 +61,6 @@ pub fn run(op: &str, payload: &Value) -> String {
                     .chain([
                         "contained_in",
                         "dispatch_hold",
-                        "pr_url",
-                        "additional_prs",
                         "superseded_by",
                         "deferred_at",
                     ])
@@ -94,7 +92,10 @@ pub fn run(op: &str, payload: &Value) -> String {
         .unwrap_or(node)
         .to_string();
     match op.strip_prefix("hold-").unwrap_or(op) {
-        "set" => set_hold(&entry, &node_id, payload, &graph, &entries),
+        "set" => {
+            let out = set_hold(&entry, &node_id, payload, &graph);
+            with_merge_visibility_on_receipt(out, &node_id, &graph)
+        }
         "release" => {
             let decisions = crate::decision_index::default_state_path("decisions.jsonl");
             release_hold(&entry, &node_id, payload, &entries, &graph, &decisions)
@@ -480,8 +481,9 @@ fn merge_visibility(entry: &Value, rows: &[Value]) -> Option<(Option<bool>, Opti
     if refs.is_empty() {
         return None;
     }
-    let root = entry["cwd"]
-        .as_str()
+    let root = entry
+        .pointer("/cwd")
+        .and_then(Value::as_str)
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .unwrap_or_else(|| PathBuf::from("/"));
@@ -531,12 +533,33 @@ fn merge_visibility(entry: &Value, rows: &[Value]) -> Option<(Option<bool>, Opti
 }
 
 /// Adds `merge_visible` (and a `warning` when the hold may go unseen) to a
-/// hold-set receipt, the warning also on stderr. Changes no exit code.
-fn with_merge_visibility(mut out: Value, entry: &Value, rows: &[Value]) -> Value {
-    let Some((visible, warning)) = merge_visibility(entry, rows) else {
+/// `held` or `already held` hold-set receipt, the warning also on stderr. The
+/// rows are read after the write, so the node's own hold is in them. Changes
+/// no exit code, and any other receipt passes through unchanged.
+fn with_merge_visibility_on_receipt(out: String, node_id: &str, graph: &Path) -> String {
+    let Ok(mut receipt) = serde_json::from_str::<Value>(&out) else {
         return out;
     };
-    if let Some(obj) = out.as_object_mut() {
+    let outcome = receipt.pointer("/outcome").and_then(Value::as_str);
+    let held = outcome == Some("held")
+        || (outcome == Some("refused")
+            && receipt
+                .pointer("/detail")
+                .and_then(Value::as_str)
+                .is_some_and(|d| d.contains("is already held")));
+    if !held {
+        return out;
+    }
+    let Ok(rows) = graph_store::read_rows(graph) else {
+        return out;
+    };
+    let Some(entry) = find_entry(&rows, node_id) else {
+        return out;
+    };
+    let Some((visible, warning)) = merge_visibility(entry, &rows) else {
+        return out;
+    };
+    if let Some(obj) = receipt.as_object_mut() {
         obj.insert(
             "merge_visible".into(),
             visible.map(Value::Bool).unwrap_or(Value::Null),
@@ -546,16 +569,10 @@ fn with_merge_visibility(mut out: Value, entry: &Value, rows: &[Value]) -> Value
             obj.insert("warning".into(), Value::String(text));
         }
     }
-    out
+    receipt.to_string()
 }
 
-fn set_hold(
-    entry: &Value,
-    node_id: &str,
-    payload: &Value,
-    graph: &Path,
-    entries: &[Value],
-) -> String {
+fn set_hold(entry: &Value, node_id: &str, payload: &Value, graph: &Path) -> String {
     let reason = payload_str(payload, "reason").unwrap_or("");
     let release_when = payload_str(payload, "release_when").unwrap_or("");
     let set_by = payload_str(payload, "set_by").unwrap_or("");
@@ -606,7 +623,6 @@ fn set_hold(
                 entry,
                 node_id,
                 graph,
-                entries,
                 &reason,
                 &release_when,
                 &set_by,
@@ -621,15 +637,15 @@ fn set_hold(
     };
     if !matches!(dispatch_hold(entry), HoldState::Absent) {
         let (r, w) = existing_hold(&probe);
-        let refusal = receipt(
+        return receipt(
             "refused",
             3,
             format!(
                 "node {node_id} is already held: reason={r} release_when={w}; lift it with `{}`",
                 release_hint(node_id)
             ),
-        );
-        return with_merge_visibility(refusal, entry, entries).to_string();
+        )
+        .to_string();
     }
     let mut hold = Map::new();
     hold.insert("reason".into(), Value::String(reason.to_string()));
@@ -681,7 +697,7 @@ fn set_hold(
         obj.insert("pr".into(), pr.map(Value::from).unwrap_or(Value::Null));
         obj.insert("disarm".into(), Value::String(disarm.clone()));
     }
-    with_merge_visibility(out, entry, entries).to_string()
+    out.to_string()
 }
 
 /// The plan-less hold home: the node row's own `dispatch_hold`
@@ -692,7 +708,6 @@ fn set_node_hold(
     entry: &Value,
     node_id: &str,
     graph: &Path,
-    entries: &[Value],
     reason: &str,
     release_when: &str,
     set_by: &str,
@@ -714,7 +729,7 @@ fn set_node_hold(
                 .and_then(Value::as_str)
                 .unwrap_or("")
         };
-        let refusal = receipt(
+        return receipt(
             "refused",
             3,
             format!(
@@ -724,8 +739,8 @@ fn set_node_hold(
                 say("release_when"),
                 release_hint(node_id)
             ),
-        );
-        return with_merge_visibility(refusal, entry, entries).to_string();
+        )
+        .to_string();
     }
     let mut hold = Map::new();
     hold.insert("reason".into(), Value::String(reason.to_string()));
@@ -767,19 +782,7 @@ fn set_node_hold(
         obj.insert("pr".into(), pr.map(Value::from).unwrap_or(Value::Null));
         obj.insert("disarm".into(), Value::String(disarm.clone()));
     }
-    // The written row now carries the hold; the rows read before the write
-    // do not.
-    let rows: Vec<Value> = entries
-        .iter()
-        .map(|row| {
-            if RowFacts::id_of(row) == Some(node_id) {
-                fresh.clone()
-            } else {
-                row.clone()
-            }
-        })
-        .collect();
-    with_merge_visibility(out, &fresh, &rows).to_string()
+    out.to_string()
 }
 
 /// Locked read-modify-write of the node row's `dispatch_hold` field

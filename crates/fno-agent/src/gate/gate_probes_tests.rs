@@ -740,10 +740,11 @@ fn hold_named_by_its_pr_binds_across_projects() {
     let hold = json!({"reason": "awaiting ops", "set_by": "lead", "release_when": "ops done", "review_on": "2026-10-06"});
     let root_row = json!({"id": "x-0001", "project": "fno", "cwd": "/repo"});
     let row = |held: bool| {
-        let mut row = json!({"id": "x-c9a1", "cwd": "/Users/x/.fno"});
-        if held {
-            row["dispatch_hold"] = hold.clone();
-        }
+        let row = if held {
+            json!({"id": "x-c9a1", "cwd": "/Users/x/.fno", "dispatch_hold": hold})
+        } else {
+            json!({"id": "x-c9a1", "cwd": "/Users/x/.fno"})
+        };
         vec![root_row.clone(), row]
     };
     let mut by_branch = facts(9);
