@@ -543,9 +543,10 @@ jobs:
     name: publish rc / stable (stable waits on one approval click)
     needs: [resolve, binaries, replace-waiting-stable]
     # The status function drops the implicit "every need succeeded", so the
-    # results are named. replace-waiting-stable may fail or skip (a failed
-    # cancel never blocks the publish); resolve and binaries must succeed.
-    if: ${{ !cancelled() && needs.resolve.result == 'success' && needs.binaries.result == 'success' && contains(fromJSON('["success","skipped","failure"]'), needs.replace-waiting-stable.result) && needs.resolve.outputs.skip != 'true' && needs.resolve.outputs.channel != 'nightly' }}
+    # results are named. replace-waiting-stable is not named: whatever it
+    # ends as (failed, skipped, timed out), a cancel never blocks the
+    # publish. resolve and binaries must succeed.
+    if: ${{ !cancelled() && needs.resolve.result == 'success' && needs.binaries.result == 'success' && needs.resolve.outputs.skip != 'true' && needs.resolve.outputs.channel != 'nightly' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     # One approved stable publish at a time: the per-run workflow group no
@@ -958,7 +959,9 @@ jobs:
     # job: a red proof holds the candidate under the sequencing law's
     # check-before-tagging rule.
     needs: [resolve, publish]
-    if: needs.resolve.outputs.skip != 'true' && needs.resolve.outputs.channel == 'rc' && inputs.dry_run != true
+    # The status function keeps the implicit success() off the skipped
+    # replace-waiting-stable ancestor, which every rc run skips.
+    if: ${{ !cancelled() && needs.resolve.result == 'success' && needs.publish.result == 'success' && needs.resolve.outputs.skip != 'true' && needs.resolve.outputs.channel == 'rc' && inputs.dry_run != true }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
@@ -1000,7 +1003,9 @@ jobs:
     # run here never holds the stable promotion. The sequencing law's gate
     # is plugin-install-proof above.
     needs: [resolve, publish]
-    if: needs.resolve.outputs.skip != 'true' && needs.resolve.outputs.channel == 'rc' && inputs.dry_run != true
+    # The status function keeps the implicit success() off the skipped
+    # replace-waiting-stable ancestor, which every rc run skips.
+    if: ${{ !cancelled() && needs.resolve.result == 'success' && needs.publish.result == 'success' && needs.resolve.outputs.skip != 'true' && needs.resolve.outputs.channel == 'rc' && inputs.dry_run != true }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     continue-on-error: true

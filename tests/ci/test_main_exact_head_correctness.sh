@@ -229,9 +229,16 @@ check("needs.resolve.outputs.channel != 'nightly'" in publish_if,
 check("!cancelled()" in publish_if and "!failure()" not in publish_if
       and "needs.resolve.result == 'success'" in publish_if
       and "needs.binaries.result == 'success'" in publish_if
-      and "needs.replace-waiting-stable.result" in publish_if
-      and "skipped" in publish_if and "failure" in publish_if,
-      "release.yml's publish job names its needs' results: resolve and binaries succeed, the replace may skip or fail")
+      and "needs.replace-waiting-stable.result" not in publish_if,
+      "release.yml's publish job names its needs' results: resolve and binaries succeed, the replace never gates it")
+# A job that needs publish inherits the skipped replace-waiting-stable ancestor
+# through the implicit success(), so each names publish's result under a
+# status function.
+for dependent, dep_job in release_jobs.items():
+    if "publish" in (dep_job.get("needs") or []):
+        dep_if = str(dep_job.get("if", ""))
+        check("!cancelled()" in dep_if and "needs.publish.result == 'success'" in dep_if,
+              f"release.yml's {dependent} job names publish's result under a status function")
 nightly_if = str((release_jobs.get("publish-nightly") or {}).get("if", ""))
 check("needs.resolve.outputs.channel == 'nightly'" in nightly_if,
       "release.yml's nightly job runs only for the nightly channel")
