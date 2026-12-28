@@ -1,6 +1,7 @@
 //! The review receipt through the real doors, in a temp git repo: `fno do
 //! review read` records it and `fno doctor event emit` checks it. A stub
-//! `fno-agent` supplies the session identity.
+//! `fno-agent` supplies the session identity, and a transcript under the
+//! rig's projects dir holds each read's output as a tool result.
 
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
@@ -73,8 +74,29 @@ impl Rig {
             .env("FNO_AGENT_BIN", &stub)
             .env("FNO_STATE_DIR", self.root.join("state"))
             .env("FNO_AGENT_HOME", self.root.join("agents"))
-            .env("FNO_EVENTS_PATH", &self.journal);
+            .env("FNO_EVENTS_PATH", &self.journal)
+            .env("FNO_CLAUDE_PROJECTS_DIR", self.root.join("projects"));
         collect(&mut command)
+    }
+
+    /// `fno do review read`, with its output recorded as a tool result in
+    /// the session's transcript, the way a harness records what it showed.
+    fn read(&self) -> Output {
+        let out = self.fno(&["do", "review", "read"]);
+        if out.status.success() {
+            let dir = self.root.join("projects").join("p");
+            std::fs::create_dir_all(&dir).unwrap();
+            let text = String::from_utf8_lossy(&out.stdout);
+            let line = serde_json::json!({"type": "user", "message": {"content": [{"type": "tool_result", "content": text}]}});
+            use std::io::Write;
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(dir.join("s-test.jsonl"))
+                .unwrap();
+            writeln!(file, "{line}").unwrap();
+        }
+        out
     }
 
     fn emit(&self, head: &str, branch: &str) -> Output {
@@ -174,7 +196,7 @@ fn the_emit_door_needs_a_receipt_for_this_head_and_branch() {
     refused(&rig.emit(&first, "feature/x"), "no receipt for this head");
     assert_eq!(rig.rows(), 0, "a refused emit writes no row");
 
-    let read = rig.fno(&["do", "review", "read"]);
+    let read = rig.read();
     assert!(read.status.success(), "read failed: {}", stderr(&read));
     assert!(String::from_utf8_lossy(&read.stdout).contains("+two"));
     let ok = rig.emit(&first, "feature/x");
@@ -186,9 +208,14 @@ fn the_emit_door_needs_a_receipt_for_this_head_and_branch() {
         .query_row("SELECT line FROM events LIMIT 1", [], |row| row.get(0))
         .unwrap();
     #[derive(serde::Deserialize)]
+    struct ReadFile {
+        path: String,
+    }
+    #[derive(serde::Deserialize)]
     struct ReviewIdentity {
         harness: String,
         session_id: String,
+        read_files: Vec<ReadFile>,
     }
     #[derive(serde::Deserialize)]
     struct ReviewRow {
@@ -197,6 +224,13 @@ fn the_emit_door_needs_a_receipt_for_this_head_and_branch() {
     let payload: ReviewRow = serde_json::from_str(&payload).unwrap();
     assert_eq!(payload.data.harness, "claude");
     assert_eq!(payload.data.session_id, "target-run");
+    let read: Vec<&str> = payload
+        .data
+        .read_files
+        .iter()
+        .map(|f| f.path.as_str())
+        .collect();
+    assert_eq!(read, ["b.txt"], "the clean row names each file read");
 
     let stale = "0".repeat(40);
     refused(&rig.emit(&stale, "feature/x"), "head_sha");
@@ -221,7 +255,7 @@ fn the_emit_door_needs_a_receipt_for_this_head_and_branch() {
     if std::fs::OpenOptions::new().append(true).open(&lock).is_ok() {
         return; // root ignores the mode
     }
-    let read = rig.fno(&["do", "review", "read"]);
+    let read = rig.read();
     assert!(read.status.success(), "read failed: {}", stderr(&read));
     assert!(String::from_utf8_lossy(&read.stdout).contains("+three"));
     let hint = "Your lead can record it";
@@ -236,14 +270,14 @@ fn the_emit_door_needs_a_receipt_for_this_head_and_branch() {
 fn a_prior_review_before_the_merge_base_does_not_expand_the_scope() {
     let rig = rig();
     let first = rig.commit("b.txt", "two\n");
-    assert!(rig.fno(&["do", "review", "read"]).status.success());
+    assert!(rig.read().status.success());
     let emitted = rig.emit(&first, "feature/x");
     assert!(emitted.status.success(), "{}", stderr(&emitted));
     rig.commit("main-change.txt", "upstream\n");
     rig.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
     let base = rig.git(&["rev-parse", "HEAD"]);
     rig.commit("c.txt", "three\n");
-    let read = rig.fno(&["do", "review", "read"]);
+    let read = rig.read();
     assert!(read.status.success(), "{}", stderr(&read));
     assert!(stderr(&read).contains(&format!("base {base} files 1")));
     assert!(!String::from_utf8_lossy(&read.stdout).contains("upstream"));
@@ -251,7 +285,7 @@ fn a_prior_review_before_the_merge_base_does_not_expand_the_scope() {
     let emitted = rig.emit(&head, "feature/x");
     assert!(emitted.status.success(), "{}", stderr(&emitted));
     rig.commit("d.txt", "four\n");
-    let delta = rig.fno(&["do", "review", "read"]);
+    let delta = rig.read();
     assert!(delta.status.success(), "{}", stderr(&delta));
     assert!(stderr(&delta).contains(&format!("base {head} files 1")));
 }
@@ -292,7 +326,7 @@ fn a_stale_origin_head_never_sets_the_review_base() {
         (r#"{"pr":42,"base_ref":"release"}"#, "origin/release"),
     ] {
         std::fs::write(&info, payload).unwrap();
-        let read = rig.fno(&["do", "review", "read"]);
+        let read = rig.read();
         assert!(read.status.success(), "{}", stderr(&read));
         let diff = String::from_utf8_lossy(&read.stdout);
         assert!(diff.contains("+feature only"), "{diff}");
@@ -317,7 +351,7 @@ fn a_stale_origin_head_never_sets_the_review_base() {
         );
     }
     std::fs::write(&info, r#"{"pr":null,"error":"API unavailable"}"#).unwrap();
-    let refused = rig.fno(&["do", "review", "read"]);
+    let refused = rig.read();
     assert!(!refused.status.success());
     assert!(stderr(&refused).contains("GitHub did not answer"));
 }
