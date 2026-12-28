@@ -1026,6 +1026,36 @@ fn a_relaunch_runs_only_the_missing_tasks() {
 }
 
 #[test]
+fn a_verdict_reads_the_whole_selection() {
+    // The verdict reads the whole selection: a task holding a pass but
+    // short of REPEATS grades requeues for a full sample instead of
+    // grading on it, and the red buckets keep their refusals.
+    let now = Utc::now();
+    let cohort = format!("gate-head-{}", short(SHA));
+    for (g5, want, requeues) in [
+        (&[true][..], "under 3 grades for g5", true),
+        (&[true, true, true][..], "graded 2 of 2", false),
+        (
+            &[false, false, false][..],
+            "always fails at this head over 3 runs: g5",
+            false,
+        ),
+    ] {
+        let w = overrun_world(now, &[true, true, true]);
+        w.rows_lane(&cohort, "g5", "zai-flash", g5);
+        w.tick(false, now + chrono::Duration::seconds(60));
+        let post = w.posts.borrow().last().cloned().unwrap();
+        assert!(post.contains(want), "{post}");
+        let state = load_state(&dir_of(&w));
+        assert_eq!(
+            state.heads.get(SHA).map(String::as_str) == Some(QUEUED),
+            requeues,
+            "{post}"
+        );
+    }
+}
+
+#[test]
 fn a_refused_head_launches_nothing_and_red_names_its_clearing_key() {
     let w = World::new("skills/x/SKILL.md\n");
     w.with_baseline();

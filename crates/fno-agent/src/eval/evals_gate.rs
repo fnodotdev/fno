@@ -2008,7 +2008,8 @@ fn baseline_covers(history: &Path, baseline: &str, tasks: &[String]) -> bool {
 /// Grades the head cohort on its own pass rate: no covering baseline exists,
 /// so nothing can regress. The settle has already requeued a task short of
 /// grades for refused workers. A task every scored run fails is red, a task
-/// with no scored row is no result, and everything else passes.
+/// with no scored row is no result, and a task holding a pass but short of
+/// [`REPEATS`] grades requeues for a full sample instead of grading on it.
 fn own_grade(p: &Paths, cohort: &str, tasks: &[String], sha: &str) -> (&'static str, String) {
     let rows = cohort_rows(p.history, &[cohort]);
     let mine: Vec<&crate::evals_trend::Row> = rows
@@ -2017,6 +2018,7 @@ fn own_grade(p: &Paths, cohort: &str, tasks: &[String], sha: &str) -> (&'static 
         .collect();
     let mut failing: Vec<&str> = Vec::new();
     let mut missing: Vec<&str> = Vec::new();
+    let mut stalled: Vec<&str> = Vec::new();
     let mut graded = 0usize;
     for task in tasks {
         let scored: Vec<&crate::evals_trend::Row> = mine
@@ -2027,8 +2029,10 @@ fn own_grade(p: &Paths, cohort: &str, tasks: &[String], sha: &str) -> (&'static 
         if !scored.is_empty() {
             if scored.iter().all(|r| !r.pass) {
                 failing.push(task.as_str());
-            } else {
+            } else if scored.len() >= REPEATS {
                 graded += 1;
+            } else {
+                stalled.push(task.as_str());
             }
         } else {
             missing.push(task.as_str());
@@ -2046,6 +2050,15 @@ fn own_grade(p: &Paths, cohort: &str, tasks: &[String], sha: &str) -> (&'static 
             format!(
                 "always fails at this head over {REPEATS} runs: {}. Fix it or push a new head.",
                 failing.join(", ")
+            ),
+        );
+    }
+    if !stalled.is_empty() {
+        return (
+            "pending",
+            format!(
+                "the run has under {REPEATS} grades for {}; the gate re-runs it",
+                stalled.join(", ")
             ),
         );
     }
