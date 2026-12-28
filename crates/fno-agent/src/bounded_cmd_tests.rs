@@ -46,3 +46,26 @@ fn a_child_that_never_reads_its_input_still_returns_at_the_bound() {
     assert!(!out.status.success(), "a killed child must read failed");
     assert!(started.elapsed() < std::time::Duration::from_secs(3));
 }
+
+// Model: 1 writing child, 1 grandchild, a caller that retries a failed write.
+#[test]
+fn a_write_cut_after_exit_0_is_not_run_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("writes");
+    let body = format!(
+        "#!/bin/sh\necho w >> '{}'\n(sleep 30) &\nexit 0\n",
+        log.display()
+    );
+    let stub = crate::write_exec_stub(dir.path(), "w", &body);
+    let started = std::time::Instant::now();
+    for _ in 0..3 {
+        let status =
+            fno_proto::capture::status_of(std::process::Command::new(&stub).output_bounded(1));
+        if status.is_ok_and(|status| status.success()) {
+            break;
+        }
+    }
+    assert!(started.elapsed() < std::time::Duration::from_secs(3));
+    let writes = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(writes.lines().count(), 1, "the write ran again: {writes:?}");
+}

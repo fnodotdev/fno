@@ -126,17 +126,17 @@ pub fn cut_of(err: &io::Error) -> Option<&CutError> {
     err.get_ref()?.downcast_ref::<CutError>()
 }
 
-/// The exit status of a bounded run whose output the caller does not read.
-/// A cut after the exit keeps the status the child exited with, so a write
-/// that exited 0 reads as done and is never run again.
+/// The output of a run whose write is done once the child exits, or whose
+/// child starts something meant to outlive it: a cut after the exit keeps
+/// what was read and the status the child exited with, so a write that
+/// exited 0 reads as done and is never run again.
+pub fn settled(result: io::Result<Output>) -> io::Result<Output> {
+    result.or_else(|err| err.downcast::<CutError>().map(|cut| cut.output))
+}
+
+/// [`settled`] for a caller that reads only the exit status.
 pub fn status_of(result: io::Result<Output>) -> io::Result<ExitStatus> {
-    match result {
-        Ok(output) => Ok(output.status),
-        Err(err) => match cut_of(&err) {
-            Some(cut) => Ok(cut.output.status),
-            None => Err(err),
-        },
-    }
+    settled(result).map(|output| output.status)
 }
 
 /// Collect `child`'s piped stdout and stderr, feeding `input` on its piped
