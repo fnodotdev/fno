@@ -1,12 +1,12 @@
 # Rust client handles codex `ask` (byte-parity reply extraction)
 
-`ask` was the last `fno agent` command without a client-side port. As of the auto-routing follow-up to the claude port, the Rust `fno-agent` client handles codex `ask` directly via a one-shot `codex exec --json` subprocess. It holds byte-parity against Python's `cli/src/fno/agents/harnesses/codex.py` and bypasses the fno daemon entirely.
+`ask` was the last `fno agent` command without a client-side port. As of the auto-routing follow-up to the claude port, the Rust `fno-agent` client handles codex `ask` directly via a one-shot `codex exec --json` subprocess. It held byte-parity against Python's codex harness before the Python runtime was removed. It bypasses the fno daemon entirely.
 
 This document explains the architecture, the provider-conditional routing that drives it, and the deferred follow-ups.
 
 ## Why client-side, not daemon
 
-The fno daemon PTY-supervises codex and gemini for resident-agent interaction (`drive`, `attach`, long-lived `spawn`). Its `handle_ask` returns the whole rendered `TerminalGrid` screen of that resident worker. That is fundamentally different from what the `ask` command wants:
+The fno daemon then PTY-supervised codex and gemini for resident-agent interaction (`drive`, `attach`, long-lived `spawn`). Its `handle_ask` returned the whole rendered `TerminalGrid` screen of that resident worker. That is fundamentally different from what the `ask` command wants:
 
 - Python `harnesses/codex.py` invokes `codex exec --json` as a one-shot subprocess. It parses the JSONL event stream (`thread.started` → session_id, `item.completed`/`agent_message` → reply text, `turn.completed` → end-of-turn).
 - The daemon's rendered-screen output cannot reach byte-parity with the parsed-JSON reply Python returns.
@@ -36,7 +36,7 @@ The Rust binary's entry point sequence (`crates/fno-agent/src/bin/client.rs::run
 
 ### The byte-parity contract
 
-The five JSONL literals pinned in the constants block (`thread.started`, `turn.completed`, `item.completed`, `agent_message`, `error`) are the parity contract with codex 0.130.0 captured by `scripts/smoke/capture-codex-jsonl.sh`. The argv shapes match Python exactly (verified by `crates/fno-agent/tests/codex_ask_parity.rs`):
+The constants block pins five JSONL literals (`thread.started`, `turn.completed`, `item.completed`, `agent_message`, `error`). They are the parity contract with codex 0.130.0. `cli/scripts/smoke/capture-codex-jsonl.sh` captured them. The argv builders keep Python's shapes (verified by `crates/fno-agent/tests/codex_ask_unit.rs`):
 
 - Create: `codex exec --json -C <cwd> --skip-git-repo-check [--sandbox workspace-write | --dangerously-bypass-approvals-and-sandbox] <[from: X]\n\n prompt>`
 - Resume: `codex exec resume <session_uuid> --json --skip-git-repo-check [--dangerously-bypass-approvals-and-sandbox] <[from: X]\n\n prompt>` (subprocess cwd = registry cwd; no `-C`)
@@ -80,7 +80,7 @@ elif mode == "auto" and command == "ask":
 
 ## End-to-end differential
 
-`cli/tests/agents/test_ask_e2e_dispatch.py` drives the same fake codex through Python's `dispatch_ask` (in-process) and the Rust `fno-agent` subprocess, then compares stdout + exit code. The harness branches on `py_result.kind` so codex creates (Python: `kind="followup"`, returns reply) and claude creates (Python: `kind="create"`, returns `<short_id>\n`) are both verified at the user-visible CLI boundary. The library-level byte-parity tests in `crates/fno-agent/tests/codex_ask_parity.rs` cover the same surface against the real Python source for AC1-AC9 of the parent.
+Python's ask e2e test ran the fake codex through `dispatch_ask` and the Rust subprocess, comparing stdout + exit code. It branched on `py_result.kind`: codex creates returned the reply, claude creates returned `<short_id>`, both verified at the CLI boundary. The parity contract lives in `crates/fno-agent/tests/codex_ask_unit.rs` and `crates/fno-agent/tests/codex_ask_dispatch.rs` today.
 
 ## Scope boundary (deferred to follow-ups)
 

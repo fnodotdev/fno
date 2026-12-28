@@ -15,7 +15,7 @@ Not for: per-CLI command syntax or hook wiring detail. Those are the harness's o
 |---|---|---|
 | Claude Code | Native target. All hooks, all features. | Yes |
 | Codex CLI | Native plugin: core workflows, supported lifecycle hooks, `AGENTS.md`, and project custom agents. | Yes where `spawn_agent` is available; explicit sequential fallback otherwise |
-| Gemini CLI | Multi-CLI hook integration. | Sequential |
+| Gemini CLI | Multi-CLI hook integration. Upstream deprecated; one-shot headless spawn only, no worker lane. | Sequential |
 | Hermes | Loop-wrapper path. | Sequential |
 | Openclaw | Loop-wrapper path. | Sequential |
 | OpenCode | First-class: `fno config plugin install opencode` installs commands, agents, skills and the bridge for every project, and switches oh-my-openagent off with consent. The bridge hosts footnote's hooks.json through opencode's plugin events (guards, injections, compaction, identity stamp) and drives the same completion gate on idle. The repo-local plugin keeps task delegation and the orchestrator prompt. Replacement guide: docs/guide/opencode.md. | Yes on the 1.x task tool. V2 seats agents from installed files. The capability row carries no `subagent_dispatch` claim, so the matrix cell reads unmeasured |
