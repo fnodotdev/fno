@@ -235,7 +235,13 @@ fn a_hand_off_that_never_completes_changes_nothing() {
     let promotion = plan(&mut params, &mut name, "bg")
         .unwrap_or_else(|code| panic!("the dry-run hand-off refused with exit {code}"))
         .expect("the dry-run hand-off planned nothing");
-    assert_eq!(promotion.ask["plan"]["outcome"].as_str(), Some("succeeded"));
+    assert_eq!(
+        promotion
+            .ask
+            .pointer("/plan/outcome")
+            .and_then(Value::as_str),
+        Some("succeeded")
+    );
     assert_eq!(name, "", "a dry run draws no name");
     assert_eq!(claims(&tmp.path().join("claims")), claims_before);
     assert_eq!(std::fs::read(&names_store).ok(), history_before);
