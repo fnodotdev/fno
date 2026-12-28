@@ -1642,11 +1642,13 @@ pub fn maybe_retirement_sweep(
                             "stage": stage, "ms": ms, "launches": launches,
                             "cpu_ms": cpu_ms,
                         });
-                        if stage == &"gc" {
-                            row["parts"] = summary.gc_parts.row();
-                        }
-                        if stage == &"nudge" {
-                            row["parts"] = ladder_parts.row();
+                        let parts = match *stage {
+                            "gc" => Some(summary.gc_parts.row()),
+                            "nudge" => Some(ladder_parts.row()),
+                            _ => None,
+                        };
+                        if let (Some(parts), Some(obj)) = (parts, row.as_object_mut()) {
+                            obj.insert("parts".to_string(), parts);
                         }
                         row
                     })
@@ -1712,15 +1714,16 @@ pub fn maybe_roster_sweep(
         let mut stage_launches =
             crate::runtime::arm_pass::launches_for("roster_sweep").unwrap_or(0);
         let mut stage_clock = Instant::now();
+        let mut stage_cpu = crate::runtime::arm_pass::stage_cpu_ns();
         let grace_secs = crate::agents_config::retire_grace_secs(&grace_cwd) as i64;
         let scope = crate::agents_config::roster_scope(&grace_cwd);
         let scope_off = scope == crate::agents_config::RosterScope::Off;
         let roster = roster_sweep(&home, &grace_cwd, grace_secs, scope);
-        let (ms, launches, _cpu) = stage_mark(
+        let (ms, launches, cpu_ms) = stage_mark(
             "roster_sweep",
             &mut stage_launches,
             &mut stage_clock,
-            &mut None,
+            &mut stage_cpu,
         );
         let roster_detail = if scope_off {
             "off".to_string()
@@ -1780,7 +1783,7 @@ pub fn maybe_roster_sweep(
             "retire_stage_cost",
             serde_json::json!({
                 "scheduler": "daemon",
-                "stages": [serde_json::json!({"stage": "roster", "ms": ms, "launches": launches})],
+                "stages": [serde_json::json!({"stage": "roster", "ms": ms, "launches": launches, "cpu_ms": cpu_ms})],
             }),
         );
     });

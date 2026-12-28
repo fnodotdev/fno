@@ -169,12 +169,16 @@ fn receipt_memory_serves_an_unchanged_directory_and_rereads_a_changed_file() {
     write_reap_receipt(&home, &young).unwrap();
     let bad_path = receipt_dir.join("memo-bad.json");
     std::fs::write(&bad_path, b"{not json").unwrap();
+    // An I/O fault that fails on every system, root included: a directory
+    // stats fine and its read refuses, so it must read again each pass.
+    let io_path = receipt_dir.join("memo-io.json");
+    std::fs::create_dir(&io_path).unwrap();
 
     // Pass 1: everything reads. The aged receipt's detail strips, so its
     // file is rewritten and its memory entry dropped.
     let mut summary = crate::runtime::gc_sweep::GcSummary::default();
     expire_receipt_pass(&home, retain_days, &mut summary);
-    assert_eq!(summary.receipt_reads, 4, "{summary:?}");
+    assert_eq!(summary.receipt_reads, 5, "{summary:?}");
     assert!(
         summary
             .expired_receipts
@@ -183,17 +187,25 @@ fn receipt_memory_serves_an_unchanged_directory_and_rereads_a_changed_file() {
         "{summary:?}"
     );
 
-    // Pass 2: only the rewritten file reads again; its stripped verdict is
-    // then remembered.
+    // Pass 2: only the rewritten file and the io fault read again; the
+    // stripped verdict of the former is then remembered.
+    let mut summary = crate::runtime::gc_sweep::GcSummary::default();
+    expire_receipt_pass(&home, retain_days, &mut summary);
+    assert_eq!(summary.receipt_reads, 2, "{summary:?}");
+
+    // Pass 3, otherwise unchanged: the memory serves every parsed and
+    // malformed receipt. Only the io fault reads again, and it still
+    // reports its reason, never remembered as a verdict.
     let mut summary = crate::runtime::gc_sweep::GcSummary::default();
     expire_receipt_pass(&home, retain_days, &mut summary);
     assert_eq!(summary.receipt_reads, 1, "{summary:?}");
-
-    // Pass 3, fully unchanged: no receipt opens. The bad receipt still
-    // reports its reason, served from memory.
-    let mut summary = crate::runtime::gc_sweep::GcSummary::default();
-    expire_receipt_pass(&home, retain_days, &mut summary);
-    assert_eq!(summary.receipt_reads, 0, "{summary:?}");
+    assert!(
+        summary
+            .kept_receipts
+            .iter()
+            .any(|(n, r)| n.contains("memo-io") && r.contains("unreadable")),
+        "{summary:?}"
+    );
     assert!(
         summary
             .kept_receipts
@@ -212,20 +224,28 @@ fn receipt_memory_serves_an_unchanged_directory_and_rereads_a_changed_file() {
     let mut summary = crate::runtime::gc_sweep::GcSummary::default();
     expire_receipt_pass(&home, retain_days, &mut summary);
     assert_eq!(
-        summary.receipt_reads, 1,
+        summary.receipt_reads, 2,
         "a changed file reads again: {summary:?}"
     );
 
-    // A file gone from the directory leaves the memory.
+    // A file gone from the directory leaves the memory; the io fault
+    // still reads, still reports, still remembers nothing.
     std::fs::remove_file(&bad_path).unwrap();
     let mut summary = crate::runtime::gc_sweep::GcSummary::default();
     expire_receipt_pass(&home, retain_days, &mut summary);
-    assert_eq!(summary.receipt_reads, 0, "{summary:?}");
+    assert_eq!(summary.receipt_reads, 1, "{summary:?}");
     assert!(
         !summary
             .kept_receipts
             .iter()
             .any(|(n, _)| n.contains("memo-bad")),
+        "{summary:?}"
+    );
+    assert!(
+        summary
+            .kept_receipts
+            .iter()
+            .any(|(n, r)| n.contains("memo-io") && r.contains("unreadable")),
         "{summary:?}"
     );
     let _ = std::fs::remove_dir_all(dir.path());

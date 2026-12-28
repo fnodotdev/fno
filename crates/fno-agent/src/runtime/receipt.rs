@@ -233,8 +233,10 @@ enum ReceiptVerdict {
         reaped_at: String,
         nothing_left: bool,
     },
-    /// Unreadable, malformed, or an unparseable `reaped_at`: the keep
-    /// row's reason, reported on every pass while the file stays this way.
+    /// Malformed bytes, or an unparseable `reaped_at`: the keep row's
+    /// reason, reported on every pass while the file stays this way. An
+    /// I/O read error is never a verdict: it is not a fact about the
+    /// bytes, so it stores nothing and the next pass reads again.
     Bad { reason: String },
 }
 
@@ -337,15 +339,23 @@ fn read_and_classify(
     summary: &mut GcSummary,
 ) {
     summary.receipt_reads += 1;
-    let read = std::fs::read(path)
-        .map_err(|e| format!("receipt unreadable: {e}"))
-        .and_then(|raw| {
-            serde_json::from_slice::<ReapReceipt>(&raw)
-                .map_err(|e| format!("receipt malformed: {e}"))
-        });
-    let receipt = match read {
+    // An I/O fault is not a fact about the bytes: a full file table or a
+    // permission error leaves the file time and length alone, so it
+    // stores nothing, drops any old entry, and the next pass reads again.
+    let raw = match std::fs::read(path) {
+        Ok(raw) => raw,
+        Err(err) => {
+            forget(dir, &name);
+            summary
+                .kept_receipts
+                .push((name, format!("receipt unreadable: {err}")));
+            return;
+        }
+    };
+    let receipt = match serde_json::from_slice::<ReapReceipt>(&raw) {
         Ok(receipt) => receipt,
-        Err(reason) => {
+        Err(e) => {
+            let reason = format!("receipt malformed: {e}");
             remember(
                 dir,
                 &name,

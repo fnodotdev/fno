@@ -445,8 +445,8 @@ pub(crate) fn thread_cpu_ns() -> Option<u64> {
 /// The calling thread's cpu plus the cpu its pass has inherited from
 /// workers so far. `Pass::inherit` workers add their thread time to the
 /// pass counter when their thread ends, so a stage that joins workers
-/// sees their time in this total. `None` propagates: a caller without a
-/// cpu clock reports no number rather than an invented zero.
+/// sees their time in this total. A caller without a cpu clock starts
+/// from `None`, and [`cpu_ms_since`] reads a missing clock as 0.
 pub(crate) fn stage_cpu_ns() -> Option<u64> {
     let own = thread_cpu_ns()?;
     let inherited = CURRENT.with(|current| {

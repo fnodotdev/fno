@@ -3868,7 +3868,7 @@ event_types:
           description: "One object per held row: id, reason, detail, age_s (nullable), escalated."
 
   - name: retire_stage_cost
-    description: "One row per daemon retire or roster-sweep tick naming the wall time and child-launch count each of the sweep's own stages spent, read off the same pass the cost governor charges: which stage actually pays for a stretched cadence, instead of one opaque total. The retirement_sweep arm's tick names teams, zombie, gc, nudge, unowned, builds, mux; the independent roster_sweep arm's tick names its own single roster stage."
+    description: "One row per daemon retire or roster-sweep tick naming the wall time, cpu time and child-launch count each of the sweep's own stages spent, read off the same pass the cost governor charges: which stage actually pays for a stretched cadence, instead of one opaque total. The retirement_sweep arm's tick names teams, zombie, gc, nudge, unowned, builds, mux; the independent roster_sweep arm's tick names its own single roster stage."
     # Same writer as retire_holds (loop_runtime.rs Journal::append), same
     # hardcoded envelope source "loop" for a tick the scheduler names
     # "daemon" in data.
@@ -3881,7 +3881,7 @@ event_types:
           description: "The scheduler that ran the tick, 'daemon'."
         stages:
           type: array
-          description: "One object per stage, in run order: stage (name), ms (wall time), launches (child-process count)."
+          description: "One object per stage, in run order: stage (name), ms (wall time), launches (child-process count), cpu_ms (cpu time). The gc and nudge rows also carry parts, an array of {part, cpu_ms} objects naming each stage part's cpu, in run order."
 
   - name: row_liveness_drift
     description: "The retirement sweep held a claude row whose fno verdict reads Live while the vendor roster reads it finished: the recorded disagreement between fno's rows and the vendor check, emitted at the keep decision. Never an override; the row stays."
