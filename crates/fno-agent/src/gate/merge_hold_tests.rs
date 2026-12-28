@@ -347,7 +347,7 @@ fn hold_set_reports_merge_visibility() {
     let receipt: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(receipt["outcome"], "held", "{out}");
     assert_eq!(receipt["merge_visible"], true, "{out}");
-    assert!(receipt.get("warning").is_none(), "{out}");
+    assert!(receipt["warning"].is_null(), "{out}");
 
     let hold =
         json!({"reason": "r", "release_when": "w", "set_by": "s", "review_on": "2026-10-06"});

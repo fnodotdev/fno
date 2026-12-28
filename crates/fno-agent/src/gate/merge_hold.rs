@@ -477,9 +477,8 @@ fn merge_visibility(entry: &Value, rows: &[Value]) -> Option<(Option<bool>, Opti
     if refs.is_empty() {
         return None;
     }
-    let root = entry
-        .get("cwd")
-        .and_then(Value::as_str)
+    let root = entry["cwd"]
+        .as_str()
         .map(PathBuf::from)
         .filter(|p| p.is_absolute());
     let Some(root) = root else {
