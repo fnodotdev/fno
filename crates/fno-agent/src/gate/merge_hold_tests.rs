@@ -356,6 +356,6 @@ fn hold_set_reports_merge_visibility() {
         json!({"id": "t-0009", "project": "books", "cwd": "/repo", "pr_number": 9, "dispatch_hold": hold}),
     ];
     let (visible, warning) = merge_visibility(&rows[1], &rows).unwrap();
-    assert_eq!(visible, Some(false));
-    assert!(warning.unwrap().contains("pr_url"));
+    assert_eq!(visible, None);
+    assert!(warning.unwrap().contains("set pr_url"));
 }

@@ -465,13 +465,16 @@ fn queued_ci_refusal(entry: &Value, payload: &Value) -> Option<Value> {
     ))
 }
 
-/// Whether the merge read of each PR the node binds would see its hold. Each
-/// ref is read as the weakest PR a node can have: its number and full url
-/// only, no branch and no closure line, so a hold seen here is seen by every
-/// richer read, and `false` can over-warn but never under-warn. Rooted at the
-/// node's own checkout, the only root hold-set knows. A bare-number ref is
-/// project-scoped, so a project that differs from the checkout's reads false.
-/// A node with no PR ref answers `None`: its target branch will name it.
+/// Whether the merge read of each PR the node binds would see its hold. A
+/// ref with a full url is read as the weakest PR a node can have: its number
+/// and url only, no branch and no closure line, so a hold seen here is seen by
+/// every richer read, and `false` can over-warn but never under-warn. The url
+/// backref ignores the root, so the node's cwd matters only for rows the
+/// probe scopes by checkout. A ref with no url is never `true`: the merge runs
+/// in the PR's own repo, which hold-set cannot see, so it answers `None` and
+/// names `pr_url`. An `additional_prs` entry given as a bare number or a url
+/// string reads `false`, because the binding index skips that shape. A node
+/// with no PR ref answers `None`: its target branch will name it.
 fn merge_visibility(entry: &Value, rows: &[Value]) -> Option<(Option<bool>, Option<String>)> {
     let refs = crate::merge_gates::pr_refs_of(entry);
     if refs.is_empty() {
@@ -480,20 +483,28 @@ fn merge_visibility(entry: &Value, rows: &[Value]) -> Option<(Option<bool>, Opti
     let root = entry["cwd"]
         .as_str()
         .map(PathBuf::from)
-        .filter(|p| p.is_absolute());
-    let Some(root) = root else {
-        return Some((
-            None,
-            Some("merge visibility unknown: the node has no absolute cwd; set pr_url".to_string()),
-        ));
-    };
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| PathBuf::from("/"));
     let mut visible = Some(true);
     let mut warning: Option<String> = None;
     for pr in refs {
+        let url = pr.url.clone().unwrap_or_default();
+        if url.is_empty() {
+            if visible == Some(true) {
+                visible = None;
+            }
+            warning.get_or_insert_with(|| {
+                format!(
+                    "PR {} has no pr_url, so the merge read cannot be shown to see this hold; set pr_url",
+                    pr.number
+                )
+            });
+            continue;
+        }
         let facts = crate::authorized_merge::PrFacts {
             number: pr.number,
             head_ref: String::new(),
-            url: pr.url.clone().unwrap_or_default(),
+            url,
             body: Some(String::new()),
             ..Default::default()
         };
