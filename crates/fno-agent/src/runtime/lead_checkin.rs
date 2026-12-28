@@ -821,8 +821,8 @@ fn team_split_fields(
     }
 }
 
-/// The trailing-window refusal rate: the cheapest available proxy for
-/// context degradation, no model introspection needed. Resolves its OWN
+/// The trailing-window refusal rate: the share of the last 200 tool calls
+/// that were refused or failed. Resolves its OWN
 /// ambient identity (same primitive `claim_store`/`lead_verdict_inputs`
 /// already use) rather than taking a flag, so no CLI surface or Python
 /// wiring is needed to reach it - every harness with a transcript store the
@@ -3347,7 +3347,7 @@ pub fn run_lead_checkin(args: &[String]) -> i32 {
         return 2;
     }
     // The beat stamps the lead clock first: the holder session it names is
-    // what the previous-beat lookup and the refusal trend key on. The
+    // what the previous-beat lookup keys on. The
     // harness title rename runs after the row is out (see the emit site),
     // never before it.
     let holder = crate::team_names::stamp_beat_lead(&home.team_names_json(), &ctx.cwd, &ctx.scope);

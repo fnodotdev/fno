@@ -629,8 +629,6 @@ pub(crate) struct BeatData {
     pub(crate) capacity_disagree: Option<bool>,
     #[serde(default, deserialize_with = "opt_i64")]
     pub(crate) unparsed_lines: Option<i64>,
-    #[serde(default, deserialize_with = "opt_f64")]
-    pub(crate) refusal_rate: Option<f64>,
     #[serde(default, deserialize_with = "opt_bool")]
     pub(crate) load_discounted: Option<bool>,
     #[serde(default, deserialize_with = "opt_u64")]
@@ -653,8 +651,6 @@ pub(crate) struct BeatData {
     pub(crate) posture_drifted: Option<bool>,
     #[serde(default, deserialize_with = "opt_string")]
     pub(crate) change_appended_to: Option<String>,
-    #[serde(default, deserialize_with = "opt_string")]
-    pub(crate) harness: Option<String>,
     #[serde(default)]
     pub(crate) self_hold: Option<Value>,
     #[serde(default)]
