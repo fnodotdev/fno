@@ -57,6 +57,9 @@ pub mod feed;
 /// defaults) both binaries share. std-only, so it needs no feature.
 pub mod homes;
 
+/// The one bounded read of a child's output, std-only, shared by `fno-agent` and `fno`.
+pub mod capture;
+
 pub mod git;
 
 /// The one runtime-lane resolver (image to exec plus the nested lane argv), std-only,

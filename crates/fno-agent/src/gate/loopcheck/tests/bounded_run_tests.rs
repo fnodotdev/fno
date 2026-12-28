@@ -35,6 +35,31 @@ fn bounded_run_kills_a_forked_process_group_on_timeout() {
     }
 }
 
+// Model: 1 stub, 1 grandchild.
+#[test]
+fn a_cut_gate_read_is_unknown() {
+    let tmp = tempfile::tempdir().unwrap();
+    let gh = write_exec(tmp.path(), "gh", "#!/bin/sh\n(sleep 30) &\necho '{}'\n");
+    let started = std::time::Instant::now();
+    let err = match bounded_read(
+        gh.as_os_str(),
+        &["api", "repos/o/r"],
+        tmp.path(),
+        "pr view",
+        std::time::Duration::from_secs(1),
+    ) {
+        Ok(_) => panic!("a held pipe must never read as a clear answer"),
+        Err(err) => err,
+    };
+    assert!(started.elapsed() < std::time::Duration::from_secs(3));
+    assert_eq!(err.kind, ReadErrorKind::Unrunnable);
+    assert!(
+        err.stderr_tail.starts_with("output cut:"),
+        "{}",
+        err.stderr_tail
+    );
+}
+
 /// Render a `BoundedRun` variant name for assertion failures without a
 /// Debug derive on the payload-carrying enum.
 fn bounded_kind(run: &BoundedRun) -> &'static str {
@@ -43,6 +68,7 @@ fn bounded_kind(run: &BoundedRun) -> &'static str {
         BoundedRun::TimedOut(..) => "TimedOut",
         BoundedRun::SpawnFailed(_) => "SpawnFailed",
         BoundedRun::WaitFailed => "WaitFailed",
+        BoundedRun::Cut(_) => "Cut",
         BoundedRun::Refused => "Refused",
     }
 }

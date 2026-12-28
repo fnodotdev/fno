@@ -11,8 +11,9 @@
 //! store, read through `objects/info/alternates`: git packs again what it
 //! finds beside commits it fetches, and aborts on a folder that is not whole.
 
-use crate::bounded_cmd::{OutputBounded, PIPE_KEEP_BYTES};
+use crate::bounded_cmd::OutputBounded;
 use crate::spawn::accounts::state::lock;
+use fno_proto::capture::{Cut, Stream, KEEP_BYTES};
 use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{Seek, Write};
@@ -423,15 +424,16 @@ fn branch_ref(repo: &str, branch: &str) -> String {
 fn succeeded(step: &str, output: std::io::Result<Output>) -> Result<Vec<u8>, ObjectsError> {
     let step = step.to_string();
     match output {
-        Err(error) => Err(ObjectsError::Spawn(step, error)),
+        Err(error) => match fno_proto::capture::cut_of(&error).map(|cut| cut.cut) {
+            Some(Cut::Overflow {
+                stream: Stream::Stdout,
+            }) => Err(ObjectsError::TooLarge(KEEP_BYTES, KEEP_BYTES)),
+            _ => Err(ObjectsError::Spawn(step, error)),
+        },
         Ok(output) if !output.status.success() => Err(ObjectsError::Git(
             step,
             reason(&String::from_utf8_lossy(&output.stderr)),
         )),
-        // The rest of a longer answer is cut off.
-        Ok(output) if output.stdout.len() >= PIPE_KEEP_BYTES => {
-            Err(ObjectsError::TooLarge(output.stdout.len(), PIPE_KEEP_BYTES))
-        }
         Ok(output) => Ok(output.stdout),
     }
 }
