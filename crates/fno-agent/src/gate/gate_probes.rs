@@ -967,8 +967,18 @@ fn dispatch_hold_narrowed(
     projection: &[Value],
     disarm: bool,
 ) -> ProbeOutcome {
-    let candidates = binding_candidates(graph_path, facts).unwrap_or_default();
-    let slice = read_binding_slice(graph_path, &candidates).unwrap_or_default();
+    let unreadable = || {
+        ProbeOutcome::Inconclusive(format!(
+            "dispatch-hold-unknown: binding read failed for PR {}; {DISPATCH_HOLD_RECOVERY}",
+            facts.number
+        ))
+    };
+    let Some(candidates) = binding_candidates(graph_path, facts) else {
+        return unreadable();
+    };
+    let Some(slice) = read_binding_slice(graph_path, &candidates) else {
+        return unreadable();
+    };
     // One row per node, its fullest read. A light projection row that won
     // over the ladder's own read of an ancestor would drop the hold declared
     // there, and a node listed twice would read as two bindings.
@@ -1125,6 +1135,17 @@ pub(crate) fn dispatch_hold_rows(root: &Path, facts: &PrFacts, entries: &[Value]
     dispatch_hold_rows_scoped(root, facts, &entries, true)
 }
 
+/// The same walk for a caller that only reads rows it already holds: a
+/// positive verdict refuses and never touches GitHub's queue.
+pub(crate) fn dispatch_hold_rows_read(
+    root: &Path,
+    facts: &PrFacts,
+    entries: &[Value],
+) -> ProbeOutcome {
+    let entries: Vec<&Value> = entries.iter().collect();
+    dispatch_hold_rows_scoped(root, facts, &entries, false)
+}
+
 fn dispatch_hold_rows_scoped(
     root: &Path,
     facts: &PrFacts,
@@ -1139,7 +1160,9 @@ fn dispatch_hold_rows_scoped(
         .filter_map(|e| RowFacts::id_of(e).map(|id| (id, *e)))
         .collect();
     // A graph that names no project for this root scopes nothing: every row
-    // stays a candidate, never an assumed clear (`row_matches_project`).
+    // stays a candidate, never an assumed clear (`row_matches_project`). The
+    // scope applies to number-only bindings: a branch, closure id or full url
+    // names its node exactly, whatever project the node carries.
     let canonical = crate::paths::canonical_repo_root(root).unwrap_or_else(|| root.to_path_buf());
     let project = crate::backlog_ready::detect_project(entries, &canonical.to_string_lossy());
     let keys = crate::org_board::prs::pr_binding_keys(
@@ -1164,9 +1187,6 @@ fn dispatch_hold_rows_scoped(
         let Some(entry) = by_id.get(id.as_str()) else {
             continue;
         };
-        if !crate::backlog_ready::row_matches_project(entry, project.as_deref()) {
-            continue;
-        }
         if let Some(v) = crate::backlog_ready::hold_verdict_receipt(entry, &by_id) {
             match hold_outcome(root, facts, &v, disarm) {
                 refusal @ ProbeOutcome::Refused(_) => return refusal,

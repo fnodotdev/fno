@@ -11,6 +11,7 @@
 //! new top-level root, and keeps the writer out of the Python tree the file
 //! budget caps.
 
+use crate::authorized_merge::ProbeOutcome;
 use crate::backlog::row_facts::RowFacts;
 use crate::backlog_ready::{
     dispatch_hold, dispatch_hold_verdict, read_frontmatter, resolve_plan_probe, HoldState,
@@ -60,6 +61,8 @@ pub fn run(op: &str, payload: &Value) -> String {
                     .chain([
                         "contained_in",
                         "dispatch_hold",
+                        "pr_url",
+                        "additional_prs",
                         "superseded_by",
                         "deferred_at",
                     ])
@@ -91,7 +94,7 @@ pub fn run(op: &str, payload: &Value) -> String {
         .unwrap_or(node)
         .to_string();
     match op.strip_prefix("hold-").unwrap_or(op) {
-        "set" => set_hold(&entry, &node_id, payload, &graph),
+        "set" => set_hold(&entry, &node_id, payload, &graph, &entries),
         "release" => {
             let decisions = crate::decision_index::default_state_path("decisions.jsonl");
             release_hold(&entry, &node_id, payload, &entries, &graph, &decisions)
@@ -462,7 +465,87 @@ fn queued_ci_refusal(entry: &Value, payload: &Value) -> Option<Value> {
     ))
 }
 
-fn set_hold(entry: &Value, node_id: &str, payload: &Value, graph: &Path) -> String {
+/// Whether the merge read of each PR the node binds would see its hold. Each
+/// ref is read as the weakest PR a node can have: its number and full url
+/// only, no branch and no closure line, so a hold seen here is seen by every
+/// richer read, and `false` can over-warn but never under-warn. Rooted at the
+/// node's own checkout, the only root hold-set knows. A bare-number ref is
+/// project-scoped, so a project that differs from the checkout's reads false.
+/// A node with no PR ref answers `None`: its target branch will name it.
+fn merge_visibility(entry: &Value, rows: &[Value]) -> Option<(Option<bool>, Option<String>)> {
+    let refs = crate::merge_gates::pr_refs_of(entry);
+    if refs.is_empty() {
+        return None;
+    }
+    let root = entry
+        .get("cwd")
+        .and_then(Value::as_str)
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute());
+    let Some(root) = root else {
+        return Some((
+            None,
+            Some("merge visibility unknown: the node has no absolute cwd; set pr_url".to_string()),
+        ));
+    };
+    let mut visible = Some(true);
+    let mut warning: Option<String> = None;
+    for pr in refs {
+        let facts = crate::authorized_merge::PrFacts {
+            number: pr.number,
+            head_ref: String::new(),
+            url: pr.url.clone().unwrap_or_default(),
+            body: Some(String::new()),
+            ..Default::default()
+        };
+        match crate::gate_probes::dispatch_hold_rows_read(&root, &facts, rows) {
+            ProbeOutcome::Refused(_) => {}
+            ProbeOutcome::Clear => {
+                visible = Some(false);
+                warning.get_or_insert_with(|| {
+                    format!(
+                        "merge read of PR {} would not see this hold; set pr_url or a Backlog-Closure line",
+                        pr.number
+                    )
+                });
+            }
+            ProbeOutcome::Inconclusive(text) => {
+                if visible == Some(true) {
+                    visible = None;
+                }
+                warning.get_or_insert(text);
+            }
+        }
+    }
+    Some((visible, warning))
+}
+
+/// Adds `merge_visible` (and a `warning` when the hold may go unseen) to a
+/// hold-set receipt, the warning also on stderr. Changes no exit code.
+fn with_merge_visibility(mut out: Value, entry: &Value, rows: &[Value]) -> Value {
+    let Some((visible, warning)) = merge_visibility(entry, rows) else {
+        return out;
+    };
+    if let Some(obj) = out.as_object_mut() {
+        obj.insert(
+            "merge_visible".into(),
+            visible.map(Value::Bool).unwrap_or(Value::Null),
+        );
+        if let Some(text) = warning {
+            eprintln!("hold-set: {text}");
+            obj.insert("warning".into(), Value::String(text));
+        }
+    }
+    out
+}
+
+fn set_hold(
+    entry: &Value,
+    node_id: &str,
+    payload: &Value,
+    graph: &Path,
+    entries: &[Value],
+) -> String {
     let reason = payload_str(payload, "reason").unwrap_or("");
     let release_when = payload_str(payload, "release_when").unwrap_or("");
     let set_by = payload_str(payload, "set_by").unwrap_or("");
@@ -513,6 +596,7 @@ fn set_hold(entry: &Value, node_id: &str, payload: &Value, graph: &Path) -> Stri
                 entry,
                 node_id,
                 graph,
+                entries,
                 &reason,
                 &release_when,
                 &set_by,
@@ -527,15 +611,15 @@ fn set_hold(entry: &Value, node_id: &str, payload: &Value, graph: &Path) -> Stri
     };
     if !matches!(dispatch_hold(entry), HoldState::Absent) {
         let (r, w) = existing_hold(&probe);
-        return receipt(
+        let refusal = receipt(
             "refused",
             3,
             format!(
                 "node {node_id} is already held: reason={r} release_when={w}; lift it with `{}`",
                 release_hint(node_id)
             ),
-        )
-        .to_string();
+        );
+        return with_merge_visibility(refusal, entry, entries).to_string();
     }
     let mut hold = Map::new();
     hold.insert("reason".into(), Value::String(reason.to_string()));
@@ -587,7 +671,7 @@ fn set_hold(entry: &Value, node_id: &str, payload: &Value, graph: &Path) -> Stri
         obj.insert("pr".into(), pr.map(Value::from).unwrap_or(Value::Null));
         obj.insert("disarm".into(), Value::String(disarm.clone()));
     }
-    out.to_string()
+    with_merge_visibility(out, entry, entries).to_string()
 }
 
 /// The plan-less hold home: the node row's own `dispatch_hold`
@@ -598,6 +682,7 @@ fn set_node_hold(
     entry: &Value,
     node_id: &str,
     graph: &Path,
+    entries: &[Value],
     reason: &str,
     release_when: &str,
     set_by: &str,
@@ -619,7 +704,7 @@ fn set_node_hold(
                 .and_then(Value::as_str)
                 .unwrap_or("")
         };
-        return receipt(
+        let refusal = receipt(
             "refused",
             3,
             format!(
@@ -629,8 +714,8 @@ fn set_node_hold(
                 say("release_when"),
                 release_hint(node_id)
             ),
-        )
-        .to_string();
+        );
+        return with_merge_visibility(refusal, entry, entries).to_string();
     }
     let mut hold = Map::new();
     hold.insert("reason".into(), Value::String(reason.to_string()));
@@ -672,7 +757,19 @@ fn set_node_hold(
         obj.insert("pr".into(), pr.map(Value::from).unwrap_or(Value::Null));
         obj.insert("disarm".into(), Value::String(disarm.clone()));
     }
-    out.to_string()
+    // The written row now carries the hold; the rows read before the write
+    // do not.
+    let rows: Vec<Value> = entries
+        .iter()
+        .map(|row| {
+            if RowFacts::id_of(row) == Some(node_id) {
+                fresh.clone()
+            } else {
+                row.clone()
+            }
+        })
+        .collect();
+    with_merge_visibility(out, &fresh, &rows).to_string()
 }
 
 /// Locked read-modify-write of the node row's `dispatch_hold` field

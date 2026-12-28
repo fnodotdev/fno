@@ -339,3 +339,23 @@ fn release_with_both_homes_set_lifts_the_plan_block_and_the_node_field() {
     assert_eq!(entry.pointer("/dispatch_hold"), None);
     assert!(matches!(dispatch_hold(&entry), HoldState::Absent));
 }
+
+#[test]
+fn hold_set_reports_merge_visibility() {
+    let fx = fixture(json!({"pr_number": 9, "pr_url": "https://github.com/o/r/pull/9"}));
+    let out = run("hold-set", &set_payload(fx.graph.display().to_string()));
+    let receipt: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(receipt["outcome"], "held", "{out}");
+    assert_eq!(receipt["merge_visible"], true, "{out}");
+    assert!(receipt.get("warning").is_none(), "{out}");
+
+    let hold =
+        json!({"reason": "r", "release_when": "w", "set_by": "s", "review_on": "2026-10-06"});
+    let rows = [
+        json!({"id": "t-0000", "project": "fno", "cwd": "/repo"}),
+        json!({"id": "t-0009", "project": "books", "cwd": "/repo", "pr_number": 9, "dispatch_hold": hold}),
+    ];
+    let (visible, warning) = merge_visibility(&rows[1], &rows).unwrap();
+    assert_eq!(visible, Some(false));
+    assert!(warning.unwrap().contains("pr_url"));
+}

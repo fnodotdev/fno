@@ -322,6 +322,9 @@ fn hold_refuses_a_merge_run_from_a_worktree_no_row_names() {
         json!({"id":"x-home", "project":"fno", "cwd":canonical}),
         json!({"id":"x-foreign", "project":"books", "cwd":"/foreign", "pr_number":9,
                 "dispatch_hold":{"reason":"foreign hold", "set_by":"lead", "release_when":"user ruling", "review_on":"2026-10-06"}}),
+        json!({"id":"x-furl", "project":"books", "cwd":"/foreign", "pr_number":9,
+                "pr_url":"https://github.com/o/other/pull/9",
+                "dispatch_hold":{"reason":"foreign hold", "set_by":"lead", "release_when":"user ruling", "review_on":"2026-10-06"}}),
     ];
     assert_eq!(
         dispatch_hold_rows(&linked, &facts(9), &entries),
@@ -730,4 +733,53 @@ fn a_check_of_one_pr_does_not_stop_the_check_of_the_next() {
         reason.starts_with("could not fetch the PR head"),
         "{reason}"
     );
+}
+
+#[test]
+fn hold_named_by_its_pr_binds_across_projects() {
+    let hold = json!({"reason": "awaiting ops", "set_by": "lead", "release_when": "ops done", "review_on": "2026-10-06"});
+    let root_row = json!({"id": "x-0001", "project": "fno", "cwd": "/repo"});
+    let row = |held: bool| {
+        let mut row = json!({"id": "x-c9a1", "cwd": "/Users/x/.fno"});
+        if held {
+            row["dispatch_hold"] = hold.clone();
+        }
+        vec![root_row.clone(), row]
+    };
+    let mut by_branch = facts(9);
+    by_branch.head_ref = "feature/x-c9a1-fix".into();
+    let mut by_closure = facts(9);
+    by_closure.head_ref = "docs/unrelated".into();
+    by_closure.body = Some("Fixes x-c9a1".into());
+    for named in [by_branch.clone(), by_closure] {
+        match dispatch_hold_rows(Path::new("/repo"), &named, &row(true)) {
+            ProbeOutcome::Refused(text) => assert!(text.contains("dispatch-hold:x-c9a1"), "{text}"),
+            other => panic!("expected Refused, got {other:?}"),
+        }
+    }
+    assert_eq!(
+        dispatch_hold_rows(Path::new("/repo"), &by_branch, &row(false)),
+        ProbeOutcome::Clear
+    );
+}
+
+#[test]
+fn hold_binding_read_failure_is_unknown() {
+    let dir = tempfile::tempdir().unwrap();
+    let blocker = dir.path().join("not-a-dir");
+    std::fs::write(&blocker, "").unwrap();
+    let projection = [json!({"id": "x-0001", "project": "fno", "cwd": "/repo"})];
+    let out = dispatch_hold_narrowed(
+        Path::new("/repo"),
+        &facts(9),
+        &blocker.join("graph.json"),
+        &projection,
+        false,
+    );
+    match out {
+        ProbeOutcome::Inconclusive(text) => {
+            assert!(text.contains("dispatch-hold-unknown"), "{text}")
+        }
+        other => panic!("expected Inconclusive, got {other:?}"),
+    }
 }
