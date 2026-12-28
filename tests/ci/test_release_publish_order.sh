@@ -384,7 +384,7 @@ check "an origin that does not answer is not read as a missing branch" $?
 # ------------------------------------- a newer stable replaces a waiting run
 # A fake gh serves five runs. Run 5 is this run. Run 1 waits on release, run 2
 # waits on another environment, run 3 lists as waiting but re-reads as
-# in_progress, run 4 is newer. Only run 1 may be cancelled, and no call may
+# in_progress, run 6 is newer than this run. Only run 1 may be cancelled, and no call may
 # write to a deployment.
 cw="$work/cw"
 mkdir -p "$cw/bin"
@@ -392,7 +392,7 @@ cat > "$cw/bin/gh" <<'GHEOF'
 #!/usr/bin/env bash
 echo "$*" >> "$CW_CALLS"
 case "$*" in
-  "run list "*) printf '1\n2\n3\n4\n5\n' ;;
+  "run list "*) printf '1\n2\n3\n6\n5\n' ;;
   "api repos/o/r/actions/runs/1/pending_deployments "*|"api repos/o/r/actions/runs/3/pending_deployments "*) echo release ;;
   "api repos/o/r/actions/runs/2/pending_deployments "*) echo staging ;;
   "api repos/o/r/actions/runs/1 "*) echo waiting ;;
@@ -410,7 +410,7 @@ run_cw scripts/release/cancel-waiting-stable.sh
 [ "$(grep -c '^run cancel ' "$cw/calls")" -eq 1 ] && grep -q '^run cancel 1 ' "$cw/calls" \
   && grep -qx 'cancelled waiting stable run 1, replaced by 5' "$cw/out" \
   && grep -q 'skip run 2' "$cw/out" && grep -q 'skip run 3: status re-read as in_progress' "$cw/out" \
-  && grep -q 'skip run 4' "$cw/out" && grep -q 'skip run 5' "$cw/out"
+  && grep -q 'skip run 6' "$cw/out" && grep -q 'skip run 5' "$cw/out"
 check "a newer stable cancels only an older run waiting on the release approval" $?
 ! grep -qE -- 'POST|-X|--method|review|approve|-f |--field' "$cw/calls"
 check "the cancel script never writes to a deployment" $?
