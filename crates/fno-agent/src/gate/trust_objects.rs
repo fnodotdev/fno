@@ -395,7 +395,14 @@ impl<'a> ObjectStore<'a> {
             .env("GIT_NO_LAZY_FETCH", "1")
             .env("GIT_TERMINAL_PROMPT", "0");
         if let Some(objects) = objects {
-            command.env("GIT_ALTERNATE_OBJECT_DIRECTORIES", objects);
+            // Git searches this variable before `objects/info/alternates`,
+            // so the fetched base copies come first, then the worker's
+            // folder.
+            let bases = self.bases().join("objects");
+            command.env(
+                "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+                format!("{}:{}", bases.display(), objects.display()),
+            );
         }
         command
             .arg("--git-dir")
