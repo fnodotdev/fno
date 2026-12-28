@@ -72,7 +72,12 @@ fn finalize_turn_row_adopts_by_sid_or_pid_and_refuses_a_foreign_namesake() {
     fresh.provider = Some("zcode".into());
 
     // Adopt by pid: the stamp row carries no sid yet, so the pid is what
-    // names it ours; fill-if-empty keeps an origin the report already wrote.
+    // names it ours; a recycled pid sitting on a foreign row must not take
+    // the adopt, and fill-if-empty keeps an origin the report already wrote.
+    let mut other_run = RegistryEntry::default();
+    other_run.name = "other-run".into();
+    other_run.pid = Some(4242);
+    other_run.status = crate::AgentStatus::Exited;
     let mut stamped = RegistryEntry::default();
     stamped.name = "turn-name".into();
     stamped.harness = Some("zcode".into());
@@ -81,7 +86,7 @@ fn finalize_turn_row_adopts_by_sid_or_pid_and_refuses_a_foreign_namesake() {
     stamped.watch = true;
     stamped.origin = Some("adopted".into());
     let mut reg = Registry::default();
-    reg.entries = vec![stamped];
+    reg.entries = vec![other_run, stamped];
     assert!(finalize_turn_row(
         &mut reg,
         "turn-name",
@@ -90,14 +95,26 @@ fn finalize_turn_row_adopts_by_sid_or_pid_and_refuses_a_foreign_namesake() {
         4242,
         true
     ));
-    assert_eq!(reg.entries.len(), 1);
-    let row = reg.entries.first().expect("the stamp row survives");
+    assert_eq!(reg.entries.len(), 2);
+    let row = reg
+        .entries
+        .iter()
+        .find(|e| e.name == "turn-name")
+        .expect("the stamp row survives");
     assert_eq!(row.status, crate::AgentStatus::Exited);
     assert!(row.watch);
     assert_eq!(row.log_path.as_deref(), Some("agents/logs/turn-name.jsonl"));
     assert_eq!(row.harness_session_id.as_deref(), Some(TURN));
     assert_eq!(row.short_id, "abc123d4");
     assert_eq!(row.origin.as_deref(), Some("adopted"));
+    let recycled = reg
+        .entries
+        .iter()
+        .find(|e| e.name == "other-run")
+        .expect("the foreign row survives");
+    assert_eq!(recycled.status, crate::AgentStatus::Exited);
+    assert_eq!(recycled.log_path, None);
+    assert!(!recycled.watch);
 
     // Adopt by sid: the report joined the stamp row mid-turn, so the sid
     // names it ours even after the pid is gone.

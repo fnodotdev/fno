@@ -231,19 +231,37 @@ fn run_turn(
     let stderr_text = stderr_handle.join().unwrap_or_default();
     let was_timed_out = watchdog.timed_out() || sigkill_escalated;
 
+    // Past the wait the exit is observed, so an error return settles the
+    // stamp row and drops the watch record here; the end write settles the
+    // success path. Left alone, an error row would sit Spawning over a dead
+    // pid, and a node-bound watch record would page the lead for an exit
+    // the lane saw.
+    let settle = |code: i32| {
+        if let Some((stamp_home, _, _)) = watch_stamp {
+            crate::runtime::headless_row::stamp_exit(stamp_home, name, Some(code));
+            crate::runtime::headless_exit_watch::disarm(stamp_home, name, pid);
+        }
+    };
     if crate::subprocess_ask::ask_interrupted() {
+        settle(130);
         return Err(("interrupted".to_string(), 130));
     }
     if was_timed_out {
+        settle(exit_code);
         return Err(("zcode turn timed out".to_string(), 12));
     }
-    let turn = crate::zcode::parse_turn_output(
+    let turn = match crate::zcode::parse_turn_output(
         exit_code == 0,
         Some(exit_code),
         &stdout_text,
         &stderr_text,
-    )
-    .map_err(|e| (e, 2))?;
+    ) {
+        Ok(turn) => turn,
+        Err(e) => {
+            settle(exit_code);
+            return Err((e, 2));
+        }
+    };
     // The lane survived the wait, so the daemon must not keep speaking for
     // the pid.
     if let Some((stamp_home, _, _)) = watch_stamp {
@@ -452,10 +470,12 @@ fn finalize_turn_row(
     turn_pid: u32,
     watch_row: bool,
 ) -> bool {
+    // The pid names the stamp row, and only a row of this run's own name
+    // may adopt by it: pids recycle onto older runs' rows.
     if let Some(entry) = reg
         .entries
         .iter_mut()
-        .find(|e| e.holds_session_id(turn_sid) || e.pid == Some(turn_pid))
+        .find(|e| e.holds_session_id(turn_sid) || (e.name == name && e.pid == Some(turn_pid)))
     {
         entry.status = crate::AgentStatus::Exited;
         entry.watch = watch_row;
