@@ -218,6 +218,19 @@ fn remove_manifest(scope: &str, owner_cwd: &str, expected_session: &str) {
 /// the caller's own; a caller whose stored rung is strictly above the row's
 /// (a smaller number), whose scope passes the grant check, and whose target
 /// was not granted by the user. A missing rung on either side refuses.
+/// Why the hand-off refused. Typed on this seam so the three hand-off
+/// helpers keep R6 (no new string-error signatures) while promote's public
+/// surface stays the string form the CLI prints.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+struct VacateError(String);
+
+impl From<VacateError> for String {
+    fn from(e: VacateError) -> String {
+        e.0
+    }
+}
+
 fn may_vacate(
     calling: &Calling,
     caller_live: Option<&RegistryEntry>,
@@ -225,15 +238,15 @@ fn may_vacate(
     scope: &str,
     projects: &HashMap<String, String>,
     entries: &[Value],
-) -> Result<(), String> {
+) -> Result<(), VacateError> {
     if caller_live.is_none() && matches!(calling, Calling::Human) {
         return Ok(());
     }
     let refusal = |why: String| {
-        format!(
+        VacateError(format!(
             "refusing to take the role held by {}: {why}",
             py_repr_str(&row.name)
-        )
+        ))
     };
     let Some(caller) = caller_live else {
         return Err(refusal(
@@ -291,29 +304,29 @@ fn holder_checks(
     caller_live: Option<&RegistryEntry>,
     projects: &HashMap<String, String>,
     entries: &[Value],
-) -> Result<RegistryEntry, String> {
+) -> Result<RegistryEntry, VacateError> {
     let holder = locked(rows, expect).map(|r| r.clone()).ok_or_else(|| {
-        format!(
+        VacateError(format!(
             "refusing the hand-off: no live row matches the holder {}; the registry moved \
              under the grant.",
             py_repr_str(&expect.name)
-        )
+        ))
     })?;
     if terminal(&holder) {
-        return Err(format!(
+        return Err(VacateError(format!(
             "refusing the hand-off from {}: its STORED status is {}, which is terminal, so \
              there is no live holder to hand the scope over. `fno agent registry reconcile` \
              frees the scope if the session is really gone.",
             py_repr_str(&holder.name),
             py_repr_str(&status_of(&holder))
-        ));
+        )));
     }
     if !crate::loop_lead::same_territory(
         holder.role_scope.as_deref().unwrap_or(""),
         scope,
         projects,
     ) {
-        return Err(format!(
+        return Err(VacateError(format!(
             "refusing the hand-off from {}: it does not hold {} (it holds {}), so it has \
              nothing to hand over.",
             py_repr_str(&holder.name),
@@ -322,14 +335,14 @@ fn holder_checks(
                 .role_scope
                 .as_deref()
                 .map_or("None".into(), py_repr_str)
-        ));
+        )));
     }
     if holder_session(&holder).is_none() {
-        return Err(format!(
+        return Err(VacateError(format!(
             "refusing the hand-off from {}: it carries no session, so its manifest and \
              retired-lead marker could not be retired cleanly.",
             py_repr_str(&holder.name)
-        ));
+        )));
     }
     may_vacate(calling, caller_live, &holder, scope, projects, entries)?;
     Ok(holder)
@@ -344,13 +357,13 @@ fn vacate_row(
     expect: &RegistryEntry,
     handle: &str,
     receipt: &mut Map<String, Value>,
-) -> Result<(String, String, String), String> {
+) -> Result<(String, String, String), VacateError> {
     let row = locked(rows, expect).ok_or_else(|| {
-        format!(
+        VacateError(format!(
             "refusing to role {}: the row holding the vacated role disappeared before the \
              write committed.",
             py_repr_str(handle)
-        )
+        ))
     })?;
     row.role_level = None;
     row.role_scope = None;
