@@ -7,6 +7,8 @@
 
 use serde_json::Value;
 
+use std::path::{Path, PathBuf};
+
 use super::settings;
 
 /// `[a-z][a-z0-9]{0,7}-?[0-9a-f]{4,8}` fullmatch - the dash is optional so
@@ -511,6 +513,133 @@ pub(crate) fn display_miss_suffix(token: &str) -> String {
         )
     } else {
         String::new()
+    }
+}
+
+/// Where a resolved row lives, in the order the ladder serves it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Residency {
+    /// A working-graph row without an `archived_at` stamp.
+    Live,
+    /// A working-graph row the archive sweep stamped. A write still lands
+    /// on it; it never wakes the row or moves its status.
+    Archived,
+    /// No store row carries it; a legacy `graph-archive` file does. That
+    /// file is read-only, so a write door refuses.
+    ArchiveFile(PathBuf),
+}
+
+/// One resolution answer: the canonical id, the matched row, and where the
+/// row lives. `row` rides along for callers that tier-check the hit (get's
+/// strict number-collision check reads the row's aliases).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Resolved {
+    pub id: String,
+    pub residency: Residency,
+    pub row: Value,
+}
+
+/// Why a door got no writable answer. `NoMatch` and `ArchiveFile` carry the
+/// print-ready refusal body; an `Unreadable` store is distinct from a token
+/// miss, because the token may name a row the store would answer with.
+#[derive(Debug)]
+pub enum ResolveMiss {
+    NoMatch {
+        line: String,
+    },
+    ArchiveFile {
+        line: String,
+    },
+    Unreadable {
+        error: super::graph_store::StoreError,
+    },
+}
+
+impl ResolveMiss {
+    /// The body a door prints after its own `Error:` prefix.
+    pub fn refusal_body(&self) -> String {
+        match self {
+            ResolveMiss::NoMatch { line } | ResolveMiss::ArchiveFile { line } => line.clone(),
+            ResolveMiss::Unreadable { error } => {
+                format!("the graph could not be read: {error}")
+            }
+        }
+    }
+}
+
+/// The print-ready miss body: `no node resolves to '<token>'`, plus the
+/// both-forms suffix when the token reads as a display number.
+pub fn miss_line(token: &str) -> String {
+    format!(
+        "no node resolves to '{token}'{}",
+        display_miss_suffix(token)
+    )
+}
+
+/// The one ladder every node token resolves through: the exact tiers over
+/// get's residency order. Full store rows first, so the alias tier a light
+/// index drops stays alive, then the legacy `graph-archive` files. Exact
+/// tiers only: a title never resolves here, so a write door that runs this
+/// first cannot free-text-match a row. Read-only: it names the row, it
+/// never writes, so it cannot wake a node or move a status.
+pub fn resolve_node_token(graph: &Path, token: &str) -> Result<Resolved, ResolveMiss> {
+    let rows = match super::graph_store::read_rows(graph) {
+        Ok(rows) => rows,
+        Err(error) => return Err(ResolveMiss::Unreadable { error }),
+    };
+    if let Some(hit) = resolve_tiers(&rows, token) {
+        let residency = if hit.get("archived_at").and_then(Value::as_str).is_some() {
+            Residency::Archived
+        } else {
+            Residency::Live
+        };
+        return Ok(resolved_from(hit, residency));
+    }
+    if let Some(state_dir) = settings::state_dir() {
+        for name in ["graph-archive.db", "graph-archive.json"] {
+            let rows = super::graph_store::archive_rows_from(&state_dir, name);
+            if let Some(hit) = resolve_tiers(&rows, token) {
+                return Ok(resolved_from(
+                    hit,
+                    Residency::ArchiveFile(super::graph_store::archive_file_path(&state_dir, name)),
+                ));
+            }
+        }
+    }
+    Err(ResolveMiss::NoMatch {
+        line: miss_line(token),
+    })
+}
+
+fn resolved_from(row: &Value, residency: Residency) -> Resolved {
+    Resolved {
+        id: row
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        residency,
+        row: row.clone(),
+    }
+}
+
+/// The write-door shape of the ladder: a store-resident row (live or
+/// archived) resolves, because a write lands on the canonical id and
+/// respects the row's standing. An archive-file row and a token miss
+/// refuse with the door's print-ready body. At most one row can match:
+/// the tiers are exact and the store's id and slug are unique, so a write
+/// never has to choose between two nodes.
+pub fn resolve_for_write(graph: &Path, token: &str) -> Result<Resolved, ResolveMiss> {
+    let resolved = resolve_node_token(graph, token)?;
+    match &resolved.residency {
+        Residency::Live | Residency::Archived => Ok(resolved),
+        Residency::ArchiveFile(file) => Err(ResolveMiss::ArchiveFile {
+            line: format!(
+                "'{}' lives in the archive file {}; rows there are read-only, so nothing writes to them",
+                resolved.id,
+                file.display()
+            ),
+        }),
     }
 }
 

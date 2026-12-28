@@ -9,7 +9,7 @@ use std::path::Path;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use super::node_ref::resolve_tiers;
+use super::node_ref::{resolve_node_token, Residency, ResolveMiss};
 use super::settings;
 use super::workflows::text_at;
 use crate::graph_store;
@@ -487,34 +487,22 @@ fn deliver(readers: &NoteReaders, text: &str, json_out: bool) -> i32 {
     4
 }
 
-/// Resolve resident rows before consulting the separate archive stores.
-fn live_entry(graph: &Path, query: &str) -> Result<Option<Value>, graph_store::StoreError> {
-    if let Some(row) = graph_store::read_one(graph, query)? {
-        return Ok(Some(row));
-    }
-    let rows = graph_store::read_rows(graph)?;
-    Ok(resolve_tiers(&rows, query).cloned())
-}
-
+/// One ladder for reads and writes: the shared resolver answers the spelling
+/// and the residency, and the store path rides on it. Store rows (live or
+/// archived-stamped) serve from the graph; rows only the archive files carry
+/// serve from the file they were found in.
 fn note_entry(
     graph: &Path,
     query: &str,
 ) -> Result<Option<(std::path::PathBuf, Value)>, graph_store::StoreError> {
-    if let Some(row) = live_entry(graph, query)? {
-        return Ok(Some((graph.to_path_buf(), row)));
+    match resolve_node_token(graph, query) {
+        Ok(resolved) => Ok(Some(match resolved.residency {
+            Residency::Live | Residency::Archived => (graph.to_path_buf(), resolved.row),
+            Residency::ArchiveFile(file) => (file, resolved.row),
+        })),
+        Err(ResolveMiss::Unreadable { error }) => Err(error),
+        Err(ResolveMiss::NoMatch { .. }) => Ok(None),
     }
-    if let Some(state_dir) = settings::state_dir() {
-        for name in ["graph-archive.db", "graph-archive.json"] {
-            let rows = graph_store::archive_rows_from(&state_dir, name);
-            if let Some(row) = resolve_tiers(&rows, query) {
-                return Ok(Some((
-                    graph_store::archive_file_path(&state_dir, name),
-                    row.clone(),
-                )));
-            }
-        }
-    }
-    Ok(None)
 }
 
 fn own_session() -> Option<String> {
