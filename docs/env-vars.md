@@ -59,7 +59,7 @@ A meaning not derivable from the read site stays `unclear: <file:line>`, never i
 | `FNO_AGENT_IDLE_EXIT_SECS` | rs | unclear: crates/fno-agent/src/bin/daemon.rs:67 |
 | `FNO_AGENT_NAME` | rs | Worker name a note's thread row stamps as its agent_name when the writer's live claim carries no spawn-handover holder name (comment_identity, note_cli.rs). |
 | `FNO_AGENT_NAME_MODEL` | rs | Raw model string; the agent-name mint appends its short code to the worker name. |
-| `FNO_AGENT_NO_ROW` | rs | Set by the headless claude lane to the child's own `FNO_AGENT_SELF`. The child's SessionStart report then joins but writes no registry row, so a `claude -p` one-shot never shows in the mux. |
+| `FNO_AGENT_NO_ROW` | rs | Nothing sets it, so a read means a stale leak or a forgery. The child's session report still honors it, and it joins the fleet without writing a registry row, so a leaked marker hides that child. |
 | `FNO_AGENT_NO_STARTUP_RECONCILE` | rs | unclear: crates/fno-agent/src/bin/daemon.rs:87 |
 | `FNO_AGENT_PROVIDER` | rs | Pre-cutover name for `FNO_AGENT_HARNESS`. whoami reads it only when the new name is unset, and prints one rename line on stderr. |
 | `FNO_AGENT_RESPONSE_DEADLINE_MS` | rs | unclear: crates/fno-agent/src/client.rs:68 |
@@ -290,7 +290,7 @@ A meaning not derivable from the read site stays `unclear: <file:line>`, never i
 | `FNO_SPAWN_GATE` | rs | unclear: crates/fno-agent/src/backlog/dispatch_resolve.rs:911 |
 | `FNO_SPAWN_ORIGIN` | rs | Explicit dispatch-origin JSON the spawn door validates onto the request; malformed refuses. |
 | `FNO_SPAWN_OWNER` | rs | Explicit dispatch-owner JSON the spawn door validates onto the request; must be exported together with FNO_SPAWN_ORIGIN. |
-| `FNO_SPAWN_SHOW_ROW` | rs | Set to `1` by the front door's `fno agent spawn --mux`. The headless claude lane then keeps the run's registry row, so the one-shot shows in the mux while it runs. The row carries the watch mark, and the sideline shows no headless row without it. The claude lane takes the variable off the child. The other lanes leave it, and a child that reports its own row reads it as the watch mark. |
+| `FNO_SPAWN_SHOW_ROW` | rs | Set to `1` by the front door's `fno agent spawn --mux`. A headless one-shot lane keeps the run's registry row, so the one-shot shows in the mux while it runs. The row carries the watch mark, and the sideline shows no headless row without it. The claude, opencode, pi, omp, grok, agy and zcode lanes stamp the row and take the variable off the child, so the opt-in belongs to that spawn alone and never reaches a grandchild. The codex and gemini lanes still leave it on the child, and a child that reports its own row reads it as the watch mark. |
 | `FNO_SPAWN_TAKE_OVER` | rs | Refusal marker only: nothing sets it, so a read means a forgery or a stale leak, and the compose door refuses the spawn. The take-over reason rides the compose answer, never the environment. |
 | `FNO_SPAWN_TRIGGER` | rs | unclear: crates/fno-agent/src/spawn/pane_spawn/mod.rs:1440 |
 | `FNO_STATE_DIR` | rs | Pins fno's config state root: `state_dir` and `locks_dir` read it ahead of their config/`$HOME` defaults, and the Rust default graph path and the backlog porcelain reads serve from it ahead of config. `accounts::credentials::seal` sets it around a forwarded HOME so a spawned worker's graph, ledger, and locks stay on the parent's root. |
