@@ -113,7 +113,7 @@ fn failed_flush_write_emits_no_flushed_event() {
         "{\"schema_version\": 3, \"agents\": [ BROKEN",
     );
     let mut buf = ctx.pending_inside_leg.lock().unwrap();
-    assert_eq!(
+    assert!(matches!(
         buffer_pending_report(
             &mut buf,
             "uuid-flushfail",
@@ -127,7 +127,7 @@ fn failed_flush_write_emits_no_flushed_event() {
             },
         ),
         BufferOutcome::Buffered
-    );
+    ));
     drop(buf);
     flush_buffered_inside_leg(&ctx, "uuid-flushfail", "flushfail-row");
     let journal = home.events_jsonl();
@@ -150,7 +150,7 @@ fn failed_flush_write_emits_no_flushed_event() {
         "{\"schema_version\": 3, \"agents\": []}",
     );
     let mut buf = ctx.pending_inside_leg.lock().unwrap();
-    assert_eq!(
+    assert!(matches!(
         buffer_pending_report(
             &mut buf,
             "uuid-flushfail",
@@ -164,7 +164,7 @@ fn failed_flush_write_emits_no_flushed_event() {
             },
         ),
         BufferOutcome::Buffered
-    );
+    ));
     drop(buf);
     flush_buffered_inside_leg(&ctx, "uuid-flushfail", "flushfail-row");
     assert_eq!(
