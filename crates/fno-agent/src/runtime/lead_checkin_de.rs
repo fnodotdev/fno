@@ -633,10 +633,6 @@ pub(crate) struct BeatData {
     pub(crate) refusal_rate: Option<f64>,
     #[serde(default, deserialize_with = "opt_bool")]
     pub(crate) load_discounted: Option<bool>,
-    #[serde(default, deserialize_with = "opt_bool")]
-    pub(crate) refusal_rate_rising: Option<bool>,
-    #[serde(default, deserialize_with = "opt_bool")]
-    pub(crate) refusal_rate_trend_unmeasured: Option<bool>,
     #[serde(default, deserialize_with = "opt_u64")]
     pub(crate) idle_subagents: Option<u64>,
     #[serde(default, deserialize_with = "opt_bool")]
