@@ -2621,10 +2621,7 @@ fn verify_lock_stamp(graph: &Path, node_id: &str, locked_by: &str) -> Result<(),
     // A release: the earned-success rule. A lock clear that left the node
     // in_progress on its own open do rows did not return it to the queue.
     let row = stored.unwrap_or(&Value::Null);
-    let stored_status = row
-        .get("persisted_status")
-        .and_then(Value::as_str)
-        .or_else(|| row.get("status").and_then(Value::as_str));
+    let stored_status = row.get("status").and_then(Value::as_str);
     if stored_status == Some("in_progress") {
         let open_do = row
             .get("sessions")
