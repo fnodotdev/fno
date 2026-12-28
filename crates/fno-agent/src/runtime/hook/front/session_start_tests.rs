@@ -217,3 +217,73 @@ fn bootstrap_reason_names_a_foreign_manager_or_lost_dns_and_is_silent_when_healt
     assert_eq!(bootstrap_reason("Aqua\n", dns_ok), None);
     assert_eq!(bootstrap_reason("", dns_ok), None);
 }
+
+#[test]
+fn no_cached_session_start_group_runs_a_session_bound_producer() {
+    // hooks/context-run.sh:22 routes these three groups to the live leg,
+    // which never caches; every other group replays through the 24h cache.
+    let live = [
+        "claude-session-start-live",
+        "codex-whoami",
+        "codex-post-compact",
+    ];
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let file: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(root.join("../../hooks/context-hooks.json"))
+            .expect("context-hooks.json"),
+    )
+    .expect("context-hooks.json parses");
+    let groups = file
+        .get("groups")
+        .and_then(serde_json::Value::as_object)
+        .expect("groups object");
+    // Admit arm: the live claude group does carry the announcer, so the deny
+    // arm below guards real content instead of passing on an empty file.
+    let live_claude = groups
+        .get("claude-session-start-live")
+        .and_then(|g| g.get("producers"))
+        .and_then(serde_json::Value::as_array)
+        .expect("claude-session-start-live producers");
+    assert!(
+        live_claude
+            .iter()
+            .any(|p| p.get("id").and_then(serde_json::Value::as_str) == Some("inject-announce")),
+        "claude-session-start-live must run inject-announce"
+    );
+    // Deny arm: a producer the live claude group already runs, the announcer
+    // itself, or any audience-filtered producer never runs in a cached
+    // group. A cached replay of a lifted hold is the bug this guards.
+    let mut leaked: Vec<String> = Vec::new();
+    for (name, group) in groups {
+        if live.contains(&name.as_str()) {
+            continue;
+        }
+        let producers = match group.get("producers").and_then(serde_json::Value::as_array) {
+            Some(v) => v,
+            None => continue,
+        };
+        for p in producers {
+            let id = p
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
+            let live_id = live_claude
+                .iter()
+                .any(|lp| lp.get("id").and_then(serde_json::Value::as_str) == Some(id));
+            if id == "inject-announce" || live_id || p.get("audience").is_some() {
+                leaked.push(format!("{name}: {id}"));
+            }
+        }
+    }
+    assert!(
+        leaked.is_empty(),
+        "cached groups run session-bound producers: {leaked:?}"
+    );
+    // The codex wrapper no longer appends announcements either.
+    let sh = std::fs::read_to_string(root.join("../../hooks/session-start.sh"))
+        .expect("session-start.sh");
+    assert!(
+        !sh.contains("inject-announce"),
+        "session-start.sh still appends announcements"
+    );
+}
