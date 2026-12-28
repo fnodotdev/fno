@@ -241,7 +241,7 @@ In a running Claude Code session, update the plugin or start a new session to lo
 
 ### A source install that refuses to update
 
-A source install built before the Python removal refuses `fno doctor update`. The installed binary asks for a `pyproject.toml` that the checkout no longer has. The check rides the installed binary, so no rebuild inside the checkout clears it. Install the published release instead:
+A source install built before the Python removal refuses `fno update`. The installed binary asks for a `pyproject.toml` that the checkout no longer has. The check rides the installed binary, so no rebuild inside the checkout clears it. Install the published release instead:
 
 ```bash
 curl -fsSL fno.sh | sh
