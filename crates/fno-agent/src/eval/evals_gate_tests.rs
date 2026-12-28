@@ -971,6 +971,61 @@ fn an_overrun_keeps_its_graded_tasks() {
 }
 
 #[test]
+fn a_relaunch_runs_only_the_missing_tasks() {
+    // A requeued head relaunches with the tasks its cohort already graded
+    // on the launch lane left out: g1 holds, g5 reruns, and the cohort,
+    // lane and selection stay the run's own.
+    let w = world_with_g5();
+    w.with_baseline();
+    let now = Utc::now();
+    w.tick(true, now);
+    let first = w.spawns.borrow()[0].join(" ");
+    assert!(first.contains("--task g1,g5 "), "{first}");
+    let lane = first
+        .split("--lane ")
+        .nth(1)
+        .and_then(|rest| rest.split(' ').next())
+        .unwrap_or_default()
+        .to_string();
+    assert_eq!(lane, "zai-flash");
+    let cohort = format!("gate-head-{}", short(SHA));
+    w.rows_lane(&cohort, "g1", &lane, &[true, true, true]);
+    w.state(|s| {
+        s.head_run = None;
+        queue_head(s, SHA, now.timestamp());
+    });
+    w.tick(true, now + chrono::Duration::seconds(60));
+    let spawns = w.spawns.borrow();
+    assert_eq!(spawns.len(), 2, "{spawns:?}");
+    let second = spawns[1].join(" ");
+    assert!(second.contains("--task g5 "), "{second}");
+    assert!(second.contains(&format!("--cohort {cohort} ")), "{second}");
+    assert!(second.contains(&format!("--lane {lane} ")), "{second}");
+    drop(spawns);
+    let state = load_state(&dir_of(&w));
+    let run = state.head_run.expect("relaunch seats a run");
+    assert!(run.tasks.contains(&"g1".to_string()) && run.tasks.contains(&"g5".to_string()));
+    assert_eq!(run.tasks.len(), 2, "the run keeps the whole selection");
+    assert_eq!(run.graded_at_launch, 1);
+    assert_eq!(run.lane, lane);
+
+    // Grades on another lane are not this run's sample: the relaunch
+    // carries the whole selection again.
+    let w2 = world_with_g5();
+    w2.with_baseline();
+    let now = Utc::now();
+    w2.tick(true, now);
+    w2.rows_lane(&cohort, "g1", "nemochonk", &[true, true, true]);
+    w2.state(|s| {
+        s.head_run = None;
+        queue_head(s, SHA, now.timestamp());
+    });
+    w2.tick(true, now + chrono::Duration::seconds(60));
+    let second = w2.spawns.borrow()[1].join(" ");
+    assert!(second.contains("--task g1,g5 "), "{second}");
+}
+
+#[test]
 fn a_refused_head_launches_nothing_and_red_names_its_clearing_key() {
     let w = World::new("skills/x/SKILL.md\n");
     w.with_baseline();

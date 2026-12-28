@@ -2333,9 +2333,26 @@ fn launch_head(
             return format!("head {} lane refused", short(&pr.sha));
         }
     };
-    let workers = tasks.iter().filter(|t| t.prompt.is_some()).count();
+    let ids: Vec<String> = tasks.iter().map(|t| t.id.clone()).collect();
+    let cohort = format!("gate-head-{}", short(&pr.sha));
+    // Rows the head cohort already holds on this lane are its grades: the
+    // relaunch carries only the tasks short of REPEATS of them. A fully
+    // graded selection runs whole again: an explicit gate-retry is a fresh
+    // sample, not a resume.
+    let done = complete_tasks(p, &cohort, &lane, &ids);
+    let mut launch: Vec<String> = ids
+        .iter()
+        .filter(|id| !done.contains(*id))
+        .cloned()
+        .collect();
+    if launch.is_empty() {
+        launch.clone_from(&ids);
+    }
+    let workers = tasks
+        .iter()
+        .filter(|t| t.prompt.is_some() && launch.contains(&t.id))
+        .count();
     let cost = (workers * REPEATS) as f64 * lane_attempt_usd(p.repo, &lane);
-    let tasks: Vec<String> = tasks.into_iter().map(|t| t.id).collect();
     if spent + cost > daily_usd {
         finish(
             "failure",
@@ -2346,10 +2363,9 @@ fn launch_head(
         );
         return format!("head {} over budget", short(&pr.sha));
     }
-    let cohort = format!("gate-head-{}", short(&pr.sha));
     let argv = run_argv(
         p,
-        ("--task", &tasks.join(",")),
+        ("--task", &launch.join(",")),
         HEAD_WORKERS,
         &lane,
         &cohort,
@@ -2378,10 +2394,10 @@ fn launch_head(
                 cohort,
                 pid,
                 started: d.now.timestamp(),
-                tasks,
+                tasks: ids,
                 skipped: skipped.clone(),
                 uncovered,
-                graded_at_launch: 0,
+                graded_at_launch: done.len(),
                 lane: lane.clone(),
             });
             save_state(&p.state_dir, state);
