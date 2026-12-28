@@ -326,7 +326,8 @@ jobs:
           if [ ! -x target/debug/fno-agent ]; then
             cargo build --locked
           fi
-          target/debug/fno-agent backlog collisions prs --pr "${{ github.event.pull_request.number }}" --json > "$RUNNER_TEMP/collisions.json"
+          # The job builds fno-agent alone, so this step stands for the front door.
+          FNO_FRONT_DOOR=1 target/debug/fno-agent backlog collisions prs --pr "${{ github.event.pull_request.number }}" --json > "$RUNNER_TEMP/collisions.json"
           count="$(jq '.collisions | length' "$RUNNER_TEMP/collisions.json")"
           if [ "$count" -gt 0 ]; then
             echo "### File collisions with other open PRs" >> "$GITHUB_STEP_SUMMARY"
@@ -626,10 +627,11 @@ jobs:
           name: debug-classic
 
       - name: Install strace
-        # Bounded: apt-get update can hang on the hosted runner.
-        timeout-minutes: 5
+        # Bounded: apt-get update can hang on the hosted runner. The script
+        # drops the azure mirror itself (a missing mirrors file is no error)
+        # and retries each call once; worst case fits 10 minutes.
+        timeout-minutes: 10
         run: |
-          sudo sed -i '/azure\.archive\.ubuntu\.com/d' /etc/apt/apt-mirrors.txt || true
           bash scripts/ci/apt-install.sh strace
 
       - name: Build fno and fno-agent

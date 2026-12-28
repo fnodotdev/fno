@@ -450,10 +450,13 @@ pub(crate) fn session_node_pr_target(cwd: &Path) -> (Option<String>, Option<Stri
         .unwrap_or((None, None))
 }
 
-/// The manifest node's completion shape read from the graph store: a done or
-/// superseded node with no PR records, or one whose recorded PRs are
-/// settled with at least one merged row. Returns None for an open node, an
-/// unreadable store, or any live PR row so the caller keeps the normal gate.
+/// The manifest node's completion shape read from the graph store: a parked
+/// node whose recorded PRs all read closed - deferred with an absent, null,
+/// or other-session author stamp, or superseded - a done node with no PR
+/// records, or one whose recorded PRs are settled with at least one merged
+/// row. Returns None for an open node, an unreadable store, a self- or
+/// junk-authored deferral, or any live PR row so the caller keeps the
+/// normal gate.
 ///
 /// This is the done-worker early allow: once the store records the merge, the
 /// gate's REST read can only re-learn a fact it already knows, and under a
@@ -465,8 +468,52 @@ pub(crate) fn session_node_pr_target(cwd: &Path) -> (Option<String>, Option<Stri
 /// own reopen-history rule.
 pub(super) enum DoneNodeTerminal {
     NoPr,
-    Deferred,
+    Parked,
     Merged(i64),
+}
+
+/// Every recorded PR row on the node positively reads closed: a stamped
+/// `closed` merge status, or a live REST read answering CLOSED with no open
+/// replacement on a newer branch. History and missing numbers cannot hide an
+/// open, merged, or unreadable PR, so any other answer is false.
+fn all_rows_read_closed(
+    node: &crate::backlog::model::Node,
+    gh_bin: &str,
+    cwd: &Path,
+    repo_slug: &str,
+    node_id: &str,
+) -> bool {
+    node.primary_pr
+        .iter()
+        .chain(node.additional_prs.iter().flatten())
+        .all(|pr| {
+            if let Some(status) = pr.merge_status.as_deref() {
+                return status.eq_ignore_ascii_case("closed");
+            }
+            let Some(number) = pr.number.filter(|n| *n > 0) else {
+                return false;
+            };
+            let selector = number.to_string();
+            let repo = repo_slug_from_row_url(pr.url.as_deref());
+            let repo = repo.as_deref().unwrap_or(repo_slug);
+            #[derive(serde::Deserialize)]
+            struct State {
+                state: String,
+            }
+            let state = super::gh_read::read_pr_view_in(
+                gh_bin,
+                cwd,
+                Some(&selector),
+                Some(repo),
+                stopgate_pr_meta_timeout(),
+            )
+            .ok()
+            .flatten()
+            .and_then(|v| serde_json::from_value::<State>(v).ok());
+            state.is_some_and(|s| PrState::from_gh_str(&s.state) == PrState::Closed)
+                && read_live_fixes_pr(gh_bin, cwd, repo, node_id, number)
+                    .is_some_and(|replacement| replacement.is_none())
+        })
 }
 
 pub(super) fn node_done_terminal(
@@ -483,60 +530,49 @@ pub(super) fn node_done_terminal(
         Ok(Some(n)) => n,
         _ => return None,
     };
+    // A parked node ends the worker's turn without the no-PR block. A
+    // deferred node folds when its deferred_by stamp is absent or null -
+    // an automatic deferral writes no author, and the specimen wedged
+    // exactly there - or names another session. A self, unknown, empty,
+    // blank, or non-string stamp keeps the block, and the literal "null"
+    // keeps it too. Superseded folds only when at least one recorded PR
+    // row exists and every row reads closed; every other superseded shape
+    // keeps the tail below, where a merged row keeps its early allow
+    // without a REST read. An open, unreadable, or missing PR state keeps
+    // the block.
     if node.status == Status::Deferred {
-        let session_id = session_id?;
         #[derive(serde::Deserialize)]
         struct DeferredAuthor {
             deferred_by: Option<String>,
         }
-        let author = serde_json::from_value::<DeferredAuthor>(Value::Object(node.extras))
-            .ok()?
-            .deferred_by?;
-        let author = author.trim();
-        if author.is_empty()
-            || author.eq_ignore_ascii_case("unknown")
-            || author.eq_ignore_ascii_case("null")
-            || session_id.trim().is_empty()
-            || session_id == "unknown"
-            || author == session_id
-        {
+        // A non-string value fails the read and blocks; an absent key or a
+        // JSON null deserializes to None and folds.
+        let author =
+            match serde_json::from_value::<DeferredAuthor>(Value::Object(node.extras.clone())) {
+                Ok(parsed) => parsed.deferred_by,
+                Err(_) => return None,
+            };
+        let stamp = author.as_deref().map(str::trim);
+        let folds = match stamp {
+            None => true,
+            Some(v) if v.eq_ignore_ascii_case("null") => false,
+            Some(v) if v.is_empty() || v.eq_ignore_ascii_case("unknown") => false,
+            Some(v) => match session_id {
+                Some(session) if !session.trim().is_empty() && session != "unknown" => v != session,
+                _ => false,
+            },
+        };
+        if !folds {
             return None;
         }
-        // Every record must positively read closed; history and missing numbers
-        // cannot hide an open, merged, or unreadable PR.
-        let all_closed = node
-            .primary_pr
-            .iter()
-            .chain(node.additional_prs.iter().flatten())
-            .all(|pr| {
-                if let Some(status) = pr.merge_status.as_deref() {
-                    return status.eq_ignore_ascii_case("closed");
-                }
-                let Some(number) = pr.number.filter(|n| *n > 0) else {
-                    return false;
-                };
-                let selector = number.to_string();
-                let repo = repo_slug_from_row_url(pr.url.as_deref());
-                let repo = repo.as_deref().unwrap_or(repo_slug);
-                #[derive(serde::Deserialize)]
-                struct State {
-                    state: String,
-                }
-                let state = super::gh_read::read_pr_view_in(
-                    gh_bin,
-                    cwd,
-                    Some(&selector),
-                    Some(repo),
-                    stopgate_pr_meta_timeout(),
-                )
-                .ok()
-                .flatten()
-                .and_then(|v| serde_json::from_value::<State>(v).ok());
-                state.is_some_and(|s| PrState::from_gh_str(&s.state) == PrState::Closed)
-                    && read_live_fixes_pr(gh_bin, cwd, repo, node_id, number)
-                        .is_some_and(|replacement| replacement.is_none())
-            });
-        return all_closed.then_some(DoneNodeTerminal::Deferred);
+        return all_rows_read_closed(&node, gh_bin, cwd, repo_slug, node_id)
+            .then_some(DoneNodeTerminal::Parked);
+    }
+    if node.status == Status::Superseded
+        && !numbered_pr_rows(&node).is_empty()
+        && all_rows_read_closed(&node, gh_bin, cwd, repo_slug, node_id)
+    {
+        return Some(DoneNodeTerminal::Parked);
     }
     if !matches!(node.status, Status::Done | Status::Superseded) {
         return None;
@@ -1259,15 +1295,20 @@ pub(super) fn read_pr_info(
         // The lane identities whose review output always gates:
         // a peer or bot-mirror login configured under review.* posts its
         // findings on real PR threads, so its root comments collect with a
-        // `comment` severity when no badge parses.
-        let lane_identities: Vec<String> = ["peer_identity", "bot_identity"]
-            .iter()
-            .filter_map(|key| {
-                crate::agents_config::config_value_deep(cwd, &["review", key])
-                    .and_then(|v| v.as_str().map(str::to_string))
-            })
-            .filter(|s| !s.is_empty())
-            .collect();
+        // `comment` severity when no badge parses. Both come from the
+        // machine config alone.
+        use crate::trusted_config::TrustedKey;
+        let lane_identities: Vec<String> = [
+            TrustedKey::ReviewPeerIdentity,
+            TrustedKey::ReviewBotIdentity,
+        ]
+        .into_iter()
+        .filter_map(|key| {
+            crate::agents_config::authority(cwd, key, None)
+                .and_then(|v| v.as_str().map(str::to_string))
+        })
+        .filter(|s| !s.is_empty())
+        .collect();
 
         // Read 4: inline review comments (NEW in step 2). Codex's P1s land on
         // the /pulls/N/comments REST endpoint, which `gh pr view --json

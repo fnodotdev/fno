@@ -47,7 +47,7 @@ use crate::paths::AgentsHome;
 use crate::planning_lane::plan_file_exists;
 
 use crate::receipt::{
-    build_reap_receipt, expire_receipt_details, write_reap_receipt, EffectRecord, ReapReceipt,
+    build_reap_receipt, expire_receipt_pass, write_reap_receipt, EffectRecord, ReapReceipt,
 };
 use crate::state;
 
@@ -187,6 +187,50 @@ pub struct GcSummary {
     /// when it did not run. The daemon arm reports teams through its detail
     /// line, the manual command fills this field.
     pub teams: Option<crate::team_reap::TeamReap>,
+    /// The person-park read (`park_sweep::sweep_keeps`) could not fully
+    /// answer this pass. Removal stays the default: nothing else is kept on
+    /// it, and the read error rides here and in the tick detail, never silent.
+    pub parks_unreadable: Option<String>,
+    /// Receipt files this pass opened and parsed. The first pass after a
+    /// daemon start reads all of them; later passes read only files whose
+    /// stat changed or whose verdict the memory lacks.
+    pub receipt_reads: usize,
+    /// The gc stage's per-part cpu_ms, rendered by [`GcPartCpu::row`].
+    pub gc_parts: GcPartCpu,
+}
+
+/// The gc stage's part cpu clocks, in the order the pass runs them. These
+/// field names are the one home of the gc stage's part list; the tick row
+/// renders them beside their numbers via [`GcPartCpu::row`].
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct GcPartCpu {
+    /// Reading + expiring the reap receipts: one stat per remembered
+    /// receipt, a read only where the memory has none.
+    pub receipts: u64,
+    /// The stores every row's verdict reads: registry, graph, claims, run
+    /// rows.
+    pub shared_reads: u64,
+    /// The row pass itself: provenance, ages, holds, retire staging.
+    pub row_loop: u64,
+    /// Filled by the `gc_sweep` wrapper in `gc.rs`: the stale do-row and
+    /// ship-row settle that runs before `run`.
+    pub settle: u64,
+    /// Stopping live sessions, pruning trees, writing receipts.
+    pub commit: u64,
+}
+
+impl GcPartCpu {
+    /// The tick row's `parts`: each named part beside its cpu_ms, in run
+    /// order.
+    pub(crate) fn row(&self) -> serde_json::Value {
+        serde_json::json!([
+            { "part": "receipts", "cpu_ms": self.receipts },
+            { "part": "shared_reads", "cpu_ms": self.shared_reads },
+            { "part": "row_loop", "cpu_ms": self.row_loop },
+            { "part": "settle", "cpu_ms": self.settle },
+            { "part": "commit", "cpu_ms": self.commit },
+        ])
+    }
 }
 
 /// One open-PR row the nudge ladder reads (Locked Decision 7): the row, the
@@ -410,9 +454,12 @@ pub struct GraphRead {
     /// Node id -> recorded `pr_number` (Locked Decision 1). `None` when the
     /// node carries no PR; absent when the node itself is unknown.
     pub pr_number: HashMap<String, Option<u64>>,
-    /// Lowercased session id -> the node ids where the session has a `do`
-    /// row, ENDED OR NOT (Locked Decision 3): a session that ever did the
-    /// work on a node is the session whose PR it is.
+    /// Lowercased session id -> the node ids where the session has an
+    /// execute or ship row, ENDED OR NOT (Locked Decision 3): a session that
+    /// ever did or shipped the work on a node is the session whose PR it is -
+    /// unless another session's row on the node started after all of its own
+    /// ended.
+    /// That later wave owns the node's open PRs.
     pub do_nodes: HashMap<String, std::collections::HashSet<String>>,
     /// Lowercased session id -> the node ids where THIS session's own
     /// `blueprint` or `think` sessions[] row carries a non-empty `ended_at`
@@ -435,6 +482,18 @@ pub struct GraphRead {
     /// `None` unreadable. Production leaves it empty and resolves misses
     /// through [`crate::gc_open_pr_guard::branch_open_pr`].
     pub branch_prs: HashMap<String, Option<Option<u64>>>,
+    /// Node id -> every `additional_prs` entry not recorded merged or
+    /// closed ([`crate::additional_prs::additional_pr_unmerged`]), as
+    /// `(number, url)`, another node's open primary included. The open-PR
+    /// keep reads each by its url: a merged primary never settles them.
+    pub open_extras: HashMap<String, Vec<(u64, String)>>,
+    /// Staged per-pass answers for an additional PR, keyed by its url as
+    /// recorded: the same three answers as [`GraphRead::pr_reads`].
+    /// Production leaves it empty; tests stage answers here.
+    pub extra_reads: HashMap<String, Option<bool>>,
+    /// Staged live rulings for the pause and park rules. Production leaves
+    /// it `None` and reads the machine's decision store once per pass.
+    pub staged_rulings: Option<Vec<Value>>,
     /// Node id -> the node's declared `plan_path`, verbatim from the graph
     /// row. The merged-lag release reads delivery through it: the last
     /// merge is one ship, the plan's promise is the whole delivery.
@@ -633,7 +692,7 @@ fn read_graph_entries_uncached(home: &AgentsHome) -> Option<GraphRead> {
     let mut plan_paths: HashMap<String, String> = HashMap::new();
     let mut merged_ref_counts: HashMap<String, usize> = HashMap::new();
     let mut do_nodes: HashMap<String, std::collections::HashSet<String>> = HashMap::new();
-    let (pr_number, pr_state) = pr_facts(&entries);
+    let (pr_number, pr_state, open_extras) = pr_facts(&entries);
     for entry in entries.iter() {
         let Some(node_id) = RowFacts::id_of(entry) else {
             continue;
@@ -669,6 +728,13 @@ fn read_graph_entries_uncached(home: &AgentsHome) -> Option<GraphRead> {
         // is judged over the node's whole planner set, never one row
         // alone.
         let mut planning_rows: Vec<(String, Option<u64>)> = Vec::new();
+        // Every execute or ship row as (session, started, ended, execute):
+        // `ended` is `None` for an open row and `Some(None)` for an
+        // unparseable stamp. A ship row attributes, since a follow-up node
+        // filed mid-work carries only one, but never hands on: a lead that
+        // links a finished worker's PR stamps one.
+        type WaveRow = (String, Option<u64>, Option<Option<u64>>, bool);
+        let mut execute_rows: Vec<WaveRow> = Vec::new();
         for row in rows {
             let sid = row.get("session_id").and_then(Value::as_str).map(str::trim);
             let Some(sid) = sid.filter(|s| !s.is_empty()) else {
@@ -680,15 +746,20 @@ fn read_graph_entries_uncached(home: &AgentsHome) -> Option<GraphRead> {
                     .or_default()
                     .push(node_id.to_string());
             }
-            // Locked Decision 3: every `execute` row, ended or not - a session
-            // that ever did the work on a node is the session whose PR it
-            // is. The open-do map above stays the obligation question; this
-            // one is the attribution question.
-            if row.get("phase").and_then(Value::as_str) == Some("execute") {
-                do_nodes
-                    .entry(sid.to_ascii_lowercase())
-                    .or_default()
-                    .insert(node_id.to_string());
+            if let Some(facts) = SessionFacts::of(row)
+                .filter(|f| matches!(f.phase.as_str(), Some("execute" | "ship")))
+            {
+                let started = facts
+                    .started_at
+                    .as_str()
+                    .and_then(crate::tick_ledger::parse_rfc3339_unix);
+                let ended = facts
+                    .ended_at
+                    .as_str()
+                    .filter(|at| !at.trim().is_empty())
+                    .map(crate::tick_ledger::parse_rfc3339_unix);
+                let execute = facts.phase.as_str() == Some("execute");
+                execute_rows.push((sid.to_ascii_lowercase(), started, ended, execute));
             }
             let phase = row
                 .get("phase")
@@ -725,6 +796,34 @@ fn read_graph_entries_uncached(home: &AgentsHome) -> Option<GraphRead> {
                     .and_then(Value::as_str)
                     .and_then(crate::tick_ledger::parse_rfc3339_unix);
                 planning_rows.push((sid.to_ascii_lowercase(), started));
+            }
+        }
+        // Locked Decision 3: a session that did the work on a node is the
+        // session whose PR it is, its ended rows included. One exception: a
+        // later wave. When another session's execute row started after
+        // every execute or ship row of this one ended, the node's open PRs are that
+        // later worker's, and a finished earlier wave is not held for them.
+        // An open row, an unparseable stamp or an overlap keeps attribution.
+        for (sid_l, _, _, _) in &execute_rows {
+            let own = execute_rows
+                .iter()
+                .filter(|(other, _, _, _)| other == sid_l);
+            let last_end = own
+                .map(|(_, _, ended, _)| match ended {
+                    Some(Some(at)) => Some(*at),
+                    _ => None,
+                })
+                .try_fold(0u64, |acc, at| at.map(|at| acc.max(at)));
+            let handed_on = last_end.is_some_and(|end| {
+                execute_rows.iter().any(|(other, started, _, execute)| {
+                    *execute && other != sid_l && started.is_some_and(|started| started > end)
+                })
+            });
+            if !handed_on {
+                do_nodes
+                    .entry(sid_l.clone())
+                    .or_default()
+                    .insert(node_id.to_string());
             }
         }
         // Marker 2 (d-81c6da7e): attribute the plan to its author. The
@@ -778,6 +877,9 @@ fn read_graph_entries_uncached(home: &AgentsHome) -> Option<GraphRead> {
         do_nodes,
         pr_reads: HashMap::new(),
         branch_prs: HashMap::new(),
+        open_extras,
+        extra_reads: HashMap::new(),
+        staged_rulings: None,
     })
 }
 
@@ -823,18 +925,32 @@ pub struct PrGuardRead {
     pub pr_state: HashMap<String, (Option<String>, usize, usize)>,
 }
 
-/// The per-node PR facts both graph reads build: the recorded PR number and
-/// the (merge_status, additional total, additional open) triple, with row
-/// defaults applied. One builder, two readers, no second fork.
+/// One `additional_prs` entry as the open-PR keep reads it.
+#[derive(serde::Deserialize)]
+struct ExtraPrRef {
+    #[serde(default)]
+    number: Option<u64>,
+    #[serde(default)]
+    url: Option<String>,
+}
+
+/// The per-node PR facts both graph reads build: the recorded PR number,
+/// the (merge_status, additional total, additional open) triple, and each
+/// node's additional PRs no settle rule closes, as `(number, url)`. A
+/// url-less entry rides with an empty url, which no read answers, so it
+/// keeps. One builder, two readers, no second fork.
+#[allow(clippy::type_complexity)]
 fn pr_facts(
     entries: &[Value],
 ) -> (
     HashMap<String, Option<u64>>,
     HashMap<String, (Option<String>, usize, usize)>,
+    HashMap<String, Vec<(u64, String)>>,
 ) {
     let primaries = crate::additional_prs::primary_index(entries);
     let mut pr_number = HashMap::new();
     let mut pr_state = HashMap::new();
+    let mut open_extras: HashMap<String, Vec<(u64, String)>> = HashMap::new();
     for entry in entries {
         let Some(node_id) = RowFacts::id_of(entry) else {
             continue;
@@ -852,6 +968,29 @@ fn pr_facts(
             .iter()
             .filter(|extra| crate::additional_prs::additional_pr_open(extra, node_id, &primaries))
             .count();
+        // The keep's list skips rule 3: another node's primary still holds here.
+        let unmerged = additional
+            .iter()
+            .filter(|extra| crate::additional_prs::additional_pr_unmerged(extra, &primaries));
+        for extra in unmerged {
+            // An entry that does not parse keeps, as the url-less one does.
+            let extra = serde_json::from_value::<ExtraPrRef>(extra.clone()).unwrap_or(ExtraPrRef {
+                number: None,
+                url: None,
+            });
+            let url = extra.url.unwrap_or_default().trim().to_string();
+            let number = extra
+                .number
+                .or_else(|| {
+                    crate::backlog::pr_link::pr_number_from_url(Some(&url))
+                        .and_then(|n| u64::try_from(n).ok())
+                })
+                .unwrap_or_default();
+            open_extras
+                .entry(node_id.to_string())
+                .or_default()
+                .push((number, url));
+        }
         pr_state.insert(
             node_id.to_string(),
             (
@@ -864,7 +1003,7 @@ fn pr_facts(
             ),
         );
     }
-    (pr_number, pr_state)
+    (pr_number, pr_state, open_extras)
 }
 
 /// The PR-busy hold: whether a node a row is named on still carries an open
@@ -932,7 +1071,7 @@ pub fn read_pr_guard(home: &AgentsHome) -> Option<PrGuardRead> {
     // pr_facts' additional-PR counts read the candidate set only; the
     // sweep predicate (`row_has_open_pr`) never consults them, so the
     // narrowing cannot flip a verdict.
-    let (pr_number, pr_state) = pr_facts(&entries);
+    let (pr_number, pr_state, _) = pr_facts(&entries);
     Some(PrGuardRead {
         index,
         pr_number,
@@ -1034,6 +1173,8 @@ fn repo_identity(cwd: &str) -> Option<PathBuf> {
 #[derive(serde::Deserialize)]
 struct OpenPullNumberRow {
     number: u64,
+    #[serde(default)]
+    html_url: Option<String>,
 }
 
 /// Every currently open PR number in one repo, through the ETag door
@@ -1047,7 +1188,12 @@ struct OpenPullNumberRow {
 /// closed would retire a row whose session is still live. `None` on any
 /// read failure, so the caller falls back to the per-PR read for every
 /// key in that repo.
-fn open_pr_numbers_for_cwd(cwd: &str) -> Option<std::collections::HashSet<u64>> {
+fn open_pr_numbers_for_cwd(
+    cwd: &str,
+) -> Option<(
+    std::collections::HashSet<u64>,
+    std::collections::HashSet<String>,
+)> {
     let pages = crate::pr_push::gh_api_pages_conditional(
         "gh",
         Path::new(cwd),
@@ -1058,12 +1204,16 @@ fn open_pr_numbers_for_cwd(cwd: &str) -> Option<std::collections::HashSet<u64>> 
     // already relies on, so this never drifts from that tested shape.
     let rows = crate::heal_sweep::pull_rows(&pages);
     let mut numbers = std::collections::HashSet::with_capacity(rows.len());
+    let mut urls = std::collections::HashSet::with_capacity(rows.len());
     for row in rows {
         if let Ok(parsed) = serde_json::from_value::<OpenPullNumberRow>(row) {
             numbers.insert(parsed.number);
+            if let Some(url) = parsed.html_url {
+                urls.insert(crate::additional_prs::normalize_url(&url));
+            }
         }
     }
-    Some(numbers)
+    Some((numbers, urls))
 }
 
 /// The `(cwd, pr)` pairs the open-PR keep can ask about: the PR of every
@@ -1098,6 +1248,41 @@ fn prefetch_keys(graph: &GraphRead, rows: &[&state::RegistryEntry]) -> Vec<(Stri
     keys.into_iter().collect()
 }
 
+/// The `(cwd, url)` pairs for every additional PR still open on a node a
+/// row's session executed, one per url, minus urls the graph read staged.
+fn prefetch_extra_keys(graph: &GraphRead, rows: &[&state::RegistryEntry]) -> Vec<(String, String)> {
+    let mut keys: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    for e in rows {
+        let sid = e
+            .harness_session_id
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        let Some(nodes) = graph.do_nodes.get(&sid) else {
+            continue;
+        };
+        for node in nodes {
+            for (_, url) in graph.open_extras.get(node).into_iter().flatten() {
+                if !url.is_empty() && !graph.extra_reads.contains_key(url) {
+                    keys.entry(url.clone()).or_insert_with(|| e.cwd.clone());
+                }
+            }
+        }
+    }
+    keys.into_iter().map(|(url, cwd)| (cwd, url)).collect()
+}
+
+/// An additional PR's state, read by its url's own repo: `Some(true)` open,
+/// `Some(false)` merged or closed, `None` unreadable or a url that names
+/// no GitHub PR - the keep holds on that.
+pub(crate) fn extra_pr_is_open(url: &str, cwd: &str) -> Option<bool> {
+    let slug = crate::backlog::pr_link::repo_slug_from_url(Some(url))?;
+    let number = crate::backlog::pr_link::pr_number_from_url(Some(url))?;
+    let path = format!("repos/{slug}/pulls/{number}");
+    crate::additional_prs::gh_pr_state(&path, cwd).map(|state| state == PrState::Open)
+}
+
 /// One repo-identity group's batch answer, split: a PR the open-pulls
 /// listing names is open; a PR it does NOT name still owes its own
 /// per-PR read (the second element) - the batch answers "open" only, so
@@ -1119,79 +1304,134 @@ fn partition_batch_answer(
     (answered, remaining)
 }
 
-/// Read every `(cwd, pr)` the open-PR keep will ask about before pass 1, in
-/// parallel, and seed the pass cache with the answers. The keys are the PRs
-/// of unmerged nodes a staged row's session drives, so a row that never
-/// reaches the keep pays no read. A key the graph read already staged is
-/// skipped. A miss later in the pass still resolves lazily.
+/// Read every PR the open-PR keep will ask about before pass 1, in
+/// parallel, and seed the pass caches with the answers: the primary of
+/// every unmerged node a staged row's session executed, keyed `(cwd, pr)`,
+/// and every additional PR still open on those nodes, keyed by url. A row
+/// that never reaches the keep pays no read. A key the graph read already
+/// staged is skipped. A miss later in the pass still resolves lazily.
 fn prefetch_open_pr_reads(
     graph: &GraphRead,
     rows: &[&state::RegistryEntry],
     cache: &std::cell::RefCell<HashMap<(String, u64), Option<bool>>>,
+    extra_cache: &std::cell::RefCell<HashMap<String, Option<bool>>>,
 ) {
     let keys = prefetch_keys(graph, rows);
-    if keys.len() < 2 {
+    let extra_keys = prefetch_extra_keys(graph, rows);
+    if keys.len() + extra_keys.len() < 2 {
         return;
     }
     // Batch first, by repo IDENTITY (the shared git common dir), not the
     // raw cwd: almost every row in this fleet holds its own worktree, so
     // a batch keyed by cwd groups almost nothing. A repo with two or more
     // keys across any of its worktrees gets one open-pulls REST read
-    // instead of one `gh api` launch per PR. A repo whose identity could
-    // not be read, or whose batched read failed, falls through to the
-    // per-PR path below exactly as before.
-    let mut by_repo: std::collections::BTreeMap<PathBuf, Vec<(String, u64)>> =
-        std::collections::BTreeMap::new();
+    // instead of one `gh api` launch per PR. An additional PR rides the
+    // listing by its url; one filed in another repo is simply absent and
+    // takes its own read. A repo whose identity could not be read, or
+    // whose batched read failed, falls through to the per-PR path below.
+    type Group = (Vec<(String, u64)>, Vec<(String, String)>);
+    let mut by_repo: std::collections::BTreeMap<PathBuf, Group> = std::collections::BTreeMap::new();
     let mut remaining: Vec<(String, u64)> = Vec::new();
+    let mut remaining_extra: Vec<(String, String)> = Vec::new();
     for (cwd, pr) in keys {
         match repo_identity(&cwd) {
-            Some(identity) => by_repo.entry(identity).or_default().push((cwd, pr)),
+            Some(identity) => by_repo.entry(identity).or_default().0.push((cwd, pr)),
             None => remaining.push((cwd, pr)),
         }
     }
-    let mut answers_all: Vec<((String, u64), Option<bool>)> = Vec::new();
-    for (_, group) in by_repo {
-        if group.len() < 2 {
-            remaining.extend(group);
-            continue;
+    for (cwd, url) in extra_keys {
+        match repo_identity(&cwd) {
+            Some(identity) => by_repo.entry(identity).or_default().1.push((cwd, url)),
+            None => remaining_extra.push((cwd, url)),
         }
-        let Some((representative, _)) = group.first() else {
-            remaining.extend(group);
-            continue;
+    }
+    let mut answers_all: Vec<((String, u64), Option<bool>)> = Vec::new();
+    let mut extra_answers_all: Vec<(String, Option<bool>)> = Vec::new();
+    for (_, (group, extras)) in by_repo {
+        let representative = group
+            .first()
+            .map(|(cwd, _)| cwd.clone())
+            .or_else(|| extras.first().map(|(cwd, _)| cwd.clone()));
+        let listing = match representative {
+            Some(cwd) if group.len() + extras.len() >= 2 => open_pr_numbers_for_cwd(&cwd),
+            _ => None,
         };
-        let representative = representative.clone();
-        match open_pr_numbers_for_cwd(&representative) {
-            Some(open) => {
+        match listing {
+            Some((open, open_urls)) => {
                 let (answered, left) = partition_batch_answer(group, &open);
                 answers_all.extend(answered);
                 remaining.extend(left);
-            }
-            None => remaining.extend(group),
-        }
-    }
-    if !remaining.is_empty() {
-        let next = std::sync::atomic::AtomicUsize::new(0);
-        let answers: std::sync::Mutex<Vec<((String, u64), Option<bool>)>> =
-            std::sync::Mutex::new(Vec::with_capacity(remaining.len()));
-        std::thread::scope(|scope| {
-            for _ in 0..PR_PREFETCH_WORKERS.min(remaining.len()) {
-                scope.spawn(crate::runtime::arm_pass::inherit_work(|| loop {
-                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let Some((cwd, pr)) = remaining.get(i) else {
-                        break;
-                    };
-                    let answer = gh_pr_is_open(*pr, cwd);
-                    if let Ok(mut out) = answers.lock() {
-                        out.push(((cwd.clone(), *pr), answer));
+                for (cwd, url) in extras {
+                    if open_urls.contains(&crate::additional_prs::normalize_url(&url)) {
+                        extra_answers_all.push((url, Some(true)));
+                    } else {
+                        remaining_extra.push((cwd, url));
                     }
-                }));
+                }
             }
-        });
-        if let Ok(done) = answers.into_inner() {
-            answers_all.extend(done);
+            None => {
+                remaining.extend(group);
+                remaining_extra.extend(extras);
+            }
         }
     }
+    let (answers, extra_answers) = read_each_pr(remaining, remaining_extra);
+    answers_all.extend(answers);
+    extra_answers_all.extend(extra_answers);
     cache.borrow_mut().extend(answers_all);
+    extra_cache.borrow_mut().extend(extra_answers_all);
+}
+
+/// The per-PR reads the batch left, primaries and additional PRs in one
+/// bounded worker pool: `(cwd, pr)` answers and url answers.
+#[allow(clippy::type_complexity)]
+fn read_each_pr(
+    primaries: Vec<(String, u64)>,
+    extras: Vec<(String, String)>,
+) -> (
+    Vec<((String, u64), Option<bool>)>,
+    Vec<(String, Option<bool>)>,
+) {
+    enum Read {
+        Primary(String, u64),
+        Extra(String, String),
+    }
+    let reads: Vec<Read> = primaries
+        .into_iter()
+        .map(|(cwd, pr)| Read::Primary(cwd, pr))
+        .chain(extras.into_iter().map(|(cwd, url)| Read::Extra(cwd, url)))
+        .collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let answers: std::sync::Mutex<Vec<((String, u64), Option<bool>)>> =
+        std::sync::Mutex::new(Vec::new());
+    let extra_answers: std::sync::Mutex<Vec<(String, Option<bool>)>> =
+        std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..PR_PREFETCH_WORKERS.min(reads.len()) {
+            scope.spawn(crate::runtime::arm_pass::inherit_work(|| loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                match reads.get(i) {
+                    None => break,
+                    Some(Read::Primary(cwd, pr)) => {
+                        let answer = gh_pr_is_open(*pr, cwd);
+                        if let Ok(mut out) = answers.lock() {
+                            out.push(((cwd.clone(), *pr), answer));
+                        }
+                    }
+                    Some(Read::Extra(cwd, url)) => {
+                        let answer = extra_pr_is_open(url, cwd);
+                        if let Ok(mut out) = extra_answers.lock() {
+                            out.push((url.clone(), answer));
+                        }
+                    }
+                }
+            }));
+        }
+    });
+    (
+        answers.into_inner().unwrap_or_default(),
+        extra_answers.into_inner().unwrap_or_default(),
+    )
 }
 
 /// Every open do row sitting on a settled node. Every clause is a positive
@@ -1689,7 +1929,7 @@ pub struct ProvenanceVerdict {
     pub merged_but_open: Option<String>,
 }
 
-pub use crate::gc_open_pr_guard::{open_pr_verdict, OpenPrVerdict, PrStateRead};
+pub use crate::gc_open_pr_guard::{open_pr_verdict, session_open_pr, OpenPrVerdict, PrStateRead};
 
 /// A provenance fact that contests the work verdict. The roster reaper and
 /// the spawn gate hold on it; the row sweep reads only its open PR.
@@ -2095,13 +2335,19 @@ pub(crate) fn run_with_release(
     surface_preview: Option<&dyn Fn(&state::RegistryEntry) -> bool>,
 ) -> GcSummary {
     let mut summary = GcSummary::default();
+    let mut parts = GcPartCpu::default();
     // The retention pass runs on EVERY sweep, before the empty-registry early
     // return: receipts age out on their own clock. Any receipt this pass goes
     // on to write carries `reaped_at` of now, so it can never be this
     // expiry's victim.
     if !dry_run {
-        expire_reap_receipts(home, retain_days, &mut summary);
+        let receipts_t = crate::runtime::arm_pass::stage_cpu_ns();
+        expire_receipt_pass(home, retain_days, &mut summary);
+        parts.receipts = crate::runtime::arm_pass::cpu_ms_since(receipts_t);
     }
+    // The stores every row's verdict reads: registry, graph, claims, run
+    // rows. One read each, before the row loop starts.
+    let shared_t = crate::runtime::arm_pass::stage_cpu_ns();
     let (registry, registry_read) = match state::load_registry(&home.registry_json()) {
         Ok(r) => (r, true),
         Err(_) => (Default::default(), false),
@@ -2120,6 +2366,12 @@ pub(crate) fn run_with_release(
     summary.schema_skew = (registry.schema_version > state::REGISTRY_SCHEMA_VERSION)
         .then(|| (registry.schema_version, state::REGISTRY_SCHEMA_VERSION));
     if registry.entries.is_empty() {
+        // The shared-read part closes here too: the registry load and the
+        // schema check ran, so the row owes their cpu even on this path.
+        // The later close re-reads the same start and overwrites, so a
+        // non-empty pass never double-counts.
+        parts.shared_reads = crate::runtime::arm_pass::cpu_ms_since(shared_t);
+        summary.gc_parts = parts;
         return summary; // empty registry -> nothing to sweep
     }
     let graph = read_graph(home);
@@ -2199,6 +2451,8 @@ pub(crate) fn run_with_release(
     }
     // One run-row read per sweep: every receipt's enrichment reads these rows.
     let ledger = sweep_run_rows();
+    parts.shared_reads = crate::runtime::arm_pass::cpu_ms_since(shared_t);
+    let rows_t = crate::runtime::arm_pass::stage_cpu_ns();
     let mut receipts: std::collections::BTreeMap<String, ReapReceipt> =
         std::collections::BTreeMap::new();
     // Keyed by row name -> the `created_at` we evaluated. Applied under the
@@ -2231,13 +2485,14 @@ pub(crate) fn run_with_release(
     // wins; a miss resolves through gh. The cache lives for the whole sweep,
     // keyed by cwd and PR, so two rows driving one PR pay one read.
     let pr_cache: std::cell::RefCell<HashMap<(String, u64), Option<bool>>> = Default::default();
+    let extra_cache: std::cell::RefCell<HashMap<String, Option<bool>>> = Default::default();
     if let Some(graph) = graph.as_ref() {
         let quiet: Vec<&state::RegistryEntry> = age_entries
             .iter()
             .copied()
             .filter(|e| matches!(ages.get(&row_handle(e)).copied().flatten(), Some(a) if a > grace_secs))
             .collect();
-        prefetch_open_pr_reads(graph, &quiet, &pr_cache);
+        prefetch_open_pr_reads(graph, &quiet, &pr_cache, &extra_cache);
     }
     let mut pr_read_adapter = |pr: u64, cwd: &str| -> Option<bool> {
         let key = (cwd.to_string(), pr);
@@ -2252,6 +2507,20 @@ pub(crate) fn run_with_release(
         }
         let fresh = gh_pr_is_open(pr, cwd);
         pr_cache.borrow_mut().insert(key, fresh);
+        fresh
+    };
+    // The additional-PR reader, keyed by url: a staged answer wins, then the
+    // pass cache, then one read of the url's own repo.
+    let mut extra_read_adapter = |url: &str, cwd: &str| -> Option<bool> {
+        if let Some(staged) = graph.as_ref().and_then(|g| g.extra_reads.get(url)) {
+            return *staged;
+        }
+        let hit = extra_cache.borrow().get(url).copied();
+        if let Some(cached) = hit {
+            return cached;
+        }
+        let fresh = extra_pr_is_open(url, cwd);
+        extra_cache.borrow_mut().insert(url.to_string(), fresh);
         fresh
     };
     let branch_cache: std::cell::RefCell<HashMap<String, Option<Option<u64>>>> =
@@ -2272,10 +2541,21 @@ pub(crate) fn run_with_release(
     let finished_evals = crate::eval_reap::finished_eval_workers();
     // One read each per pass: the live rulings the pause rule reads, and the
     // sessions a lead stopped on purpose. An unreadable store pauses nothing.
-    let rulings = crate::decision_index::default_store_live()
-        .map(|index| index.rows)
-        .unwrap_or_default();
+    let rulings = match graph.as_ref().and_then(|g| g.staged_rulings.clone()) {
+        Some(staged) => staged,
+        None => crate::decision_index::default_store_live()
+            .map(|index| index.rows)
+            .unwrap_or_default(),
+    };
     let stopped = lead_stopped_sessions(home);
+    // One read per pass: the person parks that hold their registry rows.
+    // Removal is the default (gc.rs): an unreadable store keeps nothing,
+    // a failed questions read keeps lead and freeze parks, and the error
+    // is named, never silent.
+    let (parks, park_error) = crate::park_sweep::sweep_keeps(home, now * 1000);
+    if let Some(error) = park_error {
+        summary.parks_unreadable = Some(error.to_string());
+    }
     for e in &registry.entries {
         if e.role_level.is_some() {
             staged.push(None);
@@ -2470,8 +2750,22 @@ pub(crate) fn run_with_release(
                 &rulings,
             ),
             _ => None,
-        }
-        .or_else(|| {
+        };
+        // A lead's node park holds the seat for an answer: it never lifts
+        // the open-PR keep (law D1528); the nudge ladder reads the park on
+        // its own. A deferred node, a paused project and a lead stop still
+        // lift the keep.
+        let parked = match (&verdict.work, &paused) {
+            (WorkState::Open { node, status }, Some(_))
+                if !matches!(status.as_str(), "deferred" | "superseded") =>
+            {
+                crate::gc::node_park_with(node, &rulings, &|token| {
+                    crate::numbers::resolve_node(token)
+                })
+            }
+            _ => None,
+        };
+        let paused = paused.filter(|_| parked.is_none()).or_else(|| {
             stopped
                 .contains(&sid.to_ascii_lowercase())
                 .then(|| "stopped by its lead".to_string())
@@ -2481,52 +2775,85 @@ pub(crate) fn run_with_release(
         // merged or closed answer releases; an unread PR state keeps, because
         // the recorded PR is the positive fact. Paused work has no driver to
         // keep, so it asks nothing.
+        // Past the grace the question spans every node the session executed,
+        // ended execute rows included: an open additional PR beside a merged
+        // primary, or an open PR on an earlier node beside a later done one,
+        // still needs its driver (law D1528). Inside the grace only the
+        // current node asks, and it asks nothing of GitHub.
         // A worker with an open execute row on a node that records no PR can
         // still drive one: the PR on its branch answers, and an unread
         // answer keeps the row.
         let sid_key = sid.to_ascii_lowercase();
         let mut open_pr_unread: Option<String> = None;
-        let (open_pr, pr_settled) = match &verdict.work {
+        let quiet_past_grace = matches!(age, Some(a) if a > grace_secs);
+        let work_node = match &verdict.work {
+            WorkState::Open { node, .. } => Some(node.as_str()),
+            _ => None,
+        };
+        let scan = match (paused.is_some(), quiet_past_grace, work_node) {
+            (true, _, _) => OpenPrVerdict::None,
+            (false, true, _) => session_open_pr(
+                graph,
+                sid,
+                work_node,
+                &e.cwd,
+                &mut pr_read_adapter,
+                &mut extra_read_adapter,
+            ),
+            (false, false, Some(node)) => open_pr_verdict(graph, sid, node, &e.cwd, false, None),
+            (false, false, None) => OpenPrVerdict::None,
+        };
+        let (open_pr, pr_settled) = match scan {
             _ if paused.is_some() => (None, false),
-            WorkState::Open { node, .. } => {
-                let quiet_past_grace = matches!(age, Some(a) if a > grace_secs);
-                match open_pr_verdict(
-                    graph,
-                    sid,
-                    node,
-                    &e.cwd,
-                    quiet_past_grace,
-                    Some(&mut pr_read_adapter),
-                ) {
-                    OpenPrVerdict::Holds { node, pr } | OpenPrVerdict::Unread { node, pr } => {
-                        (Some((node, pr)), false)
-                    }
-                    OpenPrVerdict::Settled { .. } => (None, true),
-                    OpenPrVerdict::None => {
-                        let unrecorded = graph.pr_number.get(node).copied().flatten().is_none();
-                        let executing = graph
-                            .open_do
-                            .get(&sid_key)
-                            .is_some_and(|nodes| nodes.contains(node));
-                        match (unrecorded && executing && quiet_past_grace)
-                            .then(|| branch_read(&e.cwd))
-                        {
-                            Some(Some(Some(pr))) => (Some((node.clone(), pr)), false),
-                            Some(None) => {
-                                open_pr_unread = Some(node.clone());
-                                (None, false)
-                            }
-                            _ => (None, false),
+            OpenPrVerdict::Holds { node, pr } | OpenPrVerdict::Unread { node, pr } => {
+                (Some((node, pr)), false)
+            }
+            OpenPrVerdict::Settled { node, .. } if work_node == Some(node.as_str()) => (None, true),
+            _ => match &verdict.work {
+                WorkState::Open { node, .. } => {
+                    let unrecorded = graph.pr_number.get(node).copied().flatten().is_none();
+                    let executing = graph
+                        .open_do
+                        .get(&sid_key)
+                        .is_some_and(|nodes| nodes.contains(node));
+                    match (unrecorded && executing && quiet_past_grace).then(|| branch_read(&e.cwd))
+                    {
+                        Some(Some(Some(pr))) => (Some((node.clone(), pr)), false),
+                        Some(None) => {
+                            open_pr_unread = Some(node.clone());
+                            (None, false)
                         }
+                        _ => (None, false),
                     }
                 }
-            }
-            // A done node this session drove whose PR GitHub still reads open.
-            _ => match &verdict.hold {
-                Some(ProvenanceHold::OpenPr { node, pr }) => (Some((node.clone(), *pr)), false),
-                _ => (None, false),
+                // A done node this session drove whose PR GitHub still reads open.
+                _ => match &verdict.hold {
+                    Some(ProvenanceHold::OpenPr { node, pr }) => (Some((node.clone(), *pr)), false),
+                    _ => (None, false),
+                },
             },
         };
+        // A keep on an additional PR holds the row but rides no nudge ladder:
+        // the ladder reads `fno do pr status <n>` in the row's own repo, and
+        // an additional PR can live in another one.
+        let held_extra = open_pr.as_ref().is_some_and(|(node, pr)| {
+            graph.pr_number.get(node).copied().flatten() != Some(*pr)
+                && graph
+                    .open_extras
+                    .get(node)
+                    .is_some_and(|extras| extras.iter().any(|(n, _)| n == pr))
+        });
+        // A live peer releases only the keep on the node it drives.
+        let peer_releases_keep = peer_drives_pr
+            && open_pr
+                .as_ref()
+                .is_none_or(|(node, _)| work_node == Some(node.as_str()));
+        // A parked row whose PRs all settled takes the paused window.
+        let row_paused = paused.clone().or_else(|| {
+            parked
+                .clone()
+                .filter(|_| open_pr.is_none() && open_pr_unread.is_none())
+        });
         let pid_gone = e.pid.is_some_and(crate::daemon::pid_is_gone);
         // A transcript written inside the grace keeps the row whatever its
         // ends say, so only a quiet row pays the head and tail reads.
@@ -2566,8 +2893,8 @@ pub(crate) fn run_with_release(
                 .cloned(),
             open_pr,
             open_pr_unread,
-            peer_drives_pr,
-            paused: paused.clone(),
+            peer_drives_pr: peer_releases_keep,
+            paused: row_paused,
             eval_finished: crate::eval_reap::is_finished_eval_row(
                 &e.name,
                 Some(sid),
@@ -2578,6 +2905,10 @@ pub(crate) fn run_with_release(
                 .as_deref()
                 .and_then(crate::tick_ledger::parse_rfc3339_unix)
                 .map(|at| (now - at as i64).max(0)),
+            person_park: parks
+                .iter()
+                .find(|park| park.is(sid))
+                .map(|park| park.on.clone()),
         };
         let (action, reason) = gc_decide(&row, grace_secs);
         if action == GcAction::Keep {
@@ -2633,16 +2964,35 @@ pub(crate) fn run_with_release(
                         age_basis: hold_age_basis,
                         escalated: false,
                     });
-                    summary.open_pr_rows.push(OpenPrRow {
+                    if !held_extra {
+                        summary.open_pr_rows.push(OpenPrRow {
+                            id,
+                            session_id: e.harness_session_id.clone().unwrap_or_default(),
+                            harness: e.harness_name().to_string(),
+                            node,
+                            pr: Some(pr),
+                            cwd: e.cwd.clone(),
+                            transcript_age_s: hold_age_s,
+                            live,
+                            busy,
+                        });
+                    }
+                }
+                Some(KeepReason::PersonPark { on }) => {
+                    let detail = format!("parked on {on}");
+                    summary.kept_other.push((
+                        id.clone(),
+                        KeepReason::PersonPark { on: on.clone() }
+                            .as_str()
+                            .to_string(),
+                    ));
+                    summary.holds.push(Hold {
                         id,
-                        session_id: e.harness_session_id.clone().unwrap_or_default(),
-                        harness: e.harness_name().to_string(),
-                        node,
-                        pr: Some(pr),
-                        cwd: e.cwd.clone(),
-                        transcript_age_s: hold_age_s,
-                        live,
-                        busy,
+                        reason: KeepReason::PersonPark { on }.as_str(),
+                        detail,
+                        age_s: hold_age_s,
+                        age_basis: hold_age_basis,
+                        escalated: false,
                     });
                 }
                 // Brainstorm and NoClock render under their reason string.
@@ -3071,22 +3421,11 @@ pub(crate) fn run_with_release(
             .route
             .source
             .unwrap_or(node_route::NodeSource::Sessions);
-        // Why the policy retired it: the transcript tail, a finished eval,
-        // or the idle window it sat past.
-        let window = crate::gc::idle_window(&probed, grace_secs);
-        let why = if reported_done {
-            "session report says done".to_string()
-        } else if probed.tail_done {
-            "transcript ends in a promise".to_string()
-        } else if probed.eval_finished {
-            "eval attempt finished".to_string()
-        } else {
-            let idle = probed
-                .transcript_age_s
-                .or(probed.report_age_s)
-                .unwrap_or_default();
-            format!("idle {idle}s, past the {window}s window")
-        };
+        // Why the policy retired it: the rule `gc_decide` fired on, in
+        // `gc_decide`'s own order. An exit stamp or a waiting cap that ended
+        // the hold names itself, so a row that died on its recorded exit
+        // never reads as idle-past-the-window.
+        let why = crate::gc::retire_why(&probed, reported_done, grace_secs);
         let mut basis = match &probed.work {
             WorkState::AllDone { nodes } => {
                 let named = format!("every named node done: {}", nodes.join(", "));
@@ -3192,10 +3531,13 @@ pub(crate) fn run_with_release(
         }
     }
 
+    parts.row_loop = crate::runtime::arm_pass::cpu_ms_since(rows_t);
     if to_retire.is_empty() {
+        summary.gc_parts = parts;
         return summary;
     }
     if dry_run {
+        summary.gc_parts = parts;
         for order in to_retire.values() {
             summary
                 .retired
@@ -3209,6 +3551,7 @@ pub(crate) fn run_with_release(
         return summary;
     }
 
+    let commit_t = crate::runtime::arm_pass::stage_cpu_ns();
     let report = commit_retirements(
         home,
         emitter,
@@ -3218,6 +3561,8 @@ pub(crate) fn run_with_release(
         &receipts,
         prune_tree,
     );
+    parts.commit = crate::runtime::arm_pass::cpu_ms_since(commit_t);
+    summary.gc_parts = parts;
     summary.retired = report.retired;
     summary.pruned = report.pruned;
     summary.prune_failed = report.prune_failed;
@@ -3796,91 +4141,6 @@ pub(crate) fn commit_retirements(
         }
     }
     report
-}
-
-/// Expire receipts older than `retain_days` in the sweep that also writes
-/// them: one pass both records and prunes. A receipt whose `reaped_at` is
-/// missing or unparseable is KEPT and named: a failed read is not evidence of
-/// age, and deleting on one destroys the handle this store exists to
-/// preserve.
-fn expire_reap_receipts(home: &AgentsHome, retain_days: u64, summary: &mut GcSummary) {
-    let dir = home.root().join("reap-receipts");
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-        return; // nothing was ever written: no store, no expiry
-    };
-    let now = row_timestamp(Some(&Value::String(crate::daemon::now_rfc3339_like())));
-    let Some(now) = now else {
-        return; // the clock itself unreadable: prune nothing
-    };
-    let window_secs = retain_days.saturating_mul(86_400);
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) != Some("json") {
-            continue;
-        }
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let read = std::fs::read(&path)
-            .map_err(|e| format!("receipt unreadable: {e}"))
-            .and_then(|raw| {
-                serde_json::from_slice::<ReapReceipt>(&raw)
-                    .map_err(|e| format!("receipt malformed: {e}"))
-            });
-        let mut receipt = match read {
-            Ok(receipt) => receipt,
-            Err(reason) => {
-                summary.kept_receipts.push((name, reason));
-                continue;
-            }
-        };
-        let reaped = match row_timestamp(Some(&Value::String(receipt.reaped_at.clone()))) {
-            Some(ts) => ts,
-            None => {
-                summary.kept_receipts.push((
-                    name,
-                    "reaped_at missing or unparseable; a failed read is not evidence of age"
-                        .to_string(),
-                ));
-                continue;
-            }
-        };
-        let age_secs = (now - reaped).num_seconds().max(0) as u64;
-        if age_secs > window_secs {
-            // Past the window: strip the expendable detail, keep the identity
-            // core. The mapping this store exists to preserve outlives the
-            // operation log (AC2-HP); deleting the file would destroy the
-            // only recovery record for a session that may still be resumable.
-            if expire_receipt_details(&mut receipt) {
-                // Rewrite IN PLACE: the expiry's job is to age THIS file's
-                // expendable detail, not to mint a second receipt at the
-                // canonical key while the original keeps its stale copy.
-                let body = match serde_json::to_vec_pretty(&receipt) {
-                    Ok(body) => body,
-                    Err(err) => {
-                        summary
-                            .kept_receipts
-                            .push((name, format!("expiry rewrite failed: {err}")));
-                        continue;
-                    }
-                };
-                match std::fs::write(&path, body) {
-                    Ok(()) => summary.expired_receipts.push(name),
-                    Err(err) => summary
-                        .kept_receipts
-                        .push((name, format!("expiry rewrite failed: {err}"))),
-                }
-            }
-            // Nothing expendable left: the receipt is already the identity
-            // core only; leave it byte-identical and name it as kept.
-            else {
-                summary
-                    .kept_receipts
-                    .push((name, "past retention window; identity core kept".into()));
-            }
-        }
-    }
 }
 
 fn lock_name(shared_root: &std::path::Path, path: &std::path::Path) -> String {
@@ -4662,7 +4922,7 @@ pub fn state_reap_has_failures(summary: &StateFilesReapSummary) -> bool {
             })
 }
 
-fn row_timestamp(value: Option<&Value>) -> Option<chrono::DateTime<chrono::Utc>> {
+pub(crate) fn row_timestamp(value: Option<&Value>) -> Option<chrono::DateTime<chrono::Utc>> {
     let raw = value?.as_str()?;
     chrono::DateTime::parse_from_rfc3339(raw)
         .ok()

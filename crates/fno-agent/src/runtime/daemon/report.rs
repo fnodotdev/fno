@@ -62,7 +62,8 @@ pub(crate) fn buffer_pending_report(
 /// survive the flush). Draining strictly after the insert closes the
 /// peek-then-commit window where a newer buffered report could be deleted by an
 /// unconditional remove. A no-op for a row with no buffered report; a poisoned
-/// lock leaves the report buffered.
+/// lock leaves the report buffered. A failed write logs and returns: nothing
+/// was stored, so the flush claims nothing (no flushed event).
 pub(super) fn flush_buffered_inside_leg(ctx: &Ctx, session_uuid: &str, name: &str) {
     let rep = match ctx.pending_inside_leg.lock() {
         Ok(mut buf) => buf.remove(session_uuid),
@@ -79,7 +80,7 @@ pub(super) fn flush_buffered_inside_leg(ctx: &Ctx, session_uuid: &str, name: &st
     let mut posture_change: Option<(Option<String>, String)> = None;
     // Apply under the seq gate: a store-path report that landed on the row after
     // it became visible (but before this drain) set a >= seq; never regress it.
-    let _ = state::update_registry(&ctx.home.registry_json(), |r| {
+    if let Err(e) = state::update_registry(&ctx.home.registry_json(), |r| {
         let prev_posture = r
             .entries
             .iter()
@@ -95,7 +96,15 @@ pub(super) fn flush_buffered_inside_leg(ctx: &Ctx, session_uuid: &str, name: &st
                 posture_change = Some((prev_posture.as_ref().map(render), render(p)));
             }
         }
-    });
+    }) {
+        // The flush claims nothing it did not store: no badge, no posture
+        // event, no flushed event. The pending map already dropped the
+        // report, so this line is the only trace of the drop.
+        eprintln!(
+            "agent.report: buffered report not stored: session {session_uuid} seq {seq}: {e}"
+        );
+        return;
+    }
     if let Some((title, body, is_done)) = notify {
         let o = &ctx.opts;
         notify_badge(title, body, is_done, o.notify_on_blocked, o.notify_on_done);
@@ -438,6 +447,7 @@ pub(super) fn handle_report(ctx: &Ctx, req: &Request) -> Response {
         }
         outcome = Outcome::Stored;
     }) {
+        eprintln!("agent.report: report not stored: session {session_id} seq {seq}: {e}");
         return Response::err(
             req.id,
             ErrorCode::Internal,

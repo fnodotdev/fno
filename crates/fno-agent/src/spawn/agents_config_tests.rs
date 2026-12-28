@@ -638,10 +638,12 @@ fn guard_preset_ladder_env_config_and_malformed() {
     assert!(guard_enabled(&dir, "backlog-impostor"));
     assert!(guard_enabled(&dir, "git-protection"));
     assert!(!guard_enabled(&dir, "recursive-grep"));
-    // The config key on its own: off disables everything gatable.
+    // A project file may pick a stricter preset, never a weaker one.
     let off = write_project_settings("guard-off", "guards.preset = \"off\"\n");
+    assert!(guard_enabled(&off, "backlog-impostor"));
     assert!(!guard_enabled(&off, "recursive-grep"));
-    assert!(!guard_enabled(&off, "backlog-impostor"));
+    let strict = write_project_settings("guard-strict", "guards.preset = \"strict\"\n");
+    assert!(guard_enabled(&strict, "recursive-grep"));
     // The env beats the config key.
     std::env::set_var("FNO_GUARD_PRESET", "strict");
     assert!(guard_enabled(&off, "recursive-grep"));

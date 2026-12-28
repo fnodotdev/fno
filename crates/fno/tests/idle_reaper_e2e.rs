@@ -202,3 +202,94 @@ fn autospawn_reaped() {
         "client-autospawned server did not reap within grace"
     );
 }
+
+/// A `sleep 30` stand-in for the test process that owns a server, with its
+/// birth stamp in the units the server compares against.
+fn surrogate_owner() -> (std::process::Child, String) {
+    let child = std::process::Command::new("sleep")
+        .arg("30")
+        .spawn()
+        .unwrap();
+    let birth = fno::proto::pid_start_time(child.id()).unwrap();
+    (child, birth.to_string())
+}
+
+#[test]
+fn test_owner_death_reaps_chatty_server() {
+    // A SIGKILLed test skips ServerProc Drop, and a pane that keeps printing
+    // re-arms the e2e idle deadline forever. The server must bind to the
+    // test owner and exit when it dies. The 60s grace proves the owner path,
+    // not the idle path, did the reap.
+    let scratch = Scratch::new("test_owner_chatty");
+    let sock = scratch.main_sock();
+    let (mut owner, birth) = surrogate_owner();
+    let pid = owner.id().to_string();
+    let mut server = spawn_server(
+        &sock,
+        &[
+            ("FNO_TEST_OWNER_PID", &pid),
+            ("FNO_TEST_OWNER_BIRTH", &birth),
+            ("FNO_IDLE_EXIT_GRACE_MS", "60000"),
+        ],
+    );
+    assert!(
+        wait_socket_present(&sock, 5),
+        "server never bound its socket"
+    );
+    let out = scratch
+        .command()
+        .args(["mux", "pane", "run", "--server", "main", "/bin/sh", "-c"])
+        .arg("while :; do echo t; sleep 0.2; done")
+        .output()
+        .expect("pane run runs");
+    assert!(
+        out.status.success(),
+        "pane run failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        wait_exit(&mut server.0, 5).is_none(),
+        "server exited while its owner was alive"
+    );
+    owner.kill().unwrap();
+    owner.wait().unwrap();
+    assert!(
+        wait_exit(&mut server.0, 5).is_some(),
+        "chatty server outlived its dead test owner"
+    );
+    assert!(wait_socket_gone(&sock, 2), "socket left behind");
+}
+
+#[test]
+fn stray_test_owner_does_not_end_a_real_server() {
+    // A real server (no FNO_E2E) that inherits a dead test owner from its
+    // environment must ignore it and keep serving.
+    let scratch = Scratch::new("stray_test_owner");
+    let sock = scratch.main_sock();
+    let (mut owner, birth) = surrogate_owner();
+    let pid = owner.id().to_string();
+    owner.kill().unwrap();
+    owner.wait().unwrap();
+    let mut child = scratch
+        .command()
+        .args(["--server"])
+        .arg(&sock)
+        .env_remove("FNO_E2E")
+        .env("FNO_TEST_OWNER_PID", &pid)
+        .env("FNO_TEST_OWNER_BIRTH", &birth)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    assert!(
+        wait_socket_present(&sock, 5),
+        "server never bound its socket"
+    );
+    assert!(
+        wait_exit(&mut child, 4).is_none(),
+        "a real server exited for a stray test owner"
+    );
+    let _ = child.kill();
+    let _ = child.wait();
+}

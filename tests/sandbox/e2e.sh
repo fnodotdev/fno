@@ -12,6 +12,8 @@
 # both are zero.
 
 set -uo pipefail
+# The test drives fno-agent itself, so it stands for the front door.
+export FNO_FRONT_DOOR=1
 
 BIN="$(cd "$1" && pwd)"
 ENGINE="${2:-docker}"

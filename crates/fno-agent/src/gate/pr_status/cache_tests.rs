@@ -198,6 +198,124 @@ fn a_young_row_minted_for_the_head_serves_fresh_tick() {
         "--refresh must fall through to the live read, never the stale row"
     );
     assert!(outage_serve(false, None).is_none(), "no row, no serve");
+    // The failed-freeze arms: a row whose freeze read failed is stamped at
+    // write and answers only a caller whose own freeze read fails the same
+    // way. Old code served it to everyone: only freeze_store_ok gated a
+    // fresh serve, and the stamp carries the current word.
+    let _ = std::fs::remove_file(dir.join("Owner--Repo-42-aaaaaaaa1111.json"));
+    let agent_home = dir.join("agent-home");
+    std::fs::create_dir_all(&agent_home).unwrap();
+    let _home = crate::claims::EnvVarGuard::set("FNO_AGENT_HOME", agent_home.to_str().unwrap());
+    let held_out = json!({"head": "bbbbbbbb2222", "verdict": "green", "settled": true,
+        "evals_gate": {"state":"FAILURE", "description":"old gate evidence"},
+        "merge_decision": {"outcome":"blocked",
+            "blockers":[{"code":"merge_freeze","class":"held",
+                "detail":"merge_freeze: a merge freeze holds"}]}});
+    assert!(
+        !payload_freeze_read_failed(&held_out),
+        "a declared freeze is the store's truth and stamps no failure"
+    );
+    let unreadable_out = json!({"head": "bbbbbbbb2222", "verdict": "green", "settled": true,
+        "evals_gate": {"state":"FAILURE", "description":"old gate evidence"},
+        "merge_decision": {"outcome":"blocked",
+            "blockers":[{"code":"merge_freeze_unreadable","class":"unknown",
+                "detail":"merge_freeze: the freeze is unreadable (read the merge_freeze row on the store: no route); the merge fails closed"}]}});
+    assert!(
+        payload_freeze_read_failed(&unreadable_out),
+        "the unreadable blocker stamps the row"
+    );
+    let mut marked = json!({
+        "checkout_repo": git_slug(&dir).unwrap_or_default(),
+        "ts": now_secs(),
+        "exit": 0,
+        "architect": {"repo":"canonical/repo", "material": crate::merge_architect::cache_material(&dir, "canonical/repo", 42, "bbbbbbbb2222")},
+        "output": unreadable_out,
+    });
+    let obj = marked.as_object_mut().unwrap();
+    obj.insert(
+        "freeze_store".into(),
+        json!(crate::pr_status_facts::freeze_store_word()),
+    );
+    obj.insert("freeze_read_failed".into(), json!(true));
+    write_row(&dir, "Owner--Repo-42-bbbbbbbb2222", &marked);
+    assert!(
+        fresh_serve(
+            &CaseProbe::zero_call("marked row refused to a working store"),
+            &dir,
+            &dir,
+            "Owner/Repo",
+            "Owner--Repo",
+            "42",
+            now_secs(),
+            Some("bbbbbbbb2222"),
+        )
+        .is_none(),
+        "a failed-freeze row does not answer a caller whose own freeze read answers"
+    );
+    std::fs::write(agent_home.join("merge-freeze.json"), "{corrupt").unwrap();
+    let (code, stdout, _) = fresh_serve(
+        &CaseProbe::zero_call("marked row serves a failing store"),
+        &dir,
+        &dir,
+        "Owner/Repo",
+        "Owner--Repo",
+        "42",
+        now_secs(),
+        Some("bbbbbbbb2222"),
+    )
+    .expect("the caller's own freeze read fails the same way, so the row answers");
+    assert_eq!(code, 0);
+    assert!(stdout.contains("\"cached\":true"), "{stdout}");
+    assert!(stdout.contains("merge_freeze_unreadable"), "{stdout}");
+    assert!(stdout.contains("the freeze is unreadable"), "{stdout}");
+    // The second unavailable cause: the record reads and the decision
+    // store does not answer. The gate asks the same verdict the merge
+    // owner's probe asks, so this caller serves the marked row too. The
+    // old gate asked only the record read, which answers here, so the row
+    // refused and every status read went live to GitHub until the store
+    // returned. A fresh state root fails the store read: neither of its
+    // legs exists, and a store with neither leg is unreadable.
+    let broken_state = dir.join("broken-state");
+    std::fs::create_dir_all(&broken_state).unwrap();
+    let _broken = [
+        crate::claims::EnvVarGuard::set("FNO_STATE_DIR", broken_state.to_str().unwrap()),
+        crate::claims::EnvVarGuard::set("FNO_HOME", broken_state.to_str().unwrap()),
+    ];
+    std::fs::write(
+        agent_home.join("merge-freeze.json"),
+        r#"{"version":1,"subject":"old","set_by":"t","allow":[]}"#,
+    )
+    .unwrap();
+    let mut marked2 = marked.clone();
+    let obj2 = marked2.as_object_mut().unwrap();
+    let arch = obj2
+        .get_mut("architect")
+        .and_then(|v| v.as_object_mut())
+        .unwrap();
+    arch.insert(
+        "material".into(),
+        json!(crate::merge_architect::cache_material(
+            &dir,
+            "canonical/repo",
+            42,
+            "bbbbbbbb2222"
+        )),
+    );
+    write_row(&dir, "Owner--Repo-42-bbbbbbbb2222", &marked2);
+    let (code2, stdout2, _) = fresh_serve(
+        &CaseProbe::zero_call("marked row serves an unreadable decision store"),
+        &dir,
+        &dir,
+        "Owner/Repo",
+        "Owner--Repo",
+        "42",
+        now_secs(),
+        Some("bbbbbbbb2222"),
+    )
+    .expect("the caller's own fold is unavailable the same way, so the row answers");
+    assert_eq!(code2, 0);
+    assert!(stdout2.contains("\"cached\":true"), "{stdout2}");
+    assert!(stdout2.contains("merge_freeze_unreadable"), "{stdout2}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -820,6 +938,19 @@ fn a_row_minted_in_another_repo_never_serves_the_home_checkout() {
 }
 
 #[test]
+fn a_hold_only_or_outside_hold_red_is_not_one_the_session_can_fix() {
+    let red = |failures: Value, hold: Option<&str>| {
+        fixable_red(&json!({"verdict": "red", "failures": failures, "ci_hold": hold}))
+    };
+    assert!(!red(json!([{"check": "ci-required"}]), Some("pr_hold")));
+    assert!(red(
+        json!([{"check": "build"}, {"check": "ci-required"}]),
+        None
+    ));
+    assert!(!red(json!([{"check": "fno-sh-fresh"}]), None));
+}
+
+#[test]
 fn the_warmer_names_the_repo_it_warms() {
     let dir = temp_cache_dir("warmer-repo");
     let capture = dir.join("argv");
@@ -827,7 +958,7 @@ fn the_warmer_names_the_repo_it_warms() {
         &dir,
         "agent",
         &format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" \"marker=$FNO_FRONT_DOOR\" > '{}'\n",
             capture.display()
         ),
     );
@@ -838,5 +969,9 @@ fn the_warmer_names_the_repo_it_warms() {
     let args = std::fs::read_to_string(capture).unwrap();
     assert!(args.lines().any(|arg| arg == "Docs/Repo#469"), "{args}");
     assert!(!args.lines().any(|arg| arg == "469"));
+    assert!(
+        args.contains("marker=1"),
+        "an orphan must not read as typed"
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }

@@ -1015,26 +1015,6 @@ fn hold_only_red(latest: &[Value]) -> bool {
             .all(|row| is_aggregate(row.name.as_deref(), row.workflow.as_deref()))
 }
 
-/// Whether the pull request carries the `pr-hold` label, the same read the
-/// ci-required job itself makes. A failed or unreadable read answers false,
-/// so the cancel keeps running: an unreadable label state must not disable
-/// the fail-fast cancel.
-fn pr_hold_label_live(gh_bin: &str, cwd: &Path, pr: u64) -> bool {
-    let raw = crate::pr_push::gh_api(
-        gh_bin,
-        cwd,
-        &format!("repos/{{owner}}/{{repo}}/issues/{pr}/labels"),
-        &[],
-    );
-    let raw = match raw {
-        Ok(raw) => raw,
-        Err(_) => return false,
-    };
-    let labels: Vec<crate::pr_status::de::LabelTail> =
-        serde_json::from_str(&raw).unwrap_or_default();
-    labels.iter().any(|l| l.name.as_deref() == Some("pr-hold"))
-}
-
 /// Cancel the Actions runs still testing a red `head`, one line per run;
 /// None when the live rows show the red belongs to an earlier attempt, or
 /// when the red is the pr-hold label speaking through the ci-required
@@ -1111,7 +1091,7 @@ pub(crate) fn cancel_in_flight(
     // would red a rerun too, and a slot pause, whose runs the tier cancelled
     // and reruns. Keep polling. A label read that answers empty is no hold.
     if hold_only_red(live)
-        && (pr_hold_label_live(gh_bin, cwd, pr)
+        && (crate::pr_admission::hold_label_live(gh_bin, cwd, pr)
             || crate::ci_tier::slot_pause_in(cwd, pr, head, &listing).is_some())
     {
         return None;
@@ -1127,7 +1107,7 @@ pub(crate) fn cancel_in_flight(
             )
         })
         .collect();
-    let runs = cancellable_runs(&pending);
+    let runs = cancellable_runs(&pending, &listing);
     if runs.is_empty() {
         return Some(vec![format!(
             "wait: red at {short}; no run in flight to cancel"
@@ -1169,8 +1149,9 @@ const SPARED_ARTIFACT_JOBS: [&str; 1] = ["bell panel snapshot shots"];
 
 /// The pending runs a red may cancel. The cancel endpoint speaks runs, so a
 /// run that hosts a pending artifact job stays alive whole: cancelling it
-/// would kill the shots with it.
-fn cancellable_runs(pending: &[&Value]) -> Vec<u64> {
+/// would kill the shots with it. A hand-started (`workflow_dispatch`) run
+/// stays alive too.
+fn cancellable_runs(pending: &[&Value], listing: &[Value]) -> Vec<u64> {
     let spared: Vec<&Value> = pending
         .iter()
         .copied()
@@ -1180,9 +1161,10 @@ fn cancellable_runs(pending: &[&Value]) -> Vec<u64> {
         })
         .collect();
     let spared_runs = crate::pr_push::pending_run_ids(&spared);
+    let dispatched = crate::pr_push::dispatch_run_ids(listing);
     crate::pr_push::pending_run_ids(pending)
         .into_iter()
-        .filter(|id| !spared_runs.contains(id))
+        .filter(|id| !spared_runs.contains(id) && !dispatched.contains(id))
         .collect()
 }
 

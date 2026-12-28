@@ -35,3 +35,26 @@ mods:
     preview: mods/decisions/preview.png
     recipe: mods/decisions/RECIPE.md
     native: decisions
+
+layouts:
+  - id: review-desk
+    title: Review desk
+    summary: Your pane, with the live list of reviews beside it.
+    preview: layouts/review-desk/preview.png
+    recipe: layouts/review-desk/RECIPE.md
+    tree:
+      split:
+        axis: Horizontal
+        children:
+          - weight: 2.0
+            tree:
+              slot: caller
+          - weight: 1.0
+            tree:
+              slot: ledger
+    slots:
+      - name: caller
+        binding: anchor
+      - name: ledger
+        binding:
+          mod: review-ledger

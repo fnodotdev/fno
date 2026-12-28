@@ -40,6 +40,77 @@ Releases before 0.4.8 were built in a private repository. Their entries here sum
 
 The public repository restarts the version line at 0.0.x. The private-repository previews below ran 0.1.0 to 0.4.9. Decision D3437 (2026-11-16) postponed the v0.1.0 public launch, so releases continue on v0.0.x stamps of current code.
 
+## [0.0.25] - 2026-12-27
+
+fno is now one program, so an install takes less space. An old spelling of a command no longer runs: it stops and names the new one. The machines that share a backlog no longer undo each other's changes. A worker keeps the access it was started with. On Linux, sandboxed Codex workers run commands again.
+
+### Smaller
+
+- A release holds one program, `fno`. `fno-agent` is now a link to it, and works as before. On Apple silicon, an install goes from 135 MB to 116 MB. On an Intel Mac, it goes from 156 MB to 132 MB. On Linux it goes from 164 MB to 138 MB (x64) and from 133 MB to 112 MB (arm64). The download is about 23% smaller, for example 49 MB instead of 64 MB on Apple silicon. On an Intel Mac, each start of `fno-agent` takes 2 to 4 ms longer (#1848, #1877).
+- The plugin for Claude Code and Codex goes from 21 MB to 8 MB. It carries only the docs pages that its own files name (#1828).
+
+### One spelling for each command
+
+- An old spelling that you type now stops, prints the new one and runs nothing. The calls that fno's own hooks and apps make still work (#1861).
+- Usage and error lines name the command that you can type (#1871).
+- `fno doctor` names a scheduled macOS job that still uses an old spelling, with the command that rewrites it (#1861).
+
+### A backlog shared by several machines
+
+- A change that fno confirmed stays. Before, a change by another command or machine to the same item was able to erase it. A busy main machine was too (#1831, #1834, #1837, #1839).
+- When two machines change the same field, the first value stays. The session that wrote the other value gets a mail with both (#1837).
+- Changing one item no longer changes the stored status of another, or rewrites its parent (#1833, #1842).
+- `fno agent claim backlog check` names the rows that only one machine holds. With `--send`, it sends the ones that nothing contradicts (#1841).
+
+### Workers
+
+- A Claude or Codex worker keeps the access it was started with, also after a restart or new mail. If that access is unknown, the session does not start, and you see the reason (#1838, #1840, #1843).
+- Sandboxed Codex workers on Linux run their commands again. They failed since 0.0.22 (#1850).
+- Sandboxed Codex workers reach fewer local sockets, on macOS and Linux. Each one has its own temp folder, in `$TMPDIR` (#1829, #1835, #1851).
+- If Codex cannot run commands on your Linux machine, the start of a worker says so, with the reason. `fno doctor` prints the fix (#1854).
+- `/fno:` commands work in a headless OpenCode worker, also with OpenCode 2.x (#1832).
+- A Codex pane that you start with `--yolo` or `--permission-mode` opens. Before, it closed at once (#1854).
+- `fno agent session resume` prints the folder it chose. If the old folder is gone, it uses the checkout above it, or else the folder that fno recorded (#1872).
+- While a pull request of a worker is open, a worker that waits for your answer stays in the list. fno no longer wakes it for nothing (#1860, #1862, #1867, #1874).
+
+### Reviews and merges
+
+- If Claude Code's permission check refuses a review or its record, `fno do pr merge` refuses the merge. To clear a refused record, the same session reviews again, or you allow it. Only you can clear a refused review (#1817, #1821, #1825).
+- When you approve a screen in the chat, the pull request no longer asks you again (#1869).
+- A hold on one pull request no longer ends because another pull request of the same item merged (#1824).
+- `fno do pr push` no longer stops a slow push after 5 minutes. The whole command has 15, and `--timeout` can raise that (#1857).
+
+### The mux and the web page
+
+- A new board, Thoughts, ranks what you asked for across your sessions. It shows how often you asked and what came of it. You find it in the mux HQ feed and on the `/hq` web page (#485).
+- Worker rows show a mark for the kind of work. Token counts use one format. The empty prompt names its pickers (#535).
+- A second mux server restores only its own workspaces, and `fno restart --mux` reports each server by name (#1866).
+
+### Install and Linux
+
+- If the installer finds no agent program, it says so and names three: Claude Code, Codex and OpenCode. It ends with one next step (#1847).
+- On Linux, setup and `fno doctor` no longer suggest macOS tools. fno raises its own limit for open files (#1847, #1853).
+
+### Experimental features
+
+Two features are still in progress, and both are off. Turn one on in the mux: open the menu, choose settings, then the Experimental tab. Your choice is saved.
+
+- Pane share: copy a link that lets another person watch one pane.
+- Other machines: the sidebar groups your sessions by machine and shows the ones on your other machines.
+
+### Before you update
+
+- Change old command spellings in your scripts first. An old spelling there stops with exit code 2 and runs nothing (#1861).
+- For a sandboxed Codex worker, `/tmp` is read-only. Temp files go in `$TMPDIR`. Docker, tmux and Postgres by its socket do not answer it. On Linux, neither do Podman and `systemctl --user`, and `git gc` fails there (#1835, #1851).
+- A sandboxed worker reads review results only for projects in your fno config. Add your main checkout under `work.workspaces` in `~/.fno/config.toml`, or run `fno config setup run`. Without that, its review coverage reads "not measured" (#1852).
+- A Claude session whose settings file is gone does not start again. The message names the file (#1843).
+
+### Known limits
+
+- On Ubuntu 24.04 with its default settings, Codex's own sandbox cannot start. `fno doctor` prints the fix.
+- The schedule that watches pull requests runs on macOS only (#1853).
+- An OpenCode worker starts and does its task, but fno does not list it or send it mail yet.
+
 ## [0.0.24] - 2026-12-26
 
 On a Mac, fno takes about a quarter less space on disk. Old spellings of a command now tell you the new one. fno tracks work only in projects where you chose it, and looking at fno no longer changes your session. From a phone on your tailnet, you can read chats and answer questions. Much of the rest makes workers, mail and cleanup do what they say.

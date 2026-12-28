@@ -394,6 +394,7 @@ pub(crate) fn spawn_release_timer(session_id: &str) {
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
+    crate::old_spelling::hand_over(&mut cmd);
     match cmd.spawn() {
         // The timer child runs unwaited; the daemon drain reaps it by pid.
         Ok(child) => crate::orphan_reap::release_child(child.id()),

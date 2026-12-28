@@ -1,5 +1,5 @@
 use super::*;
-use crate::hook::permission_denied::{is_refusal, refused_step, reviewed_pr};
+use crate::hook::permission_denied::{is_refusal, merge_call, refused_step, reviewed_pr, Target};
 use serde_json::json;
 
 const REPO: &str = "github.com/o/r";
@@ -236,4 +236,193 @@ fn a_line_on_the_pr_holds_the_merge_when_this_log_has_no_such_refusal() {
     log(&journal, 130, "review_attestation", pass);
     assert!(clear(own()));
     assert!(holds(posted()));
+}
+
+/// A refused merge call binds the hold to the PR's branch: no pass answers
+/// it, only the user's word lifts it, and the detector names the merge forms.
+#[test]
+fn a_refused_merge_holds_until_the_user_answers_it() {
+    // The detector sees the fno door, gh pr merge named by number, URL or
+    // branch, and the gh api merge path with an explicit method. Value
+    // flags, -R in its spellings, cd and the headers are part of the
+    // reading. --help asks for help, --disable-auto merges nothing, and a
+    // mention inside a quoted word is no call.
+    let w = std::path::Path::new("/w");
+    let call = |command: &str| merge_call(command, w).map(|(_, target)| target);
+    let dir_of = |out: Option<(std::path::PathBuf, Target)>| out.map(|(dir, _)| dir);
+    assert_eq!(
+        call("fno do pr merge 1911"),
+        Some(Target::Pr("1911".into()))
+    );
+    assert_eq!(call("gh pr merge 1911"), Some(Target::Pr("1911".into())));
+    assert_eq!(
+        call("gh pr merge https://github.com/o/r/pull/1911"),
+        Some(Target::Pr("https://github.com/o/r/pull/1911".into()))
+    );
+    assert_eq!(
+        call("gh pr merge 1911 -R o/r"),
+        Some(Target::Pr("https://github.com/o/r/pull/1911".into()))
+    );
+    assert_eq!(
+        call("gh pr merge 1911 --repo o/r"),
+        Some(Target::Pr("https://github.com/o/r/pull/1911".into()))
+    );
+    assert_eq!(
+        call("gh pr merge --repo=o/r 1911"),
+        Some(Target::Pr("https://github.com/o/r/pull/1911".into()))
+    );
+    assert_eq!(
+        call("gh pr merge -R=o/r 1911"),
+        Some(Target::Pr("https://github.com/o/r/pull/1911".into()))
+    );
+    // The value can ride attached, and a github.com host before the slug
+    // drops.
+    assert_eq!(
+        call("gh pr merge -Ro/r 1911"),
+        Some(Target::Pr("https://github.com/o/r/pull/1911".into()))
+    );
+    assert_eq!(
+        call("gh pr merge -R github.com/o/r 1911"),
+        Some(Target::Pr("https://github.com/o/r/pull/1911".into()))
+    );
+    assert_eq!(call("gh pr merge"), Some(Target::Checkout));
+    // gh itself refuses a merge that names a repo and no PR.
+    assert_eq!(call("gh pr merge -R o/r"), None);
+    assert_eq!(
+        call("gh pr merge --squash --delete-branch"),
+        Some(Target::Checkout)
+    );
+    assert_eq!(
+        call("gh pr merge --match-head-commit abc 1911"),
+        Some(Target::Pr("1911".into()))
+    );
+    assert_eq!(
+        call("gh pr merge -b hi 1911"),
+        Some(Target::Pr("1911".into()))
+    );
+    assert_eq!(
+        call("gh pr merge feature/x"),
+        Some(Target::Branch(None, "feature/x".into()))
+    );
+    // The branch merge carries the repo -R names.
+    assert_eq!(
+        call("gh pr merge feature/x -R o/r"),
+        Some(Target::Branch(Some("o/r".into()), "feature/x".into()))
+    );
+    // A GET asks whether the PR is already merged; only an explicit PUT
+    // merges.
+    assert_eq!(call("gh api repos/o/r/pulls/1911/merge"), None);
+    assert_eq!(
+        call("gh api -X PUT repos/o/r/pulls/1911/merge"),
+        Some(Target::Pr("https://github.com/o/r/pull/1911".into()))
+    );
+    assert_eq!(
+        call("gh api -XPUT repos/o/r/pulls/1911/merge"),
+        Some(Target::Pr("https://github.com/o/r/pull/1911".into()))
+    );
+    assert_eq!(
+        call("gh api --method PUT repos/o/r/pulls/1911/merge"),
+        Some(Target::Pr("https://github.com/o/r/pull/1911".into()))
+    );
+    assert_eq!(
+        call("gh api --method=PUT repos/o/r/pulls/1911/merge"),
+        Some(Target::Pr("https://github.com/o/r/pull/1911".into()))
+    );
+    // A -H header carries slashes; the first word that parses is the path.
+    assert_eq!(
+        call("gh api -H \"Accept: application/vnd.github+json\" -X PUT repos/o/r/pulls/1911/merge"),
+        Some(Target::Pr("https://github.com/o/r/pull/1911".into()))
+    );
+    assert_eq!(
+        call("gh api -X PUT https://api.github.com/repos/o/r/pulls/1911/merge"),
+        Some(Target::Pr("https://github.com/o/r/pull/1911".into()))
+    );
+    assert_eq!(
+        call("gh api -X PUT repos/{owner}/{repo}/pulls/1911/merge"),
+        Some(Target::Pr("1911".into()))
+    );
+    assert_eq!(
+        call("fno do pr merge o/r#1911"),
+        Some(Target::Pr("https://github.com/o/r/pull/1911".into()))
+    );
+    assert_eq!(
+        call("fno do pr merge --gh-read-secs 5 1911"),
+        Some(Target::Pr("1911".into()))
+    );
+    assert_eq!(
+        call("fno do pr merge --flow-ceiling-secs=9 --repo o/r 1911"),
+        Some(Target::Pr("https://github.com/o/r/pull/1911".into()))
+    );
+    assert_eq!(
+        call("fno do pr merge --repo=o/r 1911"),
+        Some(Target::Pr("https://github.com/o/r/pull/1911".into()))
+    );
+    // cd names the checkout whose repo reads the PR. An absolute cd
+    // re-roots, as the shell's own cd does.
+    assert_eq!(
+        dir_of(merge_call("cd /tmp/o && gh pr merge 1911", w)),
+        Some(std::path::PathBuf::from("/tmp/o"))
+    );
+    for no_call in [
+        "gh pr merge --help",
+        "fno do pr merge 1911 --help",
+        "gh api --help",
+        "gh api -X PUT repos/o/r/pulls/1911",
+        "gh pr merge --disable-auto",
+        "gh pr create --title t",
+        "fno do pr status 1911",
+        "echo \"gh pr merge 1911\"",
+        "fno mail send lead \"gh pr merge 1911 was refused\"",
+    ] {
+        assert_eq!(call(no_call), None, "{no_call}");
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let journal = tmp.path().join("events.jsonl");
+    let state = |head, allowed| standing_with(&journal, REPO, "b", head, |_| Ok(allowed));
+    let pass = |session: &str, head: &str| json!({"reviewer": "code-review", "verdict": "pass", "repo": REPO, "branch": "b", "head_sha": head, "session_id": "t", "attester_session_id": session});
+    log(&journal, 50, "review_attestation", pass("other", "h1"));
+    log(
+        &journal,
+        100,
+        EVENT,
+        json!({"repo": REPO, "branch": "b", "session_id": "me", "head_sha": "h2", "refused": "merge", "node": ""}),
+    );
+
+    // The hold stands at every head: a pass recorded before it answers a
+    // record, never a merge, and the refused session's own pass lifts
+    // nothing.
+    assert_eq!(state(Some("h2"), None).unwrap().len(), 1);
+    assert_eq!(state(Some("h1"), None).unwrap().len(), 1);
+    assert_eq!(state(None, None).unwrap().len(), 1);
+    log(&journal, 130, "review_attestation", pass("me", "h2"));
+    assert_eq!(state(None, None).unwrap().len(), 1);
+
+    // The merge hold binds no record gate: while it stands, another session
+    // may still record a pass.
+    let emit = Emit {
+        session: "other",
+        pass: true,
+        read_at_ms: Some(200_000),
+    };
+    assert_eq!(emit_refusal(state(None, None), &emit, REPO, "b"), None);
+
+    // The user's word lifts it when it is later. An agent's word, an earlier
+    // word, and a pass do not.
+    let ts = |at: i64| {
+        chrono::DateTime::from_timestamp(at, 0)
+            .unwrap()
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    };
+    let answer = |at: String, lane: &str, text: &str| json!({"ts": at, "lane": lane, "lifecycle": "live", "decision": text, "proven": true});
+    let ruling = |answers: &[serde_json::Value]| {
+        allowed_in(json!({"decisions": answers}).to_string().as_bytes()).unwrap()
+    };
+    assert_eq!(ruling(&[answer(ts(140), "agent", "Allow the merge")]), None);
+    assert_eq!(state(None, Some(99_000)).unwrap().len(), 1);
+    assert!(
+        state(None, ruling(&[answer(ts(140), "user", "Allow the merge")]))
+            .unwrap()
+            .is_empty()
+    );
 }

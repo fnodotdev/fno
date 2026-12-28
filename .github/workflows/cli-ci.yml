@@ -720,12 +720,11 @@ jobs:
           fi
       - name: Install strace
         # Bounded: apt-get update can hang on the hosted runner for the whole
-        # job budget. A stall now fails here in minutes, named.
-        timeout-minutes: 5
-        # The azure mirror can answer nothing; drop it so apt goes straight
-        # to archive.ubuntu.com.
+        # job budget. A stall now fails here in minutes, named. The script
+        # drops the azure mirror itself (a missing mirrors file is no error)
+        # and retries each call once; worst case fits 10 minutes.
+        timeout-minutes: 10
         run: |
-          sudo sed -i '/azure\.archive\.ubuntu\.com/d' /etc/apt/apt-mirrors.txt || true
           bash scripts/ci/apt-install.sh strace
       - name: Generated copies match their sources
         run: |
@@ -948,7 +947,7 @@ jobs:
         run: >-
           cargo test --locked --manifest-path crates/fno/Cargo.toml --no-fail-fast
           --test cli_registry --test notify_dispatch_parity
-          --test config_cli_parity
+          --test config_cli_parity --test config_get_git_forks
           --test explorer_tab_argv --test ground_e2e --test look_gate_dump --test mail_send_leaf_argv
           --test mail_sent_door --test mail_unread_door
           --test config_doctor_parity --test config_load_parity
@@ -1033,7 +1032,7 @@ jobs:
           FNO_TEST_HERMETIC: "0"
         # --no-fail-fast keeps the old contract: nextest stops scheduling new tests after a failure by default, and the suite must run whole.
         # wrapper_outcome_eval is named because its tests live in an example, which --lib --bins and --test '*' both skip.
-        run: cargo nextest run --lib --bins --example wrapper_outcome_eval --no-fail-fast
+        run: cargo nextest run --config-file ../../scripts/ci/nextest.toml --lib --bins --example wrapper_outcome_eval --no-fail-fast
 
       - name: cargo nextest --lib --bins (fno setup)
         # The front door's unit suite has no CI leg; this runs the setup
@@ -1047,7 +1046,7 @@ jobs:
           CARGO_HOME: /home/runner/.cargo
           RUSTUP_HOME: /home/runner/.rustup
           FNO_TEST_HERMETIC: "0"
-        run: "cargo nextest run --lib --bins setup:: --no-fail-fast"
+        run: "cargo nextest run --config-file ../../scripts/ci/nextest.toml --lib --bins setup:: --no-fail-fast"
 
       - name: cargo test (fno-mail)
         # Plain cargo test, not nextest: the suite includes the SPEC-pinning

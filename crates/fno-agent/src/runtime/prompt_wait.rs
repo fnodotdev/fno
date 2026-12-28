@@ -147,7 +147,7 @@ fn dir(home: &AgentsHome) -> PathBuf {
 }
 
 /// The short id is the file name, so only a plain hex id is admitted.
-fn waiting_on_permission(row: &ClaudeAgentRow, carries_pids: bool) -> bool {
+pub(crate) fn waiting_on_permission(row: &ClaudeAgentRow, carries_pids: bool) -> bool {
     let id = &row.short_id;
     let waits = row.waiting_for.as_deref().unwrap_or_default();
     row.has_live_process(carries_pids)

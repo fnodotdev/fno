@@ -1039,12 +1039,36 @@ choice starts>'.",
             }
         };
         let class = parsed.class.trim();
+        // A review-refused subject is the merge gate's own question, and the
+        // gate lifts it on a user-lane answer alone (review_refusal::
+        // allowed_in), so neither the asker's nor a lead's ruling counts
+        // there: the subject rides user_only whatever the file says, and
+        // only the two classes whose ladders end with the user (law-change
+        // outright, gate-override through a lead's climb) may carry it.
+        let review_refused_ask = req
+            .subject
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(crate::review_refusal::is_subject);
+        if review_refused_ask && !matches!(class, "law-change" | "gate-override") {
+            answer.lines.push(format!(
+                "outstanding: refused: subject '{}' is a review-refused subject. Only \
+the user's answer lifts a refused review record, so the question file carries class \
+law-change (the user rules it outright) or gate-override (the lead climbs it to the \
+user). Any other class records a ruling no gate reads.",
+                req.subject.as_deref().unwrap_or_default().trim()
+            ));
+            answer.refusal = Some("class".to_string());
+            answer.exit_code = 2;
+            return answer;
+        }
         let user_only = crate::question_ladder::class_word(&parsed.why_user)
             .is_some_and(|c| rules.user_only(c))
             || (class == "gate-override"
                 && node.is_some_and(|n| {
                     holds_set_by_user(n, &crate::graph_get::default_graph_path())
-                }));
+                }))
+            || review_refused_ask;
         let reversible = parsed.reversible.trim().eq_ignore_ascii_case("yes");
         if !user_only && (rules.asker_decides(class) || reversible) && !retraction_ask {
             let decide = match node {

@@ -27,6 +27,9 @@ git -C "$repo" archive HEAD | tar -x -C "$plant"
 git -C "$plant" init -q -b main
 git -C "$plant" config user.name ci
 git -C "$plant" config user.email ci@example.invalid
+# A detached auto-gc still writing objects fails the EXIT trap's rm -rf.
+git -C "$plant" config gc.auto 0
+git -C "$plant" config maintenance.auto false
 git -C "$plant" add -A
 git -C "$plant" commit -qm plant-base
 printf '\n# references ${PLUGIN_ROOT}/crates/x\n' >> "$plant/hooks/write-gate.sh"

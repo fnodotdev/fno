@@ -7,7 +7,7 @@
 //! `refresh::refresh_watcher` - re-render + bounce, `force_bounce`, deferred
 //! while a tick is in flight - exactly as the Python leaf called it.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::flight_gate::{acquire_flight, FlightGate};
 use crate::pr_watch::refresh;
@@ -19,6 +19,26 @@ use crate::pr_watch::status::{self, as_bool, cfg_lookup};
 const FLIGHT_KEY: &str = "pr-watch:heal";
 const FLIGHT_SCOPE: &str = "pr-watch SessionStart self-heal";
 const FLIGHT_TTL_MS: i64 = 5 * 60 * 1000;
+
+/// The two quiet skips every caller agrees on, read before any verdict or
+/// flight work: the watcher is off, or the platform has no schedule for it.
+/// Off macOS the only schedule the watcher has is a launchd agent, so every
+/// verdict the tree computes below is fiction and the bounce it would
+/// prescribe cannot run (the status command names the same fact). Both skips
+/// stay quiet exit 0: the SessionStart hook must never see a traceback.
+pub(crate) fn quiet_skip(cwd: &Path, macos: bool) -> Option<(String, i32)> {
+    if !as_bool(cfg_lookup(cwd, &["pr_watch", "enabled"]), false) {
+        return Some(("pr-watch heal: disabled; nothing to heal\n".to_string(), 0));
+    }
+    if !macos {
+        return Some((
+            "pr-watch heal: the PR watcher's schedule exists on macOS only; nothing to heal\n"
+                .to_string(),
+            0,
+        ));
+    }
+    None
+}
 
 /// The leaf contract the Python `fno do pr watch heal` command forwards to.
 /// Every skip is a quiet exit 0 (the SessionStart hook must never see a
@@ -49,8 +69,8 @@ pub(crate) fn leaf_output(args: &[String]) -> (String, i32) {
         i += 1;
     }
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    if !as_bool(cfg_lookup(&cwd, &["pr_watch", "enabled"]), false) {
-        return ("pr-watch heal: disabled; nothing to heal\n".to_string(), 0);
+    if let Some(skip) = quiet_skip(&cwd, status::launchd_host()) {
+        return skip;
     }
 
     // The bounce-pending guard reads the same verdict the status command

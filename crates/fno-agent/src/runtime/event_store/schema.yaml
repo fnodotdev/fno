@@ -508,7 +508,7 @@ event_types:
 
   - name: review_refused
     retention: gate
-    description: "The harness's permission check refused a call that would have read or recorded a review. Written by the PermissionDenied hook, because the refused call never starts. While it stands, the emitter refuses a review_attestation from any other session on the branch and the merge door holds. A user decision on review-refused:<repo>#<branch> lifts it. A later pass from the refused session lifts a refused record, but not a refused review."
+    description: "The harness's permission check refused a call that would have read or recorded a review, or merged. Written by the PermissionDenied hook, because the refused call never starts. While it stands, the emitter refuses a review_attestation from any other session on the branch and the merge door holds. A user decision on review-refused:<repo>#<branch> lifts it. A later pass from the refused session lifts a refused record, but not a refused review or a refused merge."
     sources: [hook]
     data:
       required: [repo, branch, session_id]
@@ -517,7 +517,7 @@ event_types:
         branch: { type: string, description: "The branch the record was for, as `fno do review read --print-branch` names it." }
         head_sha: { type: string, description: "The checkout's HEAD at the refusal. Empty when git gave no answer." }
         session_id: { type: string, description: "The harness session whose call was refused." }
-        refused: { type: string, enum: [record, review], description: "What was refused: `record`, or `review` for the review itself. A row without it is a `record`." }
+        refused: { type: string, enum: [record, review, merge], description: "What was refused: `record`, `review` for the review itself, or `merge` for a merge call. A row without it is a `record`." }
         node: { type: string, description: "The node the branch names. Empty when it names none." }
     consumers: [fno doctor event emit, fno do pr merge, fno do pr create]
 
@@ -3868,7 +3868,7 @@ event_types:
           description: "One object per held row: id, reason, detail, age_s (nullable), escalated."
 
   - name: retire_stage_cost
-    description: "One row per daemon retire or roster-sweep tick naming the wall time and child-launch count each of the sweep's own stages spent, read off the same pass the cost governor charges: which stage actually pays for a stretched cadence, instead of one opaque total. The retirement_sweep arm's tick names teams, zombie, gc, nudge, unowned, builds, mux; the independent roster_sweep arm's tick names its own single roster stage."
+    description: "One row per daemon retire or roster-sweep tick naming the wall time, cpu time and child-launch count each of the sweep's own stages spent, read off the same pass the cost governor charges: which stage actually pays for a stretched cadence, instead of one opaque total. The retirement_sweep arm's tick names teams, zombie, gc, nudge, unowned, builds, mux; the independent roster_sweep arm's tick names its own single roster stage."
     # Same writer as retire_holds (loop_runtime.rs Journal::append), same
     # hardcoded envelope source "loop" for a tick the scheduler names
     # "daemon" in data.
@@ -3881,7 +3881,7 @@ event_types:
           description: "The scheduler that ran the tick, 'daemon'."
         stages:
           type: array
-          description: "One object per stage, in run order: stage (name), ms (wall time), launches (child-process count)."
+          description: "One object per stage, in run order: stage (name), ms (wall time), launches (child-process count), cpu_ms (cpu time). The gc and nudge rows also carry parts, an array of {part, cpu_ms} objects naming each stage part's cpu, in run order."
 
   - name: row_liveness_drift
     description: "The retirement sweep held a claude row whose fno verdict reads Live while the vendor roster reads it finished: the recorded disagreement between fno's rows and the vendor check, emitted at the keep decision. Never an override; the row stays."
@@ -3994,6 +3994,22 @@ event_types:
           type: string
           enum: [mail, resume, durable]
         reason:
+          type: string
+
+  - name: burn_watch_skipped
+    description: "The burn arm would have waked a worker, but the worker is parked on a person (a question, its lead's order or a merge freeze), so no notice was sent. on names what it waits on, as the park row holds it."
+    sources: [daemon]
+    data:
+      required: [session_id, node, reason, on]
+      properties:
+        session_id:
+          type: string
+        node:
+          type: string
+        reason:
+          type: string
+          enum: [parked_on_person]
+        on:
           type: string
 
   - name: loop_check_watch_expiry_wake

@@ -36,7 +36,7 @@ const CURSOR_SCRIPT: &str = "hooks/cursor-session-report.sh";
 const CURSOR_STOP_SCRIPT: &str = "hooks/cursor-session-state-stop.sh";
 const GROK_SCRIPT: &str = "hooks/grok-session-report.sh";
 /// The script Claude's WorktreeRemove hook runs, relative to the plugin root.
-const WORKTREE_REMOVE_SCRIPT: &str = "hooks/worktree-remove.sh";
+pub(crate) const WORKTREE_REMOVE_SCRIPT: &str = "hooks/worktree-remove.sh";
 /// A file only the plugin ships: its presence proves a directory is the root.
 const PLUGIN_MARKER: &str = "hooks/helpers/init-target-state.sh";
 const GEMINI_HOOK_NAME: &str = "fno-session-start";
@@ -786,7 +786,7 @@ pub fn install_grok(command: &str, hooks_dir: &Path) -> InstallResult {
 
 /// The worktree-remove script a WorktreeRemove command runs, by token, so a
 /// quoted path or a trailing argument still matches.
-fn worktree_script(command: &str) -> Option<String> {
+pub(crate) fn worktree_script(command: &str) -> Option<String> {
     shlex::split(command)?
         .into_iter()
         .find(|t| t.ends_with(WORKTREE_REMOVE_SCRIPT))

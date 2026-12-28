@@ -52,7 +52,7 @@ elif [ "$1" = "agents" ] && [ "$2" = "lead" ] && [ "$3" = "faq" ] && [ "$4" = "l
 elif [ "$1" = "agents" ] && [ "$2" = "org" ] && [ "$3" = "faq" ] && [ "$4" = "list" ]; then
   # The deprecated org spelling answers beside hq for one release.
   cat "$LEAD_FAQ_FIXTURE" 2>/dev/null || true
-elif [ "$1" = "config" ] && [ "$2" = "paths" ] && [ "$3" = "handoff" ]; then
+elif [ "$1 $2 $3 $4" = "config doctor --paths handoff" ]; then
   cat "$LEAD_HANDOFF_PATH_FIXTURE" 2>/dev/null || true
 elif [ "$1" = "backlog" ] && [ "$2" = "get" ]; then
   # Batch node read: the fixture answers with the real command's shape (a JSON

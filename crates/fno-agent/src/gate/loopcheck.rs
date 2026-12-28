@@ -888,7 +888,7 @@ pub(crate) fn decide_with_payload(
             // first lets a remote-less repo take the advisory terminal below
             // instead of burning fires on a read that cannot succeed.
             let remoteless = origin_remote_url(&local_output).is_none();
-            let deferred = matches!(node_terminal, DoneNodeTerminal::Deferred);
+            let deferred = matches!(node_terminal, DoneNodeTerminal::Parked);
             let unshipped_or_dirty = if deferred {
                 local_output(&["status", "--porcelain"]).is_none_or(|s| !s.is_empty())
                     || (!remoteless
@@ -947,8 +947,11 @@ pub(crate) fn decide_with_payload(
                             ),
                         }
                     }
-                    DoneNodeTerminal::Deferred => (
-                        format!("node {} deferred by another session with no open or merged PR; retiring the fire", node_id.as_deref().unwrap_or("")),
+                    DoneNodeTerminal::Parked => (
+                        format!(
+                            "node {} parked (deferred or superseded) with no open or merged PR; retiring the fire",
+                            node_id.as_deref().unwrap_or(""),
+                        ),
                         TerminationReason::DoneAdvisory,
                         "DoneAdvisory",
                     ),
@@ -1416,7 +1419,7 @@ pub(crate) fn decide_with_payload(
     };
 
     if deferred_local_hold {
-        let message = "node deferred; commit and push this work, open no PR";
+        let message = "node parked (deferred or superseded); commit and push this work, open no PR";
         if backstop_tripped {
             term_row("NoProgress", message);
             fire_row(

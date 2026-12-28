@@ -518,17 +518,40 @@ fn every_bounded_argv_lane_carries_the_profile_and_no_older_setting() {
         from_name: None,
         yolo: false,
     };
-    let pane = crate::pane_spawn::codex::build_wrapped(&crate::pane_spawn::PaneContext::simple(
-        "codex",
-        &cwd.to_string_lossy(),
-    ));
+    let pane = |typed: &[&str]| {
+        use crate::pane_spawn::codex::{build_wrapped, posture_tokens};
+        let mut ctx = crate::pane_spawn::PaneContext::simple("codex", &cwd.to_string_lossy());
+        ctx.passthrough = typed.iter().map(|token| token.to_string()).collect();
+        posture_tokens(&ctx).map(|posture| build_wrapped(&ctx, posture).wrapped)
+    };
+    // codex takes one posture, and knows no `--permission-mode`.
+    let full = "--dangerously-bypass-approvals-and-sandbox";
+    for typed in [
+        &["--yolo"][..],
+        &["--permission-mode", "yolo"],
+        &["--permission-mode=bypassPermissions"],
+        &["--permission-mode", "danger-full-access:never"],
+    ] {
+        let argv = pane(typed).unwrap();
+        let is_posture = |token: &&String| {
+            [full, "--yolo", "--sandbox", "--ask-for-approval"].contains(&token.as_str())
+        };
+        let named: Vec<&String> = argv.iter().filter(is_posture).collect();
+        assert_eq!(named, [full], "{typed:?}");
+        assert!(!argv.iter().any(|t| t == "--permission-mode"), "{argv:?}");
+    }
+    let narrow = pane(&["--permission-mode", "read-only:on-request"]).unwrap();
+    let pair = ["--sandbox", "read-only", "--ask-for-approval", "on-request"];
+    assert!(narrow.windows(4).any(|part| part == pair), "{narrow:?}");
+    assert!(pane(&["--yolo", "--permission-mode", "read-only:never"]).is_err());
+    assert!(pane(&["--permission-mode", "banana"]).is_err());
     let typed = ["-c".to_string(), "sandbox_mode=workspace-write".into()];
     let lanes = [
         crate::codex_ask::build_argv_create(cwd, "do it", false, None, None, Some("/x"), &typed),
         crate::codex_ask::build_argv_resume(cwd, "s", "do it", false, None),
         CodexProvider.create_argv(&create),
         CodexProvider.resume_argv(&resume),
-        pane.wrapped,
+        pane(&[]).unwrap(),
     ];
     crate::sandbox_launch::ARMED.set(true);
     let contained = crate::codex_ask::build_argv_create(cwd, "do it", false, None, None, None, &[]);

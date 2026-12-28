@@ -2181,19 +2181,23 @@ pub fn read_entries_stored(graph: &Path) -> Result<Vec<Value>, StoreDbError> {
     query_rows(&read_connection(graph)?, &RowQuery::default(), None, false)
 }
 
-/// The light resolution index for single-node doors: id, slug, and archived
-/// flag only, in store order. The single-node loader serves the body; the
-/// whole export exists for callers that read every row. Never pass these
-/// rows as a mutation base: the store-seam guards scope counts and diffs
-/// over fields this index does not carry.
+/// The light resolution index for single-node doors: id, slug, archived
+/// flag, and the retired-id aliases, in store order. The single-node loader
+/// serves the body; the whole export exists for callers that read every row.
+/// Never pass these rows as a mutation base: the store-seam guards scope
+/// counts and diffs over fields this index does not carry.
 pub fn read_resolution_index(graph: &Path) -> Result<Vec<Value>, StoreDbError> {
     let connection = read_connection(graph)?;
-    let mut statement =
-        connection.prepare("SELECT id, slug, archived_at FROM nodes ORDER BY ordinal, id")?;
+    // The alias tier over the index reads the same extras key the full
+    // export serves, so a lookup never loads full rows to find a retired id.
+    let mut statement = connection.prepare(
+        "SELECT id, slug, archived_at, json_extract(extras, '$.aliases') FROM nodes ORDER BY ordinal, id",
+    )?;
     let rows = statement.query_map([], |row| {
         let id: String = row.get(0)?;
         let slug: String = row.get(1)?;
         let archived_at: Option<String> = row.get(2)?;
+        let aliases: Option<String> = row.get(3)?;
         // The archived key stays ABSENT for live rows: the live/archived
         // partition filters on the key's absence, the shape the full
         // export serves.
@@ -2203,6 +2207,14 @@ pub fn read_resolution_index(graph: &Path) -> Result<Vec<Value>, StoreDbError> {
         if let Some(ts) = archived_at {
             object.insert("archived_at".into(), Value::String(ts));
         }
+        // json_extract hands the array over as its JSON text. A malformed
+        // blob degrades to no aliases, the same best-effort contract the
+        // mint pool reads under.
+        if let Some(Value::Array(items)) =
+            aliases.and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        {
+            object.insert("aliases".into(), Value::Array(items));
+        }
         Ok(Value::Object(object))
     })?;
     let mut rows: Vec<Value> = rows.collect::<Result<Vec<_>, _>>()?;
@@ -2211,6 +2223,9 @@ pub fn read_resolution_index(graph: &Path) -> Result<Vec<Value>, StoreDbError> {
         object.insert("id".into(), Value::String(id));
         if let Some(slug) = body.get("slug").filter(|value| !value.is_null()) {
             object.insert("slug".into(), slug.clone());
+        }
+        if let Some(aliases) = body.get("aliases") {
+            object.insert("aliases".into(), aliases.clone());
         }
         // The raw body rides verbatim, null included: the live/archived
         // partition reads the key's presence, and an explicit null reads as

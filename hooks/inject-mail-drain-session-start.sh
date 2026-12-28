@@ -21,10 +21,15 @@ HOOK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/lib/hook-budget.sh
 source "$HOOK_DIR/../scripts/lib/hook-budget.sh" 2>/dev/null || exit 0
 
-OUTPUT=$(hook_run_optional fno mail admin drain-self 2>/dev/null || true)
+# The drain advances its own read cursor, so its text streams out as it is
+# produced: with_timeout hands the child this script's stdout (fd 3) and tee
+# keeps a copy only for the emptiness check, so the bytes are out before a
+# budget bound can fire. Nothing after or beside the drain keeps fd 3: a held
+# copy keeps the runner's stdout pipe open past its group deadline.
+exec 3>&1
+OUTPUT=$(with_timeout "$(hook_budget_secs)" fno mail admin drain-self 2>/dev/null 3>&- | tee /dev/fd/3 || true)
+exec 3>&-
 [[ -z "$OUTPUT" ]] && exit 0
-
-printf '%s\n' "$OUTPUT"
 
 # The read-command lesson rides the drain, once per session and again after
 # each compaction: the door prints the line only when the session's teach
