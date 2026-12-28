@@ -16,7 +16,7 @@ Use this guide when a script or LLM session needs to hand off work to a peer wit
 
 ## Prerequisites
 
-- `fno` CLI installed; the compiled `fno-agent` binary on `$PATH` for codex/gemini hosted delivery.
+- `fno` CLI installed; the compiled `fno-agent` binary on `$PATH` for daemon-delivered rows (footnote and muse thread rows).
 - The target agent already registered via `fno agent spawn --name <n> --harness <h> "<prompt>"` - see [fno-agent-spawn.md](fno-agent-spawn.md).
 
 ## Basic send
@@ -82,9 +82,13 @@ Send resolves delivery in order:
 
 **claude peers.** Delivery goes through the provider socket path (MCP-channel probe first with a 0.25 s timeout, then the messaging socket). This is fire-and-forget - no reply wait. The daemon never writes to the terminal of a Claude peer. Its `agent.deliver` call answers `delivered: false, reason: "claude-routes-via-socket"`, and the client delivers over the socket.
 
-**codex and gemini hosted peers.** The client calls the daemon's `agent.deliver` RPC over the Unix supervisor socket. The daemon checks the per-provider injection gate, then writes the bracketed-paste frame into the worker's PTY socket. If the daemon is unreachable, `_daemon_rpc` returns None and the message goes durable with a stderr notice - no exception raised, no nonzero exit.
+**codex peers.** Live delivery rides the codex lanes in order. A pane row takes the pane lane. A thread row takes the thread lane on the shared `codex app-server daemon`. When no lane delivers, the message goes durable with a stderr notice - no exception raised, no nonzero exit.
 
-**Everything else** (offline peer, gate not passed, inject failed). The message stays in the durable inbox store. The recipient picks it up at their next drain or turn-start.
+**gemini rows.** Gemini has no live delivery lane, so the send goes durable at once. A one-shot gemini job runs one prompt and exits; it never reads an inbox. Pass new work to gemini in a fresh one-shot spawn prompt.
+
+**footnote and muse thread rows.** The client calls the daemon's `agent.deliver` RPC over the Unix supervisor socket. When the daemon is unreachable, the message goes durable with a stderr notice - no exception raised, no nonzero exit.
+
+**Everything else** (offline peer, no lane delivered). The message stays in the durable inbox store. The recipient picks it up at their next drain or turn-start.
 
 ## Failure modes
 

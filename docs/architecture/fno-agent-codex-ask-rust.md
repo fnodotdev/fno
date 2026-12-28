@@ -6,7 +6,7 @@ This document explains the architecture, the provider-conditional routing that d
 
 ## Why client-side, not daemon
 
-The fno daemon PTY-supervises codex and gemini for resident-agent interaction (`drive`, `attach`, long-lived `spawn`). Its `handle_ask` returns the whole rendered `TerminalGrid` screen of that resident worker. That is fundamentally different from what the `ask` command wants:
+The fno daemon then PTY-supervised codex and gemini for resident-agent interaction (`drive`, `attach`, long-lived `spawn`). Its `handle_ask` returned the whole rendered `TerminalGrid` screen of that resident worker. That is fundamentally different from what the `ask` command wants:
 
 - Python `harnesses/codex.py` invokes `codex exec --json` as a one-shot subprocess. It parses the JSONL event stream (`thread.started` → session_id, `item.completed`/`agent_message` → reply text, `turn.completed` → end-of-turn).
 - The daemon's rendered-screen output cannot reach byte-parity with the parsed-JSON reply Python returns.

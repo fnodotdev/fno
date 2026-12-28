@@ -1,8 +1,8 @@
 # Architecture: agent.deliver RPC and the injection gate
 
-> **Status note.** The Python claude follow-up legs named below (`_build_envelope`, `send_to_session`, `ask_followup_via_mcp`) were ported to the Rust runtime and deleted (the ask-adapter port, 2026-09-02). The container-escaping contract they pinned now lives in `crates/fno-agent/src/spawn/claude_ask.rs` and is byte-locked by `claude_ask_parity.rs` goldens. The `agent.deliver` RPC and gate material is unchanged.
+> **Status note.** The Python claude follow-up legs named below (`_build_envelope`, `send_to_session`, `ask_followup_via_mcp`) were ported to the Rust runtime and deleted (the ask-adapter port, 2026-09-02). The container-escaping contract they pinned now lives in `crates/fno-agent/src/spawn/claude_ask.rs` and is byte-locked by `claude_ask_parity.rs` goldens. The daemon PTY-inject lane and its injection gate are retired; `crates/fno-agent/src/tombstones.toml` records the retirement. The `agent.deliver` RPC survives with a narrower contract. It delivers live mail to footnote and muse thread rows (`crates/fno-agent/src/spawn/thread_host.rs`). The sections through the injection gate read as the design record of the retired lane. The C17, no-resize, and quiet-wait sections describe the typed lanes that replaced it.
 
-This document covers the internals of live PTY delivery for codex and gemini hosted peers: the `agent.deliver` daemon RPC, the `inject_into_pty` primitive, the provenance container format, and the per-provider injection gate that guards them. For the user-facing send command, see [docs/guides/fno-agent-send.md](../guides/fno-agent-send.md).
+This document records the retired live PTY delivery lane for codex and gemini hosted peers. It covers the `agent.deliver` daemon RPC as it was, the `inject_into_pty` primitive, and the per-provider injection gate. No codex or gemini worker takes a PTY inject today. codex threads live on the shared app-server daemon, and gemini has no worker lane. For the user-facing send command, see [docs/guides/fno-agent-send.md](../guides/fno-agent-send.md).
 
 ## agent.deliver RPC
 

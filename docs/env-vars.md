@@ -69,7 +69,7 @@ A meaning not derivable from the read site stays `unclear: <file:line>`, never i
 | `FNO_AGENT_RUNNER_BIN` | rs | Overrides the binary the detached `mail-hold --run-parked` runner execs (mail_hold.rs runner_bin); empty falls through to the process's own executable. A test suite that parks through the real gate pins a stub here so no detached runner escapes the sandbox. |
 | `FNO_AGENT_SANDBOXED` | rs | The sandbox id, set by the host relay on the harness inside a sandbox. A spawn that reads it refuses: a sandboxed worker never spawns a peer (spawn/sandbox_launch.rs `check`). |
 | `FNO_AGENT_SELF` | rs | the registry rows and the mux name the session's self handle |
-| `FNO_AGENT_SELF_SHORT_ID` | rs | The driven agent's short id, stamped by the PTY worker; the write gate matches it against open drive-authority windows so an operator drive scopes to that one session. |
+| `FNO_AGENT_SELF_SHORT_ID` | rs | The driven agent's short id, stamped by the claude stream worker (stream_worker.rs); the write gate matches it against open drive-authority windows so an operator drive scopes to that one session. |
 | `FNO_AGENT_SESSION` | rs | unclear: crates/fno-agent/src/runtime/registry_commands.rs:195 |
 | `FNO_AGENT_STARTUP_RECONCILE_DELAY_MS` | rs | unclear: crates/fno-agent/src/runtime/daemon.rs:2082 |
 | `FNO_AGENT_SUBSTRATE` | rs | Spawn substrate of the calling agent (`pane`, `thread`, `headless`). The init door's work-start dispatch treats any value other than `pane` (unset included) as unattended. Read in crates/fno-agent/src/gate/target_init.rs `substrate_marks_unattended`. |

@@ -7,19 +7,15 @@ single-writer claim hardening closed out the epic.
 
 ## Why
 
-codex and gemini are daemon-PTY-hosted: the daemon owns a PTY worker per session
-and can drive it live. claude is different - it is a shellout (`claude --bg`),
-async-reachable only. After the cross-agent bus epic, a claude session a human
-started by hand registers as `idle` and there is no way to make it live and
-drivable by name.
+codex and gemini were daemon-PTY-hosted when this lane was designed: the daemon owned a PTY worker per session and could drive it live. That substrate is retired (`crates/fno-agent/src/tombstones.toml`). codex threads live on the shared `codex app-server daemon`, and gemini has no worker lane. claude is different - it is a shellout (`claude --bg`), async-reachable only. After the cross-agent bus epic, a claude session a human started by hand registers as `idle` and there is no way to make it live and drivable by name.
 
 claude's `--input-format stream-json` (only valid with `-p`/`--print`) gives a
 bidirectional, structured pipe: turns in, partial tokens + assistant message +
 result + control requests out. Resuming an idle session by its full UUID
 (`claude -p --resume <uuid> --input-format stream-json --output-format
-stream-json`) reconstructs the transcript and yields a live thread. This is the
-claude analog of the codex/gemini PTY lane: a NEW daemon IO substrate (a pipe)
-alongside the existing PTY one, sharing the registry.
+stream-json`) reconstructs the transcript and yields a live thread.
+
+When written, this was the claude analog of the codex/gemini PTY lane. It added a daemon IO substrate (a pipe) alongside the existing PTY one, sharing the registry. The PTY lane is retired; this pipe lane remains.
 
 Cost note: `-p` draws a dedicated Agent SDK plan credit, isolated from
 interactive limits (support article 15036540). It is a deliberate, opt-in lane,
