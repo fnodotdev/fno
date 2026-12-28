@@ -327,11 +327,13 @@ fn fire_pending_reconcile(node: &str, root: &str) {
     });
     let mut advance = Command::new(crate::target_gates::self_exe());
     advance.args(["backlog", "advance", "--stdin"]);
-    let fired = crate::bounded_cmd::output_with_timeout_stdin(
+    // advance can dispatch a worker that keeps the pipes: the exit status
+    // still says whether the re-fire ran.
+    let fired = fno_proto::capture::settled(crate::bounded_cmd::output_with_timeout_stdin(
         advance,
         crate::bounded_cmd::NET_SECS,
         &payload.to_string(),
-    );
+    ));
     let out = match fired {
         Ok(out) => out,
         Err(e) => {
