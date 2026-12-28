@@ -145,8 +145,7 @@ mod workspace_restore;
 use self::session_guard::{ConnAlive, SocketGuard};
 
 use self::agent_actions::{
-    run_agent_peek, run_claude_lifecycle, run_mail_send, run_reap, run_reentry_plan,
-    sanitize_mail_text,
+    run_agent_peek, run_claude_lifecycle, run_reap, run_reentry_plan, sanitize_mail_text,
 };
 use self::keeper_adopt::{keeper_worker_launch, AdoptedKeeper};
 use self::resume_argv::{
@@ -6934,7 +6933,8 @@ impl Core {
     fn mail_agent(&self, id: u64, name: String, text: String) {
         let core_tx = self.self_tx.clone();
         tokio::spawn(async move {
-            let notice = run_mail_send(&name, "mux-peek", &text).await;
+            let verdict = crate::serve::mail_door::send_mux(&name, "mux-peek", &text).await;
+            let notice = verdict.notice(&name);
             let _ = core_tx.send(CoreMsg::DispatchResult { id, notice }).await;
         });
     }
