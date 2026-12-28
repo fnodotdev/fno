@@ -494,4 +494,27 @@ fn agent_refusal_cases(
         .expect_err("the caller does not outrank the target's own role");
     assert!(err.contains("y-other"), "{err}");
     assert_eq!(snap_tree(root), before, "case d changed nothing");
+    // Case e: the caller itself holds the granted territory, so naming a
+    // different holder would leave the caller ruling the scope it just
+    // handed off. The combination refuses and nothing is armed.
+    crate::registry_store::seed_raw(
+        agents.join("registry.json"),
+        json!({"schema_version": crate::state::REGISTRY_SCHEMA_VERSION, "agents": [
+            {"name": "valentina", "status": "live", "role_scope": "x-own", "role_level": 1,
+             "role_grantor": "human", "cwd": space, "harness": "claude",
+             "harness_session_id": "s-v", "log_path": "s-v.jsonl", "created_at": "t0"},
+            {"name": "muriel", "status": "live", "role_scope": "x-own", "role_level": 2,
+             "role_grantor": "valentina", "cwd": space, "harness": "claude",
+             "harness_session_id": "s-m", "log_path": "s-m.jsonl", "created_at": "t0"},
+            {"name": "lucia", "status": "live",
+             "cwd": space, "harness": "claude",
+             "harness_session_id": "s-l", "log_path": "s-l.jsonl", "created_at": "t0"}
+        ]})
+        .to_string(),
+    );
+    let before = snap_tree(root);
+    let err = promote(home, "lucia", &["x-own".to_string()], Some("muriel"))
+        .expect_err("a caller holding the granted scope cannot name a different holder");
+    assert!(err.contains("still holds"), "{err}");
+    assert_eq!(snap_tree(root), before, "case e changed nothing");
 }

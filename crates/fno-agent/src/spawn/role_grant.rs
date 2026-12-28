@@ -593,6 +593,21 @@ pub fn promote(
                 ));
             }
         }
+        // A caller that itself holds the granted territory cannot also name a
+        // different holder: the vacate below would take the named holder's
+        // row only, and the caller would keep ruling the scope it just
+        // handed off. That shape exists only when the registry already
+        // drifted into two live same-territory holders, so the combination
+        // refuses and names the way out.
+        if succession && named_handoff {
+            let name = caller.as_ref().map_or(handle, |c| c.name.as_str());
+            return Err(format!(
+                "refusing the hand-off: {} still holds {}; hand off your own row by \
+                 omitting --hand-off-from, or move it to another territory first.",
+                py_repr_str(name),
+                py_repr_str(&scope)
+            ));
+        }
         let Some(target) = locked(&mut reg.entries, &resolved_target).map(|r| r.clone()) else {
             return Err(format!(
                 "no agent matching {}; the target disappeared before the grant committed. `fno \
