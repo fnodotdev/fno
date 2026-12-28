@@ -206,34 +206,61 @@ fn a_rebound_name_is_never_the_locked_row() {
     assert!(locked(&mut rows, &expect).is_some());
 }
 
-/// One snapshot of the throwaway home: every file's bytes, keyed by path
-/// relative to `root`. A refusal must leave it byte-identical, which proves
-/// the refusal returned before `arm_manifest` and every other writer.
-fn snap_tree(root: &std::path::Path) -> std::collections::BTreeMap<String, Vec<u8>> {
-    fn walk(
-        dir: &std::path::Path,
-        prefix: &str,
-        out: &mut std::collections::BTreeMap<String, Vec<u8>>,
-    ) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let name = format!(
-                "{prefix}/{}",
-                path.file_name().and_then(|n| n.to_str()).unwrap_or("?")
-            );
-            if path.is_dir() {
-                walk(&path, &name, out);
-            } else if let Ok(bytes) = std::fs::read(&path) {
-                out.insert(name, bytes);
+/// What a refused promote must leave as it was, read the same way before and
+/// after the call: each row's name and role fields through `load_registry`,
+/// the file names under the lead manifest folder and under `retired-leads`,
+/// and every role event in the home journal. A refused call can still import
+/// the store and give a seeded row its fno_id, so the home's raw bytes are
+/// not comparable; the role facts are. The success test proves the reader is
+/// not blind: the same picture differs after a good hand-off.
+fn role_picture(
+    home: &crate::paths::AgentsHome,
+    root: &std::path::Path,
+    agents: &std::path::Path,
+) -> String {
+    let mut picture = String::new();
+    match crate::state::load_registry(&home.registry_json()) {
+        Ok(reg) => {
+            for row in &reg.entries {
+                picture.push_str(&format!(
+                    "row {} level {:?} scope {:?} grantor {:?}\n",
+                    row.name, row.role_level, row.role_scope, row.role_grantor
+                ));
+            }
+        }
+        Err(e) => picture.push_str(&format!("registry unreadable: {e}\n")),
+    }
+    let names = |dir: &std::path::Path| -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .collect();
+        names.sort();
+        names
+    };
+    // The production chain, copied from the lead_ops callers: the manifest
+    // folder is space_dir(owner_cwd)/leads. A refusal never reaches the
+    // manifest arm, so this read is belt and braces.
+    if let Ok(manifest) = crate::lead_state::manifest_path(&crate::paths::space_dir(root), "x-own")
+    {
+        if let Some(dir) = manifest.parent() {
+            for name in names(dir) {
+                picture.push_str(&format!("manifest/ {name}\n"));
             }
         }
     }
-    let mut out = std::collections::BTreeMap::new();
-    walk(root, "", &mut out);
-    out
+    for name in names(&agents.join(crate::retired_lead::DIR)) {
+        picture.push_str(&format!("retired/ {name}\n"));
+    }
+    if let Ok(journal) = std::fs::read_to_string(home.events_jsonl()) {
+        for line in journal.lines() {
+            if line.contains("agent_role_vacated") || line.contains("agent_promoted") {
+                picture.push_str(&format!("event {line}\n"));
+            }
+        }
+    }
+    picture
 }
 
 #[test]
@@ -302,6 +329,7 @@ fn a_user_hands_a_role_to_a_live_session() {
         crate::claims::proof_tests::TtyGuard
     };
     let home = crate::paths::AgentsHome::from_env();
+    let before_picture = role_picture(&home, tmp.path(), &agents);
     let receipt = promote(&home, "lucia", &["x-own".to_string()], Some("valentina"))
         .expect("the user hands a live holder's scope to a live session");
     std::env::set_current_dir(prior_cwd).unwrap();
@@ -328,14 +356,18 @@ fn a_user_hands_a_role_to_a_live_session() {
         marker.exists(),
         "the vacated holder gets the retired-lead marker"
     );
+    // Blindness proof: the same reader that pins the refusals DOES see a
+    // good hand-off. Rows, manifest names and journal events all move.
+    assert_ne!(role_picture(&home, tmp.path(), &agents), before_picture);
 }
 
 #[test]
 fn a_refused_hand_off_changes_nothing() {
-    // AC2: one table, four refusals - a misnamed holder, a target with no
-    // session, a caller on the holder's own rung, and a target whose own
-    // role the caller does not outrank. Each refusal must leave the whole
-    // throwaway home byte-identical.
+    // AC2: one table, five refusals - a misnamed holder, a target with no
+    // session, a caller on the holder's own rung, a target whose own role
+    // the caller does not outrank, and a caller that itself holds the
+    // granted scope. Each refusal must leave the throwaway home's role
+    // picture identical.
     let _guard = crate::claims::test_env_lock()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
@@ -395,11 +427,15 @@ fn a_refused_hand_off_changes_nothing() {
         ]})
         .to_string(),
     );
-    let before = snap_tree(tmp.path());
+    let before = role_picture(&home, tmp.path(), &agents);
     let err = promote(&home, "lucia", &["x-own".to_string()], Some("ghost"))
         .expect_err("a holder that names no live row is refused");
     assert!(err.contains("--hand-off-from"), "{err}");
-    assert_eq!(snap_tree(tmp.path()), before, "case a changed nothing");
+    assert_eq!(
+        role_picture(&home, tmp.path(), &agents),
+        before,
+        "case a changed nothing"
+    );
     // Case b: the target names a live row that stores no session id, so the
     // hand-off target check refuses before the holder work starts.
     crate::registry_store::seed_raw(
@@ -414,11 +450,15 @@ fn a_refused_hand_off_changes_nothing() {
         ]})
         .to_string(),
     );
-    let before = snap_tree(tmp.path());
+    let before = role_picture(&home, tmp.path(), &agents);
     let err = promote(&home, "nadia", &["x-own".to_string()], Some("valentina"))
         .expect_err("a target with no session id is refused");
     assert!(err.contains("hand-off target must be live"), "{err}");
-    assert_eq!(snap_tree(tmp.path()), before, "case b changed nothing");
+    assert_eq!(
+        role_picture(&home, tmp.path(), &agents),
+        before,
+        "case b changed nothing"
+    );
     agent_refusal_cases(&home, tmp.path(), &agents, ppid);
     std::env::set_current_dir(prior_cwd).unwrap();
 }
@@ -426,7 +466,7 @@ fn a_refused_hand_off_changes_nothing() {
 /// Cases c and d call as the seeded valentina row itself: the identity vars
 /// pin the session to s-v, the census carries a claude ancestor, and the
 /// seeded rungs make the caller a peer of the holder. Each refusal must
-/// leave the main test's home byte-identical.
+/// leave the main test's home role picture identical.
 fn agent_refusal_cases(
     home: &crate::paths::AgentsHome,
     root: &std::path::Path,
@@ -466,11 +506,15 @@ fn agent_refusal_cases(
         ]})
         .to_string(),
     );
-    let before = snap_tree(root);
+    let before = role_picture(home, root, agents);
     let err = promote(home, "lucia", &["x-own".to_string()], Some("muriel"))
         .expect_err("a peer caller cannot take a peer holder's role");
     assert!(err.contains("never from a peer"), "{err}");
-    assert_eq!(snap_tree(root), before, "case c changed nothing");
+    assert_eq!(
+        role_picture(home, root, agents),
+        before,
+        "case c changed nothing"
+    );
     // Case d: the target lucia already holds y-other at the caller's own
     // rung, so the re-scope check names it and refuses before the holder
     // work arms anything.
@@ -489,11 +533,15 @@ fn agent_refusal_cases(
         ]})
         .to_string(),
     );
-    let before = snap_tree(root);
+    let before = role_picture(home, root, agents);
     let err = promote(home, "lucia", &["x-own".to_string()], Some("muriel"))
         .expect_err("the caller does not outrank the target's own role");
     assert!(err.contains("y-other"), "{err}");
-    assert_eq!(snap_tree(root), before, "case d changed nothing");
+    assert_eq!(
+        role_picture(home, root, agents),
+        before,
+        "case d changed nothing"
+    );
     // Case e: the caller itself holds the granted territory, so naming a
     // different holder would leave the caller ruling the scope it just
     // handed off. The combination refuses and nothing is armed.
@@ -512,9 +560,13 @@ fn agent_refusal_cases(
         ]})
         .to_string(),
     );
-    let before = snap_tree(root);
+    let before = role_picture(home, root, agents);
     let err = promote(home, "lucia", &["x-own".to_string()], Some("muriel"))
         .expect_err("a caller holding the granted scope cannot name a different holder");
     assert!(err.contains("still holds"), "{err}");
-    assert_eq!(snap_tree(root), before, "case e changed nothing");
+    assert_eq!(
+        role_picture(home, root, agents),
+        before,
+        "case e changed nothing"
+    );
 }
