@@ -84,11 +84,11 @@ fn policy_layers_raise_only_and_claude_binds_a_session() {
     assert_eq!(argv, input);
     assert_eq!(sid, None);
 
-    // The fence ends the flags: a resume word in the prompt is prompt text,
+    // The fence ends the flags: a bare `--resume` after it is prompt text,
     // and the id is still minted.
     let (argv, sid) = bind_session(
         "claude",
-        ["claude", "-p", "--", "say --resume now"]
+        ["claude", "-p", "--", "--resume"]
             .map(String::from)
             .to_vec(),
     );
@@ -101,7 +101,7 @@ fn policy_layers_raise_only_and_claude_binds_a_session() {
             "--session-id",
             sid.as_str(),
             "--",
-            "say --resume now"
+            "--resume"
         ]
     );
 }

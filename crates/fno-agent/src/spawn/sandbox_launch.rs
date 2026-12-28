@@ -425,7 +425,8 @@ pub(crate) fn bind_session(harness: &str, mut argv: Vec<String>) -> (Vec<String>
     if caller_id.is_none() {
         if let Some(i) = argv.iter().take(fence).position(|a| a == "--session-id") {
             if i + 1 < fence {
-                return (argv, argv.get(i + 1).cloned());
+                let sid = argv.get(i + 1).cloned();
+                return (argv, sid);
             }
             // A dangling `--session-id` is the caller's malformed argv; no
             // mint beside it.
