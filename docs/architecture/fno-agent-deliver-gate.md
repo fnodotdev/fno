@@ -6,7 +6,7 @@ This document records the retired live PTY delivery lane for codex and gemini ho
 
 ## agent.deliver RPC
 
-The Python dispatcher (`cli/src/fno/agents/dispatch.py`, `_deliver_live`) calls the `agent.deliver` JSON-RPC method over the daemon's Unix supervisor socket (`~/.fno/agents/supervisor.sock`). The transport uses 4-byte little-endian u32 length-prefix framing (defined in `crates/fno-agent/src/protocol.rs`).
+The retired Python dispatcher (`_deliver_live`) called the `agent.deliver` JSON-RPC method over the daemon's Unix supervisor socket (`~/.fno/agents/supervisor.sock`). The transport uses 4-byte little-endian u32 length-prefix framing (defined in `crates/fno-agent/src/protocol.rs`).
 
 **Request params:**
 
@@ -71,7 +71,7 @@ Both the Python socket path (claude) and the Rust PTY injection path (codex/gemi
 </cross-session-message>
 ```
 
-The Python side (`cli/src/fno/agents/harnesses/claude.py`, `_build_envelope`) uses `html.escape(from_name, quote=True)` for attribute escaping and then wraps the result in a JSON `{"type":"user","message":{"role":"user","content":"<tag>"},"priority":"next"}` envelope for the socket protocol.
+The retired Python side (`_build_envelope`) used `html.escape(from_name, quote=True)` for attribute escaping. It wrapped the result in a JSON `{"type":"user","message":{"role":"user","content":"<tag>"},"priority":"next"}` envelope for the socket protocol.
 
 The Rust side (`daemon.rs`, `inject_into_pty`) uses `xml_attr_escape(from_name)` for the same attribute and writes the container text directly into the bracketed-paste frame. `xml_attr_escape` escapes the same five characters as Python's `html.escape(quote=True)`, including single quotes as `&#x27;`, so the container is byte-identical across the socket and PTY transports. Keep the two escapers in lockstep if either side changes.
 
@@ -174,7 +174,7 @@ This differs from the `queued_command` shape a submitted, turn-processed message
 Two consequences landed from this measurement:
 
 - `crates/fno/src/mux/server.rs`'s `rerun_allowed` doc comment no longer blames a corrupted composer for staying conservative on the `rerun` command. That command writes raw bytes via `pty.write_input`. This is a different write with no such measurement behind it. The guard's rationale is now scoped to that write specifically.
-- `cli/src/fno/agents/dispatch.py`'s `_mux_pane_send` dropped the equivalent busy-veto for mail delivery. That veto (`guarded=True`) rode `rerun_allowed` itself. It is replaced with a content confirm: poll the recipient's own transcript for the injected marker after the paste. This mirrors `crates/fno-agent/src/runtime/mail_inject.rs`'s `confirm_content_after`/`escaped_marker` pair. Both claude keystroke lanes, control.sock and mux pane, now confirm delivery the same way.
+- Python's `_mux_pane_send` (removed with the Python runtime) dropped the equivalent busy-veto for mail delivery. That veto (`guarded=True`) rode `rerun_allowed` itself. It is replaced with a content confirm: poll the recipient's own transcript for the injected marker after the paste. This mirrors `crates/fno-agent/src/runtime/mail_inject.rs`'s `confirm_content_after`/`escaped_marker` pair. Both claude keystroke lanes, control.sock and mux pane, now confirm delivery the same way.
 
 ## Mail is typed as one line, never a paste (C17)
 
