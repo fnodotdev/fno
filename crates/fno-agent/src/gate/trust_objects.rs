@@ -6,6 +6,10 @@
 //! comes from the remote. The rest is copied out of the worker's object folder
 //! through a pack, and git names each copy by its content: what came under
 //! another object's name is missing here. No read has the worker's folder.
+//!
+//! The fetched base commits get their own repository, `bases.git` inside the
+//! store, read through `objects/info/alternates`: git packs again what it
+//! finds beside commits it fetches, and aborts on a folder that is not whole.
 
 use crate::bounded_cmd::{OutputBounded, PIPE_KEEP_BYTES};
 use crate::spawn::accounts::state::lock;
@@ -92,13 +96,30 @@ impl<'a> ObjectStore<'a> {
             until,
             _lock: locked.ok_or(ObjectsError::Busy)?,
         };
-        if store.is_spent() {
+        // `objects/info/alternates` is the mark of a complete store: a store
+        // from before the base repository, or one where a write stopped
+        // between the two inits and the line below, holds no such file.
+        let alternates = store.dir.join("objects/info/alternates");
+        if store.is_spent() || !alternates.is_file() {
             std::fs::remove_dir_all(&store.dir).map_err(|e| ObjectsError::Store(e.to_string()))?;
         }
         if !store.dir.join("HEAD").is_file() {
             store.read(&["init", "--quiet", "--bare"])?;
         }
+        let bases = store.bases();
+        if !bases.join("HEAD").is_file() {
+            store.read_in(&bases, &["init", "--quiet", "--bare"])?;
+        }
+        // The line resolves against this file's own folder, and is written
+        // last: a store that holds it also holds both repositories.
+        crate::spawn::accounts::state::write_atomic(&alternates, "../bases.git/objects\n")
+            .map_err(|e| ObjectsError::Store(e.to_string()))?;
         Ok(store)
+    }
+
+    /// The repository inside the store that holds the fetched base commits.
+    fn bases(&self) -> PathBuf {
+        self.dir.join("bases.git")
     }
 
     /// The diff a review at `head` must read: from the newest of `reviewed`
@@ -232,8 +253,9 @@ impl<'a> ObjectStore<'a> {
         }
     }
 
-    /// The ref that holds `branch` here. No fetch when it has `seen` already,
-    /// the commit that the asker's repository has for the branch.
+    /// The commit that `branch` of `repo` names here. No fetch when the store
+    /// holds `seen` already, the commit that the asker's repository has for
+    /// the branch.
     pub(crate) fn base_with(
         &self,
         repo: &str,
@@ -241,21 +263,23 @@ impl<'a> ObjectStore<'a> {
         seen: &str,
     ) -> Result<String, ObjectsError> {
         let held = branch_ref(repo, branch);
-        let has = ["merge-base", "--is-ancestor", seen, &held];
-        if !seen.is_empty() && self.read(&has).is_ok() {
-            return Ok(held);
+        let has = ["merge-base", "--is-ancestor", seen, held.as_str()];
+        if !seen.is_empty() && self.read_in(&self.bases(), &has).is_ok() {
+            return self.ref_commit(&held);
         }
         self.fetch_base(repo, Some(branch))
     }
 
-    /// Fetch `branch`, else the default branch, and name the ref that holds it
-    /// here. Commits only: folders and files are copied from the worker.
+    /// Fetch `branch`, else the default branch, into the base repository and
+    /// name the commit it holds here. Commits only: folders and files are
+    /// copied from the worker.
     fn fetch_base(&self, repo: &str, branch: Option<&str>) -> Result<String, ObjectsError> {
         let (from, to) = match branch {
             None => ("HEAD".to_string(), format!("refs/bases/{repo}")),
             Some(name) => (format!("refs/heads/{name}"), branch_ref(repo, name)),
         };
-        let mut fetch = self.git(None);
+        let bases = self.bases();
+        let mut fetch = self.git(&bases, None);
         fetch
             .args(["-c", "gc.auto=0", "-c", "maintenance.auto=false"])
             .args(["-c", "fetch.unpackLimit=1", "-c", "credential.helper="])
@@ -267,28 +291,44 @@ impl<'a> ObjectStore<'a> {
         let fetched = fetch.output_bounded(self.secs(FETCH_SECS)?);
         // This process holds the store, so a ref lock that is left here is from
         // a fetch that was stopped.
-        std::fs::remove_file(self.dir.join(format!("{to}.lock"))).ok();
+        std::fs::remove_file(bases.join(format!("{to}.lock"))).ok();
         succeeded("fetch", fetched)?;
-        Ok(to)
+        self.ref_commit(&to)
+    }
+
+    /// The commit that `name` names in the base repository.
+    fn ref_commit(&self, name: &str) -> Result<String, ObjectsError> {
+        Ok(text(&self.read_in(
+            &self.bases(),
+            &["rev-parse", "--verify", name],
+        )?))
     }
 
     /// The stdout of one git command on this store alone.
     pub(crate) fn read(&self, args: &[&str]) -> Result<Vec<u8>, ObjectsError> {
+        self.read_in(&self.dir, args)
+    }
+
+    /// [`ObjectStore::read`], in the repository at `dir`.
+    fn read_in(&self, dir: &Path, args: &[&str]) -> Result<Vec<u8>, ObjectsError> {
         let secs = self.secs(READ_SECS)?;
-        let output = self.git(None).args(args).output_bounded(secs);
+        let output = self.git(dir, None).args(args).output_bounded(secs);
         succeeded(args.first().copied().unwrap_or_default(), output)
     }
 
-    /// [`ObjectStore::read`], where git also finds what is in `objects`. Its
-    /// answer only names what to copy.
+    /// [`ObjectStore::read_in`], where git also finds what is in `objects`.
+    /// Its answer only names what to copy.
     fn list(&self, objects: &Path, args: &[&str]) -> Result<Vec<u8>, ObjectsError> {
         let secs = self.secs(READ_SECS)?;
-        let output = self.git(Some(objects)).args(args).output_bounded(secs);
+        let output = self
+            .git(&self.dir, Some(objects))
+            .args(args)
+            .output_bounded(secs);
         succeeded(args.first().copied().unwrap_or_default(), output)
     }
 
-    /// [`ObjectStore::read`] or [`ObjectStore::list`], for a command that reads
-    /// `input`.
+    /// [`ObjectStore::read_in`] or [`ObjectStore::list`], for a command that
+    /// reads `input`.
     fn feed(
         &self,
         objects: Option<&Path>,
@@ -301,8 +341,11 @@ impl<'a> ObjectStore<'a> {
             file.rewind()?;
             Ok(file)
         });
-        let output =
-            file.and_then(|file| self.git(objects).args(args).output_bounded_from(file, secs));
+        let output = file.and_then(|file| {
+            self.git(&self.dir, objects)
+                .args(args)
+                .output_bounded_from(file, secs)
+        });
         succeeded(args.first().copied().unwrap_or_default(), output)
     }
 
@@ -323,11 +366,12 @@ impl<'a> ObjectStore<'a> {
         age.is_some_and(|age| age > MAX_STORE_AGE) || size_of(&self.dir) > MAX_STORE_BYTES
     }
 
-    /// Git with no config but ours. The store's HEAD names a branch that is
-    /// never made, so no version of git reads attributes from a tree.
-    fn git(&self, objects: Option<&Path>) -> Command {
+    /// Git with no config but ours, in the repository at `dir`. Each
+    /// repository's HEAD names a branch that is never made, so no version of
+    /// git reads attributes from a tree.
+    fn git(&self, dir: &Path, objects: Option<&Path>) -> Command {
         // The store is fno's own, so nothing here needs the common settings.
-        let mut command = fno_proto::git::git_in(self.dir.parent().unwrap_or(&self.dir));
+        let mut command = fno_proto::git::git_in(dir.parent().unwrap_or(dir));
         command.env_clear();
         for key in [
             "HOME",
@@ -352,7 +396,7 @@ impl<'a> ObjectStore<'a> {
         }
         command
             .arg("--git-dir")
-            .arg(&self.dir)
+            .arg(dir)
             .args(["-c", "core.attributesFile=/dev/null"])
             // Both are caches beside the objects, and git trusts them unread.
             .args(["-c", "core.commitGraph=false"])

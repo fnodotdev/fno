@@ -24,6 +24,7 @@ impl Fixture {
         fixture.git(&["config", "user.email", "scratch@example.com"]);
         fixture.git(&["config", "user.name", "scratch"]);
         fixture.commit("src/kept.rs", "kept\n");
+        fixture.commit("docs/kept.md", "kept\n");
         fixture.git(&["checkout", "-q", "-b", "work"]);
         fixture.commit("src/one.rs", "one\n");
         fixture.at = fixture.commit("src/two.rs", "two\n");
@@ -168,13 +169,23 @@ fn an_asker_with_a_time_limit_does_not_wait_past_it() {
     assert!(started.elapsed().as_secs() < 10);
 }
 
-/// The store has seen the base that the asker has, so it does not fetch.
+/// The store has seen the base that the asker has, so it does not fetch. A
+/// squash merge puts a new commit over the same root folder that the store
+/// already copied, so the store fetches again and still answers.
 #[test]
 fn a_known_base_is_not_fetched_again_and_an_unknown_one_is_no_answer() {
     let fixture = Fixture::new();
     fixture.answer(&fixture.question(About::Commits)).unwrap();
+    // A squash merge of the branch: the commit carries the root folder that
+    // the review copied, and no commit of the work.
+    let squash = fixture.git(&["commit-tree", "work^{tree}", "-p", "main", "-m", "squash"]);
+    fixture.git(&["branch", "squash", &squash]);
+    let remote = fixture.dir.path().join(format!("remotes/{REPO}.git"));
+    fixture.git(&["push", "-q", remote.to_str().unwrap(), "squash:main"]);
     std::fs::remove_dir_all(fixture.dir.path().join("remotes")).unwrap();
     let mut review = fixture.review();
+    review.base_seen = squash.clone();
+    assert!(fixture.answer(&review).is_ok());
     review.base_seen = fixture.git(&["rev-parse", "main"]);
     assert!(fixture.answer(&review).is_ok());
     review.base_seen = fixture.head.clone();
