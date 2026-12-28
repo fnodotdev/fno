@@ -42,8 +42,8 @@ The session-start hook keeps only its trigger duty: the stuck-harvest advisory, 
 An hourly pass reads the trailing 7 days of every `~/.fno/spaces/*/events.db`. A store nobody wrote in that time is skipped on its file time. The allowlist is event types ending `_failed` or `_dropped`. The key is type plus the normalized error. A type with no `error` uses its `reason`, then its `stage`. Digits, hex runs, uuids and absolute paths collapse to one token, capped at 160 chars. Rules:
 
 - 3 rows of one key in 24 h file one bug node tagged `failure-key-<sha8>`. The details carry the first ts, the last ts, and the count. The fold asks the graph for that tag before it files, so one key never gets two nodes. An open node for the key takes one encounter instead, at most once per pass.
-- A done node whose key recurs after `completed_at` reopens to triage.
-- A 24 h count doubling over the prior 24 h mails the owner a question once per day. So does a 3-day-old node still growing.
+- A done node whose key recurs after `completed_at` reopens to triage. A key that reached its node through `superseded_by` acts only at 20 rows in 24 h. Below that a finished successor stays closed.
+- A 24 h doubling at 20 or more rows mails the owner a question once per day. So does a 3-day-old node still growing.
 - Steady-noise types (`transition_rejected`, `graph_status_drift`) file only past three times their 7-day daily average.
 - A warning producer whose one content_hash reached 3 distinct sessions inside 24 h folds as `banner_repeated:<producer id>`. A producer that printed nothing never counts.
 

@@ -78,6 +78,21 @@ fn a_server_with_no_health_path_reads_down_when_its_origin_answers_nothing() {
     assert_eq!(down(|| Reply::Body(404, String::new())), None);
 }
 
+/// Pins `<dir>/.fno/config.toml` as the machine config, the one file that
+/// may define a provider. The env guard drops before the lock.
+fn pin_machine_config(
+    dir: &std::path::Path,
+) -> (
+    crate::claims::EnvVarGuard,
+    std::sync::MutexGuard<'static, ()>,
+) {
+    use crate::claims::{test_env_lock, EnvVarGuard};
+    let lock = test_env_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let path = dir.join(".fno/config.toml");
+    let pin = EnvVarGuard::set("FNO_CONFIG", &path.display().to_string());
+    (pin, lock)
+}
+
 #[test]
 fn a_bare_declared_server_on_a_closed_port_is_probed_and_marked_down() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
@@ -93,6 +108,7 @@ fn a_bare_declared_server_on_a_closed_port_is_probed_and_marked_down() {
         ),
     )
     .expect("write config");
+    let _pin = pin_machine_config(dir.path());
     let states = server_states(dir.path(), ["closedbox"].into_iter(), &curl_reply);
     assert_eq!(
         states
@@ -122,6 +138,7 @@ fn a_gate_route_on_a_closed_port_blocks_with_a_down_reason() {
     drop(listener);
     let dir = tempfile::tempdir().expect("tempdir");
     // A `/v1` suffix exercises the origin strip the probe reads through.
+    let _pin = pin_machine_config(dir.path());
     declared_provider(
         dir.path(),
         "closedbox",
@@ -139,6 +156,7 @@ fn a_bound_but_silent_server_times_the_gate_probe_out() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
     let port = listener.local_addr().expect("addr").port();
     let dir = tempfile::tempdir().expect("tempdir");
+    let _pin = pin_machine_config(dir.path());
     declared_provider(dir.path(), "silentbox", &format!("http://127.0.0.1:{port}"));
     let reason = route_block_reason(dir.path(), "silentbox")
         .expect("a bound-but-silent server blocks the launch");

@@ -334,10 +334,10 @@ fi
 # first for the same reason autonomy_master_enabled() checks it first in
 # every Python resolver - a panic switch something else can bypass is not
 # a panic switch.
-AUTONOMY_ENABLED="true"
-if declare -F get_config >/dev/null 2>&1; then
-  AUTONOMY_ENABLED=$(get_config "autonomy.enabled" "true")
-fi
+# The Rust answer is the one a project file can only switch off. No answer
+# (an older binary, a refused read) parks: a panic switch reads off when
+# nothing can say it is on.
+AUTONOMY_ENABLED=$(fno config get autonomy.enabled 2>/dev/null || true)
 case "$AUTONOMY_ENABLED" in
   true|True|TRUE|1|yes|on) ;;
   *)

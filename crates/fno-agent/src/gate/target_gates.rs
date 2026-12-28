@@ -113,8 +113,17 @@ fn door_json(op: &str, args: &[&str], payload: &serde_json::Value) -> Option<ser
 /// fail-open the Python command kept.
 fn load_review_config() -> toml::Value {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let review = crate::agents_config::config_value_deep(&cwd, &["review"])
-        .unwrap_or(toml::Value::Table(Default::default()));
+    let mut review = match crate::agents_config::config_value_deep(&cwd, &["review"]) {
+        Some(toml::Value::Table(table)) => table,
+        _ => toml::Table::new(),
+    };
+    // The peer identity comes from the machine config alone.
+    review.remove("peer_identity");
+    let key = crate::trusted_config::TrustedKey::ReviewPeerIdentity;
+    if let Some(identity) = crate::agents_config::authority(&cwd, key, None) {
+        review.insert("peer_identity".to_string(), identity);
+    }
+    let review = toml::Value::Table(review);
     let mut root = toml::map::Map::new();
     root.insert("review".to_string(), review);
     toml::Value::Table(root)

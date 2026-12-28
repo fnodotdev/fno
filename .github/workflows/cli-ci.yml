@@ -948,7 +948,7 @@ jobs:
         run: >-
           cargo test --locked --manifest-path crates/fno/Cargo.toml --no-fail-fast
           --test cli_registry --test notify_dispatch_parity
-          --test config_cli_parity
+          --test config_cli_parity --test config_get_git_forks
           --test explorer_tab_argv --test ground_e2e --test look_gate_dump --test mail_send_leaf_argv
           --test mail_sent_door --test mail_unread_door
           --test config_doctor_parity --test config_load_parity

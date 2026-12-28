@@ -171,6 +171,10 @@ pub(crate) fn resolve_review_inputs(
                 // repo explicitly opted out of.
                 merged.nudge_overrides = local.nudge_overrides;
             }
+            if local.peer_identity.is_some() {
+                let key = crate::trusted_config::TrustedKey::ReviewPeerIdentity;
+                crate::agents_config::print_notes_once(&[key.ignored_note(&local_path)]);
+            }
             // `local_path == cwd_local_path` means cwd carries a REAL file of
             // its own (the climb above only fires when it does not). Name
             // every merge-deciding leaf it sets but the main-checkout read
@@ -201,7 +205,6 @@ pub(crate) fn resolve_review_inputs(
                         ("ci.declared_none", local.ci_declared_none),
                         ("done_probes", local.done_probes.is_some()),
                         ("review.peers", !local.peers.is_empty()),
-                        ("review.peer_identity", local.peer_identity.is_some()),
                         ("external_reviewers", !local.external_reviewers.is_empty()),
                         ("review.max_rounds", local.max_rounds.is_some()),
                         (
@@ -276,7 +279,10 @@ pub(crate) fn resolve_review_inputs(
                 merged.peers = scope.peers;
             }
             if scope.peer_identity.is_some() {
-                merged.peer_identity = scope.peer_identity;
+                // The identity a peer review counts under comes from the
+                // machine config alone.
+                let key = crate::trusted_config::TrustedKey::ReviewPeerIdentity;
+                crate::agents_config::print_notes_once(&[key.ignored_note(&scope_path)]);
             }
             if scope.done_probes.is_some() {
                 // Presence, not non-emptiness: a project `done_probes = []`

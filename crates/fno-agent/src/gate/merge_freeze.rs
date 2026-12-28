@@ -40,6 +40,12 @@ pub const STATE_VERSION: u32 = 2;
 /// The primary's table: one row, the same JSON the local file holds.
 const TABLE: &str = "merge_freeze";
 
+/// The blocker code the preview walk raises when the freeze read itself
+/// fails: the answer is fail-closed unreadable, not a declared freeze. The
+/// pr-status cache stamps rows that carry it and serves them only to a
+/// caller whose own read fails the same way.
+pub(crate) const MERGE_FREEZE_UNREADABLE: &str = "merge_freeze_unreadable";
+
 fn record_path(home: &Path) -> PathBuf {
     home.join("merge-freeze.json")
 }
@@ -332,6 +338,21 @@ fn store_at(home: &AgentsHome) -> Option<Store> {
     let primary = crate::store_remote::configured().ok()?;
     let file = record_path(&home.root());
     Some(Store { file, primary })
+}
+
+/// Whether THIS process's own freeze read is unavailable: the gate a cache
+/// serve needs before it hands a caller a row whose freeze verdict came
+/// from a failed read. The same verdict the merge owner's probe runs, so
+/// both causes count: an unreadable record and an unreadable decision
+/// store each leave the row's fail-closed answer as the caller's own.
+pub(crate) fn self_verdict_unavailable(pr: u64, repo: Option<&str>) -> bool {
+    match Store::from_env() {
+        Err(_) => true,
+        Ok(store) => matches!(
+            verdict_for_in(&store, Some(pr), repo, &at_subjects),
+            Verdict::Unavailable { .. }
+        ),
+    }
 }
 
 /// Whether the freeze that `lift` names still stands. `None` when the record

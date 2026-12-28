@@ -1107,7 +1107,7 @@ pub(crate) fn cancel_in_flight(
             )
         })
         .collect();
-    let runs = cancellable_runs(&pending);
+    let runs = cancellable_runs(&pending, &listing);
     if runs.is_empty() {
         return Some(vec![format!(
             "wait: red at {short}; no run in flight to cancel"
@@ -1149,8 +1149,9 @@ const SPARED_ARTIFACT_JOBS: [&str; 1] = ["bell panel snapshot shots"];
 
 /// The pending runs a red may cancel. The cancel endpoint speaks runs, so a
 /// run that hosts a pending artifact job stays alive whole: cancelling it
-/// would kill the shots with it.
-fn cancellable_runs(pending: &[&Value]) -> Vec<u64> {
+/// would kill the shots with it. A hand-started (`workflow_dispatch`) run
+/// stays alive too.
+fn cancellable_runs(pending: &[&Value], listing: &[Value]) -> Vec<u64> {
     let spared: Vec<&Value> = pending
         .iter()
         .copied()
@@ -1160,9 +1161,10 @@ fn cancellable_runs(pending: &[&Value]) -> Vec<u64> {
         })
         .collect();
     let spared_runs = crate::pr_push::pending_run_ids(&spared);
+    let dispatched = crate::pr_push::dispatch_run_ids(listing);
     crate::pr_push::pending_run_ids(pending)
         .into_iter()
-        .filter(|id| !spared_runs.contains(id))
+        .filter(|id| !spared_runs.contains(id) && !dispatched.contains(id))
         .collect()
 }
 

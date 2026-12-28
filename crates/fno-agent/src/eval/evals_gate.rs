@@ -270,6 +270,20 @@ struct HeadRun {
     /// Changed skill, agent, hook or command files no golden `covers:`.
     #[serde(default)]
     uncovered: Vec<String>,
+    /// Tasks of this selection already holding [`REPEATS`] grades when the
+    /// run launched: an overrun must complete tasks past this count to
+    /// requeue instead of reading red.
+    #[serde(default)]
+    graded_at_launch: usize,
+    /// Scored rows the selection held when the run launched, whatever lane
+    /// wrote them: a short task stays pending only while reruns grow this
+    /// count, else the head reads red.
+    #[serde(default)]
+    scored_at_launch: usize,
+    /// The lane the run launched on: the cohort's grades count per lane,
+    /// so the overrun read and the relaunch selection read this lane.
+    #[serde(default)]
+    lane: String,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -1295,6 +1309,43 @@ fn short_cause(short: &[String]) -> Option<String> {
     })
 }
 
+/// Tasks of this selection that already hold [`REPEATS`] scored rows on
+/// `lane` in this cohort: their grades survive an overrun, so a relaunch
+/// carries only the rest. Rows another lane wrote are another run's
+/// sample, never this one's.
+fn complete_tasks(p: &Paths, cohort: &str, lane: &str, tasks: &[String]) -> Vec<String> {
+    let rows = cohort_rows(p.history, &[cohort]);
+    tasks
+        .iter()
+        .filter(|task| {
+            rows.iter()
+                .filter(|r| {
+                    r.experiment_id.as_deref() == Some(cohort)
+                        && r.task_id == **task
+                        && r.raw_str("requested_lane") == Some(lane)
+                })
+                .filter(|r| crate::evals_trend::is_scored(r))
+                .count()
+                >= REPEATS
+        })
+        .cloned()
+        .collect()
+}
+
+/// Scored rows this selection holds in the cohort, whatever lane wrote
+/// them: the watermark a rerun must grow past to keep a short task
+/// pending.
+fn selection_scored(p: &Paths, cohort: &str, tasks: &[String]) -> usize {
+    let rows = cohort_rows(p.history, &[cohort]);
+    rows.iter()
+        .filter(|r| {
+            r.experiment_id.as_deref() == Some(cohort)
+                && tasks.iter().any(|t| *t == r.task_id)
+                && crate::evals_trend::is_scored(r)
+        })
+        .count()
+}
+
 /// Six names, then a count: a big bank cannot bloat the note.
 fn capped_names(names: &[impl AsRef<str>]) -> String {
     let shown: Vec<&str> = names.iter().take(6).map(|n| n.as_ref()).collect();
@@ -1975,8 +2026,9 @@ fn baseline_covers(history: &Path, baseline: &str, tasks: &[String]) -> bool {
 
 /// Grades the head cohort on its own pass rate: no covering baseline exists,
 /// so nothing can regress. The settle has already requeued a task short of
-/// grades for refused workers. A task every scored run fails is red, a task
-/// with no scored row is no result, and everything else passes.
+/// grades for refused workers or for a short sample. A task every scored
+/// run fails is red, a task with no scored row is no result, and everything
+/// else passes.
 fn own_grade(p: &Paths, cohort: &str, tasks: &[String], sha: &str) -> (&'static str, String) {
     let rows = cohort_rows(p.history, &[cohort]);
     let mine: Vec<&crate::evals_trend::Row> = rows
@@ -2081,79 +2133,36 @@ fn settle_head_run(p: &Paths, d: &Deps, state: &mut State, slug: &str, prs: &[Pr
     if alive {
         (d.kill)(run.pid);
     }
-    let (status, text) = match (&state.worker.baseline, over) {
-        (_, true) => (
-            "failure",
-            no_result(
-                &run.sha,
-                &format!("over the {}-minute limit", HEAD_LIMIT_S / 60),
-            ),
-        ),
-        // It ended in the queue, so nothing measured this head.
-        (_, false) if slot_wait(&p.state_dir.join(HEAD_LOG)) == SlotWait::Queued => (
-            "pending",
-            "not run: it ended in the queue for the evals slot; the gate runs it again".into(),
-        ),
-        (_, false) => {
-            // Refused workers are the machine's gap, not the head's: a task
-            // short of its grades reads pending, and the requeue re-runs the
-            // head. A lane that scores nothing any other way (substituted)
-            // stays red.
-            if let Some(cause) = short_cause(&short_tasks(p, &run.cohort, &run.tasks)) {
-                ("pending", format!("the run {cause}; the gate re-runs it"))
-            } else {
-                match &state.worker.baseline {
-                    Some(baseline) if baseline_covers(p.history, baseline, &run.tasks) => {
-                        match compare(
-                        &ref_bank(p, "head"),
-                        p.history,
-                        &p.state_dir,
-                        baseline,
-                        &run.cohort,
-                        Some(&run.tasks),
-                    ) {
-                        Ok(view) => {
-                            // The unmeasured view compare folds for a baseline
-                            // side that holds no rows for the kept tasks is a
-                            // machine gap: pending, never green on an
-                            // unmeasured grade.
-                            let unmeasured =
-                                view["regressions"].as_array().is_some_and(|r| r.is_empty())
-                                    && view["errors"].as_array().is_some_and(|rows| {
-                                        !rows.is_empty()
-                                            && rows.iter().all(|r| {
-                                                r.get("a_grades").and_then(Value::as_u64)
-                                                    == Some(0)
-                                            })
-                                    });
-                            if unmeasured {
-                                (
-                                    "pending",
-                                    "waiting for a gate-main baseline that covers the tasks at this head"
-                                        .to_string(),
-                                )
-                            } else {
-                                let rows = cohort_rows(p.history, &[baseline]);
-                                verdict(&view, &rows, baseline, &run.sha)
-                            }
-                        }
-                        // The covers read and the compare read the history at
-                        // different instants; a drift between them requeues.
-                        Err(_) if !baseline_covers(p.history, baseline, &run.tasks) => (
-                            "pending",
-                            "waiting for a gate-main baseline that covers the tasks at this head"
-                                .to_string(),
-                        ),
-                        Err(e) => ("failure", no_result(&run.sha, &e)),
-                    }
-                    }
-                    // No baseline, or one that cannot answer the selection:
-                    // the head grades on its own pass rate, so no head waits
-                    // forever.
-                    _ => own_grade(p, &run.cohort, &run.tasks, &run.sha),
-                }
-            }
+    // The grades already on the board survive the limit: a run that
+    // completed tasks past its launch count requeues for the missing ones,
+    // a run that completed the whole selection grades on, and a run that
+    // completed nothing new stays red.
+    let (status, text) = if over {
+        let complete = complete_tasks(p, &run.cohort, &run.lane, &run.tasks);
+        if complete.len() == run.tasks.len() {
+            grade_settled(p, state, &run)
+        } else if complete.len() > run.graded_at_launch {
+            (
+                "pending",
+                format!(
+                    "graded {} of {} before the {}-minute limit; the gate runs the missing {}",
+                    complete.len(),
+                    run.tasks.len(),
+                    HEAD_LIMIT_S / 60,
+                    run.tasks.len() - complete.len()
+                ),
+            )
+        } else {
+            (
+                "failure",
+                no_result(
+                    &run.sha,
+                    &format!("over the {}-minute limit", HEAD_LIMIT_S / 60),
+                ),
+            )
         }
+    } else {
+        grade_settled(p, state, &run)
     };
     let disposition = if status == "pending" { QUEUED } else { DONE };
     // A dropped POST keeps the run, so the next tick posts it. A terminal
@@ -2171,6 +2180,117 @@ fn settle_head_run(p: &Paths, d: &Deps, state: &mut State, slug: &str, prs: &[Pr
         // The settle persists itself: the minute arm has no trailing save,
         // and an unpersisted settle would re-grade and re-post each minute.
         save_state(&p.state_dir, state);
+    }
+}
+
+/// The short-sample verdict, read before any baseline: a task holding a
+/// pass but short of [`REPEATS`] grades is a short sample, not a green,
+/// on the compare path as much as the pass-rate path. A rerun that grew
+/// the selection's rows keeps the head pending; one that added none reads
+/// red, or a task whose repeats never land would requeue forever.
+fn short_sample(p: &Paths, run: &HeadRun) -> Option<(&'static str, String)> {
+    let rows = cohort_rows(p.history, &[run.cohort.as_str()]);
+    let mut stalled: Vec<&str> = Vec::new();
+    let mut scored = 0usize;
+    for task in &run.tasks {
+        let mine: Vec<&crate::evals_trend::Row> = rows
+            .iter()
+            .filter(|r| r.task_id == *task && crate::evals_trend::is_scored(r))
+            .collect();
+        scored += mine.len();
+        if mine.iter().any(|r| r.pass) && mine.len() < REPEATS {
+            stalled.push(task.as_str());
+        }
+    }
+    if stalled.is_empty() {
+        return None;
+    }
+    if scored > run.scored_at_launch {
+        return Some((
+            "pending",
+            format!(
+                "the run has under {REPEATS} grades for {}; the gate re-runs it",
+                stalled.join(", ")
+            ),
+        ));
+    }
+    Some((
+        "failure",
+        no_result(
+            &run.sha,
+            &format!("no new grade for {}", stalled.join(", ")),
+        ),
+    ))
+}
+
+/// Grades a settled run past its machine time: the queue requeue, the
+/// refused-worker requeue, the baseline compare, or the own pass rate.
+/// Every verdict the settle read on main still reads here.
+fn grade_settled(p: &Paths, state: &State, run: &HeadRun) -> (&'static str, String) {
+    // It ended in the queue, so nothing measured this head.
+    if slot_wait(&p.state_dir.join(HEAD_LOG)) == SlotWait::Queued {
+        return (
+            "pending",
+            "not run: it ended in the queue for the evals slot; the gate runs it again".into(),
+        );
+    }
+    // Refused workers are the machine's gap, not the head's: a task
+    // short of its grades reads pending, and the requeue re-runs the
+    // head. A lane that scores nothing any other way (substituted)
+    // stays red.
+    if let Some(cause) = short_cause(&short_tasks(p, &run.cohort, &run.tasks)) {
+        return ("pending", format!("the run {cause}; the gate re-runs it"));
+    }
+    if let Some(verdict) = short_sample(p, run) {
+        return verdict;
+    }
+    match &state.worker.baseline {
+        Some(baseline) if baseline_covers(p.history, baseline, &run.tasks) => {
+            match compare(
+                &ref_bank(p, "head"),
+                p.history,
+                &p.state_dir,
+                baseline,
+                &run.cohort,
+                Some(&run.tasks),
+            ) {
+                Ok(view) => {
+                    // The unmeasured view compare folds for a baseline
+                    // side that holds no rows for the kept tasks is a
+                    // machine gap: pending, never green on an
+                    // unmeasured grade.
+                    let unmeasured = view["regressions"].as_array().is_some_and(|r| r.is_empty())
+                        && view["errors"].as_array().is_some_and(|rows| {
+                            !rows.is_empty()
+                                && rows
+                                    .iter()
+                                    .all(|r| r.get("a_grades").and_then(Value::as_u64) == Some(0))
+                        });
+                    if unmeasured {
+                        (
+                            "pending",
+                            "waiting for a gate-main baseline that covers the tasks at this head"
+                                .to_string(),
+                        )
+                    } else {
+                        let rows = cohort_rows(p.history, &[baseline]);
+                        verdict(&view, &rows, baseline, &run.sha)
+                    }
+                }
+                // The covers read and the compare read the history at
+                // different instants; a drift between them requeues.
+                Err(_) if !baseline_covers(p.history, baseline, &run.tasks) => (
+                    "pending",
+                    "waiting for a gate-main baseline that covers the tasks at this head"
+                        .to_string(),
+                ),
+                Err(e) => ("failure", no_result(&run.sha, &e)),
+            }
+        }
+        // No baseline, or one that cannot answer the selection:
+        // the head grades on its own pass rate, so no head waits
+        // forever.
+        _ => own_grade(p, &run.cohort, &run.tasks, &run.sha),
     }
 }
 
@@ -2276,9 +2396,27 @@ fn launch_head(
             return format!("head {} lane refused", short(&pr.sha));
         }
     };
-    let workers = tasks.iter().filter(|t| t.prompt.is_some()).count();
+    let ids: Vec<String> = tasks.iter().map(|t| t.id.clone()).collect();
+    let cohort = format!("gate-head-{}", short(&pr.sha));
+    // Rows the head cohort already holds on this lane are its grades: the
+    // relaunch carries only the tasks short of REPEATS of them. A fully
+    // graded selection runs whole again: an explicit gate-retry is a fresh
+    // sample, not a resume.
+    let done = complete_tasks(p, &cohort, &lane, &ids);
+    let scored = selection_scored(p, &cohort, &ids);
+    let mut launch: Vec<String> = ids
+        .iter()
+        .filter(|id| !done.contains(*id))
+        .cloned()
+        .collect();
+    if launch.is_empty() {
+        launch.clone_from(&ids);
+    }
+    let workers = tasks
+        .iter()
+        .filter(|t| t.prompt.is_some() && launch.contains(&t.id))
+        .count();
     let cost = (workers * REPEATS) as f64 * lane_attempt_usd(p.repo, &lane);
-    let tasks: Vec<String> = tasks.into_iter().map(|t| t.id).collect();
     if spent + cost > daily_usd {
         finish(
             "failure",
@@ -2289,10 +2427,9 @@ fn launch_head(
         );
         return format!("head {} over budget", short(&pr.sha));
     }
-    let cohort = format!("gate-head-{}", short(&pr.sha));
     let argv = run_argv(
         p,
-        ("--task", &tasks.join(",")),
+        ("--task", &launch.join(",")),
         HEAD_WORKERS,
         &lane,
         &cohort,
@@ -2321,9 +2458,12 @@ fn launch_head(
                 cohort,
                 pid,
                 started: d.now.timestamp(),
-                tasks,
+                tasks: ids,
                 skipped: skipped.clone(),
                 uncovered,
+                graded_at_launch: done.len(),
+                scored_at_launch: scored,
+                lane: lane.clone(),
             });
             save_state(&p.state_dir, state);
             format!("head {} launched", short(&pr.sha))

@@ -68,7 +68,6 @@ pub fn set_values(
     if scope == "project" {
         refuse_project_grant(&order)?;
     }
-    refuse_without_tty(&order, std::io::IsTerminal::is_terminal(&std::io::stdin()))?;
     let target = target_path(scope)?;
     let touched = order.iter().any(|key| is_merge_gating(key));
     let mut finals: Vec<(String, Value)> = Vec::new();
@@ -89,6 +88,7 @@ pub fn set_values(
             }
         }
         refuse_over_default(&existing, &data, &target)?;
+        super::caller::refuse_agent_lineage(&existing, &data, scope)?;
         for (parts, owner) in &blocks {
             validate_block(&data, parts, owner)?;
         }
@@ -122,7 +122,7 @@ pub fn set_values(
         .collect())
 }
 
-/// A project file never grants access, so it takes no write of a trusted key
+/// A project file never sets a machine-only key, so it takes no write of one
 /// or of a table that holds one. An unset stays open: it only removes rows.
 fn refuse_project_grant(keys: &[String]) -> Res<()> {
     let Some(key) = keys
@@ -131,13 +131,7 @@ fn refuse_project_grant(keys: &[String]) -> Res<()> {
     else {
         return Ok(());
     };
-    let key = key.dotted();
-    Err(Refusal::new(
-        format!(
-            "{key} grants access, so a project file cannot set it. Nothing was written. Set it for this machine: fno config set {key} '<value>'"
-        ),
-        1,
-    ))
+    Err(Refusal::new(key.project_write_refusal(), 1))
 }
 
 /// Limits where a higher value raises spend. `config set` takes each one up
@@ -169,27 +163,6 @@ fn refuse_over_default(before: &Value, after: &Value, target: &Path) -> Res<()> 
         format!(
             "{dotted} = {got} is above its default {cap}, and a higher value raises spend, so config set refuses it. Nothing was written. A person raises it by editing {}",
             target.display()
-        ),
-        1,
-    ))
-}
-
-/// Keys that widen what a worker may do without asking. A person sets them
-/// from an interactive terminal. An agent has no terminal, and an env var it
-/// strips cannot give it one.
-const OPERATOR_ONLY: [&str; 1] = ["user.auto_approve_routine"];
-
-fn refuse_without_tty(keys: &[String], tty: bool) -> Res<()> {
-    let Some(key) = keys
-        .iter()
-        .filter(|_| !tty)
-        .find(|key| OPERATOR_ONLY.contains(&key.as_str()))
-    else {
-        return Ok(());
-    };
-    Err(Refusal::new(
-        format!(
-            "{key} widens what workers do without asking, so it needs an interactive terminal. Nothing was written. Run `fno config set {key} true` yourself in a terminal."
         ),
         1,
     ))
@@ -380,7 +353,10 @@ fn check_overridden(results: &[SetResult]) -> Option<Value> {
         let effective = effective_at(&settings, &result.key);
         if effective != result.value {
             let stored = storage_parts(&result.key).join(".");
-            if let Some(key) = TrustedKey::ALL.iter().find(|key| key.dotted() == stored) {
+            let refused = TrustedKey::ALL
+                .into_iter()
+                .find(|key| key.refuses_project_write() && key.dotted() == stored);
+            if let Some(key) = refused {
                 // The merged view shows the project rows, and no reader of
                 // this key takes a grant from them.
                 eprintln!(
@@ -556,14 +532,6 @@ fn couple_grant_observer() {
 mod tests {
     use super::*;
 
-    #[test]
-    fn an_operator_only_key_needs_an_interactive_terminal() {
-        let keys = vec!["user.auto_approve_routine".to_string()];
-        assert!(refuse_without_tty(&keys, false).is_err());
-        assert!(refuse_without_tty(&keys, true).is_ok());
-        assert!(refuse_without_tty(&["user.name".to_string()], false).is_ok());
-    }
-
     /// The GitHub App token path (crates/fno-agent/src/gate/github_app.rs) reads
     /// github.app_id, github.app_installation_id and github.app_key_path from
     /// the global config; one `config set -g` batch must accept all three and
@@ -591,6 +559,79 @@ mod tests {
         setup_rewrites_the_rows_the_writer_replaces(&pin);
         a_project_write_of_a_grant_changes_no_file(dir.path());
         std::env::remove_var("FNO_CONFIG");
+    }
+
+    /// A project write of a key only the machine config sets refuses and
+    /// writes nothing; a key a project may narrow still lands there.
+    #[test]
+    fn authority_write_refusal_table() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _env = crate::model_catalog::state_env_lock();
+        std::env::set_var("FNO_CONFIG", dir.path().join("config.toml"));
+        let project = dir.path().join("checkout");
+        std::fs::create_dir_all(project.join(".fno")).expect("project dir");
+        let saved = std::env::var_os("FNO_REPO_ROOT");
+        std::env::set_var("FNO_REPO_ROOT", &project);
+        let set = |key: &str, value: &str| {
+            set_values(&[(key.to_string(), value.to_string())], "project", None)
+        };
+        for (key, value, names_command) in [
+            ("dispatch.command", "/target", true),
+            ("review.bot_identity", "someone", true),
+            (
+                "model_routing.providers.demo.base_url",
+                "http://127.0.0.1:1",
+                true,
+            ),
+            ("accounts.records", "[]", false),
+        ] {
+            let Err(refusal) = set(key, value) else {
+                panic!("{key} landed in a project file");
+            };
+            assert!(
+                refusal.message.contains("Nothing was written"),
+                "{key}: {}",
+                refusal.message
+            );
+            assert_eq!(
+                refusal.message.contains("fno config set"),
+                names_command,
+                "{key}"
+            );
+        }
+        // The account writers refuse a project scope the same way.
+        let argv = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        for (command, code) in [
+            (
+                "combos add",
+                fno_agent::accounts::combos::run(&argv(&["add", "pair", "--scope", "project"])),
+            ),
+            (
+                "combos update",
+                fno_agent::accounts::combos::run(&argv(&["update", "pair", "--scope", "project"])),
+            ),
+            (
+                "combos remove",
+                fno_agent::accounts::combos::run(&argv(&["remove", "pair", "--scope", "project"])),
+            ),
+            (
+                "add",
+                fno_agent::accounts::add::run(&argv(&["acct", "--scope", "project"])),
+            ),
+        ] {
+            assert_ne!(code, 0, "{command} --scope project wrote");
+        }
+        assert!(!project.join(".fno/config.toml").exists());
+        let narrowed = set("guards.preset", "strict");
+        // Its other readers still take a per-project state root.
+        let state_dir = set("state_dir", "/elsewhere");
+        match saved {
+            Some(value) => std::env::set_var("FNO_REPO_ROOT", value),
+            None => std::env::remove_var("FNO_REPO_ROOT"),
+        }
+        std::env::remove_var("FNO_CONFIG");
+        narrowed.expect("a project file may narrow guards.preset");
+        state_dir.expect("a project file may still set state_dir");
     }
 
     /// The rustc wrapper reads `build.sccache` straight from the TOML.

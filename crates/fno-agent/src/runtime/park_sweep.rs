@@ -30,6 +30,11 @@ const WINDOW_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 /// long to start the turn that mail bought.
 const ASKER_MAIL_MS: i64 = 2 * 60 * 1000;
 const RENEW_BELOW_MS: i64 = 60 * 60 * 1000;
+/// How long a settled question park keeps holding after its last close:
+/// the asker's mail and wakes fire after the close (two minutes, then
+/// three five minutes apart), and a sweep inside that window would reap
+/// the row the wakes are about to lift.
+const SETTLED_HOLD_MS: i64 = 60 * 60 * 1000;
 
 /// The `question_id` of a receipt that opened no question: the park was said
 /// to its live lead, or the user already answered for it.
@@ -131,6 +136,16 @@ impl RowData {
         let blocks = self.blocks.iter().flatten();
         blocks.chain(&self.node).cloned().collect()
     }
+
+    /// The one Close mapping for a close row, shared by both journal readers.
+    fn close(&mut self, at_ms: i64) -> Close {
+        Close {
+            answer: self.answer.take().unwrap_or_default(),
+            reason: self.reason.take().unwrap_or_default(),
+            duplicate_of: self.duplicate_of.take(),
+            at_ms,
+        }
+    }
 }
 
 fn rows(journal: &Path, query: &EventQuery) -> Result<Vec<(String, i64, Row)>, SweepError> {
@@ -210,6 +225,94 @@ pub(crate) fn current_parks(home: &AgentsHome, now_ms: i64) -> Result<Vec<Park>,
         out.push(park);
     }
     Ok(out)
+}
+
+/// The parks that should hold a registry row in the hourly clean-up: the
+/// current parks whose wait is still open. A question park leaves when its
+/// question settled: it closed (answered or withdrawn), or the wait moved
+/// to a standing twin that no longer stands open, and the close that
+/// settled it is an hour old. A `lead` or `freeze` park stays while the
+/// park itself is current. A failed read keeps the default: a failed first
+/// read leaves no parks, a failed questions read keeps the lead and freeze
+/// parks, whose hold never consults that journal, and drops the question
+/// parks, and either way the error rides back so the summary records it.
+pub(crate) fn sweep_keeps(home: &AgentsHome, now_ms: i64) -> (Vec<Park>, Option<SweepError>) {
+    let mut parks = match current_parks(home, now_ms) {
+        Ok(parks) => parks,
+        Err(error) => return (Vec::new(), Some(error)),
+    };
+    if parks.is_empty() {
+        return (parks, None);
+    }
+    let (closed, open_now) = match settled_questions(home, now_ms) {
+        Ok(pair) => pair,
+        Err(error) => {
+            parks.retain(|park| matches!(park.on.as_str(), "lead" | "freeze"));
+            return (parks, Some(error));
+        }
+    };
+    parks.retain(|park| match park.on.as_str() {
+        "lead" | "freeze" => true,
+        on => !settled(&closed, &open_now, on, now_ms),
+    });
+    (parks, None)
+}
+
+/// The closes in the window (first one wins), and the questions that stand
+/// open now, with no age bound: a twin asked before the window still holds
+/// the wait on it.
+fn settled_questions(
+    home: &AgentsHome,
+    now_ms: i64,
+) -> Result<(HashMap<String, Close>, HashSet<String>), SweepError> {
+    let index = crate::provider_cap::questions_path(home);
+    let query = since(&[CLOSED_EVENT], now_ms.saturating_sub(WINDOW_MS));
+    let mut closed: HashMap<String, Close> = HashMap::new();
+    for (_, ts_ms, mut row) in rows(&index, &query)? {
+        if row.kind != CLOSED_EVENT {
+            continue;
+        }
+        let Some(id) = row.data.question_id.take() else {
+            continue;
+        };
+        closed.entry(id).or_insert(row.data.close(ts_ms));
+    }
+    let journals = std::slice::from_ref(&index);
+    let open_now: HashSet<String> = crate::needs::open_questions_raw(journals)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Row>(line).ok())
+        .filter_map(|row| row.data.question_id)
+        .collect();
+    Ok((closed, open_now))
+}
+
+/// Whether a question's wait is over: the question itself must have a
+/// close, and the twin that stands after the duplicate chain must no
+/// longer be open, whatever its age. A settle inside `SETTLED_HOLD_MS` of
+/// its last close is not over yet: the asker's wakes fire after the
+/// close, and a sweep in that window must not reap the row they lift.
+fn settled(
+    closed: &HashMap<String, Close>,
+    open_now: &HashSet<String>,
+    question: &str,
+    now_ms: i64,
+) -> bool {
+    if !closed.contains_key(question) {
+        return false;
+    }
+    let stands =
+        crate::question_clear::standing_twin(question, &|id| closed.get(id)?.duplicate_of.clone());
+    if !(closed.contains_key(&stands) || !open_now.contains(&stands)) {
+        return false;
+    }
+    // The last close that settled the wait: the twin's, when it resolved
+    // the chain later than the question's own.
+    [question, stands.as_str()]
+        .iter()
+        .filter_map(|id| closed.get(*id))
+        .map(|close| close.at_ms)
+        .max()
+        .is_some_and(|at| now_ms.saturating_sub(at) >= SETTLED_HOLD_MS)
 }
 
 /// Give each park the id its session has now. A session that resumed under a
@@ -508,12 +611,7 @@ impl Records {
             };
             match row.kind.as_str() {
                 CLOSED_EVENT => {
-                    records.closed.entry(id).or_insert(Close {
-                        answer: row.data.answer.unwrap_or_default(),
-                        reason: row.data.reason.unwrap_or_default(),
-                        duplicate_of: row.data.duplicate_of,
-                        at_ms: ts_ms,
-                    });
+                    records.closed.entry(id).or_insert(row.data.close(ts_ms));
                 }
                 "operator_question" => {
                     records.asked.insert(id.clone());

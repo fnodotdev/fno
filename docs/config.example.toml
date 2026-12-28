@@ -115,7 +115,7 @@ favorite_skills = []
 timezone = ""
 # When you are at work, as weekday lists (mon to sun) of HH:MM-HH:MM ranges under [user.working_hours]. Outside the ranges you are away, and a prompt that needs a person is denied at once instead of held. An empty list means away all day, and so does a missing weekday. With no table you are never away.
 # working_hours = <unset>   # optional; no default
-# Auto-approve routine worker file work: while true, a new spawn gets Claude Code permission rules that allow reads and edits in its own worktree and plan folder. Claude Code still applies deny and ask rules first, and secret and settings names keep their prompt. Off by default. A worker's entry to its own worktree never needs this setting. Only you turn it on, with `fno config set user.auto_approve_routine true` in an interactive terminal. A command with no terminal cannot set it. That check slows an agent down and does not stop one with a Bash tool, so the Bash permission is the real guard.
+# Auto-approve routine worker file work: while true, a new spawn gets Claude Code permission rules that allow reads and edits in its own worktree and plan folder. Claude Code still applies deny and ask rules first, and secret and settings names keep their prompt. Off by default. A worker's entry to its own worktree never needs this setting. Only you turn it on, with `fno config set user.auto_approve_routine true` in your own terminal or mux pane. Config set refuses turning it on from a call that runs inside an agent session or has no terminal. Turning it off is open to any caller. That check does not cover every route an agent has, so the Bash permission is the real guard.
 auto_approve_routine = false
 
 [allow_rules]
@@ -263,7 +263,7 @@ invites = []
 # output_dir = <unset>   # optional; no default
 
 [review]
-# How much review a code PR must have before it can merge, as one rung of a nine-step ladder (no_review | tests_pass | self_review | independent_review | github_review | peer_review | self_and_github | self_and_peer | self_github_and_peer). Default self_review: one real final-head review, author context allowed. Auto-merge (config grants, env grants, finalize, GitHub-native arming) refuses below self_review and names the remedy. Unset infers one visible posture from the legacy settings and prints the exact `fno config set review.posture <rung>` command that makes it permanent.
+# How much review a code PR must have before it can merge, as one rung of a nine-step ladder (no_review | tests_pass | self_review | independent_review | github_review | peer_review | self_and_github | self_and_peer | self_github_and_peer). Default self_review: one real final-head review, author context allowed. Auto-merge (config grants, env grants, finalize, GitHub-native arming) refuses below self_review and names the remedy. Unset infers one visible posture from the legacy settings and prints the exact `fno config set review.posture <rung>` command that makes it permanent. target's review step also reads the rung: on independent_review it runs its review round in one fresh reviewer instead of inline, and the coverage gate counts only a fresh-context reviewer toward the rung.
 # posture = <unset>   # optional; no default
 # GitHub App bot logins that must have reviewed before the ship gate goes green (the GATE). Legacy alias: required_bots.
 # github_apps = <unset>   # optional; no default
@@ -727,7 +727,7 @@ scratch_threshold = 3
 scratch_window_days = 28
 
 [evals.gate]
-# Daily USD cap on the daemon's evals change gate over the lanes evals.gate.lane_usd prices. 0 turns the gate off.
+# Daily USD cap on the daemon's evals change gate over the lanes evals.gate.lane_usd prices. 0 turns the gate off. Config set and config unset refuse a raised cap, or a lowered or removed lane price, from a call that runs inside an agent session. A tighter cap is open to any caller.
 daily_usd = 15.0
 # Lane the gate's golden runs use. Defaults zai-flash.
 lane = "zai-flash"

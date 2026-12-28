@@ -705,6 +705,26 @@ where
     }
 }
 
+/// Flip the row a revive just brought back to Live, matching on name AND
+/// session id. Returns whether a row matched.
+fn mark_revived_live(
+    home: &AgentsHome,
+    row_name: &str,
+    session_id: &str,
+) -> Result<bool, crate::state::StateError> {
+    crate::state::update_registry(&home.registry_json(), |reg| {
+        let mut flipped = false;
+        for entry in reg.entries.iter_mut() {
+            if entry.name == row_name && entry.harness_session_id.as_deref() == Some(session_id) {
+                entry.status = crate::AgentStatus::Live;
+                entry.exited_at = None;
+                flipped = true;
+            }
+        }
+        flipped
+    })
+}
+
 pub(crate) fn run_and_confirm_respawn_with_truth<F, S>(
     plan: &crate::reentry::ReentryPlan,
     name: &str,
@@ -918,19 +938,7 @@ where
     // live again. Flip it under the registry lock, matching on name AND
     // session id; the binding fields stay untouched so mail and attach keep
     // resolving the same session.
-    let flip = crate::state::update_registry(&home.registry_json(), |reg| {
-        let mut flipped = false;
-        for entry in reg.entries.iter_mut() {
-            if entry.name == plan.name
-                && entry.harness_session_id.as_deref() == Some(plan.session_id.as_str())
-            {
-                entry.status = crate::AgentStatus::Live;
-                entry.exited_at = None;
-                flipped = true;
-            }
-        }
-        flipped
-    });
+    let flip = mark_revived_live(home, &plan.name, &plan.session_id);
     match flip {
         Ok(true) => {}
         Ok(false) => {
@@ -2046,6 +2054,17 @@ where
         }
         if let Err((code, _)) = revive(short_id, session_uuid) {
             return Some(code);
+        }
+        // The registry must read what the revive just made true.
+        let row_name = entry["name"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(name);
+        if !matches!(mark_revived_live(home, row_name, session_uuid), Ok(true)) {
+            eprintln!(
+                "fno agent session resume: revived {name}, but no registry row carries \
+                 session {session_uuid}; the row still reads its old status."
+            );
         }
         revived = true;
     }

@@ -6,7 +6,7 @@ use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::{json, Map, Value};
 
 use super::node_ref::{
-    display_miss_suffix, find_node, find_node_index, has_node_id_prefix, names_node_token,
+    display_miss_suffix, find_node, find_node_index, has_node_id_prefix, resolve_for_write,
 };
 use super::settings;
 use super::workflows::{refuse_non_graph_backend, text_at};
@@ -832,10 +832,15 @@ pub fn run_reprioritize(tail: &[String]) -> i32 {
         eprintln!("Missing argument 'PRIORITY'.");
         return 2;
     };
-    if !names_node_token(&task_id) {
-        eprintln!("Error: task_id must be a <prefix>-<4..8 hex> node id, got '{task_id}'");
-        return 1;
-    }
+    // The exact tiers answer before the priority check, and the canonical id
+    // flows into the mutation.
+    let task_id = match resolve_for_write(&settings::graph_path(), &task_id) {
+        Ok(target) => target.id,
+        Err(miss) => {
+            eprintln!("Error: {}", miss.refusal_body());
+            return 1;
+        }
+    };
     if !matches!(priority.as_str(), "p0" | "p1" | "p2" | "p3") {
         eprintln!("Error: invalid priority '{priority}'. Must be: p0, p1, p2, p3");
         return 1;
@@ -1616,6 +1621,25 @@ fn reclaimable_note(reclaimable_at_ms: Option<i64>, now_ms: i64) -> Option<Strin
     Some(format!("reclaimable at {stamped} (in {minutes} min)"))
 }
 
+/// The status the row stores. Every row carries `status`; the projection
+/// fields the settled rows add are absent on raw rows, so the gate reads
+/// the store's own field and a row with none reads empty.
+fn stored_status(entry: &Value) -> String {
+    entry
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string()
+}
+
+/// The reachable-row refusal names the exact reap-open line for the record
+/// the gate read, so the person closes that record and never a guess.
+fn requeue_reachable_refusal(node_id: &str, harness: &str, sid: &str, why: &str) -> String {
+    format!(
+        "requeue: {harness}:{sid} reads reachable; a reachable worker still owns the execute window. If that session is yours and has stopped this node: fno backlog session reap-open {node_id} --harness {harness} --session-id {sid} --phase execute. The execute row stays: {why}."
+    )
+}
+
 pub fn run_requeue(tail: &[String]) -> i32 {
     if tail.iter().any(|a| a == "--help" || a == "-h") {
         print!("{REQUEUE_HELP}");
@@ -1648,11 +1672,8 @@ pub fn run_requeue(tail: &[String]) -> i32 {
         eprintln!("requeue: no exact node matches {node:?}.");
         return 2;
     };
-    let status_before = entry
-        .get("persisted_status")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
+    // The gate reads the stored status, the one field every row carries.
+    let status_before = stored_status(&entry);
 
     // has_pr outranks open_do in the derivation, so an in_review node never
     // reaches the settle; refusing here also keeps requeue off any PR.
@@ -1823,10 +1844,11 @@ pub fn run_requeue(tail: &[String]) -> i32 {
                 &roster_reason,
             );
             let Some(why) = why else { continue };
-            let now = graph_store::now_isoformat();
+            // The row's own harness and session fill the reap-open line: the
+            // person closes the exact record the gate read, not a guess.
             eprintln!(
-                "requeue: {}:{} reads reachable; a reachable worker still owns the execute window. If that session is yours and has stopped this node: fno backlog session add {node_id} --phase execute --ended-at {now}. The execute row stays: {why}.",
-                truth.harness, truth.session_id
+                "{}",
+                requeue_reachable_refusal(&node_id, &truth.harness, &truth.session_id, &why)
             );
             return 3;
         }
@@ -1861,12 +1883,7 @@ pub fn run_requeue(tail: &[String]) -> i32 {
             .find(|e| text_at(e, "id") == Some(node_id.as_str()))
             .cloned()
     });
-    let status_after = after
-        .as_ref()
-        .and_then(|a| a.get("persisted_status"))
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
+    let status_after = after.as_ref().map(stored_status).unwrap_or_default();
     let remaining = after
         .as_ref()
         .and_then(|a| a.get("sessions"))
@@ -1925,3 +1942,7 @@ fn o_samples(payload: &Value) -> Option<i64> {
         .and_then(|o| o.get("samples"))
         .and_then(Value::as_i64)
 }
+
+#[cfg(test)]
+#[path = "finale_tests.rs"]
+mod tests;

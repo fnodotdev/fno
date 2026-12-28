@@ -651,7 +651,9 @@ fn a_worker_a_lead_stopped_stays_stopped_when_quiet_recovery_runs() {
         "the stopped worker left no recovery episode: {}",
         episode.display()
     );
-    let events = std::fs::read_to_string(home.events_jsonl()).unwrap_or_default();
+    // The emitter commits rows into the events store beside the journal
+    // (events.db), never a bare events.jsonl; read the store's text.
+    let events = crate::event_store::journal_text(&home.events_jsonl(), &[]);
     assert!(
         !events.contains("quiet_worker_recovery") && !events.contains("quiet_worker_nudge"),
         "quiet recovery acted on a stopped worker: {events}"
@@ -1407,6 +1409,104 @@ fn a_merge_hold_stands_quiet_recovery_down() {
     assert_eq!((decision, emit_now), (Action::Wait, None));
     let (decision, _) = stand_down(Action::Recover, None, &mut skip);
     assert_eq!(decision, Action::Recover);
+}
+
+#[test]
+fn a_permission_prompt_holds_the_seat_and_a_clear_listing_recovers() {
+    let base = tempfile::tempdir().unwrap();
+    let home = AgentsHome::at(base.path().join("agents"));
+    home.ensure_root().unwrap();
+    let mut entry = RegistryEntry::default();
+    entry.name = "t-prompt-quiet-opus".into();
+    entry.harness = Some("claude".into());
+    entry.short_id = "2645b710".into();
+    entry.harness_session_id = Some("2645b710-862f-463a-9959-fe3c21690ffc".into());
+    entry.node = Some("x-quiet-prompt-guard".into());
+    let worker = QuietWorker {
+        entry: &entry,
+        sid: entry.harness_session_id.as_deref().unwrap(),
+        node: "x-quiet-prompt-guard",
+    };
+    let row = |waits: Option<&str>| {
+        let mut r = crate::claude_roster::ClaudeAgentRow::new("2645b710", Some("working"));
+        r.pid = Some(42);
+        r.waiting_for = waits.map(str::to_string);
+        r
+    };
+    let listing = |waits: Option<&str>| {
+        Some(crate::claude_roster::ClaudeAgentsSnapshot::known(vec![
+            row(waits),
+        ]))
+    };
+    // The emitter commits rows into the events store beside the journal
+    // (events.db), never a bare events.jsonl; read the store's text.
+    let skips = |home: &AgentsHome| {
+        crate::event_store::journal_text(&home.events_jsonl(), &[])
+            .lines()
+            .filter(|line| line.contains("quiet_worker_skip") && line.contains("permission prompt"))
+            .count()
+    };
+    // Production builds one QuietPass per pass, so each shield call here
+    // re-reads the listing: the memo resets with every seam change.
+    let mut pass = QuietPass::new(&home, &[]).unwrap();
+    let mut episode = Episode::default();
+    // The wait holds the ladder: no nudge, resume or help, one skip row.
+    VENDOR_LISTING.with(|slot| *slot.borrow_mut() = listing(Some("permission prompt")));
+    let held = pass
+        .shield(worker, &mut episode, None, Action::Nudge(1))
+        .unwrap();
+    assert_eq!(held, Action::Wait, "a prompt a person owns holds the seat");
+    assert_eq!(skips(&home), 1, "one quiet_worker_skip names the wait");
+    let events = crate::event_store::journal_text(&home.events_jsonl(), &[]);
+    assert!(
+        !events.contains("quiet_worker_recovery") && !events.contains("quiet_worker_nudge"),
+        "no resume or nudge against the wait: {events}"
+    );
+    // The same wait on the next pass is silent: the skip is persisted.
+    pass.vendor_listing_memo = None;
+    let held = pass
+        .shield(worker, &mut episode, None, Action::Nudge(1))
+        .unwrap();
+    assert_eq!(held, Action::Wait);
+    assert_eq!(skips(&home), 1, "an unchanged wait emits no second skip");
+    // The wait ends: the same session climbs again, and the skip clears.
+    VENDOR_LISTING.with(|slot| *slot.borrow_mut() = listing(None));
+    pass.vendor_listing_memo = None;
+    let held = pass
+        .shield(worker, &mut episode, None, Action::Nudge(1))
+        .unwrap();
+    assert_eq!(
+        held,
+        Action::Nudge(1),
+        "the answered prompt hands the seat back"
+    );
+    assert_eq!(
+        episode.prompt_skip, None,
+        "the revival clears the persisted reason"
+    );
+    // A new wait emits again.
+    VENDOR_LISTING.with(|slot| *slot.borrow_mut() = listing(Some("permission prompt")));
+    pass.vendor_listing_memo = None;
+    let held = pass
+        .shield(worker, &mut episode, None, Action::Nudge(1))
+        .unwrap();
+    assert_eq!(held, Action::Wait);
+    assert_eq!(skips(&home), 2, "each new wait emits once");
+    // A failed or partial listing holds no seat: recovery runs as before.
+    VENDOR_LISTING.with(|slot| {
+        *slot.borrow_mut() = Some(crate::claude_roster::ClaudeAgentsSnapshot::unknown("boom"))
+    });
+    pass.vendor_listing_memo = None;
+    let held = pass
+        .shield(worker, &mut episode, None, Action::Nudge(1))
+        .unwrap();
+    assert_eq!(
+        held,
+        Action::Nudge(1),
+        "a broken listing never strands a worker"
+    );
+    assert_eq!(skips(&home), 2);
+    VENDOR_LISTING.with(|slot| *slot.borrow_mut() = None);
 }
 
 #[test]

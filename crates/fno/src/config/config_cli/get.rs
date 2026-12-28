@@ -304,6 +304,93 @@ fn validated_at(validated: &Value, key: &str) -> Option<Value> {
     Some(node.clone())
 }
 
+/// A key a project file can only narrow or may not set, and every such key
+/// inside a requested table, answers from the machine config through the
+/// trusted helper. `Some(decider)` when `key` is itself one of them or lies
+/// inside one; `None` for any other key, including a table that holds one.
+fn apply_authority(
+    key: &str,
+    root: &std::path::Path,
+    value: &mut Value,
+    schema_default: &Value,
+) -> Option<Option<PathBuf>> {
+    use crate::trusted_config::{Rule, TrustedFile, TrustedKey};
+    let bare = key.strip_prefix("config.").unwrap_or(key);
+    let trusted = TrustedFile::from_env();
+    let projects = candidate_paths(root);
+    let mut answer = None;
+    for protected in TrustedKey::ALL
+        .into_iter()
+        .filter(|k| k.rule() != Rule::Rows && *k != TrustedKey::StateDir)
+    {
+        let dotted = protected.dotted();
+        let inside = if bare == dotted {
+            Some("")
+        } else {
+            bare.strip_prefix(dotted)
+                .and_then(|rest| rest.strip_prefix('.'))
+        };
+        let holds = dotted
+            .strip_prefix(bare)
+            .and_then(|rest| rest.strip_prefix('.'));
+        if inside.is_none() && holds.is_none() {
+            continue;
+        }
+        let shipped = match (inside, holds) {
+            (Some(""), _) => Some(schema_default),
+            (None, Some(sub)) => sub
+                .split('.')
+                .try_fold(schema_default, |table, part| table.get(part)),
+            _ => None,
+        };
+        let default = shipped.and_then(|v| toml::Value::try_from(v).ok());
+        let resolved = trusted.authority(protected, &projects, default.as_ref());
+        for note in &resolved.notes {
+            eprintln!("fno: {note}");
+        }
+        let machine = resolved.value.and_then(|v| serde_json::to_value(v).ok());
+        if let Some(rest) = inside {
+            let mut found = machine;
+            for part in rest.split('.').filter(|p| !p.is_empty()) {
+                found = found.and_then(|v| v.get(part).cloned());
+            }
+            *value = found.unwrap_or_else(|| schema_default.clone());
+            answer = Some(resolved.source);
+        } else if let Some(sub) = holds {
+            let parts: Vec<&str> = sub.split('.').collect();
+            let fallback = shipped.cloned().unwrap_or(Value::Null);
+            set_at(value, &parts, machine.unwrap_or(fallback));
+        }
+    }
+    answer
+}
+
+/// Put `new` at `parts` inside `value`, in place so the table keeps its key
+/// order. An absent entry is added only for a real value, and a missing
+/// parent leaves `value` as it is.
+fn set_at(value: &mut Value, parts: &[&str], new: Value) {
+    let Some((last, head)) = parts.split_last() else {
+        return;
+    };
+    let mut cur = value;
+    for part in head {
+        match cur.get_mut(*part) {
+            Some(next) => cur = next,
+            None => return,
+        }
+    }
+    let Some(table) = cur.as_object_mut() else {
+        return;
+    };
+    match table.get_mut(*last) {
+        Some(slot) => *slot = new,
+        None if !new.is_null() => {
+            table.insert(last.to_string(), new);
+        }
+        None => {}
+    }
+}
+
 fn merged_for_cwd() -> Value {
     super::merged_config(&repo_root())
 }
@@ -443,8 +530,13 @@ fn get_value(key: &str, json_out: bool) -> i32 {
         _ => resolve_value(&node, raw.as_ref()),
     };
 
+    let mut value = value;
+    let protected = apply_authority(key, &root, &mut value, &resolve_value(&node, None));
+
     let mut source: Option<(PathBuf, Vec<PathBuf>)> = None;
-    if is_leaf {
+    if let Some(decider) = protected {
+        source = decider.map(|path| (path, Vec::new()));
+    } else if is_leaf {
         source = resolve_source(key, &root);
         if source.is_none() {
             // The value resolved through the rename; provenance must too, or a
@@ -550,4 +642,69 @@ fn get_value(key: &str, json_out: bool) -> i32 {
     );
     eprintln!("{source_line}");
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A protected key, and a table that holds one, read the machine value:
+    /// the project's own value for the same key never prints. `state_dir`
+    /// keeps the project's value, a table keeps its defaults, and a project
+    /// name for a machine combo counts.
+    #[test]
+    fn config_get_answers_protected_keys_from_the_machine_config() {
+        let _env = crate::model_catalog::state_env_lock();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let machine = dir.path().join("machine/config.toml");
+        std::fs::create_dir_all(dir.path().join("machine")).expect("machine dir");
+        std::fs::write(
+            &machine,
+            "[review]\npeer_token_env = \"MACHINE_TOKEN\"\n[model_routing.extra_env]\nA = \"1\"\n\
+             [accounts.combos.pair]\nmembers = [\"work\"]\n",
+        )
+        .expect("machine file");
+        let project = dir.path().join("project");
+        std::fs::create_dir_all(project.join(".fno")).expect("project dir");
+        std::fs::write(
+            project.join(".fno/config.toml"),
+            "state_dir = \"/project/state\"\n[review]\npeer_token_env = \"PROJECT_TOKEN\"\n\
+             [model_routing.extra_env]\nB = \"2\"\n[autonomy]\nmode = \"yolo\"\n\
+             [accounts]\nactive_combo = \"pair\"\n",
+        )
+        .expect("project file");
+        std::env::set_var("FNO_GLOBAL_SETTINGS_PATH", &machine);
+        std::env::set_var("FNO_NO_CANONICAL_CONFIG", "1");
+        let mut leaf = Value::String("PROJECT_TOKEN".to_string());
+        let decider = apply_authority("review.peer_token_env", &project, &mut leaf, &Value::Null);
+        let mut table = serde_json::json!({"extra_env": {"B": "2"}, "enabled": true});
+        let parent = apply_authority("model_routing", &project, &mut table, &Value::Null);
+        let mut state = serde_json::json!("/project/state");
+        let state_source = apply_authority("state_dir", &project, &mut state, &Value::Null);
+        let mut autonomy = serde_json::json!({"enabled": false, "mode": "yolo"});
+        let defaults = serde_json::json!({"enabled": false, "mode": "balanced"});
+        apply_authority("autonomy", &project, &mut autonomy, &defaults);
+        let mut combo = serde_json::json!("pair");
+        let combo_source =
+            apply_authority("accounts.active_combo", &project, &mut combo, &Value::Null);
+        std::env::remove_var("FNO_GLOBAL_SETTINGS_PATH");
+        std::env::remove_var("FNO_NO_CANONICAL_CONFIG");
+        assert_eq!(leaf, Value::String("MACHINE_TOKEN".to_string()));
+        assert_eq!(decider, Some(Some(machine)));
+        assert_eq!(parent, None);
+        assert_eq!(
+            table,
+            serde_json::json!({"extra_env": {"A": "1"}, "enabled": true})
+        );
+        assert_eq!(state_source, None);
+        assert_eq!(state, serde_json::json!("/project/state"));
+        assert_eq!(
+            autonomy,
+            serde_json::json!({"enabled": false, "mode": "balanced"})
+        );
+        assert_eq!(combo, serde_json::json!("pair"));
+        let from_project =
+            matches!(&combo_source, Some(Some(p)) if p.ends_with("project/.fno/config.toml"));
+        assert!(from_project, "{combo_source:?}");
+    }
 }

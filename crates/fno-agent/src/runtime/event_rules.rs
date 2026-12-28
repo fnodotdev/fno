@@ -131,7 +131,9 @@ fn table() -> &'static Vec<Row> {
 /// once and each row's override is looked up in it.
 fn overrides(cwd: &Path) -> std::collections::HashMap<String, bool> {
     let mut out = std::collections::HashMap::new();
-    if let Some(table) = crate::agents_config::config_value_deep(cwd, &["event_rules"]) {
+    if let Some(table) =
+        crate::agents_config::authority(cwd, crate::trusted_config::TrustedKey::EventRules, None)
+    {
         if let Some(map) = table.as_table() {
             for (key, value) in map {
                 if let Some(flag) = value.as_bool() {

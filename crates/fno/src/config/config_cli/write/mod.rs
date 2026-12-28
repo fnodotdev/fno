@@ -16,6 +16,7 @@
 //! Byte contract: the goldens under `tests/golden/config_set/`, captured from
 //! the Python writer by `tests/config_set_driver.py`.
 
+mod caller;
 pub mod set;
 pub mod unset;
 

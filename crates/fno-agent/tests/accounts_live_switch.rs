@@ -310,7 +310,7 @@ fn a_project_only_record_refuses_the_terminal_global_default() {
     let world = World::new(&lab.home, "fresh", true);
     let got = lab.use_makers(&world, &[]);
     assert_ne!(got.code, 0);
-    assert!(got.stderr.contains("--scope project"));
+    assert!(got.stderr.contains("accounts.records"), "{}", got.stderr);
     assert_eq!(lab.stamp(), "work");
     assert!(lab.global_active().is_none());
 }
