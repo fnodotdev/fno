@@ -228,7 +228,7 @@ fn a_hand_off_that_never_completes_changes_nothing() {
     let names_store = agents.join("team_names.json");
     let history_before = std::fs::read(&names_store).ok();
     let claims_before = claims(&tmp.path().join("claims"));
-    let registry_before = std::fs::read(&registry).unwrap();
+    let registry_before = crate::registry_store::read_raw(&registry);
 
     let mut params = json!({"promote": ["alpha"], "hand_off": true, "dry_run": true});
     let mut name = String::new();
@@ -245,7 +245,7 @@ fn a_hand_off_that_never_completes_changes_nothing() {
     assert_eq!(name, "", "a dry run draws no name");
     assert_eq!(claims(&tmp.path().join("claims")), claims_before);
     assert_eq!(std::fs::read(&names_store).ok(), history_before);
-    assert_eq!(std::fs::read(&registry).unwrap(), registry_before);
+    assert_eq!(crate::registry_store::read_raw(&registry), registry_before);
 
     // The launched successor never names a session, and the lane stamped
     // the role at mint.
