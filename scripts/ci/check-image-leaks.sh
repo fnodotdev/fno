@@ -15,19 +15,28 @@
 # --hosts, and any image whose OCR names a listed host fails too. Existing
 # images are grandfathered; only changed files are scanned.
 #
-# Run: bash scripts/ci/check-image-leaks.sh [--base <ref>] [--hosts <file>] [file...]
+# Run: bash scripts/ci/check-image-leaks.sh [--changed-images] [--base <ref>] [--hosts <file>] [file...]
+#   --changed-images  answer only whether the diff holds images, then stop:
+#                     exit 0 images changed, 3 none, 1 the base does not
+#                     resolve. No scan runs. This is the one definition of
+#                     "a changed image"; the tesseract install step reads
+#                     this answer instead of re-deriving it. File args and
+#                     --hosts are misuse with this flag.
 #   --base <ref>    diff base; env BASE_REF wins over the origin/main default
 #   --hosts <file>  one real host name per line; blank lines and # comments skipped
 #   file...         scan exactly these files (local test mode, no diff)
-# Exit: 0 clean, 1 a leak or an unusable scan, 2 misuse (a --hosts file naming no host included).
+# Exit: 0 clean, 1 a leak or an unusable scan, 2 misuse (a --hosts file naming no host included), 3 no changed images (--changed-images only).
 
 set -euo pipefail
 
 BASE=""
 HOSTS_FILE=""
+CHANGED_IMAGES=0
 FILES=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --changed-images)
+      CHANGED_IMAGES=1; shift ;;
     --base)
       [[ $# -ge 2 ]] || { echo "check-image-leaks: --base needs a ref" >&2; exit 2; }
       BASE="$2"; shift 2 ;;
@@ -51,6 +60,17 @@ if [[ -z "$BASE" && -n "${BASE_REF:-}" ]]; then
 fi
 BASE="${BASE:-origin/main}"
 
+if [[ $CHANGED_IMAGES -eq 1 ]]; then
+  if [[ ${#FILES[@]} -gt 0 ]]; then
+    echo "check-image-leaks: --changed-images reads the diff; pass no files" >&2
+    exit 2
+  fi
+  if [[ -n "$HOSTS_FILE" ]]; then
+    echo "check-image-leaks: --changed-images answers the diff; --hosts shapes the scan, not the answer" >&2
+    exit 2
+  fi
+fi
+
 REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 
 if [[ ${#FILES[@]} -eq 0 ]]; then
@@ -61,6 +81,15 @@ if [[ ${#FILES[@]} -eq 0 ]]; then
   while IFS= read -r f; do
     FILES+=("$f")
   done < <(git -C "$REPO_ROOT" diff --name-only --diff-filter=ACMR "$BASE" -- '*.png' '*.jpg' '*.jpeg')
+fi
+
+if [[ $CHANGED_IMAGES -eq 1 ]]; then
+  if [[ ${#FILES[@]} -eq 0 ]]; then
+    echo "check-image-leaks: no changed images vs $BASE"
+    exit 3
+  fi
+  echo "check-image-leaks: ${#FILES[@]} changed image(s) vs $BASE"
+  exit 0
 fi
 
 if [[ ${#FILES[@]} -eq 0 ]]; then
