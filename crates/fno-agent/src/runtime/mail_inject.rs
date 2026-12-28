@@ -1168,9 +1168,10 @@ struct ClearSuccession {
 /// and the confirm keeps today's shape.
 fn clear_succession_setup(transcript: &Path) -> Option<ClearSuccession> {
     let old_session = transcript.file_stem()?.to_str()?.to_string();
-    // `<root>/projects/<encoded-cwd>/<id>.jsonl`: the third ancestor is the
-    // claude root that owns both the projects tree and the sessions dir.
-    let root = transcript.ancestors().nth(2)?;
+    // `<root>/projects/<encoded-cwd>/<id>.jsonl`: the third parent() hop
+    // is the claude root that owns both the projects tree and the
+    // sessions dir.
+    let root = transcript.parent()?.parent()?.parent()?;
     let sessions_dir = root.join("sessions");
     let holder = crate::claude_sessions::session_record_holder(
         &[sessions_dir.clone()],
@@ -1264,7 +1265,7 @@ fn clear_command_row_landing(successor: &Path) -> Option<DeliveryState> {
             continue;
         };
         let text = match content {
-            serde_json::Value::String(text) => text.clone(),
+            serde_json::Value::String(text) => text,
             other => other.to_string(),
         };
         if text.contains("<command-name>/clear</command-name>") {
