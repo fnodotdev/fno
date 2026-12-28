@@ -60,4 +60,48 @@ fn policy_layers_raise_only_and_claude_binds_a_session() {
     );
     assert_eq!(sid.len(), 36);
     assert_eq!(bind_session("codex", vec!["codex".into()]).1, None);
+
+    // A caller id wins in both spellings, and the argv passes through.
+    let input = ["claude", "-p", "--session-id=abc", "--", "hi"]
+        .map(String::from)
+        .to_vec();
+    let (argv, sid) = bind_session("claude", input.clone());
+    assert_eq!(argv, input);
+    assert_eq!(sid.as_deref(), Some("abc"));
+
+    // A resume or continue run binds none: claude refuses a fresh id beside
+    // one.
+    let input = ["claude", "-p", "--resume", "old", "--", "hi"]
+        .map(String::from)
+        .to_vec();
+    let (argv, sid) = bind_session("claude", input.clone());
+    assert_eq!(argv, input);
+    assert_eq!(sid, None);
+    let input = ["claude", "-p", "-c", "--", "hi"]
+        .map(String::from)
+        .to_vec();
+    let (argv, sid) = bind_session("claude", input.clone());
+    assert_eq!(argv, input);
+    assert_eq!(sid, None);
+
+    // The fence ends the flags: a resume word in the prompt is prompt text,
+    // and the id is still minted.
+    let (argv, sid) = bind_session(
+        "claude",
+        ["claude", "-p", "--", "say --resume now"]
+            .map(String::from)
+            .to_vec(),
+    );
+    let sid = sid.unwrap();
+    assert_eq!(
+        argv,
+        [
+            "claude",
+            "-p",
+            "--session-id",
+            sid.as_str(),
+            "--",
+            "say --resume now"
+        ]
+    );
 }

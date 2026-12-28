@@ -3465,8 +3465,10 @@ pub fn dispatch_claude_headless(
         argv.push(effective.to_string());
     }
     // A pre-minted session id rides `--session-id`, so the row below is born
-    // holding the sid and no adopt door mints a second row. Idempotent with
-    // the sandbox arm, which runs this same helper on the sandboxed command.
+    // holding the sid and no adopt door mints a second row. A resume or
+    // continue run binds none: claude refuses a fresh id beside one.
+    // Idempotent with the sandbox arm, which runs this same helper on the
+    // sandboxed command.
     let (argv, sid) = crate::sandbox_launch::bind_session("claude", argv);
     // QoS: a headless one-shot is an fno-spawned child — exec-wrap it
     // at background priority (worker_qos=utility) so it never starves the
