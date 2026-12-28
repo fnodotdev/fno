@@ -218,25 +218,30 @@ fn bootstrap_reason_names_a_foreign_manager_or_lost_dns_and_is_silent_when_healt
     assert_eq!(bootstrap_reason("", dns_ok), None);
 }
 
-#[test]
-fn no_cached_session_start_group_runs_a_session_bound_producer() {
-    // hooks/context-run.sh:22 routes these three groups to the live leg,
-    // which never caches; every other group replays through the 24h cache.
-    let live = [
-        "claude-session-start-live",
-        "codex-whoami",
-        "codex-post-compact",
-    ];
+fn context_groups() -> serde_json::Map<String, serde_json::Value> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let file: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(root.join("../../hooks/context-hooks.json"))
             .expect("context-hooks.json"),
     )
     .expect("context-hooks.json parses");
-    let groups = file
-        .get("groups")
+    file.get("groups")
         .and_then(serde_json::Value::as_object)
-        .expect("groups object");
+        .cloned()
+        .expect("groups object")
+}
+
+#[test]
+fn no_cached_session_start_group_runs_a_session_bound_producer() {
+    // hooks/context-run.sh routes these four groups to the live leg, which
+    // never caches; every other group replays through the 24h cache.
+    let live = [
+        "claude-session-start-live",
+        "codex-session-start-live",
+        "codex-whoami",
+        "codex-post-compact",
+    ];
+    let groups = context_groups();
     // Admit arm: the live claude group does carry the announcer, so the deny
     // arm below guards real content instead of passing on an empty file.
     let live_claude = groups
@@ -250,11 +255,32 @@ fn no_cached_session_start_group_runs_a_session_bound_producer() {
             .any(|p| p.get("id").and_then(serde_json::Value::as_str) == Some("inject-announce")),
         "claude-session-start-live must run inject-announce"
     );
+    // Admit arm: the live codex group carries the four session-bound
+    // producers, so the cached codex group shedding them is a real move.
+    let live_codex = groups
+        .get("codex-session-start-live")
+        .and_then(|g| g.get("producers"))
+        .and_then(serde_json::Value::as_array)
+        .expect("codex-session-start-live producers");
+    const SESSION_BOUND: [&str; 4] = [
+        "register-session-start",
+        "inject-mail-drain-session-start",
+        "outstanding-session-start",
+        "spawn-seed-provenance-session-start",
+    ];
+    for id in SESSION_BOUND {
+        assert!(
+            live_codex
+                .iter()
+                .any(|p| p.get("id").and_then(serde_json::Value::as_str) == Some(id)),
+            "codex-session-start-live must run {id}"
+        );
+    }
     // Deny arm: a producer the live claude group already runs, the announcer
     // itself, or any audience-filtered producer never runs in a cached
     // group. A cached replay of a lifted hold is the bug this guards.
     let mut leaked: Vec<String> = Vec::new();
-    for (name, group) in groups {
+    for (name, group) in &groups {
         if live.contains(&name.as_str()) {
             continue;
         }
@@ -280,10 +306,151 @@ fn no_cached_session_start_group_runs_a_session_bound_producer() {
         "cached groups run session-bound producers: {leaked:?}"
     );
     // The codex wrapper no longer appends announcements either.
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let sh = std::fs::read_to_string(root.join("../../hooks/session-start.sh"))
         .expect("session-start.sh");
     assert!(
         !sh.contains("inject-announce"),
         "session-start.sh still appends announcements"
+    );
+}
+
+#[test]
+fn cached_session_start_scripts_guard_session_bound_bodies() {
+    // The cached codex group runs session-start.sh, which names the four
+    // session-bound scripts. Each invocation must sit behind the
+    // FNO_RUN_GROUP guard at its own if/elif branch line, or a cache hit
+    // drains one session's mail into the cache for another session to read.
+    // Fails on main: there the wrapper runs the names with no guard at all.
+    const SESSION_BOUND: [&str; 4] = [
+        "register-session-start.sh",
+        "inject-mail-drain-session-start.sh",
+        "outstanding-session-start.sh",
+        "spawn-seed-provenance-session-start.sh",
+    ];
+    let live = [
+        "claude-session-start-live",
+        "codex-session-start-live",
+        "codex-whoami",
+        "codex-post-compact",
+    ];
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let groups = context_groups();
+    let mut leaked: Vec<String> = Vec::new();
+    let mut wrapper_guarded: HashMap<&str, usize> = HashMap::new();
+    for (name, group) in &groups {
+        if live.contains(&name.as_str()) {
+            continue;
+        }
+        let producers = match group.get("producers").and_then(serde_json::Value::as_array) {
+            Some(v) => v,
+            None => continue,
+        };
+        for p in producers {
+            let argv0 = p
+                .get("argv")
+                .and_then(serde_json::Value::as_array)
+                .and_then(|a| a.first())
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
+            let rel = match argv0.strip_prefix("${PLUGIN_ROOT}/") {
+                Some(v) => v,
+                None => {
+                    leaked.push(format!("{name}: {argv0} has no plugin-root argv"));
+                    continue;
+                }
+            };
+            let body = match std::fs::read_to_string(repo.join(rel)) {
+                Ok(v) => v,
+                Err(e) => {
+                    leaked.push(format!("{name}: {rel} unreadable: {e}"));
+                    continue;
+                }
+            };
+            let is_wrapper = rel == "hooks/session-start.sh";
+            for script in SESSION_BOUND {
+                let needle = format!("${{SCRIPT_DIR}}/{script}");
+                for line in body.lines() {
+                    let trimmed = line.trim_start();
+                    let branch = trimmed.starts_with("if ") || trimmed.starts_with("elif ");
+                    if !branch || !line.contains(&needle) {
+                        continue;
+                    }
+                    if line.contains("skip_session_bound") {
+                        if is_wrapper {
+                            *wrapper_guarded.entry(script).or_insert(0) += 1;
+                        }
+                    } else {
+                        leaked.push(format!(
+                            "{name}: {rel} branches {script} without skip_session_bound"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        leaked.is_empty(),
+        "cached producers branch session-bound scripts without skip_session_bound: {leaked:?}"
+    );
+    // Admit arm: session-start.sh still branches each session-bound script
+    // behind its own guard line, so deleting a guard cannot pass silently.
+    for script in SESSION_BOUND {
+        let hits = wrapper_guarded.get(script).copied().unwrap_or(0);
+        assert!(
+            hits >= 1,
+            "session-start.sh lost the guarded {script} branch"
+        );
+    }
+    // Admit arm: the sections stay in session-start.sh for gemini and the
+    // direct codex path. The guard skips them on the cached pass; it does
+    // not delete them.
+    let sh =
+        std::fs::read_to_string(repo.join("hooks/session-start.sh")).expect("session-start.sh");
+    for script in SESSION_BOUND {
+        assert!(sh.contains(script), "session-start.sh lost {script}");
+    }
+}
+
+#[test]
+fn codex_live_groups_take_the_session_id_from_the_payload() {
+    // Case 1: the payload wins over the environment. A codex nested in
+    // another codex inherits the parent's id; the child's producers must
+    // drain with the payload's own id, and the rule spans every codex- group,
+    // post-compact included.
+    assert_eq!(
+        codex_payload_session_id(
+            "codex-session-start-live",
+            r#"{"session_id":"01payload","hook_event_name":"SessionStart"}"#,
+        ),
+        Some("01payload".to_string())
+    );
+    assert_eq!(
+        codex_payload_session_id("codex-post-compact", r#"{"session_id":"02postcompact"}"#,),
+        Some("02postcompact".to_string())
+    );
+    // Case 2: a blank, whitespace-only or absent payload id keeps the
+    // environment as it is - run_sync_bounded applies nothing.
+    assert_eq!(
+        codex_payload_session_id("codex-session-start-live", r#"{"session_id":""}"#),
+        None
+    );
+    assert_eq!(
+        codex_payload_session_id("codex-session-start-live", r#"{"session_id":"   "}"#),
+        None
+    );
+    assert_eq!(
+        codex_payload_session_id("codex-session-start-live", r#"{"source":"startup"}"#),
+        None
+    );
+    assert_eq!(
+        codex_payload_session_id("codex-session-start-live", "not json"),
+        None
+    );
+    // Case 3: claude and pi groups are never touched. A claude payload id
+    // must never become a CODEX_THREAD_ID on the child.
+    assert_eq!(
+        codex_payload_session_id("claude-session-start-live", r#"{"session_id":"03claude"}"#,),
+        None
     );
 }
