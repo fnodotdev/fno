@@ -66,11 +66,11 @@ fn a_holder_promote_over_own_scope_succeeds() {
             {"name": "valentina", "status": "live", "role_scope": "x-own", "role_level": 2,
              "cwd": tmp.path().display().to_string(), "harness": "claude",
              "harness_session_id": "s-v", "log_path": "s-v.jsonl",
-             "created_at": "2026-11-11T00:00:00Z"},
+             "created_at": "t0"},
             {"name": "lucia", "status": "live",
              "cwd": tmp.path().display().to_string(), "harness": "claude",
              "harness_session_id": "s-l", "log_path": "s-l.jsonl",
-             "created_at": "2026-11-11T00:00:00Z"}
+             "created_at": "t0"}
         ]})
         .to_string(),
     );
@@ -95,7 +95,7 @@ fn a_holder_promote_over_own_scope_succeeds() {
         (1, 0, "launchd"),
     ]);
     let home = crate::paths::AgentsHome::from_env();
-    let receipt = promote(&home, "lucia", &["x-own".to_string()])
+    let receipt = promote(&home, "lucia", &["x-own".to_string()], None)
         .expect("the holder hands its own scope over");
     assert_eq!(
         receipt
@@ -150,7 +150,7 @@ fn a_session_cannot_promote_itself() {
             {"name": "valentina", "status": "live", "role_scope": "x-own", "role_level": 2,
              "cwd": tmp.path().display().to_string(), "harness": "claude",
              "harness_session_id": "s-v", "log_path": "s-v.jsonl",
-             "created_at": "2026-11-11T00:00:00Z"}
+             "created_at": "t0"}
         ]})
         .to_string(),
     );
@@ -175,7 +175,7 @@ fn a_session_cannot_promote_itself() {
         (1, 0, "launchd"),
     ]);
     let home = crate::paths::AgentsHome::from_env();
-    let err = promote(&home, "valentina", &["x-own".to_string()])
+    let err = promote(&home, "valentina", &["x-own".to_string()], None)
         .expect_err("a session cannot role itself");
     std::env::set_current_dir(prior_cwd).unwrap();
     // No graph epic names "x-own" here, so `team_widen::resolve`'s own
@@ -204,4 +204,294 @@ fn a_rebound_name_is_never_the_locked_row() {
     assert!(locked(&mut rows, &expect).is_none());
     rows[0].harness_session_id = Some("old".into());
     assert!(locked(&mut rows, &expect).is_some());
+}
+
+/// One snapshot of the throwaway home: every file's bytes, keyed by path
+/// relative to `root`. A refusal must leave it byte-identical, which proves
+/// the refusal returned before `arm_manifest` and every other writer.
+fn snap_tree(root: &std::path::Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+    fn walk(
+        dir: &std::path::Path,
+        prefix: &str,
+        out: &mut std::collections::BTreeMap<String, Vec<u8>>,
+    ) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = format!(
+                "{prefix}/{}",
+                path.file_name().and_then(|n| n.to_str()).unwrap_or("?")
+            );
+            if path.is_dir() {
+                walk(&path, &name, out);
+            } else if let Ok(bytes) = std::fs::read(&path) {
+                out.insert(name, bytes);
+            }
+        }
+    }
+    let mut out = std::collections::BTreeMap::new();
+    walk(root, "", &mut out);
+    out
+}
+
+#[test]
+fn a_user_hands_a_role_to_a_live_session() {
+    // AC1: the attended user moves a live holder's scope to another live,
+    // registered session in one write. The vacated holder gets the
+    // retired-lead marker and the receipt line that says to mail it.
+    let _guard = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    let agents = tmp.path().join("agents");
+    std::fs::create_dir_all(&agents).unwrap();
+    // The scope resolver reads work.workspaces from the config at the
+    // process cwd; the test pins its own cwd (the env lock serializes
+    // against other pins) with a workspace that names the scope, so promote
+    // resolves it.
+    std::fs::create_dir_all(tmp.path().join(".fno")).unwrap();
+    std::fs::write(
+        tmp.path().join(".fno/config.toml"),
+        format!(
+            "[work.workspaces.test]\nprojects = [{{ name = \"x-own\", path = \"{}\" }}]\n",
+            tmp.path().display()
+        ),
+    )
+    .unwrap();
+    let prior_cwd = std::env::current_dir().unwrap();
+    std::env::set_current_dir(tmp.path()).unwrap();
+    crate::registry_store::seed_raw(
+        agents.join("registry.json"),
+        json!({"schema_version": crate::state::REGISTRY_SCHEMA_VERSION, "agents": [
+            {"name": "valentina", "status": "live", "role_scope": "x-own", "role_level": 2,
+             "cwd": tmp.path().display().to_string(), "harness": "claude",
+             "harness_session_id": "s-v", "log_path": "s-v.jsonl",
+             "created_at": "t0"},
+            {"name": "lucia", "status": "live",
+             "cwd": tmp.path().display().to_string(), "harness": "claude",
+             "harness_session_id": "s-l", "log_path": "s-l.jsonl",
+             "created_at": "t0"}
+        ]})
+        .to_string(),
+    );
+    let _home = crate::claims::EnvVarGuard::set(
+        crate::paths::HOME_ENV,
+        agents.display().to_string().as_str(),
+    );
+    let _machine_home = crate::claims::EnvVarGuard::set("HOME", tmp.path().to_str().unwrap());
+    let _scrub: Vec<_> = crate::claims::AMBIENT_IDENTITY_NAMES
+        .iter()
+        .copied()
+        .chain(["FNO_SESSION_PID", "FNO_SESSION_HARNESS"])
+        .map(crate::claims::EnvVarGuard::unset)
+        .collect();
+    let ppid: u32 = unsafe { libc::getppid() } as u32;
+    let _table = crate::claims::proof_tests::CensusGuard::chain(&[
+        (
+            std::process::id(),
+            ppid,
+            "fno-agent hq promote lucia --scope x-own --hand-off-from valentina",
+        ),
+        (ppid, 1, "-zsh"),
+        (1, 0, "launchd"),
+    ]);
+    let _tty = {
+        crate::claims::set_test_stdin_tty(Some(true));
+        crate::claims::proof_tests::TtyGuard
+    };
+    let home = crate::paths::AgentsHome::from_env();
+    let receipt = promote(&home, "lucia", &["x-own".to_string()], Some("valentina"))
+        .expect("the user hands a live holder's scope to a live session");
+    std::env::set_current_dir(prior_cwd).unwrap();
+    assert_eq!(
+        receipt["succession_vacated"].as_str(),
+        Some("valentina"),
+        "{receipt}"
+    );
+    assert!(
+        receipt["mail_holder"]
+            .as_str()
+            .is_some_and(|line| line.contains("valentina") && line.contains("lucia")),
+        "{receipt}"
+    );
+    let rows = crate::state::load_registry(&home.registry_json()).unwrap();
+    let holder = rows.entries.iter().find(|r| r.name == "valentina").unwrap();
+    assert_eq!(holder.role_level, None, "the named holder vacates");
+    assert_eq!(holder.role_scope.as_deref(), None);
+    let target = rows.entries.iter().find(|r| r.name == "lucia").unwrap();
+    assert_eq!(target.role_level, Some(1), "{receipt}");
+    assert_eq!(target.role_scope.as_deref(), Some("x-own"));
+    let marker = agents.join(crate::retired_lead::DIR).join("s-v.json");
+    assert!(
+        marker.exists(),
+        "the vacated holder gets the retired-lead marker"
+    );
+}
+
+#[test]
+fn a_refused_hand_off_changes_nothing() {
+    // AC2: one table, four refusals - a misnamed holder, a target with no
+    // session, a caller on the holder's own rung, and a target whose own
+    // role the caller does not outrank. Each refusal must leave the whole
+    // throwaway home byte-identical.
+    let _guard = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    let agents = tmp.path().join("agents");
+    std::fs::create_dir_all(&agents).unwrap();
+    std::fs::create_dir_all(tmp.path().join(".fno")).unwrap();
+    std::fs::write(
+        tmp.path().join(".fno/config.toml"),
+        format!(
+            "[work.workspaces.test]\nprojects = [{{ name = \"x-own\", path = \"{}\" }}]\n",
+            tmp.path().display()
+        ),
+    )
+    .unwrap();
+    let prior_cwd = std::env::current_dir().unwrap();
+    std::env::set_current_dir(tmp.path()).unwrap();
+    let _home_env = crate::claims::EnvVarGuard::set(
+        crate::paths::HOME_ENV,
+        agents.display().to_string().as_str(),
+    );
+    let _machine_home = crate::claims::EnvVarGuard::set("HOME", tmp.path().to_str().unwrap());
+    let _scrub: Vec<_> = crate::claims::AMBIENT_IDENTITY_NAMES
+        .iter()
+        .copied()
+        .chain(["FNO_SESSION_PID", "FNO_SESSION_HARNESS"])
+        .map(crate::claims::EnvVarGuard::unset)
+        .collect();
+    let ppid: u32 = unsafe { libc::getppid() } as u32;
+    // Cases a and b call as the attended user: a tty, and no harness in the
+    // ancestor census.
+    let _human = crate::claims::proof_tests::CensusGuard::chain(&[
+        (
+            std::process::id(),
+            ppid,
+            "fno-agent hq promote lucia --scope x-own",
+        ),
+        (ppid, 1, "-zsh"),
+        (1, 0, "launchd"),
+    ]);
+    let _tty = {
+        crate::claims::set_test_stdin_tty(Some(true));
+        crate::claims::proof_tests::TtyGuard
+    };
+    let home = crate::paths::AgentsHome::from_env();
+    // Case a: the holder name names no live row. Refused at the pre-lock
+    // holder resolution, before any writer runs.
+    crate::registry_store::seed_raw(
+        agents.join("registry.json"),
+        json!({"schema_version": crate::state::REGISTRY_SCHEMA_VERSION, "agents": [
+            {"name": "valentina", "status": "live", "role_scope": "x-own", "role_level": 2,
+             "cwd": tmp.path().display().to_string(), "harness": "claude",
+             "harness_session_id": "s-v", "log_path": "s-v.jsonl", "created_at": "t0"},
+            {"name": "lucia", "status": "live",
+             "cwd": tmp.path().display().to_string(), "harness": "claude",
+             "harness_session_id": "s-l", "log_path": "s-l.jsonl", "created_at": "t0"}
+        ]})
+        .to_string(),
+    );
+    let before = snap_tree(tmp.path());
+    let err = promote(&home, "lucia", &["x-own".to_string()], Some("ghost"))
+        .expect_err("a holder that names no live row is refused");
+    assert!(err.contains("--hand-off-from"), "{err}");
+    assert_eq!(snap_tree(tmp.path()), before, "case a changed nothing");
+    // Case b: the target names a live row that stores no session id, so the
+    // hand-off target check refuses before the holder work starts.
+    crate::registry_store::seed_raw(
+        agents.join("registry.json"),
+        json!({"schema_version": crate::state::REGISTRY_SCHEMA_VERSION, "agents": [
+            {"name": "valentina", "status": "live", "role_scope": "x-own", "role_level": 2,
+             "cwd": tmp.path().display().to_string(), "harness": "claude",
+             "harness_session_id": "s-v", "log_path": "s-v.jsonl", "created_at": "t0"},
+            {"name": "nadia", "status": "live",
+             "cwd": tmp.path().display().to_string(), "harness": "claude",
+             "log_path": "n.jsonl", "created_at": "t0"}
+        ]})
+        .to_string(),
+    );
+    let before = snap_tree(tmp.path());
+    let err = promote(&home, "nadia", &["x-own".to_string()], Some("valentina"))
+        .expect_err("a target with no session id is refused");
+    assert!(err.contains("hand-off target must be live"), "{err}");
+    assert_eq!(snap_tree(tmp.path()), before, "case b changed nothing");
+    agent_refusal_cases(&home, tmp.path(), &agents, ppid);
+    std::env::set_current_dir(prior_cwd).unwrap();
+}
+
+/// Cases c and d call as the seeded valentina row itself: the identity vars
+/// pin the session to s-v, the census carries a claude ancestor, and the
+/// seeded rungs make the caller a peer of the holder. Each refusal must
+/// leave the main test's home byte-identical.
+fn agent_refusal_cases(
+    home: &crate::paths::AgentsHome,
+    root: &std::path::Path,
+    agents: &std::path::Path,
+    ppid: u32,
+) {
+    let _harness = crate::claims::EnvVarGuard::set("FNO_HARNESS_NAME", "claude");
+    let _sid = crate::claims::EnvVarGuard::set("FNO_HARNESS_SESSION_ID", "s-v");
+    let _attest = crate::claims::EnvVarGuard::set("CLAUDE_CODE_SESSION_ID", "s-v");
+    let _spid =
+        crate::claims::EnvVarGuard::set("FNO_SESSION_PID", std::process::id().to_string().as_str());
+    let _sharness = crate::claims::EnvVarGuard::set("FNO_SESSION_HARNESS", "claude");
+    let space = root.display().to_string();
+    let _agent = crate::claims::proof_tests::CensusGuard::chain(&[
+        (
+            std::process::id(),
+            ppid,
+            "fno-agent hq promote lucia --scope x-own --hand-off-from muriel",
+        ),
+        (ppid, 1, "claude --resume /t/lead.jsonl --name lead"),
+        (1, 0, "launchd"),
+    ]);
+    // Case c: the caller sits on the holder's own rung, so may_vacate
+    // refuses before the target work starts.
+    crate::registry_store::seed_raw(
+        agents.join("registry.json"),
+        json!({"schema_version": crate::state::REGISTRY_SCHEMA_VERSION, "agents": [
+            {"name": "valentina", "status": "live", "role_scope": "x-own,z", "role_level": 2,
+             "role_grantor": "valentina", "cwd": space, "harness": "claude",
+             "harness_session_id": "s-v", "log_path": "s-v.jsonl", "created_at": "t0"},
+            {"name": "muriel", "status": "live", "role_scope": "x-own", "role_level": 2,
+             "role_grantor": "valentina", "cwd": space, "harness": "claude",
+             "harness_session_id": "s-m", "log_path": "s-m.jsonl", "created_at": "t0"},
+            {"name": "lucia", "status": "live",
+             "cwd": space, "harness": "claude",
+             "harness_session_id": "s-l", "log_path": "s-l.jsonl", "created_at": "t0"}
+        ]})
+        .to_string(),
+    );
+    let before = snap_tree(root);
+    let err = promote(home, "lucia", &["x-own".to_string()], Some("muriel"))
+        .expect_err("a peer caller cannot take a peer holder's role");
+    assert!(err.contains("never from a peer"), "{err}");
+    assert_eq!(snap_tree(root), before, "case c changed nothing");
+    // Case d: the target lucia already holds y-other at the caller's own
+    // rung, so the re-scope check names it and refuses before the holder
+    // work arms anything.
+    crate::registry_store::seed_raw(
+        agents.join("registry.json"),
+        json!({"schema_version": crate::state::REGISTRY_SCHEMA_VERSION, "agents": [
+            {"name": "valentina", "status": "live", "role_scope": "x-own,z", "role_level": 2,
+             "role_grantor": "valentina", "cwd": space, "harness": "claude",
+             "harness_session_id": "s-v", "log_path": "s-v.jsonl", "created_at": "t0"},
+            {"name": "muriel", "status": "live", "role_scope": "x-own", "role_level": 3,
+             "role_grantor": "valentina", "cwd": space, "harness": "claude",
+             "harness_session_id": "s-m", "log_path": "s-m.jsonl", "created_at": "t0"},
+            {"name": "lucia", "status": "live", "role_scope": "y-other", "role_level": 2,
+             "role_grantor": "valentina", "cwd": space, "harness": "claude",
+             "harness_session_id": "s-l", "log_path": "s-l.jsonl", "created_at": "t0"}
+        ]})
+        .to_string(),
+    );
+    let before = snap_tree(root);
+    let err = promote(home, "lucia", &["x-own".to_string()], Some("muriel"))
+        .expect_err("the caller does not outrank the target's own role");
+    assert!(err.contains("y-other"), "{err}");
+    assert_eq!(snap_tree(root), before, "case d changed nothing");
 }
