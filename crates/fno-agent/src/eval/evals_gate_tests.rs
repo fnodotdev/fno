@@ -890,8 +890,24 @@ fn overrun_world(now: DateTime<Utc>, passes: &[bool]) -> World {
     w
 }
 
+/// A g5 world whose first gate run launched and graded `passes` rows for
+/// `task` on `lane` into `cohort`, then lost its run so the next tick
+/// relaunches.
+fn relaunch_after(cohort: &str, task: &str, lane: &str, passes: &[bool]) -> (World, DateTime<Utc>) {
+    let w = world_with_g5();
+    w.with_baseline();
+    let now = Utc::now();
+    w.tick(true, now);
+    w.rows_lane(cohort, task, lane, passes);
+    w.state(|s| {
+        s.head_run = None;
+        queue_head(s, SHA, now.timestamp());
+    });
+    (w, now)
+}
+
 #[test]
-fn an_overrun_keeps_its_graded_tasks() {
+fn an_overrun_keeps_its_graded_tasks_and_reruns_only_the_missing_ones() {
     let now = Utc::now();
     // An overrun that completed new work keeps it: pending, naming the
     // grades that landed, and the head requeues for the missing task.
@@ -968,10 +984,7 @@ fn an_overrun_keeps_its_graded_tasks() {
     assert_eq!(*w.kills.borrow(), [4242]);
     let post = w.posts.borrow().last().cloned().unwrap();
     assert!(post.contains("state=failure") && post.contains("20-minute limit"));
-}
 
-#[test]
-fn a_relaunch_runs_only_the_missing_tasks() {
     // A requeued head relaunches with the tasks its cohort already graded
     // on the launch lane left out: g1 holds, g5 reruns, and the cohort,
     // lane and selection stay the run's own.
@@ -1011,30 +1024,14 @@ fn a_relaunch_runs_only_the_missing_tasks() {
 
     // Grades on another lane are not this run's sample: the relaunch
     // carries the whole selection again.
-    let w2 = world_with_g5();
-    w2.with_baseline();
-    let now = Utc::now();
-    w2.tick(true, now);
-    w2.rows_lane(&cohort, "g1", "nemochonk", &[true, true, true]);
-    w2.state(|s| {
-        s.head_run = None;
-        queue_head(s, SHA, now.timestamp());
-    });
+    let (w2, now) = relaunch_after(&cohort, "g1", "nemochonk", &[true, true, true]);
     w2.tick(true, now + chrono::Duration::seconds(60));
     let second = w2.spawns.borrow().get(1).expect("the relaunch").join(" ");
     assert!(second.contains("--task g1,g5 "), "{second}");
 
     // A rerun that adds no grade for the short task ends the loop: no
     // progress reads red, and the head is not queued again.
-    let w3 = world_with_g5();
-    w3.with_baseline();
-    let now = Utc::now();
-    w3.tick(true, now);
-    w3.rows_lane(&cohort, "g1", &lane, &[true]);
-    w3.state(|s| {
-        s.head_run = None;
-        queue_head(s, SHA, now.timestamp());
-    });
+    let (w3, now) = relaunch_after(&cohort, "g1", &lane, &[true]);
     w3.tick(true, now + chrono::Duration::seconds(60));
     w3.tick(false, now + chrono::Duration::seconds(120));
     let post = w3.posts.borrow().last().cloned().unwrap();
