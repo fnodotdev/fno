@@ -987,7 +987,7 @@ fn payload_freeze_read_failed(out: &Value) -> bool {
         .and_then(Value::as_array)
         .is_some_and(|blockers| {
             blockers.iter().any(|b| {
-                b.get("code").and_then(Value::as_str)
+                b.pointer("/code").and_then(Value::as_str)
                     == Some(crate::merge_freeze::MERGE_FREEZE_UNREADABLE)
             })
         })
@@ -998,7 +998,7 @@ fn payload_freeze_read_failed(out: &Value) -> bool {
 /// freeze read fails the same way: the verdict it carries is a failed read's
 /// fail-closed answer, not the store's truth. Unmarked rows pass as before.
 fn failed_freeze_serves(row: &Value) -> bool {
-    if row.get("freeze_read_failed").and_then(Value::as_bool) != Some(true) {
+    if row.pointer("/freeze_read_failed").and_then(Value::as_bool) != Some(true) {
         return true;
     }
     crate::merge_freeze::self_read_fails()
