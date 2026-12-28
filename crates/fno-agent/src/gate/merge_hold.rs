@@ -503,7 +503,7 @@ fn merge_visibility(entry: &Value, rows: &[Value]) -> Option<(Option<bool>, Opti
                 visible = Some(false);
                 warning.get_or_insert_with(|| {
                     format!(
-                        "merge read of PR {} would not see this hold; set pr_url or a Backlog-Closure line",
+                        "merge read of PR {} would not see this hold; set pr_url or put a Fixes line in the PR body",
                         pr.number
                     )
                 });
