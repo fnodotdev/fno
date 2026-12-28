@@ -612,11 +612,13 @@ fn context_run_live_leg(args: &[String]) -> i32 {
         return 0;
     };
     let root = super::plugin_root();
+    let codex_sid = codex_payload_session_id(group, &raw);
     run_sync_bounded(
         &bin,
         group,
         &root,
         &raw,
+        codex_sid.as_deref(),
         &[
             "--producer-bound-secs",
             LIVE_PRODUCER_BOUND_SECS,
@@ -627,16 +629,42 @@ fn context_run_live_leg(args: &[String]) -> i32 {
     0
 }
 
+/// A codex hook's session id arrives only in the payload: codex 0.180.0 sets
+/// no CODEX_THREAD_ID and no CODEX_SESSION_ID on SessionStart or PostCompact,
+/// so every environment reader (drain-self, `fno whoami`,
+/// register-session-start.sh) answers nothing in a plain session - or a
+/// foreign id when a codex started inside another codex and inherited the
+/// parent's. The payload wins over the environment: it is the harness
+/// speaking about this very session. A blank or absent id keeps the
+/// environment as it is, and claude and pi groups are never touched.
+fn codex_payload_session_id(group: &str, raw: &str) -> Option<String> {
+    if !group.starts_with("codex-") {
+        return None;
+    }
+    let sid = Payload::parse(raw).session().trim().to_string();
+    (!sid.is_empty()).then_some(sid)
+}
+
 /// The no-cache pass: the runner's own answer, its producers kept out of
 /// the session's join.
 fn run_sync(bin: &Path, group: &str, root: &Path, raw: &str) {
-    run_sync_bounded(bin, group, root, raw, &[]);
+    run_sync_bounded(bin, group, root, raw, None, &[]);
 }
 
 /// `run_sync`, with extra CLI args appended (the live leg's tighter
 /// `--producer-bound-secs`/`--group-deadline-secs`; empty for every other
 /// caller, which keeps today's unbounded-wait, 45s-per-producer behavior).
-fn run_sync_bounded(bin: &Path, group: &str, root: &Path, raw: &str, extra_args: &[&str]) {
+/// `codex_payload_sid` carries the payload's session id for codex groups: set
+/// as CODEX_THREAD_ID on the child, with CODEX_SESSION_ID removed, so the
+/// same-family resolvers see one codex id and it is this session's own.
+fn run_sync_bounded(
+    bin: &Path,
+    group: &str,
+    root: &Path,
+    raw: &str,
+    codex_payload_sid: Option<&str>,
+    extra_args: &[&str],
+) {
     use std::os::unix::process::ExitStatusExt;
     let mut cmd = Command::new(bin);
     cmd.args(["context-run", "--group", group, "--plugin-root"])
@@ -644,6 +672,10 @@ fn run_sync_bounded(bin: &Path, group: &str, root: &Path, raw: &str, extra_args:
         .args(extra_args)
         .env("FNO_HOOK_CONTEXT", "1")
         .env("FNO_RUN_GROUP", group);
+    if let Some(sid) = codex_payload_sid {
+        cmd.env("CODEX_THREAD_ID", sid);
+        cmd.env_remove("CODEX_SESSION_ID");
+    }
     let Some(out) = super::bounded(cmd, Some(raw), 45) else {
         return;
     };

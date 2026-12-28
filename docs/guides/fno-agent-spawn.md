@@ -64,9 +64,13 @@ A claude thread spawn with no message is refused before launch. Claude starts th
 
 Pipe it: `fno agent spawn --name w1 -H claude "task" | jq -r .short_id`.
 
-## Persistent codex/gemini peer (daemon PTY)
+## Codex and gemini lanes
 
-Plain `spawn` for codex/gemini creates a PTY-backed hosted worker under the `fno-agent` daemon (lazy-started). The receipt is the daemon's JSON payload, also carrying `.short_id`.
+Plain `spawn` defaults to the thread lane. Each harness seats that lane under its own contract in `crates/fno-agent/src/harness_capabilities.toml`.
+
+A codex thread lives on the shared `codex app-server daemon`. It survives mux death and daemon-lane death, and resumes with `fno agent session resume`. The pane lane seats through the codex pane arm. The headless lane runs one-shot `codex --exec`. All three codex doors pass a `--dry-run` probe.
+
+A gemini thread is refused: `the gemini thread lane is not seatable; add --as headless`, exit 2. A gemini pane is refused on a real spawn. The Gemini CLI was deprecated 2026-07-27. Google's successor is Antigravity. Spawn agy instead. Because the dry run exits before lane seating, a gemini `--dry-run` pane probe still answers exit 0. Only the headless one-shot lane runs a gemini job. `--once` lands there too.
 
 ## Place a pane in a mux workspace
 
@@ -245,7 +249,7 @@ Precedence is `--cwd` > `--fresh` > caller cwd. An explicit `--cwd` always wins;
 | Condition | Exit | Message shape |
 |---|---|---|
 | Name already registered | 2 | `agent '<name>' already exists; use 'fno agent session rm <name>' first or pick another name` |
-| Unknown provider | 2 | `unknown provider '<p>'; supported: claude, codex, gemini` |
+| Unknown harness | 2 | `unknown harness '<p>'; the capability contract knows: <harness roster>` |
 | Unsupported provider/effort pair | 2 | names the provider's supported effort values |
 | Registry unreadable | 12 | `registry read failed: ...` |
 

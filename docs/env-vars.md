@@ -22,6 +22,7 @@ A meaning not derivable from the read site stays `unclear: <file:line>`, never i
 | `CLAUDECODE_SESSION_ID` | rs | The claude session id name Claude Code retired in the rename to `CLAUDE_CODE_SESSION_ID`; `identity::claude_env_session_id` reads it behind the current marker so older installs keep answering. |
 | `CLAUDE_CLI` | rs | unclear: crates/fno-agent/src/spawn/loop_dispatch.rs:186 |
 | `CLAUDE_CODE_ENTRYPOINT` | rs | Claude Code's entrypoint. `sdk-cli` marks a `claude -p` or SDK run. The session report mints no row for such a run unless fno spawned it. |
+| `CLAUDE_CODE_MAX_CONTEXT_TOKENS` | rs | The context window a spawn route sets for a session through `model_routing.providers.<name>.extra_env`; Claude Code honors it only for a model id it does not know that carries no `[1m]` suffix, and the meter applies the same gate (`context_window.rs` `env_window_override`). |
 | `CLAUDE_CODE_SESSION_ATTENDED` | rs | The Claude Code attended flag: `0` marks an unattended session, the second agent-cargo marker at the cargo admission doors. |
 | `CLAUDE_CODE_SESSION_ID` | rs | The current claude session id marker, first in claims' ambient table; `identity::claude_env_session_id` prefers it when it stamps an ask or a done. |
 | `CLAUDE_CODE_STOP_HOOK_BLOCK_CAP` | rs | Consecutive Stop-hook block cap the harness enforces before it force-ends the turn (Claude Code default 9). The run records whether the env override or the default bound. |
@@ -37,9 +38,9 @@ A meaning not derivable from the read site stays `unclear: <file:line>`, never i
 | `CLI` | rs | unclear: crates/fno-agent/src/spawn/loop_dispatch.rs:198 |
 | `CODEX_COMPANION_SESSION_ID` | rs | The Claude session id, exported by the openai-codex Claude plugin's SessionStart hook. Last fallback for the lazy mux server's owner stamp (crates/fno/src/ui/client/server_spawn.rs `resolve_owner_session`), after FNO_OWNER_SESSION and the client's own ambient harness session. |
 | `CODEX_HOME` | rs | unclear: crates/fno-agent/src/spawn/accounts/store.rs:299 |
-| `CODEX_PLUGIN_ROOT` | rs | A Codex plugin stage root. The Visual Log reader probe's script ladder reads it beside `CLAUDE_PLUGIN_ROOT` (crates/fno-agent/src/runtime/visual_log_reader.rs). |
+| `CODEX_PLUGIN_ROOT` | rs | A Codex plugin stage root. The Visual Log reader probe's script ladder reads it beside `CLAUDE_PLUGIN_ROOT` (crates/fno-agent/src/runtime/visual_log_reader.rs); hooks/context-run.sh exports it when unset for the codex-session-start-live group, so register-session-start.sh's harness ladder detects codex. |
 | `CODEX_SESSION_ID` | rs | unclear: crates/fno-agent/src/runtime/hook/lead_guard.rs:654 |
-| `CODEX_THREAD_ID` | rs | The codex thread id: codex sets it per thread in child tool env (the root session keeps CODEX_SESSION_ID), never in its own process env. The rollout witness matches it against a daemon row at this cwd to complete a name_only pane's own identity. |
+| `CODEX_THREAD_ID` | rs | The codex thread id: codex sets it per thread in child tool env (the root session keeps CODEX_SESSION_ID), never in its own process env. Codex 0.180.0 hooks carry neither marker: the id arrives only in the hook payload's `session_id`, so the codex- live legs read it from the payload, set CODEX_THREAD_ID on the child and remove CODEX_SESSION_ID; the payload wins over any inherited environment. The rollout witness matches it against a daemon row at this cwd to complete a name_only pane's own identity. |
 | `COLORFGBG` | rs | The rxvt-style `fg;bg` terminal color report; a background field of 7 or 15 reads as a light terminal, which picks the `footnote-paper` mux theme default, and anything else keeps `footnote-superscript`. |
 | `COLORTERM` | rs | unclear: crates/fno/src/mux/mux_cli.rs:1508 |
 | `COLUMNS` | rs | Terminal width in columns; the buddy statusline lays out its line to fit it. |
@@ -58,7 +59,7 @@ A meaning not derivable from the read site stays `unclear: <file:line>`, never i
 | `FNO_AGENT_IDLE_EXIT_SECS` | rs | unclear: crates/fno-agent/src/bin/daemon.rs:67 |
 | `FNO_AGENT_NAME` | rs | Worker name a note's thread row stamps as its agent_name when the writer's live claim carries no spawn-handover holder name (comment_identity, note_cli.rs). |
 | `FNO_AGENT_NAME_MODEL` | rs | Raw model string; the agent-name mint appends its short code to the worker name. |
-| `FNO_AGENT_NO_ROW` | rs | Set by the headless claude lane to the child's own `FNO_AGENT_SELF`. The child's SessionStart report then joins but writes no registry row, so a `claude -p` one-shot never shows in the mux. |
+| `FNO_AGENT_NO_ROW` | rs | Nothing sets it, so a read means a stale leak or a forgery. The child's session report still honors it, and it joins the fleet without writing a registry row, so a leaked marker hides that child. |
 | `FNO_AGENT_NO_STARTUP_RECONCILE` | rs | unclear: crates/fno-agent/src/bin/daemon.rs:87 |
 | `FNO_AGENT_PROVIDER` | rs | Pre-cutover name for `FNO_AGENT_HARNESS`. whoami reads it only when the new name is unset, and prints one rename line on stderr. |
 | `FNO_AGENT_RESPONSE_DEADLINE_MS` | rs | unclear: crates/fno-agent/src/client.rs:68 |
@@ -68,7 +69,7 @@ A meaning not derivable from the read site stays `unclear: <file:line>`, never i
 | `FNO_AGENT_RUNNER_BIN` | rs | Overrides the binary the detached `mail-hold --run-parked` runner execs (mail_hold.rs runner_bin); empty falls through to the process's own executable. A test suite that parks through the real gate pins a stub here so no detached runner escapes the sandbox. |
 | `FNO_AGENT_SANDBOXED` | rs | The sandbox id, set by the host relay on the harness inside a sandbox. A spawn that reads it refuses: a sandboxed worker never spawns a peer (spawn/sandbox_launch.rs `check`). |
 | `FNO_AGENT_SELF` | rs | the registry rows and the mux name the session's self handle |
-| `FNO_AGENT_SELF_SHORT_ID` | rs | The driven agent's short id, stamped by the PTY worker; the write gate matches it against open drive-authority windows so an operator drive scopes to that one session. |
+| `FNO_AGENT_SELF_SHORT_ID` | rs | The driven agent's short id, stamped by the claude stream worker (stream_worker.rs); the write gate matches it against open drive-authority windows so an operator drive scopes to that one session. |
 | `FNO_AGENT_SESSION` | rs | unclear: crates/fno-agent/src/runtime/registry_commands.rs:195 |
 | `FNO_AGENT_STARTUP_RECONCILE_DELAY_MS` | rs | unclear: crates/fno-agent/src/runtime/daemon.rs:2082 |
 | `FNO_AGENT_SUBSTRATE` | rs | Spawn substrate of the calling agent (`pane`, `thread`, `headless`). The init door's work-start dispatch treats any value other than `pane` (unset included) as unattended. Read in crates/fno-agent/src/gate/target_init.rs `substrate_marks_unattended`. |
@@ -289,7 +290,7 @@ A meaning not derivable from the read site stays `unclear: <file:line>`, never i
 | `FNO_SPAWN_GATE` | rs | unclear: crates/fno-agent/src/backlog/dispatch_resolve.rs:911 |
 | `FNO_SPAWN_ORIGIN` | rs | Explicit dispatch-origin JSON the spawn door validates onto the request; malformed refuses. |
 | `FNO_SPAWN_OWNER` | rs | Explicit dispatch-owner JSON the spawn door validates onto the request; must be exported together with FNO_SPAWN_ORIGIN. |
-| `FNO_SPAWN_SHOW_ROW` | rs | Set to `1` by the front door's `fno agent spawn --mux`. The headless claude lane then keeps the run's registry row, so the one-shot shows in the mux while it runs. The row carries the watch mark, and the sideline shows no headless row without it. The claude lane takes the variable off the child. The other lanes leave it, and a child that reports its own row reads it as the watch mark. |
+| `FNO_SPAWN_SHOW_ROW` | rs | Set to `1` by the front door's `fno agent spawn --mux`. A headless one-shot lane keeps the run's registry row, so the one-shot shows in the mux while it runs. The row carries the watch mark, and the sideline shows no headless row without it. Every lane stamps the row and takes the variable off the child, so the opt-in belongs to that spawn alone and never reaches a grandchild. Each of the codex, gemini and zcode one-shot lanes stamps its own row before the wait; the end write adopts the row the turn made, and the once path tears that row down after the exchange. |
 | `FNO_SPAWN_TAKE_OVER` | rs | Refusal marker only: nothing sets it, so a read means a forgery or a stale leak, and the compose door refuses the spawn. The take-over reason rides the compose answer, never the environment. |
 | `FNO_SPAWN_TRIGGER` | rs | unclear: crates/fno-agent/src/spawn/pane_spawn/mod.rs:1440 |
 | `FNO_STATE_DIR` | rs | Pins fno's config state root: `state_dir` and `locks_dir` read it ahead of their config/`$HOME` defaults, and the Rust default graph path and the backlog porcelain reads serve from it ahead of config. `accounts::credentials::seal` sets it around a forwarded HOME so a spawned worker's graph, ledger, and locks stay on the parent's root. |

@@ -151,6 +151,9 @@ pub(crate) fn emit_human(rep: &Value, src: Option<&Path>, err: bool, cargo_prese
     emit_codex_refused_hooks(&view, err);
     emit_pre_push(&view, err);
     emit_plugin_hooks(&view, err);
+    if let Some(line) = worktree_remove_hook_line(rep) {
+        emit(err, &line);
+    }
     emit_codex_foreign(&view, err);
     emit_codex_app_server(&view, err);
 }
@@ -1336,6 +1339,24 @@ fn emit_plugin_hooks(view: &de::DoctorReport, err: bool) {
             ),
         );
     }
+}
+
+/// One row, only for stale_copy: the wired WorktreeRemove script is an fno
+/// script whose bytes differ from the installed plugin's own, so sessions
+/// run a copy a plugin upgrade left behind. The row names both paths so the
+/// reader can diff the two files before running the command.
+pub(crate) fn worktree_remove_hook_line(rep: &Value) -> Option<String> {
+    let wr = de::parse::<de::DoctorReport>(rep).worktree_remove_hook;
+    if wr.as_ref().and_then(|w| w.status.as_deref()) != Some("stale_copy") {
+        return None;
+    }
+    let wr = wr?;
+    Some(format!(
+        "fno doctor: the WorktreeRemove hook in {} runs {}, which differs from the installed plugin's own copy ({}). Re-point it: `fno config setup cli-hooks --claude --no-codex --no-gemini --no-cursor --no-grok`.",
+        wr.settings_path.as_deref().unwrap_or_default(),
+        wr.wired_script.as_deref().unwrap_or_default(),
+        wr.installed_script.as_deref().unwrap_or_default()
+    ))
 }
 
 /// Codex workers run with no fno guard and no stop hook in this state, so the

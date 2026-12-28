@@ -269,6 +269,6 @@ Every `agent_ask_started` is followed by exactly one `agent_ask_done` OR exactly
 - [fno-agent-followup.md](fno-agent-followup.md) — claude follow-up over the messaging socket.
 - [fno-agent-list-logs.md](fno-agent-list-logs.md) — the `list` and `logs` read commands.
 - [fno-agent-codex-provider.md](fno-agent-codex-provider.md) — the codex provider.
-- [fno-agent-gemini-commands.md](fno-agent-gemini-commands.md) — the gemini provider.
 - [fno-agent-lifecycle.md](fno-agent-lifecycle.md) — `stop` / `rm` / `reconcile` / `attach`.
+- Gemini has no provider page: its worker lanes are gone. The spawn guide and `crates/fno-agent/src/harness_capabilities.toml` carry today's doors.
 - [fno-agent-mcp-channel.md](fno-agent-mcp-channel.md) — the sanctioned MCP channel send path.

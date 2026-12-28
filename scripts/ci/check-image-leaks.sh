@@ -15,19 +15,32 @@
 # --hosts, and any image whose OCR names a listed host fails too. Existing
 # images are grandfathered; only changed files are scanned.
 #
-# Run: bash scripts/ci/check-image-leaks.sh [--base <ref>] [--hosts <file>] [file...]
+# Run: bash scripts/ci/check-image-leaks.sh [--needs-ocr] [--base <ref>] [--hosts <file>] [file...]
+#   --needs-ocr      answer only whether this diff needs the OCR tooling,
+#                    then stop: exit 0 it does, 3 nothing OCR-relevant
+#                    changed, 1 the base does not resolve. An image change
+#                    needs it, and so does a change to this gate script,
+#                    its test, or the two OCR fixture pictures under
+#                    tests/fixtures/: a PR that edits the gate always gets
+#                    the tool its own OCR cases need. No scan runs. The
+#                    tesseract install step reads this answer instead of
+#                    re-deriving it. File args and --hosts are misuse with
+#                    this flag.
 #   --base <ref>    diff base; env BASE_REF wins over the origin/main default
 #   --hosts <file>  one real host name per line; blank lines and # comments skipped
 #   file...         scan exactly these files (local test mode, no diff)
-# Exit: 0 clean, 1 a leak or an unusable scan, 2 misuse (a --hosts file naming no host included).
+# Exit: 0 clean, 1 a leak or an unusable scan, 2 misuse (a --hosts file naming no host included), 3 nothing OCR-relevant changed (--needs-ocr only).
 
 set -euo pipefail
 
 BASE=""
 HOSTS_FILE=""
+NEEDS_OCR=0
 FILES=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --needs-ocr)
+      NEEDS_OCR=1; shift ;;
     --base)
       [[ $# -ge 2 ]] || { echo "check-image-leaks: --base needs a ref" >&2; exit 2; }
       BASE="$2"; shift 2 ;;
@@ -51,6 +64,17 @@ if [[ -z "$BASE" && -n "${BASE_REF:-}" ]]; then
 fi
 BASE="${BASE:-origin/main}"
 
+if [[ $NEEDS_OCR -eq 1 ]]; then
+  if [[ ${#FILES[@]} -gt 0 ]]; then
+    echo "check-image-leaks: --needs-ocr reads the diff; pass no files" >&2
+    exit 2
+  fi
+  if [[ -n "$HOSTS_FILE" ]]; then
+    echo "check-image-leaks: --needs-ocr answers the diff; --hosts shapes the scan, not the answer" >&2
+    exit 2
+  fi
+fi
+
 REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
 
 if [[ ${#FILES[@]} -eq 0 ]]; then
@@ -58,9 +82,25 @@ if [[ ${#FILES[@]} -eq 0 ]]; then
     echo "check-image-leaks: base $BASE does not resolve; cannot diff" >&2
     exit 1
   fi
+  # --needs-ocr widens the diff: the gate script, its test and the fixture
+  # pictures need the tool as much as an image does, or a PR editing the
+  # gate would silently skip its own OCR cases.
+  paths=('*.png' '*.jpg' '*.jpeg')
+  if [[ $NEEDS_OCR -eq 1 ]]; then
+    paths+=(scripts/ci/check-image-leaks.sh tests/ci/test_image_leaks_hosts.sh tests/fixtures/ocr-studio-a.png tests/fixtures/ocr-demo-host.png)
+  fi
   while IFS= read -r f; do
     FILES+=("$f")
-  done < <(git -C "$REPO_ROOT" diff --name-only --diff-filter=ACMR "$BASE" -- '*.png' '*.jpg' '*.jpeg')
+  done < <(git -C "$REPO_ROOT" diff --name-only --diff-filter=ACMR "$BASE" -- "${paths[@]}" | sort -u)
+fi
+
+if [[ $NEEDS_OCR -eq 1 ]]; then
+  if [[ ${#FILES[@]} -eq 0 ]]; then
+    echo "check-image-leaks: nothing needing OCR changed vs $BASE"
+    exit 3
+  fi
+  echo "check-image-leaks: OCR needed: ${#FILES[@]} file(s) changed vs $BASE"
+  exit 0
 fi
 
 if [[ ${#FILES[@]} -eq 0 ]]; then
