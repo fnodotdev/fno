@@ -1918,6 +1918,20 @@ impl RegistryEntry {
         }
     }
 
+    /// True when `sid` names this row in any primary or alias id field.
+    /// Unlike [`crate::runtime::daemon::entry_holds_session`] this also reads
+    /// `harness_session_id`, the field a session-report join or a lane stamp
+    /// writes first, so a lane can recognize the row its own turn produced.
+    /// `related_session_id` is deliberately excluded: an additive observation
+    /// against another session's primary must not read as ownership.
+    pub fn holds_session_id(&self, sid: &str) -> bool {
+        self.harness_session_id.as_deref() == Some(sid)
+            || self.codex_session_id.as_deref() == Some(sid)
+            || self.gemini_session_id.as_deref() == Some(sid)
+            || self.claude_session_uuid.as_deref() == Some(sid)
+            || self.session_id.as_deref() == Some(sid)
+    }
+
     /// First-party provider backfill for a row no spawn gate ever stamped:
     /// a legacy or adopted row whose `provider` reads None after the v15
     /// harness migration. The spawn mints record the harness's own vendor
