@@ -1,5 +1,5 @@
 {
-  "description": "One declaration of every fno context producer group. hooks/context-run.sh <group> runs a group; cli/src/fno/context_audit.py expands groups for the census.",
+  "description": "One declaration of every fno context producer group. hooks/context-run.sh <group> runs a group; crates/fno-agent/src/eval/context_audit.rs expands groups for the census.",
   "groups": {
     "claude-session-start": {
       "harness": "claude",
