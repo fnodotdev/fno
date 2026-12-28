@@ -979,7 +979,7 @@ fn a_relaunch_runs_only_the_missing_tasks() {
     w.with_baseline();
     let now = Utc::now();
     w.tick(true, now);
-    let first = w.spawns.borrow()[0].join(" ");
+    let first = w.spawns.borrow().first().expect("first launch").join(" ");
     assert!(first.contains("--task g1,g5 "), "{first}");
     let lane = first
         .split("--lane ")
@@ -997,7 +997,7 @@ fn a_relaunch_runs_only_the_missing_tasks() {
     w.tick(true, now + chrono::Duration::seconds(60));
     let spawns = w.spawns.borrow();
     assert_eq!(spawns.len(), 2, "{spawns:?}");
-    let second = spawns[1].join(" ");
+    let second = spawns.get(1).expect("the relaunch").join(" ");
     assert!(second.contains("--task g5 "), "{second}");
     assert!(second.contains(&format!("--cohort {cohort} ")), "{second}");
     assert!(second.contains(&format!("--lane {lane} ")), "{second}");
@@ -1021,36 +1021,70 @@ fn a_relaunch_runs_only_the_missing_tasks() {
         queue_head(s, SHA, now.timestamp());
     });
     w2.tick(true, now + chrono::Duration::seconds(60));
-    let second = w2.spawns.borrow()[1].join(" ");
+    let second = w2.spawns.borrow().get(1).expect("the relaunch").join(" ");
     assert!(second.contains("--task g1,g5 "), "{second}");
+
+    // A rerun that adds no grade for the short task ends the loop: no
+    // progress reads red, and the head is not queued again.
+    let w3 = world_with_g5();
+    w3.with_baseline();
+    let now = Utc::now();
+    w3.tick(true, now);
+    w3.rows_lane(&cohort, "g1", &lane, &[true]);
+    w3.state(|s| {
+        s.head_run = None;
+        queue_head(s, SHA, now.timestamp());
+    });
+    w3.tick(true, now + chrono::Duration::seconds(60));
+    w3.tick(false, now + chrono::Duration::seconds(120));
+    let post = w3.posts.borrow().last().cloned().unwrap();
+    assert!(
+        post.contains("state=failure") && post.contains("no new grade for g1"),
+        "{post}"
+    );
+    let state = load_state(&dir_of(&w3));
+    assert_ne!(state.heads.get(SHA).map(String::as_str), Some(QUEUED));
 }
 
 #[test]
 fn a_verdict_reads_the_whole_selection() {
     // The verdict reads the whole selection: a task holding a pass but
     // short of REPEATS grades requeues for a full sample instead of
-    // grading on it, and the red buckets keep their refusals.
+    // grading on it, on the compare path as much as the pass-rate path,
+    // and the red buckets keep their refusals.
     let now = Utc::now();
     let cohort = format!("gate-head-{}", short(SHA));
-    for (g5, want, requeues) in [
-        (&[true][..], "under 3 grades for g5", true),
-        (&[true, true, true][..], "graded 2 of 2", false),
+    for (g5, want, requeues, covered) in [
+        (&[true][..], "under 3 grades for g5", true, false),
+        (&[true, true, true][..], "graded 2 of 2", false, false),
         (
             &[false, false, false][..],
             "always fails at this head over 3 runs: g5",
             false,
+            false,
         ),
+        (&[true][..], "under 3 grades for g5", true, true),
     ] {
         let w = overrun_world(now, &[true, true, true]);
+        if covered {
+            w.rows("base", "g5", [true, true, true]);
+        }
         w.rows_lane(&cohort, "g5", "zai-flash", g5);
         w.tick(false, now + chrono::Duration::seconds(60));
-        let post = w.posts.borrow().last().cloned().unwrap();
-        assert!(post.contains(want), "{post}");
+        let hit = {
+            let posts = w.posts.borrow();
+            if requeues {
+                posts.iter().any(|p| p.contains(want))
+            } else {
+                posts.last().is_some_and(|p| p.contains(want))
+            }
+        };
+        assert!(hit, "{want}");
         let state = load_state(&dir_of(&w));
         assert_eq!(
             state.heads.get(SHA).map(String::as_str) == Some(QUEUED),
             requeues,
-            "{post}"
+            "{want}"
         );
     }
 }

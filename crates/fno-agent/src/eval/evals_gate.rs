@@ -275,6 +275,11 @@ struct HeadRun {
     /// requeue instead of reading red.
     #[serde(default)]
     graded_at_launch: usize,
+    /// Scored rows the selection held when the run launched, whatever lane
+    /// wrote them: a short task stays pending only while reruns grow this
+    /// count, else the head reads red.
+    #[serde(default)]
+    scored_at_launch: usize,
     /// The lane the run launched on: the cohort's grades count per lane,
     /// so the overrun read and the relaunch selection read this lane.
     #[serde(default)]
@@ -1327,6 +1332,20 @@ fn complete_tasks(p: &Paths, cohort: &str, lane: &str, tasks: &[String]) -> Vec<
         .collect()
 }
 
+/// Scored rows this selection holds in the cohort, whatever lane wrote
+/// them: the watermark a rerun must grow past to keep a short task
+/// pending.
+fn selection_scored(p: &Paths, cohort: &str, tasks: &[String]) -> usize {
+    let rows = cohort_rows(p.history, &[cohort]);
+    rows.iter()
+        .filter(|r| {
+            r.experiment_id.as_deref() == Some(cohort)
+                && tasks.iter().any(|t| *t == r.task_id)
+                && crate::evals_trend::is_scored(r)
+        })
+        .count()
+}
+
 /// Six names, then a count: a big bank cannot bloat the note.
 fn capped_names(names: &[impl AsRef<str>]) -> String {
     let shown: Vec<&str> = names.iter().take(6).map(|n| n.as_ref()).collect();
@@ -2007,9 +2026,9 @@ fn baseline_covers(history: &Path, baseline: &str, tasks: &[String]) -> bool {
 
 /// Grades the head cohort on its own pass rate: no covering baseline exists,
 /// so nothing can regress. The settle has already requeued a task short of
-/// grades for refused workers. A task every scored run fails is red, a task
-/// with no scored row is no result, and a task holding a pass but short of
-/// [`REPEATS`] grades requeues for a full sample instead of grading on it.
+/// grades for refused workers or for a short sample. A task every scored
+/// run fails is red, a task with no scored row is no result, and everything
+/// else passes.
 fn own_grade(p: &Paths, cohort: &str, tasks: &[String], sha: &str) -> (&'static str, String) {
     let rows = cohort_rows(p.history, &[cohort]);
     let mine: Vec<&crate::evals_trend::Row> = rows
@@ -2018,7 +2037,6 @@ fn own_grade(p: &Paths, cohort: &str, tasks: &[String], sha: &str) -> (&'static 
         .collect();
     let mut failing: Vec<&str> = Vec::new();
     let mut missing: Vec<&str> = Vec::new();
-    let mut stalled: Vec<&str> = Vec::new();
     let mut graded = 0usize;
     for task in tasks {
         let scored: Vec<&crate::evals_trend::Row> = mine
@@ -2029,10 +2047,8 @@ fn own_grade(p: &Paths, cohort: &str, tasks: &[String], sha: &str) -> (&'static 
         if !scored.is_empty() {
             if scored.iter().all(|r| !r.pass) {
                 failing.push(task.as_str());
-            } else if scored.len() >= REPEATS {
-                graded += 1;
             } else {
-                stalled.push(task.as_str());
+                graded += 1;
             }
         } else {
             missing.push(task.as_str());
@@ -2050,15 +2066,6 @@ fn own_grade(p: &Paths, cohort: &str, tasks: &[String], sha: &str) -> (&'static 
             format!(
                 "always fails at this head over {REPEATS} runs: {}. Fix it or push a new head.",
                 failing.join(", ")
-            ),
-        );
-    }
-    if !stalled.is_empty() {
-        return (
-            "pending",
-            format!(
-                "the run has under {REPEATS} grades for {}; the gate re-runs it",
-                stalled.join(", ")
             ),
         );
     }
@@ -2176,6 +2183,46 @@ fn settle_head_run(p: &Paths, d: &Deps, state: &mut State, slug: &str, prs: &[Pr
     }
 }
 
+/// The short-sample verdict, read before any baseline: a task holding a
+/// pass but short of [`REPEATS`] grades is a short sample, not a green,
+/// on the compare path as much as the pass-rate path. A rerun that grew
+/// the selection's rows keeps the head pending; one that added none reads
+/// red, or a task whose repeats never land would requeue forever.
+fn short_sample(p: &Paths, run: &HeadRun) -> Option<(&'static str, String)> {
+    let rows = cohort_rows(p.history, &[run.cohort.as_str()]);
+    let mut stalled: Vec<&str> = Vec::new();
+    let mut scored = 0usize;
+    for task in &run.tasks {
+        let mine: Vec<&crate::evals_trend::Row> = rows
+            .iter()
+            .filter(|r| r.task_id == *task && crate::evals_trend::is_scored(r))
+            .collect();
+        scored += mine.len();
+        if mine.iter().any(|r| r.pass) && mine.len() < REPEATS {
+            stalled.push(task.as_str());
+        }
+    }
+    if stalled.is_empty() {
+        return None;
+    }
+    if scored > run.scored_at_launch {
+        return Some((
+            "pending",
+            format!(
+                "the run has under {REPEATS} grades for {}; the gate re-runs it",
+                stalled.join(", ")
+            ),
+        ));
+    }
+    Some((
+        "failure",
+        no_result(
+            &run.sha,
+            &format!("no new grade for {}", stalled.join(", ")),
+        ),
+    ))
+}
+
 /// Grades a settled run past its machine time: the queue requeue, the
 /// refused-worker requeue, the baseline compare, or the own pass rate.
 /// Every verdict the settle read on main still reads here.
@@ -2193,6 +2240,9 @@ fn grade_settled(p: &Paths, state: &State, run: &HeadRun) -> (&'static str, Stri
     // stays red.
     if let Some(cause) = short_cause(&short_tasks(p, &run.cohort, &run.tasks)) {
         return ("pending", format!("the run {cause}; the gate re-runs it"));
+    }
+    if let Some(verdict) = short_sample(p, run) {
+        return verdict;
     }
     match &state.worker.baseline {
         Some(baseline) if baseline_covers(p.history, baseline, &run.tasks) => {
@@ -2353,6 +2403,7 @@ fn launch_head(
     // graded selection runs whole again: an explicit gate-retry is a fresh
     // sample, not a resume.
     let done = complete_tasks(p, &cohort, &lane, &ids);
+    let scored = selection_scored(p, &cohort, &ids);
     let mut launch: Vec<String> = ids
         .iter()
         .filter(|id| !done.contains(*id))
@@ -2411,6 +2462,7 @@ fn launch_head(
                 skipped: skipped.clone(),
                 uncovered,
                 graded_at_launch: done.len(),
+                scored_at_launch: scored,
                 lane: lane.clone(),
             });
             save_state(&p.state_dir, state);

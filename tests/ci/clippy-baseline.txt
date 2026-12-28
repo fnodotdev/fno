@@ -2676,7 +2676,7 @@ crates/fno-agent/src/eval/evals_gate_tests.rs	clippy::indexing_slicing	let fallb
 crates/fno-agent/src/eval/evals_gate.rs	clippy::indexing_slicing	let mut cmd = Command::new(&argv[0]);
 crates/fno-agent/src/eval/evals_gate.rs	clippy::indexing_slicing	spawns[0].join(" ").contains("--tag golden --repeat 3"),
 crates/fno-agent/src/eval/evals_gate.rs	clippy::indexing_slicing	view["errors"]
-crates/fno-agent/src/eval/evals_gate.rs	clippy::indexing_slicing	view["regressions"].as_array().is_some_and(|r| r.is_empty())
+crates/fno-agent/src/eval/evals_gate.rs	clippy::indexing_slicing	let unmeasured = view["regressions"].as_array().is_some_and(|r| r.is_empty())
 crates/fno-agent/src/eval/evals_gate.rs	clippy::indexing_slicing	w[w.len() / 2] > MAX_TASK_WALL_S
 crates/fno-agent/src/eval/evals_gate.rs	clippy::let_underscore_must_use	let _ = crate::fleet_task::close(
 crates/fno-agent/src/eval/evals_gate.rs	clippy::let_underscore_must_use	let _ = std::fs::create_dir_all(&p.state_dir);
