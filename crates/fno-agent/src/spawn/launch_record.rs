@@ -325,6 +325,10 @@ fn resume_target(args: &[String]) -> Option<String> {
 /// it. A quoted prompt keeps `--dry-run` inside one token, so the
 /// exact-token match cannot read it as the flag, and an unquoted
 /// `$(cat file)` is positional-looking tokens, watched as a real spawn.
+/// The value-skip unions this file's table with the client's own
+/// value-flag predicate: the client consumes `--plan --dry-run` as a plan
+/// value (client.rs `str_arg`), so a table that lacks `--plan` would
+/// mistake that line for a dry run and unwatch a real spawn.
 fn dry_run_spawn_args(rest: &[String]) -> bool {
     let folded = crate::cli_args::fold_phone_dashes(rest);
     let mut it = folded.iter();
@@ -336,7 +340,7 @@ fn dry_run_spawn_args(rest: &[String]) -> bool {
         if tok == "--dry-run" || tok == "--dry-run=true" {
             return true;
         }
-        if VALUE_FLAGS.contains(&tok) {
+        if VALUE_FLAGS.contains(&tok) || crate::spawn_admission::is_value_flag(tok) {
             it.next();
             continue;
         }

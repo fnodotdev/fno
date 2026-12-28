@@ -516,6 +516,9 @@ fn a_dry_run_spawn_writes_no_record_but_a_prompt_with_the_characters_does() {
         "fno agent spawn $(cat prompt.txt)",
         "fno agent spawn --dry-run=false do the thing",
         "fno agent spawn --name --dry-run --node x-ab12 go",
+        // --plan is a client value flag this file's table lacks; the
+        // client eats "--dry-run" as its plan value, so the spawn is real.
+        "fno agent spawn --plan --dry-run x",
     ] {
         let launches = parse_command(cmd, "/repo");
         assert_eq!(
