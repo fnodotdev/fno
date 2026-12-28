@@ -318,10 +318,10 @@ fn no_cached_session_start_group_runs_a_session_bound_producer() {
 #[test]
 fn cached_session_start_scripts_guard_session_bound_bodies() {
     // The cached codex group runs session-start.sh, which names the four
-    // session-bound scripts. Each name must sit behind the FNO_RUN_GROUP
-    // guard, or a cache hit drains one session's mail into the cache for
-    // another session to read. Fails on main: there the wrapper runs the
-    // names with no guard at all.
+    // session-bound scripts. Each invocation must sit behind the
+    // FNO_RUN_GROUP guard at its own if/elif branch line, or a cache hit
+    // drains one session's mail into the cache for another session to read.
+    // Fails on main: there the wrapper runs the names with no guard at all.
     const SESSION_BOUND: [&str; 4] = [
         "register-session-start.sh",
         "inject-mail-drain-session-start.sh",
@@ -337,6 +337,7 @@ fn cached_session_start_scripts_guard_session_bound_bodies() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let groups = context_groups();
     let mut leaked: Vec<String> = Vec::new();
+    let mut wrapper_guarded: HashMap<&str, usize> = HashMap::new();
     for (name, group) in &groups {
         if live.contains(&name.as_str()) {
             continue;
@@ -366,21 +367,41 @@ fn cached_session_start_scripts_guard_session_bound_bodies() {
                     continue;
                 }
             };
+            let is_wrapper = rel == "hooks/session-start.sh";
             for script in SESSION_BOUND {
-                let Some(at) = body.find(script) else {
-                    continue;
-                };
-                match body.find("FNO_RUN_GROUP") {
-                    Some(guard) if guard < at => {}
-                    _ => leaked.push(format!("{name}: {rel} runs {script} unguarded")),
+                let needle = format!("${{SCRIPT_DIR}}/{script}");
+                for line in body.lines() {
+                    let trimmed = line.trim_start();
+                    let branch = trimmed.starts_with("if ") || trimmed.starts_with("elif ");
+                    if !branch || !line.contains(&needle) {
+                        continue;
+                    }
+                    if line.contains("skip_session_bound") {
+                        if is_wrapper {
+                            *wrapper_guarded.entry(script).or_insert(0) += 1;
+                        }
+                    } else {
+                        leaked.push(format!(
+                            "{name}: {rel} branches {script} without skip_session_bound"
+                        ));
+                    }
                 }
             }
         }
     }
     assert!(
         leaked.is_empty(),
-        "cached producers run session-bound scripts without the FNO_RUN_GROUP guard: {leaked:?}"
+        "cached producers branch session-bound scripts without skip_session_bound: {leaked:?}"
     );
+    // Admit arm: session-start.sh still branches each session-bound script
+    // behind its own guard line, so deleting a guard cannot pass silently.
+    for script in SESSION_BOUND {
+        let hits = wrapper_guarded.get(script).copied().unwrap_or(0);
+        assert!(
+            hits >= 1,
+            "session-start.sh lost the guarded {script} branch"
+        );
+    }
     // Admit arm: the sections stay in session-start.sh for gemini and the
     // direct codex path. The guard skips them on the cached pass; it does
     // not delete them.
@@ -389,4 +410,47 @@ fn cached_session_start_scripts_guard_session_bound_bodies() {
     for script in SESSION_BOUND {
         assert!(sh.contains(script), "session-start.sh lost {script}");
     }
+}
+
+#[test]
+fn codex_live_groups_take_the_session_id_from_the_payload() {
+    // Case 1: the payload wins over the environment. A codex nested in
+    // another codex inherits the parent's id; the child's producers must
+    // drain with the payload's own id, and the rule spans every codex- group,
+    // post-compact included.
+    assert_eq!(
+        codex_payload_session_id(
+            "codex-session-start-live",
+            r#"{"session_id":"01payload","hook_event_name":"SessionStart"}"#,
+        ),
+        Some("01payload".to_string())
+    );
+    assert_eq!(
+        codex_payload_session_id("codex-post-compact", r#"{"session_id":"02postcompact"}"#,),
+        Some("02postcompact".to_string())
+    );
+    // Case 2: a blank, whitespace-only or absent payload id keeps the
+    // environment as it is - run_sync_bounded applies nothing.
+    assert_eq!(
+        codex_payload_session_id("codex-session-start-live", r#"{"session_id":""}"#),
+        None
+    );
+    assert_eq!(
+        codex_payload_session_id("codex-session-start-live", r#"{"session_id":"   "}"#),
+        None
+    );
+    assert_eq!(
+        codex_payload_session_id("codex-session-start-live", r#"{"source":"startup"}"#),
+        None
+    );
+    assert_eq!(
+        codex_payload_session_id("codex-session-start-live", "not json"),
+        None
+    );
+    // Case 3: claude and pi groups are never touched. A claude payload id
+    // must never become a CODEX_THREAD_ID on the child.
+    assert_eq!(
+        codex_payload_session_id("claude-session-start-live", r#"{"session_id":"03claude"}"#,),
+        None
+    );
 }

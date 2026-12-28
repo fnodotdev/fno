@@ -139,9 +139,9 @@ PLATFORM=$(detect_platform)
 # nothing session-bound may run in it: registration, the mail drain, the
 # outstanding list and the spawn-seed envelope would drain one session's mail
 # into the cache for another session to read. The live codex group
-# (codex-session-start-live) and a direct harness run (gemini, or codex before
-# this wrapper sets the marker) leave it unset or on another group and keep
-# every section below.
+# (codex-session-start-live) and a direct harness run keep every section
+# below: the live group is under another group name, and a direct harness run
+# leaves it unset.
 skip_session_bound=0
 if [[ "${FNO_RUN_GROUP:-}" == "codex-session-start" ]]; then
     skip_session_bound=1
