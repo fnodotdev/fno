@@ -191,6 +191,8 @@ fn a_known_base_is_not_fetched_again_and_an_unknown_one_is_no_answer() {
     review.base_seen = fixture.head.clone();
     let refused = fixture.answer(&review).unwrap_err();
     assert!(refused.starts_with("git fetch"), "{refused}");
+    assert!(refused.contains("fatal:"), "{refused}");
+    assert!(refused.contains("and the repository exists."), "{refused}");
 }
 
 /// The repository's own refs name another main, which has the new commit.

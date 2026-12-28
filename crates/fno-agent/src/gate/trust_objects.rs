@@ -414,9 +414,10 @@ fn succeeded(step: &str, output: std::io::Result<Output>) -> Result<Vec<u8>, Obj
     let step = step.to_string();
     match output {
         Err(error) => Err(ObjectsError::Spawn(step, error)),
-        Ok(output) if !output.status.success() => {
-            Err(ObjectsError::Git(step, last_line(&output.stderr)))
-        }
+        Ok(output) if !output.status.success() => Err(ObjectsError::Git(
+            step,
+            reason(&String::from_utf8_lossy(&output.stderr)),
+        )),
         // The rest of a longer answer is cut off.
         Ok(output) if output.stdout.len() >= PIPE_KEEP_BYTES => {
             Err(ObjectsError::TooLarge(output.stdout.len(), PIPE_KEEP_BYTES))
@@ -429,10 +430,23 @@ fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).trim().to_string()
 }
 
-fn last_line(stderr: &[u8]) -> String {
-    let text = String::from_utf8_lossy(stderr);
-    let line = text.trim().lines().last().unwrap_or("no reason given");
-    line.chars().take(300).collect()
+/// The first `fatal:`, `error:` or `BUG:` line of one git run's stderr, then
+/// the last line when it says something new. With none of those, the last
+/// line. With nothing at all, "no reason given". Each line is cut at 300
+/// chars.
+fn reason(stderr: &str) -> String {
+    let lines: Vec<&str> = stderr.trim().lines().collect();
+    let cut = |line: &str| line.chars().take(300).collect::<String>();
+    let first = lines.iter().find(|line| {
+        line.starts_with("fatal:") || line.starts_with("error:") || line.starts_with("BUG:")
+    });
+    let last = lines.last();
+    match (first, last) {
+        (Some(first), Some(last)) if first != last => format!("{}; {}", cut(first), cut(last)),
+        (Some(first), _) => cut(first),
+        (None, Some(last)) => cut(last),
+        (None, None) => "no reason given".to_string(),
+    }
 }
 
 fn size_of(dir: &Path) -> u64 {
