@@ -10057,7 +10057,7 @@ crates/fno-agent/src/spawn/role_grant.rs	clippy::indexing_slicing	receipt["stran
 crates/fno-agent/src/spawn/role_grant_tests.rs	clippy::indexing_slicing	rows[0].harness_session_id = Some("old".into());
 crates/fno-agent/src/spawn/role_grant.rs	clippy::let_underscore_must_use	let _ = crate::lead_ops::overlay_kind(&json!({
 crates/fno-agent/src/spawn/role_grant.rs	clippy::let_underscore_must_use	let _ = events.emit(
-crates/fno-agent/src/spawn/role_grant.rs	clippy::too_many_lines	pub fn promote(home: &AgentsHome, handle: &str, scopes: &[String]) -> Result<Value, String> {
+crates/fno-agent/src/spawn/role_grant.rs	clippy::too_many_lines	pub fn promote(
 crates/fno-agent/src/spawn/role_grant.rs	clippy::too_many_lines	pub fn reclaim_role(home: &AgentsHome, handle: Option<&str>) -> Result<Value, String> {
 crates/fno-agent/src/spawn/role_migration_tests.rs	clippy::indexing_slicing	assert_eq!(history["data"]["registry"]["schema_version"], 39);
 crates/fno-agent/src/spawn/role_migration_tests.rs	clippy::indexing_slicing	assert_eq!(node["source_team"], "L1 project");

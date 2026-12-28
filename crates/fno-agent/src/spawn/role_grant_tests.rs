@@ -351,13 +351,14 @@ fn a_user_hands_a_role_to_a_live_session() {
         .expect("the user hands a live holder's scope to a live session");
     std::env::set_current_dir(prior_cwd).unwrap();
     assert_eq!(
-        receipt["succession_vacated"].as_str(),
+        receipt.get("succession_vacated").and_then(Value::as_str),
         Some("valentina"),
         "{receipt}"
     );
     assert!(
-        receipt["mail_holder"]
-            .as_str()
+        receipt
+            .get("mail_holder")
+            .and_then(Value::as_str)
             .is_some_and(|line| line.contains("valentina") && line.contains("lucia")),
         "{receipt}"
     );
