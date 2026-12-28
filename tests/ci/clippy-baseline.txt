@@ -3348,7 +3348,6 @@ crates/fno-agent/src/eval/refusal_rate_tests.rs	clippy::indexing_slicing	assert_
 crates/fno-agent/src/eval/refusal_rate_tests.rs	clippy::indexing_slicing	assert_eq!(result["window"], 3);
 crates/fno-agent/src/eval/refusal_rate_tests.rs	clippy::indexing_slicing	own_answer_result["refused"], 1,
 crates/fno-agent/src/eval/refusal_rate_tests.rs	clippy::indexing_slicing	result["refused"], 0,
-crates/fno-agent/src/eval/refusal_trend.rs	clippy::let_underscore_must_use	let _ = std::fs::create_dir_all(parent);
 crates/fno-agent/src/eval/research/deliverable.rs	clippy::let_underscore_must_use	let _ = emitter.emit_fields("termination", data);
 crates/fno-agent/src/eval/research/engine.rs	clippy::indexing_slicing	CP1252_HIGH[(b - 0x80) as usize].unwrap_or('\\u{fffd}')
 crates/fno-agent/src/eval/research/engine.rs	clippy::let_underscore_must_use	let _ = crate::claims::release(&key, holder, root.as_deref(), None);

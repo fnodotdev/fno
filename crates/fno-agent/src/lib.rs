@@ -138,10 +138,10 @@ pub use eval::{
     feedback, friction, golden_drafter, honesty_sweep, intel, intel_corpus, intel_html,
     intel_insights, intel_lens, intel_plans, intel_rollup, intel_rules_lens, intel_scorecard,
     lead_checkin_evals, lead_eval, memory_groups, muse, otel_ingest, otel_read, otlp_export,
-    prove_it_verdicts, reader_cost, refusal_fold, refusal_rate, refusal_trend, research, retro,
-    scoreboard, scoreboard_escalation, scoreboard_provider, session_cost, session_report,
-    skill_diff, skill_drift, skill_use, stability_report, test_census, tick_ledger, token_totals,
-    usage_events, usage_report, wake_meter,
+    prove_it_verdicts, reader_cost, refusal_fold, refusal_rate, research, retro, scoreboard,
+    scoreboard_escalation, scoreboard_provider, session_cost, session_report, skill_diff,
+    skill_drift, skill_use, stability_report, test_census, tick_ledger, token_totals, usage_events,
+    usage_report, wake_meter,
 };
 pub use gate::{
     acceptance_evidence, approvals, attest, authorized_merge, autonomy_policy, autonomy_status,
