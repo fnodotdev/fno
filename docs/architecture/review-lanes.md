@@ -638,7 +638,7 @@ Branch protection with required approving reviews goes on AFTER this feature lan
 
 When the head of the PR on GitHub is the reviewed head, the read compares the whole range with the file list on GitHub. If the two differ, the read refuses, names both counts and serves nothing. No PR, an unpushed head or a list that did not read never refuses.
 
-For a repository on GitHub, the diff comes from fno's own git store, `trust/objects.git` under the state root. fno copies the commits, folders and files of the range into that store and reads the diff there. If an object does not match its name, the read stops and says so, and no receipt is recorded. A worker that cannot write the store gets the diff from the daemon. Other repositories are read in place.
+For a repository on GitHub, the diff comes from fno's own git store, `trust/objects.git` under the state root. The base-branch commits are fetched into their own `bases.git` repository inside the store, which the store reads through `objects/info/alternates`. fno copies the commits, folders and files of the range into the store and reads the diff there. If an object does not match its name, the read stops and says so, and no receipt is recorded. A worker that cannot write the store gets the diff from the daemon. When the fetch fails, the read gives no diff, and the refusal names git's first and last error line. Other repositories are read in place.
 
 Two facts must hold before the daemon answers a worker. The session was spawned for the node that its branch names. The repository is the origin of a project under `work.workspaces` in the person's own config. Else it refuses, and the refusal says how to add the project. A node gets 20 rows and 200 different questions about commits a day.
 
