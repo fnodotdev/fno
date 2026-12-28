@@ -478,11 +478,12 @@ jobs:
       # base and refuse uuid-shaped session ids and home-path prefixes.
       # Machine names stay a capture-time check (`fno mux pane run --shot`
       # scans them with scutil, which only the captured machine can read).
-      # Install only when the gate will scan: the script owns the changed-
-      # image definition, the step asks it with --changed-images. An
-      # unresolvable base is red here too, never "no image". The install is
-      # bounded (100s update, 150s install, one retry each), so the step
-      # carries 10 minutes, not 5.
+      # Install only when the gate will scan: the script owns the answer,
+      # the step asks it with --needs-ocr (an image change, or a change to
+      # the gate script, its test, or the fixture pictures, means the tool
+      # goes in). An unresolvable base is red here too, never "no image".
+      # The install is bounded (100s update, 150s install, one retry each),
+      # so the step carries 10 minutes, not 5.
       - name: Install tesseract when the image-leak gate needs it
         if: ${{ !cancelled() }}
         timeout-minutes: 10
