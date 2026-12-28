@@ -157,8 +157,8 @@ pub fn capture(
         (pipe, _) => drop(pipe),
     }
     let (done, finished) = mpsc::channel();
-    let out = read_into(child.stdout.take(), limits.keep_bytes, done.clone());
-    let err = read_into(child.stderr.take(), limits.keep_bytes, done);
+    let out = keep_capped(child.stdout.take(), limits.keep_bytes, done.clone());
+    let err = keep_capped(child.stderr.take(), limits.keep_bytes, done);
 
     let mut pause = Duration::from_millis(1);
     let (status, timed_out) = loop {
@@ -249,7 +249,7 @@ fn take(sink: &Mutex<Sink>) -> (Vec<u8>, bool) {
 
 /// Read `pipe` to EOF on its own thread, then send on `done`. An absent pipe
 /// sends at once.
-fn read_into<R: Read + Send + 'static>(
+fn keep_capped<R: Read + Send + 'static>(
     pipe: Option<R>,
     keep: usize,
     done: mpsc::Sender<()>,
