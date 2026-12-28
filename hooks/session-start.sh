@@ -134,6 +134,19 @@ detect_platform() {
 
 PLATFORM=$(detect_platform)
 
+# The cached codex leg runs this script with FNO_RUN_GROUP=codex-session-start
+# to refresh the 24h context cache. Its answer is shared across sessions, so
+# nothing session-bound may run in it: registration, the mail drain, the
+# outstanding list and the spawn-seed envelope would drain one session's mail
+# into the cache for another session to read. The live codex group
+# (codex-session-start-live) and a direct harness run (gemini, or codex before
+# this wrapper sets the marker) leave it unset or on another group and keep
+# every section below.
+skip_session_bound=0
+if [[ "${FNO_RUN_GROUP:-}" == "codex-session-start" ]]; then
+    skip_session_bound=1
+fi
+
 # Claude registers through its dedicated SessionStart hook in hooks.json.
 # Codex and Gemini use this shared wrapper as their sole SessionStart entry, so
 # register the addressable thread here exactly once, each through its OWN
@@ -141,10 +154,10 @@ PLATFORM=$(detect_platform)
 # GEMINI_PROJECT_DIR / CODEX_PLUGIN_ROOT, and a codex marker on a gemini
 # session would misdetect the harness. Supplying the root locally also covers
 # the user-config fallback, which sets only FNO_PLATFORM.
-if [[ "$PLATFORM" == "codex" && -f "${SCRIPT_DIR}/register-session-start.sh" ]]; then
+if [[ "$skip_session_bound" != "1" && "$PLATFORM" == "codex" && -f "${SCRIPT_DIR}/register-session-start.sh" ]]; then
     CODEX_PLUGIN_ROOT="${CODEX_PLUGIN_ROOT:-$PLUGIN_ROOT}" \
         bash "${SCRIPT_DIR}/register-session-start.sh" || true
-elif [[ "$PLATFORM" == "gemini" && -f "${SCRIPT_DIR}/register-session-start.sh" ]]; then
+elif [[ "$skip_session_bound" != "1" && "$PLATFORM" == "gemini" && -f "${SCRIPT_DIR}/register-session-start.sh" ]]; then
     GEMINI_PROJECT_DIR="${GEMINI_PROJECT_DIR:-$PWD}" \
         bash "${SCRIPT_DIR}/register-session-start.sh" || true
 fi
@@ -315,7 +328,7 @@ fi
 #    <short-id> handle so a codex/gemini session RECEIVES `fno mail send`,
 #    not just becomes addressable. Silent when empty / no harness identity.
 mail_content=""
-if [[ -f "${SCRIPT_DIR}/inject-mail-drain-session-start.sh" ]]; then
+if [[ "$skip_session_bound" != "1" && -f "${SCRIPT_DIR}/inject-mail-drain-session-start.sh" ]]; then
     mail_content=$(bash "${SCRIPT_DIR}/inject-mail-drain-session-start.sh" 2>/dev/null || echo "")
 fi
 
@@ -324,7 +337,7 @@ fi
 #    run ONE implementation. `|| true` guards the assignment because this script
 #    runs under `set -e` and an unguarded non-zero would abort every block.
 outstanding_content=""
-if [[ -f "${SCRIPT_DIR}/outstanding-session-start.sh" ]]; then
+if [[ "$skip_session_bound" != "1" && -f "${SCRIPT_DIR}/outstanding-session-start.sh" ]]; then
     outstanding_content=$(bash "${SCRIPT_DIR}/outstanding-session-start.sh" 2>/dev/null || true)
 fi
 
@@ -337,7 +350,7 @@ fi
 #     the same hook Claude registers directly in hooks.json, so both harnesses
 #     run ONE implementation.
 seed_prov_content=""
-if [[ -f "${SCRIPT_DIR}/spawn-seed-provenance-session-start.sh" ]]; then
+if [[ "$skip_session_bound" != "1" && -f "${SCRIPT_DIR}/spawn-seed-provenance-session-start.sh" ]]; then
     raw_seed_prov=$(bash "${SCRIPT_DIR}/spawn-seed-provenance-session-start.sh" \
         <"${CONTEXT_HOOK_INPUT:-/dev/null}" 2>/dev/null || true)
     if [[ -n "$raw_seed_prov" ]]; then

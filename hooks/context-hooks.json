@@ -42,6 +42,16 @@
         {"id": "wheel-move-session-start", "argv": ["${PLUGIN_ROOT}/hooks/wheel-move-session-start.sh"]}
       ]
     },
+    "codex-session-start-live": {
+      "harness": "codex",
+      "event": "SessionStart",
+      "producers": [
+        {"id": "register-session-start", "argv": ["${PLUGIN_ROOT}/hooks/register-session-start.sh"]},
+        {"id": "inject-mail-drain-session-start", "argv": ["${PLUGIN_ROOT}/hooks/inject-mail-drain-session-start.sh"]},
+        {"id": "outstanding-session-start", "argv": ["${PLUGIN_ROOT}/hooks/outstanding-session-start.sh"]},
+        {"id": "spawn-seed-provenance-session-start", "argv": ["${PLUGIN_ROOT}/hooks/spawn-seed-provenance-session-start.sh"]}
+      ]
+    },
     "codex-whoami": {
       "harness": "codex",
       "event": "SessionStart",
