@@ -31,7 +31,10 @@
 //! run. A regression call reads the baseline as stable: a golden that failed
 //! any of its newest same-day main grades reads unstable and the call is
 //! withheld, so a main-side flake cannot mark a clean head regressed. A queued
-//! head reposts pending, so a re-run never keeps an older red.
+//! head reposts pending, so a re-run never keeps an older red. A machine
+//! that first sees a head already carrying an evals/gate status yields it to
+//! the machine that posted it, unless that status is a pending over two hours
+//! old; `gate-retry` still runs it here.
 //!
 //! The runs are detached, and the daemon arm never waits on one. A later arm tick reads
 //! the history rows, so a daemon restart loses no run. Plumbing never reads as
@@ -244,6 +247,11 @@ const DESCRIPTION_MAX: usize = 140;
 const SKIP: &str = "skip";
 const QUEUED: &str = "queued";
 const DONE: &str = "done";
+/// A head whose evals/gate status another machine posted first.
+const ELSEWHERE: &str = "elsewhere";
+/// A pending another machine posted is its own for this long; past it the
+/// owner is taken to have stopped and the next machine to see it takes over.
+const STALE_ELSEWHERE_S: i64 = 2 * 3600;
 const BUDGET_PREFIX: &str = "budget:";
 /// A main run that writes no grade may try again, so one bad launch does not
 /// spend the day. The cap keeps a broken run from looping.
@@ -339,6 +347,10 @@ struct State {
     /// older queued head.
     #[serde(default)]
     queued_at: BTreeMap<String, i64>,
+    /// Heads `gate-retry` queued on this machine. A retried head launches
+    /// whatever the live status reads; the launch clears the mark.
+    #[serde(default)]
+    retried: BTreeSet<String>,
     /// Distinct heads whose terminal post read "no result", with no graded
     /// verdict between. A retry of one head is one head, not a streak.
     #[serde(default)]
@@ -989,37 +1001,101 @@ fn disarm_sweep(p: &Paths, d: &Deps, slug: &str, prs: &[Pr]) -> Vec<String> {
     notes
 }
 
+/// The live evals/gate status on one sha.
+enum LiveGate {
+    Unread,
+    Absent,
+    /// The REST state uppercased, and the status's own `updated_at` when it
+    /// parses.
+    Posted {
+        state: String,
+        at: Option<i64>,
+    },
+}
+
+#[derive(Deserialize, Default)]
+struct CombinedStatus {
+    #[serde(default)]
+    statuses: Vec<StatusRow>,
+}
+
+#[derive(Deserialize, Default)]
+struct StatusRow {
+    #[serde(default)]
+    context: String,
+    #[serde(default)]
+    state: String,
+    #[serde(default)]
+    updated_at: String,
+}
+
+/// One read of `repos/{slug}/commits/{sha}/status`, the store both machines
+/// write. The REST states are GitHub's lowercase words; callers speak the
+/// uppercase ones.
+fn live_gate_state(p: &Paths, d: &Deps, slug: &str, sha: &str) -> LiveGate {
+    let endpoint = format!("repos/{slug}/commits/{sha}/status");
+    let Ok((true, stdout, _)) =
+        DepsProbe { run: d.run }.run_gh(p.repo, &["api".to_string(), endpoint])
+    else {
+        return LiveGate::Unread;
+    };
+    let Ok(status) = serde_json::from_str::<CombinedStatus>(&stdout) else {
+        return LiveGate::Unread;
+    };
+    match status.statuses.into_iter().find(|s| s.context == CONTEXT) {
+        Some(row) => LiveGate::Posted {
+            state: row.state.to_uppercase(),
+            at: chrono::DateTime::parse_from_rfc3339(&row.updated_at)
+                .ok()
+                .map(|t| t.timestamp()),
+        },
+        None => LiveGate::Absent,
+    }
+}
+
+/// What a machine does on first sight of a gated head.
+enum FirstSight {
+    /// No live status, or a pending past the take-over age: post and queue.
+    Post,
+    /// Another machine's status stands. A pending carries its own time.
+    Yield(Option<i64>),
+    /// The status read failed: leave the head for the next tick.
+    Retry,
+}
+
+fn first_sight(p: &Paths, d: &Deps, slug: &str, sha: &str) -> FirstSight {
+    match live_gate_state(p, d, slug, sha) {
+        LiveGate::Unread => FirstSight::Retry,
+        LiveGate::Absent => FirstSight::Post,
+        LiveGate::Posted { state, .. } if state != "PENDING" => FirstSight::Yield(None),
+        LiveGate::Posted { at: None, .. } => FirstSight::Retry,
+        LiveGate::Posted { at: Some(at), .. } => {
+            if d.now.timestamp() - at > STALE_ELSEWHERE_S {
+                FirstSight::Post
+            } else {
+                FirstSight::Yield(Some(at))
+            }
+        }
+    }
+}
+
 /// The gate's word at an armed PR's head, from the live combined status:
 /// FAILURE/ERROR reads red, PENDING reads pending, and an absent context
 /// reads missing only on a head that owes a status (the same fail-open
 /// probe the merge door holds on). None leaves the arm alone.
 fn gate_word_at(p: &Paths, d: &Deps, slug: &str, pr: &Pr) -> Option<&'static str> {
-    let endpoint = format!("repos/{slug}/commits/{}/status", pr.sha);
-    let (ok, stdout, _) = DepsProbe { run: d.run }
-        .run_gh(p.repo, &["api".to_string(), endpoint])
-        .ok()?;
-    if !ok {
-        return None;
-    }
-    let status: Value = serde_json::from_str(&stdout).ok()?;
-    // The REST status states are GitHub's own lowercase words; the door
-    // uppercases every state read, and the arms below speak the same
-    // uppercase words.
-    let state = status
-        .get("statuses")?
-        .as_array()?
-        .iter()
-        .find(|s| s.get("context").and_then(Value::as_str) == Some(CONTEXT))
-        .and_then(|s| s.get("state"))
-        .and_then(Value::as_str)
-        .map(str::to_uppercase);
-    match state.as_deref() {
-        Some("FAILURE") | Some("ERROR") => return Some("red"),
-        Some("PENDING") => return Some("pending"),
-        // A settled-green gate keeps its arm; only a genuinely absent
-        // context falls through to the missing check.
-        Some(_) => return None,
-        None => {}
+    match live_gate_state(p, d, slug, &pr.sha) {
+        LiveGate::Unread => return None,
+        LiveGate::Posted { state, .. } => {
+            return match state.as_str() {
+                "FAILURE" | "ERROR" => Some("red"),
+                "PENDING" => Some("pending"),
+                // A settled-green gate keeps its arm; only a genuinely absent
+                // context falls through to the missing check.
+                _ => None,
+            };
+        }
+        LiveGate::Absent => {}
     }
     // Absent context: hold only when the head actually owes a status, so an
     // ungated diff (the SKIP disposition) never pulls its PR out of the queue.
@@ -1917,6 +1993,26 @@ fn queue_head(state: &mut State, sha: &str, at: i64) {
     state.queued_at.insert(sha.to_string(), at);
 }
 
+/// Hands a head to the machine that posted its status. A pending keeps its
+/// own time, so the take-over age counts from the owner's post.
+fn yield_head(state: &mut State, sha: &str, at: Option<i64>) {
+    state.heads.insert(sha.to_string(), ELSEWHERE.into());
+    match at {
+        Some(at) => state.queued_at.insert(sha.to_string(), at),
+        None => state.queued_at.remove(sha),
+    };
+}
+
+/// The one yielded head a tick reads again: a pending whose owner has been
+/// quiet past the take-over age. Every other yielded head costs no read.
+fn elsewhere_due_for_reread(state: &State, sha: &str, d: &Deps) -> bool {
+    state.heads.get(sha).map(String::as_str) == Some(ELSEWHERE)
+        && state
+            .queued_at
+            .get(sha)
+            .is_some_and(|at| d.now.timestamp() - at > STALE_ELSEWHERE_S)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn head_leg(
     p: &Paths,
@@ -1931,11 +2027,12 @@ fn head_leg(
     let open: BTreeSet<&str> = prs.iter().map(|pr| pr.sha.as_str()).collect();
     state.heads.retain(|sha, _| open.contains(sha.as_str()));
     state.queued_at.retain(|sha, _| open.contains(sha.as_str()));
+    state.retried.retain(|sha| open.contains(sha.as_str()));
     let baseline = state.worker.baseline.clone();
     let covers = main_covers(p);
     let mut new_heads = 0;
     for pr in prs {
-        if state.heads.contains_key(&pr.sha) {
+        if state.heads.contains_key(&pr.sha) && !elsewhere_due_for_reread(state, &pr.sha, d) {
             continue;
         }
         if new_heads == NEW_HEADS_PER_TICK {
@@ -1943,17 +2040,21 @@ fn head_leg(
         }
         new_heads += 1;
         match head_is_gated(p, d, slug, pr, &covers) {
-            Some(true) => {
-                post_status(
-                    p,
-                    d,
-                    slug,
-                    &pr.sha,
-                    "pending",
-                    "queued for the gate goldens",
-                );
-                queue_head(state, &pr.sha, d.now.timestamp());
-            }
+            Some(true) => match first_sight(p, d, slug, &pr.sha) {
+                FirstSight::Post => {
+                    post_status(
+                        p,
+                        d,
+                        slug,
+                        &pr.sha,
+                        "pending",
+                        "queued for the gate goldens",
+                    );
+                    queue_head(state, &pr.sha, d.now.timestamp());
+                }
+                FirstSight::Yield(at) => yield_head(state, &pr.sha, at),
+                FirstSight::Retry => {}
+            },
             Some(false) => {
                 state.heads.insert(pr.sha.clone(), SKIP.into());
             }
@@ -1990,6 +2091,22 @@ fn head_leg(
     // One parse serves every due head, and a pass with none skips it.
     let rows = OnceCell::new();
     for pr in due_heads {
+        // A head that waited here may have been answered by another machine
+        // meanwhile. A budget hold (its red is this machine's own) and a
+        // gate-retry head skip the read; an unread status stays queued.
+        if state.heads.get(&pr.sha).map(String::as_str) == Some(QUEUED)
+            && !state.retried.contains(&pr.sha)
+        {
+            match live_gate_state(p, d, slug, &pr.sha) {
+                LiveGate::Unread => continue,
+                LiveGate::Posted { state: word, .. } if word != "PENDING" => {
+                    yield_head(state, &pr.sha, None);
+                    note = yielded_line(&pr.sha);
+                    continue;
+                }
+                _ => {}
+            }
+        }
         note = launch_head(
             p,
             d,
@@ -2004,6 +2121,11 @@ fn head_leg(
             daily_usd,
             &today,
         );
+        if state.head_run.as_ref().is_some_and(|r| r.sha == pr.sha)
+            || state.heads.get(&pr.sha).map(String::as_str) != Some(QUEUED)
+        {
+            state.retried.remove(&pr.sha);
+        }
         if state.head_run.is_some() {
             return note;
         }
@@ -2826,8 +2948,17 @@ fn daemon_settle_with(paths: &Paths, d: &Deps) -> String {
     }
 }
 
+fn yielded_line(sha: &str) -> String {
+    format!(
+        "head {} is owned by another machine's gate; gate-retry {} runs it here",
+        short(sha),
+        short(sha)
+    )
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum GateRunError {
+    StatusUnread,
     OriginUnread,
     PrsUnread,
     NoPr(String),
@@ -2844,6 +2975,7 @@ impl std::fmt::Display for GateRunError {
             Self::PrsUnread => f.write_str("open PR read failed"),
             Self::NoPr(prefix) => write!(f, "no open PR has a head starting {prefix}"),
             Self::Busy => f.write_str("another gate pass holds the gate; retry shortly"),
+            Self::StatusUnread => f.write_str("evals/gate status unread"),
             Self::FilesUnread => f.write_str("PR files unread"),
             Self::MainRunning(cohort) => write!(f, "main {cohort} is still running"),
             Self::NoSha => {
@@ -2890,11 +3022,20 @@ fn run_head_with(
             ))
         }
         Some(SKIP) => return Ok(format!("no gate golden applies at head {}", short(&pr.sha))),
+        Some(ELSEWHERE) => return Ok(yielded_line(&pr.sha)),
         _ => {}
     }
     if !state.heads.contains_key(&pr.sha) {
         match head_is_gated(p, d, &slug, pr, &main_covers(p)) {
-            Some(true) => {}
+            Some(true) => match first_sight(p, d, &slug, &pr.sha) {
+                FirstSight::Post => {}
+                FirstSight::Yield(at) => {
+                    yield_head(&mut state, &pr.sha, at);
+                    save_state(&p.state_dir, &state);
+                    return Ok(yielded_line(&pr.sha));
+                }
+                FirstSight::Retry => return Err(GateRunError::StatusUnread),
+            },
             Some(false) => {
                 state.heads.insert(pr.sha.clone(), SKIP.into());
                 save_state(&p.state_dir, &state);
@@ -3090,6 +3231,7 @@ pub(crate) fn retry(rest: &[String]) -> i32 {
         return 1;
     };
     queue_head(&mut state, &sha, chrono::Utc::now().timestamp());
+    state.retried.insert(sha.clone());
     save_state(&dir, &state);
     println!("{sha} queued for the next tick");
     0
