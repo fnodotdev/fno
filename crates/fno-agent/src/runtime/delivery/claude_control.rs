@@ -280,15 +280,7 @@ pub fn deliver_via_control_sock_state(
         &journal,
         session,
         true,
-        || {
-            clear_succession_landing(
-                &transcript,
-                &marker,
-                baseline,
-                &mut queued_seen,
-                flip.as_deref_mut(),
-            )
-        },
+        || clear_succession_landing(&transcript, &marker, baseline, &mut queued_seen, &mut flip),
     ))
 }
 

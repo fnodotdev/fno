@@ -1207,7 +1207,7 @@ fn clear_succession_landing(
     marker: &str,
     baseline: u64,
     queued_seen: &mut bool,
-    flip: Option<&mut dyn FnMut() -> crate::claude_sessions::PidSession>,
+    flip: &mut Option<Box<dyn FnMut() -> crate::claude_sessions::PidSession>>,
 ) -> Option<DeliveryState> {
     let answer = landing_after(old_transcript, marker, baseline, None).unwrap_or(None);
     if let Some(state) = answer {
@@ -1223,7 +1223,7 @@ fn clear_succession_landing(
             return Some(state);
         }
     }
-    if let Some(flip) = flip {
+    if let Some(flip) = flip.as_mut() {
         if let crate::claude_sessions::PidSession::Flipped(new_id) = flip() {
             if let Some(dir) = old_transcript.parent() {
                 return clear_command_row_landing(&dir.join(format!("{new_id}.jsonl")));

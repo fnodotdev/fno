@@ -82,17 +82,21 @@ fn record_paths(dir: &std::path::Path) -> Option<Vec<std::path::PathBuf>> {
 
 /// One `<pid>.json` session record read at the parse boundary: only the
 /// fields the holder and flip readers need, unknown fields ignored.
+/// `procStart`, `kind` and `jobId` stay [`serde_json::Value`] on purpose: a
+/// record whose field carries an unexpected type still counts (read with
+/// `as_str`: held with job `?`, or unverified), so a live holder is never
+/// hidden by a writer-side shape change.
 #[derive(serde::Deserialize)]
 struct SessionRecord {
     #[serde(rename = "sessionId")]
     session_id: Option<String>,
     pid: Option<u64>,
     #[serde(rename = "procStart")]
-    proc_start: Option<String>,
+    proc_start: Option<serde_json::Value>,
     #[serde(rename = "kind")]
-    kind: Option<String>,
+    kind: Option<serde_json::Value>,
     #[serde(rename = "jobId")]
-    job_id: Option<String>,
+    job_id: Option<serde_json::Value>,
 }
 
 /// Which live claude process holds `session_id`, read from claude's own
@@ -143,7 +147,11 @@ pub(crate) fn session_record_holder(
                 continue;
             }
             let pid = pid_val as u32;
-            match proc_start_check(rec.proc_start.as_deref(), pid, create_ms) {
+            match proc_start_check(
+                rec.proc_start.as_ref().and_then(Value::as_str),
+                pid,
+                create_ms,
+            ) {
                 ProcStartCheck::Gone => continue, // the process is gone: a crash leftover
                 ProcStartCheck::Missing => {
                     unverified.get_or_insert((pid, "(missing)".into()));
@@ -152,10 +160,15 @@ pub(crate) fn session_record_holder(
                     if !verified.contains(&pid) {
                         verified.push(pid);
                     }
-                    if rec.kind.as_deref() == Some("interactive") {
+                    if rec.kind.as_ref().and_then(Value::as_str) == Some("interactive") {
                         verified_interactive.get_or_insert(pid);
                     } else if verified_bg.is_none() {
-                        let job = rec.job_id.clone().unwrap_or_else(|| "?".to_string());
+                        let job = rec
+                            .job_id
+                            .as_ref()
+                            .and_then(Value::as_str)
+                            .unwrap_or("?")
+                            .to_string();
                         verified_bg = Some((job, pid));
                     }
                 }
@@ -301,7 +314,11 @@ pub(crate) fn session_record_flip(
             if rec.pid != Some(pid as u64) {
                 continue;
             }
-            return match proc_start_check(rec.proc_start.as_deref(), pid, create_ms) {
+            return match proc_start_check(
+                rec.proc_start.as_ref().and_then(Value::as_str),
+                pid,
+                create_ms,
+            ) {
                 ProcStartCheck::Verified => {
                     let Some(named) = rec.session_id.as_deref() else {
                         return PidSession::Unmeasured(format!(

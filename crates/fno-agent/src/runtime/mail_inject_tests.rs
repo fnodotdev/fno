@@ -810,6 +810,8 @@ fn clear_command_row(session: &str) -> String {
 
 /// A record naming the TEST process itself with its real create time: the
 /// only pid the production probe answers, so the holder check verifies it.
+/// The `jobId` value is a number on purpose: a record whose `jobId` carries
+/// an unexpected type must still count as the holder.
 fn live_holder_record(session: &str) -> String {
     let pid = std::process::id();
     let ms = crate::claims::process_create_time_ms(pid as i32).expect("this test process is live");
@@ -817,7 +819,9 @@ fn live_holder_record(session: &str) -> String {
         .expect("create time in range")
         .naive_utc()
         .format("%a %b %d %H:%M:%S %Y");
-    format!(r#"{{"pid":{pid},"sessionId":"{session}","procStart":"{start}","kind":"interactive"}}"#)
+    format!(
+        r#"{{"pid":{pid},"sessionId":"{session}","procStart":"{start}","kind":"interactive","jobId":42}}"#
+    )
 }
 
 /// The same shape with a procStart that parses but names another
@@ -876,7 +880,7 @@ fn flip_reader(
 /// two one-millisecond polls, withdraw on silence.
 fn drive_clear_confirm(
     old: &Path,
-    flip: Option<&mut dyn FnMut() -> crate::claude_sessions::PidSession>,
+    flip: &mut Option<Box<dyn FnMut() -> crate::claude_sessions::PidSession>>,
     journal: &Path,
 ) -> (DeliveryState, Fake) {
     let mut transport = Fake { sent: Vec::new() };
@@ -890,7 +894,7 @@ fn drive_clear_confirm(
         journal,
         "sess-under-test",
         true,
-        || clear_succession_landing(old, "/clear", 0, &mut queued_seen, flip.as_deref_mut()),
+        || clear_succession_landing(old, "/clear", 0, &mut queued_seen, flip),
     );
     (state, transport)
 }
@@ -921,8 +925,7 @@ fn clear_succession_confirm_admits_flipped_pid_with_command_row() {
     )
     .unwrap();
     let mut flip = flip_reader(&sessions);
-    let (state, transport) =
-        drive_clear_confirm(&old, flip.as_deref_mut(), &root.join("events.jsonl"));
+    let (state, transport) = drive_clear_confirm(&old, &mut flip, &root.join("events.jsonl"));
     assert!(state.is_accepted(), "both facts confirm: {state:?}");
     let ev = state.evidence().expect("accepted carries evidence");
     assert_eq!(ev.record, successor.display().to_string());
@@ -951,7 +954,7 @@ fn clear_succession_confirm_withholds_without_both_facts() {
         assert!(clear_succession_setup(&old).is_some());
         let mut flip = flip_reader(&sessions);
         let journal = root.join("events.jsonl");
-        let (state, transport) = drive_clear_confirm(&old, flip.as_deref_mut(), &journal);
+        let (state, transport) = drive_clear_confirm(&old, &mut flip, &journal);
         assert_eq!(state, DeliveryState::failed("not-confirmed"));
         assert!(transport.sent.iter().any(|l| l == "\r"));
         assert!(transport
@@ -982,7 +985,7 @@ fn clear_succession_confirm_withholds_without_both_facts() {
         .unwrap();
         let mut flip = flip_reader(&sessions);
         let journal = root.join("events.jsonl");
-        let (state, transport) = drive_clear_confirm(&old, flip.as_deref_mut(), &journal);
+        let (state, transport) = drive_clear_confirm(&old, &mut flip, &journal);
         assert_eq!(state, DeliveryState::failed("not-confirmed"));
         assert!(transport
             .sent
@@ -1008,7 +1011,7 @@ fn clear_succession_confirm_withholds_without_both_facts() {
         assert!(clear_succession_setup(&old).is_some());
         let mut flip = flip_reader(&sessions);
         let journal = root.join("events.jsonl");
-        let (state, transport) = drive_clear_confirm(&old, flip.as_deref_mut(), &journal);
+        let (state, transport) = drive_clear_confirm(&old, &mut flip, &journal);
         assert_eq!(state, DeliveryState::failed("not-confirmed"));
         std::fs::remove_dir_all(&root).ok();
     }
@@ -1044,7 +1047,7 @@ fn clear_succession_confirm_refuses_recycled_and_unheld() {
         .unwrap();
         let mut flip = flip_reader(&sessions);
         let journal = root.join("events.jsonl");
-        let (state, transport) = drive_clear_confirm(&old, flip.as_deref_mut(), &journal);
+        let (state, transport) = drive_clear_confirm(&old, &mut flip, &journal);
         assert_eq!(state, DeliveryState::failed("not-confirmed"));
         std::fs::remove_dir_all(&root).ok();
     }
@@ -1056,7 +1059,7 @@ fn clear_succession_confirm_refuses_recycled_and_unheld() {
         let (old, _successor, _sessions) = stage_clear_fixtures(&root, "", None, &[]);
         assert!(clear_succession_setup(&old).is_none());
         let journal = root.join("events.jsonl");
-        let (state, transport) = drive_clear_confirm(&old, None, &journal);
+        let (state, transport) = drive_clear_confirm(&old, &mut None, &journal);
         assert_eq!(state, DeliveryState::failed("not-confirmed"));
         assert!(transport.sent.iter().any(|l| l == "\r"));
         std::fs::remove_dir_all(&root).ok();
