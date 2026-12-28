@@ -156,6 +156,23 @@ impl World {
         }
     }
 
+    /// The same rows, stamped with the lane the run launched on: the
+    /// gate reads a cohort's grades per lane.
+    fn rows_lane(&self, cohort: &str, task: &str, lane: &str, passes: &[bool]) {
+        std::fs::create_dir_all(self.history().parent().unwrap()).unwrap();
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.history())
+            .unwrap();
+        for pass in passes {
+            let row = json!({"task_id": task, "tier": "capability", "pass": pass,
+                    "status": "graded", "variant": "v1", "experiment_id": cohort,
+                    "requested_lane": lane});
+            writeln!(f, "{row}").unwrap();
+        }
+    }
+
     fn tick(&self, alive: bool, now: DateTime<Utc>) -> String {
         self.tick_as(alive, now, true)
     }
@@ -846,12 +863,56 @@ fn a_flaky_head_passes_a_stable_main_keeps_the_call_and_an_unstable_main_withhol
     }
 }
 
-#[test]
-fn no_result_by_the_limit_kills_the_run_and_red_names_the_clearing_command() {
+/// A gate world with a second gate task: two tasks let a test grade one
+/// and miss the other.
+fn world_with_g5() -> World {
     let w = World::new("skills/x/SKILL.md\n");
+    std::fs::write(
+        w.dir.path().join("evals/bank/g5.yaml"),
+        "id: g5\ntier: capability\nprompt: p\ngrade:\n  - kind: file-exists\n    path: x\ntags: [gate]\n",
+    )
+    .unwrap();
+    w
+}
+
+/// A two-task gate world whose run launched at `now` with `passes` graded
+/// rows for g1 on the zai lane already in the cohort.
+fn overrun_world(now: DateTime<Utc>, passes: &[bool]) -> World {
+    let w = world_with_g5();
     w.with_baseline();
-    let now = Utc::now();
     w.tick(true, now);
+    w.rows_lane(
+        &format!("gate-head-{}", short(SHA)),
+        "g1",
+        "zai-flash",
+        passes,
+    );
+    w
+}
+
+#[test]
+fn an_overrun_keeps_its_graded_tasks() {
+    let now = Utc::now();
+    // An overrun that completed new work keeps it: pending, naming the
+    // grades that landed, and the head requeues for the missing task.
+    let w = overrun_world(now, &[true, true, true]);
+    w.tick(true, now + chrono::Duration::seconds(HEAD_LIMIT_S + 1));
+    assert_eq!(*w.kills.borrow(), [4242]);
+    let posts = w.posts.borrow();
+    assert!(
+        posts.iter().any(|p| p.contains("state=pending")
+            && p.contains("graded 1 of 2 before the 20-minute limit")
+            && p.contains("the missing 1")),
+        "no resume post: {posts:?}"
+    );
+    drop(posts);
+    let state = load_state(&dir_of(&w));
+    assert_eq!(state.heads.get(SHA).map(String::as_str), Some(QUEUED));
+    assert!(state.head_run.is_some(), "the head relaunches");
+
+    // An overrun that graded nothing new is still red, and names the
+    // clearing command.
+    let w = overrun_world(now, &[true, true]);
     w.tick(true, now + chrono::Duration::seconds(HEAD_LIMIT_S + 1));
     assert_eq!(*w.kills.borrow(), [4242]);
     let post = w.posts.borrow().last().cloned().unwrap();
@@ -860,13 +921,13 @@ fn no_result_by_the_limit_kills_the_run_and_red_names_the_clearing_command() {
     assert!(post.contains("Clear on "), "{post}");
     assert!(post.contains("20-minute limit"), "{post}");
 
-    let w = World::new("skills/x/SKILL.md\n");
-    w.with_baseline();
-    w.tick(true, now);
-    w.rows(
+    // A run that exited under the limit grades on its rows.
+    let w = overrun_world(now, &[true, true, true]);
+    w.rows_lane(
         &format!("gate-head-{}", short(SHA)),
-        "g1",
-        [true, true, true],
+        "g5",
+        "zai-flash",
+        &[true, true, true],
     );
     w.tick(false, now + chrono::Duration::seconds(HEAD_LIMIT_S + 600));
     assert!(w.kills.borrow().is_empty());
@@ -874,14 +935,12 @@ fn no_result_by_the_limit_kills_the_run_and_red_names_the_clearing_command() {
     assert!(post.contains("state=success"), "{post}");
 
     // Behind another run: no limit runs, and nothing reads red.
-    let w = World::new("skills/x/SKILL.md\n");
-    w.with_baseline();
     let now = Utc::now()
         .date_naive()
         .and_hms_opt(1, 0, 0)
         .unwrap()
         .and_utc();
-    w.tick(true, now);
+    let w = overrun_world(now, &[]);
     let after = |s: i64| now + chrono::Duration::seconds(s);
     let queued = format!("{SLOT_QUEUED} 88; queuing\n");
     let log = |text: &str| std::fs::write(dir_of(&w).join(HEAD_LOG), text).unwrap();
