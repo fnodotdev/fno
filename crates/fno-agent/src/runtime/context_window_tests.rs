@@ -142,6 +142,8 @@ fn the_session_env_window_applies_only_where_claude_code_honors_the_var() {
         super::env_window_override("claude-haiku-4-5", Some("262144")),
         None
     );
+    assert_eq!(super::env_window_override("fable-5", Some("262144")), None);
+    assert_eq!(super::env_window_override("opus-4-8", Some("262144")), None);
     // An unknown, suffix-free id honors a positive value.
     assert_eq!(
         super::env_window_override("glm-free-seat", Some("262144")),

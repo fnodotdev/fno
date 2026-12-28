@@ -279,10 +279,14 @@ pub fn window_reading(model: &str, cwd: &Path) -> WindowReading {
 /// with, through `model_routing.providers.<name>.extra_env`.
 pub const ENV_MAX_CONTEXT_TOKENS: &str = "CLAUDE_CODE_MAX_CONTEXT_TOKENS";
 
-/// Claude Code serves every model id carrying `claude-` natively, and it
-/// ignores `CLAUDE_CODE_MAX_CONTEXT_TOKENS` for those ids.
+/// Claude Code serves every model id in these families natively, and it
+/// ignores `CLAUDE_CODE_MAX_CONTEXT_TOKENS` for those ids, bare or `claude-`-prefixed.
 fn claude_code_known(model: &str) -> bool {
     model.contains("claude-")
+        || model.contains("opus-")
+        || model.contains("sonnet-")
+        || model.contains("haiku-")
+        || model.contains("fable-")
 }
 
 /// Claude Code honors `CLAUDE_CODE_MAX_CONTEXT_TOKENS` only for a model id it
