@@ -36,7 +36,7 @@ resolve node  →  fno do target start <node>   worktree off origin/main + claim
               →  implement                  edit the plan; atomic commits as you go
               →  validate                    cargo fmt --check, bash scripts/ci/check-file-budget.sh, fno doctor lint style  (the receipt's tests: line says where tests run)
               →  docs step                   fno do docs surface --diff-base origin/main; a non-empty list is a user-facing change, so run the docs step (references/docs-step.md) before review; the ship phase puts `Docs: fno-web#<n>` in the PR body
-              →  review                      /fno:review <size> --comment on local HEAD, in this session (held; posts when the PR opens); a named config.review.reviewers entry replaces this step - run its invocation, then emit
+              →  review                      /fno:review <size> --comment on local HEAD, in this session (held; posts when the PR opens), or --fresh when review.posture is independent_review (references/phase-bodies.md); a named config.review.reviewers entry replaces this step - run its invocation, then emit
               →  fix + re-review             only when the round raised findings; one clean round is enough
               →  /fno:ship pr create                  runs inline in this session; the body carries the reviewed-at line
               →  <promise>MISSION COMPLETE...  PR green + reviewed = done; merge if config.auto_merge.enabled
