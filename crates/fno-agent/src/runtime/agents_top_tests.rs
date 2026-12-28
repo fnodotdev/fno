@@ -109,7 +109,7 @@ fn an_unwatched_headless_row_is_counted_until_its_exit_stamp() {
     let home = crate::paths::AgentsHome::at(&dir);
     // A live pid: the registry refuses a row whose pid has no start time.
     let me = std::process::id();
-    crate::runtime::headless_row::stamp_spawn(&home, "t-once-1", "claude", "/w", me, false);
+    crate::runtime::headless_row::stamp_spawn(&home, "t-once-1", "claude", "/w", me, false, None);
     let state = |pid: u32, _: Option<u64>| Some(pid == me);
     let census_names = || {
         let rows = crate::state::load_registry(&home.registry_json())

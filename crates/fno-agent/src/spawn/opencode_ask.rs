@@ -442,6 +442,7 @@ pub(crate) fn run_one_shot(
         &cwd.to_string_lossy(),
         pid,
         watch_row,
+        None,
     );
     // Forward operator Ctrl-C to the child's process group for this call. RAII
     // guard held for the whole function - do NOT discard to `_`.
