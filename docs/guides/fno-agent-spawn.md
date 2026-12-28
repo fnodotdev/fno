@@ -72,8 +72,6 @@ A codex thread lives on the shared `codex app-server daemon`. It survives mux de
 
 A gemini thread is refused: `the gemini thread lane is not seatable; add --as headless`, exit 2. A gemini pane is refused on a real spawn. The Gemini CLI was deprecated 2026-07-27. Google's successor is Antigravity. Spawn agy instead. Because the dry run exits before lane seating, a gemini `--dry-run` pane probe still answers exit 0. Only the headless one-shot lane runs a gemini job. `--once` lands there too.
 
-Every receipt is exactly one compact JSON line and carries `.short_id`.
-
 ## Place a pane in a mux workspace
 
 A worker in a pane can join an existing mux workspace and tile beside another pane. Name the pane shape with `--as pane`:

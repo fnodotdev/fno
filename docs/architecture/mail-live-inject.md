@@ -23,7 +23,7 @@ Every live transport carries the same `<fno_mail>`-wrapped turn:
   - an **adopted `claude --bg`** session (`host_mode == "attached"`) takes the proven `control.sock` `op:'reply'` inject through the `fno agent internal mail inject` command (see below). The stream-json switchboard and MCP-channel fast lanes still apply first for peers that are live stream threads or MCP-routed; the `control.sock` inject is the successor to the dead per-worker messaging socket.
   - Both lanes carry the SAME `<fno_mail>` envelope. The send wraps the turn before it selects a lane. So an owned-PTY worker gets the same attributed turn as an adopted session.
 - **codex thread**: the app-server daemon `turn/start` inject. The `--harness codex` rung below carries it.
-- **gemini**: no live lane. The send falls to the durable queue at once.
+- **gemini**: no live lane delivers to it. The send falls to the durable queue.
 - **footnote and muse thread rows**: the daemon `agent.deliver` RPC, carrying the `<fno_mail>` envelope (see [fno-agent-deliver-gate.md](fno-agent-deliver-gate.md)).
 - **A mux-hosted pane** of any harness takes `fno mux pane send`. It writes the text and then the harness's `submit_keys` from `harness_capabilities.toml`. A harness that declares `submit_keys = ["unsupported"]` is refused before the transport runs. The send then falls to the durable queue. That refusal is a capability declaration, not a transport failure. codex declares `["enter"]` with no delay, measured against 0.148.0 by reading the pane. claude needs 800ms after the text. agy and opencode stay unsupported because nothing has measured them. gemini has no pane arm at all, so its pane door refuses before submit keys matter.
 

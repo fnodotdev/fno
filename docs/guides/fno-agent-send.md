@@ -84,7 +84,7 @@ Send resolves delivery in order:
 
 **codex peers.** Live delivery rides the codex lanes in order. A pane row takes the pane lane. A thread row takes the thread lane on the shared `codex app-server daemon`. When no lane delivers, the message goes durable with a stderr notice - no exception raised, no nonzero exit.
 
-**gemini rows.** Gemini has no live delivery lane, so the send goes durable at once. A one-shot gemini job runs one prompt and exits. It never reads an inbox. Pass new work to gemini in a fresh one-shot spawn prompt.
+**gemini rows.** No live lane delivers to it, so the send goes durable. A one-shot gemini job runs one prompt and exits. A Gemini session with the fno hooks reads that queue at its next start. Pass new work to gemini in a fresh one-shot spawn prompt.
 
 **footnote and muse thread rows.** The client calls the daemon's `agent.deliver` RPC over the Unix supervisor socket. When the daemon is unreachable, the message goes durable with a stderr notice - no exception raised, no nonzero exit.
 

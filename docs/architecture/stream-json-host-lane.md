@@ -7,7 +7,7 @@ single-writer claim hardening closed out the epic.
 
 ## Why
 
-When this lane was designed, codex and gemini were daemon-PTY-hosted: the daemon owned a PTY worker per session and drove it live. That substrate is retired (`crates/fno-agent/src/tombstones.toml`). codex threads live on the shared `codex app-server daemon`, and gemini has no worker lane. claude is different - it is a shellout (`claude --bg`), async-reachable only. After the cross-agent bus epic, a claude session a human started by hand registers as `idle`. There is no way to make it live and drivable by name.
+When this lane was designed, codex and gemini were daemon-PTY-hosted: the daemon owned a PTY worker per session and drove it live. That substrate is retired (`crates/fno-agent/src/tombstones.toml`). codex threads live on the shared `codex app-server daemon`, and gemini has no worker lane. claude is different - it is a shellout (`claude --bg`), async-reachable only. After the cross-agent bus epic, a claude session a human started by hand registers as `idle`. Before this lane there was no way to make it live and drivable by name.
 
 claude's `--input-format stream-json` (only valid with `-p`/`--print`) gives a bidirectional, structured pipe: turns in, partial tokens + assistant message + result + control requests out. Resuming an idle session by its full UUID (`claude -p --resume <uuid> --input-format stream-json --output-format stream-json`) reconstructs the transcript and yields a live thread.
 
