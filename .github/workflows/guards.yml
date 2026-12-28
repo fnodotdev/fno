@@ -490,11 +490,11 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
         run: |
           rc=0
-          bash scripts/ci/check-image-leaks.sh --changed-images || rc=$?
+          bash scripts/ci/check-image-leaks.sh --needs-ocr || rc=$?
           if [ "$rc" -eq 0 ]; then
             bash scripts/ci/apt-install.sh tesseract-ocr
           elif [ "$rc" -eq 3 ]; then
-            echo "no changed image; skipping the tesseract install"
+            echo "nothing needing OCR; skipping the tesseract install"
           else
             exit "$rc"
           fi

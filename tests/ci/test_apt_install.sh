@@ -2,11 +2,12 @@
 # tests/ci/test_apt_install.sh
 #
 # Exercises scripts/ci/apt-install.sh against stub sudo, timeout, apt-get
-# and dpkg on a throwaway PATH. Covers an install killed inside its bound
-# that succeeds on the one bounded second try, an update killed twice that
-# goes red named, the dpkg short-circuit that skips apt when every named
-# package is already installed (and installs only the missing name from a
-# mixed request), and the mirror drop that stays silent without the
+# and dpkg-query on a throwaway PATH. Covers an install killed inside its
+# bound that succeeds on the one bounded second try, an update killed twice
+# that goes red named, the dpkg-query short-circuit that skips apt when
+# every named package is really installed (and installs only the missing
+# name from a mixed request, and reinstalls a package that was removed but
+# left its config files), and the mirror drop that stays silent without the
 # mirrors file.
 #
 # Run: bash tests/ci/test_apt_install.sh
@@ -65,12 +66,19 @@ code=$(sed -n "${n}p" "$SCENARIO" 2>/dev/null)
 exit "$code"
 EOF
 
-# Stub dpkg reads the installed list from DPKG_INSTALLED (space separated).
-cat > "$BIN/dpkg" <<'EOF'
+# Stub dpkg-query models the caller's shape (-W -f=<fmt> <pkg>): $3 is the
+# package. DPKG_INSTALLED and DPKG_REMOVED (space separated) hold packages
+# that answer "install ok installed" and "deinstall ok config-files"; an
+# unknown name exits 1 like the real tool.
+cat > "$BIN/dpkg-query" <<'EOF'
 #!/bin/bash
-printf 'dpkg %s\n' "$*" >> "$SUDO_LOG"
+printf 'dpkg-query %s\n' "$*" >> "$SUDO_LOG"
+pkg=$3
 case " ${DPKG_INSTALLED:-} " in
-  *" $2 "*) exit 0 ;;
+  *" $pkg "*) printf 'install ok installed\n'; exit 0 ;;
+esac
+case " ${DPKG_REMOVED:-} " in
+  *" $pkg "*) printf 'deinstall ok config-files\n'; exit 0 ;;
 esac
 exit 1
 EOF
@@ -85,11 +93,14 @@ reset_run() {
 
 run_install() {
   # run_install <scenario-lines> <installed-list> <pkg...>
+  # REMOVED (optional, read at call time) names packages the stub answers
+  # "deinstall ok config-files" for.
   local scenario="$1" installed="$2"; shift 2
   printf '%s\n' "$scenario" > "$SCENARIO"
   reset_run
   PATH="$BIN:$PATH" SUDO_LOG="$LOG" CALL_COUNT="$CALLS" SCENARIO="$SCENARIO" \
-    DPKG_INSTALLED="$installed" bash "$APT_INSTALL" "$@" > "$OUT" 2> "$ERR"
+    DPKG_INSTALLED="$installed" DPKG_REMOVED="${REMOVED:-}" \
+    bash "$APT_INSTALL" "$@" > "$OUT" 2> "$ERR"
 }
 
 apt_calls()  { grep -c '^apt-get' "$LOG"; }
@@ -136,8 +147,8 @@ got=$?
 [ "$(apt_calls)" -eq 0 ] && ok || bad "already installed: apt-get ran $(apt_calls) times, want 0"
 grep -Fq 'all packages already installed' "$OUT" \
   && ok || bad "already installed: the short-circuit line is missing"
-grep -Fq 'dpkg -s tesseract-ocr' "$LOG" \
-  && ok || bad "already installed: dpkg was not asked for the package"
+grep -F 'dpkg-query' "$LOG" | grep -Fq 'tesseract-ocr' \
+  && ok || bad "already installed: dpkg-query was not asked for the package"
 
 run_install '0
 0' 'tesseract-ocr' tesseract-ocr vim-tiny
@@ -147,6 +158,18 @@ grep -E '^apt-get .* install ' "$LOG" | grep -Fq 'vim-tiny' \
   && ok || bad "mixed request: the missing package was not installed"
 grep -E '^apt-get .* install ' "$LOG" | grep -Fq 'tesseract-ocr' \
   && bad "mixed request: the installed package was queued again" || ok
+
+# --- a removed package that left config files is not "installed" ---
+# dpkg -s exits 0 for "deinstall ok config-files"; only the full installed
+# status may skip apt.
+REMOVED=tesseract-ocr
+run_install '0
+0' '' tesseract-ocr
+REMOVED=
+got=$?
+[ "$got" -eq 0 ] || bad "removed package: want exit 0, got $got" || true
+grep -E '^apt-get .* install ' "$LOG" | grep -Fq 'tesseract-ocr' \
+  && ok || bad "removed package: the config-files leftover was not reinstalled"
 
 printf '%s passed, %s failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

@@ -7,9 +7,11 @@
 #
 # The azure mirror line is dropped here, not in each caller: the mirror can
 # answer nothing and callers kept forgetting the drop. A missing mirrors
-# file is no error. Every package is asked from dpkg first, so a runner
-# image that already carries it never reaches apt; the question is the
-# package name, never a command name. A killed or failed update or install
+# file is no error. Every package is asked from dpkg-query first, so a
+# runner image that already carries it never reaches apt; the question is
+# the package name, never a command name, and only the full "install ok
+# installed" status counts (dpkg -s also accepts a package that was
+# removed but left its config files). A killed or failed update or install
 # gets exactly one bounded second try; a second failure is the job's red,
 # named with the same message as before.
 #
@@ -21,11 +23,13 @@ if [ "$#" -eq 0 ]; then
   exit 2
 fi
 
-# Ask dpkg, not command -v: tesseract-ocr ships the tesseract binary, and
-# the package is the thing apt installs.
+# Ask dpkg-query, not command -v and not dpkg -s: tesseract-ocr ships the
+# tesseract binary, the package is the thing apt installs, and `dpkg -s`
+# exits 0 for a package that was removed but left its config files behind.
 missing=()
 for pkg in "$@"; do
-  if ! dpkg -s "$pkg" >/dev/null 2>&1; then
+  status="$(dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null || true)"
+  if [ "$status" != "install ok installed" ]; then
     missing+=("$pkg")
   fi
 done
