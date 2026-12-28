@@ -10,7 +10,6 @@
 //! answer. Every other shape, status or failure returns None and the caller
 //! spawns gh as before, so gh stays the one source of error text.
 
-use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::Mutex;
@@ -149,15 +148,13 @@ fn curl(get: &Get, token: &str, timeout: Duration) -> Option<String> {
     if let Some(etag) = get.if_none_match {
         config.push_str(&format!("header = \"If-None-Match: {}\"\n", quote(etag)));
     }
-    let mut child = Command::new("curl")
-        .args(["-K", "-"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    child.stdin.take()?.write_all(config.as_bytes()).ok()?;
-    let out = child.wait_with_output().ok()?;
+    // curl ends itself at max-time; the bound behind it is the slack for a
+    // curl that does not.
+    let mut curl = Command::new("curl");
+    curl.args(["-K", "-"]);
+    let out =
+        crate::bounded_cmd::output_with_timeout_stdin(curl, timeout.as_secs().max(1) + 5, &config)
+            .ok()?;
     out.status
         .success()
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())

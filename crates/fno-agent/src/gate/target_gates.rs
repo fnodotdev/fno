@@ -80,20 +80,15 @@ pub(crate) fn self_exe() -> PathBuf {
 /// value back on stdout. `None` names a door that failed or answered
 /// non-JSON - the caller fails closed on it.
 fn door_json(op: &str, args: &[&str], payload: &serde_json::Value) -> Option<serde_json::Value> {
-    use std::io::Write;
-    let mut child = Command::new(self_exe())
-        .arg(op)
-        .args(args)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .ok()?;
-    {
-        let stdin = child.stdin.as_mut()?;
-        let _ = stdin.write_all(payload.to_string().as_bytes());
-    }
-    let out = child.wait_with_output().ok()?;
+    // Some doors read GitHub, so the door gets the network budget.
+    let mut cmd = Command::new(self_exe());
+    cmd.arg(op).args(args);
+    let out = crate::bounded_cmd::output_with_timeout_stdin(
+        cmd,
+        crate::bounded_cmd::NET_SECS,
+        &payload.to_string(),
+    )
+    .ok()?;
     if !out.status.success() {
         return None;
     }

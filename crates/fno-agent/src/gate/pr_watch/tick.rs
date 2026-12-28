@@ -664,13 +664,16 @@ fn registered_checkout_from_pin(text: &str) -> Option<PathBuf> {
 }
 
 fn origin_url(root: &Path) -> Option<String> {
-    let child = fno_proto::git::git_at(root)
-        .args(["config", "--get", "remote.origin.url"])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .ok()?;
-    let out = child.wait_with_output().ok()?;
+    let mut git = fno_proto::git::git_at(root);
+    git.args(["config", "--get", "remote.origin.url"]);
+    origin_url_read(git, crate::bounded_cmd::LOCAL_SECS)
+}
+
+/// The read behind [`origin_url`]: a cut or a failed read is unknown (None),
+/// never a known origin.
+fn origin_url_read(mut git: std::process::Command, secs: u64) -> Option<String> {
+    use crate::bounded_cmd::OutputBounded;
+    let out = git.output_bounded(secs).ok()?;
     let url = String::from_utf8_lossy(&out.stdout).trim().to_string();
     (out.status.success() && !url.is_empty()).then_some(url)
 }
