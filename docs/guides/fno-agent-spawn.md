@@ -70,7 +70,7 @@ Plain `spawn` defaults to the thread lane. Each harness seats that lane under it
 
 A codex thread lives on the shared `codex app-server daemon`. It survives mux death and daemon-lane death, and resumes with `fno agent session resume`. The pane lane seats through the codex pane arm. The headless lane runs one-shot `codex --exec`. All three codex doors pass a `--dry-run` probe.
 
-A gemini thread is refused: `the gemini thread lane is not seatable; add --as headless`, exit 2. A gemini pane is refused on a real spawn. The Gemini CLI was deprecated 2026-07-27; Google's successor is Antigravity. Spawn agy instead. Because the dry run exits before lane seating, a gemini `--dry-run` pane probe still answers exit 0. Only the headless one-shot lane runs a gemini job; `--once` lands there too.
+A gemini thread is refused: `the gemini thread lane is not seatable; add --as headless`, exit 2. A gemini pane is refused on a real spawn. The Gemini CLI was deprecated 2026-07-27; Google's successor is Antigravity. Spawn agy instead. Because the dry run exits before lane seating, a gemini `--dry-run` pane probe still answers exit 0. Only the headless one-shot lane runs a gemini job. --once lands there too.
 
 Every receipt is exactly one compact JSON line and carries `.short_id`.
 
