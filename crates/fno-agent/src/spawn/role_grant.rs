@@ -37,8 +37,9 @@ Options:
                 set of epics; the role level is derived.
   --hand-off-from HANDLE
                 Move the role over --scope from this live holder to HANDLE in
-                one write. Run by the holder, the attended user, or a lead the
-                grant check admits. A refusal changes nothing.
+                one write. Run by the holder, the attended user, or a lead
+                above the holder. A role that the user granted moves only by
+                the user or its holder. A refusal leaves every role as it was.
   --reclaim     Return the current holder's role to its recorded grantor.
   --help        Show this message and exit.
 ";
@@ -554,19 +555,26 @@ pub fn promote(
         let caller_live = caller
             .as_ref()
             .and_then(|c| locked(&mut reg.entries, c).map(|r| r.clone()));
-        if let Some(live) = &caller_live {
-            if terminal(live) {
-                return Err(format!(
-                    "refusing to role {}: the grantor's STORED status is {}, which is \
-                     terminal, so authority ended before the registry write. Re-register the \
-                     grantor in its live session or use an attended shell.",
-                    py_repr_str(&target_name),
-                    py_repr_str(&status_of(live))
-                ));
+        if caller.is_some() {
+            // A caller whose row vanished between the grant check and this
+            // write still fails the territory check below: with no live row
+            // its scope reads as None, which no held territory equals, the
+            // same refusal as on main.
+            if let Some(live) = &caller_live {
+                if terminal(live) {
+                    return Err(format!(
+                        "refusing to role {}: the grantor's STORED status is {}, which is \
+                         terminal, so authority ended before the registry write. Re-register the \
+                         grantor in its live session or use an attended shell.",
+                        py_repr_str(&target_name),
+                        py_repr_str(&status_of(live))
+                    ));
+                }
             }
-            let live_scope = live.role_scope.clone();
+            let live_scope = caller_live.as_ref().and_then(|l| l.role_scope.clone());
             let held = granting_scope.as_deref().unwrap_or("");
-            if !crate::loop_lead::same_territory(live_scope.as_deref().unwrap_or(""), held, &projects) {
+            if !crate::loop_lead::same_territory(live_scope.as_deref().unwrap_or(""), held, &projects)
+            {
                 return Err(format!(
                     "refusing to role {}: this session's own role moved from {} to {} while the \
                      grant was in flight, so the authority it was checked against no longer holds. \
