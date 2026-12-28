@@ -212,12 +212,6 @@ fn remove_manifest(scope: &str, owner_cwd: &str, expected_session: &str) {
     }));
 }
 
-/// The lead ruling's one shared check: may this caller take the role stored
-/// on `row` over `scope`? Read under the registry lock, on the live stored
-/// rows. It admits in exactly three cases: the attended user; the row that is
-/// the caller's own; a caller whose stored rung is strictly above the row's
-/// (a smaller number), whose scope passes the grant check, and whose target
-/// was not granted by the user. A missing rung on either side refuses.
 /// Why the hand-off refused. Typed on this seam so the three hand-off
 /// helpers keep R6 (no new string-error signatures) while promote's public
 /// surface stays the string form the CLI prints.
@@ -231,6 +225,12 @@ impl From<VacateError> for String {
     }
 }
 
+/// The lead ruling's one shared check: may this caller take the role stored
+/// on `row` over `scope`? Read under the registry lock, on the live stored
+/// rows. It admits in exactly three cases: the attended user; the row that is
+/// the caller's own; a caller whose stored rung is strictly above the row's
+/// (a smaller number), whose scope passes the grant check, and whose target
+/// was not granted by the user. A missing rung on either side refuses.
 fn may_vacate(
     calling: &Calling,
     caller_live: Option<&RegistryEntry>,
