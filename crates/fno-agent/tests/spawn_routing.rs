@@ -1022,7 +1022,7 @@ fn client_spawn_headless_pi_child_spawns_a_nested_one_shot_that_keeps_no_watch()
     std::fs::write(
         &pi,
         format!(
-            "#!/bin/sh\nprintf 'show=%s\\n' \"$FNO_SPAWN_SHOW_ROW\" > {show_file:?}\n{bin:?} spawn --name nested --harness claude --once hello > {log:?} 2>&1\nprintf '%s\\n' '{stream}'\n"
+            "#!/bin/sh\nprintf 'show=%s\\n' \"$FNO_SPAWN_SHOW_ROW\" > {show_file:?}\n# take_front_door takes FNO_FRONT_DOOR out of the outer run, so set it again for the nested spawn\nFNO_FRONT_DOOR=1 {bin:?} spawn --name nested --harness claude --once hello > {log:?} 2>&1\nprintf '%s\\n' '{stream}'\n"
         ),
     )
     .unwrap();
