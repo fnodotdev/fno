@@ -39,7 +39,12 @@ fn bounded_run_kills_a_forked_process_group_on_timeout() {
 #[test]
 fn a_cut_gate_read_is_unknown() {
     let tmp = tempfile::tempdir().unwrap();
-    let gh = write_exec(tmp.path(), "gh", "#!/bin/sh\n(sleep 30) &\necho '{}'\n");
+    // Not named `gh`: the App token injector keys on that name.
+    let gh = write_exec(
+        tmp.path(),
+        "gh-stub",
+        "#!/bin/sh\n(sleep 30) &\necho '{}'\n",
+    );
     let started = std::time::Instant::now();
     let err = match bounded_read(
         gh.as_os_str(),

@@ -95,7 +95,7 @@ pub(crate) fn output_with_timeout_result(
     mut cmd: std::process::Command,
     secs: u64,
 ) -> std::io::Result<std::process::Output> {
-    run_bounded(&mut cmd, secs)
+    run_bounded(&mut cmd, secs, std::time::Duration::MAX)
 }
 
 /// The method form for a builder chain: `Command::new(..).args(..)` yields a
@@ -123,7 +123,7 @@ pub(crate) trait OutputBounded {
 
 impl OutputBounded for std::process::Command {
     fn output_bounded(&mut self, secs: u64) -> std::io::Result<std::process::Output> {
-        run_bounded(self, secs)
+        run_bounded(self, secs, std::time::Duration::MAX)
     }
 
     fn output_bounded_from(
@@ -149,29 +149,21 @@ impl OutputBounded for std::process::Command {
         secs: u64,
         after_exit: std::time::Duration,
     ) -> std::io::Result<std::process::Output> {
-        if let Some(line) = crate::gh_budget::admit_command(self) {
-            return Ok(crate::gh_budget::refused_output(line));
-        }
-        run_unadmitted(self, std::process::Stdio::null(), None, secs, after_exit)
+        run_bounded(self, secs, after_exit)
     }
 }
 
 fn run_bounded(
     cmd: &mut std::process::Command,
     secs: u64,
+    after_exit: std::time::Duration,
 ) -> std::io::Result<std::process::Output> {
     // The fleet budget admits before the spawn: a gh Command refused here
     // leaves no child, and the caller reads the ledger line as exit 75.
     if let Some(line) = crate::gh_budget::admit_command(cmd) {
         return Ok(crate::gh_budget::refused_output(line));
     }
-    run_unadmitted(
-        cmd,
-        std::process::Stdio::null(),
-        None,
-        secs,
-        std::time::Duration::MAX,
-    )
+    run_unadmitted(cmd, std::process::Stdio::null(), None, secs, after_exit)
 }
 
 /// The bounded read with no admission consult: for the one probe that runs
