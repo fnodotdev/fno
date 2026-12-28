@@ -263,6 +263,128 @@ fn ac10_to_ac17_readers_dedupe_and_fold_decisions() {
             .any(|a| matches!(a, FoldAction::FileNode { .. })),
         "a spike past three times the 7-day average files: {actions:?}"
     );
+
+    // The doubling question carries a floor: a small count that doubles
+    // stays silent. The probe rows collapse to the same key as the AC13
+    // rows above (the digit vanishes), so k names the same key here.
+    let prow = |age| row(age, "advance_failed", "substrate pane 7");
+    let mut small = FoldState::default();
+    small.keys.insert(
+        k.clone(),
+        KeyState {
+            node: Some("fno-abcd".to_string()),
+            created_at: Some(now - day),
+            ..Default::default()
+        },
+    );
+    let mut rows: Vec<FoldRow> = vec![prow(day + 100), prow(day + 200)];
+    for i in 0..4 {
+        rows.push(prow(100 + 50 * i as i64));
+    }
+    let actions = fold_pass(&rows, &mut small, now);
+    assert!(
+        actions
+            .iter()
+            .all(|a| !matches!(a, FoldAction::Question { .. })),
+        "a 2 -> 4 doubling under the floor asks nothing: {actions:?}"
+    );
+
+    // A real ramp clears the floor: 40 fresh rows after 2 prior ask
+    // once, and the question names the filed node.
+    let mut grown = FoldState::default();
+    grown.keys.insert(
+        k.clone(),
+        KeyState {
+            node: Some("fno-abcd".to_string()),
+            created_at: Some(now - day),
+            last_question_ts: now - 2 * day,
+            ..Default::default()
+        },
+    );
+    let mut rows: Vec<FoldRow> = vec![prow(day + 100), prow(day + 200)];
+    for i in 0..40 {
+        rows.push(prow(100 + 10 * i as i64));
+    }
+    let actions = fold_pass(&rows, &mut grown, now);
+    let asked: Vec<&str> = actions
+        .iter()
+        .filter_map(|a| match a {
+            FoldAction::Question { node, .. } => Some(node.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(asked.as_slice(), ["fno-abcd"], "{actions:?}");
+
+    // A done node does not age unclaimed: 3 fresh rows over 2 prior
+    // with a 4-day-old created_at would satisfy the old aged arm and
+    // ask; the done gate routes the recurrence through Reopen alone.
+    let mut done_key = FoldState::default();
+    done_key.keys.insert(
+        k.clone(),
+        KeyState {
+            node: Some("fno-abcd".to_string()),
+            created_at: Some(now - 4 * day),
+            completed_at: Some(now - day),
+            ..Default::default()
+        },
+    );
+    let mut rows: Vec<FoldRow> = vec![prow(day + 100), prow(day + 200)];
+    for i in 0..3 {
+        rows.push(prow(100 + 10 * i as i64));
+    }
+    let actions = fold_pass(&rows, &mut done_key, now);
+    assert!(
+        matches!(
+            actions.as_slice(),
+            [FoldAction::Reopen { node, .. }] if node == "fno-abcd"
+        ),
+        "{actions:?}"
+    );
+
+    // refresh_from_rows follows the supersession chain: the key's node
+    // retargets to the live successor and a done successor completes
+    // the key, so an alert names a node that can act. The timestamp
+    // builds from the epoch, never as a literal.
+    let done_ts = chrono::DateTime::from_timestamp(now - day, 0)
+        .unwrap()
+        .to_rfc3339();
+    let graph_rows = vec![
+        serde_json::json!({"id": "x-old", "status": "superseded", "superseded_by": "x-mid"}),
+        serde_json::json!({"id": "x-mid", "status": "superseded", "superseded_by": "x-new"}),
+        serde_json::json!({"id": "x-new", "status": "done", "completed_at": done_ts}),
+    ];
+    let mut chained = FoldState::default();
+    chained.keys.insert(
+        k.clone(),
+        KeyState {
+            node: Some("x-old".to_string()),
+            created_at: Some(now - 5 * day),
+            ..Default::default()
+        },
+    );
+    refresh_from_rows(&mut chained, &graph_rows, now);
+    let ks = chained.keys.get(&k).unwrap();
+    assert_eq!(ks.node.as_deref(), Some("x-new"));
+    assert_eq!(ks.completed_at, Some(now - day));
+
+    // A dangling successor stops the walk at the last resolvable row:
+    // the cached node stands and the key stays open.
+    let graph_rows = vec![serde_json::json!(
+        {"id": "x-old", "status": "superseded", "superseded_by": "x-gone"}
+    )];
+    let mut dangling = FoldState::default();
+    dangling.keys.insert(
+        k.clone(),
+        KeyState {
+            node: Some("x-old".to_string()),
+            created_at: Some(now - 5 * day),
+            ..Default::default()
+        },
+    );
+    refresh_from_rows(&mut dangling, &graph_rows, now);
+    let ks = dangling.keys.get(&k).unwrap();
+    assert_eq!(ks.node.as_deref(), Some("x-old"));
+    assert_eq!(ks.completed_at, None);
 }
 
 #[test]
