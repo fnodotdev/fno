@@ -1,5 +1,7 @@
 use super::*;
 
+use crate::state::Registry;
+
 #[test]
 fn create_argv_carries_the_measured_shape() {
     // The seed rides the EQUAL form, probed 2026-09-30: a dash-leading
