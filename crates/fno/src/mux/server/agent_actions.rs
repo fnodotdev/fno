@@ -1274,6 +1274,9 @@ mod tests {
     #[tokio::test]
     async fn gesture_notice_quotes_the_spawn_error_when_the_door_is_missing() {
         let _serial = fno_env_lock();
+        let _bin_guard = crate::pane_send_audit::FNO_BIN_GUARD
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let tmp =
             std::env::temp_dir().join(format!("fno-spawn-notice-missing-{}", std::process::id()));
         let missing = tmp.join("no-such-fno-agent");
@@ -1305,6 +1308,9 @@ mod tests {
     #[tokio::test]
     async fn peek_and_claude_lifecycle_quote_the_spawn_error() {
         let _serial = fno_env_lock();
+        let _bin_guard = crate::pane_send_audit::FNO_BIN_GUARD
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let tmp =
             std::env::temp_dir().join(format!("fno-spawn-notice-peek-{}", std::process::id()));
         let missing_fno = tmp.join("no-such-fno");
