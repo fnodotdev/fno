@@ -17,7 +17,7 @@ use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use super::node_ref::{find_node, has_node_id_prefix};
+use super::node_ref::{find_node, resolve_for_write};
 use super::patch::{classify_deferred_reason, DEFERRED_KINDS};
 use super::settings;
 use super::workflows::{refuse_non_graph_backend, text_at};
@@ -329,10 +329,13 @@ pub fn run_cost(tail: &[String]) -> i32 {
         eprintln!("Missing option '--amount'.");
         return 2;
     };
-    if !has_node_id_prefix(&task_id) {
-        eprintln!("Error: task_id must be a <prefix>-<4..8 hex> node id, got '{task_id}'");
-        return 1;
-    }
+    let task_id = match resolve_for_write(&settings::graph_path(), &task_id) {
+        Ok(target) => target.id,
+        Err(miss) => {
+            eprintln!("Error: {}", miss.refusal_body());
+            return 1;
+        }
+    };
     let Ok(amount_f) = amount.parse::<f64>() else {
         eprintln!("Error: amount must be a number, got '{amount}'");
         return 1;
@@ -1256,30 +1259,17 @@ pub fn run_unclaim(tail: &[String]) -> i32 {
         eprintln!("Missing argument 'TASK_ID'.");
         return 2;
     };
-    if !has_node_id_prefix(task_id) {
-        eprintln!("Error: task_id must be a <prefix>-<4..8 hex> node id, got '{task_id}'");
-        return 1;
-    }
-    let node_id = task_id.to_string();
+    let node_id = match resolve_for_write(&settings::graph_path(), task_id) {
+        Ok(target) => target.id,
+        Err(miss) => {
+            eprintln!("Error: {}", miss.refusal_body());
+            return 1;
+        }
+    };
     if let Some(code) = refuse_non_graph_backend("unclaim") {
         return code;
     }
     let graph = settings::graph_path();
-    let Ok(rows) = graph_store::read_rows(&graph) else {
-        eprintln!("Error: the backlog graph could not be read");
-        return 1;
-    };
-    if find_node(&rows, &node_id).is_none() {
-        eprintln!("Error: graph node {node_id} not found");
-        return 1;
-    }
-    // A legacy short id (`ab-1234`) resolves through find_node's unique
-    // prefix tier; the claim key and the settle below must use the row's
-    // canonical id, never the abbreviation that found it.
-    let node_id = find_node(&rows, &node_id)
-        .and_then(|n| text_at(n, "id"))
-        .unwrap_or(&node_id)
-        .to_string();
     // The lockfile side is best-effort; the graph settle still runs.
     let lock_note = release_node_lockfile(&node_id);
     if let Err(err) = settle_released_node(&graph, &node_id) {
@@ -1600,11 +1590,17 @@ fn defer_batch(ids_raw: &[String], reason: &str, kind: Option<&str>, command: &s
             if piece.is_empty() {
                 continue;
             }
-            if !has_node_id_prefix(piece) {
-                eprintln!("Error: task_id must be a <prefix>-<4..8 hex> node id, got '{piece}'");
-                return 1;
+            let target = match resolve_for_write(&graph, piece) {
+                Ok(target) => target,
+                Err(miss) => {
+                    eprintln!("Error: {}", miss.refusal_body());
+                    return 1;
+                }
+            };
+            if ids.iter().any(|e| e == &target.id) {
+                continue;
             }
-            ids.push(piece.to_string());
+            ids.push(target.id);
         }
     }
     if ids.is_empty() {
@@ -1717,11 +1713,17 @@ pub fn run_undefer(tail: &[String]) -> i32 {
             if piece.is_empty() {
                 continue;
             }
-            if !has_node_id_prefix(piece) {
-                eprintln!("Error: task_id must be a <prefix>-<4..8 hex> node id, got '{piece}'");
-                return 1;
+            let target = match resolve_for_write(&graph, piece) {
+                Ok(target) => target,
+                Err(miss) => {
+                    eprintln!("Error: {}", miss.refusal_body());
+                    return 1;
+                }
+            };
+            if ids.iter().any(|e| e == &target.id) {
+                continue;
             }
-            ids.push(piece.to_string());
+            ids.push(target.id);
         }
     }
     if ids.is_empty() {
@@ -2399,10 +2401,13 @@ pub fn run_remove(tail: &[String]) -> i32 {
         eprintln!("Missing argument 'TASK_ID'.");
         return 2;
     };
-    if !has_node_id_prefix(&task_id) {
-        eprintln!("Error: task_id must be a <prefix>-<4..8 hex> node id, got '{task_id}'");
-        return 1;
-    }
+    let task_id = match resolve_for_write(&settings::graph_path(), &task_id) {
+        Ok(target) => target.id,
+        Err(miss) => {
+            eprintln!("Error: {}", miss.refusal_body());
+            return 1;
+        }
+    };
     if let Some(code) = refuse_non_graph_backend("remove") {
         return code;
     }

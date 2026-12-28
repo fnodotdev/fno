@@ -6,7 +6,7 @@ use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::{json, Map, Value};
 
 use super::node_ref::{
-    display_miss_suffix, find_node, find_node_index, has_node_id_prefix, names_node_token,
+    display_miss_suffix, find_node, find_node_index, has_node_id_prefix, resolve_for_write,
 };
 use super::settings;
 use super::workflows::{refuse_non_graph_backend, text_at};
@@ -835,10 +835,15 @@ pub fn run_reprioritize(tail: &[String]) -> i32 {
         eprintln!("Missing argument 'PRIORITY'.");
         return 2;
     };
-    if !names_node_token(&task_id) {
-        eprintln!("Error: task_id must be a <prefix>-<4..8 hex> node id, got '{task_id}'");
-        return 1;
-    }
+    // The exact tiers answer before the priority check, and the canonical id
+    // flows into the mutation.
+    let task_id = match resolve_for_write(&settings::graph_path(), &task_id) {
+        Ok(target) => target.id,
+        Err(miss) => {
+            eprintln!("Error: {}", miss.refusal_body());
+            return 1;
+        }
+    };
     if !matches!(priority.as_str(), "p0" | "p1" | "p2" | "p3") {
         eprintln!("Error: invalid priority '{priority}'. Must be: p0, p1, p2, p3");
         return 1;

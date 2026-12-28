@@ -153,10 +153,11 @@ fn write_graph(entries: &[Value]) -> (tempfile::TempDir, std::path::PathBuf) {
 #[test]
 fn resolve_node_token_answers_residency_and_the_write_door_refuses_the_archive_file() {
     let (dir, graph) = write_graph(&[
-        json!({"id": "x-aaaa1111", "slug": "alpha-one", "status": "ready"}),
+        json!({"id": "x-aaaa1111", "slug": "alpha-one", "title": "Alpha One", "status": "ready"}),
         // Residency is presence of the stamp, not its content, so the
         // marker stays a word and no date lands in a test file.
-        json!({"id": "x-cccc3333", "slug": "charlie-three", "status": "done", "archived_at": "archived"}),
+        json!({"id": "x-cccc3333", "slug": "charlie-three", "status": "done", "aliases": ["alpha-one"], "archived_at": "archived"}),
+        json!({"id": "ab-cccc4444", "slug": "delta-four"}),
     ]);
     let _state = crate::claims::EnvVarGuard::set("FNO_STATE_DIR", dir.path().to_str().unwrap());
     // Exact tier and folded slug tier both name the live row.
@@ -166,6 +167,21 @@ fn resolve_node_token_answers_residency_and_the_write_door_refuses_the_archive_f
     let folded = resolve_node_token(&graph, "ALPHA-ONE").expect("folded slug");
     assert_eq!(folded.id, "x-aaaa1111");
     assert_eq!(folded.residency, Residency::Live);
+    // A retired alias on an archived row never outranks a live row's exact
+    // slug: the tiers run over live rows first, then archived ones, the
+    // residency order get serves. Most store rows are archived, so one
+    // combined pass would make that inversion the common case.
+    let beats_alias = resolve_node_token(&graph, "alpha-one").expect("live slug");
+    assert_eq!(beats_alias.id, "x-aaaa1111");
+    assert_eq!(beats_alias.residency, Residency::Live);
+    // Exact tiers only: a title never resolves here, so a write door that
+    // runs this first cannot free-text-match a row.
+    let title_miss = resolve_node_token(&graph, "alpha one").expect_err("titles never resolve");
+    assert!(matches!(title_miss, ResolveMiss::NoMatch { .. }));
+    // The legacy `ab-` short-prefix tier answers when every exact tier
+    // missed, the same contract find_node serves.
+    let short = resolve_node_token(&graph, "ab-cccc").expect("short prefix");
+    assert_eq!(short.id, "ab-cccc4444");
     // An archived-stamped store row reports Archived, and a write door may
     // still resolve it: residency is reported, never a wake or a move.
     let stamped = resolve_node_token(&graph, "charlie-three").expect("archived slug");

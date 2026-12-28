@@ -250,7 +250,7 @@ fn publish_update(graph: &Path, argv: &[String], scoped: bool) {
     };
     let tokens = referred_tokens(&args);
     let (base_version, snapshot) = if scoped {
-        write_scope::read_scoped(graph, &scope_ask(&args, &tokens))
+        write_scope::read_scoped(graph, &scope_ask(&args.task_id, &args, &tokens))
             .unwrap()
             .unwrap_or_else(|| panic!("{argv:?}: the index names every row"))
     } else {
@@ -258,8 +258,18 @@ fn publish_update(graph: &Path, argv: &[String], scoped: bool) {
     };
     let within = snapshot.scope.as_ref().map(|scope| &scope.derive);
     let rows = snapshot.rows.clone();
-    let planned = plan_mutation(rows, within, &args, None, false, None, None, &pr)
-        .unwrap_or_else(|refusal| panic!("{argv:?}: {}", refusal.message));
+    let planned = plan_mutation(
+        rows,
+        within,
+        &args.task_id,
+        &args,
+        None,
+        false,
+        None,
+        None,
+        &pr,
+    )
+    .unwrap_or_else(|refusal| panic!("{argv:?}: {}", refusal.message));
     let MutationPlan::Applied { working, rungs, .. } = planned;
     let input = MutateInput {
         entries: working,
@@ -310,4 +320,68 @@ fn a_scoped_update_stores_the_same_rows_as_the_whole_graph_recompute() {
         assert_ne!(stored(&scoped), before, "{case:?}: the write landed");
         assert_eq!(stored(&scoped), stored(&whole), "{case:?}");
     }
+}
+
+/// The write door itself, not a bypass: the resolver gate accepts a slug for
+/// an archived superseded row, the mutator finds the row by the canonical id
+/// the gate returned, and the write lands without waking the node or moving
+/// its status. A token naming no node has nothing to touch: the gate refuses
+/// before any write (pinned in node_ref_tests, the resolver's own file).
+#[test]
+fn update_superseded_archived_slug() {
+    let _lock = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let _state = crate::claims::EnvVarGuard::set("FNO_STATE_DIR", dir.path().to_str().unwrap());
+    // The door reads exactly this path, so the store seeds there.
+    let graph = settings::graph_path();
+    crate::graph_store::seed_rows(
+        &graph,
+        &[
+            serde_json::json!({
+                "id": "x-bbbb2222", "slug": "old-slug", "title": "Old Slug",
+                "type": "feature", "priority": "p2", "project": "fno",
+                "status": "superseded", "superseded_by": "x-cccc3333",
+                "archived_at": "archived", "tags": []
+            }),
+            serde_json::json!({
+                "id": "x-cccc3333", "slug": "charlie-three", "title": "Charlie Three",
+                "type": "feature", "priority": "p2", "status": "done"
+            }),
+        ],
+    )
+    .unwrap();
+    let argv: Vec<String> = ["old-slug", "tags+=fleet"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let args = match UpdateArgs::parse(&argv) {
+        ParsedUpdate::Args(args) => args,
+        ParsedUpdate::Refusal { message, .. } => panic!("parse refused: {message}"),
+    };
+    run_native(&args).unwrap_or_else(|e| panic!("archived slug must apply: {}", e.message));
+    let rows = graph_store::read_snapshot(&graph).unwrap().rows;
+    let row = rows
+        .iter()
+        .find(|r| r.get("id").and_then(Value::as_str) == Some("x-bbbb2222"))
+        .expect("the seeded row");
+    assert_eq!(
+        row.get("status").and_then(Value::as_str),
+        Some("superseded"),
+        "a write never moves the status"
+    );
+    assert_eq!(
+        row.get("archived_at").and_then(Value::as_str),
+        Some("archived"),
+        "a write never wakes the node"
+    );
+    let tags = row
+        .get("tags")
+        .and_then(Value::as_array)
+        .expect("tags stayed an array");
+    assert!(
+        tags.iter().any(|t| t.as_str() == Some("fleet")),
+        "the write landed: tags now hold fleet"
+    );
 }

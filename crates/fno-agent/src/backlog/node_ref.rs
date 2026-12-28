@@ -531,7 +531,10 @@ pub enum Residency {
 
 /// One resolution answer: the canonical id, the matched row, and where the
 /// row lives. `row` rides along for callers that tier-check the hit (get's
-/// strict number-collision check reads the row's aliases).
+/// strict number-collision check reads the row's aliases). A store-resident
+/// hit carries the light index row (id, slug, aliases, archived_at), so a
+/// caller that needs more fields loads them by the canonical id; an
+/// archive-file hit carries the full row the file serves.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Resolved {
     pub id: String,
@@ -577,17 +580,39 @@ pub fn miss_line(token: &str) -> String {
 }
 
 /// The one ladder every node token resolves through: the exact tiers over
-/// get's residency order. Full store rows first, so the alias tier a light
-/// index drops stays alive, then the legacy `graph-archive` files. Exact
-/// tiers only: a title never resolves here, so a write door that runs this
-/// first cannot free-text-match a row. Read-only: it names the row, it
-/// never writes, so it cannot wake a node or move a status.
+/// get's residency order - live rows first, then archived rows, then the
+/// legacy `graph-archive` files. One read of the light resolution index
+/// answers every tier: the index carries id, slug and the retired-id
+/// aliases, so full store rows never load here and a lookup costs the index
+/// scan, not the whole-export read. Exact tiers only: a title never
+/// resolves here, so a write door that runs this first cannot
+/// free-text-match a row. Read-only: it names the row, it never writes, so
+/// it cannot wake a node or move a status.
 pub fn resolve_node_token(graph: &Path, token: &str) -> Result<Resolved, ResolveMiss> {
-    let rows = match super::graph_store::read_rows(graph) {
+    let index = match super::read_resolution_index(graph) {
         Ok(rows) => rows,
-        Err(error) => return Err(ResolveMiss::Unreadable { error }),
+        Err(error) => {
+            return Err(ResolveMiss::Unreadable {
+                error: error.into(),
+            })
+        }
     };
-    if let Some(hit) = resolve_tiers(&rows, token) {
+    // Live rows outrank archived ones, and most store rows are archived: one
+    // pass over both would let an archived row's alias beat a live row's
+    // exact id or slug, the inversion the find ladder never had.
+    let (live, archived) = index
+        .into_iter()
+        .partition(|row| row.get("archived_at").and_then(Value::as_str).is_none());
+    for (rows, residency) in [(&live, Residency::Live), (&archived, Residency::Archived)] {
+        if let Some(hit) = resolve_tiers(rows, token) {
+            return Ok(resolved_from(hit, residency));
+        }
+    }
+    // The find ladder's legacy `ab-` short-prefix tier runs last, over both
+    // partitions combined in residency order, so a prefix that matches one
+    // row in each reads as the ambiguity it is.
+    let combined: Vec<&Value> = live.iter().chain(archived.iter()).collect();
+    if let Some(hit) = short_legacy_prefix(&combined, token) {
         let residency = if hit.get("archived_at").and_then(Value::as_str).is_some() {
             Residency::Archived
         } else {
@@ -609,6 +634,42 @@ pub fn resolve_node_token(graph: &Path, token: &str) -> Result<Resolved, Resolve
     Err(ResolveMiss::NoMatch {
         line: miss_line(token),
     })
+}
+
+/// The find ladder's legacy `ab-` short-prefix tier, as a last resort after
+/// every `resolve_tiers` tier missed: an `ab-` token shorter than the full
+/// 11 chars resolves by unique id prefix. An ambiguous prefix names the
+/// candidates on stderr and reads as a miss, the same contract `find_node`
+/// prints. A short prefix never shadows an exact spelling: those tiers have
+/// already answered.
+fn short_legacy_prefix<'a>(rows: &[&'a Value], token: &str) -> Option<&'a Value> {
+    if !(token.starts_with("ab-") && token.len() < 11) {
+        return None;
+    }
+    let candidates: Vec<&'a Value> = rows
+        .iter()
+        .filter(|e| {
+            e.get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| id.starts_with(token))
+        })
+        .copied()
+        .collect();
+    match candidates.as_slice() {
+        [one] => Some(one),
+        [] => None,
+        many => {
+            let ids: Vec<&str> = many
+                .iter()
+                .filter_map(|e| e.get("id").and_then(Value::as_str))
+                .collect();
+            eprintln!(
+                "[graph] ambiguous prefix '{token}' matches: {}",
+                ids.join(", ")
+            );
+            None
+        }
+    }
 }
 
 fn resolved_from(row: &Value, residency: Residency) -> Resolved {

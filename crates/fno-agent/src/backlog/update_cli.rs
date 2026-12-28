@@ -686,15 +686,13 @@ fn run_native(args: &UpdateArgs) -> Result<(), Refusal> {
     // Validation order follows cmd_update's, so multi-flag calls refuse on
     // the same first offense.
     let (details, details_from_file) = read_details(args)?;
-    if !node_ref::has_node_id_prefix(&args.task_id) {
-        return Err(refused(
-            format!(
-                "Error: task_id must be a <prefix>-<4..8 hex> node id, got '{}'",
-                args.task_id
-            ),
-            1,
-        ));
-    }
+    // The write resolves every spelling get resolves, before any other
+    // validation: the canonical id flows from here on, and the token never
+    // wakes the row or moves its status (the resolver only names it).
+    let target = match node_ref::resolve_for_write(&settings::graph_path(), &args.task_id) {
+        Ok(resolved) => resolved,
+        Err(miss) => return Err(refused(format!("Error: {}", miss.refusal_body()), 1)),
+    };
     if let Some(priority) = &args.priority {
         if !["p0", "p1", "p2", "p3"].contains(&priority.as_str()) {
             return Err(refused(
@@ -787,6 +785,7 @@ fn run_native(args: &UpdateArgs) -> Result<(), Refusal> {
     let linked_size = linked_plan_size(args);
     write_update(
         &graph,
+        target.id.as_str(),
         args,
         details.as_deref(),
         details_from_file,
@@ -865,13 +864,14 @@ fn derive_pr_links(
     }
     // The node as it stands now, for cwd and current-PR reads (the Python
     // `_node_before_update` cache, read eagerly here).
+    let task_id = args.task_id.as_str();
     let read_failed = |e: StoreError| refused(format!("graph read failed: {e}"), 1);
     let pre_node: Option<Value> =
-        match graph_store::read_one(graph, &args.task_id).map_err(read_failed)? {
+        match graph_store::read_one(graph, task_id).map_err(read_failed)? {
             Some(row) => Some(row),
             None => {
                 let rows = graph_store::read_rows(graph).map_err(read_failed)?;
-                node_ref::find_node(&rows, &args.task_id).cloned()
+                node_ref::find_node(&rows, task_id).cloned()
             }
         };
     let pre_field =
@@ -1131,6 +1131,7 @@ fn read_details(args: &UpdateArgs) -> Result<(Option<String>, bool), Refusal> {
 /// read-back-confirmed node id.
 fn write_update(
     graph: &Path,
+    task_id: &str,
     args: &UpdateArgs,
     details: Option<&str>,
     details_from_file: bool,
@@ -1143,7 +1144,7 @@ fn write_update(
     // read moved, so a busy epic gets more tries.
     const SCOPED_ATTEMPTS: usize = 20;
     let tokens = referred_tokens(args);
-    let ask = scope_ask(args, &tokens);
+    let ask = scope_ask(task_id, args, &tokens);
     for attempt in 0..SCOPED_ATTEMPTS {
         // One read transaction returns the version stamp and the rows, so the
         // plan and its pre-image come from the same instant. A write by another
@@ -1155,6 +1156,7 @@ fn write_update(
                 plan_mutation(
                     rows,
                     within,
+                    task_id,
                     args,
                     details,
                     details_from_file,
@@ -1326,9 +1328,13 @@ fn referred_tokens(args: &UpdateArgs) -> Vec<String> {
         .collect()
 }
 
-fn scope_ask<'a>(args: &'a UpdateArgs, tokens: &'a [String]) -> write_scope::ScopeAsk<'a> {
+fn scope_ask<'a>(
+    task_id: &'a str,
+    args: &'a UpdateArgs,
+    tokens: &'a [String],
+) -> write_scope::ScopeAsk<'a> {
     write_scope::ScopeAsk {
-        node: &args.task_id,
+        node: task_id,
         refs: tokens.iter().map(String::as_str).collect(),
         plan_path: args.plan_path.as_deref(),
         peers: !args.related.is_empty()
@@ -1370,6 +1376,7 @@ enum MutationPlan {
 fn plan_mutation(
     mut rows: Vec<Value>,
     within: Option<&std::collections::HashSet<String>>,
+    task_id: &str,
     args: &UpdateArgs,
     details: Option<&str>,
     details_from_file: bool,
@@ -1378,15 +1385,18 @@ fn plan_mutation(
     pr: &DerivedPr,
 ) -> Result<MutationPlan, Refusal> {
     // The lookup runs over the RAW snapshot, archived residents included: an
-    // archived node takes the write and the read-back confirms it there.
-    let node = match node_ref::find_node(&rows, &args.task_id) {
+    // archived node takes the write and the read-back confirms it there. The
+    // token is the canonical id the gate resolved, so a slug or display
+    // number the write accepted still finds its row here (find_node has no
+    // slug tier of its own).
+    let node = match node_ref::find_node(&rows, task_id) {
         Some(node) => node.clone(),
         None => {
             return Err(refused(
                 format!(
                     "Error: graph node {} not found{}",
-                    args.task_id,
-                    node_ref::display_miss_suffix(&args.task_id)
+                    task_id,
+                    node_ref::display_miss_suffix(task_id)
                 ),
                 1,
             ));
@@ -1401,7 +1411,7 @@ fn plan_mutation(
     let idx = rows
         .iter()
         .position(|r| RowFacts::id_of(r) == Some(node_id.as_str()))
-        .ok_or_else(|| refused(format!("Error: graph node {} not found", args.task_id), 1))?;
+        .ok_or_else(|| refused(format!("Error: graph node {} not found", task_id), 1))?;
     let (warnings, ship_stamp, repaint_old_parent, details_counts) = apply_mutators(
         &mut rows,
         idx,
@@ -1614,8 +1624,7 @@ fn apply_mutators(
     if has_blocker_edit {
         if let Some(replace) = &args.blocked_by {
             let desired = dedupe(parse_list(replace));
-            node_ref::validate_blockers(&desired, rows, &args.task_id)
-                .map_err(|(m, e)| refused(m, e))?;
+            node_ref::validate_blockers(&desired, rows, task_id).map_err(|(m, e)| refused(m, e))?;
             // A replace that drops blockers removes them: the same stranding
             // hazard blocked_by-= refuses, so the same guard runs here.
             let current: Vec<String> = rows[idx]
@@ -1642,8 +1651,7 @@ fn apply_mutators(
             let add = parse_list(&args.add_blocker);
             let remove = parse_list(&args.remove_blocker);
             hold_names_blockers(&rows[idx], &node_id, &remove, rows)?;
-            node_ref::validate_blockers(&add, rows, &args.task_id)
-                .map_err(|(m, e)| refused(m, e))?;
+            node_ref::validate_blockers(&add, rows, task_id).map_err(|(m, e)| refused(m, e))?;
             let mut current: Vec<String> = rows[idx]
                 .get("blocked_by")
                 .and_then(Value::as_array)

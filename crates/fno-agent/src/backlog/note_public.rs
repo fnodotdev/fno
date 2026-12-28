@@ -489,17 +489,32 @@ fn deliver(readers: &NoteReaders, text: &str, json_out: bool) -> i32 {
 
 /// One ladder for reads and writes: the shared resolver answers the spelling
 /// and the residency, and the store path rides on it. Store rows (live or
-/// archived-stamped) serve from the graph; rows only the archive files carry
-/// serve from the file they were found in.
+/// archived-stamped) serve from the graph, loaded by the canonical id one
+/// keyed read after the resolver names the row: the reader walk reads the
+/// bindings (`contained_in`, `parent`, `project`) the light row drops. Rows
+/// only the archive files carry serve from the file they were found in, and
+/// their resolver row is already the file's full row.
 fn note_entry(
     graph: &Path,
     query: &str,
 ) -> Result<Option<(std::path::PathBuf, Value)>, graph_store::StoreError> {
     match resolve_node_token(graph, query) {
-        Ok(resolved) => Ok(Some(match resolved.residency {
-            Residency::Live | Residency::Archived => (graph.to_path_buf(), resolved.row),
-            Residency::ArchiveFile(file) => (file, resolved.row),
-        })),
+        Ok(resolved) => {
+            let (path, row) = match resolved.residency {
+                Residency::Live | Residency::Archived => {
+                    match graph_store::read_one(graph, &resolved.id)? {
+                        Some(row) => (graph.to_path_buf(), row),
+                        // The index answered and the keyed read missed: the
+                        // row vanished between the two reads, so the caller
+                        // gets the same miss it prints for a dead token,
+                        // never a half row.
+                        None => return Ok(None),
+                    }
+                }
+                Residency::ArchiveFile(file) => (file, resolved.row),
+            };
+            Ok(Some((path, row)))
+        }
         Err(ResolveMiss::Unreadable { error }) => Err(error),
         Err(ResolveMiss::NoMatch { .. }) => Ok(None),
     }

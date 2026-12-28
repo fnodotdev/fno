@@ -221,7 +221,9 @@ pub fn run(tail: &[String]) -> i32 {
             };
             let archived = resolved.residency != Residency::Live;
             let code = serve_loaded(served_from, &resolved.id, archived, &args.render, &args.id);
-            if resolved.residency != Residency::ArchiveFile || code != GRAPH_UNREADABLE_EXIT {
+            if !matches!(resolved.residency, Residency::ArchiveFile(_))
+                || code != GRAPH_UNREADABLE_EXIT
+            {
                 return code;
             }
             // An archive-file serve the file cannot carry degrades to the
