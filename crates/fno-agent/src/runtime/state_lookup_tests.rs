@@ -147,3 +147,127 @@ fn ask_resolves_a_unique_short_id_and_refuses_a_shared_head() {
     reg.entries.push(entry("twin", "claude", Some(twin)));
     assert!(reg.find_name_session_or_short_id("e3c2d45e").is_none());
 }
+
+#[test]
+fn holds_session_id_reads_any_identity_field_and_never_a_related_row() {
+    // Each primary or alias id field answers alone, so a lane recognizes
+    // the row its own turn produced whichever field the report machinery
+    // filled first. A related-session observation against another session's
+    // primary is not ownership.
+    const TURN: &str = "sess_6e0f11aa-1111-4111-8111-111111111111";
+    let mut row = entry("row-a", "codex", None);
+    assert!(!row.holds_session_id(TURN));
+    row.related_session_id = Some(TURN.into());
+    assert!(!row.holds_session_id(TURN));
+    row.related_session_id = None;
+    row.harness_session_id = Some(TURN.into());
+    assert!(row.holds_session_id(TURN));
+    row.harness_session_id = None;
+    row.codex_session_id = Some(TURN.into());
+    assert!(row.holds_session_id(TURN));
+    row.codex_session_id = None;
+    row.gemini_session_id = Some(TURN.into());
+    assert!(row.holds_session_id(TURN));
+    row.gemini_session_id = None;
+    row.claude_session_uuid = Some(TURN.into());
+    assert!(row.holds_session_id(TURN));
+    row.claude_session_uuid = None;
+    row.session_id = Some(TURN.into());
+    assert!(row.holds_session_id(TURN));
+    assert!(!row.holds_session_id("sess_7a1b22bb-2222-4222-8222-222222222222"));
+}
+
+#[test]
+fn finalize_create_row_adopts_the_sid_row_and_refuses_a_foreign_namesake() {
+    // The end write of the codex and gemini create lanes: the row holding
+    // this turn's sid is this run's, so the write takes it over in place
+    // (watch opt-in and log path) while the report's own facts stay. A
+    // same-name row holding nothing of this run refuses; with no row at
+    // all the lane inserts its own.
+    const TURN: &str = "sess_6e0f11aa-1111-4111-8111-111111111111";
+    const STRANGER: &str = "sess_7a1b22bb-2222-4222-8222-222222222222";
+    let log = "agents/logs/spawn-name.jsonl";
+
+    // Adopt: the report-minted row keeps its name and status; only watch
+    // and log_path move.
+    let mut reg = Registry::default();
+    reg.entries = vec![entry("report-name", "codex", Some(TURN))];
+    let mut fresh = entry("spawn-name", "codex", None);
+    fresh.log_path = Some(log.into());
+    assert!(finalize_create_row(
+        &mut reg,
+        "spawn-name",
+        &fresh,
+        TURN,
+        true
+    ));
+    assert_eq!(reg.entries.len(), 1);
+    let row = reg.entries.first().expect("the adopted row survives");
+    assert_eq!(row.name, "report-name");
+    assert!(row.watch);
+    assert_eq!(row.log_path.as_deref(), Some(log));
+
+    // Adopt over a same-name stranger: ours wins, the stranger is
+    // untouched.
+    let mut stranger = entry("spawn-name", "codex", Some(STRANGER));
+    stranger.watch = false;
+    let ours = entry("report-name", "codex", Some(TURN));
+    let mut reg = Registry::default();
+    reg.entries = vec![stranger, ours];
+    assert!(finalize_create_row(
+        &mut reg,
+        "spawn-name",
+        &fresh,
+        TURN,
+        true
+    ));
+    let ours_row = reg
+        .entries
+        .iter()
+        .find(|e| e.holds_session_id(TURN))
+        .expect("ours is adopted");
+    assert!(ours_row.watch);
+    let foreign = reg
+        .entries
+        .iter()
+        .find(|e| e.holds_session_id(STRANGER))
+        .expect("the stranger stays");
+    assert!(!foreign.watch);
+
+    // Refuse: a same-name row holding nothing of this run is a live
+    // stranger's; the write refuses and the row is untouched.
+    let mut foreign = entry("spawn-name", "codex", Some(STRANGER));
+    foreign.watch = false;
+    let mut reg = Registry::default();
+    reg.entries = vec![foreign];
+    let fresh2 = entry("spawn-name", "codex", None);
+    assert!(!finalize_create_row(
+        &mut reg,
+        "spawn-name",
+        &fresh2,
+        TURN,
+        true
+    ));
+    let row = reg.entries.first().expect("the foreign row survives");
+    assert!(!row.watch);
+    assert!(row.holds_session_id(STRANGER));
+
+    // Insert: no row holds the sid and no namesake exists, so the lane
+    // inserts its own row.
+    let mut reg = Registry::default();
+    reg.entries = Vec::new();
+    let mut inserted = entry("spawn-name", "codex", None);
+    inserted.log_path = Some(log.into());
+    inserted.harness_session_id = Some(TURN.into());
+    assert!(finalize_create_row(
+        &mut reg,
+        "spawn-name",
+        &inserted,
+        TURN,
+        true
+    ));
+    assert_eq!(reg.entries.len(), 1);
+    let row = reg.entries.first().expect("the lane's row lands");
+    assert_eq!(row.name, "spawn-name");
+    assert!(row.watch);
+}

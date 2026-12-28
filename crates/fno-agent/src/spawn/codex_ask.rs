@@ -39,7 +39,7 @@ use std::time::{Duration, Instant};
 use crate::claude_ask::emit_event;
 use crate::paths::AgentsHome;
 use crate::provider::render_command_seed;
-use crate::state::{find_keyed_mut, load_registry, update_registry};
+use crate::state::{finalize_create_row, find_keyed_mut, load_registry, update_registry};
 use crate::AgentStatus;
 
 use super::name_collision::{self as spawn_collision, Resolution};
@@ -584,6 +584,9 @@ fn run_codex(
     crate::spawn::git_identity::stamp(&mut cmd);
     // The one-shot identity every consumer keys on.
     cmd.env("FNO_AGENT_SUBSTRATE", "headless");
+    // The watch opt-in is this spawn's alone, so the child never passes it
+    // on to a spawn of its own.
+    cmd.env_remove(crate::claude_ask::SHOW_ROW_ENV);
     // A `[sandbox] provider = "devcontainer"` spawn runs this lane in the sandbox.
     let mut cmd = crate::sandbox_launch::sandboxed(cmd);
     cmd.stdin(Stdio::null()); // LD11
@@ -1320,6 +1323,13 @@ fn dispatch_create(
     route: Option<&crate::codex_route::CodexRoute>,
 ) -> AskOutcome {
     let output_path = derive_log_path(home, name);
+    // The watch opt-in is this spawn's alone: the end write stamps it on
+    // the row this run made, and the child never sees the variable
+    // (run_codex strips it before exec).
+    let watch_row = std::env::var(crate::claude_ask::SHOW_ROW_ENV)
+        .ok()
+        .as_deref()
+        == Some("1");
     let timeout_sec = timeout.unwrap_or(DEFAULT_FOLLOWUP_TIMEOUT);
 
     let result = match codex_create(
@@ -1452,6 +1462,7 @@ fn dispatch_create(
         status: AgentStatus::Live,
         last_message_at: None,
         created_at: now_iso(),
+        watch: watch_row,
         pid: None,
         pid_start_time: None,
         keeper_child_pid: None,
@@ -1472,12 +1483,7 @@ fn dispatch_create(
     };
 
     match update_registry(registry_path, |reg| {
-        if reg.find(name).is_some() {
-            false
-        } else {
-            reg.entries.push(new_entry.clone());
-            true
-        }
+        finalize_create_row(reg, name, &new_entry, &session_id, watch_row)
     }) {
         Ok(true) => {}
         Ok(false) => {

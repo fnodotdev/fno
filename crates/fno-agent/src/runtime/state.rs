@@ -2058,6 +2058,36 @@ impl RegistryEntry {
     }
 }
 
+/// The end write of a create lane (codex, gemini). The child's session
+/// report minted, joined or forked a row mid-turn under this turn's sid,
+/// so the row holding that sid is this run's and the write takes it over
+/// in place, stamping the lane's watch opt-in and log path on it. A
+/// same-name row holding nothing of this run is somebody else's live
+/// session and refuses the write; with no row at all the lane inserts its
+/// own.
+pub(crate) fn finalize_create_row(
+    reg: &mut Registry,
+    name: &str,
+    new_entry: &RegistryEntry,
+    turn_sid: &str,
+    watch_row: bool,
+) -> bool {
+    if let Some(entry) = reg
+        .entries
+        .iter_mut()
+        .find(|e| e.holds_session_id(turn_sid))
+    {
+        entry.watch = watch_row;
+        entry.log_path = new_entry.log_path.clone();
+        true
+    } else if reg.find(name).is_some() {
+        false
+    } else {
+        reg.entries.push(new_entry.clone());
+        true
+    }
+}
+
 /// Per-agent runtime state (`<short_id>/state.json`, schema v1). `state.status`
 /// is canonical (LD10).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
