@@ -116,12 +116,6 @@ fn a_young_row_minted_for_the_head_serves_fresh_tick() {
         ),
         crate::claims::EnvVarGuard::set("FNO_SPACES_DIR", dir.join("spaces").to_str().unwrap()),
     ];
-    // The gate's verdict fold reads the decision store, so the caller's
-    // self-verdict needs one that answers: an empty journal reads as an
-    // empty store, and every material hash below sees the same legs.
-    let state_home = dir.join("home");
-    std::fs::create_dir_all(&state_home).unwrap();
-    std::fs::write(state_home.join("decisions.jsonl"), "").unwrap();
     seed_row(&dir, "Owner--Repo-42-aaaaaaaa1111", "aaaaaaaa1111");
     let (code, stdout, stderr) = fresh_serve(
         &CaseProbe::zero_call("zero-network serve"),
@@ -292,7 +286,7 @@ fn a_young_row_minted_for_the_head_serves_fresh_tick() {
         r#"{"version":1,"subject":"old","set_by":"t","allow":[]}"#,
     )
     .unwrap();
-    let marked2 = marked.clone();
+    let mut marked2 = marked.clone();
     let obj2 = marked2.as_object_mut().unwrap();
     let arch = obj2
         .get_mut("architect")
