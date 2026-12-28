@@ -585,7 +585,7 @@ mod tests {
             "bin.png".to_string(),
             "t.tsv".to_string(),
         ];
-        let more_sections = sections(&more, &more_files);
+        let more_sections = super::sections(&more, &more_files);
         assert_eq!(
             more_sections.first().map(|s| s.path.as_str()),
             Some("\u{e4}.json"),
