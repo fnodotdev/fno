@@ -1662,6 +1662,7 @@ fn refresh_from_rows(state: &mut FoldState, rows: &[Value], now: i64) {
         if live != cached {
             ks.node = Some(live);
             ks.retargeted = true;
+            ks.completed_at = None;
         }
         let facts = RowFacts::of(row);
         if facts.and_then(|f| f.status().as_str()) == Some("done") {

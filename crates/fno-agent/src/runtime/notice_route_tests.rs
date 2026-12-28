@@ -935,4 +935,19 @@ fn a_small_tail_past_the_successors_first_week_is_told_once() {
         now + 8 * day,
     );
     assert_eq!(undated.keys.get(&key).unwrap().completed_at, first);
+
+    // A retarget drops the old node's done date: the successor's own date
+    // decides when the floor lifts.
+    let (_, mut stale, _) = tail(2 * day, true);
+    stale.keys.get_mut(&key).unwrap().node = Some("x-old".to_string());
+    stale.keys.get_mut(&key).unwrap().completed_at = Some(now - 20 * day);
+    let rows = [
+        serde_json::json!({"id": "x-old", "status": "superseded", "superseded_by": "x-new"}),
+        serde_json::json!({"id": "x-new", "status": "done", "completed_at": done_ts(2 * day)}),
+    ];
+    refresh_from_rows(&mut stale, &rows, now);
+    assert_eq!(
+        stale.keys.get(&key).unwrap().completed_at,
+        Some(now - 2 * day)
+    );
 }
