@@ -995,9 +995,14 @@ pub(crate) fn fold_pass(rows: &[FoldRow], state: &mut FoldState, now: i64) -> Ve
         let entry = state.keys.get(key).cloned();
         // A key that reached its node through supersession acts only at
         // the floor: a finished successor stays closed under a small
-        // tail, and a small tail raises no alert of any kind.
+        // tail, and a small tail raises no alert of any kind. A tail that
+        // outlives the successor's first week is a regression: the floor
+        // lifts, and the Reopen that follows tells it once.
         if entry.as_ref().is_some_and(|ks| ks.retargeted) && n24 < QUESTION_MIN_ROWS {
-            continue;
+            let aged_done = entry.as_ref().and_then(|ks| ks.completed_at);
+            if !aged_done.is_some_and(|done_at| now - done_at >= 7 * NOTICE_OPEN_SECS) {
+                continue;
+            }
         }
         // The row's own node hint: a failure naming its node routes to
         // that node's owner even before the fold's own node exists.
@@ -1640,11 +1645,18 @@ fn refresh_completion(state: &mut FoldState, now: i64) {
 /// reads that live row's status: done completes the key, anything else
 /// leaves it open.
 fn refresh_from_rows(state: &mut FoldState, rows: &[Value], now: i64) {
+    let by_id: std::collections::HashMap<&str, &Value> = rows
+        .iter()
+        .filter_map(|r| RowFacts::id_of(r).map(|id| (id, r)))
+        .collect();
     for ks in state.keys.values_mut() {
         let Some(cached) = ks.node.clone() else {
             continue;
         };
-        let Some((live, row)) = follow_supersession(rows, &cached) else {
+        let Some(origin) = by_id.get(cached.as_str()).copied() else {
+            continue;
+        };
+        let Ok((row, live)) = crate::graph_store::supersession_head(origin, &cached, &by_id) else {
             continue;
         };
         if live != cached {
@@ -1665,33 +1677,6 @@ fn refresh_from_rows(state: &mut FoldState, rows: &[Value], now: i64) {
     }
 }
 
-/// The live row behind `id`: a superseded row hands off to its
-/// `superseded_by` successor, up to a short cap (a cycle stops at the
-/// last resolvable row). A missing row returns None, so the key keeps
-/// its cached node.
-fn follow_supersession<'a>(rows: &'a [Value], id: &str) -> Option<(String, &'a Value)> {
-    let mut live = id.to_string();
-    let mut row = rows
-        .iter()
-        .find(|r| RowFacts::id_of(r) == Some(live.as_str()))?;
-    for _ in 0..8 {
-        let facts = RowFacts::of(row)?;
-        if facts.status().as_str() != Some("superseded") {
-            break;
-        }
-        match facts.superseded_by().as_str() {
-            Some(next) if !next.is_empty() => {
-                live = next.to_string();
-                row = rows
-                    .iter()
-                    .find(|r| RowFacts::id_of(r) == Some(live.as_str()))?;
-            }
-            _ => break,
-        }
-    }
-    Some((live, row))
-}
-
 /// The hourly fold: scan, decide, execute, persist. Returns (acted, skip).
 pub(crate) fn fold_tick(w: &crate::owner_ladder::World) -> (u64, Option<String>) {
     let now = now_epoch();
@@ -1702,6 +1687,9 @@ pub(crate) fn fold_tick(w: &crate::owner_ladder::World) -> (u64, Option<String>)
     rows.extend(scan_banners(now, &warnings));
     let actions = fold_pass(&rows, &mut state, now);
     if actions.is_empty() {
+        // The refresh retargeted and dated keys above: keep that, or a done
+        // head with no date is dated again each hour and its week never ends.
+        save_fold_state(&state);
         return (0, Some("no_fold_actions".to_string()));
     }
     let mut detail: Vec<String> = Vec::new();
