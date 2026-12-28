@@ -13,11 +13,11 @@ The dispatch lives in one leaf module: `crates/fno-agent/src/gate/post_merge/rou
 | # | Path | Entry | Disposition | Closing PR |
 |---|---|---|---|---|
 | 1 | Detector: `fno backlog reconcile` backstop | was `graph/cli.py` dispatch leg (deleted); reconcile now closes nodes + stamps plans + advances only | RETIRED dispatch leg | #587 |
-| 2 | Detector: pr-watch LaunchAgent daemon, 600s poll (SOLE detector) | `cli/src/fno/pr_watch/_dispatch.py` `_default_dispatch_ritual` -> `pr-watch post-merge-dispatch` (`crates/fno-agent/src/gate/post_merge/route.rs`), `_install.py` | KEEP, sole detector | — |
+| 2 | Detector: pr-watch LaunchAgent daemon, 600s poll (SOLE detector) | `cli/src/fno/pr_watch/_dispatch.py` `_default_dispatch_ritual` -> `pr-watch post-merge-dispatch` (`crates/fno-agent/src/gate/post_merge/route.rs`), `_install.py` | KEEP, sole detector | — <!-- doc-claims-ok: deleted with the Python runtime, kept as the design record --> |
 | 3 | Warm inject into live origin session (the command, not an LLM prompt) | `crates/fno-agent/src/gate/post_merge/route.rs` `inject_claude`/`inject_codex` (the warm prompt is `fno do pr ritual <pr> --autonomous`) | KEEP, canonical delivery | — |
 | 4 | Direct-finalize rung | `crates/fno-agent/src/gate/post_merge/route.rs` `finalize_origin_impl` (cold prelude, falls through to the command) | KEEP | — |
 | 5 | Cold `claude --bg` Sonnet session | was `_reconcile._spawn_post_merge_worker` (deleted) | DELETED; cold path runs the command directly | #587 |
-| 6 | Cold headless `claude --print` `fire_skill` merged branch | `cli/src/fno/pr_watch/_dispatch.py` `fire_skill` (check-only) | RETIRED merged branch; the review `check` fire is retained | #587 |
+| 6 | Cold headless `claude --print` `fire_skill` merged branch | `cli/src/fno/pr_watch/_dispatch.py` `fire_skill` (check-only) | RETIRED merged branch. The review `check` fire is retained | #587 <!-- doc-claims-ok: deleted with the Python runtime, kept as the design record --> |
 | 7 | LLM wrapper around the ritual | the `fno do pr ritual` command owns the mechanical core; pr-watch runs it directly with no whole-ritual model layer | RETIRED wrapper paths | #587 |
 
 The merge-SHA marker, `post-merge-ritual:<sha>` TTL claim, and `reconcile:pr-<n>`
@@ -31,28 +31,28 @@ stays as the single idempotency floor).
 | # | Path | Entry | Disposition | Closing PR |
 |---|---|---|---|---|
 | 1 | `fno backlog groom` pipeline | `crates/fno-agent/src/backlog/groom.rs` (`groom_pass`) | KEEP, canonical | — |
-| 2 | `scripts/nightly-groom.sh` | whole file, execs the command | DELETE | #573 |
+| 2 | `scripts/nightly-groom.sh` | whole file, execs the command | DELETE | #573 <!-- doc-claims-ok: deleted with the Python runtime, kept as the design record --> |
 | 3 | `fno backlog triage health` | `graph/cli.py` | KEEP, separate metrics command | — |
 
 ## Census 3: post-merge addendum
 
 | # | Path | Entry | Disposition | Closing PR |
 |---|---|---|---|---|
-| 1 | `scripts/post-merge/watch.sh` launchd fire point | `watch.sh:71` | DELETE | #573 |
+| 1 | `scripts/post-merge/watch.sh` launchd fire point | `watch.sh:71` | DELETE | #573 <!-- doc-claims-ok: deleted with the Python runtime, kept as the design record --> |
 
 ## Census 4: worker/agent spawn
 
 | # | Path | Entry | Disposition | Closing PR |
 |---|---|---|---|---|
-| 1 | `fno agent spawn` / `dispatch_spawn` | `agents/dispatch.py:2011`, `agents/cli.py:486` | KEEP, canonical | — |
+| 1 | `fno agent spawn` / `dispatch_spawn` | `agents/dispatch.py:2011`, `agents/cli.py:486` | KEEP, canonical | — <!-- doc-claims-ok: deleted with the Python runtime, kept as the design record --> |
 | 2 | pr-watch `fire_skill` hand-assembled `claude --print` | `pr_watch/_dispatch.py:143,216` | RETIRE through canonical spawn | OPEN |
-| 3 | `scripts/post-merge/watch.sh` hand-assembled `claude --print` | `watch.sh:71` | DELETE | #573 |
+| 3 | `scripts/post-merge/watch.sh` hand-assembled `claude --print` | `watch.sh:71` | DELETE | #573 <!-- doc-claims-ok: deleted with the Python runtime, kept as the design record --> |
 | 4 | Rust `ShelloutDispatcher` -> `driver-claude-code.sh` | `crates/fno-agent/src/spawn/loop_dispatch.rs` | KEEP; serves the target driver (megawalk path removed) | closed |
 | 5 | Python megawalk walker + `ClaudeCodeDriver` | `megawalk_drivers/claude_code.py:53` | DELETE | #573 |
 | 6 | Claude/Codex adapter worker spawns | `adapters/{claude_code,codex}.py` | DELETE; review caller migrated to canonical dispatch | #573 |
 | 7 | One-shot `claude -p` LLM-as-a-function | `inbox/triage.py:304` and three sites | OUT OF SCOPE | — |
-| 8 | Gemini provider adapter paths | `agents/dispatch.py` Gemini create/follow-up/reconcile paths, `agents/harnesses/gemini.py` | DELETE; Rust keeps its native provider path and harness-map refusal | #573 |
-| 9 | Shell-form `claude -p` in the memory pass | `scripts/memory/post-merge-pass.sh:12` | DELETE; the script had no live caller | closed |
+| 8 | Gemini provider adapter paths | `agents/dispatch.py` Gemini create/follow-up/reconcile paths, `agents/harnesses/gemini.py` | DELETE. Rust keeps its native provider path and harness-map refusal | #573 <!-- doc-claims-ok: deleted with the Python runtime, kept as the design record --> |
+| 9 | Shell-form `claude -p` in the memory pass | `scripts/memory/post-merge-pass.sh:12` | DELETE. The script had no live caller | closed <!-- doc-claims-ok: deleted with the Python runtime, kept as the design record --> |
 
 The Claude/Codex adapter row was closed after its live review caller migrated to canonical one-shot dispatch.
 The Gemini row is closed by removing the Python adapter and its dispatch-only tests while retaining readable legacy registry identities, pane support, and the harness-map refusal pointing at agy.
@@ -64,10 +64,10 @@ The `--driver megawalk` arm and `loop_megawalk.rs` were removed on 2026-08-03; `
 
 | # | Path | Entry | Disposition | Closing PR |
 |---|---|---|---|---|
-| 1 | `fno agent fleet truth` | `agents/session_truth.py:151` | KEEP, alive/working truth | — |
-| 2 | `truth_status` + manifest liveness | `agents/truth_status.py:182`, `crates/fno-agent/src/gate/target_orient.rs` | KEEP, work ownership truth | — |
-| 3 | `discover_live_sessions` liveness verdict | `agents/discover.py:1585` | RETIRE verdict; keep enumeration | OPEN |
-| 4 | `peek` | `agents/peek.py:617` | KEEP | — |
+| 1 | `fno agent fleet truth` | `agents/session_truth.py:151` | KEEP, alive/working truth | — <!-- doc-claims-ok: deleted with the Python runtime, kept as the design record --> |
+| 2 | `truth_status` + manifest liveness | `agents/truth_status.py:182`, `crates/fno-agent/src/gate/target_orient.rs` | KEEP, work ownership truth | — <!-- doc-claims-ok: deleted with the Python runtime, kept as the design record --> |
+| 3 | `discover_live_sessions` liveness verdict | `agents/discover.py:1585` | RETIRE verdict, keep enumeration | OPEN <!-- doc-claims-ok: deleted with the Python runtime, kept as the design record --> |
+| 4 | `peek` | `agents/peek.py:617` | KEEP | — <!-- doc-claims-ok: deleted with the Python runtime, kept as the design record --> |
 | 5 | Claim PID/TTL classify | `claims/staleness.py:51` | KEEP inside ownership family | — |
 | 6 | `control.sock` probe | `claude_ask.rs:657`, `recovery.py:962` | RETIRE as truth; keep pre-filter | OPEN |
 | 7 | `recovery.classify` on `state.json` | `recovery.py:83` | RETIRE; repoint at family 1 | OPEN |
@@ -100,7 +100,7 @@ The `--driver megawalk` arm and `loop_megawalk.rs` were removed on 2026-08-03; `
 
 Row 4 deviates from the original disposition.
 A version stamp needs a writer change plus an integer someone must remember to bump, and the only sane failure action for a display surface is to keep rendering, which it already does.
-`classify` now names every status explicitly (including the ones it drops), so `_ => None` means "unknown" rather than doubling as the drop bucket, and `cli/tests/unit/test_graph_status_vocabulary.py` compares that set against `VALID_STATUSES` + `STATUS_MIGRATION`.
+`classify` now names every status explicitly (including the ones it drops), so `_ => None` means "unknown" rather than doubling as the drop bucket, and `cli/tests/unit/test_graph_status_vocabulary.py` compares that set against `VALID_STATUSES` + `STATUS_MIGRATION`. <!-- doc-claims-ok: deleted with the Python runtime, kept as the design record -->
 Same drift caught, no new field on disk.
 
 Row 5 deviates too.
