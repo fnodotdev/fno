@@ -196,6 +196,14 @@ pub fn run_record(args: &[String]) -> i32 {
 }
 
 fn transfer_birth_claim(row: &RegistryEntry, born_at: i64) -> Result<(), String> {
+    // A row whose node came only from its parent launch never takes the
+    // parent's claim at birth: a side session of a worker is not the worker.
+    // A launch that names the node itself (--node or the seed) keeps the
+    // transfer, and take_parent_claim is untouched: there the child asks for
+    // the node itself.
+    if row.node_basis.as_deref() == Some("parent") {
+        return Ok(());
+    }
     let (Some(node), Some(parent)) = (&row.node, &row.spawned_by_session) else {
         return Ok(());
     };
