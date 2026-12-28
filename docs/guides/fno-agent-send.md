@@ -16,7 +16,7 @@ Use this guide when a script or LLM session needs to hand off work to a peer wit
 
 ## Prerequisites
 
-- `fno` CLI installed; the compiled `fno-agent` binary on `$PATH` for daemon-delivered rows (footnote and muse thread rows).
+- `fno` CLI installed. The compiled `fno-agent` binary sits on `$PATH` for daemon-delivered rows (footnote and muse thread rows).
 - The target agent already registered via `fno agent spawn --name <n> --harness <h> "<prompt>"` - see [fno-agent-spawn.md](fno-agent-spawn.md).
 
 ## Basic send
@@ -84,7 +84,7 @@ Send resolves delivery in order:
 
 **codex peers.** Live delivery rides the codex lanes in order. A pane row takes the pane lane. A thread row takes the thread lane on the shared `codex app-server daemon`. When no lane delivers, the message goes durable with a stderr notice - no exception raised, no nonzero exit.
 
-**gemini rows.** Gemini has no live delivery lane, so the send goes durable at once. A one-shot gemini job runs one prompt and exits; it never reads an inbox. Pass new work to gemini in a fresh one-shot spawn prompt.
+**gemini rows.** Gemini has no live delivery lane, so the send goes durable at once. A one-shot gemini job runs one prompt and exits. It never reads an inbox. Pass new work to gemini in a fresh one-shot spawn prompt.
 
 **footnote and muse thread rows.** The client calls the daemon's `agent.deliver` RPC over the Unix supervisor socket. When the daemon is unreachable, the message goes durable with a stderr notice - no exception raised, no nonzero exit.
 
