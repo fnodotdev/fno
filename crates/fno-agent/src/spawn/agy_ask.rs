@@ -468,6 +468,7 @@ fn run_agy(
             &popen_cwd.to_string_lossy(),
             pid,
             watch_row,
+            None,
         );
     }
     // Forward operator Ctrl-C to agy's process group for this call's lifetime.

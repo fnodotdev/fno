@@ -3464,6 +3464,10 @@ pub fn dispatch_claude_headless(
         argv.push("--".to_string());
         argv.push(effective.to_string());
     }
+    // A pre-minted session id rides `--session-id`, so the row below is born
+    // holding the sid and no adopt door mints a second row. Idempotent with
+    // the sandbox arm, which runs this same helper on the sandboxed command.
+    let (argv, sid) = crate::sandbox_launch::bind_session("claude", argv);
     // QoS: a headless one-shot is an fno-spawned child — exec-wrap it
     // at background priority (worker_qos=utility) so it never starves the
     // foreground. Identity when worker_qos=off.
@@ -3536,6 +3540,7 @@ pub fn dispatch_claude_headless(
         &cwd.to_string_lossy(),
         child.id(),
         watch_row,
+        sid.as_deref(),
     );
     // If this lane dies before the wait returns, the daemon speaks for it.
     let child_pid = child.id();

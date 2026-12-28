@@ -203,6 +203,7 @@ pub fn dispatch_grok_once(
         &cwd.to_string_lossy(),
         pid,
         watch_row,
+        None,
     );
     let _sigint_guard = crate::subprocess_ask::SigintForwarder::install(pid);
     let mut stdout = Vec::new();

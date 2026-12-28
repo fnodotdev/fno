@@ -408,7 +408,7 @@ pub fn sandboxed(cmd: Command) -> Command {
 
 /// The session the relay stamps. Claude takes a pre-minted id; a caller id
 /// already on the argv wins. Other harnesses bind none here.
-fn bind_session(harness: &str, mut argv: Vec<String>) -> (Vec<String>, Option<String>) {
+pub(crate) fn bind_session(harness: &str, mut argv: Vec<String>) -> (Vec<String>, Option<String>) {
     if harness != "claude" {
         return (argv, None);
     }
