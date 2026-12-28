@@ -356,7 +356,7 @@ fn update_superseded_archived_slug() {
         ParsedUpdate::Refusal { message, .. } => panic!("parse refused: {message}"),
     };
     run_native(&args).unwrap_or_else(|e| panic!("archived slug must apply: {}", e.message));
-    let rows = graph_store::read_snapshot(&graph).unwrap().rows;
+    let rows = graph_store::read_rows(&graph).unwrap();
     let row = rows
         .iter()
         .find(|r| r.get("id").and_then(Value::as_str) == Some("x-bbbb2222"))
