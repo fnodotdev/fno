@@ -478,12 +478,27 @@ jobs:
       # base and refuse uuid-shaped session ids and home-path prefixes.
       # Machine names stay a capture-time check (`fno mux pane run --shot`
       # scans them with scutil, which only the captured machine can read).
-      # The install is a bounded step, never an apt call inside the script:
-      # an apt fallback once hung long enough to time out a cargo shard.
+      # Install only when the gate will scan: the script owns the answer,
+      # the step asks it with --needs-ocr (an image change, or a change to
+      # the gate script, its test, or the fixture pictures, means the tool
+      # goes in). An unresolvable base is red here too, never "no image".
+      # The install is bounded (100s update, 150s install, one retry each),
+      # so the step carries 10 minutes, not 5.
       - name: Install tesseract when the image-leak gate needs it
         if: ${{ !cancelled() }}
-        timeout-minutes: 5
-        run: command -v tesseract >/dev/null 2>&1 || bash scripts/ci/apt-install.sh tesseract-ocr
+        timeout-minutes: 10
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          rc=0
+          bash scripts/ci/check-image-leaks.sh --needs-ocr || rc=$?
+          if [ "$rc" -eq 0 ]; then
+            bash scripts/ci/apt-install.sh tesseract-ocr
+          elif [ "$rc" -eq 3 ]; then
+            echo "nothing needing OCR; skipping the tesseract install"
+          else
+            exit "$rc"
+          fi
 
       - name: Screenshot leak scan on changed images
         if: ${{ !cancelled() }}
@@ -496,6 +511,11 @@ jobs:
         if: ${{ !cancelled() }}
         timeout-minutes: 5
         run: bash tests/ci/test_image_leaks_hosts.sh
+
+      - name: apt-install bounded retry test
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: bash tests/ci/test_apt_install.sh
 
       # Stub binary and throwaway home only: the probe never touches the real
       # agents home and no real daemon starts.
@@ -657,10 +677,11 @@ jobs:
       # the ones that have actually stalled to their ceiling before.
       - name: Setup prerequisites
         if: ${{ !cancelled() }}
-        timeout-minutes: 5
+        timeout-minutes: 10
         # jq ships on ubuntu-latest; apt runs only as an image-drift
         # fallback (an unconditional `apt-get update` once stalled 15
-        # minutes on an unreachable mirror).
+        # minutes on an unreachable mirror). The fallback is bounded
+        # (100s update, 150s install, one retry each), hence 10 minutes.
         run: |
           command -v jq >/dev/null 2>&1 || bash scripts/ci/apt-install.sh jq
           jq --version
