@@ -491,14 +491,6 @@ pub(crate) fn number_only_notice(token: &str, served_id: &str) -> Option<String>
     })
 }
 
-/// The token gate the write doors apply: the id grammar, or a display
-/// number (`x-15`) that resolution may carry to a row. A gate refusal on a
-/// number-shaped token would send a lead back to the board for the hex id,
-/// so the gate lets the shape through and the tiers decide.
-pub fn names_node_token(s: &str) -> bool {
-    has_node_id_prefix(s) || crate::numbers::reads_as_node_number(s)
-}
-
 /// The refusal suffix a display-number-shaped token earns on a write miss:
 /// the door names both id forms, so a caller holding a board number reaches
 /// for the hex id instead of retyping the number. A held number never
@@ -599,10 +591,13 @@ pub fn resolve_node_token(graph: &Path, token: &str) -> Result<Resolved, Resolve
     };
     // Live rows outrank archived ones, and most store rows are archived: one
     // pass over both would let an archived row's alias beat a live row's
-    // exact id or slug, the inversion the find ladder never had.
-    let (live, archived) = index
+    // exact id or slug, the inversion the find ladder never had. An explicit
+    // null archived_at reads as archived exactly as it does in the whole
+    // export (read_resolution_index carries the same rule), so the split is
+    // by key presence, not by the string the value holds.
+    let (live, archived): (Vec<Value>, Vec<Value>) = index
         .into_iter()
-        .partition(|row| row.get("archived_at").and_then(Value::as_str).is_none());
+        .partition(|row| row.get("archived_at").is_none());
     for (rows, residency) in [(&live, Residency::Live), (&archived, Residency::Archived)] {
         if let Some(hit) = resolve_tiers(rows, token) {
             return Ok(resolved_from(hit, residency));
@@ -613,7 +608,9 @@ pub fn resolve_node_token(graph: &Path, token: &str) -> Result<Resolved, Resolve
     // row in each reads as the ambiguity it is.
     let combined: Vec<&Value> = live.iter().chain(archived.iter()).collect();
     if let Some(hit) = short_legacy_prefix(&combined, token) {
-        let residency = if hit.get("archived_at").and_then(Value::as_str).is_some() {
+        // Presence, not the string: an explicit null archived_at reads
+        // archived, same rule the partition above runs.
+        let residency = if hit.get("archived_at").is_some() {
             Residency::Archived
         } else {
             Residency::Live

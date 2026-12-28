@@ -329,6 +329,12 @@ pub fn run_cost(tail: &[String]) -> i32 {
         eprintln!("Missing option '--amount'.");
         return 2;
     };
+    // The backend refusal names the real constraint first: a person on an
+    // external backlog reads it, not a resolver miss for a store that does
+    // not apply to them.
+    if let Some(code) = refuse_non_graph_backend("cost") {
+        return code;
+    }
     let task_id = match resolve_for_write(&settings::graph_path(), &task_id) {
         Ok(target) => target.id,
         Err(miss) => {
@@ -340,9 +346,6 @@ pub fn run_cost(tail: &[String]) -> i32 {
         eprintln!("Error: amount must be a number, got '{amount}'");
         return 1;
     };
-    if let Some(code) = refuse_non_graph_backend("cost") {
-        return code;
-    }
     let graph = settings::graph_path();
     let found: std::cell::RefCell<Option<String>> = std::cell::RefCell::new(None);
     let applied = graph_store::mutate_rows(
@@ -1259,6 +1262,10 @@ pub fn run_unclaim(tail: &[String]) -> i32 {
         eprintln!("Missing argument 'TASK_ID'.");
         return 2;
     };
+    // The backend refusal names the real constraint first (run_cost's rule).
+    if let Some(code) = refuse_non_graph_backend("unclaim") {
+        return code;
+    }
     let node_id = match resolve_for_write(&settings::graph_path(), task_id) {
         Ok(target) => target.id,
         Err(miss) => {
@@ -1266,9 +1273,6 @@ pub fn run_unclaim(tail: &[String]) -> i32 {
             return 1;
         }
     };
-    if let Some(code) = refuse_non_graph_backend("unclaim") {
-        return code;
-    }
     let graph = settings::graph_path();
     // The lockfile side is best-effort; the graph settle still runs.
     let lock_note = release_node_lockfile(&node_id);
@@ -1285,7 +1289,8 @@ pub fn run_unclaim(tail: &[String]) -> i32 {
             return 1;
         };
         if let Some(node) = find_node(&after, &node_id) {
-            if text_at(node, "persisted_status") == Some("in_progress") {
+            // The stored status: the one field every row carries.
+            if text_at(node, "status") == Some("in_progress") {
                 let open_do = open_do_rows(node);
                 let plural = if open_do == 1 { "" } else { "s" };
                 eprintln!(
@@ -2401,6 +2406,10 @@ pub fn run_remove(tail: &[String]) -> i32 {
         eprintln!("Missing argument 'TASK_ID'.");
         return 2;
     };
+    // The backend refusal names the real constraint first (run_cost's rule).
+    if let Some(code) = refuse_non_graph_backend("remove") {
+        return code;
+    }
     let task_id = match resolve_for_write(&settings::graph_path(), &task_id) {
         Ok(target) => target.id,
         Err(miss) => {
@@ -2408,9 +2417,6 @@ pub fn run_remove(tail: &[String]) -> i32 {
             return 1;
         }
     };
-    if let Some(code) = refuse_non_graph_backend("remove") {
-        return code;
-    }
     let graph = settings::graph_path();
     let Ok(rows) = graph_store::read_rows(&graph) else {
         eprintln!("Error: the backlog graph could not be read");

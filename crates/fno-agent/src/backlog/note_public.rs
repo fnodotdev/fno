@@ -516,7 +516,7 @@ fn note_entry(
             Ok(Some((path, row)))
         }
         Err(ResolveMiss::Unreadable { error }) => Err(error),
-        Err(ResolveMiss::NoMatch { .. }) => Ok(None),
+        Err(_) => Ok(None),
     }
 }
 

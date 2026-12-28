@@ -2868,14 +2868,14 @@ fn parse_supersede_args(tail: &[String]) -> Option<SupersedeArgs> {
 fn supersede_write(graph: &Path, args: &SupersedeArgs) -> i32 {
     // Both tokens resolve the way get resolves them, and the canonical ids
     // flow on: a token that names no node refuses here, so nothing writes.
-    let new_id = match resolve_for_write(graph, &new_id) {
+    let new_id = match resolve_for_write(graph, &args.new_id) {
         Ok(target) => target.id,
         Err(miss) => {
             eprintln!("Error: {}", miss.refusal_body());
             return 1;
         }
     };
-    let old_id = match resolve_for_write(graph, &old_id) {
+    let old_id = match resolve_for_write(graph, &args.old_id) {
         Ok(target) => target.id,
         Err(miss) => {
             eprintln!("Error: {}", miss.refusal_body());

@@ -290,7 +290,7 @@ pub fn run(tail: &[String]) -> i32 {
         println!("{RANK_HELP}");
         return 0;
     }
-    let Some(args) = RankArgs::parse(tail) else {
+    let Some(mut args) = RankArgs::parse(tail) else {
         eprintln!(
             "fno backlog rank: usage: fno backlog rank <task-id> [--top | --bottom | \
              --before <id> | --after <id> | --clear] [--within-epic] [--operator] \

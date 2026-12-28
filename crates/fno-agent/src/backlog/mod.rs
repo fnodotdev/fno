@@ -2210,11 +2210,10 @@ pub fn read_resolution_index(graph: &Path) -> Result<Vec<Value>, StoreDbError> {
         // json_extract hands the array over as its JSON text. A malformed
         // blob degrades to no aliases, the same best-effort contract the
         // mint pool reads under.
-        match aliases.and_then(|text| serde_json::from_str::<Value>(&text).ok()) {
-            Some(Value::Array(items)) => {
-                object.insert("aliases".into(), Value::Array(items));
-            }
-            _ => {}
+        if let Some(Value::Array(items)) =
+            aliases.and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        {
+            object.insert("aliases".into(), Value::Array(items));
         }
         Ok(Value::Object(object))
     })?;

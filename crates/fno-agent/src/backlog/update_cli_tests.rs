@@ -250,7 +250,7 @@ fn publish_update(graph: &Path, argv: &[String], scoped: bool) {
     };
     let tokens = referred_tokens(&args);
     let (base_version, snapshot) = if scoped {
-        write_scope::read_scoped(graph, &scope_ask(&args.task_id, &args, &tokens))
+        write_scope::read_scoped(graph, &scope_ask(&args, &tokens))
             .unwrap()
             .unwrap_or_else(|| panic!("{argv:?}: the index names every row"))
     } else {
@@ -258,18 +258,8 @@ fn publish_update(graph: &Path, argv: &[String], scoped: bool) {
     };
     let within = snapshot.scope.as_ref().map(|scope| &scope.derive);
     let rows = snapshot.rows.clone();
-    let planned = plan_mutation(
-        rows,
-        within,
-        &args.task_id,
-        &args,
-        None,
-        false,
-        None,
-        None,
-        &pr,
-    )
-    .unwrap_or_else(|refusal| panic!("{argv:?}: {}", refusal.message));
+    let planned = plan_mutation(rows, within, &args, None, false, None, None, &pr)
+        .unwrap_or_else(|refusal| panic!("{argv:?}: {}", refusal.message));
     let MutationPlan::Applied { working, rungs, .. } = planned;
     let input = MutateInput {
         entries: working,
@@ -334,7 +324,12 @@ fn update_superseded_archived_slug() {
         .unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
     let _state = crate::claims::EnvVarGuard::set("FNO_STATE_DIR", dir.path().to_str().unwrap());
-    // The door reads exactly this path, so the store seeds there.
+    // The door reads exactly this path, so the store seeds there. The
+    // nodes table CHECKs archived_at as a timestamp, so the marker word
+    // would route the row to nodes_raw and miss the index column; a real
+    // timestamp at run time keeps the row in nodes and the date out of the
+    // file.
+    let now = crate::graph_store::now_isoformat();
     let graph = settings::graph_path();
     crate::graph_store::seed_rows(
         &graph,
@@ -343,7 +338,7 @@ fn update_superseded_archived_slug() {
                 "id": "x-bbbb2222", "slug": "old-slug", "title": "Old Slug",
                 "type": "feature", "priority": "p2", "project": "fno",
                 "status": "superseded", "superseded_by": "x-cccc3333",
-                "archived_at": "archived", "tags": []
+                "archived_at": now.as_str(), "tags": []
             }),
             serde_json::json!({
                 "id": "x-cccc3333", "slug": "charlie-three", "title": "Charlie Three",
@@ -373,7 +368,7 @@ fn update_superseded_archived_slug() {
     );
     assert_eq!(
         row.get("archived_at").and_then(Value::as_str),
-        Some("archived"),
+        Some(now.as_str()),
         "a write never wakes the node"
     );
     let tags = row

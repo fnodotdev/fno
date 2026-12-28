@@ -31,10 +31,6 @@ fn find_node_prefers_the_exact_id_over_a_number_shaped_token() {
     let entries = vec![json!({"id": "x-15"}), json!({"id": "x-bbbb"})];
     assert!(find_node(&entries, "x-15").is_some());
     assert!(find_node_index(&entries, "x-15").is_some());
-    // The gate admits the number shape beside the id grammar.
-    assert!(names_node_token("x-15"));
-    assert!(names_node_token("x-bbbb"));
-    assert!(!names_node_token("--flag"));
 }
 
 #[test]
@@ -152,13 +148,18 @@ fn write_graph(entries: &[Value]) -> (tempfile::TempDir, std::path::PathBuf) {
 
 #[test]
 fn resolve_node_token_answers_residency_and_the_write_door_refuses_the_archive_file() {
+    let now = crate::graph_store::now_isoformat();
     let (dir, graph) = write_graph(&[
         json!({"id": "x-aaaa1111", "slug": "alpha-one", "title": "Alpha One", "status": "ready"}),
-        // Residency is presence of the stamp, not its content, so the
-        // marker stays a word and no date lands in a test file.
-        json!({"id": "x-cccc3333", "slug": "charlie-three", "status": "done", "aliases": ["alpha-one"], "archived_at": "archived"}),
+        // Residency is presence of the stamp, not its content; the nodes
+        // table CHECKs the stamp as a timestamp, so the seed mints a real
+        // one at run time and no date lands in the file.
+        json!({"id": "x-cccc3333", "slug": "charlie-three", "status": "done", "aliases": ["alpha-one"], "archived_at": now.as_str()}),
         json!({"id": "ab-cccc4444", "slug": "delta-four"}),
     ]);
+    let _lock = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let _state = crate::claims::EnvVarGuard::set("FNO_STATE_DIR", dir.path().to_str().unwrap());
     // Exact tier and folded slug tier both name the live row.
     let live = resolve_node_token(&graph, "x-aaaa1111").expect("exact id");
