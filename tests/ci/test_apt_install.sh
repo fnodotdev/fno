@@ -121,8 +121,10 @@ grep -Fq 'retrying once' "$ERR" && ok || bad "killed install then retry: no retr
 # Mirror arms: the drop is logged only where the mirrors file exists, and a
 # host without one is no error.
 if [ -f /etc/apt/apt-mirrors.txt ]; then
-  grep -Fq 'azure.archive.ubuntu.com' "$LOG" \
-    && ok || bad "mirror present: the sed line is missing from the log"
+  # The logged sed pattern holds escaped dots, so the mirror name never
+  # matches as a fixed string; assert on the drop command instead.
+  grep -Fq 'sudo sed' "$LOG" \
+    && ok || bad "mirror present: the drop is missing from the log"
 else
   grep -Fq 'sudo sed' "$LOG" \
     && bad "no mirrors file: the script still tried the drop" || ok
@@ -164,9 +166,8 @@ grep -E '^apt-get .* install ' "$LOG" | grep -Fq 'tesseract-ocr' \
 # status may skip apt.
 REMOVED=tesseract-ocr
 run_install '0
-0' '' tesseract-ocr
+0' '' tesseract-ocr; got=$?
 REMOVED=
-got=$?
 [ "$got" -eq 0 ] || bad "removed package: want exit 0, got $got" || true
 grep -E '^apt-get .* install ' "$LOG" | grep -Fq 'tesseract-ocr' \
   && ok || bad "removed package: the config-files leftover was not reinstalled"
