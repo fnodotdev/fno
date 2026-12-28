@@ -111,9 +111,12 @@ impl<'a> ObjectStore<'a> {
             store.read_in(&bases, &["init", "--quiet", "--bare"])?;
         }
         // The line resolves against this file's own folder, and is written
-        // last: a store that holds it also holds both repositories.
-        crate::spawn::accounts::state::write_atomic(&alternates, "../bases.git/objects\n")
-            .map_err(|e| ObjectsError::Store(e.to_string()))?;
+        // only while absent: a store that holds it also holds both
+        // repositories.
+        if !alternates.is_file() {
+            crate::spawn::accounts::state::write_atomic(&alternates, "../bases.git/objects\n")
+                .map_err(|e| ObjectsError::Store(e.to_string()))?;
+        }
         Ok(store)
     }
 

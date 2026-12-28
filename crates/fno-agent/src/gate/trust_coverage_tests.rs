@@ -176,6 +176,8 @@ fn an_asker_with_a_time_limit_does_not_wait_past_it() {
 fn a_known_base_is_not_fetched_again_and_an_unknown_one_is_no_answer() {
     let fixture = Fixture::new();
     fixture.answer(&fixture.question(About::Commits)).unwrap();
+    // The review ask copies the branch's changed folders into the store.
+    fixture.answer(&fixture.review()).unwrap();
     // A squash merge of the branch: the commit carries the root folder that
     // the review copied, and no commit of the work.
     let squash = fixture.git(&["commit-tree", "work^{tree}", "-p", "main", "-m", "squash"]);
