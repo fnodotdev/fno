@@ -408,6 +408,7 @@ fn run_agy(
     timeout: Option<Duration>,
     popen_cwd: &Path,
     agent_self: Option<&str>,
+    home: Option<&AgentsHome>,
 ) -> Result<AgyResult, AgyAskError> {
     use std::process::{Command, Stdio};
 
@@ -424,6 +425,13 @@ fn run_agy(
     crate::spawn::git_identity::stamp(&mut cmd);
     // The one-shot identity every consumer keys on.
     cmd.env("FNO_AGENT_SUBSTRATE", "headless");
+    // The watch opt-in is this spawn's alone, so the child never passes it on
+    // to a spawn of its own.
+    let watch_row = std::env::var(crate::claude_ask::SHOW_ROW_ENV)
+        .ok()
+        .as_deref()
+        == Some("1");
+    cmd.env_remove(crate::claude_ask::SHOW_ROW_ENV);
     // A `[sandbox] provider = "devcontainer"` spawn runs this lane in the sandbox.
     let mut cmd = crate::sandbox_launch::sandboxed(cmd);
     // CRITICAL: detach stdin so agy -p never blocks on a non-TTY waiting for
@@ -451,6 +459,17 @@ fn run_agy(
     };
 
     let pid = child.id();
+    // Stamp the row before the wait, so the fleet counts the run at once.
+    if let (Some(home), Some(name)) = (home, agent_self) {
+        crate::runtime::headless_row::stamp_spawn(
+            home,
+            name,
+            "agy",
+            &popen_cwd.to_string_lossy(),
+            pid,
+            watch_row,
+        );
+    }
     // Forward operator Ctrl-C to agy's process group for this call's lifetime.
     // RAII guard held for the whole function — do NOT discard to `_`.
     let _sigint_guard = crate::subprocess_ask::SigintForwarder::install(pid);
@@ -533,6 +552,10 @@ fn run_agy(
     if stderr_handle.join().is_err() {
         eprintln!("agy provider: stderr drain thread panicked");
     }
+    // The child is reaped, so the exit is observed: the row ends here.
+    if let (Some(home), Some(name)) = (home, agent_self) {
+        crate::runtime::headless_row::stamp_exit(home, name, Some(exit_code));
+    }
 
     let duration_ms = started.elapsed().as_millis() as u64;
     let was_timed_out = watchdog.timed_out();
@@ -576,12 +599,13 @@ pub fn agy_create_with_effort(
     output_path: &Path,
     timeout: Option<Duration>,
     agent_self: Option<&str>,
+    home: Option<&AgentsHome>,
     add_dir: Option<&str>,
     harness_args: &[String],
 ) -> Result<AgyResult, AgyAskError> {
     let full_prompt = inject_from_name(prompt, from_name);
     let argv = build_argv_once_with_effort(&full_prompt, cwd, model, effort, add_dir, harness_args);
-    run_agy(&argv, output_path, timeout, cwd, agent_self)
+    run_agy(&argv, output_path, timeout, cwd, agent_self, home)
 }
 
 // ===========================================================================
@@ -717,6 +741,7 @@ pub fn dispatch_agy_once_with_effort(
         &log_path,
         eff_timeout,
         Some(name),
+        Some(home),
         add_dir,
         harness_args,
     ) {
