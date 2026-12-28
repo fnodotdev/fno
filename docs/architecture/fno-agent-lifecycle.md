@@ -128,7 +128,7 @@ fno agent session rm worker-claude --force
 
 ## Phase 6 Wave 5 — Rust daemon lifecycle commands
 
-> **Status note.** Written when agents were persistent PTY-backed sessions owned by per-agent worker processes (Outcome B). The daemon PTY-inject lane and its PTY workers are retired (`crates/fno-agent/src/tombstones.toml`). The PTY-master shutdown mechanics below describe that retired lane. Today claude stops by shellout, codex stop is a no-op, and gemini has no worker lane to stop.
+> **Status note.** When this section was written, agents were persistent PTY-backed sessions owned by per-agent worker processes (Outcome B). The daemon PTY-inject lane and its PTY workers are retired (`crates/fno-agent/src/tombstones.toml`). The PTY-master shutdown mechanics below describe that retired lane. Today claude stops by shellout, codex stop is a no-op, and gemini has no worker lane to stop.
 
 The sections above describe the original Python (US4) lifecycle for one-shot agents. Phase 6 Wave 5 implemented the same commands in the Rust supervisor daemon (`crates/fno-agent/src/runtime/daemon.rs`), where agents were then persistent PTY-backed sessions owned by per-agent worker processes (Outcome B). The commands are JSON-RPC handlers on `supervisor.sock`; the `fno-agent` client maps the daemon's structured `ErrorCode` to process exit codes (`bin/client.rs::exit_code_for`). The driver-awareness is new: a command's behavior depends on whether an operator is currently driving the agent (an interactive/step/paranoid `drive` session, tracked in the daemon's in-memory `DriveTable`).
 
