@@ -44,7 +44,7 @@ fn a_full_territory_and_two_zai_lanes_leave_the_count_at_31() {
     );
     assert_eq!(
         lines.next(),
-        Some("Fewer for some: zai 2 (agents.provider_limits.zai.lanes), team-x 0 (agents.max_live_per_territory).")
+        Some("Fewer for some: zai 2 (agents.provider_limits.zai.lanes), blueprint 0 (agents.profiles.blueprint.max_live), team-x 0 (agents.max_live_per_territory).")
     );
     assert!(out.contains("agents.max_live = 32  used 1  left 31"));
     assert_eq!(out.lines().last(), Some(FREEZE_NOTE));
