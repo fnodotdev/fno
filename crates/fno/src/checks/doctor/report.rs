@@ -112,83 +112,74 @@ pub(crate) fn claude_otel_env(settings: &Path) -> (&'static str, Value) {
 /// human arm prints only `stale_copy`). On stale_copy the row carries the
 /// wired script's own path beside the settings and installed paths.
 pub(crate) fn wired_worktree_remove(settings: &Path, installed: &Path) -> Value {
-    let status = wired_worktree_remove_at(settings, installed);
-    let wired_script = if status == "stale_copy" {
-        wired_script_path(settings).unwrap_or_default()
-    } else {
-        String::new()
-    };
+    let (status, wired_script) = wired_worktree_remove_at(settings, installed);
     json!({
         "status": status,
-        "wired_script": wired_script,
+        "wired_script": wired_script.unwrap_or_default(),
         "settings_path": settings.display().to_string(),
         "installed_script": installed.display().to_string(),
     })
 }
 
 /// The classification with the installed path injected, so tests stage
-/// tempdirs instead of reading the machine's plugin install.
-pub(crate) fn wired_worktree_remove_at(settings: &Path, installed: &Path) -> &'static str {
+/// tempdirs instead of reading the machine's plugin install. The wired
+/// script's path rides with the status: the classifier learns it mid-walk,
+/// and only `stale_copy` prints a row, so only it carries a path.
+pub(crate) fn wired_worktree_remove_at(
+    settings: &Path,
+    installed: &Path,
+) -> (&'static str, Option<String>) {
     let bytes = match std::fs::read(settings) {
         Ok(bytes) => bytes,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return "absent",
-        Err(_) => return "unreadable",
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return ("absent", None),
+        Err(_) => return ("unreadable", None),
     };
     let view: ClaudeSettingsView = match serde_json::from_slice(&bytes) {
         Ok(view) => view,
-        Err(_) => return "unreadable",
+        Err(_) => return ("unreadable", None),
     };
     let Some(wired) = wired_from_view(&view) else {
-        return "absent";
+        return ("absent", None);
     };
     let wired_path = Path::new(&wired);
     if !wired_path.is_file() {
-        return "gone";
+        return ("gone", None);
     }
     if !wired_in_fno_tree(wired_path) {
-        return "foreign";
+        return ("foreign", None);
     }
     let wired_bytes = match std::fs::read(wired_path) {
         Ok(bytes) => bytes,
-        Err(_) => return "unreadable",
+        Err(_) => return ("unreadable", None),
     };
     let installed_bytes = match std::fs::read(installed) {
         Ok(bytes) => bytes,
-        Err(_) => return "installed_missing",
+        Err(_) => return ("installed_missing", None),
     };
     if wired_bytes == installed_bytes {
-        "healthy"
+        ("healthy", None)
     } else {
-        "stale_copy"
+        ("stale_copy", Some(wired))
     }
 }
 
-/// The first WorktreeRemove entry whose command runs an fno worktree-remove
-/// script, by token. First-match mirrors the installer's own find_map, so
-/// the re-point command this row prints reaches exactly this entry.
+/// The first hook command across the WorktreeRemove groups that runs an fno
+/// worktree-remove script, by token. Per group the walk runs `find_map`
+/// over `hooks[].command` and skips every non-matching command, mirroring
+/// the installer's own walk in `install_claude_worktree_remove`: a person's
+/// own hook ahead of fno's does not hide the entry, and a group-level
+/// `command` (which the installer never reads and its re-point never
+/// replaces) never counts.
 fn wired_from_view(view: &ClaudeSettingsView) -> Option<String> {
     view.hooks
         .as_ref()
-        .and_then(|h| h.worktree_remove.as_ref())
-        .into_iter()
-        .flatten()
-        .filter_map(|entry| {
-            entry.command.clone().or_else(|| {
-                entry
-                    .hooks
-                    .as_ref()
-                    .and_then(|hooks| hooks.iter().find_map(|spec| spec.command.clone()))
+        .and_then(|h| h.worktree_remove.as_ref())?
+        .iter()
+        .find_map(|entry| {
+            entry.hooks.as_ref()?.iter().find_map(|spec| {
+                crate::cli_hooks::worktree_script(spec.command.as_deref().unwrap_or(""))
             })
         })
-        .find_map(|command| crate::cli_hooks::worktree_script(&command))
-}
-
-/// The wired script path re-derived for the row: the row must name it (the
-/// node's "both paths"), and the classifier knows it only mid-walk.
-fn wired_script_path(settings: &Path) -> Option<String> {
-    let bytes = std::fs::read(settings).ok()?;
-    let view: ClaudeSettingsView = serde_json::from_slice(&bytes).ok()?;
-    wired_from_view(&view)
 }
 
 /// An fno tree by manifest: the wired script's hooks dir parent carries a
@@ -229,8 +220,6 @@ struct ClaudeHooksView {
 struct WorktreeHookEntry {
     #[serde(default, deserialize_with = "crate::lenient_de::opt_vec_lenient")]
     hooks: Option<Vec<WorktreeHookSpec>>,
-    #[serde(default, deserialize_with = "crate::lenient_de::opt_string")]
-    command: Option<String>,
 }
 
 #[derive(serde::Deserialize, Default)]
@@ -1087,7 +1076,7 @@ mod tests {
     /// read or written.
     #[test]
     fn worktree_remove_hook_matrix() {
-        let fs = std::fs;
+        use std::fs;
         let root = std::env::temp_dir().join(format!(
             "fno-doctor-wtr-{}-{}",
             std::process::id(),
@@ -1109,14 +1098,16 @@ mod tests {
         let mut written: Vec<(PathBuf, String)> = Vec::new();
         let script_in =
             |tree: &PathBuf| tree.join("hooks/worktree-remove.sh").display().to_string();
-        let stale_settings = write_wtr_settings(&root, &mut written, "stale.json", Some(&stale));
+        let stale_settings =
+            write_wtr_settings(&root, &mut written, "stale.json", Some(&stale), true);
         let healthy_settings =
-            write_wtr_settings(&root, &mut written, "healthy.json", Some(&healthy));
+            write_wtr_settings(&root, &mut written, "healthy.json", Some(&healthy), false);
         let foreign_settings =
-            write_wtr_settings(&root, &mut written, "foreign.json", Some(&foreign));
+            write_wtr_settings(&root, &mut written, "foreign.json", Some(&foreign), false);
         let gone_tree = root.join("missing-tree");
-        let gone_settings = write_wtr_settings(&root, &mut written, "gone.json", Some(&gone_tree));
-        let empty_settings = write_wtr_settings(&root, &mut written, "empty.json", None);
+        let gone_settings =
+            write_wtr_settings(&root, &mut written, "gone.json", Some(&gone_tree), false);
+        let empty_settings = write_wtr_settings(&root, &mut written, "empty.json", None, false);
         let garbage_settings = root.join("garbage.json");
         fs::write(&garbage_settings, "not json").unwrap();
         written.push((garbage_settings.clone(), "not json".into()));
@@ -1159,7 +1150,9 @@ mod tests {
             (&foreign_settings, &installed_script, "foreign"),
             (&stale_settings, &missing_installed, "installed_missing"),
         ] {
-            assert_eq!(super::wired_worktree_remove_at(settings, inst), expect);
+            let (status, wired) = super::wired_worktree_remove_at(settings, inst);
+            assert_eq!(status, expect);
+            assert!(wired.is_none(), "{expect} must not carry a path");
             assert_eq!(line_of(settings, inst), None, "{expect} must print no row");
         }
         for (path, body) in &written {
@@ -1192,18 +1185,32 @@ mod tests {
 
     /// One settings file under the tempdir root whose WorktreeRemove command
     /// names `tree`'s worktree-remove script; recorded for the byte-identity
-    /// check that proves the run wrote nothing.
+    /// check that proves the run wrote nothing. `foreign_first` puts a
+    /// person's own hook ahead of fno's inside the same group, the shape the
+    /// installer's walk must see past.
     fn write_wtr_settings(
         root: &Path,
         written: &mut Vec<(PathBuf, String)>,
         name: &str,
         tree: Option<&PathBuf>,
+        foreign_first: bool,
     ) -> PathBuf {
         let path = root.join(name);
-        let body = match tree {
-            Some(tree) => format!(
-                r#"{{"hooks": {{"WorktreeRemove": [{{"hooks": [{{"type": "command", "command": "bash {}"}}]}}]}}}}"#,
+        let command = |tree: &PathBuf| {
+            format!(
+                r#"{{"type": "command", "command": "bash {}"}}"#,
                 tree.join("hooks/worktree-remove.sh").display()
+            )
+        };
+        let body = match tree {
+            Some(tree) if foreign_first => format!(
+                r#"{{"hooks": {{"WorktreeRemove": [{{"hooks": [{}, {}]}}]}}}}"#,
+                r#"{"type": "command", "command": "bash /x/own.sh"}"#,
+                command(tree)
+            ),
+            Some(tree) => format!(
+                r#"{{"hooks": {{"WorktreeRemove": [{{"hooks": [{}]}}]}}}}"#,
+                command(tree)
             ),
             None => "{}".into(),
         };
