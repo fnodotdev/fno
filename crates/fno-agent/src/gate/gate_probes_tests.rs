@@ -227,7 +227,7 @@ fn hold_via_url_backref_refuses_with_fields() {
         }
         let entries = [json!({"id":"x-own", "project":"fno", "cwd":"/repo"}), entry];
         let result = dispatch_hold_rows(Path::new("/repo"), &facts, &entries);
-        let should_refuse = matches!(selector, "branch" | "trailer" | "bare");
+        let should_refuse = matches!(selector, "branch" | "trailer" | "bare" | "foreign project");
         assert_eq!(
             matches!(result, ProbeOutcome::Refused(_)),
             should_refuse,
