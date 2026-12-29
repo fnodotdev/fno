@@ -1800,6 +1800,10 @@ pub(crate) struct Core {
     /// The keeper probe's verdict for the held focus the `HeldKeeperReady`
     /// continuation just re-dispatched: one-shot, consumed by `focus_held`.
     held_keeper_verdict: Option<held_focus::HeldKeeperVerdict>,
+    /// The held seat whose keepers all answered "not mine": the revive's own
+    /// replays re-enter the focus, and they must not probe again. Cleared once
+    /// the seat resolves.
+    keepers_cleared: Option<u64>,
     /// A batch's pre-resolved attach plans, keyed by attach id:
     /// staged by the `BatchPlansReady` handler, drained per member by the
     /// consuming loop (restore or a picker recruit). Empty outside a batch
@@ -9999,13 +10003,6 @@ impl Core {
                 }
                 Flow::Continue
             }
-            // A non-claude gesture's resolved argv landed. A refusal
-            // is a one-line notice and nothing spawns; a resolution (or its
-            // fail-open declared-form fallback, flagged `degraded`) re-runs
-            // the SAME command with the argv staged, so every gate re-runs
-            // against live state before the pane spawns. The degradation
-            // notice fires even when the replay later refuses: the operator
-            // asked for a resume and deserves the grant-loss news regardless.
             CoreMsg::HeldKeeperReady {
                 id,
                 pid,
@@ -10024,6 +10021,13 @@ impl Core {
                 self.held_keeper_verdict = None;
                 Flow::Continue
             }
+            // A non-claude gesture's resolved argv landed. A refusal
+            // is a one-line notice and nothing spawns; a resolution (or its
+            // fail-open declared-form fallback, flagged `degraded`) re-runs
+            // the SAME command with the argv staged, so every gate re-runs
+            // against live state before the pane spawns. The degradation
+            // notice fires even when the replay later refuses: the operator
+            // asked for a resume and deserves the grant-loss news regardless.
             CoreMsg::ResumeArgvReady { id, argv, replay } => {
                 let parked = self.pending_thread_reply.take().and_then(|p| {
                     if p.client == id {

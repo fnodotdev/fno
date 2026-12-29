@@ -224,6 +224,7 @@ fn new_core(
         reentry_verdict: None,
         staged_resume_argv: None,
         held_keeper_verdict: None,
+        keepers_cleared: None,
         batch_plans: HashMap::new(),
         pending_thread_reply: None,
         keeper_adopted: Vec::new(),

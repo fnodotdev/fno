@@ -141,7 +141,7 @@ impl Core {
                 return Some(id);
             }
             KeeperOutcome::Kept => return Some(pid),
-            KeeperOutcome::Revive => {}
+            KeeperOutcome::Revive => self.keepers_cleared = Some(pid),
         }
         let mut focus_pid = pid;
         let current = self.agents.iter().find(|agent| {
@@ -247,6 +247,9 @@ impl Core {
                 }
             }
         }
+        if !self.held_workers.contains_key(&pid) {
+            self.keepers_cleared = None;
+        }
         Some(focus_pid)
     }
 
@@ -303,6 +306,9 @@ impl Core {
     ) -> Option<HeldKeeperVerdict> {
         if let Some(verdict) = self.held_keeper_verdict.take() {
             return Some(verdict);
+        }
+        if self.keepers_cleared == Some(held_pid) {
+            return Some(HeldKeeperVerdict::NoKeeper);
         }
         let held_panes: std::collections::HashSet<u64> =
             self.held_workers.keys().copied().collect();
