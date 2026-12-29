@@ -632,7 +632,7 @@ fn custody_arm_notified_watch(home: &crate::paths::AgentsHome, caller: &str, t0:
     let watch_path = watch_dir.join(format!("{}.json", crate::spawn_watch::record_key(&record)));
     std::fs::write(&watch_path, watch.to_string()).expect("notified watch");
     close_probe_run(&close_probe_payload(
-        "wt2p3",
+        &close_probe_cmd("wt2p3"),
         caller,
         "Bash",
         json!({"stdout": "", "interrupted": false}),
