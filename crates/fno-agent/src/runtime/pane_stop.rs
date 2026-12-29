@@ -639,33 +639,45 @@ fn holder_from_lsof(reads: &[(std::path::PathBuf, LsofRead)]) -> SessionHolder {
     SessionHolder::NotHeld(format!("no live process holds codex rollout {file}"))
 }
 
+/// Who holds the rollout file of codex session `sid` open. A codex server
+/// keeps it open for as long as it has the thread loaded.
+pub(crate) fn codex_rollout_holder(sid: &str) -> SessionHolder {
+    let mut index = crate::gc_inventory::HarnessStoreIndex::default();
+    let paths = match index.matches_id("codex", sid) {
+        Some(paths) if !paths.is_empty() => paths,
+        _ => {
+            return SessionHolder::Unmeasured(format!("no codex rollout located for session {sid}"))
+        }
+    };
+    let reads: Vec<(std::path::PathBuf, LsofRead)> = paths
+        .iter()
+        .map(|path| (path.clone(), lsof_holders(path)))
+        .collect();
+    holder_from_lsof(&reads)
+}
+
+/// True when `lsof` lists open files of `pid`. A process it cannot see into
+/// would otherwise read as holding nothing. Neither asks nor signals it.
+pub(crate) fn open_files_readable(pid: u32) -> bool {
+    std::process::Command::new("lsof")
+        .args(["-a", "-p", &pid.to_string(), "-F", "n"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .output_bounded(LOCAL_SECS)
+        .is_ok_and(|o| {
+            o.status.success()
+                && o.stdout
+                    .split(|b| *b == b'\n')
+                    .any(|l| l.starts_with(b"n/"))
+        })
+}
+
 /// Whether a live process still holds the row's harness session, answered
 /// by the row's own harness. Reached only for pane rows whose pid
 /// already reads gone or recycled, so the hot path spawns nothing new.
 fn session_holder_live(e: &RegistryEntry) -> SessionHolder {
     match e.harness_name() {
-        "codex" => {
-            let sid = e.harness_session_id.as_deref().unwrap_or("");
-            let mut index = crate::gc_inventory::HarnessStoreIndex::default();
-            let paths = match index.matches(e) {
-                None => {
-                    return SessionHolder::Unmeasured(format!(
-                        "no codex rollout located for session {sid}"
-                    ))
-                }
-                Some(p) if p.is_empty() => {
-                    return SessionHolder::Unmeasured(format!(
-                        "no codex rollout located for session {sid}"
-                    ))
-                }
-                Some(p) => p,
-            };
-            let reads: Vec<(std::path::PathBuf, LsofRead)> = paths
-                .iter()
-                .map(|path| (path.clone(), lsof_holders(path)))
-                .collect();
-            holder_from_lsof(&reads)
-        }
+        "codex" => codex_rollout_holder(e.harness_session_id.as_deref().unwrap_or("")),
         "claude" => {
             // Claude's own per-process records answer for interactive
             // sessions the bg-only roster cannot see; the roster read
