@@ -719,7 +719,10 @@ fn notice_body(reason: &str, sample: &MachineSample) -> String {
     let top: Vec<String> = sample
         .top_cpu
         .iter()
-        .map(|row| format!("{} ({:.1}%)", row.command, row.cpu_pct))
+        .map(|row| {
+            let program = crate::footprint_cause::program_label(&row.command);
+            format!("{program} ({:.1}%)", row.cpu_pct)
+        })
         .collect();
     if !top.is_empty() {
         body.push_str(" top: ");

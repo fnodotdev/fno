@@ -45,7 +45,11 @@ fn process_pressure_snapshot_is_bounded_once_per_episode_and_names_top_parents()
     let parents = top_parent_rows(&pressure_procs);
     assert_eq!(parents[0]["pid"], 1);
     assert_eq!(parents[0]["children"], 1999);
-    assert_eq!(parents[0]["command"], "/sbin/launchd");
+    let first = parents.as_array().and_then(|rows| rows.first());
+    assert_eq!(
+        first.and_then(|row| row.get("command")).and_then(Value::as_str),
+        Some("launchd")
+    );
 
     let dir = tempfile::tempdir().unwrap();
     let home = crate::paths::AgentsHome::at(dir.path());
