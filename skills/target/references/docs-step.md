@@ -1,13 +1,13 @@
 # The docs step
 
-Law D2707: every user-facing change ships its user doc in the same change set. The doc is written with the fno-doc-writing skill and checked with the asd-ste100 skill. It lands in fno-web at `fno-sh-docs/` (guide or reference). The fno PR names it in a `Docs:` line. This step makes the implementing worker write the doc before review. No docs lead catches up after merge.
+Every user-facing change ships its user doc in the same change set. In a project other than the fno repo (no `docs/test-audit/scopes.tsv` at the root), update that project's own docs in this PR, skip the rest of this file, and follow no fno-web step. The rest is the fno repo's path. The doc is written with the fno-doc-writing skill and checked with the asd-ste100 skill. It lands in fno-web at `fno-sh-docs/` (guide or reference). The fno PR names it in a `Docs:` line. This step makes the implementing worker write the doc before review. No docs lead catches up after merge.
 
 ## Trigger
 
 After validate, before review:
 
 ```bash
-fno do docs surface --diff-base origin/main
+fno do docs surface
 ```
 
 A non-empty list means the change is user-facing: run the step below.
@@ -21,7 +21,7 @@ On the claude harness the doc step is a fork of this session. A fork inherits th
 Launch it with the Agent tool, `subagent_type: "fork"`, and this mission brief:
 
 ```
-Write the user doc for the change this session just built (D2707).
+Write the user doc for the change this session just built.
 
 1. Load /fno-doc-writing and /asd-ste100.
 2. Pick the page type and whether it is a new page or an edit to a live page.

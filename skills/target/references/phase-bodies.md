@@ -114,7 +114,7 @@ See [state-schema.md](state-schema.md) for full alignment tracking fields.
 
 ## Moved from SKILL.md: docs, review and build rules
 
-- **Docs step (user-facing changes).** `fno do docs surface --diff-base origin/main` decides. A non-empty list runs the docs step before review - [references/docs-step.md](docs-step.md). A fork of this session writes the page in fno-web. Other harnesses use a plain subagent with a change summary. `fno do docs link` ties the page to its release. `fno do docs gate --apply` regenerates the gate artifacts. The step returns the paired PR number for the `Docs:` line in this PR's body.
+- **Docs step (user-facing changes).** `fno do docs surface` decides. A non-empty list runs the docs step before review - [references/docs-step.md](docs-step.md). In the fno repo a fork of this session writes the page in fno-web; any other project updates its own docs. Other harnesses use a plain subagent with a change summary. `fno do docs link` ties the page to its release. `fno do docs gate --apply` regenerates the gate artifacts. The step returns the paired PR number for the `Docs:` line in this PR's body.
 
 - Before the PR exists, the review step is [Review Phase (4)](#review-phase-4-native-final-head-review). It reads `review.posture` and runs the lane inline, or fresh on `independent_review`. Before the PR opens, run the Claims section of `fno:verify-footnotes` over the PR body's figures.
 
