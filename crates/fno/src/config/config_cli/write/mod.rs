@@ -365,6 +365,85 @@ fn parse_structured(value: &str, key: &str) -> Res<Value> {
         .map_err(|e| Refusal::new(format!("invalid JSON/YAML for {key}: {e}"), 2))
 }
 
+/// The closed word list of the string leaf at a dotted `path`, if it has one.
+fn words_at(path: &str) -> Option<Vec<String>> {
+    let (owner, _) = resolve_parent_block(path)?;
+    model::allowed_words(&owner, path.rsplit('.').next()?)
+}
+
+/// Every word-list leaf at or below `path` becomes the plain word it means, so
+/// a quoted word stores unquoted; a value meaning no word refuses the write.
+/// Empty text stays: the reader takes it as the default.
+pub(crate) fn settle_words(path: &str, value: &mut Value) -> Res<()> {
+    if let Value::Object(map) = value {
+        for (name, child) in map {
+            settle_words(&format!("{path}.{name}"), child)?;
+        }
+        return Ok(());
+    }
+    let Value::String(text) = value else {
+        return Ok(());
+    };
+    if text.trim().is_empty() {
+        return Ok(());
+    }
+    let Some(words) = words_at(path) else {
+        return Ok(());
+    };
+    let listed: Vec<&str> = words.iter().map(String::as_str).collect();
+    let Some(word) = fno_proto::config_words::plain_word(text, &listed) else {
+        return Err(Refusal::new(
+            format!(
+                "invalid value for {path}: {} is not one of {}. Nothing was written.",
+                repr(text),
+                listed.join("|")
+            ),
+            2,
+        ));
+    };
+    *text = word.to_string();
+    Ok(())
+}
+
+/// Each stored value below `path` that its word list does not hold, as the
+/// line doctor prints: the file, the key, the value and the correcting command.
+pub(crate) fn word_problems(
+    file: &str,
+    path: &str,
+    value: &Value,
+    local: bool,
+    out: &mut Vec<String>,
+) {
+    if let Value::Object(map) = value {
+        for (name, child) in map {
+            let here = if path.is_empty() {
+                name.clone()
+            } else {
+                format!("{path}.{name}")
+            };
+            word_problems(file, &here, child, local, out);
+        }
+        return;
+    }
+    let Value::String(text) = value else {
+        return;
+    };
+    let Some(words) = words_at(path) else {
+        return;
+    };
+    // The readers trim and ignore case, so only a different word is a fault.
+    if text.trim().is_empty() || words.iter().any(|w| w.eq_ignore_ascii_case(text.trim())) {
+        return;
+    }
+    let listed: Vec<&str> = words.iter().map(String::as_str).collect();
+    out.push(format!(
+        "{file}: {path} = {} is not one of {}; correct it with: {}",
+        repr(text),
+        listed.join("|"),
+        fno_proto::config_words::fix_command(path, text, &listed, local)
+    ));
+}
+
 /// One key's final stored value. A block leaf validates here, alone; a
 /// scalar or dict leaf names the parent block to validate on the final
 /// state, so a batch setting cross-field-coupled keys is judged whole.
@@ -379,7 +458,8 @@ pub(crate) fn final_value(
     let deferred = Some((block_parts, owner.to_string()));
     match &field.shape {
         Shape::Model(_) | Shape::MapOf(_) | Shape::Dict => {
-            let parsed = parse_structured(raw, key)?;
+            let mut parsed = parse_structured(raw, key)?;
+            settle_words(&parts.join("."), &mut parsed)?;
             if !parsed.is_object() {
                 return Err(Refusal::new(
                     format!(
@@ -401,7 +481,11 @@ pub(crate) fn final_value(
             }
             Ok((parsed, deferred))
         }
-        _ => Ok((coerce(raw, field)?, deferred)),
+        _ => {
+            let mut value = coerce(raw, field)?;
+            settle_words(&parts.join("."), &mut value)?;
+            Ok((value, deferred))
+        }
     }
 }
 

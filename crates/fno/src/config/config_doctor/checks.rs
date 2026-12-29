@@ -591,6 +591,18 @@ fn check_values(settings: &Settings) -> Vec<String> {
         .collect()
 }
 
+/// Stored values outside their key's word list, per file.
+fn check_words(layers: &[(String, Value)]) -> Vec<String> {
+    let global = crate::config_cli::global_settings_path();
+    let mut out = Vec::new();
+    for (file, parsed) in layers {
+        let local = Path::new(file).parent() != global.parent();
+        let flat = crate::config_cli::unwrap_config_dict(parsed);
+        crate::config_cli::write::word_problems(file, "", &flat, local, &mut out);
+    }
+    out
+}
+
 /// A switch on with nothing that can satisfy it: cross-model review with no
 /// non-claude reviewer kind dispatchable.
 fn check_enabled_with_empty_population(settings: &Settings) -> Vec<String> {
@@ -701,6 +713,12 @@ pub fn run_doctor(out: &mut String) -> i32 {
 
     let settings = Settings::load();
     let layer_rows = layers();
+    // Before the schema refusal below returns, so a bad word always gets its
+    // correcting command.
+    let wrong_words = check_words(&layer_rows);
+    for problem in &wrong_words {
+        let _ = writeln!(out, "[doctor] {problem}");
+    }
     let refused = super::schema_walk::refusals(settings.json_schema(), &settings.raw);
     if !refused.is_empty() {
         let _ = writeln!(
@@ -848,7 +866,7 @@ pub fn run_doctor(out: &mut String) -> i32 {
             let _ = writeln!(out, "\n{remedy}");
         }
     }
-    if !issues.is_empty() || reported {
+    if !issues.is_empty() || reported || !wrong_words.is_empty() {
         return 1;
     }
     out.push_str("\n[doctor] OK; no suspicious paths detected.\n");

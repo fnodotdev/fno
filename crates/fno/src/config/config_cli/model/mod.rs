@@ -629,6 +629,26 @@ pub fn field_node(model: &str, field: &str) -> Option<Value> {
     )
 }
 
+/// The closed word list of one field: a slot-policy list, else the schema enum.
+pub fn allowed_words(model: &str, field: &str) -> Option<Vec<String>> {
+    if matches!(model, "SpawnProfileBlock" | "DifficultyLaneBlock") {
+        if let Some(words) = fno_proto::config_words::slot_policy(field) {
+            return Some(words.iter().map(|word| word.to_string()).collect());
+        }
+    }
+    let node = field_node(model, field)?;
+    let members = node.get("anyOf").and_then(Value::as_array);
+    std::iter::once(&node)
+        .chain(members.into_iter().flatten())
+        .find_map(|member| member.get("enum").and_then(Value::as_array))
+        .map(|words| {
+            words
+                .iter()
+                .filter_map(|word| word.as_str().map(str::to_string))
+                .collect()
+        })
+}
+
 /// The field's dumped default (a factory called once), `None` when required.
 pub fn field_default(model: &str, field: &str) -> Option<Value> {
     let spec = models().get(model)?;

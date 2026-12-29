@@ -165,3 +165,20 @@ fn a_failed_or_short_grid_probe_degrades_and_a_picked_row_is_never_named_unreach
     assert!(out.contains("target low->zai-flash medium->none high->none"));
     assert!(!out.contains("unreachable"));
 }
+
+#[test]
+fn a_word_list_key_stores_the_plain_word_and_doctor_names_a_wrong_one() {
+    use crate::config_cli::write::{settle_words, word_problems};
+    let mut block = json!({"on_low": "'Skip'"});
+    settle_words("agents.profiles.target", &mut block).unwrap();
+    assert_eq!(block, json!({"on_low": "skip"}));
+    let refusal = settle_words("agents.profiles.target.on_low", &mut json!("maybe")).unwrap_err();
+    assert!(refusal.message.contains("allow|prefer_healthy|skip"));
+    let stored = json!({"agents": {"profiles": {"target": {"on_exhausted": "\"refuse\""}}}});
+    let mut found = Vec::new();
+    word_problems("/cfg/config.toml", "", &stored, false, &mut found);
+    assert_eq!(
+        found,
+        vec!["/cfg/config.toml: agents.profiles.target.on_exhausted = '\"refuse\"' is not one of queue|degrade|refuse; correct it with: fno config set agents.profiles.target.on_exhausted refuse"]
+    );
+}
