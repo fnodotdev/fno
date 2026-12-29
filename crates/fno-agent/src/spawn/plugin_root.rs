@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 pub fn plugin_root_candidates(fno_home: &Path) -> Vec<PathBuf> {
     let claude_root = claude_installed_root();
     let codex_root = crate::runtime::codex_converge::newest_owned_cache_root();
-    let installed: Vec<&Path> = [claude_root.as_ref(), codex_root.as_ref()]
+    let installed: Vec<&Path> = [claude_root.as_deref(), codex_root.as_deref()]
         .into_iter()
         .flatten()
         .collect();
