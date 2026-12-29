@@ -87,5 +87,5 @@ fn a_person_is_proved_by_the_mark_or_a_terminal_with_no_agent() {
     assert!(!is_person(&env(&[]), false));
     assert!(is_person(&env(&[("FNO_SPAWN_PERSON", "1")]), false));
     assert!(!is_person(&env(&[("FNO_AGENT_SELF", "w")]), true));
-    assert!(!is_person(&env(&[("CLAUDECODE", "1")]), true));
+    assert!(!is_person(&env(&[("CLAUDE_CODE_SESSION_ID", "s")]), true));
 }
