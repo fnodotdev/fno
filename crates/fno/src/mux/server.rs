@@ -100,6 +100,7 @@ mod search_nav;
 mod serve_attach;
 mod shell_run;
 mod template_restore;
+mod turn_done;
 use pane_scroll::{wheel_gate, WheelGateState};
 mod link_drive;
 pub(crate) mod links;
@@ -7407,13 +7408,19 @@ impl Core {
                 if sess == &self.session_name {
                     let pid = *pane;
                     let exited = a.exited || !self.panes.contains_key(&pid);
-                    let badge = if exited { None } else { a.badge };
+                    let badge = if exited {
+                        None
+                    } else {
+                        a.badge.or_else(|| self.turn_badge(pid))
+                    };
                     if badge != Some(AgentBadge::Done) {
                         self.seen.remove(&pid);
                     }
                 }
             }
         }
+
+        self.evict_unseen_bare();
 
         // Per-client messages, precomputed so the send loop can borrow
         // clients mutably. A dangling view yields an empty layout, never a
@@ -7754,32 +7761,6 @@ impl Core {
         agent_harness_session_id(a)
             .and_then(|sid| self.truth_by_name.get(sid))
             .or_else(|| self.truth_by_name.get(&a.name))
-    }
-
-    /// The insert half of the seen set: a one-shot side effect of
-    /// an actual focus action (`Command::FocusPane`; hover-focus settles to
-    /// a client-side `FocusPane`, so it rides this for free), never a
-    /// per-pass level check - AC2-EDGE requires that parking on a pane while
-    /// it is `Working` never marks a later `Done` seen, only a fresh focus
-    /// action does. `Command::AttachAgent`'s reconcile-focus arm now
-    /// calls this too: a second attach onto an already-mapped `Done` pane is a
-    /// focus, so it clears unseen like FocusPane; the spawn arm mints a
-    /// brand-new pane_id that can't already be `Done`, a no-op. A no-op
-    /// when `pid`'s current badge isn't `Done`.
-    fn mark_seen_if_done(&mut self, pid: u64) {
-        // Read `self.agents` directly rather than `self.agent_rows()`: the
-        // latter allocates + clones the full registry for a check that only
-        // needs this one pane's badge (gemini review).
-        if self.agents.iter().any(|a| {
-            a.mux
-                .as_ref()
-                .is_some_and(|(sess, pane)| sess == &self.session_name && *pane == pid)
-                && !a.exited
-                && self.panes.contains_key(&pid)
-                && a.badge == Some(AgentBadge::Done)
-        }) {
-            self.seen.insert(pid);
-        }
     }
 
     /// Fan one pane's fresh frame out - but only into the dirty slots of

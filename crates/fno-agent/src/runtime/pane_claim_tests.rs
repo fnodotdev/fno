@@ -120,6 +120,7 @@ fn a_daemon_hosted_codex_binds_the_one_free_tui_pane() {
             child_pid,
             cwd: "/w/shop".into(),
             alt_cwd: String::new(),
+            submit_age: None,
         })
         .collect();
     let held = |id: u64| ("main".to_string(), id);
@@ -134,6 +135,7 @@ fn a_daemon_hosted_codex_binds_the_one_free_tui_pane() {
                 child_pid: 40,
                 cwd: "/w/shop".into(),
                 alt_cwd: String::new(),
+                submit_age: None,
             }],
             &table,
             "/w/shop",
@@ -145,6 +147,25 @@ fn a_daemon_hosted_codex_binds_the_one_free_tui_pane() {
         "a prompt's words never make a TUI a daemon"
     );
     assert_eq!(bound(&[]), None, "two free TUIs are a guess");
+    // Two hand tabs: the pane just submitted to wins, unless another Enter is
+    // too close to tell apart or the newest one is old.
+    let by_submit = |first: u64, second: u64| {
+        let aged: Vec<PaneRow> = [(1, 10, first), (2, 20, second)]
+            .into_iter()
+            .map(|(pane_id, child_pid, ms)| PaneRow {
+                session: "main".into(),
+                pane_id,
+                child_pid,
+                cwd: "/w/shop".into(),
+                alt_cwd: String::new(),
+                submit_age: Some(std::time::Duration::from_millis(ms)),
+            })
+            .collect();
+        from_pane_side(&aged, &table, "/w/shop", "codex", &[]).map(|c| c.pane_id)
+    };
+    assert_eq!(by_submit(8_000, 200), Some(2));
+    assert_eq!(by_submit(700, 200), None);
+    assert_eq!(by_submit(40_000, 20_000), None);
     assert_eq!(bound(&[held(1)]), Some((2, Some(21))));
     assert_eq!(bound(&[held(1), held(2)]), None);
     assert_eq!(
