@@ -398,10 +398,8 @@ fn a_shared_opencode_server_name_never_takes_a_bound_row() {
         json!({"agent_self": "w1", "pane": {"session": "main", "pane_id": 1}}),
     );
     handle_session_report(&home, &emitter(&home), &req(params));
-    assert_eq!(
-        read_rows(&home)[0].harness_session_id.as_deref(),
-        Some("ses_first")
-    );
+    let bound = read_rows(&home).into_iter().next().expect("w1 row");
+    assert_eq!(bound.harness_session_id.as_deref(), Some("ses_first"));
 }
 
 #[test]

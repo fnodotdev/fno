@@ -471,9 +471,13 @@ pub(crate) fn handle_session_report(
                     // A name pointing at another pane is the shared server's
                     // stale one: it fills nothing.
                     if let Some(Find::Named(i)) = found {
-                        let on_pane = r.entries[i].mux.as_ref().is_some_and(|m| {
-                            m.session == claim.session && m.pane_id == claim.pane_id
-                        });
+                        let on_pane = r
+                            .entries
+                            .get(i)
+                            .and_then(|e| e.mux.as_ref())
+                            .is_some_and(|m| {
+                                m.session == claim.session && m.pane_id == claim.pane_id
+                            });
                         if !on_pane {
                             found = None;
                         }

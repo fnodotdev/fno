@@ -244,7 +244,7 @@ fn bundled_manifests_all_parse() {
         "\u{2500}\u{2500} \u{2826} Working \u{2500}\u{2500}",
     )
     .expect("pi manifest evaluates");
-    assert_eq!(pi["state"], "working");
+    assert_eq!(pi.pointer("/state"), Some(&serde_json::json!("working")));
 }
 
 // A live permission prompt outranks an idle composer box drawn beneath it:
