@@ -159,14 +159,16 @@ session '{session_id}'; use the full session id directly"
         &session_id,
         &crate::daemon::run_mux_pane_probe,
     );
+    let claim = (!print_run).then(crate::pane_claim::ambient).flatten();
     let outcome = update_registry(
         &crate::paths::AgentsHome::shared_registry_json(),
         |registry| {
-            let existing = registry.entries.iter_mut().find(|e| {
+            let existing = registry.entries.iter().position(|e| {
                 e.harness.as_deref() == Some(harness.as_str())
                     && e.harness_session_id.as_deref() == Some(session_id.as_str())
             });
-            if let Some(row) = existing {
+            if let Some(idx) = existing {
+                let row = &mut registry.entries[idx];
                 // The command passes no explicit status, so the refresh is
                 // unconditional: a hand-started session is never live-transport.
                 row.status = crate::AgentStatus::Idle;
@@ -192,13 +194,14 @@ session '{session_id}'; use the full session id directly"
                 }
                 apply_manifest_role(row, manifest_role.as_ref());
                 bind_own_pid(row, ambient_pid);
-                let policy_after = row.delivery_policy.clone();
-                return (
+                let found = (
                     row.name.clone(),
                     harness.clone(),
-                    policy_after,
+                    row.delivery_policy.clone(),
                     row.origin.clone(),
                 );
+                crate::pane_claim::bind_row(&mut registry.entries, idx, claim.as_ref());
+                return found;
             }
             let mut name = base.clone();
             let mut suffix = 2;
@@ -241,6 +244,8 @@ session '{session_id}'; use the full session id directly"
             apply_manifest_role(&mut fresh, manifest_role.as_ref());
             let policy_after = fresh.delivery_policy.clone();
             registry.entries.push(fresh);
+            let idx = registry.entries.len() - 1;
+            crate::pane_claim::bind_row(&mut registry.entries, idx, claim.as_ref());
             (name, harness.clone(), policy_after, origin_request.clone())
         },
     );

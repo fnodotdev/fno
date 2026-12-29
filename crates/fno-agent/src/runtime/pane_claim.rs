@@ -181,9 +181,31 @@ pub fn from_pane_side(panes: &[PaneRow], table: &[ProcRow], report_cwd: &str) ->
     })
 }
 
+/// The join and register doors' bind: a hand session's row takes the pane it
+/// proved. Without it the pane carries no row, so its label cannot follow the
+/// session's own turn reports. A spawned row's pane stays the keeper's.
+pub(crate) fn bind_row(
+    entries: &mut [crate::state::RegistryEntry],
+    idx: usize,
+    claim: Option<&PaneClaim>,
+) {
+    let Some(claim) = claim else {
+        return;
+    };
+    if entries[idx].origin.as_deref() == Some("spawn") {
+        return;
+    }
+    let moved = bind(entries, idx, claim).is_some();
+    // A row with a pane is not a thread row, whatever a dead ref left behind.
+    if entries[idx].substrate.as_deref() == Some("thread") {
+        entries[idx].substrate = None;
+    }
+    record_pid(&mut entries[idx], Some(claim), moved);
+}
+
 /// Binds `entries[idx]` to `claim`: sets its `mux` and clears `short_id` (the
 /// one-live-ref invariant, `state::validate_single_live_ref`) in one write,
-/// and clears `mux` on every OTHER `operator`-origin row already on the same
+/// and clears `mux` on every OTHER non-`spawn` row already on the same
 /// claim (a later foreground session takes the pointer from a stale one; a
 /// spawned row's mux is never touched). Returns `(old, new)` only when the
 /// target row's mux changed, so a repeat report writes nothing new.
@@ -202,7 +224,7 @@ pub fn bind(
     let old = entries[idx].mux.clone();
     for (i, entry) in entries.iter_mut().enumerate() {
         if i != idx
-            && entry.origin.as_deref() == Some("operator")
+            && entry.origin.as_deref() != Some("spawn")
             && entry.mux.as_ref() == Some(&new_mux)
         {
             entry.mux = None;

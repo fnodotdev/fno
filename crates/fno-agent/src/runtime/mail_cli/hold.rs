@@ -455,7 +455,10 @@ fn registrable(harness: &str, session_id: &str) -> Result<(), String> {
 pub(crate) fn register_existing_session(harness: &str, session_id: &str) -> Result<(), String> {
     registrable(harness, session_id)?;
     let print_run = crate::claude_ask::hand_typed_print_run(Some(harness));
-    register_session_row(harness, session_id, print_run)
+    // A print run exits with its answer, so it takes no pane. The census
+    // walk behind the claim runs before the registry lock.
+    let claim = (!print_run).then(crate::pane_claim::ambient).flatten();
+    register_session_row(harness, session_id, print_run, claim.as_ref())
         .map_err(|e| format!("registry write failed: {e}"))
 }
 
@@ -466,6 +469,7 @@ fn register_session_row(
     harness: &str,
     session_id: &str,
     print_run: bool,
+    claim: Option<&crate::pane_claim::PaneClaim>,
 ) -> Result<(), crate::state::StateError> {
     let cwd = std::env::current_dir()
         .map(|p| p.display().to_string())
@@ -476,15 +480,17 @@ fn register_session_row(
     // process table.
     let ambient_pid = crate::spawn_context::session_identity_ambient(std::process::id()).0;
     crate::state::update_registry(&path, |registry| {
-        let existing = registry.entries.iter_mut().find(|e| {
+        let existing = registry.entries.iter().position(|e| {
             e.harness.as_deref() == Some(harness)
                 && e.harness_session_id.as_deref() == Some(session_id)
         });
-        if let Some(row) = existing {
+        if let Some(idx) = existing {
+            let row = &mut registry.entries[idx];
             if row.cwd.is_empty() {
                 row.cwd = cwd.clone();
             }
             crate::register::bind_own_pid(row, ambient_pid);
+            crate::pane_claim::bind_row(&mut registry.entries, idx, claim);
             return;
         }
         let base = crate::identity::canonical_handle(session_id);
@@ -508,6 +514,8 @@ fn register_session_row(
                 ),
             )
         });
+        let idx = registry.entries.len() - 1;
+        crate::pane_claim::bind_row(&mut registry.entries, idx, claim);
     })
 }
 
