@@ -77,5 +77,11 @@ fn ensure_installs_once_keeps_the_old_tree_on_failure_and_yields_to_a_checkout()
     assert!(ensure_at(&home, &pointer, "0.0.2", &url).unwrap().is_none());
     assert!(leaves(Path::new("../../x"), 1));
     assert!(!leaves(Path::new("../../skills/x"), 2));
+    // With no sibling `fno` to name the installed release, nothing is asked
+    // for: this crate's own version is not a release number.
+    assert!(ensure_for_sibling()
+        .unwrap_err()
+        .to_string()
+        .contains("sibling fno"));
     fs::remove_dir_all(&base).ok();
 }
