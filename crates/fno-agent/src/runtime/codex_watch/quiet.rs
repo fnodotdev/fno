@@ -1041,6 +1041,15 @@ pub(super) fn run(
     registry: &crate::state::Registry,
     rows: &[Value],
 ) -> Result<(), String> {
+    run_at(home, registry, rows, chrono::Utc::now().timestamp())
+}
+
+fn run_at(
+    home: &AgentsHome,
+    registry: &crate::state::Registry,
+    rows: &[Value],
+    now: i64,
+) -> Result<(), String> {
     // A fleet stop that holds spawns orders every worker idle: a resume is
     // re-admission, the scope the loop pause reads for the same reason.
     // Hold every nudge, resume, help and stop until the all-clear; an
@@ -1051,6 +1060,7 @@ pub(super) fn run(
     }
 
     let mut pass = QuietPass::new(home, rows).map_err(|e| e.to_string())?;
+    pass.now = now;
     for entry in &registry.entries {
         if let Err(error) = pass.process(entry) {
             pass.emitter
@@ -1301,6 +1311,11 @@ impl<'a> QuietPass<'a> {
             path.as_deref(),
             decision,
         )?;
+        // A recovery held for peak hours waits before the pass counts it, so
+        // held rows never use up the pass. The episode stays unconsumed.
+        let held = decision == Action::Recover
+            && crate::spawn::peak::entry_held(Path::new(&entry.cwd), entry, self.now).is_some();
+        let decision = if held { Action::Wait } else { decision };
         if decision != Action::Wait {
             self.acted += 1;
         }
@@ -1701,11 +1716,6 @@ fn perform_quiet_action(
             )?;
         }
         Action::Recover => {
-            // The episode stays unconsumed, so the first pass after the window
-            // recovers it.
-            if crate::spawn::peak::entry_held(Path::new(&entry.cwd), entry, now).is_some() {
-                return Ok(None);
-            }
             let marker = format!("quiet-recovery:{sid}:{}:resume", episode.activity);
             let text = format!("control: The previous worker stopped with unfinished work. Continue the assigned work in this same worktree from the last completed step, preserving all changes. [{marker}]");
             let result = restore(entry, sid, &text);
