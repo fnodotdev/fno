@@ -258,7 +258,7 @@ A meaning not derivable from the read site stays `unclear: <file:line>`, never i
 | `FNO_RECLAIM_TEMP_ROOT` | rs | unclear: crates/fno-agent/src/runtime/reclaim.rs:80 |
 | `FNO_REGEN_GENERATED_COPIES` | rs | Regenerate-on-build escape for every tracked generated copy `build.rs` checks (the plain twins, the capability and reach TOMLs, the events schema and its limits, the spliced and byte copies): unset or any value but `1` keeps the build checking them (drift fails the build); `1` restores writing so a drift can be regenerated and committed. |
 | `FNO_REGISTRY_ALLOW_ROW_LOSS` | rs | Set to 1 when a registry write that drops live rows is deliberate. The bulk-loss guard refuses otherwise. |
-| `FNO_RELEASE_REPO` | rs | The `owner/repo` whose `bin-cache` pre-release `fno update` downloads the CI-built binaries from; the default is fnodotdev/fno (`crates/fno/src/install/update_prebuilt.rs`, `crates/fno-agent/src/runtime/sync_canonical.rs`, `scripts/install/fno.sh`), pending the GitHub repo rename. The curl installer reads the same name for the nightly. |
+| `FNO_RELEASE_REPO` | rs | The `owner/repo` whose `bin-cache` pre-release `fno update` downloads the CI-built binaries from, and the plugin tree owner downloads `fno-plugin.tar.gz` from; the default is fnodotdev/fno (`crates/fno-agent/src/spawn/release_fetch.rs`, `crates/fno-agent/src/runtime/sync_canonical.rs`, `scripts/install/fno.sh`), pending the GitHub repo rename. The curl installer reads the same name for the nightly. |
 | `FNO_RELEASE_STAMP` | rs | Set by scripts/release/sync-version.sh in CI when it stamps the release version into the workspace; a stamped build reads the tree clean in both build.rs files instead of baking -dirty. |
 | `FNO_REPO_ROOT` | rs | unclear: the storage-root ladder reads it first (crates/fno-agent/src/backlog/outstanding.rs); the decision matcher reads it to pick the repo whose space holds the project journal (crates/fno-agent/src/backlog/law_match.rs). |
 | `FNO_REVIEW_HOLD_GH` | rs | Overrides the gh binary the review-hold door's PR head read shells out to (review_hold.rs `pr_head_ref_and_oid`); unset resolves plain `gh`. A test suite pins a stub here so no real gh call escapes the sandbox. |
@@ -285,7 +285,6 @@ A meaning not derivable from the read site stays `unclear: <file:line>`, never i
 | `FNO_SNAPSHOT_METER` | rs | The capacity state a snapshot paints in the meter row, glance and modal, as inline JSON. Unset, the snapshot reads the machine's capacity file. |
 | `FNO_SNAPSHOT_QUESTION` | rs | The question `fno mux serve --snapshot --view question-detail` opens: an id, a bare id or a number like `Q3554`. Unset, the first open question opens. |
 | `FNO_SOURCE` | rs | unclear: crates/fno/src/install/doctor_update.rs:388 |
-| `FNO_SOURCE_REPO_URL` | rs | Names the git remote `fno config plugin install opencode` clones the footnote tree from when none is on disk; unset or empty falls back to the public fnodotdev/fno repository. |
 | `FNO_SPACES_DIR` | rs | unclear: crates/fno/src/config/config_doctor/mod.rs:473 |
 | `FNO_SPAWN_GATE` | rs | unclear: crates/fno-agent/src/backlog/dispatch_resolve.rs:911 |
 | `FNO_SPAWN_ORIGIN` | rs | Explicit dispatch-origin JSON the spawn door validates onto the request; malformed refuses. |
