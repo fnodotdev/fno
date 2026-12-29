@@ -43,7 +43,7 @@ Every agent-to-agent AUTHORED payload carries the `<fno_mail>` envelope - lead t
 
 ## Control surfaces
 
-Build `$payload` from the [worker brief](#worker-brief) before launching an implementation worker. Seat teammates paneless, never in panes. Config picks the lane: with no `--route`, `-H`, `-m` or `--effort`, spawn reads `agents.profiles` and its `by_difficulty` overlay. Route by hand only when the node needs it, and write the reason with `fno backlog note <node> "<reason>"` (one routed launch is shown in [launch-claude.md](../../agent/references/launch-claude.md#example-a-routed-launch)). Spawn stays the one fno launch command.
+Build `$payload` from the [worker brief](#worker-brief) before launching an implementation worker. Seat teammates paneless, never in panes. Config picks the lane: with no `--route`, `-H`, `-m` or `--effort`, spawn reads `agents.profiles` and its `by_difficulty` overlay. If the node needs another lane, route by hand and write the reason with `fno backlog note <node> "<reason>"` (one routed launch is shown in [launch-claude.md](../../agent/references/launch-claude.md#example-a-routed-launch)). Spawn stays the one fno launch command.
 
 ```bash
 # Blueprints do NOT use this line; they run as native subagents on the planning session's own non-glm model.
