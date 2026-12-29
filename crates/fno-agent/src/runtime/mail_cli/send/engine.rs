@@ -341,9 +341,20 @@ pub(super) fn mail_inject_claude(
         }
         return DeliveryState::failed(BUS_ONLY_POLICY);
     }
-    let delay = crate::mail_inject::enter_delay_for_harness(harness.unwrap_or("claude"));
-    let argv = inject_argv("claude", recipient, None, None, Some(delay as u64), steer);
+    let argv = switchboard_argv(harness, recipient, steer);
     run_mail_inject_child(argv, wrapped, 60.0, reasons)
+}
+
+/// The inject child's own argv for this lane: claude and opencode share it
+/// (`LaneKind::ClaudeSwitchboard`), so the `--harness` word must name the
+/// recipient's own harness, never a hardcoded `claude` - control.sock and
+/// opencode's serve speak different wires, and the wrong word queues the
+/// send instead of delivering it. `None` (a bare token with no resolved
+/// row) falls back to claude, the lane's original sole harness.
+fn switchboard_argv(harness: Option<&str>, recipient: &str, steer: bool) -> Vec<String> {
+    let harness = harness.unwrap_or("claude");
+    let delay = crate::mail_inject::enter_delay_for_harness(harness);
+    inject_argv(harness, recipient, None, None, Some(delay as u64), steer)
 }
 
 /// The app-server daemon thread lane.

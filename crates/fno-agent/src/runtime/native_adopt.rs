@@ -136,7 +136,18 @@ pub(crate) fn prepare_mint(
         Some(r) => (
             r.launch.node.clone(),
             Some(r.launch.cwd.clone()),
-            Some(crate::launch_record::native_substrate_word(&r.launch.harness).to_string()),
+            // A claimed record's own launcher may know better than the
+            // harness-keyed default: the opencode thread lane runs over
+            // HTTP against a shared serve, never a pane, which
+            // `native_substrate_word` cannot tell from a pane-hosted
+            // opencode TUI by harness name alone. Honored only here,
+            // together with a claimed record, so a record-less report
+            // cannot claim it for itself.
+            Some(if report_substrate == Some("thread") {
+                "thread".to_string()
+            } else {
+                crate::launch_record::native_substrate_word(&r.launch.harness).to_string()
+            }),
         ),
         // A record-less report carries the lane's own word: the headless
         // lanes stamp FNO_AGENT_SUBSTRATE on the child, the SessionStart

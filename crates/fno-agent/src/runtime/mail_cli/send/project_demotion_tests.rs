@@ -47,4 +47,14 @@ fn relay_lookup_key_handles_a_session_token_and_a_plain_name() {
         "fno/scarlett",
         "a plain name rides verbatim"
     );
+    // The lead's live test found a real bug on the probe ladder's non-codex
+    // rung: it named the harness it injected through as "claude" outright,
+    // even when the token resolved to an opencode agent, so the receipt's
+    // to_harness field lied about the lane that actually carried the mail.
+    assert_eq!(probe_rung_harness(Some("opencode")), "opencode");
+    assert_eq!(
+        probe_rung_harness(None),
+        "claude",
+        "no agent named by the ladder still falls back to claude"
+    );
 }
