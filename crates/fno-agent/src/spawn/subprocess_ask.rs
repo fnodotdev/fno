@@ -225,8 +225,8 @@ pub fn kernel_nofile_cap() -> Option<libc::rlim_t> {
 }
 
 /// Raise this process's own open-file soft limit toward its hard limit,
-/// capped at [`NOFILE_CAP`] and the kernel's ceiling. Called once, at process start, from each of
-/// fno's two entry points (`crates/fno-agent/src/bin/client.rs::main` and
+/// capped at [`NOFILE_CAP`] and the kernel's ceiling. Called once, at process
+/// start, from each of fno's two entry points (`crates/fno-agent/src/bin/client.rs::main` and
 /// `crates/fno/src/main.rs::main`), never per spawn: rlimits are
 /// process-wide, so every thread and every later-forked child already sees
 /// the raised value with no further call needed.
