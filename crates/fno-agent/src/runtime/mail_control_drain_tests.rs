@@ -67,6 +67,11 @@ fn drain_contract() {
     legacy_tag_ids_still_dedup();
     typed_header_ids_still_dedup();
     hosted_recovery_requires_covered_absence();
+    present_mail_ids_since_finds_id_in_the_initial_window();
+    present_mail_ids_since_widens_past_the_initial_window();
+    present_mail_ids_since_stays_fast_on_a_large_transcript();
+    present_mail_ids_since_stops_at_the_byte_cap();
+    earliest_ts_picks_the_oldest_across_every_candidate();
     let (_d, bus) = bus_fixture("ordinary");
     let name = "t-x-1-glm";
     let msgs = vec![
@@ -311,12 +316,12 @@ fn legacy_tag_ids_still_dedup() {
         ),
     )
     .unwrap();
-    let present = present_mail_ids(&projects, session).expect("transcript readable");
+    let present = present_mail_ids_since(&projects, session, None).expect("transcript readable");
     assert!(present.contains("tag-raw"), "raw tag missed");
     assert!(present.contains("tag-escaped"), "escaped tag missed");
     // A transcript that cannot be resolved claims nothing: print-everything.
     assert_eq!(
-        present_mail_ids(&projects, "0000ffff-1111-2222-3333-444455556666"),
+        present_mail_ids_since(&projects, "0000ffff-1111-2222-3333-444455556666", None),
         None
     );
 }
@@ -336,6 +341,161 @@ fn typed_header_ids_still_dedup() {
         format!("{record}\n"),
     )
     .unwrap();
-    let present = present_mail_ids(&projects, session).expect("transcript readable");
+    let present = present_mail_ids_since(&projects, session, None).expect("transcript readable");
     assert!(present.contains("msg-typed-header"), "typed header missed");
+}
+
+/// One filler transcript line of roughly 2 KiB, timestamped `ts`, matching
+/// none of the non-strict scan's patterns: padding bulk without polluting
+/// the id set.
+fn filler_line(ts: &str) -> String {
+    let pad = "x".repeat(2000);
+    format!(
+        "{}\n",
+        json!({"type": "user", "timestamp": ts, "content": pad})
+    )
+}
+
+/// `present_mail_ids_since` must find an id within its initial tail window
+/// with no widening needed: the common case, a small transcript with a
+/// recent delivery.
+fn present_mail_ids_since_finds_id_in_the_initial_window() {
+    let session = "ffffabcd-1111-2222-3333-444455556666";
+    let dir = tempfile::tempdir().unwrap();
+    let projects = dir.path().join("projects");
+    std::fs::create_dir_all(projects.join("p")).unwrap();
+    let tag = "<fno_mail id=\"near-eof\" from=\"lead\">body</fno_mail>";
+    std::fs::write(
+        projects.join("p").join(format!("{session}.jsonl")),
+        format!(
+            "{}\n",
+            json!({"type": "user", "timestamp": "2026-06-01T00:00:00Z", "content": tag})
+        ),
+    )
+    .unwrap();
+    let present = present_mail_ids_since(&projects, session, Some("2026-05-01T00:00:00Z"))
+        .expect("transcript readable");
+    assert!(present.contains("near-eof"));
+}
+
+/// A delivery that sits further back than the initial tail window must
+/// still be found: the loop widens until its window's earliest line is at
+/// or before `since`, never giving up after one try.
+fn present_mail_ids_since_widens_past_the_initial_window() {
+    let session = "ffffabcd-1111-2222-3333-444455556666";
+    let dir = tempfile::tempdir().unwrap();
+    let projects = dir.path().join("projects");
+    std::fs::create_dir_all(projects.join("p")).unwrap();
+    let mut text = String::new();
+    // ~6 MiB of ancient filler: past the initial 2 MiB tail and past one
+    // doubling to 4 MiB, so only a second doubling (8 MiB) reaches it.
+    for _ in 0..3_000 {
+        text.push_str(&filler_line("2000-01-01T00:00:00Z"));
+    }
+    let tag = "<fno_mail id=\"deep-target\" from=\"lead\">body</fno_mail>";
+    text.push_str(&format!(
+        "{}\n",
+        json!({"type": "user", "timestamp": "2023-06-01T00:00:00Z", "content": tag})
+    ));
+    // ~2 MiB of filler newer than the target but older than `since`, so the
+    // initial 2 MiB tail alone (which lands inside this block) must not
+    // already read as covered.
+    for _ in 0..1_000 {
+        text.push_str(&filler_line("2025-01-01T00:00:00Z"));
+    }
+    std::fs::write(projects.join("p").join(format!("{session}.jsonl")), &text).unwrap();
+    let present = present_mail_ids_since(&projects, session, Some("2023-06-01T00:00:00Z"))
+        .expect("transcript readable");
+    assert!(
+        present.contains("deep-target"),
+        "a widened scan must still find a delivery past the initial window"
+    );
+}
+
+/// The regression this bounds: on a transcript many times larger than the
+/// initial tail window, a recent delivery resolves fast, not by reading
+/// the whole file. A 483 MB transcript (the reported case) is impractical
+/// for a unit test; this uses a smaller multiple of the tail window and
+/// asserts the bounded path, not real-world timing.
+fn present_mail_ids_since_stays_fast_on_a_large_transcript() {
+    let session = "ffffabcd-1111-2222-3333-444455556666";
+    let dir = tempfile::tempdir().unwrap();
+    let projects = dir.path().join("projects");
+    std::fs::create_dir_all(projects.join("p")).unwrap();
+    let mut text = String::new();
+    // ~20 MiB of old filler, ten times the initial tail window.
+    for _ in 0..10_000 {
+        text.push_str(&filler_line("2020-01-01T00:00:00Z"));
+    }
+    let tag = "<fno_mail id=\"recent-in-big-file\" from=\"lead\">body</fno_mail>";
+    text.push_str(&format!(
+        "{}\n",
+        json!({"type": "user", "timestamp": "2026-06-01T00:00:00Z", "content": tag})
+    ));
+    std::fs::write(projects.join("p").join(format!("{session}.jsonl")), &text).unwrap();
+    let start = std::time::Instant::now();
+    let present = present_mail_ids_since(&projects, session, Some("2026-05-01T00:00:00Z"))
+        .expect("transcript readable");
+    assert!(present.contains("recent-in-big-file"));
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(2),
+        "a recent delivery on a large transcript must resolve from a bounded tail, \
+         not a whole-file scan: took {:?}",
+        start.elapsed()
+    );
+}
+
+/// A `since` so old the window would have to widen past the byte cap must
+/// stop there rather than fall back to a whole-file scan: the cap is the
+/// fix for an oldest-unread mail days old on a huge transcript, which used
+/// to force exactly the unbounded read this function exists to avoid. The
+/// capped window is best-effort: an id past the cap reads as not-yet-seen
+/// (a safe false negative -- it may render again, never get lost).
+fn present_mail_ids_since_stops_at_the_byte_cap() {
+    let session = "ffffabcd-1111-2222-3333-444455556666";
+    let dir = tempfile::tempdir().unwrap();
+    let projects = dir.path().join("projects");
+    std::fs::create_dir_all(projects.join("p")).unwrap();
+    let mut text = String::new();
+    let tag = "<fno_mail id=\"past-the-cap\" from=\"lead\">body</fno_mail>";
+    text.push_str(&format!(
+        "{}\n",
+        json!({"type": "user", "timestamp": "2000-06-01T00:00:00Z", "content": tag})
+    ));
+    // ~37 MiB of filler AFTER the target, newer than it but older than
+    // `since`: a tail read works backward from EOF, so this is what must
+    // push the target past the 32 MiB cap, not filler placed before it.
+    for _ in 0..18_000 {
+        text.push_str(&filler_line("2025-01-01T00:00:00Z"));
+    }
+    std::fs::write(projects.join("p").join(format!("{session}.jsonl")), &text).unwrap();
+    let start = std::time::Instant::now();
+    let present = present_mail_ids_since(&projects, session, Some("2000-06-01T00:00:00Z"))
+        .expect("transcript readable");
+    assert!(
+        !present.contains("past-the-cap"),
+        "a delivery past the byte cap must read as not-yet-seen, never as fully covered"
+    );
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(2),
+        "the capped widening must not degrade into a whole-file scan: took {:?}",
+        start.elapsed()
+    );
+}
+
+/// The shared bound both `drain()` and `drain-self` compute before calling
+/// `present_mail_ids_since`: the earliest `ts` across every candidate, so
+/// the scan is bounded by the oldest one, not an arbitrary single form.
+fn earliest_ts_picks_the_oldest_across_every_candidate() {
+    let later = json!({"id": "later", "ts": "2026-06-01T00:00:00Z"});
+    let earlier = json!({"id": "earlier", "ts": "2026-01-01T00:00:00Z"});
+    let unparseable = json!({"id": "no-ts"});
+    assert_eq!(
+        crate::mail_control_drain::earliest_ts([&later, &earlier, &unparseable]),
+        Some("2026-01-01T00:00:00Z".to_string())
+    );
+    assert_eq!(
+        crate::mail_control_drain::earliest_ts(std::iter::empty::<&Value>()),
+        None
+    );
 }

@@ -147,22 +147,29 @@ impl Pending<'_> {
     }
 }
 
-/// Scan, dedup and render one session's unread ordinary mail. `landed`
-/// names ids this same pass already delivered by another lane. A transcript
-/// read failure dedups nothing: print everything rather than risk a drop.
-///
-/// The scan reads rows addressed to the full session id only: two
-/// same-window codex ids share the first-eight head, so a head-addressed row
-/// would render the sibling's mail at this session's prompt.
-pub(crate) fn pending<'a>(
+/// Messages one `pending` pass renders and acknowledges. A backlog that
+/// grew large while delivery was stuck (the transcript scan it depends on
+/// can itself run slow) stays capped per pass rather than building one
+/// envelope sized to the whole backlog; the rest stays unread for the next
+/// pass.
+const PENDING_RENDER_BATCH: usize = 20;
+
+/// One session's unread ordinary mail, deduped across its address forms and,
+/// with hosted recovery, chronologically resorted: each form's cursor scan
+/// and a recovery sweep behind a shared id dedup, which is also how
+/// `form_by_id` (each row's owning address form, for the per-form ack) gets
+/// built.
+fn collect_unread<'a>(
     bus_dir: &Path,
     msgs: &'a [Value],
     session: &str,
     projects_base: &Path,
-    landed: &[String],
     recover_hosted: bool,
-) -> Pending<'a> {
-    let handle = crate::identity::canonical_handle(session);
+) -> (
+    Vec<&'a Value>,
+    HashMap<String, String>,
+    std::collections::HashSet<String>,
+) {
     let forms = [crate::spawn_context::session_identity_key(session)];
     let mut form_by_id: HashMap<String, String> = HashMap::new();
     let mut collected: Vec<&Value> = Vec::new();
@@ -200,23 +207,13 @@ pub(crate) fn pending<'a>(
                 .unwrap_or(usize::MAX)
         });
     }
-    let unread = collected;
-    // The transcript can run to tens of MB: read it only when there is mail.
-    let present = if unread.is_empty() {
-        None
-    } else {
-        crate::mail_control_drain::present_mail_ids(projects_base, session)
-    };
-    let rows: Vec<(&Value, bool)> = unread
-        .into_iter()
-        .map(|m| {
-            let id = m.get("id").and_then(Value::as_str).unwrap_or("");
-            let seen = (!recovery_ids.contains(id)
-                && present.as_ref().is_some_and(|p| p.contains(id)))
-                || landed.iter().any(|l| l == id);
-            (m, !seen)
-        })
-        .collect();
+    (collected, form_by_id, recovery_ids)
+}
+
+/// The render text for one pass: the message-count line, each rendered
+/// message's header and body, the reply hint, and the one-line remaining
+/// count. Empty when nothing in `rows` renders.
+fn render_lines(handle: &str, rows: &[(&Value, bool)], remaining: usize) -> Vec<String> {
     let to_render: Vec<&Value> = rows.iter().filter(|(_, r)| *r).map(|(m, _)| *m).collect();
     let mut lines: Vec<String> = Vec::new();
     if !to_render.is_empty() {
@@ -238,7 +235,83 @@ pub(crate) fn pending<'a>(
         lines.push(
             "\n[fno mail] to answer one: fno mail reply --to <id> --body \"...\"".to_string(),
         );
+        if remaining > 0 {
+            lines.push(format!("[fno mail] {remaining} more message(s) wait."));
+        }
     }
+    lines
+}
+
+/// Scan, dedup and render one session's unread ordinary mail. `landed`
+/// names ids this same pass already delivered by another lane. A transcript
+/// read failure dedups nothing: print everything rather than risk a drop.
+///
+/// The scan reads rows addressed to the full session id only: two
+/// same-window codex ids share the first-eight head, so a head-addressed row
+/// would render the sibling's mail at this session's prompt.
+pub(crate) fn pending<'a>(
+    bus_dir: &Path,
+    msgs: &'a [Value],
+    session: &str,
+    projects_base: &Path,
+    landed: &[String],
+    recover_hosted: bool,
+) -> Pending<'a> {
+    let handle = crate::identity::canonical_handle(session);
+    let (unread, form_by_id, recovery_ids) =
+        collect_unread(bus_dir, msgs, session, projects_base, recover_hosted);
+    // Oldest-first (the scans above return it that way): nothing in `unread`
+    // could have landed in the transcript before this one was sent, so it
+    // bounds how far back `present_mail_ids_since` must read.
+    let since_ts = unread
+        .first()
+        .map(|m| crate::bus_read::str_field(m, "ts"))
+        .filter(|ts| !ts.is_empty())
+        .map(str::to_string);
+    // The transcript can run to hundreds of MB: read it only when there is
+    // mail, and only as far back as the oldest unread message could need.
+    let present = if unread.is_empty() {
+        None
+    } else {
+        crate::mail_control_drain::present_mail_ids_since(
+            projects_base,
+            session,
+            since_ts.as_deref(),
+        )
+    };
+    let seen_of = |m: &Value| -> bool {
+        let id = m.get("id").and_then(Value::as_str).unwrap_or("");
+        (!recovery_ids.contains(id) && present.as_ref().is_some_and(|p| p.contains(id)))
+            || landed.iter().any(|l| l == id)
+    };
+    // The render cap counts only rows that actually render: an already-seen
+    // row (landed by another lane) costs nothing to skip, so it is
+    // acknowledged along with the batch, in front of it, rather than eating
+    // into the cap -- a cap applied before this split once let a run of
+    // already-seen rows push a genuinely new message back by a whole pass
+    // for every PENDING_RENDER_BATCH of them.
+    let mut rows: Vec<(&Value, bool)> = Vec::new();
+    let mut rendered_count = 0usize;
+    for m in &unread {
+        let seen = seen_of(*m);
+        if !seen && rendered_count >= PENDING_RENDER_BATCH {
+            break;
+        }
+        if !seen {
+            rendered_count += 1;
+        }
+        rows.push((*m, !seen));
+    }
+    // How many mails still wait after this pass: the deferred tail can hold
+    // already-seen rows too (acked next pass for free, same as this one),
+    // and those are not mail anyone is waiting on.
+    let mut remaining = 0usize;
+    for m in unread.iter().skip(rows.len()) {
+        if !seen_of(*m) {
+            remaining += 1;
+        }
+    }
+    let lines = render_lines(&handle, &rows, remaining);
     Pending {
         handle,
         rows,
@@ -505,6 +578,7 @@ mod tests {
         });
         a_rotated_row_drains_at_the_next_boundary();
         a_live_cursor_target_keeps_the_segments_off();
+        pending_caps_a_backlog_to_one_batch_per_pass();
     }
 
     /// A row the cursor never judged that landed in a retained segment
@@ -619,5 +693,96 @@ mod tests {
                 "live row not drained: {out}"
             );
         });
+    }
+
+    /// A backlog past the per-pass cap renders and acknowledges only the
+    /// cap's worth, oldest first; the rest stays unread for the next pass
+    /// to pick up, never one envelope sized to the whole backlog.
+    fn pending_caps_a_backlog_to_one_batch_per_pass() {
+        let session = "d9daf3e8-1111-2222-3333-444455556666";
+        let (_dir, bus) = bus_fixture("render-batch-cap");
+        let projects = _dir.path().join("projects");
+        let total = PENDING_RENDER_BATCH + 5;
+        let rows: Vec<Value> = (0..total)
+            .map(|i| {
+                json!({
+                    "id": format!("msg-{i:03}"),
+                    "to": session,
+                    "from": "lead",
+                    "kind": "send",
+                    "body": format!("item {i}"),
+                    "ts": format!("2026-01-01T00:{i:02}:00Z"),
+                })
+            })
+            .collect();
+        let first = pending(&bus, &rows, session, &projects, &[], false);
+        let rendered = first.rows.iter().filter(|(_, r)| *r).count();
+        assert_eq!(rendered, PENDING_RENDER_BATCH, "one pass renders one batch");
+        assert!(first.lines.join("\n").contains("item 0"), "oldest first");
+        assert!(
+            !first
+                .lines
+                .join("\n")
+                .contains(&format!("item {}", total - 1)),
+            "the overflow must not render in the same pass"
+        );
+        assert!(
+            first.lines.join("\n").contains("5 more message(s) wait"),
+            "a capped pass must say in one line how many mails still wait: {:?}",
+            first.lines
+        );
+        acknowledge(&bus, &rows, &first);
+        let second = pending(&bus, &rows, session, &projects, &[], false);
+        let rendered_second = second.rows.iter().filter(|(_, r)| *r).count();
+        assert_eq!(rendered_second, 5, "the remainder renders on the next pass");
+        assert!(second
+            .lines
+            .join("\n")
+            .contains(&format!("item {}", total - 1)));
+        pending_skips_already_seen_rows_without_spending_the_cap();
+    }
+
+    /// An already-seen row (landed by another lane this same pass) must not
+    /// spend the render cap: a run of them ahead of a genuinely new message
+    /// used to push that message back by one pass for every
+    /// `PENDING_RENDER_BATCH` of them, because the old cap truncated the
+    /// backlog before splitting seen from new. The fix separates the two:
+    /// seen rows are acknowledged for free, in front of the capped batch.
+    fn pending_skips_already_seen_rows_without_spending_the_cap() {
+        let session = "d9daf3e8-1111-2222-3333-444455556667";
+        let (_dir, bus) = bus_fixture("render-batch-seen-skip");
+        let projects = _dir.path().join("projects");
+        let seen_count = 2 * PENDING_RENDER_BATCH;
+        let new_count = 5;
+        let rows: Vec<Value> = (0..seen_count + new_count)
+            .map(|i| {
+                json!({
+                    "id": format!("msg-{i:03}"),
+                    "to": session,
+                    "from": "lead",
+                    "kind": "send",
+                    "body": format!("item {i}"),
+                    "ts": format!("2026-01-01T00:{i:02}:00Z"),
+                })
+            })
+            .collect();
+        let landed: Vec<String> = (0..seen_count).map(|i| format!("msg-{i:03}")).collect();
+        let pass = pending(&bus, &rows, session, &projects, &landed, false);
+        let rendered = pass.rows.iter().filter(|(_, r)| *r).count();
+        assert_eq!(
+            rendered, new_count,
+            "the new rows must render in this same pass, not two passes later"
+        );
+        assert!(
+            pass.lines
+                .join("\n")
+                .contains(&format!("item {}", seen_count + new_count - 1)),
+            "a run of already-seen rows must not block the new ones behind the cap"
+        );
+        assert_eq!(
+            pass.rows.len(),
+            seen_count + new_count,
+            "the seen rows must still be acknowledged, not left for a later pass"
+        );
     }
 }
