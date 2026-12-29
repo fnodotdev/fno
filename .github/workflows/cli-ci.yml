@@ -599,10 +599,10 @@ jobs:
             echo "Its smoke-duration line in that job's log gives the seconds and verdict. verdict=ok means the run was under its time threshold; the pytest result in that log shows pass or fail."
           }
           echo "pr-affected=${{ needs.pr-affected.result }} tests-py=${{ needs.tests-py.result }} smoke-rest=${{ needs.smoke-rest.result }} smoke-stress=${{ needs.smoke-stress.result }}"
-          # Empty outputs skip every shard, so say that no test ran. A job
+          # Empty outputs skip every shard, so say why. A job
           # that hit its time cap reads cancelled.
           [ "${{ needs.pr-affected.result }}" = "success" ] \
-            || echo "::error title=Setup job did not finish::pr-affected read ${{ needs.pr-affected.result }}, so no test ran. This is not a test failure. Read that job's log, then rerun it."
+            || echo "::error title=Setup job did not finish::pr-affected read ${{ needs.pr-affected.result }}, so its shards did not run. This is not a test failure. Read that job's log, then rerun it."
           capped tests-py "${{ needs.tests-py.result }}"
           capped smoke-rest "${{ needs.smoke-rest.result }}"
           capped smoke-stress "${{ needs.smoke-stress.result }}"
@@ -1376,10 +1376,10 @@ jobs:
       - name: All shards passed
         run: |
           echo "pr-affected=${{ needs.pr-affected.result }} test-agents=${{ needs.test-agents.result }} test-agents-integration=${{ needs.test-agents-integration.result }} test-mux=${{ needs.test-mux.result }} test-mux-integration=${{ needs.test-mux-integration.result }}"
-          # Empty outputs skip every shard, so say that no test ran. A job
+          # Empty outputs skip every shard, so say why. A job
           # that hit its time cap reads cancelled.
           [ "${{ needs.pr-affected.result }}" = "success" ] \
-            || echo "::error title=Setup job did not finish::pr-affected read ${{ needs.pr-affected.result }}, so no test ran. This is not a test failure. Read that job's log, then rerun it."
+            || echo "::error title=Setup job did not finish::pr-affected read ${{ needs.pr-affected.result }}, so its shards did not run. This is not a test failure. Read that job's log, then rerun it."
           # A no-verdict selector (queue-storm cancellation or abandonment,
           # or its own job cap) leaves every output empty: the shards skip on
           # `== 'true'`, and this aggregator used to read that as red with
