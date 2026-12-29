@@ -1,4 +1,4 @@
-<!-- Thanks for contributing to footnote! Keep this short; delete sections that do not apply. -->
+<!-- Thanks for contributing to F[no]! Keep this short; delete sections that do not apply. -->
 
 ## What does this change?
 
