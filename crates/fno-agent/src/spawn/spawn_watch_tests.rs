@@ -619,8 +619,10 @@ fn two_parallel_relays_close_one_record_each_whatever_order_they_finish() {
         "relayed".into(),
     );
     let left = crate::launch_record::records(home.root(), 0);
-    assert_eq!(left.len(), 1);
-    assert_eq!(left[0].1.launched_at_ms, t0);
+    let [(_, older)] = left.as_slice() else {
+        panic!("one record expected, got {}", left.len());
+    };
+    assert_eq!(older.launched_at_ms, t0);
     settle_pending(&home, Some("lead-1"), "", Some(t0 + 500), "relayed".into());
     assert_eq!(open_watch_callers(&home), 0);
 }
