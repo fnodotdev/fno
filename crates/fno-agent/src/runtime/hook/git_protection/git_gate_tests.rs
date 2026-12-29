@@ -124,6 +124,15 @@ fn the_fallback_branch_read_follows_the_folder_the_push_runs_in() {
             task.display(),
             other.display()
         ),
+        // A separator that breaks the cd's reach, a subshell, a git global
+        // or env assignment that moves the repo, and a pushd each leave the
+        // folder the push runs in uncertain, so the fallback reads the work
+        // folder, and the work folder is on main.
+        format!("cd {} | git push", task.display()),
+        format!("(cd {}) && git push", task.display()),
+        format!("git --git-dir={}/.git push", other.display()),
+        format!("GIT_DIR={}/.git git push", other.display()),
+        format!("pushd {} && git push", task.display()),
     ] {
         let refusal = judge_with(&bash(&cmd), &c).unwrap_or_else(|| panic!("allowed: {cmd}"));
         assert!(

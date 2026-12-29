@@ -153,8 +153,18 @@ fn payload_cwd(payload: &Value) -> PathBuf {
 /// `git -C <dir>` on the push. A variable, a substitution, a bare or
 /// flagged `cd`, a second `cd`, a second `-C`, or pushes naming different
 /// folders leave the folder uncertain, and None keeps the answer of today:
-/// the probe reads `base`, the tool call's work folder.
+/// the probe reads `base`, the tool call's work folder. Uncertain too: a
+/// subshell parenthesis anywhere, a separator that breaks the cd's reach
+/// (a pipe, or an async `&`), a pushd or popd, a wrapper before git, a
+/// repo-moving env assignment, or any git global option besides `-C`
+/// and `-c`.
 pub(super) fn push_probe_dir(command: &str, base: &Path) -> Option<PathBuf> {
+    // A `(` opens a subshell: a cd inside one moves that shell, not the
+    // shell the push runs in. A quoted or commented paren keeps the same
+    // answer of today, so the raw check is safe.
+    if command.contains('(') {
+        return None;
+    }
     let segs = segments::top_level_segments(command);
     // A substitution runs in a subshell the walk cannot see into, so any
     // command carrying one is uncertain throughout.
@@ -168,7 +178,17 @@ pub(super) fn push_probe_dir(command: &str, base: &Path) -> Option<PathBuf> {
     let mut cd_dir: Option<PathBuf> = None;
     let mut push_dirs: Vec<PathBuf> = Vec::new();
     for (at, seg) in segs.iter().enumerate() {
-        let argv = segments::effective_argv(seg);
+        let (argv, assignments) = segments::effective_argv_and_assignments(seg);
+        // An assignment that points git at another repository moves the
+        // push, and so does a wrapper the argv strip consumed: the folder
+        // the push runs in is then unknowable.
+        if assignments.iter().any(|a| moves_the_repo(a)) {
+            return None;
+        }
+        let git_at = seg.len().saturating_sub(argv.len());
+        if seg[..git_at].iter().any(|t| segments::is_a_wrapper(t)) {
+            return None;
+        }
         let cmd = argv
             .first()
             .map(|t| segments::base_lower(t))
@@ -188,21 +208,33 @@ pub(super) fn push_probe_dir(command: &str, base: &Path) -> Option<PathBuf> {
             // A leading cd resolves its target against the work folder,
             // absolute or relative alike.
             cd_dir = Some(base.join(home_expanded(target)));
+        } else if cmd == "pushd" || cmd == "popd" {
+            // A pushd or popd moves the shell's folder to a stack top the
+            // command text does not name.
+            return None;
         } else if cmd == "git" {
             let sub = segments::strip_git_global_opts(&argv);
             if !matches!(sub.get(1).map(String::as_str), Some("push")) {
                 continue;
             }
             // Only the global options before the subcommand move the push;
-            // `git push -C` is not a git option at all.
+            // `git push -C` is not a git option at all. Only `-C` moves the
+            // repo, and `-c` only sets config; any other global can point
+            // git at a repository the walk cannot see.
             let globals = argv.get(1..argv.len() + 1 - sub.len()).unwrap_or_default();
             let mut c_dirs: Vec<&str> = Vec::new();
             let mut tokens = globals.iter();
             while let Some(tok) = tokens.next() {
-                if tok == "-C" {
-                    if let Some(next) = tokens.next() {
-                        c_dirs.push(next.as_str());
+                match tok.as_str() {
+                    "-C" => {
+                        if let Some(next) = tokens.next() {
+                            c_dirs.push(next.as_str());
+                        }
                     }
+                    "-c" => {
+                        tokens.next();
+                    }
+                    _ => return None,
                 }
             }
             let anchor = cd_dir.clone().unwrap_or_else(|| base.to_path_buf());
@@ -215,6 +247,12 @@ pub(super) fn push_probe_dir(command: &str, base: &Path) -> Option<PathBuf> {
             push_dirs.push(dir);
         }
     }
+    // The cd carries only along `&&` and `;`: a pipe or an async `&`
+    // detaches the push from it, so the folder the cd named is not the
+    // folder the push runs in.
+    if cd_dir.is_some() && segments::cd_breaking_separator(command) {
+        return None;
+    }
     let Some(first) = push_dirs.first().cloned() else {
         return None;
     };
@@ -223,6 +261,18 @@ pub(super) fn push_probe_dir(command: &str, base: &Path) -> Option<PathBuf> {
     } else {
         None
     }
+}
+
+/// True for an env assignment that points git at another repository: the
+/// push then lands wherever that repository lives, a folder the command
+/// never names as a cd.
+fn moves_the_repo(assignment: &str) -> bool {
+    let key = assignment
+        .split('=')
+        .next()
+        .unwrap_or_default()
+        .to_lowercase();
+    matches!(key.as_str(), "git_dir" | "git_work_tree" | "git_common_dir")
 }
 
 /// The verdict for one payload with the real probes.
