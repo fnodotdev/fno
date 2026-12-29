@@ -415,7 +415,9 @@ if grep -qP '\x1b' "$err"; then forbidden "raw control byte in receipts" reached
 # GitHub is a recording stub on the host PATH; the origin is a local bare
 # repo behind a github.com URL, so the slug resolves and the push is real.
 bare="$WORK/origin.git"
-git init -q --bare "$bare"
+# HEAD names the seeded branch, as a GitHub remote's does: pr create asks
+# origin for its default branch and refuses an origin that advertises none.
+git init -q --bare -b main "$bare"
 git -C "$repo" remote add origin https://github.com/e2e/sbx.git
 git -C "$repo" config "url.$bare.insteadOf" https://github.com/e2e/sbx.git
 # Seed origin by fetching into the bare, not pushing: a `git push origin
