@@ -3,7 +3,7 @@
 # Four instruments: calls, calls-60d, repo-refs, and runtime-wired.
 # calls: 2,511,278 command strings from 17,664 Claude transcript files (14.0 GB).
 # calls-60d: the same transcript corpus restricted to files modified within 60 days.
-# repo-refs: scripts/diagnostics/command-callers.py caller counts with positive controls.
+# repo-refs: whole-repo caller sweep counts with positive controls.
 # runtime-wired: executable callers outside docs, tests, baselines, scratchpads, and diffs.
 command	calls	calls-60d	repo-refs	runtime-wired	verdict	destination	note
 agents	3889	3875	1739	418	keep-as-root	agents	

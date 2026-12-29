@@ -75,7 +75,6 @@ scripts/ci/check-oos-tracked.sh	1
 scripts/ci/check-prescribed-commands.sh	1
 scripts/ci/command-collapse-map.tsv	1
 scripts/ci/preflight.sh	4
-scripts/diagnostics/command-callers.py	1
 scripts/diagnostics/guard-corpus-sweep.py	2
 scripts/lib/auto-complete.sh	1
 scripts/lib/cargo-rustc-wrapper.sh	2
