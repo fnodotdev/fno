@@ -51,6 +51,8 @@ fn reads_and_help_are_not_launches() {
         "gemini -i mcp",
         "grok agent stdio",
         "muse exec go",
+        "zcode --prompt=go --output-format stream-json",
+        "grok wrap make",
     ] {
         assert_eq!(parse_command(cmd, "/repo").len(), 1, "{cmd}");
     }

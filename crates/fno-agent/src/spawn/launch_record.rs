@@ -191,7 +191,7 @@ fn segments(cmd: &str) -> Vec<Vec<String>> {
 
 /// Harnesses whose binary name equals their id, past claude and codex, each
 /// with the subcommand words that start no session: a login, a listing, a
-/// server host. A word that opens or resumes a picker-less session stays off.
+/// server host. A word that starts a session or runs a command stays off.
 #[rustfmt::skip]
 const PROMPT_HARNESSES: &[(&str, &[&str])] = &[
     ("agy", &[
@@ -209,13 +209,13 @@ const PROMPT_HARNESSES: &[(&str, &[&str])] = &[
     ]),
     ("cursor-agent", &[
         "about", "create-chat", "help", "install-shell-integration", "login", "logout", "ls",
-        "mcp", "models", "sandbox", "status", "uninstall-shell-integration", "update", "upgrade",
+        "mcp", "models", "status", "uninstall-shell-integration", "update", "upgrade",
         "whoami",
     ]),
     ("grok", &[
         "completions", "disk-usage", "doctor", "du", "export", "help", "import", "inspect",
         "leader", "login", "logout", "mcp", "memory", "models", "plugin", "sessions", "setup",
-        "share", "trace", "update", "usage", "v", "version", "worktree", "wrap",
+        "share", "trace", "update", "usage", "v", "version", "worktree",
     ]),
     ("zcode", &[
         "agent-server", "app-server", "commands", "doctor", "help", "hooks", "login", "logout",
@@ -714,9 +714,11 @@ fn segment_launches(seg: &[String], here: &mut String, out: &mut Vec<Launch>) {
                 _ => (args, false),
             };
             #[rustfmt::skip]
-            let print = has_any(args, &[
+            const SESSION_FLAGS: &[&str] = &[
                 "-p", "--print", "--prompt", "-i", "--prompt-interactive", "--single", "--target",
-            ]);
+            ];
+            // `flag_value` reads the `--prompt=x` spelling, which zcode uses.
+            let print = has_any(args, SESSION_FLAGS) || flag_value(args, SESSION_FLAGS).is_some();
             let pos = positionals(args);
             let idle = pos.first().is_none_or(|w| management.contains(&w.as_str()));
             if !sub && !print && idle {
