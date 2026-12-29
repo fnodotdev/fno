@@ -178,6 +178,7 @@ pub struct MovePlan {
     pub origin_record: Option<PathBuf>,
     pub row_json: String,
     pub route_settings: Option<PathBuf>,
+    pub account: Option<String>,
     pub claims: Vec<String>,
     pub host: String,
     pub from_host: String,
@@ -413,6 +414,7 @@ pub fn build_plan(
     Ok(MovePlan {
         row_json: record.row_json,
         route_settings: record.route_settings,
+        account: record.account,
         name: row.name.clone(),
         session_id,
         harness: row.harness.clone(),

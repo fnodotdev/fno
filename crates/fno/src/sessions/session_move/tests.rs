@@ -36,6 +36,7 @@ fn facts(dirty: bool) -> Facts {
             row_json: r#"{"name":"w1","node":"x-1"}"#.into(),
             manifest_cwd: None,
             route_settings: None,
+            account: None,
         }),
     }
 }
@@ -54,6 +55,7 @@ struct Fake {
     tracked: String,
     itemized: String,
     links: String,
+    inside: String,
 }
 
 impl Fake {
@@ -67,6 +69,7 @@ impl Fake {
             tracked: String::new(),
             itemized: String::new(),
             links: String::new(),
+            inside: String::new(),
         }
     }
     fn ssh_calls(&self) -> usize {
@@ -98,6 +101,7 @@ impl Shell for Fake {
             }
             "ssh" if remote.contains("--git-common-dir") => self.held.clone(),
             "ssh" if remote.contains("readlink") => self.links.clone(),
+            "ssh" if remote.contains("-print0") => self.inside.clone(),
             "ssh" if remote.contains("ls-files") => self.tracked.clone(),
             "ssh" if remote.contains("status --porcelain") => self.status.clone(),
             "ssh" if remote.contains(" log -n ") => "deadbeef0123\tunpushed fix\n".into(),
@@ -476,6 +480,13 @@ fn a_target_that_is_a_main_checkout_or_holds_other_work_refuses() {
     shell.itemized = "cL+++++++ b -> x\n".into();
     shell.links = "./stray\telsewhere\n".into();
     assert_eq!(lost(&shell, true), ["b", "stray"]);
+
+    // A nested repository is listed whole, so a link over its file is seen.
+    shell.status = "!! nested/\0".into();
+    shell.inside = "nested/f\0".into();
+    shell.links.clear();
+    shell.itemized = "cL+++++++ nested/f -> x\n".into();
+    assert_eq!(lost(&shell, true), ["nested/f"]);
 
     // A skip-worktree file reads clean to git status, so it is never clean here.
     shell.status.clear();

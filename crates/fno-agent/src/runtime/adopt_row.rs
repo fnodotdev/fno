@@ -5,6 +5,7 @@
 //! The door answers success only after a read-back shows the row.
 //!
 //! - `adopt --row-check` answers 0 on a build that has this door.
+//! - `adopt --row-check <account>` answers 0 when this machine can bind it.
 //! - `adopt <sid> --print-row` prints the stored row and the manifest worktree.
 //! - `adopt <sid> --row <json>` writes the carried row and reads it back.
 
@@ -186,6 +187,13 @@ pub(crate) fn dispatch(rest: &[String], home: &AgentsHome) -> Option<i32> {
             println!("row-carry");
             Some(0)
         }
+        ["--row-check", account] => Some(match crate::reentry::account_binding(account) {
+            Ok(_) => 0,
+            Err(e) => {
+                eprintln!("fno agent registry adopt: {e}");
+                13
+            }
+        }),
         [sid, "--print-row"] => Some(match print_row(home, sid) {
             Some(out) => {
                 println!("{out}");

@@ -28,6 +28,11 @@ pub enum Blocked {
     MissingRoute(PathBuf),
     NotAWorktree(PathBuf),
     TargetOldFno(String),
+    TargetAccount {
+        host: String,
+        account: String,
+        detail: String,
+    },
     TargetNameTaken {
         host: String,
         name: String,
@@ -78,6 +83,10 @@ impl fmt::Display for Blocked {
             Blocked::TargetOldFno(host) => write!(
                 f,
                 "the fno on {host} cannot take a carried row; update it there, then retry"
+            ),
+            Blocked::TargetAccount { host, account, detail } => write!(
+                f,
+                "{host} cannot use the launch account {account} of this row: {detail}; add it there, then retry"
             ),
             Blocked::TargetNameTaken { host, name, session } => write!(
                 f,
@@ -161,6 +170,8 @@ pub struct Record {
     pub row_json: String,
     pub manifest_cwd: Option<String>,
     pub route_settings: Option<PathBuf>,
+    /// The row's launch account, when it is not the default one.
+    pub account: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -176,6 +187,8 @@ struct RowParts {
     name: Option<String>,
     #[serde(default)]
     route_settings_path: Option<String>,
+    #[serde(default)]
+    launch_account: Option<String>,
 }
 
 /// Read the row the target will be given, before anything stops.
@@ -207,6 +220,9 @@ pub(super) fn read_record(shell: &dyn Shell, name: &str, sid: &str) -> Result<Re
     Ok(Record {
         row_json: printed.row.to_string(),
         manifest_cwd: printed.manifest_cwd,
+        account: parts
+            .launch_account
+            .filter(|a| !matches!(a.as_str(), "" | "default" | "unknown")),
         route_settings: parts
             .route_settings_path
             .filter(|p| !p.is_empty())
@@ -489,7 +505,21 @@ pub(super) fn check_target_work(shell: &dyn Shell, plan: &MovePlan) -> Result<()
     let status = ask(format!(
         "git -C {p} status --porcelain -z --untracked-files=all{ignored}"
     ))?;
-    let present: HashSet<&str> = status_paths(&status).into_iter().collect();
+    let mut present: HashSet<&str> = status_paths(&status).into_iter().collect();
+    // git names a nested repository by its directory alone. List what is in
+    // it, so a file the sync replaces there is seen.
+    let dirs: Vec<String> = present
+        .iter()
+        .filter(|d| plan.dirty && d.ends_with('/'))
+        .map(|d| sh_quote(d))
+        .collect();
+    let inside = if dirs.is_empty() {
+        String::new()
+    } else {
+        let dirs = dirs.join(" ");
+        ask(format!("cd {p} && find {dirs} -type f -print0"))?
+    };
+    present.extend(inside.split('\0').filter(|f| !f.is_empty()));
     let mut files: Vec<String> = if plan.dirty {
         // `-v` tags each file. Only `H` is plain: git status stays silent on
         // edits to a skip-worktree or assume-unchanged file.
@@ -575,6 +605,15 @@ pub(super) fn check_target(shell: &dyn Shell, plan: &MovePlan) -> Result<(), Ref
 pub(super) fn check_target_row(shell: &dyn Shell, plan: &MovePlan) -> Result<(), Blocked> {
     remote_run(shell, &plan.host, "fno agent registry adopt --row-check")
         .map_err(|_| Blocked::TargetOldFno(plan.host.clone()))?;
+    // A resume under an account the target lacks fails after the stop.
+    if let Some(account) = &plan.account {
+        let ask = format!("fno agent registry adopt --row-check {}", sh_quote(account));
+        remote_run(shell, &plan.host, &ask).map_err(|f| Blocked::TargetAccount {
+            host: plan.host.clone(),
+            account: account.clone(),
+            detail: f.0,
+        })?;
+    }
     let rows = super::read_rows_on(shell, &plan.host).map_err(|e| Blocked::TargetUnread {
         host: plan.host.clone(),
         path: plan.worktree.clone(),
