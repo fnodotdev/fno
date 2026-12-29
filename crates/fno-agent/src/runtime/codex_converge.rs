@@ -1539,8 +1539,11 @@ fn read_marker(home: &Path) -> Result<Map<String, Value>, Option<ConvergeError>>
         )));
     }
     let source = text(&marker, "source");
+    // A release marker names fno's own catalog, or the git source an older
+    // install wrote.
     let source_ok = if channel == "release" {
         same_release_source("git", &source)
+            || same_local_source("local", &source, &release_root(home))
     } else {
         !source.is_empty()
     };
