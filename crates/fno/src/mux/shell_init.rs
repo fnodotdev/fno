@@ -37,7 +37,7 @@ pub(crate) const ZSH_SHELL_INIT: &str = r#"if [ -z "${_FNO_OSC133:-}" ]; then
     local typed="$1" s=0 waited=""
     shift
     _fno_agent_wait "$typed" && waited=1
-    command "$@" || s=$?
+    "$@" || s=$?
     [ -n "$waited" ] && printf '\033]133;P;fno-agent-done\a'
     return "$s"
   }
@@ -49,17 +49,24 @@ pub(crate) const ZSH_SHELL_INIT: &str = r#"if [ -z "${_FNO_OSC133:-}" ]; then
   # `function name` so a user's alias of the same name is not expanded here.
   function claude {
     case "$*" in
-      *--settings*) _fno_agent_run "claude $*" claude "$@" ;;
+      *--settings*) _fno_agent_run "claude $*" command claude "$@" ;;
       *)
         if [ -n "${FNO_CLAUDE_THEME:-}" ]; then
-          _fno_agent_run "claude $*" claude --settings "{\"theme\":\"$FNO_CLAUDE_THEME\"}" "$@"
+          _fno_agent_run "claude $*" command claude --settings "{\"theme\":\"$FNO_CLAUDE_THEME\"}" "$@"
         else
-          _fno_agent_run "claude $*" claude "$@"
+          _fno_agent_run "claude $*" command claude "$@"
         fi
         ;;
     esac
   }
-  (( $+functions[codex] )) || function codex { _fno_agent_run "codex $*" codex "$@" }
+  # A user's own codex function keeps running, under a new name.
+  _fno_codex=(command codex)
+  if (( $+functions[codex] )); then
+    autoload +X codex 2>/dev/null || true
+    functions[_fno_user_codex]=$functions[codex]
+    _fno_codex=(_fno_user_codex)
+  fi
+  function codex { _fno_agent_run "codex $*" "${_fno_codex[@]}" "$@" }
 fi
 "#;
 
@@ -106,7 +113,7 @@ pub(crate) const BASH_SHELL_INIT: &str = r#"if [ -z "${_FNO_OSC133:-}" ]; then
     local typed="$1" s=0 waited=""
     shift
     _fno_agent_wait "$typed" && waited=1
-    command "$@" || s=$?
+    "$@" || s=$?
     [ -n "$waited" ] && printf '\033]133;P;fno-agent-done\a'
     return "$s"
   }
@@ -121,17 +128,23 @@ pub(crate) const BASH_SHELL_INIT: &str = r#"if [ -z "${_FNO_OSC133:-}" ]; then
   # `function name` so a user's alias of the same name is not expanded here.
   function claude {
     case "$*" in
-      *--settings*) _fno_agent_run "claude $*" claude "$@" ;;
+      *--settings*) _fno_agent_run "claude $*" command claude "$@" ;;
       *)
         if [ -n "${FNO_CLAUDE_THEME:-}" ]; then
-          _fno_agent_run "claude $*" claude --settings "{\"theme\":\"$FNO_CLAUDE_THEME\"}" "$@"
+          _fno_agent_run "claude $*" command claude --settings "{\"theme\":\"$FNO_CLAUDE_THEME\"}" "$@"
         else
-          _fno_agent_run "claude $*" claude "$@"
+          _fno_agent_run "claude $*" command claude "$@"
         fi
         ;;
     esac
   }
-  declare -F codex >/dev/null || function codex { _fno_agent_run "codex $*" codex "$@"; }
+  # A user's own codex function keeps running, under a new name.
+  _fno_codex=(command codex)
+  if declare -F codex >/dev/null; then
+    eval "_fno_user_$(declare -f codex)"
+    _fno_codex=(_fno_user_codex)
+  fi
+  function codex { _fno_agent_run "codex $*" "${_fno_codex[@]}" "$@"; }
 fi
 "#;
 
@@ -285,6 +298,13 @@ mod tests {
                 let end = stdout.contains("133;P;fno-agent-done\u{7}");
                 assert_eq!((start, end), (tagged, tagged), "{shell} {line}: {stdout:?}");
             }
+            let own = format!("codex() {{ command codex; printf 'own '; }}\n{snippet}");
+            let (ok, stdout) = run(&own, "", "codex", shell);
+            assert!(ok, "{shell} own function: script failed");
+            assert!(
+                stdout.contains("fno-agent-done") && stdout.contains("own "),
+                "{shell} own function is tagged and still runs: {stdout:?}"
+            );
         }
 
         if has_zsh {
