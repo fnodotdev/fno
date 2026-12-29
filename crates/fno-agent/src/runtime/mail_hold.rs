@@ -730,7 +730,8 @@ pub fn spend_answer_pass(qid: &str) {
         .map_or(Ok(()), std::fs::create_dir_all)
         .and_then(|()| std::fs::write(&path, ""));
     if let Err(e) = written {
-        eprintln!("mail-hold: the answer pass for {qid} is not marked spent: {e}");
+        let shown = crate::numbers::display(qid);
+        eprintln!("mail-hold: the answer pass for {shown} is not marked spent: {e}");
     }
 }
 

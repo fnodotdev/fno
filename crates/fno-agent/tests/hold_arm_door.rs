@@ -215,6 +215,7 @@ fn only_the_users_answer_passes_a_conversation_hold() {
     pin_hold_env(tmp.path());
     // The questions store sits beside the agents home, so nest it in the dir.
     std::env::set_var("FNO_AGENT_HOME", tmp.path().join("agents"));
+    std::fs::create_dir_all(tmp.path().join("agents")).unwrap();
     seed_registry_row("worker", SID);
     assert_eq!(run_mail_hold(&["--session".into(), SID.into()]), 0);
     let now = chrono::Utc::now();
