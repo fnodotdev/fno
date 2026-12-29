@@ -16,8 +16,9 @@
 //!    status past the idea rungs) nor parked with a named reason (a deferral,
 //!    which always carries one, or a blocker).
 //!
-//! Checks 1 to 3 read only a line that names a PR, a node or a worker. A
-//! sentence that names no work can ask for nothing.
+//! Checks 1 to 3 read only a line that names work: a sentence that names none
+//! can ask for nothing. A PR, a node and a worker are work. For checks 1 and 2
+//! a release version and a question number are work too.
 //!
 //! A turn is every row after the previous end-of-turn reply, so a beat woken
 //! by a loop, mail or hook row is its own turn whatever shape the wake takes.
@@ -260,8 +261,23 @@ fn numbers_in(text: &str) -> Vec<Subject> {
         .collect()
 }
 
-/// The first ask of `message` that names a PR, a node or a worker and that
-/// `held` holds: in its sentence, in the one before it, or in its list.
+/// Whether `text` names a release version: `v0.0.26`, `0.0.26`, `0.0.26rc1`.
+fn names_release(text: &str) -> bool {
+    text.split_whitespace().any(|word| {
+        let word = word.trim_start_matches(|c: char| !c.is_alphanumeric());
+        let mut parts = word.trim_start_matches(['v', 'V']).splitn(3, '.');
+        let whole = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+        parts.next().is_some_and(whole)
+            && parts.next().is_some_and(whole)
+            && parts
+                .next()
+                .is_some_and(|patch| patch.starts_with(|c: char| c.is_ascii_digit()))
+    })
+}
+
+/// The first ask of `message` that names work and that `held` holds: in its
+/// sentence, in the one before it, or in its list. Work is a PR, a node, a
+/// worker, a release version or a question number.
 fn ask_on_work(message: &str, facts: &dyn Facts, held: impl Fn(&str) -> bool) -> Option<String> {
     let mut asks = waiting_asks(message);
     asks.retain(|waiting| held(&waiting.ask));
@@ -269,7 +285,11 @@ fn ask_on_work(message: &str, facts: &dyn Facts, held: impl Fn(&str) -> bool) ->
         return None;
     }
     let workers = facts.workers();
-    let named = |text: &str| !subjects_in(text, &workers, facts).is_empty();
+    let named = |text: &str| {
+        names_release(text)
+            || words(text).any(crate::numbers::reads_as_number)
+            || !subjects_in(text, &workers, facts).is_empty()
+    };
     asks.into_iter()
         .find(|waiting| {
             named(waiting.sentence)

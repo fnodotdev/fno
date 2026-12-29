@@ -34,8 +34,15 @@ fn bash(command: &str) -> String {
 }
 
 const ASK: &str = "PR 1990 still waits for your approval.";
-/// An ask that names no PR, node or worker.
-const NO_WORK: &str = "The v0.0.17 rc still waits for your approval.";
+/// Asks that name a release or a question number and no PR, node or worker.
+const OTHER_WORK: [&str; 4] = [
+    "The v0.0.17 rc still waits for your approval.",
+    "The 0.0.26 release waits for your approval.",
+    "0.0.26rc1 waits for your approval.",
+    "D3622 waits on you.",
+];
+/// A sentence about asks that names no work.
+const NO_WORK: &str = "The hook stops a line that is waiting on you without its number.";
 const OPEN: Fake = Fake {
     board: Ok(None),
     settled: Vec::new(),
@@ -60,6 +67,9 @@ fn lead_turn_rows() {
     assert_eq!(turn.started_at.as_deref(), Some("2026-11-19T19:45:00Z"));
     assert_eq!(turn.commands, vec!["ls".to_string()]);
     assert!(unread_ask(NO_WORK, &turn, &OPEN).is_none());
+    for ask in OTHER_WORK {
+        assert!(unread_ask(ask, &turn, &OPEN).is_some(), "{ask}");
+    }
     let reason = unread_ask(ASK, &turn, &OPEN).expect("an unread ask blocks");
     assert!(reason.contains("waits for your approval"), "{reason}");
     assert!(
@@ -194,11 +204,17 @@ fn a_footer_ask_said_twice_is_filed_not_typed_again() {
     assert!(repeated_ask(ASK, &turn, &OPEN).is_none());
     let turn = parse_turn(&next.join("\n"), ASK).expect("claude turn");
     assert!(repeated_ask("PR 1994 needs your decision on the tag name.", &turn, &OPEN).is_none());
-    let rc = Turn {
-        prior_replies: vec![NO_WORK.to_string(); 2],
-        ..Turn::default()
+    let said_twice = |ask: &str| {
+        let turn = Turn {
+            prior_replies: vec![ask.to_string(); 2],
+            ..Turn::default()
+        };
+        repeated_ask(ask, &turn, &OPEN).is_some()
     };
-    assert!(repeated_ask(NO_WORK, &rc, &OPEN).is_none());
+    assert!(!said_twice(NO_WORK));
+    for ask in OTHER_WORK {
+        assert!(said_twice(ask), "{ask}");
+    }
 }
 
 #[test]
