@@ -47,12 +47,26 @@ impl Core {
             && self.detached_pane_for_agent(a).is_none()
     }
 
+    /// A hand-opened agent that quit leaves its pane to the shell. The pane
+    /// is unnamed (a worker's carries its row's name) and still running, so
+    /// the exited row's ref no longer names what the pane shows.
+    fn mux_ref_left_to_shell(&self, a: &RegistryAgent) -> bool {
+        let Some((sess, pane)) = &a.mux else {
+            return false;
+        };
+        a.exited
+            && sess == &self.session_name
+            && self.panes.get(pane).is_some_and(|e| {
+                e.name.is_none() && e.refused_worker.is_none() && e.pty.is_child_alive()
+            })
+    }
+
     /// The one door a registry snapshot enters `self.agents` through: a stale
     /// same-session `mux` ref on a live attachable row is cleared here, so
     /// every reader (row build, reach, thread door) sees a paneless row.
     pub(crate) fn set_agent_rows(&mut self, mut rows: Vec<RegistryAgent>) {
         for a in &mut rows {
-            if self.mux_ref_dead_on_attachable(a) {
+            if self.mux_ref_dead_on_attachable(a) || self.mux_ref_left_to_shell(a) {
                 a.mux = None;
             }
         }

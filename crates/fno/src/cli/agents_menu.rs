@@ -116,6 +116,7 @@ const MAIL_ADMIN: &[Node] = &[
     command("pane-prepare", &["mail", "pane-prepare"], "The pane-send renderer in the fno-agent binary."),
     command("seed-provenance", &["mail", "seed-provenance"], "The seed-provenance command in the fno-agent binary."),
     command("sent", &["mail", "sent"], "List mail this session sent, with claim state."),
+    command("sent-remote", &["mail", "sent-remote"], "The shared store's status and refusal reasons for rows this host sent (the fno-agent status read)."),
     command("team", &["mail", "team"], "Announce one body to a fleet scope as one bus line."),
     command("withdraw", &["mail", "withdraw"], "Retract a message the recipient has not picked up."),
     command("backfill", &["mail", "backfill"], "Import past cross-session mail from transcripts into the bus log; dry run by default, --apply writes."),

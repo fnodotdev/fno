@@ -738,77 +738,30 @@ fn emit_fd_limit(view: &de::DoctorReport, err: bool) {
         .map(|v| v.to_string())
         .unwrap_or_else(|| "null".into());
     let floor = fd.and_then(|f| f.threshold).unwrap_or(1024);
-    if !cfg!(target_os = "macos") {
-        // Off macOS, `verdict == "low"` only fires when the hard limit is
-        // also at or under the floor (see `fd_low_verdict` in
-        // `collectors.rs`): fno already raises a raisable soft limit for
-        // the workers it starts, so reaching here means the hard limit
-        // itself needs raising, which fno cannot do for the user.
-        let hard = fd
-            .and_then(|f| f.hard.as_ref())
-            .map(|v| v.to_string())
-            .unwrap_or_else(|| "null".into());
-        emit(
-            err,
-            &format!(
-                "fno doctor: open-file limit is {soft} soft / {hard} hard in THIS process (floor {floor})."
-            ),
-        );
-        emit(
-            err,
-            "The hard limit is at or under the floor, so fno cannot raise it for the workers it starts.",
-        );
-        emit(
-            err,
-            "Raise the hard limit: add `<user> hard nofile 65536` to /etc/security/limits.conf (or a file under /etc/security/limits.d/), then log in again. A systemd unit instead sets `LimitNOFILE=65536`.",
-        );
-        return;
-    }
-    let launchd = fd.and_then(|f| f.launchd_soft.as_ref());
-    if launchd.is_none() {
-        emit(
-            err,
-            &format!("fno doctor: open-file soft limit is {soft} in THIS process (floor {floor})."),
-        );
-        emit(
-            err,
-            "Raise it in the launch context that starts this process (shell profile, service unit, or container limits)."
-        );
-        return;
-    }
-    let soft_num = soft_v.and_then(Value::as_i64);
-    let floor2 = fd.and_then(|f| f.threshold).unwrap_or(1024);
-    let below = soft_num.is_some() && soft_num.unwrap_or(0) <= floor2;
-    if below {
-        emit(
-            err,
-            &format!(
-                "fno doctor: open-file soft limit is {} in THIS process (floor {}).",
-                soft_num.unwrap_or(0),
-                floor2
-            ),
-        );
-    } else {
-        emit(err, &format!(
-            "fno doctor: open-file soft limit is {} in THIS process, but launchd's session default is {} (floor {}).",
-            soft_num.unwrap_or(0),
-            launchd.and_then(Value::as_i64).unwrap_or(0),
-            floor2
-        ));
-    }
-    let kern = fd.and_then(|f| f.kern_maxfiles);
-    let kern_note = match kern {
-        Some(k) => format!("kern.maxfiles is {k}, so the kernel is not the constraint"),
-        None => "the kernel's own ceiling is far higher than either number".to_string(),
-    };
-    emit(err, &format!(
-        "The limit is inherited from the launch context, not the machine: {kern_note}, and a login shell can read a healthy number while every spawned worker starves."
-    ));
+    // `verdict == "low"` only fires when the hard limit is at or under the
+    // floor (see `fd_low_verdict` in `collectors.rs`): fno already raises a
+    // raisable soft limit for the workers it starts, so reaching here means the
+    // hard limit itself needs raising, which fno cannot do for the user.
+    let hard = fd
+        .and_then(|f| f.hard.as_ref())
+        .map(|v| v.to_string())
+        .unwrap_or_else(|| "null".into());
     emit(
         err,
-        "Raise it for launchd children: sudo launchctl limit maxfiles 65536 unlimited",
+        &format!(
+            "fno doctor: open-file limit is {soft} soft / {hard} hard in THIS process (floor {floor})."
+        ),
     );
-    emit(err, "The raise only reaches NEWLY launched processes, so restart the affected sessions afterwards. Persistence across reboot needs a LaunchDaemon plist.");
+    emit(
+        err,
+        "The hard limit is at or under the floor, so fno cannot raise it for the workers it starts.",
+    );
+    let fix = if cfg!(target_os = "macos") {
+        "Raise the hard limit: `sudo launchctl limit maxfiles 65536 unlimited`, then restart the affected sessions. Persistence across reboot needs a LaunchDaemon plist."
+    } else {
+        "Raise the hard limit: add `<user> hard nofile 65536` to /etc/security/limits.conf (or a file under /etc/security/limits.d/), then log in again. A systemd unit instead sets `LimitNOFILE=65536`."
+    };
+    emit(err, fix);
 }
 
 fn emit_dead_letter(view: &de::DoctorReport, err: bool) {

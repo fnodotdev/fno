@@ -4,14 +4,16 @@
 //! state, never a second copy.
 
 use super::engine::{
-    deliver_live, load_and_resolve_target, mail_inject_codex, registered_family1_state,
+    deliver_live, deliver_live_guarded, load_and_resolve_target, mail_inject_codex,
+    registered_family1_state,
 };
 use crate::harness::{AsHarness, Harness};
 use fno_mail::state::{newest_state, DeliveryState};
 use serde_json::Value;
 
 /// The retry of message `id`: `Err` names why it did not run at all.
-pub(crate) fn retry_message(id: &str) -> Result<DeliveryState, String> {
+/// `guarded` is the daemon's retry, which types into a pane nobody watches.
+pub(crate) fn retry_message(id: &str, guarded: bool) -> Result<DeliveryState, String> {
     let bus = crate::mail_paths::state_bus_dir_opt().ok_or("no mail bus to read")?;
     let text = std::fs::read_to_string(bus.join("messages.jsonl"))
         .map_err(|e| format!("mail bus unreadable: {e}"))?;
@@ -43,8 +45,12 @@ pub(crate) fn retry_message(id: &str) -> Result<DeliveryState, String> {
     let mut reasons = Vec::new();
     let (entry, state) = match load_and_resolve_target(&to, &from) {
         Ok((_, entry)) => {
-            let family1 = registered_family1_state(&entry);
-            let state = deliver_live(&entry, &turn, &from, None, &mut reasons, &family1);
+            let state = if guarded {
+                deliver_live_guarded(&entry, &turn, &from, &mut reasons)
+            } else {
+                let family1 = registered_family1_state(&entry);
+                deliver_live(&entry, &turn, &from, None, &mut reasons, &family1)
+            };
             (entry, state)
         }
         // A codex thread needs no registry row to take its mail.
@@ -89,7 +95,7 @@ pub(crate) fn run(args: &[String]) -> i32 {
         eprintln!("usage: fno-agent mail-threads retry <msg-id>");
         return 2;
     };
-    match retry_message(id) {
+    match retry_message(id, false) {
         Ok(state) => {
             let mut out = state.to_json();
             if !state.reached() {

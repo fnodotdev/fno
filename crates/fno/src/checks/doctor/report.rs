@@ -958,24 +958,17 @@ impl Blockers {
         }
         let fd = rep.get("fd_limit").cloned().unwrap_or(Value::Null);
         if fd.get("verdict").and_then(Value::as_str) == Some("low") {
-            if cfg!(target_os = "macos") {
-                blockers.push(format!(
-                    "open-file limit is low (launchd soft {}); reaches spawned workers only, not this shell.",
-                    fd.get("launchd_soft").map(|v| v.to_string()).unwrap_or_else(|| "null".into())
-                ));
-            } else {
-                #[derive(serde::Deserialize, Default)]
-                struct FdHardFloor {
-                    hard: Option<Value>,
-                    threshold: Option<Value>,
-                }
-                let fdb: FdHardFloor = serde_json::from_value(fd.clone()).unwrap_or_default();
-                blockers.push(format!(
-                    "open-file hard limit is {}, at or under the {} floor; fno cannot raise the workers it starts past it.",
-                    fdb.hard.map(|v| v.to_string()).unwrap_or_else(|| "null".into()),
-                    fdb.threshold.map(|v| v.to_string()).unwrap_or_else(|| "1024".into()),
-                ));
+            #[derive(serde::Deserialize, Default)]
+            struct FdHardFloor {
+                hard: Option<Value>,
+                threshold: Option<Value>,
             }
+            let fdb: FdHardFloor = serde_json::from_value(fd.clone()).unwrap_or_default();
+            blockers.push(format!(
+                "open-file hard limit is {}, at or under the {} floor; fno cannot raise the workers it starts past it.",
+                fdb.hard.map(|v| v.to_string()).unwrap_or_else(|| "null".into()),
+                fdb.threshold.map(|v| v.to_string()).unwrap_or_else(|| "1024".into()),
+            ));
         }
         let disk = rep.get("disk_free").cloned().unwrap_or(Value::Null);
         if disk.get("verdict").and_then(Value::as_str) == Some("low") {
@@ -1061,14 +1054,12 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     #[test]
-    #[cfg(not(target_os = "macos"))]
-    fn off_macos_low_fd_limit_names_no_launchd_word() {
+    fn low_fd_limit_names_the_hard_limit_it_judged() {
         let rep = json!({"fd_limit": {"verdict": "low", "hard": 1024, "threshold": 1024}});
         let blockers = Blockers::of(&rep).0;
-        assert!(blockers.iter().any(|b| b.contains("open-file hard limit")));
-        assert!(blockers.iter().all(|b| {
-            !b.contains("launchctl") && !b.contains("launchd") && !b.contains("LaunchDaemon")
-        }));
+        assert!(blockers
+            .iter()
+            .any(|b| b.contains("open-file hard limit is 1024")));
     }
 
     /// The case matrix over tempdirs: only `stale_copy` carries a row, and

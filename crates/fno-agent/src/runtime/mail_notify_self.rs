@@ -130,6 +130,8 @@ pub(crate) struct Pending<'a> {
     /// are per form.
     form_by_id: HashMap<String, String>,
     pub(crate) lines: Vec<String>,
+    /// A live in-flight mark cut the scan short; a later pass must look again.
+    pub(crate) blocked: bool,
 }
 
 impl Pending<'_> {
@@ -200,7 +202,12 @@ pub(crate) fn pending<'a>(
                 .unwrap_or(usize::MAX)
         });
     }
-    let unread = collected;
+    let mut unread = collected;
+    // Stop before a row whose live copy is still in flight: it and the rows
+    // after it wait, so the cursor never passes it.
+    let cut = crate::mail_inflight::first_marked(&unread, session);
+    let blocked = cut.is_some();
+    unread.truncate(cut.unwrap_or(unread.len()));
     // The transcript can run to tens of MB: read it only when there is mail.
     let present = if unread.is_empty() {
         None
@@ -229,10 +236,7 @@ pub(crate) fn pending<'a>(
             let from = m.get("from").and_then(Value::as_str).unwrap_or("");
             let ts = m.get("ts").and_then(Value::as_str).unwrap_or("");
             let body = m.get("body").and_then(Value::as_str).unwrap_or("");
-            lines.push(format!(
-                "\n--- from {from} ({ts})  id:{} ---",
-                crate::numbers::mail_token(id)
-            ));
+            lines.push(format!("\n--- from {from} ({ts})  id:{id} ---"));
             lines.push(body.trim_end_matches('\n').to_string());
         }
         lines.push(
@@ -244,6 +248,7 @@ pub(crate) fn pending<'a>(
         rows,
         form_by_id,
         lines,
+        blocked,
     }
 }
 

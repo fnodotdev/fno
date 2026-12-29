@@ -396,6 +396,10 @@ pub(super) async fn spawn_codex_thread_lane(
         role.as_ref().map(|(_, scope)| scope.as_str()),
     );
     let session_id = entry.harness_session_id.clone().unwrap_or_default();
+    // The row moves into the registry write below; keep its discriminator so
+    // the join mark after `Ok(true)` reads the row's own origin and harness.
+    let entry_origin = entry.origin.clone();
+    let entry_harness = entry.harness.clone();
     let access = crate::launch_access::Access::of(&entry);
     let row_started = std::time::Instant::now();
     let inserted = update_registry_offloaded(ctx.home.registry_json(), move |registry| {
@@ -442,6 +446,17 @@ pub(super) async fn spawn_codex_thread_lane(
         Ok(true) => {
             super::codex_thread_resume::record_access(ctx, name, &session_id, access, "start")
                 .await;
+            // The row just landed with the thread id, so this process is the
+            // first that can join the spawned session at birth. The helper's
+            // origin gate keeps an adopted row unmarked.
+            if let Some(harness) = entry_harness.as_deref() {
+                crate::join_marker::mark_spawned_session(
+                    ctx.home.root(),
+                    entry_origin.as_deref(),
+                    harness,
+                    &session_id,
+                );
+            }
         }
         Ok(false) => {
             let archive = archive_spawned_thread(&mut driver, &session_id).await;

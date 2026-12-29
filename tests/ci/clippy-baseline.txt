@@ -5912,8 +5912,8 @@ crates/fno-agent/src/runtime/codex_converge.rs	clippy::indexing_slicing	let vers
 crates/fno-agent/src/runtime/codex_converge.rs	clippy::let_underscore_must_use	let _ = fs::remove_dir_all(&q.quarantine);
 crates/fno-agent/src/runtime/codex_converge.rs	clippy::let_underscore_must_use	let _ = fs::remove_file(&temp);
 crates/fno-agent/src/runtime/codex_converge.rs	clippy::too_many_lines	fn restore_snapshot(
-crates/fno-agent/src/runtime/codex_converge.rs	clippy::too_many_lines	pub fn converge(r: Runner, home: &Path, req: &Request) -> Result<Converged, ConvergeError> {
-crates/fno-agent/src/runtime/codex_converge.rs	clippy::too_many_lines	pub fn inspect(r: Runner, home: &Path) -> Value {
+crates/fno-agent/src/runtime/codex_converge.rs	clippy::too_many_lines	fn converge_at(
+crates/fno-agent/src/runtime/codex_converge.rs	clippy::too_many_lines	fn inspect_at(r: Runner, home: &Path, release: &str) -> Value {
 crates/fno-agent/src/runtime/codex_converge_tests.rs	clippy::indexing_slicing	&& stranded[0]
 crates/fno-agent/src/runtime/codex_converge_tests.rs	clippy::indexing_slicing	(verdict["status"].as_str(), verdict["issue"].as_str()),
 crates/fno-agent/src/runtime/codex_converge_tests.rs	clippy::indexing_slicing	assert_eq!(inspect_with(&mut fake)["status"], "fresh");
@@ -6229,7 +6229,7 @@ crates/fno-agent/src/runtime/daemon/shell_writers_sweep.rs	clippy::let_underscor
 crates/fno-agent/src/runtime/daemon/stop.rs	clippy::let_underscore_must_use	let _ = ctx.emitter.emit(
 crates/fno-agent/src/runtime/daemon/stop.rs	clippy::let_underscore_must_use	let _ = ctx.emitter.emit("agent_stopped", &json!({"name": name}));
 crates/fno-agent/src/runtime/daemon/stop.rs	clippy::let_underscore_must_use	let _ = emitter.emit(
-crates/fno-agent/src/runtime/daemon/stop.rs	clippy::too_many_lines	async fn stop_body(ctx: &Ctx, req: &Request) -> Response {
+crates/fno-agent/src/runtime/daemon/stop.rs	clippy::too_many_lines	async fn stop_body(ctx: &Ctx, req: &Request) -> (Response, Option<RegistryEntry>) {
 crates/fno-agent/src/runtime/daemon/store_socket_sweep.rs	clippy::let_underscore_must_use	let _ = emitter.emit(
 crates/fno-agent/src/runtime/daemon/sweeps.rs	clippy::indexing_slicing	row["handled"] = json!(handled);
 crates/fno-agent/src/runtime/daemon/sweeps.rs	clippy::indexing_slicing	row["total"] = json!(total);
@@ -13353,7 +13353,6 @@ crates/fno/src/checks/doctor/report/codex/hooks.rs	clippy::indexing_slicing	repo
 crates/fno/src/checks/doctor/report/codex/mod.rs	clippy::let_underscore_must_use	let _ = tx.send(std::os::unix::net::UnixStream::connect(probe_path).is_ok());
 crates/fno/src/checks/doctor/report/collectors.rs	clippy::indexing_slicing	.args(&argv[1..])
 crates/fno/src/checks/doctor/report/collectors.rs	clippy::indexing_slicing	PathBuf::from(lines[0]).canonicalize().ok()?,
-crates/fno/src/checks/doctor/report/collectors.rs	clippy::indexing_slicing	if fields.len() >= 2 && fields[0] == "maxfiles" {
 crates/fno/src/checks/doctor/report/collectors.rs	clippy::indexing_slicing	let mut keys: Vec<String> = parsed["field_meta"]
 crates/fno/src/checks/doctor/report/collectors.rs	clippy::indexing_slicing	let output = Command::new(&argv[0])
 crates/fno/src/checks/doctor/report/collectors.rs	clippy::indexing_slicing	let output = match Command::new(&argv[0]).args(&argv[1..]).output() {

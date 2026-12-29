@@ -13,6 +13,7 @@ use crate::pid::Pid;
 #[allow(unused_imports)]
 use crate::process_admission::{OutputBounded, LOCAL_SECS};
 use crate::shell_init::{BASH_SHELL_INIT, ZSH_SHELL_INIT};
+use fno_agent::spawn::subprocess_ask::kernel_nofile_cap;
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -1873,33 +1874,6 @@ fn target_fd_limit(
     (target > soft).then_some(target)
 }
 
-/// macOS reports an infinite hard limit even though the kernel enforces a
-/// finite per-process maximum. Read that installable ceiling directly.
-#[cfg(target_vendor = "apple")]
-fn fd_cap() -> Option<libc::rlim_t> {
-    let mut mib = [libc::CTL_KERN, libc::KERN_MAXFILESPERPROC];
-    let mut cap: libc::c_int = 0;
-    let mut cap_len = std::mem::size_of_val(&cap);
-    // SAFETY: `mib` names one integer sysctl and the output buffer is a live
-    // `c_int` whose exact size is supplied through `cap_len`.
-    let rc = unsafe {
-        libc::sysctl(
-            mib.as_mut_ptr(),
-            mib.len() as libc::c_uint,
-            &mut cap as *mut _ as *mut libc::c_void,
-            &mut cap_len,
-            std::ptr::null_mut(),
-            0,
-        )
-    };
-    (rc == 0 && cap > 0).then_some(cap as libc::rlim_t)
-}
-
-#[cfg(not(target_vendor = "apple"))]
-fn fd_cap() -> Option<libc::rlim_t> {
-    None
-}
-
 fn fd_limits() -> Result<(libc::rlim_t, libc::rlim_t), std::io::Error> {
     let mut limits = std::mem::MaybeUninit::<libc::rlimit>::uninit();
     // SAFETY: `getrlimit` initializes the supplied `rlimit` on success.
@@ -1931,7 +1905,7 @@ fn count_open_fds(limit: libc::rlim_t) -> usize {
 /// value in place of the kernel's answer.
 pub fn raise_fd_limit() -> Result<Option<(libc::rlim_t, libc::rlim_t)>, std::io::Error> {
     let (before, hard) = fd_limits()?;
-    let Some(target) = target_fd_limit(before, hard, fd_cap()) else {
+    let Some(target) = target_fd_limit(before, hard, kernel_nofile_cap()) else {
         return Ok(None);
     };
     let limits = libc::rlimit {
@@ -2224,6 +2198,26 @@ impl Drop for ShellRc {
 /// `pane keeper list` and the kill policy's kept/unkept measurement.
 pub fn keeper_identify(sock: &std::path::Path) -> Option<serde_json::Value> {
     keeper_identify_over(std::os::unix::net::UnixStream::connect(sock).ok()?)
+}
+
+/// What one keeper socket answered. `Gone`: nothing listens behind it, so no
+/// session runs there. `Silent`: something connected or the connect failed for
+/// another reason, and no Identify reply came inside the bound, so the keeper
+/// may still run its session. Only `Gone` rules a keeper out.
+pub enum KeeperProbe {
+    Gone,
+    Silent,
+    Reply(serde_json::Value),
+}
+
+pub fn keeper_probe(sock: &std::path::Path) -> KeeperProbe {
+    match std::os::unix::net::UnixStream::connect(sock) {
+        Ok(stream) => keeper_identify_over(stream).map_or(KeeperProbe::Silent, KeeperProbe::Reply),
+        Err(e) if stale_connect(&e) || e.kind() == std::io::ErrorKind::NotFound => {
+            KeeperProbe::Gone
+        }
+        Err(_) => KeeperProbe::Silent,
+    }
 }
 
 /// One Identify probe over an ALREADY-CONNECTED keeper stream, with the same

@@ -38,6 +38,7 @@ use std::path::{Path, PathBuf};
 // lanes and resolve are crate-visible: the reply leaf is their second
 // caller, and a sibling cannot see a private module.
 pub(crate) mod engine;
+pub(crate) mod handover;
 pub(crate) mod lanes;
 pub(crate) mod resolve;
 pub(crate) mod retry;
@@ -1080,7 +1081,13 @@ pub(crate) fn reserve_send_budget(
                     "refused: control word budget for {pair}: running {running} + {current} \
 over cap {cap} in {BUDGET_WINDOW_MINUTES} minutes. {left} {unit} left including the control: prefix. {hint}"
                 ),
-                1,
+                // Only a body over the cap alone can never fit. A spent window
+                // frees itself, so that refusal stays retryable.
+                if current > cap {
+                    crate::mail_receipt::PERMANENT_REFUSAL_EXIT
+                } else {
+                    1
+                },
             ))
         }
         BudgetOutcome::Unavailable(pair, detail) => Err((format!("refused: {pair}: {detail}"), 1)),
@@ -1334,7 +1341,11 @@ fn enforce_body_cap(body: &str, usage_exit2: bool) -> Result<(), i32> {
         eprintln!(
             "error: mail body is {n} bytes (cap {refuse}). Relay mail is re-read every turn; put the detail in a node or doc and send a short pointer. Disable with FNO_MAIL_BODY_REFUSE=0 (warn-only) or both knobs 0."
         );
-        return Err(if usage_exit2 { 2 } else { 1 });
+        return Err(if usage_exit2 {
+            2
+        } else {
+            crate::mail_receipt::PERMANENT_REFUSAL_EXIT
+        });
     }
     if warn > 0 && n as i64 > warn {
         eprintln!(
@@ -1344,8 +1355,10 @@ fn enforce_body_cap(body: &str, usage_exit2: bool) -> Result<(), i32> {
     Ok(())
 }
 
-/// The exit-1 refusals that read the body alone: the size cap and a forged
-/// envelope tag. Each answers the same on every retry of the same body.
+/// The refusals that read the body alone: the size cap and a forged
+/// envelope tag. Each answers the same on every retry of the same body. The
+/// wrapped send exits 15 (`crate::mail_receipt::PERMANENT_REFUSAL_EXIT`);
+/// the raw lane still exits 1, where this predicate classifies it.
 pub(crate) fn body_refused_for_good(body: &str) -> bool {
     let refuse = body_refuse_bytes();
     (refuse > 0 && body.len() as i64 > refuse)
@@ -1362,7 +1375,7 @@ fn refuse_forged_envelope(body: &str) -> Result<(), i32> {
         eprintln!(
             "error: mail body contains an <fno_mail> tag. The envelope frames peer mail; a body cannot contain one."
         );
-        return Err(1);
+        return Err(crate::mail_receipt::PERMANENT_REFUSAL_EXIT);
     }
     Ok(())
 }
