@@ -67,6 +67,8 @@ fn drain_contract() {
     legacy_tag_ids_still_dedup();
     typed_header_ids_still_dedup();
     hosted_recovery_requires_covered_absence();
+    a_marked_row_is_not_shown_and_the_cursor_stays_before_it();
+    an_expired_or_removed_mark_lets_the_row_show_once();
     let (_d, bus) = bus_fixture("ordinary");
     let name = "t-x-1-glm";
     let msgs = vec![
@@ -347,7 +349,6 @@ fn boundary(bus: &Path, session: &str) -> String {
     String::from_utf8(out).unwrap()
 }
 
-#[test]
 fn a_marked_row_is_not_shown_and_the_cursor_stays_before_it() {
     let session = "ffffabcd-1111-2222-3333-444455556666";
     crate::mail_hold::tests::with_hold_env(|_home| {
@@ -364,7 +365,6 @@ fn a_marked_row_is_not_shown_and_the_cursor_stays_before_it() {
     });
 }
 
-#[test]
 fn an_expired_or_removed_mark_lets_the_row_show_once() {
     let session = "ffffabcd-1111-2222-3333-444455556666";
     crate::mail_hold::tests::with_hold_env(|_home| {
