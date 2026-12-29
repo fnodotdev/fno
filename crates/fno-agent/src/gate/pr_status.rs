@@ -1056,6 +1056,17 @@ pub(crate) fn check_name(check: &Value) -> String {
     "(unnamed check)".to_string()
 }
 
+/// The URL an Actions check names its work by: the details URL, or the
+/// target URL when the check run carries no details.
+fn check_details_url(check: &Value) -> String {
+    let details = s_str(check, "detailsUrl");
+    if !details.is_empty() {
+        details
+    } else {
+        s_str(check, "targetUrl")
+    }
+}
+
 /// (owner, repo, job_id) from a CheckRun's detailsUrl, else None: a
 /// StatusContext carries a targetUrl no jobs API can serve.
 pub(crate) fn job_ref(check: &Value) -> Option<(String, String, String)> {
@@ -1063,15 +1074,19 @@ pub(crate) fn job_ref(check: &Value) -> Option<(String, String, String)> {
     let re = RE.get_or_init(|| {
         Regex::new(r"^https?://[^/]+/([^/]+)/([^/]+)/actions/runs/\d+/job/(\d+)").unwrap()
     });
-    let url = {
-        let details = s_str(check, "detailsUrl");
-        if !details.is_empty() {
-            details
-        } else {
-            s_str(check, "targetUrl")
-        }
-    };
-    re.captures(url)
+    re.captures(&check_details_url(check))
+        .map(|c| (c[1].to_string(), c[2].to_string(), c[3].to_string()))
+}
+
+/// The (owner, repo, run id) an Actions check names. One read of the run's
+/// jobs answers for every job of the attempt, so the undetailed tail of a
+/// red is proved with one read instead of one per job.
+fn run_ref(check: &Value) -> Option<(String, String, String)> {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(r"^https?://[^/]+/([^/]+)/([^/]+)/actions/runs/(\d+)/job/\d+").unwrap()
+    });
+    re.captures(&check_details_url(check))
         .map(|c| (c[1].to_string(), c[2].to_string(), c[3].to_string()))
 }
 
@@ -1193,7 +1208,7 @@ pub(crate) fn collect_failures<P: GhProbe>(
                 if fetch_job_steps(probe, cwd, &owner, &repo, &job_id)
                     .is_some_and(|rows| rows.is_empty())
                 {
-                    entry["steps_ran"] = json!(0);
+                    mark_no_steps(&mut entry);
                 }
             }
             Ok(log) if log.is_empty() => {
@@ -1201,7 +1216,7 @@ pub(crate) fn collect_failures<P: GhProbe>(
                 // step failed beside the consequence the unreached steps spell out.
                 let steps = fetch_job_steps(probe, cwd, &owner, &repo, &job_id);
                 if steps.as_ref().is_some_and(|rows| rows.is_empty()) {
-                    entry["steps_ran"] = json!(0);
+                    mark_no_steps(&mut entry);
                 }
                 let steps = steps.unwrap_or_default();
                 let unreached = unreached_job_steps(&steps);
@@ -1255,10 +1270,21 @@ pub(crate) fn collect_failures<P: GhProbe>(
         out.push(entry);
     }
     if failing.len() > MAX_DETAILED_FAILURES {
-        out.push(json!({"check": format!(
+        // The real zero-step red fails more checks than the cap details, so
+        // the truncation row must carry the proof too or the park stays
+        // refused exactly where it hurts. One read per run proves the whole
+        // undetailed tail: every undetailed failing check must name an
+        // Actions job whose steps array is present and empty. A non-Actions
+        // check, a job the run's jobs response omits, or a failed read keeps
+        // the red fixable.
+        let mut entry = json!({"check": format!(
             "({} more failing check(s) not detailed)",
             failing.len() - MAX_DETAILED_FAILURES
-        )}));
+        )});
+        if undetailed_jobs_ran_no_steps(probe, cwd, failing) {
+            mark_no_steps(&mut entry);
+        }
+        out.push(entry);
     }
     out
 }
@@ -1287,6 +1313,71 @@ fn fetch_job_steps<P: GhProbe>(
         .ok()
         .and_then(|job| parse::<de::StepsTail>(&job).steps)
         .and_then(|s| s.as_array().cloned())
+}
+
+/// Records the zero-step proof on a failure entry.
+fn mark_no_steps(entry: &mut Value) {
+    if let Some(fields) = entry.as_object_mut() {
+        fields.insert("steps_ran".to_string(), json!(0));
+    }
+}
+
+/// Whether every failing check past the detail cap names an Actions job
+/// whose steps array is present and empty. One red spans several workflow
+/// runs, so the checks group by run and each run is read once. The
+/// truncation row speaks for checks it does not name, so its proof is
+/// never weaker than the detailed rows': any non-Actions check, a job the
+/// run's jobs response omits, or a failed read reads false.
+fn undetailed_jobs_ran_no_steps<P: GhProbe>(probe: &P, cwd: &Path, failing: &[Value]) -> bool {
+    let mut runs: BTreeMap<(String, String, String), Vec<String>> = BTreeMap::new();
+    for check in failing.iter().skip(MAX_DETAILED_FAILURES) {
+        let (Some(run), Some((_, _, job_id))) = (run_ref(check), job_ref(check)) else {
+            return false;
+        };
+        runs.entry(run).or_default().push(job_id);
+    }
+    !runs.is_empty()
+        && runs.into_iter().all(|((owner, repo, run_id), job_ids)| {
+            let Some(jobs) = fetch_run_jobs(probe, cwd, &owner, &repo, &run_id) else {
+                return false;
+            };
+            job_ids.iter().all(|job_id| {
+                jobs.iter().any(|job| {
+                    job.id.is_some_and(|id| id.to_string() == *job_id)
+                        && job
+                            .steps
+                            .as_ref()
+                            .and_then(Value::as_array)
+                            .is_some_and(|rows| rows.is_empty())
+                })
+            })
+        })
+}
+
+/// The run's jobs, or None when the read failed: one read names the run's
+/// jobs, each with its steps block. It reads one page of 100 on purpose: in
+/// a run with more jobs, a failed job past the first page reads as missing,
+/// so the proof refuses and the red stays fixable.
+fn fetch_run_jobs<P: GhProbe>(
+    probe: &P,
+    cwd: &Path,
+    owner: &str,
+    repo: &str,
+    run_id: &str,
+) -> Option<Vec<de::JobRowTail>> {
+    let args = vec![
+        "api".to_string(),
+        format!("repos/{owner}/{repo}/actions/runs/{run_id}/jobs?per_page=100"),
+    ];
+    let Ok((ok, stdout, _)) = probe.run_gh(cwd, &args) else {
+        return None;
+    };
+    if !ok {
+        return None;
+    }
+    serde_json::from_str::<Value>(&stdout)
+        .ok()
+        .and_then(|body| parse::<de::JobsTail>(&body).jobs)
 }
 
 fn truncate(text: &str, cap: usize) -> String {

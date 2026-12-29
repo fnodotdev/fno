@@ -62,6 +62,21 @@ impl FakeGh {
             rate_limit: None,
         }
     }
+
+    /// A hand-built raw serving the same URL shapes a fixture's inputs.raw
+    /// does; the truncation-proof cases build one per case.
+    fn from_raw(raw: Value) -> Self {
+        FakeGh {
+            raw,
+            log_reads: AtomicUsize::new(0),
+            log_args: std::sync::Mutex::new(Vec::new()),
+            pulls_fail: None,
+            graphql_answer: None,
+            graphql_fail: None,
+            calls: std::sync::Mutex::new(Vec::new()),
+            rate_limit: None,
+        }
+    }
 }
 
 impl GhProbe for FakeGh {
@@ -141,6 +156,14 @@ impl GhProbe for FakeGh {
                 .split('/')
                 .next()
                 .unwrap_or("");
+            // A fixture carrying run_jobs answers by run id; a run it does
+            // not name is a failed read.
+            if let Some(by_run) = self.raw.get("run_jobs") {
+                return Ok(match by_run.get(run_id) {
+                    Some(body) => serve(body),
+                    None => (false, String::new(), "gh: Not Found".into()),
+                });
+            }
             let zero = self.raw["zero_rows"]
                 .as_array()
                 .map(|rows| {
@@ -345,21 +368,34 @@ fn composer_replays_the_goldens() {
 }
 
 /// The red fixture's collection, replayed directly: the zero-step proof
-/// lands only on entries whose job object proves an empty steps array. The
-/// composer feeds detail in resolved; this is the collection pin its doc
-/// comment names.
+/// lands only on entries whose job object proves an empty steps array, and
+/// the truncation row carries it only when every undetailed job proves one
+/// too. The composer feeds detail in resolved; this is the collection pin
+/// its doc comment names.
 #[test]
 fn the_red_fixture_collection_carries_the_zero_step_proof_only_where_proved() {
-    let fake = FakeGh::from_fixture("red_detailed_capped");
-    let failing: Vec<Value> = load_fixture("red_detailed_capped")["inputs"]["raw"]
-        ["check_runs_pages"][0]["check_runs"]
-        .as_array()
+    // collect_failures reads the rollup shape (detailsUrl, startedAt), the
+    // rows production selects failing from, so the fixture's REST rows are
+    // lifted the way the composer lifts them.
+    let to_rollup = |cr: &Value| {
+        json!({
+            "name": cr.get("name"),
+            "status": cr.get("status"),
+            "conclusion": cr.get("conclusion"),
+            "startedAt": cr.get("started_at"),
+            "detailsUrl": cr.get("details_url"),
+        })
+    };
+    let failing: Vec<Value> = load_fixture("red_detailed_capped")
+        .pointer("/inputs/raw/check_runs_pages/0/check_runs")
+        .and_then(Value::as_array)
         .unwrap()
         .iter()
+        .map(to_rollup)
         .filter(|c| classify_check(c) == "fail" && has_settled_marker(c))
-        .cloned()
         .collect();
     assert_eq!(failing.len(), 6, "the red fixture's failing checks");
+    let fake = FakeGh::from_fixture("red_detailed_capped");
     let out = collect_failures(
         &fake,
         Path::new("/tmp"),
@@ -367,24 +403,26 @@ fn the_red_fixture_collection_carries_the_zero_step_proof_only_where_proved() {
         &failing,
         &BTreeMap::new(),
     );
-    assert_eq!(out.len(), 7, "six details plus the truncation row");
+    assert_eq!(out.len(), 6, "five details plus the N-more row");
     // Entries with a runner log name the failed work and carry no proof; the
     // two logless routes (an unavailable log, an empty one) read the job
-    // object and carry it, because its steps block is empty.
+    // object and carry it, because its steps block is empty. The fake serves
+    // no run jobs, so the truncation row stays proof-free and the red stays
+    // fixable.
     assert_eq!(
-        out[0],
-        json!({"check": "smoke", "job_id": "2001"}),
+        out.first(),
+        Some(&json!({"check": "smoke", "job_id": "2001"})),
         "a runner-log entry carries no proof"
     );
     assert_eq!(
-        out[1],
-        json!({"check": "pytest", "job_id": "2002"}),
+        out.get(1),
+        Some(&json!({"check": "pytest", "job_id": "2002"})),
         "a runner-log entry carries no proof"
     );
     let proved = |id: &str| {
         out.iter()
-            .find(|e| e["job_id"].as_str() == Some(id))
-            .is_some_and(|e| e["steps_ran"].as_u64() == Some(0))
+            .find(|e| e.get("job_id").and_then(Value::as_str) == Some(id))
+            .is_some_and(|e| e.get("steps_ran").and_then(Value::as_u64) == Some(0))
     };
     assert!(
         proved("2003"),
@@ -392,6 +430,113 @@ fn the_red_fixture_collection_carries_the_zero_step_proof_only_where_proved() {
     );
     assert!(proved("2004"), "the empty-log route carries the proof");
     assert!(proved("2005"), "the empty-log route carries the proof");
+    assert!(
+        out.last()
+            .is_some_and(|e| e.get("steps_ran").and_then(Value::as_u64).is_none()),
+        "no run jobs served, so the truncation row stays proof-free"
+    );
+
+    // The truncation row speaks for checks it does not name, so its proof
+    // needs the undetailed tail proved as well: each run it spans read once,
+    // every undetailed job proving an empty steps array. A job that ran a
+    // real step, a job the response omits, or a non-Actions check keeps the
+    // row proof-free, and with it the whole red.
+    let check = |run: u64, job: u64| {
+        json!({
+            "conclusion": "failure",
+            "detailsUrl": format!("https://github.com/Owner/Repo/actions/runs/{run}/job/{job}"),
+            "name": format!("job-{job}"),
+            "startedAt": "2026-09-25T00:00:00Z",
+            "status": "completed",
+        })
+    };
+    let raw = |run_jobs: Value| {
+        json!({
+            "failed_job_logs": {
+                "3001": "gh: exit 4, secondary rate limit",
+                "3002": "gh: exit 4, secondary rate limit",
+                "3003": "gh: exit 4, secondary rate limit",
+                "3004": "gh: exit 4, secondary rate limit",
+                "3005": "gh: exit 4, secondary rate limit",
+            },
+            "job_steps": {},
+            "run_jobs": run_jobs,
+        })
+    };
+    let empty = |id: u64| json!({"id": id, "steps": []});
+    let real = |id: u64| json!({"id": id, "steps": [{"conclusion": "failure", "name": "build", "number": 1}]});
+    let jobs = |rows: Vec<Value>| json!({"total_count": rows.len(), "jobs": rows});
+    let commit_status = json!({
+        "context": "deploy",
+        "state": "FAILURE",
+    });
+    let cases: [(&str, Vec<Value>, Value, bool); 6] = [
+        (
+            "every undetailed job proves an empty steps array",
+            vec![check(1, 3006)],
+            json!({"1": jobs(vec![empty(3006)])}),
+            true,
+        ),
+        (
+            "the undetailed job ran a real step",
+            vec![check(1, 3006)],
+            json!({"1": jobs(vec![real(3006)])}),
+            false,
+        ),
+        (
+            "the undetailed job is missing from the run's jobs",
+            vec![check(1, 3006)],
+            json!({"1": jobs(vec![empty(3005)])}),
+            false,
+        ),
+        (
+            "a non-Actions check cannot prove zero steps",
+            vec![commit_status],
+            json!({"1": jobs(vec![empty(3006)])}),
+            false,
+        ),
+        (
+            "two runs, every job with zero steps",
+            vec![check(1, 3006), check(2, 3007)],
+            json!({"1": jobs(vec![empty(3006)]), "2": jobs(vec![empty(3007)])}),
+            true,
+        ),
+        (
+            "two runs, the second with a real step",
+            vec![check(1, 3006), check(2, 3007)],
+            json!({"1": jobs(vec![empty(3006)]), "2": jobs(vec![real(3007)])}),
+            false,
+        ),
+    ];
+    for (why, undetailed, run_jobs, row_proved) in cases {
+        let mut failing: Vec<Value> = (3001..=3005).map(|job| check(1, job)).collect();
+        failing.extend(undetailed);
+        let fake = FakeGh::from_raw(raw(run_jobs));
+        let out = collect_failures(
+            &fake,
+            Path::new("/tmp"),
+            "Owner--Repo",
+            &failing,
+            &BTreeMap::new(),
+        );
+        assert_eq!(out.len(), 6, "{why}");
+        for entry in out.iter().take(5) {
+            assert_eq!(
+                entry.get("steps_ran").and_then(Value::as_u64),
+                Some(0),
+                "a detailed log-unavailable row carries the proof: {why}"
+            );
+        }
+        assert_eq!(
+            out.last()
+                .unwrap()
+                .get("steps_ran")
+                .and_then(Value::as_u64)
+                .is_some(),
+            row_proved,
+            "the truncation row's proof: {why}"
+        );
+    }
 }
 
 /// The ci-required aggregate is GitHub's own AND of the required set, so a
