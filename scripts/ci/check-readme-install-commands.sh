@@ -88,7 +88,7 @@ check_install_scheme() {
   local root="$1" hits rc=0
   # A fetch command whose fno.sh argument has no https:// in front of it.
   hits="$(git -C "$root" grep --untracked -nIE \
-    "(curl|wget)([^|]*[[:space:]'\"=])?(http://)?fno\.sh([^[:alnum:]._/-]|\$)")" || rc=$?
+    "(curl|wget)([^|]*[[:space:]'\"=])?(http://)?fno\.sh(/install\.sh)?([^[:alnum:]._/-]|\$)")" || rc=$?
   case "$rc" in
     0)
       printf '%s\n' "$hits"
@@ -181,13 +181,13 @@ if [ "${1:-}" = "--self-test" ]; then
   # The host is a variable so this file does not trip its own scan.
   host='fno.sh'
   git init -q "$tmp/t5"
-  printf 'curl -fsSL %s | sh\n' "$host" > "$tmp/t5/doc.md"
+  printf 'curl -fsSL %s | sh\ncurl -fsSL %s/install.sh | sh\n' "$host" "$host" > "$tmp/t5/doc.md"
   if out="$(check_install_scheme "$tmp/t5" 2>&1)"; then
     echo "FAIL: self-test T5: the bare install line must be refused" >&2
     exit 1
   fi
   case "$out" in
-    *"doc.md:1:"*) ;;
+    *"doc.md:1:"*"doc.md:2:"*) ;;
     *) echo "FAIL: self-test T5: refusal did not name the line:" >&2
        printf '%s\n' "$out" >&2
        exit 1 ;;
