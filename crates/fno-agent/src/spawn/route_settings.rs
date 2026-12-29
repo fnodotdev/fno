@@ -99,10 +99,10 @@ fn payload_bytes_in(
     crate::spawn::auto_compact::AutoCompact::for_launch_in(Some(&env), cwd)
         .write_into(&mut env, &mut root);
     let mut sorted_env = Map::new();
-    let mut keys: Vec<&String> = env.keys().collect();
-    keys.sort();
-    for k in keys {
-        sorted_env.insert(k.clone(), env[k].clone());
+    let mut pairs: Vec<(&String, &Value)> = env.iter().collect();
+    pairs.sort_by(|a, b| a.0.cmp(b.0));
+    for (k, v) in pairs {
+        sorted_env.insert(k.clone(), v.clone());
     }
     root.insert("env".to_string(), Value::Object(sorted_env));
     root.insert("autoMemoryEnabled".to_string(), Value::Bool(false));

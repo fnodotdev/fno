@@ -99,18 +99,21 @@ fn a_user_model_window_is_read_and_written_unless_the_route_names_one() {
     );
     let got = lab.run(&[]);
     let size = got.size.clone().unwrap();
-    assert_eq!(size.model_windows["claude-opus-4-6"], 1_000_000);
+    assert_eq!(size.model_windows.get("claude-opus-4-6"), Some(&1_000_000));
 
     let (mut env, mut root) = (Map::new(), Map::new());
     got.write_into(&mut env, &mut root);
-    assert_eq!(root["autoCompactEnabled"], Value::Bool(true));
-    assert_eq!(root["autoCompactWindow"], Value::from(1_000_000u64));
+    assert_eq!(root.get("autoCompactEnabled"), Some(&Value::Bool(true)));
+    assert_eq!(
+        root.get("autoCompactWindow"),
+        Some(&Value::from(1_000_000u64))
+    );
 
     let mut env = Map::new();
     env.insert(WINDOW_ENV.to_string(), Value::String("200000".into()));
     let mut root = Map::new();
     got.write_into(&mut env, &mut root);
-    assert_eq!(root["autoCompactEnabled"], Value::Bool(true));
+    assert_eq!(root.get("autoCompactEnabled"), Some(&Value::Bool(true)));
     assert!(!root.contains_key("autoCompactWindow"));
 }
 

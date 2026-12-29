@@ -20,8 +20,10 @@ fn saved_flags_ride_a_relaunch_with_one_value_per_flag() {
          --plugin-dir PLUGIN --setting-sources=project,local --add-dir /a --add-dir /b \
          --strict-mcp-config --resume old-id --fallback-model=old-fallback",
     );
-    let at = saved.iter().position(|t| t == "PLUGIN").unwrap();
-    saved[at] = p.clone();
+    saved
+        .iter_mut()
+        .filter(|t| *t == "PLUGIN")
+        .for_each(|t| *t = p.clone());
     saved.push("--append-system-prompt".into());
     saved.push("- keep the --model you have".into());
 
