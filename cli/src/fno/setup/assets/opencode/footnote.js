@@ -48,7 +48,7 @@
 // If the gate refuses, a plain native OpenCode session is unaffected.
 
 import { readFileSync, writeFileSync, unlinkSync, existsSync, mkdirSync } from "node:fs"
-import { join } from "node:path"
+import { join, resolve } from "node:path"
 import { execFile } from "node:child_process"
 
 // Every child this plugin runs is hook context: its fno calls never join the
@@ -611,6 +611,34 @@ function firstDenial(stdouts) {
   return null
 }
 
+// The guards read tool_input.file_path. OpenCode names the file `path` (2.x)
+// or `filePath` (1.x), and a patch names its files inside its text. Without a
+// named file a guard judges the session's folder and refuses the wrong edit.
+const ONE_FILE_TOOLS = new Set(["edit", "write", "read"])
+const PATCH_TOOLS = new Set(["patch", "apply_patch"])
+// Trimmed before the match: OpenCode's patch parser accepts indented headers.
+const PATCH_HEADER = /^\*\*\* (?:Add File|Update File|Delete File|Move to):(.+)$/
+
+/** The tool_input rows to judge: one per file a patch names, else one. */
+function toolInputs(dir, tool, args) {
+  const name = (tool || "").toLowerCase()
+  const input = args ?? {}
+  const named = (path) => ({ ...input, file_path: resolve(dir, path) })
+  if (PATCH_TOOLS.has(name)) {
+    const files = String(input.patchText ?? "")
+      .split("\n")
+      .map((line) => PATCH_HEADER.exec(line.trim())?.[1].trim())
+      .filter(Boolean)
+    // A patch that names no file stays unchanged: the guards then judge the
+    // session's folder, which refuses in the shared checkout.
+    return files.length ? files.map(named) : [input]
+  }
+  // `path` on grep, glob and list is a folder, so only one-file tools promote.
+  if (!ONE_FILE_TOOLS.has(name) || input.file_path) return [input]
+  const path = input.path || input.filePath
+  return [typeof path === "string" ? named(path) : input]
+}
+
 // ---------------------------------------------------------------------------
 // Shared hook bodies. Both the 1.x server arm and the 2.x setup arm call
 // these; neither holds a copy of a hooks.json payload shape. Each takes the
@@ -654,28 +682,32 @@ async function runSessionStart(root, dir, runProc, queue, sid) {
 
 async function runPreToolUse(root, dir, runProc, { tool, args, sessionID }) {
   if (!root) return
-  const payload = {
-    hook_event_name: "PreToolUse",
-    tool_name: toClaudeTool(tool),
-    tool_input: args ?? {},
-    cwd: dir,
-    session_id: sessionID,
+  for (const toolInput of toolInputs(dir, tool, args)) {
+    const payload = {
+      hook_event_name: "PreToolUse",
+      tool_name: toClaudeTool(tool),
+      tool_input: toolInput,
+      cwd: dir,
+      session_id: sessionID,
+    }
+    const stdouts = await runHooksJson(root, "PreToolUse", payload, runProc)
+    const deny = firstDenial(stdouts)
+    if (deny) throw new Error(deny.reason)
   }
-  const stdouts = await runHooksJson(root, "PreToolUse", payload, runProc)
-  const deny = firstDenial(stdouts)
-  if (deny) throw new Error(deny.reason)
 }
 
 async function runPostToolUse(root, dir, runProc, { tool, args, sessionID }) {
   if (!root) return
-  const payload = {
-    hook_event_name: "PostToolUse",
-    tool_name: toClaudeTool(tool),
-    tool_input: args ?? {},
-    cwd: dir,
-    session_id: sessionID,
+  for (const toolInput of toolInputs(dir, tool, args)) {
+    const payload = {
+      hook_event_name: "PostToolUse",
+      tool_name: toClaudeTool(tool),
+      tool_input: toolInput,
+      cwd: dir,
+      session_id: sessionID,
+    }
+    await runHooksJson(root, "PostToolUse", payload, runProc)
   }
-  await runHooksJson(root, "PostToolUse", payload, runProc)
 }
 
 async function runUserPromptSubmit(root, dir, runProc, { sessionID, prompt }) {

@@ -12,6 +12,7 @@ import { describe, test, expect } from "bun:test"
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, chmodSync, readFileSync, readdirSync } from "node:fs"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
+import { execFileSync } from "node:child_process"
 import footnote, { resolveHookRoot, FOREIGN_SESSION_MARKERS } from "../../../cli/src/fno/setup/assets/opencode/footnote.js"
 
 const FootnotePlugin = footnote.server
@@ -973,5 +974,41 @@ describe("opencode per-turn session-state push", () => {
     expect(text).toContain('"message":"Run rm -rf build"')
     expect(text).toContain('"tool_name":"Bash"')
     rmSync(dir, { recursive: true, force: true })
+  })
+})
+
+describe("opencode file tools name their file to the real guards", () => {
+  test("task-folder edits pass; main-folder and stray plan writes are refused", async () => {
+    const repo = join(import.meta.dir, "../../..")
+    const main = mkdtempSync(join(tmpdir(), "fno-guard-"))
+    const git = (...args) => execFileSync("git", ["-C", main, "-c", "user.name=t", "-c", "user.email=t@t", ...args])
+    git("init", "-q", "-b", "main")
+    git("commit", "-q", "--allow-empty", "-m", "init")
+    const task = join(main, ".claude", "worktrees", "x-1")
+    git("worktree", "add", "-q", "-b", "task", task)
+    // No fno answers the guard scope, so the main folder stays protected; the
+    // stub `fno` only names the plans folder for plan-location-guard.
+    const bin = join(main, "bin")
+    mkdirSync(bin)
+    writeFileSync(join(bin, "fno"), `#!/bin/sh\necho '${join(main, "vault", "plans", "probe.md")}'\n`)
+    chmodSync(join(bin, "fno"), 0o755)
+    await withEnv(
+      { FNO_PLUGIN_ROOT: repo, FNO_AGENT_BIN: stubBin("exit 1"), PATH: `${bin}:${process.env.PATH}`, HOME: bin },
+      async () => {
+        const hooks = await FootnotePlugin({ directory: main, client: fakeClient([]), $: fakeShell().shell })
+        const run = (tool, args) => hooks["tool.execute.before"]({ tool, sessionID: "ses_g" }, { args })
+        const patch = (path) => ({ patchText: `*** Begin Patch\n*** Update File: ${path}\n@@\n-a\n+b\n*** End Patch` })
+        // OpenCode 2 `path`, OpenCode 1 `filePath`, and a patch's headers.
+        await run("edit", { path: join(task, "a.txt") })
+        await run("write", { filePath: join(task, "a.txt"), content: "x" })
+        await run("patch", patch(".claude/worktrees/x-1/a.txt"))
+        await expect(run("edit", { path: "a.txt" })).rejects.toThrow("checkout are blocked")
+        await expect(run("patch", patch("a.txt"))).rejects.toThrow("checkout are blocked")
+        await expect(run("write", { path: join(task, "plans", "p.md"), content: "x" })).rejects.toThrow(
+          "plan-location",
+        )
+      },
+    )
+    rmSync(main, { recursive: true, force: true })
   })
 })
