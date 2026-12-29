@@ -663,20 +663,23 @@ pub(crate) fn codex_rollout_holder(sid: &str) -> SessionHolder {
     holder_from_lsof(&reads)
 }
 
-/// True when `lsof` lists open files of `pid`. A process it cannot see into
-/// would otherwise read as holding nothing. Neither asks nor signals it.
+/// True when `lsof` lists open files of `pid`. A process with no listing at
+/// all would otherwise read as holding nothing. Neither asks nor signals it.
+/// No `-w` here: without it Linux lsof also lists the rows it cannot read, so
+/// another user's server still reads as listed. A normal other user cannot
+/// write this session's rollout, so that server is no second writer.
 pub(crate) fn open_files_readable(pid: u32) -> bool {
     std::process::Command::new("lsof")
-        .args(["-w", "-nP", "-a", "-p", &pid.to_string(), "-F", "n"])
+        .args(["-nP", "-a", "-p", &pid.to_string(), "-F", "n"])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .output_bounded(LOCAL_SECS)
-        .is_ok_and(|o| {
-            o.status.success()
-                && o.stdout
-                    .split(|b| *b == b'\n')
-                    .any(|l| l.starts_with(b"n/"))
-        })
+        .is_ok_and(|o| o.status.success() && names_a_path(&o.stdout))
+}
+
+/// True when `lsof -F n` output holds a path row, an unreadable one included.
+fn names_a_path(stdout: &[u8]) -> bool {
+    stdout.split(|b| *b == b'\n').any(|l| l.starts_with(b"n/"))
 }
 
 /// Whether a live process still holds the row's harness session, answered
