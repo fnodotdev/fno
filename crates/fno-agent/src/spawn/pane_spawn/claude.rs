@@ -331,6 +331,9 @@ fn drop_rules_only_settings(argv: Vec<String>) -> Vec<String> {
                     "permissions"
                     | "theme"
                     | "autoMemoryEnabled"
+                    | "autoCompactEnabled"
+                    | "autoCompactWindow"
+                    | "modelSettings"
                     | "skipDangerousModePermissionPrompt" => true,
                     "env" => value.as_object().is_some_and(|env| env.is_empty()),
                     _ => false,

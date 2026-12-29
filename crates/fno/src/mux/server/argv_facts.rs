@@ -102,11 +102,13 @@ fn pane_settings_blob(theme: &str) -> String {
     )
     .and_then(|v| v.as_bool())
         == Some(false);
+    let compact = fno_agent::spawn::auto_compact::AutoCompact::for_launch(None).on;
     if opted_out {
-        return serde_json::json!({ "theme": theme }).to_string();
+        return serde_json::json!({ "theme": theme, "autoCompactEnabled": compact }).to_string();
     }
     serde_json::json!({
         "theme": theme,
+        "autoCompactEnabled": compact,
         "permissions": { "allow": crate::must_enable::shipped().claude() },
     })
     .to_string()

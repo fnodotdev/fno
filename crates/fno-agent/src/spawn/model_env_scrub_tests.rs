@@ -52,6 +52,7 @@ fn scrub_settings_floors_exactly_the_dropped_vars() {
     assert_eq!(env.len(), 2);
     assert_eq!(env["ANTHROPIC_MODEL"], "");
     assert_eq!(env["ANTHROPIC_DEFAULT_HAIKU_MODEL"], "");
+    assert!(v["autoCompactEnabled"].is_boolean(), "{raw}");
     assert!(path.starts_with(dir.join("agents/route-settings")));
     assert_eq!(write_scrub_settings(&dropped, &[]).unwrap(), path);
     std::env::remove_var("FNO_AGENT_HOME");

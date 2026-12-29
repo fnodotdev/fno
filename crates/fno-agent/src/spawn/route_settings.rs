@@ -81,13 +81,15 @@ pub(crate) fn payload_bytes(
     sandbox: Option<&Value>,
     rules: &crate::spawn::auto_approve::Rules,
 ) -> Vec<u8> {
+    let mut env = env.clone();
+    let mut root = Map::new();
+    crate::spawn::auto_compact::AutoCompact::for_launch(Some(&env)).write_into(&mut env, &mut root);
     let mut sorted_env = Map::new();
     let mut keys: Vec<&String> = env.keys().collect();
     keys.sort();
     for k in keys {
         sorted_env.insert(k.clone(), env[k].clone());
     }
-    let mut root = Map::new();
     root.insert("env".to_string(), Value::Object(sorted_env));
     root.insert("autoMemoryEnabled".to_string(), Value::Bool(false));
     // The blank slate drops user settings, where claude keeps the

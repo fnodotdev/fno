@@ -1746,6 +1746,11 @@ fn print_human(harness: &str, mode: &str, report: &serde_json::Value) {
         "fno doctor harness {harness} ({})",
         if live { "live" } else { "dry run" }
     );
+    if harness == "claude" {
+        for line in crate::spawn::auto_compact::AutoCompact::for_launch(None).report_lines() {
+            println!("{line}");
+        }
+    }
     for line in report
         .get("lines")
         .and_then(|l| l.as_array())

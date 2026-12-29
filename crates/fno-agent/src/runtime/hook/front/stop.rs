@@ -999,7 +999,7 @@ fn session_reason(
         )
     } else {
         format!(
-            "context: {pct}% used ({used} of {window} tokens). You are past the session compact trigger ({trigger}%). Returns diminish well before this window fills, so a long run degrades from here. Compact now: your session id, mail handle, and claims all survive it. {compact_ask}"
+            "context: {pct}% used ({used} of {window} tokens). You are past the session compact trigger ({trigger}%). Returns diminish well before this window fills, so a long run degrades from here. Compact now: your session id, mail handle, and claims all survive it. Compaction is the safety net inside one task; a new task gets a fresh session with a written plan or handoff note. {compact_ask}"
         )
     };
     if !plan_path.is_empty() {

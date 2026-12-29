@@ -8,6 +8,7 @@ pub mod agy_ask;
 pub mod agy_launch;
 pub mod ask_project;
 pub mod auto_approve;
+pub mod auto_compact;
 pub(crate) mod bounded_spawn;
 pub(crate) mod cap_liveness;
 pub mod capability_leaves;

@@ -1151,6 +1151,13 @@ pub(crate) fn merge_authority_tokens(passthrough: &[String]) -> Vec<String> {
     ]
 }
 
+/// The launch receipt line: the switch this worker got and where it came from.
+fn announce_auto_compact() {
+    for line in crate::spawn::auto_compact::AutoCompact::for_launch(None).report_lines() {
+        eprintln!("fno: {line}");
+    }
+}
+
 /// `claude --bg` with bypassPermissions reads the disclaimer acceptance from
 /// the user settings source alone: a `--settings` file carrying it is not
 /// consulted, and under `project,local` the mode is refused at launch. So that
@@ -2065,6 +2072,7 @@ pub fn bg_create(
     }
 
     carry_worker_identity(&mut argv, name, cwd);
+    announce_auto_compact();
 
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..]);
@@ -3430,19 +3438,20 @@ pub fn dispatch_claude_headless(
     if let Some(settings) = flags.route.as_ref().map(|r| r.settings).or(flags.settings) {
         argv.push("--settings".to_string());
         argv.push(settings.to_string());
-    } else {
+    } else if !flags
+        .passthrough
+        .iter()
+        .any(|t| t == "--settings" || t.starts_with("--settings="))
+    {
+        // Always written: the file carries the auto-compact switch even
+        // when the rules are off. A passthrough `--settings` keeps its own.
         let rules = crate::spawn::auto_approve::command_rules(flags.role);
-        if !rules.is_empty() {
-            match crate::model_env_scrub::write_scrub_settings(&[], &rules) {
-                Ok(path) => {
-                    argv.push("--settings".to_string());
-                    argv.push(path.display().to_string());
-                }
-                Err(e) => eprintln!(
-                    "fno: could not write the command-rules settings file for this \
-                     one-shot: {e}"
-                ),
+        match crate::model_env_scrub::write_scrub_settings(&[], &rules) {
+            Ok(path) => {
+                argv.push("--settings".to_string());
+                argv.push(path.display().to_string());
             }
+            Err(e) => eprintln!("fno: could not write the settings file for this one-shot: {e}"),
         }
     }
     match permission_mode.filter(|m| !m.is_empty()) {
@@ -3492,6 +3501,7 @@ pub fn dispatch_claude_headless(
     // at background priority (worker_qos=utility) so it never starves the
     // foreground. Identity when worker_qos=off.
     let argv = crate::spawn_gate::qos_wrap(cwd, argv);
+    announce_auto_compact();
 
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..]);

@@ -826,8 +826,13 @@ pub fn dry_run_report(params: &Value, name: &str, promotion: Option<&Promotion>)
     let promoted = promotion.map(
         |p| json!({"scope": p.scope, "hand_off": p.hand_off, "role_level": params["role_level"]}),
     );
+    let compact = params["provider"]
+        .as_str()
+        .is_none_or(|p| p == "claude")
+        .then(|| crate::spawn::auto_compact::AutoCompact::for_launch(None).report_lines());
     json!({"dry_run": true, "launched": false, "name": (!name.is_empty()).then_some(name),
-        "drawn_at_launch": name.is_empty() && promoted.is_some(), "promote": promoted})
+        "drawn_at_launch": name.is_empty() && promoted.is_some(), "promote": promoted,
+        "auto_compact": compact})
 }
 
 /// The gate input a promoted spawn carries: the caller session, and the

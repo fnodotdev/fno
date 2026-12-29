@@ -251,6 +251,8 @@ pub fn write_scrub_settings(
         env.insert(key.clone(), serde_json::Value::String(String::new()));
     }
     let mut payload_doc = serde_json::Map::new();
+    crate::spawn::auto_compact::AutoCompact::for_launch(None)
+        .write_into(&mut env, &mut payload_doc);
     payload_doc.insert("env".to_string(), serde_json::Value::Object(env));
     payload_doc.insert("autoMemoryEnabled".to_string(), serde_json::json!(false));
     payload_doc.insert(

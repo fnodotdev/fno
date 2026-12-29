@@ -108,6 +108,9 @@ impl Stage {
             Some("someone-else"),
         );
 
+        let plugin = path("plugin");
+        std::fs::create_dir_all(plugin.join(".claude-plugin")).unwrap();
+        std::fs::write(plugin.join(".claude-plugin/plugin.json"), "{}").unwrap();
         let job = path(".claude/jobs").join(SHORT);
         std::fs::create_dir_all(&job).unwrap();
         let flags = json!([
@@ -118,7 +121,7 @@ impl Stage {
             "--settings",
             worker,
             "--plugin-dir",
-            "/p",
+            text("plugin"),
             "--strict-mcp-config",
             // Older than the turns, which ran on auto.
             "--dangerously-skip-permissions",
@@ -226,7 +229,8 @@ fn a_reroute_moves_the_session_and_keeps_its_launch_flags() {
             format!("rm {SHORT}"),
             format!(
                 "--bg --resume {SID} --name rr-test --permission-mode auto --settings {new} \
-                 --plugin-dir /p --strict-mcp-config"
+                 --plugin-dir {plugin} --strict-mcp-config",
+                plugin = stage.dir.path().join("plugin").display()
             ),
         ]
     );
@@ -254,8 +258,9 @@ fn a_failed_launch_brings_the_session_back_on_its_old_route() {
         calls.last().unwrap(),
         &format!(
             "--bg --resume {SID} --name rr-test --permission-mode auto --model claude-haiku-5-5 \
-             --settings {} --plugin-dir /p --strict-mcp-config",
-            worker.display()
+             --settings {} --plugin-dir {} --strict-mcp-config",
+            worker.display(),
+            stage.dir.path().join("plugin").display()
         )
     );
     assert_eq!(calls.len(), 4, "one try, one way back: {calls:?}");
