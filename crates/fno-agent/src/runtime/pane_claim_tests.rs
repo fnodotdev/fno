@@ -102,7 +102,13 @@ fn a_daemon_hosted_codex_binds_the_one_free_tui_pane() {
         (20, 1, "-bash"),
         (21, 20, "node /usr/bin/codex.js"),
         (30, 1, "-bash"),
-        (31, 30, "codex app-server"),
+        (31, 30, "node /usr/bin/codex.js --verbose app-server"),
+        (40, 1, "-bash"),
+        (
+            41,
+            40,
+            "codex exec the plan, then serve the app-server docs",
+        ),
     ])
     .into_values()
     .collect();
@@ -120,6 +126,24 @@ fn a_daemon_hosted_codex_binds_the_one_free_tui_pane() {
     let bound = |claimed: &[(String, u64)]| {
         from_pane_side(&panes, &table, "/w/shop", "codex", claimed).map(|c| (c.pane_id, c.pid))
     };
+    assert_eq!(
+        from_pane_side(
+            &[PaneRow {
+                session: "main".into(),
+                pane_id: 4,
+                child_pid: 40,
+                cwd: "/w/shop".into(),
+                alt_cwd: String::new(),
+            }],
+            &table,
+            "/w/shop",
+            "codex",
+            &[]
+        )
+        .map(|c| c.pane_id),
+        Some(4),
+        "a prompt's words never make a TUI a daemon"
+    );
     assert_eq!(bound(&[]), None, "two free TUIs are a guess");
     assert_eq!(bound(&[held(1)]), Some((2, Some(21))));
     assert_eq!(bound(&[held(1), held(2)]), None);

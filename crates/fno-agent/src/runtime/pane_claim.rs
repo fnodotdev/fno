@@ -134,20 +134,37 @@ pub struct PaneRow {
 }
 
 /// The TUI process of `harness` at or under `root`: a command the
-/// harness-name reader calls that harness, and not one of its non-TUI modes
-/// (`serve`, `app-server` or `exec` typed into a pane is not a TUI).
+/// harness-name reader calls that harness, and not its daemon typed into a
+/// pane (see [`is_daemon`]).
 fn subtree_tui(table: &[ProcRow], root: u32, harness: &str) -> Option<u32> {
     let mut pids = vec![root];
     pids.extend(descendants(table, root));
     pids.into_iter().find(|pid| {
         table.iter().find(|row| row.pid == *pid).is_some_and(|row| {
             spawn_context::harness_name_of_command(&row.command) == Some(harness)
-                && !row
-                    .command
-                    .split_whitespace()
-                    .any(|arg| matches!(arg, "serve" | "app-server" | "exec"))
+                && !is_daemon(&row.command, harness)
         })
     })
+}
+
+/// True when the first non-flag argument after the binary names the harness's
+/// daemon. Only that word counts: a prompt may say "serve" anywhere.
+fn is_daemon(command: &str, harness: &str) -> bool {
+    let daemon = if harness == "codex" {
+        "app-server"
+    } else {
+        "serve"
+    };
+    command
+        .split_whitespace()
+        .skip_while(|arg| {
+            !arg.rsplit('/')
+                .next()
+                .is_some_and(|base| base.starts_with(harness))
+        })
+        .skip(1)
+        .find(|arg| !arg.starts_with('-'))
+        == Some(daemon)
 }
 
 /// The pane-side decision, over injected keeper rows and a census table.
