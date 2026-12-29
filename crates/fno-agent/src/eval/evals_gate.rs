@@ -1013,13 +1013,13 @@ enum LiveGate {
     },
 }
 
-#[derive(Deserialize, Default)]
+/// `statuses` is required: a body without it reads unread, never absent.
+#[derive(Deserialize)]
 struct CombinedStatus {
-    #[serde(default)]
     statuses: Vec<StatusRow>,
 }
 
-#[derive(Deserialize, Default)]
+#[derive(Deserialize)]
 struct StatusRow {
     #[serde(default)]
     context: String,
