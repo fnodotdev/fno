@@ -3,16 +3,27 @@
 
 use std::io::ErrorKind;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use super::View;
 use crate::proto::{AgentRow, BacklogCard};
 use crate::setup::first_step::{self, StartAgent};
 
-#[derive(Clone, Copy, Debug)]
+/// How often the stores are read again while the tip is up. A Layout carries
+/// no card for a new idea, so it alone cannot show the first task.
+const RECHECK: Duration = Duration::from_secs(2);
+
+#[derive(Debug)]
 pub(super) struct Tip {
     agent: StartAgent,
     /// Target only starts inside a git project.
     in_repo: bool,
+    /// When a read of the stores last started.
+    checked: Instant,
+    /// Set by a read, off the event loop, that found work.
+    found: Arc<AtomicBool>,
 }
 
 impl Tip {
@@ -21,11 +32,13 @@ impl Tip {
         Tip {
             agent: first_step::CLAUDE,
             in_repo: true,
+            checked: Instant::now(),
+            found: Arc::default(),
         }
     }
 
     /// The longest form that fits `room` columns whole, or nothing.
-    fn fit(self, room: usize) -> Option<String> {
+    fn fit(&self, room: usize) -> Option<String> {
         let StartAgent { program, sigil } = self.agent;
         let forms = if self.in_repo {
             [
@@ -51,15 +64,22 @@ pub(super) fn at_attach() -> Option<Tip> {
     if crate::backlog_view::external_backend_selected() {
         return None;
     }
-    let db = crate::backlog_view::graph_path().with_extension("db");
-    if stored_work(&db, crate::agents_view::registry_text)? {
+    if machine_work()? {
         return None;
     }
     let agent = first_step::wired_agent()?;
     Some(Tip {
         agent,
         in_repo: true,
+        checked: Instant::now(),
+        found: Arc::default(),
     })
+}
+
+/// [`stored_work`] over this machine's graph and registry.
+fn machine_work() -> Option<bool> {
+    let db = crate::backlog_view::graph_path().with_extension("db");
+    stored_work(&db, crate::agents_view::registry_text)
 }
 
 /// Whether the machine holds a backlog node or a registered agent. `None`
@@ -131,10 +151,43 @@ impl View {
         }
     }
 
+    /// When the run loop wakes to read the stores again.
+    pub(super) fn first_task_deadline(&self) -> Option<Instant> {
+        self.first_task.as_ref().map(|tip| tip.checked + RECHECK)
+    }
+
+    /// Read the stores again once [`RECHECK`] has passed, and drop the tip
+    /// when a read found work. With no tip nothing is read.
+    pub(super) fn recheck_first_task(&mut self) {
+        self.recheck_first_task_with(machine_work);
+    }
+
+    /// The read runs on a blocking thread, so a locked store never stalls a
+    /// key press. An unreadable store leaves the tip as it is.
+    fn recheck_first_task_with(&mut self, read: impl FnOnce() -> Option<bool> + Send + 'static) {
+        let Some(tip) = self.first_task.as_mut() else {
+            return;
+        };
+        if tip.found.load(Ordering::Relaxed) {
+            self.first_task = None;
+            return;
+        }
+        if tip.checked.elapsed() < RECHECK {
+            return;
+        }
+        tip.checked = Instant::now();
+        let found = Arc::clone(&tip.found);
+        tokio::task::spawn_blocking(move || {
+            if read() == Some(true) {
+                found.store(true, Ordering::Relaxed);
+            }
+        });
+    }
+
     /// The status-row cell that replaces the folder, fitted to the room after
     /// `used` columns, leaving the scroll offset and the meter their places.
     pub(super) fn first_task_cell(&self, used: usize, cols: usize) -> Option<String> {
-        let tip = self.first_task?;
+        let tip = self.first_task.as_ref()?;
         let mut after = 0;
         if let Some(frame) = self.frames.get(&self.layout.focus) {
             if frame.scroll_offset != 0 {
@@ -223,8 +276,8 @@ mod tests {
         assert!(view.first_task.is_none());
     }
 
-    #[test]
-    fn stored_work_reads_nodes_then_the_registry_and_admits_what_it_cannot_read() {
+    #[tokio::test]
+    async fn stored_work_reads_nodes_then_the_registry_and_drops_the_tip_on_a_new_node() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("graph.db");
         let none = || Err(std::io::Error::from(ErrorKind::NotFound));
@@ -236,10 +289,26 @@ mod tests {
         assert_eq!(stored_work(&db, empty), Some(false));
         let one = || Ok(r#"{"agents":[{"name":"worker"}]}"#.to_string());
         assert_eq!(stored_work(&db, one), Some(true));
+        // A node added after attach reaches no Layout card, so the re-read
+        // drops the tip.
+        let mut view = two_pane_view();
+        view.first_task = Some(Tip {
+            checked: Instant::now().checked_sub(RECHECK).unwrap(),
+            ..Tip::demo()
+        });
         store
             .execute_batch("INSERT INTO nodes VALUES ('x-1')")
             .unwrap();
         assert_eq!(stored_work(&db, none), Some(true));
+        for _ in 0..200 {
+            let at = db.clone();
+            view.recheck_first_task_with(move || stored_work(&at, none));
+            if view.first_task.is_none() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(view.first_task.is_none());
 
         let garbage = dir.path().join("garbage.db");
         std::fs::write(&garbage, [b'x'; 200]).unwrap();

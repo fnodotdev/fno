@@ -1191,7 +1191,8 @@ fn skip_setup(exe: &std::path::Path, rid: &str, raw: bool, json: bool, recommend
         } else {
             println!("You skipped setup. To go through it later, run: fno do wizard");
         }
-        println!("Next step: {}", super::first_step::for_repo());
+        let next = super::first_step::for_repo();
+        println!("Next step: {}", super::first_step::for_terminal(&next));
         println!("wizard-report: {}", report_path().display());
     }
     0
@@ -1609,7 +1610,10 @@ fn run_inner(tail: &[OsString], quiet_cancel: bool) -> i32 {
     if !json {
         println!();
         println!("Setup finished.");
-        println!("Next step: {next_action}");
+        println!(
+            "Next step: {}",
+            super::first_step::for_terminal(&next_action)
+        );
         println!("Report file:  {}", report_file.display());
         println!("Answers file: {}", answers_file.display());
     }

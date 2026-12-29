@@ -122,6 +122,12 @@ pub(crate) fn for_repo() -> String {
     first_step(&root, ci_declared_none, wired_agent())
 }
 
+/// A next step for a terminal: the command starts its own line, so the wrap
+/// of a long line never cuts it.
+pub(crate) fn for_terminal(line: &str) -> String {
+    line.replace(", then type ", ", then type\n  ")
+}
+
 fn has_workflow(root: &Path) -> bool {
     let Ok(entries) = std::fs::read_dir(root.join(".github/workflows")) else {
         return false;

@@ -4521,6 +4521,7 @@ async fn attach_and_run(
                 // Frame advance only: compose() uses the elapsed time, so the
                 // wake repaints (and re-arms the next deadline next pass).
                 persona_overlay::edit_poll(&mut view);
+                view.recheck_first_task();
                 if let Err(e) = compositor.draw(&view.compose()) {
                     break Err(format!("draw: {e}"));
                 }
