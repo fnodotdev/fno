@@ -483,10 +483,15 @@ fn a_target_that_is_a_main_checkout_or_holds_other_work_refuses() {
 
     // A nested repository is listed whole, so a link over its file is seen.
     shell.status = "!! nested/\0".into();
-    shell.inside = "nested/f\0".into();
+    shell.inside = "./nested/f\0".into();
     shell.links.clear();
     shell.itemized = "cL+++++++ nested/f -> x\n".into();
     assert_eq!(lost(&shell, true), ["nested/f"]);
+    let asked = shell.calls.borrow();
+    assert!(asked
+        .iter()
+        .any(|c| c.contains("-print0") && c.contains("./nested")));
+    drop(asked);
 
     // A skip-worktree file reads clean to git status, so it is never clean here.
     shell.status.clear();

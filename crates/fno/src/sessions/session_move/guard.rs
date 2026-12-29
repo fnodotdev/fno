@@ -511,7 +511,8 @@ pub(super) fn check_target_work(shell: &dyn Shell, plan: &MovePlan) -> Result<()
     let dirs: Vec<String> = listed
         .iter()
         .filter(|d| plan.dirty && d.ends_with('/'))
-        .map(|d| sh_quote(d.trim_end_matches('/')))
+        // `./` keeps a name such as `-delete` from reading as an action.
+        .map(|d| sh_quote(&format!("./{}", d.trim_end_matches('/'))))
         .collect();
     let inside = if dirs.is_empty() {
         String::new()
@@ -521,7 +522,7 @@ pub(super) fn check_target_work(shell: &dyn Shell, plan: &MovePlan) -> Result<()
     };
     let present: HashSet<&str> = listed
         .into_iter()
-        .chain(inside.split('\0').filter(|f| !f.is_empty()))
+        .chain(inside.split('\0').filter_map(|f| f.strip_prefix("./")))
         .collect();
     let mut files: Vec<String> = if plan.dirty {
         // `-v` tags each file. Only `H` is plain: git status stays silent on
