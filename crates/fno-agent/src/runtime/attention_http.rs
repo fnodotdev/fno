@@ -679,11 +679,14 @@ fn tidy_words(text: &str) -> String {
     s.trim().trim_end_matches(" at").trim().to_string()
 }
 
-/// The push title: the Q number first (it survives the lockscreen
-/// truncation), then the question's words with every hex id gone.
-fn push_title(qid: &str, raw: &str) -> String {
-    let shown = crate::numbers::display(qid);
-    let words = tidy_words(&strip_hex_ids(raw));
+/// A hex run in a permission request can be an operand.
+fn push_title(item: &AttentionItem) -> String {
+    let shown = crate::numbers::display(&item.id);
+    let words = if item.is_permission_ask() {
+        item.title.clone()
+    } else {
+        push_words(&item.title)
+    };
     if words.is_empty() {
         return shown;
     }
@@ -828,6 +831,14 @@ fn encode_query_value(s: &str) -> String {
 /// first (only with an `answer_base_url`), and a literal `Open` button when
 /// a slot is free. A pin gets one `Done` action.
 pub fn ntfy_body(item: &AttentionItem, sink: &Sink, did: &str) -> String {
+    let title = push_title(item);
+    let message = if !sink.full_body {
+        title.clone()
+    } else if item.is_permission_ask() {
+        full_message(item)
+    } else {
+        push_words(&full_message(item))
+    };
     // Without a reachable door there is no click: the notification stays
     // text-only, never buttons pointing at a loopback.
     let answer_base = sink.answer_base_url.as_deref();
@@ -835,8 +846,8 @@ pub fn ntfy_body(item: &AttentionItem, sink: &Sink, did: &str) -> String {
     if answer_base.is_none() && view_base.is_none() {
         return json!({
             "topic": sink.topic.clone().unwrap_or_default(),
-            "title": push_title(&item.id, &item.title),
-            "message": if sink.full_body { push_words(&full_message(item)) } else { push_title(&item.id, &item.title) },
+            "title": title,
+            "message": message,
             "priority": ntfy_priority(item),
         })
         .to_string();
@@ -855,14 +866,9 @@ pub fn ntfy_body(item: &AttentionItem, sink: &Sink, did: &str) -> String {
             encode_query_value(&sink.token)
         ),
     };
-    let message = if sink.full_body {
-        push_words(&full_message(item))
-    } else {
-        push_title(&item.id, &item.title)
-    };
     let mut body = json!({
         "topic": sink.topic.clone().unwrap_or_default(),
-        "title": push_title(&item.id, &item.title),
+        "title": title,
         "message": message,
         "priority": ntfy_priority(item),
         "click": view_link,

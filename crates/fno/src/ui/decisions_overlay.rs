@@ -1,7 +1,7 @@
 //! The Decisions table model: one row per recorded decision, the filters the
 //! view cycles, the audit queue, and the argv each action runs.
 //!
-//! The rows come from `fno backlog decisions --json`, the one reader, so the
+//! The rows come from `fno inbox decisions --json`, the one reader, so the
 //! mux view cannot drift from the CLI listing. This module reads; it never
 //! writes. A retract or an overrule changes the law store only when a human
 //! at a terminal runs the door: the door's operator proof is its worker's
@@ -11,7 +11,7 @@
 use serde::Deserialize;
 use std::collections::HashSet;
 
-/// One decision as `fno backlog decisions --json` lists it.
+/// One decision as `fno inbox decisions --json` lists it.
 #[derive(Debug, Clone, Default, Deserialize, serde::Serialize)]
 pub struct DecisionRow {
     pub decision_id: String,
@@ -23,6 +23,9 @@ pub struct DecisionRow {
     pub decided_by: Option<String>,
     #[serde(default)]
     pub authority_source: Option<String>,
+    /// Set by the reader on an answer whose lane did not prove the user.
+    #[serde(default)]
+    pub proof: Option<String>,
     #[serde(default)]
     pub quote: Option<String>,
     #[serde(default)]
@@ -68,8 +71,8 @@ struct Listing {
 }
 
 /// Who decided. `User` is an attested human word; `Agent` any other stamped
-/// authority; `Unknown` a row that carries no authority at all, the audit
-/// queue's raw material.
+/// authority; `Unknown` an unproven answer or a row that carries no authority
+/// at all, the audit queue's raw material.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Author {
     User,
@@ -81,7 +84,7 @@ impl DecisionRow {
     pub fn author(&self) -> Author {
         match self.authority_source.as_deref() {
             Some("chat_attested") | Some("operator") => Author::User,
-            Some(s) if !s.is_empty() => Author::Agent,
+            Some(s) if !s.is_empty() && s != "unproven" => Author::Agent,
             _ => Author::Unknown,
         }
     }
@@ -92,6 +95,9 @@ impl DecisionRow {
     /// provenance, never display (ruling d-ec54d863): it falls to the
     /// author class.
     pub fn decider(&self) -> String {
+        if self.proof.as_deref() == Some("unproven") {
+            return "unproven".to_string();
+        }
         match (&self.decided_by_name, self.decided_by.as_deref()) {
             (Some(n), _) if !n.is_empty() => n.clone(),
             (_, Some(d))
@@ -282,7 +288,7 @@ pub fn parse(stdout: &[u8]) -> Result<Vec<DecisionRow>, String> {
 pub fn load() -> Result<Vec<DecisionRow>, String> {
     let output = crate::process_admission::output_bounded(
         crate::process_admission::std_command(crate::server::fno_bin()).args([
-            "backlog",
+            "inbox",
             "decisions",
             "--state",
             "all",
@@ -295,7 +301,7 @@ pub fn load() -> Result<Vec<DecisionRow>, String> {
     .map_err(|e| format!("cannot spawn fno: {e}"))?;
     if !output.status.success() {
         return Err(format!(
-            "fno backlog decisions exited {}",
+            "fno inbox decisions exited {}",
             output.status.code().unwrap_or(-1)
         ));
     }
@@ -401,10 +407,12 @@ mod tests {
             row("a", "agent", "live", Some("role"), "").author(),
             Author::Agent
         );
-        assert_eq!(
-            row("a", "agent", "live", None, "").author(),
-            Author::Unknown
-        );
+        for nobody in [None, Some("unproven")] {
+            assert_eq!(
+                row("a", "unattributed", "live", nobody, "").author(),
+                Author::Unknown
+            );
+        }
         let rows = vec![
             row("old", "user", "live", Some("operator"), "2026-01-01"),
             row("new", "user", "live", Some("operator"), "2026-02-01"),

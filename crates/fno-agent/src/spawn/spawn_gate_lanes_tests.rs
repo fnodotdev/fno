@@ -294,12 +294,20 @@ fn provider_count_counts_live_rows_of_the_provider_only() {
             live_row("c", "zai", Some(4_194_321)),
             // other provider: not this lane
             live_row("d", "codex", Some(std::process::id())),
+            // live pid, no incarnation token, no pane: it holds its seat
+            format!(
+                r#"{{"name":"e","provider":"zai","cwd":"/tmp","status":"live","created_at":"2026-01-01T00:00:00Z","pid":{}}}"#,
+                std::process::id()
+            ),
         ],
     );
     let mut warnings = Vec::new();
     let reading = provider_live_count(&reg, "zai", None, &mut warnings).unwrap();
-    assert_eq!(reading.count, 2, "two live zai rows");
-    assert_eq!(reading.counted, vec!["a".to_string(), "b".to_string()]);
+    assert_eq!(reading.count, 3, "three live zai rows");
+    assert_eq!(
+        reading.counted,
+        vec!["a".to_string(), "b".to_string(), "e".to_string()]
+    );
     assert!(
         reading.parked.is_empty(),
         "no parked rows in the plain fixture"
@@ -458,6 +466,14 @@ fn provider_count_parks_a_worker_waiting_on_ci_watch() {
         reading.reserved.is_empty(),
         "the parked row's own claim is deduped, not counted and not named"
     );
+    // The worker's own watcher ends and starts a turn. No receipt and no stop
+    // row says so, and the seat is in use all the same.
+    let turn = serde_json::json!({"ts": chrono::Utc::now().to_rfc3339(),
+        "type": "inside_leg_report", "source": "daemon",
+        "data": {"session_id": a, "seq": 1, "state": "working"}});
+    std::fs::write(dir.join("agents").join("events.jsonl"), format!("{turn}\n")).unwrap();
+    let reading = provider_live_count(&reg, "zai", None, &mut warnings).unwrap();
+    assert!(reading.parked.is_empty(), "{:?}", reading.parked);
     std::env::remove_var("FNO_CLAIMS_ROOT");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -540,16 +556,16 @@ fn registry_schema_floor_controls_forward_read_and_latches_skew_event() {
     assert_eq!(receipt["min_writer"], min_writer);
     assert_eq!(receipt["writer_rev"], "writer-a");
     assert_eq!(receipt["reader_rev"], env!("FNO_AGENT_GIT_REV"));
-    assert_eq!(receipt["remedy"], "fno doctor update");
+    assert_eq!(receipt["remedy"], "fno update");
     assert!(warnings[0].contains("writer-a"));
     assert!(warnings[0].contains(env!("FNO_AGENT_GIT_REV")));
-    assert!(warnings[0].contains("fno doctor update"));
+    assert!(warnings[0].contains("fno update"));
 
     let err = check_registry_schema(&reg, &mut warnings).unwrap_err();
     let receipt = err.receipt.unwrap();
     assert_eq!(receipt["writer_rev"], "writer-a");
     assert_eq!(receipt["reader_rev"], env!("FNO_AGENT_GIT_REV"));
-    assert_eq!(receipt["remedy"], "fno doctor update");
+    assert_eq!(receipt["remedy"], "fno update");
     let journal = dir.join("floor/events.jsonl");
     let event_rows = crate::events::committed_journal_text(&journal)
         .lines()
@@ -926,10 +942,16 @@ fn login_lane_rows() {
     for account in ["", "default"] {
         let (binding, probe, calls) = login_lane_fakes(Ok(None), Login::LoggedIn);
         let mut warnings = Vec::new();
-        assert!(
-            check_account_login_with(None, account, binding, probe, no_record, &mut warnings)
-                .is_ok()
-        );
+        assert!(check_account_login_with(
+            None,
+            None,
+            account,
+            binding,
+            probe,
+            no_record,
+            &mut warnings
+        )
+        .is_ok());
         assert_eq!(calls.get(), 0, "account {account:?} must call nothing");
         assert!(warnings.is_empty());
     }
@@ -937,6 +959,7 @@ fn login_lane_rows() {
     let (binding, probe, calls) = login_lane_fakes(Ok(None), Login::LoggedIn);
     let mut warnings = Vec::new();
     assert!(check_account_login_with(
+        None,
         Some("zai"),
         "makers",
         binding,
@@ -948,20 +971,57 @@ fn login_lane_rows() {
     assert_eq!(calls.get(), 0);
     assert!(warnings.is_empty());
 
+    // Rule 2: a named non-claude harness admits before any binding read -
+    // the probe is claude-only, so an opencode worker never rides it. With
+    // the route axis alone this input reached the probe (the refuse path the
+    // blocks below prove with harness `None`), which refused an opencode
+    // spawn on a claude login it does not use.
+    let (binding, probe, calls) = login_lane_fakes(
+        Ok(Some("/tmp/acct".to_string())),
+        Login::LoggedOut("Login expired".to_string()),
+    );
+    let mut warnings = Vec::new();
+    assert!(check_account_login_with(
+        Some("opencode"),
+        None,
+        "makers",
+        binding,
+        probe,
+        no_record,
+        &mut warnings
+    )
+    .is_ok());
+    assert_eq!(calls.get(), 0, "harness rule must call nothing");
+    assert!(warnings.is_empty());
+
     let (binding, probe, calls) =
         login_lane_fakes(Err("no such account".to_string()), Login::LoggedIn);
     let mut warnings = Vec::new();
-    assert!(
-        check_account_login_with(None, "makers", binding, probe, no_record, &mut warnings).is_ok()
-    );
+    assert!(check_account_login_with(
+        None,
+        None,
+        "makers",
+        binding,
+        probe,
+        no_record,
+        &mut warnings
+    )
+    .is_ok());
     assert_eq!(calls.get(), 1, "binding once, probe never");
     assert!(warnings.is_empty());
 
     let (binding, probe, calls) = login_lane_fakes(Ok(None), Login::LoggedIn);
     let mut warnings = Vec::new();
-    assert!(
-        check_account_login_with(None, "makers", binding, probe, no_record, &mut warnings).is_ok()
-    );
+    assert!(check_account_login_with(
+        None,
+        None,
+        "makers",
+        binding,
+        probe,
+        no_record,
+        &mut warnings
+    )
+    .is_ok());
     assert_eq!(calls.get(), 1, "binding once, probe never");
     assert!(warnings.is_empty());
 
@@ -970,8 +1030,16 @@ fn login_lane_rows() {
         Login::LoggedOut("Login expired".to_string()),
     );
     let mut warnings = Vec::new();
-    let err = check_account_login_with(None, "makers", binding, probe, no_record, &mut warnings)
-        .expect_err("a logged-out account must refuse");
+    let err = check_account_login_with(
+        None,
+        None,
+        "makers",
+        binding,
+        probe,
+        no_record,
+        &mut warnings,
+    )
+    .expect_err("a logged-out account must refuse");
     assert_eq!(err.exit_code, crate::spawn_gate::EXIT_PROVIDER_CAP);
     let receipt = err.receipt.expect("refusal carries the receipt");
     assert_eq!(receipt["reason"], "account_not_logged_in");
@@ -994,9 +1062,16 @@ fn login_lane_rows() {
         Login::Unknown("probe timed out after 20s".to_string()),
     );
     let mut warnings = Vec::new();
-    assert!(
-        check_account_login_with(None, "makers", binding, probe, no_record, &mut warnings).is_ok()
-    );
+    assert!(check_account_login_with(
+        None,
+        None,
+        "makers",
+        binding,
+        probe,
+        no_record,
+        &mut warnings
+    )
+    .is_ok());
     assert_eq!(
         warnings.len(),
         1,
@@ -1007,9 +1082,16 @@ fn login_lane_rows() {
     let (binding, probe, _calls) =
         login_lane_fakes(Ok(Some("/tmp/acct".to_string())), Login::LoggedIn);
     let mut warnings = Vec::new();
-    assert!(
-        check_account_login_with(None, "makers", binding, probe, no_record, &mut warnings).is_ok()
-    );
+    assert!(check_account_login_with(
+        None,
+        None,
+        "makers",
+        binding,
+        probe,
+        no_record,
+        &mut warnings
+    )
+    .is_ok());
     assert!(warnings.is_empty());
 }
 
@@ -1131,4 +1213,39 @@ fn a_server_lane_limit_caps_it_unless_an_explicit_row_names_it() {
         None => std::env::remove_var("FNO_CONFIG"),
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn pane_liveness_reads_the_listing_and_an_unread_mux_never_reads_dead() {
+    let listing = |ids: &[u64]| -> Option<Vec<fno_proto::PaneInfo>> {
+        Some(
+            ids.iter()
+                .map(|id| {
+                    serde_json::from_value(serde_json::json!({
+                        "pane_id": id, "squad_id": 1, "tab_id": 1, "cwd": "/w",
+                        "child_pid": null, "title": null
+                    }))
+                    .unwrap()
+                })
+                .collect(),
+        )
+    };
+    assert_eq!(pane_alive_in(listing(&[3, 7]), 7), Ok(true));
+    assert_eq!(pane_alive_in(listing(&[3]), 7), Ok(false));
+    assert_eq!(
+        pane_alive_in(listing(&[]), 7),
+        Err(()),
+        "an empty listing proves nothing"
+    );
+    assert_eq!(pane_alive_in(None, 7), Err(()));
+
+    // With FNO_MUX_DIR unset the in-process client answers nothing, so the
+    // probe stays undecidable and the caller keeps the row.
+    let _guard = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let home = tempfile::tempdir().unwrap();
+    let _home = crate::claims::EnvVarGuard::set("FNO_AGENT_HOME", home.path().to_str().unwrap());
+    let _mux = crate::claims::EnvVarGuard::unset("FNO_MUX_DIR");
+    assert_eq!(mux_pane_alive("main", 7), Err(()));
 }

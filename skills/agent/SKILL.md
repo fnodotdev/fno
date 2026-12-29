@@ -30,8 +30,8 @@ The first whitespace token of the argument is the **command**. An unrecognized l
 |------|----------|-----------|------|
 | `spawn` (default) | normalize + honest receipt (free lane, no confirm) | `fno agent spawn` - default `thread`; an in-pane caller seats a right split beside itself; `substrate pane` -> owned-PTY drivable; `substrate headless` -> one-shot | [spawn-flow.md](references/spawn-flow.md) |
 | `handoff <doc>` | normalize `--handoff` + honest receipt (free lane) | `fno agent spawn` (continuation seed, NO `/target`; gemini is deprecated, see [workflow-routes.md](references/workflow-routes.md)) | [message-lanes.md](references/message-lanes.md) |
-| `send <name> "..."` | addressed write | `fno agent mail send` | [message-lanes.md](references/message-lanes.md) |
-| `ask <name> "..."` | refuse-empty + honest reply relay | `fno agent mail ask` - sync reply on stdout | [message-lanes.md](references/message-lanes.md) |
+| `send <name> "..."` | addressed write | `fno mail send` | [message-lanes.md](references/message-lanes.md) |
+| `ask <name> "..."` | refuse-empty + honest reply relay | `fno mail ask` - sync reply on stdout | [message-lanes.md](references/message-lanes.md) |
 | `watch` / `list` / `whoami` / `logs` | thin pass-through | `fno agent session watch\|list\|logs`, `fno agent registry whoami` | [message-lanes.md](references/message-lanes.md) |
 | `stop <name>` | confirm (destructive) + pass-through | `fno agent session stop` | [message-lanes.md](references/message-lanes.md) |
 
@@ -52,7 +52,7 @@ Read this table before you seat a worker on a node. Use the harness's own line w
 | agy | `fno agent spawn -H agy --name <name> --node <node> '/fno:target <node>'` | `fno mux pane run --cwd <repo-root> -- agy ... -i '/target <node>'` | [launch-agy.md](references/launch-agy.md) |
 | muse | `fno agent spawn -H muse --as thread --name <name> --node <node> '<task>' -- --yolo` | no pane lane | [launch-muse.md](references/launch-muse.md) |
 
-The implementation lane is claude on glm through zai. A claude route rides a `--settings` file, so ask spawn for the exact line and run what it prints: `fno agent spawn --name <name> --route 'zai/glm-5.3-flash[1m]' --effort xhigh --permission-mode bypassPermissions --print '/fno:target <node>'`.
+With no axis flag, `fno agent spawn` takes the lane from config. It reads `agents.profiles.<command>`, keyed on the seed's slash command. Its `lanes` run in order, then the `by_difficulty` overlay for the node's difficulty, then `agents.defaults`. If you judge the node needs another lane, pass `--route`, `-H`, `-m` or `--effort`, and record why with `fno backlog note <node> "<reason>"`. A native `claude --bg` line carries only the model you type. A routed launch is shown as an example in [launch-claude.md](references/launch-claude.md#example-a-routed-launch).
 
 Spawn owns its own flags (`--name`, `--harness`, `--as`, `--cwd`, `--node`, `--route`). Everything after the prompt is harness argv, never parsed. Put the prompt before any `--`. A spawn-owned flag typed after the prompt refuses and prints the corrected line. Unowned flags before the prompt pass in the `--flag=value` form only. The space form refuses, so move the pair after the prompt instead. `--model`/`-m`, `--effort`, `--permission-mode`, `--add-dir`, `--agent` and `--tools` typed before the prompt or the `--` fence are shorthand for the same flag behind it. `fno agent spawn --name w -H claude --model sonnet --permission-mode bypassPermissions 'go'` launches claude with both. The receipt names the model and its basis. `model_basis` reads `requested` (you typed it), `route` (a `--route` set it), or `lane-default` (nothing named it). A lane that cannot carry a flag refuses and names it. The opencode thread lane carries only `--model`. The codex thread lane takes `--model`, `--effort`, `--add-dir` and `--permission-mode` (a `sandbox:approval` pair such as `workspace-write:never`). A `--model` that a declared `[[routing.models]]` lane serves on the chosen harness refuses. Use `--route <lane>` instead. The lane row carries harness, model, account and route together. A bare `--model` launches on the default account.
 
@@ -75,7 +75,7 @@ bash "${SKILL_DIR}/scripts/confirm-decision.sh" \
   --permission-mode "$permission_mode" --allow-merge "$allow_merge"
 ```
 
-It emits `confirm_required` (0|1), `caveat` (0|1), `caveat_text`, a `warn` line, and `reason`. `config.agents.confirm` (`always|auto|never`, default `auto`) is repurposed as an opt-in to confirm free lanes for cautious users. Only `always` confirms. `auto` (default) and `never` skip. Failed or invalid reads use the no-confirm default because free lanes have nothing to gate. The helper prints an `fno doctor update` hint. Do not re-derive this. The logic lives in the helper. The table it implements:
+It emits `confirm_required` (0|1), `caveat` (0|1), `caveat_text`, a `warn` line, and `reason`. `config.agents.confirm` (`always|auto|never`, default `auto`) is repurposed as an opt-in to confirm free lanes for cautious users. Only `always` confirms. `auto` (default) and `never` skip. Failed or invalid reads use the no-confirm default because free lanes have nothing to gate. The helper prints an `fno update` hint. Do not re-derive this. The logic lives in the helper. The table it implements:
 
 | Condition | Result |
 |---|---|
@@ -116,7 +116,7 @@ skip path.
 4. **Sandboxed by default.** Append `--yolo` only when the user explicitly passed
    it; never infer it from the payload or provider.
 5. **Do not reinvent provider routing or the bus.** Provider resolution lives in
-   `normalize.sh`; addressed delivery lives in `fno agent mail send`. This skill
+   `normalize.sh`; addressed delivery lives in `fno mail send`. This skill
    routes commands and reports honestly; it does not duplicate that machinery.
 
 ## Observability boundary (knowing a worker's state)

@@ -85,6 +85,10 @@ fn the_report_reads_window_spans_from_the_store_the_writer_fills() {
     let td = tempfile::TempDir::new().unwrap();
     let _home =
         crate::claims::EnvVarGuard::set("FNO_HOME", td.path().join("fno-home").to_str().unwrap());
+    let _spaces = crate::claims::EnvVarGuard::set(
+        "FNO_SPACES_DIR",
+        td.path().join("spaces").to_str().unwrap(),
+    );
     let cwd = td.path().join("project");
     std::fs::create_dir_all(&cwd).unwrap();
 
@@ -93,26 +97,32 @@ fn the_report_reads_window_spans_from_the_store_the_writer_fills() {
     assert_eq!(at(&empty, "/ok"), serde_json::json!(true), "{empty}");
     let named = at(&empty, "/unread/0");
     let named = named.as_str().unwrap_or("");
-    assert!(named.contains(".fno/events.jsonl"), "{empty}");
+    assert!(named.contains("/spaces/"), "{empty}");
 
-    let journal = crate::law_match::project_events_journal_in(&cwd);
-    std::fs::create_dir_all(journal.parent().unwrap()).unwrap();
+    // One fire landed before the journal moved to the space, two after.
+    let journal = crate::paths::project_journal(&cwd);
+    let before = crate::paths::checkout_journal(&cwd);
+    assert_ne!(journal, before);
     let ago = |days: i64| (chrono::Utc::now() - chrono::Duration::days(days)).to_rfc3339();
-    for (rule, verdict, ts) in [
-        ("r-a", "block", ago(1)),
-        ("r-a", "warn", ago(2)),
-        ("r-b", "warn", ago(30)),
+    let both = ago(3);
+    for (journal, rule, verdict, ts) in [
+        (&journal, "r-a", "block", ago(1)),
+        (&before, "r-a", "warn", ago(2)),
+        (&journal, "r-b", "warn", ago(30)),
+        // The same row in both stores is one fire.
+        (&before, "r-a", "inform", both.clone()),
+        (&journal, "r-a", "inform", both),
     ] {
         let envelope = serde_json::json!({
             "ts": ts, "type": "decision_span", "source": "target",
             "data": {"span_kind": "rule", "rule": rule, "verdict": verdict, "event": "pre-tool",
                      "trace": {"trace_id": "none", "span_id": rule.to_string() + verdict, "actor_kind": "worker", "comms": "chat"}},
         });
-        crate::event_store::append_envelope(&journal, &envelope.to_string(), None).unwrap();
+        crate::event_store::append_envelope(journal, &envelope.to_string(), None).unwrap();
     }
 
     let out = rules_report_in(&cwd, Some("7d"));
-    assert_eq!(at(&out, "/rules/r-a/fires"), serde_json::json!(2), "{out}");
+    assert_eq!(at(&out, "/rules/r-a/fires"), serde_json::json!(3), "{out}");
     assert_eq!(at(&out, "/rules/r-a/blocks"), serde_json::json!(1));
     assert_eq!(at(&out, "/rules/r-a/warns"), serde_json::json!(1));
     assert!(
@@ -516,7 +526,7 @@ fn a_law_named_at_a_command_or_door_fires_at_the_action() {
         "subject": "registry-identity",
         "decision": "Mail resolves by session id; a name is an alias",
         "scope": "global",
-        "at_command": ["fno agent mail send *"],
+        "at_command": ["fno mail send *"],
         "at_door": {"door": "send", "subjects": ["by-name:*"]},
     });
     let laws = decision_index::Index {
@@ -552,10 +562,10 @@ fn a_law_named_at_a_command_or_door_fires_at_the_action() {
         ..Default::default()
     };
     assert_eq!(
-        fired(&bash("fno agent mail send nova \"x\"")),
+        fired(&bash("fno mail send nova \"x\"")),
         ["law-d-0000a7a7-at"]
     );
-    assert!(fired(&bash("fno agent mail unread")).is_empty());
+    assert!(fired(&bash("fno mail unread")).is_empty());
     let send = |subjects: &[&str]| crate::rules::Event {
         kind: "door:send".into(),
         subjects: subjects.iter().map(|s| s.to_string()).collect(),
@@ -651,4 +661,56 @@ fn held_laws_are_rechecked_past_the_floor_and_rebuilt_on_a_ruling_or_by_age() {
 
     backdate(Duration::ZERO, LAW_MAX_AGE);
     assert!(!Arc::ptr_eq(&second, &laws()), "the age bound rebuilds");
+}
+
+/// A held set lends one copy, and a set past its age leaves the cache on the
+/// next build, so it pins neither its rules nor its law read.
+#[test]
+fn a_rule_set_past_its_age_leaves_the_cache_and_a_hit_lends_it() {
+    let _lock = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let td = tempfile::TempDir::new().unwrap();
+    let root = td.path().to_str().unwrap();
+    let _fno = crate::claims::EnvVarGuard::set("FNO_HOME", root);
+    let _agents = crate::claims::EnvVarGuard::set(crate::paths::HOME_ENV, root);
+    let graph = td.path().join("graph.json");
+    let store = crate::backlog::api::Store::new(&graph);
+    let event = json!({"type": "operator_decision", "ts": "2026-10-30T00:00:00Z",
+                       "source": "backlog",
+                       "data": {"decision_id": "d-00000001", "subject": "s", "decision": "Ruling.",
+                                "authority_source": "operator"}});
+    crate::backlog::api::decision_record(&store, event).unwrap();
+    let (old, new) = (td.path().join("old"), td.path().join("new"));
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::create_dir_all(&new).unwrap();
+    let held = |cwd: &Path| {
+        CACHE
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap()
+            .contains_key(&(graph.clone(), cwd.to_path_buf()))
+    };
+
+    let first = cached_rules(&graph, &old);
+    assert!(
+        Arc::ptr_eq(&first, &cached_rules(&graph, &old)),
+        "a hit lends"
+    );
+    if let Some(hit) = CACHE
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap()
+        .get_mut(&(graph.clone(), old.clone()))
+    {
+        hit.built -= CACHE_MAX_AGE;
+    }
+    cached_rules(&graph, &new);
+    assert!(held(&new));
+    assert!(!held(&old), "an aged set leaves on the next build");
+    let rebuilt = cached_rules(&graph, &old);
+    assert_eq!(
+        serde_json::to_value(&*rebuilt).unwrap(),
+        serde_json::to_value(&*first).unwrap()
+    );
 }

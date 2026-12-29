@@ -360,7 +360,16 @@ fn repo_slug_from_row_url(url: Option<&str>) -> Option<String> {
 /// node's only numbered row is its fno-web docs PR.
 pub(crate) fn session_node_pr_repo(cwd: &Path, pr: u64) -> Option<String> {
     let node_id = session_node_id(cwd)?;
-    let store = crate::backlog::api::Store::new(&crate::graph_get::graph_path_for(cwd));
+    let graph = crate::graph_get::graph_path_for(cwd);
+    if let Ok(Some(links)) = crate::backlog::node_pr_links(&graph, &node_id) {
+        let rows: Vec<_> = links
+            .iter()
+            .map(|(number, url)| (*number, None, false, url.as_deref()))
+            .collect();
+        return pr_repo_from_rows(&rows, pr);
+    }
+    // A slug, or a node the typed table does not hold.
+    let store = crate::backlog::api::Store::new(&graph);
     let node = match crate::backlog::api::node(&store, &node_id) {
         Ok(Some(n)) => n,
         _ => return None,
@@ -441,10 +450,13 @@ pub(crate) fn session_node_pr_target(cwd: &Path) -> (Option<String>, Option<Stri
         .unwrap_or((None, None))
 }
 
-/// The manifest node's completion shape read from the graph store: a done or
-/// superseded node with no PR records, or one whose recorded PRs are
-/// settled with at least one merged row. Returns None for an open node, an
-/// unreadable store, or any live PR row so the caller keeps the normal gate.
+/// The manifest node's completion shape read from the graph store: a parked
+/// node whose recorded PRs all read closed - deferred with an absent, null,
+/// or other-session author stamp, or superseded - a done node with no PR
+/// records, or one whose recorded PRs are settled with at least one merged
+/// row. Returns None for an open node, an unreadable store, a self- or
+/// junk-authored deferral, or any live PR row so the caller keeps the
+/// normal gate.
 ///
 /// This is the done-worker early allow: once the store records the merge, the
 /// gate's REST read can only re-learn a fact it already knows, and under a
@@ -456,10 +468,61 @@ pub(crate) fn session_node_pr_target(cwd: &Path) -> (Option<String>, Option<Stri
 /// own reopen-history rule.
 pub(super) enum DoneNodeTerminal {
     NoPr,
+    Parked,
     Merged(i64),
 }
 
-pub(super) fn node_done_terminal(cwd: &Path, node_id: Option<&str>) -> Option<DoneNodeTerminal> {
+/// Every recorded PR row on the node positively reads closed: a stamped
+/// `closed` merge status, or a live REST read answering CLOSED with no open
+/// replacement on a newer branch. History and missing numbers cannot hide an
+/// open, merged, or unreadable PR, so any other answer is false.
+fn all_rows_read_closed(
+    node: &crate::backlog::model::Node,
+    gh_bin: &str,
+    cwd: &Path,
+    repo_slug: &str,
+    node_id: &str,
+) -> bool {
+    node.primary_pr
+        .iter()
+        .chain(node.additional_prs.iter().flatten())
+        .all(|pr| {
+            if let Some(status) = pr.merge_status.as_deref() {
+                return status.eq_ignore_ascii_case("closed");
+            }
+            let Some(number) = pr.number.filter(|n| *n > 0) else {
+                return false;
+            };
+            let selector = number.to_string();
+            let repo = repo_slug_from_row_url(pr.url.as_deref());
+            let repo = repo.as_deref().unwrap_or(repo_slug);
+            #[derive(serde::Deserialize)]
+            struct State {
+                state: String,
+            }
+            let state = super::gh_read::read_pr_view_in(
+                gh_bin,
+                cwd,
+                Some(&selector),
+                Some(repo),
+                stopgate_pr_meta_timeout(),
+            )
+            .ok()
+            .flatten()
+            .and_then(|v| serde_json::from_value::<State>(v).ok());
+            state.is_some_and(|s| PrState::from_gh_str(&s.state) == PrState::Closed)
+                && read_live_fixes_pr(gh_bin, cwd, repo, node_id, number)
+                    .is_some_and(|replacement| replacement.is_none())
+        })
+}
+
+pub(super) fn node_done_terminal(
+    cwd: &Path,
+    node_id: Option<&str>,
+    session_id: Option<&str>,
+    gh_bin: &str,
+    repo_slug: &str,
+) -> Option<DoneNodeTerminal> {
     use crate::backlog::model::Status;
     let node_id = node_id?;
     let store = crate::backlog::api::Store::new(&crate::graph_get::graph_path_for(cwd));
@@ -467,6 +530,50 @@ pub(super) fn node_done_terminal(cwd: &Path, node_id: Option<&str>) -> Option<Do
         Ok(Some(n)) => n,
         _ => return None,
     };
+    // A parked node ends the worker's turn without the no-PR block. A
+    // deferred node folds when its deferred_by stamp is absent or null -
+    // an automatic deferral writes no author, and the specimen wedged
+    // exactly there - or names another session. A self, unknown, empty,
+    // blank, or non-string stamp keeps the block, and the literal "null"
+    // keeps it too. Superseded folds only when at least one recorded PR
+    // row exists and every row reads closed; every other superseded shape
+    // keeps the tail below, where a merged row keeps its early allow
+    // without a REST read. An open, unreadable, or missing PR state keeps
+    // the block.
+    if node.status == Status::Deferred {
+        #[derive(serde::Deserialize)]
+        struct DeferredAuthor {
+            deferred_by: Option<String>,
+        }
+        // A non-string value fails the read and blocks; an absent key or a
+        // JSON null deserializes to None and folds.
+        let author =
+            match serde_json::from_value::<DeferredAuthor>(Value::Object(node.extras.clone())) {
+                Ok(parsed) => parsed.deferred_by,
+                Err(_) => return None,
+            };
+        let stamp = author.as_deref().map(str::trim);
+        let folds = match stamp {
+            None => true,
+            Some(v) if v.eq_ignore_ascii_case("null") => false,
+            Some(v) if v.is_empty() || v.eq_ignore_ascii_case("unknown") => false,
+            Some(v) => match session_id {
+                Some(session) if !session.trim().is_empty() && session != "unknown" => v != session,
+                _ => false,
+            },
+        };
+        if !folds {
+            return None;
+        }
+        return all_rows_read_closed(&node, gh_bin, cwd, repo_slug, node_id)
+            .then_some(DoneNodeTerminal::Parked);
+    }
+    if node.status == Status::Superseded
+        && !numbered_pr_rows(&node).is_empty()
+        && all_rows_read_closed(&node, gh_bin, cwd, repo_slug, node_id)
+    {
+        return Some(DoneNodeTerminal::Parked);
+    }
     if !matches!(node.status, Status::Done | Status::Superseded) {
         return None;
     }
@@ -515,6 +622,16 @@ pub(super) fn live_fixes_pr(
     node_id: &str,
     closed: i64,
 ) -> Option<String> {
+    read_live_fixes_pr(gh_bin, cwd, repo_slug, node_id, closed).flatten()
+}
+
+fn read_live_fixes_pr(
+    gh_bin: &str,
+    cwd: &Path,
+    repo_slug: &str,
+    node_id: &str,
+    closed: i64,
+) -> Option<Option<String>> {
     if repo_slug.is_empty() || node_id.is_empty() {
         return None;
     }
@@ -532,7 +649,8 @@ pub(super) fn live_fixes_pr(
         return None;
     }
     let found: Value = serde_json::from_slice(&out.stdout).ok()?;
-    pick_live_fixes_pr(&found, node_id, closed).map(|n| n.to_string())
+    found.pointer("/items")?.as_array()?;
+    Some(pick_live_fixes_pr(&found, node_id, closed).map(|n| n.to_string()))
 }
 
 /// The person-gate satisfier over the in-hand coverage verdicts
@@ -735,6 +853,9 @@ pub(super) fn read_pr_info(
     // the emitted review_coverage row). The local attestation axis reads the
     // project rotations plus the global journal's slug-scoped mirrors; any
     // git failure answers not-tiled and today's rule stands alone.
+    let pinned_identity =
+        node_pr_repo.map(|slug| format!("github.com/{}", slug.trim_start_matches("github.com/")));
+    let repo_slug = pinned_identity.as_deref().unwrap_or(repo_slug);
     let events_text = review_journal_text(events_path, global_events_path, repo_slug);
     let mut tiling = compute_range_tiling(
         git_bin,
@@ -927,9 +1048,14 @@ pub(super) fn read_pr_info(
     // scan filters on the number; the events file is project-wide) stands
     // in, so a re-read from a manifest-less cwd classifies against the
     // historical author instead of landing every local verdict Unmeasured.
-    let carried_author = author_session
-        .map(str::to_string)
-        .or_else(|| carry_author_session_forward(&events_text, number));
+    let carried_author = author_session.map(str::to_string).or_else(|| {
+        carry_author_session_forward(
+            &events_text,
+            number,
+            repo_slug,
+            &crate::backlog::pr_link::repo_alias_map(Some(cwd)),
+        )
+    });
     let author_session = carried_author.as_deref();
     let (
         latest_review_ts,
@@ -1169,15 +1295,20 @@ pub(super) fn read_pr_info(
         // The lane identities whose review output always gates:
         // a peer or bot-mirror login configured under review.* posts its
         // findings on real PR threads, so its root comments collect with a
-        // `comment` severity when no badge parses.
-        let lane_identities: Vec<String> = ["peer_identity", "bot_identity"]
-            .iter()
-            .filter_map(|key| {
-                crate::agents_config::config_value_deep(cwd, &["review", key])
-                    .and_then(|v| v.as_str().map(str::to_string))
-            })
-            .filter(|s| !s.is_empty())
-            .collect();
+        // `comment` severity when no badge parses. Both come from the
+        // machine config alone.
+        use crate::trusted_config::TrustedKey;
+        let lane_identities: Vec<String> = [
+            TrustedKey::ReviewPeerIdentity,
+            TrustedKey::ReviewBotIdentity,
+        ]
+        .into_iter()
+        .filter_map(|key| {
+            crate::agents_config::authority(cwd, key, None)
+                .and_then(|v| v.as_str().map(str::to_string))
+        })
+        .filter(|s| !s.is_empty())
+        .collect();
 
         // Read 4: inline review comments (NEW in step 2). Codex's P1s land on
         // the /pulls/N/comments REST endpoint, which `gh pr view --json

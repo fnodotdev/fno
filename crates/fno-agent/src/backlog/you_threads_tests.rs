@@ -231,6 +231,40 @@ fn advance_resumes_trailing_item_and_appends() {
     let _ = std::fs::remove_file(&file);
 }
 
+/// A transcript whose size and mtime still match its entry is served
+/// without opening it, a run that changed nothing writes no store, and the
+/// store keeps the transcript store's modes.
+#[test]
+fn unchanged_transcript_is_not_reopened_and_the_store_not_rewritten() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let file = dir.path().join("unchanged.jsonl");
+    std::fs::write(
+        &file,
+        format!("{}\n", row("user", "keep me", "2026-10-27T00:00:00Z")),
+    )
+    .expect("write");
+    let cache = dir.path().join("intel").join("store.json");
+    let mut store = YouStore::open(cache.clone(), true);
+    let first = store.advance(&file, "s9", &BusIndex::empty());
+    store.save();
+    let mode = |p: &Path| std::fs::metadata(p).expect("stat").permissions().mode() & 0o777;
+    assert_eq!(mode(&cache), 0o600);
+    assert_eq!(mode(cache.parent().expect("parent")), 0o700);
+
+    let mut store = YouStore::open(cache.clone(), true);
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+    let again = store.advance(&file, "s9", &BusIndex::empty());
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+    assert_eq!(
+        again, first,
+        "an unreadable unchanged file serves its cache"
+    );
+    std::fs::remove_file(&cache).expect("rm store");
+    store.save();
+    assert!(!cache.exists(), "an unchanged run rewrites nothing");
+}
+
 /// A shrunken or rewritten transcript fails the alive check and the
 /// entry rebuilds from a full walk.
 #[test]

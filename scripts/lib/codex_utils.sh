@@ -91,7 +91,7 @@ codex_skill_discovery() {
     "$bin" plugin-install --codex-skills "$@"
     return
   elif [[ -n "$bin" ]]; then
-    echo "Codex: the installed fno-agent predates skill discovery; run fno doctor update" >&2
+    echo "Codex: the installed fno-agent predates skill discovery; run fno update" >&2
   else
     echo "Codex: fno-agent not installed; skill discovery reads no plugin" >&2
   fi

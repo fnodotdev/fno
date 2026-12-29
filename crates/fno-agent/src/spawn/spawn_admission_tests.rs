@@ -1,5 +1,28 @@
 use super::*;
 
+#[test]
+fn empty_prompt_mints_a_harness_and_directory_name_with_collision_retry() {
+    let argv = [
+        "spawn",
+        "--harness",
+        "codex",
+        "--cwd",
+        "/tmp/project",
+        "--message=",
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .collect::<Vec<_>>();
+    let existing = HashSet::from(["codex-project".to_string()]);
+    let result = normalize(&argv, Some(&existing), Path::new("/tmp"));
+    assert_eq!(result.exit, None, "{:?}", result.stderr);
+    let at = result.argv.iter().position(|arg| arg == "--name").unwrap();
+    assert_eq!(
+        result.argv.get(at + 1).map(String::as_str),
+        Some("codex-project-2")
+    );
+}
+
 /// A resume spawn is marked in the scan, so the slot walk can stand down
 /// and leave the model to the resumed session's own pin.
 #[test]
@@ -172,6 +195,16 @@ fn a_planless_low_node_passes_a_target_payload() {
     .map(|s| s.to_string())
     .collect();
     let outcome = node_seed_rewrite(&argv);
+    // The node named only in the prompt: the derived flag must survive the
+    // relay, where the far host parses the line again.
+    let typed = [
+        "spawn",
+        "--machine",
+        "far-host",
+        "/fno:target x-cccc fix the drag",
+    ]
+    .map(String::from);
+    let derived = node_seed_rewrite(&typed);
     match prior {
         Some(v) => std::env::set_var("FNO_STATE_DIR", v),
         None => std::env::remove_var("FNO_STATE_DIR"),
@@ -179,6 +212,20 @@ fn a_planless_low_node_passes_a_target_payload() {
     let (rewritten, profile) = outcome.unwrap();
     assert_eq!(rewritten, argv);
     assert_eq!(profile, None);
+    let (derived, _) = derived.unwrap();
+    let front = ["--node", "x-cccc"].map(String::from);
+    assert_eq!(derived.get(1..3), Some(&front[..]), "{derived:?}");
+    let relayed = crate::spawn_place::relay_args(
+        derived.get(1..).unwrap_or_default(),
+        "far-host",
+        "w",
+        crate::spawn_place::THREAD_STRIP,
+    );
+    let far = crate::spawn_bare::boundary_rewrite(&relayed);
+    assert!(
+        matches!(far, crate::spawn_bare::Boundary::Keep),
+        "{relayed:?}"
+    );
 }
 
 /// The filing's second shape: an intake node of high difficulty derives

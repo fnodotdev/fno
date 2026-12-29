@@ -1,4 +1,4 @@
-Usage: fno agent roles resolve [OPTIONS] ROLE
-Try 'fno agent roles resolve --help' for help.
+Usage: fno agent hq roles resolve [OPTIONS] ROLE
+Try 'fno agent hq roles resolve --help' for help.
 
 Error: Missing option '--work-order'.

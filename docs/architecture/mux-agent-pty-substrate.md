@@ -10,6 +10,7 @@ The `fno` mux hosts agent PTYs. The `fno-agent` daemon keeps the registry (the s
 
 ## What moved
 
+<!-- docs-drift-ok -->
 An interactive agent used to be a daemon-owned PTY worker (the image's worker lane), observed and driven over a WebSocket (`fno agent grid` / `fno agent drive`). That whole surface was deleted:
 
 - **Grid + drive** — the TUI compositor and the WebSocket drive/watch surface. Agent panes now live in the mux; observe them in the sideline and script them with `fno mux pane ls|read|run|send|wait|kill`. `fno mux block pipe --from <pane> --to <pane> [--block last|<seq>] [--json]` composes two of those into cross-pane block piping: read a completed, typed block from the source pane and land its text in the target pane's input (trailing newlines stripped, so it fills the input line and never submits). An open or byte-cap-truncated source block refuses with exit 14 (partial text never pipes). A receive-side idle guard mirrors the block-rerun guard's policy on the target: an agent badged working/blocked refuses (busy), an agent row with no fresh report refuses fail-closed (not provably idle), while done agents, plain shell panes (no registry row), and exited agents receive; session-scoped, since pane ids collide across sessions. `--force` overrides the idle guard only, and a guard refusal exits 15 so scripts can tell it from an error.
@@ -38,7 +39,8 @@ A mux launched from the macOS GUI (Dock, Spotlight, a login item) inherits the `
 A terminal-launched mux does not hit it: zsh raises the soft limit (a shell reports 1048576), so the cap is invisible from a terminal and bites only the GUI-launched process.
 
 With enough live panes, restored workspaces, and subprocess churn, a GUI mux can exhaust the 256-descriptor table and fail as `attach failed: no spawnable shell: ... Too many open files (os error 24)`. State that accumulates across restarts lowers the headroom that makes the default livable. A workspace store that grew one row per restart was one such accumulator. The fix derives a workspace's durable key from its origin, so one repo holds one row across unbounded restarts.
-Raising the ceiling is an operator decision (`launchctl limit maxfiles <soft> <hard>`, or a `SoftResourceLimits` key on a LaunchDaemon), not a code change.
+
+fno raises the soft limit itself. Each `fno` process raises its own at start. The mux server then raises further, to the kernel's per-process ceiling. A low soft limit therefore does not reach panes or workers. Only a hard limit at or under 1024 needs the operator (`sudo launchctl limit maxfiles 65536 unlimited`), and `fno doctor` names it as a blocker.
 
 ## Badge lattice: the three state producers
 

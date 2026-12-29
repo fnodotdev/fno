@@ -12,7 +12,7 @@ use std::process::Command;
 /// Run one `fno-agent` argv; a failure answers Python `call_binary_json`'s
 /// error text: the trimmed stderr, capped at 200 characters.
 fn call_self(argv: &[String]) -> Result<std::process::Output, String> {
-    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("fno-agent"));
+    let exe = crate::agent_binary::resolve();
     let out = Command::new(exe)
         .args(argv)
         .output_bounded(LOCAL_SECS)
@@ -226,7 +226,7 @@ fn warn_unpromoted_row(scope: &str, cwd: &std::path::Path) {
     if row.role_level.is_some() && !held.is_empty() && territory(held) == territory(scope) {
         return;
     }
-    let consequence = "`fno agent lead done` will refuse, `fno agent lead manifest-path` will \
+    let consequence = "`fno agent hq done` will refuse, `fno agent hq chart manifest-path` will \
                        exit non-zero without printing a path so the stop hook leaves \
                        LEAD_STATE_FILE unset, and the post-compact lead brief will never arrive.";
     let Some(level) = row.role_level else {
@@ -410,7 +410,7 @@ pub fn run_term(args: &[String]) -> i32 {
     if !reason.trim().is_empty() {
         argv.extend(["--reason".to_string(), reason]);
     }
-    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("fno-agent"));
+    let exe = crate::agent_binary::resolve();
     let out = match Command::new(exe).args(&argv).output_bounded(LOCAL_SECS) {
         Ok(out) => out,
         Err(e) => {

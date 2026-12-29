@@ -8,8 +8,8 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use fno_proto::{
-    is_retryable, read_msg_sync, write_msg_sync, ClientMsg, ControlCommand, ProtoError, ServerMsg,
-    PROTO_VERSION,
+    is_retryable, read_msg_sync, write_msg_sync, ClientMsg, ControlCommand, PaneInfo, ProtoError,
+    ServerMsg, PROTO_VERSION,
 };
 
 const DEFAULT_SESSION: &str = "main";
@@ -119,6 +119,14 @@ pub(crate) fn pane_read(session: Option<&str>, pane: u64) -> Option<String> {
         },
     )? {
         ServerMsg::PaneText { text, .. } => Some(text),
+        _ => None,
+    }
+}
+
+/// Every pane the session's server hosts, the same read `fno mux pane ls --json` makes. `None` when the dir is unset, the server is down, or the reply is not a pane list.
+pub(crate) fn pane_ls(session: Option<&str>) -> Option<Vec<PaneInfo>> {
+    match round_trip(session, ControlCommand::PaneLs)? {
+        ServerMsg::PaneList { panes } => Some(panes),
         _ => None,
     }
 }

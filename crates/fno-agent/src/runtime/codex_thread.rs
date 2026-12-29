@@ -24,11 +24,16 @@
 //! how you tell: no `codex app-server` may have a daemon-lane process as its
 //! parent, and no `fno` process may sit between a viewer terminal and `codex`.
 
-use crate::codex_inject::{
-    connect_app_server, loaded_list_request_json, parse_loaded_list_response,
-    parse_review_start_response, review_start_request_json, AppServerSink, AppServerStream,
-    ReviewDelivery, ReviewTarget, MAX_LOADED_PAGES,
+use crate::codex_approval::{
+    self, AnswerReceipt, Approval, ApprovalError, ApprovalLane, Choice, Desk, PersonAnswer,
 };
+use crate::codex_inject::{
+    connect_app_server, is_response_to, is_server_message, loaded_list_request_json,
+    parse_loaded_list_response, parse_review_start_response, review_start_request_json,
+    AppServerSink, AppServerStream, ReviewDelivery, ReviewTarget, MAX_LOADED_PAGES,
+};
+use crate::codex_posture::CodexSandbox;
+use crate::thread_permission::Answer;
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -49,6 +54,10 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 /// burst of notification frames with quiet gaps while the model thinks, so
 /// this deadline is the ONLY bound on the wait for `turn/completed`.
 const TURN_TIMEOUT: Duration = Duration::from_secs(600);
+/// How long the actor waits for the server to settle one approval exchange.
+/// The measured answer takes milliseconds, and the actor serves nothing else
+/// while it waits.
+const APPROVAL_ACK: Duration = Duration::from_secs(5);
 /// Manual compaction runs a provider turn. Share that whole-turn bound and
 /// require the same-thread completion receipt before reporting success.
 const COMPACTION_TIMEOUT: Duration = TURN_TIMEOUT;
@@ -149,6 +158,10 @@ pub enum ThreadDriverError {
     Timeout,
     #[error("codex app-server protocol: {0}")]
     Protocol(String),
+    #[error("{token}: {0}", token = crate::codex_inject::NO_PROFILE)]
+    NoProfile(String),
+    #[error("no turn started: neither the codex server nor the thread's grants name its sandbox")]
+    NoSandbox,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -211,21 +224,6 @@ pub struct ReviewResult {
     pub review_thread_id: String,
 }
 
-/// Build the `thread/start` request with the unattended permission posture.
-/// The nested `result.thread.id` is the only accepted identity shape.
-pub fn thread_start_request_json(cwd: &str, approval_policy: &str) -> String {
-    json!({
-        "id": 1,
-        "method": "thread/start",
-        "params": {
-            "cwd": cwd,
-            "sandbox": "workspace-write",
-            "approvalPolicy": approval_policy,
-        }
-    })
-    .to_string()
-}
-
 /// Build the `thread/archive` request (task 3): the history-preserving
 /// active-surface removal. The stored conversation survives; `thread/resume`
 /// searches the archived store, and `thread/unarchive` (the matching builder
@@ -255,8 +253,13 @@ pub fn thread_unarchive_request_json(id: u64, thread_id: &str) -> String {
 /// sandbox, approval policy, or thread config. The hook-trust bypass still
 /// rides along: a resumed control thread must not lose the posture that lets
 /// its hooks run.
-pub(crate) fn thread_resume_control_request_json(id: u64, thread_id: &str, cwd: &Path) -> String {
-    thread_resume_control_request_json_with(id, thread_id, cwd, thread_hook_trust_bypass())
+pub(crate) fn thread_resume_control_request_json(
+    id: u64,
+    thread_id: &str,
+    cwd: &Path,
+    saved: Option<&serde_json::Map<String, Value>>,
+) -> String {
+    thread_resume_control_request_json_with(id, thread_id, cwd, saved, thread_hook_trust_bypass())
 }
 
 /// The explicit form: tests pass the posture directly, since the version
@@ -265,6 +268,7 @@ fn thread_resume_control_request_json_with(
     id: u64,
     thread_id: &str,
     cwd: &Path,
+    saved: Option<&serde_json::Map<String, Value>>,
     bypass: bool,
 ) -> String {
     let mut params = json!({
@@ -272,7 +276,7 @@ fn thread_resume_control_request_json_with(
         "excludeTurns": true,
         "cwd": cwd,
     });
-    if let Some(config) = config_with_hook_trust_bypass(None, bypass) {
+    if let Some(config) = config_with_hook_trust_bypass(saved, bypass) {
         params["config"] = Value::Object(config);
     }
     json!({
@@ -539,6 +543,7 @@ pub fn turn_start_request_json_with_effort(
         &[],
         None,
         &CodexPosture::bounded(),
+        &[],
     )
 }
 
@@ -582,6 +587,7 @@ pub(crate) fn sandbox_policy_with_roots(resolved: &Value, state_dirs: &[String])
             roots.push(dir.clone());
         }
     }
+    let roots = crate::spawn_seam::narrow_state_roots(roots);
     policy["writableRoots"] = json!(roots);
     policy["networkAccess"] = json!(true);
     policy
@@ -620,13 +626,46 @@ fn posture_roots(policy: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Whether the server's answer allows more than `requested`. An answer can take
+/// away from a request, never add to it.
+fn is_wider(resolved: &Value, requested: CodexSandbox) -> bool {
+    let within: &[&str] = match requested {
+        CodexSandbox::DangerFullAccess => return false,
+        CodexSandbox::WorkspaceWrite => &["workspaceWrite", "readOnly"],
+        CodexSandbox::ReadOnly => &["readOnly"],
+    };
+    let name = resolved.pointer("/type").and_then(Value::as_str);
+    !name.is_some_and(|name| within.contains(&name))
+}
+
+/// A bounded request as a turn carries it. `now`, what the thread has, gives the
+/// details of the same sandbox, and no root.
+pub(crate) fn requested_policy(
+    requested: CodexSandbox,
+    now: Option<&Value>,
+    roots: &[String],
+) -> Value {
+    let name = requested.as_policy_type();
+    let same = now.filter(|now| now.pointer("/type").and_then(Value::as_str) == Some(name));
+    let mut policy = same
+        .cloned()
+        .unwrap_or_else(|| json!({"type": name, "networkAccess": false}));
+    if requested != CodexSandbox::WorkspaceWrite {
+        return policy;
+    }
+    if let Some(fields) = policy.as_object_mut() {
+        fields.remove("writableRoots");
+    }
+    sandbox_policy_with_roots(&policy, roots)
+}
+
 /// The `turn/start` sandboxPolicy: the thread's RESOLVED posture echoed with
 /// its roots widened, or - when the server named no sandbox at all - the
 /// recorded REQUEST built into a policy, marked `requested` so no reader can
 /// mistake a replayed request for a server answer. The return pairs the
-/// policy with its source (`resolved` / `requested`); `None` sends no policy
-/// key at all, which keeps a bounded request with no roots on today's exact
-/// frame.
+/// policy with its source (`resolved` / `requested`). `None` is a bounded
+/// request with no roots that no server answered: a thread with the profile
+/// sends no policy key then, and any other thread takes no turn.
 ///
 /// This is where the old frame narrowed a full-access thread: the resolved
 /// posture was filtered to `workspaceWrite` and a missing one was fabricated
@@ -639,6 +678,10 @@ pub(crate) fn turn_policy(
     requested: &CodexPosture,
     state_dirs: &[String],
 ) -> Option<(Value, &'static str)> {
+    if resolved.is_some_and(|resolved| is_wider(resolved, requested.sandbox)) {
+        let policy = requested_policy(requested.sandbox, None, state_dirs);
+        return Some((policy, "requested"));
+    }
     if let Some(resolved) = resolved {
         return Some(match resolved.get("type").and_then(Value::as_str) {
             Some("workspaceWrite") => (sandbox_policy_with_roots(resolved, state_dirs), "resolved"),
@@ -661,7 +704,7 @@ pub(crate) fn turn_policy(
     }
     let policy = json!({
         "type": requested.sandbox.as_policy_type(),
-        "writableRoots": state_dirs,
+        "writableRoots": crate::spawn_seam::narrow_state_roots(state_dirs.to_vec()),
         "networkAccess": true,
     });
     Some((policy, "requested"))
@@ -679,6 +722,9 @@ pub(crate) fn turn_policy(
 /// resolution can never break the spawn.
 fn granted_roots(cwd: &Path, state_dirs: &[String]) -> Vec<String> {
     let mut roots = state_dirs.to_vec();
+    if !state_dirs.is_empty() {
+        roots.extend(crate::spawn_seam::worker_writable_files(cwd));
+    }
     for git_dir in crate::provider::git_write_roots(cwd) {
         if !roots.iter().any(|root| root == &git_dir) {
             roots.push(git_dir);
@@ -707,10 +753,17 @@ pub fn turn_start_request_json_full(
     state_dirs: &[String],
     resolved: Option<&Value>,
     requested: &CodexPosture,
+    images: &[String],
 ) -> String {
+    let mut input = vec![json!({"type": "text", "text": text})];
+    input.extend(
+        images
+            .iter()
+            .map(|path| json!({"type": "localImage", "path": path})),
+    );
     let mut params = json!({
         "threadId": thread_id,
-        "input": [{"type": "text", "text": text}],
+        "input": input,
     });
     if let Some(effort) = effort.filter(|effort| !effort.is_empty()) {
         params["effort"] = json!(effort);
@@ -771,6 +824,9 @@ pub fn parse_resolved_sandbox(raw: &str) -> Option<Value> {
         .pointer("/result/sandbox")
         .cloned()
 }
+
+use crate::codex_profile::Profile;
+use crate::codex_sockets::Kept;
 
 pub use crate::codex_posture::{resolve_thread_posture, CodexPosture};
 
@@ -934,6 +990,15 @@ pub struct CodexThread {
     /// already `danger-full-access` and would be NARROWED by a workspaceWrite
     /// policy, and empty when the seam published nothing.
     state_dirs: Vec<String>,
+    /// The bounded profile is active, so turns carry no policy of their own.
+    fenced: bool,
+    /// The thread's own temp folder, which each turn needs to be there.
+    temp: Option<PathBuf>,
+    /// The thread had the bounded profile and has it no longer, so it takes no
+    /// turn from fno.
+    lost_profile: bool,
+    /// Why, where the machine is the reason and not another client.
+    why_lost: Option<String>,
     /// The sandbox posture the server resolved for this thread, echoed back on
     /// every per-turn override so the grant widens the roots and changes
     /// nothing else. `None` when the thread is not `workspaceWrite`.
@@ -947,6 +1012,9 @@ pub struct CodexThread {
     /// [`SANDBOX_POSTURE_UNKNOWN`] when the response named no sandbox.
     resolved_sandbox_type: Option<String>,
     current_turn_id: Option<String>,
+    /// Local images the next `turn/start` carries as `localImage` input
+    /// items, then forgets: the spawn's `--image` rides the seed turn only.
+    seed_images: Vec<String>,
 }
 
 /// Park one inbound frame: id-matched responses stay `Value`s in the deque,
@@ -995,6 +1063,9 @@ impl CodexThread {
         // fail-open and bounded; a None below drops the key and the request
         // stays byte-identical to the unassigned form.
         let project_id = crate::codex_inject::ensure_project_for_cwd(&cwd).await;
+        let granted = granted_roots(&cwd, state_dirs);
+        let roots = granted.clone();
+        let profile = bounded_profile(&cwd, posture, config, move |_| roots).await?;
         let request = thread_start_request_with_options(
             1,
             &cwd,
@@ -1002,6 +1073,7 @@ impl CodexThread {
             posture,
             project_id.as_deref(),
             config,
+            profile.as_ref(),
         );
         let response = driver.request(1, request).await?;
         let (thread_id, rollout_path) = parse_thread_start_response(&response)
@@ -1011,7 +1083,9 @@ impl CodexThread {
         driver.effort = effort
             .filter(|effort| !effort.is_empty())
             .map(str::to_string);
-        driver.state_dirs = granted_roots(&cwd, state_dirs);
+        driver.state_dirs = granted;
+        driver.fenced = confirm_profile(profile.is_some(), &response)?;
+        driver.temp = crate::codex_profile::temp_of_reply(&response);
         driver.requested = posture.clone();
         driver.resolved_sandbox = parse_resolved_sandbox(&response);
         driver.resolved_sandbox_type = parse_resolved_sandbox_type(&response);
@@ -1022,8 +1096,8 @@ impl CodexThread {
     ///
     /// The state-root grant cannot be reconstructed on this path, and
     /// the loss is announced rather than taken quietly. The roots resolve in
-    /// Rust now (`spawn_seam::granted_dirs`: state root, claims root,
-    /// registry dirs, plans dir) and the registry row carries the spawn-time
+    /// Rust now (`spawn_seam::granted_dirs`: the named state-root folders,
+    /// the plans dir) and the registry row carries the spawn-time
     /// grant as `granted_writable_roots`, which this lane re-applies. Reading
     /// the daemon's own env instead would grant whatever shell started it,
     /// which is wrong in a more dangerous direction.
@@ -1050,7 +1124,7 @@ impl CodexThread {
         effort: Option<&str>,
         config: Option<&serde_json::Map<String, Value>>,
     ) -> Result<Self, ThreadDriverError> {
-        Self::resume_with_state_dirs(cwd, thread_id, model, posture, effort, &[], config).await
+        Self::resume_with_state_dirs(cwd, thread_id, model, posture, effort, &[], &[], config).await
     }
 
     /// Resume one exact thread for provider actions without overriding its
@@ -1064,9 +1138,14 @@ impl CodexThread {
                 "harness_session_id is required for codex resume".into(),
             ));
         }
-        let cwd = cwd.into();
+        let cwd = crate::codex_inject::settled_cwd(thread_id, cwd.into())
+            .await
+            .map_err(|reason| ThreadDriverError::Protocol(reason.into()))?;
         let mut driver = Self::launch(cwd.clone()).await?;
-        let request = thread_resume_control_request_json(1, thread_id, &cwd);
+        let definition = crate::codex_inject::saved_thread_config(thread_id, &cwd)
+            .await
+            .map_err(|reason| ThreadDriverError::Protocol(reason.into()))?;
+        let request = thread_resume_control_request_json(1, thread_id, &cwd, definition.as_ref());
         let response = driver.request(1, request).await?;
         let (confirmed_id, rollout_path) = parse_thread_start_response(&response)
             .map_err(|error| ThreadDriverError::Protocol(error.to_string()))?;
@@ -1077,6 +1156,8 @@ impl CodexThread {
         }
         driver.thread_id = confirmed_id;
         driver.rollout_path = PathBuf::from(rollout_path);
+        driver.fenced = crate::codex_profile::reply_is_fenced(&response);
+        driver.temp = crate::codex_profile::temp_of_reply(&response);
         driver.resolved_sandbox = parse_resolved_sandbox(&response);
         driver.resolved_sandbox_type = parse_resolved_sandbox_type(&response);
         Ok(driver)
@@ -1084,7 +1165,9 @@ impl CodexThread {
 
     /// [`CodexThread::resume`] plus the state-root grant. A resumed thread
     /// re-resolves its posture server-side, so a resume that forgot the roots
-    /// would be the same silent defect with a slower fuse.
+    /// would be the same silent defect with a slower fuse. `typed_dirs` are the
+    /// folders a person added to the spawn, which the profile keeps.
+    #[allow(clippy::too_many_arguments)]
     pub async fn resume_with_state_dirs(
         cwd: impl Into<PathBuf>,
         thread_id: &str,
@@ -1092,6 +1175,7 @@ impl CodexThread {
         posture: &CodexPosture,
         effort: Option<&str>,
         state_dirs: &[String],
+        typed_dirs: &[String],
         config: Option<&serde_json::Map<String, Value>>,
     ) -> Result<Self, ThreadDriverError> {
         if thread_id.trim().is_empty() {
@@ -1103,8 +1187,19 @@ impl CodexThread {
         // `launch` completes the app-server handshake as part of connecting,
         // so the driver is protocol-ready the moment it exists.
         let mut driver = Self::launch(cwd.clone()).await?;
-        let request =
-            thread_resume_request_with_options(1, thread_id, &cwd, model, posture, config);
+        let granted = granted_roots(&cwd, state_dirs);
+        let (recorded, typed) = (state_dirs.to_vec(), typed_dirs.to_vec());
+        let saved = move |at: &Path| crate::codex_profile::saved_roots(at, &recorded, &typed);
+        let profile = bounded_profile(&cwd, posture, config, saved).await?;
+        let request = thread_resume_request_with_options(
+            1,
+            thread_id,
+            &cwd,
+            model,
+            posture,
+            config,
+            profile.as_ref(),
+        );
         let response = driver.request(1, request).await?;
         let (confirmed_id, rollout_path) = parse_thread_start_response(&response)
             .map_err(|error| ThreadDriverError::Protocol(error.to_string()))?;
@@ -1118,9 +1213,13 @@ impl CodexThread {
         driver.effort = effort
             .filter(|effort| !effort.is_empty())
             .map(str::to_string);
-        driver.state_dirs = granted_roots(&cwd, state_dirs);
+        driver.state_dirs = granted;
+        // A thread the server still holds keeps the setting it started with, and
+        // its turns then carry the older policy.
+        driver.fenced = crate::codex_profile::reply_is_fenced(&response);
+        driver.temp = crate::codex_profile::temp_of_reply(&response);
         driver.requested = posture.clone();
-        driver.resolved_sandbox = parse_resolved_sandbox(&response);
+        driver.resolved_sandbox = resumed_sandbox(profile.is_some(), &response);
         driver.resolved_sandbox_type = parse_resolved_sandbox_type(&response);
         Ok(driver)
     }
@@ -1167,10 +1266,15 @@ impl CodexThread {
             cwd,
             effort: None,
             state_dirs: Vec::new(),
+            fenced: false,
+            temp: None,
+            lost_profile: false,
+            why_lost: None,
             requested: CodexPosture::bounded(),
             resolved_sandbox: None,
             resolved_sandbox_type: None,
             current_turn_id: None,
+            seed_images: Vec::new(),
         })
     }
 
@@ -1194,7 +1298,7 @@ impl CodexThread {
                 return Err(ThreadDriverError::Timeout);
             }
             let value = self.read_value(remaining).await?;
-            if value.get("id") == Some(&id) {
+            if is_response_to(&value, &id) {
                 return Ok(value);
             }
             park_frame(&mut self.pending, &mut self.completed_turns, value);
@@ -1222,9 +1326,11 @@ impl CodexThread {
                 .map_err(|_| ThreadDriverError::Timeout)?;
             match frame {
                 Some(Ok(Message::Text(text))) => {
-                    return serde_json::from_str(text.trim()).map_err(|_| {
+                    let frame: Value = serde_json::from_str(text.trim()).map_err(|_| {
                         ThreadDriverError::Protocol("app-server emitted a non-JSON frame".into())
-                    })
+                    })?;
+                    self.note_limits(&frame);
+                    return Ok(frame);
                 }
                 // Ping/pong/binary carry no protocol payload; keep reading
                 // inside the SAME budget rather than charging the caller a
@@ -1272,17 +1378,87 @@ impl CodexThread {
         }
     }
 
+    /// The seed as the worker gets it: one under the profile is told where its
+    /// temp files go.
+    pub(crate) fn first_message(&self, seed: String) -> String {
+        if self.fenced {
+            crate::codex_profile::add_start_line(&seed)
+        } else {
+            seed
+        }
+    }
+
+    /// Images the next `turn/start` attaches beside its text.
+    pub fn attach_seed_images(&mut self, images: Vec<String>) {
+        self.seed_images = images;
+    }
+
+    /// Another client can give the thread another setting, or the server can
+    /// drop it. No turn starts here after that.
+    fn note_limits(&mut self, frame: &Value) {
+        if self.fenced && crate::codex_profile::profile_ended(frame, &self.thread_id) {
+            self.fenced = false;
+            self.lost_profile = true;
+        }
+    }
+
+    /// The thread's row says that it ran under the profile. When the server
+    /// holds it without the profile now, it takes no turn.
+    pub(crate) async fn had_profile(&mut self) {
+        self.lost_profile = !self.fenced;
+        if self.lost_profile {
+            self.why_lost = why_no_profile(&self.cwd).await;
+        }
+    }
+
+    fn no_profile(&self) -> ThreadDriverError {
+        ThreadDriverError::NoProfile(match &self.why_lost {
+            Some(why) => {
+                format!("{why}. This thread keeps its recorded limits, so no turn started")
+            }
+            None => {
+                "its sandbox setting was changed, so no turn started. `fno mail ask` opens the \
+                     thread again with its recorded limits"
+                    .to_string()
+            }
+        })
+    }
+
+    /// What a turn's policy is built from. A fenced thread names nothing, so
+    /// its turns carry no policy: one would replace the profile. Its temp folder
+    /// is renewed for the turn.
+    fn turn_grant(&self) -> Result<(&[String], Option<&Value>), ThreadDriverError> {
+        if self.lost_profile {
+            return Err(self.no_profile());
+        }
+        Ok(if self.fenced {
+            if let Some(dir) = &self.temp {
+                crate::codex_profile::renew(dir).ok();
+            }
+            (&[], None)
+        } else {
+            let grant = (self.state_dirs.as_slice(), self.resolved_sandbox.as_ref());
+            if turn_policy(grant.1, &self.requested, grant.0).is_none() {
+                return Err(ThreadDriverError::NoSandbox);
+            }
+            grant
+        })
+    }
+
     pub async fn drive_turn(&mut self, text: &str) -> Result<TurnResult, ThreadDriverError> {
         let request_id = self.next_id;
         self.next_id += 1;
+        let images = std::mem::take(&mut self.seed_images);
+        let (turn_roots, resolved) = self.turn_grant()?;
         let request = turn_start_request_json_full(
             request_id,
             &self.thread_id,
             text,
             self.effort.as_deref(),
-            &self.state_dirs,
-            self.resolved_sandbox.as_ref(),
+            turn_roots,
+            resolved,
             &self.requested,
+            &images,
         );
         let response = self.request(request_id, request).await?;
         let turn_id = parse_turn_start_response(&response)?;
@@ -1305,14 +1481,17 @@ impl CodexThread {
     pub async fn send_turn_start(&mut self, text: &str) -> Result<u64, ThreadDriverError> {
         let request_id = self.next_id;
         self.next_id += 1;
+        let images = std::mem::take(&mut self.seed_images);
+        let (turn_roots, resolved) = self.turn_grant()?;
         let request = turn_start_request_json_full(
             request_id,
             &self.thread_id,
             text,
             self.effort.as_deref(),
-            &self.state_dirs,
-            self.resolved_sandbox.as_ref(),
+            turn_roots,
+            resolved,
             &self.requested,
+            &images,
         );
         self.write_frame(&request).await?;
         Ok(request_id)
@@ -1324,6 +1503,7 @@ impl CodexThread {
         expected_turn_id: &str,
         text: &str,
     ) -> Result<u64, ThreadDriverError> {
+        self.turn_grant()?;
         let id = self.next_id;
         self.next_id += 1;
         self.write_frame(&turn_steer_request_json(
@@ -1472,7 +1652,7 @@ impl CodexThread {
                 return Err(ThreadDriverError::Timeout);
             }
             let value = self.read_value(remaining).await?;
-            if value.get("id") == Some(&id_value) {
+            if is_response_to(&value, &id_value) {
                 provider_response(value)?;
                 acknowledged = true;
                 continue;
@@ -1588,7 +1768,7 @@ impl CodexThread {
                     let value: Value = serde_json::from_str(text.trim()).map_err(|_| {
                         ThreadDriverError::Protocol("Codex goal response is not JSON".into())
                     })?;
-                    if value.get("id") != Some(&id) {
+                    if !is_response_to(&value, &id) {
                         continue;
                     }
                     let value = provider_response(value)?;
@@ -1746,7 +1926,7 @@ impl CodexThread {
                 return Err(ThreadDriverError::Timeout);
             }
             let value = self.read_value(remaining).await?;
-            if value.get("id") == Some(&id) {
+            if is_response_to(&value, &id) {
                 return Ok(value);
             }
             park_frame(&mut self.pending, &mut self.completed_turns, value);
@@ -1809,11 +1989,14 @@ impl CodexThread {
 
     /// Where the CURRENT turn's sandboxPolicy comes from: `resolved` when the
     /// server reported a posture the turn echoes, `requested` when the server
-    /// named no sandbox and the row's own request is replayed instead. Two
-    /// different worlds behind one policy object, named so a record can tell
-    /// them apart.
+    /// named no sandbox and the row's own request is replayed instead, and
+    /// `profile` when the bounded profile rules and the turn sends none. It
+    /// stays `profile` for a thread that lost it, which takes no turn. Named so
+    /// a record can tell them apart.
     pub fn turn_policy_source(&self) -> &'static str {
-        if self.resolved_sandbox.is_some() {
+        if self.fenced || self.lost_profile {
+            crate::codex_profile::IN_ROW
+        } else if self.resolved_sandbox.is_some() {
             "resolved"
         } else {
             "requested"
@@ -1855,12 +2038,43 @@ impl CodexThread {
     /// that lands while a turn drives, [`ThreadTurnPhase::Done`] at the
     /// completion. The daemon maps these onto the row's inside-leg report, so
     /// a thread row's status comes from its driver with no pane attached.
+    ///
+    /// No lane decides this actor's approvals: a pending one waits for
+    /// [`CodexThreadActor::answer`] or another client.
     pub fn into_actor(
-        mut self,
+        self,
         on_turn_done: Arc<dyn Fn(TurnReceipt) + Send + Sync>,
         on_turn_phase: Arc<dyn Fn(ThreadTurnPhase) + Send + Sync>,
     ) -> CodexThreadActor {
+        self.into_actor_with(on_turn_done, on_turn_phase, None)
+    }
+
+    /// The lane that decides this thread's approvals for `worker`. A posture
+    /// whose approval half asks is the user's own rule to be asked.
+    pub(crate) fn approval_lane(
+        &self,
+        home: &crate::paths::AgentsHome,
+        worker: &str,
+    ) -> ApprovalLane {
+        ApprovalLane {
+            worker: worker.to_string(),
+            cwd: self.cwd.clone(),
+            user_rule: self.requested.approval != crate::codex_posture::CodexApproval::Never,
+            home: home.clone(),
+            hold: crate::opencode_turn::hold_window(&self.cwd),
+            decide: Arc::new(crate::thread_permission::decide),
+        }
+    }
+
+    /// [`CodexThread::into_actor`] with the lane that decides its approvals.
+    pub(crate) fn into_actor_with(
+        mut self,
+        on_turn_done: Arc<dyn Fn(TurnReceipt) + Send + Sync>,
+        on_turn_phase: Arc<dyn Fn(ThreadTurnPhase) + Send + Sync>,
+        approvals: Option<ApprovalLane>,
+    ) -> CodexThreadActor {
         let pid = self.pid();
+        let fenced = self.fenced;
         let (cmd_tx, cmd_rx) = mpsc::channel(THREAD_CHANNEL_CAP);
         let (frame_tx, frame_rx) = mpsc::channel(THREAD_CHANNEL_CAP);
         let shared = Arc::new(ActorShared {
@@ -1878,10 +2092,12 @@ impl CodexThread {
             Arc::clone(&shared),
             on_turn_done,
             on_turn_phase,
+            approvals,
         ));
         CodexThreadActor {
             tx: cmd_tx,
             pid,
+            fenced,
             shared,
         }
     }
@@ -1893,6 +2109,7 @@ impl CodexThread {
 pub struct CodexThreadActor {
     tx: mpsc::Sender<ThreadCommand>,
     pid: Option<u32>,
+    fenced: bool,
     shared: Arc<ActorShared>,
 }
 
@@ -1933,14 +2150,10 @@ impl From<TurnResult> for TurnReceipt {
 }
 
 pub enum ThreadCommand {
-    /// Drive (or steer into) a turn; `reply` resolves at completion and the
-    /// optional `accept` resolves at ACCEPTANCE (the turn/start ack when idle,
-    /// the steer ack when driving) - the protocol's own delivery receipt, for
-    /// callers like the switchboard that must not wait out a whole turn.
+    /// Drive (or steer into) a turn; `reply` resolves at completion.
     Submit {
         body: String,
         reply: oneshot::Sender<Result<TurnReceipt, String>>,
-        accept: Option<oneshot::Sender<Result<String, String>>>,
     },
     /// Interrupt the in-flight turn and report its terminal state.
     Interrupt {
@@ -1952,6 +2165,11 @@ pub enum ThreadCommand {
         delivery: ReviewDelivery,
         reply: oneshot::Sender<Result<ReviewResult, String>>,
     },
+    /// A person's answer to one approval this thread waits on.
+    Answer {
+        answer: PersonAnswer,
+        reply: oneshot::Sender<Result<AnswerReceipt, ApprovalError>>,
+    },
     /// End the actor task and close this driver's connection to the shared
     /// daemon. The ack fires only AFTER the driver is dropped, so a caller
     /// that waits for it never reads a still-connected driver as stopped.
@@ -1961,7 +2179,6 @@ pub enum ThreadCommand {
 }
 
 type SubmitReplyTx = oneshot::Sender<Result<TurnReceipt, String>>;
-type AcceptTx = oneshot::Sender<Result<String, String>>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InterruptOutcome {
@@ -1996,23 +2213,11 @@ impl CodexThreadActor {
         &self,
         body: String,
     ) -> Result<oneshot::Receiver<Result<TurnReceipt, String>>, String> {
-        self.submit_with_accept(body, None).await
-    }
-
-    /// [`CodexThreadActor::submit`] with an acceptance channel: `accept`
-    /// resolves Ok(turn_id) the moment the actor accepts the body (start or
-    /// steer ack) and Err if the turn is refused.
-    pub async fn submit_with_accept(
-        &self,
-        body: String,
-        accept: Option<AcceptTx>,
-    ) -> Result<oneshot::Receiver<Result<TurnReceipt, String>>, String> {
         let (reply_tx, reply_rx) = oneshot::channel();
         self.tx
             .send(ThreadCommand::Submit {
                 body,
                 reply: reply_tx,
-                accept,
             })
             .await
             .map_err(|_| "codex thread actor is gone".to_string())?;
@@ -2050,6 +2255,29 @@ impl CodexThreadActor {
             .and_then(|inner| inner)
     }
 
+    /// The server loaded the thread under the bounded profile for this actor.
+    pub(crate) fn had_profile_at_load(&self) -> bool {
+        self.fenced
+    }
+
+    /// The actor ended, so its connection is closed and no command reaches it.
+    pub(crate) fn is_gone(&self) -> bool {
+        self.tx.is_closed()
+    }
+
+    /// Answer the approval `answer` names.
+    pub async fn answer(&self, answer: PersonAnswer) -> Result<AnswerReceipt, ApprovalError> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.tx
+            .send(ThreadCommand::Answer {
+                answer,
+                reply: reply_tx,
+            })
+            .await
+            .map_err(|_| ApprovalError::ActorGone)?;
+        reply_rx.await.map_err(|_| ApprovalError::ActorGone)?
+    }
+
     pub async fn shutdown(&self) -> Result<(), String> {
         let (ack_tx, ack_rx) = oneshot::channel();
         self.tx
@@ -2070,6 +2298,7 @@ impl CodexThreadActor {
         Self {
             tx,
             pid: None,
+            fenced: false,
             shared: Arc::new(ActorShared {
                 turn_id: std::sync::Mutex::new(None),
             }),
@@ -2118,17 +2347,23 @@ struct ActorCtx {
     shared: Arc<ActorShared>,
     on_turn_done: Arc<dyn Fn(TurnReceipt) + Send + Sync>,
     on_turn_phase: Arc<dyn Fn(ThreadTurnPhase) + Send + Sync>,
+    desk: Desk,
 }
 
 async fn actor_task(
-    driver: CodexThread,
+    mut driver: CodexThread,
     mut frames: mpsc::Receiver<Value>,
     mut cmds: mpsc::Receiver<ThreadCommand>,
     shared: Arc<ActorShared>,
     on_turn_done: Arc<dyn Fn(TurnReceipt) + Send + Sync>,
     on_turn_phase: Arc<dyn Fn(ThreadTurnPhase) + Send + Sync>,
+    approvals: Option<ApprovalLane>,
 ) {
+    // A resumed thread replays its pending approvals, and one can land while
+    // the driver still reads its own resume answer.
+    let parked = std::mem::take(&mut driver.pending);
     let mut ctx = ActorCtx {
+        desk: Desk::new(approvals, &driver.thread_id),
         driver,
         pending: HashMap::new(),
         completed: HashMap::new(),
@@ -2139,6 +2374,9 @@ async fn actor_task(
         on_turn_done,
         on_turn_phase,
     };
+    for frame in parked.into_iter().filter(is_server_message) {
+        ctx.route_frame(frame);
+    }
     // The driver-status keepalive lives as a select arm, NOT a
     // separate task: a separate task would hold a `cmd_tx` clone forever, and
     // `cmds.recv()` would then never answer None - the "every handle dropped"
@@ -2149,13 +2387,13 @@ async fn actor_task(
     let mut next_keepalive = tokio::time::Instant::now() + thread_turn_refresh();
     loop {
         let retry_at = ctx.retry.as_ref().map(|(at, _)| *at);
+        let lapse_at = ctx.desk.next_deadline();
         tokio::select! {
-            _ = async {
-                match retry_at {
-                    Some(at) => tokio::time::sleep_until(at).await,
-                    None => std::future::pending::<()>().await,
-                }
-            } => ctx.retry_turn(&mut frames).await,
+            _ = sleep_until_some(retry_at) => ctx.retry_turn(&mut frames).await,
+            _ = sleep_until_some(lapse_at) => ctx.deny_lapsed(&mut frames).await,
+            Some((id, answer)) = ctx.desk.verdicts.recv() => {
+                ctx.apply_verdict(&id, answer, &mut frames).await;
+            }
             _ = tokio::time::sleep_until(next_keepalive) => {
                 next_keepalive = tokio::time::Instant::now() + thread_turn_refresh();
                 if ctx.driving.is_some() || ctx.retry.is_some() {
@@ -2172,10 +2410,13 @@ async fn actor_task(
                         // Every handle dropped; end the actor and close the
                         // connection. The daemon-owned thread outlives this.
                         ctx.fail_waiters("codex thread actor handles all dropped");
+                        // The approval record stays: the server replays what
+                        // is pending to the next actor of this thread.
                         return;
                     }
                     Some(ThreadCommand::Shutdown { ack }) => {
                         ctx.fail_waiters("codex thread actor shut down");
+                        ctx.desk.close();
                         // Closes this driver's connection to the shared
                         // daemon, before the ack, so a caller that waits for
                         // the ack never reads a still-connected driver as
@@ -2186,6 +2427,12 @@ async fn actor_task(
                     }
                     Some(cmd) => ctx.handle_command(cmd, &mut frames).await,
                 }
+                // The next command resumes the thread and asks the server
+                // again whether it has the profile.
+                if ctx.driver.lost_profile && ctx.driving.is_none() {
+                    ctx.fail_waiters("codex thread has no current profile");
+                    return;
+                }
             }
             frame = frames.recv() => {
                 match frame {
@@ -2193,12 +2440,21 @@ async fn actor_task(
                         // The connection closed: the SHARED daemon is gone.
                         // The thread itself is still on disk and resumable.
                         ctx.fail_waiters("codex app-server daemon closed the connection");
+                        // The approval record stays, as above: the server may
+                        // still hold the request for whoever reattaches.
                         return;
                     }
                     Some(frame) => ctx.route_frame(frame),
                 }
             }
         }
+    }
+}
+
+async fn sleep_until_some(at: Option<tokio::time::Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
     }
 }
 
@@ -2212,14 +2468,24 @@ enum TurnEnd {
 impl ActorCtx {
     /// File one inbound frame without parsing anything twice: id-matched
     /// responses park by id; `turn/completed` notifications settle the driving
-    /// turn (or park, capped, when nobody waits on it).
+    /// turn (or park, capped, when nobody waits on it). A server REQUEST goes
+    /// to the approval desk: its id is the server's own and can equal one fno
+    /// is waiting on.
     fn route_frame(&mut self, frame: Value) {
-        if frame.get("id").is_some() {
-            if let Some(id) = frame.get("id").and_then(Value::as_u64) {
+        self.driver.note_limits(&frame);
+        if let Some(id) = frame.pointer("/id") {
+            if is_server_message(&frame) {
+                self.desk.receive(frame);
+            } else if let Some(id) = id.as_u64() {
                 self.pending.insert(id, frame);
             }
             return;
         }
+        if let Some(id) = codex_approval::resolved_request_id(&frame) {
+            self.desk.resolved(&id);
+            return;
+        }
+        self.desk.note_started(&frame);
         if let Some(result) = parse_turn_completed_value(&frame) {
             self.complete_turn(result);
         }
@@ -2229,6 +2495,7 @@ impl ActorCtx {
 
     fn complete_turn(&mut self, result: TurnResult) {
         let turn_id = result.turn_id.clone();
+        self.desk.turn_ended(&turn_id);
         let receipt: TurnReceipt = result.into();
         self.park_completed(turn_id.clone(), receipt.clone());
         // take(), not take()-then-filter: a completion for a turn nobody
@@ -2297,7 +2564,7 @@ impl ActorCtx {
         let (reply, _discard) = oneshot::channel();
         self.start_turn(
             "The previous turn ended on a backend error. Continue the assigned work from the last completed step; preserve existing changes.".into(),
-            reply, None, frames,
+            reply, frames,
         ).await;
         if let Some(driving) = self.driving.as_mut() {
             driving.waiters = previous.waiters;
@@ -2395,11 +2662,7 @@ impl ActorCtx {
 
     async fn handle_command(&mut self, cmd: ThreadCommand, frames: &mut mpsc::Receiver<Value>) {
         match cmd {
-            ThreadCommand::Submit {
-                body,
-                reply,
-                accept,
-            } => self.handle_submit(body, reply, accept, frames).await,
+            ThreadCommand::Submit { body, reply } => self.handle_submit(body, reply, frames).await,
             ThreadCommand::Interrupt { ack } => {
                 let outcome = self.handle_interrupt(frames).await;
                 let _ = ack.send(outcome);
@@ -2422,22 +2685,131 @@ impl ActorCtx {
                 };
                 let _ = reply.send(result);
             }
+            ThreadCommand::Answer { answer, reply } => {
+                let outcome = self.answer_for_user(answer, frames).await;
+                // The caller hung up; the answer already landed or was refused.
+                drop(reply.send(outcome));
+            }
             ThreadCommand::Shutdown { .. } => unreachable!("handled in the select arm"),
         }
+    }
+
+    async fn answer_for_user(
+        &mut self,
+        answer: PersonAnswer,
+        frames: &mut mpsc::Receiver<Value>,
+    ) -> Result<AnswerReceipt, ApprovalError> {
+        let approval = self.desk.pick(&answer)?.clone();
+        let note = (answer.choice == Choice::Deny)
+            .then(|| codex_approval::denied_note(&approval, &answer.caller));
+        self.reply_approval(&approval, answer.choice, note, frames)
+            .await
+    }
+
+    async fn apply_verdict(
+        &mut self,
+        id: &Value,
+        answer: Answer,
+        frames: &mut mpsc::Receiver<Value>,
+    ) {
+        let (choice, note) = match answer {
+            Answer::HoldForUser { question_id } => return self.desk.hold(id, question_id),
+            Answer::Allow => (Choice::AllowOnce, None),
+            Answer::ModelNote(note) => (Choice::Deny, Some(note)),
+        };
+        // Absent: a person or a viewer answered while the ladder decided.
+        if let Some(approval) = self.desk.find(id).cloned() {
+            self.reply_or_journal(&approval, choice, note, frames).await;
+        }
+    }
+
+    /// Deny every approval whose hold window is over.
+    async fn deny_lapsed(&mut self, frames: &mut mpsc::Receiver<Value>) {
+        while let Some(approval) = self.desk.take_expired() {
+            let note = codex_approval::lapsed_note(&approval);
+            self.reply_or_journal(&approval, Choice::Deny, Some(note), frames)
+                .await;
+        }
+    }
+
+    async fn reply_or_journal(
+        &mut self,
+        approval: &Approval,
+        choice: Choice,
+        note: Option<String>,
+        frames: &mut mpsc::Receiver<Value>,
+    ) {
+        match self.reply_approval(approval, choice, note, frames).await {
+            Ok(_) | Err(ApprovalError::AnsweredElsewhere) => {}
+            Err(error) => self
+                .desk
+                .journal_failure(&approval.request_id, &error.to_string()),
+        }
+    }
+
+    /// Send one response under the server's own request id, then wait for the
+    /// server to say it resolved. A note goes first: the server takes a steer
+    /// while the approval is pending, and the model then reads the reason
+    /// together with the denial.
+    async fn reply_approval(
+        &mut self,
+        approval: &Approval,
+        choice: Choice,
+        note: Option<String>,
+        frames: &mut mpsc::Receiver<Value>,
+    ) -> Result<AnswerReceipt, ApprovalError> {
+        let id = &approval.request_id;
+        let response = self.desk.response(id, choice)?;
+        if let Some(note) = note.filter(|_| approval.thread_id == self.driver.thread_id) {
+            if let Ok(steer) = self.driver.send_steer(&approval.turn_id, &note).await {
+                // The denial stands with or without its reason, so a refused
+                // or unanswered steer changes nothing here.
+                self.await_response_bounded(steer, frames, APPROVAL_ACK)
+                    .await
+                    .ok();
+            }
+        }
+        // A viewer's answer may already wait unread behind this command.
+        while let Ok(frame) = frames.try_recv() {
+            self.route_frame(frame);
+        }
+        if self.desk.find(id).is_none() {
+            return Err(ApprovalError::AnsweredElsewhere);
+        }
+        self.driver
+            .write_frame(&response)
+            .await
+            .map_err(|error| ApprovalError::Write(error.to_string()))?;
+        self.desk.answered(id, choice);
+        let deadline = tokio::time::Instant::now() + APPROVAL_ACK;
+        while self.desk.awaiting.is_some() {
+            match tokio::time::timeout_at(deadline, frames.recv()).await {
+                Ok(Some(frame)) => self.route_frame(frame),
+                Ok(None) | Err(_) => break,
+            }
+        }
+        Ok(AnswerReceipt {
+            request_id: id.clone(),
+            turn_id: approval.turn_id.clone(),
+            item_id: approval.item_id.clone(),
+            approval: approval.token.clone(),
+            scope: approval.scope.clone().unwrap_or_default(),
+            answer: choice.as_str(),
+            resolved: self.desk.awaiting.take().is_none(),
+        })
     }
 
     async fn handle_submit(
         &mut self,
         body: String,
         reply: SubmitReplyTx,
-        accept: Option<AcceptTx>,
         frames: &mut mpsc::Receiver<Value>,
     ) {
         let driving_turn = self.driving.as_ref().map(|driving| driving.turn_id.clone());
         match driving_turn {
             // Idle: drive a fresh turn. The reply resolves when the completion
             // routes in the main loop.
-            None => self.start_turn(body, reply, accept, frames).await,
+            None => self.start_turn(body, reply, frames).await,
             Some(expected) => {
                 // Driving: steer into the in-flight turn instead of queueing
                 // behind it. The steer ack returns in milliseconds; the
@@ -2468,12 +2840,9 @@ impl ActorCtx {
                             .filter(|driving| driving.turn_id == expected);
                         match still_driving {
                             Some(driving) => {
-                                if let Some(accept) = accept {
-                                    let _ = accept.send(Ok(expected));
-                                }
                                 driving.waiters.push(reply);
                             }
-                            None => self.start_turn(body, reply, accept, frames).await,
+                            None => self.start_turn(body, reply, frames).await,
                         }
                     }
                     Err(_) => {
@@ -2500,7 +2869,7 @@ impl ActorCtx {
                                 }
                             }
                         }
-                        self.start_turn(body, reply, accept, frames).await;
+                        self.start_turn(body, reply, frames).await;
                     }
                 }
             }
@@ -2511,9 +2880,12 @@ impl ActorCtx {
         &mut self,
         body: String,
         reply: SubmitReplyTx,
-        accept: Option<AcceptTx>,
         frames: &mut mpsc::Receiver<Value>,
     ) {
+        // A notice that is here already counts for this turn.
+        while let Ok(frame) = frames.try_recv() {
+            self.route_frame(frame);
+        }
         let retry = self.retry.take();
         let sent = self.driver.send_turn_start(&body).await;
         let response = match sent {
@@ -2524,9 +2896,6 @@ impl ActorCtx {
             .and_then(|value| parse_turn_start_response_value(&value).map_err(|e| e.to_string()))
         {
             Ok(turn_id) => {
-                if let Some(accept) = accept {
-                    let _ = accept.send(Ok(turn_id.clone()));
-                }
                 self.driver.note_turn_started(&turn_id);
                 self.shared.set_turn_id(Some(turn_id.clone()));
                 self.driving = Some(Driving {
@@ -2548,9 +2917,6 @@ impl ActorCtx {
                         let _ = waiter.send(Err(error.clone()));
                     }
                 }
-                if let Some(accept) = accept {
-                    let _ = accept.send(Err(error.clone()));
-                }
                 let _ = reply.send(Err(error));
             }
         }
@@ -2561,7 +2927,8 @@ impl ActorCtx {
             self.fail_waiters("codex turn retry interrupted");
             return InterruptOutcome::NoTurnInFlight;
         }
-        let Some(turn_id) = self.driving.as_ref().map(|driving| driving.turn_id.clone()) else {
+        let driving = self.driving.as_ref().map(|driving| driving.turn_id.clone());
+        let Some(turn_id) = driving.or_else(|| self.desk.waiting_turn()) else {
             return InterruptOutcome::NoTurnInFlight;
         };
         // See the pinned drive_turn invariant: `turn_id` here IS the surviving
@@ -2628,6 +2995,11 @@ pub struct HarnessCarry {
     /// `--permission-mode`: codex's `sandbox:approval` pair or a shortcut,
     /// read as the typed permission axis.
     pub permission_mode: Option<String>,
+    /// `--image`/`-i`: local images the seed turn attaches.
+    pub images: Vec<String>,
+    /// The row's own `-c bypass_hook_trust=...` value, split out so a load
+    /// can honor the operator's choice without carrying every config key.
+    pub bypass_hook_trust: Option<Value>,
 }
 
 /// Parse the fenced `--` tokens a spawn routed to this lane. Only the
@@ -2655,14 +3027,29 @@ pub fn parse_harness_args(tokens: &[String]) -> Result<HarnessCarry, String> {
         model: None,
         effort: None,
         permission_mode: None,
+        images: Vec::new(),
+        bypass_hook_trust: None,
     };
+    fn carry_config_value(carry: &mut HarnessCarry, key: &str, value: Value) {
+        // The bypass value rides alone on ThreadRecord, so a load can honor
+        // the operator's own choice without carrying every `-c` key.
+        if key == "bypass_hook_trust" {
+            carry.bypass_hook_trust = Some(value.clone());
+        }
+        carry.config.insert(key.to_string(), value);
+    }
     let mut values = tokens.iter();
     while let Some(token) = values.next() {
         let (flag, inline): (&str, Option<&str>) = match token.split_once('=') {
             Some((flag, rest))
                 if matches!(
                     flag,
-                    "--config" | "--add-dir" | "--model" | "--effort" | "--permission-mode"
+                    "--config"
+                        | "--add-dir"
+                        | "--model"
+                        | "--effort"
+                        | "--permission-mode"
+                        | "--image"
                 ) =>
             {
                 (flag, Some(rest))
@@ -2671,6 +3058,11 @@ pub fn parse_harness_args(tokens: &[String]) -> Result<HarnessCarry, String> {
         };
         match (flag, inline) {
             ("--add-dir", Some(dir)) => carry.add_dirs.push(dir.to_string()),
+            ("--image", Some(path)) => carry.images.push(path.to_string()),
+            ("--image" | "-i", None) => match values.next() {
+                Some(path) => carry.images.push(path.clone()),
+                None => return Err(format!("{flag} arrives with no image path")),
+            },
             ("--model", Some(model)) => carry.model = Some(model.to_string()),
             ("--effort" | "--permission-mode", inline) => {
                 let value = match inline {
@@ -2701,18 +3093,18 @@ pub fn parse_harness_args(tokens: &[String]) -> Result<HarnessCarry, String> {
                 let Some((key, raw)) = pair.split_once('=') else {
                     return Err(format!("config value {pair:?} is not key=value"));
                 };
-                carry.config.insert(key.to_string(), toml_value(raw));
+                carry_config_value(&mut carry, key, toml_value(raw));
             }
             ("--config", Some(rest)) => {
                 let Some((key, raw)) = rest.split_once('=') else {
                     return Err(format!("config value {rest:?} is not key=value"));
                 };
-                carry.config.insert(key.to_string(), toml_value(raw));
+                carry_config_value(&mut carry, key, toml_value(raw));
             }
             _ => {
                 return Err(format!(
                     "harness token {token:?} is not one the codex thread lane carries \
-                     (-c/--config key=value, --add-dir dir, --model model, --effort level, --permission-mode mode); the spawn front door owns \
+                     (-c/--config key=value, --add-dir dir, --model model, --effort level, --permission-mode mode, --image path); the spawn front door owns \
                      the -- fence and should have routed it to the pane"
                 ));
             }
@@ -2815,6 +3207,128 @@ fn config_with_memories_off(
     Some(merged)
 }
 
+/// The config any fno client loads a worker thread with: the caller's base,
+/// the hook-trust bypass, memories and other plugins off, the MCP merge.
+/// `None` when nothing survives the empty filter, so a frame keeps no
+/// `config` key. Read off the async loop: it reads two config files, and the
+/// first call in a process runs `codex --version`.
+pub(crate) fn worker_config(
+    base: Option<&serde_json::Map<String, Value>>,
+    cwd: &Path,
+) -> Option<serde_json::Map<String, Value>> {
+    let config = config_with_hook_trust_bypass(base, thread_hook_trust_bypass());
+    let config = config_with_memories_off(config);
+    merged_thread_config(config.as_ref(), |name| codex_defines_mcp_server(name, cwd))
+        .filter(|config| !config.is_empty())
+}
+
+fn wants_profile(posture: &CodexPosture) -> bool {
+    posture.sandbox == crate::codex_posture::CodexSandbox::WorkspaceWrite
+        && crate::codex_profile::worth_asking()
+}
+
+/// The profile a bounded thread starts and resumes with. `None` for any other
+/// posture, and where this machine or folder keeps the older setting. A repo
+/// whose git does not answer is an error, not a reason to use the older one.
+/// The grants and the profile come from git, so both are read off the async
+/// loop.
+async fn bounded_profile(
+    cwd: &Path,
+    posture: &CodexPosture,
+    config: Option<&serde_json::Map<String, Value>>,
+    granted: impl FnOnce(&Path) -> Vec<String> + Send + 'static,
+) -> Result<Option<Profile>, ThreadDriverError> {
+    if !wants_profile(posture) {
+        return Ok(None);
+    }
+    let typed = crate::codex_profile::Typed::in_map(config);
+    let cwd = cwd.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        let granted = granted(&cwd);
+        profile_for(&cwd, typed, granted)
+    })
+    .await
+    .map_err(|error| ThreadDriverError::Protocol(format!("profile read failed: {error}")))?
+}
+
+fn profile_for(
+    cwd: &Path,
+    mut typed: crate::codex_profile::Typed,
+    granted: Vec<String>,
+) -> Result<Option<Profile>, ThreadDriverError> {
+    if !cwd.is_dir() {
+        return Err(ThreadDriverError::Protocol(format!(
+            "the worker's folder {} is gone",
+            cwd.display()
+        )));
+    }
+    if let Some(relative) = granted.iter().find(|root| !Path::new(root).is_absolute()) {
+        return Err(ThreadDriverError::Protocol(format!(
+            "--add-dir {relative} is not an absolute path. Name the full path"
+        )));
+    }
+    typed.roots.extend(granted);
+    let no_answer = || {
+        ThreadDriverError::Protocol(
+            "codex did not say what your sandbox settings allow, so the worker's sandbox cannot \
+             be built. Try again"
+                .into(),
+        )
+    };
+    let open = match crate::codex_profile::Open::thread(cwd, &typed) {
+        Some(open) => open,
+        // A Linux machine can refuse codex its mounts, and codex then runs
+        // nothing. The worker starts as it does without the profile, and the
+        // spawn printed a line.
+        None if crate::codex_hidden::mounts() => return Ok(None),
+        None => return Err(no_answer()),
+    };
+    let profile = crate::codex_profile::definition(cwd, &typed.roots, open);
+    if profile.is_none() && crate::codex_profile::is_in_a_repo(cwd) {
+        return Err(ThreadDriverError::Protocol(format!(
+            "git gave no answer in {}, so the worker's sandbox cannot be built. Try again",
+            cwd.display()
+        )));
+    }
+    match profile.as_ref().map(|profile| profile.check(&typed, cwd)) {
+        Some(Kept::No(why)) => Err(ThreadDriverError::Protocol(why)),
+        Some(Kept::Unknown) if crate::codex_hidden::mounts() => Ok(None),
+        Some(Kept::Unknown) => Err(no_answer()),
+        Some(Kept::Yes) | None => Ok(profile),
+    }
+}
+
+/// [`crate::codex_blocked::why_no_profile`] off the async loop.
+pub(crate) async fn why_no_profile(cwd: &Path) -> Option<String> {
+    let cwd = cwd.to_path_buf();
+    let why = tokio::task::spawn_blocking(move || crate::codex_blocked::why_no_profile(&cwd));
+    why.await.ok().flatten()
+}
+
+/// The sandbox a resumed thread's turns echo. A bounded thread that comes back
+/// with full access echoes nothing, so each turn is built from the recorded
+/// request.
+pub(crate) fn resumed_sandbox(asked: bool, response: &str) -> Option<Value> {
+    let full = parse_resolved_sandbox_type(response).as_deref() == Some("dangerFullAccess");
+    if asked && full {
+        return None;
+    }
+    parse_resolved_sandbox(response)
+}
+
+/// Whether a new thread runs under the profile it asked for. A server that
+/// ignored the request would leave the worker on an unknown sandbox.
+fn confirm_profile(asked: bool, response: &str) -> Result<bool, ThreadDriverError> {
+    if asked && !crate::codex_profile::reply_is_fenced(response) {
+        return Err(ThreadDriverError::Protocol(
+            "the codex app-server did not apply the bounded profile; it is older than the codex \
+             on PATH. Restart it, then start this worker again"
+                .into(),
+        ));
+    }
+    Ok(asked)
+}
+
 fn thread_start_request_with_options(
     id: u64,
     cwd: &Path,
@@ -2822,9 +3336,9 @@ fn thread_start_request_with_options(
     posture: &CodexPosture,
     project_id: Option<&str>,
     config: Option<&serde_json::Map<String, Value>>,
+    profile: Option<&Profile>,
 ) -> String {
-    let config = config_with_hook_trust_bypass(config, thread_hook_trust_bypass());
-    let config = config_with_memories_off(config);
+    let config = worker_config(config, cwd);
     let mut params = json!({
         "cwd": cwd,
         "sandbox": posture.sandbox.as_scalar(),
@@ -2836,11 +3350,11 @@ fn thread_start_request_with_options(
     if let Some(project_id) = project_id.filter(|id| !id.is_empty()) {
         params["projectId"] = json!(project_id);
     }
-    if let Some(config) =
-        merged_thread_config(config.as_ref(), |name| codex_defines_mcp_server(name, cwd))
-            .filter(|config| !config.is_empty())
-    {
+    if let Some(config) = config {
         params["config"] = Value::Object(config);
+    }
+    if let Some(profile) = profile {
+        crate::codex_profile::fence_params(&mut params, profile);
     }
     json!({"id": id, "method": "thread/start", "params": params}).to_string()
 }
@@ -2852,9 +3366,9 @@ fn thread_resume_request_with_options(
     model: Option<&str>,
     posture: &CodexPosture,
     config: Option<&serde_json::Map<String, Value>>,
+    profile: Option<&Profile>,
 ) -> String {
-    let config = config_with_hook_trust_bypass(config, thread_hook_trust_bypass());
-    let config = config_with_memories_off(config);
+    let config = worker_config(config, cwd);
     let mut params = json!({
         "threadId": thread_id,
         "excludeTurns": true,
@@ -2865,11 +3379,11 @@ fn thread_resume_request_with_options(
     if let Some(model) = model.filter(|model| !model.is_empty()) {
         params["model"] = json!(model);
     }
-    if let Some(config) =
-        merged_thread_config(config.as_ref(), |name| codex_defines_mcp_server(name, cwd))
-            .filter(|config| !config.is_empty())
-    {
+    if let Some(config) = config {
         params["config"] = Value::Object(config);
+    }
+    if let Some(profile) = profile {
+        crate::codex_profile::fence_params(&mut params, profile);
     }
     json!({"id": id, "method": "thread/resume", "params": params}).to_string()
 }

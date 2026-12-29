@@ -51,9 +51,29 @@ fn happy_path_binds_to_pane() {
         claim,
         PaneClaim {
             session: "main".into(),
-            pane_id: 7
+            pane_id: 7,
+            pid: Some(20),
         }
     );
+
+    // A report on a row whose recorded process is gone writes the live pid
+    // with its start time, and clears both when it knows no pid.
+    let mut row = crate::state::RegistryEntry::default();
+    row.mux = Some(crate::state::MuxRef {
+        session: "main".into(),
+        pane_id: 7,
+    });
+    row.pid = Some(crate::row_verdict::reaped_pid());
+    let live = PaneClaim {
+        pid: Some(std::process::id()),
+        ..claim
+    };
+    super::record_pid(&mut row, Some(&live), false);
+    assert_eq!(row.pid, Some(std::process::id()));
+    assert!(row.pid_start_time.is_some());
+    row.pid = Some(crate::row_verdict::reaped_pid());
+    super::record_pid(&mut row, None, false);
+    assert_eq!((row.pid, row.pid_start_time), (None, None));
 }
 
 /// AC2-ERR: nested under another claude (claude -> zsh -> claude -> bash
@@ -70,4 +90,73 @@ fn nested_harness_refuses() {
     ]);
     let get = env(&[("FNO_PANE", "7"), ("FNO_SERVER", "main")]);
     assert_eq!(from_parts(get, &table, 40), None);
+}
+
+/// A daemon-hosted codex reports from no pane, so its TUI names one: the
+/// pane no other session holds, and never an app-server typed into a pane.
+#[test]
+fn a_daemon_hosted_codex_binds_the_one_free_tui_pane() {
+    let table: Vec<ProcRow> = tbl(&[
+        (10, 1, "-bash"),
+        (11, 10, "codex"),
+        (20, 1, "-bash"),
+        (21, 20, "node /usr/bin/codex.js"),
+        (30, 1, "-bash"),
+        (31, 30, "node /usr/bin/codex.js --verbose app-server"),
+        (40, 1, "-bash"),
+        (
+            41,
+            40,
+            "codex exec the plan, then serve the app-server docs",
+        ),
+    ])
+    .into_values()
+    .collect();
+    let panes: Vec<PaneRow> = [(1, 10), (2, 20), (3, 30)]
+        .into_iter()
+        .map(|(pane_id, child_pid)| PaneRow {
+            session: "main".into(),
+            pane_id,
+            child_pid,
+            cwd: "/w/shop".into(),
+            alt_cwd: String::new(),
+        })
+        .collect();
+    let held = |id: u64| ("main".to_string(), id);
+    let bound = |claimed: &[(String, u64)]| {
+        from_pane_side(&panes, &table, "/w/shop", "codex", claimed).map(|c| (c.pane_id, c.pid))
+    };
+    assert_eq!(
+        from_pane_side(
+            &[PaneRow {
+                session: "main".into(),
+                pane_id: 4,
+                child_pid: 40,
+                cwd: "/w/shop".into(),
+                alt_cwd: String::new(),
+            }],
+            &table,
+            "/w/shop",
+            "codex",
+            &[]
+        )
+        .map(|c| c.pane_id),
+        Some(4),
+        "a prompt's words never make a TUI a daemon"
+    );
+    assert_eq!(bound(&[]), None, "two free TUIs are a guess");
+    assert_eq!(bound(&[held(1)]), Some((2, Some(21))));
+    assert_eq!(bound(&[held(1), held(2)]), None);
+    assert_eq!(
+        from_pane_side(
+            panes.get(..1).unwrap_or_default(),
+            &table,
+            "/w/shop",
+            "codex",
+            &[held(1)]
+        )
+        .map(|c| c.pane_id),
+        Some(1),
+        "the one TUI pane takes the next session in it"
+    );
 }

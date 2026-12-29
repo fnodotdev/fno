@@ -14,6 +14,7 @@ pub(crate) struct PhaseClock {
     started: std::time::Instant,
     phases: Vec<(&'static str, u64)>,
     open: Option<&'static str>,
+    deadline: Option<super::lead_deadline::LeadDeadline>,
 }
 
 impl PhaseClock {
@@ -22,6 +23,7 @@ impl PhaseClock {
             started: std::time::Instant::now(),
             phases: Vec::new(),
             open: None,
+            deadline: None,
         }
     }
 }
@@ -35,6 +37,9 @@ impl Default for PhaseClock {
 impl PhaseClock {
     /// Close the open phase (if any) and open `name`.
     pub(crate) fn mark(&mut self, name: &'static str) {
+        if let Some(deadline) = &self.deadline {
+            deadline.mark(name);
+        }
         let elapsed = self.started.elapsed().as_millis() as u64;
         if let Some(open) = self.open.take() {
             self.phases.push((open, elapsed));
@@ -102,6 +107,9 @@ pub(super) fn lead_decide(
     // hook never loaded one and passes None.
     registry: Option<crate::state::Registry>,
 ) -> (i32, String) {
+    let mut phases = PhaseClock::new();
+    phases.deadline = Some(super::lead_deadline::LeadDeadline::start());
+    phases.mark("manifest");
     // The drain reserve arms HERE, on the shared lead entry, and not at the
     // fire stamp: both lead routes (the `--driver lead` hook and the bound
     // Team row) converge on this function, so the route into it, not the
@@ -130,7 +138,6 @@ pub(super) fn lead_decide(
     // both ask about THIS arm, not the lead - a pre-re-scope terminal must
     // not end the re-armed loop (AC7-EDGE).
     let lead = crate::team_names::lead_view(&manifest);
-    let mut phases = PhaseClock::new();
 
     let project_events = parsed
         .events_path
@@ -277,6 +284,7 @@ pub(super) fn lead_decide(
     let bounded = |dry: u64, waiting: &str| {
         bound_breached(history.total, dry, manifest.max_iterations, waiting)
     };
+    phases.mark("term");
     let (reading, term_json) = crate::lead_term::current_reading(&lead);
     let emit_term = |body| crate::lead_term::emit_journal(&emit, &term_json, body);
     // Shared spine of both blind-board blocks: bounded, quiet emit, block.
@@ -391,6 +399,7 @@ pub(super) fn lead_decide(
             (0, None)
         } else {
             phases.mark("pre_drain");
+            phases.mark("scope_undelivered");
             drain_with_phase_receipt(
                 &parsed.fno_bin,
                 &parsed.cwd,
@@ -591,6 +600,7 @@ pub(super) fn lead_decide(
     // The blueprint-ceiling reading: the same ceiling the check-in reads,
     // against the same claims source, so a row the beat skips at ceiling
     // cannot hold this stop open. None keeps the ceiling leg inert.
+    phases.mark("blueprint_capacity");
     let blueprint = crate::lead_checkin_blueprint::stop_check_reading(&parsed.cwd);
     match crate::lead_termination::capacity_gate(
         &board,
@@ -729,7 +739,7 @@ fn stale_team_doc_gate(
     // lead_checkin uses, so the two cannot drift.
     let out = match run_bounded(
         std::ffi::OsStr::new(fno_bin),
-        &["config", "paths", "handoff", "--scope", scope],
+        &["config", "doctor", "--paths", "handoff", "--scope", scope],
         cwd,
         stopgate_read_timeout(),
     ) {

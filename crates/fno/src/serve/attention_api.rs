@@ -6,7 +6,7 @@
 //! attention arm appends, and the clear is the same `fno inbox outstanding
 //! clear` the mux overlay runs. Authority stays `sink`: a bearer token
 //! identifies a sink, never a person, and a Tailscale Serve identity header
-//! (loopback bind only) is recorded as evidence, never as authority.
+//! grants phone access only with an exact tailnet Host and a live owner invite.
 
 use crate::trusted_config::{Rows, TrustedFile, TrustedKey};
 use serde::Deserialize;
@@ -270,6 +270,17 @@ pub fn handle_answer(
         Ok(sink) => sink,
         Err(refusal) => return refusal,
     };
+    answer_as(io, &sink.name, id, identity, body, false)
+}
+
+fn answer_as(
+    io: &mut dyn ApiIo,
+    sink: &str,
+    id: &str,
+    identity: Option<&str>,
+    body: &[u8],
+    phone: bool,
+) -> (u16, Value) {
     let req: AnswerRequest = match serde_json::from_slice(body) {
         Ok(r) => r,
         Err(e) => {
@@ -312,6 +323,24 @@ pub fn handle_answer(
             Err(e) => problem(503, "journal unreadable", e),
         };
     };
+    #[derive(Deserialize)]
+    struct Permission {
+        subject: Option<String>,
+    }
+    let permission: Permission =
+        serde_json::from_value(item.clone()).unwrap_or(Permission { subject: None });
+    if phone
+        && permission
+            .subject
+            .as_deref()
+            .is_some_and(|s| s.contains(" permission ask "))
+    {
+        return problem(
+            403,
+            "permission requires the Mac",
+            "answer this permission request at the Mac".into(),
+        );
+    }
     // Every refusal below lands no row (AC15-ERR).
     if let Some(n) = req.option {
         let len = item
@@ -334,6 +363,17 @@ pub fn handle_answer(
             "done answers a pin; name an option or write words".into(),
         );
     }
+    record_answer(io, sink, id, identity, &req, &item)
+}
+
+fn record_answer(
+    io: &mut dyn ApiIo,
+    sink: &str,
+    id: &str,
+    identity: Option<&str>,
+    req: &AnswerRequest,
+    item: &Value,
+) -> (u16, Value) {
     let journal = match io.journal_text() {
         Ok(t) => t,
         Err(e) => return problem(503, "journal unreadable", e),
@@ -341,25 +381,25 @@ pub fn handle_answer(
     match prior_answer(&journal, id, &req.idempotency_key) {
         Prior::Replay(row) => {
             let superseded = row_bool(&row, "superseded").unwrap_or(false);
-            let sink_name = row_str(&row, "sink").unwrap_or(&sink.name).to_string();
+            let sink_name = row_str(&row, "sink").unwrap_or(sink).to_string();
             (200, receipt(&row, &sink_name, superseded))
         }
         Prior::Won => {
-            let row = answer_row(id, &sink.name, &req, identity, true);
+            let row = answer_row(id, sink, req, identity, true);
             if let Err(e) = io.append_row(&row) {
                 return problem(500, "row append failed", e);
             }
-            (200, receipt(&row, &sink.name, true))
+            (200, receipt(&row, sink, true))
         }
         Prior::None => {
             // The clear shells out with id and the answer text as argv, and
             // both derive from the request, so both pass the argv gate before
             // the row lands (a refused shape never lands a row).
-            let text = answer_text_of(&item, &req);
+            let text = answer_text_of(item, req);
             if let Err(e) = argv_gate(id, &text) {
                 return problem(422, "invalid request", e);
             }
-            let row = answer_row(id, &sink.name, &req, identity, false);
+            let row = answer_row(id, sink, req, identity, false);
             if let Err(e) = io.append_row(&row) {
                 return problem(500, "row append failed", e);
             }
@@ -368,7 +408,7 @@ pub fn handle_answer(
             if let Err(e) = io.clear(id, &text) {
                 eprintln!("fno attention api: clear failed for {id}: {e}");
             }
-            (200, receipt(&row, &sink.name, false))
+            (200, receipt(&row, sink, false))
         }
     }
 }
@@ -535,21 +575,59 @@ pub struct RealIo;
 
 impl ApiIo for RealIo {
     fn items(&mut self) -> Result<(String, Vec<Value>), String> {
-        let (success, text) = run_bounded(
-            crate::digest_overlay::fno_agent_bin(),
-            &["needs", "--items", "--json"],
-            ITEMS_TIMEOUT,
-        )?;
-        if !success {
-            return Err("needs --items exited non-zero".to_string());
+        let cwd = std::env::current_dir().ok();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| e.to_string())?;
+        let read = runtime
+            .block_on(crate::agents_view::daemon_first(
+                ITEMS_TIMEOUT,
+                async {
+                    match &cwd {
+                        Some(cwd) => {
+                            crate::agents_view::needs_rpc(
+                                &crate::agents_view::supervisor_sock_path(),
+                                cwd,
+                                "items",
+                                None,
+                            )
+                            .await
+                        }
+                        None => Err(crate::agents_view::DaemonReadError(
+                            "needs --items request has no cwd".to_string(),
+                        )),
+                    }
+                },
+                |remaining| async move {
+                    let (success, text) = run_bounded(
+                        crate::digest_overlay::fno_agent_bin(),
+                        &["needs", "--items", "--json"],
+                        remaining,
+                    )?;
+                    if !success {
+                        return Err(crate::agents_view::DaemonReadError(
+                            "needs --items exited non-zero".to_string(),
+                        ));
+                    }
+                    let answer = serde_json::from_str(&text)
+                        .map_err(|e| format!("needs --items returned malformed JSON: {e}"))?;
+                    Ok(crate::agents_view::NeedsRead {
+                        answer,
+                        error: None,
+                    })
+                },
+            ))
+            .map_err(|error| error.0)?;
+        if let Some(error) = read.error {
+            return Err(error);
         }
-        let v: Value = serde_json::from_str(&text)
-            .map_err(|e| format!("needs --items returned malformed JSON: {e}"))?;
+        let v = read.answer;
         let as_of = v
             .get("as_of")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
+            .and_then(Value::as_u64)
+            .map(|value| value.to_string())
+            .unwrap_or_default();
         let items = v
             .get("items")
             .and_then(Value::as_array)
@@ -584,7 +662,15 @@ impl ApiIo for RealIo {
     fn clear(&mut self, id: &str, answer_text: &str) -> Result<(), String> {
         let (success, stderr) = run_bounded(
             crate::server::fno_bin(),
-            &["inbox", "outstanding", "clear", id, "--answer", answer_text],
+            &[
+                "inbox",
+                "outstanding",
+                "clear",
+                id,
+                "--answer",
+                answer_text,
+                "--unproven",
+            ],
             CLEAR_TIMEOUT,
         )?;
         if success {
@@ -610,12 +696,25 @@ pub fn router(file: TrustedFile) -> axum::Router {
 /// The same routes over a caller-supplied IO factory, so a request test
 /// drives the router without a subprocess.
 pub(crate) fn router_with_io(file: TrustedFile, io: IoFactory) -> axum::Router {
+    let access = super::phone::Access::new(file.clone(), std::path::Path::new("/"), false);
+    router_with_access(file, io, Arc::new(access))
+}
+
+pub(super) fn router_with_access(
+    file: TrustedFile,
+    io: IoFactory,
+    access: Arc<super::phone::Access>,
+) -> axum::Router {
     use axum::routing::{get, post};
     axum::Router::new()
         .route("/v1/attention/items", get(list))
         .route("/v1/attention/items/{id}/answer", post(answer))
         .route("/v1/attention/items/{id}", get(get_one))
         .merge(crate::chat_ws::router(crate::chat_events::ChatRoots::host()))
+        .merge(super::phone::router())
+        .layer(axum::middleware::from_fn(super::phone::gate))
+        .layer(axum::Extension(access))
+        .layer(axum::Extension(super::gateway_reads::HqReads::default()))
         .layer(axum::Extension(file))
         .layer(axum::Extension(io))
 }
@@ -628,16 +727,9 @@ pub(crate) fn to_response(r: (u16, Value)) -> axum::response::Response {
 }
 
 async fn list(
-    axum::Extension(file): axum::Extension<TrustedFile>,
     axum::Extension(io): axum::Extension<IoFactory>,
     axum::extract::Query(query): axum::extract::Query<HashMap<String, String>>,
-    headers: axum::http::HeaderMap,
 ) -> axum::response::Response {
-    // The list answers only a header client; the `t=` form exists for the
-    // ntfy tap, which opens the one-item route.
-    if let Err(refusal) = authorize(&load_sink_auth(&file), bearer(&headers).as_deref()) {
-        return to_response(refusal);
-    }
     let (status, body) = tokio::task::spawn_blocking(move || handle_list(&mut *io(), &query))
         .await
         .unwrap_or_else(|e| problem(500, "handler failed", e.to_string()));
@@ -645,18 +737,9 @@ async fn list(
 }
 
 async fn get_one(
-    axum::Extension(file): axum::Extension<TrustedFile>,
     axum::Extension(io): axum::Extension<IoFactory>,
     axum::extract::Path(id): axum::extract::Path<String>,
-    axum::extract::Query(query): axum::extract::Query<TapQuery>,
-    headers: axum::http::HeaderMap,
 ) -> axum::response::Response {
-    // The bearer header wins; `t=` is the ntfy tap fallback, which a browser
-    // navigation carries because it cannot set a header.
-    let token = bearer(&headers).or(query.t);
-    if let Err(refusal) = authorize(&load_sink_auth(&file), token.as_deref()) {
-        return to_response(refusal);
-    }
     let (status, body) = tokio::task::spawn_blocking(move || handle_get(&mut *io(), &id))
         .await
         .unwrap_or_else(|e| problem(500, "handler failed", e.to_string()));
@@ -665,30 +748,28 @@ async fn get_one(
 
 async fn answer(
     axum::extract::Path(id): axum::extract::Path<String>,
-    axum::Extension(file): axum::Extension<TrustedFile>,
+    axum::Extension(caller): axum::Extension<super::phone::Caller>,
     axum::Extension(io): axum::Extension<IoFactory>,
     headers: axum::http::HeaderMap,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
-    let token = bearer(&headers);
-    let identity: Option<String> = headers
-        .get("tailscale-user-login")
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_string);
-    let sinks = load_sink_auth(&file);
-    let (status, resp) = tokio::task::spawn_blocking(move || {
-        handle_answer(
-            &mut *io(),
-            &sinks,
-            &id,
-            token.as_deref(),
-            identity.as_deref(),
-            &body,
-        )
+    let (sink, identity, phone) = match caller {
+        super::phone::Caller::Sink(sink) => (
+            sink.name,
+            headers
+                .get("tailscale-user-login")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned),
+            false,
+        ),
+        super::phone::Caller::Phone(login) => ("phone".to_string(), Some(login), true),
+    };
+    let response = tokio::task::spawn_blocking(move || {
+        answer_as(&mut *io(), &sink, &id, identity.as_deref(), &body, phone)
     })
     .await
     .unwrap_or_else(|e| problem(500, "handler failed", e.to_string()));
-    to_response((status, resp))
+    to_response(response)
 }
 
 /// Bind 127.0.0.1 and serve; loopback is not configurable (the contract
@@ -704,9 +785,19 @@ pub async fn serve(port: u16, startup: PathBuf) -> Result<(), String> {
     for note in file.notes(TrustedKey::AttentionSinks, &project) {
         eprintln!("fno attention api: {note}");
     }
-    axum::serve(listener, router(file))
-        .await
-        .map_err(|e| e.to_string())
+    let loopback = listener.local_addr().is_ok_and(|a| a.ip().is_loopback());
+    let access = Arc::new(super::phone::Access::new(file.clone(), &startup, loopback));
+    let app = router_with_access(
+        file,
+        Arc::new(|| -> Box<dyn ApiIo> { Box::new(RealIo) }),
+        access,
+    );
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -749,39 +840,70 @@ mod tests {
             // An empty body is refused after the bearer check and before any read.
             let answer = if admitted { "422" } else { "401" };
             let version = if admitted { "200" } else { "401" };
-            for (method, path, extra, status) in [
-                ("POST", "/v1/attention/items/q-1/answer", "", answer),
-                ("GET", "/v1", "", version),
-                (
-                    "GET",
-                    "/v1/chat/no-such-harness/s-1",
-                    "Upgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n",
-                    "101",
-                ),
+            for (method, path, status) in [
+                ("POST", "/v1/attention/items/q-1/answer", answer),
+                ("GET", "/v1", version),
             ] {
-                let connection = if extra.is_empty() { "close" } else { "Upgrade" };
                 let head = format!(
-                    "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {bearer}\r\n{extra}Connection: {connection}\r\nContent-Length: 0\r\n\r\n"
+                    "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {bearer}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
                 );
                 let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
                 stream.write_all(head.as_bytes()).await.unwrap();
                 let mut reply = Vec::new();
-                stream.read_to_end(&mut reply).await.unwrap();
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    stream.read_to_end(&mut reply),
+                )
+                .await
+                .expect("HTTP auth response timed out")
+                .unwrap();
                 let text = String::from_utf8_lossy(&reply);
                 assert!(
                     text.starts_with(&format!("HTTP/1.1 {status}")),
                     "{path} admitted={admitted}: {text}"
                 );
-                if !extra.is_empty() {
-                    // 1008 is the refusal; an admitted bearer reaches the
-                    // reader, which names the unknown harness.
-                    let policy = reply.windows(2).any(|w| w == 1008u16.to_be_bytes());
-                    assert_eq!(policy, !admitted, "{path}: {text}");
-                    assert_eq!(text.contains("unsupported_harness"), admitted, "{text}");
-                }
             }
+            assert_sink_socket_auth(addr, bearer, admitted).await;
         }
         server.abort();
+    }
+
+    async fn assert_sink_socket_auth(addr: std::net::SocketAddr, bearer: &str, admitted: bool) {
+        use futures_util::StreamExt;
+        use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Error};
+        let mut request = format!("ws://{addr}/v1/chat/no-such-harness/s-1")
+            .into_client_request()
+            .unwrap();
+        request
+            .headers_mut()
+            .insert("Authorization", format!("Bearer {bearer}").parse().unwrap());
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            tokio_tungstenite::connect_async(request.clone()),
+        )
+        .await
+        .expect("WebSocket auth handshake timed out");
+        if admitted {
+            for (header, value) in [
+                ("Origin", "https://foreign.test"),
+                ("Sec-Fetch-Site", "cross-site"),
+            ] {
+                let mut refused = request.clone();
+                refused.headers_mut().insert(header, value.parse().unwrap());
+                let refusal = tokio_tungstenite::connect_async(refused).await;
+                assert!(matches!(refusal, Err(Error::Http(response)) if response.status() == 403));
+            }
+            let (mut socket, response) = result.unwrap();
+            assert_eq!(response.status(), 101);
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(5), socket.next())
+                .await
+                .expect("WebSocket refusal frame timed out")
+                .unwrap()
+                .unwrap();
+            assert!(frame.into_text().unwrap().contains("unsupported_harness"));
+        } else {
+            assert!(matches!(result, Err(Error::Http(response)) if response.status() == 401));
+        }
     }
 
     fn sink(name: &str, token: &str) -> SinkAuth {

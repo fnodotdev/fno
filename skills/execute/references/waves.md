@@ -203,7 +203,7 @@ fi
 # A joined worker filters the pull to its own band. Neither env export
 # (FNO_WORKER_BAND, FNO_WORKER_NAME) reaches a daemon-forked worker, so the
 # fallback resolves the roster name from the registry binding (`fno agent
-# whoami`'s name field - the registry row resolve_task_holder also reads)
+# registry whoami`'s name field - the registry row resolve_task_holder also reads)
 # and looks up the band table the join brief carries. The brief exists only
 # in a joined worktree, which gates the whole path; a lone target matches no
 # row and stays unfiltered.
@@ -223,6 +223,9 @@ READY_JSON=$(fno agent internal target wave ready "$PLAN_PATH" "${READY_ARGS[@]}
 ```
 
 A task appears under `ready` when its effective blockers are all complete and no peer holds it. A declared `blocked_by` list wins, including an explicit empty list. A task without that key derives every task in the previous wave. Inside a parallel wave, `collision.partition` adds derived edges: tasks sharing a file (or a hidden shared output root) serialize in wave order, and a task with no parseable file list waits for every evaluated sibling. Live foreign task claims appear under `claimed`. Stale or self-owned claims are re-offered. Tasks held back by unfinished blockers appear under `blocked_on` with those blockers and re-enter `ready` on a later round, so they need no action now. Unknown task-row statuses appear under `blocked` and never dispatch. Dispatch every entry under `ready` before running the query again:
+
+Before dispatching each wave, run `fno agent internal target wave start --state .fno/STATE.md --wave <wave-number> --node <node-id>`. Omit `--node` for an unbound run. This call updates STATE.md and projects the same current wave onto the node. Stop dispatch on failure and retry the call. STATE.md remains authoritative after a failed projection.
+
 
 **If mode: sequential**
 - Execute each ready task in order using fno:archer

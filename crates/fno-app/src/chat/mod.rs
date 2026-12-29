@@ -22,7 +22,7 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
 
 use super::link::Layout;
 use super::window::{MainView, Root};
-use fno::chat_events::{tail_sync, ChatReadError, ChatTail};
+use fno::chat_events::{ChatReadError, ChatTail};
 use fno::proto::chat_event::{ChatEvent, SessionKey};
 use fno::proto::{AgentRow, ProtoError};
 pub use model::Conversation;
@@ -56,6 +56,8 @@ impl Drop for Stream {
 
 #[derive(Debug, thiserror::Error)]
 pub enum OpenError {
+    #[error(transparent)]
+    Link(#[from] crate::link::LinkError),
     #[error("{0}")]
     Session(String),
     #[error(transparent)]
@@ -66,17 +68,18 @@ pub enum OpenError {
     TooOld(#[from] crate::link::ServerTooOld),
 }
 
-fn connect(session: &str, key: SessionKey, from_seq: u64) -> Result<ChatTail, OpenError> {
-    let socket = fno::proto::socket_path(session).map_err(OpenError::Session)?;
-    // A throwaway connect: only a live server's missing stamp reads as old.
-    if fno::proto::connect_unix_timeout(&socket, Duration::from_secs(3)).is_ok() {
-        crate::link::check_server_wire(
-            session,
-            fno::app_api::proto::server_wire(session),
-            crate::link::MIN_SERVER_PROTO,
-        )?;
-    }
-    Ok(tail_sync(&socket, key, from_seq)?)
+fn connect_target(
+    target: &crate::link::Target,
+    key: SessionKey,
+    from_seq: u64,
+) -> Result<ChatTail, OpenError> {
+    let first = fno::proto::ClientMsg::ChatTail {
+        proto: fno::proto::PROTO_VERSION,
+        build: fno::proto::BUILD_VERSION.into(),
+        session: key,
+        from_seq,
+    };
+    Ok(ChatTail::from_stream(target.open(&first)?))
 }
 
 /// Open `key`'s chat stream on the `session` server from `from_seq`.
@@ -85,7 +88,15 @@ pub fn open(
     key: SessionKey,
     from_seq: u64,
 ) -> Result<(Stream, UnboundedReceiver<Msg>), OpenError> {
-    let tail = connect(session, key, from_seq)?;
+    open_target(&crate::link::Target::local(session), key, from_seq)
+}
+
+pub fn open_target(
+    target: &crate::link::Target,
+    key: SessionKey,
+    from_seq: u64,
+) -> Result<(Stream, UnboundedReceiver<Msg>), OpenError> {
+    let tail = connect_target(target, key, from_seq)?;
     let closer = tail.closer()?;
     let (tx, rx) = unbounded_channel();
     std::thread::Builder::new()
@@ -217,7 +228,9 @@ impl Default for Chat {
 }
 
 impl Chat {
-    /// Show `key`, parking the conversation shown now.
+    /// Show `key`, parking the conversation shown now. The composer's mail
+    /// send state lives outside `Chat` entirely (`Root::chat_mail`, keyed
+    /// by session), so a park or restore never touches it.
     pub fn switch(&mut self, key: Option<SessionKey>, project: &str) {
         let conv = key
             .as_ref()
@@ -329,16 +342,24 @@ impl Chat {
 }
 
 /// The harness prefix names the key outright (`claude`, `codex`,
-/// `opencode`, `pi`, `omp`). A bare id takes the harness of the transcript that carries
+/// `opencode`, `pi`, `omp`, `footnote`, `fnh`). A bare id takes the harness of the transcript that carries
 /// it; opencode sessions live in the store rather than the transcript tree,
 /// so an unfound id stays claude and the server's NotFound names the truth.
 /// `newest` alone stays the newest claude transcript, the shape the probe
 /// and demo flows have always used.
 pub fn resolve_key(which: &str) -> Option<SessionKey> {
     if let Some((harness, rest)) = which.split_once(':') {
-        if matches!(harness, "claude" | "codex" | "opencode" | "pi" | "omp") {
+        if matches!(
+            harness,
+            "claude" | "codex" | "opencode" | "pi" | "omp" | "agy" | "footnote" | "fnh"
+        ) {
+            let harness = if harness == "fnh" {
+                "footnote"
+            } else {
+                harness
+            };
             let session_id = match rest {
-                "newest" => newest_for(harness)?,
+                "newest" if harness != "agy" => newest_for(harness)?,
                 id => id.to_string(),
             };
             return Some(SessionKey {
@@ -371,7 +392,9 @@ pub fn resolve_key(which: &str) -> Option<SessionKey> {
 fn newest_for(harness: &str) -> Option<String> {
     match harness {
         "claude" => fno::app_api::transcript_tail::newest_transcript("claude"),
-        "codex" | "pi" | "omp" => fno::app_api::transcript_tail::newest_transcript(harness),
+        "codex" | "pi" | "omp" | "footnote" => {
+            fno::app_api::transcript_tail::newest_transcript(harness)
+        }
         "opencode" => fno::app_api::chat_events::newest_session_id(),
         _ => None,
     }
@@ -380,8 +403,12 @@ fn newest_for(harness: &str) -> Option<String> {
 /// `--probe --chat <id|newest>`: stream one claude session from the server,
 /// count its events until no batch comes for `idle`, and print the count.
 pub fn probe(session: &str, key: SessionKey, idle: Duration) -> i32 {
+    probe_target(&crate::link::Target::local(session), key, idle)
+}
+
+pub fn probe_target(target: &crate::link::Target, key: SessionKey, idle: Duration) -> i32 {
     let id = key.session_id.clone();
-    let tail = match connect(session, key, 0) {
+    let tail = match connect_target(target, key, 0) {
         Ok(tail) => tail,
         Err(e) => {
             eprintln!("fno-app: {e}");
@@ -432,6 +459,18 @@ mod tests {
         let key = resolve_key("pi:0192f3a0-0000-7000-8000-000000000001").unwrap();
         assert_eq!(key.harness, "pi");
         assert_eq!(resolve_key("omp:x").unwrap().harness, "omp");
+        for harness in ["footnote", "fnh"] {
+            let key = resolve_key(&format!("{harness}:session")).unwrap();
+            assert_eq!(
+                key.harness,
+                if harness == "fnh" {
+                    "footnote"
+                } else {
+                    harness
+                }
+            );
+            assert_eq!(key.session_id, "session");
+        }
     }
 
     #[test]
@@ -440,8 +479,8 @@ mod tests {
         // keeps the claude default and the server's NotFound names the truth.
         let key = resolve_key("00000000-0000-4000-8000-000000000000").unwrap();
         assert_eq!(key.harness, "claude");
-        let key = resolve_key("agy:ses_x").unwrap();
+        let key = resolve_key("unknown:ses_x").unwrap();
         assert_eq!(key.harness, "claude");
-        assert_eq!(key.session_id, "agy:ses_x");
+        assert_eq!(key.session_id, "unknown:ses_x");
     }
 }

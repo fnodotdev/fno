@@ -299,6 +299,33 @@ pub fn load(connection: &Connection, node_id: &str) -> Result<Vec<SessionRecord>
     Ok(out)
 }
 
+/// One session stamp: the session, its harness and its node's folder.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Stamp {
+    pub(crate) session_id: String,
+    pub(crate) harness: String,
+    pub(crate) cwd: Option<String>,
+}
+
+/// Every stamp with its node's ordinal and id, read without loading a node.
+pub(crate) fn stamped(connection: &Connection) -> rusqlite::Result<Vec<(i64, String, Stamp)>> {
+    connection
+        .prepare(
+            "SELECT n.ordinal, n.id, s.session_id, s.harness, n.cwd
+             FROM sessions s JOIN nodes n ON n.id = s.node_id
+             ORDER BY n.ordinal, n.id, s.seq",
+        )?
+        .query_map([], |row| {
+            let stamp = Stamp {
+                session_id: row.get(2)?,
+                harness: row.get(3)?,
+                cwd: row.get(4)?,
+            };
+            Ok((row.get(0)?, row.get(1)?, stamp))
+        })?
+        .collect()
+}
+
 /// Bulk twin of [`load`]: one query per id batch, rows grouped per node in
 /// the same per-node seq order `load` produces.
 pub fn load_many(

@@ -80,7 +80,7 @@ if [[ "$live" -eq 1 ]]; then
         exit 2
     }
     live_json=""
-    if ! live_json="$(fno backlog decisions --lane law --state live --limit 0 -J 2>/dev/null)" ||
+    if ! live_json="$(fno inbox decisions --lane law --state live --limit 0 -J 2>/dev/null)" ||
        [[ -z "$live_json" ]]; then
         echo "check-law-command-forms: could not read live law" >&2
         exit 2

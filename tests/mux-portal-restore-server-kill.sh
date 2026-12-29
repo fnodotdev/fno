@@ -156,9 +156,9 @@ cleanup() {
         # without this removal every run leaks rows the daemon then re-hosts.
         # The assert reads cwds under TMP_DIR, so it runs
         # before that directory is removed.
-        "$MUX_BIN" agents rm "$CLAUDE_NAME" --force >/dev/null 2>&1 || true
-        "$MUX_BIN" agents rm "$CODEX_NAME" --force >/dev/null 2>&1 || true
-        "$MUX_BIN" agents list --json 2>/dev/null | python3 -c '
+        "$MUX_BIN" agent session rm "$CLAUDE_NAME" --force >/dev/null 2>&1 || true
+        "$MUX_BIN" agent session rm "$CODEX_NAME" --force >/dev/null 2>&1 || true
+        "$MUX_BIN" agent session list --json 2>/dev/null | python3 -c '
 import json, sys
 tmp = sys.argv[1]
 try:
@@ -241,15 +241,15 @@ start_server
 
 # ── plant ────────────────────────────────────────────────────────────────
 if [[ "${FNO_PORTAL_LIVE:-0}" == "1" ]]; then
-    "$MUX_BIN" agents spawn 'echo portal-restore-a6b9 and stop.' \
+    "$MUX_BIN" agent spawn 'echo portal-restore-a6b9 and stop.' \
         --name "$CLAUDE_NAME" --harness claude --substrate thread --cwd "$TMP_DIR/repo" >/dev/null
-    "$MUX_BIN" agents spawn 'echo portal-restore-a6b9 and stop.' \
+    "$MUX_BIN" agent spawn 'echo portal-restore-a6b9 and stop.' \
         --name "$CODEX_NAME" --harness codex --model gpt-5.6-luna --substrate thread --cwd "$TMP_DIR/repo" >/dev/null
 fi
 
 if ! "$MUX_BIN" mux thread "$CLAUDE_NAME" --portal 0 >/dev/null 2>&1; then
     echo "[plant] first reach refused; what the server's registry sees:" >&2
-    "$MUX_BIN" agents list --json 2>&1 | head -c 900 >&2 || true
+    "$MUX_BIN" agent session list --json 2>&1 | head -c 900 >&2 || true
     echo >&2
     if ! "$MUX_BIN" mux thread "$CLAUDE_NAME" --portal 0; then
         echo "FAIL: the first portal reach never filled; server log tail:" >&2

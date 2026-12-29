@@ -102,7 +102,7 @@ pub fn denominator_line(harness: &str, measured: usize, declared: usize) -> Stri
 fn journeys_section(contract: &HarnessContract, roster: &[String]) -> String {
     let mut out = String::new();
     out.push_str("\n## Journey classes\n\n");
-    out.push_str("The ten user-journey classes the cross-harness audits name, one row per class, one cell per harness. A cell reads unmeasured until a live-tier run earns it; nobody looked is not measured absence. The wait-for-CI row is settled by code, not by a table word: the watch lease permits only claude to idle, and every other harness reads absent with its refusal quoted.\n\n");
+    out.push_str("The ten user-journey classes the cross-harness audits name, one row per class, one cell per harness. A cell reads unmeasured until a live-tier run earns it; nobody looked is not measured absence. The wait-for-CI row is settled by code, not by a table word: the watch lease permits a fixed set of harnesses to idle, and every other harness reads absent with its refusal quoted.\n\n");
     out.push_str("| journey | instrument | ");
     out.push_str(&roster.join(" | "));
     out.push_str(" |\n|");
@@ -169,7 +169,7 @@ pub fn render_matrix(contract: &HarnessContract, roster: &[String]) -> String {
         })
         .count();
     out.push_str(&format!(
-        "What each harness can DO, rendered from the capability table (map_version {}). One row per supported harness, including roster entries with no capability row, which read unmeasured everywhere, and one column per feature key. The table carries {blind} feature-key instruments that were refused as blind and converted to honest unprobeables: their word-match patterns matched a sentence denying the capability as readily as support, so the reader could not report absence, and a state they settled renders unmeasured with the reason reader refused as blind.\n\n",
+        "What each harness can DO, rendered from the capability table (map_version {}). One row per supported harness, including roster entries with no capability row, which read unmeasured everywhere, and one column per feature key. The table carries {blind} feature-key instruments that were refused as blind. Their word patterns matched a sentence that denies the capability as well as one that supports it. A state they settled renders unmeasured, with the reason reader refused as blind.\n\n",
         contract.map_version
     ));
     out.push_str("| State | Meaning |\n|---|---|\n");
@@ -374,7 +374,7 @@ pub fn loop_cell(
 /// unmeasured, a refused command surface reads absent, and otherwise the
 /// cell is the worst declared need, ordered absent < unmeasured < capable <
 /// native.
-fn render_command_matrix(
+pub fn render_command_matrix(
     contract: &HarnessContract,
     roster: &[String],
     skills_dir: &Path,
@@ -453,13 +453,9 @@ fn render_command_matrix(
                         let claim = row.features.get(need.as_str());
                         features_cell(decl, claim)
                     };
-                    if order(&need_state) < state {
-                        // The published cell shows the worst need; a feature
-                        // cell that carries its reason text (unmeasured ...)
-                        // flattens to the state word for the projection.
-                        let base = cell_state_word(&need_state);
-                        state = order(&base);
-                    }
+                    // A feature cell carries its reason text, so compare the
+                    // bare word: the decorated cell reads as native.
+                    state = state.min(order(&cell_state_word(&need_state)));
                 }
                 ["absent", "unmeasured", "capable", "native"][state].to_string()
             })

@@ -70,16 +70,17 @@ fn verify_surface_messages() {
     assert!(stdout.is_empty());
     assert!(stderr.starts_with("--- expected (from schema)\n+++ checked-in\nschema hash:  "));
     assert!(stderr.contains("\nfile hash:    "));
-    assert!(
-        stderr.ends_with("\n\nHashes differ. Regenerate with:\n  fno config paths emit-shell\n")
-    );
+    assert!(stderr.ends_with(
+        "\n\nHashes differ. Regenerate with:\n  fno config doctor --paths emit-shell\n"
+    ));
 
     // Missing file: the regen hint on stderr, exit 1.
     let missing = std::env::temp_dir().join("fno-verify-surface-does-not-exist.sh");
     let (code, _, stderr) = run_verify(&[missing.to_str().unwrap()]);
     assert_eq!(code, 1);
     assert!(
-        stderr.ends_with(" does not exist. Generate it with: fno config paths emit-shell\n"),
+        stderr
+            .ends_with(" does not exist. Generate it with: fno config doctor --paths emit-shell\n"),
         "unexpected missing-file text: {stderr:?}"
     );
 }

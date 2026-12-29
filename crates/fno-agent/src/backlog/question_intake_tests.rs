@@ -75,7 +75,7 @@ fn pin(question: &str) -> String {
 fn journal_text(root: &Path) -> String {
     // Writes commit to the store beside the journal; the raw file is
     // never appended, so tests read committed rows.
-    crate::events::committed_journal_text(&root.join(".fno/events.jsonl"))
+    crate::events::committed_journal_text(&crate::paths::project_journal(root))
 }
 
 const QUESTION_FILE: &str = "\
@@ -285,6 +285,42 @@ fn a_none_class_does_not_mask_a_why_user_deny_class() {
 }
 
 #[test]
+fn a_review_refused_subject_is_the_users_to_answer_even_when_reversible() {
+    let home = tmp_home("review-refused");
+    let root = tmp_root("review-refused");
+    // The shape that refused before the subject check: a reversible file
+    // with no why_user, so only the review-refused subject makes the
+    // question the user's to answer. class law-change is one of the two
+    // classes whose ladder ends on the user's board.
+    let question = QUESTION_FILE
+        .replacen("recommend: 1\n", "recommend: 1\nclass: law-change\n", 1)
+        .replacen("## Reversible\ncostly\n", "## Reversible\nyes\n", 1);
+    let mut r = req(&question, &root);
+    r.node = Some("x-aaaa".to_string());
+    r.subject = Some("review-refused:acme/fno#feature-b".to_string());
+    let answer = run_intake(&r, &home);
+    assert_ne!(
+        answer.refusal.as_deref(),
+        Some("decide_yourself"),
+        "{:?}",
+        answer.lines
+    );
+    assert_eq!(answer.refusal, None, "lines: {:?}", answer.lines);
+    assert_eq!(answer.exit_code, 0, "lines: {:?}", answer.lines);
+    // The row carries the class the user rules, so the board reads it as
+    // the user's to answer.
+    let row: Value = journal_text(&root)
+        .lines()
+        .last()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .unwrap();
+    assert_eq!(
+        row.pointer("/data/class").and_then(Value::as_str),
+        Some("law-change")
+    );
+}
+
+#[test]
 fn only_a_user_set_hold_reads_as_the_users_to_lift() {
     let dir = tempfile::tempdir().unwrap();
     let graph = dir.path().join("graph.json");
@@ -309,6 +345,13 @@ fn only_a_user_set_hold_reads_as_the_users_to_lift() {
     assert!(super::holds_set_by_user("t-0001", &graph));
     assert!(!super::holds_set_by_user("t-0002", &graph));
     assert!(!super::holds_set_by_user("t-0003", &graph));
+    // The card about a hold lives as long as the hold that it names.
+    let key = super::node_hold("t-0001", &graph).unwrap().key();
+    let stands = |key: &str| super::node_hold_stands(key, &graph);
+    assert_eq!(stands(&key), Some(true));
+    assert_eq!(stands("hold-t-0001-00000000"), Some(false), "a new hold");
+    assert_eq!(stands("hold-t-0003-00000000"), Some(false), "a lifted hold");
+    assert_eq!(stands("hold-t-0009-00000000"), None, "no node answers");
 }
 
 fn junk_law() -> crate::law_match::LawRow {
@@ -860,6 +903,13 @@ fn an_ask_whose_subject_pr_merged_refuses_with_the_merge() {
         "{:?}",
         answer.lines
     );
+
+    // A worker waits on a permission ask, whatever PR its command or its own
+    // name carries.
+    r.question = pin("asks to run bash on \"gh pr view PR 3377\". Allow it once?");
+    r.subject = Some("pr-3377-fix permission ask per_1".to_string());
+    let answer = run_intake(&r, &tmp_home("ask-resolved-pr-live"));
+    assert_eq!(answer.exit_code, 0, "{:?}", answer.lines);
 }
 
 #[test]
@@ -894,4 +944,81 @@ fn demo_host_overrides_the_real_host_in_a_question_origin() {
         "studio-a"
     );
     assert_eq!(demo_or_real_host(None, "studio-a".into()), "studio-a");
+}
+
+/// An in-process asker's generated file passes the same door a person's does:
+/// its options and sections parse, so it files instead of reading as a pin.
+#[test]
+fn a_generated_question_file_is_admitted() {
+    let home = tmp_home("generated");
+    let root = tmp_root("generated");
+    let text = crate::outstanding_cmds::question_file_text(crate::outstanding_cmds::QuestionFile {
+        question: "Allow the command once or deny it?",
+        options: &[("allow_once", "the command runs"), ("deny", "it does not")],
+        blocked_because: "the session holds",
+        rationale: "a person allows it",
+        downside: "the session waits",
+        recommend: 1,
+        recommend_why: "the narrowest grant",
+        not_thought_through: "a longer grant",
+        tried: "nothing",
+        evidence: "the door filed it",
+        reversible: "no",
+        meanwhile: "other work moves",
+    });
+    let mut r = req(&text, &root);
+    r.node = Some("x-1".into());
+    r.ask = Some("the user answers it".into());
+    r.index_path = Some(root.join("questions.jsonl"));
+    let answer = run_intake(&r, &home);
+    assert_eq!(answer.exit_code, 0, "{:?}", answer.lines);
+    assert!(answer.qid.is_some());
+}
+
+#[test]
+fn visual_taste_question_requires_screens_but_words_and_names_do_not() {
+    let _env = crate::law_match::scope_tests::DoorEnv::new();
+    let home = tmp_home("visual-taste");
+    let root = tmp_root("visual-taste");
+    for (title, visual) in [
+        (
+            "Does the new Mods page look right to you, so PR 1585 can merge?",
+            true,
+        ),
+        ("How does the new page look in PR 1585?", true),
+        ("Should PR 1585 call it Mods or Extensions?", false),
+        ("Does this wording sound right?", false),
+        ("What name fits the new page in PR 1585?", false),
+        ("Does this wording look right in PR 1585?", false),
+        ("Should I look up a new name for PR 1585?", false),
+    ] {
+        let question = QUESTION_FILE
+            .replace("recommend: 1", "recommend: 1\nclass: taste")
+            .replace("Is a net-zero Python repair legal with no grant?", title)
+            + "\n## Evidence\n/tmp/mods.html\n";
+        let mut r = req(&question, &root);
+        r.node = Some("x-aaaa".to_string());
+        r.subject = Some(title.to_string());
+        let answer = run_intake(&r, &home);
+        if visual {
+            assert_eq!(
+                answer.refusal.as_deref(),
+                Some("screens"),
+                "{:?}",
+                answer.lines
+            );
+            assert_eq!(
+                answer.lines,
+                ["outstanding: refused: attach screenshots with --image <path>."]
+            );
+            let image = root.join("mods.png");
+            std::fs::write(&image, b"\x89PNG\r\n\x1a\n").unwrap();
+            r.images = vec![image];
+            r.screens_dir = Some(root.join("screens"));
+            let admitted = run_intake(&r, &home);
+            assert_eq!(admitted.exit_code, 0, "{:?}", admitted.lines);
+        } else {
+            assert_eq!(answer.exit_code, 0, "{:?}", answer.lines);
+        }
+    }
 }

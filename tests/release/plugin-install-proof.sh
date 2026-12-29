@@ -29,6 +29,14 @@ done
 command -v docker >/dev/null 2>&1 || { echo "docker is required"; exit 1; }
 mkdir -p "$OUT_DIR"
 
+# postinstall.sh is proven from what users get: the payload, not a raw
+# checkout. Its own dependencies (scripts/release, scripts/install) are
+# kept folders, never dropped, so the mount needs nothing else.
+PAYLOAD_DIR="$OUT_DIR/payload"
+mkdir -p "$PAYLOAD_DIR"
+payload_tree="$(bash scripts/release/build-plugin-payload.sh HEAD | jq -r .payload_tree)"
+git archive "$payload_tree" | tar -x -C "$PAYLOAD_DIR"
+
 cat >"$OUT_DIR/proof.sh" <<'PROOF'
 set -euo pipefail
 apt_opts="-o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o Acquire::Retries=3 -o Dpkg::Lock::Timeout=60"
@@ -50,9 +58,9 @@ VER="${VER/-rc./rc}"
 "$HOME/.fno/install/bin/fno" backlog list --count >/dev/null
 # Postinstall already lazy-started the daemon, so a second start here only
 # loses the supervisor lock and exits 0. Probe the one the install started:
-# `fno-agent status` exits 13 when no daemon serves and never starts one.
+# `fno agent session status` exits 13 when no daemon serves and never starts one.
 sleep 6
-"$HOME/.fno/install/bin/fno-agent" status >/dev/null || {
+"$HOME/.fno/install/bin/fno" agent session status >/dev/null || {
   echo "proof: the daemon did not survive start"
   cat "$HOME/.fno/agents/daemon.stderr.log" 2>/dev/null || true
   exit 1
@@ -67,7 +75,7 @@ perl -pe "s/\"version\": \"[^\"]*\"/\"version\": \"${semver}\"/" \
   .claude-plugin/plugin.json >"$OUT_DIR/plugin.json"
 
 docker run --rm -e "CANDIDATE=$CANDIDATE" -e "FNO_RELEASE_REPO=$REPO" \
-  -v "$OUT_DIR:/host" -v "$(pwd -P):/repo:ro" \
+  -v "$OUT_DIR:/host" -v "$PAYLOAD_DIR:/repo:ro" \
   -v "$OUT_DIR/plugin.json:/repo/.claude-plugin/plugin.json:ro" \
   ubuntu:24.04 bash /host/proof.sh || echo "plugin-install-proof: the container exited $?"
 

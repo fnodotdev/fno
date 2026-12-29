@@ -64,7 +64,7 @@ pub fn maybe_tick(arm: &Arm) {
     let interval_s = Arc::clone(&arm.interval_s);
     let cwd = arm.cwd.clone();
     tokio::task::spawn_blocking(move || {
-        let _gate = crate::daemon::SweepGate(flag);
+        let _gate = crate::runtime::arm_pass::Gate::new(flag, "usage_refresh", interval);
         let ok = crate::route_capacity::refresh_usage_readings(&cwd, COMMAND_TIMEOUT).is_some();
         if failing.swap(!ok, Ordering::SeqCst) != !ok {
             eprintln!(

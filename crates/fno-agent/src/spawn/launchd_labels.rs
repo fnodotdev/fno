@@ -192,6 +192,15 @@ pub fn is_non_aqua_manager(manager_name: &str) -> bool {
     !name.is_empty() && name != "Aqua"
 }
 
+/// The launchd session this process runs in, when it is not the desktop's.
+/// Off macOS nothing usually answers `launchctl`, and a failed probe reads as
+/// unknown, never as outside.
+pub fn outside_desktop_session() -> Option<String> {
+    let out = launchctl(&["managername"]).ok()?;
+    let manager = String::from_utf8_lossy(&out).trim().to_string();
+    is_non_aqua_manager(&manager).then_some(manager)
+}
+
 /// Why the claude supervisor must not be born in this process, or `None`.
 /// Two cases: inside an fno launchd job, and in any session that is not the
 /// user's Aqua GUI session (a pane keeper reached over ssh, for one).
@@ -207,11 +216,8 @@ pub fn supervisor_birth_refusal() -> Option<String> {
     }
     // The refusal keys to the manager answer, not the compile target: a
     // `launchctl` that answers a non-Aqua session names a birth this binary
-    // must not mediate, wherever it runs. Off macOS nothing usually answers,
-    // and the failed probe reads as unknown, never a refusal.
-    let out = launchctl(&["managername"]).ok()?;
-    let manager = String::from_utf8_lossy(&out).trim().to_string();
-    is_non_aqua_manager(&manager).then(|| {
+    // must not mediate, wherever it runs.
+    outside_desktop_session().map(|manager| {
         format!(
             "this process runs in the launchd {manager} session, not Aqua, and a \
              supervisor born here can lose DNS, gh, ps and the keychain for its \

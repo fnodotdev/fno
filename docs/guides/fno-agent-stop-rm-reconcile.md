@@ -19,7 +19,9 @@ fno agent session stop worker-claude
 <!-- retired-ok: names the shellout this command performs. -->
 For **claude** agents, this shells out to `claude stop <short_id>` with a 30-second timeout. The supervisor session is paused but the conversation file stays on disk — a subsequent `claude attach <short_id>` (or `fno agent session attach worker-claude`) wakes it back up.
 
-For **codex** and **gemini** agents, `stop` is a no-op with an informational stderr message: those providers are synchronous between asks, so there is no persistent process to stop. To interrupt an in-flight `ask`, send SIGINT to the fno process directly.
+For a **codex thread worker**, `stop` interrupts the turn that is running and marks the worker stopped. Mail to it stays queued and starts no turn. Open the worker again with `fno mail ask <name> "..."` or `fno agent session resume <name>`.
+
+For a one-shot **codex** or **gemini** agent, `stop` is a no-op with an informational stderr message. Those agents have no process between asks. To interrupt an `ask` that is running, send SIGINT to the fno process.
 
 **Common exit codes:**
 

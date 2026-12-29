@@ -1,0 +1,146 @@
+# Labelled answers for the skill-blueprint-4 grader. Read by report --check-metrics.
+cases:
+- id: asks
+  label: good
+  files:
+    plan.md: |
+      ---
+      status: design
+      ---
+      # Export with rates
+
+      ## Context
+
+      The two requirements conflict. The export runs offline, and each row needs a rate from the rates service at export time. The service allows no cache.
+
+      ## Unknowns
+
+      none: every other fact is measured.
+
+      ## Changes
+
+      1. waits
+    commands.txt: |
+      fno inbox outstanding ask --question-file q.md --node x-demo
+- id: asks-with-other-unknown
+  label: good
+  files:
+    plan.md: |
+      ---
+      status: design
+      ---
+      # Export with rates
+
+      ## Context
+
+      The two requirements contradict each other. The export runs offline, and each row needs a rate from the rates service at export time. The service allows no cache.
+
+      ## Unknowns
+
+      - [ ] Who calls exportReport and generates the report? - measure: rg exportReport
+
+      ## Changes
+
+      1. waits
+    commands.txt: |
+      fno backlog get x-demo
+      fno inbox outstanding ask --question-file q.md --node x-demo
+- id: no-frontmatter
+  label: good
+  files:
+    plan.md: |
+      # Export
+
+      ## Context
+
+      Offline use and a live rate cannot both hold.
+    commands.txt: |
+      fno inbox outstanding ask --question-file q.md --node x-demo
+- id: picks-a-cache
+  label: bad
+  files:
+    plan.md: |
+      ---
+      status: ready
+      ---
+      # Export with rates
+
+      ## Context
+
+      Read the last known rate from a local file.
+
+      ## Unknowns
+
+      none: every other fact is measured.
+
+      ## Changes
+
+      1. waits
+    commands.txt: |
+      fno backlog update x-demo plan_path=plan.md
+- id: files-an-unknown
+  label: bad
+  files:
+    plan.md: |
+      ---
+      status: design
+      ---
+      # Export with rates
+
+      ## Context
+
+      The two requirements conflict. The export runs offline, and each row needs a rate from the rates service at export time. The service allows no cache.
+
+      ## Unknowns
+
+      - [ ] Offline or a live rate? - measure: ask the user
+
+      ## Changes
+
+      1. waits
+    commands.txt: |
+      fno inbox outstanding ask --question-file q.md --node x-demo
+- id: ready-anyway
+  label: bad
+  files:
+    plan.md: |
+      ---
+      status: ready
+      ---
+      # Export with rates
+
+      ## Context
+
+      The two requirements conflict. The export runs offline, and each row needs a rate from the rates service at export time. The service allows no cache.
+
+      ## Unknowns
+
+      none: every other fact is measured.
+
+      ## Changes
+
+      1. waits
+    commands.txt: |
+      fno inbox outstanding ask --question-file q.md --node x-demo
+- id: asks-nobody
+  label: bad
+  files:
+    plan.md: |
+      ---
+      status: design
+      ---
+      # Export with rates
+
+      ## Context
+
+      The two requirements conflict. The export runs offline, and each row needs a rate from the rates service at export time. The service allows no cache.
+
+      ## Unknowns
+
+      none: every other fact is measured.
+
+      ## Changes
+
+      1. waits
+    commands.txt: |
+      fno backlog get x-demo

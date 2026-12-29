@@ -560,6 +560,7 @@ pub(super) fn shift_pick(view: &mut View, dir: Dir) -> bool {
     };
     l.picker = None;
     l.draft.placement = placed;
+    l.draft.placement_explicit = true;
     l.draft.bump();
     true
 }
@@ -572,6 +573,7 @@ pub enum Shot {
     Placed,
     /// No pick, with the chip naming the portal Enter takes.
     NoPick,
+    Empty,
     ShellRunning,
     ShellFailed,
     Shell,
@@ -592,10 +594,11 @@ pub(crate) fn for_snapshot(view: &mut View, shot: Shot) {
         (Shot::Placed, Some((id, ordinal))) => {
             let dir = Dir::Down;
             l.draft.placement = Placement::Tab { id, ordinal, dir };
+            l.draft.placement_explicit = true;
             l.focus = Focus::Message;
         }
         (Shot::Placed, None) => l.focus = Focus::Message,
-        (Shot::NoPick, _) => {}
+        (Shot::NoPick | Shot::Empty, _) => {}
         (Shot::ShellRunning | Shot::ShellFailed, _) => {
             l.shell = true;
             l.focus = Focus::Message;

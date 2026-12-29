@@ -8,9 +8,9 @@ cd <repo-root> && claude --bg --name <name> --model sonnet --effort high --permi
 
 `--bg` hands the session to claude's own supervisor and returns at once. It prints a short id. The session hosts no pane. Launch from the repo root: `/fno:target` cold-starts its own worktree off `origin/main`.
 
-## A routed lane: glm through zai
+## Example: a routed launch
 
-A route rides a `--settings` file, never your shell env. Ask spawn for the exact line, then run what it prints:
+This is one user's lane, shown as an example. With no `--route`, spawn takes the lane from `agents.profiles`. A route rides a `--settings` file, never your shell env. Ask spawn for the exact line, then run what it prints:
 
 ```bash
 fno agent spawn --name <name> --route='zai/glm-5.3-flash[1m]' --effort xhigh --permission-mode bypassPermissions --print '/fno:target <node>'
@@ -30,8 +30,8 @@ fno translates none of claude's flags. The flag tables below come from `claude -
 
 ## Get the result back
 
-- `fno agent list` shows the row once SessionStart has fired.
-- `fno agent peek <name>` reads its latest turn. `fno agent mail send <session-id> "<text>"` reaches it.
+- `fno agent session list` shows the row once SessionStart has fired.
+- `fno agent session peek <name>` reads its latest turn. `fno mail send <session-id> "<text>"` reaches it.
 - claude's own views work too: `claude agents --json`, `claude logs <id>`, `claude attach <id>`.
 - The worker's `/fno:target` loop opens the PR. If a covered PR settles, the lead's settle arm mails you.
 
@@ -41,6 +41,6 @@ fno translates none of claude's flags. The flag tables below come from `claude -
 - A native launch moves no node claim. If you hold the node's claim, release it first, or use spawn, which hands it to the child.
 - A native launch sets no first-check deadline. Peek once after a few minutes.
 - A `--name` that a live row already holds takes a suffix: `<name>-2`.
-- Stop a worker with `fno agent stop <name>`. Remove it with `fno agent rm <name>`, which removes claude's record and then the fno row. `fno agent adopt <session-id>` reverses it.
+- Stop a worker with `fno agent session stop <name>`. Remove it with `fno agent session rm <name>`, which removes claude's record and then the fno row. `fno agent registry adopt <session-id>` reverses it.
 
 Back to [the harness choice table](../../../skills/agent/SKILL.md#launch-a-worker).

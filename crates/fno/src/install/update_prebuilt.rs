@@ -11,21 +11,16 @@
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
-use sha2::{Digest, Sha256};
+use crate::install::agent_link;
+pub(crate) use fno_agent::release_fetch::{
+    curl_auth_config, curl_to, download_verified, github_token, release_repo,
+};
 
 pub(crate) const BIN_CACHE_TAG: &str = "bin-cache";
-const DEFAULT_REPO: &str = "fnodotdev/fno";
 
-/// The GitHub `owner/repo` releases publish to; the env override keeps a
-/// fork's install testable.
-pub(crate) fn release_repo() -> String {
-    std::env::var("FNO_RELEASE_REPO").unwrap_or_else(|_| DEFAULT_REPO.to_string())
-}
-/// One curl bound per file. The tarball is about 30 MB; a link that cannot
-/// move it in this window loses to the compile fallback anyway.
+/// The curl bound for the release listing read.
 const FETCH_SECS: &str = "45";
 const LOCAL_PROBE_SECS: u64 = 30;
-const UNPACK_SECS: u64 = 120;
 
 /// The pair every tarball must carry: the `fno-agent` client and the
 /// `fno` image. The standalone `footnote` harness left the tarball when
@@ -132,23 +127,6 @@ fn fetch_latest_manifest(platform: &str) -> Result<String, String> {
     fetched?;
     manifest_rev(&text, platform)
         .ok_or_else(|| format!("{LATEST_MANIFEST} names no build for {platform}"))
-}
-
-/// A GitHub token for the REST fallback: GH_TOKEN, GITHUB_TOKEN, then
-/// `gh auth token`. None reads unauthenticated.
-fn github_token() -> Option<String> {
-    for var in ["GH_TOKEN", "GITHUB_TOKEN"] {
-        if let Ok(t) = std::env::var(var) {
-            if !t.trim().is_empty() {
-                return Some(t.trim().to_string());
-            }
-        }
-    }
-    let mut cmd = crate::process_admission::std_command("gh");
-    cmd.args(["auth", "token"]);
-    let out = crate::process_admission::output_bounded(&mut cmd, LOCAL_PROBE_SECS).ok()?;
-    let t = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    (out.status.success() && !t.is_empty()).then_some(t)
 }
 
 /// Why a REST listing read failed, from its status code and response
@@ -264,24 +242,6 @@ pub(crate) fn newest_published(platform: &str) -> Result<Option<String>, String>
     }
 }
 
-/// The hex digest from a `sha256sum`-format line (`<hex>  <name>`).
-pub(crate) fn parse_sha_line(text: &str) -> Option<String> {
-    let hex = text.split_whitespace().next()?.to_ascii_lowercase();
-    (hex.len() == 64 && hex.chars().all(|c| c.is_ascii_hexdigit())).then_some(hex)
-}
-
-/// The curl stdin config every release fetch sends: the API Accept header,
-/// plus a bearer line when a token exists. The token goes through curl's
-/// stdin config (`curl -K -`), never argv, so `ps` cannot read it.
-pub(crate) fn curl_auth_config(token: Option<&str>) -> String {
-    let mut config = String::from("header = \"Accept: application/vnd.github+json\"\n");
-    let t = token.map(str::trim).filter(|t| !t.is_empty());
-    if let Some(t) = t {
-        config.push_str(&format!("header = \"Authorization: Bearer {t}\"\n"));
-    }
-    config
-}
-
 /// The curl run can fail before a status exists: spawn or wait. Typed so
 /// the error seam stays off the string ratchet (docs/rust-style.md R6).
 #[derive(Debug)]
@@ -327,44 +287,6 @@ pub(crate) fn spawn_authed_curl(
     child.wait_with_output().map_err(CurlRunError::Wait)
 }
 
-pub(crate) fn curl_to(url: &str, dest: &Path) -> Result<(), String> {
-    let args = [
-        "-fsSL".to_string(),
-        "--max-time".to_string(),
-        FETCH_SECS.to_string(),
-        "-K".to_string(),
-        "-".to_string(),
-    ];
-    let tail = [
-        "-o".to_string(),
-        dest.display().to_string(),
-        url.to_string(),
-    ];
-    let mut child = crate::process_admission::std_command("curl")
-        .args(&args)
-        .args(&tail)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("curl: {e}"))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        use std::io::Write;
-        let _ = stdin.write_all(curl_auth_config(github_token().as_deref()).as_bytes());
-    }
-    // unbounded wait is safe: curl carries --max-time above
-    let out = child.wait_with_output().map_err(|e| format!("curl: {e}"))?;
-    if out.status.success() {
-        Ok(())
-    } else {
-        Err(format!(
-            "curl exited {} for {url}: {}",
-            out.status.code().unwrap_or(1),
-            String::from_utf8_lossy(&out.stderr).trim()
-        ))
-    }
-}
-
 /// Ok when CI published a tarball for `crates_rev`: its `.sha256` answers.
 pub(crate) fn probe_published(crates_rev: &str, platform: &str) -> Result<(), String> {
     let dest = std::env::temp_dir().join(format!("fno-probe-{}.sha256", std::process::id()));
@@ -373,7 +295,7 @@ pub(crate) fn probe_published(crates_rev: &str, platform: &str) -> Result<(), St
         &dest,
     );
     let _ = std::fs::remove_file(&dest);
-    got
+    Ok(got?)
 }
 
 /// Download, verify and unpack the tarball for `crates_rev` into a fresh dir
@@ -395,40 +317,6 @@ pub(crate) fn fetch(crates_rev: &str, staging_parent: &Path) -> Result<PathBuf, 
 fn fetch_into(crates_rev: &str, platform: &str, staging: &Path) -> Result<PathBuf, String> {
     let unpacked = download_verified(&asset_url(crates_rev, platform), staging)?;
     proves_rev(&unpacked, crates_rev)?;
-    Ok(unpacked)
-}
-
-/// Fetch `<url>.sha256` and `<url>`, check the digest, and unpack the
-/// tarball into `<staging>/bin`. The bin-cache leg and the tagged-release leg
-/// (release_install.rs) share it; each proves the unpacked build its own way.
-pub(crate) fn download_verified(url: &str, staging: &Path) -> Result<PathBuf, String> {
-    let tarball = staging.join("fno.tar.gz");
-    let sha_file = staging.join("tarball.sha256");
-    curl_to(&format!("{url}.sha256"), &sha_file)?;
-    curl_to(&url, &tarball)?;
-    let want = std::fs::read_to_string(&sha_file)
-        .ok()
-        .as_deref()
-        .and_then(parse_sha_line)
-        .ok_or("the .sha256 file holds no digest")?;
-    let bytes = std::fs::read(&tarball).map_err(|e| format!("{}: {e}", tarball.display()))?;
-    let got = format!("{:x}", Sha256::digest(&bytes));
-    if got != want {
-        return Err(format!("sha256 mismatch: want {want}, got {got}"));
-    }
-    let unpacked = staging.join("bin");
-    std::fs::create_dir_all(&unpacked).map_err(|e| format!("{}: {e}", unpacked.display()))?;
-    let mut tar = crate::process_admission::std_command("tar");
-    tar.arg("-xzf").arg(&tarball).arg("-C").arg(&unpacked);
-    let out = crate::process_admission::output_bounded(&mut tar, UNPACK_SECS)
-        .map_err(|e| format!("tar: {e}"))?;
-    if !out.status.success() {
-        return Err(format!(
-            "tar exited {}: {}",
-            out.status.code().unwrap_or(1),
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
-    }
     Ok(unpacked)
 }
 
@@ -463,10 +351,9 @@ fn proves_rev(unpacked: &Path, crates_rev: &str) -> Result<(), String> {
 /// the `gh` shim execing a binary no install ever landed. Every copy lands
 /// first as a temp file beside its target, and only then do the renames run,
 /// so a failed copy leaves the old set whole. A rename over a running binary
-/// is safe on unix: the live process keeps its old inode.
+/// is safe on unix: the live process keeps its old inode. A tarball that holds
+/// `fno-agent` as a link lands it as a link.
 pub(crate) fn swap_into(unpacked: &Path, bin_dir: &Path) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
-
     let missing: Vec<&str> = BINARIES
         .iter()
         .copied()
@@ -486,13 +373,12 @@ pub(crate) fn swap_into(unpacked: &Path, bin_dir: &Path) -> Result<(), String> {
         Err(e) => return Err(format!("{}: {e}", unpacked.display())),
     };
     names.sort();
+    agent_link::sort_for_landing(&mut names, unpacked);
     std::fs::create_dir_all(bin_dir).map_err(|e| format!("{}: {e}", bin_dir.display()))?;
     let mut staged: Vec<(PathBuf, PathBuf)> = Vec::new();
     for name in &names {
         let tmp = bin_dir.join(format!(".{name}.prebuilt-{}", std::process::id()));
-        let copied = std::fs::copy(unpacked.join(name), &tmp)
-            .and_then(|_| std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)));
-        if let Err(e) = copied {
+        if let Err(e) = agent_link::stage(unpacked, name, &tmp) {
             let _ = std::fs::remove_file(&tmp);
             for (t, _) in &staged {
                 let _ = std::fs::remove_file(t);
@@ -545,6 +431,7 @@ fn remove_installed_stub(bin_dir: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fno_agent::release_fetch::parse_sha_line;
 
     #[test]
     fn asset_names_key_on_crates_rev_and_platform() {

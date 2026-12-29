@@ -1,5 +1,5 @@
-//! The macOS platform fno-app links draws text. gpui-pre gates its real text
-//! system behind the platform crate's `font-kit` feature; without it the
+//! The macOS platform fno-app links draws text. gpui_platform 0.3.0 gates its
+//! real text system behind the `font-kit` feature; without it the
 //! platform falls back to a no-op system that lists no fonts and rasterizes
 //! empty glyphs, and every window paints borders with no words. The platform
 //! must be built on the main thread, so this test owns `main` (harness off).

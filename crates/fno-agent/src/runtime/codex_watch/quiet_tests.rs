@@ -1,5 +1,40 @@
 use super::*;
 
+#[test]
+fn a_finished_headless_judge_never_enters_quiet_recovery() {
+    let base = tempfile::tempdir().unwrap();
+    let home = AgentsHome::at(base.path().join("agents"));
+    home.ensure_root().unwrap();
+    let sid = "3e2a23bb-5e45-4a15-963c-9a69c71ccc6e";
+    let mut entry = RegistryEntry::default();
+    entry.name = "ordinary-name".into();
+    entry.harness = Some("claude".into());
+    entry.harness_session_id = Some(sid.into());
+    entry.substrate = Some("headless".into());
+    entry.status = crate::AgentStatus::Exited;
+    entry.node = Some("x-quiet-judge".into());
+    entry.node_basis = Some("first-turn".into());
+    entry.cwd = base.path().join("gone").to_string_lossy().into_owned();
+    let registry = crate::state::Registry {
+        entries: vec![entry],
+        ..Default::default()
+    };
+    let rows = vec![json!({"id": "x-quiet-judge", "status": "in_progress"})];
+    VENDOR_LISTING.with(|slot| {
+        *slot.borrow_mut() = Some(crate::claude_roster::ClaudeAgentsSnapshot::known(vec![]))
+    });
+    let result = run(&home, &registry, &rows);
+    VENDOR_LISTING.with(|slot| *slot.borrow_mut() = None);
+    result.unwrap();
+    assert!(!home
+        .root()
+        .join("quiet-recovery")
+        .join(format!("{sid}.json"))
+        .exists());
+    let events = crate::event_store::journal_text(&home.events_jsonl(), &[]);
+    assert!(!events.contains("quiet_worker_"), "{events}");
+}
+
 /// One assistant row: real work, or a quota 429 naming its reset.
 fn quota_row(ts: i64, reset: Option<i64>) -> String {
     let stamp = reset
@@ -292,13 +327,61 @@ fn a_read_confirmed_nudge_keeps_its_credit_through_the_delivery_rows_it_wrote() 
 }
 
 #[test]
+fn replay_a_finished_session_with_no_pid_is_recovered_once() {
+    // The measured shape: a finished job session whose recovery turn says it
+    // is done and advances the transcript once, after the read is confirmed.
+    let mut e = Episode {
+        activity: 100,
+        ..Default::default()
+    };
+    let mut t = Tail {
+        activity: 100,
+        ..Default::default()
+    };
+    let mut recoveries = 0;
+    for pass in 0..3 {
+        let idle = e.activity + 1000;
+        if action(&mut e, &t, idle, false, true) == Action::Recover {
+            recoveries += 1;
+            e.recovered = true;
+            e.pending = Some((format!("resume-{pass}"), idle, 3));
+        }
+        t.activity = idle + 30;
+        t.read = true;
+        action(&mut e, &t, idle + 60, false, true);
+        t.read = false;
+        t.activity = idle + 90;
+        action(&mut e, &t, idle + 120, false, true);
+    }
+    assert_eq!(recoveries, 1);
+    // Work after a quiet gap is a new episode, and its death recovers again.
+    let later = t.activity + 5000;
+    t.activity = later;
+    action(&mut e, &t, later + 1, false, true);
+    assert_eq!(
+        action(&mut e, &t, later + 1000, false, true),
+        Action::Recover
+    );
+}
+
+#[test]
 fn a_help_handoff_that_cannot_resolve_its_owner_errors_once_and_holds() {
+    dead_worker_handoff(None);
+}
+
+#[test]
+fn a_dead_headless_worker_with_an_explicit_node_still_reaches_recovery() {
+    dead_worker_handoff(Some("headless"));
+}
+
+fn dead_worker_handoff(substrate: Option<&str>) {
     let base = tempfile::tempdir().unwrap();
     let home = AgentsHome::at(base.path().join("agents"));
     home.ensure_root().unwrap();
     let sid = "9f1c2a44-7c18-4b5e-9a24-3d0e8f6b1c77";
     let mut entry = RegistryEntry::default();
     entry.name = "t-quiet-help-once".into();
+    entry.substrate = substrate.map(str::to_string);
     entry.harness = Some("claude".into());
     entry.short_id = "9f1c2a44".into();
     entry.harness_session_id = Some(sid.into());
@@ -353,7 +436,16 @@ fn a_help_handoff_that_cannot_resolve_its_owner_errors_once_and_holds() {
         *slot.borrow_mut() = Some(crate::claude_roster::ClaudeAgentsSnapshot::known(vec![]))
     });
     for _ in 0..3 {
-        run(&home).unwrap();
+        run(
+            &home,
+            &crate::state::load_registry(&home.registry_json()).unwrap(),
+            &super::super::settle_rows::read(
+                &crate::gc_sweep::graph_path(&home),
+                &crate::state::load_registry(&home.registry_json()).unwrap(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
     }
     VENDOR_LISTING.with(|slot| *slot.borrow_mut() = None);
     // The emitter commits rows into the events store beside the journal
@@ -514,7 +606,7 @@ fn a_worker_a_lead_stopped_stays_stopped_when_quiet_recovery_runs() {
                 "status": "in_progress",
                 "priority": "p2",
                 "created_at": "2026-11-10T19:00:00+00:00",
-            })],
+            }), json!({"id": "x-unrelated-quiet", "status": "in_progress", "priority": "p2", "created_at": "2026-11-10T19:00:00+00:00"})],
             canonical_path: None,
             base_version: crate::graph_store::base_version(&graph).unwrap(),
             plan_rungs: None,
@@ -522,12 +614,32 @@ fn a_worker_a_lead_stopped_stays_stopped_when_quiet_recovery_runs() {
         crate::graph_store::DEFAULT_LOCK_TIMEOUT,
     )
     .unwrap();
+    let selected = super::super::settle_rows::read(&graph, &registry).unwrap();
+    assert_eq!(selected.len(), 1);
+    #[derive(serde::Deserialize)]
+    struct SelectedNode {
+        id: String,
+    }
+    let selected: Vec<SelectedNode> =
+        serde_json::from_value(serde_json::to_value(selected).unwrap()).unwrap();
+    assert_eq!(
+        selected.first().map(|row| row.id.as_str()),
+        Some("x-quiet-stop-guard")
+    );
     VENDOR_LISTING.with(|slot| {
         *slot.borrow_mut() = Some(crate::claude_roster::ClaudeAgentsSnapshot::known(vec![
             crate::claude_roster::ClaudeAgentRow::new("2645b710", Some("stopped")),
         ]))
     });
-    let result = run(&home);
+    let result = run(
+        &home,
+        &crate::state::load_registry(&home.registry_json()).unwrap(),
+        &super::super::settle_rows::read(
+            &crate::gc_sweep::graph_path(&home),
+            &crate::state::load_registry(&home.registry_json()).unwrap(),
+        )
+        .unwrap(),
+    );
     VENDOR_LISTING.with(|slot| *slot.borrow_mut() = None);
     result.unwrap();
     let episode = home
@@ -539,7 +651,9 @@ fn a_worker_a_lead_stopped_stays_stopped_when_quiet_recovery_runs() {
         "the stopped worker left no recovery episode: {}",
         episode.display()
     );
-    let events = std::fs::read_to_string(home.events_jsonl()).unwrap_or_default();
+    // The emitter commits rows into the events store beside the journal
+    // (events.db), never a bare events.jsonl; read the store's text.
+    let events = crate::event_store::journal_text(&home.events_jsonl(), &[]);
     assert!(
         !events.contains("quiet_worker_recovery") && !events.contains("quiet_worker_nudge"),
         "quiet recovery acted on a stopped worker: {events}"
@@ -705,8 +819,9 @@ fn a_fleet_stop_holds_the_whole_arm_and_an_absent_one_does_not() {
 
 #[test]
 fn salvage_preserves_untracked_work_and_the_original_branch_and_index() {
-    let dir = tempfile::tempdir().unwrap();
-    let cwd = dir.path().to_str().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let cwd = dir.to_str().unwrap();
     assert_eq!(command(&["git", "init", "-q"], cwd).0, 0);
     assert_eq!(
         command(&["git", "config", "user.name", "Fixture"], cwd).0,
@@ -720,13 +835,13 @@ fn salvage_preserves_untracked_work_and_the_original_branch_and_index() {
         .0,
         0
     );
-    std::fs::write(dir.path().join("tracked"), "base").unwrap();
+    std::fs::write(dir.join("tracked"), "base").unwrap();
     assert_eq!(command(&["git", "add", "tracked"], cwd).0, 0);
     assert_eq!(command(&["git", "commit", "-qm", "base"], cwd).0, 0);
 
     // A linked worktree off the canonical repo above: this is the
     // worker's own tree, AC7-HP's "transcript names its node worktree".
-    let worker_dir = dir.path().join("worker-wt");
+    let worker_dir = dir.join("worker-wt");
     assert_eq!(
         command(
             &[
@@ -809,6 +924,9 @@ fn watch_shield_covers_the_bound_and_one_quiet_interval_past_it() {
         blocker: "ci".into(),
         task_id: None,
         reason: None,
+        run_id: String::new(),
+        harness: String::new(),
+        cwd: String::new(),
         expires_at_ms: 1_000_000,
         ts_ms: 100_000,
     };
@@ -934,6 +1052,9 @@ fn a_superseded_watch_never_shields_the_seat() {
         blocker: "ci".into(),
         task_id: None,
         reason: None,
+        run_id: String::new(),
+        harness: String::new(),
+        cwd: String::new(),
         expires_at_ms: 1_000_000,
         ts_ms: 100_000,
     };
@@ -1101,12 +1222,12 @@ fn a_newest_terminal_row_holds_the_ladder_by_its_reason() {
         terminal_row(2_000, 1, "termination", Some("DonePRGreen"), sid),
     ];
     assert_eq!(
-        terminal_run(&rows, sid).as_deref(),
+        terminal_run(&rows, sid, None).as_deref(),
         Some("DonePRGreen"),
         "the newest terminal row names the reason the run ended"
     );
     assert_eq!(
-        terminal_run(&rows, "22222222-2222-2222-2222-222222222222"),
+        terminal_run(&rows, "22222222-2222-2222-2222-222222222222", None),
         None,
         "another session's terminal row holds nothing here"
     );
@@ -1117,11 +1238,15 @@ fn a_session_without_terminal_rows_decides_on_the_ordinary_ladder() {
     let sid = "01a1ad39-0b0a-7b61-aa9c-9c64eccc2710";
     let watching = vec![terminal_row(1_000, 1, "loop_check", None, sid)];
     assert_eq!(
-        terminal_run(&watching, sid),
+        terminal_run(&watching, sid, None),
         None,
         "loop_check rows alone finalize nothing"
     );
-    assert_eq!(terminal_run(&[], sid), None, "empty evidence holds nothing");
+    assert_eq!(
+        terminal_run(&[], sid, None),
+        None,
+        "empty evidence holds nothing"
+    );
     let mut episode = Episode {
         activity: 100,
         ..Default::default()
@@ -1130,9 +1255,9 @@ fn a_session_without_terminal_rows_decides_on_the_ordinary_ladder() {
         activity: 100,
         ..Default::default()
     };
-    let (decision, skip_reason) = terminal_hold(
+    let (decision, skip_reason) = stand_down(
         action(&mut episode, &tail, 4000, true, false),
-        terminal_run(&watching, sid).as_deref(),
+        terminal_run(&watching, sid, None).as_deref(),
         &mut episode.terminal_skip,
     );
     assert_eq!(
@@ -1151,10 +1276,25 @@ fn a_newer_loop_check_row_revives_a_finalized_session() {
         terminal_row(3_000, 1, "loop_check", None, sid),
     ];
     assert_eq!(
-        terminal_run(&rows, sid),
+        terminal_run(&rows, sid, None),
         None,
         "a loop_check row newer than the termination row means the session is running again"
     );
+    // A park on a person is no finish: a turn after it, then a dead host with
+    // no stop row, must recover. A finished run's later turn lifts nothing.
+    for (reason, worked_ms, holds) in [
+        ("DoneAwaitingRuling", None, true),
+        ("DoneAwaitingRuling", Some(1_000), true),
+        ("DoneAwaitingRuling", Some(1_001), false),
+        ("DonePRGreen", Some(1_001), true),
+    ] {
+        let rows = [terminal_row(1_000, 1, "termination", Some(reason), sid)];
+        assert_eq!(
+            terminal_run(&rows, sid, worked_ms).is_some(),
+            holds,
+            "{reason} {worked_ms:?}"
+        );
+    }
 }
 
 #[test]
@@ -1162,7 +1302,7 @@ fn mission_complete_finalizes_by_kind_when_no_reason_is_carried() {
     let sid = "01a1ad39-0b0a-7b61-aa9c-9c64eccc2710";
     let rows = vec![terminal_row(5_000, 1, "mission_complete", None, sid)];
     assert_eq!(
-        terminal_run(&rows, sid).as_deref(),
+        terminal_run(&rows, sid, None).as_deref(),
         Some("mission_complete"),
         "a reason-less terminal row falls back to its kind"
     );
@@ -1172,7 +1312,7 @@ fn mission_complete_finalizes_by_kind_when_no_reason_is_carried() {
 fn the_terminal_hold_emits_once_per_reason_and_stops_pass_through() {
     let mut skip = None;
     // Pass one: the finished run's stage-1 nudge becomes a skip, emitted once.
-    let (decision, emit_now) = terminal_hold(Action::Nudge(1), Some("DonePRGreen"), &mut skip);
+    let (decision, emit_now) = stand_down(Action::Nudge(1), Some("DonePRGreen"), &mut skip);
     assert_eq!(decision, Action::Wait, "the nudge holds on a finished run");
     assert_eq!(
         emit_now.as_deref(),
@@ -1180,19 +1320,19 @@ fn the_terminal_hold_emits_once_per_reason_and_stops_pass_through() {
         "the first pass names the reason to emit"
     );
     // Pass two over the same verdict is silent.
-    let (decision, emit_now) = terminal_hold(Action::Recover, Some("DonePRGreen"), &mut skip);
+    let (decision, emit_now) = stand_down(Action::Recover, Some("DonePRGreen"), &mut skip);
     assert_eq!(decision, Action::Wait, "the resume holds too");
     assert_eq!(
         emit_now, None,
         "an unchanged hold emits nothing on later passes"
     );
     // A revival clears the persisted reason and the ladder acts again.
-    let (decision, emit_now) = terminal_hold(Action::Nudge(1), None, &mut skip);
+    let (decision, emit_now) = stand_down(Action::Nudge(1), None, &mut skip);
     assert_eq!(decision, Action::Nudge(1), "a revived session climbs again");
     assert_eq!(emit_now, None);
     assert_eq!(skip, None, "the revival clears the persisted reason");
     // A second finalization under a new reason emits again.
-    let (decision, emit_now) = terminal_hold(Action::Help, Some("NoProgress"), &mut skip);
+    let (decision, emit_now) = stand_down(Action::Help, Some("NoProgress"), &mut skip);
     assert_eq!(decision, Action::Wait);
     assert_eq!(
         emit_now.as_deref(),
@@ -1202,7 +1342,7 @@ fn the_terminal_hold_emits_once_per_reason_and_stops_pass_through() {
     // Seat hygiene passes through untouched: a closed node still stops.
     let mut stop_skip = None;
     let (decision, emit_now) =
-        terminal_hold(Action::Stop("done"), Some("DonePRGreen"), &mut stop_skip);
+        stand_down(Action::Stop("done"), Some("DonePRGreen"), &mut stop_skip);
     assert_eq!(
         decision,
         Action::Stop("done"),
@@ -1213,4 +1353,243 @@ fn the_terminal_hold_emits_once_per_reason_and_stops_pass_through() {
         stop_skip, None,
         "the pass-through leaves the skip state alone"
     );
+}
+
+#[test]
+fn a_merge_hold_stands_quiet_recovery_down() {
+    let plan_dir = tempfile::tempdir().unwrap();
+    let hold =
+        json!({"reason": "r", "release_when": "w", "review_on": "2099-01-01", "set_by": "lead"});
+    let node = |extra: Value| {
+        let mut row = json!({"id": "x-h", "status": "in_progress", "pr_number": 7});
+        row.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        row
+    };
+    // (settled, red) is the stored status; None is no stored status.
+    let read = |row: &Value, stored: Option<(bool, bool)>, label: bool| {
+        let rows = PassRows(std::slice::from_ref(row));
+        let facts = |_| {
+            stored.map(|(settled, red)| CachedFacts {
+                head: "h".into(),
+                red,
+                settled,
+                world: String::new(),
+            })
+        };
+        merge_hold(row, &rows, facts, |_| label)
+    };
+    let green = Some((true, false));
+    let held = node(json!({"dispatch_hold": hold}));
+    assert_eq!(
+        read(&held, green, false).as_deref(),
+        Some("dispatch-hold:x-h")
+    );
+    let open = node(json!({}));
+    assert_eq!(
+        read(&open, green, true).as_deref(),
+        Some("pr-hold label on #7")
+    );
+    assert_eq!(read(&open, green, false), None, "a lifted hold reads none");
+    // A failed read of any kind is no hold.
+    let missing_plan = plan_dir.path().join("plan.md");
+    let unreadable = node(json!({"plan_path": missing_plan.to_string_lossy()}));
+    assert_eq!(read(&unreadable, green, false), None);
+    assert_eq!(read(&open, None, true), None, "no stored status");
+    // A hold proves nothing while the worker still has work.
+    assert_eq!(read(&held, Some((true, true)), true), None, "fixable red");
+    assert_eq!(read(&held, Some((false, false)), true), None, "unsettled");
+    assert_eq!(read(&node(json!({"status": "done"})), green, true), None);
+    assert_eq!(read(&node(json!({"pr_number": null})), green, true), None);
+    // The ladder holds once per hold, then acts again once it lifts.
+    let mut skip = None;
+    let (decision, emit_now) = stand_down(Action::Recover, Some("dispatch-hold:x-h"), &mut skip);
+    assert_eq!((decision, emit_now.is_some()), (Action::Wait, true));
+    let (decision, emit_now) = stand_down(Action::Recover, Some("dispatch-hold:x-h"), &mut skip);
+    assert_eq!((decision, emit_now), (Action::Wait, None));
+    let (decision, _) = stand_down(Action::Recover, None, &mut skip);
+    assert_eq!(decision, Action::Recover);
+}
+
+#[test]
+fn a_permission_prompt_holds_the_seat_and_a_clear_listing_recovers() {
+    let base = tempfile::tempdir().unwrap();
+    let home = AgentsHome::at(base.path().join("agents"));
+    home.ensure_root().unwrap();
+    let mut entry = RegistryEntry::default();
+    entry.name = "t-prompt-quiet-opus".into();
+    entry.harness = Some("claude".into());
+    entry.short_id = "2645b710".into();
+    entry.harness_session_id = Some("2645b710-862f-463a-9959-fe3c21690ffc".into());
+    entry.node = Some("x-quiet-prompt-guard".into());
+    let worker = QuietWorker {
+        entry: &entry,
+        sid: entry.harness_session_id.as_deref().unwrap(),
+        node: "x-quiet-prompt-guard",
+    };
+    let row = |waits: Option<&str>| {
+        let mut r = crate::claude_roster::ClaudeAgentRow::new("2645b710", Some("working"));
+        r.pid = Some(42);
+        r.waiting_for = waits.map(str::to_string);
+        r
+    };
+    let listing = |waits: Option<&str>| {
+        Some(crate::claude_roster::ClaudeAgentsSnapshot::known(vec![
+            row(waits),
+        ]))
+    };
+    // The emitter commits rows into the events store beside the journal
+    // (events.db), never a bare events.jsonl; read the store's text.
+    let skips = |home: &AgentsHome| {
+        crate::event_store::journal_text(&home.events_jsonl(), &[])
+            .lines()
+            .filter(|line| line.contains("quiet_worker_skip") && line.contains("permission prompt"))
+            .count()
+    };
+    // Production builds one QuietPass per pass, so each shield call here
+    // re-reads the listing: the memo resets with every seam change.
+    let mut pass = QuietPass::new(&home, &[]).unwrap();
+    let mut episode = Episode::default();
+    // The wait holds the ladder: no nudge, resume or help, one skip row.
+    VENDOR_LISTING.with(|slot| *slot.borrow_mut() = listing(Some("permission prompt")));
+    let held = pass
+        .shield(worker, &mut episode, None, Action::Nudge(1))
+        .unwrap();
+    assert_eq!(held, Action::Wait, "a prompt a person owns holds the seat");
+    assert_eq!(skips(&home), 1, "one quiet_worker_skip names the wait");
+    let events = crate::event_store::journal_text(&home.events_jsonl(), &[]);
+    assert!(
+        !events.contains("quiet_worker_recovery") && !events.contains("quiet_worker_nudge"),
+        "no resume or nudge against the wait: {events}"
+    );
+    // The same wait on the next pass is silent: the skip is persisted.
+    pass.vendor_listing_memo = None;
+    let held = pass
+        .shield(worker, &mut episode, None, Action::Nudge(1))
+        .unwrap();
+    assert_eq!(held, Action::Wait);
+    assert_eq!(skips(&home), 1, "an unchanged wait emits no second skip");
+    // The wait ends: the same session climbs again, and the skip clears.
+    VENDOR_LISTING.with(|slot| *slot.borrow_mut() = listing(None));
+    pass.vendor_listing_memo = None;
+    let held = pass
+        .shield(worker, &mut episode, None, Action::Nudge(1))
+        .unwrap();
+    assert_eq!(
+        held,
+        Action::Nudge(1),
+        "the answered prompt hands the seat back"
+    );
+    assert_eq!(
+        episode.prompt_skip, None,
+        "the revival clears the persisted reason"
+    );
+    // A new wait emits again.
+    VENDOR_LISTING.with(|slot| *slot.borrow_mut() = listing(Some("permission prompt")));
+    pass.vendor_listing_memo = None;
+    let held = pass
+        .shield(worker, &mut episode, None, Action::Nudge(1))
+        .unwrap();
+    assert_eq!(held, Action::Wait);
+    assert_eq!(skips(&home), 2, "each new wait emits once");
+    // A failed or partial listing holds no seat: recovery runs as before.
+    VENDOR_LISTING.with(|slot| {
+        *slot.borrow_mut() = Some(crate::claude_roster::ClaudeAgentsSnapshot::unknown("boom"))
+    });
+    pass.vendor_listing_memo = None;
+    let held = pass
+        .shield(worker, &mut episode, None, Action::Nudge(1))
+        .unwrap();
+    assert_eq!(
+        held,
+        Action::Nudge(1),
+        "a broken listing never strands a worker"
+    );
+    assert_eq!(skips(&home), 2);
+    VENDOR_LISTING.with(|slot| *slot.borrow_mut() = None);
+}
+
+#[test]
+fn settle_rows_rejects_an_unreadable_graph() {
+    let dir = tempfile::tempdir().unwrap();
+    let graph = dir.path().join("graph.db");
+    std::fs::write(&graph, b"invalid database").unwrap();
+    let registry = crate::state::Registry::default();
+    assert!(super::super::settle_rows::read(&graph, &registry).is_err());
+}
+
+#[test]
+fn rows_held_at_peak_do_not_use_up_the_pass() {
+    // Monday 2026-12-28T08:00:00Z, inside the shipped z.ai window.
+    const PEAK: i64 = 1_798_444_800;
+    let _lock = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let base = tempfile::tempdir().unwrap();
+    let config = base.path().join("config.toml");
+    std::fs::write(&config, "").unwrap();
+    let _config = crate::claims::EnvVarGuard::set("FNO_CONFIG", &config.to_string_lossy());
+    let home = AgentsHome::at(base.path().join("agents"));
+    home.ensure_root().unwrap();
+    let quiet_dir = home.root().join("quiet-recovery");
+    std::fs::create_dir_all(&quiet_dir).unwrap();
+    let sid = |n: usize| format!("9f1c2a44-7c18-4b5e-9a24-3d0e8f6b1c7{n}");
+    let mut registry = crate::state::Registry::default();
+    let mut nodes = Vec::new();
+    // Four held rows ahead of one the peak hours do not touch.
+    for n in 0..5 {
+        let node = format!("x-quiet-peak-{n}");
+        let mut entry = RegistryEntry::default();
+        entry.name = format!("t-quiet-peak-{n}");
+        entry.harness = Some("claude".into());
+        entry.provider = (n < 4).then(|| "zai".to_string());
+        entry.harness_session_id = Some(sid(n));
+        entry.status = crate::AgentStatus::Exited;
+        entry.node = Some(node.clone());
+        // A gone worktree refuses the restore before any real subprocess.
+        entry.cwd = base.path().join("gone").to_string_lossy().into_owned();
+        registry.entries.push(entry);
+        nodes.push(
+            json!({"id": node, "status": "in_progress", "priority": "p2",
+            "created_at": "2026-12-01T19:00:00+00:00"}),
+        );
+        let seeded = Episode {
+            activity: 86400,
+            ..Default::default()
+        };
+        std::fs::write(
+            quiet_dir.join(format!("{}.json", sid(n))),
+            serde_json::to_vec(&seeded).unwrap(),
+        )
+        .unwrap();
+    }
+    crate::registry_store::seed_raw(
+        &home.registry_json(),
+        serde_json::to_vec(&registry).unwrap(),
+    );
+    let graph = crate::gc_sweep::graph_path(&home);
+    crate::graph_store::locked_mutate(
+        &graph,
+        crate::graph_store::MutateInput {
+            entries: nodes,
+            canonical_path: None,
+            base_version: crate::graph_store::base_version(&graph).unwrap(),
+            plan_rungs: None,
+        },
+        crate::graph_store::DEFAULT_LOCK_TIMEOUT,
+    )
+    .unwrap();
+    let rows = super::super::settle_rows::read(&graph, &registry).unwrap();
+    VENDOR_LISTING.with(|slot| {
+        *slot.borrow_mut() = Some(crate::claude_roster::ClaudeAgentsSnapshot::known(vec![]))
+    });
+    let result = run_at(&home, &registry, &rows, PEAK);
+    VENDOR_LISTING.with(|slot| *slot.borrow_mut() = None);
+    result.unwrap();
+    for n in 0..5 {
+        let bytes = std::fs::read(quiet_dir.join(format!("{}.json", sid(n)))).unwrap();
+        let episode: Episode = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(episode.recovered, n == 4, "row {n}");
+    }
 }

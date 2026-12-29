@@ -34,19 +34,19 @@ For each phase:
 | Phase | Condition | Skill |
 |-------|-----------|-------|
 | 1. Plan | idea OR no plan bound yet, on opus, fable, gpt-5.6-sol or gpt-6-astra. Any other model scopes the node itself and runs no blueprint (D1065), see init-state.md | `fno:blueprint` |
-| 2. Execute | `cross_project: false` (all new plans) | `fno:execute waves`; load `fno:test-audit` authoring mode beside `fno:tdd` for the execute phase, and before review run its prune (audit) mode over the test files that own each changed production file, so the PR body lands cuts or an `Audited owners:` line (pr create refuses an unaudited code PR, exit 5) |
+| 2. Execute | `cross_project: false` (all new plans) | `fno:execute waves`; load `fno:test-audit` authoring mode beside `fno:tdd` for the execute phase, and before review run its prune (audit) mode over the test files that own each changed production file, so the PR body lands cuts or an `Audited owners:` line (pr create refuses an unaudited code PR, exit 5). The prune demand applies only where `docs/test-audit/scopes.tsv` exists (the repo opted in), and a repo without the table never opted in, so its tests are never cut |
 | 2. Execute | `cross_project: true` (legacy only) | Migration shim — the cross-project pipeline was removed. WARN + route to spawn-into-project (see SKILL.md "CROSS-PROJECT IS RETIRED"); then run `fno:execute waves` for this session's own project. Do NOT invoke a cross-project pipeline skill. |
 | 2.5 Clean | Only with `clean` modifier | `/simplify` on changed files |
-| 3. Review | Before `/fno:ship pr create`, on the final local HEAD | `/fno:review <size> --comment` (Codex `$fno:review`) runs in this session; see [phase-bodies.md](phase-bodies.md). Size: medium under 300 changed lines, high above, xhigh for risky surfaces. Findings hold on branch and HEAD and post when the PR opens |
+| 3. Review | Before `/fno:ship pr create`, on the final local HEAD | `/fno:review <size> --comment` (Codex `$fno:review`) runs in this session, or in one fresh reviewer when `review.posture` is `independent_review`; see [phase-bodies.md](phase-bodies.md) Review Phase (4). Size: medium under 300 changed lines, high above, xhigh for risky surfaces. Findings hold on branch and HEAD and post when the PR opens |
 | 4. Validate | Always (BEFORE PUSH) | The project's own test command; CI green on the PR is verified by the loop-check command at promise time |
 | 4.5 Docs | **Default: YES** (skip only with `--no-docs` or config) | `fno:ship-docs`; docs MUST land BEFORE ship so they ride in the same PR |
 | 5. Browser | If `has_ui` (skip with `--no-browser`) | `fno:tdd` (browser-testing reference); advisory run-and-log, never gates completion and is not a loop-check input; run BEFORE ship so any findings ride in the same PR |
 | 6. Ship | Default YES (skip with `--no-ship`) | `fno:ship pr create`; run AFTER docs + browser |
-| 6a. Pre-ship rebase | Only if `auto_merge_approved: true` | `fno do pr rebase` |
+| 6a. Resolve conflicts | Only if GitHub reports a conflict | Merge `origin/main` as described in [ship-phase.md](ship-phase.md) |
 | 7. External | **Default: YES** (skip only with `--no-external` or config) | `fno:ship pr check {pr_number}` |
 | 7a. Post-review merge | Only if `auto_merge_approved: true` AND external review done | `fno do pr merge --invoker=target "$PR_NUMBER"` |
 
-See [auto-merge-mechanics.md](auto-merge-mechanics.md) for the full pre-ship rebase + post-review merge protocol.
+See [auto-merge-mechanics.md](auto-merge-mechanics.md) for the conflict resolution and post-review merge protocol.
 
 ## Pre-Invocation: Confirmation Check
 

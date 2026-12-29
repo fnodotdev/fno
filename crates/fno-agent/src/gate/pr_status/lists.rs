@@ -70,9 +70,8 @@ pub(crate) fn resolve_current_pr_number(
     if !slug.contains('/') {
         return Err(format!("not an owner/repo slug: {slug}"));
     }
-    let branch = std::process::Command::new("git")
+    let branch = fno_proto::git::git_in(&resolved)
         .args(["branch", "--show-current"])
-        .current_dir(&resolved)
         .output_bounded(LOCAL_SECS)
         .map_err(|e| format!("could not resolve the current git branch: {e}"))?;
     if !branch.status.success() {

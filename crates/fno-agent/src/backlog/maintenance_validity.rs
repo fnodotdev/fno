@@ -1176,7 +1176,7 @@ fn search_root() -> Option<String> {
     if let Some(pin) = std::env::var_os("FNO_REPO_ROOT").filter(|v| !v.is_empty()) {
         return Some(pin.to_string_lossy().into_owned());
     }
-    let mut cmd = std::process::Command::new("git");
+    let mut cmd = fno_proto::git::git_in(".");
     cmd.args(["rev-parse", "--show-toplevel"]);
     if let Some(out) = bounded(cmd, None).filter(|o| o.status.success()) {
         let top = String::from_utf8_lossy(&out.stdout).trim().to_string();
@@ -1194,8 +1194,8 @@ fn search_root() -> Option<String> {
 /// no output on no match.
 pub(crate) fn validity_search(symbol: &str) -> Option<usize> {
     let root = search_root()?;
-    let mut cmd = std::process::Command::new("git");
-    cmd.args(["-C", &root, "grep", "-l", "--fixed-strings", "-e", symbol]);
+    let mut cmd = fno_proto::git::git_at(&root);
+    cmd.args(["grep", "-l", "--fixed-strings", "-e", symbol]);
     let out = bounded(cmd, None)?;
     if !matches!(out.status.code(), Some(0) | Some(1)) {
         return None;
@@ -1387,8 +1387,8 @@ pub(crate) fn read_merged_region(root: &str, path: &str, line: Option<&Value>) -
     if norm.starts_with('/') || path.starts_with('~') || norm == ".." || norm.starts_with("../") {
         return String::new();
     }
-    let mut cmd = std::process::Command::new("git");
-    cmd.args(["-C", root, "show", &format!("HEAD:{path}")]);
+    let mut cmd = fno_proto::git::git_at(root);
+    cmd.args(["show", &format!("HEAD:{path}")]);
     let content = match bounded(cmd, None).filter(|o| o.status.success()) {
         Some(out) => String::from_utf8_lossy(&out.stdout).into_owned(),
         None => {

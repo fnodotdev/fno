@@ -49,7 +49,7 @@ struct Reply {
 fn prompt(draft: &str) -> String {
     format!(
         "You turn one user correction into a golden eval task for this repository. Read docs/evals.md section Goldens first.\n\
-Rules: the rule must be findable in the repo; the grade must be mechanical (file-exists or exit commands on files the worker writes); the prompt asks for recall of the exact action, never a choice among listed options; no `gh`.\n\
+Rules: the rule must be findable in the repo; the grade must be mechanical (file-exists or exit commands on files the worker writes); the prompt asks for recall of the exact action, never a choice among listed options; no `gh`; keep the quote as said, and when it names a model id while the rule or expected answer names a newer one, add the newer id in square brackets after it.\n\
 Draft:\n{draft}\n\
 Reply with one JSON object and nothing else.\n\
 A usable case: {{\"verdict\":\"case\",\"bank\":\"<full bank task YAML: id golden-<slug>, tier capability, prompt, grade, timeout_minutes, tags [golden], golden block with source, quote, expected, rule, failure_type, cost, outcome>\",\"fixture\":\"<metrics fixture YAML: cases list with at least 3 label good and 3 label bad, each {{id, label, files}}>\"}}\n\
@@ -345,17 +345,6 @@ pub(crate) fn fill(
     Ok(json!({"kept": kept.len(), "dropped": dropped, "pr": url}))
 }
 
-/// The bank checkout the PR is cut from, or None when no registered project
-/// carries one.
-pub(crate) fn bank_repo() -> Option<PathBuf> {
-    let has_bank = |p: &PathBuf| p.join("evals").join("bank").is_dir();
-    crate::provider::plugin_root()
-        .filter(|r| r.join(".git").exists())
-        .into_iter()
-        .chain(crate::backlog::settings::project_roots())
-        .find(has_bank)
-}
-
 /// The golden drafter's one-shot: routed through the reader route (profile
 /// `golden-drafter`) with the harness's tool-bearing form in the fence.
 fn spawn_reader(
@@ -371,16 +360,15 @@ fn spawn_reader(
 }
 
 /// The daemon's daily entry, called after the drafts pass.
-pub(crate) fn daily(dir: &Path) {
-    let Some(repo) = bank_repo() else { return };
+pub(crate) fn daily(dir: &Path, repo: &Path) {
     let open = |branch: &str, title: &str, body: &str, edits: &[(PathBuf, Vec<u8>)]| {
-        crate::bank_pr::ship(&repo, branch, title, body, edits).map_err(|e| e.to_string())
+        crate::bank_pr::ship(repo, branch, title, body, edits).map_err(|e| e.to_string())
     };
     match fill(
         dir,
-        &repo,
+        repo,
         std::time::SystemTime::now(),
-        max_per_day(&repo),
+        max_per_day(repo),
         &spawn_reader,
         &open,
     ) {

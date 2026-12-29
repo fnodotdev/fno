@@ -2,6 +2,8 @@
 
 > Architecture doc for three bugs (BUG-LOOP-001 / BUG-MR-007 / BUG-MT-003). Each section documents the contract the fix establishes, not the bug it fixed - the bug is in the commit history.
 
+This page records historical behavior. The walker and Megatron Python implementations have since been retired. Their [last pre-removal revision](https://github.com/fnodotdev/fno/tree/6da4cc5b23193c8dcf8f83a475285b4ac028346b) preserves the code for historical inspection.
+
 ## Background
 
 The 2026-05-15 audit of target / megawalk / megatron surfaced 30 bugs, 14 gaps, and 11 optimizations. Most landed in dedicated PRs. The three covered here share the property of being small, structurally independent, and bundled into one PR for review economy. They touch three different subsystems (target init, megawalk walker, megatron consumer chain) but share no files.
@@ -20,7 +22,7 @@ Both surfaces are now built from the same shell variables (`$no_external`, `$no_
 
 ## 2. Walker: mtime-gated graph_entries reload
 
-`run_walker` in `cli/src/fno/megawalk.py` previously called `load_graph(graph_path)` once at startup and operated on the cached list for the rest of the walker's life. External `fno backlog intake / defer / triage / supersede` mutations during a long walker session were invisible until restart.
+`run_walker` in the historical walker previously called `load_graph(graph_path)` once at startup and operated on the cached list for the rest of the walker's life. External `fno backlog intake / defer / triage / supersede` mutations during a long walker session were invisible until restart.
 
 ### Reload trigger
 
@@ -50,7 +52,7 @@ If `graph.json` does not exist when the walker starts, both seed mtimes stay `No
 
 ### Events
 
-Two new event types are registered in `cli/src/fno/events/schema.yaml`:
+Two new event types are registered in `crates/fno-agent/src/runtime/event_store/schema.yaml`:
 
 | Event | Required fields | Optional fields | Emitted when |
 |-------|-----------------|-----------------|--------------|
@@ -65,7 +67,7 @@ On a coarse-resolution filesystem (HFS+, some NFS mounts) two writes within the 
 
 ## 3. Megatron: producer/consumer field-fallback contract
 
-The producer (`hooks/target-stop-hook.sh:459`) writes per-wave completion JSONs with the schema:
+The [historical completion contract test](https://github.com/fnodotdev/fno/blob/6da4cc5b23193c8dcf8f83a475285b4ac028346b/cli/tests/megatron/test_completion_contract.py) records this per-wave completion schema:
 
 ```json
 {
@@ -119,16 +121,6 @@ All three fixes share an anti-pattern catalogued in past memory:
 - `feedback_filenotfounderror_is_oserror`: the megawalk `os.stat` and `load_graph` catches both broadened to `OSError` rather than enumerating subclasses.
 - `feedback_int_comparison_outside_try_block` (family): the megatron `commit_sha` defensive coercion mirrors the same lesson - assume callers can pass non-canonical types and either coerce inside try/except or convert before the operation.
 
-## Files
+## Historical sources
 
-| Subsystem | Path |
-|-----------|------|
-| Init | `hooks/helpers/init-target-state.sh` (lines 634-648) |
-| Init test | `tests/py/hooks/test_init_target_state_skip_flags.py` |
-| Walker | `cli/src/fno/megawalk.py` (`run_walker` reload block, lines 1525-1531 + 1665-1695) |
-| Walker test | `cli/tests/megawalk/test_graph_reload.py` |
-| Walker schema | `cli/src/fno/events/schema.yaml` (`graph_reloaded`, `graph_reload_failed`) |
-| Megatron consumers | `cli/src/fno/megatron/artifact.py` (`_build_waves`, lines 185-197) |
-| | `cli/src/fno/megatron/brief.py` (`assemble_wave_brief`, lines 69-74) |
-| Megatron fixture | `cli/src/fno/megatron/state.py` (`_append_received_complete_for_test`) |
-| Megatron test | `cli/tests/megatron/test_completion_contract.py` |
+The [walker](https://github.com/fnodotdev/fno/blob/6da4cc5b23193c8dcf8f83a475285b4ac028346b/cli/src/fno/megawalk.py) and the [Megatron sources](https://github.com/fnodotdev/fno/tree/6da4cc5b23193c8dcf8f83a475285b4ac028346b/cli/src/fno/megatron) are preserved in the pre-removal revision. The current event definitions live in `crates/fno-agent/src/runtime/event_store/schema.yaml`.

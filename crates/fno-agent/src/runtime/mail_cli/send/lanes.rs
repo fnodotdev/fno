@@ -1,10 +1,12 @@
 // Ported from the single-file draft of send.rs; split by question.
 use super::engine::*;
+use super::handover::{hand_over, Handed};
 use super::resolve::*;
 use super::verify::*;
 use super::*;
 use crate::backlog::row_facts::RowFacts;
 use crate::harness::{AsHarness, Harness};
+use crate::mail_receipt::PANE_STOPPED;
 
 // ---------------------------------------------------------------------------
 // The name lane (cli.py _name_lane_send)
@@ -114,6 +116,26 @@ pub(super) fn durable_leg_story_or_none(
     crate::mail_receipt::durable_leg_story(reason, suffix.as_deref(), recipient)
 }
 
+/// The live refusal of a send that nobody will deliver: a later try could
+/// clear it, and this session cannot reach the daemon to make one.
+fn stranded_reason(reason: Option<&str>) -> Option<&str> {
+    reason
+        .filter(|r| later_try_can_fix(r))
+        .filter(|_| crate::client::main_socket_closed(&AgentsHome::from_env()))
+}
+
+/// Whether a later try of the live leg could clear this refusal.
+pub(super) fn later_try_can_fix(reason: &str) -> bool {
+    reason.split(';').any(|token| {
+        pane_raw_retry_safe(token)
+            || matches!(
+                token,
+                "permission-denied" | "no-daemon" | "daemon-refused" | "user-typing" | "stop-hooks"
+            )
+            || token.starts_with("session-asking")
+    })
+}
+
 /// The stderr recovery ladder by arm.
 pub(super) fn warn_deferred(target: &str, project: bool, reason: Option<&str>) {
     let arm = if project {
@@ -212,6 +234,18 @@ pub(crate) struct NameLaneArgs<'a> {
     /// The answer's absorb posture, threaded to the claude inject.
     /// False for every non-answer send.
     pub(crate) steer: bool,
+}
+
+/// The bus lookup key for a relay candidate: a session-shaped token's
+/// canonical handle (the form a session stamps when it sends with
+/// `--from-self`), or a plain name verbatim. Shared by every relay call
+/// site so the key a sender stamps and the key a lookup reads never drift.
+fn relay_lookup_key(token: &str) -> String {
+    if is_session_shaped(token) {
+        crate::identity::canonical_handle(token)
+    } else {
+        token.to_string()
+    }
 }
 
 /// The ONE choke point every delivery ladder rung
@@ -328,6 +362,60 @@ pub(crate) fn name_lane_send(args: NameLaneArgs) -> Result<NameLane, i32> {
         .map(str::to_string)
         .unwrap_or_else(generate_msg_id);
     let sender = stamp_from(args.from_name);
+
+    // The cross-host choice `reply_route` makes for a reply, made here for
+    // a send: a session address or a plain name the shared bus last saw on
+    // another host relays there instead of a silent local durable write. A
+    // force send stays local-only: the relay carries no pane transport.
+    // `key` is the resolved identity's canonical handle (the form a session
+    // stamps when it sends with `--from-self`), or the plain name a token
+    // or a direct address names.
+    if !self_send && !args.force {
+        let key = if let Some(resolved) = &args.resolved {
+            Some(crate::identity::canonical_handle(&resolved.session_id))
+        } else if let Some(token) = args.token {
+            Some(relay_lookup_key(token))
+        } else if args.recipient.is_some() {
+            Some(relay_lookup_key(&recipient))
+        } else {
+            None
+        };
+        if let Some(key) = key {
+            if let Some(code) = crate::mail_remote::relay_send_if_known_remote(
+                &key,
+                args.message,
+                &sender,
+                args.reply_to,
+            ) {
+                return if code == 0 {
+                    Ok(NameLane::Done)
+                } else {
+                    Err(code)
+                };
+            }
+            // No relay ran: the bus named no foreign host. A session-shaped
+            // SEND token (never a reply's direct address: `args.token` is
+            // the send-only form) with no live-local evidence of any kind,
+            // against a store that read back a clean negative, is a refusal
+            // naming the form that would reach it - never the silent local
+            // write a session nobody has ever placed anywhere earns today.
+            if let Some(token) = args.token {
+                if is_session_shaped(token)
+                    && token_reachable.is_none()
+                    && crate::mail_remote::store_has_no_record_of(&key)
+                {
+                    let quoted = py_repr(token);
+                    eprintln!(
+                        "fno mail send: {quoted} resolves on no local store \
+and the shared store has no record of its host. If it lives on a known \
+machine, send to {token}@<host>."
+                    );
+                    return Err(UNKNOWN_AGENT_EXIT);
+                }
+            }
+        }
+    }
+
     let reservation = reserve_send_budget(&sender, &recipient, args.message, &msg_id);
     if let Err((msg, code)) = &reservation {
         eprintln!("{msg}");
@@ -503,6 +591,12 @@ pub(crate) fn name_lane_send(args: NameLaneArgs) -> Result<NameLane, i32> {
                 if token_reachable.is_none() {
                     if let Some(lane) = &token_lane {
                         lanes.push(lane.clone());
+                    } else if live_reason
+                        .as_deref()
+                        .is_some_and(crate::codex_inject::thread_waits)
+                    {
+                        // codex has the thread, so the message waits for it.
+                        provider = Some("codex".to_string());
                     } else {
                         release_budget(&reservation);
                         return Ok(NameLane::UnreachableToken);
@@ -531,6 +625,7 @@ pub(crate) fn name_lane_send(args: NameLaneArgs) -> Result<NameLane, i32> {
         }
     }
 
+    let mut pane_stopped = false;
     if args.resolved.is_some() && self_send {
         lanes.push("self-send".to_string());
     } else if staged && args.resolved.is_some() {
@@ -546,7 +641,7 @@ pub(crate) fn name_lane_send(args: NameLaneArgs) -> Result<NameLane, i32> {
                 match fno_mail::turn::TurnText::parse(&wrapped) {
                     Ok(turn) => {
                         let mut reasons: Vec<String> = Vec::new();
-                        let (state, _fallback) = deliver_live_lane(
+                        let (state, note) = deliver_live_lane(
                             &entry,
                             &turn,
                             &sender,
@@ -557,6 +652,7 @@ pub(crate) fn name_lane_send(args: NameLaneArgs) -> Result<NameLane, i32> {
                         );
                         lane_state = state;
                         injected = lane_state.reached();
+                        pane_stopped = injected && note.contains(PANE_STOPPED);
                         if !injected && !reasons.is_empty() {
                             live_reason = Some(reasons.join(";"));
                         }
@@ -606,6 +702,11 @@ pub(crate) fn name_lane_send(args: NameLaneArgs) -> Result<NameLane, i32> {
             crate::identity::canonical_handle(&resolved.session_id)
         ),
         None => String::new(),
+    };
+    let live = if pane_stopped {
+        format!("{live} [{PANE_STOPPED}]")
+    } else {
+        live
     };
     let corr = args
         .reply_to
@@ -710,7 +811,18 @@ pub(crate) fn name_lane_send(args: NameLaneArgs) -> Result<NameLane, i32> {
             return Err(12);
         }
     };
-    if !bus_only {
+    let stranded = !bus_only
+        && !self_send
+        && stranded_reason(live_reason.as_deref().or(lane_state.reason())).is_some();
+    let handed = if stranded {
+        hand_over(&thread_id, args.subject, &recipient)
+    } else {
+        Handed::No
+    };
+    if matches!(handed, Handed::Done) {
+        return Ok(NameLane::Done);
+    }
+    if !bus_only && !stranded {
         warn_deferred(&recipient, false, live_reason.as_deref());
     }
     let hold_note = if bus_only {
@@ -723,7 +835,8 @@ pub(crate) fn name_lane_send(args: NameLaneArgs) -> Result<NameLane, i32> {
             "DND (bus-only): recipient polls the bus at each turn boundary".to_string()
         })
     } else {
-        let story = durable_leg_story_or_none(live_reason.as_deref(), Some(&recipient));
+        let story = durable_leg_story_or_none(live_reason.as_deref(), Some(&recipient))
+            .filter(|_| !stranded);
         let mut reason = story.unwrap_or_else(|| {
             if self_send {
                 "self-send".to_string()
@@ -738,13 +851,19 @@ pub(crate) fn name_lane_send(args: NameLaneArgs) -> Result<NameLane, i32> {
         }
         reason
     };
-    let window_tail = crate::mail_receipt::window_clause(owner_ttl_hours(owner));
+    // No process drains a stranded message, so it names no drain window.
+    let window_tail = if stranded {
+        String::new()
+    } else {
+        crate::mail_receipt::window_clause(owner_ttl_hours(owner))
+    };
     let mut hint = String::new();
     if hold_note.is_some() {
-        hint = format!(" `fno agent mail withdraw {msg_id}` retracts it.");
+        hint = format!(" `fno mail admin withdraw {msg_id}` retracts it.");
     }
     if !self_send
         && !bus_only
+        && !stranded
         && provider.as_deref().map(Harness::parse) == Some(Harness::Codex)
         && codex_daemon_socket_absent()
     {
@@ -780,6 +899,16 @@ pub(crate) fn name_lane_send(args: NameLaneArgs) -> Result<NameLane, i32> {
         {
             eprintln!("escalated to human ({recipient}) [{esc_reason}]");
         }
+    }
+    if stranded {
+        println!(
+            "{}",
+            crate::mail_receipt::nobody_delivers(&thread_id, &recipient)
+        );
+        if let Handed::Limited(line) = handed {
+            println!("{line}");
+        }
+        return Err(NOT_LANDED_EXIT);
     }
     if !bus_only && !self_send {
         // The terminal live-leg reason decides the live-drain receipt: an
@@ -849,7 +978,7 @@ pub(super) fn resolve_to_lead_address(
 ) -> Result<(String, String), i32> {
     if let Some(flag) = conflict {
         eprintln!(
-            "error: --to-lead and {flag} are mutually exclusive. Run `fno agent team` and address that handle for the other lane."
+            "error: --to-lead and {flag} are mutually exclusive. Run `fno agent hq` and address that handle for the other lane."
         );
         return Err(2);
     }
@@ -861,12 +990,12 @@ pub(super) fn resolve_to_lead_address(
         (Some(body), None) | (None, Some(body)) => body,
         (Some(_), Some(_)) => {
             eprintln!(
-                "error: --to-lead and a second positional (the message is the only one) are mutually exclusive. Run `fno agent team` and address that handle for the other lane."
+                "error: --to-lead and a second positional (the message is the only one) are mutually exclusive. Run `fno agent hq` and address that handle for the other lane."
             );
             return Err(2);
         }
         (None, None) => {
-            eprintln!("usage: fno agent mail send --to-lead <scope> <message>");
+            eprintln!("usage: fno mail send --to-lead <scope> <message>");
             return Err(2);
         }
     };
@@ -876,14 +1005,14 @@ pub(super) fn resolve_to_lead_address(
     })?;
     if holders.is_empty() {
         eprintln!(
-            "--to-lead {} refused: no live row holds this role right now, and nothing was queued. Run `fno agent team` to see who does, or address a specific handle.",
+            "--to-lead {} refused: no live row holds this role right now, and nothing was queued. Run `fno agent hq` to see who does, or address a specific handle.",
             py_repr(scope)
         );
         return Err(16);
     }
     if holders.len() > 1 {
         eprintln!(
-            "--to-lead {} is a split role: {} live rows hold it ({}), so it went to none. Run `fno agent team` and resolve it, or address one by name.",
+            "--to-lead {} is a split role: {} live rows hold it ({}), so it went to none. Run `fno agent hq` and resolve it, or address one by name.",
             py_repr(scope),
             holders.len(),
             holders.join(", ")
@@ -923,6 +1052,42 @@ pub(super) fn dispatch_send_to_project(
     }
     let (recipient, _candidates, _durable) = resolve_to_project(project, any_flag)?;
     if let Some(recipient) = recipient {
+        // The same cross-host choice a session-id send and a reply's local
+        // fallback already take: a resolved peer the shared bus last saw
+        // on another host relays there, so a stale or handed-off registry
+        // row never reads as "known" and falls to a silent local write.
+        // `--to-project` never passes through the front door's relay claim
+        // (unlike a plain-name `mail send`), so this is the first and only
+        // host check a resolved project peer gets, named or session-shaped.
+        if self_recipient(&recipient, None, false).is_none() {
+            let key = relay_lookup_key(&recipient);
+            if let Some(code) =
+                crate::mail_remote::relay_send_if_known_remote(&key, message, from_name, None)
+            {
+                // The relay already printed its own receipt or refusal
+                // (`cmd_send`'s own paths), so this result must print
+                // nothing more: `delivery` names no "hosted" branch, and
+                // `to: None` makes `print_project_demotion` a no-op.
+                return if code == 0 {
+                    Ok((
+                        DispatchSendResult {
+                            msg_id: String::new(),
+                            delivery: String::new(),
+                            reason: None,
+                            durable_owner: None,
+                            to: None,
+                            to_harness: None,
+                            to_session: None,
+                            state: DeliveryState::Queued,
+                            fallback_receipt: None,
+                        },
+                        None,
+                    ))
+                } else {
+                    Err((String::new(), code))
+                };
+            }
+        }
         let mut result = dispatch_send(
             &recipient,
             message,
@@ -940,7 +1105,7 @@ pub(super) fn dispatch_send_to_project(
     }
     Err((
         format!(
-            "no live peer working on project {project:?}, and no drain reads a queued project note. Send to a session by name (`fno agent ls` lists them), or file the work as a backlog node."
+            "no live peer working on project {project:?}, and no drain reads a queued project note. Send to a session by name (`fno agent session list` lists them), or file the work as a backlog node."
         ),
         UNKNOWN_AGENT_EXIT,
     ))
@@ -975,7 +1140,7 @@ pub(super) fn print_project_demotion(
             )
         );
         if note.is_some() {
-            println!("`fno agent mail withdraw {}` retracts it.", result.msg_id);
+            println!("`fno mail admin withdraw {}` retracts it.", result.msg_id);
         }
         return;
     }
@@ -1477,6 +1642,28 @@ pub(super) fn run_dispatch_then_name_lane(
     subject: Option<&str>,
 ) -> i32 {
     let sender = stamp_from(from_name);
+
+    // The cross-host choice `reply_route` makes for a reply, made here for
+    // a send: a session address the shared bus last saw on another host
+    // relays there instead of a silent local durable write (dispatch_send's
+    // own registry read answers only this machine's rows, and a stale or
+    // handed-off row there still reads as "known"). A plain name took this
+    // choice earlier, at the front door's relay claim; only a session-
+    // shaped token still reaches this lane unrouted.
+    if is_session_shaped(token) {
+        let key = crate::identity::canonical_handle(token);
+        if self_recipient(token, None, false).is_none() {
+            if let Some(code) = crate::mail_remote::relay_send_if_known_remote(
+                &key,
+                body,
+                &sender,
+                args.reply_to.as_deref(),
+            ) {
+                return code;
+            }
+        }
+    }
+
     if let Some(first) =
         prior_unreached_send(token, body, &sender, args.reply_to.as_deref(), origin)
     {
@@ -1534,9 +1721,35 @@ pub(super) fn run_dispatch_then_name_lane(
                     )
                 );
                 if note.is_some() {
-                    println!("`fno agent mail withdraw {}` retracts it.", result.msg_id);
+                    println!("`fno mail admin withdraw {}` retracts it.", result.msg_id);
                 }
                 return 0;
+            }
+            let reason = result.reason.as_deref().or(result.state.reason());
+            if let Some(why) =
+                stranded_reason(reason).filter(|_| self_recipient(token, None, false).is_none())
+            {
+                let handed = hand_over(&result.msg_id, subject, token);
+                if matches!(handed, Handed::Done) {
+                    return 0;
+                }
+                println!(
+                    "{}",
+                    crate::mail_receipt::json_line(
+                        &result.msg_id,
+                        subject,
+                        token,
+                        &format!("queued (durable) [{why}]"),
+                    )
+                );
+                println!(
+                    "{}",
+                    crate::mail_receipt::nobody_delivers(&result.msg_id, token)
+                );
+                if let Handed::Limited(line) = handed {
+                    println!("{line}");
+                }
+                return NOT_LANDED_EXIT;
             }
             warn_deferred(token, false, result.reason.as_deref());
             let age_target = token;
@@ -1759,7 +1972,7 @@ fn forced_pane_send(pane: ForcedPane) -> Result<NameLane, i32> {
         );
         return Err(1);
     }
-    let state = mail_inject_pane(entry, wrapped, None);
+    let state = mail_inject_pane(entry, wrapped, None, false);
     crate::mail_receipt::record(msg_id, &state, sender, recipient);
     if !state.reached() {
         release_budget(&reservation);

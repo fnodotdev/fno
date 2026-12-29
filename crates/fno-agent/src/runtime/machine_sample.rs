@@ -490,14 +490,14 @@ fn mux_server_issues(procs: &[crate::census::ProcRow]) -> Value {
                         "socket": socket,
                         "pid": row.pid,
                         "owner_session": lease.session,
-                        "command": row.command,
+                        "command": crate::footprint_cause::program_label(&row.command),
                     })),
                     crate::process_owner::OwnerStatus::Unknown => issues.push(json!({
                         "kind": "owner_unknown",
                         "socket": socket,
                         "pid": row.pid,
                         "owner_session": lease.session,
-                        "command": row.command,
+                        "command": crate::footprint_cause::program_label(&row.command),
                     })),
                     crate::process_owner::OwnerStatus::Alive => {}
                 }
@@ -506,7 +506,7 @@ fn mux_server_issues(procs: &[crate::census::ProcRow]) -> Value {
                 "kind": "owner_unknown",
                 "socket": socket,
                 "pid": row.pid,
-                "command": row.command,
+                "command": crate::footprint_cause::program_label(&row.command),
             })),
             crate::process_owner::OwnerRead::Ownerless => {}
         }
@@ -518,7 +518,7 @@ fn mux_server_issues(procs: &[crate::census::ProcRow]) -> Value {
             "servers": servers.iter().map(|row| json!({
                 "pid": row.pid,
                 "owner_session": owner_sessions.get(&row.pid).cloned().flatten(),
-                "command": row.command,
+                "command": crate::footprint_cause::program_label(&row.command),
             })).collect::<Vec<_>>(),
         }));
     }
@@ -538,20 +538,15 @@ impl MachineSample {
     }
 }
 
-/// How far back the cheap tail read reaches before falling back to the full
-/// journal: machine_sample rows land once per daemon tick (300s), so the
-/// window holds the newest row unless other events outgrow 8MB between two
-/// ticks. The full-read fallback is correct but slow; the window only has
-/// to be generous, never exact.
-const NEWEST_TAIL_BYTES: u64 = 8 * 1024 * 1024;
+/// The rows of one type from the last `hours`. The bound keeps the read an
+/// index seek; both readers below want only the newest rows.
+fn recent_text(journal: &Path, kind: &str, hours: i64) -> String {
+    let since = Utc::now() - chrono::Duration::hours(hours);
+    crate::event_store::journal_text_since(journal, &[kind], since.timestamp_millis())
+}
 
 pub fn newest(journal: &Path) -> Option<(String, Value)> {
-    if let Some(text) = newest_tail_text(journal) {
-        if let Some(row) = newest_row(&text) {
-            return Some(row);
-        }
-    }
-    newest_row(&std::fs::read_to_string(journal).ok()?)
+    newest_row(&recent_text(journal, "machine_sample", 24))
 }
 
 fn newest_row(text: &str) -> Option<(String, Value)> {
@@ -574,34 +569,13 @@ fn newest_row(text: &str) -> Option<(String, Value)> {
     })
 }
 
-fn newest_tail_text(journal: &Path) -> Option<String> {
-    use std::io::{Read, Seek, SeekFrom};
-    let len = std::fs::metadata(journal).ok()?.len();
-    if len <= NEWEST_TAIL_BYTES {
-        return None;
-    }
-    let mut file = std::fs::File::open(journal).ok()?;
-    file.seek(SeekFrom::Start(len - NEWEST_TAIL_BYTES)).ok()?;
-    let mut text = String::new();
-    file.read_to_string(&mut text).ok()?;
-    match text.find('\n') {
-        Some(pos) => Some(text[pos + 1..].to_string()),
-        None => None,
-    }
-}
-
 /// The live pane count the newest `mux_pane_counters` event per session
 /// reports, summed across sessions. The mux server emits one every 30 s
 /// (`PANE_STATS_CADENCE` in the server); `None` when the journal holds no
 /// such event, because an idle mux emits nothing and "no event" is not "zero
 /// panes".
 pub(crate) fn pane_count_from_journal(journal: &Path) -> Option<u64> {
-    if let Some(text) = newest_tail_text(journal) {
-        if let Some(count) = pane_count_from_text(&text) {
-            return Some(count);
-        }
-    }
-    pane_count_from_text(&std::fs::read_to_string(journal).ok()?)
+    pane_count_from_text(&recent_text(journal, "mux_pane_counters", 1))
 }
 
 /// One `mux_pane_counters` journal row, parsed at the boundary (R1): the
@@ -795,16 +769,11 @@ pub fn top_name_rows(procs: &[crate::census::ProcRow]) -> Value {
     let mut groups: std::collections::HashMap<String, (u64, std::collections::HashMap<u32, u64>)> =
         Default::default();
     for row in procs {
-        let name = row
-            .command
-            .split_whitespace()
-            .next()
-            .and_then(|token| token.rsplit('/').next())
-            .unwrap_or_default();
-        if name.is_empty() {
+        if row.command.trim().is_empty() {
             continue;
         }
-        let entry = groups.entry(name.to_string()).or_default();
+        let name = crate::footprint_cause::program_name(&row.command);
+        let entry = groups.entry(name).or_default();
         entry.0 += 1;
         *entry.1.entry(row.ppid).or_default() += 1;
     }
@@ -846,7 +815,10 @@ pub fn top_parent_rows(procs: &[crate::census::ProcRow]) -> Value {
         .map(|(pid, children)| json!({
             "pid": pid,
             "children": children,
-            "command": commands.get(&pid).copied().unwrap_or("unavailable"),
+            "command": commands.get(&pid).map_or_else(
+                || "unavailable".to_string(),
+                |command| crate::footprint_cause::program_label(command),
+            ),
         }))
         .collect::<Vec<_>>())
 }
@@ -921,9 +893,9 @@ pub(crate) fn maybe_capture_process_snapshot(
 /// the same ten minutes the mux census reads (`org_overlay::working_max_s`).
 const WORKING_WINDOW_S: i64 = 600;
 
-/// Seconds since a session's transcript last moved, for any harness: the
-/// served truth the mux rows carry as `last_activity_age_s`, so the bar, the
-/// glance and the census read one answer.
+/// Seconds since a session's transcript last moved, for any harness, in real
+/// time: the age the mux rows carry, so the bar, the glance and the census
+/// read one answer.
 fn session_age_s(
     rows: &[crate::state::RegistryEntry],
     row: &crate::state::RegistryEntry,
@@ -944,7 +916,8 @@ fn session_age_s(
         &stores,
         crate::session_truth::cursor::global(),
     );
-    payload.get("last_activity_age_s")?.as_i64()
+    crate::truth_probe::real_age_from(payload.get("last_event_at")?.as_str(), now_s)
+        .map(|a| a as i64)
 }
 
 /// Working rows, each session once: transcript written inside the window.

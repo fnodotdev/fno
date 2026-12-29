@@ -8,6 +8,8 @@
 # finding counts alone proves nothing - a reviewer that simply found less
 # looks identical - so every case asserts the marker the outcome produces.
 set -uo pipefail
+# The test drives fno-agent itself, so it stands for the front door.
+export FNO_FRONT_DOOR=1
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"

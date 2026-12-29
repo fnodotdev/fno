@@ -131,7 +131,9 @@ fn table() -> &'static Vec<Row> {
 /// once and each row's override is looked up in it.
 fn overrides(cwd: &Path) -> std::collections::HashMap<String, bool> {
     let mut out = std::collections::HashMap::new();
-    if let Some(table) = crate::agents_config::config_value_deep(cwd, &["event_rules"]) {
+    if let Some(table) =
+        crate::agents_config::authority(cwd, crate::trusted_config::TrustedKey::EventRules, None)
+    {
         if let Some(map) = table.as_table() {
             for (key, value) in map {
                 if let Some(flag) = value.as_bool() {
@@ -530,7 +532,7 @@ struct BeatRow {
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct BeatFacts {
-    scope_live_workers: Option<u64>,
+    capacity_gate: Option<String>,
     reactive: Option<bool>,
     pick_offered: Option<String>,
     pick: Option<String>,
@@ -596,13 +598,14 @@ fn idle_beat(ctx: &Ctx) -> Option<(BeatRow, Vec<PathBuf>)> {
     Some((row, journals))
 }
 
-/// The idle-beat facts the rule blocks on: zero live scope workers, a pick
-/// still on offer with no `--pick` answer, and the beat's own `reactive` tag
-/// saying the last offer went untaken. Every key must read: a beat whose
-/// worker reading failed carries no count and never blocks.
+/// The idle-beat facts the rule blocks on: a pick still on offer with no
+/// `--pick` answer, a spawn gate that admitted it, and the beat's own
+/// `reactive` tag saying the last offer went untaken. Live workers do not
+/// count: a worker parked on a person is not a busy fleet. Every key must
+/// read: a beat whose gate reading failed carries no verdict and never blocks.
 fn idle_beat_blocks(row: &BeatRow) -> bool {
     let d = &row.data;
-    d.scope_live_workers == Some(0)
+    d.capacity_gate.as_deref() == Some("accepted")
         && d.reactive == Some(true)
         && d.pick_offered
             .as_deref()

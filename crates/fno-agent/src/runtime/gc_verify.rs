@@ -123,7 +123,7 @@ impl VerifyReport {
 /// running exe (its path, its mtime, its own hash) differs between writer
 /// and reader. The build sidesteps that: it is what the whole pair bakes
 /// at compile time - the crates/ subtree rev from build.rs, the same
-/// quantity `fno doctor update` already uses to prove the pair of bins is
+/// quantity `fno update` already uses to prove the pair of bins is
 /// ONE build. Two deployments of the same package version still differ
 /// whenever the source moved. A rebuild of identical source shares a
 /// stamp, which is correct - it is the same build. The `-dirty` suffix
@@ -242,7 +242,7 @@ pub fn verify(home: &AgentsHome, since_secs: u64, expected: &[String]) -> Verify
             String::new()
         } else {
             format!(
-                ". Written by: {}. Run `fno doctor update` to deploy the current contract ({contract:?}).",
+                ". Written by: {}. Run `fno update` to deploy the current contract ({contract:?}).",
                 skipped_writers.into_iter().collect::<Vec<_>>().join(", ")
             )
         };

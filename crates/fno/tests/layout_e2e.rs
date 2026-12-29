@@ -1128,15 +1128,15 @@ fn layout_graft_refuses_unavailable_fno_and_duplicate_binding() {
 
 // -- a layout slot that holds a mod ------------------------------------------
 
-/// An `FNO_BIN` stand-in: `config plugins ls --json` lists one enabled and one
-/// switched-off mod, and `config plugins open` records its argv then idles.
+/// An `FNO_BIN` stand-in: `config plugin ls --json` lists one enabled and one
+/// switched-off mod, and `config plugin open` records its argv then idles.
 fn mod_stub(scratch: &Scratch) -> (PathBuf, PathBuf) {
     use std::os::unix::fs::PermissionsExt;
     let log = scratch.0.join("open.argv");
     let bin = scratch.0.join("fno-stub");
     let listing = r#"{"packs":[{"pack_id":"fno-panels","mods":[{"id":"feed","title":"Feed","kind":"run","enabled":true},{"id":"quiet","title":"Quiet","kind":"run","enabled":false}]}]}"#;
     let script = format!(
-        "#!/bin/sh\ncase \"$*\" in\n\"config plugins ls --json\") echo '{listing}' ;;\n\"config plugins open\"*) echo \"$*\" > '{}'; sleep 30 ;;\nesac\n",
+        "#!/bin/sh\ncase \"$*\" in\n\"config plugin ls --json\") echo '{listing}' ;;\n\"config plugin open\"*) echo \"$*\" > '{}'; sleep 30 ;;\nesac\n",
         log.display()
     );
     std::fs::write(&bin, script).unwrap();
@@ -1195,7 +1195,7 @@ fn graft_mod_slot_enabled_mod_runs_the_fixed_open_argv() {
         assert!(Instant::now() < deadline, "the open command never ran");
         std::thread::sleep(Duration::from_millis(50));
     };
-    assert_eq!(argv.trim(), "config plugins open fno-panels/feed");
+    assert_eq!(argv.trim(), "config plugin open fno-panels/feed");
 }
 
 #[test]

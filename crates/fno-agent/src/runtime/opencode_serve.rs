@@ -54,9 +54,7 @@ mod api;
 pub use api::{ServeError, ServeMessage};
 
 use crate::claude_ask::{emit_event, validate_spawn_inputs};
-use crate::opencode_ask::{
-    apply_opencode_variant, require_qualified_model, AskOutcome, OPENCODE_DEFAULT_MODEL,
-};
+use crate::opencode_ask::{apply_opencode_variant, require_qualified_model, AskOutcome};
 use crate::opencode_install::OpencodeContract;
 use crate::opencode_permission::LaneError;
 use crate::paths::AgentsHome;
@@ -441,7 +439,7 @@ fn ensure_serve_with_provider(
             "the shared opencode serve was booted without the declared server {:?}, and \
              {live} director{} still hold live sessions on it; a restart would end them. \
              Wait for those workers to finish, then spawn again (the serve restarts when it \
-             is idle), or run `fno agents restart`",
+             is idle), or run `fno restart`",
             local.provider,
             if live == 1 { "y" } else { "ies" },
         )));
@@ -474,7 +472,7 @@ fn stop_recorded_serve(home: &AgentsHome, serve: &ServeHandle) -> Result<(), Ser
         }
         if crate::daemon::pid_is_ours(serve.pid, serve.pid_start) {
             return Err(ServeError::Transport(format!(
-                "the opencode serve (pid {}) did not stop within 10s; run `fno agents restart`",
+                "the opencode serve (pid {}) did not stop within 10s; run `fno restart`",
                 serve.pid
             )));
         }
@@ -1018,16 +1016,24 @@ fn dispatch_opencode_serve_inner(
         "opencode",
     );
     let full_prompt = crate::opencode_ask::opencode_envelope(&effective_message, from_name);
-    // The template's {model} hole is required, and the spawn door no longer
-    // carries --model, so an unnamed model takes the lane default.
-    let model_value = model
-        .filter(|m| !m.is_empty())
-        .unwrap_or(OPENCODE_DEFAULT_MODEL);
-    // 1.x reads effort from its persisted model state; 2.x reads it only
-    // from the session's model ref, which the HTTP launch carries.
-    if let (OpencodeContract::V1, Some(effort)) = (serve.contract, effort) {
-        if let Err(error) = apply_opencode_variant(model_value, effort) {
-            return AskOutcome::err(error, 2);
+    // No model named: fno passes none, and opencode runs the one the user
+    // configured. The receipt names the posture instead of a guess.
+    let named = model.filter(|m| !m.is_empty());
+    // A model ref needs a concrete model: 2.x rides it as the session ref's
+    // variant, 1.x writes it into the persisted model state. An unnamed
+    // model refuses instead of writing a guess.
+    if let Some(effort) = effort {
+        let Some(selected) = named else {
+            return AskOutcome::err(
+                "opencode needs a model to set effort: pass -m provider/model (e.g. zai-coding-plan/glm-5.3-flash)"
+                    .to_string(),
+                2,
+            );
+        };
+        if let OpencodeContract::V1 = serve.contract {
+            if let Err(error) = apply_opencode_variant(selected, effort) {
+                return AskOutcome::err(error, 2);
+            }
         }
     }
 
@@ -1045,8 +1051,11 @@ fn dispatch_opencode_serve_inner(
             slot: None,
             // The lane the cap counts: the model's vendor (zai-coding-plan/x
             // is zai), so provider_limits holds for opencode like any harness.
+            // A launch naming no model has no vendor: the record falls to the
+            // harness name.
             provider: Some(
-                crate::claude_adopt::opencode_model_vendor(model_value)
+                named
+                    .and_then(crate::claude_adopt::opencode_model_vendor)
                     .unwrap_or_else(|| "opencode".to_string()),
             ),
             model: None,
@@ -1086,15 +1095,7 @@ fn dispatch_opencode_serve_inner(
             session_id
         }
         OpencodeContract::V2 => {
-            match launch_over_http(
-                &serve,
-                name,
-                cwd,
-                model_value,
-                effort,
-                &full_prompt,
-                state_dirs,
-            ) {
+            match launch_over_http(&serve, name, cwd, named, effort, &full_prompt, state_dirs) {
                 Ok(session_id) => session_id,
                 Err(error) => return AskOutcome::err(format!("opencode launch: {error}"), 2),
             }
@@ -1107,7 +1108,7 @@ fn dispatch_opencode_serve_inner(
         &serve,
         &session_id,
         &full_prompt,
-        Some(model_value),
+        named,
         cwd,
         &log_path,
         driver_bin,
@@ -1116,35 +1117,42 @@ fn dispatch_opencode_serve_inner(
         return AskOutcome::err(format!("opencode turn driver: {error}"), 2);
     }
 
-    AskOutcome::ok_reply(
-        serde_json::json!({
-            "ok": true,
-            "name": name,
-            "serve_url": serve.base_url,
-            "session_id": session_id,
-            "short_id": "",
-            // The receipt NAMES the posture instead of leaving it unnamed.
-            "permission_posture": "user grants; fno answers asks (thread_permission)",
-            "contract": serve.contract.label(),
-            "durability": "daemon-owned",
-            "incarnation": format!("{}:{}", serve.pid, serve.pid_start.unwrap_or_default()),
-            "endpoint": serve.base_url,
-            "log_path": log_path.to_string_lossy(),
-            // The model the launch carries, and where it came from: a model
-            // the caller typed, or the lane's own default.
-            "model": model_value,
-            "model_basis": if model.is_some_and(|m| !m.is_empty()) {
-                "requested"
-            } else {
-                "lane-default"
-            },
-            "effort": effort,
-            // The row binds at the worker's session report; both contracts
-            // name the id fno minted over HTTP.
-            "binding": "session-report",
-        })
-        .to_string(),
-    )
+    let mut receipt = serde_json::json!({
+        "ok": true,
+        "name": name,
+        "serve_url": serve.base_url,
+        "session_id": session_id,
+        "short_id": "",
+        // The receipt NAMES the posture instead of leaving it unnamed.
+        "permission_posture": "user grants; fno answers asks (thread_permission)",
+        "contract": serve.contract.label(),
+        "durability": "daemon-owned",
+        "incarnation": format!("{}:{}", serve.pid, serve.pid_start.unwrap_or_default()),
+        "endpoint": serve.base_url,
+        "log_path": log_path.to_string_lossy(),
+        // Where the model came from: a model the caller typed, or the
+        // lane-default posture when none is named (fno passes none, and
+        // opencode runs the user's own). The key carries a model only
+        // when one rode the launch: unknown reads unknown, never a guess.
+        "model_basis": if model.is_some_and(|m| !m.is_empty()) {
+            "requested"
+        } else {
+            "lane-default"
+        },
+        "effort": effort,
+        // The row binds at the worker's session report; both contracts
+        // name the id fno minted over HTTP.
+        "binding": "session-report",
+    });
+    if let Some(selected) = named {
+        if let Some(map) = receipt.as_object_mut() {
+            map.insert(
+                "model".into(),
+                serde_json::Value::String(selected.to_string()),
+            );
+        }
+    }
+    AskOutcome::ok_reply(receipt.to_string())
 }
 
 /// The 2.x launch: mint the session over HTTP (title = worker name, bound to
@@ -1155,16 +1163,21 @@ fn launch_over_http(
     serve: &ServeHandle,
     name: &str,
     cwd: &Path,
-    model: &str,
+    model: Option<&str>,
     effort: Option<&str>,
     prompt: &str,
     state_dirs: &[String],
 ) -> Result<String, ServeError> {
-    let model_ref = api::model_ref(model, effort)?;
+    // A launch naming no model mints the session without a model key: the
+    // user's own config decides, and the receipt stays honest about it.
+    let model_ref = match model {
+        Some(model) => Some(api::model_ref(model, effort)?),
+        None => None,
+    };
     let body = api::create_body(
         name,
         &cwd.to_string_lossy(),
-        &model_ref,
+        model_ref.as_ref(),
         session_rules(OpencodeContract::V2, cwd, state_dirs),
     );
     let (status, text) = http_json(
@@ -1452,12 +1465,17 @@ pub fn steer_registered_session(
     )
 }
 
-/// `fno agent ask <name> --answer allow_once|deny` on a serve row: reply to
-/// the oldest pending permission ask of the row's session. Exit 2 when no
-/// ask is pending, so the user learns nothing was sent.
-pub fn answer_registered_session(home: &AgentsHome, name: &str, choice: &str) -> AskOutcome {
+/// `fno mail ask <name> --answer allow_once|deny --approval <token>` on a
+/// serve row: reply to the permission ask the token names. Exit 2 when that
+/// ask is not pending, so the user learns nothing was sent.
+pub fn answer_registered_session(
+    home: &AgentsHome,
+    name: &str,
+    choice: &str,
+    approval: Option<&str>,
+) -> AskOutcome {
     let caller = crate::spawn_gate_admission::AnswerCaller::from_env();
-    answer_registered_session_with_caller(home, name, choice, &caller)
+    answer_registered_session_with_caller(home, name, choice, approval, &caller)
 }
 
 /// The crate-private injection seam: tests build the caller directly.
@@ -1465,6 +1483,7 @@ pub(crate) fn answer_registered_session_with_caller(
     home: &AgentsHome,
     name: &str,
     choice: &str,
+    approval: Option<&str>,
     caller: &crate::spawn_gate_admission::AnswerCaller,
 ) -> AskOutcome {
     // The same gate the claude door carries: an agent session never presses
@@ -1495,34 +1514,44 @@ pub(crate) fn answer_registered_session_with_caller(
         &serve.token,
         Path::new(&entry.cwd),
         session_id,
-        choice,
+        &crate::opencode_turn::UserAnswer {
+            choice,
+            approval,
+            caller: &caller.stamp(),
+        },
         &crate::opencode_turn::held_ids(&home.root().join("agents").join("turns"), session_id),
         match serve.contract {
             OpencodeContract::V1 => crate::opencode_permission::Contract::V1,
             OpencodeContract::V2 => crate::opencode_permission::Contract::V2,
         },
     ) {
-        Ok(request_id) => {
+        Ok(answered) => {
             emit_event(
                 &home.events_jsonl(),
                 "agent_prompt_answered",
                 &[
                     ("name", name.into()),
                     ("answer", choice.into()),
+                    ("approval", answered.request_id.clone().into()),
                     ("short_id", entry.short_id.clone().into()),
                     ("caller", caller.stamp().into()),
                 ],
             );
             AskOutcome::ok_reply(
-                serde_json::json!({"ok": true, "answered": request_id, "answer": choice})
-                    .to_string(),
+                serde_json::json!({
+                    "ok": true,
+                    "answered": answered.request_id,
+                    "answer": choice,
+                    "scope": answered.scope(),
+                })
+                .to_string(),
             )
         }
         Err(error) => AskOutcome::err(format!("fno-agent: {name}: {error}"), 2),
     }
 }
 
-/// Handle `fno agent ask` for a serve row. Steering confirms the new stored
+/// Handle `fno mail ask` for a serve row. Steering confirms the new stored
 /// message, then this wrapper waits for a new assistant message and returns its
 /// text so ask callers receive the reply rather than the writer receipt.
 pub fn ask_registered_session(

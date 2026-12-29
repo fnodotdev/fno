@@ -100,8 +100,8 @@ done <"$REGISTRY"
 # The fno crate compiles the table in, so a tree without it has no fno front.
 NAMES="crates/fno/command-names.tsv"
 [ -f "$NAMES" ] && while IFS=$'\t' read -r path state replacement note; do
-    case "$path" in ''|'#'*|*' '*) continue ;; esac
-    [ "$state" = retired ] || continue
+    case "$path" in ''|'#'*) continue ;; esac
+    [ "$state" = moved ] || { [ "$state" = retired ] && [[ "$path" != *" "* ]]; } || continue
     [ "$replacement" = - ] && instead="nothing: $note" || instead="fno $replacement"
     CMDS+=("fno $path"); INSTEAD+=("$instead"); RULING+=("d-aef0ed7b")
 done <"$NAMES"

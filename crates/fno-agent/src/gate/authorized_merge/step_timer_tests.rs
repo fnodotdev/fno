@@ -10,4 +10,15 @@ fn unfinished_names_the_innermost_open_step() {
     assert_eq!(unfinished(&stderr).as_deref(), Some("gh pr view"));
     let done = format!("{BEGAN}a\nauthorized-merge: step a took 0.1s\n");
     assert_eq!(unfinished(&done), None);
+    {
+        let trace = "authorized-merge: step coverage took 2.5s\nauthorized-merge: step coverage: law took 1.0s\nauthorized-merge: step invalid took NaNs\n";
+        let steps = finished(trace);
+        assert_eq!(steps.len(), 2);
+        let [coverage, law] = steps.as_slice() else {
+            panic!("expected two completed steps")
+        };
+        assert_eq!(coverage.name, "coverage");
+        assert_eq!(coverage.seconds, 2.5);
+        assert_eq!(law.seconds, 1.0);
+    }
 }

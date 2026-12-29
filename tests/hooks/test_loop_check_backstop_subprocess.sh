@@ -82,7 +82,10 @@ make_git_stub() {
     local path="$1" sha="${2:-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1}"
     make_stub "$path" <<STUB
 #!/bin/sh
-echo "${sha}"
+case "\$*" in
+    status*|diff*|ls-files*) exit 0 ;;
+    *) echo "${sha}" ;;
+esac
 STUB
 }
 

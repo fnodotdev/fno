@@ -108,6 +108,20 @@ impl Host for World {
             other => panic!("unexpected security call {other}"),
         }
     }
+    fn set_keychain_password(
+        &self,
+        service: &str,
+        account: &str,
+        password: &[u8],
+    ) -> Result<(), StoreError> {
+        let role = self.role(service);
+        self.keychain.borrow_mut().insert(
+            role,
+            Value::String(String::from_utf8_lossy(password).into_owned()),
+        );
+        let _ = account;
+        Ok(())
+    }
     fn processes(&self) -> Vec<ProcInfo> {
         let mut pins = self.pins.borrow_mut();
         if pins.is_empty() {
@@ -296,7 +310,7 @@ fn a_project_only_record_refuses_the_terminal_global_default() {
     let world = World::new(&lab.home, "fresh", true);
     let got = lab.use_makers(&world, &[]);
     assert_ne!(got.code, 0);
-    assert!(got.stderr.contains("--scope project"));
+    assert!(got.stderr.contains("accounts.records"), "{}", got.stderr);
     assert_eq!(lab.stamp(), "work");
     assert!(lab.global_active().is_none());
 }
@@ -369,6 +383,16 @@ impl Host for BusyHost {
     fn security(&self, _args: &[String]) -> Result<SecurityRun, StoreError> {
         Err(StoreError::Keychain(
             "reconcile reads through the probe".into(),
+        ))
+    }
+    fn set_keychain_password(
+        &self,
+        _service: &str,
+        _account: &str,
+        _password: &[u8],
+    ) -> Result<(), StoreError> {
+        Err(StoreError::Keychain(
+            "Keychain is unavailable in this test".into(),
         ))
     }
     fn processes(&self) -> Vec<ProcInfo> {

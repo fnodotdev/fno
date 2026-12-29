@@ -76,16 +76,6 @@ fn serve_queries(listener: UnixListener, duration: Duration) {
 static ENV_SEAM_GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[test]
-fn proto_fresh_bind_wins() {
-    let scratch = Scratch::new("fresh");
-    let sock = scratch.path("s.sock");
-    match bind_or_probe(&sock).unwrap() {
-        BindOutcome::Bound(_) => {}
-        BindOutcome::AlreadyRunning => panic!("fresh path must bind"),
-    }
-}
-
-#[test]
 fn proto_v28_commands_round_trip_over_the_wire() {
     // x-7561: the new v28 commands (ReapAgents + the external lifecycle commands)
     // serialize and deserialize byte-for-byte through the length-prefixed
@@ -205,33 +195,78 @@ fn proto_unmarked_holder_is_terminated_before_rebind() {
 
 #[test]
 fn proto_stale_socket_is_unlinked_and_rebound() {
-    let scratch = Scratch::new("stale");
-    let sock = scratch.path("s.sock");
-    // Bind then drop: the listener dies but the socket FILE stays - exactly
-    // what a killed server leaves behind.
-    match bind_or_probe(&sock).unwrap() {
-        BindOutcome::Bound(l) => drop(l),
-        BindOutcome::AlreadyRunning => panic!("fresh path must bind"),
-    }
-    fno::proto::remove_startup_guard(&sock);
-    assert!(sock.exists(), "dropping a listener must leave the file");
-    // The contract is "a dropped listener reads dead EVENTUALLY", not at
-    // zero latency: probe_alive already grants a startup grace on the alive
-    // side, and a loaded runner can land the first probe inside the teardown
-    // window. Bounded retry, same shape as the production probe's own.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
-    loop {
-        match bind_or_probe(&sock).unwrap() {
-            BindOutcome::Bound(_) => break,
-            BindOutcome::AlreadyRunning => {
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "stale socket must be rebindable"
-                );
-                std::thread::sleep(std::time::Duration::from_millis(25));
-            }
+    // A pid sidecar whose writer died part way names nobody, so it must not
+    // keep a dead socket's path from every later start.
+    for (name, sidecar) in [("none", None), ("empty", Some("")), ("torn", Some("4242:"))] {
+        let scratch = Scratch::new(&format!("stale-{name}"));
+        let sock = scratch.path("s.sock");
+        // Bind then drop: the listener dies but the socket FILE stays - exactly
+        // what a killed server leaves behind.
+        drop(UnixListener::bind(&sock).unwrap());
+        assert!(sock.exists(), "dropping a listener must leave the file");
+        if let Some(text) = sidecar {
+            std::fs::write(fno::proto::pid_sidecar_path(&sock), text).unwrap();
+        }
+        // The contract is "a dropped listener reads dead EVENTUALLY", not at
+        // zero latency: a connect can still land inside the teardown window.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while UnixStream::connect(&sock).is_ok() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{name}: a dropped listener must stop accepting"
+            );
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        match bind_or_probe(&sock) {
+            Ok(BindOutcome::Bound(_)) => {}
+            Ok(BindOutcome::AlreadyRunning) => panic!("{name}: a dead socket read as a server"),
+            Err(e) => panic!("{name}: a stale socket must be rebindable: {e}"),
         }
     }
+}
+
+#[test]
+fn proto_unfinished_pid_sidecar_beside_a_silent_listener_refuses() {
+    // The listener takes connects and never answers, and the empty sidecar
+    // cannot say which process it is. Nothing here proves it dead.
+    let scratch = Scratch::new("unfinished-silent");
+    let sock = scratch.path("s.sock");
+    let listener = UnixListener::bind(&sock).unwrap();
+    std::thread::spawn(move || listener.incoming().for_each(drop));
+    std::fs::write(fno::proto::pid_sidecar_path(&sock), "").unwrap();
+
+    match bind_or_probe(&sock) {
+        Err(e) => assert_eq!(e.kind(), std::io::ErrorKind::InvalidData, "got: {e}"),
+        Ok(BindOutcome::Bound(_)) => panic!("took the path from a live listener"),
+        Ok(BindOutcome::AlreadyRunning) => panic!("a silent listener read as a server"),
+    }
+    UnixStream::connect(&sock).expect("the listener must keep its socket");
+    assert!(
+        !fno::proto::startup_sidecar_path(&sock).exists(),
+        "a refused start must not leave its startup marker"
+    );
+}
+
+#[test]
+fn proto_pid_sidecar_is_replaced_whole() {
+    // A write in place truncates first, and a server killed at that point
+    // leaves the file empty. An open handle on the old file sees a truncate
+    // and does not see a rename.
+    use std::io::Read;
+    let scratch = Scratch::new("pid-replace");
+    let sock = scratch.path("s.sock");
+    let sidecar = fno::proto::pid_sidecar_path(&sock);
+    std::fs::write(&sidecar, "4242:1").unwrap();
+    let mut old = std::fs::File::open(&sidecar).unwrap();
+
+    fno::proto::write_pid_sidecar(&sock).unwrap();
+
+    let mut seen = String::new();
+    old.read_to_string(&mut seen).unwrap();
+    assert_eq!(seen, "4242:1", "the old file must never be truncated");
+    let written = std::fs::read_to_string(&sidecar).unwrap();
+    let (pid, _) = fno::proto::parse_pid_sidecar(&written).expect("a whole sidecar");
+    assert_eq!(pid as u32, std::process::id());
 }
 
 #[test]

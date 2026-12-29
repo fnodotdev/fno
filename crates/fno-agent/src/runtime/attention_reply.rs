@@ -474,7 +474,8 @@ fn run_resume(
         .unwrap_or_default();
     let argv = vec![
         "fno".into(),
-        "agents".into(),
+        "agent".into(),
+        "session".into(),
         "resume".into(),
         sid.clone(),
         "--message".into(),
@@ -482,7 +483,7 @@ fn run_resume(
         "--from-name".into(),
         "fno/questions".into(),
     ];
-    // The offset is the PRE-resume transcript length: `fno agent resume`
+    // The offset is the PRE-resume transcript length: `fno agent session resume`
     // delivers synchronously, so a marker injected before this runner returns
     // must sit after the offset the confirm scan reads from, not before it.
     let pre_len =
@@ -496,8 +497,12 @@ fn run_resume(
 /// The resume message: the answer plus the question id, so the asker can
 /// dedupe a double delivery and the ladder can confirm the landing.
 fn resume_message(state: &ReplyState) -> String {
+    let graph = crate::graph_get::default_graph_path();
+    let note = crate::question_clear::answer_caveat(&graph, &state.item_id)
+        .map(|caveat| format!(" {}", caveat.note()))
+        .unwrap_or_default();
     format!(
-        "Answer to your question {}: {}. If you already have this answer, ignore this copy.",
+        "Answer to your question {}: {}. If you already have this answer, ignore this copy.{note}",
         crate::numbers::display(&state.item_id),
         state.answer
     )
@@ -516,7 +521,7 @@ fn delegate_message(state: &ReplyState, item: &AttentionItem) -> String {
         .unwrap_or("<node>");
     format!(
         "The user handed question {id} ({title}), asked by {asker}, to you. Reversible: {rev}. \
-         Decide it yourself and record it with fno backlog decide {node} if it is reversible \
+         Decide it yourself and record it with fno inbox decide {node} if it is reversible \
          (yes or costly); if you judge it irreversible after all, ask the user again with \
          fno inbox outstanding ask --question-file, carrying the same options and naming {id} \
          in the question.",
@@ -538,7 +543,6 @@ fn mail_note(
     };
     let argv = vec![
         "fno".into(),
-        "agents".into(),
         "mail".into(),
         "send".into(),
         asker.clone(),
@@ -569,7 +573,6 @@ fn mail_team(
 ) {
     let argv = vec![
         "fno".into(),
-        "agents".into(),
         "mail".into(),
         "send".into(),
         holder.to_string(),
@@ -657,6 +660,32 @@ fn transcript_len(path: &Path) -> u64 {
     std::fs::metadata(path).map(|m| m.len()).unwrap_or(0)
 }
 
+pub(crate) fn render_answer_text(
+    item: Option<&AttentionItem>,
+    option: Option<u64>,
+    words: &str,
+    done: bool,
+) -> String {
+    if let Some(n) = option {
+        let text = item
+            .and_then(|item| item.options.iter().find(|option| option.n as u64 == n))
+            .map(|option| option.text.clone())
+            .unwrap_or_else(|| format!("option {n}"));
+        return if words.is_empty() {
+            text
+        } else {
+            format!("{text} - notes: {words}")
+        };
+    }
+    if !words.is_empty() {
+        words.to_string()
+    } else if done {
+        "done".to_string()
+    } else {
+        String::new()
+    }
+}
+
 /// Fold the unsuperseded `attention_answer` rows: id -> (sink, answer text,
 /// delegate). The answer text maps the row's option onto the item's option
 /// text when the projection has the item, with the row's notes after it;
@@ -718,27 +747,13 @@ fn fold_answer_rows(
                 .unwrap_or("")
                 .to_string()
         };
-        let text = match (
+        let item = items.iter().find(|item| item.id == id);
+        let text = render_answer_text(
+            item,
             data.get("option").and_then(Value::as_u64),
-            field("words"),
-            data.get("done").and_then(Value::as_bool),
-        ) {
-            (Some(n), w, _) => {
-                let text = items
-                    .iter()
-                    .find(|i| i.id == id)
-                    .and_then(|i| i.options.iter().find(|o| o.n as u64 == n))
-                    .map(|o| o.text.clone())
-                    .unwrap_or_else(|| format!("option {n}"));
-                match w.is_empty() {
-                    true => text,
-                    false => format!("{text} - notes: {w}"),
-                }
-            }
-            (_, w, _) if !w.is_empty() => w,
-            (_, _, Some(true)) => "done".to_string(),
-            _ => String::new(),
-        };
+            &field("words"),
+            data.get("done").and_then(Value::as_bool) == Some(true),
+        );
         let delegate = data.get("delegate").and_then(Value::as_bool) == Some(true);
         out.push((id.to_string(), sink, text, delegate));
     }

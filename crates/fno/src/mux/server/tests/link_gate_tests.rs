@@ -39,5 +39,36 @@ fn link_gate_opens_one_pane_for_a_tagged_passive_client() {
         cmd: Command::ReapAgents,
     };
     assert!(!core.links.may_send(2, &command), "and no command");
+    let (sender, mut replies) = tokio::sync::mpsc::channel(8);
+    core.clients
+        .iter_mut()
+        .find(|c| c.id == 2)
+        .unwrap()
+        .reliable_tx = sender;
+    let answer = |pane, fingerprint| CoreMsg::PaneAnswer {
+        id: 2,
+        pane,
+        fingerprint,
+        region_lines: 2,
+        keystroke: b"1".to_vec(),
+    };
+    assert!(!core.links.may_send(2, &answer(pane + 1, [0; 32])));
+    core.handle(answer(pane, [0; 32]));
+    assert!(
+        matches!(replies.try_recv().unwrap(), ServerMsg::Notice { text } if text.contains("prompt changed"))
+    );
+    let text = frame_text(
+        &core
+            .panes
+            .get(&pane)
+            .expect("linked pane exists")
+            .vt
+            .frame(),
+    );
+    let fingerprint = *blake3::hash(bottom_non_empty_lines(&text, 2).as_bytes()).as_bytes();
+    core.handle(answer(pane, fingerprint));
+    assert!(
+        matches!(replies.try_recv().unwrap(), ServerMsg::Notice { text } if text == "answer sent")
+    );
     core.reap_pane(pane);
 }

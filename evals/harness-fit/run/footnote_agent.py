@@ -14,6 +14,7 @@ with a model call stays unmeasured, never zero (Amendment 2). The agent log
 for the 1302 rule is /logs/agent/footnote.txt; a transcript copy lands
 beside it.
 """
+import asyncio
 import json
 import os
 import shlex
@@ -23,6 +24,7 @@ from pathlib import Path
 from harbor.agents.installed.base import BaseInstalledAgent
 from harbor.environments.base import BaseEnvironment
 from harbor.models.agent.context import AgentContext
+from harbor.trial.trial import Trial
 
 SPEC_V = 2
 MODEL = "glm-5.3-flash"
@@ -45,6 +47,25 @@ THINKING_BUDGET = os.environ.get("FOOTNOTE_THINKING_ARM", "off")
 def default_linux_bin() -> Path:
     ws = Path(os.environ.get("HARNESS_FIT_WS", Path.home() / "evals-workspace" / "harness-fit")).expanduser()
     return ws / "bin" / "linux-amd64" / "footnote"
+
+
+def hold_new_trials(drain: Path) -> None:
+    """While `drain` exists, a new trial waits before Trial.run starts any timer.
+
+    Harbor has no drain of its own (Amendment 9). Running trials finish.
+    """
+    original = Trial.run
+
+    async def run(self):
+        while drain.exists():
+            await asyncio.sleep(30)
+        return await original(self)
+
+    Trial.run = run
+
+
+hold_new_trials(Path(os.environ.get("HARNESS_FIT_WS", Path.home() / "evals-workspace" / "harness-fit"))
+                .expanduser() / "logs" / "drain")
 
 
 class Footnote(BaseInstalledAgent):
@@ -154,5 +175,7 @@ class Footnote(BaseInstalledAgent):
         if context.n_input_tokens is not None or context.n_output_tokens is not None:
             return
         copy = self.logs_dir / "footnote-transcript.jsonl"
-        if copy.exists():
-            self._fold_usage(copy.read_text(errors="ignore"), context)
+        # A timed-out trial never reaches the copy; the live transcript is on the mount.
+        found = [copy] if copy.exists() else sorted(self.logs_dir.glob("footnote/sessions/tb2-*.jsonl"))
+        for path in found:
+            self._fold_usage(path.read_text(errors="ignore"), context)

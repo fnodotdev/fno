@@ -4,7 +4,7 @@
      and skills/*/SKILL.md frontmatter. -->
 # Command x harness matrix
 
-Which fno command runs on which harness, rendered from the capability table (map_version 27) and each skill's `metadata.requires.harness` frontmatter. One row per skills/*/SKILL.md, one column per supported harness. The states are the features vocabulary in [capability-matrix.md](capability-matrix.md).
+Which fno command runs on which harness, rendered from the capability table (map_version 28) and each skill's `metadata.requires.harness` frontmatter. One row per skills/*/SKILL.md, one column per supported harness. The states are the features vocabulary in [capability-matrix.md](capability-matrix.md).
 
 A cell is a projection, never a fresh measurement. The rule, in order:
 
@@ -14,7 +14,7 @@ A cell is a projection, never a fresh measurement. The rule, in order:
 
 | command | needs | claude | codex | gemini | agy | opencode | pi | omp | hermes | openclaw | cursor-agent | grok | zcode | footnote | muse |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| agent | spawn | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
+| agent | spawn | unmeasured | unmeasured | `absent` | native | unmeasured | native | unmeasured | `unmeasured` | `unmeasured` | unmeasured | native | native | unmeasured | unmeasured |
 | blueprint | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
 | decide | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
 | design-critic | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
@@ -24,9 +24,9 @@ A cell is a projection, never a fresh measurement. The rule, in order:
 | fno-app | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
 | fno-me | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
 | groom | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
-| growth-launch | subagent_dispatch | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
+| growth-launch | subagent_dispatch | unmeasured | unmeasured | `absent` | unmeasured | unmeasured | unmeasured | unmeasured | `unmeasured` | `unmeasured` | unmeasured | unmeasured | unmeasured | unmeasured | unmeasured |
 | harness-commands | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
-| lead | loop, spawn | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | absent | absent | absent | native | absent |
+| lead | loop, spawn | unmeasured | unmeasured | `absent` | native | unmeasured | native | unmeasured | `unmeasured` | `unmeasured` | absent | absent | absent | unmeasured | absent |
 | mail | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
 | persona-review | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
 | review | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
@@ -38,7 +38,7 @@ A cell is a projection, never a fresh measurement. The rule, in order:
 | tdd | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
 | test-audit | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
 | think | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
-| triage | subagent_dispatch | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
+| triage | subagent_dispatch | unmeasured | unmeasured | `absent` | unmeasured | unmeasured | unmeasured | unmeasured | `unmeasured` | `unmeasured` | unmeasured | unmeasured | unmeasured | unmeasured | unmeasured |
 | using-fno | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
 | verify-footnotes | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |
 | vision | - | native | native | `absent` | native | native | native | native | `unmeasured` | `unmeasured` | native | native | native | native | native |

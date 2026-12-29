@@ -43,8 +43,7 @@ fn block_extra_env_replaces_the_stack_read() {
         toml::from_str("[extra_env]\nCLAUDE_CODE_TIMEOUT = \"600\"\n").expect("block parses");
     let env_get = |_key: &str| Some("zk-secret".to_string());
     match claude_route_with(
-        Some(&block),
-        Path::new("/nonexistent-fno-cwd"),
+        &block,
         "zai",
         "glm-5.3",
         &RouteCtx::Peer("zai".to_string()),
@@ -54,7 +53,7 @@ fn block_extra_env_replaces_the_stack_read() {
             env.get("CLAUDE_CODE_TIMEOUT").map(String::as_str),
             Some("600")
         ),
-        ClaudeRoute::Skipped { notices } => {
+        ClaudeRoute::Skipped { notices } | ClaudeRoute::Refused { notices } => {
             panic!("zai with a key routes: {notices:?}")
         }
     }
@@ -64,8 +63,7 @@ fn block_extra_env_replaces_the_stack_read() {
 fn anthropic_with_no_record_runs_the_native_lane() {
     let block = toml::Table::new();
     match claude_route_with(
-        Some(&block),
-        Path::new("/nonexistent-fno-cwd"),
+        &block,
         "anthropic",
         "claude-opus-5-5",
         &RouteCtx::Peer("anthropic".to_string()),
@@ -79,15 +77,16 @@ fn anthropic_with_no_record_runs_the_native_lane() {
                 assert_eq!(env.get(k).map(String::as_str), Some("claude-opus-5-5"));
             }
         }
-        ClaudeRoute::Skipped { notices } => panic!("anthropic is native: {notices:?}"),
+        ClaudeRoute::Skipped { notices } | ClaudeRoute::Refused { notices } => {
+            panic!("anthropic is native: {notices:?}")
+        }
     }
     // A bare tier alias never rides the env: the settings env reaches the
     // API verbatim and "opus" is not a model id there (the 2026-11-17
     // unrecognized_model launch death). The argv pin carries the alias and
     // the CLI resolves it natively, so the env answer is empty.
     match claude_route_with(
-        Some(&block),
-        Path::new("/nonexistent-fno-cwd"),
+        &block,
         "anthropic",
         "opus",
         &RouteCtx::Peer("anthropic".to_string()),
@@ -97,25 +96,94 @@ fn anthropic_with_no_record_runs_the_native_lane() {
             assert!(notices.is_empty(), "{notices:?}");
             assert!(env.is_empty(), "{env:?}");
         }
-        ClaudeRoute::Skipped { notices } => panic!("anthropic is native: {notices:?}"),
+        ClaudeRoute::Skipped { notices } | ClaudeRoute::Refused { notices } => {
+            panic!("anthropic is native: {notices:?}")
+        }
+    }
+}
+
+#[test]
+fn anthropic_refuses_a_model_that_is_no_alias_and_no_id() {
+    let block = toml::Table::new();
+    let skipped = |model: &str| match claude_route_with(
+        &block,
+        "anthropic",
+        model,
+        &RouteCtx::Peer("anthropic".to_string()),
+        &|_key: &str| None,
+    ) {
+        ClaudeRoute::Skipped { notices } | ClaudeRoute::Refused { notices } => notices.join("; "),
+        ClaudeRoute::Routed { .. } => panic!("{model} must refuse before launch"),
+    };
+    let line = skipped("opus-5");
+    assert!(line.contains("model 'opus-5'"), "{line}");
+    assert!(line.contains("--route anthropic,opus;"), "{line}");
+    assert!(skipped("gpt-5").contains("--route anthropic,opus;"));
+    let contract = crate::harness_capabilities::HarnessContract::packaged().unwrap();
+    let models = contract
+        .harness
+        .get("claude")
+        .and_then(|caps| caps.models.as_ref())
+        .expect("the Claude picker has a packaged model list");
+    for id in ["claude-opus-5-5", "claude-opus-5-6"] {
+        assert!(models.iter().any(|model| model == id), "{id}");
+    }
+    for ok in models.iter().map(String::as_str).chain(["opus[1m]"]) {
+        assert!(matches!(
+            claude_route_with(
+                &block,
+                "anthropic",
+                ok,
+                &RouteCtx::Peer("anthropic".to_string()),
+                &|_key: &str| None,
+            ),
+            ClaudeRoute::Routed { .. }
+        ));
     }
 }
 
 #[test]
 fn the_zai_route_compacts_at_150k_and_anthropic_keeps_the_backstop() {
     let env_of = |block: &toml::Table, provider: &str, model: &str| match claude_route_with(
-        Some(block),
-        Path::new("/nonexistent-fno-cwd"),
+        block,
         provider,
         model,
         &RouteCtx::Peer(provider.to_string()),
         &|_key: &str| Some("zk-secret".to_string()),
     ) {
         ClaudeRoute::Routed { env, .. } => env,
-        ClaudeRoute::Skipped { notices } => panic!("{provider} routes: {notices:?}"),
+        ClaudeRoute::Skipped { notices } | ClaudeRoute::Refused { notices } => {
+            panic!("{provider} routes: {notices:?}")
+        }
     };
     let window = "CLAUDE_CODE_AUTO_COMPACT_WINDOW";
     let pct = "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE";
+    let local_block: toml::Table = toml::from_str(
+        r#"
+[extra_env]
+CLAUDE_CODE_AUTO_COMPACT_WINDOW = "210000"
+GLOBAL_ONLY = "kept"
+[providers.local]
+api_key_env = "LOCAL_KEY"
+[providers.local.anthropic]
+base_url = "http://localhost:8000"
+[providers.local.extra_env]
+CLAUDE_CODE_AUTO_COMPACT_WINDOW = "262144"
+CLAUDE_AUTOCOMPACT_PCT_OVERRIDE = "85"
+CLAUDE_CODE_MAX_CONTEXT_TOKENS = "262144"
+"#,
+    )
+    .unwrap();
+    let local = env_of(&local_block, "local", "local-model");
+    assert_eq!(local.get(window).map(String::as_str), Some("262144"));
+    assert_eq!(local.get(pct).map(String::as_str), Some("85"));
+    assert_eq!(
+        local
+            .get("CLAUDE_CODE_MAX_CONTEXT_TOKENS")
+            .map(String::as_str),
+        Some("262144")
+    );
+    assert_eq!(local.get("GLOBAL_ONLY").map(String::as_str), Some("kept"));
     let none = toml::Table::new();
     let zai = env_of(&none, "zai", "glm-5.3-flash[1m]");
     assert_eq!(zai.get(window).map(String::as_str), Some("200000"));
@@ -172,7 +240,7 @@ fn endpoint_for_reads_the_protocol_table_then_the_legacy_flat_pair() {
     );
     let env = |_: &str| Some("k".to_string());
     let ctx = RouteCtx::Role("tidy".into());
-    let route = claude_route_with(Some(&block), Path::new("."), "legacy", "m", &ctx, &env);
+    let route = claude_route_with(&block, "legacy", "m", &ctx, &env);
     let ClaudeRoute::Skipped { notices } = route else {
         panic!("a flat openai record must not route claude");
     };
@@ -192,8 +260,7 @@ fn a_declared_model_window_sets_the_claude_compact_pair_and_thinking_off() {
     )
     .expect("block parses");
     let route = claude_route_with(
-        Some(&block),
-        Path::new("/nonexistent-fno-cwd"),
+        &block,
         "studio64",
         "qwen4-35b-a3b-splash",
         &RouteCtx::Peer("studio64".into()),

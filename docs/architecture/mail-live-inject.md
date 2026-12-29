@@ -1,6 +1,6 @@
 # Architecture: live-inject-first a2a delivery and the `<fno_mail>` envelope
 
-`fno agent mail send` delivers an agent-to-agent message to a LIVE recipient first and queues the durable bus only as a fallback.
+`fno mail send` delivers an agent-to-agent message to a LIVE recipient first and queues the durable bus only as a fallback.
 
 This unifies the G1 substrate around one send interface, one wire envelope, and one live primitive per provider. The bus stores sender audit history and the offline pending queue.
 
@@ -18,12 +18,15 @@ The per-agent flock the send holds serializes concurrent sends to the same recip
 
 Every live transport carries the same `<fno_mail>`-wrapped turn:
 
-- **claude**: dual-lane by recipient spawn-style, resolved in one place by `roundtrip.resolve_live_lane` (worker beats control; the two `host_mode`s are mutually exclusive for one uuid):
-  - an **owned-PTY worker** (`host_mode == "interactive"`, a footnote-spawned daemon worker) has no `control.sock` handle, so it is driven over its `worker.sock` via `roundtrip.submit_via_worker` (`worker.submit` RPC). Without this lane, mail to an owned-PTY worker silently fell to the durable queue a finished `/think` never drains. The worker inject is framed in bracketed paste (`ESC[200~ ... ESC[201~`, `worker.rs::submit_keys`) so claude's TUI buffers it atomically instead of dropping chars under render load. If the resolved `worker.sock` is gone (a stale live-looking interactive row can coexist with a valid adopted row for one uuid), delivery falls through to the control lane below rather than demoting to durable, mirroring the relay's claim-based dispatch (`daemon.py:351-365`).
-  - an **adopted `claude --bg`** session (`host_mode == "attached"`) takes the proven `control.sock` `op:'reply'` inject through the `fno agent internal mail inject` command (see below). The stream-json switchboard and MCP-channel fast lanes still apply first for peers that are live stream threads or MCP-routed; the `control.sock` inject is the successor to the dead per-worker messaging socket.
-  - Both lanes carry the SAME `<fno_mail>` envelope. The send wraps the turn before it selects a lane. So an owned-PTY worker gets the same attributed turn as an adopted session.
-- **codex / gemini**: the daemon `agent.deliver` RPC, now carrying the `<fno_mail>` envelope (see [fno-agent-deliver-gate.md](fno-agent-deliver-gate.md)).
-- **A mux-hosted pane** of any harness takes `fno mux pane send`. It writes the text and then the harness's `submit_keys` from `harness_capabilities.toml`. A harness that declares `submit_keys = ["unsupported"]` is refused before the transport runs. The send then falls to the durable queue. That refusal is a capability declaration, not a transport failure. codex declares `["enter"]` with no delay, measured against 0.148.0 by reading the pane. claude needs 800ms after the text. gemini, agy and opencode stay unsupported because nothing has measured them.
+- **claude**: two live lanes, tried in order. The first that confirms ends the attempt:
+  - the **stream-json switchboard**: the send asks the daemon to drive one turn into the peer's live stream worker. The daemon route is `agent.switchboard_v2`, with `agent.switchboard` as a legacy alias. The daemon probes the peer's worker socket with `stream.ping` first. A peer that answers takes the turn. A peer that does not answers not-delivered, and the send falls through.
+  - the **`control.sock` inject**: the live lane for a claude peer with no live stream worker. `fno agent internal mail inject` resolves the recipient and pastes the turn into its `control.sock`. The inject confirms by transcript content (see the command section below).
+  - a claude row left by an older fno resolves on neither lane. The send writes the durable row, and the host drains it on wake.
+  - Both lanes carry the SAME `<fno_mail>` envelope. The send wraps the turn before it selects a lane. Every claude recipient gets the same attributed turn.
+- **codex thread**: the app-server daemon `turn/start` inject. The `--harness codex` rung below carries it.
+- **gemini**: no live lane delivers to it. The send falls to the durable queue.
+- **footnote and muse thread rows**: the daemon `agent.deliver` RPC, carrying the `<fno_mail>` envelope (see [fno-agent-deliver-gate.md](fno-agent-deliver-gate.md)).
+- **A mux-hosted pane** of any harness takes `fno mux pane send`. It writes the text and then the harness's `submit_keys` from `harness_capabilities.toml`. A harness that declares `submit_keys = ["unsupported"]` is refused before the transport runs. The send then falls to the durable queue. That refusal is a capability declaration, not a transport failure. codex declares `["enter"]` with no delay, measured against 0.148.0 by reading the pane. claude needs 800ms after the text. agy and opencode stay unsupported because nothing has measured them. gemini has no pane arm at all, so its pane door refuses before submit keys matter.
 
 The first lane that confirms ends the attempt. A confirmed lane gets a hosted audit row. With no confirmed lane, the send writes a deliverable durable row.
 
@@ -55,7 +58,7 @@ Mux peek always names `mux-peek` as sender. It declares no operator origin. Its 
 
 ## Where the envelope lands: per-harness transcript map
 
-A live `hosted` delivery puts the `<fno_mail>` turn into the recipient's session transcript by construction: the claude path injects it over `control.sock` and the `mail-inject` command only reports `delivered` once that transcript grew; the codex/gemini path types it into the PTY worker, which the session records. So `grep <fno_mail>` reconstructs delivered a2a history, but you have to know where each harness keeps its transcript:
+A live `hosted` delivery puts the `<fno_mail>` turn into the recipient's session transcript by construction. The claude path injects it over the stream switchboard or `control.sock`. The control inject reports `delivered` once the transcript grew. The codex path submits the turn through the app-server daemon, and the codex session records it. gemini has no live path today. Its chats row below covers transcripts an older fno left behind. So `grep <fno_mail>` reconstructs delivered a2a history, but you have to know where each harness keeps its transcript:
 
 | Harness | Provider-native transcript | Notes |
 |---------|----------------------------|-------|
@@ -82,7 +85,7 @@ Once a session read it as "the session is busy with my turn, so mail-inject cann
 A source comment warning about the misnomer was already in place for the second one, which is why the name changed instead of the comment growing.
 The binary now also prints a one-line explanation on stderr whenever it returns this reason, so a human reading the terminal gets the sentence and not just the token.
 
-For reachability ask `fno agent fleet truth` or the `reachability` field on `fno agent session list` (`cli/src/fno/agents/reachability.py`), never this string.
+For reachability ask `fno agent fleet truth` or the `reachability` field on `fno agent session list`, never this string.
 
 ### `--probe`: does a path exist, without injecting
 
@@ -92,7 +95,7 @@ Both it and the real send resolve through one `resolve_target`, so the probe can
 
 It is claude-only: the codex lane submits a turn with no prompt line, so there is no keystroke path to probe.
 
-The front door is `fno agent mail send '<payload>' --to-self --raw --check`, which additionally checks the preconditions Python owns (a registry row, a keystroke lane) and picks the right lane before probing.
+The front door is `fno mail send '<payload>' --to-self --raw --check`, which additionally checks the preconditions Python owns (a registry row, a keystroke lane) and picks the right lane before probing.
 It answers on three exits, not two: 0 `injectable: <lane>`, 1 `not-injectable: <reason>`, 3 `unmeasurable: <reason>` when the evidence could not be read (an unreadable registry, or a `fno-agent` binary absent or too old to carry `--probe`).
 `unmeasurable` is deliberately not folded into `not-injectable`: "I resolved and found no path" and "I could not resolve" are different claims, and a caller gating advice has to tell them apart.
 Gate on it before you TELL a session to self-inject anything.
@@ -106,9 +109,11 @@ It is binary-direct (a Python subprocess), NOT a routable `fno agent` command: i
 
 ### `--harness codex`: the codex live rung
 
-`fno agent internal mail inject --harness codex --session <threadId>` (`crates/fno-agent/src/runtime/codex_inject.rs`) is the codex sibling of the claude path, called by Python's `_mail_inject_codex`. It connects to the codex app-server daemon socket `$CODEX_HOME/app-server-control/app-server-control.sock`, speaks JSON-RPC text frames over a WebSocket over that Unix socket (the same transport as `logs_client.rs`), does the `initialize`/`initialized` handshake, then sends `turn/start` with the `<fno_mail>` text injected verbatim. Unlike the claude path there is no growth-poll: the `turn/start` RESPONSE is the confirmation. `.result.turn.id` present -> `delivered`; a "thread not found" error -> `thread-not-loaded` (session embedded / not attached) -> durable fallback; socket absent -> `no-daemon`.
+`fno agent internal mail inject --harness codex --session <threadId>` (`crates/fno-agent/src/runtime/codex_inject.rs`) is the codex sibling of the claude path. It connects to the codex app-server daemon socket `$CODEX_HOME/app-server-control/app-server-control.sock`. It speaks JSON-RPC text frames over a WebSocket over that Unix socket, the same transport as `logs_client.rs`. It runs the `initialize`/`initialized` handshake, then sends `turn/start` with the `<fno_mail>` text injected verbatim. Unlike the claude path there is no growth-poll: the `turn/start` RESPONSE is the confirmation. `.result.turn.id` present -> `delivered`. A "thread not found" error -> `thread-not-loaded` (session embedded / not attached), and the send goes durable. Socket absent -> `no-daemon`.
 
-**Daemon prerequisite (why it can be a no-op).** A default `codex` TUI runs its app-server IN-PROCESS with no socket on disk, so nothing can inject into it. The socket exists only when a codex app-server daemon is running: install the standalone codex (`curl -fsSL https://chatgpt.com/codex/install.sh | sh`) and run `codex app-server daemon start` (needs a ChatGPT login) BEFORE launching the codex TUIs, which then auto-attach to it. Absent that daemon, `--harness codex` returns `no-daemon` and `fno agent mail send` writes the durable floor (drained at the recipient's next SessionStart via `mail drain-self`). End-to-end verification therefore requires the operator's daemon; the wire builders and response classifier are unit-tested correct-by-construction without one.
+**Daemon prerequisite (why it can be a no-op).** A default `codex` TUI runs its app-server IN-PROCESS with no socket on disk, so nothing can inject into it. The socket exists only when a codex app-server daemon is running: install the standalone codex (`curl -fsSL https://chatgpt.com/codex/install.sh | sh`) and run `codex app-server daemon start` (needs a ChatGPT login) BEFORE launching the codex TUIs, which then auto-attach to it. Absent that daemon, `--harness codex` returns `no-daemon` and `fno mail send` writes the durable floor (drained at the recipient's next SessionStart via `mail drain-self`). End-to-end verification therefore requires the operator's daemon; the wire builders and response classifier are unit-tested correct-by-construction without one.
+
+A hosted receipt remains authoritative unless a readable transcript proves the message is absent. Recovery runs at the next prompt. It does not wake a sleeping recipient.
 
 ### Confirm-by-growth is best-effort
 
@@ -133,12 +138,12 @@ The cross-session relay PTY hop frames provenance on the same `<fno_mail>` tag, 
 
 The relay graph spanned harnesses (claude -> codex, codex -> gemini, ...), not just claude<->claude. The hop split into two halves with opposite generality:
 
-- **Injection is harness-agnostic.** Every cross-harness turn lands via the daemon `worker.submit` RPC. Raw text, settle, then CR into the recipient's owned PTY. That is the same vehicle claude uses. The retired Python helpers (`fno.relay.registry.index()`, `fno.relay.roundtrip.deliver_worker`) surfaced peers and routed handles with no `session:` claim probe. No reachable path calls them today. The single-writer interlock was claude-transcript-specific. The live `worker.sock` is the worker actor's write door, and its single-socket write serializes injects.
+- **Injection was harness-agnostic.** Every cross-harness turn landed via the daemon `worker.submit` RPC. Raw text, settle, then CR into the recipient's owned PTY. That was the same vehicle claude used. The retired Python helpers (`fno.relay.registry.index()`, `fno.relay.roundtrip.deliver_worker`) surfaced peers and routed handles with no `session:` claim probe. No reachable path calls them today. The single-writer interlock was claude-transcript-specific. The retired `worker.sock` was the worker actor's write door, and its single-socket write serialized injects.
 - **Reply capture is NOT harness-agnostic.** This half described the retired Python relay. Its seam (`roundtrip.capture_replies`) read claude transcripts and tailed other harnesses through the `worker.snapshot` RPC. Its envelope inherited provenance framing plus dedup, ttl, and cycle-cut, and refused an unframed cross-harness inject (`relay_dropped{unframed-cross-provider}`). No reachable code enforces those guarantees today. The names stay in `roundtrip.py` for the relay port to revive or retire.
 
 ## Durable body carries the same envelope
 
-The durable fallback stores the `<fno_mail>`-wrapped body, the SAME envelope the live path injects, so a delivered message carries one consistent wire form across the live and durable paths and `grep <fno_mail>` reconstructs durable history too (not just live transcripts). The wrapped body round-trips through the per-recipient markdown render unchanged, so `mark_thread_read` does not strip it. A consequence: `fno agent mail unread` summaries (`body.split("\n")[0]`) surface the open tag rather than a content preview; that tag is a recognizable a2a marker (it names the `from` sender), which is the point of keeping it legible.
+The durable fallback stores the `<fno_mail>`-wrapped body, the SAME envelope the live path injects, so a delivered message carries one consistent wire form across the live and durable paths and `grep <fno_mail>` reconstructs durable history too (not just live transcripts). The wrapped body round-trips through the per-recipient markdown render unchanged, so `mark_thread_read` does not strip it. A consequence: `fno mail unread` summaries (`body.split("\n")[0]`) surface the open tag rather than a content preview; that tag is a recognizable a2a marker (it names the `from` sender), which is the point of keeping it legible.
 
 ## What did NOT change
 

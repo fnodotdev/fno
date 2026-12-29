@@ -184,7 +184,7 @@ fn a_picked_branch_rides_the_ensure_argv() {
     let recorded: Vec<String> = recorded.lines().map(str::to_string).collect();
     // The Rust front owns this door: the Python CLI has no `agents` or
     // `workspace` group, so any other head exits 2 on every node seat.
-    assert_eq!(recorded[..4], ["agents", "workspace", "worktree", "ensure"]);
+    assert_eq!(recorded[..4], ["agent", "workspace", "worktree", "ensure"]);
     let branch_pos = recorded
         .iter()
         .position(|a| a == "--branch")
@@ -192,5 +192,32 @@ fn a_picked_branch_rides_the_ensure_argv() {
     assert_eq!(
         recorded.get(branch_pos + 1).map(String::as_str),
         Some("feature/x")
+    );
+}
+
+#[test]
+fn ensure_timeout_refusal_is_retried_once() {
+    let _env = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(dir.path())
+        .status()
+        .unwrap();
+    let marker = dir.path().join("attempted");
+    let script = format!(
+        "#!/bin/sh\nif [ ! -f '{}' ]; then touch '{}'; echo 'worktree ensure timed out' >&2; exit 1; fi\necho /wt/x-eeee\n",
+        marker.display(),
+        marker.display()
+    );
+    let bin = crate::write_exec_stub(dir.path(), "fno", &script);
+    let _fno_bin = crate::claims::EnvVarGuard::set("FNO_BIN", bin.to_str().unwrap());
+    let payload = json!({"recorded_cwd": dir.path(), "node": "x-eeee", "harness": "codex"});
+    let (answer, _) = decide(&payload);
+    assert_eq!(
+        answer.pointer("/workdir").and_then(Value::as_str),
+        Some("/wt/x-eeee")
     );
 }

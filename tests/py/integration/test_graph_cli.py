@@ -24,6 +24,7 @@ def test_new_p0_requires_breaking_acknowledgment(tmp_graph):
         "Not actually broken", "--priority", "p0",
         "--audience", "internal", "--why", "the p0 acknowledgment flow needs a node",
         "--done-means", "the p0 node files with the acknowledgment",
+        "--no-epic", "This standalone service failure exercises priority acknowledgment",
     )
     assert refused.exit_code != 0
     assert "p0 blocks everything else, usually a bug" in refused.output + refused.stderr
@@ -33,6 +34,7 @@ def test_new_p0_requires_breaking_acknowledgment(tmp_graph):
         "backlog", "new", "Broken service", "--priority", "p0", "--blocks-everything",
         "--audience", "internal", "--why", "the service is down for every customer",
         "--done-means", "the node carries the acknowledgment",
+        "--no-epic", "This standalone service failure exercises priority acknowledgment",
     )
     assert accepted.exit_code == 0, accepted.output + accepted.stderr
     assert backlog_rows(path=tmp_graph)[0]["blocks_everything"] is True

@@ -846,7 +846,7 @@ fn memoized_session_witness(
 }
 
 /// [`default_session_witness`] with the transcript leg batched before the
-/// first record is classified. The lazy witness pays one `fno agent truth`
+/// first record is classified. The lazy witness pays one `fno agent fleet truth`
 /// interpreter per distinct session that misses the registry; the claim sweep
 /// resolved 17 sessions that way for 21.45s while the batch wire answered the
 /// same handles in one interpreter for 3.22s (measured 2026-09-12). Seeding
@@ -1107,6 +1107,51 @@ fn roster_terminal_death(
     snapshot.terminal_row(session)
 }
 
+/// Why claude's roster still keeps `session`: a parked job has no process and
+/// can be resumed, so only finished rows, or none, let go of it.
+fn roster_hold(
+    snapshot: &crate::claude_roster::ClaudeAgentsSnapshot,
+    session: &str,
+) -> Option<String> {
+    if !snapshot.is_known() {
+        return Some("the claude roster cannot be read".into());
+    }
+    snapshot
+        .lists_unfinished(session)
+        .then(|| format!("the claude roster still lists session {session}"))
+}
+
+/// A claude claim whose own recorded process is gone, with nothing left that
+/// runs the session. A served or transcript word can outlive a killed process
+/// by hours, so this outranks both. `holder` names whatever still runs it.
+fn crash_death(
+    rec: &crate::claims::ClaimRecord,
+    session: &str,
+    registry: &SessionRegistryIndex,
+    holder: &dyn Fn(&str) -> Option<String>,
+) -> bool {
+    let claude = rec
+        .harness
+        .as_deref()
+        .is_some_and(|h| h.eq_ignore_ascii_case("claude"));
+    let row_runs = registry
+        .by_session
+        .get(session)
+        .is_some_and(|&(pid, start)| crate::daemon::pid_is_ours(pid, Some(start)));
+    // An unreadable registry cannot say the row stopped.
+    claude
+        && registry.known
+        && !row_runs
+        && crate::claims::is_same_machine(&rec.host, rec.machine_id.as_deref())
+        && rec.pid.is_some_and(|pid| {
+            matches!(
+                crate::claims::probe_pid(pid),
+                crate::claims::PidProbe::Absent
+            )
+        })
+        && holder(session).is_none()
+}
+
 /// The witness's answer for one record: registry row first, then transcript.
 /// Memoized per resolved subject session for the invoking process's lifetime.
 fn session_liveness_answer(
@@ -1129,6 +1174,35 @@ fn session_liveness_answer(
         memo.borrow_mut()
             .insert(session.clone(), crate::claims::SessionLiveness::Absent);
         return crate::claims::SessionLiveness::Absent;
+    }
+    load_session_registry_index(index);
+    // Past the sweep's deadline the claim keeps its other answers: this one
+    // reads the whole process table.
+    let in_time = !lazy_until.is_some_and(|d| std::time::Instant::now() >= d);
+    let crashed = in_time
+        && index.borrow().as_ref().is_some_and(|registry| {
+            crash_death(rec, &session, registry, &|sid| {
+                crate::session_holder::live_refusal("claude", sid).or_else(|| {
+                    let mut cell = roster.borrow_mut();
+                    let snapshot =
+                        cell.get_or_insert_with(crate::claude_roster::read_all_agents_union);
+                    roster_hold(snapshot, sid)
+                })
+            })
+        });
+    if crashed {
+        memo.borrow_mut()
+            .insert(session.clone(), crate::claims::SessionLiveness::Absent);
+        return crate::claims::SessionLiveness::Absent;
+    }
+    // Idle evidence outranks a primed live answer but never ends a lease early.
+    if super::claim_idle::shared_host_idle(
+        rec,
+        Some(&session),
+        codex_root,
+        crate::claims::now_ms() / 1000,
+    ) {
+        return crate::claims::SessionLiveness::Unresolved;
     }
     if let Some(answer) = memo.borrow().get(&session) {
         return answer.clone();
@@ -1312,6 +1386,12 @@ fn row_verdict_live(registry: &SessionRegistryIndex, session: &str) -> bool {
 /// it first: a terminal row is gone, a live row probes its harness session.
 /// Unresolved reads as not gone.
 pub(crate) fn session_is_absent(id: &str) -> bool {
+    matches!(session_witness(id), crate::claims::SessionLiveness::Absent)
+}
+
+/// The liveness of the session `id` names, resolved the way
+/// [`session_is_absent`] reads it.
+pub(crate) fn session_witness(id: &str) -> crate::claims::SessionLiveness {
     let row = crate::state::load_registry(&crate::paths::AgentsHome::from_env().registry_json())
         .ok()
         .and_then(|registry| {
@@ -1320,24 +1400,23 @@ pub(crate) fn session_is_absent(id: &str) -> bool {
             })
         });
     let session = match &row {
-        Some(e) if crate::lead_state::is_terminal(e) => return true,
+        Some(e) if crate::lead_state::is_terminal(e) => {
+            return crate::claims::SessionLiveness::Absent
+        }
         Some(e) => match e.harness_session_id.as_deref().filter(|s| !s.is_empty()) {
             Some(sid) => sid.to_string(),
-            None => return false,
+            None => return crate::claims::SessionLiveness::Unresolved,
         },
         None => id.to_string(),
     };
     let index = std::cell::RefCell::new(None);
-    matches!(
-        session_liveness_answer_uncached(
-            &session,
-            &index,
-            None,
-            matches!(&row, Some(e)
-                if !crate::claims::pid_dies_with_session(Some(e.harness_name()))),
-            None,
-        ),
-        crate::claims::SessionLiveness::Absent
+    session_liveness_answer_uncached(
+        &session,
+        &index,
+        None,
+        matches!(&row, Some(e)
+            if !crate::claims::pid_dies_with_session(Some(e.harness_name()))),
+        None,
     )
 }
 

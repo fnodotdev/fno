@@ -668,10 +668,11 @@ fn kick_own_host(view: &mut View, tx: &OrgTx) {
             .kill_on_drop(true);
         let run = crate::process_admission::tokio_output(&mut command);
         let name = match tokio::time::timeout(OWN_HOST_TIMEOUT, run).await {
+            // An unreadable answer leaves the hint out.
             Ok(Ok(out)) if out.status.success() => {
-                crate::config::config_doctor::phone_sink::tailscale_dns_name_of(
-                    &String::from_utf8_lossy(&out.stdout),
-                )
+                crate::remote::tailnet::parse_status(&out.stdout)
+                    .ok()
+                    .and_then(|status| status.dns_name)
             }
             _ => None,
         };

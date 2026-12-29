@@ -154,7 +154,7 @@ fn flag_present(toks: &[String], flag: &str) -> bool {
         .any(|(_, t)| t == flag || t.starts_with(&format!("{flag}=")))
 }
 
-fn positional_indices(toks: &[String]) -> Vec<usize> {
+pub(crate) fn positional_indices(toks: &[String]) -> Vec<usize> {
     let mut idxs = Vec::new();
     let mut i = 0;
     while i < toks.len() {
@@ -450,22 +450,36 @@ pub fn scan_projection(tail: &[String]) -> Value {
     })
 }
 
-/// The `agents.naming.worker` name of a node-driven or `/target` spawn, with
-/// the `-2`..`-5` suffix loop the deleted leg ran. Any failure returns None
-/// and the caller refuses with a named line: a spawn with no node slug and no
-/// prompt has nothing to name a worker from, and it never launches under an
-/// invented one.
+/// Mint a worker name and try the `-2`..`-5` suffixes on collisions.
 fn mint_node_name(
     cwd: &Path,
     node: Option<&str>,
     seed: Option<&str>,
     slug_flag: Option<&str>,
+    harness: Option<&str>,
     existing: &HashSet<String>,
 ) -> Option<String> {
-    if node.filter(|n| !n.is_empty()).is_none() && seed.filter(|s| !s.is_empty()).is_none() {
-        return None;
-    }
-    let name = crate::naming::worker_mint(node, seed, slug_flag, cwd).1?;
+    let name = if node.filter(|n| !n.trim().is_empty()).is_none()
+        && seed.filter(|s| !s.trim().is_empty()).is_none()
+    {
+        let harness = crate::naming::slug_component(harness, 20);
+        let folder = crate::naming::slug_component(cwd.file_name().and_then(|n| n.to_str()), 30);
+        format!(
+            "{}-{}",
+            if harness.is_empty() {
+                "agent"
+            } else {
+                &harness
+            },
+            if folder.is_empty() {
+                "workspace"
+            } else {
+                &folder
+            }
+        )
+    } else {
+        crate::naming::worker_mint(node, seed, slug_flag, cwd).1?
+    };
     for n in 1..=5 {
         let candidate = if n == 1 {
             name.clone()
@@ -663,11 +677,21 @@ pub fn normalize(
     let toks = if !hand_off && !named {
         let names: HashSet<String> = existing_names.cloned().unwrap_or_default();
         let seed = seed_of(head);
+        let spawn_cwd = flag_value(head, &["--cwd", "-c"]);
+        let node = flag_value(head, &["--node"]);
+        let naming_cwd = if node.as_deref().is_none_or(|s| s.trim().is_empty())
+            && seed.as_deref().is_none_or(|s| s.trim().is_empty())
+        {
+            spawn_cwd.as_deref().map(Path::new).unwrap_or(cwd)
+        } else {
+            cwd
+        };
         let minted = mint_node_name(
-            cwd,
-            flag_value(head, &["--node"]).as_deref(),
+            naming_cwd,
+            node.as_deref(),
             seed.as_deref(),
             flag_value(head, &["--slug"]).as_deref(),
+            dispatch_harness(head).as_deref(),
             &names,
         );
         // A promoted spawn makes a lead, and a lead carries a person name.
@@ -1312,6 +1336,8 @@ pub(crate) fn pick_account_arg(args: &[String], cwd: &Path) -> Vec<String> {
         // A cutover already SELECTED its account; a second pick merges two
         // overlays, the exact mis-bill the --route guard refuses.
         || has_flag(args, "", &["--dispatch-account"])
+        // The pick names a record on this machine, which another host lacks.
+        || crate::spawn_seam::is_for_another_host(args)
     {
         return args.to_vec();
     }
@@ -1339,15 +1365,17 @@ pub(crate) fn pick_account_arg(args: &[String], cwd: &Path) -> Vec<String> {
     );
     // The mint tells an injected pick from a flag the operator typed.
     std::env::set_var(crate::state::LAUNCH_ACCOUNT_SOURCE_ENV_KEY, "config");
-    let boundary = args
-        .iter()
-        .position(|a| a == "--argv" || a == "--")
-        .unwrap_or(args.len());
-    let mut out: Vec<String> = Vec::with_capacity(args.len() + 2);
-    out.extend_from_slice(&args[..boundary]);
-    out.push("--account".to_string());
-    out.push(account);
-    out.extend_from_slice(&args[boundary..]);
+    // A spawn takes its own flags only ahead of the prompt. The other commands
+    // keep the flag behind their positionals.
+    let at = if args.first().is_some_and(|a| a == "spawn") {
+        1
+    } else {
+        args.iter()
+            .position(|a| a == "--argv" || a == "--")
+            .unwrap_or(args.len())
+    };
+    let mut out = args.to_vec();
+    out.splice(at..at, ["--account".to_string(), account]);
     out
 }
 

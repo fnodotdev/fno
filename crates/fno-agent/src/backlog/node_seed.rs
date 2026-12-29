@@ -8,6 +8,7 @@
 //! Rust client's own check (`spawn_payload_command_notice`) reads the node's
 //! graph row and the blueprint floor, then asks `decide` for the answer.
 
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -76,15 +77,10 @@ fn trim_sentence_punct(s: &str) -> &str {
     s.trim_end_matches(['.', ',', ';', ':', '!', '?'])
 }
 
-/// Insert `flag value` into the argv before the `--` fence when one is
-/// present, else append: a client-side flag must never land inside the
-/// harness's own tokens.
+/// Insert `flag value` right after the command word. A relayed argv is parsed
+/// again on the far host, which refuses a spawn-owned flag after the prompt.
 fn with_flag_inserted(mut argv: Vec<String>, flag: &str, value: &str) -> Vec<String> {
-    let at = argv
-        .iter()
-        .position(|tok| tok == "--")
-        .filter(|&i| i > 0)
-        .unwrap_or(argv.len());
+    let at = usize::from(argv.first().is_some_and(|tok| tok == "spawn"));
     argv.insert(at, flag.to_string());
     argv.insert(at + 1, value.to_string());
     argv
@@ -185,6 +181,11 @@ fn derive_from_seed(payload: &Value, seed: Option<String>, rows: &[Value]) -> Va
             let named = rows
                 .iter()
                 .any(|r| r.get("id").and_then(Value::as_str) == Some(id));
+            if named {
+                if let Some(refusal) = target_scope_refusal(Some(&text), id, rows) {
+                    return refusal;
+                }
+            }
             if !named {
                 // A derived name with no row proceeds exactly as before the
                 // derivation existed; the flag carries the receipt.
@@ -216,6 +217,26 @@ fn argv_of(payload: &Value) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+fn target_scope_refusal(seed: Option<&str>, node: &str, rows: &[Value]) -> Option<Value> {
+    let command = seed?
+        .split_whitespace()
+        .next()
+        .and_then(parse_command_token)
+        .map(|(command, _)| command)?;
+    if command != "target" {
+        return None;
+    }
+    #[derive(Deserialize)]
+    struct NodeId {
+        id: String,
+    }
+    let row = rows
+        .iter()
+        .find(|row| NodeId::deserialize(*row).is_ok_and(|entry| entry.id == node))?;
+    crate::backlog::audience::scoping_refusal(row, "target start")
+        .map(|message| json!({"action": "refuse", "message": message}))
 }
 
 /// Whether the argv pins the one-shot headless lane: the long spelling, the
@@ -321,6 +342,10 @@ fn decide_in(payload: &Value, rows: &[Value]) -> Value {
     }
 
     let seed = seed_text(payload);
+
+    if let Some(refusal) = target_scope_refusal(seed.as_deref(), &node, rows) {
+        return refusal;
+    }
 
     // 1b. The nodeless arm: the seed names the node, so derive it; the row
     //     check rides the store rows, and a name with no row answers the

@@ -100,3 +100,16 @@ fn an_unknown_vendor_refuses_with_the_builder_notice() {
         other => panic!("expected a refusal, got {other:?}"),
     }
 }
+
+#[test]
+fn a_bare_model_alias_route_names_the_provider_form() {
+    let cwd = std::env::temp_dir();
+    let RouteSeam::Refuse(line) = route_seam(Some("opus"), "claude", "thread", &cwd, &no_env)
+    else {
+        panic!("a bare alias is no route");
+    };
+    assert_eq!(
+        line,
+        "--route takes 'provider,model' or a declared lane name; got 'opus'; a bare model alias needs its provider: --route anthropic,opus"
+    );
+}

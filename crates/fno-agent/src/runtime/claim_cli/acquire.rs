@@ -1,6 +1,7 @@
 //! The `claim acquire` leaf, ported from `cli/src/fno/claims/cli.py::acquire`
 //! (cli.py:116-364) plus the native-resume rebind it drives
-//! (`core.compare_and_rebind`, whose only caller this leaf is).
+//! (`core.compare_and_rebind`), which `fno do target start` also drives
+//! through [`adopt_handover`].
 //!
 //! Output contract: the human line is the DEFAULT (the operator surface the
 //! Python leaf owned); `--json` prints the claim record. The one behavioral
@@ -42,6 +43,22 @@ struct LeafArgs {
     session_id: Option<String>,
     provenance: Option<String>,
     host: Option<String>,
+}
+
+/// Acquire `key`. A `node:` or `task:` contention asks whether the holder's
+/// session still runs, the answer `claim status` prints: without it a dead
+/// holder keeps the key until its lease ends, and a pid-less thread claim is
+/// never assessed.
+pub(crate) fn acquire_asking_session(key: &str, holder: &str, opts: AcquireOpts) -> AcquireOutcome {
+    if !(key.starts_with("task:") || key.starts_with("node:")) {
+        return claims::acquire(key, holder, opts);
+    }
+    let witness = |record: &ClaimRecord| {
+        let (witness, _drain) = crate::claim_commands::default_session_witness();
+        witness(record)
+    };
+    let witness: claims::SessionWitness<'_> = &witness;
+    claims::acquire_with_session_witness(key, holder, opts, Some(witness))
 }
 
 pub fn run(args: &[String]) -> i32 {
@@ -451,19 +468,7 @@ fn ordinary_acquire(
             )
         }),
     };
-    // task: leases keep the lazy session witness the old engine arm gave
-    // them: a pid-less thread claim is assessed through it on contention.
-    let outcome = if key.starts_with("task:") || key.starts_with("node:") {
-        let witness = |record: &ClaimRecord| {
-            let (witness, _drain) = crate::claim_commands::default_session_witness();
-            witness(record)
-        };
-        let witness: claims::SessionWitness<'_> = &witness;
-        claims::acquire_with_session_witness(key, &a.holder, opts, Some(witness))
-    } else {
-        claims::acquire(key, &a.holder, opts)
-    };
-    match outcome {
+    match acquire_asking_session(key, &a.holder, opts) {
         AcquireOutcome::Acquired(claim) => {
             // A launch-window claim is not work: the worker's handover opens the row.
             if key.starts_with("node:") && !a.holder.starts_with(HANDOVER_HOLDER_PREFIX) {
@@ -552,6 +557,41 @@ fn bad_parameter(flag: &str, msg: &str) -> i32 {
 struct BoundClaim {
     claim: ClaimRecord,
     mode: &'static str,
+}
+
+/// Why a launch-window claim stayed where it was.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub(crate) struct HandoverDeclined(String);
+
+/// The `--handover-from` takeover for a caller in this process: swap the
+/// launch-window claim `expected` holds to `session`'s own holder, then open
+/// the execute row as the acquire command does.
+pub(crate) fn adopt_handover(
+    key: &str,
+    expected: &str,
+    session: &str,
+    pid: Option<u32>,
+    ttl_ms: i64,
+) -> Result<(), HandoverDeclined> {
+    let holder = format!("target-session:{session}");
+    let bound = compare_and_rebind(
+        key,
+        expected,
+        &holder,
+        None,
+        Some(session),
+        None,
+        "target start handover",
+        Map::new(),
+        pid,
+        pid.is_none(),
+        Some(ttl_ms),
+        node_aware_root(key).as_deref(),
+    )
+    .map_err(HandoverDeclined)?;
+    stamp_do_on_acquire(key, &bound.claim, &holder);
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]

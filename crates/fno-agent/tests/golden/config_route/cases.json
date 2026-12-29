@@ -71,7 +71,7 @@
       },
       "exit": 2,
       "out": "",
-      "err": "error: 'implement' is a protected role (never routable via the roles table); refusing. Config unchanged.\nhint: delivery spawns route via the 'build' lane (fno config route set build <provider/model>).\n"
+      "err": "error: 'implement' is a protected role (never routable via the roles table); refusing. Config unchanged.\nhint: delivery spawns route via the 'build' lane (fno config accounts route set build <provider/model>).\n"
     },
     {
       "label": "set malformed target refuses",

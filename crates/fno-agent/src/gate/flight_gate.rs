@@ -97,6 +97,39 @@ pub(crate) enum FlightGate {
     Unavailable(String),
 }
 
+/// Acquire `key`, taking it over at once from a holder whose process is gone.
+/// A dead holder must not hold the scope shut for the TTL. The release is
+/// holder-bound: it re-reads and removes only while the holder still matches,
+/// so a second waiter that saw the same corpse cannot drop a live
+/// replacement's claim. A new acquirer racing in afterwards wins the fresh
+/// create, and this call reports held against it. A pid says nothing about
+/// another machine's process, so that holder keeps its claim until the TTL.
+pub(crate) fn acquire_from_the_dead(
+    key: &str,
+    holder: &str,
+    opts: claims::AcquireOpts,
+) -> AcquireOutcome {
+    let outcome = claims::acquire(key, holder, opts.clone());
+    if !matches!(outcome, AcquireOutcome::HeldByOther { .. }) {
+        return outcome;
+    }
+    let (_, Some(rec)) = claims::status(key, opts.root.as_deref()) else {
+        return outcome;
+    };
+    let dead = claims::is_same_machine(&rec.host, rec.machine_id.as_deref())
+        && rec
+            .pid
+            .is_some_and(|pid| matches!(claims::probe_pid(pid), PidProbe::Absent));
+    if !dead {
+        return outcome;
+    }
+    let (root, events_dir) = (opts.root.as_deref(), opts.events_dir.as_deref());
+    if claims::release(key, &rec.holder, root, events_dir).is_err() {
+        return outcome;
+    }
+    claims::acquire(key, holder, opts)
+}
+
 /// The in-process core of `flight-acquire`: take the gate, reclaiming a dead
 /// holder on the pid probe. The CLI command wraps this with the receipt
 /// printing; `pr-watch heal` calls it directly, so the reclaim protocol has
@@ -125,34 +158,12 @@ pub(crate) fn acquire_flight(
         events_dir,
         ..Default::default()
     };
-    match claims::acquire(key, holder, opts.clone()) {
+    match acquire_from_the_dead(key, holder, opts) {
         AcquireOutcome::Acquired(rec) => {
             reset_held_requests(key, root_ref);
             FlightGate::Acquired(rec.holder)
         }
-        AcquireOutcome::HeldByOther { .. } => {
-            // A dead holder must not hold the scope shut for the TTL. The
-            // release is holder-bound: it re-reads and removes only while the
-            // holder still matches, so a second waiter that saw the same
-            // corpse cannot drop a live replacement's claim. A new acquirer
-            // racing in afterwards simply wins the fresh create and this
-            // invocation reports held against it.
-            let (_, Some(rec)) = claims::status(key, root_ref) else {
-                return FlightGate::Held;
-            };
-            let dead = rec
-                .pid
-                .map(|pid| matches!(claims::probe_pid(pid), PidProbe::Absent))
-                .unwrap_or(false);
-            if dead {
-                let _ = claims::release(key, &rec.holder, root_ref, opts.events_dir.as_deref());
-                if let AcquireOutcome::Acquired(rec) = claims::acquire(key, holder, opts) {
-                    reset_held_requests(key, root_ref);
-                    return FlightGate::Acquired(rec.holder);
-                }
-            }
-            FlightGate::Held
-        }
+        AcquireOutcome::HeldByOther { .. } => FlightGate::Held,
         AcquireOutcome::Error(e) => FlightGate::Unavailable(e),
     }
 }

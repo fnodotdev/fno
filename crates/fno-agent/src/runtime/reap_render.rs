@@ -110,7 +110,7 @@ pub fn render_reap(summary: &GcSummary, json_out: bool, dry_run: bool) -> String
         let mut s = format!(" [held {}, {}]", human_duration(age), h.age_basis);
         if h.escalated {
             s.push_str(&format!(
-                "; past {}: fno agent reap --release {id}",
+                "; past {}: fno agent registry reap --release {id}",
                 human_duration(summary.hold_escalate_after_s.unwrap_or(0) as i64)
             ));
         }
@@ -206,6 +206,7 @@ pub fn render_reap(summary: &GcSummary, json_out: bool, dry_run: bool) -> String
                 "kept_probe_unread": probe_unread,
                 "kept_live_claim": live_claim,
                 "kept_graph_unreadable": summary.kept_graph_unreadable,
+                "parks_unreadable": summary.parks_unreadable,
                 "kept_dirty": pathed(&summary.kept_dirty),
                 "kept_unmerged": pathed(&summary.kept_unmerged),
                 "kept_unprobed": pathed(&summary.kept_unprobed),
@@ -415,6 +416,9 @@ pub fn render_reap(summary: &GcSummary, json_out: bool, dry_run: bool) -> String
         for reason in &teams.successions_kept {
             out.push_str(&format!("  kept succession ({reason})\n"));
         }
+    }
+    if let Some(error) = &summary.parks_unreadable {
+        out.push_str(&format!("  parks unreadable ({error})\n"));
     }
     if dry_run {
         out.push_str("(dry-run: no changes made)\n");

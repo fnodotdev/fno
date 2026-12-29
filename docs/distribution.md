@@ -1,6 +1,6 @@
 # Distribution
 
-How the Rust binaries (`fno` and `fno-agent`) reach users. `fno-app` ships only on its own `fno-app-v*` line (`release-app.yml`), never in these tarballs.
+How `fno` reaches users. A release holds one program, `fno`, and a link `fno-agent` to it. Started by that name, `fno` is the agent program. `fno-app` ships only on its own `fno-app-v*` line (`release-app.yml`), never in these tarballs.
 
 > **Three channels.** The nightly publishes itself. An rc or a stable release is a
 > deliberate act behind the `release` environment approval click (runbook at the
@@ -10,7 +10,7 @@ How the Rust binaries (`fno` and `fno-agent`) reach users. `fno-app` ships only 
 
 | Artifact | Built by | Installed by | Audience |
 |----------|----------|--------------|----------|
-| Standalone binary tarball (`fno` and `fno-agent`) | `release-binaries.yml` | `curl -fsSL fno.sh \| sh` into `~/.fno/install/bin`, or Homebrew | every user |
+| Standalone binary tarball (`fno`, and the link `fno-agent`) | `release-binaries.yml` | `curl -fsSL fno.sh \| sh` into `~/.fno/install/bin`, or Homebrew | every user |
 | `fno-agent` crate | `release.yml` (stable promotion) | `cargo install fno-agent` / `cargo add fno-agent` | other Rust projects |
 
 Target platforms: darwin-arm64, darwin-x64, linux-x64, linux-arm64. Windows is
@@ -20,7 +20,27 @@ exercised for the Phase 7+ deferral.
 
 ### Crate names
 
-`fno-agent` and `fno` on crates.io are the publish targets. The supervisor crate is `fno-agent`. The front door crate `fno` publishes on crates.io too, for `cargo install fno fno-agent`. That command installs the four binaries into one bin dir.
+`fno-agent` and `fno` on crates.io are the publish targets. The supervisor crate is `fno-agent`. The front door crate `fno` publishes on crates.io too, for `cargo install fno fno-agent`. That command installs two programs into one bin dir, not a link.
+
+### Symbols and CPU samples
+
+The program ships without symbols, so a CPU sample of the daemon shows `???` for each function. The symbols of each build are in a file of their own. Fetch the file of your exact build and put it beside the binary. Then `sample` prints function names again.
+
+```bash
+bin="$(dirname "$(readlink -f "$(command -v fno)")")"
+# A release or an rc, by its tag:
+gh release download <tag> -R fnodotdev/fno -p 'fno-symbols-macos-arm64.tar.gz' -O symbols.tar.gz
+# A main build from `fno update`, by the `crates_rev` that `fno version --json` prints:
+gh release download bin-cache -R fnodotdev/fno -p 'fno-sym-<crates_rev>-macos-arm64.tar.gz' -O symbols.tar.gz
+tar -xzf symbols.tar.gz -C "$bin"
+sample <daemon pid> 5
+```
+
+- Names are still missing: the symbols are from another build. `dwarfdump --uuid` must print the same id for `fno` and `fno.dSYM`.
+- On Linux the file is `fno.debug`. `gdb` and `perf` find it beside the binary.
+- A panic log also shows addresses without the symbols.
+- The bin-cache keeps the newest 15 main builds. Each release after v0.0.23 keeps its symbols.
+- `cargo install` and a source build keep their symbols, so they need none of this.
 
 ## The frozen wheel (legacy)
 
@@ -34,12 +54,12 @@ PyPI stopped taking fno releases. The last wheel is 0.4.8, and none was built af
 fno agent spawn --name worker-A --harness codex
 fno agent session list --json
 fno agent session stop worker-A
-fno agent mail ask worker-A "hello" --harness codex
+fno mail ask worker-A "hello" --harness codex
 ```
 
 ## Release channels (the runbook)
 
-Three channels ship through `release.yml`. The nightly is automatic, and each green nightly also opens the day's rc candidate. An rc or a stable release costs exactly one approval click in the `release` environment. The publish secrets live there: `CARGO_REGISTRY_TOKEN` and `HOMEBREW_TAP_TOKEN`. Autonomy ends at the click.
+Three channels ship through `release.yml`. The nightly is automatic, and each green nightly also opens the day's rc candidate. An rc publishes with no click: its `release-rc` environment has no reviewer. A stable release costs exactly one approval click in the `release` environment. The publish secrets live there: `CARGO_REGISTRY_TOKEN` and `HOMEBREW_TAP_TOKEN`. Autonomy ends at the click.
 
 ### Nightly (automatic)
 
@@ -47,12 +67,13 @@ Three channels ship through `release.yml`. The nightly is automatic, and each gr
 - Each scheduled nightly publish also dispatches the day's rc candidate at the same commit (below). A day where the nightly skips (nothing new since the last nightly) opens no candidate.
 - Install: `FNO_INSTALL_TARBALL=<tarball asset url> sh fno.sh`. The release notes print the per-platform lines. Tomorrow's nightly replaces it. An install run from inside a nightly tree reads the tree's channel and installs the same tarball unprompted. Run standalone, `fno.sh` stays stable-channel.
 
-### Release candidate (one click a day)
+### Release candidate (no click)
 
-1. The candidate opens itself. The nightly publish dispatches `channel=rc` at the same green commit. That run builds and parks on the `release` approval. To open one by hand, run `gh workflow run release.yml -f channel=rc` for the newest green main commit. Add `-f sha=<commit>` for a specific one.
-2. Judge it before you click: main green, no open p0, a day of your own use of the nightly. One click, and the approved job creates the `v0.4.0rcN` tag and its pre-release on GitHub. Candidates on the same base bump `rcN` (`0.4.0rc1`, `0.4.0rc2`, ...). After a stable promotion, the next candidate opens on the next unreleased patch. Main's version can still read the released one. crates.io is stable-only. `FNO_VERSION=0.4.0rcN sh fno.sh` pins one.
-3. A sub-crate bump marks the candidate. When the candidate's sha carries an `fno-mail`, `fno-proto` or `fno-agent` version crates.io lacks, it is a required patch release. Its title and notes name the unpublished versions, and the stable reminder opens after 1 day instead of 3. The cadence stays one candidate per day: ten bumps in a day still make one candidate. `bash scripts/release/pending-subcrates.sh` prints the same list for your tree.
-4. When a candidate sits unclicked for more than a day, the workflow opens one reminder issue naming the waiting run. It closes itself once a candidate ships. A waiting candidate never stacks: the next candidate parks and the stale pending run is cancelled. The click always holds the newest commit.
+1. The candidate opens itself. The nightly publish dispatches `channel=rc` at the same green commit. That run builds and publishes the pre-release with no approval click. To open one by hand, run `gh workflow run release.yml -f channel=rc` for the newest green main commit. Add `-f sha=<commit>` for a specific one.
+2. Judge it before you promote it: main green, no open p0, a day of your own use of the nightly. The run creates the `v0.4.0rcN` tag and its pre-release on GitHub. Candidates on the same base bump `rcN` (`0.4.0rc1`, `0.4.0rc2`, ...). After a stable promotion, the next candidate opens on the next unreleased patch. Main's version can still read the released one. crates.io is stable-only. `FNO_VERSION=0.4.0rcN sh fno.sh` pins one.
+3. The rc job first pushes the candidate to its own branch, `release/v<version>rcN`. GitHub lets the job push a tag only while some branch holds each of its workflow files unchanged. By the time the stable tag comes, main can have changed one, so do not delete that branch. The stable run deletes its own candidates' branches once its tag is out. Main can also have changed one before the rc publishes. GitHub then refuses the branch. The rc still ships, and its run warns with the `git push` command that makes the branch. Run it with your own login. Until the branch exists, a stable run of that candidate stops before the builds and prints the same command.
+4. A sub-crate bump marks the candidate. When the candidate's sha carries an `fno-mail`, `fno-proto` or `fno-agent` version crates.io lacks, it is a required patch release. Its title and notes name the unpublished versions, and the stable reminder opens after 1 day instead of 3. The cadence stays one candidate per day: ten bumps in a day still make one candidate. `bash scripts/release/pending-subcrates.sh` prints the same list for your tree.
+5. When a candidate sits unpromoted for more than a day, the workflow opens one reminder issue naming it. It closes itself once a candidate ships. Candidates never stack. The next nightly-dispatched candidate cancels the older rc run, whether it waits or builds. A hand-dispatched rc cancels nothing.
 
 ### The release record
 
@@ -68,9 +89,10 @@ The pin reads the included PRs from `git log --first-parent <base_tag>..<sha>` i
 
 ### Stable (one click)
 
-1. Promote: `gh workflow run release.yml -f channel=stable`. With no `sha`, it promotes the newest `v*rc*` tag.
-2. The one click runs one job. First it creates the `v<version>` tag and GitHub Release as Latest. Then it opens the plugin catalog pin PR, bumps the Homebrew tap and opens the version-sync PR for main. Last it publishes to crates.io: the changed sub-crates first (`fno-mail`, then `fno-proto`), then `fno-agent` and `fno`. Before any upload it checks that `fno-agent` and `fno` pin each dependency at the version in that crate's manifest. A pin that differs stops the crates.io leg and names the pin to fix. The registry runs last so a refusal there cannot block the release artifacts a person installs. A crates.io upload is permanent: a version cannot be re-uploaded. A re-run skips a version already on crates.io and re-uploads the release assets. A package over the crates.io 10 MiB cap refuses with 413. The run logs a warning that names the skipped crate. The rest of the release stands. A crate that pins the skipped one skips with its own warning.
-3. The job does not push to main: a repository rule rejects it. The nightly and the next candidate skip the released patch on their own. The version-sync PR cuts `version-sync/v<version>`, runs `scripts/release/sync-version.sh <version>`, self-posts the guard status, and squash-merges once green. For an off-cycle bump, run `scripts/release/sync-version.sh <next>`, land it, then verify with `scripts/release/sync-version.sh --check`.
+1. Write the notes. Run `scripts/release/draft-release-notes.py <rc tag>` on a machine with the vault checkout for a list to start from. Rewrite it for readers. Open with a paragraph that says how big the release is and what matters most. Then write one `### topic (about N PRs)` heading per area. A bullet can hold a few related facts. Put the PR numbers after each fact, like `(#12, #13)`. The full stop comes after them. End with `### Platforms`, `### Before you upgrade` and `### Known limits` where they apply. Those need no numbers. Merge it into `CHANGELOG.md` on main as `## [<version>] - <date>`. The stable run publishes that section as the release body, and adds the heading and the compare link. If the section, the paragraph, the topics or the bullets are missing, the run stops before the builds. It also refuses a pasted commit list. It names the fault. The run reads main as it was at dispatch, so dispatch after the merge.
+2. Promote: `gh workflow run release.yml -f channel=stable`. With no `sha`, it promotes the newest `v*rc*` tag. A newer stable dispatch cancels an older stable run that still waits on the click, once its own builds pass. It never touches a run already approved. The tag push is the point of no return. A cancel after it leaves a tag with no release, pin, tap or crates. So the cancel reads only runs still waiting. Nothing auto-approves. The click stays with you.
+3. The one click runs one job. First it creates the `v<version>` tag and GitHub Release as Latest. Then it opens the plugin catalog pin PR, bumps the Homebrew tap and opens the version-sync PR for main. Last it publishes to crates.io: the changed sub-crates first (`fno-mail`, then `fno-proto`), then `fno-agent` and `fno`. Before any upload it checks that `fno-agent` and `fno` pin each dependency at the version in that crate's manifest. A pin that differs stops the crates.io leg and names the pin to fix. The registry runs last so a refusal there cannot block the release artifacts a person installs. If the tag or the GitHub Release is missing, it does not run. A crates.io upload is permanent: a version cannot be re-uploaded. A re-run skips a version already on crates.io and re-uploads the release assets. A package over the crates.io 10 MiB cap refuses with 413. The run logs a warning that names the skipped crate. The rest of the release stands. A crate that pins the skipped one skips with its own warning.
+4. The job does not push to main: a repository rule rejects it. The nightly and the next candidate skip the released patch on their own. The version-sync PR cuts `version-sync/v<version>`, runs `scripts/release/sync-version.sh <version>`, self-posts the guard status, and squash-merges once green. For an off-cycle bump, run `scripts/release/sync-version.sh <next>`, land it, then verify with `scripts/release/sync-version.sh --check`. Two steps stay manual while the repository setting "Allow GitHub Actions to create and approve pull requests" is off. The pin step and the version-sync step push their branches and fail at `gh pr create`. Each prints a compare link. Open both PRs from those links. The run then ends red, although the release, the tap and the crates are out.
 
 ### After stable publishes (the checklist)
 
@@ -134,7 +156,7 @@ Dispatch `release.yml` on your fork with `dry_run=true` for any channel. The reh
 
 Version lockstep is no longer hand-maintained. `scripts/release/sync-version.sh` is the single propagation point. Its `--check` is the drift guard. If any surface lags the release version, the check fails.
 
-A stable tag points at the rc commit its proof ran against, so the tagged tree cannot carry its own version. The plugin manifests in a tag read the previous release's number, and `plugin list` shows that number until the next release. The pin PR and the version-sync PR move main afterwards. Stamping the tag itself needs a stamp commit on the rc sha, which gives up the rc-equals-stable sha identity.
+A stable tag points at one stamp commit: the rc commit its proof ran against, plus the release's own version in every manifest. When the rc commit already carries that version, the tag points at the rc commit itself. The crates.io uploads build from the same commit, also on a re-run, whatever main holds by then. The pin PR and the version-sync PR move main afterwards.
 
 The one exception is `buddy`: it versions on its own (0.0.1 today). Its marketplace entry tracks `main`, not the release tag. A buddy release is a PR that bumps `plugins/buddy/.claude-plugin/plugin.json`, never an fno stable promotion.
 

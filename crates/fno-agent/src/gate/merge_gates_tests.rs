@@ -315,7 +315,7 @@ fn the_carry_maps_absent_declined_clear_ask_and_warn_over_the_paint_diff() {
     // record anywhere is Absent; a decline after the approved commit is
     // Declined; a compare naming no paint file Clear; paint hunks Ask
     // with the payload naming what moved; an unreadable compare Warn.
-    struct RouteFake(Vec<(String, String)>);
+    struct RouteFake(Vec<(String, String)>, Option<String>);
     impl GateReads for RouteFake {
         fn gh_read(&self, _cwd: &Path, args: &[String]) -> Result<(bool, String), String> {
             let joined = args.join(" ");
@@ -331,7 +331,10 @@ fn the_carry_maps_absent_declined_clear_ask_and_warn_over_the_paint_diff() {
             _cwd: &Path,
             _args: &[String],
         ) -> Result<(Option<i32>, Vec<u8>, Vec<u8>), String> {
-            Err("no fno route".to_string())
+            self.1
+                .clone()
+                .map(|text| (Some(0), text.into_bytes(), Vec::new()))
+                .ok_or_else(|| "no fno config accounts route".to_string())
         }
     }
     let tmp = std::env::temp_dir().join(format!("xc-map-{}", std::process::id()));
@@ -393,7 +396,7 @@ fn the_carry_maps_absent_declined_clear_ask_and_warn_over_the_paint_diff() {
         ]
     };
     // Absent: no page anywhere, whatever the compare answers.
-    let fake = RouteFake(routes(""));
+    let fake = RouteFake(routes(""), None);
     assert!(matches!(
         approval_carries(&fake, &tmp, 9, &pushed, Some(node), &paint),
         Carry::Absent
@@ -409,16 +412,17 @@ fn the_carry_maps_absent_declined_clear_ask_and_warn_over_the_paint_diff() {
     // Clear: files moved since the approved commit, none on the paint
     // surface, so the look stands.
     std::fs::write(qdir.join("q-map-approve.md"), &approve).unwrap();
-    let fake = RouteFake(routes("PAINTFILE README.md\n@@ -1,2 +1,3 @@\n"));
+    let fake = RouteFake(routes("PAINTFILE README.md\n@@ -1,2 +1,3 @@\n"), None);
     assert!(matches!(
         approval_carries(&fake, &tmp, 9, &pushed, Some(node), &paint),
         Carry::Clear
     ));
     // Ask: paint moved, and the payload names the approved commit and
     // the hunk that moved, so the re-ask page can list it.
-    let fake = RouteFake(routes(
-        "PAINTFILE crates/fno/src/ui/client/theme.rs\n@@ -10,7 +10,9 @@ fn theme()\n",
-    ));
+    let fake = RouteFake(
+        routes("PAINTFILE crates/fno/src/ui/client/theme.rs\n@@ -10,7 +10,9 @@ fn theme()\n"),
+        None,
+    );
     let Carry::Ask(ask) = approval_carries(&fake, &tmp, 9, &pushed, Some(node), &paint) else {
         panic!("paint moved since the approval, so the carry asks");
     };
@@ -428,12 +432,37 @@ fn the_carry_maps_absent_declined_clear_ask_and_warn_over_the_paint_diff() {
     };
     assert_eq!(hunk.file, "crates/fno/src/ui/client/theme.rs");
     assert_eq!(hunk.headers, vec!["@@ -10,7 +10,9 @@ fn theme()"]);
+    for (subject, authority, lifecycle, from, expected) in [
+        (node, "role", "live", head.as_str(), true),
+        ("other", "role", "live", head.as_str(), false),
+        (node, "operator", "live", head.as_str(), false),
+        (node, "role", "superseded", head.as_str(), false),
+        (node, "role", "live", pushed.as_str(), false),
+    ] {
+        let ruling = json!({"decisions": [{
+            "subject": subject, "authority_source": authority, "lifecycle": lifecycle,
+            "decision": format!("Carry visual approval: PR 9 from {from} to {pushed}"),
+            "rationale": "Checked diff: input handling only; rendered output unchanged"
+        }]})
+        .to_string();
+        let fake = RouteFake(
+            routes("PAINTFILE crates/fno/src/ui/client/theme.rs"),
+            Some(ruling),
+        );
+        assert_eq!(
+            matches!(
+                approval_carries(&fake, &tmp, 9, &pushed, Some(node), &paint),
+                Carry::Clear
+            ),
+            expected
+        );
+    }
     // Warn: the compare read fails, and the carry warns instead of
     // holding.
-    let fake = RouteFake(vec![(
-        "/commits".to_string(),
-        format!("{head}\n{pushed}\n"),
-    )]);
+    let fake = RouteFake(
+        vec![("/commits".to_string(), format!("{head}\n{pushed}\n"))],
+        None,
+    );
     assert!(matches!(
         approval_carries(&fake, &tmp, 9, &pushed, Some(node), &paint),
         Carry::Warn(_)
@@ -522,4 +551,56 @@ fn a_visual_log_entry_holds_until_an_approve_at_its_head() {
     // A node with no notes, or no node bound, holds nothing.
     assert!(open_entry_hold(Some(&json!({})), 627, &["a.rs"]).is_none());
     assert!(open_entry_hold(None, 627, &["a.rs"]).is_none());
+}
+
+#[test]
+fn role_approvals_read_through_the_real_decision_lane_map() {
+    // Serves the rows of one lane exactly as the decisions door does: the
+    // row's own `decision_lane` must equal the `--lane` the gate asked for.
+    struct LaneFake(Vec<Value>);
+    impl GateReads for LaneFake {
+        fn gh_read(&self, _cwd: &Path, _args: &[String]) -> Result<(bool, String), String> {
+            Err("no gh".to_string())
+        }
+        fn fno_read(
+            &self,
+            _cwd: &Path,
+            args: &[String],
+        ) -> Result<(Option<i32>, Vec<u8>, Vec<u8>), String> {
+            let lane = args
+                .iter()
+                .position(|a| a == "--lane")
+                .and_then(|i| args.get(i + 1))
+                .ok_or("no --lane")?;
+            let rows: Vec<&Value> = self
+                .0
+                .iter()
+                .filter(|r| crate::decision_index::decision_lane(r) == lane.as_str())
+                .collect();
+            let body = json!({"decisions": rows}).to_string();
+            Ok((Some(0), body.into_bytes(), Vec::new()))
+        }
+    }
+    let head = "a".repeat(40);
+    let pushed = "b".repeat(40);
+    let row = |authority: &str, head: &str, rationale: &str| {
+        json!({
+            "subject": "x-look", "authority_source": authority, "lifecycle": "live",
+            "decision": format!("Approved: PR 535 at {head} as built"),
+            "rationale": rationale,
+        })
+    };
+    let tmp = std::env::temp_dir().join(format!("xc-lane-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let clears = |rows: Vec<Value>, head: &str| {
+        let fake = LaneFake(rows);
+        role_chat_clears_pr(&fake, &tmp, 535, head, "x-look")
+    };
+    let chat = "user in chat: approved the look";
+    assert!(clears(vec![row("role", &head, chat)], &head));
+    assert!(!clears(vec![row("role", &head, chat)], &pushed));
+    assert!(!clears(vec![row("role", &head, "no attestation")], &head));
+    // An agent-authority row lands in the same lane and never clears.
+    assert!(!clears(vec![row("agent", &head, chat)], &head));
+    let _ = std::fs::remove_dir_all(&tmp);
 }

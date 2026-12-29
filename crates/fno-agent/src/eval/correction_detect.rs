@@ -167,6 +167,83 @@ pub(crate) fn detect_directive(text: &str) -> bool {
     .is_match(&first.trim().to_lowercase())
 }
 
+/// A turn's first sentence, lower-cased with backticks removed: the shared
+/// read [`about_fno`] and its context veto both scan. A sentence ends only
+/// at a mark (`.`/`!`/`;`) followed by whitespace or the end of the text,
+/// or at a bare newline - never at a mark glued to the next word, so
+/// "Change fno.dev" stays one sentence instead of splitting into "Change
+/// fno" and reading as a correction of fno itself.
+fn first_sentence_scrubbed(text: &str) -> String {
+    static RX: OnceLock<Regex> = OnceLock::new();
+    let boundary = rx(&RX, r"[.!;](?:\s|$)|\n");
+    let t = text.trim_start();
+    let first = match boundary.find(t) {
+        Some(m) => &t[..m.start()],
+        None => t,
+    };
+    first.replace('`', "").to_lowercase()
+}
+
+/// Repo/build/doc words that turn a correction about fno into a correction
+/// about this repo instead: "add fno to the README" is a doc edit, not a
+/// complaint about fno's own behavior.
+fn names_repo_context(s: &str) -> bool {
+    static RX: OnceLock<Regex> = OnceLock::new();
+    rx(
+        &RX,
+        r"\b(?:repo|repository|project|app|here|our|my|readme|dockerfile|ci|package|version|dependency|install)\b",
+    )
+    .is_match(s)
+}
+
+/// Straight or curly double quotes only: a bare apostrophe stays legal
+/// (`shouldn't`, `that's`), since [`correction_subject_rx`]'s modal words
+/// carry one.
+fn has_quoted_string(s: &str) -> bool {
+    s.contains(['"', '\u{201c}', '\u{201d}'])
+}
+
+/// `fno` standing alone right after a correction word, acting as the
+/// sentence's subject, with up to three plain words before the modal that
+/// follows: "no, fno should never file a node without asking". The
+/// boundary groups (not lookaround - the `regex` crate has none) keep a
+/// path, a URL or `fno-app` from matching: the char right after `fno` must
+/// be the end of the sentence or outside `[a-z0-9_./-]`.
+fn correction_subject_rx() -> &'static Regex {
+    static RX: OnceLock<Regex> = OnceLock::new();
+    rx(
+        &RX,
+        r"^(?:no|nope|actually|wait|wrong|incorrect)\b[,:!]?\s+fno(?:$|[^a-z0-9_./-])(?:\S+\s+){0,3}(?:should(?:n't)?|must(?:n't)?|needs|keeps)\b",
+    )
+}
+
+/// An imperative whose object is `fno`: "fix fno", "patch fno", "change
+/// fno", "stop fno from ...". Same boundary read as
+/// [`correction_subject_rx`].
+fn imperative_object_rx() -> &'static Regex {
+    static RX: OnceLock<Regex> = OnceLock::new();
+    rx(&RX, r"^(?:fix|patch|change|stop)\s+fno(?:$|[^a-z0-9_./-])")
+}
+
+/// True when the turn's first sentence reads as a correction of fno
+/// itself, never of this repo's own build or docs. Two shapes:
+/// [`correction_subject_rx`] and [`imperative_object_rx`]. `fno` must
+/// stand alone as a word, so a path, a URL, `fno-app` and the word
+/// `footnote` never count. A quoted string anywhere in the sentence, or a
+/// sentence that also names this repo, project, app, "here", "our", "my",
+/// readme, dockerfile, ci, package, version, dependency or install, reads
+/// as false: that is a correction about the repo's own build or docs, not
+/// fno's behavior. Every doubt reads as false. The 19-sentence table in
+/// `correction_detect_tests.rs` is a hand-built starting table, not a
+/// measured rate.
+pub(crate) fn about_fno(text: &str) -> bool {
+    let first = first_sentence_scrubbed(text);
+    if first.is_empty() || has_quoted_string(&first) || names_repo_context(&first) {
+        return false;
+    }
+    correction_subject_rx().is_match(&first) || imperative_object_rx().is_match(&first)
+}
+
 /// A status lead an agent mail opens with: a report, not a correction.
 pub(crate) fn agent_status_lead(body: &str) -> bool {
     static LEAD: OnceLock<Regex> = OnceLock::new();

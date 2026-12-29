@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# The test drives fno-agent itself, so it stands for the front door.
+export FNO_FRONT_DOOR=1
 
 # The restart survival matrix: every kind of pane, view and daemon row,
 # measured across three restarts (the mux server alone, the agents daemon
@@ -408,7 +410,7 @@ SURVIVOR_PIDS="$SURVIVOR_PIDS $CHILD_C $KEEPER_C"
 ROW_D_NAME="proof-claude"
 if [[ "${FNO_MATRIX_LIVE:-0}" == "1" ]]; then
     ROW_D_NAME="proof-claude-$$"
-    "$MUX_BIN" agents spawn 'echo matrix-live-echo and stop.' \
+    "$MUX_BIN" agent spawn 'echo matrix-live-echo and stop.' \
         --name "$ROW_D_NAME" --harness claude --substrate thread --cwd "$TMP_DIR/repo" >/dev/null
 else
     "$MUX_BIN" mux thread proof-claude --portal 0 >/dev/null 2>&1 || {

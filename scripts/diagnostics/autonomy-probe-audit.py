@@ -2,7 +2,7 @@
 """Audit a session transcript: did the agent invoke a capability on its own?
 
 The trap this retires: a capability probe delivered over the mail bus can
-only ever return yes. `fno agent mail send` types user-shaped text into
+only ever return yes. `fno mail send` types user-shaped text into
 the worker, indistinguishable from the operator typing, so a probe that
 arrives by mail exercises the USER-TRIGGERED path and cannot fail. Reading
 its success as proof of autonomy is a receipt lying.

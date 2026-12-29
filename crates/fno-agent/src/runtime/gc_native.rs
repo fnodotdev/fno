@@ -126,11 +126,11 @@ pub(crate) fn apply_active_surface_removal(e: &RegistryEntry) -> CascadeOutcome 
     // the rm handler: the pre-check, the removal and the post-read must see
     // the same listing generation, and a claude arm without a snapshot is a
     // panic the caller cannot recover from.
-    let snapshot = crate::claude_roster::read_all_agents_union();
+    let snapshot = crate::claude_roster::read_all_agents_union_fresh();
     cascade_harness_session_result_with(
         e,
         Some(&snapshot),
-        &crate::claude_roster::read_all_agents_union,
+        &crate::claude_roster::read_all_agents_union_fresh,
         &|short_id| {
             let dir = crate::claude_roster::removal_config_dir(
                 &snapshot,
@@ -413,60 +413,46 @@ fn run_mux_retire_session(
     harness: &str,
     session_id: &str,
 ) -> Result<MuxRetirement, MuxCallError> {
-    let mut child = std::process::Command::new(crate::scrape::fno_bin())
-        .args([
-            "mux",
-            "retire-session",
-            server,
-            "--harness",
-            harness,
-            "--session-id",
-            session_id,
-            "--json",
-        ])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|error| format!("mux retire-session failed to start: {error}"))?;
-    let deadline = std::time::Instant::now() + crate::daemon::CASCADE_TIMEOUT;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) if status.success() => {
-                let output = child
-                    .wait_with_output()
-                    .map_err(|error| format!("mux retire-session read failed: {error}"))?;
-                let reply: MuxRetirement = serde_json::from_slice(&output.stdout)
-                    .map_err(|error| format!("mux retire-session reply unparsable: {error}"))?;
-                if reply.skipped_typing > 0 {
-                    return Err(format!(
-                        "mux retire-session held by typing in {} pane(s)",
-                        reply.skipped_typing
-                    )
-                    .into());
-                }
-                return Ok(reply);
-            }
-            Ok(Some(status)) => {
-                let code = status.code().unwrap_or(-1);
-                let output = child.wait_with_output().ok();
-                let stderr = output
-                    .as_ref()
-                    .map(|o| String::from_utf8_lossy(&o.stderr).to_string())
-                    .unwrap_or_default();
-                let first = stderr.lines().next().unwrap_or_default().trim();
-                return Err(format!("mux retire-session exited {code}: {first}").into());
-            }
-            Ok(None) if std::time::Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("mux retire-session timed out".into());
-            }
-            Err(error) => return Err(format!("mux retire-session wait failed: {error}").into()),
-        }
+    use crate::bounded_cmd::OutputBounded;
+    // `fno mux` can start a mux server that keeps the pipes: they get one
+    // second after the exit, and a retire that exited 0 is done, its reply
+    // read from what arrived.
+    let output = fno_proto::capture::settled(
+        std::process::Command::new(crate::scrape::fno_bin())
+            .args([
+                "mux",
+                "retire-session",
+                server,
+                "--harness",
+                harness,
+                "--session-id",
+                session_id,
+                "--json",
+            ])
+            .output_bounded_after(
+                crate::daemon::CASCADE_TIMEOUT.as_secs(),
+                Duration::from_secs(1),
+            ),
+    )
+    .map_err(|error| format!("mux retire-session failed to run: {error}"))?;
+    let Some(code) = output.status.code() else {
+        return Err("mux retire-session timed out".into());
+    };
+    if code != 0 {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let first = stderr.lines().next().unwrap_or_default().trim();
+        return Err(format!("mux retire-session exited {code}: {first}").into());
     }
+    let reply: MuxRetirement = serde_json::from_slice(&output.stdout)
+        .map_err(|error| format!("mux retire-session reply unparsable: {error}"))?;
+    if reply.skipped_typing > 0 {
+        return Err(format!(
+            "mux retire-session held by typing in {} pane(s)",
+            reply.skipped_typing
+        )
+        .into());
+    }
+    Ok(reply)
 }
 
 /// opencode's active-surface removal, wired to the production seams: the

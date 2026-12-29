@@ -20,12 +20,26 @@ fn stamp_of(cache: &GateProbeCache, cwd: &str) -> Option<Instant> {
 #[test]
 fn a_fresh_entry_serves_cached_and_a_compute_is_one_per_ttl() {
     let cache = GateProbeCache::new();
-    let (_, age) = cache.serve("/tmp/cwd-a", &fixture_payload()).unwrap();
+    let calls = std::cell::Cell::new(0);
+    let ttl = Duration::from_secs(15);
+    let (_, age) = cache
+        .serve("lanes:/tmp/cwd-a", ttl, || {
+            calls.set(calls.get() + 1);
+            fixture_payload()
+        })
+        .unwrap();
     assert_eq!(age, 0, "the first serve computes");
-    let stamp = stamp_of(&cache, "/tmp/cwd-a");
-    cache.serve("/tmp/cwd-a", &fixture_payload()).unwrap();
+    let stamp = stamp_of(&cache, "lanes:/tmp/cwd-a");
+    let (_, age) = cache
+        .serve("lanes:/tmp/cwd-a", ttl, || {
+            calls.set(calls.get() + 1);
+            fixture_payload()
+        })
+        .unwrap();
+    assert!(age < 15, "the second serve reports the cached entry age");
+    assert_eq!(calls.get(), 1, "the second request does not compute");
     assert_eq!(
-        stamp_of(&cache, "/tmp/cwd-a"),
+        stamp_of(&cache, "lanes:/tmp/cwd-a"),
         stamp,
         "the second serve reads the cache, it did not recompute"
     );
@@ -34,18 +48,25 @@ fn a_fresh_entry_serves_cached_and_a_compute_is_one_per_ttl() {
 #[test]
 fn a_second_cwd_keeps_its_own_entry() {
     let cache = GateProbeCache::new();
-    cache.serve("/tmp/cwd-a", &fixture_payload()).unwrap();
-    let stamp_a = stamp_of(&cache, "/tmp/cwd-a");
-    let (_, age_b) = cache.serve("/tmp/cwd-b", &fixture_payload()).unwrap();
+    let ttl = Duration::from_secs(15);
+    cache
+        .serve("lanes:/tmp/cwd-a", ttl, || fixture_payload())
+        .unwrap();
+    let stamp_a = stamp_of(&cache, "lanes:/tmp/cwd-a");
+    let (_, age_b) = cache
+        .serve("lanes:/tmp/cwd-b", ttl, || fixture_payload())
+        .unwrap();
     assert_eq!(age_b, 0, "the other cwd computes its own");
     assert_ne!(
-        stamp_of(&cache, "/tmp/cwd-b"),
+        stamp_of(&cache, "lanes:/tmp/cwd-b"),
         stamp_a,
         "cwd-b's stamp is its own compute, not a copy of cwd-a's"
     );
-    cache.serve("/tmp/cwd-a", &fixture_payload()).unwrap();
+    cache
+        .serve("lanes:/tmp/cwd-a", ttl, || fixture_payload())
+        .unwrap();
     assert_eq!(
-        stamp_of(&cache, "/tmp/cwd-a"),
+        stamp_of(&cache, "lanes:/tmp/cwd-a"),
         stamp_a,
         "the first cwd's entry survived the other cwd's compute"
     );
@@ -54,16 +75,21 @@ fn a_second_cwd_keeps_its_own_entry() {
 #[test]
 fn an_expired_entry_recomputes() {
     let cache = GateProbeCache::new();
-    let (first, _) = cache.serve("/tmp/cwd-a", &fixture_payload()).unwrap();
-    // Expire by hand: the TTL is 60s and the test must not wait it out.
+    let ttl = Duration::from_secs(15);
+    let (first, _) = cache
+        .serve("lanes:/tmp/cwd-a", ttl, || fixture_payload())
+        .unwrap();
+    // Expire by hand so the test does not wait out its 15s TTL.
     let mut map = cache
         .entries
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let old = Instant::now() - GATE_PROBE_CACHE_TTL - Duration::from_secs(1);
-    map.insert("/tmp/cwd-a".into(), (old, first.clone()));
+    let old = Instant::now() - ttl - Duration::from_secs(1);
+    map.insert("lanes:/tmp/cwd-a".into(), (old, first.clone()));
     drop(map);
-    let (_, age) = cache.serve("/tmp/cwd-a", &fixture_payload()).unwrap();
+    let (_, age) = cache
+        .serve("lanes:/tmp/cwd-a", ttl, || fixture_payload())
+        .unwrap();
     assert_eq!(age, 0, "an entry past the TTL computes again");
 }
 
@@ -74,10 +100,11 @@ fn a_contended_first_read_refuses_rather_than_queue() {
     // the lock and not fabricate an answer.
     let cache = GateProbeCache::new();
     let gate = cache.compute.lock().unwrap();
-    let served = cache.serve("/tmp/cwd-first", &fixture_payload());
+    let ttl = Duration::from_secs(15);
+    let served = cache.serve("lanes:/tmp/cwd-first", ttl, || fixture_payload());
     assert!(served.is_err(), "a contended first read refuses");
     drop(gate);
-    let served = cache.serve("/tmp/cwd-first", &fixture_payload());
+    let served = cache.serve("lanes:/tmp/cwd-first", ttl, || fixture_payload());
     assert!(served.is_ok(), "a cleared compute computes normally");
 }
 
@@ -95,4 +122,8 @@ fn the_handler_refuses_gate_mode_and_missing_cwd() {
     assert!(empty.is_err(), "an empty cwd is refused");
     let probe = gate_probe_rpc(&(), &req(serde_json::json!({"cwd": "/tmp/cwd-tests"})));
     assert!(!probe.is_err(), "the default payload serves");
+
+    let lanes_req = |params: Value| crate::protocol::Request::new(1, "agent.lanes", params);
+    assert!(lanes_rpc(&(), &lanes_req(serde_json::json!({}))).is_err());
+    assert!(lanes_rpc(&(), &lanes_req(serde_json::json!({"cwd": ""}))).is_err());
 }

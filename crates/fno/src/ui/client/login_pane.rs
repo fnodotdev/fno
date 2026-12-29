@@ -108,9 +108,27 @@ fn focus_notice(pane_id: u64, argv: &[String]) -> String {
 }
 
 fn refused(argv: Vec<String>, reason: String) -> ActionResult {
+    let action = if argv.get(3).map(String::as_str) == Some("opencode")
+        && argv.get(4).map(String::as_str) == Some("auth")
+        && argv.get(5).map(String::as_str) == Some("login")
+    {
+        argv.get(6)
+            .map(|integration| format!("OpenCode login for {integration}"))
+            .unwrap_or_else(|| "OpenCode login".into())
+    } else if argv.get(3).map(String::as_str) == Some("fno")
+        && argv.get(4).map(String::as_str) == Some("config")
+        && argv.get(5).map(String::as_str) == Some("accounts")
+        && argv.get(6).map(String::as_str) == Some("use")
+    {
+        argv.get(7)
+            .map(|account| format!("login for account {account}"))
+            .unwrap_or_else(|| "account login".into())
+    } else {
+        "account login pane".into()
+    };
     ActionResult {
         ok: false,
-        msg: format!("{}: {reason}", argv.join(" ")),
+        msg: format!("{action} could not open: {reason}"),
         pane: None,
     }
 }
@@ -204,5 +222,26 @@ mod tests {
         let stripped =
             pane_argv(&argv(&["mux", "pane", "run", "claude", "/login"])).expect("prefix stripped");
         assert_eq!(stripped, argv(&["claude", "/login"]));
+    }
+
+    #[test]
+    fn refused_login_does_not_echo_the_command_arguments() {
+        let result = refused(
+            argv(&[
+                "mux",
+                "pane",
+                "run",
+                "opencode",
+                "auth",
+                "login",
+                "opencode-go",
+            ]),
+            "permission denied".into(),
+        );
+        assert_eq!(
+            result.msg,
+            "OpenCode login for opencode-go could not open: permission denied"
+        );
+        assert!(!result.msg.contains("auth login"));
     }
 }

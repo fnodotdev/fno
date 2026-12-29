@@ -2,6 +2,7 @@
 #![allow(clippy::disallowed_methods)]
 use super::*;
 use std::path::PathBuf;
+use std::process::Command;
 
 fn git(dir: &Path, args: &[&str], env_date: Option<&str>) {
     let mut cmd = Command::new("git");

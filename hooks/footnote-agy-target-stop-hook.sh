@@ -461,7 +461,7 @@ fi
 # entry. A block relays to the session in place of the gate (the same
 # decision protocol step 9 speaks).
 RULES_PAYLOAD=$(jq -nc --arg sid "${CONVERSATION_ID:-}"     --arg msg "$(tail -n 1 "$SYNTH" 2>/dev/null | jq -r '.message.content // empty' 2>/dev/null || true)"     --arg tp "$SYNTH" --arg cwd "$TARGET_CWD"     '{session_id:$sid, last_assistant_message:$msg, transcript_path:$tp, cwd:$cwd}')
-RULES_JSON=$(printf '%s' "$RULES_PAYLOAD" | "$BIN" hook rules --event stop 2>/dev/null || true)
+RULES_JSON=$(printf '%s' "$RULES_PAYLOAD" 2>/dev/null | "$BIN" hook rules --event stop 2>/dev/null || true)
 if printf '%s' "$RULES_JSON" | jq -e 'select(.decision == "block")' >/dev/null 2>&1; then
     RULES_REASON=$(printf '%s' "$RULES_JSON" | jq -r '.reason // "an event rule blocked"')
     echo "agy stop-hook: $RULES_REASON" >&2

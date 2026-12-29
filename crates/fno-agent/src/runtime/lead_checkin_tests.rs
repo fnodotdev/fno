@@ -8,6 +8,38 @@ include!("lead_checkin_readings_tests.rs");
 
 include!("lead_checkin_attention_ledger_tests.rs");
 
+#[test]
+fn many_blueprint_skips_still_journal_a_checkin() {
+    let skips: Vec<Value> = (0..500)
+        .map(|i| json!({"id": format!("x-{i:04}"), "reason": format!("x-{i:04} is not scoped: --done-means is required; --audience is required {}", "x".repeat(150))}))
+        .collect();
+    let blueprint = json!({"skips": skips});
+    let readings = vec![Reading::took("blueprint", blueprint.clone())];
+    let mut data = build_data(&readings, "x-bbbb");
+    data.insert("change".into(), json!("no change"));
+    let summary = data.get("blueprint_skips").unwrap();
+    assert_eq!(summary.get("total"), Some(&json!(500)));
+    let missing = summary.get("missing_fields").unwrap();
+    assert_eq!(missing.get("done_means"), Some(&json!(500)));
+    assert_eq!(missing.get("audience"), Some(&json!(500)));
+    assert_eq!(
+        summary.get("samples").unwrap().as_array().unwrap().len(),
+        10
+    );
+    assert!(crate::lead_checkin_blueprint::render_lines(&blueprint)
+        .iter()
+        .any(|line| line.contains("500 skips")));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("events.jsonl");
+    assert!(emit_row(&path, "loop", &data));
+    let rows = crate::event_store::query_events(&path, &crate::event_store::EventQuery::default())
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    let event: Value = serde_json::from_str(&rows.first().unwrap().line).unwrap();
+    assert_eq!(event.get("type"), Some(&json!("lead_checkin")));
+    assert_eq!(event.get("data"), Some(&json!(data)));
+}
+
 /// A repo fixture whose escalations dir resolves deterministically through
 /// the vault branch: `[project] id` names the project, `[obsidian]`
 /// enabled+vault names the vault root under `home`.
@@ -230,100 +262,20 @@ fn set_reading(readings: &mut [Reading], r: Reading) {
     readings[i] = r;
 }
 
-// AC2: the handoff signal reads the true beat-to-beat direction. Two
-// consecutive rises trip it; one rise, flat, or falling does not; and the
-// baseline advances with every measured beat, so beats whose row never
-// journaled can never pin the comparison to a stale pair.
+// AC2: the refusal_rate reading reports the trailing-window count and
+// names the machine-load discount while it holds. A rate is a count over
+// a window, never a direction; the beat draws no conclusion from it.
 #[test]
 fn refusal_rows() {
-    // Two rises: 0.05 -> 0.10 -> 0.20 trips the signal.
-    let mut data: Map<String, Value> = Map::new();
-    data.insert("refusal_rate".into(), json!(0.20));
-    mark_refusal_rate_trend(&mut data, Some((0.10, false)), Some((0.05, false)));
-    assert_eq!(data.get("refusal_rate_rising"), Some(&json!(true)));
-    assert_eq!(
-        data.get("refusal_rate_trend_unmeasured"),
-        Some(&json!(false))
-    );
-
-    // One rise only: 0.10 -> 0.10 -> 0.20 (flat, then up).
-    mark_refusal_rate_trend(&mut data, Some((0.10, false)), Some((0.10, false)));
-    assert_eq!(data.get("refusal_rate_rising"), Some(&json!(false)));
-
-    // Falling into the current beat: 0.05 -> 0.30 -> 0.20.
-    mark_refusal_rate_trend(&mut data, Some((0.30, false)), Some((0.05, false)));
-    assert_eq!(data.get("refusal_rate_rising"), Some(&json!(false)));
-
-    // Missing history reads unmeasured, never a false positive.
-    mark_refusal_rate_trend(&mut data, None, None);
-    assert_eq!(data.get("refusal_rate_rising"), Some(&json!(false)));
-    assert_eq!(
-        data.get("refusal_rate_trend_unmeasured"),
-        Some(&json!(true))
-    );
-
-    // The filed defect: a falling series of unjournalled beats. Each
-    // beat's record advances the baseline, so the label follows the
-    // true direction instead of the same stale pair.
-    let dir = tempfile::tempdir().unwrap();
-    let trend = dir.path();
-    for (n, current) in [0.175, 0.165, 0.150].iter().enumerate() {
-        let (p1, p2) = crate::refusal_trend::priors(trend, "x-bbbb");
-        let mut data: Map<String, Value> = Map::new();
-        data.insert("refusal_rate".into(), json!(current));
-        mark_refusal_rate_trend(&mut data, p1, p2);
-        assert_eq!(
-            data.get("refusal_rate_rising"),
-            Some(&json!(false)),
-            "beat {n}: a falling series must not read RISING"
-        );
-        crate::refusal_trend::record(
-            trend,
-            "x-bbbb",
-            &format!("2026-09-15T10:0{n}:00Z"),
-            *current,
-            false,
-        );
-    }
-
     let readings = sample_readings(board7(), org4(), cap_ok(), workers3());
-    let mut data = build_data(&readings, "x-bbbb");
+    let data = build_data(&readings, "x-bbbb");
     assert_eq!(data.get("refusal_rate"), Some(&json!(0.05)));
-    data.insert("refusal_rate_rising".into(), json!(true));
     let lines = render_lines("x-bbbb", &readings, &data, &None, "", "no change");
     let line = lines
         .iter()
         .find(|l| l.starts_with("refusal_rate:"))
         .unwrap();
-    assert_eq!(
-        line,
-        "refusal_rate: 5.0% (5/100 last 100 calls) - RISING (handoff signal)"
-    );
-
-    // A missing prior pair is stated on the line, never silently blank.
-    let mut data = build_data(&readings, "x-bbbb");
-    data.insert("refusal_rate_trend_unmeasured".into(), json!(true));
-    let lines = render_lines("x-bbbb", &readings, &data, &None, "", "no change");
-    let line = lines
-        .iter()
-        .find(|l| l.starts_with("refusal_rate:"))
-        .unwrap();
-    assert_eq!(
-        line,
-        "refusal_rate: 5.0% (5/100 last 100 calls) - UNMEASURED (needs two prior beats)"
-    );
-
-    // A trend that crosses the machine-load discount reads unmeasured,
-    // never rising: the two rates count different refusal sets.
-    let mut data: Map<String, Value> = Map::new();
-    data.insert("refusal_rate".into(), json!(0.20));
-    data.insert("load_discounted".into(), json!(true));
-    mark_refusal_rate_trend(&mut data, Some((0.10, false)), Some((0.05, false)));
-    assert_eq!(data.get("refusal_rate_rising"), Some(&json!(false)));
-    assert_eq!(
-        data.get("refusal_rate_trend_unmeasured"),
-        Some(&json!(true))
-    );
+    assert_eq!(line, "refusal_rate: 5.0% (5/100 last 100 calls)");
 
     // While the discount holds, the line names it.
     let readings = sample_readings(board7(), org4(), cap_ok(), workers3());
@@ -378,13 +330,12 @@ fn refusal_rows() {
         "pushback: 1/2 routes overturned (1 self, 1 escalate, 3 asks) = 50.0%"
     );
 
+    // The beat draws no conclusion from the rate: a high count is a count,
+    // never an attention line.
     let mut data: Map<String, Value> = Map::new();
-    data.insert("refusal_rate_rising".into(), json!(true));
+    data.insert("refusal_rate".into(), json!(0.20));
     let change = derive_change(None, &data, "");
-    assert!(
-        change.starts_with("attention: refusal rate rising"),
-        "change: {change}"
-    );
+    assert!(!change.contains("refusal"), "change: {change}");
 }
 
 /// An idle scope holding unplanned work is never "no change": the
@@ -572,7 +523,7 @@ fn pause_rows() {
     assert_eq!(out.len(), 1, "lines: {out:?}");
     assert!(out[0].contains("generation 5"), "line: {}", out[0]);
     assert!(
-        out[0].contains("fno agent incident status"),
+        out[0].contains("fno agent audit incident status"),
         "line: {}",
         out[0]
     );
@@ -625,7 +576,11 @@ fn pause_rows() {
         "line: {}",
         out[0]
     );
-    assert!(out[0].contains("fno do loops status"), "line: {}", out[0]);
+    assert!(
+        out[0].contains("fno agent loop control status"),
+        "line: {}",
+        out[0]
+    );
 
     let mut kw = crate::tick_ledger::ArmStatus {
         arm: "lead_wake".to_string(),
@@ -696,4 +651,53 @@ fn lone_change_appends_to_a_fresh_beat_and_refuses_a_stale_or_drifted_one() {
     assert!(appended_change_data(&chained, now, "again").is_some());
     let late: chrono::DateTime<chrono::Utc> = "2026-10-26T17:47:00Z".parse().unwrap();
     assert!(appended_change_data(&chained, late, "again").is_none());
+}
+
+#[test]
+fn explicit_checkin_heals_a_manifest_grant_before_resolving_the_level() {
+    let _lock = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let session = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
+    let _home = crate::claims::EnvVarGuard::set("FNO_AGENT_HOME", dir.path().to_str().unwrap());
+    let spaces = dir.path().join("spaces");
+    let _spaces = crate::claims::EnvVarGuard::set("FNO_SPACES_DIR", spaces.to_str().unwrap());
+    let _identity: Vec<_> = crate::claims::AMBIENT_IDENTITY_NAMES
+        .iter()
+        .map(|name| crate::claims::EnvVarGuard::unset(name))
+        .collect();
+    let _session = crate::claims::EnvVarGuard::set("CLAUDE_SESSION_ID", session);
+    let leads = spaces.join("fixture/leads");
+    std::fs::create_dir_all(&leads).unwrap();
+    std::fs::write(leads.join("fno.md"), format!(
+        "---\nscope: fno\nharness_session_id: {session}\nrole_level: 2\nrole_scope: fno\nrole_grantor: human\n---\n"
+    )).unwrap();
+    let home = crate::paths::AgentsHome::from_env();
+    for explicit in [true, false] {
+        crate::registry_store::seed_raw(&home.registry_json(), json!({
+            "schema_version": crate::state::REGISTRY_SCHEMA_VERSION,
+            "agents": [{"name": "grant-probe", "cwd": "/tmp", "created_at": "2026-12-22T00:00:00Z",
+                "status": "live", "harness": "claude", "harness_session_id": session}]
+        }).to_string());
+        let mut scope = if explicit {
+            "fno".into()
+        } else {
+            String::new()
+        };
+        let mut level = None;
+        resolve_missing_team_inputs(&mut scope, &mut level, &mut None, dir.path()).unwrap();
+        assert_eq!(scope, "fno");
+        assert_eq!(level, Some(2));
+        let registry = crate::state::load_registry(&home.registry_json()).unwrap();
+        assert_eq!(
+            registry
+                .entries
+                .first()
+                .expect("fixture registry row")
+                .role_scope
+                .as_deref(),
+            Some("fno")
+        );
+    }
 }

@@ -2,7 +2,7 @@
 //! `cli/src/fno/mcp/sidecar.py`. A lazy-start / lazy-exit Unix-socket
 //! daemon: it holds the in-memory `session_id -> registered channel` map,
 //! routes pokes to the owning push connection, and is the rendezvous so
-//! external `fno agent mcp send` calls reach the right per-session
+//! external `fno mail admin mcp send` calls reach the right per-session
 //! channel server. Lifecycle owned by fno.
 
 use serde_json::{json, Value};

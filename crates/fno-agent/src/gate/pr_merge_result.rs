@@ -4,10 +4,9 @@
 //! `cli/src/fno/pr/_merge_result.py`, which this command replaces.
 
 use crate::authorized_merge::PrFacts;
-use crate::gate_probes::{merge_result_verdict, run_probe};
+use crate::gate_probes::{merge_result_verdict, run_probe, RefReads};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// One `gh pr view` read fills the base/head the probe needs. Output is the
 /// Python command's contract: stdout `merge-result: ok - <reason>` at 0, stderr
@@ -23,11 +22,7 @@ pub fn run_merge_result_command(argv: &[String]) -> i32 {
         }
     };
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let run = |args: &[&str], dir: &Path| {
-        let mut cmd = Command::new(args[0]);
-        cmd.args(&args[1..]).current_dir(dir);
-        run_probe(cmd)
-    };
+    let run = |args: &[&str], dir: &Path| run_probe(fno_proto::git::argv_in(args, dir));
     let payload = run(
         &[
             "gh",
@@ -66,7 +61,7 @@ pub fn run_merge_result_command(argv: &[String]) -> i32 {
         head_sha,
         ..Default::default()
     };
-    let (verdict, reason) = merge_result_verdict(&cwd, &facts, &run);
+    let (verdict, reason) = merge_result_verdict(&cwd, &facts, RefReads::Live, &run);
     match verdict.as_str() {
         "ok" => {
             println!("merge-result: ok - {reason}");

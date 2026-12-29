@@ -116,7 +116,7 @@ pub(crate) fn stop_claude_confirmed(e: &state::RegistryEntry) -> bool {
                 eprintln!(
                     "gc: claude session {short} survived the stop ask and claude still \
                      reports its pid; the row stays. The override for a session \
-                     claude's supervisor respawns is `fno agent rm`."
+                     claude's supervisor respawns is `fno agent session rm`."
                 );
             }
         }
@@ -233,7 +233,9 @@ pub(crate) fn stop_claude_confirmed_with(
 /// `claude agents --json --all` snapshot. A read that fails answers None -
 /// an unread witness never confirms.
 fn agents_roster_row(short: &str) -> Option<ClaudeAgentRow> {
-    crate::claude_roster::read_all_agents().find(short).cloned()
+    crate::claude_roster::read_all_agents_fresh()
+        .find(short)
+        .cloned()
 }
 
 /// The recorded start token for a survivor's pid: the roster's `procStart`

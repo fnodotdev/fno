@@ -1031,7 +1031,7 @@ pub fn render(result: &DispatchResult, json_output: bool) -> (String, i32) {
         };
         format!(
             "think dispatched: {} -> bg /think {} (live pointer resolved={resolved}). Watch it \
-             with: fno agent watch",
+             with: fno agent session watch",
             shown(&result.node_id),
             shown(&result.think_session)
         )

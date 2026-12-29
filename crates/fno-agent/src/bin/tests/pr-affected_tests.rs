@@ -51,6 +51,11 @@ fn any_other_code_or_lane_input_runs_every_lane() {
         paths(&["crates/fno-agent/src/paths.rs"]),
         paths(&["tests/fixtures/report.md"]),
         paths(&["docs/env-vars.md"]),
+        paths(&["docs/architecture/background-processes.md"]),
+        paths(&["docs/architecture/decision-record.md"]),
+        paths(&["docs/config.example.toml"]),
+        paths(&["docs/configuration-guide.md"]),
+        paths(&["docs/mux-key-reference.md"]),
         paths(&["skills/x/SKILL.md", "scripts/ci/check.sh"]),
         paths(&[]),
     ] {

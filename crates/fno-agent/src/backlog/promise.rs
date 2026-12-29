@@ -10,7 +10,6 @@
 //! first merge of a split closes nothing. `--force --reason` is the
 //! operator override.
 
-use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -19,6 +18,7 @@ use super::merge_evidence::{
     fill_ref_urls, node_pr_refs, query_pr_state, repo_slug_from_url, PrReadError,
 };
 use crate::acceptance_evidence::decide_probe_run;
+use crate::prove_it_verdicts::{prove_it_verdict_rows, SharedVerdicts};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PromiseOutcome {
@@ -61,38 +61,13 @@ fn ok_verdict(warning: Option<String>) -> PromiseVerdict {
     }
 }
 
-/// The canonical root whose `.fno/carveouts.jsonl` owns the node's work:
-/// the canonical (main) working tree from `git worktree list`, else the cwd
-/// itself. Never raises. The _carveout_ledger_root twin.
+/// The main checkout whose `.fno/carveouts.jsonl` owns the node's work, else
+/// the cwd itself.
 fn carveout_ledger_root(cwd: Option<&str>) -> PathBuf {
-    let Some(cwd) = cwd else {
+    let Some(cwd) = cwd.map(Path::new) else {
         return PathBuf::from(".");
     };
-    let out = std::process::Command::new("git")
-        .args(["worktree", "list", "--porcelain"])
-        .current_dir(cwd)
-        .output_bounded(LOCAL_SECS);
-    if let Ok(out) = out {
-        let text = String::from_utf8_lossy(&out.stdout);
-        for block in text.split("\n\n") {
-            let mut path: Option<String> = None;
-            let mut bare = false;
-            for line in block.lines() {
-                if let Some(p) = line.strip_prefix("worktree ") {
-                    path = Some(p.to_string());
-                }
-                if line.trim() == "bare" {
-                    bare = true;
-                }
-            }
-            if let Some(p) = path {
-                if !bare && Path::new(&p).join(".git").exists() {
-                    return PathBuf::from(p);
-                }
-            }
-        }
-    }
-    PathBuf::from(cwd)
+    crate::paths::canonical_repo_root(cwd).unwrap_or_else(|| cwd.to_path_buf())
 }
 
 /// Unharvested `deferred` carve-outs on the node's project ledger. A missing
@@ -161,7 +136,18 @@ pub(crate) fn resolve_promise_evidence(
     extra_refs: &[(i64, Option<String>)],
     repo: Option<&str>,
 ) -> PromiseVerdict {
-    resolve_promise_evidence_with(node, cwd, extra_refs, repo, &query_pr_state)
+    let verdicts = SharedVerdicts::new(&prove_it_verdict_rows);
+    resolve_promise_evidence_with(node, cwd, extra_refs, repo, &verdicts, &query_pr_state)
+}
+
+/// The same decision for one node of a sweep, over the sweep's one verdict
+/// read.
+pub(crate) fn resolve_promise_in_sweep(
+    node: &Value,
+    cwd: Option<&str>,
+    verdicts: &SharedVerdicts,
+) -> PromiseVerdict {
+    resolve_promise_evidence_with(node, cwd, &[], None, verdicts, &query_pr_state)
 }
 
 /// The seam variant: the same decision with the PR-state read injectable.
@@ -172,6 +158,7 @@ pub(crate) fn resolve_promise_evidence_with<Q>(
     cwd: Option<&str>,
     extra_refs: &[(i64, Option<String>)],
     repo: Option<&str>,
+    verdicts: &SharedVerdicts,
     query: &Q,
 ) -> PromiseVerdict
 where
@@ -265,20 +252,57 @@ where
             plan_file = Path::new(cwd).join(plan_file);
         }
     }
-    let text = match std::fs::read_to_string(&plan_file) {
-        Ok(t) => t,
-        // Fail closed: an unreadable plan cannot prove its promises, and the
-        // old skip read as a clean pass on the daemon close path.
-        Err(e) => {
-            return PromiseVerdict {
-                outcome: PromiseOutcome::Unmet,
-                reason: Some(format!(
-                    "{node_id}: promise gate cannot read plan {plan_clean} ({e}); \
-                     the plan's promises are unverified. Restore the plan or close \
-                     with --force --reason."
-                )),
-                warning: None,
-            };
+    // The literal path first (through a plan directory's `00-INDEX.md`
+    // entry point too), else the same name in this machine's own plans
+    // folder - the one lookup `merge_architect`'s architect gate shares
+    // (a node bound on another machine names a path only that machine
+    // has, but every plan lands under one `plans/` folder). `resolved`
+    // is the file actually read, for Condition B's probe runner below -
+    // never the literal `plan_clean`, which a fallback match proves
+    // unreadable right here.
+    let (text, resolved) = match crate::plans_path::read_plan_entry(&plan_file) {
+        Some((t, used)) => (t, used),
+        None => {
+            // `cwd` is the node's RECORDED cwd, the writing machine's own
+            // path on a node bound elsewhere - exactly the string this
+            // fallback exists to work around, so anchoring the plans-folder
+            // lookup at it directly would ask a foreign path for a local
+            // answer. `gate_cwd_for` maps that recorded cwd (plus the
+            // node's `project`) to a directory that actually exists here.
+            let anchor = gate_cwd_for(node)
+                .map(PathBuf::from)
+                .or_else(|| cwd.map(PathBuf::from).filter(|p| p.is_dir()))
+                .unwrap_or_else(|| PathBuf::from("."));
+            match crate::plans_path::resolve_plan_fallback(plan_path, &plan_file, &anchor) {
+                Some((t, used)) => {
+                    eprintln!(
+                        "fno backlog done: {node_id}'s bound plan unreadable at {}; using \
+                         {} found by name in the project's plans folder",
+                        plan_file.display(),
+                        used.display()
+                    );
+                    (t, used)
+                }
+                // Fail closed: an unreadable plan cannot prove its promises,
+                // and the old skip read as a clean pass on the daemon close
+                // path.
+                None => {
+                    return PromiseVerdict {
+                        outcome: PromiseOutcome::Unmet,
+                        reason: Some(format!(
+                            "{node_id}: promise gate cannot read plan {plan_clean}, and \
+                             the project's plans folder has no {} by that name; the \
+                             plan's promises are unverified. Restore the plan or close \
+                             with --force --reason.",
+                            Path::new(plan_clean)
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_default()
+                        )),
+                        warning: None,
+                    };
+                }
+            }
         }
     };
 
@@ -326,7 +350,7 @@ where
     // is claimed work whose outcome did not hold; it needs no declaration.
     // A failed reader is a warning, never a block.
     if !node_id.is_empty() {
-        match crate::prove_it_verdicts::prove_it_verdict_rows() {
+        match verdicts.rows() {
             Err(e) => {
                 return ok_verdict(Some(format!(
                     "prove-it verdict read failed ({e}); gate skipped for this close"
@@ -361,7 +385,7 @@ where
     if close_probes {
         let mut args: Vec<String> = vec![
             "--plan".into(),
-            plan_clean.to_string(),
+            resolved.to_string_lossy().into_owned(),
             "--key".into(),
             "close_probes".into(),
         ];
@@ -799,11 +823,20 @@ pub(crate) fn merged_delivery_settled(
     let Some(plan_path) = plan_path.filter(|p| !p.is_empty()) else {
         return true;
     };
-    let Some(path) = resolve_plan_path(plan_path, cwd) else {
+    let Some(literal) = resolve_plan_path(plan_path, cwd) else {
         return false;
     };
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        return false;
+    // The same shared lookup the close gate and the architect gate use: a
+    // node merged on another machine still names that machine's path here.
+    let text = match crate::plans_path::read_plan_entry(&literal) {
+        Some((t, _)) => t,
+        None => {
+            let anchor = cwd.map(Path::new).unwrap_or_else(|| Path::new("."));
+            match crate::plans_path::resolve_plan_fallback(plan_path, &literal, anchor) {
+                Some((t, _)) => t,
+                None => return false,
+            }
+        }
     };
     let Ok(frontmatter) = crate::plan_doc::codec::parse_frontmatter(&text) else {
         return false;

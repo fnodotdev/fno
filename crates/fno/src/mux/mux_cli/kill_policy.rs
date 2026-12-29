@@ -500,8 +500,13 @@ pub fn kill_selector(selector: kill_policy::Selector, json: bool) -> i32 {
     let partition = kill_policy::partition(&rows);
     let wedged: Vec<(String, Option<String>)> = partition.wedged.clone();
     let targets = kill_policy::selector_targets(selector, &partition);
-    let spared: Vec<(String, u64)> = partition
-        .stale_with_panes
+    // Under --all a stale server with panes is a target, killed below, so
+    // only --stale-idle spares one.
+    let spared_names: &[String] = match selector {
+        kill_policy::Selector::StaleIdle => &partition.stale_with_panes,
+        kill_policy::Selector::All => &[],
+    };
+    let spared: Vec<(String, u64)> = spared_names
         .iter()
         .filter_map(|name| {
             rows.iter()
@@ -511,7 +516,7 @@ pub fn kill_selector(selector: kill_policy::Selector, json: bool) -> i32 {
         .collect();
     let mut summary = serde_json::json!({
         "restarted": [],
-        "spared": partition.stale_with_panes,
+        "spared": spared_names,
         "wedged": partition.wedged.iter().map(|(s, _)| s.clone()).collect::<Vec<_>>(),
         "other": partition.other,
         "refused": [],
@@ -549,6 +554,7 @@ pub fn kill_selector(selector: kill_policy::Selector, json: bool) -> i32 {
                     .push(serde_json::json!({
                         "session": session,
                         "killed": false,
+                        "unkept": unkept.len(),
                         "refusal": refusal,
                     }));
                 exit = EXIT_ERROR;
@@ -559,6 +565,16 @@ pub fn kill_selector(selector: kill_policy::Selector, json: bool) -> i32 {
         if matches!(outcome.path, KillPath::Unrecoverable) {
             eprintln!("{}", outcome.note);
             exit = EXIT_ERROR;
+            // The server still runs: never a restarted row.
+            summary["sessions"]
+                .as_array_mut()
+                .expect("array")
+                .push(serde_json::json!({
+                    "session": session,
+                    "killed": false,
+                    "failed": true,
+                }));
+            continue;
         }
         let (preserved, ended) = match &measured {
             Some(panes) => (
@@ -595,7 +611,7 @@ pub fn kill_selector(selector: kill_policy::Selector, json: bool) -> i32 {
     for (name, panes) in &spared {
         eprintln!(
             "fno: mux session '{name}' has {panes} live pane(s); its stale-wire server \
-is spared. Use `fno agent restart --mux` (or kill-server --all) to force-kill it."
+is spared. Use `fno restart --mux` (or kill-server --all) to force-kill it."
         );
     }
     if json {

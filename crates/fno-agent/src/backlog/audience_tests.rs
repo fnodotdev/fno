@@ -32,13 +32,26 @@ fn scoping_refusal_names_the_stage_and_the_flag() {
     let msg = scoping_refusal(&no_audience, stage).unwrap();
     assert!(msg.contains("--audience"), "{msg}");
 
+    // A project id that is an absolute path names its own persona directory,
+    // so the fixture needs no environment.
+    let home = tempfile::tempdir().unwrap();
     let coarse = serde_json::json!({
         "id": "x-a3",
         "audience": "customers",
-        "done_means": "green"
+        "done_means": "green",
+        "project": home.path()
     });
+    assert!(
+        scoping_refusal(&coarse, stage).is_none(),
+        "a project with no persona owes none"
+    );
+    std::fs::write(home.path().join("solo-operator.md"), "persona").unwrap();
     let msg = scoping_refusal(&coarse, stage).unwrap();
     assert!(msg.contains("customer:<persona>"), "{msg}");
+    std::fs::remove_file(home.path().join("solo-operator.md")).unwrap();
+    std::fs::create_dir(home.path().join("solo-founder")).unwrap();
+    std::fs::write(home.path().join("solo-founder/PERSONA.md"), "persona").unwrap();
+    assert!(scoping_refusal(&coarse, stage).is_some());
 
     let scoped = serde_json::json!({
         "id": "x-a4",
@@ -52,6 +65,14 @@ fn scoping_refusal_names_the_stage_and_the_flag() {
         "done_means": "green"
     });
     assert!(scoping_refusal(&internal_scoped, stage).is_none());
+}
+
+#[test]
+fn scoping_refusal_reports_all_missing_fields_together() {
+    let row = serde_json::json!({"id": "x-missing"});
+    let msg = scoping_refusal(&row, "target start").unwrap();
+    assert_eq!(msg.matches("fno backlog update").count(), 1, "{msg}");
+    assert!(msg.ends_with("fno backlog update x-missing 'done_means=<text>' audience=internal 'why=<reason for this audience>'"), "{msg}");
 }
 
 #[test]
@@ -162,4 +183,13 @@ fn flat_frontmatter_normalizes_to_the_skills_shape_once() {
     normalize_persona_frontmatter(&laid);
     assert_eq!(std::fs::read_to_string(&laid).unwrap(), before);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_refusal_names_the_flag_the_door_parses() {
+    let err = parse_audience_flag(None, "fno", "--audience")
+        .unwrap_err()
+        .0;
+    assert!(err.contains("--audience is required"), "{err}");
+    assert!(!err.contains("--scope"), "{err}");
 }

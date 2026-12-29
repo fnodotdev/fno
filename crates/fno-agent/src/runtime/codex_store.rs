@@ -29,13 +29,28 @@ pub(crate) fn codex_rollout_path(
     root: Option<&std::path::Path>,
     session_id: &str,
 ) -> Option<std::path::PathBuf> {
+    find_codex_rollout(root, session_id).ok().flatten()
+}
+
+/// [`codex_rollout_path`] for a caller that must know there is none: `Err` when
+/// the store cannot be walked. A store that codex has not made yet holds none.
+pub(crate) fn find_codex_rollout(
+    root: Option<&std::path::Path>,
+    session_id: &str,
+) -> Result<Option<std::path::PathBuf>, ()> {
     let root = root
         .map(std::borrow::Cow::Borrowed)
-        .or_else(|| codex_home().map(|home| std::borrow::Cow::Owned(home.join("sessions"))))?;
-    crate::daemon::index_tree(root.as_ref(), 0)
-        .ok()?
+        .or_else(|| codex_home().map(|home| std::borrow::Cow::Owned(home.join("sessions"))))
+        .ok_or(())?;
+    let missing = std::fs::symlink_metadata(&root)
+        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
+    if missing {
+        return Ok(None);
+    }
+    let files = crate::daemon::index_tree(root.as_ref(), 0)?;
+    Ok(files
         .into_iter()
-        .find_map(|(name, path)| codex_rollout_matches(&name, session_id).then_some(path))
+        .find_map(|(name, path)| codex_rollout_matches(&name, session_id).then_some(path)))
 }
 
 /// Read the source stamp from a rollout only when its first record identifies

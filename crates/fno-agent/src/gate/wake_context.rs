@@ -170,9 +170,24 @@ pub(crate) fn wake_context(payload: &str) -> Option<String> {
     Some(text)
 }
 
+/// The prompt under a daemon arm's mail header; any other prompt as it is. A
+/// peer's mail is no wake.
+pub(crate) fn under_arm_header(prompt: &str) -> String {
+    use crate::mail_header::{classify, delivered_headers, display_body, Framing};
+    let from_arm = classify(prompt) == Framing::Header
+        && delivered_headers(prompt)
+            .first()
+            .is_some_and(|h| crate::system_sender::is_system_sender(&h.sender));
+    if from_arm {
+        display_body(prompt)
+    } else {
+        prompt.to_string()
+    }
+}
+
 /// Bare means the trimmed, lowercased prompt EQUALS a wake word.
 fn is_wake_word(prompt: &str) -> bool {
-    WAKE_WORDS.contains(&prompt.trim().to_lowercase().as_str())
+    WAKE_WORDS.contains(&under_arm_header(prompt).trim().to_lowercase().as_str())
 }
 
 /// The injection: what a woken worker needs to run to its next real gate.

@@ -1,4 +1,4 @@
-//! `fno agent team` (the bare `fno agent hq`): one read of every role,
+//! `fno agent hq` (the bare `fno agent hq`): one read of every role,
 //! its scope, its holder, and whether the registry and the graph agree. A
 //! read leaf with no action of its own: the router rewrites it into
 //! `status --team`, because the binary's action list is shrink-only.
@@ -23,7 +23,7 @@ const TERMINAL_ROW: [&str; 4] = ["exited", "orphaned", "failed", "permanent_dead
 const TERMINAL_PLAN: [&str; 2] = ["done", "superseded"];
 
 const HELP: &str = "\
-Usage: fno agent team [OPTIONS]
+Usage: fno agent hq [OPTIONS]
 
   The whole team: every live role, its scope, its holder, its grantor, and
   whether the registry and the graph agree.
@@ -50,7 +50,7 @@ pub fn run_team(args: &[String]) -> i32 {
                 return 0;
             }
             other => {
-                eprintln!("fno agent team: no such option: {other}");
+                eprintln!("fno agent hq: no such option: {other}");
                 return 2;
             }
         }

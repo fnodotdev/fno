@@ -7,7 +7,7 @@
 # scripts/ci/command-collapse-map.tsv before this file can regenerate, or the lint
 # refuses with `collapsed action inventory drifted ... code-only=[...]`. Copy a
 # neighbouring row: tier T1 keeps the pre-collapse typing, and the refs column
-# comes from the sweep in scripts/diagnostics/command-callers.py, not from a guess.
+# comes from a whole-repo caller sweep, not from a guess.
 # The map's contract test pins the inventory count, so that number moves in the
 # same PR. Two separate branches hit this within one hour on 2026-08-13, which
 # is why it is written here rather than learned twice.
@@ -315,3 +315,4 @@ update
 version
 whoami cost
 whoami ledger
+config setup

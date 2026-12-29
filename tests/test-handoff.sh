@@ -19,7 +19,7 @@
 # is scriptable per-scenario via marker files in SCENARIO_DIR:
 #   $SCENARIO_DIR/fno-ask-rc      -> numeric rc for `fno agent spawn`
 #   $SCENARIO_DIR/fno-ask-out     -> stdout for `fno agent spawn`
-#   $SCENARIO_DIR/fno-list-out    -> stdout for `fno agent list` (JSON)
+#   $SCENARIO_DIR/fno-list-out    -> stdout for `fno agent session list` (JSON)
 #   $SCENARIO_DIR/fno-claim-rc    -> rc for every `fno agent claim` invocation
 #                                    (default 0; set to non-zero to fail selectively)
 #   $SCENARIO_DIR/fno-claim-acquire-rc -> rc for claim acquire only
@@ -27,6 +27,8 @@
 #   $SCENARIO_DIR/fno-event-emit-rc    -> rc for fno doctor event emit
 
 set -uo pipefail
+# The test drives fno-agent itself, so it stands for the front door.
+export FNO_FRONT_DOOR=1
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SCRIPT="$REPO_ROOT/skills/target/scripts/handoff.sh"
@@ -358,6 +360,7 @@ CONFIGEOF
   cat > "$sbx/stub-bin/fno" <<'STUBEOF'
 #!/usr/bin/env bash
 [ "${1:-}" = agent ] && set -- agents "${@:2}"
+[ "${1:-}" = mail ] && set -- agents "$@"
 # The nested agents spellings answer like the flat commands they forward to.
 case "$1 $2" in
   "agents session"|"agents registry"|"agents internal"|"agents fleet"|"agents audit") set -- agents "${@:3}" ;;
@@ -529,6 +532,11 @@ case "$subcmd1 $subcmd2" in
     ;;
   "agents rm")
     exit 0
+    ;;
+  "config get")
+    # The autonomy master switch reads the real answer: a stub that printed
+    # nothing would park every case.
+    exec "$FNO_FRONT_REAL" "$@"
     ;;
   whoami*)
     # Delegate to the REAL implementation. The context-probe shim resolves to
@@ -1372,6 +1380,7 @@ CALL_LOG="$SBX/call-log"
 cat > "$SBX/stub-bin/fno" <<'STALEEOF'
 #!/usr/bin/env bash
 [ "${1:-}" = agent ] && set -- agents "${@:2}"
+[ "${1:-}" = mail ] && set -- agents "$@"
 # The nested agents spellings answer like the flat commands they forward to.
 case "$1 $2" in
   "agents session"|"agents registry"|"agents internal"|"agents fleet"|"agents audit") set -- agents "${@:3}" ;;
@@ -1382,6 +1391,11 @@ case "$1 $2" in
     esac ;;
 esac
 echo "fno $*" >> "${CALL_LOG:-/dev/null}"
+# The autonomy master switch is on, so the run reaches the rung read.
+if [ "${1:-} ${2:-}" = "config get" ]; then
+  echo True
+  exit 0
+fi
 if [ "${1:-} ${2:-} ${3:-}" = "do plan rung" ]; then
   echo "No such command 'rung'." >&2
   exit 2

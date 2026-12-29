@@ -2,7 +2,7 @@
 
 footnote answers two different questions with two different truth families.
 
-Family 1 is `fno agent fleet truth`, backed by `cli/src/fno/agents/session_truth.py`.
+Family 1 is `fno agent fleet truth`, backed by `crates/fno-agent/src/runtime/session_truth.rs`.
 It reads the resolved transcript tail and content-aware activity age to answer whether a session is alive or working.
 
 Family 2 is `truth_status` plus the target orienter's `manifest-live` check.
@@ -30,6 +30,10 @@ This cache answers only whether another session recently touched this worktree.
 
 It never establishes death, orphaning, work ownership, or completion, and it is not registered on `PreToolUse`, so it cannot refuse `Edit`, `Write`, or `Bash`. Missing, malformed, or unreadable stamp state fails open to silence. Stale files are harmless because the reader judges only mtime and needs no retention sweep. The advisory includes the stable `fno-overlap-observed` marker. Both SessionStart carriers route that one observation through `fno agent workspace worktree overlap-record`. The machine-global event journal, not the transcript, is the durable, countable record. Read recurrence with `fno agent workspace worktree overlaps [--since DAYS] [--json]`. The carrier is advisory-only and always exits zero. A missing or old CLI, a rejected payload, lock contention, or a degraded fold surfaces `[fno-overlap-unrecorded]` or `[fno-overlap-count-unavailable]` rather than refusing a tool call. The shared predicate stays read-only and is never registered on `PreToolUse`.
 
+This note stays advisory. The write-time refusal is the `worktree-owner-guard` leg of the PreToolUse hook gate (`crates/fno-agent/src/runtime/hook/worktree_owner_guard.rs`). It covers an `Edit`, a `Write`, and a Bash `git commit`, `git push` or `fno do pr push`. The target is a worktree whose target manifest names another session. When `predecessor::live` finds positive evidence that this session still runs, the guard refuses. That evidence is a claude process, a loaded codex thread, an open watch or park, or a transcript that moved within 15 minutes. A failed read, a missing manifest, or a path outside every worktree base allows. A writer whose transcript `derived-from` lines name the owner is the owner and writes. A `/clear` or a forked resume leaves such a line.
+
+A claude id change follows the transcript's `derived-from` record, read in one place: `crates/fno-agent/src/runtime/session_lineage.rs`. `/clear` and a fork mint a new id. Only a `clear` entry continues a conversation, so only `clear` moves a row. A fork is a copy, because claude forks only a session that still runs, and the parent keeps its row even after it stops. A `launch` or `subprocess` entry names the session that started this one, and `resume` and `compact` keep the id. The guard only allows, so `derives_from` follows `clear`, `fork`, `launch` and `subprocess`: a helper the owner started writes in the owner's tree. The SessionStart report hands the new id to `spawn_follow`, because claude writes the record only after the SessionStart hooks return. The follow moves the row that holds the parent to the new id, then re-points that row's target manifest, its `target-session:` node claim and its lead manifest. It moves them only when exactly one row holds the cleared parent and no claude `<pid>.json` record names it. An unknown parent, a live parent or an unreadable roster moves nothing. `claude --bg --resume` of a stopped session keeps its id, so it needs no move.
+
 The writer is the claim-heartbeat leg in `crates/fno-agent/src/runtime/hook/front/post_tool.rs`. Its unit tests cover the holder gate and renewal. Verify the reader contract with `bash tests/hooks/test_worktree_live_peers.sh`.
 
 ## What is proved and what is assumed
@@ -52,7 +56,7 @@ Every liveness word the fleet renders is one of two things. A measurement, which
 
 `classify` in `crates/fno-agent/src/runtime/claims.rs` is the one implementation of the rule, including the hybrid and suspect arms. The Python twin is deleted. `crates/fno-agent/tests/claim_classifier_parity.rs` holds the verdicts it froze.
 
-`liveness_origin` still has two producers, and a shared corpus guards them. Both producers read one corpus, `schemas/agents-row-contradiction.json`, asserted from Python in `cli/tests/agents/test_row_contradiction.py` and from Rust in `row_contradiction_fixture_matches_python_projection`.
+`liveness_origin` still has two producers, and a shared corpus guards them. Both producers read one corpus, `schemas/agents-row-contradiction.json`, asserted from Python in `cli/tests/agents/test_row_contradiction.py` and from Rust in `row_contradiction_fixture_matches_python_projection`. <!-- doc-claims-ok: deleted with the Python runtime, kept as the design record -->
 
 That corpus is worth reading before trusting any parity claim here. It existed and drove both languages while the two producers still disagreed, because none of its cases carried the one row shape that separated them. A corpus blind to a divergence reads exactly like a corpus proving there is none. Add the case that fails before you add the rule that passes.
 
@@ -98,7 +102,7 @@ A session's identity has more than one answerer, and they disagree (a 2026-09-08
 
 | Store | Reader | What it answers |
 |---|---|---|
-| `~/.claude/projects/<proj>/<uuid>.jsonl` | `_reachable_from_transcripts` (`cli/src/fno/agents/discover.py:2239`), directory from `default_projects_dir()` (`:125`) | Every claude session that ever ran under this HOME. The broadest source, no recency cutoff: staleness is what makes a session asleep rather than absent. |
+| `~/.claude/projects/<proj>/<uuid>.jsonl` | `_reachable_from_transcripts` (`cli/src/fno/agents/discover.py:2239`), directory from `default_projects_dir()` (`:125`) | Every claude session that ever ran under this HOME. The broadest source, no recency cutoff: staleness is what makes a session asleep rather than absent. | <!-- doc-claims-ok: deleted with the Python runtime, kept as the design record -->
 | `~/.fno/agents/registry.json` | `_reachable_from_registry` (`discover.py:2301`) via `fno.agents.registry.load_registry` | fno-adopted rows for every provider, including dead-pid and exited ones. |
 | `~/.claude/daemon/roster.json` | `_reachable_from_roster` (`discover.py:2353`), directory from `FNO_CLAUDE_DAEMON_DIR` | The claude daemon's own worker roster, including exited stamps. |
 | `node.sessions[]` in `~/.fno/graph.json` | `_reachable_from_graph` (`discover.py:2407`) via `fno.graph.load.load_graph` | The weakest source: a session proven to have existed for some phase of some node. |
@@ -108,7 +112,7 @@ A session's identity has more than one answerer, and they disagree (a 2026-09-08
 
 `discover_live_sessions` (`discover.py:2606`) is the listing counterpart. It unions pid-file sidecars (`~/.claude/sessions`, from `default_sessions_dir()` at `discover.py:122`), the same transcript stores, daemon rosters, and the registry, then attaches family-1 truth per candidate. It answers "who is alive", never "does this token exist": the liveness gate deliberately drops asleep sessions, which is why the token resolvers also consult the durable stores.
 
-The 2026-09-05 incident this section closes: `fno agent mail send` refused session `01a06886-9405-74a1-8afd-5b67baf89604` as ambiguous while 0 of the registry's rows carried the id. A one-token refusal naming two candidates can only arise across sources. Two distinct identity keys matched one token, and the unlocated "sixth store" was `~/.claude/projects`, already the transcripts row above. The attribution line turns the next such refusal from a mystery into a reading.
+The 2026-09-05 incident this section closes: `fno mail send` refused session `01a06886-9405-74a1-8afd-5b67baf89604` as ambiguous while 0 of the registry's rows carried the id. A one-token refusal naming two candidates can only arise across sources. Two distinct identity keys matched one token, and the unlocated "sixth store" was `~/.claude/projects`, already the transcripts row above. The attribution line turns the next such refusal from a mystery into a reading.
 
 ## Mail boundary
 

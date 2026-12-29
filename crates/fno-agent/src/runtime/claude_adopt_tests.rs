@@ -17,7 +17,10 @@ fn an_opencode_spawn_counts_against_its_models_vendor() {
         spawn(serde_json::json!(["-m", "openai/gpt-6"])).as_deref(),
         Some("openai")
     );
-    assert_eq!(spawn(serde_json::json!([])).as_deref(), Some("zai"));
+    // No model named: the spawn names no vendor, so the gate skips the
+    // provider axis. An ambient stamp is the spawning session's own route,
+    // not this worker's - it never counts an unnamed opencode spawn.
+    assert_eq!(spawn(serde_json::json!([])), None);
     assert_eq!(opencode_model_vendor("glm-5.3"), None);
 }
 use crate::claude_roster::RosterWorker;
@@ -26,6 +29,7 @@ use crate::AgentStatus;
 
 fn worker() -> RosterWorker {
     RosterWorker {
+        job_id: String::new(),
         session_id: "a1b2c3d4-1111-2222-3333-444455556666".into(),
         pid: Some(5001),
         repl_pid: None,
@@ -480,4 +484,32 @@ fn a_refresh_wins_the_seed_when_the_birth_recorded_none() {
         Some("stale"),
         "the carry preserves only a birth-recorded seed; a seedless birth keeps the refresh's own value"
     );
+}
+
+#[test]
+fn a_kept_job_follows_only_an_unclaimed_session() {
+    let mut rows = vec![RegistryEntry {
+        name: "arlo".into(),
+        short_id: "436aaa74".into(),
+        harness: Some("claude".into()),
+        harness_session_id: Some("old".into()),
+        ..Default::default()
+    }];
+    assert_eq!(
+        follow_job_session(&mut rows, "436aaa74", "new", Some("/new.jsonl")),
+        Some(0)
+    );
+    assert_eq!(rows.first().unwrap().short_id, "436aaa74");
+    assert_eq!(rows.first().unwrap().predecessor_session_ids, vec!["old"]);
+    rows.push(RegistryEntry {
+        harness: Some("claude".into()),
+        harness_session_id: Some("taken".into()),
+        ..Default::default()
+    });
+    let before = serde_json::to_value(&rows).unwrap();
+    assert_eq!(
+        follow_job_session(&mut rows, "436aaa74", "taken", None),
+        None
+    );
+    assert_eq!(serde_json::to_value(&rows).unwrap(), before);
 }

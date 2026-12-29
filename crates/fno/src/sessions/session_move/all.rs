@@ -76,9 +76,9 @@ fn target_is_newer(shell: &dyn Shell, host: &str, doc: &std::path::Path) -> bool
     }
 }
 
-/// The canon doc path for a scope, from `fno config paths handoff`.
+/// The canon doc path for a scope, from `fno config doctor --paths handoff`.
 fn canon_path(shell: &dyn Shell, scope: &str) -> Option<PathBuf> {
-    let args = ["config", "paths", "handoff", "--scope", scope].map(String::from);
+    let args = ["config", "doctor", "--paths", "handoff", "--scope", scope].map(String::from);
     let out = shell.run("fno", &args).ok()?;
     let path = out.stdout.trim();
     (out.code == 0 && !path.is_empty()).then(|| PathBuf::from(path))

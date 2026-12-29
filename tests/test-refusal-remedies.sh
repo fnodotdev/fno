@@ -101,7 +101,7 @@ require "$PRE" "rm -rf '\$LOCKDIR'" "preflight: rm -rf remains the last rung"
 # each property is pinned by a marker on ONE physical source line (a phrase
 # split across a Rust string continuation is not pinned by grep).
 require "$CV" "the row is the resume handle" "resume(rust): messages name the handle cost"
-require "$CV" "fno agent adopt" "resume(rust): rm-then-adopt rebind pair named"
+require "$CV" "fno agent registry adopt" "resume(rust): rm-then-adopt rebind pair named"
 require "$CV" "gone for good" "resume(rust): rm framed as the gone-for-good case"
 # The two resume-cwd refusal messages moved to the resume gate module.
 require "$RG" "recoverable first" "resume(rust): path-recovery check precedes the remedy"
@@ -113,7 +113,7 @@ require "$RG" "nothing resumable" "resume(rust): idless row told the truth, no i
 # checks are the live contract. The override-in-help needle greps the Rust
 # refusal builder, where the rm refusals live since the file-budget move.
 RRD="$REPO_ROOT/crates/fno-agent/src/runtime/daemon/rm_refusal_detail.rs"
-require "$RRD" "fno agent rm --help\`, not here." \
+require "$RRD" "fno agent session rm --help\`, not here." \
     "rm-fallback(rust): override lives in --help, never in the refusal"
 for pair in "claude:crates/fno-agent/src/spawn/claude_ask.rs" "codex:crates/fno-agent/src/spawn/codex_ask.rs" "gemini:crates/fno-agent/src/spawn/gemini_ask.rs"; do
     h=${pair%%:*}

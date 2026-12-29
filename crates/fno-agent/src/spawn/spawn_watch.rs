@@ -28,7 +28,7 @@ const KEEP_MS: i64 = 24 * 60 * 60_000;
 /// The gate's 240s queue plus startup: a refused call's own record is
 /// written inside this.
 const GATE_WAIT_MS: i64 = 5 * 60_000;
-const SENDER: &str = "fno-spawn-watch";
+const SENDER: &str = "fno/spawn-watch";
 
 /// A launch the caller waits on in its own Bash call (`codex exec`,
 /// `pi -p`) already answers it, so only detached launches are watched: a
@@ -37,9 +37,8 @@ const SENDER: &str = "fno-spawn-watch";
 fn detached(r: &Record) -> bool {
     r.launch.harness.as_harness() == Harness::Claude
         || r.command.is_empty()
-        || ["agents spawn", "pane run"]
-            .iter()
-            .any(|w| r.command.contains(w))
+        || crate::launch_record::names_fno_spawn(&r.command)
+        || r.command.contains("pane run")
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -68,7 +67,7 @@ struct Watch {
     closed: bool,
 }
 
-fn watch_dir(home: &AgentsHome) -> PathBuf {
+pub(crate) fn watch_dir(home: &AgentsHome) -> PathBuf {
     home.root().join("spawn-watch")
 }
 
@@ -86,7 +85,7 @@ pub(crate) fn caller_of(home: &AgentsHome, sid: &str) -> Option<String> {
 }
 
 /// The pending and the claimed copy of one launch share this key.
-fn record_key(r: &Record) -> String {
+pub(crate) fn record_key(r: &Record) -> String {
     use sha2::{Digest, Sha256};
     let at = r.launched_at_ms.to_string();
     let tail = r.launch.name.as_deref().unwrap_or(&r.launch.cwd);
@@ -138,15 +137,10 @@ fn millis(stamp: &str) -> Option<i64> {
         .map(|d| d.timestamp_millis())
 }
 
-/// The gate refused this caller's spawn and the caller holds the refusal.
-/// The launch never runs, so its record leaves the claim pool and its watch
-/// closes with no notice. A caller with two unnamed launches in flight is
-/// ambiguous and settles nothing.
-pub fn settle_refused(home: &AgentsHome, caller: Option<&str>, name: &str, reason: &str) {
-    let Some(caller) = caller.filter(|c| !c.is_empty()) else {
-        return;
-    };
-    let now = crate::claims::now_ms();
+/// The pending record this caller most likely wrote for `name`: an exact
+/// name match, else the gate wait's one unnamed record. A caller with two
+/// unnamed launches in flight is ambiguous and matches neither.
+fn pending_for(home: &AgentsHome, caller: &str, name: &str, now: i64) -> Option<(PathBuf, Record)> {
     let window = crate::launch_record::WINDOW_MS;
     let pending: Vec<(PathBuf, Record)> = crate::launch_record::records(home.root(), now - window)
         .into_iter()
@@ -163,19 +157,24 @@ pub fn settle_refused(home: &AgentsHome, caller: Option<&str>, name: &str, reaso
             r.launch.name.is_none() && now.saturating_sub(r.launched_at_ms) <= GATE_WAIT_MS
         })
         .collect();
-    let pick = pending
+    pending
         .iter()
         .filter(|(_, r)| r.launch.name.as_deref() == Some(name))
         .max_by_key(|(_, r)| r.launched_at_ms)
         .or(match unnamed.as_slice() {
             [one] => Some(*one),
             _ => None,
-        });
-    let Some((path, record)) = pick else {
-        return;
-    };
+        })
+        .cloned()
+}
+
+/// Close `record`'s watch right now, before `adopt` ever turns the pending
+/// file into a judged one: the launch never runs (a refusal) or runs
+/// entirely out of this machine's sight (a relay), so no later pass can add
+/// anything `answered` does not already say.
+fn close_watch(home: &AgentsHome, record: &Record, path: &Path, answered: String) {
     let watch = Watch {
-        answered: Some(format!("refused at the gate ({reason})")),
+        answered: Some(answered),
         closed: true,
         ..from_record(record)
     };
@@ -187,9 +186,28 @@ pub fn settle_refused(home: &AgentsHome, caller: Option<&str>, name: &str, reaso
                 .map_err(|e| e.to_string())
         })
     {
-        eprintln!("spawn-watch: refusal not recorded: {e}");
+        eprintln!("spawn-watch: settle not recorded: {e}");
     }
     let _ = std::fs::remove_file(path);
+}
+
+/// The gate refused this caller's spawn and the caller holds the refusal.
+/// The launch never runs, so its record leaves the claim pool and its watch
+/// closes with no notice.
+pub fn settle_refused(home: &AgentsHome, caller: Option<&str>, name: &str, reason: &str) {
+    let Some(caller) = caller.filter(|c| !c.is_empty()) else {
+        return;
+    };
+    let now = crate::claims::now_ms();
+    let Some((path, record)) = pending_for(home, caller, name, now) else {
+        return;
+    };
+    close_watch(
+        home,
+        &record,
+        &path,
+        format!("refused at the gate ({reason})"),
+    );
 }
 
 /// [`settle_refused`] for a refusal the spawn gate returned. The reason is
@@ -203,6 +221,168 @@ pub fn settle_gate_refusal(
 ) {
     let reason = crate::spawn_gate::refusal_reason(refusal);
     settle_refused(home, caller, name, reason);
+}
+
+/// The cross-host relay to `host` returned its receipt (`fno agent spawn
+/// --machine <host>` or `--name <n>@<host>` exited 0): the worker, if any,
+/// now lives entirely on `host`, where this machine's registry and roster
+/// can never prove a first turn. Closing the watch quietly here, before
+/// `adopt` turns the pending record into a judged one, is what stops a
+/// healthy remote worker from reading as stuck at the 4-minute deadline. A
+/// relay that never returns a receipt (ssh refused, timed out) leaves the
+/// record untouched, and the existing deadline notice still fires on it.
+pub fn settle_relayed(home: &AgentsHome, caller: Option<&str>, name: &str, host: &str) {
+    let Some(caller) = caller.filter(|c| !c.is_empty()) else {
+        return;
+    };
+    let now = crate::claims::now_ms();
+    let Some((path, record)) = pending_for(home, caller, name, now) else {
+        return;
+    };
+    close_watch(
+        home,
+        &record,
+        &path,
+        format!("relayed to {host}; its first turn is {host}'s own to judge"),
+    );
+}
+
+/// The call's end, from the hook side. The PostToolUse front hands every
+/// finished foreground spawn call here, and each pending record of `caller`
+/// whose stored command equals `command` is judged on its own evidence: a
+/// launch the world cannot prove closes its watch now, so a refusal that
+/// never reached the gate (a parse, a trust preflight, a cross-repo check)
+/// never mails stalled. The evidence reads are the watcher's own - the
+/// registry row shape of find_row, stage's claim read - so a watch the
+/// judge would keep, this keeps.
+pub fn settle_ended_call(home: &AgentsHome, caller: &str, command: &str) {
+    if caller.is_empty() {
+        return;
+    }
+    // The writer truncates the stored command the same way, so equality
+    // holds for both halves of a payload-vs-stored comparison.
+    let command: String = command.chars().take(300).collect();
+    let now = crate::claims::now_ms();
+    let candidates = crate::launch_record::records(home.root(), now - HORIZON_MS);
+    let registry = match crate::state::load_registry(&home.registry_json()) {
+        Ok(registry) => registry,
+        // An unreadable registry proves nothing, so nothing closes.
+        Err(_) => return,
+    };
+    for (path, record) in &candidates {
+        if record.launcher_session != caller
+            || record.child_session.is_some()
+            || record.command != command
+        {
+            continue;
+        }
+        if !launch_absent(path, caller, &command, record, &registry, &candidates)
+            || notified_already(home, record)
+        {
+            continue;
+        }
+        close_watch(
+            home,
+            record,
+            path,
+            "the call ended before any launch".to_string(),
+        );
+    }
+}
+
+/// The launch-evidence rule for one record: true when nothing proves a
+/// launch. A record that names no harness reads as claude, the writer's own
+/// default for a spawn line without -H. The pi and omp one-shots mint no
+/// row and no head of their own, so no evidence test can tell their success
+/// from a refusal: their records never close, and the gap is named in the
+/// docs.
+fn launch_absent(
+    path: &Path,
+    caller: &str,
+    command: &str,
+    record: &Record,
+    registry: &state::Registry,
+    candidates: &[(PathBuf, Record)],
+) -> bool {
+    let harness = if record.launch.harness.is_empty() {
+        "claude"
+    } else {
+        record.launch.harness.as_str()
+    };
+    if harness == "pi" || harness == "omp" {
+        return false;
+    }
+    // A relay with no receipt keeps its watch on purpose: ssh can time out
+    // after the worker started on the other host, and settle_relayed closes
+    // only the calls that returned a receipt. The caller-typed marks are the
+    // ones the record can carry: a --machine pin in the command, or a --name
+    // whose @host half the record stores unstripped. An automatically placed
+    // spawn carries no such mark, and the docs name that gap.
+    if command.contains("--machine")
+        || record
+            .launch
+            .name
+            .as_deref()
+            .is_some_and(|n| n.contains('@'))
+    {
+        return false;
+    }
+    if record.launch_short_id.is_some() || record.child_session.is_some() {
+        return false;
+    }
+    // `--name redraw` draws a fresh person name, so the record stores the
+    // literal while the row, the claim and the twin carry the drawn name
+    // (spawn_promote's settle does the draw). Read it as no name, so the
+    // evidence checks match on their own fields alone.
+    let named = record
+        .launch
+        .name
+        .as_deref()
+        .filter(|n| !n.eq_ignore_ascii_case("redraw"));
+    if let Some(name) = named {
+        let root = crate::claims::global_claims_root();
+        let (held, _) = crate::claims::status(&format!("worker:{name}"), root.as_deref());
+        if held == crate::claims::ClaimState::Live {
+            return false;
+        }
+    }
+    let row_evidence = registry.entries.iter().any(|r| {
+        r.spawned_by_session.as_deref() == Some(caller)
+            && r.harness_name() == harness
+            && named.is_none_or(|n| r.name == n)
+            && millis(&r.created_at).is_some_and(|ms| ms >= record.launched_at_ms - 5_000)
+    });
+    if row_evidence {
+        return false;
+    }
+    // The twin: the launch machinery's own second record of this call (the
+    // native lane's dispatch record, the opencode serve's record), pending
+    // or claimed by now, born at or after this one. It keeps this record
+    // open with or without a launch head, because a started program with no
+    // head is exactly the hang that must still be mailed. An empty-session
+    // record is the serve's under a dropped edge: unattributable, so it
+    // counts, and the miss direction is a kept watch, never a closed one.
+    // The command test is what keeps two spawns of one call from holding
+    // each other open: both records then store the same text.
+    let twin = candidates.iter().any(|(twin_path, twin)| {
+        twin_path != path
+            && (twin.launcher_session == caller || twin.launcher_session.is_empty())
+            && twin.launched_at_ms >= record.launched_at_ms
+            && named.is_none_or(|n| twin.launch.name.as_deref() == Some(n))
+            && twin.command != command
+    });
+    !twin
+}
+
+/// A watch the watcher already notified keeps its record: the mail has gone
+/// out, and an answered stamp over it would lie about when it went. An
+/// unreadable watch proves nothing either way, so the record stays.
+fn notified_already(home: &AgentsHome, record: &Record) -> bool {
+    match read(&watch_dir(home).join(record_key(record))) {
+        Ok(Some(watch)) => watch.notified,
+        Ok(None) => false,
+        Err(_) => true,
+    }
 }
 
 /// Copy each recent launch record into a watch file, so the record's prune
@@ -504,7 +684,7 @@ fn judge(
         SENDER,
         &watch.caller,
         &format!(
-            "spawn {name}: no first turn {}m after the call. Stuck at {stage}: {evidence}. Inspect `fno agent peek {name}`.",
+            "spawn {name}: no first turn {}m after the call. Stuck at {stage}: {evidence}. Inspect `fno agent session peek {name}`.",
             age / 60_000
         ),
     )?;

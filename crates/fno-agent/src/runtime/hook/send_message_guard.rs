@@ -1,11 +1,11 @@
 //! `fno-agent hook send-message-guard` - the native SendMessage PreToolUse
 //! guard.
 //!
-//! Peer messages between fno sessions ride `fno agent mail send`, not the
+//! Peer messages between fno sessions ride `fno mail send`, not the
 //! harness's native SendMessage: a native send never reaches the mail journal,
 //! so the feed, the Messages tab, check-in counts and provenance all miss it.
 //! When the target resolves to an fno-registered session this guard denies
-//! with a redirect to `fno agent mail send`; it allows when the target is not
+//! with a redirect to `fno mail send`; it allows when the target is not
 //! a registry row (an in-process teammate, `main`, a cloud session) and when
 //! fno mail itself is failing - the outage fallback, journalled as a
 //! `sendmessage_fallback` event so provenance survives the outage.
@@ -76,7 +76,7 @@ pub fn run(_args: &[String]) -> i32 {
                     "use fno mail, not SendMessage: `{to}` is an fno-registered session, \
                  and a native send never reaches the mail journal (feed, Messages tab, \
                  provenance all miss it). Send with: \
-                 fno agent mail send \"{to}\" \"<message>\" --subject \"<one line>\" \
+                 fno mail send \"{to}\" \"<message>\" --subject \"<one line>\" \
                  (the receipt is a JSON {{msg_id, subject, to, status}} line). \
                  SendMessage is the outage fallback only, and fno mail is healthy."
                 ),

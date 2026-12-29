@@ -43,7 +43,7 @@ pub(crate) const PROTECTED_ROLE_NOTE: [(&str, &str); 2] = [
 pub(crate) const PROTECTED_ROLE_HINT: [(&str, &str); 2] = [
     (
         "implement",
-        "delivery spawns route via the 'build' lane (fno config route set build <provider/model>)",
+        "delivery spawns route via the 'build' lane (fno config accounts route set build <provider/model>)",
     ),
     (
         "review-verdict",
@@ -91,11 +91,15 @@ pub fn run_capture(args: &[String]) -> (i32, String, String) {
 }
 
 /// The `model_routing` block, deep-merged across the config tiers the way
-/// the Python loader folds them. Unset reads as the empty block.
+/// the Python loader folds them, its `providers` and `extra_env` from the
+/// machine config alone. Unset reads as the empty block.
 pub(crate) fn config_block(cwd: &Path) -> Value {
-    crate::agents_config::config_value_deep(cwd, &["model_routing"])
-        .map(|block| serde_json::to_value(&block).expect("TOML serializes"))
-        .unwrap_or_else(|| json!({}))
+    let merged = match crate::agents_config::config_value_deep(cwd, &["model_routing"]) {
+        Some(toml::Value::Table(table)) => table,
+        _ => toml::Table::new(),
+    };
+    let block = crate::agents_config::with_trusted_routing(cwd, merged);
+    serde_json::to_value(&block).unwrap_or_else(|_| json!({}))
 }
 
 /// Built-in routed roles (-> the default provider+model) overlaid with the

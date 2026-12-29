@@ -14,4 +14,9 @@ You do not need to do anything. The script that rewrote old rows was Python, and
 
 ## History
 
-The command `fno backlog adopt` became `fno backlog intake` on 2026-04-27. The private Python names and the field value followed on 2026-05-02. The success line changed from `adopted <id> into backlog` to `intake <id> -> backlog: "title"`.
+<!-- docs-drift-ok -->
+The command `fno backlog adopt` was retired on 2026-04-27.
+
+Its replacement is `fno backlog intake`.
+
+The private Python names and the field value followed on 2026-05-02. The success line changed from `adopted <id> into backlog` to `intake <id> -> backlog: "title"`.

@@ -34,11 +34,17 @@ The server's member list is authoritative while the server runs. The workspace s
 
 ## The declared resume form
 
-The resume argv is not hardcoded. Each harness declares an `interactive_resume` form in the capability table (`cli/src/fno/agents/harness_capabilities.toml`). The server reads that declaration in process through the same reader the attach lane uses (`agents_view::resume_form`, the resume front door over `declared_form`). The bundled table is embedded at build time. An operator can override it per harness with `[harness.<name>.resume]` in `.fno/config.toml` or the global config. An operator can teach fno a new harness's resume form without a release, and correct a bundled one the same way.
+The resume argv is not hardcoded. Each harness declares an `interactive_resume` form in the capability table (`crates/fno-agent/src/harness_capabilities.toml`). The server reads that declaration in process through the same reader the attach lane uses (`agents_view::resume_form`, the resume front door over `declared_form`). The bundled table is embedded at build time. An operator can override it per harness with `[harness.<name>.resume]` in `.fno/config.toml` or the global config. An operator can teach fno a new harness's resume form without a release, and correct a bundled one the same way.
 
 The resume lane is stricter than the attach lane, because the resume builder honors less. It fills exactly `{session_id}`. A `{short_id}` form is attach-only. A form promising a `pre_exec` daemon start is refused, never silently ignored. A harness the table gives no form is refused by name ("codex has no resume form; session ... is not resumable"). That is the honest dead row: a button that fails is worse than no button. A muse member never resumes as a pane at all: the muse pass reports it and the door shells the host revive.
 
 Claude is the one special case. A claude member never resumes as a foreground `claude --resume` pane. It resolves a `revive` re-entry plan off the core loop (`fno agent internal session reentry-plan <name> --transition revive`), and the plan reads `claude agents --json --all`, never the files under `~/.claude/jobs/`. A running job attaches: `claude attach <job id>`. A listed job that is not running is respawned, then attached: `claude respawn <job id>`. An unlisted job comes back under its own id, then is attached: `claude --bg --resume <full session id>`. The seat runs that one argv, so it shows the session it just brought back. A member whose plan fails or is absent is refused, never resumed bare. The mux tap on a sideline row and the focus of a held pane take the same plan.
+
+## The permission mode of a claude session
+
+A claude worker keeps the access it was started with. When fno starts the session again it always names the permission mode, so the default in the person's own settings does not decide it. The registry row only shows the mode. A `claude_access_settled` event names a mode that is new on record, and a mode that stops at prompts.
+
+When fno cannot tell the mode, the session does not start. The refusal names the reason and the command to start it by hand with a mode the reader chooses. The lead of its node gets one question about it. When the session is a lead itself, the question goes to the user's board. Without an open node for the question, or after a refusal of it, the user gets a notice. The session comes back in its own folder, and `fno agent session resume <name> --cwd <path>` names another one.
 
 ## Startup policy and the on-demand command
 
@@ -65,7 +71,7 @@ No, and it can raise it. Tabs rebuild from the stored tab trees under every poli
 
 What happens to your tab trees after the server is killed?
 
-The store keeps the layout that the last topology write left. A SIGKILL writes nothing at death. A tab close writes its tree removal first (`closing_a_shell_tab_writes_its_tree_removal`, `crates/fno/src/mux/server.rs:19380`), and `kill-server` captures the layout on the way down (`CoreMsg::Kill` -> `bye_all` -> `Flow::Shutdown`, `crates/fno/src/mux/server.rs:13021`). Tabs open at each death persist, so trees accrete across server deaths. At the next start, `hold` skips tabs whose every slot binds a done worker.
+The store keeps the layout that the last topology write left. A SIGKILL writes nothing at death. A tab close writes its tree removal first (`depersist_rows`, `crates/fno/src/mux/server_tests.rs`), and `kill-server` captures the layout on the way down (`CoreMsg::Kill` -> `bye_all` -> `Flow::Shutdown`, `crates/fno/src/mux/server.rs:10305`). Tabs open at each death persist, so trees accrete across server deaths. At the next start, `hold` skips tabs whose every slot binds a done worker.
 
 What does `resume` respawn?
 
@@ -78,6 +84,10 @@ Not necessarily. The label means fno holds no session id for the member. The spa
 ## No spawn gate
 
 A revival re-seats a row that already held a seat, so it never asks the spawn gate and never needs `FNO_SPAWN_GATE=0`. That holds for the restore command, the sideline tap, the held-pane focus and `fno agent session resume`. Every restore member that can spawn resolves to a registry row, so no member is new, and the restore asks no headroom probe.
+
+## After a crash, a pane row whose process is gone
+
+A pane row can still read `live` after every process was killed. Restore reads the recorded pid with its start time, and a gone or reused process outranks that word. Before a resume, `fno-agent` checks that nothing still runs the session. It reads the process table, claude's session records, codex's loaded threads and who holds the thread's rollout file open. Any question it cannot answer refuses. Some codex servers cannot be asked, for example the one of a desktop app. If nothing holds that file and `lsof` can read such a server, restore leaves it out. It never asks or signals that server. Known gap: a row written inside a container, by a harness that puts no session id on its command line, reads dead from the host.
 
 ## After a reboot, without a tap
 
@@ -102,6 +112,7 @@ Beyond this page, [thread lanes](thread-lanes.md) owns the lane contract these r
 
 - `crates/fno/src/mux/server/workspace_restore.rs` - the bulk driver (`workspace_restore_start` / `workspace_restore_apply`)
 - `crates/fno-agent/src/runtime/reentry.rs` - the claude re-entry plan, including the `revive` transition
+- `crates/fno-agent/src/spawn/claude_access.rs` - the mode and settings file of a claude session that starts again
 - `crates/fno-agent/src/eval/muse/thread.rs` - the muse host revive (probe, relaunch, row flip)
 - `crates/fno-agent/src/runtime/boot_revival.rs` - the once-per-boot revival pass
 - `crates/fno-agent/src/runtime/keeper_revival.rs` - the keeper launch, its Identify proof and the row flip

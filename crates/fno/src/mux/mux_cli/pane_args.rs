@@ -5,6 +5,29 @@
 //! parsers, and the shared `MuxCommon` group in one place.
 use super::*;
 
+pub(super) fn kill_command(
+    pane: u64,
+    hand_off_to: Option<String>,
+    expected_child_pid: Option<u32>,
+) -> ControlCommand {
+    match expected_child_pid {
+        Some(expected_child_pid) => ControlCommand::PaneKillChecked {
+            pane,
+            expected_child_pid,
+            hand_off_to,
+        },
+        None => ControlCommand::PaneKill { pane, hand_off_to },
+    }
+}
+
+pub(super) fn replace_command(pane: u64, expected_child_pid: u32, with: u64) -> ControlCommand {
+    ControlCommand::PaneReplace {
+        pane,
+        expected_child_pid,
+        with,
+    }
+}
+
 /// The result of parsing the tokens after `mux pane`. Public for the same
 /// reason as [`PaneCmd`]: the daemon-side refusal round-trip test reads it.
 #[derive(Debug, PartialEq, Eq)]
@@ -61,6 +84,80 @@ session whose server did not answer; each row's `state` reads `live`, \
 `keeper`, `stale` or `unqueryable`. The `--all` rows carry the union shape \
 (session, pane, state, holder, ...), not the single-session PaneInfo shape, \
 so a `--json` consumer keys on the union fields alone.";
+
+/// `pane wait`'s own exit-detail line, plus the one case it cannot answer:
+/// a thread worker's pane rarely exits when ITS task finishes (the harness
+/// idles for the next turn), so an exit is never proof of a finished task
+/// there - only of the pane's own child.
+pub const PANE_WAIT_EXIT_HELP: &str = "pane wait's `exited` outcome names what it actually saw. \
+`exit_status` is `success`, `failure` (with `exit_code`), or `unknown`. `unknown` covers a closed \
+pane, a lost keeper, or a server that went away mid-wait. It is never reported as success. The \
+process exit code stays 12 in all three. Scripts keep working. The detail rides beside it in \
+--json and the plain line. A thread worker has another completion surface. Its pane's child, the \
+harness loop, usually keeps running after the worker's own task is done. So `pane wait`'s exit \
+never proves that task finished. Read `fno agent fleet feed` or the node's own state for that.";
+
+/// The word (+ code, for a failure) behind a `PaneExited` outcome. A missing
+/// `exit_detail` (older server, or genuinely never learned) reads the same
+/// as an explicit `Unknown` - never as success. `wait_exit_code` is
+/// unchanged by this: every case here still exits 12.
+pub fn pane_exit_fields(detail: Option<PaneExitDetail>) -> (&'static str, Option<i32>) {
+    match detail {
+        Some(PaneExitDetail::Success) => ("success", None),
+        Some(PaneExitDetail::Failure(code)) => ("failure", Some(code)),
+        Some(PaneExitDetail::Unknown) | None => ("unknown", None),
+    }
+}
+
+/// `ServerMsg::WaitDone`'s whole reply, `--json` or plain: the word, the
+/// `PaneExited` exit detail beside it, and the `--command-done` degradation
+/// note. Printing, not returning, because every other reply arm in
+/// `render_reply` also prints directly - a returned `String` here would be
+/// the one outlier.
+pub fn render_wait_done(
+    json: bool,
+    outcome: WaitOutcome,
+    exit_detail: Option<PaneExitDetail>,
+    command_done_requested: bool,
+) {
+    let word = match outcome {
+        WaitOutcome::Quiet => "quiet",
+        WaitOutcome::Matched => "matched",
+        WaitOutcome::Timeout => "timeout",
+        WaitOutcome::PaneExited => "exited",
+        WaitOutcome::CommandDone { .. } => "command-done",
+    };
+    // --command-done that settled some other way = the pane emitted no
+    // OSC 133 D (markerless); surface the degradation, never silently.
+    let degraded = command_done_requested && !matches!(outcome, WaitOutcome::CommandDone { .. });
+    let pane_exited = matches!(outcome, WaitOutcome::PaneExited);
+    let (exit_status, exit_code) = pane_exit_fields(exit_detail);
+    if json {
+        let mut obj = serde_json::Map::new();
+        obj.insert("outcome".to_string(), serde_json::json!(word));
+        if let WaitOutcome::CommandDone { exit } = outcome {
+            obj.insert("exit".to_string(), serde_json::json!(exit));
+        }
+        if pane_exited {
+            obj.insert("exit_status".to_string(), serde_json::json!(exit_status));
+            obj.insert("exit_code".to_string(), serde_json::json!(exit_code));
+        }
+        if degraded {
+            obj.insert(
+                "degraded".to_string(),
+                serde_json::json!("no OSC 133 markers; settled by quiet/timeout"),
+            );
+        }
+        println!("{}", serde_json::Value::Object(obj));
+    } else if pane_exited {
+        match exit_code {
+            Some(code) => println!("{word} ({exit_status} {code})"),
+            None => println!("{word} ({exit_status})"),
+        }
+    } else {
+        println!("{word}");
+    }
+}
 
 /// The pane loops' token strings: a non-UTF-8 token is the old refusal,
 /// never a silent drop.
@@ -485,6 +582,7 @@ pub fn parse_pane_args(
     let mut provenance: Option<String> = None;
     let mut quiet_ms = None;
     let mut hand_off_to: Option<String> = None;
+    let mut seat_to: Option<u64> = None;
     let mut expected_child_pid = None;
     let mut pattern = None;
     let mut timeout_s = None;
@@ -577,6 +675,7 @@ pub fn parse_pane_args(
             // server's side - this pane stops being ours - and a second
             // command would duplicate the pane-resolution and refusal ladder.
             "--hand-off-to" => hand_off_to = Some(value_of!()),
+            "--seat-to" => seat_to = Some(parse_u64(&value_of!(), "--seat-to")?),
             "--expect-child-pid" => {
                 let v = value_of!();
                 let pid = parse_u64(&v, "--expect-child-pid")?;
@@ -643,11 +742,13 @@ pub fn parse_pane_args(
             name: name.filter(|n| !n.trim().is_empty()),
         },
         crate::cli_args::PaneOp::Focus(_) => {
-            if fzf && !positionals.is_empty() {
-                return Err("--fzf takes no pane id or selector".into());
+            if fzf && positionals.len() > 1 {
+                return Err("--fzf takes at most one node token".into());
             }
             let (target, session) = if fzf {
-                (FocusTarget::Pick, None)
+                let seed = positionals.first().map(|t| t.trim().to_string());
+                let seed = seed.filter(|t| !t.is_empty());
+                (FocusTarget::Pick { seed }, None)
             } else {
                 parse_focus_target(positionals.first())?
             };
@@ -690,6 +791,12 @@ pub fn parse_pane_args(
             timeout_ms: timeout_s.unwrap_or(DEFAULT_WAIT_TIMEOUT_S) * 1000,
             command_done,
         },
+        crate::cli_args::PaneOp::Kill(_) if seat_to.is_some() => {
+            match (seat_to, expected_child_pid, &hand_off_to) {
+                (Some(with), Some(child), None) => PaneCmd::Replace(pane_arg("kill")?, child, with),
+                _ => return Err("--seat-to needs --expect-child-pid and no --hand-off-to".into()),
+            }
+        }
         crate::cli_args::PaneOp::Kill(_) => PaneCmd::Kill {
             pane: pane_arg("kill")?,
             hand_off_to,
@@ -776,8 +883,29 @@ mod tests {
             "run" => PaneOp::Run(t()),
             "send" => PaneOp::Send(t()),
             "read" => PaneOp::Read(t()),
+            "focus" => PaneOp::Focus(t()),
+            "kill" => PaneOp::Kill(t()),
             _ => panic!("no test op mapping for {word}"),
         }
+    }
+
+    /// `--fzf` carries at most one node token as the picker seed; bare
+    /// `--fzf` keeps the unseeded roster.
+    #[test]
+    fn focus_fzf_takes_one_node_token_as_the_seed() {
+        let pick = |a: &[&str]| parse_pane_args(&op_of("focus"), &os(a)).map(|p| p.cmd);
+        let seeded = |seed: Option<&str>| PaneCmd::Focus {
+            target: FocusTarget::Pick {
+                seed: seed.map(str::to_string),
+            },
+        };
+        assert_eq!(pick(&["--fzf", "df9e"]), Ok(seeded(Some("df9e"))));
+        assert_eq!(pick(&["df9e", "--fzf"]), Ok(seeded(Some("df9e"))));
+        assert_eq!(pick(&["--fzf"]), Ok(seeded(None)));
+        assert_eq!(
+            pick(&["--fzf", "df9e", "a632"]),
+            Err("--fzf takes at most one node token".to_string())
+        );
     }
 
     /// Moved from mux_cli.rs: this file owns the run grammar, the test
@@ -843,6 +971,10 @@ mod tests {
         );
         // An empty command is a usage error.
         assert!(parse_pane_args(&op_of("run"), &os(&["--cwd", "/x"])).is_err());
+        let kill = |args: &[&str]| parse_pane_args(&op_of("kill"), &os(args)).map(|p| p.cmd);
+        let seat = ["7", "--seat-to", "9", "--expect-child-pid", "70"];
+        assert_eq!(kill(&seat), Ok(PaneCmd::Replace(7, 70, 9)));
+        assert!(kill(&["7", "--seat-to", "9"]).is_err(), "no child to check");
 
         let p = parse_pane_args(
             &op_of("run"),
@@ -943,5 +1075,27 @@ mod tests {
                 ..
             } if argv == &["codex"]
         ));
+    }
+
+    #[test]
+    fn pane_exit_fields_tells_success_failure_and_unknown_apart() {
+        assert_eq!(
+            pane_exit_fields(Some(PaneExitDetail::Success)),
+            ("success", None)
+        );
+        assert_eq!(
+            pane_exit_fields(Some(PaneExitDetail::Failure(17))),
+            ("failure", Some(17))
+        );
+        assert_eq!(
+            pane_exit_fields(Some(PaneExitDetail::Unknown)),
+            ("unknown", None)
+        );
+        // A missing detail (older server, or genuinely never learned) reads
+        // the same as an explicit `Unknown` - never as success.
+        assert_eq!(pane_exit_fields(None), ("unknown", None));
+        // `wait_exit_code` stays 12 for `PaneExited` regardless of detail:
+        // no script reading the process exit code breaks.
+        assert_eq!(wait_exit_code(WaitOutcome::PaneExited), EXIT_WAIT_EXITED);
     }
 }

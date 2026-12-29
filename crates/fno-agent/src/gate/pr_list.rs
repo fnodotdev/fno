@@ -12,7 +12,6 @@ use crate::org_board::budget::run_with_timeout;
 use crate::org_board::prs::pr_binding_verdicts;
 use serde_json::{json, Map, Value};
 use std::path::Path;
-use std::process::Command;
 use std::time::Duration;
 
 const PAGE_SIZE: usize = 100;
@@ -312,8 +311,14 @@ fn bind(rows: &mut [Value], graph: GraphRead) {
 }
 
 pub(crate) fn origin_slug(cwd: &Path, git_ceiling: Option<&Path>) -> Result<String, String> {
-    let mut cmd = Command::new("git");
-    cmd.args(["remote", "get-url", "origin"]).current_dir(cwd);
+    if git_ceiling.is_none() {
+        let configured = crate::paths::configured_origin_url(cwd);
+        if let Some(slug) = configured.and_then(|url| parse_origin_slug(&url)) {
+            return Ok(slug);
+        }
+    }
+    let mut cmd = fno_proto::git::git_in(cwd);
+    cmd.args(["remote", "get-url", "origin"]);
     if let Some(ceiling) = git_ceiling {
         cmd.env("GIT_CEILING_DIRECTORIES", ceiling);
     }
@@ -343,9 +348,8 @@ pub(crate) fn origin_slug(cwd: &Path, git_ceiling: Option<&Path>) -> Result<Stri
     // reads as the mirror. The configured URL still names the repository.
     parse_origin_slug(&url)
         .or_else(|| {
-            let mut raw = Command::new("git");
-            raw.args(["config", "--get", "remote.origin.url"])
-                .current_dir(cwd);
+            let mut raw = fno_proto::git::git_in(cwd);
+            raw.args(["config", "--get", "remote.origin.url"]);
             if let Some(ceiling) = git_ceiling {
                 raw.env("GIT_CEILING_DIRECTORIES", ceiling);
             }

@@ -18,7 +18,7 @@ A conversation, not a research run and not a plan. The user brings an idea, orga
 ## The process
 
 1. **Open the idea.**
-   - Free text: run `fno backlog idea "<short title>" --details "<the user's words>" --json`. Read `id` from the receipt.
+   - Run `fno backlog idea "<short title>" --details "<the user's words>" --audience internal --why "<goal>" --no-epic "early idea without epic" --json`. Read `id` from the receipt.
    - A node id or slug: use it.
 
    Run `fno backlog session open <node> --phase think --json`. A nonzero exit is the answer: relay the refusal line and stop.

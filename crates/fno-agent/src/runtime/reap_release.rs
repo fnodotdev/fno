@@ -1,4 +1,4 @@
-//! `fno agent reap --release <row>` : apply an operator ruling to
+//! `fno agent registry reap --release <row>` : apply an operator ruling to
 //! one escalated hold. The command classifies with the dry run the report came
 //! from, refuses a fresh hold or open work by name, and applies through the
 //! sweep's own door: `run_with_release` runs the full real sweep with the

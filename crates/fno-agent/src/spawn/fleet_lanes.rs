@@ -9,13 +9,14 @@
 //! cap minus live slots), so the advisor and a refusal cannot disagree: one
 //! decider, the probe, called in process.
 
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::pid::Pid;
 use serde_json::{json, Value};
 
-use crate::spawn_gate_command::probe_answer;
+use crate::spawn_gate_command::probe_answer_at;
 
 /// One macmon sample, then the pipe is closed: a one-shot read, not a
 /// subscription. The tool streams forever, so the bounded kill is the NORMAL
@@ -237,7 +238,7 @@ fn arm_to_json(arm: &ArmReading) -> Value {
 }
 
 impl LaneReading {
-    fn to_json(&self) -> Value {
+    pub(crate) fn to_json(&self) -> Value {
         json!({
             "lane_count": self.lane_count,
             "per_lane_cpu_cores": self.per_lane_cpu_cores,
@@ -252,7 +253,7 @@ impl LaneReading {
 
 /// The CPU axis, read through the SAME seam the gate reads (one decider,
 /// one sample), so the advisor can never disagree with a refusal.
-fn cpu_admission_arm() -> ArmReading {
+fn cpu_admission_arm(cwd: &Path) -> ArmReading {
     let reading = match crate::footprint_cause::cause_reading(false, Duration::from_secs(5)) {
         Ok(reading) => reading,
         Err(reason) => {
@@ -263,8 +264,7 @@ fn cpu_admission_arm() -> ArmReading {
         }
     };
     let capacity = crate::footprint_cause::cpu_capacity_cores() as f64;
-    let ceiling =
-        crate::agents_config::max_fleet_cpu_share(&std::env::current_dir().unwrap_or_default());
+    let ceiling = crate::agents_config::max_fleet_cpu_share(cwd);
     let admission = crate::footprint_cause::cpu_admission(&reading.footprint, capacity, ceiling);
     if admission.axis == "cpu_instrument" {
         // Zeros the instrument never measured are not a reading; the
@@ -497,7 +497,7 @@ fn census_of(
     read_ms: u128,
 ) -> Value {
     let tests = reading.map(|r| r.footprint.test_process_count);
-    let gap = reading.and_then(|r| r.footprint.attribution_gap.clone());
+    let gap = reading.and_then(|r| r.footprint.gap_text());
     let leads = team["summary"]["total"]
         .as_u64()
         .filter(|_| row_count.is_some());
@@ -523,8 +523,13 @@ fn census_of(
 /// Assemble every arm, then answer or refuse. The refusal rule: the lane
 /// number needs BOTH resource arms (whole-machine CPU and memory) measured.
 pub(crate) fn read_lanes() -> LaneReading {
+    let cwd = std::env::current_dir().unwrap_or_default();
+    read_lanes_at(&cwd)
+}
+
+pub(crate) fn read_lanes_at(cwd: &Path) -> LaneReading {
     let (sample, macmon_reason) = read_macmon(MACMON_TIMEOUT_S);
-    let load_arm = cpu_admission_arm();
+    let load_arm = cpu_admission_arm(cwd);
     // One fleet read serves the census, the per-lane divisor, and the
     // machine arm's counts (AC10); taken before the refusal branch.
     let (footprint, _fp_error, read_ms) = fleet_snapshot();
@@ -540,8 +545,11 @@ pub(crate) fn read_lanes() -> LaneReading {
     let power_arm = power_arm(sample.as_ref(), macmon_reason.as_deref());
     let mut reading = LaneReading::default();
     reading.arms = vec![load_arm.clone(), cpu_arm, mem_arm, power_arm];
-    let full_probe = probe_answer(&json!({"mode": "probe", "caller_session": Value::Null}));
-    let team = row_count.map_or(Value::Null, |_| crate::team_read::gather_team());
+    let full_probe = probe_answer_at(
+        Some(cwd),
+        &json!({"mode": "probe", "caller_session": Value::Null}),
+    );
+    let team = row_count.map_or(Value::Null, |_| crate::team_read::gather_team_at(Some(cwd)));
     reading.census = census_of(footprint.as_ref(), row_count, &team, &full_probe, read_ms);
     // The refusal rule: the lane number needs BOTH resource arms measured.
     let cpu_dark = reading
@@ -580,7 +588,7 @@ pub(crate) fn read_lanes() -> LaneReading {
         fleet_cost(footprint.as_ref(), row_count.unwrap_or(0));
     // The lane answer IS the gate's own cap read (one decider, no second
     // arithmetic). A dark or holding CPU axis caps the answer at 0 (AC12).
-    let probe = probe_answer(&json!({"mode": "probe", "only": ["lanes"]}));
+    let probe = probe_answer_at(Some(cwd), &json!({"mode": "probe", "only": ["lanes"]}));
     let slots = probe
         .get("lanes")
         .and_then(|l| l.get("slots"))

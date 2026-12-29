@@ -126,8 +126,8 @@ step_dry() {
         10) echo 'fno doctor --blockers (bound 30s)' ;;
         11) echo 'fno backlog idea "install journey probe <nonce>" --audience internal --why "journey probe" --done-means "probe node exists"; fno backlog get <id>' ;;
         12) echo 'gh repo clone fnodotdev/fno-demo <repo-dir>; fno agent spawn journey-<nonce> "<seed>" --cwd <repo-dir> --no-wait' ;;
-        13) echo 'fno agent mail send <worker> "reply with nonce <n>"; poll fno agent mail unread' ;;
-        14) echo 'fno agent mail send <worker> --body-file -  (the newsletter-slice target seed); poll gh pr list + gh pr checks on a 30s bound' ;;
+        13) echo 'fno mail send <worker> "reply with nonce <n>"; poll fno mail unread' ;;
+        14) echo 'fno mail send <worker> --body-file -  (the newsletter-slice target seed); poll gh pr list + gh pr checks on a 30s bound' ;;
         15) echo 'grep -rl "outside the working directories" <home>/.claude/projects' ;;
         16) echo 'gh pr close <n> --delete-branch -R fnodotdev/fno-demo; fno agent session stop <worker>' ;;
         17) echo 'fno uninstall --dry-run; every listed path must sit under <home>' ;;
@@ -378,11 +378,11 @@ step_12() {
 step_13() {
     local n got=0 deadline sent
     n="nonce-$(date +%s)"
-    sent=$(fresh fno agent mail send "$WORKER" "install journey probe: reply with exactly $n" 2>&1) || true
+    sent=$(fresh fno mail send "$WORKER" "install journey probe: reply with exactly $n" 2>&1) || true
     EV="${EV}sent to $WORKER: $(clean "$(printf '%s' "$sent" | tail -1)")"
     deadline=$(( $(date +%s) + 120 ))
     while [ "$(date +%s)" -lt "$deadline" ]; do
-        if fresh fno agent mail unread 2>/dev/null | grep -F "$n" >/dev/null; then got=1; break; fi
+        if fresh fno mail unread 2>/dev/null | grep -F "$n" >/dev/null; then got=1; break; fi
         sleep 10
     done
     EV="${EV}reply carrying $n received: $([ $got -eq 1 ] && echo yes || echo no)"
@@ -393,7 +393,7 @@ step_14() {
     local max_before now pr="" crc=8 t0 elapsed deadline
     max_before=$(fresh gh pr list -R "$DEMO_REPO" --state open --json number 2>/dev/null | grep -o '"number": *[0-9]*' | grep -o '[0-9]*' | sort -n | tail -1)
     [ -n "$max_before" ] || max_before=0
-    fresh fno agent mail send "$WORKER" --body-file - >/dev/null 2>&1 <<EOF2
+    fresh fno mail send "$WORKER" --body-file - >/dev/null 2>&1 <<EOF2
 $TARGET_SEED
 EOF2
     t0=$(date +%s)

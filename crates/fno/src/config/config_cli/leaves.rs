@@ -1,5 +1,5 @@
 //! The four small `config` leaves and their renderers: `build-dir`,
-//! `assert-subagent-budget`, `status-sinks`, and `active-backlog`.
+//! `assert-subagent-budget`, `remote sinks`, and `active-backlog`.
 //!
 //! Each answers from the same loader-replay merge as `config get`; the
 //! active-backlog renderer wraps the fno-agent receipt door the Python leg
@@ -35,7 +35,7 @@ const BUDGET_HELP: &str = concat!(
 );
 
 const SINKS_HELP: &str = concat!(
-    "Usage: fno config status-sinks [OPTIONS]\n",
+    "Usage: fno config remote sinks [OPTIONS]\n",
     "\n",
     "  Resolve which projects the status-fanout supervisor should tick.\n",
     "\n",
@@ -51,7 +51,7 @@ const SINKS_HELP: &str = concat!(
 );
 
 const BACKLOG_HELP: &str = concat!(
-    "Usage: fno config active-backlog [OPTIONS]\n",
+    "Usage: fno backlog active [OPTIONS]\n",
     "\n",
     "  Print the active-backlog drain reading. Full contract:\n",
     "  docs/architecture/coordination.md#per-territory-team-cap\n",
@@ -285,7 +285,7 @@ fn subagent_budget(provider: &str) -> Option<i64> {
     (as_int >= 1).then_some(as_int)
 }
 
-/// `fno config status-sinks`: the projects the fanout supervisor ticks, read
+/// `fno config remote sinks`: the projects the fanout supervisor ticks, read
 /// the way `resolve_fanout_targets` reads them: the work map, then each
 /// project's own chain.
 pub fn run_status_sinks(args: &[OsString]) -> i32 {
@@ -303,13 +303,13 @@ pub fn run_status_sinks(args: &[OsString]) -> i32 {
             "--json" | "-J" => json_out = true,
             t if t.starts_with('-') && t != "-" => {
                 return usage_error(
-                    "fno config status-sinks [OPTIONS]",
+                    "fno config remote sinks [OPTIONS]",
                     &format!("No such option: {t}"),
                 );
             }
             t => {
                 return usage_error(
-                    "fno config status-sinks [OPTIONS]",
+                    "fno config remote sinks [OPTIONS]",
                     &format!("Got unexpected extra argument ({t})"),
                 );
             }
@@ -546,7 +546,7 @@ fn merged_at_unpinned(root: &Path) -> Value {
     raw
 }
 
-/// `fno config active-backlog`: the drain reading rendered from the
+/// `fno backlog active`: the drain reading rendered from the
 /// fno-agent receipt door.
 pub fn run_active_backlog(args: &[OsString]) -> i32 {
     let tokens: Vec<String> = args
@@ -561,7 +561,7 @@ pub fn run_active_backlog(args: &[OsString]) -> i32 {
             }
             t => {
                 return usage_error(
-                    "fno config active-backlog [OPTIONS]",
+                    "fno backlog active [OPTIONS]",
                     &format!("Got unexpected extra argument ({t})"),
                 );
             }

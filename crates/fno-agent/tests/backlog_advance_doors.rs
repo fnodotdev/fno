@@ -195,6 +195,40 @@ fn public_advance_preserves_disabled_receipt_and_validates_flag_combinations() {
         events.len(),
         "explain must not emit decisions or take claims"
     );
+    // asked.status reads the stored word: an in_progress row is never
+    // admitted by select, so its drop is unrecorded and the status is all
+    // the explain says about it.
+    let w = World::new(json!([row("x-naca", json!({"status":"in_progress"}))]));
+    let out = w.run(
+        &[
+            "backlog",
+            "advance",
+            "--explain",
+            "--explain-node",
+            "x-naca",
+            "--json",
+        ],
+        None,
+    );
+    assert_eq!(
+        decode(&out).pointer("/asked/status"),
+        Some(&json!("in_progress"))
+    );
+    let out = w.run(
+        &[
+            "backlog",
+            "advance",
+            "--explain",
+            "--explain-node",
+            "x-naca",
+        ],
+        None,
+    );
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains(
+        "ASKED  x-naca: never a candidate (status in_progress, not ready and not cold-dispatchable)"
+    ));
+    assert_eq!(w.events().len(), 0, "explain must not emit decisions");
 }
 #[test]
 fn join_refusal_codes_have_one_outcome_event_and_do_not_launch() {
@@ -324,7 +358,7 @@ fn isolated_lanes_use_the_nodes_repo_and_return_failed_slots() {
     std::fs::write(script_dir.join("setup-worktree.sh"), "#!/bin/sh\nexit 0\n").unwrap();
     let lane = w.dir.path().join("lane");
     std::fs::create_dir_all(&lane).unwrap();
-    let endpoint=w.endpoint("case \"$*\" in\n  'agents workspace worktree ensure '*) printf '%s\\n' \"$LANE_ROOT\"; printf '%s\\n' \"$*\" >> \"$LAUNCH_LOG\" ;;\n  'agents spawn '*) printf '%s\\n' \"$*\" >> \"$LAUNCH_LOG\"; [ -s \"$LANE_ROOT/.fno/config.local.toml\" ] || exit 9; printf '%s\\n' 'launch transport failed' >&2; exit 1 ;;\n  *) printf '%s\\n' '{}' ;;\nesac");
+    let endpoint=w.endpoint("case \"$*\" in\n  'agent workspace worktree ensure '*) printf '%s\\n' \"$LANE_ROOT\"; printf '%s\\n' \"$*\" >> \"$LAUNCH_LOG\" ;;\n  'agent spawn '*) printf '%s\\n' \"$*\" >> \"$LAUNCH_LOG\"; [ -s \"$LANE_ROOT/.fno/config.local.toml\" ] || exit 9; printf '%s\\n' 'launch transport failed' >&2; exit 1 ;;\n  *) printf '%s\\n' '{}' ;;\nesac");
     let log = w.dir.path().join("launches");
     let mut c = w.command();
     c.args([
@@ -410,7 +444,7 @@ fn advance_reads_real_selection_and_preserves_launch_pins() {
         "x-aaaa",
         json!({"plan_path":p,"cwd":seed.root,"model":"glm-5.3-flash[1m]","provider":"claude","effort":"high"})
     )]));
-    let endpoint=w.endpoint("case \"$*\" in\n  'agents spawn '*) printf '%s\\n' \"$*\" >> \"$LAUNCH_LOG\"; printf '%s\\n' '{\"short_id\":\"abcd1234\"}' ;;\n  *) exec \"$NATIVE_DOOR\" \"$@\" ;;\nesac");
+    let endpoint=w.endpoint("case \"$*\" in\n  'agent spawn '*) printf '%s\\n' \"$*\" >> \"$LAUNCH_LOG\"; printf '%s\\n' '{\"short_id\":\"abcd1234\"}' ;;\n  *) exec \"$NATIVE_DOOR\" \"$@\" ;;\nesac");
     let log = w.dir.path().join("launches");
     let invoke = || {
         let mut c = w.command();

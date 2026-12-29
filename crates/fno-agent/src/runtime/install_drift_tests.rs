@@ -88,7 +88,7 @@ fn stale_names_the_missing_commit_count() {
     assert!(
         attention_line(&drift)
             .unwrap()
-            .contains("remedy: fno doctor update"),
+            .contains("remedy: fno update"),
         "the stale attention line names the remedy"
     );
 }
@@ -237,7 +237,7 @@ fn beat_line_covers_every_status() {
     let line = beat_line(&stale);
     assert!(line.contains("STALE"), "{line}");
     assert!(line.contains('5'), "{line}");
-    assert!(line.contains("fno doctor update"), "{line}");
+    assert!(line.contains("fno update"), "{line}");
     let unknown = Drift {
         status: Some("unknown".into()),
         detail: Some("why".into()),
@@ -257,7 +257,7 @@ fn diverged_raises_attention_only_when_it_lacks_merged_commits() {
     };
     let line = attention_line(&diverged).expect("4 missing commits raise attention");
     assert!(line.contains("lacks 4 merged"), "{line}");
-    assert!(line.contains("fno doctor update"), "{line}");
+    assert!(line.contains("fno update"), "{line}");
     diverged.behind_n = Some(0);
     assert_eq!(attention_line(&diverged), None);
 }

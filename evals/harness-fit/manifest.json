@@ -233,5 +233,23 @@
     "noninferiority_points": -15.0,
     "min_graded_attempts": 20,
     "deliverable": "results/qwen-decision.md"
+  },
+  "amendment_19": {
+    "declared_at": "2026-12-24T11:50:00Z",
+    "scope": "a second footnote Run 0 arm with thinking on, before any trial or smoke of the arm; no recorded row changes; fires no decision rule",
+    "arm": "footnote-think",
+    "fnh_sha": "0ef7ca7bbd1e097289d553538f70645c32e239da",
+    "model": "glm-5.3-flash",
+    "endpoint": "https://api.z.ai/api/anthropic",
+    "thinking": "adaptive",
+    "effort": "not sent; z.ai then runs at its default, the setting opencode ran at; Claude Code sent high",
+    "max_output_tokens": 32000,
+    "tasks": 89,
+    "concurrent_trials": 4,
+    "ceiling_usd": 10.0,
+    "rate_limit_rule": "Amendments 12 and 13",
+    "load_rule": "Amendment 11 exclusion does not apply; hold new trials after 10 minutes with 5-minute load over 40, lift after 5 minutes at 40 or less",
+    "docker_limits": "8 CPUs, 16 GB",
+    "smoke_task": "adaptive-rejection-sampler"
   }
 }

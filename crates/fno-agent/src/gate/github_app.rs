@@ -245,6 +245,15 @@ pub(crate) fn token_for_read_argv_in(args: &[String], cwd: &Path) -> Option<Stri
     injection_decision(&cmd)
 }
 
+/// The token [`inject`] would place on a gh read spawned from `cwd`, for a
+/// transport that answers the read without spawning gh.
+pub(crate) fn routed_read_token_in(args: &[String], cwd: &Path) -> Option<String> {
+    if std::env::var("FNO_GITHUB_APP").as_deref() == Ok("0") {
+        return None;
+    }
+    route_around_app_hold(token_for_read_argv_in(args, cwd))
+}
+
 /// True when this argv is a gh READ the installation token may serve: an
 /// `api` GET and the repo-scoped view/list families. Everything else -
 /// writes, identity commands, auth, graphql (always a POST) - is false, and
@@ -447,9 +456,7 @@ fn normalize_repo(value: &str) -> Option<String> {
 /// upstream loses to origin so a fork checkout names its fork.
 fn repo_from_cwd(cwd: &Path) -> Option<String> {
     use std::os::unix::process::CommandExt;
-    let mut child = Command::new("git")
-        .args(["-C"])
-        .arg(cwd)
+    let mut child = fno_proto::git::git_at(cwd)
         .args([
             "config",
             "--get-regexp",
@@ -962,26 +969,12 @@ fn curl_json(method: &str, url: &str, bearer: &str) -> Result<(u16, String), Str
         "silent\nshow-error\nmax-time = {max_time}\nheader = \"Accept: application/vnd.github+json\"\nheader = \"X-GitHub-Api-Version: 2022-11-28\"\nheader = \"{}\"\nwrite-out = \"\\n%{{http_code}}\"\n",
         auth.replace('"', "\\\"")
     );
-    let mut child = Command::new("curl")
-        .arg("-K")
-        .arg("-")
-        .args(["-X", method])
-        .arg(url)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("curl spawn failed: {e}"))?;
-    child
-        .stdin
-        .take()
-        .ok_or("curl stdin unavailable")?
-        .write_all(config.as_bytes())
-        .map_err(|e| format!("curl config write failed: {e}"))?;
-    // unbounded wait is safe: the stdin config carries max-time
-    let out = child
-        .wait_with_output()
-        .map_err(|e| format!("curl wait failed: {e}"))?;
+    // curl ends itself at max-time; the bound behind it is the slack for a
+    // curl that does not.
+    let mut curl = Command::new("curl");
+    curl.args(["-K", "-", "-X", method]).arg(url);
+    let out = crate::bounded_cmd::output_with_timeout_stdin(curl, max_time + 5, &config)
+        .map_err(|e| format!("curl failed: {e}"))?;
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     let (body, code) = match text.rsplit_once('\n') {
         Some((body, code)) => (body.to_string(), code.trim().parse::<u16>().unwrap_or(0)),
@@ -1045,6 +1038,7 @@ impl Drop for ResolveBudget {
 /// one duplicate call.
 pub(crate) fn names_missing_visibility(stderr: &str) -> bool {
     stderr.contains("HTTP 404")
+        || stderr.contains("Resource not accessible by integration")
         || stderr.contains("Could not resolve to a Repository")
         || stderr.contains("Could not resolve to a PullRequest")
 }

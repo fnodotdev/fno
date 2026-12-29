@@ -12,9 +12,6 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-#[cfg(test)]
-use serde_json::Value;
-
 use crate::pr_status::gh_run::{run, RunError, RunResult};
 
 pub(crate) const REFUSED: i32 = 75;
@@ -143,30 +140,24 @@ pub(crate) fn helper_subcommand(program: &OsStr) -> Option<&'static [&'static st
 /// The `fno-agent` client: this process when it is the client, else its
 /// sibling (the daemon and worker ship beside it), else the PATH name.
 fn client_exe() -> PathBuf {
-    if let Ok(exe) = std::env::current_exe() {
-        if exe.file_name().and_then(|n| n.to_str()) == Some("fno-agent") {
-            return exe;
-        }
-        if let Some(sibling) = exe.parent().map(|dir| dir.join("fno-agent")) {
-            if sibling.is_file() {
-                return sibling;
-            }
-        }
-    }
-    PathBuf::from("fno-agent")
+    crate::agent_binary::resolve()
 }
 
-/// `Command::new(program)`, except a bare helper name runs the matching
+/// `<program> <args>` in `cwd`, except a bare helper name runs the matching
 /// `fno-agent` subcommand. A path is spawned as given, so a staged fake
 /// helper still wins.
-pub(crate) fn helper_command(program: &OsStr) -> std::process::Command {
+pub(crate) fn helper_command(
+    program: &OsStr,
+    args: &[impl AsRef<OsStr>],
+    cwd: &Path,
+) -> std::process::Command {
     match helper_subcommand(program) {
         Some(prefix) => {
             let mut cmd = std::process::Command::new(client_exe());
-            cmd.args(prefix);
+            cmd.args(prefix).args(args).current_dir(cwd);
             cmd
         }
-        None => std::process::Command::new(program),
+        None => fno_proto::git::tool_in(program, args, cwd),
     }
 }
 
@@ -176,11 +167,9 @@ pub(crate) fn dispatch_helper(cmd: std::process::Command) -> std::process::Comma
     if helper_subcommand(cmd.get_program()).is_none() {
         return cmd;
     }
-    let mut out = helper_command(cmd.get_program());
-    out.args(cmd.get_args());
-    if let Some(dir) = cmd.get_current_dir() {
-        out.current_dir(dir);
-    }
+    let args: Vec<&OsStr> = cmd.get_args().collect();
+    let cwd = cmd.get_current_dir().unwrap_or(Path::new("."));
+    let mut out = helper_command(cmd.get_program(), &args, cwd);
     for (key, value) in cmd.get_envs() {
         match value {
             Some(value) => out.env(key, value),

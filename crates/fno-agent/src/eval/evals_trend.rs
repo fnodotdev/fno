@@ -83,6 +83,38 @@ pub(crate) fn read_rows(history: &str, variant: Option<&str>, since: Option<usiz
     rows
 }
 
+/// Hands `each` every line of a history that holds one of `names`, with one
+/// line in memory at a time. A history passes 100 MB, and a grade reads a few
+/// hundred rows of it. A line can hold a name outside the field the caller
+/// means, so the caller still filters on that field.
+pub(crate) fn lines_naming(history: &Path, names: &[&str], mut each: impl FnMut(&str)) {
+    let Ok(file) = std::fs::File::open(history) else {
+        return;
+    };
+    let mut reader = std::io::BufReader::new(file);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match std::io::BufRead::read_until(&mut reader, b'\n', &mut line) {
+            Ok(0) | Err(_) => return,
+            Ok(_) => {}
+        }
+        let Ok(text) = std::str::from_utf8(&line) else {
+            continue;
+        };
+        if names.iter().any(|name| text.contains(name)) {
+            each(text);
+        }
+    }
+}
+
+/// The rows of a history that name one of `cohorts`, in file order.
+pub(crate) fn cohort_rows(history: &Path, cohorts: &[&str]) -> Vec<Row> {
+    let mut rows = Vec::new();
+    lines_naming(history, cohorts, |line| rows.extend(parse_rows(line, None)));
+    rows
+}
+
 fn parse_rows(text: &str, variant: Option<&str>) -> Vec<Row> {
     let mut rows: Vec<Row> = Vec::new();
     for line in text.lines() {

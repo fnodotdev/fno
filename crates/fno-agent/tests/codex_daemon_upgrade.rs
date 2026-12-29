@@ -37,8 +37,9 @@ fn install_fake_codex(dir: &std::path::Path, old: &str, new: &str) -> PathBuf {
          if len(args) >= 3 and args[1] == \"daemon\" and args[2] == \"version\":\n\
          \x20   print(\"{new}\" if os.path.exists(marker) else \"{old}\")\n\
          \x20   sys.exit(0)\n\
-         if len(args) >= 3 and args[1] == \"daemon\" and args[2] == \"restart\":\n\
-         \x20   open(marker, \"w\").close()\n\
+         if len(args) >= 3 and args[1] == \"daemon\" and args[2] in (\"restart\", \"bootstrap\"):\n\
+         \x20   with open(marker, \"w\") as f:\n\
+         \x20       f.write(\" \".join(args))\n\
          \x20   child = subprocess.Popen([\"sleep\", \"30\"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)\n\
          \x20   state = os.path.join(home, \"app-server-daemon\", \"app-server.pid\")\n\
          \x20   with open(state, \"w\") as f:\n\
@@ -199,4 +200,118 @@ async fn a_stale_safe_daemon_upgrades_and_preserves_every_thread() {
         other => panic!("expected upgraded, got {other:?}"),
     }
     let _ = root;
+}
+
+/// Puts a `launchctl` that answers `manager` first on PATH, and points the
+/// alert store at a private root. Restores both on drop.
+struct Caller {
+    path: Option<std::ffi::OsString>,
+    home: Option<std::ffi::OsString>,
+}
+
+impl Caller {
+    fn in_session(root: &std::path::Path, manager: &str) -> Self {
+        let bin = root.join("fakebin");
+        std::fs::create_dir_all(&bin).expect("fakebin dir");
+        let script = bin.join("launchctl");
+        std::fs::write(&script, format!("#!/bin/sh\necho {manager}\n")).expect("launchctl");
+        let perms = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(&script, perms).expect("chmod launchctl");
+        let path = std::env::var_os("PATH");
+        let mut dirs = vec![bin];
+        dirs.extend(std::env::split_paths(&path.clone().unwrap_or_default()));
+        let home = std::env::var_os("FNO_AGENT_HOME");
+        unsafe {
+            std::env::set_var("PATH", std::env::join_paths(dirs).expect("join PATH"));
+            std::env::set_var("FNO_AGENT_HOME", root.join("agents"));
+        }
+        Self { path, home }
+    }
+}
+
+impl Drop for Caller {
+    fn drop(&mut self) {
+        for (key, saved) in [
+            ("PATH", self.path.take()),
+            ("FNO_AGENT_HOME", self.home.take()),
+        ] {
+            match saved {
+                Some(value) => unsafe { std::env::set_var(key, value) },
+                None => unsafe { std::env::remove_var(key) },
+            }
+        }
+    }
+}
+
+fn open_alerts(root: &std::path::Path) -> Vec<fno_agent::fleet_task::Task> {
+    let home = fno_agent::paths::AgentsHome::at(root.join("agents"));
+    fno_agent::fleet_task::open_tasks(&fno_agent::provider_cap::questions_path(&home))
+        .expect("alert store reads")
+}
+
+/// The incident: the version is current, so nothing but the lost login asks
+/// for a new server. Two reads raise one alert. A restart over ssh would give
+/// the next server the same session, so it holds. The desktop restart replaces
+/// server and updater together, and the alert closes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_server_born_over_ssh_alerts_once_and_a_desktop_restart_repairs_it() {
+    use fno_agent::codex_daemon_login::code_spawn_refusal;
+    use fno_agent::codex_daemon_upgrade::{
+        codex_daemon_upgrade_transaction, HoldKind, UpgradeOutcome,
+    };
+    let _guard = env_guard();
+    let root = temp_root("login");
+    let script = install_fake_codex(&root, "0.154.0", "0.154.0");
+    unsafe { std::env::set_var("FNO_CODEX_BIN", &script) };
+    let over_ssh = Caller::in_session(&root, "Background");
+    let daemon = FakeDaemon::start(
+        Behavior::quick()
+            .with_thread_id("thr-ssh")
+            .with_loaded_ids(&["thr-ssh"])
+            .with_server_version("0.154.0")
+            .with_login("Background", 1)
+            .with_upgrade_marker("upgraded.marker", "0.154.0"),
+    );
+    let home = std::path::PathBuf::from(std::env::var_os("CODEX_HOME").expect("fake home"));
+    std::fs::write(
+        home.join("app-server-daemon/settings.json"),
+        r#"{"remoteControlEnabled": true}"#,
+    )
+    .expect("settings");
+
+    let first = code_spawn_refusal().expect("a lost login refuses");
+    assert!(first.contains("Background"), "{first}");
+    assert!(first.contains("fno restart"), "{first}");
+    assert!(code_spawn_refusal().is_some());
+    let alerts = open_alerts(&root);
+    let steps: Vec<&str> = alerts.iter().map(|alert| alert.run.as_str()).collect();
+    assert_eq!(steps, ["fno restart"], "one alert for every worker");
+
+    match codex_daemon_upgrade_transaction().await {
+        UpgradeOutcome::Held { kind, reason, .. } => {
+            assert_eq!(kind, HoldKind::OutsideDesktop);
+            assert!(reason.contains("Background"), "{reason}");
+        }
+        other => panic!("expected held over ssh, got {other:?}"),
+    }
+    assert!(
+        !home.join("upgraded.marker").exists(),
+        "nothing was swapped"
+    );
+    drop(over_ssh);
+
+    let _desktop = Caller::in_session(&root, "Aqua");
+    let outcome = codex_daemon_upgrade_transaction().await;
+    let ran = std::fs::read_to_string(home.join("upgraded.marker")).unwrap_or_default();
+    kill_state_pid(&home);
+    let after = code_spawn_refusal();
+    drop(daemon);
+    unsafe { std::env::remove_var("FNO_CODEX_BIN") };
+    assert!(
+        matches!(outcome, UpgradeOutcome::Upgraded { .. }),
+        "{outcome:?}"
+    );
+    assert_eq!(ran, "app-server daemon bootstrap --remote-control");
+    assert_eq!(after, None);
+    assert!(open_alerts(&root).is_empty(), "the repair closes the alert");
 }

@@ -13,7 +13,7 @@
 //! queue's ready selection (the same `backlog_ready::select` the command
 //! serves). The claims merge is a directory scan. `needs` folds in-process
 //! over the same sources `fno
-//! agents needs` reads. Two source reads stay subprocesses: `gh pr list` (a
+//! agent fleet needs` reads. Two source reads stay subprocesses: `gh pr list` (a
 //! real network boundary) and `fno inbox outstanding` (measured 2026-09-04:
 //! 1.12s wall at load 52, far under its 10s bar - the plan's change 2 keeps it
 //! and records the measurement). Undispatched reuses the native observer over
@@ -119,9 +119,9 @@ pub(crate) const SRC_PR_NODES: &str = "gh pr list --state open --json number,tit
 pub(crate) const SRC_PR_GATE: &str =
     "fno do pr status <n> (ready + ready_blockers per mergeable candidate)";
 pub(crate) const SRC_QUESTIONS: &str = "fno inbox outstanding --json";
-pub(crate) const SRC_NEEDS: &str = "fno agent needs --json";
+pub(crate) const SRC_NEEDS: &str = "fno agent fleet needs --json";
 pub(crate) const SRC_DISTRESS: &str =
-    "~/.fno/events.jsonl (blocked rows) + bus/messages.jsonl + fno agent distress-verdicts";
+    "~/.fno/events.jsonl (blocked rows) + bus/messages.jsonl + fno agent loop distress verdicts";
 pub(crate) const SRC_STRANDED: &str = "git worktree list --porcelain (per repo) + per-tree probe";
 
 fn worked_node_ids(read: &SourceRead) -> HashSet<String> {
@@ -1497,18 +1497,15 @@ fn spawn_needs<'scope>(
 fn needs_read(cwd: &Path) -> SourceRead {
     let home = crate::paths::AgentsHome::from_env();
     let (mut event_paths, runs_journal) = default_needs_sources(&home);
-    // The canonical checkout's journal, exactly as `run_needs`
-    // adds it: a question asked from a worktree writes the
-    // CANONICAL .fno/events.jsonl, never the worktree's. The
-    // project journal anchors on the BOARD's cwd (the caller's
-    // --cwd for an in-process reader), never the process cwd.
-    event_paths[0] = cwd.join(".fno").join("events.jsonl");
-    if let Some(root) = crate::paths::canonical_repo_root(&cwd) {
-        let canonical_events = root.join(".fno").join("events.jsonl");
-        let cwd_events = cwd.join(".fno").join("events.jsonl");
-        if canonical_events != cwd_events && !event_paths.contains(&canonical_events) {
-            event_paths.push(canonical_events);
-        }
+    // The project journal anchors on the BOARD's cwd (the caller's
+    // --cwd for an in-process reader), never the process cwd. The
+    // checkout store still holds closes from before the move.
+    if let Some(project) = event_paths.first_mut() {
+        *project = crate::paths::project_journal(cwd);
+    }
+    let history = crate::paths::checkout_journal(cwd);
+    if crate::event_store::store_path(&history).is_file() && !event_paths.contains(&history) {
+        event_paths.push(history);
     }
     let since = now_secs_board().saturating_sub(crate::needs::DEFAULT_WINDOW_SECS);
     let items = crate::needs::collect_needs_items(

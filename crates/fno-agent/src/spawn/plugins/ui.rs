@@ -2,7 +2,7 @@
 //!
 //! A mod is one panel the mux draws. It declares exactly one render path: a
 //! `run` argv (a command mod, which runs the pack's own program), a `feed`
-//! (an `fno` read argv whose JSON rows `fno config plugins open` draws as
+//! (an `fno` read argv whose JSON rows `fno config plugin open` draws as
 //! a table, so no pack program runs), or `native` (the id of a view the mux
 //! already paints). A layout is a whole-window tree in the mux's anchored
 //! layout shape, whose slots bind the anchor pane, a shell, or a mod of the

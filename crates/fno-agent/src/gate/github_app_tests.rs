@@ -678,6 +678,9 @@ fn the_retry_fires_only_for_a_404_under_the_app_token() {
         "GraphQL: Could not resolve to a Repository within the 'bllshttng' organization."
     ));
     assert!(!names_missing_visibility("HTTP 403: rate limit exceeded"));
+    assert!(names_missing_visibility(
+        "HTTP 403: Resource not accessible by integration"
+    ));
     assert!(should_retry_without_app(
         true,
         true,

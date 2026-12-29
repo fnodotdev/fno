@@ -164,7 +164,8 @@ echo "PASS: a detached worktree's commit survives its own removal"
 
 # --- AC3: a dead remote never blocks the commit or the local write ------
 
-offline="$SCRATCH/offline-wt"
+# The folder name starts with a dot, which git refuses in a ref.
+offline="$SCRATCH/.offline-wt"
 git -C "$canonical" worktree add -q -b offline-branch "$offline" >/dev/null
 link_real_hook "$offline"
 git -C "$offline" config user.email t@t.co
@@ -182,7 +183,7 @@ set -e
 (( commit_rc == 0 )) || fail "commit failed with a dead remote (hook must exit 0 regardless)"
 
 sha_offline="$(git -C "$offline" rev-parse HEAD)"
-offline_ref="$(git -C "$canonical" for-each-ref "refs/fno/salvage/$(basename "$offline")")"
+offline_ref="$(git -C "$canonical" for-each-ref "refs/fno/salvage/-offline-wt")"
 [[ -n "$offline_ref" ]] || fail "local salvage ref missing when the remote was unreachable"
 echo "$offline_ref" | grep -q "$sha_offline" || fail "local salvage ref did not point at the commit with a dead remote"
 
