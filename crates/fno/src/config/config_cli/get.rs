@@ -675,11 +675,6 @@ mod tests {
              [agents.defaults]\nmodel = \"project\"\neffort = \"high\"\n",
         )
         .expect("project file");
-        std::fs::write(
-            project.join(".fno/settings.yaml"),
-            "config:\n  agents:\n    defaults:\n      route: project\n",
-        )
-        .expect("legacy project file");
         std::env::set_var("FNO_GLOBAL_SETTINGS_PATH", &machine);
         std::env::set_var("FNO_NO_CANONICAL_CONFIG", "1");
         let mut leaf = Value::String("PROJECT_TOKEN".to_string());
@@ -694,6 +689,12 @@ mod tests {
         let mut combo = serde_json::json!("pair");
         let combo_source =
             apply_authority("accounts.active_combo", &project, &mut combo, &Value::Null);
+        // After the reads above: a project file that is not TOML denies those keys.
+        std::fs::write(
+            project.join(".fno/settings.yaml"),
+            "config:\n  agents:\n    defaults:\n      route: project\n",
+        )
+        .expect("legacy project file");
         let launch = crate::config_cli::merged_config(&project)
             .pointer("/agents/defaults")
             .cloned();
