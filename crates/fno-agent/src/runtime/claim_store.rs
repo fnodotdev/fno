@@ -939,11 +939,15 @@ pub(crate) fn acquire(
     let observed = record_for(&db, key)?;
     // Takeover is a compare-and-swap on the row we classified. The clock
     // alone never decides: an expired lease whose pid or session is live stays held.
+    // A node or task claim asks the holder's session, the answer `claim
+    // status` prints, so no door takes what `status` reads held. No claim, or
+    // the taker's own, asks nothing. The witness runs before the write below,
+    // which replaces only the exact row judged here.
     let local_dead = observed.as_ref().filter(|r| {
-        // Another holder's node or task claim asks the holder's session, the
-        // answer `claim status` prints, so no door takes on pid or clock alone
-        // what `status` reads held, or waits out a lease it reads stale.
-        let state = if witness.is_none() && r.holder != holder && claims::is_node_or_task(r) {
+        if r.holder == holder {
+            return false;
+        }
+        let state = if witness.is_none() && claims::is_node_or_task(r) {
             crate::claim_commands::status_verdict(r).0
         } else {
             claims::classify_with_session_witness(r, witness)
@@ -964,6 +968,7 @@ pub(crate) fn acquire(
         reason=excluded.reason,harness=excluded.harness,session_id=excluded.session_id,pid_provenance=excluded.pid_provenance,metadata=excluded.metadata
         WHERE claims.holder=excluded.holder
         OR (claims.holder IS ?14 AND claims.acquired_at IS ?15 AND claims.expires_at IS ?16
+            AND claims.pid IS ?18 AND claims.session_id IS ?19
             AND (?17 = 0 OR claims.expires_at <= {CLOCK}))
         RETURNING {COLUMNS}");
     let args = [
@@ -984,6 +989,8 @@ pub(crate) fn acquire(
         opt_int(local_dead.map(|r| r.acquired_at)),
         opt_int(local_dead.and_then(|r| r.expires_at)),
         int(foreign),
+        opt_int(local_dead.and_then(|r| r.pid)),
+        opt_text(local_dead.and_then(|r| r.session_id.as_deref())),
     ];
     let result = db.one(&sql, &args)?.map(|row| decode(&row)).transpose()?;
     match result {

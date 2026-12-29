@@ -1104,7 +1104,8 @@ fn roster_terminal_death(
     }
     let mut cell = roster.borrow_mut();
     let snapshot = cell.get_or_insert_with(crate::claude_roster::read_all_agents_union);
-    snapshot.terminal_row(session)
+    // A partial union can miss the live row beside a finished one.
+    snapshot.is_known() && snapshot.terminal_row(session)
 }
 
 /// Why claude's roster still keeps `session`: a parked job has no process and

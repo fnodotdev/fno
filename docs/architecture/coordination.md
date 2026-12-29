@@ -83,8 +83,8 @@ is that contested or ambiguous liveness degrades to **skip**, never to
 **steal** and never to a stalled lane:
 
 - **acquire** treats `suspect` exactly like `live` and refuses (never reclaims
-  it). Only TTL expiry (`suspect` -> `stale`) makes a claim reclaimable; pid
-  death alone never frees one.
+  it). Pid death alone never frees one. TTL expiry does,
+  and on a `node:` or `task:` key so does a session the witness reads gone.
 - **dispatch** (`fno agent admit guard`, `dispatch-node.sh`, `backlog next`
   selection) skips a `suspect`-claimed node with a `skipped-contested` outcome
   and advances to the next unblocked ready node - it does not park the lane.
