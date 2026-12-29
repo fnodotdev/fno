@@ -5,10 +5,10 @@
 
 use super::{expanduser, resolve_lenient, sorted_json, state_root};
 use crate::backlog::settings::PrefixError;
+use fno_proto::config_words::WORKTREE_POLICIES;
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 
-pub const VALID_POLICIES: [&str; 3] = ["never", "harness-native", "external"];
 const NATIVE_WORKTREE_HARNESSES: [&str; 1] = ["claude"];
 
 /// `UNDECLARED_REPO_RECEIPT`, byte-identical.
@@ -416,12 +416,14 @@ pub fn resolve(repo_root: &Path, harness: Option<&str>) -> Result<Resolved, Stri
 
     let Some(raw_str) = requested.as_str().map(str::to_string) else {
         return Err(format!(
-            "worktree policy {requested} is invalid; valid: never | harness-native | external"
+            "worktree policy {requested} is invalid; valid: {}",
+            WORKTREE_POLICIES.join(" | ")
         ));
     };
-    if !VALID_POLICIES.contains(&raw_str.as_str()) {
+    if !WORKTREE_POLICIES.contains(&raw_str.as_str()) {
         return Err(format!(
-            "worktree policy '{raw_str}' is invalid; valid: never | harness-native | external"
+            "worktree policy '{raw_str}' is invalid; valid: {}",
+            WORKTREE_POLICIES.join(" | ")
         ));
     }
 

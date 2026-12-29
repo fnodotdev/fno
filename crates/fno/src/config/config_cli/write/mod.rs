@@ -405,14 +405,14 @@ pub(crate) fn settle_words(path: &str, value: &mut Value) -> Res<()> {
     Ok(())
 }
 
-/// Each stored value below `path` that its word list does not hold, as the
-/// line doctor prints: the file, the key, the value and the correcting command.
+/// Each stored value below `path` that its word list does not hold, as its key
+/// and the line doctor prints: the file, key, value and correcting command.
 pub(crate) fn word_problems(
     file: &str,
     path: &str,
     value: &Value,
     local: bool,
-    out: &mut Vec<String>,
+    out: &mut Vec<(String, String)>,
 ) {
     if let Value::Object(map) = value {
         for (name, child) in map {
@@ -431,17 +431,24 @@ pub(crate) fn word_problems(
     let Some(words) = words_at(path) else {
         return;
     };
-    // The readers trim and ignore case, so only a different word is a fault.
-    if text.trim().is_empty() || words.iter().any(|w| w.eq_ignore_ascii_case(text.trim())) {
+    // The worktree reader takes the exact word only. The other readers trim,
+    // ignore case and read empty text as the default.
+    let read_as_written = if path == "worktree.policy" {
+        words.contains(text)
+    } else {
+        text.trim().is_empty() || words.iter().any(|w| w.eq_ignore_ascii_case(text.trim()))
+    };
+    if read_as_written {
         return;
     }
     let listed: Vec<&str> = words.iter().map(String::as_str).collect();
-    out.push(format!(
+    let line = format!(
         "{file}: {path} = {} is not one of {}; correct it with: {}",
         repr(text),
         listed.join("|"),
         fno_proto::config_words::fix_command(path, text, &listed, local)
-    ));
+    );
+    out.push((path.to_string(), line));
 }
 
 /// One key's final stored value. A block leaf validates here, alone; a

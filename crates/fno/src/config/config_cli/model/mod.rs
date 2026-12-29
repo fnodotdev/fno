@@ -629,12 +629,16 @@ pub fn field_node(model: &str, field: &str) -> Option<Value> {
     )
 }
 
-/// The closed word list of one field: a slot-policy list, else the schema enum.
+/// The closed word list of one field: a `config_words` list, else the schema enum.
 pub fn allowed_words(model: &str, field: &str) -> Option<Vec<String>> {
-    if matches!(model, "SpawnProfileBlock" | "DifficultyLaneBlock") {
-        if let Some(words) = fno_proto::config_words::slot_policy(field) {
-            return Some(words.iter().map(|word| word.to_string()).collect());
-        }
+    use fno_proto::config_words::{slot_policy, WORKTREE_POLICIES};
+    let listed: Option<&[&str]> = match (model, field) {
+        ("SpawnProfileBlock" | "DifficultyLaneBlock", _) => slot_policy(field),
+        ("WorktreeBlock", "policy") => Some(&WORKTREE_POLICIES),
+        _ => None,
+    };
+    if let Some(words) = listed {
+        return Some(words.iter().map(|word| word.to_string()).collect());
     }
     let node: WordNode = serde_json::from_value(field_node(model, field)?).ok()?;
     node.words

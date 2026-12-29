@@ -1,10 +1,11 @@
-//! The closed word lists of the slot-policy config keys, and the command that
-//! corrects a stored value outside a list. The spawn walk, `fno config set` and
-//! `fno config doctor` all read these.
+//! The closed word lists of the config keys no schema enum names, and the
+//! command that corrects a stored value outside one. The readers, `fno config
+//! set` and `fno config doctor` all read these.
 
 pub const ON_EXHAUSTED: [&str; 3] = ["queue", "degrade", "refuse"];
 pub const ON_LOW: [&str; 3] = ["allow", "prefer_healthy", "skip"];
 pub const ON_UNKNOWN: [&str; 2] = ["allow", "skip"];
+pub const WORKTREE_POLICIES: [&str; 3] = ["never", "harness-native", "external"];
 
 /// The words a profile (or difficulty overlay) policy field takes.
 pub fn slot_policy(field: &str) -> Option<&'static [&'static str]> {

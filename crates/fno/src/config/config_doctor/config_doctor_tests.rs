@@ -29,11 +29,6 @@ fn malformed_caps_and_policy_name_the_value_in_python_spelling() {
         checks::wip_cap_problems(&json!({"kanban": {"wip_caps": [1]}})),
         vec!["config.kanban.wip_caps is list, not a mapping; all columns left uncapped"]
     );
-    assert_eq!(
-        checks::worktree_policy_problems(&json!({"worktree": {"policy": "sometimes"}})),
-        vec!["config.worktree.policy = 'sometimes' is not one of never | harness-native | external; worktree creation will refuse"]
-    );
-    assert!(checks::worktree_policy_problems(&json!({"worktree": {"policy": "never"}})).is_empty());
 }
 
 #[test]
@@ -178,7 +173,29 @@ fn a_word_list_key_stores_the_plain_word_and_doctor_names_a_wrong_one() {
     let mut found = Vec::new();
     word_problems("/cfg/config.toml", "", &stored, false, &mut found);
     assert_eq!(
-        found,
-        vec!["/cfg/config.toml: agents.profiles.target.on_exhausted = '\"refuse\"' is not one of queue|degrade|refuse; correct it with: fno config set agents.profiles.target.on_exhausted refuse"]
+        found.first().unwrap().1,
+        "/cfg/config.toml: agents.profiles.target.on_exhausted = '\"refuse\"' is not one of queue|degrade|refuse; correct it with: fno config set agents.profiles.target.on_exhausted refuse"
     );
+
+    // The worktree reader is exact, null is legal, and a schema enum value the
+    // word line names is not described a second time.
+    let mut found = Vec::new();
+    let stored = json!({"worktree": {"policy": "Never"}, "mux": {"viewer": "x"}});
+    word_problems("/cfg/config.toml", "", &stored, false, &mut found);
+    let keys: Vec<&str> = found.iter().map(|(key, _)| key.as_str()).collect();
+    assert_eq!(keys, vec!["mux.viewer", "worktree.policy"]);
+    let mut none = Vec::new();
+    word_problems(
+        "/cfg/config.toml",
+        "",
+        &json!({"worktree": {"policy": null}}),
+        false,
+        &mut none,
+    );
+    assert!(none.is_empty());
+    let table = crate::config_schema::schema_table();
+    let mut refused = schema_walk::refusals(table.pointer("/json_schema").unwrap(), &stored);
+    assert!(!refused.is_empty());
+    checks::drop_refusals_of(&mut refused, &keys);
+    assert!(refused.is_empty());
 }
