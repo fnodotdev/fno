@@ -522,7 +522,7 @@ Before reporting completion:
 3. Wait for verification result
 4. Only report "done" if verification PASSES
 
-A task's verification runs this project's own tests. In the fno repo only (`docs/test-audit/scopes.tsv` at the root) it runs no local cargo build or test: the cargo doors refuse an agent's compile and test with exit 86. CI builds and tests the pushed head. Pytest still runs through `fno doctor test <test files>`, never the whole suite locally. A lead's `test:priority` grant is the one lift for local cargo tests.
+A task's verification runs this project's own tests. The fno repo has `docs/test-audit/scopes.tsv`. There it runs no local cargo build or test. The cargo doors refuse an agent's compile and test with exit 86. CI builds and tests the pushed head. Pytest still runs through `fno doctor test <test files>`, never the whole suite locally. A lead's `test:priority` grant is the one lift for local cargo tests.
 
 If verification FAILS, report issues and do not claim done.
 
