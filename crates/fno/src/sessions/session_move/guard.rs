@@ -2,7 +2,7 @@
 //! session works in, that neither end of the worktree sync is a main checkout,
 //! and that the target holds nothing the move would destroy.
 
-use super::{code, login, sh_quote, ssh_argv, Fault, MovePlan, Refusal, Row, Shell, Step};
+use super::{code, login, sh_quote, ssh_argv, strings, Fault, MovePlan, Refusal, Row, Shell, Step};
 use serde::Deserialize;
 use std::collections::HashSet;
 use std::fmt;
@@ -109,10 +109,6 @@ impl fmt::Display for Blocked {
             }
         }
     }
-}
-
-fn strings(parts: &[&str]) -> Vec<String> {
-    parts.iter().map(|p| (*p).to_string()).collect()
 }
 
 fn local_git(shell: &dyn Shell, dir: &str, args: &[&str]) -> Option<String> {
