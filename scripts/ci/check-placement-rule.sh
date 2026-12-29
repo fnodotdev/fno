@@ -531,6 +531,12 @@ crates/fno-agent/src/spawn/spawn_promote_tests.rs
 # footnote state is written there.
 crates/fno-agent/src/gate/merge_architect_tests.rs
 crates/fno-agent/src/backlog/promise_tests.rs
+# exclude.rs writes `/.claude/worktrees/` into the clone's info/exclude so a
+# push never reads the harness's worktrees as dirty. It and its tests (with the
+# push contract test) name the path and write no footnote state there.
+crates/fno-agent/src/gate/exclude.rs
+crates/fno-agent/src/gate/exclude_tests.rs
+crates/fno-agent/src/gate/pr_push_tests.rs
 EOF
 )
 
