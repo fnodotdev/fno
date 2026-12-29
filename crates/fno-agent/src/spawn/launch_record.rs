@@ -464,7 +464,8 @@ pub fn parse_command(cmd: &str, cwd: &str) -> Vec<Launch> {
 }
 
 /// One codex subcommand word that is not a launch: a daemon, a login, a
-/// listing. `exec` and `resume` have their own arms above the table.
+/// listing. `exec` and `resume` have their own match arms; `review` and
+/// `fork` start a session, so they stay off this table.
 const CODEX_SUBCOMMANDS: &[&str] = &[
     "app-server",
     "daemon",
@@ -480,6 +481,19 @@ const CODEX_SUBCOMMANDS: &[&str] = &[
     "doctor",
     "sandbox",
     "features",
+    "agents",
+    "plugin",
+    "remote-control",
+    "app",
+    "update",
+    "queue",
+    "archive",
+    "delete",
+    "migrate-rollouts",
+    "migrate-nfs-db",
+    "unarchive",
+    "exec-server",
+    "help",
 ];
 
 /// The launches one simple-command segment starts. `here` carries the cd
@@ -557,8 +571,13 @@ fn segment_launches(seg: &[String], here: &mut String, out: &mut Vec<Launch>) {
             // emits `--dangerously-bypass-hook-trust --cd /w resume <id>`),
             // so the subcommand is the first positional, past flags and
             // flag values.
-            const CODEX_VALUE_FLAGS: &[&str] =
-                &["-C", "--cd", "-c", "--config", "-m", "--model", "--profile"];
+            #[rustfmt::skip]
+            const CODEX_VALUE_FLAGS: &[&str] = &[
+                "-C", "--cd", "-c", "--config", "-m", "--model", "-p", "--profile",
+                "-s", "--sandbox", "-a", "--ask-for-approval", "-i", "--image",
+                "--enable", "--disable", "--remote", "--remote-auth-token-env",
+                "--env", "--local-provider", "--add-dir",
+            ];
             let mut sub_pos = None;
             let mut i = 0;
             while i < args.len() {
@@ -575,7 +594,7 @@ fn segment_launches(seg: &[String], here: &mut String, out: &mut Vec<Launch>) {
             match sub {
                 // `codex exec [flags] <prompt>` - the one-shot; a resume is
                 // not a launch.
-                Some("exec") => {
+                Some("exec" | "e") => {
                     let after = sub_pos.map_or(1, |p| p + 1);
                     if args.get(after).map(String::as_str) == Some("resume") {
                         return;
