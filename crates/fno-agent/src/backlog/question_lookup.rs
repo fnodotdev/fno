@@ -146,13 +146,24 @@ fn card(q: &Question) -> String {
     facts.push(format!("asked{by} on {}", asked_on(q)));
     facts.extend(q.ts.get(..10).map(str::to_string));
     facts.extend(q.quiet.clone());
-    let step = match q.session_id.as_deref().filter(|_| refused_in_chat(q)) {
-        Some(session) => format!(
-            "Allow it in the chat of {} on {}: claude --resume {session}",
-            asker.map_or("the worker", String::as_str),
-            asked_on(q)
-        ),
-        None => format!("Answer: fno inbox outstanding clear {shown} --answer \"...\""),
+    let clear = format!("Answer: fno inbox outstanding clear {shown} --answer");
+    let chat = q.session_id.as_deref().map(|session| {
+        let worker = asker.map_or("the worker", String::as_str);
+        format!("{worker} on {}: claude --resume {session}", asked_on(q))
+    });
+    let step = match chat {
+        // The gates read the user's answer. The row does not say what was
+        // refused, and a pass in the chat lifts a refused record only.
+        _ if review_refused(q) => {
+            let pass = chat.map(|chat| {
+                format!(
+                    "\n  For a refused record, a later pass from its session lifts it too. {chat}"
+                )
+            });
+            format!("{clear} Allow{}", pass.unwrap_or_default())
+        }
+        Some(chat) if refused_in_chat(q) => format!("Allow it in the chat of {chat}"),
+        _ => format!("{clear} \"...\""),
     };
     format!(
         "{shown}  {}\n  {}\n  {step}",
@@ -161,16 +172,21 @@ fn card(q: &Question) -> String {
     )
 }
 
-/// Whether the question waits on a permission that auto mode refused. An
+/// Whether the question asks to lift a refused review record, review or merge.
+fn review_refused(q: &Question) -> bool {
+    let subject = q.subject.as_deref();
+    subject.is_some_and(|subject| subject.starts_with("review-refused"))
+}
+
+/// Whether the question waits on another permission that auto mode refused. An
 /// answer on the board does not reach that prompt; the worker's chat does.
 fn refused_in_chat(q: &Question) -> bool {
     let subject = q.subject.as_deref().unwrap_or_default();
     let text = format!("{} {subject}", q.question).to_lowercase();
-    subject.starts_with("review-refused")
-        || (["auto mode", "auto-mode"].iter().any(|w| text.contains(w))
-            && ["refus", "block", "denied", "waits on", "waiting on"]
-                .iter()
-                .any(|w| text.contains(w)))
+    ["auto mode", "auto-mode"].iter().any(|w| text.contains(w))
+        && ["refus", "block", "denied", "waits on", "waiting on"]
+            .iter()
+            .any(|w| text.contains(w))
 }
 
 /// The human answer to a lookup, and whether anything matched.

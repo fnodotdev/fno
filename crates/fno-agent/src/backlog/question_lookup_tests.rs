@@ -47,7 +47,8 @@ fn a_pr_a_node_or_a_worker_finds_its_question_and_how_to_answer_it() {
         "D4598  May I push the fix?\n  PR 1990; node x-19ab; asked by t-clippy on studio64; \
 2026-12-29\n  Answer: fno inbox outstanding clear D4598 --answer \"...\""
     );
-    // A refused permission is allowed in the worker's chat, not on the board.
+    // A refused review needs the user's Allow on the board. Another refused
+    // permission is allowed in the worker's chat.
     let refused = |subject: Option<&str>, text: &str| {
         let mut q = question("D4649", "x-19ab", text, &[]);
         q.subject = subject.map(str::to_string);
@@ -55,16 +56,21 @@ fn a_pr_a_node_or_a_worker_finds_its_question_and_how_to_answer_it() {
         q.host = Some("studio64".into());
         card(&q)
     };
-    for text in [
-        refused(Some("review-refused:acme/fno#feature-b"), "Allow it?"),
-        refused(None, "x-19ab: auto mode refused one command. What now?"),
+    for (subject, text, step) in [
+        (
+            Some("review-refused:acme/fno#feature-b"),
+            "Allow it?",
+            "\n  Answer: fno inbox outstanding clear D4649 --answer Allow\n  For a refused record, a \
+later pass from its session lifts it too. t-clippy on studio64: claude --resume 71e61ddb-aeb5",
+        ),
+        (
+            None,
+            "x-19ab: auto mode refused one command. What now?",
+            "2026-12-29\n  Allow it in the chat of t-clippy on studio64: claude --resume 71e61ddb-aeb5",
+        ),
     ] {
-        assert!(
-            text.ends_with(
-                "Allow it in the chat of t-clippy on studio64: claude --resume 71e61ddb-aeb5"
-            ),
-            "{text}"
-        );
+        let text = refused(subject, text);
+        assert!(text.ends_with(step), "{text}");
     }
     let policy = refused(None, "Is auto mode the default for new workers?");
     assert!(policy.contains("clear D4649 --answer"), "{policy}");
