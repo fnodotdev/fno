@@ -1360,7 +1360,7 @@ pub fn write_pane_row(
         cwd: ctx.cwd.to_string_lossy().into_owned(),
         log_path: entry_log_path,
         status,
-        harness_session_id: session_id,
+        harness_session_id: session_id.clone(),
         pid: pane.child_pid,
         pid_start_time,
         mux: Some(MuxRef {
@@ -1380,7 +1380,21 @@ pub fn write_pane_row(
             Lineage::captured((ctx.spawned_by_session.clone(), None, None)),
         )
     };
-    write_pane_row_txn(home, name, entry, replacing)
+    let written = write_pane_row_txn(home, name, entry, replacing);
+    // The mark follows the row that carries the id, never leads it: a reader
+    // of the pair sees the row first or both. Only the Bound arm arrives with
+    // an id, and every row here carries origin "spawn".
+    if written.is_ok() {
+        if let Some(sid) = session_id.as_deref() {
+            crate::join_marker::mark_spawned_session(
+                home.root(),
+                Some("spawn"),
+                &ctx.provider,
+                sid,
+            );
+        }
+    }
+    written
 }
 
 /// The vendor an opencode pane's `--model`/`-m` names, else the lane default's.
@@ -1571,15 +1585,26 @@ pub fn stamp_late_bind(
     // truth - a concurrent writer may have clobbered or landed the same
     // stamp, and only the re-read sees it.
     let _ = stamped;
-    state::load_registry(&path)
-        .ok()
-        .map(|registry| {
-            registry
-                .find(name)
-                .filter(|row| row.harness_session_id.as_deref() == Some(session_id))
-                .is_some()
-        })
-        .unwrap_or(false)
+    let landed = state::load_registry(&path).ok().and_then(|registry| {
+        registry
+            .find(name)
+            .filter(|row| row.harness_session_id.as_deref() == Some(session_id))
+            .map(|row| (row.origin.clone(), row.harness.clone()))
+    });
+    // The stamp just gave the row its id, so this is the latest moment fno
+    // learns it: mark here, reading the row's own origin so an adopted row
+    // (never origin "spawn") stays unmarked.
+    if let Some((origin, harness)) = &landed {
+        if let Some(harness) = harness.as_deref() {
+            crate::join_marker::mark_spawned_session(
+                home.root(),
+                origin.as_deref(),
+                harness,
+                session_id,
+            );
+        }
+    }
+    landed.is_some()
 }
 
 /// `dispatch._capture_spawn_trigger`: pop `FNO_SPAWN_TRIGGER`, trimmed, None
