@@ -1578,7 +1578,8 @@ fn rubric_report(harness: &str, live: bool) -> serde_json::Value {
         }
     };
     let record = measurement_record(harness, "live", "live rubric");
-    if let Err(why) = harness_version(harness) {
+    if record.version_status == "unreadable" {
+        let why = format!("{harness} --version printed no version line");
         let mut lines = vec![LineVerdict::new("SPAWN", "fail", "harness binary", 1, why)];
         append_blocked(&mut lines, "the missing harness binary");
         lines.push(LineVerdict::new(
