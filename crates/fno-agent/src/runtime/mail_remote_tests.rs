@@ -636,3 +636,38 @@ fn specimen_x50cc_opencode_neighbour_handle_refuses() {
         "the session's own ses_ handle still passes"
     );
 }
+
+/// A store that is down at the first beat must not stay down for the
+/// process: the next beat against a reachable store runs the pull. The row
+/// is one the pull refuses without a send, so its mark is the proof.
+#[test]
+fn a_beat_after_an_unreachable_store_runs_the_pull() {
+    let _lock = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let home = tempfile::tempdir().unwrap();
+    let _home =
+        crate::claims::EnvVarGuard::set(crate::paths::HOME_ENV, home.path().to_str().unwrap());
+    let down = Remote::parse("http://127.0.0.1:1", None).expect("parses");
+    assert!(crate::mail_arm::beat(&down).is_err());
+
+    let primary = crate::store_remote::test_primary::start();
+    let remote = &primary.remote;
+    crate::mail_bus::ensure_schema(remote).unwrap();
+    remote
+        .execute(
+            "INSERT INTO fno_mail_bus (msg_id, from_id, from_host, to_name, to_host, payload, \
+created_at, expire_at, pubkey, sig) VALUES ('fmail-000000000001', 'u:other/x', 'sender', 'x', \
+?, 'hi', 0, 9999999999, 'k', 's')",
+            &[crate::store_remote::SqlValue::Text(
+                crate::name_ledger::local_bus_host(),
+            )],
+        )
+        .unwrap();
+    let outcome = crate::mail_arm::beat(remote).unwrap();
+    assert_eq!(outcome.failures, Vec::<String>::new());
+    let status = remote
+        .execute("SELECT status FROM fno_mail_bus", &[])
+        .unwrap();
+    assert_eq!(status.rows[0][0].text(), Some("refused"));
+}

@@ -94,6 +94,37 @@ pub fn is_msg_id(id: &str) -> bool {
     })
 }
 
+/// Run `setup` until it succeeds once, then never again. A failure is
+/// returned and not kept: a store that was down at daemon start must not
+/// read as down for the daemon's life.
+pub(crate) fn once_ok(
+    done: &std::sync::OnceLock<()>,
+    setup: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    if done.get().is_none() {
+        setup()?;
+        let _ = done.set(());
+    }
+    Ok(())
+}
+
+/// Log a beat's failure when it changes, and once when it clears. A down
+/// store fails every beat with the same words.
+pub(crate) fn say_on_change(last: &std::sync::Mutex<String>, label: &str, failure: Option<&str>) {
+    let mut last = last.lock().unwrap_or_else(|e| e.into_inner());
+    match failure {
+        Some(failure) if *last != failure => {
+            eprintln!("{label}: failed: {failure}");
+            *last = failure.to_string();
+        }
+        None if !last.is_empty() => {
+            eprintln!("{label}: recovered");
+            last.clear();
+        }
+        _ => {}
+    }
+}
+
 /// Create the bus table, or add the signature columns it lacks. The column
 /// read comes first and writes nothing, so a send that finds the table
 /// current pays one round trip and never waits on the primary's write lock.
