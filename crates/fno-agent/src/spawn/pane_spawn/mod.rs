@@ -737,7 +737,7 @@ fn spawn_pane(home: &AgentsHome, ctx: &PaneContext, name: &str, arm: &dyn PaneAr
         return EXIT_SPAWN_FAILED;
     }
 
-    let receipt = PaneReceipt::new(name, ctx, &pane, &bind);
+    let receipt = PaneReceipt::new(name, ctx, &pane, &plan, &bind);
     println!("{}", receipt.to_json());
     // The unfiltered channel: the plain twin rides stderr even when a filter
     // rewrites or truncates stdout, so the spawn name survives.
@@ -1622,7 +1622,13 @@ pub struct PaneReceipt {
 }
 
 impl PaneReceipt {
-    pub fn new(name: &str, ctx: &PaneContext, pane: &PaneFacts, bind: &ArmBind) -> Self {
+    pub fn new(
+        name: &str,
+        ctx: &PaneContext,
+        pane: &PaneFacts,
+        plan: &ArmPlan,
+        bind: &ArmBind,
+    ) -> Self {
         let mut obj = Map::new();
         obj.insert("name".into(), Value::String(name.to_string()));
         obj.insert("short_id".into(), Value::String(String::new()));
@@ -1636,10 +1642,14 @@ impl PaneReceipt {
         obj.insert("mux_session".into(), Value::String(pane.session.clone()));
         obj.insert("pane_id".into(), Value::from(pane.pane_id));
         // `bound` precedes `seed`, and both precede the conditionals - the
-        // CLI's insertion order. `seed` is null when no seed was requested
-        // (Python's Optional[str] default), "submitted" once one rode the
-        // argv or a delivered turn; "unattempted" is a probe answer this
-        // spine does not have yet (the arm supplies it in PR 2).
+        // CLI's insertion order. `seed` is null when no seed was requested,
+        // "unattempted" when the arm held the task for a session it never
+        // found (so sent nothing), and "submitted" once one rode the argv or
+        // a delivered turn.
+        let unsent = match bind {
+            ArmBind::Unbound { reason } if plan.held_seed.is_some() => Some(reason),
+            _ => None,
+        };
         obj.insert(
             "bound".into(),
             match bind {
@@ -1649,14 +1659,22 @@ impl PaneReceipt {
                 ArmBind::NotApplicable => Value::Null,
             },
         );
-        obj.insert(
-            "seed".into(),
-            if ctx.message.is_empty() {
-                Value::Null
-            } else {
-                Value::String("submitted".to_string())
-            },
-        );
+        let seed = match unsent {
+            Some(_) => Some("unattempted"),
+            None => (!ctx.message.is_empty()).then_some("submitted"),
+        };
+        obj.insert("seed".into(), seed.map_or(Value::Null, Value::from));
+        if let Some(reason) = unsent {
+            let mut harness = ctx.provider.clone();
+            if let Some(initial) = harness.get_mut(..1) {
+                initial.make_ascii_uppercase();
+            }
+            let line = format!(
+                "task not delivered: fno found no {harness} session in this pane ({reason}), \
+                 so it sent nothing"
+            );
+            obj.insert("seed_unattempted".into(), Value::String(line));
+        }
         match bind {
             ArmBind::Bound { session_id } => {
                 obj.insert("session_id".into(), Value::String(session_id.clone()));
@@ -1683,10 +1701,11 @@ impl PaneReceipt {
                 .collect::<Vec<_>>(),
         )
         .stamp(&mut obj);
+        let note = unsent.map_or("", |_| ", task not delivered");
         PaneReceipt {
             obj,
             plain: format!(
-                "spawn receipt: {name} {status_word} (pane {} in {}) - read: fno mux pane read {}",
+                "spawn receipt: {name} {status_word}{note} (pane {} in {}) - read: fno mux pane read {}",
                 pane.pane_id, pane.session, pane.pane_id
             ),
         }
@@ -1731,5 +1750,61 @@ mod boot_death_tests {
         assert!(should_write_pane_row(&ArmBind::Unbound {
             reason: "still starting".into(),
         }));
+    }
+}
+
+#[cfg(test)]
+mod seed_receipt_tests {
+    use super::{ArmBind, ArmPlan, PaneContext, PaneFacts, PaneReceipt};
+
+    #[test]
+    fn the_receipt_says_submitted_only_for_a_task_that_reached_codex() {
+        let home = tempfile::tempdir().unwrap();
+        let cwd = home.path().to_string_lossy().into_owned();
+        let _guard = crate::path_test_guard();
+        let _codex = crate::claims::EnvVarGuard::set("CODEX_HOME", &cwd);
+        let pane = PaneFacts {
+            session: "main".into(),
+            pane_id: 7,
+            child_pid: None,
+            spawn_started_ms: 0,
+            fenced: false,
+        };
+        let receipt = |task: &str, bind: ArmBind| {
+            let mut ctx = PaneContext::simple("codex", &cwd);
+            ctx.message = task.to_string();
+            let plan = ArmPlan {
+                wrapped: Vec::new(),
+                held_seed: (!task.is_empty()).then(|| task.to_string()),
+                delivered_seed: None,
+                preassigned_id: None,
+            };
+            let receipt = PaneReceipt::new("reviewer", &ctx, &pane, &plan, &bind);
+            (receipt.to_json(), receipt.plain_line().to_string())
+        };
+        let unbound = || ArmBind::Unbound {
+            reason: "binding-window-expired".into(),
+        };
+
+        let (json, line) = receipt("do it", unbound());
+        let told = r#""bound": false, "seed": "unattempted", "seed_unattempted": "task not delivered: fno found no Codex session in this pane (binding-window-expired), so it sent nothing", "pane_alive": true"#;
+        assert!(json.contains(told), "{json}");
+        assert_eq!(
+            line,
+            "spawn receipt: reviewer spawning, task not delivered (pane 7 in main) - read: fno mux pane read 7"
+        );
+
+        let bound = ArmBind::Bound {
+            session_id: "1a2b3c4d".into(),
+        };
+        let (json, line) = receipt("do it", bound);
+        let sent = r#""bound": true, "seed": "submitted", "session_id": "1a2b3c4d""#;
+        assert!(json.contains(sent), "{json}");
+        assert!(!json.contains("seed_unattempted"), "{json}");
+        assert!(!line.contains("not delivered"), "{line}");
+
+        let (json, _) = receipt("", unbound());
+        assert!(json.contains(r#""bound": false, "seed": null"#), "{json}");
+        assert!(!json.contains("seed_unattempted"), "{json}");
     }
 }

@@ -360,8 +360,8 @@ pub(crate) enum LaunchOutcome {
     Launched {
         name: String,
         pane: Option<u64>,
-        /// Seed fact off the receipt, kept SEPARATE from birth: an
-        /// intentionally empty seed ("unattempted") is not a failed delivery.
+        /// Seed fact off the receipt, kept SEPARATE from birth: a worker can
+        /// be born while its task was held and never sent ("unattempted").
         seed_delivered: Option<bool>,
     },
     /// The door refused before any effect. Deliberate retry is safe.
@@ -523,9 +523,8 @@ pub(crate) fn decode_launch_outcome(exit_ok: bool, stdout: &str, stderr: &str) -
                 .unwrap_or("")
                 .to_string();
             let pane = v.get("pane_id").and_then(|p| p.as_u64());
-            // seed: "submitted" proves delivery; "unattempted" with an empty
-            // request message is the intentional interactive case. Absent or
-            // other -> unproven.
+            // seed: "submitted" proves delivery; "unattempted" means the task
+            // was held and never sent. Absent or other -> unproven.
             let seed_delivered = v
                 .get("seed")
                 .and_then(|s| s.as_str())
@@ -1232,9 +1231,8 @@ mod tests {
                 seed_delivered: None
             }
         );
-        // An intentionally seedless launch: "unattempted" is NOT a failure
-        // when the request carried no message - it stays a birth whose seed
-        // fact reads false.
+        // A task held and never sent is still a birth; its seed fact reads
+        // false.
         assert_eq!(
             decode_launch_outcome(
                 true,
