@@ -331,7 +331,7 @@ The store also failed in the opposite direction. When nobody was building, it sa
 |---|---|---|---|
 | `node:<id>` | a session | yes, the daemon respawns it | same-machine pid dead and session witness absent, or node settlement proves abandonment |
 | `node:<id>` | a planner, `blueprint-session:<sid>` | no, the lease is the whole life | the 2h lease expiry; the clock decides, never a pid |
-| `dispatch:<id>` | `spawn-cli:<pid>` | no, but its TTL is the boot window | expiry in a sweep, dead pid at the guard about to launch |
+| `dispatch:<id>` | `spawn-cli:<pid>` | no, but its TTL is the boot window | expiry in a sweep, dead pid at the guard about to launch, or a stop that frees the same node with the pid absent |
 | any, expired TTL | any | n/a | expiry and grace, unless a live pid or session witness keeps it live |
 
 An **expired TTL** is a wall-clock fact and needs no same-machine proof. Requiring one is what made the store fill forever. This machine wrote `us-MBP`, `us-MacBook-Pro.local` and a tailnet name within one hour. Rows predating the `machine_id` field carry only that moving name, so nothing satisfies their same-machine proof.
