@@ -3,7 +3,7 @@
 //! sentences, the loop refusal, and byte-identical regeneration.
 
 use fno_agent::harness_capabilities::{FeatureClaim, HarnessContract, MeasuredBy, ProbeDecl};
-use fno_agent::harness_matrix::BLIND_REFUSAL_MARKER;
+use fno_agent::harness_matrix::{render_command_matrix, BLIND_REFUSAL_MARKER};
 
 fn claim(state: &str) -> FeatureClaim {
     FeatureClaim {
@@ -122,4 +122,24 @@ fn the_grok_loop_cell_reads_absent_with_the_refusal_quoted() {
         );
         assert!(refusal.is_none());
     }
+}
+
+#[test]
+fn a_need_with_no_receipt_renders_unmeasured_not_native() {
+    let contract = HarnessContract::packaged().expect("the shipped table parses");
+    let claude = contract.capabilities("claude").expect("claude has a row");
+    assert!(
+        claude.features["spawn"].measured_by.is_none(),
+        "this test needs a feature with no receipt"
+    );
+    let skills = tempfile::tempdir().unwrap();
+    std::fs::create_dir(skills.path().join("lead")).unwrap();
+    std::fs::write(
+        skills.path().join("lead/SKILL.md"),
+        "---\nname: lead\nmetadata:\n  requires:\n    harness:\n      - spawn\n---\n",
+    )
+    .unwrap();
+    let roster = vec!["claude".to_string()];
+    let page = render_command_matrix(&contract, &roster, skills.path()).unwrap();
+    assert!(page.contains("| lead | spawn | unmeasured |"), "{page}");
 }
