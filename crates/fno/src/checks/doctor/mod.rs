@@ -130,7 +130,7 @@ pub fn classify(args: &[OsString]) -> Option<Claim> {
             }
             let mut argv = vec![OsString::from("harness-probe"), OsString::from("rubric")];
             argv.push(args[2].clone());
-            let mut rest = args[3..].iter();
+            let mut rest = args.iter().skip(3);
             while let Some(a) = rest.next() {
                 match a.to_str() {
                     Some("--live") => argv.push(OsString::from("--live")),

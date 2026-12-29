@@ -721,7 +721,8 @@ pub(crate) fn transcript_text(harness: &str, sid: &str) -> String {
         return std::fs::read_to_string(path).unwrap_or_default();
     }
     let mut files = Vec::new();
-    for store in [".pi", ".omp", ".gemini", ".claude", ".codex"] {
+    // claude and codex resolve above through their own finder.
+    for store in [".pi", ".omp", ".gemini"] {
         find_files(&home.join(store), 8, &mut files, &|path| {
             path.file_name()
                 .and_then(|n| n.to_str())
