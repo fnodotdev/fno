@@ -986,6 +986,24 @@ pub fn thread_reach(harness: Option<&str>, attach_id: Option<&str>) -> Reach {
     }
 }
 
+/// Whether a send addressed to `expected` may type into a pane holding
+/// `occupants`, or showing the thread `viewer`. Identity is an id the row
+/// answers to, never the name: a rename leaves the pane label stale. A second
+/// row on the pane refuses, even one with no session id yet: a guessed bind
+/// can put the asker beside an idle worker that then takes the text.
+pub(crate) fn pane_answers(
+    occupants: &[&RegistryAgent],
+    viewer: Option<&RegistryAgent>,
+    expected: &str,
+) -> bool {
+    (occupants.len() == 1 || viewer.is_some())
+        && occupants
+            .first()
+            .copied()
+            .or(viewer)
+            .is_some_and(|row| row.answers_to(expected))
+}
+
 impl RegistryAgent {
     /// The one durable peer identity, with the legacy session slot winning
     /// when both spellings are present.
@@ -4095,6 +4113,25 @@ config_dir = "~/.claude-alt"
     // -------------------------------------------------------------------
     // fno-truth junior badge
     // -------------------------------------------------------------------
+    #[test]
+    fn a_second_row_on_the_pane_refuses_the_send() {
+        let row = |fno_id: &str, harness_id: Option<&str>| {
+            let mut r = plain_row("w", None, false);
+            r.session_id = Some(fno_id.into());
+            r.harness_session_id = harness_id.map(str::to_string);
+            r
+        };
+        let (mine, empty, other) = (
+            row("f1", Some("ses_a")),
+            row("f2", None),
+            row("f3", Some("ses_b")),
+        );
+        assert!(pane_answers(&[&mine], None, "ses_a"));
+        assert!(!pane_answers(&[&empty, &mine], None, "ses_a"));
+        assert!(!pane_answers(&[&mine, &other], None, "ses_a"));
+        assert!(!pane_answers(&[&empty], None, "ses_a"));
+    }
+
     fn plain_row(name: &str, badge: Option<AgentBadge>, exited: bool) -> RegistryAgent {
         RegistryAgent {
             spawned_by_name: None,
