@@ -172,8 +172,14 @@ fn section(s: &mut String, heading: &str, body: Option<&str>) {
 
 /// The label before the first dot (`studio-a.lan` reads `studio-a`):
 /// a router's DNS suffix tells the reader nothing; the stored host stays whole.
-fn short_host(host: &str) -> &str {
+pub(super) fn short_host(host: &str) -> &str {
     host.split_once('.').map_or(host, |(head, _)| head)
+}
+
+/// `PR 1990`, or `PR 1990, 1994`; `None` when the question holds no PR.
+pub(super) fn pr_words(prs: &[u64]) -> Option<String> {
+    let list: Vec<String> = prs.iter().map(u64::to_string).collect();
+    (!list.is_empty()).then(|| format!("PR {}", list.join(", ")))
 }
 
 /// The question page as markdown, the shape the backlog board's renderer
@@ -221,7 +227,10 @@ fn question_page(item: &crate::needs_overlay::QuestionItem, d: &Detail, now: u64
         Some(lead) => format!("{who} via {lead}"),
         None => who,
     };
-    if let Some(host) = origin.and_then(|o| o.host.as_deref()) {
+    let asked_on = origin
+        .and_then(|o| o.host.as_deref())
+        .or(item.host.as_deref());
+    if let Some(host) = asked_on {
         head.push_str(&format!(" on {}", short_host(host)));
     }
     if let Some(class) = item.class.as_deref() {
@@ -250,6 +259,9 @@ fn question_page(item: &crate::needs_overlay::QuestionItem, d: &Detail, now: u64
         .as_deref()
         .map(|t| format!(" {t}"))
         .unwrap_or_default();
+    let pr_word = pr_words(&item.prs)
+        .map(|prs| format!(" \u{b7} {prs}"))
+        .unwrap_or_default();
     // The harness rides the origin when the asker row never carried one,
     // and prints nothing over a bare question mark: a token with no fact
     // behind it reads as noise.
@@ -271,7 +283,7 @@ fn question_page(item: &crate::needs_overlay::QuestionItem, d: &Detail, now: u64
         format!(" \u{b7} missing: {}", names.join(", "))
     };
     s.push_str(&format!(
-        "{head} \u{b7} node {}{title_word}{stage}{harness_word} \u{b7} {} {}{}\n\n",
+        "{head} \u{b7} node {}{title_word}{stage}{pr_word}{harness_word} \u{b7} {} {}{}\n\n",
         item.node.as_deref().unwrap_or("none"),
         age_short(&item.created_at, now),
         if item.settled {
@@ -1917,6 +1929,7 @@ mod tests {
         q.node = Some("x-1".into());
         q.node_title = Some("seat table drawer".into());
         q.node_stage = Some("in_review".into());
+        q.prs = vec![1990];
         q.tried = Some("two leads declined".into());
         q.evidence = Some("no owner named".into());
         q.on_silence = Some("proceed".into());
@@ -1928,13 +1941,20 @@ mod tests {
             "via tomas",
             "on u",
             "class irreversible",
-            "node x-1 seat table drawer (in_review)",
+            "node x-1 seat table drawer (in_review) \u{b7} PR 1990",
             "## tried\n\ntwo leads declined",
             "## evidence\n\nno owner named",
             "## on silence\n\nproceed at 2026-10-30T09:00:00Z",
         ] {
             assert!(page.contains(want), "{want} missing from:\n{page}");
         }
+
+        // A copy whose asker left no origin still names its machine.
+        let mut copy = item("q-copy", true);
+        copy.host = Some("studio64.lan".into());
+        let d = Detail::open(&fold_with(vec![copy.clone()]), "q-copy").unwrap();
+        let page = question_page(&copy, &d, 0);
+        assert!(page.contains(" on studio64 \u{b7}"), "{page}");
 
         // A row with none of the new fields still renders, and the empty
         // sections print nothing.

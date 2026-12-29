@@ -1497,7 +1497,9 @@ qs = [
                    "next": "review the provenance card on the next paint PR",
                    "pros": ["the slot holds"], "cons": ["the provenance fields stay unreviewed"]}],
               "origin": {"handle": "scout", "session_id": scout_sid, "name": "scout",
-                         "harness": "claude", "host": "demo-host"},
+                         "harness": "claude", "host": "demo-studio"},
+              # A copy from another machine, so the row and the page name it.
+              "origin_machine": "m-demo-studio", "host": "demo-studio",
               "rung": {"level": "user"},
               "via": [{"level": "lead", "holder_name": "rowan", "evidence": "the demo script reads no machine state"}],
               "context": {"blocked_because": "the paint gate holds the run until the look clears",

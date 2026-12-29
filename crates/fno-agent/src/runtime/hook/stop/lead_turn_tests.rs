@@ -210,3 +210,147 @@ fn a_reply_written_as_two_rows_keeps_the_reads_of_its_turn() {
         "a same-turn live read clears it"
     );
 }
+
+/// A board with one question, the graph's settled work and one live worker.
+struct Fake {
+    board: Result<Option<&'static str>, &'static str>,
+    settled: Vec<Subject>,
+}
+
+impl Facts for Fake {
+    fn workers(&self) -> Vec<Subject> {
+        vec![Subject::Worker {
+            name: "t-clippy".into(),
+            session: Some("s-clippy".into()),
+        }]
+    }
+    fn node(&self, word: &str) -> Option<String> {
+        (word == "x-19ab").then(|| word.to_string())
+    }
+    fn settled(&self, subject: &Subject) -> bool {
+        self.settled.contains(subject)
+    }
+    fn board(&self) -> Result<Board, BoardUnread> {
+        let lag = self.board.map_err(|e| BoardUnread(e.into()))?;
+        Ok(Board {
+            questions: vec![Question {
+                id: "D4598".into(),
+                question: "May I push the fix?".into(),
+                node: Some("x-19ab".into()),
+                session_id: Some("s-clippy".into()),
+                host: Some("studio64".into()),
+                prs: vec![1990],
+                ..Default::default()
+            }],
+            lag: lag.map(str::to_string),
+        })
+    }
+}
+
+#[test]
+fn an_ask_that_names_work_carries_its_open_question_number() {
+    let quiet = Turn::default();
+    let synced = Fake {
+        board: Ok(None),
+        settled: vec![Subject::Pr(1994), Subject::Node("x-19ab".into())],
+    };
+    let open = Fake {
+        board: Ok(None),
+        settled: Vec::new(),
+    };
+    let blocked = |message: &str, facts: &Fake| match unnumbered_ask(message, &quiet, facts) {
+        Verdict::Block(reason) => reason,
+        other => panic!("{message}: {other:?}"),
+    };
+
+    // An open question: the refusal names it, by PR, node or worker, in the
+    // ask, in the sentence before it, or in the list under it.
+    for message in [
+        "PR 1990 waits for your approval.",
+        "#1990 is green. It needs your go.",
+        "x-19ab needs you.",
+        "t-clippy is waiting on you.",
+        "Waiting on you:\n\n- PR 1990, the clippy fix",
+    ] {
+        let reason = blocked(message, &open);
+        assert!(
+            reason.contains("D4598 (asked on studio64): \"May I push the fix?\""),
+            "{reason}"
+        );
+    }
+    // None open: file it. A number that is not open does not count.
+    let reason = blocked("PR 2004 waits for your approval (D4000).", &open);
+    assert!(
+        reason.contains("no question is open for it. D4000 is not"),
+        "{reason}"
+    );
+    assert!(
+        reason.contains("fno inbox outstanding ask --question-file"),
+        "{reason}"
+    );
+
+    for message in [
+        "PR 1990 waits for your approval (D4598).",
+        "The merge of PR 1990 needs your go. It is D4598.",
+        // Settled work waits on nobody, by the graph or by the reply itself.
+        "PR 1994 is in. Your call on the next theme.",
+        "PR 2004 is merged. Your call on the next theme.",
+        "Merged #2005 and closed PR 2006: your approval landed.",
+        "x-19ab is finished; your call what comes next.",
+        // No PR, node or worker, and an option number.
+        "The release waits for your approval.",
+        "Your pick: option #2 is mine.",
+        "PR 1990 is green.",
+    ] {
+        assert_eq!(
+            unnumbered_ask(message, &quiet, &synced),
+            Verdict::Pass,
+            "{message}"
+        );
+    }
+    let filed = Turn {
+        commands: vec![format!("{FILING_DOOR} --question-file q.md")],
+        ..Turn::default()
+    };
+    let new = "PR 2004 waits for your approval.";
+    assert_eq!(unnumbered_ask(new, &filed, &open), Verdict::Pass);
+
+    // An unreadable or unsynced board ends the turn and says why.
+    for (board, why) in [
+        (Err("disk"), "could not be read (disk)"),
+        (Ok(Some("Not synced.")), "Not synced."),
+    ] {
+        let facts = Fake {
+            board,
+            settled: Vec::new(),
+        };
+        match unnumbered_ask(new, &quiet, &facts) {
+            Verdict::Unchecked(note) => assert!(note.contains(why), "{note}"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    // Two repos hold one PR number: the newest row settles it.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let graph = dir.path().join("graph.db");
+    let db = rusqlite::Connection::open(&graph).expect("open");
+    db.execute_batch(
+        "CREATE TABLE pull_requests (number INTEGER, merge_status TEXT, created_at TEXT);
+         CREATE TABLE nodes (id TEXT, status TEXT);
+         INSERT INTO pull_requests VALUES
+           (1990, 'merged', '2026-09-14T05:02:06.599Z'), (1990, NULL, '2026-12-29T19:41:17.414Z'),
+           (1994, NULL, '2026-09-11T23:29:51Z'), (1994, 'merged', '2026-12-29T12:09:53Z');
+         INSERT INTO nodes VALUES ('x-1', 'done'), ('x-2', 'ready');",
+    )
+    .expect("seed");
+    drop(db);
+    let settled = |subject| settled_in(&graph, &subject);
+    assert!(
+        !settled(Subject::Pr(1990)),
+        "another repo's merged 1990 is older"
+    );
+    assert!(settled(Subject::Pr(1994)));
+    assert!(!settled(Subject::Pr(7)));
+    assert!(settled(Subject::Node("x-1".into())));
+    assert!(!settled(Subject::Node("x-2".into())));
+}

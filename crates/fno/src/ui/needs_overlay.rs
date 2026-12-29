@@ -232,6 +232,9 @@ pub struct QuestionItem {
     pub node_title: Option<String>,
     #[serde(default)]
     pub node_stage: Option<String>,
+    /// The PRs the question names, then its node's.
+    #[serde(default)]
+    pub prs: Vec<u64>,
     /// What the row does when its deadline passes with no answer.
     #[serde(default)]
     pub on_silence: Option<String>,
@@ -265,6 +268,8 @@ pub struct QuestionsFold {
     pub items: Vec<QuestionItem>,
     pub answered: Vec<AnsweredItem>,
     pub as_of: Option<u64>,
+    /// Set while other machines' questions do not arrive: the line to show.
+    pub board_lag: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -274,6 +279,8 @@ pub(crate) struct QuestionsResponse {
     answered: Vec<AnsweredItem>,
     #[serde(default)]
     as_of: Option<u64>,
+    #[serde(default)]
+    board_lag: Option<String>,
 }
 
 /// Which items of the projection payload this fold keeps: real questions and
@@ -538,7 +545,10 @@ fn parse_mine(stdout: &[u8]) -> Option<Vec<MineItem>> {
 
 fn parse_questions(stdout: &[u8]) -> Option<QuestionsFold> {
     if let Ok(response) = serde_json::from_slice::<QuestionsResponse>(stdout) {
-        return Some(fold_from(response.items, response.answered, response.as_of));
+        return Some(QuestionsFold {
+            board_lag: response.board_lag,
+            ..fold_from(response.items, response.answered, response.as_of)
+        });
     }
     // The envelope parsed as a whole is the fast path. On its failure, salvage
     // item by item: one malformed row (a null where a type is expected) once
@@ -565,7 +575,13 @@ fn parse_questions(stdout: &[u8]) -> Option<QuestionsFold> {
         })
         .unwrap_or_default();
     let as_of = raw.get("as_of").and_then(serde_json::Value::as_u64);
-    Some(fold_from(parsed, answered, as_of))
+    let lag = raw
+        .pointer("/board_lag")
+        .and_then(serde_json::Value::as_str);
+    Some(QuestionsFold {
+        board_lag: lag.map(str::to_string),
+        ..fold_from(parsed, answered, as_of)
+    })
 }
 
 fn fold_from(
@@ -577,6 +593,7 @@ fn fold_from(
         items: items.into_iter().filter(keep_question).collect(),
         answered,
         as_of,
+        board_lag: None,
     }
 }
 
@@ -854,13 +871,13 @@ mod tests {
     #[test]
     fn parses_required_questions_json() {
         // AC4-HP: the projection payload with items and the answered array.
-        let json = br#"{"as_of":1000,"items":[
+        let json = br#"{"as_of":1000,"board_lag":"Board not synced","items":[
             {"id":"q-1","kind":"question","title":"which auth?","state":"open","ready":false,"missing":["unknowns"],"priority":"normal","created_at":"2026-09-26T05:00:00Z","options":[{"n":1,"text":"oauth"},{"n":2,"text":"apikey"}],"asker":{"handle":"w1","live":true},
              "origin":{"handle":"w1","session_id":"aaaa1111-bbbb","name":"t-one","harness":"claude","host":"u"},
              "rung":{"level":"user"},
              "via":[{"level":"lead","holder_name":"tomas","evidence":"read PR 12"}],
              "tried":"two leads declined","evidence":"no owner named","class":"irreversible",
-             "node_title":"seat table drawer","node_stage":"in_review",
+             "node_title":"seat table drawer","node_stage":"in_review","prs":[1990],
              "on_silence":"proceed","deadline":"2026-10-30T09:00:00Z"},
             {"id":"m-1","kind":"mine","title":"ship tonight","state":"open","ready":true,"missing":[],"priority":"normal","created_at":"","options":[]},
             {"id":"q-2","kind":"pin","title":"publish the crate","state":"open","ready":false,"missing":["node"],"priority":"high","created_at":"","options":[]}
@@ -886,6 +903,8 @@ mod tests {
             Some("seat table drawer")
         );
         assert_eq!(fold.items[0].node_stage.as_deref(), Some("in_review"));
+        assert_eq!(fold.items[0].prs, [1990]);
+        assert_eq!(fold.board_lag.as_deref(), Some("Board not synced"));
         assert_eq!(fold.items[0].on_silence.as_deref(), Some("proceed"));
         assert_eq!(fold.answered.len(), 1);
         assert_eq!(fold.answered[0].rung.as_deref(), Some("mail"));

@@ -646,14 +646,22 @@ fn a_beat_after_an_unreachable_store_runs_the_pull() {
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let home = tempfile::tempdir().unwrap();
-    let _home =
-        crate::claims::EnvVarGuard::set(crate::paths::HOME_ENV, home.path().to_str().unwrap());
+    // The question index sits beside the agents home, so the home is a child.
+    let agents = home.path().join("agents");
+    std::fs::create_dir_all(&agents).unwrap();
+    let _home = crate::claims::EnvVarGuard::set(crate::paths::HOME_ENV, agents.to_str().unwrap());
     let down = Remote::parse("http://127.0.0.1:1", None).expect("parses");
     assert!(crate::mail_arm::beat(&down).is_err());
 
     let primary = crate::store_remote::test_primary::start();
     let remote = &primary.remote;
     crate::mail_bus::ensure_schema(remote).unwrap();
+    // A question asked here crosses on that beat too: the bus rides the arm.
+    crate::question_bus::ensure_schema(remote).unwrap();
+    let index = crate::provider_cap::questions_path(&crate::paths::AgentsHome::from_env());
+    let ask = serde_json::json!({"ts": "2026-10-27T00:00:00Z", "type": "operator_question",
+        "source": "test", "data": {"question_id": "q-1", "question": "ship it?", "asker": "w1"}});
+    crate::provider_cap::append_questions_row(&index, &ask).unwrap();
     remote
         .execute(
             "INSERT INTO fno_mail_bus (msg_id, from_id, from_host, to_name, to_host, payload, \
@@ -674,4 +682,8 @@ created_at, expire_at, pubkey, sig) VALUES ('fmail-000000000001', 'u:other/x', '
         word.and_then(crate::store_remote::SqlValue::text),
         Some("refused")
     );
+    let crossed = remote
+        .execute("SELECT question_id FROM fleet_question", &[])
+        .unwrap();
+    assert_eq!(crossed.rows.len(), 1, "the question reached the primary");
 }

@@ -1,4 +1,4 @@
-//! The stop hook's lead-turn gate: two checks on the turn a lead ends.
+//! The stop hook's lead-turn gate: the checks on the turn a lead ends.
 //!
 //! 1. A waiting-on-you line goes back to the lead when this turn read no
 //!    live state behind it. An ask is said once and re-raised only on a
@@ -8,7 +8,10 @@
 //! 2. A waiting-on-you line that two earlier replies already carried goes
 //!    back to be filed on the question board once. The board renders the
 //!    footer; a typed one repeats the ask until the user stops reading it.
-//! 3. A node the lead filed from a user request goes back when it
+//! 3. A waiting-on-you line that names a PR, a node or a worker goes back
+//!    when the reply does not carry the number of its open question. The user
+//!    answers by number, and a PR number alone finds nothing.
+//! 4. A node the lead filed from a user request goes back when it
 //!    leaves the turn as a bare idea: neither dispatched (a claim on it, or a
 //!    status past the idea rungs) nor parked with a named reason (a deferral,
 //!    which always carries one, or a blocker).
@@ -23,7 +26,9 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-use crate::repeated_asks::{same_ask, waiting_asks_in};
+use crate::outstanding::Question;
+use crate::question_lookup::{asked_on, names_worker, Board, BoardUnread, Subject};
+use crate::repeated_asks::{same_ask, waiting_asks, waiting_asks_in};
 
 /// The transcript tail the gate reads. A lead transcript grows for days; the
 /// current turn sits at the end.
@@ -64,19 +69,269 @@ pub(super) struct Turn {
     prior_replies: Vec<String>,
 }
 
-/// Some block reason when the ending lead turn fails either check.
-pub(super) fn gate(transcript: &Path, session_ids: &[&str], message: &str) -> Option<String> {
-    let turn = parse_turn(&read_tail(transcript)?, message)?;
-    if let Some(reason) = unread_ask(message, &turn) {
-        return Some(reason);
+/// What the gate decided on the ending turn.
+#[derive(Debug, PartialEq)]
+pub(super) enum Verdict {
+    Pass,
+    Block(String),
+    /// The turn ends, and the person reads why a check did not run.
+    Unchecked(String),
+}
+
+pub(super) fn gate(transcript: &Path, session_ids: &[&str], message: &str) -> Verdict {
+    let Some(turn) = read_tail(transcript).and_then(|raw| parse_turn(&raw, message)) else {
+        return Verdict::Pass;
+    };
+    if let Some(reason) = unread_ask(message, &turn).or_else(|| repeated_ask(message, &turn)) {
+        return Verdict::Block(reason);
     }
-    if let Some(reason) = repeated_ask(message, &turn) {
-        return Some(reason);
-    }
-    let since = turn.started_at.as_deref()?;
     let graph = crate::backlog::database_path(&crate::graph_get::default_graph_path());
-    let nodes = undispatched_operator_nodes(&graph, session_ids, since, FILING_LOOKBACK);
-    (!nodes.is_empty()).then(|| undispatched_reason(&nodes, lead_level(session_ids)))
+    let numbered = unnumbered_ask(message, &turn, &LiveFacts::new(&graph, session_ids));
+    if matches!(numbered, Verdict::Block(_)) {
+        return numbered;
+    }
+    let nodes = turn
+        .started_at
+        .as_deref()
+        .map(|since| undispatched_operator_nodes(&graph, session_ids, since, FILING_LOOKBACK));
+    match nodes.filter(|nodes| !nodes.is_empty()) {
+        Some(nodes) => Verdict::Block(undispatched_reason(&nodes, lead_level(session_ids))),
+        None => numbered,
+    }
+}
+
+/// What the question-number check reads outside the reply.
+trait Facts {
+    /// The workers a reply can name.
+    fn workers(&self) -> Vec<Subject>;
+    /// The id of the node `word` names, if one exists.
+    fn node(&self, word: &str) -> Option<String>;
+    /// Whether the PR is merged or closed, or the node is done.
+    fn settled(&self, subject: &Subject) -> bool;
+    fn board(&self) -> Result<Board, BoardUnread>;
+}
+
+struct LiveFacts<'a> {
+    graph: &'a Path,
+    session_ids: &'a [&'a str],
+}
+
+impl<'a> LiveFacts<'a> {
+    fn new(graph: &'a Path, session_ids: &'a [&'a str]) -> Self {
+        Self { graph, session_ids }
+    }
+}
+
+impl Facts for LiveFacts<'_> {
+    fn workers(&self) -> Vec<Subject> {
+        let path = crate::paths::AgentsHome::from_env().registry_json();
+        let rows = crate::state::load_registry(&path)
+            .map(|registry| registry.entries)
+            .unwrap_or_default();
+        rows.into_iter()
+            .filter(|row| !crate::lead_state::is_terminal(row))
+            .filter(|row| {
+                // A lead's own name in its own reply is not a waiting worker.
+                let own = row.harness_session_id.as_deref();
+                row.name.len() > 3 && !own.is_some_and(|id| self.session_ids.contains(&id))
+            })
+            .map(|row| Subject::Worker {
+                name: row.name,
+                session: row.harness_session_id,
+            })
+            .collect()
+    }
+
+    fn node(&self, word: &str) -> Option<String> {
+        crate::numbers::resolve_node_ref(word)
+    }
+
+    fn settled(&self, subject: &Subject) -> bool {
+        settled_in(self.graph, subject)
+    }
+
+    fn board(&self) -> Result<Board, BoardUnread> {
+        Board::read(&std::env::current_dir().unwrap_or_default())
+    }
+}
+
+/// The graph's word on a PR or a node. Two repos can hold one PR number, so
+/// the newest row under it decides. An unreadable graph settles nothing.
+fn settled_in(graph: &Path, subject: &Subject) -> bool {
+    let (sql, key) = match subject {
+        Subject::Pr(pr) => (
+            "SELECT 1 FROM (SELECT merge_status FROM pull_requests WHERE number = ?1 \
+             ORDER BY julianday(created_at) DESC LIMIT 1) \
+             WHERE merge_status IN ('merged', 'closed')",
+            pr.to_string(),
+        ),
+        Subject::Node(id) => (
+            "SELECT 1 FROM nodes WHERE id = ?1 AND status IN ('done', 'superseded')",
+            id.clone(),
+        ),
+        _ => return false,
+    };
+    crate::store_conn::open_read(graph).is_ok_and(|db| db.query_row(sql, [key], |_| Ok(())).is_ok())
+}
+
+/// Whether the reply itself says PR `pr` merged or closed.
+fn said_closed(message: &str, pr: u64) -> bool {
+    let ended = "(?:merged|closed|landed)";
+    let pattern = format!(
+        r"(?i)\b{ended}\s+(?:PR\s*)?#?{pr}\b|\b{pr}\b[\s:(]+(?:(?:is|was|has|got|been|now|already|just)\s+)*{ended}\b"
+    );
+    regex::Regex::new(&pattern).is_ok_and(|re| re.is_match(message))
+}
+
+/// The PRs, nodes and workers `text` names.
+fn subjects_in(text: &str, workers: &[Subject], facts: &dyn Facts) -> Vec<Subject> {
+    let text = text.replace("PRs ", "PR ");
+    let spelled = crate::needs::named_prs(&text, false);
+    let mut out: Vec<Subject> = crate::needs::named_prs(&text, true)
+        .into_iter()
+        // A bare `#2` can be an option, so a short number needs the word PR.
+        .filter(|pr| *pr >= 100 || spelled.contains(pr))
+        .map(Subject::Pr)
+        .collect();
+    out.extend(
+        words(&text)
+            .map(str::to_lowercase)
+            .filter(|word| crate::backlog::node_ref::is_wellformed_node_id(word))
+            .filter_map(|word| facts.node(&word))
+            .map(Subject::Node),
+    );
+    let named =
+        |w: &&Subject| matches!(w, Subject::Worker { name, .. } if names_worker(&text, name));
+    out.extend(workers.iter().filter(named).cloned());
+    out
+}
+
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !(c.is_alphanumeric() || c == '-'))
+        .filter(|word| !word.is_empty())
+}
+
+/// The question numbers `text` names, each as its stored id.
+fn numbers_in(text: &str) -> Vec<Subject> {
+    words(text)
+        .filter(|word| crate::numbers::reads_as_number(word))
+        .map(|word| {
+            let id = crate::numbers::resolve('q', word);
+            Subject::Question(id.unwrap_or_else(|| word.to_ascii_uppercase()))
+        })
+        .collect()
+}
+
+/// Block when an ask names a PR, a node or a worker and the reply does not
+/// carry the number of its open question. An ask that names none of them, and
+/// one about a merged or closed PR or a done node, passes.
+fn unnumbered_ask(message: &str, turn: &Turn, facts: &dyn Facts) -> Verdict {
+    let asks = waiting_asks(message);
+    if asks.is_empty() {
+        return Verdict::Pass;
+    }
+    let workers = facts.workers();
+    let open_work = |text: &str| -> Vec<Subject> {
+        let mut found = subjects_in(text, &workers, facts);
+        found.retain(|subject| {
+            let said = matches!(subject, Subject::Pr(pr) if said_closed(message, *pr));
+            !said && !facts.settled(subject)
+        });
+        found
+    };
+    // Each ask with the words its number belongs beside.
+    let mut owed: Vec<(&str, Vec<Subject>, &str)> = Vec::new();
+    for waiting in &asks {
+        let mut own = open_work(waiting.sentence);
+        if own.is_empty() && waiting.items.is_empty() {
+            own = open_work(waiting.before);
+        }
+        owed.push((waiting.ask.as_str(), own, waiting.line));
+        let listed = waiting.items.iter();
+        owed.extend(listed.map(|item| (item.trim(), open_work(item), *item)));
+    }
+    owed.retain(|(_, subjects, _)| !subjects.is_empty());
+    let Some((_, first, _)) = owed.first() else {
+        return Verdict::Pass;
+    };
+    let board = match facts.board() {
+        Ok(board) => board,
+        Err(BoardUnread(e)) => {
+            return Verdict::Unchecked(format!(
+                "The question board could not be read ({e}), so this turn ended without the check \
+that {} carries its question number.",
+                join(first)
+            ))
+        }
+    };
+    let said = numbers_in(message);
+    let mut unchecked = Verdict::Pass;
+    for (ask, subjects, near) in &owed {
+        let of_work = |q: &&Question| subjects.iter().any(|s| s.covers(q));
+        let open: Vec<&Question> = board.questions.iter().filter(of_work).collect();
+        let beside = numbers_in(near);
+        let numbered = open.iter().any(|q| said.iter().any(|n| n.covers(q)))
+            || board
+                .questions
+                .iter()
+                .any(|q| beside.iter().any(|n| n.covers(q)));
+        if numbered {
+            continue;
+        }
+        let work = join(subjects);
+        if !open.is_empty() {
+            return Verdict::Block(unnumbered_reason(ask, &work, &open));
+        }
+        // An ask filed in this turn can still wait for its number.
+        if turn.commands.iter().any(|c| c.contains(FILING_DOOR)) {
+            continue;
+        }
+        if let Some(lag) = &board.lag {
+            unchecked = Verdict::Unchecked(format!(
+                "No open question for {work} is on this machine, and it can be on another one. {lag}"
+            ));
+            continue;
+        }
+        return Verdict::Block(unfiled_reason(ask, &work, &beside));
+    }
+    unchecked
+}
+
+fn join(subjects: &[Subject]) -> String {
+    let names: Vec<String> = subjects.iter().map(Subject::to_string).collect();
+    names.join(", ")
+}
+
+fn unnumbered_reason(ask: &str, work: &str, open: &[&Question]) -> String {
+    let list: Vec<String> = open
+        .iter()
+        .map(|q| {
+            format!(
+                "{} (asked on {}): \"{}\"",
+                crate::numbers::display(&q.id),
+                asked_on(q),
+                crate::outstanding::one_line(&q.question, 160).0
+            )
+        })
+        .collect();
+    format!(
+        "This reply says {work} waits on the user (\"{ask}\") and does not name the question. The \
+user answers by number. Open for {work}: {}. Put the number beside {work} in the reply.",
+        list.join("; ")
+    )
+}
+
+fn unfiled_reason(ask: &str, work: &str, beside: &[Subject]) -> String {
+    let closed = if beside.is_empty() {
+        String::new()
+    } else {
+        format!(" {} is not an open question.", join(beside))
+    };
+    format!(
+        "This reply says {work} waits on the user (\"{ask}\"), and no question is open for it.\
+{closed} File it: {FILING_DOOR} --question-file q.md --node <node>. Then put its D number beside \
+{work} in the reply. If nothing waits on the user, drop the line."
+    )
 }
 
 /// The role level the registry holds for the first of these sessions that

@@ -164,6 +164,12 @@ The two trace keys name the hop the question answers. `answers_ask:` is the ask 
 
 A lead with measured evidence against a live decision files a challenge. The command is `fno inbox outstanding ask --challenges <decision-id> --question-file <path>`. The file puts the evidence read under `## Evidence` and the alternative path in `## Options`. The cost of each side goes under `## Downside`. The subject becomes `challenge:<decision-id>`. The decision stays live until the user answers. The intake refuses a second open challenge on the same decision and names the open one, so a challenge reaches the user once.
 
+## Finding the question of a PR, node or worker
+
+`fno inbox outstanding <PR number, node, worker or D number>` prints each open question that matches. It shows the D number, the question, its PR and node, the machine that asked, and the answer command. If nothing matches, it exits 1. A question holds the PRs its text names and the PRs of its node. The plain list shows 10 questions and ends with how many it left out. `--all` prints them all. The code is `crates/fno-agent/src/backlog/question_lookup.rs`.
+
+A lead's reply that says a PR, node or live worker waits on the user must carry that question's D number. The Stop hook sends the turn back without it. The refusal names the open question, or the command that files one. A PR that reads merged or closed passes, in the reply or in the graph. A done node passes too. The hook makes no network read. If the board cannot be read, the turn ends and a message says that the check did not run. If nothing matches here and the board is not synced, the turn ends the same way. The check is `unnumbered_ask` in `crates/fno-agent/src/runtime/hook/stop/lead_turn.rs`.
+
 ## The machine close
 
 When its subject resolves, an open question closes by itself. These rules run in order, and the first match wins.

@@ -551,6 +551,12 @@ fn persona_rows(project: &str) -> Vec<Row> {
     out
 }
 
+/// The line that says other machines' questions do not arrive here.
+fn lag_row(view: &View) -> Option<Row> {
+    let fold = view.questions_fold.as_ref()?;
+    fold.board_lag.clone().map(Row::Info)
+}
+
 /// The Questions tab: the cached fold, open questions, then answered with
 /// the clear row. A failed read keeps the last good fold and says so; it
 /// never blanks the board to 0.
@@ -574,6 +580,7 @@ fn question_rows(view: &View) -> Vec<Row> {
     if view.questions_inflight && view.questions_fold.is_some() {
         out.push(Row::Info("refreshing...".into()));
     }
+    out.extend(lag_row(view));
     let mut open: Vec<_> = merged
         .as_ref()
         .into_iter()
@@ -659,6 +666,7 @@ fn all_rows(view: &View) -> Vec<Row> {
     } else if view.questions_merged().is_none() {
         out.push(Row::Info("loading questions...".into()));
     }
+    out.extend(lag_row(view));
     let audit = view
         .bell
         .projection
@@ -1300,35 +1308,7 @@ pub(crate) fn draw(view: &View, cells: &mut [Cell], rows_n: usize, cols: usize) 
                 false,
             );
         } else if let Some(row) = lines.get(start + r - 1) {
-            let (label, color, bold) = match row {
-                Row::Header(s) => (s.clone(), view.theme.brand, true),
-                Row::Question(id) => {
-                    let (glyph, color) = if view.bell.marks.contains(id) {
-                        ("● ", view.theme.brand)
-                    } else {
-                        ("? ", Color::Default)
-                    };
-                    let number = question_item(view, id)
-                        .and_then(|q| q.number.as_deref())
-                        .map(|n| format!("{n} "))
-                        .unwrap_or_default();
-                    (
-                        format!("{glyph}{number}{}", question_title(view, id)),
-                        color,
-                        true,
-                    )
-                }
-                Row::Clear(n) => (format!("Clear all {n} answered"), view.theme.brand, true),
-                Row::Audit(n) => (
-                    format!("{n} decisions have no author"),
-                    view.theme.brand,
-                    true,
-                ),
-                Row::Decision(s, q) => (s.clone(), Color::Default, q.is_some()),
-                Row::Persona(p) => (p.clone(), view.theme.brand, true),
-                Row::Announcement(s) => (format!("• {s}"), Color::Default, false),
-                Row::Info(s) => (s.clone(), crate::theme::dim_fg(&view.theme), false),
-            };
+            let (label, color, bold) = row_label(view, row);
             paint(
                 cells,
                 cols,
@@ -1352,6 +1332,19 @@ pub(crate) fn draw(view: &View, cells: &mut [Cell], rows_n: usize, cols: usize) 
     }
 }
 
+/// `[PR 1990, studio64] ` before a question's title: its PR, and the machine
+/// that asked when that is another one.
+fn row_facts(item: &crate::needs_overlay::QuestionItem) -> String {
+    let mut facts: Vec<String> = super::questions::pr_words(&item.prs).into_iter().collect();
+    if let Some(host) = item.host.as_deref() {
+        facts.push(super::questions::short_host(host).to_string());
+    }
+    if facts.is_empty() {
+        return String::new();
+    }
+    format!("[{}] ", facts.join(", "))
+}
+
 /// The (label, color, bold) triple for one bell row: the draw loop's
 /// own mapping, shared with the docked column painter.
 fn row_label(view: &View, row: &Row) -> (String, Color, bool) {
@@ -1363,12 +1356,14 @@ fn row_label(view: &View, row: &Row) -> (String, Color, bool) {
             } else {
                 ("? ", Color::Default)
             };
-            let number = question_item(view, id)
+            let item = question_item(view, id);
+            let number = item
                 .and_then(|q| q.number.as_deref())
                 .map(|n| format!("{n} "))
                 .unwrap_or_default();
+            let facts = item.map(row_facts).unwrap_or_default();
             (
-                format!("{glyph}{number}{}", question_title(view, id)),
+                format!("{glyph}{number}{facts}{}", question_title(view, id)),
                 color,
                 true,
             )
@@ -1721,6 +1716,26 @@ mod tests {
         // A question with no text names its asker and node, never a bare id.
         assert_eq!(question_title(&v, "q-silent"), "from daemon on job-7");
         assert_eq!(question_title(&v, "q-node-only"), "on job-7");
+        // The row names its PR and the other machine that asked, and the tab
+        // says when no other machine's question arrives.
+        let label = |v: &View, id: &str| row_label(v, &Row::Question(id.into())).0;
+        assert_eq!(label(&v, "q-shared"), "? from the projection");
+        if let Some(fold) = v.questions_fold.as_mut() {
+            fold.board_lag = Some("Board not synced".into());
+            for q in &mut fold.items {
+                q.prs = vec![1990];
+                q.host = Some("studio64.lan".into());
+            }
+        }
+        assert_eq!(
+            label(&v, "q-shared"),
+            "? [PR 1990, studio64] from the projection"
+        );
+        let said = |rows: Vec<Row>| {
+            rows.iter()
+                .any(|r| matches!(r, Row::Info(s) if s == "Board not synced"))
+        };
+        assert!(said(question_rows(&v)) && said(all_rows(&v)));
         // Degraded: the fresh index outvotes the stale projection.
         v.questions_degraded = true;
         assert_eq!(question_title(&v, "q-shared"), "from the index");

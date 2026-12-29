@@ -122,6 +122,8 @@ pub(crate) struct RungFacts {
     /// node id -> every merged PR number, primary and additional_prs alike,
     /// only when its merge_status reads merged.
     pub merged_prs: std::collections::BTreeMap<String, Vec<u64>>,
+    /// node id -> every PR number it carries, whatever its state.
+    pub prs: std::collections::BTreeMap<String, Vec<u64>>,
     /// (asker cwd, PR) -> open, for the PRs a closing door read. The hot
     /// attention read leaves this empty: an unread PR only keeps a row open.
     pub pr_open: std::collections::BTreeMap<(String, u64), bool>,
@@ -136,11 +138,12 @@ pub(crate) struct RungFacts {
 }
 
 impl RungFacts {
-    /// Whether two reads found the same status, title and merged PRs.
+    /// Whether two reads found the same status, title and PRs.
     pub(crate) fn same_rungs(&self, other: &Self) -> bool {
         self.statuses == other.statuses
             && self.titles == other.titles
             && self.merged_prs == other.merged_prs
+            && self.prs == other.prs
     }
 }
 
@@ -283,6 +286,13 @@ fn rung_facts(rows: Option<std::sync::Arc<Vec<serde_json::Value>>>) -> RungFacts
             facts.statuses.insert(id.to_string(), status.to_string());
             if let Some(title) = row.get("title").and_then(serde_json::Value::as_str) {
                 facts.titles.insert(id.to_string(), title.to_string());
+            }
+            let prs: Vec<u64> = crate::backlog::node_ref::node_pr_refs(row)
+                .into_iter()
+                .filter_map(|(pr, _)| u64::try_from(pr).ok())
+                .collect();
+            if !prs.is_empty() {
+                facts.prs.insert(id.to_string(), prs);
             }
             // The stamp is not a rung by itself (a multi-ship node can carry
             // one while work remains); it only feeds the pr-merged rule,

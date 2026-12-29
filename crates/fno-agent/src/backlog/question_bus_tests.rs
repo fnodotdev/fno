@@ -70,6 +70,27 @@ fn a_question_crosses_machines_and_its_close_follows() {
         (copy["data"]["host"].as_str(), peer_origin(&copy)),
         (Some("hostb"), Some("m-B"))
     );
+    // A's list and its Waiting on you block both name the machine that asked.
+    let list = crate::outstanding::Outstanding {
+        questions: crate::outstanding::read_open_questions(&a.index()).unwrap(),
+        ..Default::default()
+    };
+    let ctx = crate::outstanding::RenderCtx {
+        session_id: None,
+        promoted: false,
+        cwd_name: String::new(),
+        now: chrono::Utc::now(),
+        question_cap: 10,
+    };
+    let list = crate::outstanding::render(&list, &ctx);
+    assert!(list.contains("q-1@hostb  ship it?  (on hostb"), "{list}");
+    let journal = crate::event_store::journal_text(&a.index(), &["operator_question"]);
+    let items: Vec<Value> = crate::attention::project(&journal, &[], "", 0)
+        .iter()
+        .map(|item| json!(item))
+        .collect();
+    let block = crate::hook::prompt::render_block(&items);
+    assert!(block.contains("ship it? (from w1 on hostb)"), "{block}");
 
     // B climbs it; the climbed row replaces the primary record and A's
     // copy follows.
@@ -117,6 +138,24 @@ fn a_question_crosses_machines_and_its_close_follows() {
     drop(db);
     assert_eq!(beat(remote, &a).unwrap().closed, 1);
     assert!(reasons(&a).contains(&"gone from hostb".to_string()));
+
+    // The status file dates the last finished beat, also through failed ones,
+    // and a reader says so once that beat is old.
+    let now = chrono::Utc::now().timestamp();
+    let lag = |now: i64| lag_at(ta.path(), "hosta", now, 600);
+    write_status(&a, &Ok(Beat::default()));
+    write_status(&a, &Err("down".into()));
+    assert_eq!(lag(now), None);
+    let late = lag(now + 700).unwrap();
+    assert!(
+        late.starts_with("Board not synced on hosta since 20"),
+        "{late}"
+    );
+    let file = status_dir(ta.path()).join("status.json");
+    std::fs::write(&file, json!({"at": now, "last_error": "down"}).to_string()).unwrap();
+    assert!(lag(now).unwrap().contains(" since before 20"));
+    std::fs::remove_file(&file).unwrap();
+    assert!(lag(now).unwrap().contains(" at all yet."));
 }
 
 // A primary from before the refusal columns gains them on the next start.

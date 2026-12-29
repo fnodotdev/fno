@@ -199,15 +199,55 @@ fn codex_assistant_text(row: &Value) -> Option<String> {
 /// or a go the work waits on. A narrower class than `asks_in`, so the stop
 /// gate never reads a rhetorical question as a held ask.
 pub(crate) fn waiting_asks_in(reply: &str) -> Vec<String> {
-    sentences(reply)
-        .into_iter()
-        .filter(|sentence| !sentence.contains('|'))
-        .map(normalize)
-        .filter(|ask| {
-            !NOT_ASK.iter().any(|marker| ask.contains(marker))
-                && (is_ask_title(ask) || clause_regex().split(ask).any(clause_waits_on_user))
-        })
-        .collect()
+    let asks = waiting_asks(reply);
+    asks.into_iter().map(|waiting| waiting.ask).collect()
+}
+
+/// One ask of [`waiting_asks_in`] with the words around it, as written.
+pub(crate) struct WaitingAsk<'a> {
+    pub(crate) ask: String,
+    pub(crate) sentence: &'a str,
+    /// The sentence before it on the same line, or nothing.
+    pub(crate) before: &'a str,
+    pub(crate) line: &'a str,
+    /// The list lines under it, when the ask heads a list.
+    pub(crate) items: Vec<&'a str>,
+}
+
+pub(crate) fn waiting_asks(reply: &str) -> Vec<WaitingAsk<'_>> {
+    let mut out = Vec::new();
+    for (at, line) in reply.lines().enumerate() {
+        let mut before = "";
+        for sentence in sentences(line) {
+            let ask = normalize(sentence);
+            if !sentence.contains('|') && waits_on_user(&ask) {
+                let heads = is_ask_title(&ask) || line.trim_end_matches(['*', ' ']).ends_with(':');
+                let items = reply
+                    .lines()
+                    .skip(at + 1)
+                    .skip_while(|l| l.trim().is_empty());
+                out.push(WaitingAsk {
+                    ask,
+                    sentence,
+                    before,
+                    line,
+                    items: items.take_while(|l| heads && is_list_item(l)).collect(),
+                });
+            }
+            before = sentence;
+        }
+    }
+    out
+}
+
+fn is_list_item(line: &str) -> bool {
+    let line = line.trim_start();
+    line.starts_with("* ") || strip_list_marker(line) != line
+}
+
+fn waits_on_user(ask: &str) -> bool {
+    !NOT_ASK.iter().any(|marker| ask.contains(marker))
+        && (is_ask_title(ask) || clause_regex().split(ask).any(clause_waits_on_user))
 }
 
 /// Whether one clause puts the user on the hook. "If another mac needs your

@@ -11,6 +11,7 @@ fn ctx() -> RenderCtx {
         promoted: false,
         cwd_name: "a".to_string(),
         now: now(),
+        question_cap: QUESTION_RENDER_CAP,
     }
 }
 
@@ -83,6 +84,7 @@ fn the_json_contract_keeps_every_key_in_order_and_names_each_root() {
         escalations: Vec::new(),
         queued: Vec::new(),
         blockers_with_no_lead: 0,
+        board_lag: None,
     };
     let expected = concat!(
         r#"{"roots":{"carveouts":{"scope":"project","root":"/r"},"questions":{"scope":"machine","store":"/q"},"#,
@@ -269,6 +271,9 @@ fn the_board_names_the_probe_last_check_on_a_row_with_a_reading() {
         ..Default::default()
     };
     let text = render(&o, &ctx());
+    let mut one = ctx();
+    one.question_cap = 1;
+    let cut = render(&o, &one);
     match prior {
         Some(v) => std::env::set_var("FNO_AGENT_HOME", v),
         None => std::env::remove_var("FNO_AGENT_HOME"),
@@ -278,6 +283,15 @@ fn the_board_names_the_probe_last_check_on_a_row_with_a_reading() {
         "{text}"
     );
     assert!(!text.contains("machine-checkable"), "{text}");
+    // A cut list ends with how many rows it left out and how to read them.
+    assert!(!text.contains("not shown"), "{text}");
+    let last = cut.trim_end().lines().last().unwrap_or_default();
+    assert!(
+        last.starts_with(
+            "  1 of 2 open questions are not shown. See all: fno inbox outstanding --all."
+        ),
+        "{cut}"
+    );
 }
 
 #[test]

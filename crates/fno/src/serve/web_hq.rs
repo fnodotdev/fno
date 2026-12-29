@@ -454,6 +454,7 @@ fn question_json(open: &OpenQuestion) -> Value {
         "via": q.via,
         "node_title": q.node_title,
         "node_stage": q.node_stage,
+        "prs": q.prs,
         "watch_pane": open.watch_pane,
         "node_origin": open.node_origin,
     })
@@ -569,6 +570,7 @@ mod tests {
                     tried: (i == 0).then(|| "two leads declined".into()),
                     node_title: (i == 0).then(|| "seat table drawer".into()),
                     node_stage: (i == 0).then(|| "in_review".into()),
+                    prs: if i == 0 { vec![1990] } else { vec![] },
                     class: (i == 0).then(|| "irreversible".into()),
                     deadline: (i == 0).then(|| "2026-10-30T09:00:00Z".into()),
                     on_silence: (i == 0).then(|| "proceed".into()),
@@ -714,6 +716,7 @@ mod tests {
         assert_eq!(q0["tried"], "two leads declined");
         assert_eq!(q0["node_title"], "seat table drawer");
         assert_eq!(q0["node_stage"], "in_review");
+        assert_eq!(q0["prs"], json!([1990]));
         assert_eq!(q0["class"], "irreversible");
         assert_eq!(q0["deadline"], "2026-10-30T09:00:00Z");
         assert_eq!(q0["on_silence"], "proceed");

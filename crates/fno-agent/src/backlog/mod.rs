@@ -202,6 +202,7 @@ pub mod question_clear;
 pub mod question_intake;
 pub mod question_judge;
 pub mod question_ladder;
+pub(crate) mod question_lookup;
 pub mod question_probe;
 pub mod question_sweep;
 pub mod repeated_asks;

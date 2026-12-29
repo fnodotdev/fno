@@ -1360,10 +1360,80 @@ fn peer_close(qid: &str, reason: &str, host: &str) -> Value {
     })
 }
 
+/// The board reads as out of step this long after the last finished beat.
+const LAG_SECS: i64 = 600;
+
+fn status_dir(root: &Path) -> PathBuf {
+    root.join("state").join("question_bus")
+}
+
+/// What the status file says about the beats, typed for its reader.
+#[derive(Deserialize, Default)]
+struct Status {
+    #[serde(default)]
+    at: i64,
+    /// When the last beat that finished did so.
+    #[serde(default)]
+    ok_at: Option<i64>,
+    #[serde(default)]
+    last_error: Option<String>,
+}
+
+impl Status {
+    fn read(root: &Path) -> Self {
+        std::fs::read_to_string(status_dir(root).join("status.json"))
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default()
+    }
+
+    /// A file from before `ok_at` still dates a beat that carried no error.
+    fn finished_at(&self) -> Option<i64> {
+        self.ok_at
+            .or_else(|| (self.last_error.is_none() && self.at > 0).then_some(self.at))
+    }
+}
+
+/// The line every list of questions prints while this machine exchanges none
+/// with the others. A daemon whose store check fails never reaches the bus,
+/// so the age of the last finished beat is the only sign. `None` while the bus
+/// beats, and on a machine with no shared store.
+pub(crate) fn lag_line(questions: &Path) -> Option<String> {
+    if matches!(crate::store_remote::configured(), Ok(None)) {
+        return None;
+    }
+    let pull = i64::try_from(crate::mail_arm::pull_interval().as_secs()).unwrap_or(LAG_SECS);
+    lag_at(
+        questions.parent()?,
+        &fno_mail::address::normalize_host(&crate::claims::hostname()),
+        chrono::Utc::now().timestamp(),
+        LAG_SECS.max(pull.saturating_mul(3)),
+    )
+}
+
+fn lag_at(root: &Path, host: &str, now: i64, limit: i64) -> Option<String> {
+    let status = Status::read(root);
+    let local = |at: i64| {
+        chrono::DateTime::from_timestamp(at, 0)
+            .map(|at| at.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M"))
+    };
+    let since = match status.finished_at() {
+        Some(at) if now - at <= limit => return None,
+        Some(at) => local(at).map(|at| format!("since {at}")),
+        // A file from before `ok_at` that holds a failed beat.
+        None if status.at > 0 => local(status.at).map(|at| format!("since before {at}")),
+        None => None,
+    };
+    let since = since.unwrap_or_else(|| "at all yet".to_string());
+    Some(format!(
+        "Board not synced on {host} {since}. Questions asked on other machines can be missing."
+    ))
+}
+
 /// `state/question_bus/status.json`: the done probe reads `at` and
-/// `peer_hosts`.
+/// `peer_hosts`, and [`lag_line`] reads `ok_at`.
 fn write_status(me: &Host, outcome: &Result<Beat, String>) {
-    let dir = me.root.join("state").join("question_bus");
+    let dir = status_dir(&me.root);
     if std::fs::create_dir_all(&dir).is_err() {
         return;
     }
@@ -1372,11 +1442,14 @@ fn write_status(me: &Host, outcome: &Result<Beat, String>) {
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let body = match outcome {
-        Ok(b) => json!({"at": at, "published": b.published, "images_missing": b.images_missing,
+        Ok(b) => {
+            json!({"at": at, "ok_at": at, "published": b.published, "images_missing": b.images_missing,
             "peer_hosts": b.peer_hosts,
             "answers_refused": b.answers_refused, "refusals_reported": b.refusals_reported,
-            "last_error": null}),
-        Err(e) => json!({"at": at, "published": 0, "peer_hosts": [], "last_error": e}),
+            "last_error": null})
+        }
+        Err(e) => json!({"at": at, "ok_at": Status::read(&me.root).finished_at(),
+            "published": 0, "peer_hosts": [], "last_error": e}),
     };
     let tmp = dir.join("status.json.tmp");
     if std::fs::write(&tmp, body.to_string()).is_ok() {
