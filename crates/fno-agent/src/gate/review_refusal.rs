@@ -153,6 +153,7 @@ struct Rulings {
 struct Ruling {
     decision_id: Option<String>,
     subject: Option<String>,
+    supersedes: Option<String>,
     superseded_by: Option<String>,
     ts: Option<String>,
     lane: Option<String>,
@@ -181,19 +182,22 @@ fn allowed_in(payload: &[u8], subject: &str) -> Result<Option<i64>, Unread> {
             .as_deref()
             .is_some_and(|s| s.trim().eq_ignore_ascii_case(subject.trim()))
     };
-    let ids: Vec<&str> = rulings
-        .decisions
-        .iter()
-        .filter(on_subject)
-        .filter_map(|r| r.decision_id.as_deref())
-        .collect();
+    let here: Vec<&Ruling> = rulings.decisions.iter().filter(on_subject).collect();
+    let same = |a: Option<&str>, b: &str| a.is_some_and(|a| a.trim().eq_ignore_ascii_case(b));
     // An answer superseded by a ruling on another subject still answers this
-    // one. The proof is a whole read with no row of that id on this subject.
+    // one. The proof is a whole read in which no row on this subject is its
+    // superseder or names it in `supersedes`.
     let replaced_elsewhere = |r: &Ruling| {
+        let (Some(id), Some(by)) = (r.decision_id.as_deref(), r.superseded_by.as_deref()) else {
+            return false;
+        };
+        let (id, by) = (id.trim(), by.trim());
         rulings.truncated == Some(false)
-            && r.superseded_by.as_deref().is_some_and(|by| {
-                !by.trim().is_empty() && !ids.iter().any(|id| id.eq_ignore_ascii_case(by.trim()))
-            })
+            && !id.is_empty()
+            && !by.is_empty()
+            && !here
+                .iter()
+                .any(|o| same(o.decision_id.as_deref(), by) || same(o.supersedes.as_deref(), id))
     };
     // The newest answer on this exact subject decides, so a later "keep it
     // refused" ends an allow.
