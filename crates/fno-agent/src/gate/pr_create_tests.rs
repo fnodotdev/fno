@@ -297,6 +297,15 @@ fn checks_a_code_pr_that_audits_no_owner_test_file_refuses_and_names_it() {
         "pub fn f() {}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn base_case() {}\n}\n",
     )
     .unwrap();
+    // The repo opted in: the table rides the base commit, so every read
+    // below starts from an opted-in checkout and the removal arm alone
+    // moves the opt-in.
+    std::fs::create_dir_all(dir.path().join("docs/test-audit")).unwrap();
+    std::fs::write(
+        dir.path().join("docs/test-audit/scopes.tsv"),
+        "key\tpath_regex\texclude_regex\tmax_net\nZ\t^zzz/\t-\t-\n",
+    )
+    .unwrap();
     git(&["add", "."]);
     git(&["commit", "-q", "-m", "base"]);
     git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
@@ -335,6 +344,12 @@ fn checks_a_code_pr_that_audits_no_owner_test_file_refuses_and_names_it() {
     )
     .unwrap();
     a.check_only = true;
+    assert_eq!(run(&a, &gh), 0);
+    // The rule is opt-in: with the table gone the same body with no cut
+    // and no line passes --check-only, because a repo that never opted in
+    // owes no audit.
+    std::fs::write(&body, "## Summary\n\nadds g\n").unwrap();
+    std::fs::remove_file(dir.path().join("docs/test-audit/scopes.tsv")).unwrap();
     assert_eq!(run(&a, &gh), 0);
 }
 
