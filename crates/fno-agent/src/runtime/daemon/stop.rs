@@ -174,7 +174,7 @@ async fn stop_body(ctx: &Ctx, req: &Request) -> (Response, Option<RegistryEntry>
                         req.id,
                         ErrorCode::InvalidStatus,
                         format!(
-                            "agent {name} is stored exited but the liveness proof could not read: {reason}; it may still be running, so it is not reported stopped"
+                            "agent {name} is stored exited but the liveness proof could not read: {reason}; it may still be running, so it is not reported stopped and no claim was released. Retry once the reading answers; `fno agent session rm {name} --force` clears the row after you have checked the process."
                         ),
                     ),
                     Some(entry),
@@ -201,7 +201,12 @@ async fn stop_body(ctx: &Ctx, req: &Request) -> (Response, Option<RegistryEntry>
     // stop_refusal_detail). Above the claude branch on purpose: stop_claude's
     // fallback signals the recorded pid and leaves the pane.
     if let Some(mux) = entry.mux.as_ref() {
-        let (probe, precheck) = stop_refusal_detail::pane_verdict(&entry);
+        // A stored-Exited row that just proved Live has a child that runs, so
+        // it answers as any pane row does, also while its server is gone.
+        let (probe, precheck) = match exited_live {
+            Some(_) => (PaneProbe::Present, None),
+            None => stop_refusal_detail::pane_verdict(&entry),
+        };
         return (
             Response::err(
                 req.id,

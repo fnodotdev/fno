@@ -411,50 +411,62 @@ async fn a_stored_exited_row_is_proved_before_any_answer_or_kill() {
 }
 
 /// A stored-Exited pane row: a listed pane is not life, its child is. A
-/// running child refuses in the pane row's own words, an unreadable pane
-/// refuses, and neither releases the claim. An ended child or an absent pane
-/// answers already exited.
+/// running child refuses in the pane row's own words, also when the mux
+/// server is gone and only the keeper holds it. An unreadable pane refuses.
+/// Neither releases the claim. An ended child, or a pane that no server and
+/// no keeper holds, answers already exited.
 #[tokio::test]
 async fn a_stored_exited_pane_row_is_proved_by_its_pane_child() {
     let _env = crate::claims::test_env_lock()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
     let sleep = OwnedSleep::spawn();
-    let listing = |pid: i64| format!("printf '%s' '[{{\"pane_id\":7,\"child_pid\":{pid}}}]'");
-    let live = listing(i64::from(sleep.0.id()));
-    let pane_words = crate::daemon::stop_refusal_detail::pane_row_refusal(
+    let pid = i64::from(sleep.0.id());
+    let pane = |pid: i64| format!("printf '%s' '[{{\"pane_id\":7,\"child_pid\":{pid}}}]'");
+    let keeper = |pid: i64| {
+        format!("printf '%s' '[{{\"session\":\"main\",\"pane_key\":\"7\",\"child_pid\":{pid}}}]'")
+    };
+    let none = "printf '%s' '[]'".to_string();
+    let broken = "echo boom >&2; exit 1";
+    let up = "exit 0";
+    let gone = "echo 'no such pane: 7' >&2; exit 1";
+    let down = "echo 'cannot reach session main: connection refused' >&2; exit 1";
+    let words = crate::daemon::stop_refusal_detail::pane_row_refusal(
         "w",
         "main",
         7,
         PaneProbe::Present,
         None,
     );
-    let broken = "echo boom >&2; exit 1";
+    let unread = Some("no claim was released");
+    // (tag, `pane read`, `pane ls`, `keeper list`, refusal)
     let cases = [
-        ("running", "exit 0", live.clone(), Some(pane_words.as_str())),
-        ("noprobe", broken, live.clone(), Some("could not read")),
+        ("running", up, pane(pid), none.clone(), Some(words.as_str())),
+        ("noprobe", broken, pane(pid), none.clone(), unread),
+        ("nolist", up, broken.to_string(), none.clone(), unread),
         (
-            "nolist",
-            "exit 0",
-            broken.to_string(),
-            Some("could not read"),
+            "downrun",
+            down,
+            none.clone(),
+            keeper(pid),
+            Some("fno agent session rm w"),
         ),
-        ("ended", "exit 0", listing(GONE_PID), None),
-        ("absent", "echo 'no such pane: 7' >&2; exit 1", live, None),
+        ("downblind", down, none.clone(), broken.to_string(), unread),
+        ("ended", up, pane(GONE_PID), none.clone(), None),
+        ("absent", gone, none.clone(), none.clone(), None),
     ];
-    for (tag, read, list, refusal) in cases {
+    for (tag, read, list, keepers, refusal) in cases {
         let home = short_home(tag);
         let stub = crate::write_exec_stub(
             home.root(),
             "fno",
             &format!(
-                "#!/bin/sh\ncase \"$*\" in\n'mux pane read --server main --lines 1 7') {read} ;;\n'mux pane ls --server main --json') {list} ;;\n*) echo \"unexpected: $*\" >&2; exit 2 ;;\nesac\n"
+                "#!/bin/sh\ncase \"$*\" in\n'mux pane read --server main --lines 1 7') {read} ;;\n'mux pane ls --server main --json') {list} ;;\n'mux pane keeper list --json') {keepers} ;;\n*) echo \"unexpected: $*\" >&2; exit 2 ;;\nesac\n"
             ),
         );
         let claims_root = home.root().join("claims-root");
         let spaces = home.root().join("spaces");
         let _fno = crate::claims::EnvVarGuard::set("FNO_BIN", stub.to_str().unwrap());
-        let _mux = crate::claims::EnvVarGuard::set("FNO_MUX_DIR", home.root().to_str().unwrap());
         let _claims =
             crate::claims::EnvVarGuard::set("FNO_CLAIMS_ROOT", claims_root.to_str().unwrap());
         let _spaces = crate::claims::EnvVarGuard::set("FNO_SPACES_DIR", spaces.to_str().unwrap());
@@ -482,6 +494,8 @@ async fn a_stored_exited_pane_row_is_proved_by_its_pane_child() {
             .unwrap()
             .is_some();
         match refusal {
+            // The pane refusal of a server that is gone words itself from the
+            // pane-stop precheck, so only its next command is asserted.
             Some(words) => {
                 let message = &response.error().expect(tag).message;
                 assert!(message.contains(words), "{tag}: {message}");

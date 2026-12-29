@@ -395,10 +395,10 @@ pub(super) fn exited_row_verdict(
         }
     }
     // A `Gone` here returns before the pane refusal, so the pane is proved
-    // in this verdict. A listed pane is not life: it can outlast its child,
-    // so the child's own state decides.
+    // in this verdict. A listed pane is not life: it can outlast its child.
+    // An absent pane is not death: a keeper can outlive the mux server.
     if let Some(mux) = entry.mux.as_ref().filter(|_| !entry.is_headless_once()) {
-        match super::stop_refusal_detail::pane_child_running(&mux.session, mux.pane_id) {
+        match super::stop_refusal_detail::pane_child_running(entry, &mux.session, mux.pane_id) {
             Ok(Some(pid)) => {
                 return ExitedRowVerdict::Live(format!(
                     "pane {}:{} child {pid} still runs",

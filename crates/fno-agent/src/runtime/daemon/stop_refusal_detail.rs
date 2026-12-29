@@ -22,26 +22,93 @@ use super::PaneProbe;
 use crate::pane_stop::{MuxCallError, PanePrecheck};
 use crate::state::RegistryEntry;
 
-/// The pid of the pane's child while it still runs; `Ok(None)` once the pane
-/// is absent or its child has ended. The probe answers presence only, so a
-/// present pane is read again for its child pid. `Err` is an unreadable
-/// pane, never proof that the child ended.
-pub(super) fn pane_child_running(session: &str, pane_id: u64) -> Result<Option<u32>, MuxCallError> {
-    match super::run_mux_pane_probe(session, pane_id) {
-        PaneProbe::Absent => return Ok(None),
-        PaneProbe::Unknown => {
-            return Err(format!("the pane probe for {session}:{pane_id} did not answer").into())
-        }
-        PaneProbe::Present => {}
+/// One `pane ls` row, as far as the child check reads it.
+#[derive(serde::Deserialize)]
+struct ListedPane {
+    pane_id: u64,
+    #[serde(default)]
+    child_pid: Option<u32>,
+    #[serde(default)]
+    fno_id: Option<String>,
+}
+
+/// One `pane keeper list` row. `pane_key` is the birth pane id in the keeper
+/// socket's name, the id a row stores.
+#[derive(serde::Deserialize)]
+struct ListedKeeper {
+    session: String,
+    #[serde(default)]
+    pane_key: String,
+    #[serde(default)]
+    child_pid: Option<u32>,
+}
+
+fn listing<T: serde::de::DeserializeOwned>(args: &[&str]) -> Result<Vec<T>, MuxCallError> {
+    let run = crate::pane_stop::run_fno(args)?;
+    if !run.ok {
+        return Err(format!("`fno {}` failed: {}", args.join(" "), run.stderr).into());
     }
-    let panes = crate::pane_stop::pane_list_for_session(session)?;
-    let Some(pane) = panes.iter().find(|p| p.pane_id == pane_id) else {
-        return Ok(None);
+    serde_json::from_slice(&run.stdout)
+        .map_err(|err| format!("`fno {}` is unreadable: {err}", args.join(" ")).into())
+}
+
+/// A zombie has ended. A reused pid is told apart only when the row still
+/// records that pid and its start time; no pane listing carries one, so a
+/// reused pid on a swept row reads as running.
+fn child_running(
+    entry: &RegistryEntry,
+    pane: &str,
+    pid: Option<u32>,
+) -> Result<Option<u32>, MuxCallError> {
+    let Some(pid) = pid else {
+        return Err(format!("pane {pane} names no child pid").into());
     };
-    let Some(pid) = pane.child_pid else {
-        return Err(format!("pane {session}:{pane_id} names no child pid").into());
-    };
-    Ok((!super::pid_confirmed_dead(pid)).then_some(pid))
+    let ended = super::pid_confirmed_dead(pid)
+        || (entry.pid == Some(pid) && super::pid_recycled(pid, entry.pid_start_time));
+    Ok((!ended).then_some(pid))
+}
+
+/// The pid of the row's pane child while it still runs; `Ok(None)` once the
+/// child has ended or no pane and no keeper holds it. The probe answers
+/// presence only, so a present pane is read again for its child pid. A pane
+/// reads absent when its server is gone too, while the keeper keeps the
+/// child, so absence is checked against the keeper list. `Err` is an
+/// unreadable pane, never proof that the child ended.
+pub(super) fn pane_child_running(
+    entry: &RegistryEntry,
+    session: &str,
+    pane_id: u64,
+) -> Result<Option<u32>, MuxCallError> {
+    let pane = format!("{session}:{pane_id}");
+    match super::run_mux_pane_probe(session, pane_id) {
+        PaneProbe::Unknown => {
+            return Err(format!("the pane probe for {pane} did not answer").into())
+        }
+        PaneProbe::Present => {
+            let panes: Vec<ListedPane> =
+                listing(&["mux", "pane", "ls", "--server", session, "--json"])?;
+            let ours = panes.iter().find(|listed| {
+                listed.pane_id == pane_id
+                    && listed.fno_id.as_ref().is_none_or(|id| {
+                        entry.session_id.as_ref() == Some(id)
+                            || entry.harness_session_id.as_ref() == Some(id)
+                    })
+            });
+            if let Some(listed) = ours {
+                return child_running(entry, &pane, listed.child_pid);
+            }
+        }
+        PaneProbe::Absent => {}
+    }
+    let keepers: Vec<ListedKeeper> = listing(&["mux", "pane", "keeper", "list", "--json"])?;
+    let key = pane_id.to_string();
+    match keepers
+        .iter()
+        .find(|keeper| keeper.session == session && keeper.pane_key == key)
+    {
+        Some(keeper) => child_running(entry, &pane, keeper.child_pid),
+        None => Ok(None),
+    }
 }
 
 /// Probe the row's pane, then run the shared pane-stop precheck when the pane
