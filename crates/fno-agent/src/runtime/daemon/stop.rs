@@ -143,6 +143,7 @@ async fn stop_body(ctx: &Ctx, req: &Request) -> (Response, Option<RegistryEntry>
     // confirmed stop; `Gone` keeps the already-exited answer quiet recovery
     // and the claims release read; `CannotRead` never answers `stopped`.
     let mut exited_live: Option<String> = None;
+    let mut pane_child_runs = false;
     if entry.status == AgentStatus::Exited {
         match off_executor(|| claude_stop::exited_row_verdict(&ctx.home, &entry)) {
             claude_stop::ExitedRowVerdict::Gone => {
@@ -181,6 +182,10 @@ async fn stop_body(ctx: &Ctx, req: &Request) -> (Response, Option<RegistryEntry>
                 );
             }
             claude_stop::ExitedRowVerdict::Live(reason) => exited_live = Some(reason),
+            claude_stop::ExitedRowVerdict::PaneLive(reason) => {
+                pane_child_runs = true;
+                exited_live = Some(reason);
+            }
         }
     }
     if let Some(why) = crate::attended::stop_refusal(&ctx.home, &entry) {
@@ -201,11 +206,12 @@ async fn stop_body(ctx: &Ctx, req: &Request) -> (Response, Option<RegistryEntry>
     // stop_refusal_detail). Above the claude branch on purpose: stop_claude's
     // fallback signals the recorded pid and leaves the pane.
     if let Some(mux) = entry.mux.as_ref() {
-        // A stored-Exited row that just proved Live has a child that runs, so
-        // it answers as any pane row does, also while its server is gone.
-        let (probe, precheck) = match exited_live {
-            Some(_) => (PaneProbe::Present, None),
-            None => stop_refusal_detail::pane_verdict(&entry),
+        // A pane whose child runs answers as any pane row does, also while
+        // its server is gone and the probe would read it absent.
+        let (probe, precheck) = if pane_child_runs {
+            (PaneProbe::Present, None)
+        } else {
+            stop_refusal_detail::pane_verdict(&entry)
         };
         return (
             Response::err(

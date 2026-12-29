@@ -356,6 +356,9 @@ pub(super) fn no_transport_row_gone(entry: &RegistryEntry) -> bool {
 pub(super) enum ExitedRowVerdict {
     Gone,
     Live(String),
+    /// `Live` proved by the pane child itself, so the row answers as a pane
+    /// row whose pane is there.
+    PaneLive(String),
     CannotRead(String),
 }
 
@@ -400,7 +403,7 @@ pub(super) fn exited_row_verdict(
     if let Some(mux) = entry.mux.as_ref().filter(|_| !entry.is_headless_once()) {
         match super::stop_refusal_detail::pane_child_running(entry, &mux.session, mux.pane_id) {
             Ok(Some(pid)) => {
-                return ExitedRowVerdict::Live(format!(
+                return ExitedRowVerdict::PaneLive(format!(
                     "pane {}:{} child {pid} still runs",
                     mux.session, mux.pane_id
                 ))
@@ -464,7 +467,7 @@ async fn ask_success_still_live(
     let deadline = Instant::now() + STOP_ASK_GRACE;
     loop {
         match off_executor(|| exited_row_verdict(home, entry)) {
-            ExitedRowVerdict::Live(reason) => {
+            ExitedRowVerdict::Live(reason) | ExitedRowVerdict::PaneLive(reason) => {
                 if Instant::now() >= deadline {
                     return Some(reason);
                 }

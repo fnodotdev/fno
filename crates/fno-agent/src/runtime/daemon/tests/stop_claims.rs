@@ -426,6 +426,8 @@ async fn a_stored_exited_pane_row_is_proved_by_its_pane_child() {
     let keeper = |pid: i64| {
         format!("printf '%s' '[{{\"session\":\"main\",\"pane_key\":\"7\",\"child_pid\":{pid}}}]'")
     };
+    // Pane 7 now hosts another worker.
+    let other = format!("printf '%s' '[{{\"pane_id\":7,\"child_pid\":{pid},\"fno_id\":\"o\"}}]'");
     let none = "printf '%s' '[]'".to_string();
     let broken = "echo boom >&2; exit 1";
     let up = "exit 0";
@@ -453,6 +455,7 @@ async fn a_stored_exited_pane_row_is_proved_by_its_pane_child() {
         ),
         ("downblind", down, none.clone(), broken.to_string(), unread),
         ("ended", up, pane(GONE_PID), none.clone(), None),
+        ("taken", up, other, none.clone(), None),
         ("absent", gone, none.clone(), none.clone(), None),
     ];
     for (tag, read, list, keepers, refusal) in cases {
