@@ -34,7 +34,12 @@ fn a_stale_mux_ref_on_a_live_attachable_row_is_dropped_on_intake() {
     let mut no_attach = bg_row("no-attach", "/tmp/seen", None);
     no_attach.mux = Some((sess.clone(), 9_999_997));
 
-    core.set_agent_rows(vec![stale, hosted, gone, no_attach]);
+    // A hand-opened agent that quit back to the pane's shell.
+    let mut quit = bg_row("quit", "/tmp/seen", None);
+    quit.mux = Some((sess.clone(), p1));
+    quit.exited = true;
+
+    core.set_agent_rows(vec![stale, hosted, gone, no_attach, quit]);
 
     let mux_of = |name: &str| {
         core.agents
@@ -44,6 +49,7 @@ fn a_stale_mux_ref_on_a_live_attachable_row_is_dropped_on_intake() {
             .expect("row present")
     };
     assert_eq!(mux_of("stale"), None, "the dead ref is dropped");
+    assert_eq!(mux_of("quit"), None, "the shell keeps its own pane");
     assert_eq!(mux_of("hosted"), Some((sess.clone(), p1)));
     assert_eq!(mux_of("gone"), Some((sess.clone(), 9_999_998)));
     assert_eq!(mux_of("no-attach"), Some((sess, 9_999_997)));
