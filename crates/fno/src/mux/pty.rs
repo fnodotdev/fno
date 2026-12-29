@@ -1096,6 +1096,10 @@ pub fn keeper_sockets(session: &str) -> Vec<(u64, PathBuf)> {
             continue;
         };
         let Some(stem) = name.strip_suffix(".sock") else {
+            // A keeper unlinks its socket at exit and leaves the submit stamp.
+            if name.ends_with(".submit") && !entry.path().with_extension("sock").exists() {
+                std::fs::remove_file(entry.path()).ok();
+            }
             continue;
         };
         if let Some(key) = pane_key_of(stem, session) {
