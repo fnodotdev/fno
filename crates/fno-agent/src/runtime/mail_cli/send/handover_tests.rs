@@ -19,6 +19,11 @@ fn send(id: &str, from: &str, to: &str) -> Value {
     json!({"id": id, "kind": "send", "from": from, "to": to, "from_session": WORKER, "body": body})
 }
 
+fn set(row: &mut Value, key: &str, value: &str) {
+    let fields = row.as_object_mut().unwrap();
+    fields.insert(key.to_string(), json!(value));
+}
+
 /// Only the session recorded as the sender's starter may be woken, and only a
 /// refusal that typed nothing is tried again.
 fn only_the_starter_of_the_sender_is_woken() {
@@ -33,7 +38,7 @@ fn only_the_starter_of_the_sender_is_woken() {
     let mut twice = registry();
     twice.push(json!({"name": "worker-a", "harness_session_id": OTHER}));
     let mut forged = send("m", "worker-a", STARTER);
-    forged["from_session"] = json!(OTHER);
+    set(&mut forged, "from_session", OTHER);
     for (registry, row) in [
         (&rows, send("m", "nobody-a", STARTER)),
         (&rows, send("m", "other-a", STARTER)),
@@ -48,7 +53,7 @@ fn only_the_starter_of_the_sender_is_woken() {
     assert!(header_names_sender(&rows, &own));
     for body in ["`@other-a · m`\nx", "`@worker-a · n`\nx", "x"] {
         let mut row = own.clone();
-        row["body"] = json!(body);
+        set(&mut row, "body", body);
         assert!(!header_names_sender(&rows, &row), "{body}");
     }
 
@@ -159,7 +164,7 @@ fn the_starter_alone_is_woken_at_most_once_per_message() {
     assert!(stopped(&places, "m3").unwrap().contains("not-confirmed"));
 
     let mut hosted = send("m4", "worker-a", STARTER);
-    hosted["delivery"] = json!("hosted");
+    set(&mut hosted, "delivery", "hosted");
     ask(&places, &[send("m4", "worker-a", STARTER), hosted]);
     assert!(run(&places, start + 40, DeliveryState::Injected).is_empty());
     assert_eq!(stopped(&places, "m4"), None);

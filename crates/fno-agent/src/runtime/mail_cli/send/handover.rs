@@ -278,11 +278,11 @@ pub(super) fn take(places: &Places) {
             .and_then(|m| m.modified())
             .is_ok_and(|at| at.elapsed().unwrap_or_default().as_secs() < STALE_ASK_S);
         // A sender that gave up removed it first, and then it is not ours.
-        let _ = if fresh {
-            std::fs::rename(ask, places.file(id, "taken"))
+        if fresh {
+            std::fs::rename(ask, places.file(id, "taken")).ok();
         } else {
-            std::fs::remove_file(ask)
-        };
+            std::fs::remove_file(ask).ok();
+        }
     }
 }
 
@@ -373,7 +373,7 @@ pub(super) fn pass(
             return;
         }
         if finished {
-            let _ = std::fs::remove_file(places.file(&id, "taken"));
+            std::fs::remove_file(places.file(&id, "taken")).ok();
         }
     }
 }

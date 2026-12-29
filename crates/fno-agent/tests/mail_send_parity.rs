@@ -566,9 +566,16 @@ fn closed_socket_seed(root: &Path) {
 fn woken_enough_seed(root: &Path) {
     closed_socket_seed(root);
     let mut recipient = row("worker-1", "claude", Some(OTHER_SID));
-    recipient["mux"] = serde_json::json!({"session": "s1", "pane_id": 7});
+    let mux = serde_json::json!({"session": "s1", "pane_id": 7});
+    recipient
+        .as_object_mut()
+        .unwrap()
+        .insert("mux".to_string(), mux);
     let mut sender = row("child-1", "claude", Some(SID));
-    sender["spawned_by_session"] = serde_json::json!(OTHER_SID);
+    sender
+        .as_object_mut()
+        .unwrap()
+        .insert("spawned_by_session".to_string(), OTHER_SID.into());
     seed_registry(root, &[recipient, sender]);
     let ledger = root.join("agents-home").join("mail-wake");
     std::fs::create_dir_all(&ledger).unwrap();
