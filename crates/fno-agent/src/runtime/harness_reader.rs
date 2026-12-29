@@ -1750,6 +1750,15 @@ fn print_human(harness: &str, mode: &str, report: &serde_json::Value) {
         for line in crate::spawn::auto_compact::AutoCompact::for_launch(None).report_lines() {
             println!("{line}");
         }
+        let cwd = std::env::current_dir().unwrap_or_default();
+        for dir in crate::accounts::claude_config_dirs(&cwd) {
+            let got = crate::spawn::auto_compact::auto_compact_choice(Some(&dir), &cwd, &|k| {
+                std::env::var(k).ok()
+            });
+            for line in got.report_lines() {
+                println!("account {}: {line}", dir.display());
+            }
+        }
     }
     for line in report
         .get("lines")

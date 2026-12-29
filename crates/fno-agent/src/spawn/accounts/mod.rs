@@ -143,14 +143,21 @@ fn error_class_door() -> i32 {
 /// unreadable config answers no dirs; the caller keeps its ambient roots.
 fn claude_dirs_door() -> i32 {
     let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-    let dirs: Vec<String> = records::load(None, &cwd)
-        .map(|a| a.records)
-        .unwrap_or_default()
+    let dirs: Vec<String> = claude_config_dirs(&cwd)
         .iter()
-        .filter(|r| r.harness.as_harness() == Harness::Claude)
-        .filter_map(|r| r.config_dir.as_ref())
         .map(|d| d.to_string_lossy().into_owned())
         .collect();
     println!("{}", serde_json::json!({ "dirs": dirs }));
     0
+}
+
+/// The `config_dir` of every claude account record that names one.
+pub fn claude_config_dirs(cwd: &std::path::Path) -> Vec<std::path::PathBuf> {
+    records::load(None, cwd)
+        .map(|a| a.records)
+        .unwrap_or_default()
+        .iter()
+        .filter(|r| r.harness.as_harness() == Harness::Claude)
+        .filter_map(|r| r.config_dir.clone())
+        .collect()
 }
