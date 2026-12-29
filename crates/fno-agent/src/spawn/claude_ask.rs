@@ -2057,7 +2057,7 @@ pub fn bg_create(
         // dir - the fleet's bg lane passes only the TARGET_NO_MERGE
         // bookkeeping carrier there, so no production worker takes this
         // branch.
-        match crate::model_env_scrub::write_scrub_settings(&floor, &rules) {
+        match crate::model_env_scrub::write_scrub_settings(&floor, &rules, cwd) {
             Ok(path) => {
                 let p = path.display().to_string();
                 argv.splice(4..4, ["--settings".to_string(), p]);
@@ -3446,7 +3446,7 @@ pub fn dispatch_claude_headless(
         // Always written: the file carries the auto-compact switch even
         // when the rules are off. A passthrough `--settings` keeps its own.
         let rules = crate::spawn::auto_approve::command_rules(flags.role);
-        match crate::model_env_scrub::write_scrub_settings(&[], &rules) {
+        match crate::model_env_scrub::write_scrub_settings(&[], &rules, cwd) {
             Ok(path) => {
                 argv.push("--settings".to_string());
                 argv.push(path.display().to_string());

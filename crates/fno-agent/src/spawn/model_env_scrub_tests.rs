@@ -45,7 +45,8 @@ fn scrub_settings_floors_exactly_the_dropped_vars() {
             "glm-4.5-air".to_string(),
         ),
     ];
-    let path = write_scrub_settings(&dropped, &[]).expect("settings floor writes");
+    let path = write_scrub_settings(&dropped, &[], std::path::Path::new("/"))
+        .expect("settings floor writes");
     let raw = std::fs::read_to_string(&path).unwrap();
     let v: serde_json::Value = serde_json::from_str(&raw).unwrap();
     let env = v.get("env").unwrap().as_object().unwrap();
@@ -54,7 +55,10 @@ fn scrub_settings_floors_exactly_the_dropped_vars() {
     assert_eq!(env["ANTHROPIC_DEFAULT_HAIKU_MODEL"], "");
     assert!(v["autoCompactEnabled"].is_boolean(), "{raw}");
     assert!(path.starts_with(dir.join("agents/route-settings")));
-    assert_eq!(write_scrub_settings(&dropped, &[]).unwrap(), path);
+    assert_eq!(
+        write_scrub_settings(&dropped, &[], std::path::Path::new("/")).unwrap(),
+        path
+    );
     std::env::remove_var("FNO_AGENT_HOME");
     let _ = std::fs::remove_dir_all(&dir);
 }
