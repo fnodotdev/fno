@@ -1639,7 +1639,7 @@ fn auto_merge_configured(cwd: &Path) -> Option<bool> {
 /// canonical `grant = "none"` is never masked by the file's own legacy key);
 /// otherwise a `[dispatch] auto_merge` leaf decides it, and only a real TOML
 /// boolean `true` grants. A file with neither leaf falls through to the next
-/// candidate. Only the trimmed string `dispatch` grants; anything else, and
+/// candidate, and so does a project file that grants: it can only withhold. Only the trimmed string `dispatch` grants; anything else, and
 /// every malformed value, fails safe toward withheld.
 pub fn auto_merge_grant_dispatches(cwd: &Path) -> bool {
     crate::autonomy_policy::merge_value(merge_disposition(cwd), auto_merge_grant_configured(cwd))
@@ -1679,17 +1679,16 @@ fn auto_merge_grant_configured(cwd: &Path) -> Option<bool> {
         let Some(table) = parse_config(&content) else {
             return Some(false);
         };
-        let (granted, key) = if let Some(grant) = auto_merge_grant_leaf(&table) {
-            let granted = grant.as_str().map(str::trim) == Some("dispatch");
-            (granted, ["auto_merge", "grant"])
+        let granted = if let Some(grant) = auto_merge_grant_leaf(&table) {
+            grant.as_str().map(str::trim) == Some("dispatch")
         } else if let Some(flag) = legacy_dispatch_auto_merge_leaf(&table) {
-            (flag.as_bool() == Some(true), ["dispatch", "auto_merge"])
+            flag.as_bool() == Some(true)
         } else {
             continue;
         };
         if granted && !is_machine_file(&path) {
-            let drops = [key.map(str::to_string).to_vec()];
-            print_notes_once(&[crate::trusted_config::project_launch_note(&path, &drops)]);
+            // The filtered read names the key, in the file's one notice.
+            parsed_config(&path);
             continue;
         }
         return Some(granted);
