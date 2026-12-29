@@ -400,6 +400,35 @@ pub fn shrink_only_gate(
 /// passes the same path to `--scopes`.
 const SCOPES_TABLE: &str = "docs/test-audit/scopes.tsv";
 
+/// The opt-in both shrink gates share: the repo root's
+/// `docs/test-audit/scopes.tsv`. The root comes from `git rev-parse
+/// --show-toplevel`, so a create or push run from a subfolder or a
+/// worktree still finds a repo that opted in; a wrong folder can never
+/// switch the rule off. A repo with no table never opted in: `Ok(None)`
+/// and the gate is absent there. A table that exists and does not read is
+/// `Err`: a cap that cannot be read is never read as no cap.
+pub fn scopes_opt_in(git_bin: &str, cwd: &Path) -> Result<Option<(PathBuf, String)>, ShrinkGate> {
+    let output = fno_proto::git::tool_in(git_bin, &["rev-parse", "--show-toplevel"], cwd)
+        .output_bounded(LOCAL_SECS)
+        .map_err(|err| ShrinkGate::Diff(format!("could not run git rev-parse: {err}")))?;
+    if !output.status.success() {
+        return Err(ShrinkGate::Diff(format!(
+            "git rev-parse --show-toplevel failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    let root = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
+    let table = root.join(SCOPES_TABLE);
+    match std::fs::read_to_string(&table) {
+        Ok(text) => Ok(Some((table, text))),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(ShrinkGate::Diff(format!(
+            "cannot read {}: {err}",
+            table.display()
+        ))),
+    }
+}
+
 /// The scoped test-delta gate the push and create doors share with CI: nets
 /// per scope over the committed `{base}...{head}` diff, refused when a scope
 /// exceeds its cap (`docs/test-audit/scopes.tsv`). A repo with no table
@@ -408,16 +437,8 @@ const SCOPES_TABLE: &str = "docs/test-audit/scopes.tsv";
 /// the same branch one full round later. The refusal carries the scope
 /// table and the files that added into the over-cap scope.
 pub fn scoped_gate(git_bin: &str, dir: &Path, base: &str, head: &str) -> Result<(), ShrinkGate> {
-    let table = dir.join(SCOPES_TABLE);
-    let text = match std::fs::read_to_string(&table) {
-        Ok(text) => text,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(err) => {
-            return Err(ShrinkGate::Diff(format!(
-                "cannot read {}: {err}",
-                table.display()
-            )))
-        }
+    let Some((table, text)) = scopes_opt_in(git_bin, dir)? else {
+        return Ok(());
     };
     let scopes = parse_scopes(&text).map_err(|err| {
         ShrinkGate::Table(format!(

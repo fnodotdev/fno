@@ -92,6 +92,7 @@ fn reports_added_removed_and_net_test_declarations_by_language() {
     checks_owner_mapping_report_and_gate();
     checks_scope_caps();
     checks_scoped_gate();
+    checks_scopes_opt_in_finds_the_root_table();
 }
 
 fn checks_scope_caps() {
@@ -225,6 +226,59 @@ fn checks_scoped_gate() {
     plain_git(&["add", "lib.rs"]);
     plain_git(&["commit", "-q", "-m", "feat: one over the cap"]);
     assert_eq!(scoped_gate("git", plain.path(), "main", "HEAD"), Ok(()));
+}
+
+/// The shared opt-in helper: the repo root's table is found from a
+/// subfolder cwd (rev-parse resolves the root, so a wrong folder cannot
+/// switch the rule off); no table reads as no opt-in; a table that exists
+/// and does not read is an error, never a silent opt-out.
+fn checks_scopes_opt_in_finds_the_root_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(["-c", "core.hooksPath="])
+            .args(args)
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["config", "user.email", "t@example.com"]);
+    git(&["config", "user.name", "t"]);
+    std::fs::write(dir.path().join("lib.rs"), "#[test]\nfn kept() {}\n").unwrap();
+    git(&["add", "lib.rs"]);
+    git(&["commit", "-q", "-m", "base"]);
+    assert_eq!(
+        scopes_opt_in("git", dir.path()),
+        Ok(None),
+        "no table anywhere reads as no opt-in"
+    );
+    std::fs::create_dir_all(dir.path().join("docs/test-audit")).unwrap();
+    std::fs::write(
+        dir.path().join(SCOPES_TABLE),
+        "key\tpath_regex\texclude_regex\tmax_net\nT1\tlib\\.rs\t-\t-\n",
+    )
+    .unwrap();
+    let sub = dir.path().join("pkg");
+    std::fs::create_dir_all(&sub).unwrap();
+    let Some((table, text)) = scopes_opt_in("git", &sub).unwrap() else {
+        panic!("a root table must be found from a subfolder cwd");
+    };
+    assert!(table.ends_with(SCOPES_TABLE), "{table:?}");
+    assert!(text.contains("T1"), "{text}");
+    // A directory at the table path cannot be read as text: an unreadable
+    // table refuses, it never reads as no cap.
+    std::fs::remove_file(dir.path().join(SCOPES_TABLE)).unwrap();
+    std::fs::create_dir_all(dir.path().join(SCOPES_TABLE)).unwrap();
+    assert!(matches!(
+        scopes_opt_in("git", dir.path()),
+        Err(ShrinkGate::Diff(_))
+    ));
 }
 
 fn checks_census_paths_touches_and_cuts() {
