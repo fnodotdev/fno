@@ -21,6 +21,7 @@ fn number_token_cases() {
 #[test]
 fn summaries_headers_classification_and_ids_hold_the_one_shape() {
     number_token_cases();
+    the_reply_trailer_strips_only_as_the_last_line();
     // Summary: first sentence, 12-word cap, empty, sentenceless, fenced.
     assert_eq!(summary_of("Fix the gate. Then ship."), "Fix the gate.");
     assert_eq!(
@@ -436,7 +437,6 @@ fn held_release_folds_repeats_and_the_validator_counts_through_folds() {
     assert!(is_held_release_turn(&twin_out));
 }
 
-#[test]
 fn the_reply_trailer_strips_only_as_the_last_line() {
     let trailer = reply_trailer("fmail-0badc0de1234");
     assert_eq!(trailer, "reply: fno mail reply --to fmail-0badc0de1234");

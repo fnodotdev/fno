@@ -66,39 +66,6 @@ fn covered_node(id: &str, pr: i64, owned: Value) -> Value {
     json!({"id": id, "owned": owned, "pr_number": pr, "cwd": "/r"})
 }
 
-/// AC1: one green settle mails once; the second pass dedupes.
-#[test]
-fn a_green_settle_mails_once_and_the_second_pass_is_quiet() {
-    let store = temp_store("ac1");
-    let payload = json!({"roles": [team("s1", json!([covered_node("x-1", 7, json!(true))]))]});
-    let graph = |_pr: i64| -> Result<Vec<Value>, String> { Ok(vec![]) };
-    let rows = vec![listed_row(
-        7,
-        "abcdef1234567890",
-        "MERGEABLE",
-        "CLEAN",
-        green_rollup(),
-    )];
-    let mut list = move |_cwd: &Path| -> Result<Vec<Value>, String> { Ok(rows.clone()) };
-    let log = Log::new(RefCell::new(Vec::new()));
-    let routine_flags = Rc::new(RefCell::new(Vec::new()));
-    let mut mail = mail_log_flags(Rc::clone(&log), Rc::clone(&routine_flags));
-    let out = evaluate(&payload, &store, &graph, &mut list, &mut mail, NOW);
-    assert_eq!(out.mailed, 1);
-    assert_eq!(out.reads, 1, "one listing answers every covered PR");
-    assert_eq!(
-        routine_flags.borrow().as_slice(),
-        &[false],
-        "a settled green PR keeps its live path"
-    );
-    assert_eq!(log.borrow().len(), 1);
-    assert!(log.borrow()[0].contains("s1: PR #7 on x-1 settled green at abcdef123456"));
-    assert!(log.borrow()[0].contains("GitHub reads it clean."));
-    let out = evaluate(&payload, &store, &graph, &mut list, &mut mail, NOW + 300);
-    assert_eq!(out.mailed, 0);
-    assert_eq!(log.borrow().len(), 1);
-}
-
 /// AC6: a failed send stores no token, so the next pass sends again.
 #[test]
 fn a_failed_send_retries_the_next_pass() {
@@ -152,7 +119,8 @@ fn a_red_row_mails_nothing() {
     assert!(crate::operator_notice::stored_token(&store, &settle_key("s1", "x-1")).is_none());
 }
 
-/// A green PR with blockers is stored; the same head reading ready mails live.
+/// A green PR with blockers is stored; the same head reading ready mails live,
+/// and the next pass is quiet.
 #[test]
 fn green_blocked_settle_is_stored() {
     let store = temp_store("blocked");
@@ -161,7 +129,11 @@ fn green_blocked_settle_is_stored() {
     let log = Log::new(RefCell::new(Vec::new()));
     let routine_flags = Rc::new(RefCell::new(Vec::new()));
     let mut mail = mail_log_flags(Rc::clone(&log), Rc::clone(&routine_flags));
-    for (state, at) in [("UNSTABLE", NOW), ("CLEAN", NOW + 300)] {
+    for (state, at, mailed) in [
+        ("UNSTABLE", NOW, 1),
+        ("CLEAN", NOW + 300, 1),
+        ("CLEAN", NOW + 600, 0),
+    ] {
         let rows = vec![listed_row(
             7,
             "abcdef1234567890",
@@ -171,7 +143,11 @@ fn green_blocked_settle_is_stored() {
         )];
         let mut list = move |_cwd: &Path| -> Result<Vec<Value>, String> { Ok(rows.clone()) };
         let out = evaluate(&payload, &store, &graph, &mut list, &mut mail, at);
-        assert_eq!(out.mailed, 1);
+        assert_eq!(out.mailed, mailed);
+        assert_eq!(out.reads, 1, "one listing answers every covered PR");
     }
     assert_eq!(routine_flags.borrow().as_slice(), &[true, false]);
+    assert!(log.borrow().iter().any(|line| line
+        .contains("s1: PR #7 on x-1 settled green at abcdef123456")
+        && line.contains("GitHub reads it clean.")));
 }
