@@ -523,6 +523,10 @@ fn the_vault_slice_beside_a_vault_plans_dir_is_granted_and_a_covered_parent_is_n
 
 #[test]
 fn only_a_bounded_codex_code_spawn_needs_the_grant_and_the_probe() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let cwd = dir.path();
+    let is_bounded_codex_code_spawn = |args: &[String]| is_bounded_codex_code_spawn(args, cwd);
+    let note_reader = |args: &[String]| note_reader(args, cwd);
     let code = |extra: &[&str]| {
         let mut t = vec!["spawn", "w", "-H", "codex"];
         t.extend_from_slice(extra);
@@ -532,8 +536,56 @@ fn only_a_bounded_codex_code_spawn_needs_the_grant_and_the_probe() {
     assert!(code(&[]));
     assert!(!code(&["--yolo"]));
     assert!(!code(&["--promote"]));
-    assert!(!code(&["--once"]));
-    assert!(!code(&["--permission-mode", "danger-full-access"]));
+    assert!(!code(&["--machine", "mac2"]), "that host checks its own");
+    let here = crate::name_ledger::local_bus_host();
+    assert!(code(&["--machine", &here]), "a pin to this machine");
+    assert!(!code(&["--permission-mode", "danger-full-access:never"]));
+    assert!(
+        code(&["--permission-mode", "danger-full-access"]),
+        "no mode"
+    );
+    // A mode stands behind the fence by the time the probe runs. Without a
+    // prompt in front, the same words are the prompt.
+    let mode = ["--permission-mode", "danger-full-access:never"];
+    let head = ["spawn", "--name", "w", "-H", "codex", "--node", "x-1"];
+    let fenced = |prompt: &[&str], words: &[&str]| {
+        is_bounded_codex_code_spawn(&argv(&[&head[..], prompt, &["--"], words].concat()))
+    };
+    assert!(!fenced(&["hi"], &mode));
+    assert!(!fenced(
+        &["hi"],
+        &["--permission-mode=danger-full-access:never"]
+    ));
+    assert!(fenced(
+        &["hi"],
+        &["--permission-mode", "workspace-write:never"]
+    ));
+    assert!(fenced(&[], &mode), "a prompt sets no access");
+    assert!(
+        fenced(&["hi"], &[&mode[..], &["--yolo"]].concat()),
+        "refused"
+    );
+    // A headless start gets the checks in each spelling, until config takes
+    // its sandbox off.
+    let config = cwd.join(".fno/config.toml");
+    std::fs::create_dir_all(cwd.join(".fno")).unwrap();
+    for (setting, is_checked) in [("false", true), ("true", false)] {
+        std::fs::write(
+            &config,
+            format!("[agents.codex]\nheadless_yolo = {setting}\n"),
+        )
+        .unwrap();
+        for lane in [
+            &["--once"][..],
+            &["-o"],
+            &["--as", "headless"],
+            &["--as=headless"],
+        ] {
+            assert_eq!(code(lane), is_checked, "{lane:?} {setting}");
+            assert!(!code(&[lane, &["--yolo"]].concat()), "{lane:?}");
+        }
+        assert!(code(&["--as", "thread"]), "the setting is headless only");
+    }
     assert!(is_bounded_codex_code_spawn(&argv(&[
         "spawn", "w", "-H", "codex", "--node", "x-1", "--", "hi"
     ])));
@@ -751,6 +803,8 @@ fn only_a_code_worker_on_this_machines_codex_server_needs_its_login() {
     assert!(hosted(&["--node", "x-1", "--yolo"]), "posture is no login");
     assert!(!hosted(&["what does this do?"]), "a question needs no push");
     assert!(!hosted(&["--node", "x-1", "--substrate", "headless"]));
+    assert!(!hosted(&["--node", "x-1", "--as", "headless"]));
+    assert!(!hosted(&["--node", "x-1", "-o"]));
     assert!(!hosted(&["--node", "x-1", "--machine", "mac2"]));
     assert!(!hosted(&["--node", "x-1", "--print"]));
 }
@@ -796,9 +850,12 @@ fn a_pane_never_moves_for_a_node_of_another_repo() {
             "spawn --as pane {flag} -H codex --node x-1 $fno:target x-1"
         ))
     };
-    assert!(is_pane_to_home(&pane("--no-merge")));
+    assert!(is_pane_to_home(&pane("--no-merge"), Path::new("/repo")));
     for stays in ["--here", "--in-place", "--machine=m", "--yolo"] {
-        assert!(!is_pane_to_home(&pane(stays)), "{stays}");
+        assert!(
+            !is_pane_to_home(&pane(stays), Path::new("/repo")),
+            "{stays}"
+        );
     }
     // A node with no row has no repo of its own to move to.
     crate::codex_profile::IN_FORCE.set(true);

@@ -246,6 +246,29 @@ pub fn resolve_thread_posture(
 #[path = "codex_posture_tests.rs"]
 mod tests;
 
+/// The words of a codex passthrough that name its access, and the words left
+/// without them. The last `--permission-mode` wins, as on the thread lane.
+#[derive(Debug, Default)]
+pub(crate) struct TypedPosture<'a> {
+    pub yolo: Option<bool>,
+    pub mode: Option<&'a str>,
+    pub rest: Vec<String>,
+}
+
+pub(crate) fn typed_posture(passthrough: &[String]) -> TypedPosture<'_> {
+    let mut typed = TypedPosture::default();
+    let mut tokens = passthrough.iter();
+    while let Some(token) = tokens.next() {
+        match (token.as_str(), token.strip_prefix("--permission-mode=")) {
+            (_, Some(inline)) => typed.mode = Some(inline),
+            ("--yolo" | "--dangerously-bypass-approvals-and-sandbox", _) => typed.yolo = Some(true),
+            ("--permission-mode", _) => typed.mode = tokens.next().map(String::as_str),
+            _ => typed.rest.push(token.clone()),
+        }
+    }
+    typed
+}
+
 /// Whether a registry row's recorded posture names full access (v19): the
 /// resume lane applies it so a daemon restart cannot silently demote a yolo
 /// worker to workspace-write. Read through the typed posture, so the parse

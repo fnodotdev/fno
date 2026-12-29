@@ -154,7 +154,7 @@ fn flag_present(toks: &[String], flag: &str) -> bool {
         .any(|(_, t)| t == flag || t.starts_with(&format!("{flag}=")))
 }
 
-fn positional_indices(toks: &[String]) -> Vec<usize> {
+pub(crate) fn positional_indices(toks: &[String]) -> Vec<usize> {
     let mut idxs = Vec::new();
     let mut i = 0;
     while i < toks.len() {
@@ -380,7 +380,7 @@ fn scan_axes(toks: &[String]) -> (bool, Option<String>, bool, bool) {
 
 /// The model a fenced passthrough names (`mux_spawn.passthrough_model`), the
 /// last one winning as the CLI reads it.
-pub(crate) fn fenced_flag_value(tail: &[String], long: &str, short: &str) -> Option<String> {
+fn fenced_flag_value(tail: &[String], long: &str, short: &str) -> Option<String> {
     let at = tail.iter().position(|t| t == "--")?;
     let mut found: Option<String> = None;
     for i in at + 1..tail.len() {

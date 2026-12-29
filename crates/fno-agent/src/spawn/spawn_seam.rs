@@ -12,7 +12,10 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::spawn_admission::{fenced_flag_value, flag_value, has_flag, seed_of, HARNESS_FLAGS};
+use crate::codex_posture::{resolve_thread_posture, typed_posture, CodexPosture};
+use crate::spawn_admission::{
+    flag_value, has_explicit_substrate, has_flag, positional_indices, seed_of, HARNESS_FLAGS,
+};
 
 /// The env carrier the worker argv builders read the write grants from.
 pub const WORKER_ADD_DIRS_ENV: &str = "FNO_WORKER_ADD_DIRS";
@@ -463,10 +466,10 @@ fn is_codex_code_payload(args: &[String]) -> bool {
     false
 }
 
+/// The one-shot lane, in each spelling a caller can use for it.
 fn is_headless(args: &[String]) -> bool {
-    has_flag(args, "", &["--once"])
-        || flag_value(args.get(1..).unwrap_or_default(), &["--substrate"])
-            .is_some_and(|s| s.trim().to_lowercase() == "headless")
+    has_explicit_substrate(args.get(1..).unwrap_or_default())
+        .is_some_and(|lane| lane.trim().eq_ignore_ascii_case("headless"))
 }
 
 /// A codex code worker hosted by this machine's shared server. The headless
@@ -477,7 +480,14 @@ fn is_hosted_codex_code_spawn(args: &[String]) -> bool {
         && is_codex_code_payload(args)
         && !is_headless(args)
         && !has_flag(args, "", &["--print"])
-        && flag_value(args.get(1..).unwrap_or_default(), &["--machine"]).is_none()
+        && !is_for_another_host(args)
+}
+
+/// Whether `--machine` names another host. That host runs its own checks, and
+/// a start with a pin never falls back to this machine.
+fn is_for_another_host(args: &[String]) -> bool {
+    crate::spawn_place::pinned_host(args.get(1..).unwrap_or_default())
+        .is_ok_and(|pin| pin.is_some_and(|host| !crate::spawn_place::same_host_pin(&host)))
 }
 
 /// A code worker on a shared server with no GitHub login builds a change it
@@ -495,51 +505,64 @@ fn refuse_codex_without_github_login(args: &[String]) -> Result<(), i32> {
     }
 }
 
-/// A codex code spawn that will run under a bounded sandbox.
-fn is_bounded_codex_code_spawn(args: &[String]) -> bool {
-    is_bounded_codex_spawn(args) && is_codex_code_payload(args)
+/// A codex code spawn that will run under a bounded sandbox of this machine.
+fn is_bounded_codex_code_spawn(args: &[String], cwd: &Path) -> bool {
+    is_codex_code_payload(args) && !is_for_another_host(args) && is_bounded_codex_spawn(args, cwd)
 }
 
-/// A codex spawn that will run under a bounded sandbox. A bypass posture, a
-/// promoted spawn runs with full access. The headless lane reads its posture
-/// later, from config, and its argv builder prints the line itself.
-fn is_bounded_codex_spawn(args: &[String]) -> bool {
-    let tail = &args[1..];
-    if spawn_harness(args).as_harness() != Harness::Codex {
-        return false;
+/// A codex spawn that will run under a bounded sandbox. The headless lane also
+/// takes its access from config, so the folder answers there.
+fn is_bounded_codex_spawn(args: &[String], cwd: &Path) -> bool {
+    spawn_harness(args).as_harness() == Harness::Codex
+        && !codex_posture(args).is_full_access()
+        && !(is_headless(args) && has_no_headless_sandbox(cwd))
+}
+
+/// Whether config takes codex's own sandbox off a headless worker in `cwd`:
+/// by the lane's full-access default, or because fno's container is the
+/// boundary there.
+fn has_no_headless_sandbox(cwd: &Path) -> bool {
+    crate::agents_config::headless_yolo_enabled("codex", cwd)
+        || crate::sandbox_launch::policy(cwd)
+            .is_ok_and(|policy| policy.provider != crate::sandbox::engine::Provider::None)
+}
+
+/// The access the spawn's own words ask for. Words that map to none read as
+/// bounded: the launch refuses them, and no check is skipped for them.
+fn codex_posture(args: &[String]) -> CodexPosture {
+    let tail = args.get(1..).unwrap_or_default();
+    let typed = typed_posture(passthrough(tail));
+    // The first check runs before a typed mode moves behind the fence.
+    let mode = typed.mode.map(str::to_string);
+    let mode = mode.or_else(|| flag_value(tail, &["--permission-mode"]));
+    let bypass = ["--yolo", "--dangerously-bypass-approvals-and-sandbox"];
+    let yolo = typed.yolo.or(has_flag(tail, "-Y", &bypass).then_some(true));
+    let is_set = |flag: &str| flag_value(tail, &[flag]).is_some_and(|v| !v.is_empty());
+    let promoted =
+        has_flag(tail, "", &["--promote"]) || (is_set("--role-level") && is_set("--role-scope"));
+    resolve_thread_posture(yolo, mode.as_deref(), promoted.then_some(1))
+        .unwrap_or_else(|_| CodexPosture::bounded())
+}
+
+/// The words behind the fence that go to the harness. With no prompt in front
+/// of the fence they are the prompt, and a prompt never sets a worker's access.
+fn passthrough(tail: &[String]) -> &[String] {
+    let fence = tail.iter().position(|t| t == "--" || t == "--argv");
+    let Some((head, fenced)) = fence.and_then(|at| tail.split_at_checked(at)) else {
+        return &[];
+    };
+    match fenced.split_first() {
+        Some((fence, words)) if fence == "--" && !positional_indices(head).is_empty() => words,
+        _ => &[],
     }
-    if has_flag(
-        args,
-        "-Y",
-        &["--yolo", "--dangerously-bypass-approvals-and-sandbox"],
-    ) {
-        return false;
-    }
-    let promoted = has_flag(args, "", &["--promote"])
-        || (flag_value(tail, &["--role-level"]).is_some_and(|v| !v.is_empty())
-            && flag_value(tail, &["--role-scope"]).is_some_and(|v| !v.is_empty()));
-    if promoted {
-        return false;
-    }
-    if is_headless(args) {
-        return false;
-    }
-    let sandbox = flag_value(tail, &["--permission-mode"]).unwrap_or_default();
-    let sandbox = sandbox
-        .split(':')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_lowercase();
-    !["yolo", "bypasspermissions", "danger-full-access"].contains(&sandbox.as_str())
 }
 
 /// A bounded codex code spawn with no git common dir refuses before any row.
 fn refuse_codex_without_git_grant(args: &[String], here: &Path) -> Result<(), i32> {
-    if !is_bounded_codex_code_spawn(args) {
+    let cwd = spawn_cwd(args, here);
+    if !is_bounded_codex_code_spawn(args, &cwd) {
         return Ok(());
     }
-    let cwd = spawn_cwd(args, here);
     if crate::provider::git_common_dir(&cwd).is_some() {
         return Ok(());
     }
@@ -554,7 +577,7 @@ fn refuse_codex_without_git_grant(args: &[String], here: &Path) -> Result<(), i3
 /// Give a bounded codex pane its node's worktree before it starts, because its
 /// sandbox cannot add one. The thread lane does the same in the daemon.
 fn home_codex_target(args: Vec<String>, here: &Path, print: bool) -> Result<Vec<String>, i32> {
-    if print || !is_pane_to_home(&args) || !crate::codex_profile::supported() {
+    if print || !is_pane_to_home(&args, here) || !crate::codex_profile::supported() {
         return Ok(args);
     }
     let tail = args.get(1..).unwrap_or_default();
@@ -578,12 +601,12 @@ fn home_codex_target(args: Vec<String>, here: &Path, print: bool) -> Result<Vec<
 }
 
 /// A bounded codex pane on this machine whose caller did not ask to stay.
-fn is_pane_to_home(args: &[String]) -> bool {
+fn is_pane_to_home(args: &[String], cwd: &Path) -> bool {
     let tail = args.get(1..).unwrap_or_default();
     flag_value(tail, &["--as"]).as_deref() == Some("pane")
         && flag_value(tail, &["--machine"]).is_none()
         && !has_flag(tail, "", &["--here", "--in-place"])
-        && is_bounded_codex_spawn(args)
+        && is_bounded_codex_spawn(args, cwd)
 }
 
 /// Whether the node's own checkout is the repo that `cwd` is in.
@@ -619,25 +642,23 @@ fn with_cwd(args: Vec<String>, cwd: &Path) -> Vec<String> {
 }
 
 /// Whose text a bounded codex start prints here. The headless lane prints its
-/// own later, so it gets none. A mode can stand behind the fence by now.
-fn note_reader(args: &[String]) -> Option<crate::codex_blocked::Reader> {
-    let tail = args.get(1..).unwrap_or_default();
-    let mode = fenced_flag_value(tail, "--permission-mode", "--permission-mode");
-    let posture = crate::codex_posture::resolve_thread_posture(None, mode.as_deref(), None);
-    let is_full = posture.is_ok_and(|posture| posture.is_full_access());
-    let kind = flag_value(tail, &["--as", "--substrate"]);
-    match kind.as_deref() {
-        _ if is_full || !is_bounded_codex_spawn(args) => None,
-        Some("headless") => None,
-        Some("pane") => Some(crate::codex_blocked::Reader::Pane),
-        _ => Some(crate::codex_blocked::Reader::Thread),
+/// own later, so it gets none.
+fn note_reader(args: &[String], cwd: &Path) -> Option<crate::codex_blocked::Reader> {
+    use crate::codex_blocked::Reader;
+    if is_headless(args) || !is_bounded_codex_spawn(args, cwd) {
+        return None;
     }
+    let lane = has_explicit_substrate(args.get(1..).unwrap_or_default());
+    Some(match lane.as_deref() {
+        Some("pane") => Reader::Pane,
+        _ => Reader::Thread,
+    })
 }
 
 /// Say what a bounded codex worker can or cannot do in this folder, when it
 /// differs from the normal case.
 fn note_codex_limits(args: &[String], cwd: &Path) {
-    let Some(reader) = note_reader(args) else {
+    let Some(reader) = note_reader(args, cwd) else {
         return;
     };
     let older = crate::codex_profile::older_setting_note(cwd, reader);
@@ -655,11 +676,11 @@ fn note_codex_limits(args: &[String], cwd: &Path) {
 /// A bounded codex code spawn whose sandbox blocks a tool it needs refuses
 /// before any row. An unjudged sandbox launches with a named caveat.
 fn refuse_codex_unreachable_tools(args: &[String], cwd: &Path) -> Result<(), i32> {
-    if !is_bounded_codex_code_spawn(args) {
+    if !is_bounded_codex_code_spawn(args, cwd) {
         return Ok(());
     }
-    let mode = flag_value(&args[1..], &["--permission-mode"]);
-    let probe = crate::sandbox_probe::probe_codex_sandbox(cwd, mode.as_deref(), &[]);
+    let mode = codex_posture(args).requested;
+    let probe = crate::sandbox_probe::probe_codex_sandbox(cwd, Some(&mode), &[]);
     if probe.verdict == crate::sandbox_probe::VERDICT_OPEN {
         eprintln!(
             "sandbox-probe: the bounded codex sandbox is open ({}); no worker launched. Update \
@@ -676,8 +697,9 @@ fn refuse_codex_unreachable_tools(args: &[String], cwd: &Path) -> Result<(), i32
     }
     for (tool, evidence) in &probe.blocked {
         eprintln!(
-            "sandbox-probe: {tool} is unreachable inside the codex workspace-write sandbox \
-             ({evidence}); no worker launched, node stays dispatchable"
+            "sandbox-probe: {tool} is unreachable inside the codex {} sandbox \
+             ({evidence}); no worker launched, node stays dispatchable",
+            probe.posture
         );
     }
     if probe.blocked.is_empty() {
