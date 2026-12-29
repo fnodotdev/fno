@@ -39,11 +39,11 @@ fn a_thread_spawn_launches_proves_and_pastes() {
     let (dir, home) = home();
     let sock = dir.path().join("mux").join("threads").join("wk-pi.sock");
     std::fs::create_dir_all(sock.parent().unwrap()).unwrap();
-    // The paint rides escape-wrapped characters: the match proves the
-    // ANSI strip, not just the frame decode.
+    // pi's API-key status bar (no cost, no subscription tag), escape-wrapped:
+    // the match proves the ANSI strip, not just the frame decode.
     let keeper = Arc::new(FakeKeeper::new(
         &sock,
-        b"\x1b[1m(\x1b[0msu\x1b[2mb\x1b[0m) composer ready".to_vec(),
+        b"\x1b[1m0.0%\x1b[0m/1\x1b[2m.0\x1b[0mM (auto)".to_vec(),
     ));
     {
         let k = Arc::clone(&keeper);
