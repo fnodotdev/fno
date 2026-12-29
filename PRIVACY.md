@@ -13,6 +13,7 @@ Claude Code, Codex and other agent CLIs keep each conversation as a file on your
 | Token count in the desktop app | Every Claude Code and Codex conversation, older ones too | Token numbers and file paths, in `~/.fno/agents/intel/token-totals.json` |
 | Codex usage, if you added a Codex account to the config | Recent Codex conversations | Your rate-limit numbers |
 | Session list and team page | Conversations that run now, and background jobs you started with `claude --bg` | Ids, times and the title Claude Code gave the job |
+| A check of work claims | A conversation that a work claim names. A claim that was left behind can name one of your own that ended | Nothing |
 | Hooks in the open session | That conversation | Token use, ids and model names. If the agent writes a Footnote help tag, its reason, up to 500 characters |
 
 **Conversations that use Footnote** are the ones it started, and the ones where you or the agent ran a Footnote command or skill. Footnote reads these in full, with either setting, to show status, find your requests and hand work over. It keeps text from them in these places:
@@ -21,6 +22,9 @@ Claude Code, Codex and other agent CLIs keep each conversation as a file on your
 |---|---|
 | `~/.fno/db/operator-capture/` | The messages you typed that are not marked as handled yet |
 | `~/.fno/agents/intel/you-threads.json`, `requests-walk.json` | Your messages and the replies, for the You view and the Requests list |
+| `~/.fno/agents/intel/rollups.json` | Up to 400 characters of up to 40 messages you typed in a session, from a report run by hand |
+| `~/.cache/fno/fleet/activity.json` | Up to 240 characters of a message that says the computer is slow, from a report run by hand |
+| `~/.fno/agents/events.db` | For Codex, each file path the sandbox refused, and the name of the conversation file |
 | `~/.fno/state/recovery/` | Recent agent messages and terminal screens, to notice a provider outage |
 | `evals/leads/` beside your plans folder | For lead sessions, the start of messages you typed, and the session's own summaries |
 
@@ -33,7 +37,8 @@ When a task has a short description, Footnote can give its worker up to 12 messa
 | `~/.fno/db/events.db` | The quotes, with the session and the project folder |
 | `~/.fno/db/evals/golden-drafts/` | One draft test case per quote. A draft goes away after 30 days |
 | `~/.fno/db/evals/traces/` | The quote and the last agent statements and tool names before it |
-| `~/.cache/fno/corrections/cursors.json` | How far each file was read, and some command names |
+| `~/.cache/fno/corrections/cursors.json` | How far each file was read, and commands the agents ran, with their arguments |
+| `~/.fno/agents/events.db` | The refused paths of your own Codex conversations too |
 
 These stay on your computer, with one exception. If you registered a project that has an `evals/bank` folder, as Footnote's own repository does, Footnote sends quotes to an AI model to label them. It also turns quotes from that same repository into test cases and opens a pull request there. A quote from another project never goes into that pull request.
 

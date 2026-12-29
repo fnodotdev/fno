@@ -12,7 +12,7 @@ Releases before 0.4.8 were built in a private repository. Their entries here sum
 
 * fno no longer saves a readable copy of each Claude Code or pi session by itself. The new setting `user.save_conversations` is off by default, for every session. Claude Code and pi keep their own file of each conversation, so the copy was a duplicate. If you want copies that stay after they clean up, run `fno config set user.save_conversations true` in your own terminal. fno deletes none of the copies you have in `~/.fno/db/saved-sessions/`.
 
-* Setup now says that it approved fno's own hooks in Codex, and names the command that lists them: `fno doctor --codex-hooks`.
+* Setup now says that it approved fno's own hooks in Codex, and where the approvals are.
 
 * Added the attention ledger: `fno inbox attention-ledger` reports the week's orchestration tax. The lead checkin shows the numbers as one line. The weekly report lands under the vault reports dir.
 

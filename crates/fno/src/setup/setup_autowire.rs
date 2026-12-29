@@ -421,7 +421,7 @@ pub fn parse_codex_receipt(out: &str) -> Outcome {
 
 const CODEX_FINISH: &str = "fno config plugin install codex --release";
 
-const CODEX_HOOKS_APPROVED: &str = "F[no] also approved its own hooks in Codex, so Codex does not ask you to review them. Your own hooks are untouched. See them with `fno doctor --codex-hooks`.";
+const CODEX_HOOKS_APPROVED: &str = "F[no] also approved its own hooks in Codex, so Codex does not ask you to review them. Your own hooks are untouched. The approvals are the `trusted_hash` lines in Codex's config.toml.";
 
 /// The line that tells the person setup approved fno's own Codex hooks. None
 /// when the plugin did not install, or when the note says the approval failed.
