@@ -189,7 +189,7 @@ fn a_hand_off_that_never_completes_changes_nothing() {
         "harness_session_id": "hand-off-uuid-1", "created_at": "2026-11-06T00:00:00Z"});
     crate::registry_store::seed_raw(
         &registry,
-        json!({"schema_version": 4, "agents": [holder.clone()]}).to_string(),
+        json!({"schema_version": crate::state::REGISTRY_SCHEMA_VERSION, "agents": [holder.clone()]}).to_string(),
     );
     std::fs::write(
         tmp.path().join("config.toml"),
@@ -257,7 +257,7 @@ fn a_hand_off_that_never_completes_changes_nothing() {
         "created_at": "2026-11-06T00:01:00Z"});
     crate::registry_store::seed_raw(
         &registry,
-        json!({"schema_version": 4, "agents": [holder, successor]}).to_string(),
+        json!({"schema_version": crate::state::REGISTRY_SCHEMA_VERSION, "agents": [holder, successor]}).to_string(),
     );
     assert_eq!(
         settle_within(Some(&promotion), 0, "zed", std::time::Duration::ZERO),
