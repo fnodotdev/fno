@@ -7,7 +7,7 @@
 //! reachable at the boundary.
 
 use fno_agent::paths::AgentsHome;
-use fno_agent::runtime::mail_hold::{gate, run_mail_hold};
+use fno_agent::runtime::mail_hold::{gate, gate_with, run_mail_hold};
 use fno_agent::runtime::state_layout::place_dir;
 use fno_mail::hold::{HoldStore, SetBy};
 use fno_mail::session::SessionId;
@@ -177,4 +177,50 @@ fn an_own_control_self_send_passes_a_conversation_hold() {
         !v.deliver,
         "without the stamp, another sender's prose queues mid-conversation"
     );
+}
+
+/// Only the user's own answer passes a conversation hold: any other send
+/// waits, and a hold the user set keeps the answer too.
+#[test]
+fn only_the_users_answer_passes_a_conversation_hold() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let tmp = tempfile::TempDir::new().unwrap();
+    pin_hold_env(tmp.path());
+    seed_registry_row("worker", SID);
+    assert_eq!(run_mail_hold(&["--session".into(), SID.into()]), 0);
+    let now = chrono::Utc::now();
+    let answer = gate_with(SID, None, now, Some(SID));
+    assert!(answer.deliver);
+    assert_eq!(answer.pass, Some("answer"));
+    assert!(!gate_with(SID, None, now, None).deliver);
+    assert!(!gate_with(SID, None, now, Some(OTHER)).deliver);
+    // A typed, unsent line keeps the answer off the prompt, even one older
+    // than the ten-minute draft window of other mail.
+    let typed = serde_json::json!({
+        "resolution": "ok", "harness_session": SID,
+        "typed_ms": now.timestamp_millis() - 3_600_000,
+    });
+    let serde_json::Value::Object(typed) = typed else {
+        unreachable!()
+    };
+    let journal = AgentsHome::from_env().events_jsonl();
+    fno_agent::runtime::events::EventEmitter::new(&journal, "daemon")
+        .emit_fields("operator_typing", typed)
+        .unwrap();
+    assert!(!gate_with(SID, None, now, Some(SID)).deliver);
+    let sent = serde_json::json!({
+        "resolution": "ok", "harness_session": SID,
+        "submit_ms": now.timestamp_millis(),
+    });
+    let serde_json::Value::Object(sent) = sent else {
+        unreachable!()
+    };
+    fno_agent::runtime::events::EventEmitter::new(&journal, "daemon")
+        .emit_fields("operator_submit", sent)
+        .unwrap();
+    assert!(gate_with(SID, None, now, Some(SID)).deliver);
+    let code = run_mail_hold(&["--session".into(), SID.into(), "--on".into()]);
+    assert_eq!(code, 0);
+    let dnd = gate_with(SID, None, chrono::Utc::now(), Some(SID));
+    assert!(!dnd.deliver, "do-not-disturb keeps the answer");
 }

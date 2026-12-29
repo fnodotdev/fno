@@ -17,7 +17,8 @@
 //! The delivery gate (C15, C16) lives here too: it answers whether mail to a
 //! session delivers live now. Own sends pass every hold, and `control:` mail
 //! passes a hold the user set; a live conversation hold keeps both, so a
-//! live chat is never broken into. The receipt names when it ends.
+//! live chat is never broken into. Only the user's own answer to a question
+//! passes a conversation hold. The receipt names when it ends.
 
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::pid::Pid;
@@ -565,7 +566,8 @@ pub struct GateVerdict {
     /// True when the mail may deliver live now.
     pub deliver: bool,
     /// Why a held send delivered anyway: the caller IS the recipient
-    /// (`own`), or the body opens with a `control:` directive line
+    /// (`own`), the send is the user's answer to the recipient's question
+    /// (`answer`), or the body opens with a `control:` directive line
     /// (`control`).
     pub pass: Option<&'static str>,
     /// The C16 receipt naming when the hold ends. `None` for a mail-only
@@ -683,6 +685,40 @@ fn hold_receipt(hold: &Hold, name: &str, now: chrono::DateTime<chrono::Utc>) -> 
 /// that hold its lock. Pub for the door contracts (tests/hold_arm_door.rs);
 /// the send lanes are the production callers.
 pub fn gate(token: &str, body: Option<&str>, now: chrono::DateTime<chrono::Utc>) -> GateVerdict {
+    let answer_to = std::env::var(USER_ANSWER_ENV).ok();
+    gate_with(token, body, now, answer_to.as_deref())
+}
+
+/// Set by the question close on the one `mail send` that carries the user's
+/// own answer, naming the asker's session. It is inherited by the send's
+/// own children, so every gate along the send answers the same way.
+pub(crate) const USER_ANSWER_ENV: &str = "FNO_USER_ANSWER_TO";
+
+/// How far back an unsent line still stops the user's answer from passing a
+/// conversation hold.
+const ANSWER_DRAFT_LOOKBACK_MS: i64 = 24 * 3600 * 1000;
+
+/// Whether the user's prompt line at `session_id` holds text they have not
+/// sent.
+pub(crate) fn holds_unsent_text(session_id: &str, now: chrono::DateTime<chrono::Utc>) -> bool {
+    let journal = AgentsHome::from_env().events_jsonl();
+    crate::operator_witness::typing_state_within(
+        &journal,
+        session_id,
+        now.timestamp_millis(),
+        ANSWER_DRAFT_LOOKBACK_MS,
+    )
+    .draft
+}
+
+/// [`gate`] with the answer's addressee as a value: `answer_to` naming the
+/// held session marks the send as the user's own answer to its question.
+pub fn gate_with(
+    token: &str,
+    body: Option<&str>,
+    now: chrono::DateTime<chrono::Utc>,
+    answer_to: Option<&str>,
+) -> GateVerdict {
     let deliver = |pass| GateVerdict {
         deliver: true,
         pass,
@@ -702,6 +738,17 @@ pub fn gate(token: &str, body: Option<&str>, now: chrono::DateTime<chrono::Utc>)
     };
     if caller_is_recipient(&sid) {
         return deliver(Some("own"));
+    }
+    // A conversation hold keeps others out of the user's chat. The user's own
+    // answer comes from the holder of that chat, so it passes, unless their
+    // prompt line holds unsent text. A hold the user set keeps it.
+    if answer_to.is_some_and(|to| identity_key(to) == identity_key(&sid))
+        && hold
+            .as_ref()
+            .is_some_and(|h| h.set_by() == SetBy::Conversation)
+        && !holds_unsent_text(&sid, now)
+    {
+        return deliver(Some("answer"));
     }
     // The control pass splits by hold kind. A hold the user set lets a
     // `control:` directive through: that lane is how a peer or daemon

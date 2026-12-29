@@ -567,6 +567,7 @@ pub(crate) fn deliver(delivery: &crate::question_clear::Delivery, answer: &str) 
             &delivery.decision_id,
             answer,
             delivery.caveat,
+            delivery.from_user,
         ),
     }
 }
@@ -670,6 +671,7 @@ fn deliver_answer(
     decision_id: &str,
     answer: &str,
     caveat: Option<Caveat>,
+    from_user: bool,
 ) -> String {
     // Every message names the question and its decision by their sequential
     // numbers; the hashes stay input forms.
@@ -697,6 +699,10 @@ fn deliver_answer(
         );
     }
     let Some(session) = reach.hit else {
+        tell_user(
+            from_user,
+            &did_not_arrive(&shown, asker, "it has no stored session"),
+        );
         return format!(
             "outstanding: {shown} answered, but the answer did NOT reach asker {asker}: it has no stored session. Type the answer in that agent's own window. {recovery}"
         );
@@ -724,6 +730,22 @@ fn deliver_answer(
     } else {
         "--steer"
     };
+    // A hold, or unsent text in the asker's prompt line, keeps the answer: the
+    // plain send queues it on the bus, and the hold's release drains it.
+    let now = chrono::Utc::now();
+    let verdict =
+        crate::mail_hold::gate_with(&full_id, None, now, from_user.then_some(full_id.as_str()));
+    let kept = if !verdict.deliver {
+        Some(
+            verdict
+                .receipt
+                .unwrap_or_else(|| format!("held: {asker} takes bus mail only")),
+        )
+    } else if crate::mail_hold::holds_unsent_text(&full_id, now) {
+        Some(format!("held: {asker}'s prompt line holds unsent text"))
+    } else {
+        None
+    };
     let mut body = format!("Answer to your question {shown} \"{question}\": {answer}.");
     if let Some(caveat) = caveat {
         body.push(' ');
@@ -739,17 +761,30 @@ fn deliver_answer(
         STYLE_EXCEPTION.to_string(),
         "--from-name".to_string(),
         DELIVERY_SENDER.to_string(),
-        transport.to_string(),
     ];
+    if kept.is_none() {
+        argv.push(transport.to_string());
+    }
     // The operator origin tells the asker the user spoke.
     if caveat != Some(Caveat::Unproven) {
         argv.extend(["--origin".to_string(), "operator".to_string()]);
     }
-    let (code, detail) = mail_send_captured(&argv);
+    let (code, detail) = mail_send_answer(&argv, from_user.then_some(full_id.as_str()));
     let unconfirmed = send_is_unconfirmed(code);
     if code != 0 && !unconfirmed {
+        tell_user(from_user, &did_not_arrive(&shown, asker, &detail));
         return format!(
             "outstanding: {shown} answered, but the answer did NOT reach asker {asker}: delivery failed ({detail}). Type the answer in that agent's own window, or retry: fno mail send {full_id} \"<the answer>\" --style-exception \"operator answer verbatim\""
+        );
+    }
+    if let Some(why) = kept {
+        crate::attention_reply::mark_endpoint_delivery(qid, "held", &why, session_id);
+        tell_user(
+            from_user,
+            &format!("Your answer to {shown} is kept and delivers later. {why}"),
+        );
+        return format!(
+            "outstanding: {shown} answered and kept: {why}. It delivers to {asker} later; do not type it again. (decision {did})"
         );
     }
     // The send is accepted by some lane, so the answer reaches the asker
@@ -757,6 +792,7 @@ fn deliver_answer(
     // attention ladder from adding its resume copy on top.
     crate::attention_reply::mark_endpoint_delivery(
         qid,
+        "landed",
         &format!(
             "the answer endpoint's own send accepted ({})",
             detail
@@ -778,6 +814,20 @@ fn deliver_answer(
         format!(": {detail}")
     };
     format!("outstanding: {shown} answered; mail to {asker}{evidence} (decision {did})")
+}
+
+/// The words for a send that failed, shared by the notice and its test.
+fn did_not_arrive(shown: &str, asker: &str, why: &str) -> String {
+    format!("Your answer to {shown} did not arrive at {asker}: {why}")
+}
+
+/// Put one line in front of the user (the mux window when one is attached).
+/// The fno window has already said "recorded, delivering", so a send that
+/// failed or was held must say so here. An agent's clear tells no one.
+fn tell_user(from_user: bool, body: &str) {
+    if from_user {
+        crate::operator_notice::notify_operator_confirmed("fno answer", body, None);
+    }
 }
 
 /// Exits that leave the answer possibly with the asker: the send's durable or
@@ -810,10 +860,20 @@ fn registry_row_names_pane(session_id: &str, rows: &[Value]) -> bool {
 /// line is the evidence the delivered posture leads with. Returns
 /// `(code, detail)` with Python's failure codes: 124 timed out, 127 spawn.
 pub(crate) fn mail_send_captured(argv: &[String]) -> (u32, String) {
+    mail_send_answer(argv, None)
+}
+
+/// [`mail_send_captured`] for a send that may carry the user's own answer:
+/// `answer_to` names the asker whose conversation hold it passes.
+fn mail_send_answer(argv: &[String], answer_to: Option<&str>) -> (u32, String) {
     use std::io::Read;
     use std::process::{Command, Stdio};
     let mut command = Command::new(&argv[0]);
     command.args(&argv[1..]);
+    command.env_remove(crate::mail_hold::USER_ANSWER_ENV);
+    if let Some(to) = answer_to {
+        command.env(crate::mail_hold::USER_ANSWER_ENV, to);
+    }
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
