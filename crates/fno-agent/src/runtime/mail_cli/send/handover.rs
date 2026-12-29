@@ -434,7 +434,7 @@ fn offer(places: &Places, id: &str) -> Offer {
     if taken.is_none() && std::fs::remove_file(&ask).is_ok() {
         return Offer::Nobody;
     }
-    let reached = || {
+    let reached = || -> Option<DeliveryState> {
         let state = newest_state(&bus_rows(&places.bus)?, id);
         state.reached().then_some(state)
     };
