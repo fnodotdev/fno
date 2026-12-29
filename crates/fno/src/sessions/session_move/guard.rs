@@ -511,7 +511,7 @@ pub(super) fn check_target_work(shell: &dyn Shell, plan: &MovePlan) -> Result<()
     let dirs: Vec<String> = listed
         .iter()
         .filter(|d| plan.dirty && d.ends_with('/'))
-        .map(|d| sh_quote(d))
+        .map(|d| sh_quote(d.trim_end_matches('/')))
         .collect();
     let inside = if dirs.is_empty() {
         String::new()
