@@ -2516,10 +2516,12 @@ fn run_mail_role(role: Role) -> ControlFlow<(), Role> {
                 }
             }
         }
-        Role::MailSentRemote(rest) => fno::cli_usage::exit(fno_agent_exec(
+        // The status read takes no flags today; nothing forwards, so no
+        // spelling can ride in as a silently ignored argument.
+        Role::MailSentRemote(_) => fno::cli_usage::exit(fno_agent_exec(
             "fno mail admin sent-remote",
             &["mail-remote", "status"],
-            &rest,
+            &[],
         )),
         Role::MailViewRenamed => {
             eprintln!("fno mail view was renamed: use fno mail show");
