@@ -449,7 +449,7 @@ async fn a_stored_exited_pane_row_is_proved_by_its_pane_child() {
             down,
             none.clone(),
             keeper(pid),
-            Some("fno agent session rm w"),
+            Some(words.as_str()),
         ),
         ("downblind", down, none.clone(), broken.to_string(), unread),
         ("ended", up, pane(GONE_PID), none.clone(), None),
@@ -494,8 +494,6 @@ async fn a_stored_exited_pane_row_is_proved_by_its_pane_child() {
             .unwrap()
             .is_some();
         match refusal {
-            // The pane refusal of a server that is gone words itself from the
-            // pane-stop precheck, so only its next command is asserted.
             Some(words) => {
                 let message = &response.error().expect(tag).message;
                 assert!(message.contains(words), "{tag}: {message}");
