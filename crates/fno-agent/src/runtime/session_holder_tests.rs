@@ -38,6 +38,26 @@ fn ask(
             },
             codex_host_pid: &|| Some(20),
             codex_loaded: &|| loaded.clone(),
+            codex_holder: &|_| SessionHolder::NotHeld("none".into()),
+            files_readable: &|_| true,
+        },
+    )
+}
+
+/// The codex answer for one rollout read, with a host that loaded nothing.
+fn ask_rollout(table: &[ProcRow], rollout: SessionHolder, readable: bool) -> Option<String> {
+    refusal(
+        "codex",
+        SID,
+        &Probe {
+            in_container: false,
+            table,
+            me: 10,
+            claude_holder: &|_| SessionHolder::NotHeld("none".into()),
+            codex_host_pid: &|| Some(20),
+            codex_loaded: &|| Ok(Vec::new()),
+            codex_holder: &|_| rollout.clone(),
+            files_readable: &|_| readable,
         },
     )
 }
@@ -78,6 +98,17 @@ fn every_way_of_not_knowing_refuses_and_only_an_empty_machine_allows() {
     assert!(ask("codex", false, &known, false, Err("io-error")).is_some());
     assert!(ask("codex", false, &known, false, Err("rpc-error")).is_some());
     assert!(ask("codex", false, &known, false, Ok(vec![SID.into()])).is_some());
-    let unknown = [me, row(21, "codex app-server --listen stdio://")];
-    assert!(ask("codex", false, &unknown, false, none).is_some());
+    // A server we cannot ask is left out only when the rollout read proves it.
+    let unknown = [me.clone(), row(21, "codex app-server --listen stdio://")];
+    let free = || SessionHolder::NotHeld("none".into());
+    assert_eq!(ask_rollout(&unknown, free(), true), None);
+    assert!(ask_rollout(&unknown, free(), false).is_some());
+    assert!(ask_rollout(&unknown, SessionHolder::Unmeasured("no lsof".into()), true).is_some());
+    let held = || SessionHolder::Held {
+        pid: Some(21),
+        proven: false,
+        why: "pid 21 holds codex rollout".into(),
+    };
+    assert!(ask_rollout(&unknown, held(), true).is_some());
+    assert!(ask_rollout(&[me], held(), true).is_some());
 }

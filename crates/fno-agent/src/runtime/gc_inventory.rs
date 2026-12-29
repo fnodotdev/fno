@@ -100,8 +100,18 @@ impl HarnessStoreIndex {
     /// Every transcript candidate this row's harness store holds for its
     /// session id. Empty vector = the session is GONE from its own store.
     pub fn matches(&mut self, e: &state::RegistryEntry) -> Option<Vec<std::path::PathBuf>> {
-        let sid = e.harness_session_id.as_deref().filter(|s| !s.is_empty())?;
-        let harness = e.harness_name();
+        self.matches_id(e.harness_name(), e.harness_session_id.as_deref()?)
+    }
+
+    /// [`Self::matches`] for a caller that holds only the harness and the id.
+    pub(crate) fn matches_id(
+        &mut self,
+        harness: &str,
+        sid: &str,
+    ) -> Option<Vec<std::path::PathBuf>> {
+        if sid.is_empty() {
+            return None;
+        }
         match harness.as_harness() {
             // Unknown/unsupported harness (gemini, opencode, ...): no store
             // this reaper can read. Answer None, never another harness's store.

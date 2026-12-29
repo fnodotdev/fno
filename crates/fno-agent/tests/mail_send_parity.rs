@@ -561,6 +561,34 @@ fn closed_socket_seed(root: &Path) {
     );
 }
 
+/// The closed socket, a sender that `worker-1` started, and a pair that has
+/// used its wakes for this hour.
+fn woken_enough_seed(root: &Path) {
+    closed_socket_seed(root);
+    let mut recipient = row("worker-1", "claude", Some(OTHER_SID));
+    let mux = serde_json::json!({"session": "s1", "pane_id": 7});
+    recipient
+        .as_object_mut()
+        .unwrap()
+        .insert("mux".to_string(), mux);
+    let mut sender = row("child-1", "claude", Some(SID));
+    sender
+        .as_object_mut()
+        .unwrap()
+        .insert("spawned_by_session".to_string(), OTHER_SID.into());
+    seed_registry(root, &[recipient, sender]);
+    let ledger = root.join("agents-home").join("mail-wake");
+    std::fs::create_dir_all(&ledger).unwrap();
+    let now = chrono::Utc::now().timestamp();
+    let mut wakes = serde_json::Map::new();
+    wakes.insert(
+        format!("{SID} {OTHER_SID}"),
+        serde_json::json!(vec![now; 6]),
+    );
+    let doc = serde_json::json!({"asks": {}, "wakes": wakes});
+    std::fs::write(ledger.join("ledger.json"), doc.to_string()).unwrap();
+}
+
 /// A bounded codex pane. `answers` links its codex home to the fake server of
 /// this process, which holds no thread.
 fn bounded_pane_seed(root: &Path, answers: bool) {
@@ -690,6 +718,9 @@ fn live_cases() -> Vec<Live> {
         Live { contract: "3c6-closed-socket", seed: closed_socket_seed,
             env: &[("STUB_INJECT_CLAUDE", r#"{"delivered": false, "reason": "io-error"}"#)], argv: &["worker-1", BODY],
             want: vec![Exit(14), Has(Stdout, "nobody will deliver this"), Has(Stdout, "queued (durable)"), Lacks(Stdout, "typically drains")] },
+        Live { contract: "3c8-starter-past-its-hourly-wakes", seed: woken_enough_seed,
+            env: &[("STUB_INJECT_CLAUDE", r#"{"delivered": false, "reason": "io-error"}"#)], argv: &["worker-1", BODY],
+            want: vec![Exit(14), Has(Stdout, "nobody will deliver this"), Has(Stdout, "does not wake it again yet")] },
         Live { contract: "3c7-refused-write-fails", seed: |r| { pane_seed(r, "worker-1", OTHER_SID, "live"); plant_turn(r, OTHER_SID, "Running the tests now.") },
             env: &[("STUB_INJECT_CLAUDE", r#"{"delivered": false, "reason": "io-error"}"#)], argv: &["worker-1", BODY],
             want: vec![Exit(14), Has(Stdout, "FAILED on the live leg (io-error"), Lacks(Stdout, "nobody will deliver this")] },

@@ -16,11 +16,13 @@ pub(crate) enum Lane {
 
 pub(crate) fn lane(name: &str) -> Lane {
     match name {
-        "mail_arm" | "worker_wake" | "lead_wake" | "codex_watch" | "ci_cadence"
-        | "watch_expiry" | "help_router" | "notice_route" | "first_check" | "spawn_watch"
-        | "prompt_wait" | "headless_exit" | "schedule_fire" | "pane_loop" | "backlog_share"
-        | "lease_heartbeat" | "battery_save" | "trust_sweep" | "terminal_stop" | "scrape"
-        | "tool_activity" | "liveness_sweep" | "build_marks" => Lane::Wake,
+        "mail_arm" | "mail_handover" | "worker_wake" | "lead_wake" | "codex_watch"
+        | "ci_cadence" | "watch_expiry" | "help_router" | "notice_route" | "first_check"
+        | "spawn_watch" | "prompt_wait" | "headless_exit" | "schedule_fire" | "pane_loop"
+        | "backlog_share" | "lease_heartbeat" | "battery_save" | "trust_sweep"
+        | "terminal_stop" | "scrape" | "tool_activity" | "liveness_sweep" | "build_marks" => {
+            Lane::Wake
+        }
         "board_render_arm" | "usage_report" | "usage_events" | "eval_events" | "otlp_export"
         | "evals_labels" | "evals_traces" | "lead_eval" => Lane::Background,
         // Unknown arms retain exact reads until their effects have been reviewed.

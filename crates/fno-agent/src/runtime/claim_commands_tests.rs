@@ -679,3 +679,57 @@ fn crash_death_refuses_whatever_could_still_be_running() {
         &nothing
     ));
 }
+
+/// A dead holder's claim inside its lease is taken only on proof that the
+/// session ended: the start path's acquire asks the same witness as `status`.
+#[test]
+fn acquire_takes_a_dead_holders_claim_only_on_proof() {
+    with_registry(serde_json::json!([]), || {
+        let _path = crate::path_test_guard();
+        let temp = tempfile::TempDir::new().unwrap();
+        let bin = temp.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let old_path = std::env::var_os("PATH");
+        std::env::set_var("PATH", &bin);
+        let take = |holder: &str, pid: u32| {
+            let opts = crate::claims::AcquireOpts {
+                pid: Some(pid),
+                ttl_ms: Some(3_600_000),
+                root: Some(temp.path().to_path_buf()),
+                events_dir: Some(temp.path().to_path_buf()),
+                identity: Some(("5c0f1e2d-dead".into(), "claude".into())),
+                ..Default::default()
+            };
+            crate::claim_cli::acquire::acquire_asking_session("node:x-t", holder, opts)
+        };
+        let taken = |outcome: crate::claims::AcquireOutcome| {
+            matches!(outcome, crate::claims::AcquireOutcome::Acquired(_))
+        };
+        assert!(taken(take(
+            "target-session:5c0f1e2d-dead",
+            dead_child_pid()
+        )));
+        crate::write_exec_stub(&bin, "claude", "#!/bin/sh\nexit 1\n");
+        assert!(
+            !taken(take("target-session:next", std::process::id())),
+            "unread roster"
+        );
+        crate::write_exec_stub(
+            &bin,
+            "claude",
+            "#!/bin/sh\nprintf '%s' '{\"agents\":[{\"kind\":\"background\",\"short_id\":\"5c0f1e2d\",\"session_id\":\"5c0f1e2d-dead\",\"state\":\"done\"}]}'\n",
+        );
+        assert!(
+            taken(take("target-session:next", std::process::id())),
+            "finished job"
+        );
+        assert!(
+            !taken(take("target-session:third", std::process::id())),
+            "live holder"
+        );
+        match old_path {
+            Some(value) => std::env::set_var("PATH", value),
+            None => std::env::remove_var("PATH"),
+        }
+    });
+}

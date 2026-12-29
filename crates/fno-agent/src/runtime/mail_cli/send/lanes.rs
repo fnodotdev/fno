@@ -1,5 +1,6 @@
 // Ported from the single-file draft of send.rs; split by question.
 use super::engine::*;
+use super::handover::{hand_over, Handed};
 use super::resolve::*;
 use super::verify::*;
 use super::*;
@@ -118,23 +119,21 @@ pub(super) fn durable_leg_story_or_none(
 /// The live refusal of a send that nobody will deliver: a later try could
 /// clear it, and this session cannot reach the daemon to make one.
 fn stranded_reason(reason: Option<&str>) -> Option<&str> {
-    let later_try_can_fix = |reason: &str| {
-        reason.split(';').any(|token| {
-            pane_raw_retry_safe(token)
-                || matches!(
-                    token,
-                    "permission-denied"
-                        | "no-daemon"
-                        | "daemon-refused"
-                        | "user-typing"
-                        | "stop-hooks"
-                )
-                || token.starts_with("session-asking")
-        })
-    };
     reason
         .filter(|r| later_try_can_fix(r))
         .filter(|_| crate::client::main_socket_closed(&AgentsHome::from_env()))
+}
+
+/// Whether a later try of the live leg could clear this refusal.
+pub(super) fn later_try_can_fix(reason: &str) -> bool {
+    reason.split(';').any(|token| {
+        pane_raw_retry_safe(token)
+            || matches!(
+                token,
+                "permission-denied" | "no-daemon" | "daemon-refused" | "user-typing" | "stop-hooks"
+            )
+            || token.starts_with("session-asking")
+    })
 }
 
 /// The stderr recovery ladder by arm.
@@ -815,6 +814,14 @@ machine, send to {token}@<host>."
     let stranded = !bus_only
         && !self_send
         && stranded_reason(live_reason.as_deref().or(lane_state.reason())).is_some();
+    let handed = if stranded {
+        hand_over(&thread_id, args.subject, &recipient)
+    } else {
+        Handed::No
+    };
+    if matches!(handed, Handed::Done) {
+        return Ok(NameLane::Done);
+    }
     if !bus_only && !stranded {
         warn_deferred(&recipient, false, live_reason.as_deref());
     }
@@ -898,6 +905,9 @@ machine, send to {token}@<host>."
             "{}",
             crate::mail_receipt::nobody_delivers(&thread_id, &recipient)
         );
+        if let Handed::Limited(line) = handed {
+            println!("{line}");
+        }
         return Err(NOT_LANDED_EXIT);
     }
     if !bus_only && !self_send {
@@ -1719,6 +1729,10 @@ pub(super) fn run_dispatch_then_name_lane(
             if let Some(why) =
                 stranded_reason(reason).filter(|_| self_recipient(token, None, false).is_none())
             {
+                let handed = hand_over(&result.msg_id, subject, token);
+                if matches!(handed, Handed::Done) {
+                    return 0;
+                }
                 println!(
                     "{}",
                     crate::mail_receipt::json_line(
@@ -1732,6 +1746,9 @@ pub(super) fn run_dispatch_then_name_lane(
                     "{}",
                     crate::mail_receipt::nobody_delivers(&result.msg_id, token)
                 );
+                if let Handed::Limited(line) = handed {
+                    println!("{line}");
+                }
                 return NOT_LANDED_EXIT;
             }
             warn_deferred(token, false, result.reason.as_deref());
@@ -1955,7 +1972,7 @@ fn forced_pane_send(pane: ForcedPane) -> Result<NameLane, i32> {
         );
         return Err(1);
     }
-    let state = mail_inject_pane(entry, wrapped, None);
+    let state = mail_inject_pane(entry, wrapped, None, false);
     crate::mail_receipt::record(msg_id, &state, sender, recipient);
     if !state.reached() {
         release_budget(&reservation);

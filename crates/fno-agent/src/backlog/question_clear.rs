@@ -1861,8 +1861,9 @@ impl ClearKnobs {
 
 /// An agent answer near a live ruling names it first, the way every write
 /// door does. The user's own board answer is the ruling: it never refuses,
-/// it warns and supersedes the near ruling instead. An unproven or a device
-/// answer does neither: its question must close, and it may retire no ruling.
+/// it warns and supersedes the near ruling on its own subject instead. An
+/// unproven or a device answer does neither: its question must close, and it
+/// may retire no ruling.
 /// Returns the refusal.
 fn name_near_ruling(
     req: &ClearRequest,
@@ -1877,9 +1878,11 @@ fn name_near_ruling(
     let named = if operator_can_grant(req) {
         knobs.supersedes.clone().or_else(|| {
             let (id, warning) =
-                crate::law_reach::door_user_supersede(subject, answer, "global", &knobs.keep)?;
-            eprintln!("{warning}");
-            Some(id)
+                crate::law_reach::door_user_supersede(subject, answer, "global", &knobs.keep);
+            if let Some(warning) = warning {
+                eprintln!("{warning}");
+            }
+            id
         })
     } else {
         let supersedes = knobs.supersedes.as_deref();
