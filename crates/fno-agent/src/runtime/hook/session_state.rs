@@ -10,7 +10,8 @@
 //!   blocked, naming what the session is waiting on),
 //! - a monotonic seq (`MonotonicTimestamp`, boot-global, never steps back
 //!   within one boot; the daemon drops `seq <= last_seq`),
-//! - OSC 133 turn-block markers gated on FNO_PANE plus the pane_claim
+//! - OSC 133 turn-block markers, written to the pane's harness tty (hooks
+//!   have no controlling terminal), gated on FNO_PANE plus the pane_claim
 //!   ancestry verdict (computed once per session, cached in a pin file; the
 //!   v1 first-writer pin survives as the census-unavailable fallback) under
 //!   the 0700 runtime dir, the continuation re-open when a `/target`
@@ -29,6 +30,7 @@
 #[cfg(test)]
 mod tests;
 
+use crate::bounded_cmd::OutputBounded;
 use crate::harness_capabilities::HookWiring;
 use crate::hook::adapter::{self, HookEvent};
 use serde_json::json;
@@ -159,19 +161,24 @@ fn reclassify(ev: &HookEvent) -> Decision {
 }
 
 /// OSC 133 turn-block markers, mux panes only, and only from THE pane host.
-/// `133;C` opens a turn block on a turn-start working, `133;D;0` closes one
-/// on done; a mid-turn working (PreToolUse) must NOT open, or one turn with
-/// N tool calls fragments into N sub-blocks (gated on the source event, not
-/// the state). The done re-open segments every leg of a blocked Stop (the
-/// /target loop), gated on the mere PRESENCE of the manifest.
+/// `133;C` opens a turn block on a turn-start working, `133;D` closes one on
+/// done. A mid-turn working (a tool call) sends the resume form, which never
+/// splits an open turn. A blocked Stop (the /target loop) re-opens after its
+/// done, only for the session the `/target` manifest names.
 const MARKER_C: &str = "\x1b]133;C\x07";
-const MARKER_D: &str = "\x1b]133;D;0\x07";
+/// The `fno-turn` field tells the mux a harness ended a turn and still holds
+/// the pane, so the pane reads Done rather than back at its shell.
+const MARKER_D: &str = "\x1b]133;D;0;fno-turn\x07";
+
+/// A tool call: reopens a turn the pane reads as ended (a turn the harness woke
+/// with no prompt), and is nothing to a pane mid-turn.
+const MARKER_RESUME: &str = "\x1b]133;C;fno-turn\x07";
 
 /// The marker bytes this fire emits, mux panes only. `manifest_present` is
 /// the `/target` continuation re-open gate.
 pub(crate) fn marker_bytes(state: &str, event: &str, manifest_present: bool) -> Vec<&'static str> {
     match (state, event) {
-        ("working", "PreToolUse") => Vec::new(),
+        ("working", "PreToolUse" | "PostToolUse") => vec![MARKER_RESUME],
         ("working", _) => vec![MARKER_C],
         ("done", _) => {
             let mut m = vec![MARKER_D];
@@ -183,26 +190,115 @@ pub(crate) fn marker_bytes(state: &str, event: &str, manifest_present: bool) -> 
         _ => Vec::new(),
     }
 }
-/// The sink the marker bytes go to: /dev/tty (the pane PTY, this process's
-/// controlling terminal); FNO_TURN_MARKER_TTY overrides it for tests.
-/// Append, not truncate: a done fire can emit two markers (D then a re-open
-/// C) and each write reopens the sink.
-fn tty_sink() -> std::path::PathBuf {
-    match std::env::var_os("FNO_TURN_MARKER_TTY") {
-        Some(v) if !v.is_empty() => std::path::PathBuf::from(v),
-        _ => std::path::PathBuf::from("/dev/tty"),
+/// Where this fire's marker bytes go. A hook usually has no controlling
+/// terminal (claude runs hooks detached, codex runs them under its app-server
+/// daemon), so `/dev/tty` fails there and the bytes go to the tty of the
+/// harness TUI in the pane instead. `FNO_TURN_MARKER_TTY` overrides the sink
+/// for tests. `None` = no pane to mark.
+fn marker_sink(harness: &str, session_id: &str, resume: bool) -> Option<std::path::PathBuf> {
+    let in_pane =
+        std::env::var_os("FNO_PANE").is_some_and(|v| !v.is_empty()) && is_pane_host(session_id);
+    if let Some(v) = std::env::var_os("FNO_TURN_MARKER_TTY").filter(|v| !v.is_empty()) {
+        return in_pane.then(|| v.into());
     }
+    let dev_tty = std::path::Path::new("/dev/tty");
+    if in_pane
+        && std::fs::OpenOptions::new()
+            .append(true)
+            .open(dev_tty)
+            .is_ok()
+    {
+        return Some(dev_tty.to_path_buf());
+    }
+    // A tool call reuses the tty its turn found: a lookup per call costs a
+    // process census.
+    let cache = tty_cache_path(session_id);
+    let cached = cache
+        .as_ref()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.starts_with("/dev") && p.exists());
+    if resume {
+        return cached;
+    }
+    // A daemon-hosted harness carries no pane env; its TUI is found from the
+    // pane side. A spawned worker's thread must not mark a hand pane.
+    let daemon_hosted = matches!(
+        crate::harness::Harness::parse(harness),
+        crate::harness::Harness::Codex | crate::harness::Harness::Opencode
+    );
+    if !in_pane
+        && (!daemon_hosted || under_another_harness(harness) || is_spawned_session(session_id))
+    {
+        return None;
+    }
+    let cwd = std::env::current_dir().ok()?;
+    let claim = crate::pane_claim::join_claim(harness, session_id, cwd.to_str()?)?;
+    let tty = tty_of(claim.pid?)?;
+    if let Some(cache) = cache {
+        // A failed write only costs the next tool call its resume marker.
+        std::fs::write(cache, tty.to_string_lossy().as_bytes()).ok();
+    }
+    Some(tty)
+}
+
+/// Where a session's harness tty is remembered, per pane.
+fn tty_cache_path(session_id: &str) -> Option<std::path::PathBuf> {
+    let pane = std::env::var("FNO_PANE").unwrap_or_default();
+    let key: String = format!("tty-{pane}-{session_id}")
+        .chars()
+        .map(|c| if c == '/' || c == '.' { '_' } else { c })
+        .collect();
+    Some(runtime_pin_dir()?.join(key))
+}
+
+/// True when a different harness is among this hook's ancestors: a nested run
+/// (a `codex exec` inside a claude turn) has no pane of its own to mark.
+fn under_another_harness(harness: &str) -> bool {
+    let table = crate::spawn_context::ancestry_table();
+    // SAFETY: getppid takes no arguments and cannot fail.
+    let mut pid = unsafe { libc::getppid() } as u32;
+    for _ in 0..25 {
+        let Some(row) = table.get(&pid) else {
+            break;
+        };
+        if crate::spawn_context::harness_name_of_command(&row.command)
+            .is_some_and(|name| name != harness)
+        {
+            return true;
+        }
+        pid = row.ppid;
+    }
+    false
+}
+
+/// True when a spawned row holds this session.
+fn is_spawned_session(session_id: &str) -> bool {
+    crate::state::load_registry(&crate::paths::AgentsHome::shared_registry_json()).is_ok_and(
+        |reg| {
+            reg.entries.iter().any(|e| {
+                e.origin.as_deref() == Some("spawn")
+                    && e.harness_session_id.as_deref() == Some(session_id)
+            })
+        },
+    )
+}
+
+/// The terminal a process is attached to, as `ps` names it.
+fn tty_of(pid: u32) -> Option<std::path::PathBuf> {
+    let out = std::process::Command::new("ps")
+        .args(["-o", "tty=", "-p", &pid.to_string()])
+        .output_bounded(crate::bounded_cmd::LOCAL_SECS)
+        .ok()?;
+    let name = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (!name.is_empty() && !name.starts_with('?')).then(|| std::path::Path::new("/dev").join(name))
 }
 
 /// Write the markers under a 2 s wall-clock bound: a write to a pane whose
 /// reader stalled blocks rather than fails, so the write runs on a throwaway
 /// thread and the fire walks away at the cap (a stalled PTY costs the cap,
 /// the marker is dropped, the turn proceeds).
-fn emit_markers(markers: &[&str]) {
-    if markers.is_empty() {
-        return;
-    }
-    let sink = tty_sink();
+fn emit_markers(markers: &[&str], sink: std::path::PathBuf) {
     let bytes: Vec<u8> = markers.iter().flat_map(|m| m.as_bytes().to_vec()).collect();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -641,20 +737,39 @@ pub(crate) fn process(harness: &str, event: &str, payload: &serde_json::Value) {
     if decision.state == "done" && !ev.session_id.is_empty() {
         crate::mail_hold::conversation_turn_end(&ev.session_id);
     }
-    // Marker lane: mux panes only, and independent of the parse (a malformed
-    // payload still emits via the presence-gate degrade), so a pane's block
-    // scanner segments every turn even when the report cannot fly.
-    if std::env::var_os("FNO_PANE").is_some_and(|v| !v.is_empty()) && is_pane_host(&ev.session_id) {
-        let manifest = crate::state_path::resolve("target-state", &repo_root());
-        let markers = marker_bytes(
-            decision.state,
-            &ev.event,
-            manifest.is_some_and(|p| p.is_file()),
-        );
-        emit_markers(&markers);
+    // The report goes first: a marker lookup that runs long must not cost it.
+    report_state(&ev, &decision);
+    mark_turn(harness, &ev, &decision);
+}
+
+/// Marker lane: mux panes only, and independent of the parse (a malformed
+/// payload still emits via the presence-gate degrade), so a pane's block
+/// scanner segments every turn even when the report cannot fly.
+fn mark_turn(harness: &str, ev: &HookEvent, decision: &Decision) {
+    // Only the session that runs `/target` here re-opens after a done.
+    let owns_manifest = || {
+        !ev.session_id.is_empty()
+            && crate::state_path::resolve("target-state", &repo_root())
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .is_some_and(|text| text.contains(&ev.session_id))
+    };
+    let markers = marker_bytes(
+        decision.state,
+        &ev.event,
+        decision.state == "done" && owns_manifest(),
+    );
+    if !markers.is_empty() {
+        let resume = markers == [MARKER_RESUME];
+        if let Some(sink) = marker_sink(harness, &ev.session_id, resume) {
+            emit_markers(&markers, sink);
+        }
     }
-    // The report needs a parsed session id; a malformed/empty payload already
-    // had its marker lane above, so just skip the report here.
+}
+
+/// The daemon-row half of a fire.
+fn report_state(ev: &HookEvent, decision: &Decision) {
+    // The report needs a parsed session id; a malformed/empty payload skips it
+    // and still gets its markers.
     if ev.session_id.is_empty() {
         return;
     }
@@ -664,11 +779,11 @@ pub(crate) fn process(harness: &str, event: &str, payload: &serde_json::Value) {
     if !crate::native_adopt::is_fno_session(home.root(), &ev.harness, &ev.session_id) {
         return;
     }
-    if !should_report(&ev.session_id, &decision) {
+    if !should_report(&ev.session_id, decision) {
         return;
     }
     let seq = crate::MonotonicTimestamp::now().as_nanos();
-    if send_report(&ev, &decision, seq) {
-        mark_reported(&ev.session_id, &decision);
+    if send_report(ev, decision, seq) {
+        mark_reported(&ev.session_id, decision);
     }
 }

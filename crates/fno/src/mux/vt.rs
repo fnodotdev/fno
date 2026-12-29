@@ -148,6 +148,12 @@ pub struct Pane {
     /// reads as ONE implicit block (whole output); one that did but has none
     /// retained reads `BLOCK_UNAVAILABLE`.
     saw_marker: bool,
+    /// The last marker was a harness's turn end: its process still holds the
+    /// pane, so the shell layer stays busy and the pane reads Done.
+    turn_done: bool,
+    /// A shell prompt marker was seen, so the shell will say when the harness
+    /// quits. Without one a turn end is not held, or it would never clear.
+    saw_prompt: bool,
     /// Running sum of `text.len()` across retained `blocks`, so eviction can
     /// bound retained block memory by BYTES (a high-output agent's blocks would
     /// otherwise pin gigabytes under a count-only cap - the whole point of
@@ -287,6 +293,8 @@ impl Pane {
             open: None,
             next_seq: 0,
             saw_marker: false,
+            turn_done: false,
+            saw_prompt: false,
             retained_bytes: 0,
             max_block_bytes: max_block_bytes.max(1),
             max_retained_bytes: max_retained_bytes.max(1),
@@ -486,6 +494,11 @@ impl Pane {
         matches!(self.shell_activity(), ShellActivity::Empty)
     }
 
+    /// A harness ended its turn here and has not started another.
+    pub fn turn_done(&self) -> bool {
+        self.turn_done
+    }
+
     /// The pane's shell activity as a four-way reading. This is the
     /// ONE predicate the takeover gate and the sideline render both consume:
     /// `is_pristine_idle_shell` is `matches!(.., Empty)` over it, and the
@@ -496,7 +509,7 @@ impl Pane {
         if !self.saw_marker {
             return ShellActivity::Unmeasured;
         }
-        if self.open.is_some() {
+        if self.open.is_some() || self.turn_done {
             return ShellActivity::Running;
         }
         if self.blocks.is_empty() {
@@ -1498,6 +1511,16 @@ impl Pane {
     /// prompt/command boundaries the output-span model needs no transition for.
     fn on_marker(&mut self, m: Osc133) {
         self.saw_marker = true;
+        let m = match m {
+            Osc133::TurnResume if self.turn_done => Osc133::OutputStart,
+            Osc133::TurnResume => return,
+            other => other,
+        };
+        // `B` sits inside a prompt, after `A`; any other marker ends the turn end.
+        self.saw_prompt |= m == Osc133::PromptStart;
+        if m != Osc133::CmdStart {
+            self.turn_done = self.saw_prompt && m == Osc133::TurnDone;
+        }
         match m {
             Osc133::OutputStart => {
                 // A prior still-open block (C with no D - e.g. a reprinted prompt)
@@ -1527,13 +1550,14 @@ impl Pane {
                 });
             }
             Osc133::CmdDone { exit } => self.finalize_open(exit),
+            Osc133::TurnDone => self.finalize_open(Some(0)),
             Osc133::CmdStart => {
                 self.pending_cmd = Some(PendingCmd {
                     start_abs: self.anchor_row(),
                     raw: Vec::new(),
                 })
             }
-            Osc133::PromptStart => {}
+            Osc133::PromptStart | Osc133::TurnResume => {}
         }
     }
 
@@ -2162,7 +2186,13 @@ pub enum Osc133 {
     PromptStart,
     CmdStart,
     OutputStart,
-    CmdDone { exit: Option<i32> },
+    CmdDone {
+        exit: Option<i32>,
+    },
+    /// `D;<exit>;fno-turn`: fno's session hook at a harness's turn end.
+    TurnDone,
+    /// `C;fno-turn`: a harness tool call, which reopens an ended turn only.
+    TurnResume,
 }
 
 /// One unit of scanner output, in stream order: bytes bound for the Term, or a
@@ -2536,10 +2566,14 @@ fn parse_osc133(buf: &[u8]) -> Option<Osc133> {
     match fields.next()? {
         "A" => Some(Osc133::PromptStart),
         "B" => Some(Osc133::CmdStart),
+        "C" if fields.next() == Some("fno-turn") => Some(Osc133::TurnResume),
         "C" => Some(Osc133::OutputStart),
         "D" => {
             // `D` or `D;<exit>[;...]`; the exit is the first field, if numeric.
             let exit = fields.next().and_then(|f| f.parse::<i32>().ok());
+            if fields.next() == Some("fno-turn") {
+                return Some(Osc133::TurnDone);
+            }
             Some(Osc133::CmdDone { exit })
         }
         _ => None,
@@ -3519,6 +3553,21 @@ mod tests {
             "a command has already run"
         );
         assert!(!ran.is_pristine_idle_shell(), "Idle is not pristine");
+
+        // A harness's turn end keeps the pane busy (no prune, no take-over)
+        // until the shell's own prompt returns.
+        let mut agent = Pane::new(6, 40);
+        agent.feed(b"\x1b]133;C\x07\x1b]133;D;0;fno-turn\x07");
+        assert!(!agent.turn_done(), "no prompt seen, nothing would clear it");
+        agent.feed(b"\x1b]133;A\x07\x1b]133;C\x07\x1b]133;D;0;fno-turn\x07");
+        assert!(agent.turn_done());
+        assert_eq!(agent.shell_activity(), ShellActivity::Running);
+        agent.feed(b"\x1b]133;C;fno-turn\x07");
+        assert!(!agent.turn_done(), "a tool call reopens the turn");
+        agent.feed(b"\x1b]133;D;0;fno-turn\x07");
+        agent.feed(b"\x1b]133;D;0\x07\x1b]133;A\x07\x1b]133;B\x07");
+        assert!(!agent.turn_done(), "the agent quit to its shell");
+        assert_eq!(agent.shell_activity(), ShellActivity::Idle);
     }
 
     // -- Turn blocks (hook-emitted markers) -------------------------------------
