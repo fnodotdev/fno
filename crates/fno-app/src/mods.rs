@@ -467,6 +467,30 @@ impl Page {
             && self.shipped.is_empty()
     }
 
+    /// The installed list landed. A reply for a folder the operator left is
+    /// dropped and the focused one is asked again.
+    fn installed_landed(
+        &mut self,
+        project: Option<PathBuf>,
+        read: Result<feed::Installed, ReadFailed>,
+    ) {
+        self.reading = false;
+        if project != self.focused {
+            self.read();
+            return;
+        }
+        self.read = true;
+        match read {
+            Ok(list) => {
+                self.rows = list.rows;
+                self.notes = list.notes;
+                self.error = None;
+            }
+            // The last good rows stay under the failed read's line.
+            Err(e) => self.error = Some(e),
+        }
+    }
+
     /// Store what the plugins thread sent.
     pub(super) fn apply(&mut self, reply: Reply) -> Landed {
         let mut landed = Landed::default();
@@ -474,25 +498,7 @@ impl Page {
             Reply::Claude(answer) => {
                 self.claude.apply(answer);
             }
-            Reply::Installed(project, read) => {
-                self.reading = false;
-                if project != self.focused {
-                    // The operator switched folders mid-read: drop the stale
-                    // reply and re-ask for the focused folder.
-                    self.read();
-                } else {
-                    self.read = true;
-                    match read {
-                        Ok(list) => {
-                            self.rows = list.rows;
-                            self.notes = list.notes;
-                            self.error = None;
-                        }
-                        // The last good rows stay under the failed read's line.
-                        Err(e) => self.error = Some(e),
-                    }
-                }
-            }
+            Reply::Installed(project, read) => self.installed_landed(project, read),
             Reply::Gallery(read) => self.gallery = Gallery::Done(read),
             Reply::Recipe(path, text) => {
                 // A reply for a row the user already left is dropped.
