@@ -453,7 +453,12 @@ note_of() {
 # These need the built binary's own answer.
 AGENT_BIN="${FNO_AGENT_BIN:-$REPO_ROOT/crates/fno-agent/target/debug/fno-agent}"
 if [[ ! -x "$AGENT_BIN" ]]; then
-    printf '  SKIP: no built fno-agent at %s\n' "$AGENT_BIN"
+    # CI builds it first, so a missing binary there is a fault, not a skip.
+    if [[ -n "${CI:-}" ]]; then
+        fail "no built fno-agent at $AGENT_BIN"
+    else
+        printf '  SKIP: no built fno-agent at %s\n' "$AGENT_BIN"
+    fi
 else
     export FNO_AGENT_BIN="$AGENT_BIN"
     assert_allow "unmanaged repo on main allows an ordinary session" "$PLAIN_EDIT"
@@ -486,6 +491,12 @@ else
     assert_block "unreadable config refuses" "$BROKEN_EDIT"
     [[ "$(run_guard "$BROKEN_EDIT" | jq -r .reason)" == *'.fno/config.toml'* ]] \
         && pass "the refusal names the unreadable file" || fail "refusal does not name the file"
+    # Its own state root: a store that already imported never rereads the file.
+    mkdir -p "$TMP_BASE/bad/agents"
+    printf '{not json\n' > "$TMP_BASE/bad/agents/registry.json"
+    FNO_AGENT_HOME="$TMP_BASE/bad/agents" assert_block \
+        "an unloadable registry refuses a worker" \
+        "$(session_payload "$PLAIN" "$WORKER_SID" "$PLAIN/README.md")"
     unset FNO_AGENT_BIN
 fi
 

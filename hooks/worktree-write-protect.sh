@@ -75,7 +75,7 @@ _block_if_canonical() {
     # Only a repo fno manages, or a session fno governs, is held. No answer
     # keeps the refusal.
     if declare -F fno_guard_scope >/dev/null 2>&1; then
-        scope="$(fno_guard_scope "$PAYLOAD" "$1" 5)"
+        scope="$(fno_guard_scope "$PAYLOAD" "$1" 3)"
     fi
     case "$scope" in
         open) return 0 ;;
@@ -173,15 +173,16 @@ _shares_inode_with_tracked() {
 # files are that worktree's, not the shared checkout's. git's own pointer
 # file is not one of them.
 _in_linked_worktree() {
-    local dir="$1" top
+    local dir="$1" top list
     case "$dir" in
         */.git|*/.git/*) return 1 ;;
     esac
     while [[ ! -d "$dir" ]]; do dir="$(dirname "$dir")"; done
     top="$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null)" || return 1
     [[ "$top/" == "$PROTECTED_ROOT/"?* ]] || return 1
-    git -C "$PROTECTED_ROOT" worktree list --porcelain 2>/dev/null \
-        | grep -Fxq -- "worktree $top"
+    # Not a pipe: `grep -q` exits early, and pipefail then reports git's SIGPIPE.
+    list="$(git -C "$PROTECTED_ROOT" worktree list --porcelain 2>/dev/null)" || return 1
+    grep -Fxq -- "worktree $top" <<<"$list"
 }
 
 # _target_safe PHYSICAL_PATH -> 0 when this write cannot change protected content.

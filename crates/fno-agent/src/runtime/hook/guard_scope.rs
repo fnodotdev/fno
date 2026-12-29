@@ -53,7 +53,11 @@ fn answer(root: &Path, payload: &str, env: &dyn Fn(&str) -> Option<String>) -> S
         .unwrap_or_else(|| "claude".to_string());
     let cwd = caller.cwd.as_deref().map_or(root, Path::new);
     let home = crate::paths::AgentsHome::from_env();
-    if governed(home.root(), &harness, &session, cwd) {
+    // `governed` reads a registry it cannot load as "no role". Here that is
+    // no answer, so it refuses. A missing file loads as an empty registry.
+    if crate::state::load_registry(&home.registry_json()).is_err()
+        || governed(home.root(), &harness, &session, cwd)
+    {
         "deny".to_string()
     } else {
         "open".to_string()
