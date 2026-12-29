@@ -738,7 +738,6 @@ fn segment_launches(seg: &[String], here: &mut String, out: &mut Vec<Launch>) {
                 cwd: here.clone(),
             })
         }
-        _ => None,
     };
     out.extend(launch);
 }
