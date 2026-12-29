@@ -68,8 +68,8 @@ async fn retire_stopped_lead(
     }
     let (scope, session) = match entry {
         Some(entry) => (
-            entry.role_scope.as_deref().filter(|s| !s.trim().is_empty()),
-            entry.harness_session_id.as_deref(),
+            entry.role_scope.clone().filter(|s| !s.trim().is_empty()),
+            entry.harness_session_id.clone(),
         ),
         None => {
             let Ok(registry) = load_registry_offloaded(ctx.home.registry_json()).await else {
@@ -79,12 +79,12 @@ async fn retire_stopped_lead(
                 return;
             };
             (
-                row.role_scope.as_deref().filter(|s| !s.trim().is_empty()),
-                row.harness_session_id.as_deref(),
+                row.role_scope.clone().filter(|s| !s.trim().is_empty()),
+                row.harness_session_id.clone(),
             )
         }
     };
-    if let (Some(scope), Some(session)) = (scope, session) {
+    if let (Some(scope), Some(session)) = (scope.as_deref(), session.as_deref()) {
         crate::retired_lead::write(&ctx.home, session, scope, "stop");
     }
 }
