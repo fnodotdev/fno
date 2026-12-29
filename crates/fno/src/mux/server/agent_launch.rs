@@ -361,7 +361,7 @@ async fn registry_birth_since(cwd: &str, since_secs: u64) -> BirthCheck {
 /// `hold` names why nothing may launch, and a transport failure refuses the
 /// same way - never a silent fall-back to the cwd the launch promised to leave.
 /// The bound is its own 150s (the ensure leg inside the command may itself
-/// spend 120s), not the spawn's 75s deadline.
+/// spend 120s), not the spawn's 135s deadline.
 async fn resolve_launch_workdir(req: &mut AgentLaunchRequest) -> Result<(), String> {
     const WORKDIR_TIMEOUT: Duration = Duration::from_secs(150);
     let name = req.node.clone().unwrap_or_else(|| {

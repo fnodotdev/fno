@@ -184,7 +184,8 @@ impl PaneArm for CodexArm {
             pane,
             &mut probe,
         );
-        // The next pane's baseline now holds this pane's thread.
+        // A bound pane's thread is in the next pane's baseline. A pane that
+        // did not bind may still load its thread late, inside that baseline.
         drop(turn);
         if let ArmBind::Bound { session_id } = &bind {
             if let Some(seed) = &plan.held_seed {
@@ -514,36 +515,31 @@ fn take_baseline() -> Option<Baseline> {
         .take()
 }
 
-/// How long a spawn waits for the panes ahead of it. Each holds its turn for
-/// one bind window at most, so this covers a queue of them.
-const BIND_TURN_WAIT: Duration = Duration::from_secs(600);
-
-/// The flock that orders codex pane binds in one folder. `None` after the wait
-/// ceiling or on an unwritable locks dir: the spawn goes on unordered.
+/// The flock that orders codex pane binds in one folder. A spawn waits one bind
+/// window for it, so wait plus its own window stays inside the launcher's
+/// dispatch timeout. `None` past that or on an unwritable locks dir: the spawn
+/// goes on unordered.
 fn bind_turn(home: &AgentsHome, cwd: &Path) -> Option<AgentLock> {
     use sha2::{Digest, Sha256};
     let cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
     let digest = format!("{:x}", Sha256::digest(cwd.to_string_lossy().as_bytes()));
-    AgentLock::acquire(
-        home,
-        &format!("codex-bind-{}", &digest[..16]),
-        BIND_TURN_WAIT,
-    )
-    .ok()
+    let wait = Duration::from_millis(binding_window_ms());
+    AgentLock::acquire(home, &format!("codex-bind-{}", &digest[..16]), wait).ok()
 }
 
-/// Session ids some registry row already names. A thread spawned beside this
-/// pane is new to the daemon too, and it is not this pane's.
-fn held_session_ids() -> HashSet<String> {
-    crate::state::load_registry(&AgentsHome::shared_registry_json())
-        .map(|registry| {
-            registry
-                .entries
-                .into_iter()
-                .filter_map(|entry| entry.harness_session_id)
-                .collect()
-        })
-        .unwrap_or_default()
+/// Session ids a running row already names. A thread spawned beside this pane
+/// is new to the daemon too, and it is not this pane's. An ended row's id stays
+/// free, a pane may resume it. `None` = unreadable registry, no observation.
+fn held_session_ids() -> Option<HashSet<String>> {
+    let registry = crate::state::load_registry(&AgentsHome::shared_registry_json()).ok()?;
+    Some(
+        registry
+            .entries
+            .into_iter()
+            .filter(|entry| crate::state::is_non_terminal(entry.status))
+            .filter_map(|entry| entry.harness_session_id)
+            .collect(),
+    )
 }
 
 /// The loaded-session ids the daemon reports for `ctx.cwd`, as a
@@ -642,7 +638,7 @@ impl<'a> BindProbe<'a> {
         let daemon_probe = Box::new(move || {
             let baseline = owned_baseline.as_ref()?;
             let loaded = discover_loaded_for_cwd(&cwd).ok()?;
-            sole_new_id(&loaded, baseline, &held_session_ids())
+            sole_new_id(&loaded, baseline, &held_session_ids()?)
         });
         let session = pane.session.clone();
         let pane_id = pane.pane_id;
