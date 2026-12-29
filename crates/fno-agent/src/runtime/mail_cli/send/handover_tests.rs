@@ -122,11 +122,13 @@ fn a_taken_message_starts_at_most_one_turn() {
     ];
     ask(&places, &two);
 
-    // The sender took its request back first, so the daemon never owns it.
-    std::fs::write(places.file("m0", "ask"), b"").unwrap();
-    std::fs::remove_file(places.file("m0", "ask")).unwrap();
+    // A request left by a sender that died is removed, never taken.
+    let left = places.file("m0", "ask");
+    let file = std::fs::File::create(&left).unwrap();
+    file.set_modified(SystemTime::now() - Duration::from_secs(STALE_ASK_S + 1))
+        .unwrap();
     take(&places);
-    assert!(!places.file("m0", "taken").exists());
+    assert!(!left.exists() && !places.file("m0", "taken").exists());
 
     let busy = DeliveryState::failed("user-typing");
     assert_eq!(run(&places, start, busy.clone()), ["m1"]);

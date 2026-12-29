@@ -1223,7 +1223,17 @@ impl Lane for DaemonDeliverLane<'_> {
     }
 
     fn deliver(&self, turn: &TurnText, _t: &Target, reason_out: &mut Vec<String>) -> DeliveryState {
-        let LiveCtx { row, from_name, .. } = self.0;
+        let LiveCtx {
+            row,
+            from_name,
+            guarded,
+            ..
+        } = self.0;
+        // The daemon's own PTY write reads no screen first.
+        if guarded {
+            reason_out.push("no-screen-read".to_string());
+            return DeliveryState::failed("no-screen-read");
+        }
         let wrapped = turn.render(self.newline_rule());
         let result = daemon_answer(
             "agent.deliver",

@@ -22,6 +22,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 /// limit the two can answer each other without end.
 const WAKES_PER_HOUR: usize = 6;
 const HOUR_S: u64 = 3600;
+/// A request older than this was left by a sender that died before it gave
+/// up, and a live sender waits for seconds.
+const STALE_ASK_S: u64 = 300;
 
 /// What the daemon remembers. It lives where a started worker cannot write.
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -205,7 +208,7 @@ fn step(
         return Step::Forget;
     }
     let Some(pair) = registry.and_then(|registry| wake_target(registry, send)) else {
-        return Step::Drop("the recipient is not recorded as the starter of the sender");
+        return Step::Drop("it cannot confirm that the recipient started the sender");
     };
     if recent_wakes(ledger, &pair, now) >= WAKES_PER_HOUR {
         return Step::Drop("the wake limit for this hour is reached");
@@ -245,10 +248,19 @@ pub(super) fn take(places: &Places) {
         .filter_map(Result::ok)
         .filter_map(|e| e.file_name().into_string().ok())
     {
-        if let Some(id) = name.strip_suffix(".ask") {
-            // A sender that gave up removed it first, and then it is not ours.
-            let _ = std::fs::rename(places.file(id, "ask"), places.file(id, "taken"));
-        }
+        let Some(id) = name.strip_suffix(".ask") else {
+            continue;
+        };
+        let ask = places.file(id, "ask");
+        let fresh = std::fs::metadata(&ask)
+            .and_then(|m| m.modified())
+            .is_ok_and(|at| at.elapsed().unwrap_or_default().as_secs() < STALE_ASK_S);
+        // A sender that gave up removed it first, and then it is not ours.
+        let _ = if fresh {
+            std::fs::rename(ask, places.file(id, "taken"))
+        } else {
+            std::fs::remove_file(ask)
+        };
     }
 }
 
