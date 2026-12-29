@@ -19,7 +19,7 @@ pub(crate) const ZSH_SHELL_INIT: &str = r#"if [ -z "${_FNO_OSC133:-}" ]; then
   autoload -Uz add-zsh-hook
   _fno_osc133_precmd() { local e=$?; printf '\033]133;D;%s\a\033]133;A\a' "$e" }
   _fno_osc133_preexec() { printf '\033]133;C\a'; _fno_agent_wait "$3" }
-  # A claude or codex typed with no headless verb waits for a job; say so.
+  # A claude or codex typed with no headless subcommand waits for a job; say so.
   _fno_agent_wait() {
     case "$1 " in
       'claude -p '*|'claude '*' -p '*|'claude --print '*|'claude '*' --print '*) ;;
@@ -74,7 +74,7 @@ pub(crate) const BASH_SHELL_INIT: &str = r#"if [ -z "${_FNO_OSC133:-}" ]; then
     printf '\033]133;C\a'
     _fno_agent_wait "$BASH_COMMAND"
   }
-  # A claude or codex typed with no headless verb waits for a job; say so.
+  # A claude or codex typed with no headless subcommand waits for a job; say so.
   _fno_agent_wait() {
     case "$1 " in
       'claude -p '*|'claude '*' -p '*|'claude --print '*|'claude '*' --print '*) ;;
