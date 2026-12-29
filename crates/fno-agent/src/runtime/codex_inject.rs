@@ -2504,7 +2504,7 @@ pub(crate) async fn saved_thread_config(
 
 /// The config a mail or wake load carries. A spawn row's load is the row's
 /// bypass choice over the saved profile, under
-/// [`crate::codex_thread::worker_config`], so the loaded thread trusts fno's
+/// [`crate::codex_thread::worker_config`], so the loaded thread runs the
 /// hooks like one the driver started. A row alone is not a worker: a session
 /// a person joined by hand (origin operator) or one the healer adopted keeps
 /// today's frame, the saved profile and no more. A thread with neither a

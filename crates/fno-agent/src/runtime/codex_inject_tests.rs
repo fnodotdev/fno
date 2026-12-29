@@ -1215,10 +1215,10 @@ async fn a_thread_with_no_turn_gets_mail_only_under_its_profile() {
     assert!(daemon.received().is_empty(), "nothing reached the server");
 }
 
-/// A mail load of a dropped worker thread carries the worker config, so its
-/// fno hooks are trusted: the row's own bypass choice rides, and every plugin
-/// but one fno goes dark. The user's own dropped thread keeps a frame without
-/// a `config` key.
+/// A mail load of a dropped worker thread carries the worker config: every
+/// plugin but one fno goes dark, and Codex reviews its hooks. A row without an
+/// access record cannot turn that review off. The user's own dropped thread
+/// keeps a frame without a `config` key.
 #[tokio::test]
 async fn a_dropped_worker_thread_loads_with_its_fno_hooks_and_the_users_own_does_not() {
     let _env = crate::claims::test_env_lock()
@@ -1240,7 +1240,6 @@ async fn a_dropped_worker_thread_loads_with_its_fno_hooks_and_the_users_own_does
     .unwrap();
     let _agents_home =
         crate::claims::EnvVarGuard::set("FNO_AGENT_HOME", home.path().to_str().unwrap());
-    let _version = crate::claims::EnvVarGuard::set("FNO_CODEX_VERSION", "0.179.0");
     let daemon = crate::codex_fake_daemon::FakeDaemon::start(crate::codex_fake_daemon::Behavior {
         thread_id: "thread-worker".to_string(),
         cold_thread: true,
@@ -1263,7 +1262,7 @@ async fn a_dropped_worker_thread_loads_with_its_fno_hooks_and_the_users_own_does
         .expect("the dropped thread was loaded");
     assert_eq!(load.get("threadId"), Some(&json!("thread-worker")));
     let config = load.get("config").expect("the load carries a config");
-    assert_eq!(config.get("bypass_hook_trust"), Some(&json!(true)));
+    assert_eq!(config.get("bypass_hook_trust"), None, "{config}");
     assert_eq!(
         config.pointer("/plugins/rust-skills@rust-skills/enabled"),
         Some(&json!(false))
