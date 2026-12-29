@@ -1674,6 +1674,12 @@ pub fn maybe_retirement_sweep(
 /// while `retirement_sweep` is slowed.
 pub const ROSTER_SWEEP_INTERVAL: Duration = Duration::from_secs(300);
 
+/// Whether a `claude` binary stands on this process's `PATH`.
+fn claude_on_path() -> bool {
+    std::env::var_os("PATH")
+        .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join("claude").is_file()))
+}
+
 pub fn maybe_roster_sweep(
     last_sweep: &mut Instant,
     in_flight: &Arc<AtomicBool>,
@@ -1741,10 +1747,14 @@ pub fn maybe_roster_sweep(
         let detail = format!("roster={roster_detail}");
         let acted = roster.retired.len();
         let skip_reason = if acted == 0 {
-            Some(if roster.instrument_unread {
+            Some(if !roster.instrument_unread {
+                "no_rows"
+            } else if claude_on_path() {
                 "registry_unreadable"
             } else {
-                "no_rows"
+                // No claude installed means no claude roster to read. The
+                // sweep still removed nothing, and nothing is broken.
+                "claude_absent"
             })
         } else {
             None

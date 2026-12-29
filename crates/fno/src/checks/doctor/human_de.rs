@@ -250,10 +250,6 @@ pub(crate) struct FdLimit {
     pub(crate) hard: Option<Value>,
     #[serde(default, deserialize_with = "opt_i64")]
     pub(crate) threshold: Option<i64>,
-    #[serde(default, deserialize_with = "opt_value_present")]
-    pub(crate) launchd_soft: Option<Value>,
-    #[serde(default, deserialize_with = "opt_i64")]
-    pub(crate) kern_maxfiles: Option<i64>,
 }
 
 #[derive(Deserialize, Default)]

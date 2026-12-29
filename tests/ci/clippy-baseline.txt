@@ -13353,7 +13353,6 @@ crates/fno/src/checks/doctor/report/codex/hooks.rs	clippy::indexing_slicing	repo
 crates/fno/src/checks/doctor/report/codex/mod.rs	clippy::let_underscore_must_use	let _ = tx.send(std::os::unix::net::UnixStream::connect(probe_path).is_ok());
 crates/fno/src/checks/doctor/report/collectors.rs	clippy::indexing_slicing	.args(&argv[1..])
 crates/fno/src/checks/doctor/report/collectors.rs	clippy::indexing_slicing	PathBuf::from(lines[0]).canonicalize().ok()?,
-crates/fno/src/checks/doctor/report/collectors.rs	clippy::indexing_slicing	if fields.len() >= 2 && fields[0] == "maxfiles" {
 crates/fno/src/checks/doctor/report/collectors.rs	clippy::indexing_slicing	let mut keys: Vec<String> = parsed["field_meta"]
 crates/fno/src/checks/doctor/report/collectors.rs	clippy::indexing_slicing	let output = Command::new(&argv[0])
 crates/fno/src/checks/doctor/report/collectors.rs	clippy::indexing_slicing	let output = match Command::new(&argv[0]).args(&argv[1..]).output() {
