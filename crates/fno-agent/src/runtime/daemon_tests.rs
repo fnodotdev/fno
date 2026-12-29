@@ -847,7 +847,7 @@ fn late_bind_marks_a_spawned_row_at_its_first_bind_and_nothing_else() {
         &home,
         &emitter,
         &|_| Some("sid-new".to_string()),
-        &|session| (session == "sid-old").then_some(true),
+        &|session| (session == "sid-old").then_some(false),
         &|_, _| {},
     )
     .unwrap();
