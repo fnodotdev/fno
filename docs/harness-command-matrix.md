@@ -21,6 +21,8 @@ This runs one turn of `muse exec --json` and ends. Use `--as thread` for a persi
 
 Before calling a newly declared lane supported, run `fno doctor harness <name> --live`. The probe reads eight behaviors on the real lane: SPAWN, IDENTITY, CLAIM, MAIL BOTH WAYS, VIEW, SURVIVE, ROW MATCHES, and MANIFEST PINNED. The capability table is input only to ROW MATCHES. It is evidence for no other line. Without `--live`, the probe prints all eight markers and its no-spawn argv.
 
+Add `--home <dir>` to run the skill and role cells in a prepared test home. [Running the acceptance cells](HARNESSES.md#running-the-acceptance-cells) names the facts and the four words.
+
 The **Rust client** (`fno-agent`) serves the surface: you type `fno agent <command>` and the front execs the client.
 
 Messaging note: `send` / `inbox` / `ack` are not direct lifecycle actions. They live under the `fno mail` subgroup.

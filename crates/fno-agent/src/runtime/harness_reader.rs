@@ -123,7 +123,7 @@ pub struct MeasurementRecord {
     pub requested_model: String,
 }
 
-fn run_command_bounded(cmd: Command, secs: u64) -> (Option<i32>, String) {
+pub(crate) fn run_command_bounded(cmd: Command, secs: u64) -> (Option<i32>, String) {
     let program = cmd.get_program().to_string_lossy().to_string();
     match output_with_timeout_result(cmd, secs) {
         Ok(out) => {
@@ -161,7 +161,7 @@ fn authority_argv(decl: &ProbeDecl, harness: &str) -> Vec<String> {
 
 /// The harness version, read off the binary. `Err` is the unreadable case,
 /// not a guess.
-fn harness_version(harness: &str) -> Result<String, String> {
+pub(crate) fn harness_version(harness: &str) -> Result<String, String> {
     let mut cmd = Command::new(harness);
     cmd.arg("--version");
     let (code, output) = run_command_bounded(cmd, AUTHORITY_TIMEOUT_S);
@@ -613,7 +613,7 @@ impl IsolatedRoot {
 /// The fno porcelain a probe drives. A relative override with a slash
 /// (`target/debug/fno`) resolves against the caller's cwd now, because the
 /// child runs in the isolated root, where that path does not exist.
-fn probe_fno_bin() -> PathBuf {
+pub(crate) fn probe_fno_bin() -> PathBuf {
     let bin = PathBuf::from(std::env::var("FNO_PROBE_FNO").unwrap_or_else(|_| "fno".to_string()));
     if bin.is_relative() && bin.components().count() > 1 {
         if let Ok(cwd) = std::env::current_dir() {
@@ -1634,14 +1634,19 @@ pub fn run_client(args: &[String]) -> i32 {
         return 2;
     };
     let json = args.iter().any(|a| a == "--json" || a == "-J");
+    let home_at = args.iter().position(|a| a == "--home");
     let rest: Vec<&String> = args
         .iter()
+        .enumerate()
         .skip(1)
+        .filter(|(i, _)| home_at.is_none_or(|at| *i != at && *i != at + 1))
+        .map(|(_, a)| a)
         .filter(|a| {
             a.as_str() != "--json"
                 && a.as_str() != "-J"
                 && a.as_str() != "--live"
                 && a.as_str() != "--write"
+                && a.as_str() != "--inside-home"
         })
         .collect();
     let live = args.iter().any(|a| a == "--live");
@@ -1650,6 +1655,18 @@ pub fn run_client(args: &[String]) -> i32 {
         eprintln!("harness-probe {mode}: exactly one harness argument is required");
         return 2;
     };
+    if let Some(at) = home_at {
+        let Some(home) = args.get(at + 1) else {
+            eprintln!("harness-probe {mode}: --home needs a directory");
+            return 2;
+        };
+        if mode != "rubric" || !live {
+            eprintln!("harness-probe {mode}: --home runs only with rubric --live");
+            return 2;
+        }
+        let inside = args.iter().any(|a| a == "--inside-home");
+        return crate::harness_runs::run_home(harness, Path::new(home), inside, json);
+    }
     let report = match mode.as_str() {
         "fields" => probe_fields(harness, live, write),
         "rubric" => rubric_report(harness, live),

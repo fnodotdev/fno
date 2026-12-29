@@ -230,6 +230,14 @@ An undeclared harness gets a mux pane, a registry row, a name, mail by pane-send
 
 Capability lookups answer "undeclared" by name (`harness_map.capabilities_or_undeclared`). The strict reader `capabilities()` still raises for the same name, so nothing silently inherits claude's defaults. The one value that is a default rather than a measurement is `submit_keys=enter`: a harness that submits on something else produces a visibly unsubmitted pane, which mux reports, never a wrong answer attributed to the worker.
 
+## Running the acceptance cells
+
+`fno doctor harness <name> --live --home <dir>` runs one harness in a prepared test home. The home holds one harness, one login, a clone of a throwaway repository and a `probe-home.toml` marker. The marker names `project`, `repo`, `task` (a node id in that home) and `stand_in`, with optional `spend_limit_usd` and `time_limit_min`. The command refuses your own home, a folder without the marker and a home whose graph holds another project.
+
+It writes `<dir>/receipt.json`. Copy that file to `docs/harnesses/runs/<name>.json` and regenerate the pages with `fno doctor harness-matrix --write`. A receipt holds versions, a date, a model name and fixed words, never a host, path or account.
+
+Each cell passes on a fact read after the run starts. A load fact is the skill body in the session's transcript. A work fact comes from a store or GitHub: a session row, a `termination` event, a review attestation at the pull request head, a lead check-in. The agent's own words never count. The [command matrix](harnesses/command-matrix.md) prints `loads`, `works`, `fails: <reason>` or `no run`. A stand-in model never prints `works`.
+
 ## Correcting a row, and probing it
 
 The table is measured at release time, and a harness newer than its fno drifts it. A row can be corrected by config alone, no code change. Declare a `[harness.<name>]` block in `$PWD/.fno/config.toml` (or the global one; project-local wins per harness). The merge covers the whole row per field, config winning, and every key the override carries must already exist on the bundled row: an unknown key is refused, the bundled row kept, and the refusal named, so a typo in one harness's block never un-configures another. The semantic contract gate is the dispatch reader's, which validates the merged row on load. The shallow lane keys `[harness.<name>.attach]` and `[harness.<name>.resume]` keep working and land on the nested resume forms. The Rust reader (pane attach and resume) and the Python reader (dispatch) implement the same merge rules, and CI pins the resolved rows together: a staged config is resolved through both and any difference fails naming the harness and field.

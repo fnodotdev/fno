@@ -123,17 +123,22 @@ pub fn classify(args: &[OsString]) -> Option<Claim> {
             Some(Claim::AgentsExec("fno doctor stalls", argv))
         }
         Some("harness") => {
-            // `harness-probe rubric <harness> [--live] [--json]` (the
+            // `harness-probe rubric <harness> [--live [--home <dir>]] [--json]` (the
             // Python leaf was a pure argv rewriter onto the binary).
             if args.len() < 3 {
                 return None;
             }
             let mut argv = vec![OsString::from("harness-probe"), OsString::from("rubric")];
             argv.push(args[2].clone());
-            for a in &args[3..] {
+            let mut rest = args[3..].iter();
+            while let Some(a) = rest.next() {
                 match a.to_str() {
                     Some("--live") => argv.push(OsString::from("--live")),
                     Some("--json") | Some("-J") => argv.push(OsString::from("--json")),
+                    Some("--home") => {
+                        argv.push(OsString::from("--home"));
+                        argv.push(rest.next()?.clone());
+                    }
                     _ => return None,
                 }
             }

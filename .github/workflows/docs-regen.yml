@@ -19,6 +19,7 @@ on:
       - crates/fno/config_schema.json
       - docs/harnesses/help/**
       - docs/harnesses/launch/**
+      - docs/harnesses/runs/**
       - skills/*/SKILL.md
       - scripts/ci/regen-generated-docs.sh
       - .github/workflows/docs-regen.yml
