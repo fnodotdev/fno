@@ -250,9 +250,24 @@ fn auto_wire_pure_contracts_hold() {
         .any(|c| c == "claude plugin enable fno@fno"));
     assert!(!calls.borrow().iter().any(|c| c.contains("disable fno@fno")));
     broken.set("");
-    // A ref a person set by hand stays, and the message names it.
+    // Replacing an older candidate: a failed add puts the older one back.
     let known = home.join(".claude/plugins/known_marketplaces.json");
     std::fs::create_dir_all(known.parent().unwrap()).unwrap();
+    std::fs::write(&known, r#"{"fno-rc": {"source": {"ref": "v0.0.26rc1"}}}"#).unwrap();
+    rows.set(r#"[{"id": "fno@fno-rc", "version": "0.0.26rc1"}]"#);
+    calls.borrow_mut().clear();
+    broken.set("#v0.0.26rc2");
+    assert!(matches!(
+        claude_wire(&home, "0.0.26-rc.2", &claude),
+        Outcome::Failed(m) if m.contains("v0.0.26rc1 is back")
+    ));
+    assert!(calls.borrow().ends_with(&[
+        add.to_string(),
+        "claude plugin install fno@fno-rc".to_string()
+    ]));
+    broken.set("");
+    rows.set(r#"[{"id": "fno@fno", "version": "0.0.25"}]"#);
+    // A ref a person set by hand stays, and the message names it.
     std::fs::write(&known, r#"{"fno-rc": {"source": {"source": "github", "repo": "fnodotdev/fno", "ref": "my-branch"}}}"#).unwrap();
     calls.borrow_mut().clear();
     assert!(matches!(

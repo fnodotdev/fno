@@ -974,18 +974,16 @@ fn sync_plugin(want: &str) {
     if ids.is_empty() {
         return;
     }
-    // `fno update` moves to a stable release, so a candidate plugin goes.
-    if ids.iter().any(|(id, _)| id == "fno@fno-rc")
-        && crate::setup_autowire::candidate_tag(want).is_none()
-    {
+    // `plugin update` cannot move a marketplace pinned to a tag, so the wiring
+    // step moves a candidate: to a newer one, or off it at a stable release.
+    if ids.iter().any(|(id, _)| id == "fno@fno-rc") {
         let run = |argv: &[&str]| {
             claude_plugin(argv.get(2..).unwrap_or_default(), 120).map_err(|e| e.to_string())
         };
         let home = std::env::var_os("HOME")
             .map(std::path::PathBuf::from)
             .unwrap_or_default();
-        let list = claude_plugin(&["list", "--json"], 10).unwrap_or_default();
-        let outcome = crate::setup_autowire::leave_candidate(&home, want, &list, &run);
+        let outcome = crate::setup_autowire::claude_wire(&home, want, &run);
         println!(
             "{}",
             crate::setup_autowire::outcome_line("claude", &outcome)

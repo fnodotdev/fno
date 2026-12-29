@@ -314,11 +314,14 @@ fn candidate_wire(home: &Path, tag: &str, rows: &[PluginRow], run: Run) -> Outco
         row.id == CANDIDATE_ID
             && row.version.as_deref().and_then(candidate_tag).as_deref() == Some(tag)
     });
+    // A stable a person turned off stays as it is, and leaves no record.
+    let mut stable_on = rows.iter().any(|row| row.id == STABLE_ID && row.is_on());
     if !installed {
         if registration.is_some() || rows.iter().any(|row| row.id == CANDIDATE_ID) {
             // An older candidate: the stable plugin is on while it is replaced.
             if has_stable && stable_off_record(home).exists() {
                 let _ = run(&["claude", "plugin", "enable", STABLE_ID]);
+                stable_on = true;
             }
             let _ = run(&[
                 "claude",
@@ -328,20 +331,7 @@ fn candidate_wire(home: &Path, tag: &str, rows: &[PluginRow], run: Run) -> Outco
                 CANDIDATE_MARKETPLACE,
             ]);
         }
-        let source = format!("{MARKETPLACE}#{tag}");
-        let add = [
-            "claude",
-            "plugin",
-            "marketplace",
-            "add",
-            &source,
-            "--sparse",
-            ".claude-plugin",
-            "plugin-dist",
-        ];
-        let failure = retry_once(&add, run)
-            .or_else(|| retry_once(&["claude", "plugin", "install", CANDIDATE_ID], run));
-        if let Some(e) = failure {
+        if let Some(e) = add_candidate(tag, run) {
             let _ = run(&[
                 "claude",
                 "plugin",
@@ -349,6 +339,25 @@ fn candidate_wire(home: &Path, tag: &str, rows: &[PluginRow], run: Run) -> Outco
                 "remove",
                 CANDIDATE_MARKETPLACE,
             ]);
+            // The candidate that was there comes back first; the stable
+            // plugin is the fallback.
+            if let Some(old) = registration.clone().flatten() {
+                if add_candidate(&old, run).is_none() {
+                    if stable_on && run(&["claude", "plugin", "disable", STABLE_ID]).is_ok() {
+                        record_stable_off(home);
+                    }
+                    return Outcome::Failed(format!(
+                        "the candidate {tag} did not install, so {old} is back; {e}"
+                    ));
+                }
+                let _ = run(&[
+                    "claude",
+                    "plugin",
+                    "marketplace",
+                    "remove",
+                    CANDIDATE_MARKETPLACE,
+                ]);
+            }
             let restored = restore_stable(has_stable, run);
             let _ = std::fs::remove_file(stable_off_record(home));
             return Outcome::Failed(format!(
@@ -358,9 +367,7 @@ fn candidate_wire(home: &Path, tag: &str, rows: &[PluginRow], run: Run) -> Outco
     } else {
         let _ = run(&["claude", "plugin", "enable", CANDIDATE_ID]);
     }
-    // A stable a person turned off stays as it is, and leaves no record.
-    let stable_on = rows.iter().any(|row| row.id == STABLE_ID && row.is_on());
-    if stable_on || (has_stable && stable_off_record(home).exists()) {
+    if stable_on {
         match run(&["claude", "plugin", "disable", STABLE_ID]) {
             Ok(_) => record_stable_off(home),
             Err(e) if e.contains("already disabled") => {}
@@ -378,6 +385,23 @@ fn candidate_wire(home: &Path, tag: &str, rows: &[PluginRow], run: Run) -> Outco
     } else {
         Outcome::Installed(note)
     }
+}
+
+/// Register `fno-rc` at `tag` and install from it. `None` on success.
+fn add_candidate(tag: &str, run: Run) -> Option<String> {
+    let source = format!("{MARKETPLACE}#{tag}");
+    let add = [
+        "claude",
+        "plugin",
+        "marketplace",
+        "add",
+        &source,
+        "--sparse",
+        ".claude-plugin",
+        "plugin-dist",
+    ];
+    retry_once(&add, run)
+        .or_else(|| retry_once(&["claude", "plugin", "install", CANDIDATE_ID], run))
 }
 
 /// Turn the stable plugin on after a failed candidate step, installing it
@@ -401,7 +425,7 @@ fn restore_stable(has_stable: bool, run: Run) -> String {
 
 /// A stable program on a machine that ran a candidate: the stable plugin
 /// comes on first, and only then does the candidate go.
-pub fn leave_candidate(home: &Path, want: &str, list_json: &str, run: Run) -> Outcome {
+fn leave_candidate(home: &Path, want: &str, list_json: &str, run: Run) -> Outcome {
     let rows = plugin_rows(list_json);
     let stable = rows.iter().find(|row| row.id == STABLE_ID);
     let turned_off_by_fno = stable_off_record(home).exists();
