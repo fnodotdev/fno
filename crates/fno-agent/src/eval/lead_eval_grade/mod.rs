@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::reader_route::ReaderRoute;
+
 const READER_PROMPT: &str = include_str!("reader.md");
 const GRADER_PROMPT: &str = include_str!("grader.md");
 const DEFAULT_MODEL: &str = "opus";
@@ -26,9 +27,8 @@ const SECTIONS: [&str; 4] = [
 
 /// One model call: prompt, working dir, timeout seconds, resolved route,
 /// caller label.
-pub(crate) type Spawn<'a> = &'a (
-    dyn Fn(&str, &Path, u64, &ReaderRoute, &str) -> Result<(i32, String, String), String> + Sync,
-);
+pub(crate) type Spawn<'a> = &'a (dyn Fn(&str, &Path, u64, &ReaderRoute, &str) -> Result<(i32, String, String), String>
+         + Sync);
 
 /// Grade the eval in `dir`. A failure leaves parts 3 and 4 pending and stamps
 /// the index `graded_by: failed: <reason>`.
