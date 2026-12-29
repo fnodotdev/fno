@@ -146,11 +146,6 @@ pub(crate) fn find_row(
     let i = entries.iter().position(|e| {
         e.harness_name() == harness
             && (e.name == agent_self || e.aliases.iter().any(|a| a == agent_self))
-            // OpenCode's plugin runs in one shared server, so its
-            // `agent_self` may name the pane that started the server: a name
-            // fills an unbound row only.
-            && (harness.as_harness() != Harness::Opencode
-                || e.harness_session_id.as_deref().is_none_or(str::is_empty))
     })?;
     Some(Find::Named(i))
 }
@@ -314,8 +309,7 @@ pub(crate) fn handle_session_report(
         }
         _ => None,
     };
-    let guessed = pane_claim.is_none() && harness.as_harness() == Harness::Opencode;
-    let mut effective_claim = pane_claim.clone().or(pane_side);
+    let effective_claim = pane_claim.clone().or(pane_side);
     let wait_row = flag(p, "wait_row")
         .then_some(WAIT_ROW_CAP)
         .unwrap_or(Duration::ZERO);
@@ -455,39 +449,8 @@ pub(crate) fn handle_session_report(
                 );
             }
         }
-        // For OpenCode the unbound pane row outranks the name.
-        let mut found = find_row(&r.entries, &harness, &session_id, agent_self.as_deref());
-        if let Some(claim) = effective_claim.as_ref().filter(|_| guessed) {
-            match crate::pane_claim::guessed_seat(&r.entries, claim, &session_id) {
-                crate::pane_claim::Seat::Fill(i)
-                    if !matches!(found, Some(Find::Holds(_)))
-                        && r.entries
-                            .get(i)
-                            .is_some_and(|e| e.harness_name() == harness) =>
-                {
-                    found = Some(Find::Named(i));
-                }
-                crate::pane_claim::Seat::Taken => {
-                    // A name pointing at another pane is the shared server's
-                    // stale one: it fills nothing.
-                    if let Some(Find::Named(i)) = found {
-                        let on_pane =
-                            r.entries
-                                .get(i)
-                                .and_then(|e| e.mux.as_ref())
-                                .is_some_and(|m| {
-                                    m.session == claim.session && m.pane_id == claim.pane_id
-                                });
-                        if !on_pane {
-                            found = None;
-                        }
-                    }
-                    effective_claim = None;
-                }
-                _ => {}
-            }
-        }
-        let Some(mut find) = found else {
+        let Some(mut find) = find_row(&r.entries, &harness, &session_id, agent_self.as_deref())
+        else {
             match &pending_mint {
                 // A retirement that landed after the pre-read still wins.
                 Some(mint)

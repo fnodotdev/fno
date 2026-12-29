@@ -234,6 +234,15 @@ fn bundled_manifests_all_parse() {
         // Must not panic (regexes compiled at parse; this exercises evaluate).
         let _ = m.evaluate(&synthetic);
     }
+    // pi reads idle on both logins: an API key paints no cost and no "(sub)".
+    let pi = bundled("pi");
+    for bar in [
+        "0.0%/1.0M (auto)   claude-opus-5-5 \u{2022} medium",
+        "$0.088 (sub) 2.7%/272k (auto)   gpt-5.5",
+    ] {
+        let rule = pi.evaluate(&view(bar)).map(|v| v.rule_id);
+        assert_eq!(rule, Some("idle_status_bar"), "{bar}");
+    }
     // A genuinely-unhosted harness still resolves to None (the fail-loud
     // guard, mirrors readiness OQ#9: no fail-open default). goose is a real
     // coding CLI we deliberately do not bundle a manifest for.

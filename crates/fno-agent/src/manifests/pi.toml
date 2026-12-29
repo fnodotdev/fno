@@ -46,13 +46,14 @@ priority = 900
 region = "bottom_non_empty_lines(6)"
 gate = { line_regex = '[\x{280b}\x{2819}\x{2839}\x{2838}\x{283c}\x{2834}\x{2826}\x{2827}\x{2807}\x{280f}]\s+Working\b' }
 
-# pi's status bar: the session cost, the "(sub)" subscription tag, the context
-# percentage, and the "(auto)" compaction tag, all on one line. Present on every
-# rendered screen, which is why it is the LOWEST-priority rule here rather than
-# a positive idle signal on its own.
+# pi's status bar, matched on the context meter alone (`2.7%/272k`, or `?/272k`
+# after a compaction). The cost figure and "(sub)" depend on the login: a fresh
+# API-key session paints `0.0%/1.0M (auto)` and neither (pi 1.12.0). "(auto)"
+# goes away when auto-compaction is off. Present on every rendered screen, which
+# is why it is the LOWEST-priority rule here.
 [[rule]]
 id = "idle_status_bar"
 state = "idle"
 priority = 100
 region = "bottom_non_empty_lines(3)"
-gate = { line_regex = '\$[0-9]+\.[0-9]+\s+\(sub\).*%/.*\(auto\)' }
+gate = { line_regex = '(^|\s)([0-9]+\.[0-9]+%|\?)/[0-9]+(\.[0-9]+)?[kM]?(\s|$)' }

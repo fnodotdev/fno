@@ -42,11 +42,17 @@ codex plugin add fno@fno
 
 This route follows `main`: Codex syncs the marketplace each time its daemon starts, and each new version needs your approval again. With the fno CLI installed, run `fno config plugin install codex --release` instead. It pins the plugin to your installed release, and `fno update` moves it.
 
+When fno's own setup installs the plugin, it also approves fno's own hooks in Codex, so Codex does not ask you to review them. Your own hooks are untouched. To see the approvals, read the `trusted_hash` entries under `[hooks.state]` in `~/.codex/config.toml`.
+
 The `--sparse .agents/plugins` flag matters. Without it Codex clones the whole repository as its catalog, instead of the one folder the catalog entry names. Codex asks for your approval again whenever a new fno version changes a hook's contents. Approve the version you expect. Never approve a version you did not expect to change.
 
 Antigravity (`agy`): run `bash scripts/install/agy-plugin.sh` from a clone. It installs a staged payload and checks that `agy plugin list` names Footnote. For a slow install, set `AGY_PLUGIN_INSTALL_TIMEOUT_S=120`.
 
 Every other harness has its own page under [harnesses/](harnesses/). [HARNESSES.md](HARNESSES.md) says what works on each one.
+
+### What fno reads from your own conversations
+
+fno does not learn from the agent conversations it did not start, unless you turn that on. To turn it on, run `fno config set user.learn_from_conversations true` in your own terminal. An agent cannot do it for you. A second setting, `user.save_conversations`, keeps a readable copy of each Claude Code or pi session. It is off by default too. [PRIVACY.md](../PRIVACY.md) lists what fno reads and keeps with each setting on and off, and how to delete it.
 
 ### The CLI alone
 

@@ -48,7 +48,8 @@
 // If the gate refuses, a plain native OpenCode session is unaffected.
 
 import { readFileSync, writeFileSync, unlinkSync, existsSync, mkdirSync } from "node:fs"
-import { join } from "node:path"
+import { join, resolve } from "node:path"
+import { homedir } from "node:os"
 import { execFile } from "node:child_process"
 
 // Every child this plugin runs is hook context: its fno calls never join the
@@ -448,6 +449,7 @@ const TOOL_TO_CLAUDE = {
   bash: "Bash",
   shell: "Bash",
   edit: "Edit",
+  multiedit: "Edit",
   write: "Write",
   patch: "Edit",
   apply_patch: "Edit",
@@ -611,6 +613,54 @@ function firstDenial(stdouts) {
   return null
 }
 
+// The guards read tool_input.file_path. OpenCode names the file `path` (2.x)
+// or `filePath` (1.x), and a patch names its files inside its text. Without a
+// named file a guard judges the session's folder and refuses the wrong edit.
+const ONE_FILE_TOOLS = new Set(["edit", "multiedit", "write", "read"])
+const PATCH_TOOLS = new Set(["patch", "apply_patch"])
+// Flag s: a path may hold U+2028, U+2029 or a CR, and OpenCode reads it whole.
+const PATCH_HEADER = /^\*\*\* (Add File|Update File|Delete File|Move to):(.+)$/s
+
+/** `{ kind, path, content }` per file a patch names; `content` is an added
+ * file's body. Headers match trimmed, as OpenCode's parser reads them, except
+ * an indented line inside an update hunk: that is file context. */
+function patchFiles(patchText) {
+  const files = []
+  for (const line of patchText.split("\n")) {
+    const last = files[files.length - 1]
+    const context = last && (last.kind === "Update File" || last.kind === "Move to") && line.startsWith(" ")
+    const header = context ? null : PATCH_HEADER.exec(line.trim())
+    if (header) files.push({ kind: header[1], path: header[2].trim(), content: "" })
+    else if (last?.kind === "Add File" && line.startsWith("+")) last.content += `${line.slice(1)}\n`
+  }
+  return files.filter((file) => file.path)
+}
+
+/** `[tool_name, tool_input]` rows to judge: one per file a patch names, else one. */
+function toolCalls(dir, tool, args) {
+  const name = (tool || "").toLowerCase()
+  const input = args ?? {}
+  const claude = toClaudeTool(tool)
+  // OpenCode expands a leading `~` to the home folder before it writes.
+  const absolute = (path) => resolve(dir, path.replace(/^~(?=$|\/)/, process.env.HOME || homedir()))
+  if (PATCH_TOOLS.has(name)) {
+    const files = patchFiles(String(input.patchText ?? ""))
+    // A patch that names no file stays unchanged: the guards then judge the
+    // session's folder, which refuses in the shared checkout. An added file is
+    // a Write, the only call the plan-location guard reads.
+    if (!files.length) return [[claude, input]]
+    return files.map((file) =>
+      file.kind === "Add File"
+        ? ["Write", { ...input, file_path: absolute(file.path), content: file.content }]
+        : [claude, { ...input, file_path: absolute(file.path) }],
+    )
+  }
+  // `path` on grep, glob and list is a folder, so only one-file tools promote.
+  const path = input.file_path || input.path || input.filePath
+  if (!ONE_FILE_TOOLS.has(name) || typeof path !== "string" || !path) return [[claude, input]]
+  return [[claude, { ...input, file_path: absolute(path) }]]
+}
+
 // ---------------------------------------------------------------------------
 // Shared hook bodies. Both the 1.x server arm and the 2.x setup arm call
 // these; neither holds a copy of a hooks.json payload shape. Each takes the
@@ -658,28 +708,32 @@ async function runSessionStart(root, dir, runProc, queue, sid) {
 
 async function runPreToolUse(root, dir, runProc, { tool, args, sessionID }) {
   if (!root) return
-  const payload = {
-    hook_event_name: "PreToolUse",
-    tool_name: toClaudeTool(tool),
-    tool_input: args ?? {},
-    cwd: dir,
-    session_id: sessionID,
+  for (const [toolName, toolInput] of toolCalls(dir, tool, args)) {
+    const payload = {
+      hook_event_name: "PreToolUse",
+      tool_name: toolName,
+      tool_input: toolInput,
+      cwd: dir,
+      session_id: sessionID,
+    }
+    const stdouts = await runHooksJson(root, "PreToolUse", payload, runProc)
+    const deny = firstDenial(stdouts)
+    if (deny) throw new Error(deny.reason)
   }
-  const stdouts = await runHooksJson(root, "PreToolUse", payload, runProc)
-  const deny = firstDenial(stdouts)
-  if (deny) throw new Error(deny.reason)
 }
 
 async function runPostToolUse(root, dir, runProc, { tool, args, sessionID }) {
   if (!root) return
-  const payload = {
-    hook_event_name: "PostToolUse",
-    tool_name: toClaudeTool(tool),
-    tool_input: args ?? {},
-    cwd: dir,
-    session_id: sessionID,
+  for (const [toolName, toolInput] of toolCalls(dir, tool, args)) {
+    const payload = {
+      hook_event_name: "PostToolUse",
+      tool_name: toolName,
+      tool_input: toolInput,
+      cwd: dir,
+      session_id: sessionID,
+    }
+    await runHooksJson(root, "PostToolUse", payload, runProc)
   }
-  await runHooksJson(root, "PostToolUse", payload, runProc)
 }
 
 async function runUserPromptSubmit(root, dir, runProc, { sessionID, prompt }) {
@@ -1028,9 +1082,7 @@ async function setup(ctx) {
               if (queued) eventLog("session.created:hooks", sid)
             })
             .catch((e) => console.error(`[footnote] SessionStart hooks failed: ${e}`))
-          // A subagent's session shares its parent's pane and folder, so its
-          // report must not reach the daemon as a session of that pane.
-          if (!event.data?.parentID) handle("created", sid)
+          handle("created", sid)
         } else if (event?.type === "session.execution.started") {
           // A new execution is a new turn: re-arm the latch. A runtime retry
           // after a failed execution fires this without a prompt hook, so the

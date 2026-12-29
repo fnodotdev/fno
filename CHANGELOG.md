@@ -8,6 +8,12 @@ Releases before 0.4.8 were built in a private repository. Their entries here sum
 
 ### Added
 
+* Added the setting `user.learn_from_conversations`, off by default. While it is off, fno keeps no words from the agent conversations it did not start and where no fno command or skill ran. Before, the background service read every Claude Code and Codex conversation on the computer and kept short quotes of the messages where you corrected an agent. While it is off, such a conversation also has no row in the You view or the Requests list, and no stop on an open correction. To turn it on, run `fno config set user.learn_from_conversations true` in your own terminal. Turning it off deletes nothing. PRIVACY.md lists what is read, what is kept, and how to delete it.
+
+* fno no longer saves a readable copy of each Claude Code or pi session by itself. The new setting `user.save_conversations` is off by default, for every session. Claude Code and pi keep their own file of each conversation, so the copy was a duplicate. If you want copies that stay after they clean up, run `fno config set user.save_conversations true` in your own terminal. fno deletes none of the copies you have in `~/.fno/db/saved-sessions/`.
+
+* Setup now says that it approved fno's own hooks in Codex, and where the approvals are.
+
 * Added the attention ledger: `fno inbox attention-ledger` reports the week's orchestration tax. The lead checkin shows the numbers as one line. The weekly report lands under the vault reports dir.
 
 ### Changed
@@ -27,7 +33,9 @@ Releases before 0.4.8 were built in a private repository. Their entries here sum
 
 ### Fixed
 
-* An answer to a question from OpenCode in a pane is no longer refused because a second session was bound to the same pane. When an answer cannot be delivered, fno now says it did not arrive and to type it in the agent's window.
+* OpenCode edits name their file to the guards. Before, a second OpenCode task was refused edits in its own task folder. A patch is judged once for each file it names.
+
+* An answer to a question from OpenCode is never typed into another agent's pane. When an answer cannot be delivered, fno says it did not arrive and to type it in the agent's window. When fno sends it but cannot confirm it, fno says so and asks you to look in the window first.
 
 * One Claude session row with no id no longer stops revival, removal and cleanup for good. If the row has a session id, fno names it by that. If it has none, it holds these jobs back only while its process is alive. A warning names the row and its account. Before, the main account dropped such a row without a word. A live session then read as gone.
 * The automatic WIP commit at the end of a session leaves out build and package folders. It takes at most 500 new files and 20 MB. One such commit held 14,331 files of a cargo home. The files stay on disk, and the commit message counts them.
