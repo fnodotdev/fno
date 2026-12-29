@@ -308,6 +308,12 @@ fn a_codex_worker_runs_only_approved_hooks_and_keeps_an_untrusted_mark() {
         assert!(said.contains(reason), "{said}");
         assert!(said.contains("--as thread"), "{said}");
         assert!(!pane.exists(), "a refused start opens no pane");
+        let id = "0197abcd-1234-7abc-9def-0123456789ab";
+        let folder = repo.to_string_lossy();
+        let resume = ["resume-argv", "codex", id, "--cwd", &folder];
+        let (code, said) = rig.run(repo, CLIENT, &resume);
+        assert_eq!(code, Some(3), "{said}");
+        assert!(said.contains(reason), "{said}");
         assert_eq!(rig.config(), before);
     }
 
