@@ -225,6 +225,19 @@ pub(crate) fn pending<'a>(
         })
         .collect();
     let to_render: Vec<&Value> = rows.iter().filter(|(_, r)| *r).map(|(m, _)| *m).collect();
+    let lines = render_lines(&handle, &to_render);
+    Pending {
+        handle,
+        rows,
+        form_by_id,
+        lines,
+        blocked,
+    }
+}
+
+/// The rendered block: whole mail first, then stored notices as one line per
+/// sender. Empty when nothing renders.
+fn render_lines(handle: &str, to_render: &[&Value]) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     if !to_render.is_empty() {
         lines.push(format!(
@@ -233,7 +246,7 @@ pub(crate) fn pending<'a>(
         ));
         // Stored notices trail the whole mail, one line per sender.
         let mut stored = Vec::new();
-        for &m in &to_render {
+        for &m in to_render {
             let field = move |key| crate::bus_read::str_field(m, key);
             let row = crate::mail_header::StoredRow {
                 from: field("from"),
@@ -265,13 +278,7 @@ pub(crate) fn pending<'a>(
             );
         }
     }
-    Pending {
-        handle,
-        rows,
-        form_by_id,
-        lines,
-        blocked,
-    }
+    lines
 }
 
 /// Move each read form's cursor to that form's last unread id and write one
