@@ -606,7 +606,10 @@ fn a_release_install_pins_the_installed_release_and_moves_only_with_it() {
         !live.iter().any(|c| c.contains(" remove ")),
         "the same marketplace re-adds in place: {live:?}"
     );
-    assert_eq!(inspect_release(&mut fake, "0.5.0")["status"], "fresh");
+    assert_eq!(
+        inspect_release(&mut fake, "0.5.0").pointer("/status"),
+        Some(&json!("fresh"))
+    );
 }
 
 #[test]

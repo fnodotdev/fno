@@ -1178,32 +1178,8 @@ struct Candidate {
     digest: String,
 }
 
-/// Prove Codex can parse and install the candidate without touching live state.
-/// A release candidate (no `dev` root) gets its own catalog in the scratch
-/// home, so the live catalog is not written before the proof.
-fn validate_candidate(r: Runner, dev: Option<&Path>, release: &str) -> Res<Candidate> {
-    let scratch = tempfile::Builder::new()
-        .prefix("fno-codex-candidate-")
-        .tempdir()
-        .map_err(|e| ConvergeError::new("candidate-home", e.to_string()))?;
-    let home = scratch.path();
-    let catalog_root = home.join("release-marketplace");
-    let want = match dev {
-        Some(root) => Want::Local(root),
-        None => {
-            write_release_catalog(&catalog_root, release)?;
-            Want::Release(&catalog_root)
-        }
-    };
-    let source = match want {
-        Want::Release(root) | Want::Local(root) => resolved(root).display().to_string(),
-    };
-    run(
-        r,
-        "candidate-marketplace-add",
-        &marketplace_add_argv(&source, None, &[]),
-        home,
-    )?;
+/// The candidate home lists exactly one `fno@fno` to add.
+fn one_candidate_listed(r: Runner, home: &Path) -> Res<()> {
     let listed = run(
         r,
         "candidate-plugin-list",
@@ -1240,6 +1216,36 @@ fn validate_candidate(r: Runner, dev: Option<&Path>, release: &str) -> Res<Candi
             ),
         ));
     }
+    Ok(())
+}
+
+/// Prove Codex can parse and install the candidate without touching live state.
+/// A release candidate (no `dev` root) gets its own catalog in the scratch
+/// home, so the live catalog is not written before the proof.
+fn validate_candidate(r: Runner, dev: Option<&Path>, release: &str) -> Res<Candidate> {
+    let scratch = tempfile::Builder::new()
+        .prefix("fno-codex-candidate-")
+        .tempdir()
+        .map_err(|e| ConvergeError::new("candidate-home", e.to_string()))?;
+    let home = scratch.path();
+    let catalog_root = home.join("release-marketplace");
+    let want = match dev {
+        Some(root) => Want::Local(root),
+        None => {
+            write_release_catalog(&catalog_root, release)?;
+            Want::Release(&catalog_root)
+        }
+    };
+    let source = match want {
+        Want::Release(root) | Want::Local(root) => resolved(root).display().to_string(),
+    };
+    run(
+        r,
+        "candidate-marketplace-add",
+        &marketplace_add_argv(&source, None, &[]),
+        home,
+    )?;
+    one_candidate_listed(r, home)?;
     run(
         r,
         "candidate-plugin-add",
