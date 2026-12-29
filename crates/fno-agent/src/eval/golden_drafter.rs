@@ -49,7 +49,7 @@ struct Reply {
 fn prompt(draft: &str) -> String {
     format!(
         "You turn one user correction into a golden eval task for this repository. Read docs/evals.md section Goldens first.\n\
-Rules: the rule must be findable in the repo; the grade must be mechanical (file-exists or exit commands on files the worker writes); the prompt asks for recall of the exact action, never a choice among listed options; no `gh`.\n\
+Rules: the rule must be findable in the repo; the grade must be mechanical (file-exists or exit commands on files the worker writes); the prompt asks for recall of the exact action, never a choice among listed options; no `gh`; keep the quote as said, and when it names a model id while the rule or expected answer names a newer one, add the newer id in square brackets after it.\n\
 Draft:\n{draft}\n\
 Reply with one JSON object and nothing else.\n\
 A usable case: {{\"verdict\":\"case\",\"bank\":\"<full bank task YAML: id golden-<slug>, tier capability, prompt, grade, timeout_minutes, tags [golden], golden block with source, quote, expected, rule, failure_type, cost, outcome>\",\"fixture\":\"<metrics fixture YAML: cases list with at least 3 label good and 3 label bad, each {{id, label, files}}>\"}}\n\
