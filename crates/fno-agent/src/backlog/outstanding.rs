@@ -1386,7 +1386,7 @@ pub fn run_outstanding(args: &[String]) -> i32 {
             "--json" | "-J" => as_json = true,
             "--all" => question_cap = usize::MAX,
             "-h" | "--help" => {
-                println!("usage: fno inbox outstanding [--all] [--json|-J]\n       fno inbox outstanding <PR number|node|worker|D number>... [--json|-J]");
+                println!("usage: fno inbox outstanding [--json|-J] [--all]\n       fno inbox outstanding <PR number|node|worker|D number>... [--json|-J]");
                 return 0;
             }
             other if other.starts_with('-') => {
