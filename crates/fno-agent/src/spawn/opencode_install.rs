@@ -615,7 +615,6 @@ pub fn install(cwd: &Path) -> Result<InstallReceipt, String> {
     manifest.opencode_contract = contract.label().to_string();
     let mut written = 0;
     let mut skipped = 0;
-    let mut removed = 0;
     let mut kept: Vec<String> = Vec::new();
     let mut replaced_legacy: Vec<LegacyReplacement> = Vec::new();
     for (rel, bytes) in &entries {
@@ -662,33 +661,7 @@ pub fn install(cwd: &Path) -> Result<InstallReceipt, String> {
         manifest.files.insert(rel.clone(), hash);
         written += 1;
     }
-    // Upgrade: entries the new tree no longer ships come off disk, but only
-    // when their bytes still match the manifest hash - a file the user edited
-    // since the install is theirs, kept and named (same rule as uninstall).
-    let lost: Vec<String> = manifest
-        .files
-        .keys()
-        .filter(|rel| !entries.contains_key(*rel))
-        .cloned()
-        .collect();
-    for rel in &lost {
-        let dest = conf.join(rel);
-        let recorded = manifest.files.get(rel).cloned();
-        let is_ours = recorded
-            .map(|h| {
-                std::fs::read(&dest)
-                    .ok()
-                    .map(|b| blake3::hash(&b).to_hex().as_str() == h.as_str())
-                    .unwrap_or(false)
-            })
-            .unwrap_or(false);
-        if is_ours && std::fs::remove_file(&dest).is_ok() {
-            removed += 1;
-        } else if dest.is_file() {
-            kept.push(rel.clone());
-        }
-        manifest.files.remove(rel);
-    }
+    let removed = drop_unshipped(&conf, &mut manifest, &entries, &mut kept);
     write_manifest(&conf, &manifest)?;
     Ok(InstallReceipt {
         action: "install",
@@ -710,6 +683,38 @@ pub fn install(cwd: &Path) -> Result<InstallReceipt, String> {
         config_dir_source: conf_source,
         replaced_legacy,
     })
+}
+
+/// Upgrade: entries the new tree no longer ships come off disk, but only
+/// when their bytes still match the manifest hash - a file the user edited
+/// since the install is theirs, kept and named (same rule as uninstall).
+/// Returns how many came off.
+fn drop_unshipped(
+    conf: &Path,
+    manifest: &mut Manifest,
+    entries: &BTreeMap<String, Vec<u8>>,
+    kept: &mut Vec<String>,
+) -> usize {
+    let lost: Vec<String> = manifest
+        .files
+        .keys()
+        .filter(|rel| !entries.contains_key(*rel))
+        .cloned()
+        .collect();
+    let mut removed = 0;
+    for rel in &lost {
+        let dest = conf.join(rel);
+        let is_ours = manifest.files.get(rel).is_some_and(|h| {
+            std::fs::read(&dest).is_ok_and(|b| blake3::hash(&b).to_hex().as_str() == h.as_str())
+        });
+        if is_ours && std::fs::remove_file(&dest).is_ok() {
+            removed += 1;
+        } else if dest.is_file() {
+            kept.push(rel.clone());
+        }
+        manifest.files.remove(rel);
+    }
+    removed
 }
 
 #[derive(Serialize, Debug)]
