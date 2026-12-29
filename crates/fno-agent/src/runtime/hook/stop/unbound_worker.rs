@@ -35,11 +35,7 @@ fn reason_in(
     let node = row.node.as_deref().filter(|node| {
         !node.is_empty() && node.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
     })?;
-    // A node read off the session's own text or folder is a mention, not an
-    // order: only a target seed that names it asks for a start.
-    if matches!(row.node_basis.as_deref(), Some("first-turn" | "worktree"))
-        && crate::naming::target_seed_node(seed).as_deref() != Some(node)
-    {
+    if crate::node_bind::only_mentions_node(row) {
         return None;
     }
     let entry = crate::backlog::graph_store::read_one(graph, node).ok()??;
