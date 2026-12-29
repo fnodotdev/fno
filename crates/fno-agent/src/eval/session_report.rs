@@ -979,6 +979,15 @@ pub(crate) fn handle_session_report(
     }
 }
 
+/// The fields the pane-side lookup reads from `fno mux pane keeper list --json`.
+#[derive(serde::Deserialize)]
+struct KeeperRow {
+    session: Option<String>,
+    child_pid: Option<u64>,
+    socket: Option<String>,
+    stale: Option<Value>,
+}
+
 /// The pane-side lookup for a daemon-hosted harness: reads keeper pane truth
 /// (`fno mux pane ls --json`, `fno mux pane keeper list --json`, joined on
 /// child_pid; the keeper row supplies the mux session the pane row lacks)
@@ -1010,16 +1019,13 @@ pub(crate) fn pane_side_lookup(
         return None;
     }
     let panes: Vec<Value> = serde_json::from_slice(&panes_out.stdout).ok()?;
-    let keepers: Vec<Value> = serde_json::from_slice(&keepers_out.stdout).ok()?;
+    let keepers: Vec<KeeperRow> = serde_json::from_slice(&keepers_out.stdout).ok()?;
     let mut pane_rows: Vec<crate::pane_claim::PaneRow> = Vec::new();
     for keeper in &keepers {
-        let Some(session) = keeper.get("session").and_then(Value::as_str) else {
+        let (Some(session), Some(child)) = (keeper.session.as_deref(), keeper.child_pid) else {
             continue;
         };
-        let Some(child) = keeper.get("child_pid").and_then(Value::as_u64) else {
-            continue;
-        };
-        if keeper.get("stale").is_some() {
+        if keeper.stale.is_some() {
             continue;
         }
         let Some(pane_row) = panes
@@ -1044,11 +1050,18 @@ pub(crate) fn pane_side_lookup(
                 .to_string(),
             // The mux stamps this file at each Enter into the pane.
             submit_age: keeper
-                .get("socket")
-                .and_then(Value::as_str)
+                .socket
+                .as_deref()
                 .filter(|_| by_submit)
                 .map(|sock| std::path::Path::new(sock).with_extension("submit"))
-                .and_then(|stamp| std::fs::metadata(stamp).ok()?.modified().ok()?.elapsed().ok()),
+                .and_then(|stamp| {
+                    std::fs::metadata(stamp)
+                        .ok()?
+                        .modified()
+                        .ok()?
+                        .elapsed()
+                        .ok()
+                }),
         });
     }
     let table = crate::census::process_table();

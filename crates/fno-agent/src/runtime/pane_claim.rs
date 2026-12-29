@@ -257,9 +257,7 @@ pub(crate) fn claimed_panes(
 pub(crate) fn join_claim(harness: &str, session_id: &str, cwd: &str) -> Option<PaneClaim> {
     ambient().or_else(|| {
         daemon_hosted(harness)
-            .then(|| {
-                remembered(session_id).or_else(|| lookup(harness, session_id, cwd, false))
-            })
+            .then(|| remembered(session_id).or_else(|| lookup(harness, session_id, cwd, false)))
             .flatten()
     })
 }
