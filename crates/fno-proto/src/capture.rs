@@ -183,6 +183,9 @@ pub fn capture(
         }
     };
 
+    // A child that exited 0 between the last poll and the kill finished: its
+    // output reads as held, overflow or complete, never as a deadline kill.
+    let timed_out = timed_out && !status.success();
     let exited = Instant::now();
     let cap = limits.deadline.max(exited) + DRAIN;
     let give_up = if timed_out {

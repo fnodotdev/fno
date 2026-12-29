@@ -9,8 +9,7 @@ use crate::harness::{AsHarness, Harness};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::thread;
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -232,45 +231,23 @@ fn codex_machine_leg() -> ReadinessLeg {
 }
 
 fn codex_marketplace_leg(binary: &Path, marketplace: &str) -> ReadinessLeg {
-    let mut child = match Command::new(binary)
+    use crate::bounded_cmd::OutputBounded;
+    let started = Instant::now();
+    let output = match Command::new(binary)
         .args(["plugin", "list", "--json", "-m", marketplace])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
+        .output_bounded(CODEX_PLUGIN_LIST_TIMEOUT.as_secs())
     {
-        Ok(child) => child,
+        Ok(output) => output,
         Err(error) => {
             return ReadinessLeg::unreadable(format!("codex plugin list failed: {error}"))
         }
     };
-    let deadline = Instant::now() + CODEX_PLUGIN_LIST_TIMEOUT;
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(25)),
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return ReadinessLeg::unreadable(format!(
-                    "codex plugin list timed out after {}s",
-                    CODEX_PLUGIN_LIST_TIMEOUT.as_secs()
-                ));
-            }
-            Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return ReadinessLeg::unreadable(format!("codex plugin list wait failed: {error}"));
-            }
-        }
+    if !output.status.success() && started.elapsed() >= CODEX_PLUGIN_LIST_TIMEOUT {
+        return ReadinessLeg::unreadable(format!(
+            "codex plugin list timed out after {}s",
+            CODEX_PLUGIN_LIST_TIMEOUT.as_secs()
+        ));
     }
-    let output = match child.wait_with_output() {
-        Ok(output) => output,
-        Err(error) => {
-            return ReadinessLeg::unreadable(format!(
-                "codex plugin list output unreadable: {error}"
-            ))
-        }
-    };
     if !output.status.success() {
         let detail = String::from_utf8_lossy(&output.stderr);
         return ReadinessLeg::unreadable(format!(

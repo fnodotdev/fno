@@ -177,11 +177,20 @@ fn run_unadmitted(
     after_exit: std::time::Duration,
 ) -> std::io::Result<std::process::Output> {
     use std::os::unix::process::CommandExt;
+    // The step a push deadline names: the subcommand, or the program when the
+    // first argument is a flag (`curl -K -`, `git -C <dir>`).
     let step = cmd
         .get_args()
         .next()
         .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| cmd.get_program().to_string_lossy().into_owned());
+        .filter(|first| !first.starts_with('-'))
+        .unwrap_or_else(|| {
+            std::path::Path::new(cmd.get_program())
+                .file_name()
+                .unwrap_or(cmd.get_program())
+                .to_string_lossy()
+                .into_owned()
+        });
     let limit = push_deadline_limit(std::time::Duration::from_secs(secs), &step);
     if limit.is_zero() {
         return Err(std::io::Error::new(
