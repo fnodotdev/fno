@@ -73,7 +73,7 @@ fn draft_body(
             "ts_turn": row.get("ts_turn"),
             "node": row.pointer("/node/value"),
             "head_sha": row.pointer("/head_sha/value"),
-            "repo": row.get("repo"),
+            "repo": row.pointer("/repo"),
         },
     });
     if let Some(l) = labels {
