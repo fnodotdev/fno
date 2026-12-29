@@ -115,6 +115,14 @@ fn a_holder_promote_over_own_scope_succeeds() {
     let target = rows.entries.iter().find(|r| r.name == "lucia").unwrap();
     assert_eq!(target.role_level, Some(1), "{receipt}");
     assert_eq!(target.role_scope.as_deref(), Some("x-own"));
+    // The fixture config carries no lead.enabled, so the grant armed no
+    // manifest; the receipt notice names the exact remedy.
+    assert!(
+        receipt["notice"]
+            .as_str()
+            .is_some_and(|notice| notice.contains("fno config set lead.enabled true")),
+        "{receipt}"
+    );
 }
 
 #[test]

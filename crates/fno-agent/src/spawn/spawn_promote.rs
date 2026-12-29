@@ -293,6 +293,29 @@ fn refuse(text: &str) -> i32 {
     2
 }
 
+/// The lead-loop-off refusal the client seam applies to a `--promote` spawn.
+/// It names the exact remedy; the gate never flips the setting itself. The
+/// hq promote door keeps granting with the loop off and prints the same
+/// command in its receipt notice.
+pub const LEAD_DISABLED_REFUSAL: &str = "config.lead.enabled is false, so no lead is \
+     promoted. Run `fno config set lead.enabled true`, then retry.";
+
+/// `--promote` checks `lead.enabled` before any launch or record: plan()
+/// keeps every fact in memory and the registry stamp happens only in the
+/// post-launch settle, so a refusal here leaves every role row and manifest
+/// as it was, including a live lead's hand-off. `Ok(())` when no promotion
+/// is planned or the loop is on.
+pub fn lead_gate(promotion: &Option<Promotion>) -> Result<(), i32> {
+    if promotion.is_none() {
+        return Ok(());
+    }
+    let cwd = std::env::current_dir().unwrap_or_default();
+    if crate::lead_state::lead_loop_enabled(&cwd) {
+        return Ok(());
+    }
+    Err(refuse(LEAD_DISABLED_REFUSAL))
+}
+
 /// The raw `--role-level`/`--role-scope` pair's gate: the unguarded twin of
 /// the promote road. A complete pair widens the pane posture, the codex
 /// sandbox and the minted thread row, and the mint trusts the caller seam
