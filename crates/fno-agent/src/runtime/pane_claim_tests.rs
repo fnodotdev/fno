@@ -51,9 +51,29 @@ fn happy_path_binds_to_pane() {
         claim,
         PaneClaim {
             session: "main".into(),
-            pane_id: 7
+            pane_id: 7,
+            pid: Some(20),
         }
     );
+
+    // A report on a row whose recorded process is gone writes the live pid
+    // with its start time, and clears both when it knows no pid.
+    let mut row = crate::state::RegistryEntry::default();
+    row.mux = Some(crate::state::MuxRef {
+        session: "main".into(),
+        pane_id: 7,
+    });
+    row.pid = Some(crate::row_verdict::reaped_pid());
+    let live = PaneClaim {
+        pid: Some(std::process::id()),
+        ..claim
+    };
+    super::record_pid(&mut row, Some(&live), false);
+    assert_eq!(row.pid, Some(std::process::id()));
+    assert!(row.pid_start_time.is_some());
+    row.pid = Some(crate::row_verdict::reaped_pid());
+    super::record_pid(&mut row, None, false);
+    assert_eq!((row.pid, row.pid_start_time), (None, None));
 }
 
 /// AC2-ERR: nested under another claude (claude -> zsh -> claude -> bash

@@ -279,12 +279,8 @@ pub(crate) fn handle_session_report(
     // A proven pane claim rides as {session, pane_id}; anything else (absent,
     // malformed) is ignored - the report still stores normally, it just
     // binds no pane.
-    let pane_claim: Option<crate::pane_claim::PaneClaim> = params_object(p, "pane").and_then(|v| {
-        let obj = v.as_object()?;
-        let session = obj.get("session")?.as_str()?.to_string();
-        let pane_id = obj.get("pane_id")?.as_u64()?;
-        Some(crate::pane_claim::PaneClaim { session, pane_id })
-    });
+    let pane_claim: Option<crate::pane_claim::PaneClaim> =
+        params_object(p, "pane").and_then(|v| serde_json::from_value(v.clone()).ok());
     let mut pane_rebind: Option<(Option<crate::state::MuxRef>, crate::state::MuxRef)> = None;
     // A daemon-hosted harness reports from the per-machine daemon, so the
     // client-side ancestry proof can never fire for it. When no claim rode
@@ -723,7 +719,9 @@ pub(crate) fn handle_session_report(
         if let Some(src) = &source {
             entry.start_source = Some(src.clone());
         }
-        if entry.short_id.is_empty() {
+        // A pane row's live ref is its `mux`; a transport key beside it is
+        // refused at the write, which would drop the whole report.
+        if entry.short_id.is_empty() && entry.mux.is_none() {
             if let Some(short) = &short_backfill {
                 entry.short_id = short.clone();
             }
@@ -742,6 +740,7 @@ pub(crate) fn handle_session_report(
                 entry.cwd = new_cwd.to_string();
             }
         }
+        crate::pane_claim::record_pid(entry, effective_claim.as_ref(), pane_rebind.is_some());
         if let Some((short, pid)) = &bg_refresh {
             // A row already past its live lifetime (exited, retired, ...)
             // never gets reanimated by a roster hit on a recycled pid or
@@ -1577,7 +1576,10 @@ pub async fn run_session_report(rest: &[String], home: &AgentsHome) -> i32 {
     // so a daemon-hosted harness (opencode's plugin runs inside the
     // per-machine serve daemon) can still be bound from the pane side.
     if let Some(claim) = crate::pane_claim::ambient() {
-        params["pane"] = json!({"session": claim.session, "pane_id": claim.pane_id});
+        let pane = json!({"session": claim.session, "pane_id": claim.pane_id, "pid": claim.pid});
+        if let Some(object) = params.as_object_mut() {
+            object.insert("pane".to_string(), pane);
+        }
     }
     // The report's cwd rides always now: the worker's own heal keys on it
     // (the retired Python hook passed --cwd on every worker report). An

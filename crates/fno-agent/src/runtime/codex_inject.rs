@@ -2980,6 +2980,28 @@ async fn start_turn(
     classify_turn_start_response(&raw)
 }
 
+/// Every thread the managed app-server has loaded, for a synchronous caller.
+/// A server that does not answer in time, or a list cut short, is an `Err`.
+/// Runs on its own thread so a caller inside a runtime can ask too.
+pub(crate) fn loaded_thread_ids_blocking() -> Result<Vec<String>, &'static str> {
+    let sock = CodexDaemonAdapter::from_environment().control_socket();
+    let ask = move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|_| "io-error")?;
+        runtime.block_on(async {
+            tokio::time::timeout(std::time::Duration::from_secs(3), discover(&sock))
+                .await
+                .map_err(|_| "no-answer")?
+        })
+    };
+    std::thread::spawn(ask)
+        .join()
+        .map_err(|_| "io-error")?
+        .map(|threads| threads.into_iter().map(|t| t.session_id).collect())
+}
+
 async fn discover(sock: &Path) -> Result<Vec<LoadedThread>, &'static str> {
     let (mut sink, mut stream) = connect_app_server(sock).await?;
 
