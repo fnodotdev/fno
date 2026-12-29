@@ -146,11 +146,31 @@ fn card(q: &Question) -> String {
     facts.push(format!("asked{by} on {}", asked_on(q)));
     facts.extend(q.ts.get(..10).map(str::to_string));
     facts.extend(q.quiet.clone());
+    let step = match q.session_id.as_deref().filter(|_| refused_in_chat(q)) {
+        Some(session) => format!(
+            "Allow it in the chat of {} on {}: claude --resume {session}",
+            asker.map_or("the worker", String::as_str),
+            asked_on(q)
+        ),
+        None => format!("Answer: fno inbox outstanding clear {shown} --answer \"...\""),
+    };
     format!(
-        "{shown}  {}\n  {}\n  Answer: fno inbox outstanding clear {shown} --answer \"...\"",
+        "{shown}  {}\n  {}\n  {step}",
         crate::outstanding::one_line(&q.question, 1000).0,
         facts.join("; "),
     )
+}
+
+/// Whether the question waits on a permission that auto mode refused. An
+/// answer on the board does not reach that prompt; the worker's chat does.
+fn refused_in_chat(q: &Question) -> bool {
+    let subject = q.subject.as_deref().unwrap_or_default();
+    let text = format!("{} {subject}", q.question).to_lowercase();
+    subject.starts_with("review-refused")
+        || (["auto mode", "auto-mode"].iter().any(|w| text.contains(w))
+            && ["refus", "block", "denied", "waits on", "waiting on"]
+                .iter()
+                .any(|w| text.contains(w)))
 }
 
 /// The human answer to a lookup, and whether anything matched.
@@ -170,8 +190,16 @@ fn matches<'a>(subjects: &[Subject], board: &'a Board) -> Vec<&'a Question> {
     board.questions.iter().filter(named).collect()
 }
 
-/// Exit 0 with a match, 1 with none or an unreadable board.
+/// Exit 0 with a match, 1 with none or an unreadable board, 2 when the words
+/// name nothing.
 pub(crate) fn run(words: &[String], as_json: bool, cwd: &Path) -> i32 {
+    // `PR 1990` typed as two words.
+    let named = |word: &&String| !word.trim().eq_ignore_ascii_case("pr");
+    let words: Vec<&String> = words.iter().filter(named).collect();
+    if words.is_empty() {
+        eprintln!("{}", crate::outstanding::USAGE);
+        return 2;
+    }
     let board = match Board::read(cwd) {
         Ok(board) => board,
         Err(BoardUnread(e)) => {
@@ -186,8 +214,6 @@ pub(crate) fn run(words: &[String], as_json: bool, cwd: &Path) -> i32 {
     let graph = crate::graph_get::default_graph_path();
     let subjects: Vec<Subject> = words
         .iter()
-        // `PR 1990` typed as two words.
-        .filter(|word| !word.eq_ignore_ascii_case("pr"))
         .map(|word| Subject::parse(word, &graph, &workers))
         .collect();
     if as_json {

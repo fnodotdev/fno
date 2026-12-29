@@ -8,13 +8,16 @@
 //! 2. A waiting-on-you line that two earlier replies already carried goes
 //!    back to be filed on the question board once. The board renders the
 //!    footer; a typed one repeats the ask until the user stops reading it.
-//! 3. A waiting-on-you line that names a PR, a node or a worker goes back
-//!    when the reply does not carry the number of its open question. The user
-//!    answers by number, and a PR number alone finds nothing.
+//! 3. A waiting-on-you line goes back when the reply does not carry the
+//!    number of its open question. The user answers by number, and a PR
+//!    number alone finds nothing.
 //! 4. A node the lead filed from a user request goes back when it
 //!    leaves the turn as a bare idea: neither dispatched (a claim on it, or a
 //!    status past the idea rungs) nor parked with a named reason (a deferral,
 //!    which always carries one, or a blocker).
+//!
+//! Checks 1 to 3 read only a line that names a PR, a node or a worker. A
+//! sentence that names no work can ask for nothing.
 //!
 //! A turn is every row after the previous end-of-turn reply, so a beat woken
 //! by a loop, mail or hook row is its own turn whatever shape the wake takes.
@@ -82,11 +85,14 @@ pub(super) fn gate(transcript: &Path, session_ids: &[&str], message: &str) -> Ve
     let Some(turn) = read_tail(transcript).and_then(|raw| parse_turn(&raw, message)) else {
         return Verdict::Pass;
     };
-    if let Some(reason) = unread_ask(message, &turn).or_else(|| repeated_ask(message, &turn)) {
+    let graph = crate::backlog::database_path(&crate::graph_get::default_graph_path());
+    let facts = LiveFacts::new(&graph, session_ids);
+    if let Some(reason) =
+        unread_ask(message, &turn, &facts).or_else(|| repeated_ask(message, &turn, &facts))
+    {
         return Verdict::Block(reason);
     }
-    let graph = crate::backlog::database_path(&crate::graph_get::default_graph_path());
-    let numbered = unnumbered_ask(message, &turn, &LiveFacts::new(&graph, session_ids));
+    let numbered = unnumbered_ask(message, &turn, &facts);
     if matches!(numbered, Verdict::Block(_)) {
         return numbered;
     }
@@ -174,13 +180,45 @@ fn settled_in(graph: &Path, subject: &Subject) -> bool {
     crate::store_conn::open_read(graph).is_ok_and(|db| db.query_row(sql, [key], |_| Ok(())).is_ok())
 }
 
-/// Whether the reply itself says PR `pr` merged or closed.
+/// Whether the reply itself says PR `pr` merged or closed. One unclear
+/// statement, such as `not merged PR 1990`, leaves it open: an extra turn
+/// costs less than an ask with no number.
 fn said_closed(message: &str, pr: u64) -> bool {
     let ended = "(?:merged|closed|landed)";
     let pattern = format!(
         r"(?i)\b{ended}\s+(?:PR\s*)?#?{pr}\b|\b{pr}\b[\s:(]+(?:(?:is|was|has|got|been|now|already|just)\s+)*{ended}\b"
     );
-    regex::Regex::new(&pattern).is_ok_and(|re| re.is_match(message))
+    let Ok(re) = regex::Regex::new(&pattern) else {
+        return false;
+    };
+    let mut said = re.find_iter(message).peekable();
+    said.peek().is_some()
+        && said.all(|found| {
+            let before = message.get(..found.start()).unwrap_or_default();
+            let clause = before.rsplit(['.', ':', ';', '!', '?', '\n']).next();
+            let after = message.get(found.end()..).unwrap_or_default().trim_start();
+            !unclear_regex().is_match(clause.unwrap_or_default())
+                && !after.starts_with('?')
+                && !words(after).next().is_some_and(is_condition)
+        })
+}
+
+/// A word before `merged` that makes it a negation, a condition or a wish.
+fn unclear_regex() -> &'static regex::Regex {
+    static UNCLEAR: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    UNCLEAR.get_or_init(|| {
+        regex::Regex::new(
+            r"(?i)\b(?:not|never|no|nothing|cannot|without|if|when|once|until|unless|before|after|will|would|could|should|can|may|to|want|need|get)\b|n['\u{2019}]t\b",
+        )
+        .expect("unclear regex is valid")
+    })
+}
+
+/// A word right after `merged` that says when, not that.
+fn is_condition(word: &str) -> bool {
+    ["if", "when", "once", "until", "unless", "after", "pending"]
+        .iter()
+        .any(|condition| word.eq_ignore_ascii_case(condition))
 }
 
 /// The PRs, nodes and workers `text` names.
@@ -220,6 +258,25 @@ fn numbers_in(text: &str) -> Vec<Subject> {
             Subject::Question(id.unwrap_or_else(|| word.to_ascii_uppercase()))
         })
         .collect()
+}
+
+/// The first ask of `message` that names a PR, a node or a worker and that
+/// `held` holds: in its sentence, in the one before it, or in its list.
+fn ask_on_work(message: &str, facts: &dyn Facts, held: impl Fn(&str) -> bool) -> Option<String> {
+    let mut asks = waiting_asks(message);
+    asks.retain(|waiting| held(&waiting.ask));
+    if asks.is_empty() {
+        return None;
+    }
+    let workers = facts.workers();
+    let named = |text: &str| !subjects_in(text, &workers, facts).is_empty();
+    asks.into_iter()
+        .find(|waiting| {
+            named(waiting.sentence)
+                || (waiting.items.is_empty() && named(waiting.before))
+                || waiting.items.iter().any(|item| named(item))
+        })
+        .map(|waiting| waiting.ask)
 }
 
 /// Block when an ask names a PR, a node or a worker and the reply does not
@@ -507,7 +564,7 @@ fn parse_turn(raw: &str, message: &str) -> Option<Turn> {
     })
 }
 
-fn unread_ask(message: &str, turn: &Turn) -> Option<String> {
+fn unread_ask(message: &str, turn: &Turn, facts: &dyn Facts) -> Option<String> {
     if turn
         .commands
         .iter()
@@ -515,7 +572,7 @@ fn unread_ask(message: &str, turn: &Turn) -> Option<String> {
     {
         return None;
     }
-    let ask = waiting_asks_in(message).into_iter().next()?;
+    let ask = ask_on_work(message, facts, |_| true)?;
     Some(format!(
         "This report says work waits on the user (\"{ask}\"), and this turn read no live state \
 behind it. Re-read that state now (gh run view, gh pr view, fno do pr status, fno inbox \
@@ -528,7 +585,7 @@ and re-raised only when its state changes. If it changed, say what changed."
 /// [`REPEAT_PRIOR`] earlier replies already stated, and this turn filed
 /// nothing. The board holds one copy of a decision with what each option
 /// does; the reply footer is read from it, never typed again.
-fn repeated_ask(message: &str, turn: &Turn) -> Option<String> {
+fn repeated_ask(message: &str, turn: &Turn, facts: &dyn Facts) -> Option<String> {
     if turn
         .commands
         .iter()
@@ -541,7 +598,7 @@ fn repeated_ask(message: &str, turn: &Turn) -> Option<String> {
         .iter()
         .map(|reply| waiting_asks_in(reply))
         .collect();
-    let ask = waiting_asks_in(message).into_iter().find(|ask| {
+    let ask = ask_on_work(message, facts, |ask| {
         prior
             .iter()
             .filter(|asks| asks.iter().any(|seen| same_ask(ask, seen)))

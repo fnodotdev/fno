@@ -56,6 +56,8 @@ pub struct Board {
     /// open one.
     answered: Vec<AnsweredItem>,
     questions_error: Option<String>,
+    /// The line of the same read while other machines' questions do not arrive.
+    board_lag: Option<String>,
     questions_read: bool,
     prs: Vec<Value>,
     /// The last backlog read failed; `prs` is the last good list.
@@ -165,6 +167,7 @@ impl Board {
         match questions {
             Ok(mut fold) => {
                 self.answered = answered_newest_first(std::mem::take(&mut fold.answered));
+                self.board_lag = fold.board_lag.take();
                 self.questions = open_questions(fold, backlog, agents);
                 self.questions_error = None;
             }
@@ -342,6 +345,7 @@ impl Board {
                 waiting.insert("questions".into(), json!(items))
             }
         };
+        waiting.insert("board_lag".into(), json!(self.board_lag));
         match self.mine_error() {
             Some(reason) => waiting.insert("mine_error".into(), json!(reason)),
             None => {
@@ -687,8 +691,10 @@ mod tests {
 
     #[tokio::test]
     async fn two_machine_fold_serializes_every_seat_and_question_host() {
-        let qs = questions(&[None, Some("mac2"), Some("mac2"), Some("answered")]);
+        let mut qs = questions(&[None, Some("mac2"), Some("mac2"), Some("answered")]);
+        qs.board_lag = Some("Board not synced".into());
         let m = read(&HqCache::default(), Ok(two_machines()), Ok(qs), 100).await;
+        assert_eq!(m["waiting"]["board_lag"], "Board not synced");
         let seats = |i: usize| {
             m["machines"][i]["leads"][0]["seats"]
                 .as_array()

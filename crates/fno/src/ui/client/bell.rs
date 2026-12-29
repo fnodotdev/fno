@@ -551,10 +551,15 @@ fn persona_rows(project: &str) -> Vec<Row> {
     out
 }
 
-/// The line that says other machines' questions do not arrive here.
-fn lag_row(view: &View) -> Option<Row> {
-    let fold = view.questions_fold.as_ref()?;
-    fold.board_lag.clone().map(Row::Info)
+/// The line that says other machines' questions do not arrive here, wrapped
+/// so a narrow panel still shows the machine and the time.
+fn lag_rows(view: &View) -> Vec<Row> {
+    let fold = view.questions_fold.as_ref();
+    let Some(lag) = fold.and_then(|fold| fold.board_lag.as_deref()) else {
+        return Vec::new();
+    };
+    let lines = wrap_body(lag, text_width(panel_width(view, view.term.1 as usize)));
+    lines.into_iter().map(Row::Info).collect()
 }
 
 /// The Questions tab: the cached fold, open questions, then answered with
@@ -580,7 +585,7 @@ fn question_rows(view: &View) -> Vec<Row> {
     if view.questions_inflight && view.questions_fold.is_some() {
         out.push(Row::Info("refreshing...".into()));
     }
-    out.extend(lag_row(view));
+    out.extend(lag_rows(view));
     let mut open: Vec<_> = merged
         .as_ref()
         .into_iter()
@@ -666,7 +671,7 @@ fn all_rows(view: &View) -> Vec<Row> {
     } else if view.questions_merged().is_none() {
         out.push(Row::Info("loading questions...".into()));
     }
-    out.extend(lag_row(view));
+    out.extend(lag_rows(view));
     let audit = view
         .bell
         .projection
@@ -1308,7 +1313,7 @@ pub(crate) fn draw(view: &View, cells: &mut [Cell], rows_n: usize, cols: usize) 
                 false,
             );
         } else if let Some(row) = lines.get(start + r - 1) {
-            let (label, color, bold) = row_label(view, row);
+            let (label, color, bold) = row_label(view, row, text_width(width));
             paint(
                 cells,
                 cols,
@@ -1332,22 +1337,30 @@ pub(crate) fn draw(view: &View, cells: &mut [Cell], rows_n: usize, cols: usize) 
     }
 }
 
+/// The columns a question's title keeps before its facts give way.
+const TITLE_MIN: usize = 20;
+
 /// `[PR 1990, studio64] ` before a question's title: its PR, and the machine
-/// that asked when that is another one.
-fn row_facts(item: &crate::needs_overlay::QuestionItem) -> String {
+/// that asked when that is another one. When they do not fit in `room`, the
+/// machine goes first, then the PR; the question page shows both.
+fn row_facts(item: &crate::needs_overlay::QuestionItem, room: usize) -> String {
     let mut facts: Vec<String> = super::questions::pr_words(&item.prs).into_iter().collect();
     if let Some(host) = item.host.as_deref() {
         facts.push(super::questions::short_host(host).to_string());
     }
-    if facts.is_empty() {
-        return String::new();
+    while !facts.is_empty() {
+        let text = format!("[{}] ", facts.join(", "));
+        if unicode_width::UnicodeWidthStr::width(text.as_str()) <= room {
+            return text;
+        }
+        facts.pop();
     }
-    format!("[{}] ", facts.join(", "))
+    String::new()
 }
 
-/// The (label, color, bold) triple for one bell row: the draw loop's
-/// own mapping, shared with the docked column painter.
-fn row_label(view: &View, row: &Row) -> (String, Color, bool) {
+/// The (label, color, bold) triple for one bell row `width` text columns
+/// wide: the draw loop's own mapping, shared with the docked column painter.
+fn row_label(view: &View, row: &Row, width: usize) -> (String, Color, bool) {
     match row {
         Row::Header(s) => (s.clone(), view.theme.brand, true),
         Row::Question(id) => {
@@ -1361,12 +1374,13 @@ fn row_label(view: &View, row: &Row) -> (String, Color, bool) {
                 .and_then(|q| q.number.as_deref())
                 .map(|n| format!("{n} "))
                 .unwrap_or_default();
-            let facts = item.map(row_facts).unwrap_or_default();
-            (
-                format!("{glyph}{number}{facts}{}", question_title(view, id)),
-                color,
-                true,
-            )
+            let title = question_title(view, id);
+            let cols = <str as unicode_width::UnicodeWidthStr>::width;
+            let taken = cols(glyph) + cols(number.as_str()) + cols(title.as_str()).min(TITLE_MIN);
+            let facts = item
+                .map(|item| row_facts(item, width.saturating_sub(taken)))
+                .unwrap_or_default();
+            (format!("{glyph}{number}{facts}{title}"), color, true)
         }
         Row::Clear(n) => (format!("Clear all {n} answered"), view.theme.brand, true),
         Row::Audit(n) => (
@@ -1422,7 +1436,7 @@ pub(crate) fn paint_column(
         let Some(row) = lines.get(start + i) else {
             break;
         };
-        let (label, color, bold) = row_label(view, row);
+        let (label, color, bold) = row_label(view, row, text_width(w));
         paint(
             cells,
             cols,
@@ -1449,10 +1463,16 @@ pub(crate) fn paint_column(
 /// before it touches the border.
 const GUTTER: usize = 2;
 
-/// `text` fitted to the panel's text columns (`width` less the left
-/// inset and the right gutter), ending in an ellipsis when it overflows.
+/// The text columns of a `width`-wide panel: less the left inset and the
+/// right gutter.
+fn text_width(width: usize) -> usize {
+    width.saturating_sub(2 + GUTTER)
+}
+
+/// `text` fitted to the panel's text columns, ending in an ellipsis when it
+/// overflows.
 fn fit(text: &str, width: usize) -> String {
-    crate::chrome::fit_ellipsis(text, width.saturating_sub(2 + GUTTER))
+    crate::chrome::fit_ellipsis(text, text_width(width))
 }
 
 fn paint(
@@ -1718,22 +1738,29 @@ mod tests {
         assert_eq!(question_title(&v, "q-node-only"), "on job-7");
         // The row names its PR and the other machine that asked, and the tab
         // says when no other machine's question arrives.
-        let label = |v: &View, id: &str| row_label(v, &Row::Question(id.into())).0;
-        assert_eq!(label(&v, "q-shared"), "? from the projection");
+        let label = |v: &View, width| row_label(v, &Row::Question("q-shared".into()), width).0;
+        assert_eq!(label(&v, 90), "? from the projection");
         if let Some(fold) = v.questions_fold.as_mut() {
-            fold.board_lag = Some("Board not synced".into());
+            fold.board_lag = Some("Board not synced on studio64 since 2026-12-26 22:03.".into());
             for q in &mut fold.items {
                 q.prs = vec![1990];
                 q.host = Some("studio64.lan".into());
             }
         }
-        assert_eq!(
-            label(&v, "q-shared"),
-            "? [PR 1990, studio64] from the projection"
-        );
+        // The title keeps its columns: the machine gives way, then the PR.
+        for (width, want) in [
+            (90, "? [PR 1990, studio64] from the projection"),
+            (40, "? [PR 1990] from the projection"),
+            (30, "? from the projection"),
+        ] {
+            assert_eq!(label(&v, width), want, "{width}");
+        }
+        // The narrowest panel still shows the machine and the time whole.
+        v.bell.width = MIN_W;
         let said = |rows: Vec<Row>| {
-            rows.iter()
-                .any(|r| matches!(r, Row::Info(s) if s == "Board not synced"))
+            ["Board not synced on studio64", "since 2026-12-26 22:03."]
+                .iter()
+                .all(|want| rows.iter().any(|r| matches!(r, Row::Info(s) if s == want)))
         };
         assert!(said(question_rows(&v)) && said(all_rows(&v)));
         // Degraded: the fresh index outvotes the stale projection.

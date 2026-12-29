@@ -47,6 +47,29 @@ fn a_pr_a_node_or_a_worker_finds_its_question_and_how_to_answer_it() {
         "D4598  May I push the fix?\n  PR 1990; node x-19ab; asked by t-clippy on studio64; \
 2026-12-29\n  Answer: fno inbox outstanding clear D4598 --answer \"...\""
     );
+    // A refused permission is allowed in the worker's chat, not on the board.
+    let refused = |subject: Option<&str>, text: &str| {
+        let mut q = question("D4649", "x-19ab", text, &[]);
+        q.subject = subject.map(str::to_string);
+        q.asker_name = Some("t-clippy".into());
+        q.host = Some("studio64".into());
+        card(&q)
+    };
+    for text in [
+        refused(Some("review-refused:acme/fno#feature-b"), "Allow it?"),
+        refused(None, "x-19ab: auto mode refused one command. What now?"),
+    ] {
+        assert!(
+            text.ends_with(
+                "Allow it in the chat of t-clippy on studio64: claude --resume 71e61ddb-aeb5"
+            ),
+            "{text}"
+        );
+    }
+    let policy = refused(None, "Is auto mode the default for new workers?");
+    assert!(policy.contains("clear D4649 --answer"), "{policy}");
+    assert_eq!(run(&["pr".into()], false, graph), 2, "no PR number: usage");
+
     let (text, found) = answer(&[Subject::Pr(7)], &board);
     assert!(!found);
     assert_eq!(text, "No open question for PR 7.");

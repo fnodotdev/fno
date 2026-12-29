@@ -33,7 +33,13 @@ fn bash(command: &str) -> String {
     .to_string()
 }
 
-const ASK: &str = "The v0.0.17 rc still waits for your approval.";
+const ASK: &str = "PR 1990 still waits for your approval.";
+/// An ask that names no PR, node or worker.
+const NO_WORK: &str = "The v0.0.17 rc still waits for your approval.";
+const OPEN: Fake = Fake {
+    board: Ok(None),
+    settled: Vec::new(),
+};
 
 #[test]
 fn lead_turn_rows() {
@@ -53,7 +59,8 @@ fn lead_turn_rows() {
     let turn = parse_turn(&blind.join("\n"), ASK).expect("claude turn");
     assert_eq!(turn.started_at.as_deref(), Some("2026-11-19T19:45:00Z"));
     assert_eq!(turn.commands, vec!["ls".to_string()]);
-    let reason = unread_ask(ASK, &turn).expect("an unread ask blocks");
+    assert!(unread_ask(NO_WORK, &turn, &OPEN).is_none());
+    let reason = unread_ask(ASK, &turn, &OPEN).expect("an unread ask blocks");
     assert!(reason.contains("waits for your approval"), "{reason}");
     assert!(
         reason.contains("re-raised only when its state changes"),
@@ -70,7 +77,7 @@ fn lead_turn_rows() {
     let turn = parse_turn(&written.join("\n"), ASK).expect("claude turn");
     assert_eq!(turn.started_at.as_deref(), Some("2026-11-19T19:45:00Z"));
     assert!(
-        unread_ask(ASK, &turn).is_none(),
+        unread_ask(ASK, &turn, &OPEN).is_none(),
         "a same-turn live read clears it"
     );
 
@@ -83,8 +90,13 @@ fn lead_turn_rows() {
         "x",
     )
     .expect("claude turn");
-    assert!(unread_ask("Merged PR 371; CI green on 372.", &turn).is_none());
-    assert!(unread_ask("You already ruled on the rc: your approval landed.", &turn).is_none());
+    assert!(unread_ask("Merged PR 371; CI green on 372.", &turn, &OPEN).is_none());
+    assert!(unread_ask(
+        "You already ruled on the rc: your approval landed.",
+        &turn,
+        &OPEN
+    )
+    .is_none());
 
     // A user-request node filed this turn leaves dispatched or parked.
     let dir = tempfile::tempdir().expect("tempdir");
@@ -141,7 +153,7 @@ fn a_footer_ask_said_twice_is_filed_not_typed_again() {
         [
             prompt(ts, "beat"),
             bash("gh pr view 9"),
-            reply("Merged PR 371. The v0.0.17 rc still waits for your approval."),
+            reply("Merged PR 371. PR 1990 still waits for your approval."),
         ]
         .join("\n")
     };
@@ -154,10 +166,10 @@ fn a_footer_ask_said_twice_is_filed_not_typed_again() {
 
     let turn = parse_turn(&next.join("\n"), ASK).expect("claude turn");
     assert!(
-        unread_ask(ASK, &turn).is_none(),
+        unread_ask(ASK, &turn, &OPEN).is_none(),
         "the live read clears the unread check"
     );
-    let reason = repeated_ask(ASK, &turn).expect("a third statement blocks");
+    let reason = repeated_ask(ASK, &turn, &OPEN).expect("a third statement blocks");
     assert!(reason.contains("waits for your approval"), "{reason}");
     assert!(
         reason.contains("fno inbox outstanding ask --question-file"),
@@ -170,7 +182,7 @@ fn a_footer_ask_said_twice_is_filed_not_typed_again() {
         prompt("2026-11-19T19:00:00Z", "beat"),
     ];
     let turn = parse_turn(&once.join("\n"), ASK).expect("claude turn");
-    assert!(repeated_ask(ASK, &turn).is_none());
+    assert!(repeated_ask(ASK, &turn, &OPEN).is_none());
 
     // A turn that files the ask on the board passes, as does a new ask.
     let filed = [
@@ -179,9 +191,14 @@ fn a_footer_ask_said_twice_is_filed_not_typed_again() {
         bash("fno inbox outstanding ask --question-file q.md --node x-1"),
     ];
     let turn = parse_turn(&filed.join("\n"), ASK).expect("claude turn");
-    assert!(repeated_ask(ASK, &turn).is_none());
+    assert!(repeated_ask(ASK, &turn, &OPEN).is_none());
     let turn = parse_turn(&next.join("\n"), ASK).expect("claude turn");
-    assert!(repeated_ask("Release notes need your decision on the tag name.", &turn).is_none());
+    assert!(repeated_ask("PR 1994 needs your decision on the tag name.", &turn, &OPEN).is_none());
+    let rc = Turn {
+        prior_replies: vec![NO_WORK.to_string(); 2],
+        ..Turn::default()
+    };
+    assert!(repeated_ask(NO_WORK, &rc, &OPEN).is_none());
 }
 
 #[test]
@@ -199,14 +216,14 @@ fn a_reply_written_as_two_rows_keeps_the_reads_of_its_turn() {
     assert_eq!(turn.commands, vec!["ls".to_string()]);
     assert_eq!(turn.prior_replies, vec!["Merged PR 371.".to_string()]);
     assert!(
-        unread_ask(ASK, &turn).is_some(),
+        unread_ask(ASK, &turn, &OPEN).is_some(),
         "a read in the turn before does not clear it"
     );
 
     let read = blind.join("\n").replace("\"ls\"", "\"gh pr view 9\"");
     let turn = parse_turn(&read, ASK).expect("claude turn");
     assert!(
-        unread_ask(ASK, &turn).is_none(),
+        unread_ask(ASK, &turn, &OPEN).is_none(),
         "a same-turn live read clears it"
     );
 }
@@ -271,6 +288,13 @@ fn an_ask_that_names_work_carries_its_open_question_number() {
         "x-19ab needs you.",
         "t-clippy is waiting on you.",
         "Waiting on you:\n\n- PR 1990, the clippy fix",
+        // An unclear word on the merge leaves the PR open.
+        "I have not merged PR 1990: it needs your go",
+        "I haven't merged PR 1990. It needs your go.",
+        "PR 1990 is not merged yet, so it needs your go",
+        "PR 1990 will be merged after your go",
+        "PR 1990 merged after your go",
+        "I want PR 1990 merged: it needs your go",
     ] {
         let reason = blocked(message, &open);
         assert!(

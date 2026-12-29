@@ -39,6 +39,9 @@ pub const BACKFILL_KIND: &str = "backfill";
 /// time reads as unknown, never as stale.
 pub const LIVENESS_BUDGET: Duration = Duration::from_millis(500);
 
+pub(crate) const USAGE: &str = "usage: fno inbox outstanding [--json|-J] [--all]\n       \
+fno inbox outstanding <PR number|node|worker|D number>... [--json|-J]";
+
 const QUESTION_EVENT: &str = "operator_question";
 const QUESTION_CLOSED_EVENT: &str = "operator_question_closed";
 const QUESTION_SNOOZED_EVENT: &str = "operator_question_snoozed";
@@ -1386,7 +1389,7 @@ pub fn run_outstanding(args: &[String]) -> i32 {
             "--json" | "-J" => as_json = true,
             "--all" => question_cap = usize::MAX,
             "-h" | "--help" => {
-                println!("usage: fno inbox outstanding [--json|-J] [--all]\n       fno inbox outstanding <PR number|node|worker|D number>... [--json|-J]");
+                println!("{USAGE}");
                 return 0;
             }
             other if other.starts_with('-') => {
