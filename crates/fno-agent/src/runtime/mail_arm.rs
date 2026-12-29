@@ -731,7 +731,9 @@ fn inject_row(remote: &Remote, home: &std::path::Path, row: &BusRow) -> bool {
     );
     let mut cmd = std::process::Command::new(&argv[0]);
     cmd.args(&argv[1..]);
-    match cmd.output_bounded(LOCAL_SECS) {
+    // A send that exited 0 landed even when a helper still holds a pipe:
+    // re-sending it on the next beat would deliver it twice.
+    match fno_proto::capture::settled(cmd.output_bounded(LOCAL_SECS)) {
         Ok(output) => {
             let code = output.status.code();
             // The receiver's own style gate refusing the body replays the

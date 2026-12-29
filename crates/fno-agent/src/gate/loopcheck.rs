@@ -22,7 +22,6 @@ use crate::{
 // facade's `disposition_blockers`, and a private import made it unnameable
 // through the facade it is published under.
 use crate::acceptance_evidence::{evaluate_done_probes, ProbeGate, PROBE_TIMEOUT};
-use crate::bounded_spawn::{kill_process_group, killpg};
 pub use crate::disposition_gate::{blockers_withhold, DispositionBlocker};
 use crate::lead_termination::{bound_breached, lead_output, lead_quiet_body};
 use chrono::{DateTime, Utc};
