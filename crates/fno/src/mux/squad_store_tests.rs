@@ -1998,3 +1998,9 @@ fn a_named_server_gets_its_own_squad_file() {
         "squads.a_.._b_c.json"
     );
 }
+
+#[test]
+fn named_scope_skips_legacy_fallback() {
+    assert!(!super::legacy_fallback_for(Some("demo")));
+    assert!(super::legacy_fallback_for(None));
+}

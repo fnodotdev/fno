@@ -23,9 +23,11 @@ pub mod write;
 
 use crate::process_admission::{OutputBounded, LOCAL_SECS};
 use serde_json::{Map, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
 
 /// One claimed read-side door. The payload is the argv AFTER the door words,
 /// byte-verbatim from the caller.
@@ -139,7 +141,52 @@ pub fn repo_root() -> PathBuf {
 
 /// `fno.paths.resolve_canonical_repo_root`: the main working tree from
 /// `git worktree list`, for project-level config lookup only.
+///
+/// Memoized per process: every config read re-derives the candidate chain
+/// several times (`merged_config`, `load_validated`, `resolve_source`, the
+/// `--json` receipt each walk it), and each derivation re-asked this
+/// function. Measured 2026-12-27 with a counting `git` shim on PATH: one
+/// `fno config get` forked the list 9 times, `config set` 8, `config unset`
+/// 2. The cached answer for a cwd is the main checkout, and adding or
+/// removing a linked worktree does not change which checkout is main, so a
+/// command that adds or removes a worktree never reads a stale answer. The
+/// short TTL bounds how long a long-lived daemon can serve a stale root
+/// after a repo move - the shape `fno_agent::paths::canonical_repo_root`
+/// ships, whose crate this one cannot reach (`fno-agent` is an optional
+/// dependency) and whose fallback rule differs: it stops at the first
+/// non-bare record, this parse skips ahead to the first carrying a `.git`
+/// child. The lock never spans the git fork: a raced miss duplicates one
+/// fork instead of blocking a parallel reader.
 pub fn canonical_repo_root(worktree: &Path) -> PathBuf {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, (PathBuf, Instant)>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let cached = {
+        let entries = cache.lock().unwrap_or_else(|e| e.into_inner());
+        entries
+            .get(worktree)
+            .and_then(|(answer, at)| (at.elapsed() < CANONICAL_ROOT_TTL).then(|| answer.clone()))
+    };
+    if let Some(answer) = cached {
+        return answer;
+    }
+    let answer = canonical_repo_root_uncached(worktree);
+    let mut entries = cache.lock().unwrap_or_else(|e| e.into_inner());
+    let now = Instant::now();
+    if entries.len() >= CANONICAL_ROOT_CAP {
+        entries.retain(|_, (_, at)| now.duration_since(*at) < CANONICAL_ROOT_TTL);
+    }
+    if entries.len() >= CANONICAL_ROOT_CAP {
+        entries.clear();
+    }
+    entries.insert(worktree.to_path_buf(), (answer.clone(), now));
+    answer
+}
+
+const CANONICAL_ROOT_TTL: std::time::Duration = std::time::Duration::from_secs(5);
+const CANONICAL_ROOT_CAP: usize = 256;
+
+/// The resolver the memo wraps; the pre-memo body, verbatim.
+fn canonical_repo_root_uncached(worktree: &Path) -> PathBuf {
     let out = fno_proto::git::git_in(worktree)
         .args(["worktree", "list", "--porcelain"])
         .output_bounded(LOCAL_SECS);

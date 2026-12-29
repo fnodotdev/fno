@@ -1094,12 +1094,12 @@ providers = ["claude-key-c", "gemini-codex"]
 
 ```
 fno config accounts combos add <name> --strategy {fallback|round_robin} \
-  --sticky N --providers a,b,c [--scope project|global]
+  --sticky N --providers a,b,c [--scope global]
 fno config accounts combos list [--json]
-fno config accounts combos remove <name> [--scope project|global]
+fno config accounts combos remove <name> [--scope global]
 fno config accounts combos test <name>      # config-only validation; reports per-member health
 fno config accounts combos use <name> [--scope project|global]
-fno config accounts combos update <name> --providers a,b,c [--strategy S] [--sticky N] [--scope project|global]
+fno config accounts combos update <name> --providers a,b,c [--strategy S] [--sticky N] [--scope global]
 ```
 
 `fno agent admit overlay accounts combos` answers every argument; the Python command only forwards. `combos update` replaces one combo in a single write and keeps the stored strategy and sticky limit when their flags are omitted.

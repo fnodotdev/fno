@@ -1,6 +1,8 @@
 // Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
 #![allow(clippy::disallowed_methods)]
 use super::*;
+use crate::gate::pr_rebase::phase_a;
+use crate::gate::pr_rebase::tests::{git as run_git, git_exe, init_repo_with_origin, str_field};
 use crate::write_exec_stub as write_exec;
 use std::process::Command;
 
@@ -31,6 +33,112 @@ fn guarded_push_refuses_a_protected_branch_and_runs_no_push() {
     let log = std::fs::read_to_string(dir.path().join("git.log")).unwrap();
     assert!(!log.contains(" push"), "no git push ran: {log}");
 
+    // The same contract holds one leg earlier, at the run_push guard: an
+    // unread branch or tree is a read error (exit 4), never a pushable
+    // state. No fetch or push runs past it.
+    let unread: [(&str, &str, bool); 3] = [
+        // The branch read itself fails, so the protected-branch check has
+        // no name to check.
+        (
+            "branch-read-fails",
+            "#!/bin/sh\nD=\"$(dirname \"$0\")\"\necho \"git $*\" >> \"$D/git.log\"\ncase \"$1 $2\" in\n  \"rev-parse --abbrev-ref\") echo 'fatal: bad object HEAD' >&2; exit 128 ;;\nesac\nexit 0\n",
+            false,
+        ),
+        // A read that exits 0 and prints no name (ambiguous HEAD) is the
+        // same read error: no name is never a pushable branch.
+        (
+            "branch-read-empty",
+            "#!/bin/sh\nD=\"$(dirname \"$0\")\"\necho \"git $*\" >> \"$D/git.log\"\nif [ \"$1 $2\" = \"rev-parse --abbrev-ref\" ]; then exit 0; fi\nexit 0\n",
+            false,
+        ),
+        // The branch read answers (non-protected); the status read fails,
+        // so the tree's state is unknown.
+        (
+            "status-read-fails",
+            "#!/bin/sh\nD=\"$(dirname \"$0\")\"\necho \"git $*\" >> \"$D/git.log\"\ncase \"$1 $2\" in\n  \"rev-parse --abbrev-ref\") echo feat; exit 0 ;;\n  \"status --porcelain\") echo 'fatal: bad object HEAD' >&2; exit 128 ;;\nesac\nexit 0\n",
+            true,
+        ),
+    ];
+    for (name, body, status_ran) in unread {
+        let case_dir = tempfile::tempdir().unwrap();
+        let stub = write_exec(case_dir.path(), "git", body);
+        let argv = [
+            "--cwd",
+            case_dir.path().to_str().unwrap(),
+            "--git-bin",
+            stub.to_str().unwrap(),
+            "--no-preflight",
+            "--stamps-dir",
+            case_dir.path().join("stamps").to_str().unwrap(),
+        ]
+        .map(str::to_string);
+        assert_eq!(run_push(&argv), 4, "{name}");
+        let case_log = std::fs::read_to_string(case_dir.path().join("git.log")).unwrap();
+        assert!(
+            case_log.contains("rev-parse --abbrev-ref"),
+            "{name}: the guard read the branch: {case_log}"
+        );
+        assert_eq!(
+            case_log.contains("status --porcelain"),
+            status_ran,
+            "{name}: {case_log}"
+        );
+        assert!(
+            !case_log.contains(" fetch"),
+            "{name}: stopped before the fetch leg: {case_log}"
+        );
+        assert!(
+            !case_log.contains(" push"),
+            "{name}: nothing pushed: {case_log}"
+        );
+    }
+
+    // phase_a owes the same stop: a failed or empty read names the read
+    // error and starts no rebase.
+    let _path = crate::path_test_guard();
+    let phase_dir = tempfile::tempdir().unwrap();
+    let work = init_repo_with_origin(phase_dir.path());
+    run_git(&work, &["checkout", "-b", "feat"]);
+    let real = git_exe();
+    let phase_cases: [(&str, String, i32, &str, &str); 3] = [
+        (
+            "phase-status-fails",
+            format!("#!/bin/sh\nREAL=\"{real}\"\nif [ \"$1\" = \"status\" ]; then echo 'fatal: bad object HEAD' >&2; exit 128; fi\nexec \"$REAL\" \"$@\"\n"),
+            2,
+            "status_read_failed",
+            "git status failed",
+        ),
+        (
+            "phase-revparse-fails",
+            format!("#!/bin/sh\nREAL=\"{real}\"\nif [ \"$1\" = \"rev-parse\" ]; then echo 'fatal: bad object HEAD' >&2; exit 128; fi\nexec \"$REAL\" \"$@\"\n"),
+            3,
+            "refused",
+            "git branch read failed",
+        ),
+        (
+            "phase-revparse-empty",
+            format!("#!/bin/sh\nREAL=\"{real}\"\nif [ \"$1\" = \"rev-parse\" ]; then exit 0; fi\nexec \"$REAL\" \"$@\"\n"),
+            3,
+            "refused",
+            "git branch read failed",
+        ),
+    ];
+    for (name, body, want_rc, want_status, want_reason) in phase_cases {
+        let stub = write_exec(phase_dir.path(), name, &body);
+        let (rc, v) = phase_a("origin/main", &work, stub.to_str().unwrap());
+        assert_eq!(rc, want_rc, "{name}");
+        assert_eq!(str_field(&v, "status"), want_status, "{name}");
+        assert!(
+            str_field(&v, "reason").contains(want_reason),
+            "{name}: {}",
+            str_field(&v, "reason")
+        );
+        assert!(
+            !work.join(".git/rebase-merge").exists(),
+            "{name}: no rebase started"
+        );
+    }
+
     // A renamed branch pushes to the open PR head, not the stale upstream.
     // Local `feat-new` tracks `feat-old`; the open PR's head decides the
     // target. Neither head open: refuse.
@@ -52,6 +160,56 @@ fn guarded_push_refuses_a_protected_branch_and_runs_no_push() {
     }
 }
 
+#[test]
+fn guarded_push_answers_unreadable_when_the_branch_read_fails_or_names_nothing() {
+    // guarded_push's protected-branch check needs a name; a read that
+    // fails, or answers none, must refuse at that boundary the way the
+    // other reads do, never hand the guard an empty pushable name.
+    let cases: [(&str, &str, &str); 3] = [
+        (
+            "branch-read-fails",
+            "#!/bin/sh\nD=\"$(dirname \"$0\")\"\necho \"git $*\" >> \"$D/git.log\"\ncase \"$1 $2\" in\n  \"rev-parse --abbrev-ref\") echo 'fatal: bad object HEAD' >&2; exit 128 ;;\nesac\nexit 0\n",
+            "git branch read failed (fatal: bad object HEAD)",
+        ),
+        (
+            "branch-read-silent-fails",
+            "#!/bin/sh\nD=\"$(dirname \"$0\")\"\necho \"git $*\" >> \"$D/git.log\"\ncase \"$1 $2\" in\n  \"rev-parse --abbrev-ref\") exit 128 ;;\nesac\nexit 0\n",
+            "git branch read failed (git rev-parse exited nonzero)",
+        ),
+        (
+            "branch-read-empty",
+            "#!/bin/sh\nD=\"$(dirname \"$0\")\"\necho \"git $*\" >> \"$D/git.log\"\nif [ \"$1 $2\" = \"rev-parse --abbrev-ref\" ]; then exit 0; fi\nexit 0\n",
+            "git branch read failed (empty branch name)",
+        ),
+    ];
+    for (name, body, want_msg) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let git = write_exec(dir.path(), "git", body);
+        let ctx = PushCtx {
+            git_bin: git.to_string_lossy().into_owned(),
+            gh_bin: "gh".to_string(),
+            fno_bin: "fno".to_string(),
+            cwd: dir.path().to_path_buf(),
+            stamps_dir: dir.path().to_path_buf(),
+            force: true,
+            lease: None,
+            remote_branch: None,
+            source: None,
+            unattended: false,
+        };
+        let msg = match guarded_push(&ctx, "") {
+            PushOutcome::Unreadable(msg) => msg,
+            PushOutcome::Pushed { .. } => panic!("{name}: an unread branch pushed"),
+            PushOutcome::InFlight { .. } => panic!("{name}: in-flight before the guard"),
+            PushOutcome::PushFailed(msg) => panic!("{name}: push-failed: {msg}"),
+        };
+        assert_eq!(msg, want_msg, "{name}");
+        let log = std::fs::read_to_string(dir.path().join("git.log")).unwrap();
+        assert!(log.contains("rev-parse --abbrev-ref"), "{name}: {log}");
+        assert!(!log.contains(" push"), "{name}: nothing pushed: {log}");
+    }
+}
+
 /// A fake gh: green rust-ci check runs, an empty status read, a failed
 /// cli-ci run with no check-run link, and a jobs read answering zero.
 /// A `fail-runs` flag file makes the runs listing exit non-zero.
@@ -62,6 +220,10 @@ fn stub_gh(dir: &std::path::Path) -> PathBuf {
         r#"#!/bin/sh
 D="$(dirname "$0")"
 for a in "$@"; do case "$a" in
+  */actions/runs/*/cancel)
+    echo "$a" >> "$D/cancelled.log"
+    echo '{}'
+    exit 0 ;;
   */check-runs/*/annotations)
     if [ -f "$D/fail-timeout-annotations" ]; then
       echo "gh: annotation read failed" >&2
@@ -76,6 +238,10 @@ for a in "$@"; do case "$a" in
     fi
     if [ -f "$D/cancel-run" ]; then
       echo '{"check_runs":[{"id":124,"name":"cancelled","status":"completed","conclusion":"cancelled","output":{"annotations_count":0},"started_at":"2026-09-19T06:00:00Z","completed_at":"2026-09-19T06:10:00Z","html_url":"https://github.com/o/r/actions/runs/124/job/457","check_suite":{"id":89}}]}'
+      exit 0
+    fi
+    if [ -f "$D/dispatch-red" ]; then
+      echo '{"check_runs":[{"id":401,"name":"node-closure","status":"completed","conclusion":"failure","output":{"annotations_count":0},"started_at":"2026-12-27T10:00:00Z","completed_at":"2026-12-27T10:05:00Z","html_url":"https://github.com/o/r/actions/runs/301/job/1","check_suite":{"id":11}},{"id":402,"name":"rust-ci","status":"in_progress","conclusion":null,"started_at":"2026-12-27T10:01:00Z","completed_at":null,"html_url":"https://github.com/o/r/actions/runs/302/job/2","check_suite":{"id":12}},{"id":403,"name":"release build","status":"in_progress","conclusion":null,"started_at":"2026-12-27T10:02:00Z","completed_at":null,"html_url":"https://github.com/o/r/actions/runs/303/job/3","check_suite":{"id":13}}]}'
       exit 0
     fi
     if [ -f "$D/hold-red" ]; then
@@ -107,6 +273,10 @@ for a in "$@"; do case "$a" in
     if [ -f "$D/fail-runs" ]; then
       echo "gh: runs read failed" >&2
       exit 1
+    fi
+    if [ -f "$D/dispatch-red" ]; then
+      echo '{"total_count":3,"workflow_runs":[{"id":301,"event":"pull_request","name":"guards","check_suite_id":11,"status":"completed","conclusion":"failure","created_at":"2026-12-27T10:00:00Z","run_started_at":"2026-12-27T10:00:00Z"},{"id":302,"event":"pull_request","name":"rust-ci","check_suite_id":12,"status":"in_progress","conclusion":null,"created_at":"2026-12-27T10:01:00Z","run_started_at":"2026-12-27T10:01:00Z"},{"id":303,"event":"workflow_dispatch","name":"cli-ci","check_suite_id":13,"status":"in_progress","conclusion":null,"created_at":"2026-12-27T10:02:00Z","run_started_at":"2026-12-27T10:02:00Z"}]}'
+      exit 0
     fi
     if [ -f "$D/hold-red" ]; then
       echo '{"total_count":2,"workflow_runs":[{"id":310,"name":"channel","check_suite_id":21,"path":".github/workflows/install-channel.yml","status":"completed","conclusion":"failure","created_at":"2026-11-08T10:00:00Z","run_started_at":"2026-11-08T10:00:00Z"},{"id":311,"name":"rust-ci","check_suite_id":22,"path":".github/workflows/rust-ci.yml","status":"in_progress","conclusion":null,"created_at":"2026-11-08T10:01:00Z","run_started_at":"2026-11-08T10:01:00Z"}]}'
@@ -174,6 +344,39 @@ fn an_evals_gate_red_arms_no_push_cancel() {
             .expect("a live run is in flight");
         assert_eq!(flight.red, red, "{name}: {flight:?}");
     }
+}
+
+/// A run a person started by hand (`workflow_dispatch`) on a red head is no
+/// part of the PR's verdict: the push arm and the wait's cancel both spare it
+/// and still cancel the superseded `pull_request` run.
+#[test]
+fn a_red_cancel_spares_a_hand_started_run_on_both_arms() {
+    let dir = tempfile::tempdir().unwrap();
+    let gh = stub_gh(dir.path());
+    std::fs::write(dir.path().join("dispatch-red"), b"").unwrap();
+    let flight = in_flight(&flight_ctx(&gh, dir.path()), "feature/x", "abc123")
+        .unwrap()
+        .expect("live runs are in flight");
+    assert!(flight.red, "{flight:?}");
+    assert_eq!(flight.runs, vec![302], "the push arm must spare run 303");
+
+    let lines = crate::pr_status::wait::cancel_in_flight(
+        gh.to_str().unwrap(),
+        dir.path(),
+        4254,
+        "abc123",
+        None,
+    )
+    .expect("the red head cancels");
+    let said = lines.join("\n");
+    assert!(said.contains("run 302"), "{said}");
+    assert!(!said.contains("303"), "{said}");
+    let posted = std::fs::read_to_string(dir.path().join("cancelled.log")).unwrap();
+    assert!(posted.contains("/runs/302/cancel"), "{posted}");
+    assert!(
+        !posted.contains("303"),
+        "the wait arm cancelled run 303: {posted}"
+    );
 }
 
 /// A finished run's annotations never change, so the second pass must not ask
@@ -625,4 +828,13 @@ fn only_an_unattended_push_and_fold_skip_the_hooks() {
             );
         }
     }
+}
+
+#[test]
+fn effective_push_timeout_honors_remaining_in_both_directions_and_the_floor_with_none() {
+    let raised = Duration::from_secs(1800);
+    assert_eq!(effective_push_timeout(Some(raised)), raised);
+    let shorter = Duration::from_secs(5);
+    assert_eq!(effective_push_timeout(Some(shorter)), shorter);
+    assert_eq!(effective_push_timeout(None), PUSH_TIMEOUT);
 }

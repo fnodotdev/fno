@@ -1066,7 +1066,7 @@ pub(super) fn dispatch_send_to_project(
     }
     Err((
         format!(
-            "no live peer working on project {project:?}, and no drain reads a queued project note. Send to a session by name (`fno agent ls` lists them), or file the work as a backlog node."
+            "no live peer working on project {project:?}, and no drain reads a queued project note. Send to a session by name (`fno agent session list` lists them), or file the work as a backlog node."
         ),
         UNKNOWN_AGENT_EXIT,
     ))

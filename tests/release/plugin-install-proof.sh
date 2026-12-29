@@ -58,9 +58,9 @@ VER="${VER/-rc./rc}"
 "$HOME/.fno/install/bin/fno" backlog list --count >/dev/null
 # Postinstall already lazy-started the daemon, so a second start here only
 # loses the supervisor lock and exits 0. Probe the one the install started:
-# `fno-agent status` exits 13 when no daemon serves and never starts one.
+# `fno agent session status` exits 13 when no daemon serves and never starts one.
 sleep 6
-"$HOME/.fno/install/bin/fno-agent" status >/dev/null || {
+"$HOME/.fno/install/bin/fno" agent session status >/dev/null || {
   echo "proof: the daemon did not survive start"
   cat "$HOME/.fno/agents/daemon.stderr.log" 2>/dev/null || true
   exit 1

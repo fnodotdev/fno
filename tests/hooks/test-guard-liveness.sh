@@ -119,6 +119,9 @@ git -C "$WWT_REPO" config user.name Test
 printf '# fixture\n' > "$WWT_REPO/README.md"
 git -C "$WWT_REPO" add README.md
 git -C "$WWT_REPO" commit -q -m init
+# The write guard holds a repo fno manages.
+mkdir -p "$WWT_REPO/.fno"
+printf '[project]\nid = "fixture"\n' > "$WWT_REPO/.fno/config.toml"
 
 expect_row "wwp allows a worktree edit" worktree-write-protect allow \
     '{"cwd":"'"$TMP"'/elsewhere","tool_name":"apply_patch","tool_input":{"command":"*** Begin Patch\n*** Update File: README.md\n*** End Patch"}}'

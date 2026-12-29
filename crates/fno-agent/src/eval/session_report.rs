@@ -358,21 +358,6 @@ pub(crate) fn handle_session_report(
         report_substrate.as_deref(),
     );
 
-    // A claude session no row holds may fork one a row holds. The argv read
-    // runs here, outside the lock, and only for a mint.
-    let fork_eligible = harness.as_harness() == Harness::Claude && pending_mint.is_some();
-    let fork_parent = fork_eligible
-        .then(|| crate::native_adopt::claude_fork_parent(&session_id, None))
-        .flatten()
-        .map(|(parent, pid)| (parent, Some(pid)))
-        .or_else(|| {
-            // A typed `claude --bg --resume <old>` line recorded its target
-            // at launch. When the argv is unreadable (the pid is gone), the
-            // record still proves which session this one continues.
-            let parent = launch_record.as_ref()?.launch.resume.clone()?;
-            (fork_eligible && parent != session_id).then_some((parent, None))
-        });
-
     // A claude session reporting against an id a row ALREADY holds
     // (`pending_mint` is `None` exactly in that case, per
     // `native_adopt::prepare_mint`) may now run as a live `claude --bg` job
@@ -466,26 +451,6 @@ pub(crate) fn handle_session_report(
         }
         let Some(mut find) = find_row(&r.entries, &harness, &session_id, agent_self.as_deref())
         else {
-            if let Some(i) = fork_parent.as_ref().and_then(|(parent, pid)| {
-                crate::native_adopt::bind_fork_child(&mut r.entries, parent, &session_id, *pid)
-            }) {
-                let entry = &mut r.entries[i];
-                entry.last_report_at = Some(now_stamp.clone());
-                if let Some(tp) = &transcript_path {
-                    entry.transcript_path = Some(tp.clone());
-                }
-                if sandbox_transcript.is_some() {
-                    entry.sandbox_transcript = sandbox_transcript.clone();
-                }
-                if let Some(src) = &source {
-                    entry.start_source = Some(src.clone());
-                }
-                row_name = Some(entry.name.clone());
-                outcome = Outcome::Stored {
-                    related_filled: false,
-                };
-                return;
-            }
             match &pending_mint {
                 // A retirement that landed after the pre-read still wins.
                 Some(mint)
@@ -910,6 +875,16 @@ pub(crate) fn handle_session_report(
         spawn_pending_open(home, &name, &session_id);
     }
 
+    // `/clear` and a fork mint a new claude id whose only link to the old
+    // one is a transcript record claude writes after this hook returns.
+    if harness.as_harness() == Harness::Claude
+        && matches!(source.as_deref(), Some("clear" | "resume" | "startup"))
+    {
+        if let (Some(transcript), Some(src)) = (transcript_path.as_deref(), source.as_deref()) {
+            crate::session_lineage::spawn_follow(home, emitter, &session_id, transcript, src);
+        }
+    }
+
     match outcome {
         Outcome::Minted { native } => {
             // A native launch's birth names its parent through the record and
@@ -1084,7 +1059,7 @@ fn pane_side_lookup(report_cwd: &str) -> Option<crate::pane_claim::PaneClaim> {
 
 /// The promoted-row fields a manifest arm needs, copied out before the
 /// registry write lock drops.
-struct ManifestArm {
+pub(crate) struct ManifestArm {
     row: String,
     scope: String,
     cwd: String,
@@ -1097,7 +1072,7 @@ struct ManifestArm {
 /// The promoted-row read that decides the arm: a role stamp plus a scope on
 /// the row the report just identified, with the row's own harness so the
 /// rebind never leaves the manifest naming the arming path's harness.
-fn promoted_first_fill(entry: &RegistryEntry, out: &mut Option<ManifestArm>) {
+pub(crate) fn promoted_first_fill(entry: &RegistryEntry, out: &mut Option<ManifestArm>) {
     if entry.role_level.is_none() {
         return;
     }
@@ -1124,7 +1099,7 @@ fn promoted_first_fill(entry: &RegistryEntry, out: &mut Option<ManifestArm>) {
 /// that is off writing nothing. `harness` rides when the row carries one,
 /// so a manifest naming the predecessor's harness never outlives the
 /// succession.
-fn arm_role_manifest(
+pub(crate) fn arm_role_manifest(
     arm: &ManifestArm,
     registry: &Path,
     session_id: &str,

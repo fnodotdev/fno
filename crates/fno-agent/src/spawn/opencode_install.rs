@@ -182,7 +182,8 @@ fn fetch_source() -> std::io::Result<PathBuf> {
             cmd.args(["--branch", b]);
         }
         cmd.arg(&url).arg(&dest);
-        match cmd.output_bounded(crate::bounded_cmd::NET_SECS) {
+        // A clone that exited 0 is done even when a helper still holds a pipe.
+        match fno_proto::capture::settled(cmd.output_bounded(crate::bounded_cmd::NET_SECS)) {
             Ok(out) if out.status.success() && is_footnote_tree(&dest) => return Ok(dest),
             Ok(out) => last = String::from_utf8_lossy(&out.stderr).trim().to_string(),
             Err(e) => last = e.to_string(),

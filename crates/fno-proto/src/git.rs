@@ -10,7 +10,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 mod inner;
-use inner::Refusal;
+use inner::{Linked, Refusal};
 
 /// The settings travel in the environment, so an argument list stays as its
 /// caller wrote it. git older than 2.31 does not read them there.
@@ -47,16 +47,130 @@ pub fn know_projects(projects: fn() -> Vec<PathBuf>) {
     PROJECTS.set(projects).ok();
 }
 
+fn projects() -> Vec<PathBuf> {
+    PROJECTS.get().map_or_else(Vec::new, |projects| projects())
+}
+
 /// `git` with `dir` as its working directory.
 ///
 /// `status` and `diff` do not report uncommitted work in a nested repository.
 /// A caller that is about to delete a tree asks [`nested_repos`] too, and one
 /// that stages a whole tree names it with [`own_tree`].
 pub fn git_in(dir: impl AsRef<Path>) -> Command {
-    let mut git = Command::new("git");
-    git.current_dir(dir.as_ref());
-    settle(&mut git, dir.as_ref(), &|name| std::env::var_os(name));
-    git
+    Tree::unnamed(dir.as_ref()).start(None, &|name| std::env::var_os(name))
+}
+
+/// A worktree that a caller acts on. git gets the git directory of a linked
+/// worktree of one of the projects by name, from the list of worktrees that the
+/// project's own repository keeps. The list is asked one time, so all the starts
+/// of one caller read one repository: a worktree that is removed or moved in
+/// between is an error from git.
+///
+/// Any other folder reads as with [`git_in`]. The session registry, a node and a
+/// manifest do not say which repository a worktree is of.
+#[derive(Clone, Debug)]
+pub struct Tree {
+    dir: PathBuf,
+    linked: Option<Linked>,
+}
+
+impl Tree {
+    /// The tree whose top is `dir`. A folder below the top is not looked up.
+    pub fn at(dir: impl AsRef<Path>) -> Self {
+        let dir = dir.as_ref().to_path_buf();
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let linked = inner::linked(&dir, home.as_deref(), &projects());
+        Self { dir, linked }
+    }
+
+    fn unnamed(dir: &Path) -> Self {
+        Self {
+            dir: dir.to_path_buf(),
+            linked: None,
+        }
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// The main checkout of the project that this is a linked worktree of.
+    pub fn project(&self) -> Option<&Path> {
+        self.linked.as_ref().map(|linked| linked.project.as_path())
+    }
+
+    /// `git` with this tree as its working directory.
+    pub fn git(&self) -> Command {
+        self.start(None, &|name| std::env::var_os(name))
+    }
+
+    /// [`Tree::git`] on an index file other than the tree's own. The settings
+    /// depend on the index, so a caller names it here and not on the finished
+    /// command.
+    pub fn git_on_index(&self, index: impl AsRef<Path>) -> Command {
+        self.start(Some(index.as_ref()), &|name| std::env::var_os(name))
+    }
+
+    /// The tree that this folder is in, looked up at its top. `None` when git
+    /// gives no answer.
+    pub fn top(&self) -> Option<Self> {
+        if let Some(linked) = &self.linked {
+            return Some(Self {
+                dir: self.dir.canonicalize().ok()?,
+                linked: Some(linked.clone()),
+            });
+        }
+        let mut git = self.git();
+        git.args(["rev-parse", "--show-toplevel"]);
+        let (ok, top) = answer(&mut git, Instant::now() + READ_LIMIT)?;
+        ok.then(|| Self::at(as_path(top.trim_ascii_end())))
+    }
+
+    /// The nested repositories that the index of the tree names and that are
+    /// checked out, as paths below the top. `None` when git gives no answer.
+    /// `index` is an index file other than the tree's own.
+    pub fn nested_repos(&self, index: Option<&Path>) -> Option<Vec<PathBuf>> {
+        let top = self.top()?;
+        let mut git = self.start(index, &|name| std::env::var_os(name));
+        git.args(["ls-files", "--stage", "--full-name", "-z", ":/"]);
+        let (true, listed) = answer(&mut git, Instant::now() + READ_LIMIT)? else {
+            return None;
+        };
+        Some(
+            listed
+                .split(|byte| *byte == 0)
+                .filter(|entry| entry.starts_with(b"160000 "))
+                .filter_map(|entry| entry.splitn(2, |byte| *byte == b'\t').nth(1))
+                .map(as_path)
+                .filter(|path| top.dir.join(path).join(".git").exists())
+                .collect(),
+        )
+    }
+
+    /// The git directory alone is named, and not the tree too. The working
+    /// directory is the top of it, and this is what git itself tells the hooks
+    /// and filters that it starts in a linked worktree. So one that works in
+    /// another folder reads there what it always did.
+    fn start(&self, index: Option<&Path>, env: &dyn Fn(&str) -> Option<OsString>) -> Command {
+        let mut git = Command::new("git");
+        git.current_dir(&self.dir);
+        if let Some(linked) = &self.linked {
+            for name in REPOSITORY {
+                git.env_remove(name);
+            }
+            git.env("GIT_DIR", &linked.git_dir);
+        }
+        if let Some(index) = index {
+            git.env("GIT_INDEX_FILE", index);
+        }
+        settle(&mut git, &self.dir, &|name| match &self.linked {
+            _ if name == "GIT_INDEX_FILE" && index.is_some() => index.map(Into::into),
+            Some(linked) if name == "GIT_DIR" => Some(linked.git_dir.clone().into()),
+            Some(_) if REPOSITORY.contains(&name) => None,
+            _ => env(name),
+        });
+        git
+    }
 }
 
 /// `git -C <dir>`: the working directory stays the caller's, so a folder that
@@ -78,19 +192,6 @@ pub fn git_only_at(dir: impl AsRef<Path>) -> Command {
     }
     settle(&mut git, dir.as_ref(), &|name| {
         std::env::var_os(name).filter(|_| !REPOSITORY.contains(&name))
-    });
-    git
-}
-
-/// [`git_in`] on an index file other than the tree's own. The settings depend on
-/// the index, so a caller names it here and not on the finished command.
-pub fn git_on_index(dir: impl AsRef<Path>, index: impl AsRef<Path>) -> Command {
-    let mut git = Command::new("git");
-    git.current_dir(dir.as_ref())
-        .env("GIT_INDEX_FILE", index.as_ref());
-    settle(&mut git, dir.as_ref(), &|name| match name {
-        "GIT_INDEX_FILE" => Some(index.as_ref().into()),
-        _ => std::env::var_os(name),
     });
     git
 }
@@ -140,8 +241,7 @@ fn settle(command: &mut Command, dir: &Path, env: &dyn Fn(&str) -> Option<OsStri
     let home = env("HOME").map(PathBuf::from);
     let shared = SETTINGS.map(|(key, value)| (OsString::from(key), OsString::from(value)));
     // The caller names the repository itself with GIT_DIR.
-    let projects = || PROJECTS.get().map_or_else(Vec::new, |projects| projects());
-    let inner = env("GIT_DIR").is_none() && inner::is_inner(dir, home.as_deref(), projects());
+    let inner = env("GIT_DIR").is_none() && inner::is_inner(dir, home.as_deref(), &projects());
     let own = if inner {
         inner::settings(dir, env, until)
     } else {
@@ -212,7 +312,10 @@ fn nested_names(
     let above = dir.ancestors().filter(|dir| dir.join(".git").exists());
     let mut tops: Vec<PathBuf> = above.map(Path::to_path_buf).collect();
     if named("GIT_DIR").is_some() {
-        tops.push(named("GIT_WORK_TREE").unwrap_or_else(|| dir.clone()));
+        let top = named("GIT_WORK_TREE").unwrap_or_else(|| dir.clone());
+        if !tops.contains(&top) {
+            tops.push(top);
+        }
     }
     let mut names = BTreeSet::new();
     for top in tops {
@@ -374,30 +477,9 @@ fn is_bare_layout(folder: &Path) -> bool {
     folder.join("HEAD").is_file() && folder.join("objects").is_dir() && folder.join("refs").is_dir()
 }
 
-/// The nested repositories that the index of the tree at `dir` names and that
-/// are checked out, as paths below the top. `None` when git gives no answer.
-/// `index` is an index file other than the tree's own.
+/// [`Tree::nested_repos`] for a caller that starts no other git there.
 pub fn nested_repos(dir: &Path, index: Option<&Path>) -> Option<Vec<PathBuf>> {
-    let run = |args: &[&str]| {
-        let mut git = match index {
-            Some(index) => git_on_index(dir, index),
-            None => git_in(dir),
-        };
-        let (ok, out) = answer(git.args(args), Instant::now() + READ_LIMIT)?;
-        ok.then_some(out)
-    };
-    let top = run(&["rev-parse", "--show-toplevel"])?;
-    let top = as_path(top.trim_ascii_end());
-    let index = run(&["ls-files", "--stage", "--full-name", "-z", ":/"])?;
-    Some(
-        index
-            .split(|byte| *byte == 0)
-            .filter(|entry| entry.starts_with(b"160000 "))
-            .filter_map(|entry| entry.splitn(2, |byte| *byte == b'\t').nth(1))
-            .map(as_path)
-            .filter(|path| top.join(path).join(".git").exists())
-            .collect(),
-    )
+    Tree::at(dir).nested_repos(index)
 }
 
 /// git prints a path as raw bytes on unix, and as UTF-8 elsewhere.
@@ -485,7 +567,8 @@ mod tests {
             .arg(
                 r#"
                 git init -q -b main seed; cd seed; echo a > a; git add a; git commit -qm a
-                git worktree add -q ../linked -b linked 2>/dev/null; echo b > a; cd ..
+                git worktree add -q ../linked -b linked 2>/dev/null; mkdir ../linked/deep
+                git worktree add -q ../far/linked -b far 2>/dev/null; echo b > a; cd ..
                 git clone -q --bare seed main.git
                 git -C main.git worktree add -q ../beside -b beside 2>/dev/null
                 git -C main.git worktree add -q inside -b inside 2>/dev/null
@@ -497,6 +580,7 @@ mod tests {
                 echo b > a; git config remote.origin.url elsewhere
                 git config filter.up.clean 'tr a-z A-Z'; cd ../..
                 git init -q other; git -C other config core.editor vi
+                git -C other -c protocol.file.allow=always submodule -q add "$PWD/seed" mod
                 "#,
             )
             .current_dir(&scratch.0)
@@ -519,6 +603,9 @@ mod tests {
             "seed",
             "seed/.git",
             "linked",
+            "linked/deep",
+            "far/linked",
+            "other/mod",
             "main.git",
             "main.git/refs",
             "main.git/inside",
@@ -547,11 +634,17 @@ mod tests {
                 let git = OsStr::new("git");
                 let ours = read(tool(git, &args, &dir, &env), &home);
                 assert_eq!(ours, plain, "{folder}: {args:?}");
+                let mut ours = Tree::at(&dir).start(None, &env);
+                ours.args(&args);
+                assert_eq!(read(ours, &home), plain, "the tree {folder}: {args:?}");
                 // The same from outside, with the folder in the arguments.
                 let at: Vec<&str> = ["-C", folder].iter().chain(&args).copied().collect();
                 let ours = read(tool(git, &at, &scratch.0, &env), &home);
                 assert_eq!(ours, plain, "-C {folder}: {args:?}");
             }
+            // git gets a name at the top of a project's worktree, and only there.
+            let is_named = ["linked", "far/linked"].contains(&folder);
+            assert_eq!(Tree::at(&dir).project().is_some(), is_named, "{folder}");
         }
 
         // A person's settings for submodules do not count in any repository.
@@ -588,5 +681,25 @@ mod tests {
             let read = |args: &[&str]| read(tool(OsStr::new("git"), args, &dir, &env), &home);
             assert_eq!(read(&["status"]).0, Some(code), "{folder}");
         }
+
+        // The project's own list says which repository that worktree is of, and
+        // a repository that the environment names does not count.
+        let listed = scratch.0.join("seed/.git/worktrees/linked");
+        let tree = Tree::at(scratch.0.join("linked"));
+        let elsewhere = |name: &str| match name {
+            "GIT_DIR" => Some(scratch.0.join("other/.git").into()),
+            _ => env(name),
+        };
+        let git_dir = |env: &dyn Fn(&str) -> Option<OsString>| {
+            let mut git = tree.start(None, env);
+            git.args(["rev-parse", "--absolute-git-dir"]);
+            read(git, &home)
+        };
+        let own = (Some(0), format!("{}\n", listed.display()));
+        assert_eq!(git_dir(&env), own);
+        assert_eq!(git_dir(&elsewhere), own);
+        // A worktree that leaves the list after that is an error.
+        std::fs::remove_dir_all(&listed).unwrap();
+        assert_eq!(git_dir(&env).0, Some(128));
     }
 }

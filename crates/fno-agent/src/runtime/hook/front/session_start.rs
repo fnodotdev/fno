@@ -612,11 +612,13 @@ fn context_run_live_leg(args: &[String]) -> i32 {
         return 0;
     };
     let root = super::plugin_root();
+    let codex_sid = codex_payload_session_id(group, &raw);
     run_sync_bounded(
         &bin,
         group,
         &root,
         &raw,
+        codex_sid.as_deref(),
         &[
             "--producer-bound-secs",
             LIVE_PRODUCER_BOUND_SECS,
@@ -627,16 +629,42 @@ fn context_run_live_leg(args: &[String]) -> i32 {
     0
 }
 
+/// A codex hook's session id arrives only in the payload: codex 0.180.0 sets
+/// no CODEX_THREAD_ID and no CODEX_SESSION_ID on SessionStart or PostCompact,
+/// so every environment reader (drain-self, `fno whoami`,
+/// register-session-start.sh) answers nothing in a plain session - or a
+/// foreign id when a codex started inside another codex and inherited the
+/// parent's. The payload wins over the environment: it is the harness
+/// speaking about this very session. A blank or absent id keeps the
+/// environment as it is, and claude and pi groups are never touched.
+fn codex_payload_session_id(group: &str, raw: &str) -> Option<String> {
+    if !group.starts_with("codex-") {
+        return None;
+    }
+    let sid = Payload::parse(raw).session().trim().to_string();
+    (!sid.is_empty()).then_some(sid)
+}
+
 /// The no-cache pass: the runner's own answer, its producers kept out of
 /// the session's join.
 fn run_sync(bin: &Path, group: &str, root: &Path, raw: &str) {
-    run_sync_bounded(bin, group, root, raw, &[]);
+    run_sync_bounded(bin, group, root, raw, None, &[]);
 }
 
 /// `run_sync`, with extra CLI args appended (the live leg's tighter
 /// `--producer-bound-secs`/`--group-deadline-secs`; empty for every other
 /// caller, which keeps today's unbounded-wait, 45s-per-producer behavior).
-fn run_sync_bounded(bin: &Path, group: &str, root: &Path, raw: &str, extra_args: &[&str]) {
+/// `codex_payload_sid` carries the payload's session id for codex groups: set
+/// as CODEX_THREAD_ID on the child, with CODEX_SESSION_ID removed, so the
+/// same-family resolvers see one codex id and it is this session's own.
+fn run_sync_bounded(
+    bin: &Path,
+    group: &str,
+    root: &Path,
+    raw: &str,
+    codex_payload_sid: Option<&str>,
+    extra_args: &[&str],
+) {
     use std::os::unix::process::ExitStatusExt;
     let mut cmd = Command::new(bin);
     cmd.args(["context-run", "--group", group, "--plugin-root"])
@@ -644,6 +672,10 @@ fn run_sync_bounded(bin: &Path, group: &str, root: &Path, raw: &str, extra_args:
         .args(extra_args)
         .env("FNO_HOOK_CONTEXT", "1")
         .env("FNO_RUN_GROUP", group);
+    if let Some(sid) = codex_payload_sid {
+        cmd.env("CODEX_THREAD_ID", sid);
+        cmd.env_remove("CODEX_SESSION_ID");
+    }
     let Some(out) = super::bounded(cmd, Some(raw), 45) else {
         return;
     };
@@ -716,7 +748,7 @@ fn cwd_key(cwd: &Path) -> String {
 // re-measures the down state before any swap.
 // ---------------------------------------------------------------------------
 
-const DAEMON_HEALED: &str = "[fno] the fno-agent daemon is down: fired fno-agent restart --if-down in the background to start it; it serves within a few seconds. Run that command by hand if it stays down.";
+const DAEMON_HEALED: &str = "[fno] the fno daemon was down. A restart runs in the background and serves within a few seconds. Run `fno restart --if-down` by hand if it stays down.";
 
 fn daemon_liveness_leg(_args: &[String]) -> i32 {
     let Some(bin) = super::fno_agent_bin() else {
@@ -730,6 +762,7 @@ fn daemon_liveness_leg(_args: &[String]) -> i32 {
     // Detached, never waited on: a slow boot finishes in the background.
     let mut cmd = Command::new(bin);
     cmd.args(["restart", "--if-down"]);
+    crate::old_spelling::hand_over(&mut cmd);
     super::detach(cmd);
     super::emit_context("SessionStart", DAEMON_HEALED);
     0
@@ -737,11 +770,13 @@ fn daemon_liveness_leg(_args: &[String]) -> i32 {
 
 /// A missing socket reads down with no connect. A socket that refuses, or
 /// does not accept within 1 s, is one a dead daemon left behind. Anything
-/// that is not a socket says nothing.
+/// that is not a socket says nothing, and neither does one that a sandbox
+/// hides from this process.
 fn daemon_down(sock: &Path) -> bool {
     use std::os::unix::fs::FileTypeExt;
-    let Ok(meta) = std::fs::metadata(sock) else {
-        return true;
+    let meta = match std::fs::metadata(sock) {
+        Ok(meta) => meta,
+        Err(error) => return error.kind() == std::io::ErrorKind::NotFound,
     };
     if !meta.file_type().is_socket() {
         return false;

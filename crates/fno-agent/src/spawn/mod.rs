@@ -12,6 +12,7 @@ pub(crate) mod bounded_spawn;
 pub(crate) mod cap_liveness;
 pub mod capability_leaves;
 pub mod capacity;
+pub(crate) mod claude_access;
 pub mod claude_ask;
 pub mod claude_cloud;
 pub mod claude_config_tmp;
@@ -19,9 +20,11 @@ pub mod claude_login;
 pub mod claude_workspace_trust;
 pub mod codex_ask;
 pub(crate) mod codex_blank_slate;
+pub(crate) mod codex_blocked;
 pub mod codex_daemon_login;
 pub mod codex_daemon_readiness;
 pub mod codex_daemon_upgrade;
+pub(crate) mod codex_hidden;
 pub mod codex_hook_trust;
 /// Public because `codex_resume` (pub, exercised by the parity test) names
 /// [`CodexRoute`] in its signature.
@@ -83,6 +86,7 @@ pub mod pane_spawn;
 pub mod pi;
 pub mod pi_ask;
 pub mod plugin_install;
+pub mod plugin_root;
 pub mod plugins;
 pub mod project_sandbox;
 pub mod provider;

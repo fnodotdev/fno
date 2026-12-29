@@ -687,6 +687,14 @@ pub(super) fn seed(page: &mut super::Page, state: &str) {
     if state == "fno" {
         page.rows = super::feed::parse_installed(Ok(br#"{"packs":[{"pack_id":"demo-panels","mods":[{"id":"notes","title":"Review notes","kind":"feed","enabled":true,"summary":"Read the project review notes"}]}]}"#.to_vec())).unwrap_or_default();
     }
+    if state == "layout" {
+        page.rows = super::feed::parse_installed(Ok(br#"{"packs":[{"pack_id":"fno-panels","layouts":[{"id":"review-desk","title":"Review desk","enabled":true,"summary":"Caller stand-in beside the live review ledger"}]}]}"#.to_vec())).unwrap_or_default();
+        page.selected = Some("fno-panels/review-desk".into());
+    }
+    if state == "shipped" {
+        page.rows = super::feed::parse_installed(Ok(br#"{"packs":[{"pack_id":"demo-panels","mods":[{"id":"notes","title":"Review notes","kind":"feed","enabled":true,"summary":"Read the project review notes"}]}]}"#.to_vec())).unwrap_or_default();
+        page.shipped = super::feed::parse_shipped(Ok(br#"{"shipped":[{"pack_id":"fno-panels","dir":"/demo/fno-panels","layouts":[{"id":"review-desk","title":"Review desk","enabled":false}]}]}"#.to_vec())).unwrap_or_default();
+    }
     page.claude.plugins = feed::parse_plugins(br#"[{"id":"star-map@demo-market","version":"1.2.0","scope":"project","enabled":false,"installPath":"/demo"},{"id":"paper-notes@demo-market","version":"2.0.1","scope":"user","enabled":true,"installPath":"/demo"}]"#).unwrap_or_default();
     let demo = [
         (
@@ -718,7 +726,7 @@ pub(super) fn seed(page: &mut super::Page, state: &str) {
     page.claude.section = match state {
         "connectors" | "sign-in" => 2,
         "skills" => 3,
-        "fno" => 0,
+        "fno" | "layout" | "shipped" => 0,
         _ => 1,
     };
     page.claude.connectors = vec![feed::Connector::new(
@@ -779,5 +787,33 @@ mod tests {
         ));
         assert_eq!(page.plugins.len(), 2);
         assert_eq!(page.plugin_error, Some(ReadFailed("timeout".into())));
+    }
+
+    #[test]
+    fn layout_state_seeds_an_enabled_selected_layout_row() {
+        let mut outer = super::super::Page::default();
+        seed(&mut outer, "layout");
+        assert_eq!(outer.claude.section, 0);
+        assert_eq!(outer.selected.as_deref(), Some("fno-panels/review-desk"));
+        let (pack, component) = outer
+            .rows
+            .iter()
+            .find(|(_, c)| c.id == "review-desk")
+            .expect("review-desk row seeded");
+        assert_eq!(pack, "fno-panels");
+        assert!(component.enabled);
+        assert!(component.kind.is_empty());
+    }
+
+    #[test]
+    fn shipped_state_seeds_an_activate_row_with_everything_installed() {
+        let mut outer = super::super::Page::default();
+        seed(&mut outer, "shipped");
+        assert_eq!(outer.claude.section, 0);
+        assert!(outer.rows.iter().all(|(_, c)| c.enabled));
+        let [shipped] = outer.shipped.as_slice() else {
+            panic!("expected exactly one shipped pack");
+        };
+        assert_eq!(shipped.pack_id, "fno-panels");
     }
 }

@@ -183,7 +183,7 @@ pub(crate) fn fire_argv(row: &sched::ScheduledSpawn) -> Vec<String> {
 /// arm starts only a measured-down daemon and exits 0 when one serves or
 /// another restart runs. Detached, never waited on: a restart can outlast the
 /// tick, and a kill can land halfway through a Codex server swap. A failure
-/// shows in `fno agent status` and `fno doctor`. A pinned lane is skipped; it
+/// shows in `fno agent session status` and `fno doctor`. A pinned lane is skipped; it
 /// never forks its own daemon.
 pub(crate) fn reboot_backstop(home: &AgentsHome) {
     if std::env::var_os("FNO_SUPERVISOR_SOCKET").is_some_and(|v| !v.is_empty()) {
@@ -200,11 +200,10 @@ pub(crate) fn reboot_backstop(home: &AgentsHome) {
         Err(error) if error.kind() != std::io::ErrorKind::PermissionDenied => {}
         _ => return,
     }
-    let Ok(exe) = std::env::current_exe() else {
-        return;
-    };
+    let exe = crate::agent_binary::resolve();
     let mut restart = std::process::Command::new(exe);
     restart.args(["restart", "--if-down"]);
+    crate::old_spelling::hand_over(&mut restart);
     // R9: the backstop is best-effort; the next 600s tick retries.
     crate::runtime::hook::front::detach(restart);
 }
@@ -328,7 +327,7 @@ fn fire_row(home: &AgentsHome, row: &sched::ScheduledSpawn, now: DateTime<Utc>) 
     let Some((program, args)) = argv.split_first() else {
         return;
     };
-    let output = crate::gate::pr_watch::clock::run(crate::gate::pr_watch::clock::Call {
+    let output = crate::gate::pr_watch::clock::run_settled(crate::gate::pr_watch::clock::Call {
         program: std::ffi::OsStr::new(program),
         args,
         stdin: None,
@@ -399,7 +398,7 @@ fn poll_on_row(home: &AgentsHome, row: &sched::ScheduledSpawn, now: DateTime<Utc
         return;
     };
     let args = vec!["-c".to_string(), command.clone()];
-    let output = crate::gate::pr_watch::clock::run(crate::gate::pr_watch::clock::Call {
+    let output = crate::gate::pr_watch::clock::run_settled(crate::gate::pr_watch::clock::Call {
         program: std::ffi::OsStr::new("/bin/sh"),
         args: &args,
         stdin: None,

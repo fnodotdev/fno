@@ -1215,6 +1215,13 @@ pub(crate) fn authoritative_sync_rebased(
                 return Ok(None);
             }
         }
+        // A scope is read only while no row is carried verbatim, so a carried
+        // child is a new one.
+        if !nodes::raw_children(&transaction, &parents)?.is_empty() {
+            return Ok(None);
+        }
+    } else if siblings_moved(&transaction, before, after, &ids, snapshot_rows)? {
+        return Ok(None);
     }
     for row in after {
         let Some(id) = RowFacts::id_of(row).filter(|id| ids.contains(id)) else {
@@ -1285,6 +1292,67 @@ pub(crate) fn authoritative_sync_rebased(
     confirm_ids_landed_in(&transaction, &report.present_ids, &report.deleted_ids, None)?;
     transaction.commit()?;
     Ok(Some(version))
+}
+
+/// Whether a parent of a changed row gained or lost a child since the
+/// snapshot, or one of its children has another status. The rollup worked the
+/// parent out from them, so two writers that each close one of the last two
+/// children must not both keep the parent open.
+fn siblings_moved(
+    connection: &Connection,
+    before: &[Value],
+    after: &[Value],
+    changed: &[&str],
+    snapshot_rows: &std::collections::BTreeMap<String, nodes::RowMark>,
+) -> Result<bool, StoreDbError> {
+    let parent_of = |row: &Value| -> Option<String> {
+        let parent = RowFacts::of(row)?.parent().as_str()?.to_string();
+        (!parent.is_empty() && RowFacts::id_of(row) != Some(parent.as_str())).then_some(parent)
+    };
+    let changed: std::collections::HashSet<&str> = changed.iter().copied().collect();
+    let parents: std::collections::BTreeSet<String> = before
+        .iter()
+        .chain(after)
+        .filter(|row| RowFacts::id_of(row).is_some_and(|id| changed.contains(id)))
+        .filter_map(parent_of)
+        .collect();
+    let mut seen = std::collections::BTreeMap::new();
+    for row in before {
+        let Some(id) = RowFacts::id_of(row) else {
+            continue;
+        };
+        if parent_of(row).is_some_and(|parent| parents.contains(&parent)) {
+            let status = RowFacts::of(row).and_then(|facts| facts.status().as_str());
+            seen.insert(id.to_string(), status.map(str::to_string));
+        }
+    }
+    let parents: Vec<String> = parents.into_iter().collect();
+    let mut now: Vec<String> = Vec::new();
+    for (parent, kids) in nodes::child_ids_many(connection, &parents)? {
+        now.extend(kids.into_iter().filter(|kid| *kid != parent));
+    }
+    let carried = nodes::raw_children(connection, &parents)?;
+    let carried = carried
+        .into_iter()
+        .filter(|(_, _, body)| parent_of(body).is_some());
+    now.extend(carried.map(|(id, _, _)| id));
+    if now.len() != seen.len() || now.iter().any(|kid| !seen.contains_key(kid)) {
+        return Ok(true);
+    }
+    let kids: Vec<&str> = now.iter().map(String::as_str).collect();
+    let marks = nodes::marks(connection, Some(&kids))?;
+    let mut status = connection.prepare("SELECT status FROM nodes WHERE id = ?1")?;
+    for (id, mark) in &marks {
+        // An unmoved row holds the status that the snapshot read.
+        if snapshot_rows.get(id) == Some(mark) {
+            continue;
+        }
+        let stored: Option<Option<String>> = status.query_row([id], |row| row.get(0)).optional()?;
+        if stored.is_none() || seen.get(id) != stored.as_ref() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The ids whose canonical row differs between the two row sets, sorted.
@@ -2113,19 +2181,23 @@ pub fn read_entries_stored(graph: &Path) -> Result<Vec<Value>, StoreDbError> {
     query_rows(&read_connection(graph)?, &RowQuery::default(), None, false)
 }
 
-/// The light resolution index for single-node doors: id, slug, and archived
-/// flag only, in store order. The single-node loader serves the body; the
-/// whole export exists for callers that read every row. Never pass these
-/// rows as a mutation base: the store-seam guards scope counts and diffs
-/// over fields this index does not carry.
+/// The light resolution index for single-node doors: id, slug, archived
+/// flag, and the retired-id aliases, in store order. The single-node loader
+/// serves the body; the whole export exists for callers that read every row.
+/// Never pass these rows as a mutation base: the store-seam guards scope
+/// counts and diffs over fields this index does not carry.
 pub fn read_resolution_index(graph: &Path) -> Result<Vec<Value>, StoreDbError> {
     let connection = read_connection(graph)?;
-    let mut statement =
-        connection.prepare("SELECT id, slug, archived_at FROM nodes ORDER BY ordinal, id")?;
+    // The alias tier over the index reads the same extras key the full
+    // export serves, so a lookup never loads full rows to find a retired id.
+    let mut statement = connection.prepare(
+        "SELECT id, slug, archived_at, json_extract(extras, '$.aliases') FROM nodes ORDER BY ordinal, id",
+    )?;
     let rows = statement.query_map([], |row| {
         let id: String = row.get(0)?;
         let slug: String = row.get(1)?;
         let archived_at: Option<String> = row.get(2)?;
+        let aliases: Option<String> = row.get(3)?;
         // The archived key stays ABSENT for live rows: the live/archived
         // partition filters on the key's absence, the shape the full
         // export serves.
@@ -2135,6 +2207,14 @@ pub fn read_resolution_index(graph: &Path) -> Result<Vec<Value>, StoreDbError> {
         if let Some(ts) = archived_at {
             object.insert("archived_at".into(), Value::String(ts));
         }
+        // json_extract hands the array over as its JSON text. A malformed
+        // blob degrades to no aliases, the same best-effort contract the
+        // mint pool reads under.
+        if let Some(Value::Array(items)) =
+            aliases.and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        {
+            object.insert("aliases".into(), Value::Array(items));
+        }
         Ok(Value::Object(object))
     })?;
     let mut rows: Vec<Value> = rows.collect::<Result<Vec<_>, _>>()?;
@@ -2143,6 +2223,9 @@ pub fn read_resolution_index(graph: &Path) -> Result<Vec<Value>, StoreDbError> {
         object.insert("id".into(), Value::String(id));
         if let Some(slug) = body.get("slug").filter(|value| !value.is_null()) {
             object.insert("slug".into(), slug.clone());
+        }
+        if let Some(aliases) = body.get("aliases") {
+            object.insert("aliases".into(), aliases.clone());
         }
         // The raw body rides verbatim, null included: the live/archived
         // partition reads the key's presence, and an explicit null reads as
@@ -2422,7 +2505,12 @@ fn query_rows(
             && query.fields.is_none()
             && !query.with_blockers);
     if raw_export {
-        return Ok(merged.into_iter().map(|(_, _, row)| row).collect());
+        let mut rows: Vec<Value> = merged.into_iter().map(|(_, _, row)| row).collect();
+        // A raw read can hold a part of the graph, so it names no children.
+        if !query.raw {
+            crate::graph_store::fill_children(&mut rows);
+        }
+        return Ok(rows);
     }
     let mut rows: Vec<Value> = merged.into_iter().map(|(_, _, row)| row).collect();
     let asked_count = rows.len();
@@ -2695,8 +2783,14 @@ pub(crate) fn rows_touched(
         .collect()
 }
 
+/// The part of a row that its own write decides. The children are worked out
+/// from other rows, so a change there is no change of this row.
 fn canonical_row(row: &Value) -> String {
-    crate::graph_store::to_python_pretty_json(&sorted_value(&model::strip_nulls_value(row)))
+    let mut own = model::strip_nulls_value(row);
+    if let Some(fields) = own.as_object_mut() {
+        fields.shift_remove("children");
+    }
+    crate::graph_store::to_python_pretty_json(&sorted_value(&own))
 }
 
 #[cfg(test)]

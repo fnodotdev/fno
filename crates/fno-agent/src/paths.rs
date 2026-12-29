@@ -13,7 +13,9 @@
 //!                            spawn arms write (0600, content-addressed; read
 //!                            by claude, not by us). Route overlays live under
 //!                            the state root's route-settings/, not here
-//!   supervisor.sock          daemon's client-facing socket (mode 0600)
+//!   supervisor.sock          daemon's client-facing socket (mode 0600); on
+//!                            Linux a link into main/
+//!   main/                    Linux: the folder of that socket (mode 0700)
 //!   sandboxed.sock           its socket for sandboxed workers (mode 0600)
 //!   <short_id>/
 //!     state.json             per-agent state (schema v1)
@@ -376,17 +378,6 @@ impl AgentsHome {
         self.root.join("test-pause.json")
     }
 
-    /// Per-scope refusal-rate trend baseline (`refusal-trend/`), beside
-    /// `registry.json`. One file per scope, so concurrent beats of different
-    /// teams share no document. The `lead_checkin` journal is the diff
-    /// corpus, not the trend baseline: a beat that prints but does not
-    /// journal must still advance the baseline, or a falling series reads
-    /// RISING against the same stale pair on every beat. See
-    /// [`crate::refusal_trend`].
-    pub fn refusal_trend_dir(&self) -> PathBuf {
-        self.root.join("refusal-trend")
-    }
-
     pub fn events_jsonl(&self) -> PathBuf {
         self.root.join("events.jsonl")
     }
@@ -472,6 +463,13 @@ impl AgentsHome {
 
     pub fn supervisor_sock(&self) -> PathBuf {
         self.root.join("supervisor.sock")
+    }
+
+    /// On Linux the folder of that socket, and `supervisor.sock` is a link into
+    /// it. A sandbox there hides a folder for good, and a single file only until
+    /// the daemon starts again.
+    pub(crate) fn main_dir(&self) -> PathBuf {
+        self.root.join("main")
     }
 
     /// The daemon's second socket. It answers a short list of requests.

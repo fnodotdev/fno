@@ -4,6 +4,7 @@
 //! on disk, and the save's message counts it.
 
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
+use fno_proto::git::Tree;
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::io::Write;
@@ -36,10 +37,9 @@ struct NewFile {
 
 /// Stage a save into `index`, or into the worktree's own index. None when git
 /// fails: the caller then commits nothing.
-pub(crate) fn stage(cwd: &Path, index: Option<&Path>) -> Option<Staged> {
-    let top = git(cwd, index, &["rev-parse", "--show-toplevel"])?;
-    let top = Path::new(OsStr::from_bytes(top.trim_ascii_end()));
-    let nested = fno_proto::git::nested_repos(top, index)?;
+pub(crate) fn stage(tree: &Tree, index: Option<&Path>) -> Option<Staged> {
+    let top = &tree.top()?;
+    let nested = top.nested_repos(index)?;
     let own = fno_proto::git::own_tree(&nested)?;
     let mut update = vec!["add", "--update", "--"];
     update.extend(own.iter().map(String::as_str));
@@ -50,8 +50,8 @@ pub(crate) fn stage(cwd: &Path, index: Option<&Path>) -> Option<Staged> {
     let staged = git(top, index, &[cached.as_slice(), &added].concat())?;
     let others = ["ls-files", "--others", "--exclude-standard", "-z"];
     let others = git(top, index, &others)?;
-    let mut files = new_files(top, &staged, true);
-    files.extend(new_files(top, &others, false));
+    let mut files = new_files(top.dir(), &staged, true);
+    files.extend(new_files(top.dir(), &others, false));
 
     // git names a repository that is not tracked yet as a folder.
     let all = files.len();
@@ -145,7 +145,7 @@ fn new_files(top: &Path, listing: &[u8], staged: bool) -> Vec<NewFile> {
 /// Run a git command on paths given in a file: thousands of names do not fit in
 /// an argument list, and a name with `*` in it is not a pattern.
 fn on_paths<'a>(
-    top: &Path,
+    top: &Tree,
     index: Option<&Path>,
     command: &[&str],
     files: impl Iterator<Item = &'a NewFile>,
@@ -168,10 +168,10 @@ fn on_paths<'a>(
 }
 
 /// Nobody is present when a save runs, so no hook runs either.
-fn git(dir: &Path, index: Option<&Path>, args: &[&str]) -> Option<Vec<u8>> {
+fn git(tree: &Tree, index: Option<&Path>, args: &[&str]) -> Option<Vec<u8>> {
     let mut cmd = match index {
-        Some(index) => fno_proto::git::git_on_index(dir, index),
-        None => fno_proto::git::git_in(dir),
+        Some(index) => tree.git_on_index(index),
+        None => tree.git(),
     };
     cmd.args(["-c", crate::git_paths::NO_HOOKS]).args(args);
     let out = cmd.output_bounded(LOCAL_SECS).ok()?;

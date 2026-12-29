@@ -135,6 +135,47 @@ fn a_worker_in_the_main_checkout_keeps_its_index_and_still_cannot_steer_git() {
     }
 }
 
+/// codex mounts what is there on Linux. For a file that is not, it makes an
+/// empty one in the person's repository, and git then fails there.
+#[test]
+fn on_linux_a_linked_worker_locks_gits_files_and_no_missing_one_is_named() {
+    let tmp = tempfile::tempdir().unwrap();
+    let shared = tmp.path().canonicalize().unwrap().join(".git");
+    let own = shared.join("worktrees/w");
+    std::fs::create_dir_all(shared.join("hooks")).unwrap();
+    std::fs::create_dir_all(&own).unwrap();
+    for file in [shared.join("config"), own.join("commondir")] {
+        std::fs::write(file, "").unwrap();
+    }
+    let git = GitDirs {
+        shared: shared.clone(),
+        own,
+        ..linked()
+    };
+    crate::codex_hidden::MOUNTS.set(true);
+    let definition = made(&git, &[]);
+    crate::codex_hidden::MOUNTS.set(false);
+    let at = |name: &str| shared.join(name).to_string_lossy().into_owned();
+    for name in ["packed-refs.lock", "refs/heads/f", "worktrees/w/HEAD"] {
+        assert_eq!(access(&definition, &at(name)), "write", "{name}");
+    }
+    for name in [
+        "config",
+        "hooks/x",
+        "worktrees/o/HEAD",
+        "worktrees/w/commondir",
+    ] {
+        assert_eq!(access(&definition, &at(name)), "read", "{name}");
+    }
+    for missing in ["commondir", "refs/replace", "objects/info/alternates"] {
+        assert!(!files(&definition).contains_key(&at(missing)), "{missing}");
+    }
+    assert_eq!(
+        definition.pointer("/network"),
+        Some(&json!({"enabled": true}))
+    );
+}
+
 /// A caller names extra folders on a spawn. One inside a git dir would undo
 /// the entry that protects it.
 #[test]
@@ -477,17 +518,46 @@ fn every_bounded_argv_lane_carries_the_profile_and_no_older_setting() {
         from_name: None,
         yolo: false,
     };
-    let pane = crate::pane_spawn::codex::build_wrapped(&crate::pane_spawn::PaneContext::simple(
-        "codex",
-        &cwd.to_string_lossy(),
-    ));
+    let pane = |typed: &[&str]| {
+        use crate::pane_spawn::codex::{build_wrapped, posture_tokens};
+        let mut ctx = crate::pane_spawn::PaneContext::simple("codex", &cwd.to_string_lossy());
+        ctx.passthrough = typed.iter().map(|token| token.to_string()).collect();
+        posture_tokens(&ctx).map(|posture| build_wrapped(&ctx, posture).wrapped)
+    };
+    // codex takes one posture, and knows no `--permission-mode`.
+    let full = "--dangerously-bypass-approvals-and-sandbox";
+    for typed in [
+        &["--yolo"][..],
+        &["--permission-mode", "yolo"],
+        &["--permission-mode=bypassPermissions"],
+        &["--permission-mode", "danger-full-access:never"],
+    ] {
+        let argv = pane(typed).unwrap();
+        let is_posture = |token: &&String| {
+            [full, "--yolo", "--sandbox", "--ask-for-approval"].contains(&token.as_str())
+        };
+        let named: Vec<&String> = argv.iter().filter(is_posture).collect();
+        assert_eq!(named, [full], "{typed:?}");
+        assert!(!argv.iter().any(|t| t == "--permission-mode"), "{argv:?}");
+    }
+    let narrow = pane(&["--permission-mode", "read-only:on-request"]).unwrap();
+    let pair = ["--sandbox", "read-only", "--ask-for-approval", "on-request"];
+    assert!(narrow.windows(4).any(|part| part == pair), "{narrow:?}");
+    assert!(pane(&["--yolo", "--permission-mode", "read-only:never"]).is_err());
+    assert!(pane(&["--permission-mode", "banana"]).is_err());
+    // The shared server compares each boolean feature with its own and stops on
+    // a question. The `network_proxy` table is not compared.
+    let bare = pane(&[]).unwrap();
+    let compared =
+        |t: &String| t.starts_with("features.") && !t.starts_with("features.network_proxy.");
+    assert!(!bare.iter().any(compared), "{bare:?}");
     let typed = ["-c".to_string(), "sandbox_mode=workspace-write".into()];
     let lanes = [
         crate::codex_ask::build_argv_create(cwd, "do it", false, None, None, Some("/x"), &typed),
         crate::codex_ask::build_argv_resume(cwd, "s", "do it", false, None),
         CodexProvider.create_argv(&create),
         CodexProvider.resume_argv(&resume),
-        pane.wrapped,
+        pane(&[]).unwrap(),
     ];
     crate::sandbox_launch::ARMED.set(true);
     let contained = crate::codex_ask::build_argv_create(cwd, "do it", false, None, None, None, &[]);
@@ -507,7 +577,7 @@ fn every_bounded_argv_lane_carries_the_profile_and_no_older_setting() {
         assert!(flags.iter().any(|token| token.starts_with("permissions.")));
         assert!(flags
             .iter()
-            .any(|token| *token == "shell_environment_policy.set.GIT_CONFIG_COUNT=\"2\""));
+            .any(|token| *token == "shell_environment_policy.set.GIT_CONFIG_COUNT=\"3\""));
         // The temp folder is the one that codex's reply leads to, and it ends
         // with the command.
         let name = |token: &&String| Some(token.strip_prefix("default_permissions=")?.to_string());

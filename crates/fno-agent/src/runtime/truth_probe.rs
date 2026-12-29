@@ -78,6 +78,63 @@ pub struct TruthProbe {
     pub harness_title: Option<String>,
 }
 
+impl TruthProbe {
+    /// Seconds since the last transcript event, in real time: a session
+    /// silent across a power-off reads its whole silence. Rows a person reads,
+    /// and the order they sort in, use this. [`Self::last_activity_age_s`] is
+    /// the awake clock, which idles from boot; readers that wake, reap or stop
+    /// a session keep it, so a reboot never makes the fleet look idle. `None`
+    /// without a stamp, never the awake value.
+    pub fn real_age_s(&self, now_s: f64) -> Option<f64> {
+        real_age_from(self.last_event_at.as_deref(), now_s)
+    }
+
+    /// [`Self::real_age_s`] against the wall clock.
+    pub fn real_age_now(&self) -> Option<f64> {
+        self.real_age_s(now_epoch_s())
+    }
+
+    /// The age on the clock its reader named.
+    pub fn age_on(&self, clock: AgeClock) -> Option<f64> {
+        match clock {
+            AgeClock::Awake => self.last_activity_age_s,
+            AgeClock::Real { now_s } => self.real_age_s(now_s),
+        }
+    }
+}
+
+/// Which clock a reader of a session's last-turn age wants. `Awake` idles
+/// from boot and is for readers that wake, reap, stop or gate. `Real` is the
+/// time since the last transcript event, for what a person reads and for row
+/// order.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum AgeClock {
+    Awake,
+    Real { now_s: f64 },
+}
+
+impl AgeClock {
+    /// The real clock read now.
+    pub fn real_now() -> Self {
+        AgeClock::Real {
+            now_s: now_epoch_s(),
+        }
+    }
+}
+
+/// Seconds from an RFC 3339 `last_event_at` stamp to `now_s`, for readers
+/// that hold the served row rather than a probe.
+pub(crate) fn real_age_from(stamp: Option<&str>, now_s: f64) -> Option<f64> {
+    let at = crate::session_truth::parse_stamp(stamp?)?;
+    // Whole seconds, like the served awake age beside it.
+    Some((now_s - at).max(0.0).floor())
+}
+
+/// [`real_age_from`] against the wall clock.
+pub(crate) fn real_age_from_now(stamp: Option<&str>) -> Option<f64> {
+    real_age_from(stamp, now_epoch_s())
+}
+
 pub fn family1_truth_probe(handle: &str) -> Option<TruthProbe> {
     family1_truth_probe_many(&[handle.to_string()]).remove(handle)
 }
@@ -485,7 +542,7 @@ fn ask_daemon(
 /// daemon is wedged; the caller reads in process instead.
 const ASK_BUDGET: Duration = Duration::from_secs(5);
 
-fn now_epoch_s() -> f64 {
+pub(crate) fn now_epoch_s() -> f64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs_f64())

@@ -99,6 +99,8 @@ is that contested or ambiguous liveness degrades to **skip**, never to
   false-positive every run.) A `suspect` claim, or fresh activity, makes init
   refuse as `contested` (`RESULT: BLOCKED`) rather than steal.
 
+A claim fences acquire. The `worktree-owner-guard` fences writes. A session that acquired nothing still cannot edit, commit or push in a tree another live session owns. See [session-liveness](session-liveness.md).
+
 The live lockfile holder is the only ownership truth: the `target_claim_*`
 manifest fields are an init-time snapshot and graph `status: claimed` names no
 holder, so all guidance compares `fno agent claim status` against the session's own
@@ -446,7 +448,7 @@ The seam publishes the computed set on `FNO_WORKER_ADD_DIRS`, which `os.execv` c
 The grant names folders, never the state root (`~/.fno`). The root holds `config.toml`, the installed hooks and the device keys, and a worker that writes those can change its own gates. `WORKER_STATE_DIRS` and `WORKER_AGENTS_DIRS` in `crates/fno-agent/src/spawn/spawn_seam.rs` hold the list. A new state-root folder stays refused until someone adds it there. The spawn creates a missing folder first, because a sandbox cannot grant a path that does not exist.
 
 - `PROTECTED_STATE` and `PROTECTED_AGENTS` name what no grant reaches. A named folder that is a symlink into one of them is dropped, with one line on stderr.
-- The agents event store (`~/.fno/agents/events.db`) sits beside protected files, so the Codex lanes grant the store and its side files by name.
+- The agents event store (`~/.fno/agents/events.db`) sits beside protected files. On macOS the Codex lanes grant the store and its side files by name. On Linux no file is granted: codex mounts each writable path as a folder there. One file among them fails every command of the worker. So on Linux a bounded codex worker's rows for that store are lost, with one line on stderr.
 - A thread that still carries the old whole-root grant is cut to the list on its next turn.
 - A bounded worker cannot run `fno config set`. Its lead runs it.
 

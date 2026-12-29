@@ -82,7 +82,11 @@ fi
 #     also takes heal: it re-renders through refresh_watcher and defers while a
 #     tick holds the claim, so the cure cannot kill a live tick .
 #     Best-effort; never blocks session start.
-if command -v fno >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
+#     macOS only: the watcher's schedule and its heal cure both ride launchctl,
+#     so off macOS the status verdict is always dead and this would fire a
+#     doomed heal on every session start.
+if [[ "$(uname -s 2>/dev/null || true)" == "Darwin" ]] \
+    && command -v fno >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
     if pw_json="$(fno do pr watch status --json 2>/dev/null || true)" && [[ -n "$pw_json" ]]; then
         pw_verdict="$(printf '%s' "$pw_json" | jq -r '.verdict // empty' 2>/dev/null || true)"
         if [[ "$pw_verdict" == "dead" ]]; then

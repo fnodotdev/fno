@@ -65,7 +65,7 @@ pub fn note_for(path: &[&str]) -> Option<&'static str> {
         .map(|r| r.3)
 }
 
-/// The old spellings that still run, as (old, new).
+/// The old spellings, as (old, new).
 pub fn moved_rows() -> Vec<(&'static str, &'static str)> {
     rows()
         .filter(|r| r.1 == "moved")
@@ -74,7 +74,7 @@ pub fn moved_rows() -> Vec<(&'static str, &'static str)> {
 }
 
 /// Where the command starts: a leading global `-J` or `--json` is skipped.
-fn command_at(args: &[OsString]) -> usize {
+pub(crate) fn command_at(args: &[OsString]) -> usize {
     args.iter()
         .take_while(|arg| *arg == "-J" || *arg == "--json")
         .count()

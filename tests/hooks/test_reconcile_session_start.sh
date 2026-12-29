@@ -503,5 +503,48 @@ grep -q "retro:" <<<"$OUT" \
     && fail "advisory: emitted a line with zero pending sentinels (got: $OUT)"
 pass "advisory: zero sentinels is silent"
 
+# ============================================================================
+# AC: the pr-watch self-heal block is Darwin-gated. Off macOS the status
+# verdict is always dead (the watcher's schedule is a macOS launchd agent and
+# no fallback scheduler exists) and the heal cure rides launchctl, so an
+# ungated block would fire a doomed heal on every session start. Off Darwin
+# the hook must not even call `fno do pr watch status`; on Darwin a dead
+# verdict fires the detached heal, logged by the fake fno.
+# ============================================================================
+log "heal-gate: fake fno answers a dead pr-watch status"
+cat > "$FAKEBIN/fno" <<'FAKE2'
+#!/usr/bin/env bash
+echo "$*" >> "$FNO_CALL_LOG"
+if [[ "${1:-}" == "do" && "${2:-}" == "pr" && "${3:-}" == "watch" && "${4:-}" == "status" ]]; then
+    echo '{"verdict":"dead","detail":"fixture: no plist","fix":"fno do pr watch install"}'
+fi
+if [[ "${1:-}" == "backlog" && "${2:-}" == "reconcile" ]]; then
+    echo '{"dry_run": false, "candidates": [], "closed": [], "failures": []}'
+fi
+FAKE2
+chmod +x "$FAKEBIN/fno"
+
+REPO_HEAL="$WORK/repo-heal"; mkdir -p "$REPO_HEAL/.fno"
+touch "$REPO_HEAL/.fno/.reconcile-stamp"
+: > "$FNO_CALL_LOG"
+OUT=$(CLAUDE_PROJECT_DIR="$REPO_HEAL" RECONCILE_THROTTLE_SECONDS=900 bash "$HOOK" 2>/dev/null)
+
+if [[ "$(uname -s)" == "Darwin" ]]; then
+    grep -q "do pr watch status" "$FNO_CALL_LOG" \
+        || fail "heal-gate: on Darwin the hook never asked pr-watch status (log: $(cat "$FNO_CALL_LOG"))"
+    grep -q "pr-watch: dead" <<<"$OUT" \
+        || fail "heal-gate: on Darwin a dead verdict printed no heal notice (got: $OUT)"
+    wait_for_log_line "do pr watch heal" \
+        || fail "heal-gate: on Darwin the detached heal never fired (log: $(cat "$FNO_CALL_LOG"))"
+    pass "heal-gate: Darwin asks status, prints the notice, fires the heal"
+else
+    if grep -q "do pr watch" "$FNO_CALL_LOG"; then
+        fail "heal-gate: off Darwin the hook still asked pr-watch (log: $(cat "$FNO_CALL_LOG"))"
+    fi
+    grep -q "pr-watch" <<<"$OUT" \
+        && fail "heal-gate: off Darwin the hook printed a pr-watch line (got: $OUT)"
+    pass "heal-gate: off Darwin the heal block is silent and fires nothing"
+fi
+
 echo "[reconcile-ss] all reconcile-session-start tests passed"
 exit 0

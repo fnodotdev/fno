@@ -90,3 +90,46 @@ fn a_stable_spawn_error_terminates_as_itself_after_the_bounded_retries() {
         .expect("a non-executable file cannot spawn");
     assert_eq!(err, std::io::ErrorKind::PermissionDenied);
 }
+
+// Model: 1 child, 0 bytes.
+#[test]
+fn before_reap_runs_while_the_leader_is_a_zombie() {
+    use crate::bounded_cmd::OutputBounded;
+    use std::os::unix::process::CommandExt;
+    let child = std::process::Command::new("sh")
+        .args(["-c", "exit 0"])
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("sh spawns");
+    let seen = std::cell::RefCell::new(Vec::new());
+    let limits = fno_proto::capture::Limits::until(
+        std::time::Instant::now() + std::time::Duration::from_secs(10),
+    );
+    let got = fno_proto::capture::capture_with(
+        child,
+        None,
+        limits,
+        |_| panic!("the child exited"),
+        |child| exited_unreaped(child),
+        |child| {
+            let stat = std::process::Command::new("ps")
+                .args(["-o", "stat=", "-p", &child.id().to_string()])
+                .output_bounded(10)
+                .expect("ps runs");
+            seen.borrow_mut()
+                .push(String::from_utf8_lossy(&stat.stdout).trim().to_string());
+        },
+    )
+    .expect("capture");
+    let seen = seen.into_inner();
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert!(
+        seen.first().is_some_and(|stat| stat.starts_with('Z')),
+        "the leader was reaped early: {seen:?}"
+    );
+    assert!(got.output.status.success());
+    assert_eq!(got.cut, None);
+}

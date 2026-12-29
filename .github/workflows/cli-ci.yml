@@ -127,6 +127,17 @@ jobs:
           FNO_REAL_CODEX_PLUGIN_TEST: "1"
         run: cargo test --locked --manifest-path crates/fno-agent/Cargo.toml --test codex_converge_real -- --nocapture
 
+      # Ubuntu 24.04 does not let codex's sandbox mount until this is off.
+      - name: Install Codex 0.180 and let its sandbox mount
+        run: |
+          npm install -g @openai/codex@0.180.0
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - name: A bounded codex worker runs a command
+        env:
+          FNO_REAL_CODEX_SANDBOX_TEST: "1"
+        run: cargo test --locked --manifest-path crates/fno-agent/Cargo.toml --test codex_sandbox_real -- --nocapture --test-threads=1
+
   # Sizes the changed-smoke ceiling from the packet the selector maps. The
   # packet scales with the diff, so a fixed cap either starves a large rebase
   # (killed at the cap, reported as an unattributable `cancelled`) or idles
@@ -632,9 +643,8 @@ jobs:
         uses: ./.github/actions/cargo-deps
         with:
           name: release-${{ matrix.crate }}
-      - name: Build the fno-agent binary and the budget harness
-        # One build: the test target compiles the lib, the binary and the
-        # harness together. Cargo names the harness by hash, so the copy gives
+      - name: Build the budget harness
+        # Cargo names the harness by hash, so the copy gives
         # it a fixed path.
         if: matrix.crate == 'fno-agent'
         run: |
@@ -642,12 +652,13 @@ jobs:
             --message-format=json-render-diagnostics > "$RUNNER_TEMP/build.json"
           harness="$(jq -r 'select(.reason == "compiler-artifact" and .target.name == "hook_latency") | .executable // empty' "$RUNNER_TEMP/build.json" | tail -1)"
           cp "$harness" crates/fno-agent/target/release/hook_latency
-          tar -C crates/fno-agent/target/release -cf "$RUNNER_TEMP/bin.tar" hook_latency fno-agent
-      - name: Build native fno (guard rows)
-        # The guards commit their guard_decision rows through the
-        # native `fno doctor event emit-envelope` command. Without this binary
-        # the rows are dropped (best-effort by contract) and the dispatch
-        # fixture sees only the Rust guards' rows.
+          tar -C crates/fno-agent/target/release -cf "$RUNNER_TEMP/bin.tar" hook_latency
+      - name: Build native fno (the program under test)
+        # An install starts it as `fno-agent` through a link, so the budgets
+        # measure it that way. The guards commit their guard_decision rows
+        # through `fno doctor event emit-envelope`. Without this binary the
+        # rows are dropped (best-effort by contract) and the dispatch fixture
+        # sees only the Rust guards' rows.
         if: matrix.crate == 'fno'
         run: |
           cargo build --release --manifest-path crates/fno/Cargo.toml --bin fno
@@ -677,7 +688,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
-      - name: Fetch the fno-agent binaries
+      - name: Fetch the budget harness
         uses: actions/download-artifact@v4
         with:
           name: hook-latency-fno-agent
@@ -696,18 +707,24 @@ jobs:
           mkdir -p crates/fno-agent/target/release crates/fno/target/release "$HOME/.cargo/bin"
           tar -C crates/fno-agent/target/release -xf "$RUNNER_TEMP/agent/bin.tar"
           tar -C crates/fno/target/release -xf "$RUNNER_TEMP/front/bin.tar"
+          # What an install holds: one program and a link beside it.
+          tar -C crates/fno-agent/target/release -xf "$RUNNER_TEMP/front/bin.tar"
+          ln -s fno crates/fno-agent/target/release/fno-agent
+          ln -s fno crates/fno/target/release/fno-agent
           # Runner-only: replayed locally this overwrites the deployed binary
           # in place and macOS SIGKILLs every launch. Pin a local build with
           # FNO_AGENT_FRONT instead.
-          if [ "$CI" = true ]; then cp crates/fno-agent/target/release/fno-agent "$HOME/.cargo/bin/"; fi
+          if [ "$CI" = true ]; then
+            cp crates/fno/target/release/fno "$HOME/.cargo/bin/"
+            ln -sf fno "$HOME/.cargo/bin/fno-agent"
+          fi
       - name: Install strace
         # Bounded: apt-get update can hang on the hosted runner for the whole
-        # job budget. A stall now fails here in minutes, named.
-        timeout-minutes: 5
-        # The azure mirror can answer nothing; drop it so apt goes straight
-        # to archive.ubuntu.com.
+        # job budget. A stall now fails here in minutes, named. The script
+        # drops the azure mirror itself (a missing mirrors file is no error)
+        # and retries each call once; worst case fits 10 minutes.
+        timeout-minutes: 10
         run: |
-          sudo sed -i '/azure\.archive\.ubuntu\.com/d' /etc/apt/apt-mirrors.txt || true
           bash scripts/ci/apt-install.sh strace
       - name: Generated copies match their sources
         run: |
@@ -930,7 +947,7 @@ jobs:
         run: >-
           cargo test --locked --manifest-path crates/fno/Cargo.toml --no-fail-fast
           --test cli_registry --test notify_dispatch_parity
-          --test config_cli_parity
+          --test config_cli_parity --test config_get_git_forks
           --test explorer_tab_argv --test ground_e2e --test look_gate_dump --test mail_send_leaf_argv
           --test mail_sent_door --test mail_unread_door
           --test config_doctor_parity --test config_load_parity
@@ -1015,7 +1032,7 @@ jobs:
           FNO_TEST_HERMETIC: "0"
         # --no-fail-fast keeps the old contract: nextest stops scheduling new tests after a failure by default, and the suite must run whole.
         # wrapper_outcome_eval is named because its tests live in an example, which --lib --bins and --test '*' both skip.
-        run: cargo nextest run --lib --bins --example wrapper_outcome_eval --no-fail-fast
+        run: cargo nextest run --config-file ../../scripts/ci/nextest.toml --lib --bins --example wrapper_outcome_eval --no-fail-fast
 
       - name: cargo nextest --lib --bins (fno setup)
         # The front door's unit suite has no CI leg; this runs the setup
@@ -1029,7 +1046,7 @@ jobs:
           CARGO_HOME: /home/runner/.cargo
           RUSTUP_HOME: /home/runner/.rustup
           FNO_TEST_HERMETIC: "0"
-        run: "cargo nextest run --lib --bins setup:: --no-fail-fast"
+        run: "cargo nextest run --config-file ../../scripts/ci/nextest.toml --lib --bins setup:: --no-fail-fast"
 
       - name: cargo test (fno-mail)
         # Plain cargo test, not nextest: the suite includes the SPEC-pinning
@@ -1329,7 +1346,7 @@ jobs:
           --test attach_override_ac1 --test attach_override_ac5
           --test backlog_door --test org_fold_live --test thread_portal_arg
           --test config_route_parity --test help_walk
-          --test fd_churn_e2e --test human_admission_e2e
+          --test fd_churn_e2e --test human_admission_e2e --test nofile_cap_linux
           -- --test-threads=1
 
   test:

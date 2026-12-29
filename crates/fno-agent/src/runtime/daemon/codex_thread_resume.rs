@@ -134,7 +134,7 @@ async fn resume_recorded(
     .await?;
     let bounded = !crate::codex_posture::entry_posture_is_full_access(entry);
     if bounded && entry.turn_policy_source.as_deref() == Some(crate::codex_profile::IN_ROW) {
-        driver.had_profile();
+        driver.had_profile().await;
     }
     Ok(driver)
 }
@@ -304,8 +304,10 @@ pub(super) async fn reopen_codex_thread(
     let handle = ensure_codex_thread_handle(ctx, entry).await?;
     if bounded && !handle.had_profile_at_load() {
         let_go(ctx, &entry.name).await;
+        let why = crate::codex_thread::why_no_profile(Path::new(&entry.cwd)).await;
+        let why = why.map(|why| format!(": {why}")).unwrap_or_default();
         return Err(format!(
-            "codex thread '{}' did not get its recorded limits back ({})",
+            "codex thread '{}' did not get its recorded limits back ({}){why}",
             entry.name,
             crate::codex_inject::NO_PROFILE
         ));

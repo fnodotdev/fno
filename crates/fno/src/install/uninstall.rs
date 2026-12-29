@@ -373,7 +373,7 @@ pub(crate) fn launch_agent_label(file_name: &str, plist: &str) -> Option<String>
     ours.then(|| label.to_string())
 }
 
-fn launch_agents() -> Vec<(String, PathBuf)> {
+pub(crate) fn launch_agents() -> Vec<(String, PathBuf)> {
     if !cfg!(target_os = "macos") {
         return Vec::new();
     }
@@ -990,6 +990,14 @@ fn discover() -> Vec<Item> {
                     Action::Run(argv(&["cargo", "uninstall", krate])),
                 );
             }
+        }
+        // A source build links `fno-agent` itself, so cargo does not know it.
+        let bin = env_dir("CARGO_HOME", ".cargo").join("bin");
+        if !crates.contains("\"fno-agent ") && crate::install::agent_link::is_link(&bin) {
+            add(
+                "fno-agent link".into(),
+                Action::RemovePath(bin.join(crate::install::agent_link::AGENT)),
+            );
         }
     }
     // After the daemon and the mux, which write to it.

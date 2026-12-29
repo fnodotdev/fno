@@ -106,6 +106,28 @@ fn decide_bad_authority_and_graduation_refuse_before_any_write() {
     assert!(all_decision_rows().is_err(), "no store was ever created");
 }
 
+#[test]
+fn decide_agent_ruling_on_a_review_refused_subject_refuses_and_records_nothing() {
+    let env = DoorEnv::new();
+    crate::paths::pin_test_claims_root(env.0.path());
+    // Only the user's lane lifts a refused review record, so an agent row
+    // here would be a ruling no merge gate reads. The door refuses before
+    // any write and points at the ask route.
+    assert_eq!(
+        decide_door_write(
+            decide_argv(&[
+                "review-refused:acme/fno#feature-b",
+                "allow",
+                "--authority",
+                "agent",
+            ]),
+            DecideIdentity::Forced(Some("cl-test1")),
+        ),
+        3
+    );
+    assert!(all_decision_rows().is_err(), "no store was ever created");
+}
+
 /// The project `.fno` is read-only here exactly when no worker grant covers
 /// it, so a grant that reaches the folder turns the config write admitted
 /// and the test red.

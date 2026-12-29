@@ -44,6 +44,9 @@
 // schemas/agents-list-row.json; the crate-level recursion_limit above covers
 // the macro expansion since `spawned_by_session` joined the contract.
 
+// The client names this crate from outside, as when it was a program.
+extern crate self as fno_agent;
+
 mod agent_binary;
 pub mod backlog;
 #[cfg(test)]
@@ -53,6 +56,10 @@ mod bounded_cmd;
 pub mod cli_args;
 pub mod client;
 pub mod client_commands;
+/// The whole `fno-agent` program: its own file and `fno` both run it.
+#[doc(hidden)]
+#[path = "bin/client.rs"]
+pub mod client_main;
 pub mod client_render;
 pub mod client_transport;
 pub mod debug_log;
@@ -131,10 +138,10 @@ pub use eval::{
     feedback, friction, golden_drafter, honesty_sweep, intel, intel_corpus, intel_html,
     intel_insights, intel_lens, intel_plans, intel_rollup, intel_rules_lens, intel_scorecard,
     lead_checkin_evals, lead_eval, memory_groups, muse, otel_ingest, otel_read, otlp_export,
-    prove_it_verdicts, reader_cost, refusal_fold, refusal_rate, refusal_trend, research, retro,
-    scoreboard, scoreboard_escalation, scoreboard_provider, session_cost, session_report,
-    skill_diff, skill_drift, skill_use, stability_report, test_census, tick_ledger, token_totals,
-    usage_events, usage_report, wake_meter,
+    prove_it_verdicts, reader_cost, refusal_fold, refusal_rate, research, retro, scoreboard,
+    scoreboard_escalation, scoreboard_provider, session_cost, session_report, skill_diff,
+    skill_drift, skill_use, stability_report, test_census, tick_ledger, token_totals, usage_events,
+    usage_report, wake_meter,
 };
 pub use gate::{
     acceptance_evidence, approvals, attest, authorized_merge, autonomy_policy, autonomy_status,
@@ -199,16 +206,16 @@ pub use runtime::{
     remote_control_watch, removals, rename, reserve, restart_run, resume_args, resume_gate,
     resume_pin, resume_receipt, resume_wake, rev_front, revival_check, revive_proof, rm_receipt,
     rm_tombstone, roles, roster_reap, run_import, run_outcome, run_state, scrape, scratch, screen,
-    session_activity, session_backfill, session_join, session_names_fold, session_start_bytes,
-    session_truth, session_zombie, signal, silence_sweep, slot_cutover, source_pin, stale_spaces,
-    stalls, state, state_layout, state_layout_sqlite, state_path, state_root_drift, status_fanout,
-    status_render, status_sinks, stream_worker, stuck_work, subscribe, succession_txn, supervisor,
-    sync_canonical, synthetic_tail, system_sender, task_context, team_alarm, team_identity,
-    team_names, team_read, team_reap, team_rescope, team_settle, team_spend, team_split,
-    team_widen, terminal_stop, territory, tool_activity, tracker, transcript_activity,
-    transcript_resolve, transcript_turns, truth_cli, truth_probe, update_journal,
-    visual_log_reader, visual_screen, wait, wake_name, wake_read, watch, watch_expiry, watchdog,
-    whoami, worker_wake, worktree, worktree_reapable, write_queue,
+    session_activity, session_backfill, session_join, session_lineage, session_names_fold,
+    session_start_bytes, session_truth, session_zombie, signal, silence_sweep, slot_cutover,
+    source_pin, stale_spaces, stalls, state, state_layout, state_layout_sqlite, state_path,
+    state_root_drift, status_fanout, status_render, status_sinks, stream_worker, stuck_work,
+    subscribe, succession_txn, supervisor, sync_canonical, synthetic_tail, system_sender,
+    task_context, team_alarm, team_identity, team_names, team_read, team_reap, team_rescope,
+    team_settle, team_spend, team_split, team_widen, terminal_stop, territory, tool_activity,
+    tracker, transcript_activity, transcript_resolve, transcript_turns, truth_cli, truth_probe,
+    update_journal, visual_log_reader, visual_screen, wait, wake_name, wake_read, watch,
+    watch_expiry, watchdog, whoami, worker_wake, worktree, worktree_reapable, write_queue,
 };
 pub(crate) use runtime::{
     adopt_carry, adopt_identity, agents_event, attended, cargo_builds, cargo_orphans,
@@ -235,21 +242,23 @@ pub use spawn::{
     machine_key, model_env_scrub, model_family, model_price, name_draw, name_ledger, naming,
     native_bg_mint, occupancy_classify, occupancy_login, omp, opencode_ask, opencode_config,
     opencode_install, opencode_local, pack_profile, pane_spawn, pi, pi_ask, plugin_install,
-    plugins, project_sandbox, provider, provider_cap, provider_cap_commands, provider_key,
-    provider_route, receipt_model, retask, role_cwd, role_grant, role_migration, route_capacity,
-    route_gather, route_inventory, route_node_pin, route_recovery, route_settings, route_slot,
-    sandbox_launch, sandbox_probe, session_role, spawn_admission, spawn_axes, spawn_backends,
-    spawn_bare, spawn_compose, spawn_context, spawn_contract, spawn_cwd, spawn_edge, spawn_gate,
-    spawn_gate_admission, spawn_gate_command, spawn_gate_forced, spawn_gate_lanes,
-    spawn_gate_reservations, spawn_guard, spawn_lineage, spawn_overlay, spawn_payload, spawn_phase,
-    spawn_place, spawn_portal, spawn_promote, spawn_remote, spawn_role, spawn_route, spawn_seam,
-    spawn_transaction, spawn_watch, stale_lane, subprocess_ask, team_spawn, terminal_route,
-    terminal_run, terminal_vocab, thread_host, usage, usage_refresh, zcode, zcode_ask,
+    plugin_root, plugins, project_sandbox, provider, provider_cap, provider_cap_commands,
+    provider_key, provider_route, receipt_model, retask, role_cwd, role_grant, role_migration,
+    route_capacity, route_gather, route_inventory, route_node_pin, route_recovery, route_settings,
+    route_slot, sandbox_launch, sandbox_probe, session_role, spawn_admission, spawn_axes,
+    spawn_backends, spawn_bare, spawn_compose, spawn_context, spawn_contract, spawn_cwd,
+    spawn_edge, spawn_gate, spawn_gate_admission, spawn_gate_command, spawn_gate_forced,
+    spawn_gate_lanes, spawn_gate_reservations, spawn_guard, spawn_lineage, spawn_overlay,
+    spawn_payload, spawn_phase, spawn_place, spawn_portal, spawn_promote, spawn_remote, spawn_role,
+    spawn_route, spawn_seam, spawn_transaction, spawn_watch, stale_lane, subprocess_ask,
+    team_spawn, terminal_route, terminal_run, terminal_vocab, thread_host, usage, usage_refresh,
+    zcode, zcode_ask,
 };
 use spawn::{bounded_spawn, lifecycle_child, spawn_gate_spend};
 pub(crate) use spawn::{
-    cap_liveness, codex_sockets, launch_access, opencode_pane_grant, resolve_tier, session_origin,
-    spawn_floor, spawn_gate_open_prs, spawn_gate_probe, spawn_gate_queue, spawn_gate_slots,
+    cap_liveness, claude_access, codex_blocked, codex_hidden, codex_sockets, launch_access,
+    opencode_pane_grant, resolve_tier, session_origin, spawn_floor, spawn_gate_open_prs,
+    spawn_gate_probe, spawn_gate_queue, spawn_gate_slots,
 };
 
 use serde::{Deserialize, Serialize};
@@ -1024,11 +1033,11 @@ mod tests {
             }
         }
 
-        // The allowed files: production binary repair (install_verify), eight
+        // The allowed files: production binary repair (install_verify), nine
         // production dir modes (paths, fleet_incident, chats, the
         // session-state pin dir, the mcp sidecar's socket-parent tightening,
         // the sandbox guest's socket dir, the sandbox transcript dir, the
-        // saved-sessions dir),
+        // saved-sessions dir, the You store's dir),
         // two dir-mode
         // restores in tests (claims, operator_turns); the bin test target
         // cannot see a cfg(test) lib fn (client_tests); and the plan writer's
@@ -1050,6 +1059,7 @@ mod tests {
             ("sandbox/guest.rs", 1),
             ("sandbox/transcript.rs", 1),
             ("runtime/hook/save_session.rs", 1),
+            ("backlog/you_threads.rs", 1),
             ("runtime/state_layout_move.rs", 1),
             ("spawn/codex_profile.rs", 1),
             ("runtime/state_layout.rs", 1),
@@ -1444,6 +1454,8 @@ pub const KNOWN_EVENT_KINDS: &[&str] = &[
     // task through the pr-nudge store.
     "burn_watch_wake",
     "burn_watch_escalated",
+    // A wake the burn arm held because its worker is parked on a person.
+    "burn_watch_skipped",
     "loop_check_watch_expiry_wake",
     "agent_spawn_failed",
     // A codex thread was auto-resumed with no reconstructible state-root grant

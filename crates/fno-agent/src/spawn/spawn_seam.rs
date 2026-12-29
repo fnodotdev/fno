@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crate::spawn_admission::{flag_value, has_flag, seed_of, HARNESS_FLAGS};
+use crate::spawn_admission::{fenced_flag_value, flag_value, has_flag, seed_of, HARNESS_FLAGS};
 
 /// The env carrier the worker argv builders read the write grants from.
 pub const WORKER_ADD_DIRS_ENV: &str = "FNO_WORKER_ADD_DIRS";
@@ -618,17 +618,35 @@ fn with_cwd(args: Vec<String>, cwd: &Path) -> Vec<String> {
     out
 }
 
+/// Whose text a bounded codex start prints here. The headless lane prints its
+/// own later, so it gets none. A mode can stand behind the fence by now.
+fn note_reader(args: &[String]) -> Option<crate::codex_blocked::Reader> {
+    let tail = args.get(1..).unwrap_or_default();
+    let mode = fenced_flag_value(tail, "--permission-mode", "--permission-mode");
+    let posture = crate::codex_posture::resolve_thread_posture(None, mode.as_deref(), None);
+    let is_full = posture.is_ok_and(|posture| posture.is_full_access());
+    let kind = flag_value(tail, &["--as", "--substrate"]);
+    match kind.as_deref() {
+        _ if is_full || !is_bounded_codex_spawn(args) => None,
+        Some("headless") => None,
+        Some("pane") => Some(crate::codex_blocked::Reader::Pane),
+        _ => Some(crate::codex_blocked::Reader::Thread),
+    }
+}
+
 /// Say what a bounded codex worker can or cannot do in this folder, when it
 /// differs from the normal case.
 fn note_codex_limits(args: &[String], cwd: &Path) {
-    if !is_bounded_codex_spawn(args) {
+    let Some(reader) = note_reader(args) else {
         return;
-    }
-    let older = crate::codex_profile::older_setting_note(cwd);
+    };
+    let older = crate::codex_profile::older_setting_note(cwd, reader);
     let limits = match older {
         Some(_) => Vec::new(),
         None => crate::codex_profile::repo_notes(cwd),
     };
+    // A pane prints the first of these itself, with its command.
+    let older = older.filter(|_| reader != crate::codex_blocked::Reader::Pane);
     for note in older.into_iter().chain(limits) {
         eprintln!("sandbox-probe: {note}");
     }
@@ -693,8 +711,13 @@ const WORKER_STATE_DIRS: &[&str] = &[
 /// The same list for the agents home, which holds `remote/`.
 const WORKER_AGENTS_DIRS: &[&str] = &["conditions", "friction", "locks"];
 
+/// Whether codex takes a file as a writable path. On Linux it mounts each one
+/// as a folder, and then one file among them fails every command.
+const TAKES_FILES: bool = cfg!(target_os = "macos");
+
 /// The agents journal store and the files SQLite makes beside it. The store
-/// sits in the agents home itself, so it is granted by file.
+/// sits in the agents home itself, so it is granted by file, where
+/// [`TAKES_FILES`] allows one.
 const WORKER_AGENTS_FILES: &[&str] = &[
     "events.db",
     "events.db-wal",
@@ -716,6 +739,7 @@ const PROTECTED_STATE: &[&str] = &[
 /// for the daemon.
 const PROTECTED_AGENTS: &[&str] = &[
     "fleet-stop.json",
+    "main",
     "machine_key.pk8",
     "machine_pins.json",
     "remote",
@@ -780,17 +804,17 @@ impl WorkerState {
         dirs
     }
 
-    /// The agents journal files. Off macOS a sandbox binds real paths, so
-    /// only a file that exists is named there. A symlink is never named.
+    /// The agents journal files, also one that is not there yet. A symlink is
+    /// never named.
     fn files(&self) -> Vec<String> {
         let mut files: Vec<String> = Vec::new();
+        if !TAKES_FILES {
+            return files;
+        }
         for agents in self.agents.iter().filter_map(|a| a.canonicalize().ok()) {
             for name in WORKER_AGENTS_FILES {
                 let file = agents.join(name);
-                let named = match std::fs::symlink_metadata(&file) {
-                    Ok(meta) => meta.is_file(),
-                    Err(_) => cfg!(target_os = "macos"),
-                };
+                let named = std::fs::symlink_metadata(&file).map_or(true, |meta| meta.is_file());
                 let token = file.to_string_lossy().into_owned();
                 if named && !files.contains(&token) {
                     files.push(token);
@@ -849,7 +873,8 @@ impl WorkerState {
     }
 
     /// `roots` with each one that reaches a protected path from inside a
-    /// state root replaced by the named grants.
+    /// state root replaced by the named grants. A recorded thread can still
+    /// name a file where codex takes none, and that one is left out.
     fn narrow(&self, roots: Vec<String>) -> Vec<String> {
         let protected = self.protected();
         let states: Vec<PathBuf> = self
@@ -862,6 +887,9 @@ impl WorkerState {
             let real = Path::new(&root)
                 .canonicalize()
                 .unwrap_or_else(|_| PathBuf::from(&root));
+            if !TAKES_FILES && real.is_file() {
+                continue;
+            }
             let wide = states.iter().any(|state| real.starts_with(state))
                 && protected.iter().any(|path| path.starts_with(&real));
             let named = if wide {

@@ -73,8 +73,6 @@ impl Agent {
 
 #[derive(Debug, thiserror::Error)]
 pub enum KeeperError {
-    #[error("current exe: {0}")]
-    Exe(std::io::Error),
     #[error("{path}: {source}")]
     Io {
         path: PathBuf,
@@ -161,8 +159,13 @@ pub fn render_plist(agent: &Agent, exe: &Path, home: &AgentsHome) -> String {
 fn launchctl(args: &[&str]) -> i32 {
     let mut cmd = Command::new("launchctl");
     cmd.args(args);
-    match crate::bounded_cmd::output_with_timeout_result(cmd, LAUNCHCTL_TIMEOUT_S) {
-        Ok(out) => out.status.code().unwrap_or(-1),
+    // Status only: a cut after the exit keeps the code, so a bootstrap that
+    // exited 0 is never retried.
+    match fno_proto::capture::status_of(crate::bounded_cmd::output_with_timeout_result(
+        cmd,
+        LAUNCHCTL_TIMEOUT_S,
+    )) {
+        Ok(status) => status.code().unwrap_or(-1),
         Err(_) => -1,
     }
 }
@@ -186,7 +189,7 @@ pub fn installed(agent: &Agent, exe: &Path) -> bool {
 
 /// Write the plist and load it. Returns the receipt line, or the failure.
 pub fn install(home: &AgentsHome, agent: &Agent) -> Result<String, KeeperError> {
-    let exe = std::env::current_exe().map_err(KeeperError::Exe)?;
+    let exe = crate::agent_binary::resolve();
     install_exe(home, agent, &exe)
 }
 

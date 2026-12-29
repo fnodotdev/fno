@@ -28,7 +28,7 @@ const KEEP_MS: i64 = 24 * 60 * 60_000;
 /// The gate's 240s queue plus startup: a refused call's own record is
 /// written inside this.
 const GATE_WAIT_MS: i64 = 5 * 60_000;
-const SENDER: &str = "fno-spawn-watch";
+const SENDER: &str = "fno/spawn-watch";
 
 /// A launch the caller waits on in its own Bash call (`codex exec`,
 /// `pi -p`) already answers it, so only detached launches are watched: a

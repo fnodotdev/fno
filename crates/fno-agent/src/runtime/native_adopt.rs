@@ -261,30 +261,6 @@ pub(crate) fn retired_session(
     record.is_none_or(|r| r.launched_at_ms <= retired_at_ms)
 }
 
-/// The session a claude fork was copied from, read off its launch argv:
-/// `--fork-session` with `--resume <parent>`. Claude's bg host writes that
-/// argv when `claude --bg --resume` meets a session still held, and replays
-/// it on every daemon respawn, so the copy keeps naming its parent.
-pub(crate) fn fork_parent_in_argv(argv: &[String], session_id: &str) -> Option<String> {
-    if !argv.iter().any(|a| a == "--fork-session") {
-        return None;
-    }
-    argv.windows(2)
-        .find(|pair| pair[0] == "--resume" && pair[1] != session_id)
-        .map(|pair| pair[1].clone())
-}
-
-/// The fork parent of a live claude bg session and the fork's own pid, from
-/// the argv of the pid the claude agents listing names for it.
-pub(crate) fn claude_fork_parent(session_id: &str, pid: Option<u32>) -> Option<(String, u32)> {
-    let pid = pid.or_else(|| {
-        let short = crate::client_commands::derived_short_id(session_id);
-        crate::claude_roster::read_all_agents_union().live_bg_pid(&short)
-    })?;
-    let parent = fork_parent_in_argv(&crate::census::process_argv(pid)?, session_id)?;
-    Some((parent, pid))
-}
-
 /// A session a row has already moved past. It never mints a row of its own:
 /// the row that holds its successor is its row.
 pub(crate) fn superseded(entries: &[RegistryEntry], session_id: &str) -> bool {

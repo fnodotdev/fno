@@ -1095,7 +1095,7 @@ async fn daemon_lifecycle_doors(command: &str, args: &[String]) -> Option<i32> {
         let parsed = match RestartArgs::try_parse_from(rest) {
             Ok(p) => p,
             Err(e) => {
-                eprintln!("{}", refusal_line("fno-agent restart", &e));
+                eprintln!("{}", refusal_line("fno restart", &e));
                 return Some(2);
             }
         };

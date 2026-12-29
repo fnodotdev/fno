@@ -705,6 +705,26 @@ where
     }
 }
 
+/// Flip the row a revive just brought back to Live, matching on name AND
+/// session id. Returns whether a row matched.
+fn mark_revived_live(
+    home: &AgentsHome,
+    row_name: &str,
+    session_id: &str,
+) -> Result<bool, crate::state::StateError> {
+    crate::state::update_registry(&home.registry_json(), |reg| {
+        let mut flipped = false;
+        for entry in reg.entries.iter_mut() {
+            if entry.name == row_name && entry.harness_session_id.as_deref() == Some(session_id) {
+                entry.status = crate::AgentStatus::Live;
+                entry.exited_at = None;
+                flipped = true;
+            }
+        }
+        flipped
+    })
+}
+
 pub(crate) fn run_and_confirm_respawn_with_truth<F, S>(
     plan: &crate::reentry::ReentryPlan,
     name: &str,
@@ -759,7 +779,11 @@ where
         return crate::claude_supervisor::BIRTH_REFUSED_EXIT;
     }
     if bg_resume {
-        let out = match command.output_bounded(LOCAL_SECS) {
+        // The background session may keep the pipes: they get one second
+        // after the exit, and the exit status still decides.
+        let out = match fno_proto::capture::settled(
+            command.output_bounded_after(LOCAL_SECS, std::time::Duration::from_secs(1)),
+        ) {
             Ok(o) => o,
             Err(e) => {
                 eprintln!(
@@ -918,19 +942,7 @@ where
     // live again. Flip it under the registry lock, matching on name AND
     // session id; the binding fields stay untouched so mail and attach keep
     // resolving the same session.
-    let flip = crate::state::update_registry(&home.registry_json(), |reg| {
-        let mut flipped = false;
-        for entry in reg.entries.iter_mut() {
-            if entry.name == plan.name
-                && entry.harness_session_id.as_deref() == Some(plan.session_id.as_str())
-            {
-                entry.status = crate::AgentStatus::Live;
-                entry.exited_at = None;
-                flipped = true;
-            }
-        }
-        flipped
-    });
+    let flip = mark_revived_live(home, &plan.name, &plan.session_id);
     match flip {
         Ok(true) => {}
         Ok(false) => {
@@ -1113,6 +1125,7 @@ fn revive_parked_claude_session(
         crate::reentry::ReentryTransition::Resume,
         None,
         Some(cwd),
+        Some(home),
     ) {
         Ok(plan) => plan,
         Err(reason) => {
@@ -1702,7 +1715,7 @@ pub(crate) fn relaunch_exited_claude(
     let plan = crate::state::load_registry(&home.registry_json())
         .map_err(|e| e.to_string())
         .and_then(|registry| {
-            crate::reentry::resolve_reentry_with(
+            let plan = crate::reentry::resolve_reentry_with(
                 &registry,
                 row_name,
                 crate::reentry::ReentryTransition::Resume,
@@ -1710,7 +1723,12 @@ pub(crate) fn relaunch_exited_claude(
                 &crate::reentry::account_binding,
                 &unlisted,
                 Some(cwd),
-            )
+            );
+            if let Some(row) = registry.entries.iter().find(|row| row.name == row_name) {
+                let seen = plan.as_ref().map_err(String::as_str);
+                crate::claude_access::after_plan(home, row, seen);
+            }
+            plan
         });
     let plan = match plan {
         Ok(plan) => plan,
@@ -2040,6 +2058,17 @@ where
         }
         if let Err((code, _)) = revive(short_id, session_uuid) {
             return Some(code);
+        }
+        // The registry must read what the revive just made true.
+        let row_name = entry["name"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(name);
+        if !matches!(mark_revived_live(home, row_name, session_uuid), Ok(true)) {
+            eprintln!(
+                "fno agent session resume: revived {name}, but no registry row carries \
+                 session {session_uuid}; the row still reads its old status."
+            );
         }
         revived = true;
     }
