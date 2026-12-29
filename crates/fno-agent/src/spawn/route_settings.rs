@@ -81,9 +81,22 @@ pub(crate) fn payload_bytes(
     sandbox: Option<&Value>,
     rules: &crate::spawn::auto_approve::Rules,
 ) -> Vec<u8> {
+    let cwd = std::env::current_dir().unwrap_or_default();
+    payload_bytes_in(env, sandbox, rules, &cwd)
+}
+
+/// [`payload_bytes`] for a worker that starts in `cwd`: the auto-compact
+/// switch reads that folder's project and local settings.
+fn payload_bytes_in(
+    env: &Map<String, Value>,
+    sandbox: Option<&Value>,
+    rules: &crate::spawn::auto_approve::Rules,
+    cwd: &Path,
+) -> Vec<u8> {
     let mut env = env.clone();
     let mut root = Map::new();
-    crate::spawn::auto_compact::AutoCompact::for_launch(Some(&env)).write_into(&mut env, &mut root);
+    crate::spawn::auto_compact::AutoCompact::for_launch_in(Some(&env), cwd)
+        .write_into(&mut env, &mut root);
     let mut sorted_env = Map::new();
     let mut keys: Vec<&String> = env.keys().collect();
     keys.sort();
@@ -292,7 +305,7 @@ pub fn write(ask: &WriteAsk, cwd: &Path) -> Result<WriteReceipt, String> {
     let base = crate::state_layout::place_dir(&state, "route-settings")
         .ok_or_else(|| "route-settings is not a state-root dir".to_string())?;
     std::fs::create_dir_all(&base).map_err(|e| format!("{}: {e}", base.display()))?;
-    let payload = payload_bytes(&ask.env, ask.sandbox.as_ref(), &ask.rules);
+    let payload = payload_bytes_in(&ask.env, ask.sandbox.as_ref(), &ask.rules, cwd);
     let digest = digest_of(&payload);
     let digest_path = base.join(format!("{digest}.json"));
     write_atomic_0600(&digest_path, &payload, false)?;
