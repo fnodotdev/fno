@@ -70,31 +70,39 @@ pub(super) fn pane_child_running(
     pane_id: u64,
 ) -> Result<Option<u32>, MuxCallError> {
     let pane = format!("{session}:{pane_id}");
+    // The child of another worker's pane at the stored id.
+    let mut others_child = None;
     match super::run_mux_pane_probe(session, pane_id) {
         PaneProbe::Unknown => {
             return Err(format!("the pane probe for {pane} did not answer").into())
         }
         PaneProbe::Present => {
             let panes = crate::pane_stop::listed_panes(session)?;
-            let ours = panes.iter().find(|listed| {
-                listed.pane_id == pane_id
-                    && listed.fno_id.as_ref().is_none_or(|id| {
-                        entry.session_id.as_ref() == Some(id)
-                            || entry.harness_session_id.as_ref() == Some(id)
-                    })
-            });
-            if let Some(listed) = ours {
-                return child_running(entry, &pane, listed.child_pid);
+            if let Some(listed) = panes.iter().find(|listed| listed.pane_id == pane_id) {
+                // The mux names a pane by the row's `fno_id`; a restored pane
+                // can carry a raw session id.
+                let ours = listed.fno_id.as_ref().is_none_or(|id| {
+                    [&entry.fno_id, &entry.session_id, &entry.harness_session_id]
+                        .iter()
+                        .any(|own| own.as_ref() == Some(id))
+                });
+                if ours {
+                    return child_running(entry, &pane, listed.child_pid);
+                }
+                others_child = listed.child_pid;
             }
         }
         PaneProbe::Absent => {}
     }
     let keepers = keeper_list()?;
     let key = pane_id.to_string();
-    match keepers
-        .iter()
-        .find(|keeper| keeper.session == session && keeper.pane_key == key)
-    {
+    // That other worker's keeper can carry the same key and proves nothing
+    // about this row.
+    match keepers.iter().find(|keeper| {
+        keeper.session == session
+            && keeper.pane_key == key
+            && keeper.child_pid.is_none_or(|pid| others_child != Some(pid))
+    }) {
         Some(keeper) => child_running(entry, &pane, keeper.child_pid),
         None => Ok(None),
     }

@@ -422,7 +422,9 @@ async fn a_stored_exited_pane_row_is_proved_by_its_pane_child() {
         .unwrap_or_else(|e| e.into_inner());
     let sleep = OwnedSleep::spawn();
     let pid = i64::from(sleep.0.id());
-    let pane = |pid: i64| format!("printf '%s' '[{{\"pane_id\":7,\"child_pid\":{pid}}}]'");
+    let pane = |pid: i64| {
+        format!("printf '%s' '[{{\"pane_id\":7,\"child_pid\":{pid},\"fno_id\":\"w-own\"}}]'")
+    };
     let keeper = |pid: i64| {
         format!("printf '%s' '[{{\"session\":\"main\",\"pane_key\":\"7\",\"child_pid\":{pid}}}]'")
     };
@@ -455,7 +457,7 @@ async fn a_stored_exited_pane_row_is_proved_by_its_pane_child() {
         ),
         ("downblind", down, none.clone(), broken.to_string(), unread),
         ("ended", up, pane(GONE_PID), none.clone(), None),
-        ("taken", up, other, none.clone(), None),
+        ("taken", up, other, keeper(pid), None),
         ("absent", gone, none.clone(), none.clone(), None),
     ];
     for (tag, read, list, keepers, refusal) in cases {
@@ -479,6 +481,7 @@ async fn a_stored_exited_pane_row_is_proved_by_its_pane_child() {
         let mut row = ask_row("w", Some("2020-01-01T00:00:00Z"));
         row.status = AgentStatus::Exited;
         row.harness = Some("codex".into());
+        row.fno_id = Some("w-own".into());
         row.mux = Some(state::MuxRef {
             session: "main".into(),
             pane_id: 7,
