@@ -232,7 +232,7 @@ Capability lookups answer "undeclared" by name (`harness_map.capabilities_or_und
 
 ## Running the acceptance cells
 
-`fno doctor harness <name> --live --home <dir>` runs one harness in a prepared test home. The home holds one harness, one login, a clone of a throwaway repository and a `probe-home.toml` marker. The marker names `project`, `repo`, `task` (a node id in that home) and `stand_in`, with optional `spend_limit_usd` and `time_limit_min`. The command refuses your own home, a folder without the marker and a home whose graph holds another project.
+`fno doctor harness <name> --live --home <dir>` runs one harness in a prepared test home. The home holds one harness, one login, a clone of a throwaway repository and a `probe-home.toml` marker. The marker names `project`, `repo`, `task` (a node id in that home) and `stand_in`, with optional `spend_limit_usd`, `time_limit_min` and `compact_command`. The last one is what the run mails the lead to compact it, `/compact` by default. The command refuses your own home, a folder without the marker and a home whose graph holds another project.
 
 It writes `<dir>/receipt.json`. Copy that file to `docs/harnesses/runs/<name>.json` and regenerate the pages with `fno doctor harness-matrix --write`. A receipt holds versions, a date, a model name and fixed words, never a host, path or account.
 

@@ -141,7 +141,7 @@ pub(crate) fn run_steps(run: &mut Run) -> (bool, Option<Reason>) {
 
     // 4. It survives a compaction.
     let before = checkins(run);
-    run.send(&lead, "/compact");
+    run.send(&lead, &run.marker.compact_command);
     let compacted = wait_for(STEP_WAIT, || {
         compaction_step(&transcript_text(&harness, &lead_sid), 0, 1)
     });

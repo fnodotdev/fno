@@ -310,6 +310,10 @@ pub struct Marker {
     pub spend_limit_usd: f64,
     #[serde(default = "default_time_limit")]
     pub time_limit_min: u64,
+    /// What the lead is mailed to compact it. No harness is measured yet, so
+    /// a run that finds a better trigger names it here.
+    #[serde(default = "default_compact_command")]
+    pub compact_command: String,
 }
 
 fn default_spend_limit() -> f64 {
@@ -318,6 +322,10 @@ fn default_spend_limit() -> f64 {
 
 fn default_time_limit() -> u64 {
     180
+}
+
+fn default_compact_command() -> String {
+    "/compact".to_string()
 }
 
 /// Refuse the caller's own home and any folder that was not prepared. Reads
