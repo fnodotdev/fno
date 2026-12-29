@@ -1319,6 +1319,11 @@ fn launch_keeper(
 /// keeper parks the startup thread for at most this long, then the caller
 /// moves on to the next socket.
 const KEEPER_HANDSHAKE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(3);
+/// The ring drain's own cap, counted from the Identify reply. A child that
+/// prints without a quiet gap would otherwise hold each adoption for the
+/// whole deadline; whatever arrives later reaches the pane through the
+/// reader thread, which the leftover frame bytes seed.
+const KEEPER_DRAIN_CAP: std::time::Duration = std::time::Duration::from_millis(500);
 /// After the Identify reply, drain ring Output until this much silence -
 /// the replay is finite and arrives in one burst.
 fn keeper_handshake_quiet() -> std::time::Duration {
@@ -1488,8 +1493,10 @@ fn keeper_handshake(
         buf.extend_from_slice(&read_buf[..n]);
     };
     // Phase 2: the ring replay follows the reply in one burst; drain until
-    // `quiet` of silence, but never past the deadline even when the child
-    // prints without pause.
+    // `quiet` of silence. A child that prints without pause ends the drain
+    // at the cap instead of failing the adoption.
+    let drain_deadline = hand_deadline.min(std::time::Instant::now() + KEEPER_DRAIN_CAP);
+    let drain_left = || drain_deadline.checked_duration_since(std::time::Instant::now());
     'drain: loop {
         'frames: loop {
             match keeper_decode(&buf) {
@@ -1507,20 +1514,12 @@ fn keeper_handshake(
                 }
             }
         }
-        let Some(left) = time_left() else {
-            return Err(expired());
+        let Some(left) = drain_left() else {
+            break;
         };
         set_keeper_timeout(&stream, Some(left.min(quiet)))?;
         let n = match stream.read(&mut read_buf) {
-            Ok(0) => break,
-            // The quiet window closing ends the drain; only a spent deadline
-            // is fatal.
-            Err(_) => {
-                if time_left().is_none() {
-                    return Err(expired());
-                }
-                break;
-            }
+            Ok(0) | Err(_) => break,
             Ok(n) => n,
         };
         buf.extend_from_slice(&read_buf[..n]);
@@ -2224,8 +2223,16 @@ impl Drop for ShellRc {
 /// the socket, or it never answered inside the bound. Shared by
 /// `pane keeper list` and the kill policy's kept/unkept measurement.
 pub fn keeper_identify(sock: &std::path::Path) -> Option<serde_json::Value> {
+    keeper_identify_over(std::os::unix::net::UnixStream::connect(sock).ok()?)
+}
+
+/// One Identify probe over an ALREADY-CONNECTED keeper stream, with the same
+/// short timeouts. Shared with `pane keeper list` and the host-wide pane
+/// list, which probe sockets they connected themselves.
+pub(crate) fn keeper_identify_over(
+    mut stream: std::os::unix::net::UnixStream,
+) -> Option<serde_json::Value> {
     use std::io::{Read as _, Write as _};
-    let mut stream = std::os::unix::net::UnixStream::connect(sock).ok()?;
     let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(750)));
     let _ = stream.set_write_timeout(Some(std::time::Duration::from_millis(750)));
     stream.write_all(&keeper_frame_identify()).ok()?;
@@ -2531,6 +2538,69 @@ mod tests {
         }
         assert_eq!(pane.exit_note().as_deref(), Some("exit code 12"));
         assert_eq!(pane.exit_code(), Some(12));
+        server.join().unwrap();
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn adopt_readopts_a_pane_that_prints_without_pause() {
+        let path = std::env::temp_dir().join(format!("keeper-busy-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0; 5];
+            stream.read_exact(&mut request).unwrap();
+            let reply = keeper_encode(
+                KEEPER_TAG_IDENTIFY_REPLY,
+                br#"{"v":1,"child_pid":123,"subscriber":true}"#,
+            );
+            stream.write_all(&reply).unwrap();
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(4);
+            let mut late_sent = false;
+            while std::time::Instant::now() < end {
+                let chunk: &[u8] = if !late_sent && go_rx.try_recv().is_ok() {
+                    late_sent = true;
+                    b"LATE"
+                } else {
+                    b"."
+                };
+                if stream
+                    .write_all(&keeper_encode(KEEPER_TAG_OUTPUT, chunk))
+                    .is_err()
+                {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        });
+        let (out_tx, mut out_rx) = tokio::sync::mpsc::channel(4096);
+        let (exit_tx, _exit_rx) = tokio::sync::mpsc::channel(4);
+        let started = std::time::Instant::now();
+        let adopted = adopt_keeper_socket(&path, 9, out_tx, exit_tx).unwrap();
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(1500),
+            "drain held the adoption for {:?}",
+            started.elapsed()
+        );
+        let KeeperAdopt::Adopted(a) = adopted else {
+            panic!("a busy pane must be adopted");
+        };
+        assert!(!a.ring.is_empty());
+        go_tx.send(()).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut late = false;
+        while !late && std::time::Instant::now() < deadline {
+            while let Ok((_, chunk)) = out_rx.try_recv() {
+                if matches!(chunk, PaneChunk::Output(b) if b == b"LATE") {
+                    late = true;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(late, "a byte sent after the drain must reach out_tx");
+        drop(a);
         server.join().unwrap();
         let _ = std::fs::remove_file(path);
     }
