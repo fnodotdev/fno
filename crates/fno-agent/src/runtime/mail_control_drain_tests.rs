@@ -341,72 +341,52 @@ fn typed_header_ids_still_dedup() {
     assert!(present.contains("msg-typed-header"), "typed header missed");
 }
 
-// The sender's delivery arm covers the stage-to-confirm window of one
-// typed inject. The boundary lane stays silent and acks nothing while
-// it is live (the typed copy is queued and invisible), a second arm stands
-// aside, and when the window ends for either reason - the sender cleared
-// it after a no-live-leg verdict, or the Wall end passed - the row that
-// only the bus carried renders here and the cursor moves onto it.
+fn boundary(bus: &Path, session: &str) -> String {
+    let mut out = Vec::new();
+    tool_boundary(bus, session, true, Path::new("/no-projects"), &mut out);
+    String::from_utf8(out).unwrap()
+}
+
 #[test]
-fn a_delivery_hold_defers_the_boundary_and_the_row_still_arrives() {
-    use fno_mail::hold::{Hold, SetBy};
+fn a_marked_row_is_not_shown_and_the_cursor_stays_before_it() {
     let session = "ffffabcd-1111-2222-3333-444455556666";
     crate::mail_hold::tests::with_hold_env(|_home| {
-        let run = |bus: &Path| {
-            let mut out = Vec::new();
-            tool_boundary(bus, session, true, Path::new("/no-projects"), &mut out);
-            String::from_utf8(out).unwrap()
-        };
-        let hold_of = || {
-            crate::mail_hold::hold_store()
-                .get(&fno_mail::session::SessionId::parse(session).unwrap())
-        };
-        let (_d, bus) = bus_fixture("delivery-hold");
-        let id = msg_id("lead", session, "one lane only");
-        append(&bus, "lead", session, "one lane only");
-
-        // Armed: the boundary renders nothing and acks nothing.
-        assert!(crate::mail_hold::arm_delivery(session));
-        let armed = hold_of().expect("the arm wrote a hold");
-        assert_eq!(armed.set_by(), SetBy::Delivery);
-        assert_eq!(run(&bus), "");
-        assert_eq!(read_cursor(&bus, session), None);
-
-        // A second arm stands aside; the hold on file keeps its own end.
-        assert!(!crate::mail_hold::arm_delivery(session));
-        assert_eq!(hold_of().unwrap(), armed);
-
-        // The sender's clear after a no-live-leg verdict: the row renders
-        // and the cursor moves onto it. Nothing was lost in the window.
-        assert!(crate::mail_hold::clear_delivery_hold(session));
-        assert!(hold_of().is_none());
-        let out = run(&bus);
-        assert!(
-            out.contains(&format!("id:{id}")),
-            "row never arrived: {out:?}"
-        );
-        assert_eq!(read_cursor(&bus, session).as_deref(), Some(id.as_str()));
-
-        // An expired arm (the recipient never prompted again): the Wall end
-        // passed, so the row still renders - the live leg never took it.
-        let expired = Hold::new(
-            fno_mail::session::SessionId::parse(session).unwrap(),
-            chrono::Duration::seconds(60),
-            false,
-            chrono::Utc::now() - chrono::Duration::seconds(120),
-            chrono::Duration::hours(8),
-            SetBy::Delivery,
-            "delivery_window",
-        );
-        crate::mail_hold::hold_store().put(&expired).unwrap();
-        let (_d2, bus2) = bus_fixture("delivery-hold-expired");
-        let id2 = msg_id("lead", session, "one lane only two");
-        append(&bus2, "lead", session, "one lane only two");
-        let out2 = run(&bus2);
-        assert!(
-            out2.contains(&format!("id:{id2}")),
-            "an expired arm still lost the row: {out2:?}"
-        );
-        assert_eq!(read_cursor(&bus2, session).as_deref(), Some(id2.as_str()));
+        let (_d, bus) = bus_fixture("marked");
+        let [one, two, three] = ["one", "two", "three"].map(|body| {
+            append(&bus, "lead", session, body);
+            msg_id("lead", session, body)
+        });
+        assert!(crate::mail_inflight::mark(session, &two));
+        let out = boundary(&bus, session);
+        assert!(out.contains(&one), "row before the mark missing: {out:?}");
+        assert!(!out.contains(&two) && !out.contains(&three), "{out:?}");
+        assert_eq!(read_cursor_file(&main_cursor(&bus, session)).0, Some(one));
     });
+}
+
+#[test]
+fn an_expired_or_removed_mark_lets_the_row_show_once() {
+    let session = "ffffabcd-1111-2222-3333-444455556666";
+    crate::mail_hold::tests::with_hold_env(|_home| {
+        for (tag, expire) in [("unmarked", false), ("expired", true)] {
+            let (_d, bus) = bus_fixture(tag);
+            append(&bus, "lead", session, tag);
+            let id = msg_id("lead", session, tag);
+            assert!(crate::mail_inflight::mark(session, &id));
+            assert_eq!(boundary(&bus, session), "");
+            if expire {
+                let file = crate::mail_inflight::mark_dir(session).join(format!("{id}.json"));
+                std::fs::write(file, json!({"row": id, "until_ms": 0}).to_string()).unwrap();
+            } else {
+                assert!(crate::mail_inflight::unmark(session, &id));
+            }
+            assert!(boundary(&bus, session).contains(&id), "{tag}: never arrived");
+            assert_eq!(boundary(&bus, session), "", "{tag}: shown twice");
+        }
+    });
+}
+
+fn main_cursor(bus: &Path, session: &str) -> PathBuf {
+    let form = crate::spawn_context::session_identity_key(session);
+    bus.join("cursors").join(format!("{form}.json"))
 }

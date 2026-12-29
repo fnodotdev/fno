@@ -321,6 +321,9 @@ pub(crate) fn release(session_id: &str, held_for_s: i64) -> Value {
     ) {
         merged.retain(|m| !present.contains(&str_field(m, "id", "?")));
     }
+    let rows: Vec<&Value> = merged.iter().collect();
+    let cut = crate::mail_inflight::first_marked(&rows, &drain_id);
+    merged.truncate(cut.unwrap_or(merged.len()));
     let held_count = merged.len();
 
     let mut miss_reason: Option<String> = None;

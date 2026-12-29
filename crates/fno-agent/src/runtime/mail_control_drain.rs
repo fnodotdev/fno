@@ -634,6 +634,11 @@ pub(crate) fn tool_boundary(
     if let Some(p) = &pending {
         notify::acknowledge(bus_dir, &msgs, p);
     }
+    // A row still in flight leaves the stamp alone: the next call retries,
+    // because a failed send unmarks without touching the bus.
+    if pending.as_ref().is_some_and(|p| p.blocked) {
+        return;
+    }
     let until = if live {
         seen
     } else {
@@ -663,6 +668,10 @@ pub fn drain(bus_dir: &Path, session: &str) -> Option<Landed> {
     let msgs = crate::mail_notify_self::read_bus(bus_dir);
     let retracted = withdrawn_ids(&msgs);
     let present = present_mail_ids(&crate::claude_drive::claude_projects_dir(), session);
+
+    // Controls after a row still in flight wait with it.
+    let all: Vec<&Value> = msgs.iter().collect();
+    let cut = crate::mail_inflight::first_marked(&all, session);
 
     let mut rendered: Vec<String> = Vec::new();
     let mut ids: Vec<String> = Vec::new();
@@ -700,6 +709,9 @@ pub fn drain(bus_dir: &Path, session: &str) -> Option<Landed> {
                 });
             }
         }
+        if let Some(cut) = cut {
+            controls.retain(|m| all[..cut].iter().any(|x| std::ptr::eq(*x, *m)));
+        }
         if controls.is_empty() {
             continue;
         }
@@ -727,8 +739,11 @@ pub fn drain(bus_dir: &Path, session: &str) -> Option<Landed> {
             write_cursor(bus_dir, form, &last_id);
         }
     }
-    for form in &forms {
-        let _ = std::fs::remove_file(flag_path(bus_dir, form));
+    // A cut pass keeps the flags, so the waiting controls are read again.
+    if cut.is_none() {
+        for form in &forms {
+            let _ = std::fs::remove_file(flag_path(bus_dir, form));
+        }
     }
     if ids.is_empty() {
         return None;

@@ -343,25 +343,34 @@ pub(super) fn mail_inject_claude(
     }
     let delay = crate::mail_inject::enter_delay_for_harness(harness.unwrap_or("claude"));
     let argv = inject_argv("claude", recipient, None, None, Some(delay as u64), steer);
-    inject_with_delivery_hold(recipient, || {
+    inject_with_inflight_mark(recipient, wrapped, || {
         run_mail_inject_child(argv, wrapped, 60.0, reasons)
     })
 }
 
-/// The typed lanes' shared tail: cover the stage-to-confirm window with a
-/// short Wall delivery hold so no boundary lane renders a row whose live
-/// copy is queued and still invisible, then hand the hold back when the
-/// live leg provably did not take the mail (queued or failed), so the
-/// staged row renders at the next boundary. A reached state keeps the arm:
-/// the hosted twin retires the row and the arm expires untouched.
-fn inject_with_delivery_hold(
+/// The typed lanes' shared tail: cover the stage-to-confirm window of one
+/// row with an in-flight mark, so no boundary lane renders a row whose live
+/// copy is queued and still invisible. The mark names (session, row id),
+/// never the session: a second sender inside the same window injects live,
+/// and the hold gate is untouched. The leg that provably did not take the
+/// mail hands the row back, so the staged copy renders at the next
+/// boundary; a reached leg keeps its mark until it expires, and the hosted
+/// twin retires the row.
+fn inject_with_inflight_mark(
     recipient: &str,
+    wrapped: &str,
     send: impl FnOnce() -> DeliveryState,
 ) -> DeliveryState {
-    let armed = crate::mail_hold::arm_delivery(recipient);
+    let row = crate::mail_header::delivered_headers(wrapped)
+        .into_iter()
+        .find(|h| h.line_start)
+        .map(|h| h.id);
+    let marked = row
+        .as_deref()
+        .is_some_and(|id| crate::mail_inflight::mark(recipient, id));
     let state = send();
-    if armed && !state.reached() {
-        crate::mail_hold::clear_delivery_hold(recipient);
+    if let Some(id) = row.as_deref().filter(|_| marked && !state.reached()) {
+        crate::mail_inflight::unmark(recipient, id);
     }
     state
 }
@@ -381,7 +390,7 @@ pub(super) fn mail_inject_codex(
         return DeliveryState::failed(BUS_ONLY_POLICY);
     }
     let mut unread = Vec::new();
-    inject_with_delivery_hold(thread_id, || {
+    inject_with_inflight_mark(thread_id, wrapped, || {
         send_or_reopen(
             reasons.unwrap_or(&mut unread),
             |reasons| {
@@ -456,7 +465,7 @@ pub(super) fn mail_inject_keeper(
         return DeliveryState::failed(BUS_ONLY_POLICY);
     }
     let argv = inject_argv(harness, recipient, None, None, None, false);
-    inject_with_delivery_hold(recipient, || {
+    inject_with_inflight_mark(recipient, wrapped, || {
         run_mail_inject_child(argv, wrapped, 60.0, reasons)
     })
 }
@@ -799,7 +808,7 @@ pub(super) fn mail_inject_pane(
     let mut argv = inject_argv("pane", &sid, None, None, None, false);
     argv.push("--pane".to_string());
     argv.push(format!("{session}:{pane}"));
-    inject_with_delivery_hold(&sid, || run_mail_inject_child(argv, wrapped, 60.0, reasons))
+    inject_with_inflight_mark(&sid, wrapped, || run_mail_inject_child(argv, wrapped, 60.0, reasons))
 }
 
 // The a2a first-use gate (dispatch.py _a2a_first_use_gate twin)
@@ -2370,3 +2379,7 @@ mod wake_rung_tests;
 #[cfg(test)]
 #[path = "mail_addr_fallback_tests.rs"]
 mod mail_addr_fallback_tests;
+
+#[cfg(test)]
+#[path = "inflight_send_tests.rs"]
+mod inflight_send_tests;

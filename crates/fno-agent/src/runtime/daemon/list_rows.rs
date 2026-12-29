@@ -616,9 +616,6 @@ fn dnd_of(
         .and_then(|sid| live.get(sid));
     match hold {
         Some((fno_mail::hold::SetBy::Conversation, until)) => (bus_only, true, Some(until.clone())),
-        // A delivery arm is the send path's own stage-to-confirm window, not
-        // an operator holding the line: it reads as reachable.
-        Some((fno_mail::hold::SetBy::Delivery, _)) => (bus_only, false, None),
         Some((_, until)) => (true, false, Some(until.clone())),
         None => (bus_only, false, None),
     }
