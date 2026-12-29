@@ -353,6 +353,36 @@ fn hold_set_reports_merge_visibility() {
     );
     assert_eq!(receipt.pointer("/warning"), None, "{out}");
 
+    let again = run("hold-set", &set_payload(fx.graph.display().to_string()));
+    let refusal: Value = serde_json::from_str(&again).unwrap();
+    assert_eq!(
+        refusal.pointer("/already_held"),
+        Some(&json!(true)),
+        "{again}"
+    );
+    assert_eq!(
+        refusal.pointer("/merge_visible"),
+        Some(&json!(true)),
+        "{again}"
+    );
+
+    let blocker = fx.plan.with_file_name("not-a-dir");
+    std::fs::write(&blocker, "").unwrap();
+    let gone = blocker.join("graph.json");
+    let failed = with_merge_visibility_on_receipt(out.clone(), "t-0001", &gone);
+    let failed: Value = serde_json::from_str(&failed).unwrap();
+    assert_eq!(
+        failed.pointer("/merge_visible"),
+        Some(&Value::Null),
+        "{failed}"
+    );
+    assert!(failed.pointer("/warning").is_some(), "{failed}");
+
+    let no_cwd = json!({"id": "t-0002", "pr_number": 9, "pr_url": "https://github.com/o/r/pull/9"});
+    let (visible, warning) = merge_visibility(&no_cwd, &[]).unwrap();
+    assert_eq!(visible, None);
+    assert!(warning.unwrap().contains("cwd"));
+
     let hold =
         json!({"reason": "r", "release_when": "w", "set_by": "s", "review_on": "2026-10-06"});
     let rows = [

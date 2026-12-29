@@ -471,9 +471,10 @@ fn queued_ci_refusal(entry: &Value, payload: &Value) -> Option<Value> {
 /// and url only, no branch and no closure line, so a hold seen here is seen by
 /// every richer read, and `false` can over-warn but never under-warn. The url
 /// backref ignores the root, so the node's cwd matters only for rows the
-/// probe scopes by checkout. A ref with no url is never `true`: the merge runs
-/// in the PR's own repo, which hold-set cannot see, so it answers `None` and
-/// names `pr_url`. An `additional_prs` entry given as a bare number or a url
+/// probe scopes by checkout. A node with no absolute cwd answers `None` with
+/// a warning, never a read rooted at a guess. A ref with no url is never
+/// `true`: the merge runs in the PR's own repo, which hold-set cannot see, so
+/// it answers `None` and names `pr_url`. An `additional_prs` entry given as a bare number or a url
 /// string reads `false`, because the binding index skips that shape. A node
 /// with no PR ref answers `None`: its target branch will name it.
 fn merge_visibility(entry: &Value, rows: &[Value]) -> Option<(Option<bool>, Option<String>)> {
@@ -481,12 +482,17 @@ fn merge_visibility(entry: &Value, rows: &[Value]) -> Option<(Option<bool>, Opti
     if refs.is_empty() {
         return None;
     }
-    let root = entry
+    let Some(root) = entry
         .pointer("/cwd")
         .and_then(Value::as_str)
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
-        .unwrap_or_else(|| PathBuf::from("/"));
+    else {
+        return Some((
+            None,
+            Some("merge visibility unknown: the node has no absolute cwd to root the read".into()),
+        ));
+    };
     let mut visible = Some(true);
     let mut warning: Option<String> = None;
     for pr in refs {
@@ -532,31 +538,48 @@ fn merge_visibility(entry: &Value, rows: &[Value]) -> Option<(Option<bool>, Opti
     Some((visible, warning))
 }
 
+/// The refusal of a hold-set on a node that already holds, with the
+/// structured `already_held` field the visibility wrapper reads.
+fn already_held_refusal(detail: String) -> String {
+    let mut refusal = receipt("refused", 3, detail);
+    if let Some(obj) = refusal.as_object_mut() {
+        obj.insert("already_held".into(), Value::Bool(true));
+    }
+    refusal.to_string()
+}
+
 /// Adds `merge_visible` (and a `warning` when the hold may go unseen) to a
-/// `held` or `already held` hold-set receipt, the warning also on stderr. The
-/// rows are read after the write, so the node's own hold is in them. Changes
-/// no exit code, and any other receipt passes through unchanged.
+/// `held` or already-held hold-set receipt, the warning also on stderr. The
+/// rows are read after the write, so the node's own hold is in them. A read
+/// that fails after the write answers `merge_visible` null with the cause.
+/// Changes no exit code, and any other receipt passes through unchanged.
 fn with_merge_visibility_on_receipt(out: String, node_id: &str, graph: &Path) -> String {
     let Ok(mut receipt) = serde_json::from_str::<Value>(&out) else {
         return out;
     };
-    let outcome = receipt.pointer("/outcome").and_then(Value::as_str);
-    let held = outcome == Some("held")
-        || (outcome == Some("refused")
-            && receipt
-                .pointer("/detail")
-                .and_then(Value::as_str)
-                .is_some_and(|d| d.contains("is already held")));
+    let held = receipt.pointer("/outcome").and_then(Value::as_str) == Some("held")
+        || receipt.pointer("/already_held") == Some(&Value::Bool(true));
     if !held {
         return out;
     }
-    let Ok(rows) = graph_store::read_rows(graph) else {
-        return out;
+    let answer = match graph_store::read_rows(graph) {
+        Err(e) => Some((
+            None,
+            Some(format!(
+                "merge visibility unknown: the graph read after the write failed: {e}"
+            )),
+        )),
+        Ok(rows) => match find_entry(&rows, node_id) {
+            None => Some((
+                None,
+                Some(format!(
+                    "merge visibility unknown: node {node_id} is missing from the graph after the write"
+                )),
+            )),
+            Some(entry) => merge_visibility(entry, &rows),
+        },
     };
-    let Some(entry) = find_entry(&rows, node_id) else {
-        return out;
-    };
-    let Some((visible, warning)) = merge_visibility(entry, &rows) else {
+    let Some((visible, warning)) = answer else {
         return out;
     };
     if let Some(obj) = receipt.as_object_mut() {
@@ -637,15 +660,10 @@ fn set_hold(entry: &Value, node_id: &str, payload: &Value, graph: &Path) -> Stri
     };
     if !matches!(dispatch_hold(entry), HoldState::Absent) {
         let (r, w) = existing_hold(&probe);
-        return receipt(
-            "refused",
-            3,
-            format!(
-                "node {node_id} is already held: reason={r} release_when={w}; lift it with `{}`",
-                release_hint(node_id)
-            ),
-        )
-        .to_string();
+        return already_held_refusal(format!(
+            "node {node_id} is already held: reason={r} release_when={w}; lift it with `{}`",
+            release_hint(node_id)
+        ));
     }
     let mut hold = Map::new();
     hold.insert("reason".into(), Value::String(reason.to_string()));
@@ -729,18 +747,13 @@ fn set_node_hold(
                 .and_then(Value::as_str)
                 .unwrap_or("")
         };
-        return receipt(
-            "refused",
-            3,
-            format!(
-                "node {node_id} is already held: reason={} release_when={}; \
-                 lift it with `{}`",
-                say("reason"),
-                say("release_when"),
-                release_hint(node_id)
-            ),
-        )
-        .to_string();
+        return already_held_refusal(format!(
+            "node {node_id} is already held: reason={} release_when={}; \
+             lift it with `{}`",
+            say("reason"),
+            say("release_when"),
+            release_hint(node_id)
+        ));
     }
     let mut hold = Map::new();
     hold.insert("reason".into(), Value::String(reason.to_string()));

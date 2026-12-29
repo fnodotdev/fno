@@ -227,6 +227,7 @@ fn hold_via_url_backref_refuses_with_fields() {
         }
         let entries = [json!({"id":"x-own", "project":"fno", "cwd":"/repo"}), entry];
         let result = dispatch_hold_rows(Path::new("/repo"), &facts, &entries);
+        // A branch names its node exactly, whatever the project.
         let should_refuse = matches!(selector, "branch" | "trailer" | "bare" | "foreign project");
         assert_eq!(
             matches!(result, ProbeOutcome::Refused(_)),
@@ -752,8 +753,8 @@ fn hold_named_by_its_pr_binds_across_projects() {
     let mut by_closure = facts(9);
     by_closure.head_ref = "docs/review-read-proof".into();
     by_closure.body = Some("Fixes x-c9a1".into());
-    for named in [by_branch.clone(), by_closure] {
-        match dispatch_hold_rows(Path::new("/repo"), &named, &row(true)) {
+    for named in [&by_branch, &by_closure] {
+        match dispatch_hold_rows(Path::new("/repo"), named, &row(true)) {
             ProbeOutcome::Refused(text) => assert!(text.contains("dispatch-hold:x-c9a1"), "{text}"),
             other => panic!("expected Refused, got {other:?}"),
         }
