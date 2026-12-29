@@ -391,7 +391,7 @@ fn a_shared_opencode_server_name_never_takes_a_bound_row() {
     );
     let rows = read_rows(&home);
     assert!(find_row(&rows, "opencode", "ses_second", Some("w1")).is_none());
-    // A proven pane fills an unbound row only, so the bound row keeps its id.
+    // A report that carries its pane takes the bound row no more than a name does.
     let params = report_params(
         "opencode",
         "ses_second",

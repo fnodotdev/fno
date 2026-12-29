@@ -467,7 +467,19 @@ pub(crate) fn handle_session_report(
                 {
                     found = Some(Find::Named(i));
                 }
-                crate::pane_claim::Seat::Taken => effective_claim = None,
+                crate::pane_claim::Seat::Taken => {
+                    // A name pointing at another pane is the shared server's
+                    // stale one: it fills nothing.
+                    if let Some(Find::Named(i)) = found {
+                        let on_pane = r.entries[i].mux.as_ref().is_some_and(|m| {
+                            m.session == claim.session && m.pane_id == claim.pane_id
+                        });
+                        if !on_pane {
+                            found = None;
+                        }
+                    }
+                    effective_claim = None;
+                }
                 _ => {}
             }
         }
