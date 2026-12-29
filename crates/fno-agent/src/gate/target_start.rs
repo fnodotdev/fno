@@ -414,6 +414,18 @@ fn run_body(args: &Args, deadline: Instant) -> Result<i32, Fail> {
         request_codex_native_handoff(&repo_root, &node, &base, deadline);
     }
 
+    // Init refuses without its helper, and a refusal after the claim would
+    // leave the node held. Ask first.
+    if !crate::target_init::resolve_init_script().is_file() {
+        return Err(fail_code(
+            &format!(
+                "fno do target start: needs the footnote plugin (skills + hooks): {} \
+                 Nothing was claimed.",
+                crate::target_init::NO_PLUGIN_FILES
+            ),
+            2,
+        ));
+    }
     // Claim the node BEFORE the slow allocation steps (ensure, setup hook,
     // init): the 2026-10-17 incident killed init at the 540s bound and left a
     // half-made worktree with no claim and no manifest, so a re-dispatch read

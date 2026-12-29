@@ -734,6 +734,11 @@ struct FnoVersion {
 /// front door's version, which this crate no longer shares: the sibling `fno`
 /// reports it, and this crate's own version is the fallback.
 fn release_version() -> String {
+    sibling_release_version().unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
+}
+
+/// The version the `fno` beside this executable reports, None without one.
+pub(crate) fn sibling_release_version() -> Option<String> {
     std::env::current_exe()
         .ok()
         .map(|exe| exe.with_file_name("fno"))
@@ -750,7 +755,6 @@ fn release_version() -> String {
         })
         .and_then(|out| serde_json::from_slice::<FnoVersion>(&out.stdout).ok())
         .map(|v| v.package)
-        .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
 }
 
 fn compatibility_conditions(manifest: &PackManifest) -> Vec<Condition> {

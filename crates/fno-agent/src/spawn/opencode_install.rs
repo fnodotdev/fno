@@ -114,7 +114,7 @@ fn debug_paths_config_row(bin: &str) -> Option<String> {
     None
 }
 
-fn is_footnote_tree(root: &Path) -> bool {
+pub(crate) fn is_footnote_tree(root: &Path) -> bool {
     root.join(".claude-plugin").join("plugin.json").is_file()
         && root
             .join("cli/src/fno/setup/assets/opencode/footnote.js")
@@ -152,47 +152,6 @@ fn resolve_source(cwd: &Path) -> Result<PathBuf, String> {
          run `fno config setup` first, or point FNO_REPO_ROOT at a footnote checkout",
         tried.join(", ")
     ))
-}
-
-const SOURCE_REPO_URL: &str = "https://github.com/fnodotdev/fno";
-
-/// A package install ships binaries only, so a clean machine has no footnote
-/// tree. Install-time only (the read-only status callers never touch the
-/// network): shallow-clone the release tag matching this build, else the
-/// default branch, into `install/opencode-src`, replaced wholesale each run so
-/// it never goes stale.
-fn fetch_source() -> std::io::Result<PathBuf> {
-    let dest = crate::plugin_install::state_root()
-        .join("install")
-        .join("opencode-src");
-    let url = std::env::var("FNO_SOURCE_REPO_URL")
-        .ok()
-        .filter(|u| !u.is_empty())
-        .unwrap_or_else(|| SOURCE_REPO_URL.to_string());
-    let tag = format!("v{}", env!("CARGO_PKG_VERSION"));
-    let mut last = String::new();
-    for branch in [Some(tag.as_str()), None] {
-        std::fs::remove_dir_all(&dest).ok();
-        if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let mut cmd = fno_proto::git::git_in(".");
-        cmd.args(["clone", "--depth", "1", "--quiet"]);
-        if let Some(b) = branch {
-            cmd.args(["--branch", b]);
-        }
-        cmd.arg(&url).arg(&dest);
-        // A clone that exited 0 is done even when a helper still holds a pipe.
-        match fno_proto::capture::settled(cmd.output_bounded(crate::bounded_cmd::NET_SECS)) {
-            Ok(out) if out.status.success() && is_footnote_tree(&dest) => return Ok(dest),
-            Ok(out) => last = String::from_utf8_lossy(&out.stderr).trim().to_string(),
-            Err(e) => last = e.to_string(),
-        }
-    }
-    Err(std::io::Error::other(format!(
-        "fetching {url} into {} failed: {last}",
-        dest.display()
-    )))
 }
 
 fn plugin_version(root: &Path) -> String {
@@ -638,7 +597,13 @@ fn write_manifest(conf: &Path, manifest: &Manifest) -> Result<(), String> {
 pub fn install(cwd: &Path) -> Result<InstallReceipt, String> {
     let root = match resolve_source(cwd) {
         Ok(root) => root,
-        Err(missing) => fetch_source().map_err(|fetch| format!("{missing}; {fetch}"))?,
+        // A machine with no tree gets this release's own, then OpenCode
+        // reads it like any other source.
+        Err(missing) => match crate::plugin_tree::ensure_for_sibling() {
+            Ok(Some(root)) => root,
+            Ok(None) => return Err(missing),
+            Err(fetch) => return Err(format!("{missing}; {fetch}")),
+        },
     };
     let version = plugin_version(&root);
     let bin = opencode_bin();

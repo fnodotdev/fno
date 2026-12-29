@@ -658,11 +658,16 @@ fn agy_wire(agents: &Path, paths: [String; 3], home: &Path, run: Run) -> Outcome
     let [adapter, role, guard] = paths;
     if adapter.is_empty() {
         return Outcome::Manual(
-            "adapter ships in the plugin (not this CLI-only install); wire \
-             hooks/footnote-agy-target-stop-hook.sh into ~/.gemini/config/hooks.json by hand"
+            "not supported on this machine yet: the plugin files are not here; rerun \
+             `fno config setup auto-wire` with network access"
                 .into(),
         );
     }
+    let release = fno_agent::plugin_tree::release_dir(&fno_agent::plugin_tree::fno_home());
+    let root = Path::new(&adapter).parent().and_then(Path::parent);
+    let tree = root
+        .filter(|r| r.starts_with(&release))
+        .map(Path::to_path_buf);
     let hooks_file = home.join(".gemini").join("config").join("hooks.json");
     let hooks = hooks_file.display().to_string();
     // Probe first: a stale fno-agent binary IGNORES unknown flags and would
@@ -712,9 +717,41 @@ fn agy_wire(agents: &Path, paths: [String; 3], home: &Path, run: Run) -> Outcome
                 .ok()
                 .and_then(|v| v.get("note").and_then(Value::as_str).map(String::from))
                 .unwrap_or_else(|| "Stop hook installed".into());
-            Outcome::Installed(note)
+            agy_import(tree.as_deref(), note, run)
         }
         Err(e) => Outcome::Failed(e),
+    }
+}
+
+/// Import the release tree into agy, which brings the skills, and say what
+/// ran. A checkout is never handed over: agy copies everything under the
+/// folder it is given.
+fn agy_import(tree: Option<&Path>, hooks_note: String, run: Run) -> Outcome {
+    let Some(tree) = tree else {
+        return Outcome::Installed(hooks_note);
+    };
+    let real = std::fs::canonicalize(tree).unwrap_or_else(|_| tree.to_path_buf());
+    match run(&["agy", "plugin", "install", &real.display().to_string()]) {
+        Ok(_) => Outcome::Installed(format!("plugin imported; {hooks_note}")),
+        Err(e) => Outcome::Failed(format!("plugin import failed: {e}; {hooks_note}")),
+    }
+}
+
+/// This release's own plugin files, fetched once when a tool that ships no
+/// copy of them is here. None leaves the Claude leg's copy to the legs.
+fn shared_tree(found: &[&Harness]) -> Option<PathBuf> {
+    if !found
+        .iter()
+        .any(|h| matches!(h.name, "opencode" | "pi" | "omp" | "agy"))
+    {
+        return None;
+    }
+    match fno_agent::plugin_tree::ensure(env!("CARGO_PKG_VERSION")) {
+        Ok(root) => root,
+        Err(e) => {
+            println!("  plugin files: not downloaded ({e})");
+            None
+        }
     }
 }
 
@@ -808,6 +845,8 @@ pub fn run() -> i32 {
         || Outcome::Failed("HOME is not set; cannot resolve the harness config dir".into());
     let real_run = |argv: &[&str]| run_capped(argv, SUBPROCESS_TIMEOUT_SECS);
     let codex_run = |argv: &[&str]| run_capped(argv, CODEX_TIMEOUT_SECS);
+    let release = shared_tree(&found);
+    let leg_tree = || release.clone().or_else(|| claude_tree(&home));
     for h in found {
         println!("  {}: wiring...", h.label);
         let outcome = match h.name {
@@ -820,7 +859,7 @@ pub fn run() -> i32 {
             "codex" => codex_wire(&agents, &codex_run),
             "opencode" => {
                 if agents_ok {
-                    opencode_wire(&agents, claude_tree(&home).as_deref(), &real_run)
+                    opencode_wire(&agents, leg_tree().as_deref(), &real_run)
                 } else {
                     Outcome::Failed("the fno-agent binary is missing; run `fno update`".into())
                 }
@@ -834,7 +873,7 @@ pub fn run() -> i32 {
                         h.name,
                         &agents,
                         src.as_deref(),
-                        claude_tree(&home).as_deref(),
+                        leg_tree().as_deref(),
                         &real_run,
                     )
                 }
