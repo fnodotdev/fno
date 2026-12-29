@@ -17,6 +17,8 @@ use super::{
 };
 use crate::claude_ask::py_repr;
 use crate::harness::{AsHarness, Harness};
+use crate::opencode_install::OpencodeContract;
+use crate::opencode_pane_grant::GrantRefusal;
 
 /// The harnesses whose argv composes from the declared roster's
 /// interactive_create lane plus a grant and passthrough.
@@ -111,24 +113,65 @@ fn pinned_uuid(harness: &str) -> Option<String> {
 }
 
 /// opencode (mux_spawn.py:1013): bare `opencode` is the TUI; the seed rides
-/// `--prompt=<seed>` equal-form (yargs misparses the split form), the
-/// per-harness default model pair, then passthrough. No argv grant:
-/// opencode's `--add-dir` cell is not additive; the worktree grant rides
-/// the env overlay (`opencode_grant_env` names an `OPENCODE_CONFIG` file).
-fn build_opencode(ctx: &PaneContext, seed: &str) -> Vec<String> {
-    let contract =
+/// `--prompt=<seed>` equal-form (yargs misparses the split form), then
+/// passthrough. No argv grant: opencode's `--add-dir` cell is not additive;
+/// the worktree grant rides the env overlay (`opencode_grant_env` names an
+/// `OPENCODE_CONFIG` file). The model rides by contract: 1.x takes a real
+/// `--model` flag, so a typed value rides the passthrough as before; 2.x
+/// rejects the flag (measured: "Unrecognized flag"), so a typed
+/// value rides the `OPENCODE_CONFIG` grant doc instead, and an unnamed
+/// launch runs the model the user configured.
+fn build_opencode(
+    ctx: &PaneContext,
+    seed: &str,
+    contract: OpencodeContract,
+) -> Result<Vec<String>, PaneRefusal> {
+    let roster =
         crate::harness_capabilities::HarnessContract::packaged().expect("embedded contract");
-    let mut argv = contract
+    let mut argv = roster
         .render_session_argv_raw("opencode", "interactive_create", None)
         .expect("embedded opencode interactive_create");
     if !seed.is_empty() {
         argv.push(format!("--prompt={seed}"));
     }
-    argv.push("--model".to_string());
-    argv.push(crate::opencode_ask::OPENCODE_DEFAULT_MODEL.to_string());
     argv.extend(grant_tokens("opencode"));
-    argv.extend(ctx.passthrough.iter().cloned());
+    argv.extend(opencode_passthrough_tokens(&ctx.passthrough, contract)?);
     argv
+}
+
+/// The pane passthrough as the launched contract may carry it: 1.x keeps
+/// every token (its `--model` flag is real), 2.x drops every model token
+/// (`-m X`, `--model X`, `--model=X`) so the flag can never ride a 2.x TUI.
+/// A `-m`/`--model` with no value after it is malformed: refuse naming the
+/// thread lane rather than let the TUI die on an unrecognized flag.
+fn opencode_passthrough_tokens(
+    passthrough: &[String],
+    contract: OpencodeContract,
+) -> Result<Vec<String>, PaneRefusal> {
+    match contract {
+        OpencodeContract::V1 => Ok(passthrough.to_vec()),
+        OpencodeContract::V2 => {
+            let mut out = Vec::with_capacity(passthrough.len());
+            let mut it = passthrough.iter();
+            while let Some(tok) = it.next() {
+                if tok == "-m" || tok == "--model" {
+                    if it.next().is_none() {
+                        return Err(PaneRefusal {
+                            line: "refused: opencode 2.x takes no --model flag; name a value (-m provider/model) or spawn the worker on the thread lane"
+                                .to_string(),
+                            exit_code: EXIT_REFUSAL,
+                            after_pane: None,
+                        });
+                    }
+                } else if tok.starts_with("--model=") {
+                    // dropped: the value rides the grant doc instead
+                } else {
+                    out.push(tok.clone());
+                }
+            }
+            Ok(out)
+        }
+    }
 }
 
 /// pi (mux_spawn.py:1037): the WATCHING lane's plain TUI, never `--mode rpc`.
@@ -276,11 +319,25 @@ fn footnote_graph_env(harness: &str, cwd: &std::path::Path) -> Vec<(String, Stri
 /// The opencode pane grant pairs (`OPENCODE_CONFIG` naming the written
 /// external-directory grant file): the pane worker must never block on an
 /// ask for its own tree. Empty for every other harness and when the grant
-/// cannot be earned; both degrade to today's ask-and-a-person behavior.
-fn opencode_grant_env(harness: &str, cwd: &std::path::Path) -> Vec<(String, String)> {
+/// cannot be earned; both degrade to today's ask-and-a-person behavior. A
+/// typed model rides the 2.x grant doc, so earning it for one refuses on
+/// failure instead of degrading.
+fn opencode_grant_env(
+    harness: &str,
+    cwd: &std::path::Path,
+    typed: Option<&str>,
+) -> Result<Vec<(String, String)>, PaneRefusal> {
     match harness.as_harness() {
-        Harness::Opencode => crate::opencode_pane_grant::pane_grant_env(cwd),
-        _ => Vec::new(),
+        Harness::Opencode => {
+            crate::opencode_pane_grant::pane_grant_env(cwd, typed).map_err(|GrantRefusal(line)| {
+                PaneRefusal {
+                    line,
+                    exit_code: EXIT_REFUSAL,
+                    after_pane: None,
+                }
+            })
+        }
+        _ => Ok(Vec::new()),
     }
 }
 
@@ -351,7 +408,10 @@ pub(crate) fn make_plan(arm: &SimpleArm, ctx: &PaneContext) -> Result<ArmPlan, P
         _ => None,
     };
     let argv = match arm.harness {
-        "opencode" => build_opencode(ctx, &seed),
+        "opencode" => {
+            let (contract, _reported) = crate::opencode_install::classify_contract("opencode");
+            build_opencode(ctx, &seed, contract)?
+        }
         "pi" => build_pi(ctx, &seed, uuid.as_deref()),
         "cursor-agent" => {
             cursor_agent_refusal(ctx)?;
@@ -369,6 +429,7 @@ pub(crate) fn make_plan(arm: &SimpleArm, ctx: &PaneContext) -> Result<ArmPlan, P
     let local_env = opencode_local_env(arm.harness, &ctx.cwd, &ctx.passthrough, &|k| {
         std::env::var(k).ok()
     })?;
+    let grant_env = opencode_grant_env(arm.harness, &ctx.cwd, passthrough_model(&ctx.passthrough))?;
     let wrapped = {
         let seed_prov = seed_provenance_env(&seed);
         let qos_argv = qos_wrap_for(ctx, argv);
@@ -379,7 +440,7 @@ pub(crate) fn make_plan(arm: &SimpleArm, ctx: &PaneContext) -> Result<ArmPlan, P
             .filter_map(|(k, v)| v.as_str().map(|v| (k.clone(), v.to_string())))
             .chain(crate::accounts::launch::pane_stamp())
             .chain(footnote_graph_env(arm.harness, &ctx.cwd))
-            .chain(opencode_grant_env(arm.harness, &ctx.cwd))
+            .chain(grant_env)
             .chain(local_env)
             .chain(crate::spawn::git_identity::overlay_for(&ctx.cwd))
             .chain(

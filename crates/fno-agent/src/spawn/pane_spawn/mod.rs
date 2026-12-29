@@ -1383,11 +1383,12 @@ pub fn write_pane_row(
     write_pane_row_txn(home, name, entry, replacing)
 }
 
-/// The vendor an opencode pane's `--model`/`-m` names, else the lane default's.
+/// The vendor an opencode pane's typed `--model`/`-m` names. No flag names
+/// no vendor: the pane runs the model the user configured, and unknown
+/// reads unknown, never a guess.
 fn opencode_pane_vendor(passthrough: &[String]) -> Option<String> {
-    let model = crate::claude_adopt::opencode_model_flag(passthrough)
-        .unwrap_or(crate::opencode_ask::OPENCODE_DEFAULT_MODEL);
-    crate::claude_adopt::opencode_model_vendor(model)
+    crate::claude_adopt::opencode_model_flag(passthrough)
+        .and_then(crate::claude_adopt::opencode_model_vendor)
 }
 
 /// The declared-lane row's one field [`requested_model`] reads, parsed once

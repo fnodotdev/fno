@@ -334,19 +334,25 @@ pub(super) fn model_ref(
 }
 
 /// The 2.x session-create body: the title names the worker (the plugin claims
-/// by title) and `location.directory` binds the worktree.
+/// by title) and `location.directory` binds the worktree. `model` rides only
+/// when named: a body without it mints the session on the model the user
+/// configured (measured on 2.0.20: POST /api/session without a model key
+/// returns 200, and the record carries no model field).
 pub(super) fn create_body(
     title: &str,
     directory: &str,
-    model: &serde_json::Value,
+    model: Option<&serde_json::Value>,
     permissions: serde_json::Value,
 ) -> serde_json::Value {
-    serde_json::json!({
+    let mut body = serde_json::json!({
         "title": title,
         "location": {"directory": directory},
-        "model": model,
         "permissions": permissions,
-    })
+    });
+    if let Some(model) = model {
+        body["model"] = model.clone();
+    }
+    body
 }
 
 /// The 2.x request that starts one turn. A slash seed (`/fno:target x`) rides
