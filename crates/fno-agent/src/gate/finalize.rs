@@ -991,9 +991,10 @@ pub fn run_finalize(args: &[String]) -> i32 {
         // term; an operator who armed auto-merge and sees it not fire needs to
         // learn the diff was unreviewed, not decode a terminal name.
         let why = if predicates.awaiting_review_notify {
-            "the PR is unreviewed (coverage 0); review the diff then re-run, or merge by hand"
+            let hold = crate::review_refusal::refusal_stop_text(&cwd);
+            crate::review_refusal::arm_withheld_reason(hold.as_ref())
         } else {
-            "not an arming terminal"
+            "not an arming terminal".to_string()
         };
         eprintln!("finalize: auto-merge approved but {reason}: {why}; not armed");
     }

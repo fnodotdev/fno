@@ -38,15 +38,6 @@ pub(super) fn sized_self_review_hint(cwd: &Path, harness: Option<&str>) -> Optio
     }
 }
 
-/// The Stop text of a refusal that holds the record on this checkout's branch.
-pub(super) fn refusal_stop_text(cwd: &Path) -> Option<crate::review_refusal::StopHold> {
-    let (repo, branch, head) = crate::hook::permission_denied::checkout_identity(cwd)?;
-    let journal = default_global_events_path();
-    let head = Some(head.as_str()).filter(|head| !head.is_empty());
-    let state = crate::review_refusal::standing(&journal, cwd, &repo, &branch, head);
-    crate::review_refusal::stop_text(state, &branch)
-}
-
 /// The unattested-local-reviewer blocker reason, extracted so both render
 /// branches are pinnable without env or cwd games: the production caller
 /// feeds `sized` from the native render, tests pass the line (or None)

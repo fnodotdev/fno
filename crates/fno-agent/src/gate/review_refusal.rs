@@ -357,6 +357,37 @@ Say this in your reply. When no other work is left, end the turn with \
     )))
 }
 
+/// The Stop text of this checkout's branch, read from this machine's log.
+pub fn refusal_stop_text(cwd: &Path) -> Option<StopHold> {
+    let (repo, branch, head) = crate::hook::permission_denied::checkout_identity(cwd)?;
+    let journal = crate::loopcheck::default_global_events_path();
+    let head = Some(head.as_str()).filter(|head| !head.is_empty());
+    stop_text(standing(&journal, cwd, &repo, &branch, head), &branch)
+}
+
+/// Why a green run with no review arms no merge.
+pub fn arm_withheld_reason(hold: Option<&StopHold>) -> String {
+    let unreviewed = "the PR is unreviewed (coverage 0)";
+    match hold {
+        Some(StopHold::Refused(text)) => text.clone(),
+        Some(StopHold::Unread(text)) => format!("{unreviewed}. {text}"),
+        None => format!("{unreviewed}; review the diff then re-run, or merge by hand"),
+    }
+}
+
+/// The message of a run that ends green with no review. A refusal is the
+/// whole message. After a failed read it offers no merge and no review.
+pub fn unreviewed_message(pr: i64, hold: Option<&StopHold>, coverage: &str) -> String {
+    let (coverage, remedy) = match hold {
+        Some(StopHold::Refused(text)) => return text.clone(),
+        Some(StopHold::Unread(_)) => (coverage.replacen("works.", "works", 1), ""),
+        None => (coverage.to_string(), "; merge by hand or after a review"),
+    };
+    format!(
+        "PR #{pr} is green but UNREVIEWED - {coverage}. Not mergeable by the autonomous path (DoneUnreviewed){remedy}."
+    )
+}
+
 /// The Stop text of a turn with no signal. A refusal replaces the advice,
 /// because its own text says how to wait. A failed read keeps it behind.
 pub fn no_signal_text(hold: Option<StopHold>, advice: &str) -> String {

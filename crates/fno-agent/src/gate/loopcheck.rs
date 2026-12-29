@@ -118,14 +118,14 @@ pub(crate) mod review_inputs;
 pub(crate) mod self_review_floor;
 pub(crate) mod settings;
 pub(crate) mod watch_lease;
-use crate::review_refusal::StopHold;
+use crate::review_refusal::{refusal_stop_text, StopHold};
 pub(crate) use args::{parse_args, try_flag_value, LoopCheckArgs};
 use async_wait::{arm_watch_hint, async_wait_class, conflicting_reason, merge_slot_reason};
 use authorship::carry_author_session_forward;
 pub use authorship::AttestationOrigin;
 use authorship::{classify_attestation_origin, default_attestation_origin};
 pub(crate) use awaiting_merge::{is_pre_existing_main_red, main_head_failing_checks};
-use block_reason::{build_block_reason, refusal_stop_text, sized_self_review_hint};
+use block_reason::{build_block_reason, sized_self_review_hint};
 pub(crate) use bot_nudge::bot_profile_logins;
 use bot_nudge::{
     classify_bot_nudge, logins_correspond, nudge_class_idlable, nudge_config_for,
@@ -2073,8 +2073,9 @@ pub(crate) fn decide_with_payload(
                         // terminal act instead. The max here is the same
                         // resolve read_pr_info judged the tiling against.
                         if waiver.is_none() {
-                            let hold = refusal_stop_text(&cwd).map(|h| h.text().to_string());
-                            let mut cov_line = hold.unwrap_or_else(|| {
+                            let hold = refusal_stop_text(&cwd);
+                            let held = hold.as_ref().map(|h| h.text().to_string());
+                            let mut cov_line = held.unwrap_or_else(|| {
                                 coverage_receipt_line(
                                     &pr_info.coverage,
                                     sized_self_review_hint(&cwd, author_harness.as_deref())
@@ -2097,10 +2098,15 @@ pub(crate) fn decide_with_payload(
                             if let Some(shortfall) = &floor_shortfall {
                                 cov_line = format!("{cov_line}; {shortfall}");
                             }
-                            let done_msg = with_half_fails(footnotes.on_reason(format!(
-                                "PR #{} is green but UNREVIEWED - {}. Not mergeable by the autonomous path (DoneUnreviewed); merge by hand or after a review.",
-                                pr_info.number, cov_line
-                            )));
+                            let message = crate::review_refusal::unreviewed_message(
+                                pr_info.number,
+                                hold.as_ref(),
+                                &cov_line,
+                            );
+                            let done_msg = match hold {
+                                Some(StopHold::Refused(_)) => message,
+                                _ => with_half_fails(footnotes.on_reason(message)),
+                            };
                             term_row("DoneUnreviewed", &done_msg);
                             fire_row(
                                 "allow",
