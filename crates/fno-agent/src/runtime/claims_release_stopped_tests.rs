@@ -130,6 +130,21 @@ fn release_for_stopped_session_releases_owned_dead_and_keeps_live() {
         );
     }
 
+    // x-f: node freed, but the reservation's pid was never proven -> kept.
+    write_rec(
+        &claims_dir,
+        &stopped_rec("node:x-f", "spawn-handover:w1", None, None, "ambient"),
+    );
+    let mut unmeasured = stopped_rec(
+        "dispatch:x-f",
+        "spawn-cli:1",
+        Some(dead_pid() as i32),
+        None,
+        "ambient",
+    );
+    unmeasured.pid_unavailable = true;
+    write_rec(&claims_dir, &unmeasured);
+
     let target = StoppedHolder {
         name: "w1".into(),
         harness_session_id: Some(session.into()),
@@ -137,15 +152,19 @@ fn release_for_stopped_session_releases_owned_dead_and_keeps_live() {
     let receipt =
         release_for_stopped_session(&target, &[claims_dir.clone()], Some(td.path())).unwrap();
 
-    assert_eq!(receipt.scanned, 8);
+    assert_eq!(receipt.scanned, 10);
     let mut released: Vec<String> = receipt.released.iter().map(|r| r.key.clone()).collect();
     released.sort();
-    assert_eq!(released, vec!["dispatch:x-a", "node:x-a", "node:x-b"]);
+    assert_eq!(
+        released,
+        vec!["dispatch:x-a", "node:x-a", "node:x-b", "node:x-f"]
+    );
     assert!(!lockfile_of(&claims_dir, "node:x-a").exists());
     assert!(!lockfile_of(&claims_dir, "node:x-b").exists());
     let kept: Vec<&str> = receipt.kept.iter().map(|r| r.key.as_str()).collect();
-    assert_eq!(kept, vec!["node:x-c", "dispatch:x-b"]);
-    for row in &receipt.kept {
+    assert_eq!(kept.len(), 3, "{kept:?}");
+    assert!(kept.contains(&"dispatch:x-f"), "{kept:?}");
+    for row in receipt.kept.iter().filter(|r| r.key != "dispatch:x-f") {
         assert!(
             row.observed.contains("present"),
             "kept reading names the live pid: {}",
@@ -165,7 +184,7 @@ fn release_for_stopped_session_releases_owned_dead_and_keeps_live() {
         .iter()
         .filter(|e| e["type"] == "claim_released")
         .count();
-    assert_eq!(released_events, 3, "each release emits claim_released");
+    assert_eq!(released_events, 4, "each release emits claim_released");
 }
 
 fn lockfile_of(dir: &Path, key: &str) -> PathBuf {
