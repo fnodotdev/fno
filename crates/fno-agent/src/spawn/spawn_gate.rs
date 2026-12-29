@@ -2811,17 +2811,6 @@ pub struct FootprintCausePayload {
     /// diet, law d-9d4e95e5).
     #[serde(default)]
     admission: Option<AdmissionPayload>,
-    /// Top fleet consumers by summed ps %cpu; the machine_watch escalation
-    /// names the first three by their own argv strings (AC7).
-    #[serde(default)]
-    pub(crate) top: Vec<TopConsumer>,
-}
-
-/// One `top` row of the footprint payload.
-#[derive(Debug, Clone, Deserialize)]
-pub struct TopConsumer {
-    #[serde(default)]
-    pub(crate) command: String,
 }
 
 /// The one spelling of the instrument warning: the condition, the probe's
@@ -2920,8 +2909,14 @@ pub fn machine_reading_notes() -> (Option<String>, Option<String>) {
             line
         })
         .or_else(|| Some(crate::machine_sample::no_row_footer()));
-    let keeper = payload.as_ref().and_then(|payload| {
-        let commands: Vec<String> = payload.top.iter().map(|c| c.command.clone()).collect();
+    // The payload's `top` names programs only, and the note needs argv[0] and
+    // the keeper flag, so it reads the process table itself.
+    let keeper = payload.as_ref().and_then(|_| {
+        let commands: Vec<String> = crate::census::process_table()
+            .0
+            .into_iter()
+            .map(|row| row.command)
+            .collect();
         crate::drift::keeper_path_note(&commands, std::env::current_exe().ok().as_deref())
     });
     (footer, keeper)

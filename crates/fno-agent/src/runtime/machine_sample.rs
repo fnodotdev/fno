@@ -490,14 +490,14 @@ fn mux_server_issues(procs: &[crate::census::ProcRow]) -> Value {
                         "socket": socket,
                         "pid": row.pid,
                         "owner_session": lease.session,
-                        "command": row.command,
+                        "command": crate::footprint_cause::program_label(&row.command),
                     })),
                     crate::process_owner::OwnerStatus::Unknown => issues.push(json!({
                         "kind": "owner_unknown",
                         "socket": socket,
                         "pid": row.pid,
                         "owner_session": lease.session,
-                        "command": row.command,
+                        "command": crate::footprint_cause::program_label(&row.command),
                     })),
                     crate::process_owner::OwnerStatus::Alive => {}
                 }
@@ -506,7 +506,7 @@ fn mux_server_issues(procs: &[crate::census::ProcRow]) -> Value {
                 "kind": "owner_unknown",
                 "socket": socket,
                 "pid": row.pid,
-                "command": row.command,
+                "command": crate::footprint_cause::program_label(&row.command),
             })),
             crate::process_owner::OwnerRead::Ownerless => {}
         }
@@ -518,7 +518,7 @@ fn mux_server_issues(procs: &[crate::census::ProcRow]) -> Value {
             "servers": servers.iter().map(|row| json!({
                 "pid": row.pid,
                 "owner_session": owner_sessions.get(&row.pid).cloned().flatten(),
-                "command": row.command,
+                "command": crate::footprint_cause::program_label(&row.command),
             })).collect::<Vec<_>>(),
         }));
     }
@@ -769,16 +769,11 @@ pub fn top_name_rows(procs: &[crate::census::ProcRow]) -> Value {
     let mut groups: std::collections::HashMap<String, (u64, std::collections::HashMap<u32, u64>)> =
         Default::default();
     for row in procs {
-        let name = row
-            .command
-            .split_whitespace()
-            .next()
-            .and_then(|token| token.rsplit('/').next())
-            .unwrap_or_default();
-        if name.is_empty() {
+        if row.command.trim().is_empty() {
             continue;
         }
-        let entry = groups.entry(name.to_string()).or_default();
+        let name = crate::footprint_cause::program_name(&row.command);
+        let entry = groups.entry(name).or_default();
         entry.0 += 1;
         *entry.1.entry(row.ppid).or_default() += 1;
     }
@@ -820,7 +815,10 @@ pub fn top_parent_rows(procs: &[crate::census::ProcRow]) -> Value {
         .map(|(pid, children)| json!({
             "pid": pid,
             "children": children,
-            "command": commands.get(&pid).copied().unwrap_or("unavailable"),
+            "command": commands.get(&pid).map_or_else(
+                || "unavailable".to_string(),
+                |command| crate::footprint_cause::program_label(command),
+            ),
         }))
         .collect::<Vec<_>>())
 }

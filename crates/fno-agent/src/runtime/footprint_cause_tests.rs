@@ -415,3 +415,87 @@ fn an_unjudged_row_widens_the_share_by_its_own_tree_only() {
     fp.attribution_gap = Some("1 pidless row(s) with no identity route".into());
     assert_eq!(cpu_admission(&fp, 10.0, 0.5).verdict, "undecidable");
 }
+
+/// A person pastes this output into an issue: no argument of any row kind, and
+/// no folder of a spaced path, reaches the text or the JSON.
+#[test]
+fn no_output_carries_an_argument_of_any_row_kind() {
+    let args = "sk-planted-key planted@example.invalid planted prompt /x/worktrees/planted-tree";
+    let rows = vec![
+        // Direct and outside the roster: the leak list and the top list.
+        row(100, 4321, 3600, 90.0, &format!("/opt/bin/fno agent {args}")),
+        // A descendant: the top list.
+        row(101, 100, 3600, 80.0, &format!("bash -c {args}")),
+        // A fleet binary at parent pid 1.
+        row(200, 1, 3600, 10.0, &format!("claude -p {args}")),
+        // An orphaned rig binary.
+        row(300, 1, 3600, 10.0, &format!("/tmp/rig/footnote {args}")),
+        // An MCP parent under a spaced folder that names no file.
+        row(
+            400,
+            1,
+            3600,
+            10.0,
+            &format!("/home/PlantedFolder/My Apps/codex {args}"),
+        ),
+        row(401, 400, 3600, 5.0, &format!("npm exec {args} mcp")),
+    ];
+    let none = BTreeSet::new();
+    let reading = CauseReading {
+        footprint: parse_footprint(&rows, &none, &none, &none, 30),
+        ..Default::default()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut payload = cause_payload(&reading, false, Some(0), None, dir.path());
+    payload.as_object_mut().unwrap().insert(
+        "ppid1_fleet_processes".to_string(),
+        Value::Array(ppid1_fleet_processes(&rows)),
+    );
+    let text = human_text(&HumanInputs {
+        reading: &reading,
+        payload: &payload,
+        fseventsd: None,
+        launch_lines: Vec::new(),
+        degraded: None,
+        cause_only: false,
+    })
+    .join("\n");
+    let bounded = cause_payload(&reading, true, None, None, dir.path());
+    let (spawns, _) = spawn_rate_reading(&[], &rows, Duration::from_secs(3), 20.0);
+    let all = [
+        text.clone(),
+        sorted_json(&payload),
+        sorted_json(&bounded),
+        sorted_json(&spawns.payload()),
+    ]
+    .join("\n");
+    for planted in [
+        "sk-planted-key",
+        "planted@example.invalid",
+        "planted prompt",
+        "planted-tree",
+        "PlantedFolder",
+    ] {
+        assert!(!all.contains(planted), "{planted} leaked: {all}");
+    }
+    for kept in [
+        "pid 100 ppid 4321",
+        "parent-pid-1 fleet processes: 1",
+        "orphan rig binary: pid 300",
+        "top fleet consumers:",
+        COMMAND_NOTE,
+    ] {
+        assert!(text.contains(kept), "{kept} missing: {text}");
+    }
+
+    // A real program under a spaced folder is named; a second word comes
+    // only from the fixed lists.
+    let bin = dir.path().join("My Folder").join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bin.join("codex"), b"").unwrap();
+    let spaced = format!("{}/codex app-server --remote", bin.display());
+    assert_eq!(program_label(&spaced), "codex app-server");
+    assert_eq!(program_label("fno doctor footprint"), "fno doctor");
+    assert_eq!(program_label("claude hello there"), "claude");
+    assert_eq!(program_label("cargo test -p fno"), "cargo");
+}
