@@ -146,6 +146,11 @@ pub(crate) fn find_row(
     let i = entries.iter().position(|e| {
         e.harness_name() == harness
             && (e.name == agent_self || e.aliases.iter().any(|a| a == agent_self))
+            // OpenCode's plugin runs in one shared server, so its
+            // `agent_self` may name the pane that started the server: a name
+            // fills an unbound row only.
+            && (harness.as_harness() != Harness::Opencode
+                || e.harness_session_id.as_deref().is_none_or(str::is_empty))
     })?;
     Some(Find::Named(i))
 }
@@ -449,8 +454,24 @@ pub(crate) fn handle_session_report(
                 );
             }
         }
-        let Some(mut find) = find_row(&r.entries, &harness, &session_id, agent_self.as_deref())
-        else {
+        // For OpenCode the pane proven to run the session outranks the name.
+        let by_pane = effective_claim
+            .as_ref()
+            .filter(|_| harness.as_harness() == Harness::Opencode)
+            .and_then(|claim| {
+                r.entries.iter().position(|e| {
+                    e.harness_name() == harness
+                        && e.mux.as_ref().is_some_and(|m| {
+                            m.session == claim.session && m.pane_id == claim.pane_id
+                        })
+                })
+            });
+        let found = find_row(&r.entries, &harness, &session_id, agent_self.as_deref());
+        let found = match found {
+            Some(Find::Holds(_)) => found,
+            _ => by_pane.map(Find::Named).or(found),
+        };
+        let Some(mut find) = found else {
             match &pending_mint {
                 // A retirement that landed after the pre-read still wins.
                 Some(mint)

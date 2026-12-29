@@ -161,7 +161,7 @@ A meaning not derivable from the read site stays `unclear: <file:line>`, never i
 | `FNO_HOOK_BUDGET_SECS` | rs | Pins the hook front's per-child budget in seconds over the load-aware default (3 s, 1 s on a busy machine). 0 skips the optional children. |
 | `FNO_HOOK_BUDGET_SKIP_PER_CORE` | rs | Load per core (default 8) at which the hook front skips its optional legs outright, as scripts/lib/hook-budget.sh did. |
 | `FNO_HOOK_CONTEXT` | rs | Set to 1 on every hook command; an fno call that carries it never joins its session to fno. Spawned children have it cleared. |
-| `FNO_HOOK_HARNESS` | rs | The wire the agy and pi guard host runs a claude PreToolUse hook for. When it names another harness, `hook gate` runs only the block guards, and a refusal never asks. |
+| `FNO_HOOK_HARNESS` | rs | The wire the agy and pi guard host runs a claude PreToolUse hook for. When it names another harness, `hook gate` runs only the block guards, and a refusal never asks. The OpenCode plugin sets it for its `SessionStart` hooks, so the claude session report stands down. |
 | `FNO_HOOK_PLUGIN_ROOT` | rs | The plugin tree that hooks/hook-front.sh exports for the hook front's legs. It is not FNO_REPO_ROOT, which paths.rs reads as the project root. |
 | `FNO_IDLE_EXIT_GRACE_MS` | rs | unclear: crates/fno/src/mux/server.rs:14324 |
 | `FNO_INIT_PROGRESS_FILE` | rs | Step-marker file `fno do target start` hands its init door; the door appends begin/done markers and the parent prints the last marker in the 540s timeout receipt. Unset (a bare `fno do target init`), the markers are skipped. See target_init.rs `init_progress`. |

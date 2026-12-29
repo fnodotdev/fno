@@ -48,10 +48,6 @@ source "$HOOK_DIR/../scripts/lib/with-timeout.sh" 2>/dev/null || exit 0
 # Detect the harness and read the SAME session-id env the rest of fno resolves
 # on (claims.rs HARNESS_SESSION_MARKERS): claude uses CLAUDE_CODE_SESSION_ID,
 # not CLAUDE_SESSION_ID (the old name here was unset, so claude never registered).
-# The opencode plugin runs these claude hooks and reports its session itself.
-# A second report here as claude mints a duplicate row that takes the id.
-[[ "${FNO_HOOK_HARNESS:-}" == "opencode" ]] && exit 0
-
 if [[ -n "${GEMINI_PROJECT_DIR:-}" ]]; then
     HARNESS="gemini"; SESSION_ID="${GEMINI_SESSION_ID:-}"
 elif [[ -n "${CODEX_PLUGIN_ROOT:-}" ]]; then
@@ -63,6 +59,10 @@ elif [[ -n "${CODEX_PLUGIN_ROOT:-}" ]]; then
         SESSION_ID="${CODEX_THREAD_ID:-${CODEX_SESSION_ID:-}}"
     fi
 elif [[ -n "${CLAUDE_PLUGIN_ROOT:-}" ]]; then
+    # The opencode plugin runs these claude hooks and reports its session
+    # itself; a report here as claude mints a duplicate row. A real claude
+    # hook carries its session id, so a leaked stamp never silences one.
+    [[ "${FNO_HOOK_HARNESS:-}" == "opencode" && -z "${CLAUDE_CODE_SESSION_ID:-}" ]] && exit 0
     HARNESS="claude"; SESSION_ID="${CLAUDE_CODE_SESSION_ID:-}"
 else
     exit 0  # generic/unknown harness: nothing addressable to report

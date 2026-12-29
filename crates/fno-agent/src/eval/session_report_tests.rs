@@ -378,6 +378,21 @@ fn payload_session_id_wins_and_stamps_transcript_and_source() {
 }
 
 #[test]
+fn a_shared_opencode_server_name_never_takes_a_bound_row() {
+    let (_d, home) = temp_home("shared-serve");
+    seed_registry(
+        &home,
+        json!({
+            "name": "w1", "cwd": "/repo", "status": "live",
+            "created_at": "2026-09-26T00:00:00Z", "harness": "opencode",
+            "harness_session_id": "ses_first"
+        }),
+    );
+    let rows = read_rows(&home);
+    assert!(find_row(&rows, "opencode", "ses_second", Some("w1")).is_none());
+}
+
+#[test]
 fn third_distinct_id_refuses_and_writes_nothing() {
     let (_d, home) = temp_home("cap");
     seed_registry(
