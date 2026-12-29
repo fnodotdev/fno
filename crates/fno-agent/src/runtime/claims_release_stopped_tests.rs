@@ -133,16 +133,17 @@ fn release_for_stopped_session_releases_owned_dead_and_keeps_live() {
     // x-f: node freed, but the reservation's pid was never proven -> kept.
     write_rec(
         &claims_dir,
-        &stopped_rec("node:x-f", "spawn-handover:w1", None, None, "ambient"),
+        &stopped_rec(
+            "node:x-f",
+            "spawn-handover:w1",
+            Some(dead_pid() as i32),
+            None,
+            "ambient",
+        ),
     );
-    let mut unmeasured = stopped_rec(
-        "dispatch:x-f",
-        "spawn-cli:1",
-        Some(dead_pid() as i32),
-        None,
-        "ambient",
-    );
+    let mut unmeasured = stopped_rec("dispatch:x-f", "spawn-cli:1", None, None, "ambient");
     unmeasured.pid_unavailable = true;
+    unmeasured.schema_version = 2;
     write_rec(&claims_dir, &unmeasured);
 
     let target = StoppedHolder {

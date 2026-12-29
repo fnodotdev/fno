@@ -239,7 +239,6 @@ fn release_dead_reservations(
         }
         let observed = match rec.pid {
             None => "no pid to probe".to_string(),
-            Some(_) if rec.pid_unavailable => "pid unavailable".to_string(),
             Some(_) if !is_same_machine(&rec.host, rec.machine_id.as_deref()) => {
                 format!("off-host {}", rec.host)
             }
