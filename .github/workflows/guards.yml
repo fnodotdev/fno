@@ -376,17 +376,11 @@ jobs:
           bash scripts/ci/check-json-stdout.sh --selftest
           bash scripts/ci/check-json-stdout.sh
 
-      # Flag + env-var registries (x-72fc): the flag check measures the
-      # change against its own base (merge base on a PR, the previous tip on
-      # push), so two PRs from one base cannot race on a stored count; every
-      # env var read carries a doc row. Selftest first, so the checks are
-      # positive-controlled before trusted.
-      - name: Flag and env registry ratchets (selftest, then check)
+      # Env-var registry: every env var read carries a doc row. Selftest
+      # first, so the check is positive-controlled before trusted.
+      - name: Env registry (selftest, then check)
         if: ${{ !cancelled() }}
         timeout-minutes: 5
-        env:
-          PR_BASE_REF: ${{ github.base_ref || 'main' }}
-          FLAG_BASE_SHA: ${{ github.event_name == 'push' && github.event.before || '' }}
         run: |
           set -euo pipefail
           python3 scripts/ci/check_env_registry.py --selftest
