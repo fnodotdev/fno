@@ -2461,6 +2461,10 @@ fn run_mail_remote_role(role: Role) -> ControlFlow<(), Role> {
     }
 }
 
+const MAIL_SENT_REMOTE_USAGE: &str = "usage: fno mail admin sent-remote
+
+The shared store's status and refusal reasons for rows this host sent.";
+
 fn run_mail_role(role: Role) -> ControlFlow<(), Role> {
     match role {
         Role::MailPanePrepare(rest) => fno::cli_usage::exit(fno_agent_exec(
@@ -2516,13 +2520,23 @@ fn run_mail_role(role: Role) -> ControlFlow<(), Role> {
                 }
             }
         }
-        // The status read takes no flags today; nothing forwards, so no
-        // spelling can ride in as a silently ignored argument.
-        Role::MailSentRemote(_) => fno::cli_usage::exit(fno_agent_exec(
-            "fno mail admin sent-remote",
-            &["mail-remote", "status"],
-            &[],
-        )),
+        // The status read takes no arguments: help answers here, anything
+        // else is refused, and nothing forwards.
+        Role::MailSentRemote(rest) => match rest.get(1).and_then(|a| a.to_str()) {
+            None if rest.len() == 1 => fno::cli_usage::exit(fno_agent_exec(
+                "fno mail admin sent-remote",
+                &["mail-remote", "status"],
+                &[],
+            )),
+            Some("-h" | "--help") => {
+                println!("{MAIL_SENT_REMOTE_USAGE}");
+                fno::cli_usage::exit(0);
+            }
+            _ => {
+                eprintln!("{MAIL_SENT_REMOTE_USAGE}");
+                fno::cli_usage::exit(2);
+            }
+        },
         Role::MailViewRenamed => {
             eprintln!("fno mail view was renamed: use fno mail show");
             fno::cli_usage::exit(2);

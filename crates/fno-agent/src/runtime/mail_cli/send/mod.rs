@@ -1080,7 +1080,13 @@ pub(crate) fn reserve_send_budget(
                     "refused: control word budget for {pair}: running {running} + {current} \
 over cap {cap} in {BUDGET_WINDOW_MINUTES} minutes. {left} {unit} left including the control: prefix. {hint}"
                 ),
-                crate::mail_receipt::PERMANENT_REFUSAL_EXIT,
+                // Only a body over the cap alone can never fit. A spent window
+                // frees itself, so that refusal stays retryable.
+                if current > cap {
+                    crate::mail_receipt::PERMANENT_REFUSAL_EXIT
+                } else {
+                    1
+                },
             ))
         }
         BudgetOutcome::Unavailable(pair, detail) => Err((format!("refused: {pair}: {detail}"), 1)),

@@ -21,9 +21,9 @@ use serde_json::{json, Value};
 /// daemon's pull arm reads this exit as delivered for that reason.
 pub(crate) const NOT_LANDED_EXIT: i32 = 14;
 
-/// The permanent body refusal: the send gate read the body alone and will
-/// refuse the same bytes on every retry - over the size cap, a forged
-/// envelope tag, or a spent control-word budget. Distinct from exit 1 so
+/// The permanent body refusal: the send gate will refuse the same bytes on
+/// every retry - over the size cap, a forged envelope tag, or a control body
+/// longer than the whole word budget. Distinct from exit 1 so
 /// the daemon's send verdict marks the row refused without a style-door
 /// consult; the exit-1 heuristic stays for older senders still emitting it.
 pub(crate) const PERMANENT_REFUSAL_EXIT: i32 = 15;
