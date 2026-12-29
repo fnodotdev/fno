@@ -17,7 +17,6 @@ const FETCH_SECS: &str = "45";
 /// The process bound over curl's own `--max-time`.
 const CURL_BOUND_SECS: u64 = 60;
 const UNPACK_SECS: u64 = 120;
-const TOKEN_SECS: u64 = 30;
 
 /// Why a fetch, a digest check or an unpack failed.
 #[derive(Debug)]
@@ -90,10 +89,10 @@ pub fn github_token() -> Option<String> {
             }
         }
     }
-    let out = Command::new("gh")
-        .args(["auth", "token"])
-        .output_bounded(TOKEN_SECS)
-        .ok()?;
+    let mut cmd = Command::new("gh");
+    cmd.args(["auth", "token"])
+        .stdin(std::process::Stdio::null());
+    let out = crate::gh_budget::output(cmd).ok()?;
     let t = String::from_utf8_lossy(&out.stdout).trim().to_string();
     (out.status.success() && !t.is_empty()).then_some(t)
 }
