@@ -1550,6 +1550,8 @@ pub(crate) fn decide_with_payload(
                 ),
                 None => build_findings_block_reason(&open_findings),
             };
+            let reason =
+                crate::review_refusal::over_stop_reason(refusal_stop_text(&cwd).as_deref(), reason);
             fire_row(
                 "block",
                 if intent == Intent::Promise {
@@ -3004,10 +3006,8 @@ pub(crate) fn decide_with_payload(
 
     // P2: the dominant loop-yield boundary. Enrich the continue
     // message with a one-line inbox nudge so an autonomous loop surfaces mail.
-    let continue_msg = crate::review_refusal::over_stop_reason(
-        refusal_stop_text(&cwd).as_deref(),
-        CONTINUE_WORKING.to_string(),
-    );
+    // A refusal replaces the watcher advice: its own text says how to wait.
+    let continue_msg = refusal_stop_text(&cwd).unwrap_or_else(|| CONTINUE_WORKING.to_string());
     let continue_msg = crate::nudge::append_inbox_nudge(&continue_msg, &cwd, &session_id);
     (
         0,
