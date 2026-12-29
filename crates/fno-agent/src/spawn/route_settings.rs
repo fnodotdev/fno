@@ -111,7 +111,7 @@ fn payload_bytes_in(
         "skipDangerousModePermissionPrompt".to_string(),
         Value::Bool(true),
     );
-    let deny = foreign_endpoint_tool_denies(env);
+    let deny = foreign_endpoint_tool_denies(&env);
     let mut permissions = Map::new();
     if !deny.is_empty() {
         permissions.insert("deny".to_string(), json!(deny));
