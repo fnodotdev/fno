@@ -129,7 +129,10 @@ fn a_need_with_no_receipt_renders_unmeasured_not_native() {
     let contract = HarnessContract::packaged().expect("the shipped table parses");
     let claude = contract.capabilities("claude").expect("claude has a row");
     assert!(
-        claude.features["spawn"].measured_by.is_none(),
+        claude
+            .features
+            .iter()
+            .any(|(key, claim)| key == "spawn" && claim.measured_by.is_none()),
         "this test needs a feature with no receipt"
     );
     let skills = tempfile::tempdir().unwrap();
