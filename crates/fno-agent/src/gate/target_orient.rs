@@ -1000,8 +1000,14 @@ fn required_bots(settings: &Settings) -> Vec<String> {
 /// The honored-if-present reviewer logins: unset resolves to the built-in
 /// default, an explicit `[]` is a real opt-out, a non-empty list EXTENDS the
 /// default.
-fn optional_bots(settings: &Settings) -> Vec<String> {
+///
+/// The built-in default is the fno repo's own review bot, so a user's project
+/// names only what its config lists.
+fn optional_bots(settings: &Settings, project_root: &Path) -> Vec<String> {
     const DEFAULT_OPTIONAL_APPS: &[&str] = &["chatgpt-codex-connector"];
+    if !crate::test_delta::house_rules_apply(project_root) {
+        return settings.optional_apps.clone().unwrap_or_default();
+    }
     match &settings.optional_apps {
         None => DEFAULT_OPTIONAL_APPS
             .iter()
@@ -1130,7 +1136,7 @@ fn done_when_line(manifest_raw: &Option<BTreeMap<String, String>>, project_root:
     // ONE settings load for the whole line; a missing file names itself.
     let settings = load_review_config(project_root);
     let mut bots = required_bots(&settings);
-    let mut optional = optional_bots(&settings);
+    let mut optional = optional_bots(&settings, project_root);
     let local = local_review_gates(&settings);
     // no_external skips loop-check's GitHub-login reads entirely: announcing
     // those gates anyway sends the session off to satisfy reviews nothing is
