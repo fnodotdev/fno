@@ -38,10 +38,7 @@ The verified payload preserves one loaded set of:
 - commands from `commands/`
 - plugin-bundled Codex lifecycle hooks through `hooks/codex-hooks.json`
 
-Codex treats every hook as untrusted until you approve it, and a worker that fno starts runs only approved hooks. Approve the footnote
-hooks when prompted. A pane start refuses in a project whose hooks wait for review, or that you marked untrusted, and names what to review. A thread or a one-time worker starts there with those hooks off. `SessionStart` injects project vision, `fno whoami`, worktree
-hygiene, and setup nudges through `hookSpecificOutput.additionalContext`; the other
-packaged hooks provide the supported target-loop and safety lifecycle described below.
+Codex treats every hook as untrusted until you approve it, and a worker that fno starts runs only approved hooks. When Codex prompts you, approve the footnote hooks. A pane start refuses in a project whose hooks wait for review, or that you marked untrusted, and names what to review. A thread or a one-time worker starts there with those hooks off. `SessionStart` injects project vision, `fno whoami`, worktree hygiene, and setup nudges through `hookSpecificOutput.additionalContext`. The other packaged hooks provide the supported target-loop and safety lifecycle described below.
 
 At start, a Codex session pins its hooks to one plugin version folder. An fno update deletes the old folder, so each hook in a session that was already open then exits 127. Each command in `hooks/codex-hooks.json` carries a tail that turns exit 127 into a warning. The warning names the hook and the path it tried to run. That tells a deleted plugin folder from any other missing command. That hook did not run, so a gate among them is off until you start a new session. Every other exit code passes through unchanged.
 

@@ -12,7 +12,7 @@ Releases before 0.4.8 were built in a private repository. Their entries here sum
 
 ### Changed
 
-* A Codex worker that fno starts runs only hooks you approved, as a thread, a pane or a one-time worker. Until the fno hooks are approved, a Codex worker does not start, and the refusal names the command: `fno doctor --codex-hooks --fix`. A Codex pane also does not start or resume where a hook waits for review, or in a project you marked untrusted. It names what to review. A thread or a one-time worker starts there with those hooks off. A pane start keeps your trust mark.
+* A Codex worker that fno starts runs only hooks you approved, as a thread, a pane or a one-time worker. Until you approve the fno hooks, a Codex worker does not start. The refusal names the command: `fno doctor --codex-hooks --fix`. If a hook in the project waits for review, a Codex pane does not start or resume there. A project you marked untrusted gets the same refusal. It names what to review. A thread or a one-time worker starts there with those hooks off. A pane start keeps your trust mark.
 
 * `fno backlog update` reads only the rows and plans its change can affect. A write that lost a race repeats only that small read. Before, each update read the whole backlog and opened every plan file. After a hand edit moves a plan to ready, its node is offered at once.
 
