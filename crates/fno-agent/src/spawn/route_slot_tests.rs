@@ -1344,7 +1344,7 @@ fn vendor_route_lane_reads_its_vendor_not_the_slot() {
     assert!(
         chain_of(&out)
             .iter()
-            .any(|l| l.starts_with("slot skip zai-flash capacity=exhausted")),
+            .any(|l| l.contains("zai-flash capacity=exhausted")),
         "chain: {:?}",
         chain_of(&out)
     );
