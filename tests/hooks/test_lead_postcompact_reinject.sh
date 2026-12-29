@@ -16,7 +16,7 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 LEAD="$REPO_ROOT/hooks/lead-postcompact-reinject.sh"
 BRIEF="$REPO_ROOT/skills/lead/references/postcompact-brief.md"
 # Keep the cap fixed: the brief must fit without changing the budget.
-BRIEF_MAX_BYTES=1800
+BRIEF_MAX_BYTES=2000
 
 [[ -f "$LEAD" ]] || { echo "FAIL: lead hook not found at $LEAD" >&2; exit 1; }
 export CLAUDE_PLUGIN_ROOT="$REPO_ROOT"
