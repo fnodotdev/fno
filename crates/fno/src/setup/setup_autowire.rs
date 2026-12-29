@@ -253,6 +253,15 @@ struct PluginRow {
     id: String,
     #[serde(default)]
     version: Option<String>,
+    #[serde(default)]
+    enabled: Option<bool>,
+}
+
+impl PluginRow {
+    /// A row with no flag counts as on.
+    fn is_on(&self) -> bool {
+        self.enabled != Some(false)
+    }
 }
 
 fn plugin_rows(list_json: &str) -> Vec<PluginRow> {
@@ -352,7 +361,9 @@ fn candidate_wire(home: &Path, tag: &str, rows: &[PluginRow], run: Run) -> Outco
     } else {
         let _ = run(&["claude", "plugin", "enable", CANDIDATE_ID]);
     }
-    if has_stable {
+    // A stable a person turned off stays as it is, and leaves no record.
+    let stable_on = rows.iter().any(|row| row.id == STABLE_ID && row.is_on());
+    if stable_on || (has_stable && stable_off_record(home).exists()) {
         match run(&["claude", "plugin", "disable", STABLE_ID]) {
             Ok(_) => record_stable_off(home),
             Err(e) if e.contains("already disabled") => {}
@@ -435,8 +446,12 @@ pub fn leave_candidate(home: &Path, want: &str, list_json: &str, run: Run) -> Ou
             CANDIDATE_MARKETPLACE,
         ]);
     }
+    let left_off = !turned_off_by_fno && stable.is_some_and(|row| !row.is_on());
     match outcome {
         Outcome::Failed(m) => Outcome::Failed(m),
+        _ if left_off => Outcome::Manual(format!(
+            "left the candidate; {STABLE_ID} is off, as you set it: claude plugin enable {STABLE_ID}"
+        )),
         _ => Outcome::Installed("left the candidate for fno@fno; restart Claude Code".into()),
     }
 }
