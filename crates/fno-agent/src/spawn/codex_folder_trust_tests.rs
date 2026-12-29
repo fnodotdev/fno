@@ -70,6 +70,14 @@ fn a_pane_refusal_names_each_hook_that_waits_and_only_those() {
     }
     assert!(!why.contains("reviewed") && !why.contains('\n'), "{why}");
 
+    // A folder Codex could not read whole is no answer, and neither is none.
+    for data in [
+        json!([]),
+        json!([{"hooks": [], "errors": [{"path": "c", "message": "m"}]}]),
+    ] {
+        let answer = json!({"id": LIST_ID, "result": {"data": data}}).to_string();
+        assert!(listing(&answer).unwrap().is_none(), "{answer}");
+    }
     // Another frame is not the answer; an answer that does not read is none.
     assert!(listing(r#"{"id":1,"result":{}}"#).is_none());
     assert!(reply(json!([{"key": "k"}])).unwrap().is_none());

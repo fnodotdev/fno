@@ -47,16 +47,18 @@ impl Checked {
     }
 }
 
-/// A spawn can name its folder as `.`. Codex keys its marks by the whole path,
-/// and the question is asked from another folder.
-fn absolute(cwd: &Path) -> PathBuf {
-    std::path::absolute(cwd).unwrap_or_else(|_| cwd.to_path_buf())
+/// The one path Codex knows a folder by, whatever the spawn called it: `.`,
+/// `../repo`, `repo/` or a link. Under another spelling Codex finds no mark and
+/// names no hook.
+fn real_folder(cwd: &Path) -> PathBuf {
+    let whole = std::path::absolute(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    crate::paths::resolve_loose(&whole)
 }
 
 /// The refusal for a pane start in `cwd`. The operator's typed hook setting
 /// answers the hook question, never the folder one.
 pub(crate) fn pane_refusal(cwd: &Path, harness_args: &[String]) -> Option<String> {
-    let cwd = &absolute(cwd);
+    let cwd = &real_folder(cwd);
     if let Some(why) = untrusted_refusal(cwd) {
         return Some(why);
     }
@@ -69,7 +71,7 @@ pub(crate) fn pane_refusal(cwd: &Path, harness_args: &[String]) -> Option<String
 /// The refusal for a pane resume in `cwd`: the folder, its hooks and the fno
 /// hooks. A refusal is the only line printed, because the mux shows one.
 pub(crate) fn resume_refusal(cwd: &Path) -> Option<String> {
-    let cwd = &absolute(cwd);
+    let cwd = &real_folder(cwd);
     if let Some(why) = untrusted_refusal(cwd) {
         return Some(why);
     }
@@ -152,7 +154,7 @@ pub(crate) fn trust_unmarked_folder(cwd: &Path) -> bool {
     let Some((path, mut doc)) = user_config() else {
         return false;
     };
-    let cwd = absolute(cwd);
+    let cwd = real_folder(cwd);
     let folders = covering_folders(&cwd);
     if !fill_missing_mark(&mut doc, &cwd, &folders) {
         return false;
@@ -224,6 +226,9 @@ struct Listing {
 #[derive(Deserialize)]
 struct Folder {
     hooks: Vec<Hook>,
+    /// What Codex could not read there. Its hooks are then not all listed.
+    #[serde(default)]
+    errors: Vec<serde::de::IgnoredAny>,
 }
 
 /// The row of `hooks/list` this check needs. A row that lacks one of these is
@@ -317,7 +322,7 @@ fn ask_child(child: &mut std::process::Child, cwd: &Path) -> Option<Vec<Hook>> {
 }
 
 /// The answer to the question, when `line` is that answer. The inner None is an
-/// answer with no readable list.
+/// answer with no whole list.
 fn listing(line: &str) -> Option<Option<Vec<Hook>>> {
     let frame: Frame = serde_json::from_str(line).ok()?;
     if frame.id != Some(json!(LIST_ID)) {
@@ -325,7 +330,9 @@ fn listing(line: &str) -> Option<Option<Vec<Hook>>> {
     }
     let listed = frame
         .result
-        .and_then(|result| serde_json::from_value::<Listing>(result).ok());
+        .and_then(|result| serde_json::from_value::<Listing>(result).ok())
+        .filter(|listed| !listed.data.is_empty())
+        .filter(|listed| listed.data.iter().all(|at| at.errors.is_empty()));
     Some(listed.map(|listed| listed.data.into_iter().flat_map(|at| at.hooks).collect()))
 }
 

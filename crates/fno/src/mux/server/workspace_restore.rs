@@ -148,11 +148,11 @@ impl super::Core {
         // Every member re-seats a row that already held a seat, so no spawn
         // gate is asked: with no off-loop resolution owed (claude plans,
         // portal plans, muse revives), the apply runs now.
-        let crashed = self.crashed_non_claude(harness.as_deref(), member_session.as_deref());
+        let asked = self.members_to_ask(dry_run, harness.as_deref(), member_session.as_deref());
         if claude_names.is_empty()
             && portal_names.is_empty()
             && muse_names.is_empty()
-            && crashed.is_empty()
+            && asked.is_empty()
         {
             self.workspace_restore_apply(
                 dry_run,
@@ -167,15 +167,18 @@ impl super::Core {
         let core_tx = self.self_tx.clone();
         tokio::spawn(async move {
             let mut plans = agent_actions::resolve_restore_plans(claude_names, portal_names).await;
-            // A crashed non-claude row restores only when the resume door
-            // does not refuse it; no answer refuses too.
-            for (name, harness, session, cwd) in crashed {
+            // A member restores only when the resume door does not refuse it.
+            // For a crashed row no answer refuses too.
+            for (name, harness, session, cwd, crashed) in asked {
                 use agent_actions::ResumeArgvError;
                 match agent_actions::run_resume_argv(&harness, &session, &cwd, false).await {
-                    Ok(_) => {}
-                    Err(ResumeArgvError::Refused(why) | ResumeArgvError::Unavailable(why)) => {
+                    Err(ResumeArgvError::Refused(why)) => {
                         plans.insert(name, Err(why));
                     }
+                    Err(ResumeArgvError::Unavailable(why)) if crashed => {
+                        plans.insert(name, Err(why));
+                    }
+                    Ok(_) | Err(ResumeArgvError::Unavailable(_)) => {}
                 }
             }
             // The muse revives shell in the same off-loop batch: each shells
@@ -208,13 +211,15 @@ impl super::Core {
         });
     }
 
-    /// The non-claude candidates whose row a crash left behind, as (member,
-    /// harness, session, cwd).
-    fn crashed_non_claude(
+    /// The non-claude candidates the resume door answers for before a pane
+    /// opens, as (member, harness, session, cwd, crashed): each row a crash left
+    /// behind, and each codex member, whose screen can stop for a person.
+    fn members_to_ask(
         &self,
+        dry_run: bool,
         harness: Option<&str>,
         member_session: Option<&str>,
-    ) -> Vec<(String, String, String, String)> {
+    ) -> Vec<(String, String, String, String, bool)> {
         self.targeted_restore_candidates(harness, member_session)
             .into_iter()
             .filter_map(|(name, member)| {
@@ -222,12 +227,19 @@ impl super::Core {
                     .harness
                     .filter(|h| h.as_harness() != Harness::Claude)?;
                 let session = member.harness_session_id?;
-                self.agents
-                    .iter()
-                    .any(|a| {
-                        agent_harness_session_id(a) == Some(session.as_str()) && crashed_pane_row(a)
-                    })
-                    .then(|| (name, harness, session, member.cwd.unwrap_or_default()))
+                let crashed = self.agents.iter().any(|a| {
+                    agent_harness_session_id(a) == Some(session.as_str()) && crashed_pane_row(a)
+                });
+                let codex =
+                    !dry_run && harness.as_harness() == Harness::Codex && rebind_runtime_ready();
+                let squad = self.squad_members.iter().find(|(_, members)| {
+                    members
+                        .iter()
+                        .any(|m| m.harness_session_id.as_deref() == Some(session.as_str()))
+                });
+                let sid = squad.map_or(0, |(sid, _)| *sid);
+                let (cwd, _) = self.member_resume_cwd(sid, member.cwd.as_deref());
+                (crashed || codex).then_some((name, harness, session, cwd, crashed))
             })
             .collect()
     }

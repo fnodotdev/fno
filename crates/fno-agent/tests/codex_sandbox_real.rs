@@ -287,6 +287,9 @@ fn a_codex_worker_runs_only_approved_hooks_and_keeps_an_untrusted_mark() {
         rig.repo(name, (name == "marked").then_some("untrusted"))
     });
     let quiet = rig.repo("quiet", None);
+    // Other names of the same folder: codex knows it by its real path only.
+    let [slash, dots, link] = ["cloned/", "quiet/../cloned", "link"].map(|name| rig.at(name));
+    std::os::unix::fs::symlink(&cloned, &link).unwrap();
     // The mux stand-in keeps the command of the pane it is asked to run.
     let pane = rig.at("pane");
     let mux = format!(
@@ -315,6 +318,16 @@ fn a_codex_worker_runs_only_approved_hooks_and_keeps_an_untrusted_mark() {
         assert_eq!(code, Some(3), "{said}");
         assert!(said.contains(reason), "{said}");
         assert_eq!(rig.config(), before);
+    }
+    for folder in [slash, dots, link] {
+        let folder = folder.to_string_lossy();
+        let args = [
+            "spawn", "-H", "codex", "--as", "pane", "--cwd", &folder, "--name", "refused", "x",
+        ];
+        let (code, said) = rig.run(&quiet, CLIENT, &args);
+        assert_eq!(code, Some(2), "{folder}: {said}");
+        assert!(said.contains(".codex/hooks.json:stop:0:0"), "{said}");
+        assert_eq!(rig.config(), before, "{folder}");
     }
 
     let ended = |name: &str, said: &dyn Fn() -> String| {
