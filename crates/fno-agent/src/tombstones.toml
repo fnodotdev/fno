@@ -15,7 +15,7 @@
 
 # Four top-level groups whose every leaf scored zero in a whole-repo caller
 # sweep: no skill, doc, script, hook, or cli/src argv named any of them.
-# Confirmed by a second whole-repo walk sharing no code with that tool.
+# Confirmed by a second whole-repo walk sharing no code with that sweep.
 # The implementation packages left with the residue port (the contract
 # lives in crates/fno-agent/src/eval/delivery_eval.rs and plan_schema.rs);
 # what was already gone is the invocable surface. The wake signal reader
