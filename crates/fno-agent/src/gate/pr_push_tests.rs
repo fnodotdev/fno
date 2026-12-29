@@ -1107,7 +1107,7 @@ fn effective_push_timeout_honors_remaining_in_both_directions_and_the_floor_with
 }
 
 #[test]
-fn a_spent_deadline_names_the_slow_step_and_the_step_that_never_started() {
+fn a_spent_deadline_names_its_steps_and_a_cut_fmt_run_is_no_verdict() {
     use crate::bounded_cmd::{push_deadline_finish, push_deadline_slowest, push_deadline_start};
     let cwd = std::env::temp_dir();
     let read = |script: &str| {
@@ -1135,10 +1135,8 @@ fn a_spent_deadline_names_the_slow_step_and_the_step_that_never_started() {
     let line = crate::loopcheck::bounded_read_diagnostic("pr-push-fmt", &late);
     assert!(line.ends_with(crate::bounded_cmd::NEVER_STARTED), "{line}");
     assert!(late.timeout_bound().is_none());
-}
 
-#[test]
-fn a_fmt_run_that_is_cut_is_unfinished_and_one_that_fails_is_red() {
+    // A cut fmt run gives no verdict; one that runs and fails stays red.
     let _path = crate::path_test_guard();
     let t = tempfile::tempdir().unwrap();
     let d = t.path();
