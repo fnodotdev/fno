@@ -76,10 +76,10 @@ fn layer(path: &Path) -> Res<Option<Layer>> {
     if let Some(p) = &provider {
         if Provider::parse(p).is_none() {
             return Err(Refusal(format!(
-                "{}: sandbox.provider = {p:?} is not one of {}; correct it with: {}",
+                "{}: sandbox.provider = {p:?} is not one of {}; {}",
                 path.display(),
                 Provider::VALUES.join(", "),
-                fno_proto::config_words::fix_command(
+                fno_proto::config_words::fix_clause(
                     "sandbox.provider",
                     p,
                     &Provider::VALUES,

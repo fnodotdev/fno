@@ -852,7 +852,7 @@ pub fn coerce_float(value: &Value) -> Result<Value, &'static str> {
 pub struct Outcome {
     pub notes: Vec<String>,
     pub result: Result<Value, String>,
-    /// One `correct it with:` line per refused word-list value. Apart from
+    /// One correcting line per refused word-list value. Apart from
     /// `result`, whose text is frozen by the load goldens.
     pub corrections: Vec<String>,
 }
@@ -1038,7 +1038,7 @@ fn describe_failure(errors: &[Error], layers: &[(PathBuf, Value)]) -> String {
     format!("refusing to load settings:\n  {}", lines.join("\n  "))
 }
 
-/// The correcting command for each refused value that has a word list.
+/// How to correct each refused value that has a word list.
 fn corrections(errors: &[Error], layers: &[(PathBuf, Value)]) -> Vec<String> {
     errors
         .iter()
@@ -1049,12 +1049,12 @@ fn corrections(errors: &[Error], layers: &[(PathBuf, Value)]) -> Vec<String> {
             let unknown_file = holder == "settings";
             let local = !unknown_file && is_project_file(&holder);
             let command = crate::config_cli::write::correction(&key, &error.input, local)?;
-            let hint = if unknown_file {
+            let hint = if unknown_file && command.contains("fno config") {
                 " (add --local for a project file)"
             } else {
                 ""
             };
-            Some(format!("correct it with: {command}{hint}"))
+            Some(format!("{command}{hint}"))
         })
         .collect()
 }

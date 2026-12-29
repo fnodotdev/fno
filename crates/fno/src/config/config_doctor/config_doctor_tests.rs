@@ -205,7 +205,17 @@ fn a_word_list_key_stores_the_plain_word_and_doctor_names_a_wrong_one() {
         .unwrap()
         .1
         .ends_with("fno config unset worktree.policy"));
+    // A safety key holding no listed word offers no command.
+    let mut safety = Vec::new();
+    let stored = json!({"sandbox": {"provider": "boxy"}, "review": {"posture": "boxy"}});
+    word_problems("/cfg/config.toml", "", &stored, false, &mut safety);
+    assert_eq!(safety.len(), 2);
+    for (_, line) in &safety {
+        assert!(line.contains("the user picks one of"), "{line}");
+        assert!(!line.contains("fno config"), "{line}");
+    }
     let table = crate::config_schema::schema_table();
+    let stored = json!({"mux": {"viewer": "x"}, "worktree": {"policy": "Never"}});
     let mut refused = schema_walk::refusals(table.pointer("/json_schema").unwrap(), &stored);
     assert!(!refused.is_empty());
     checks::drop_refusals_of(&mut refused, &keys);

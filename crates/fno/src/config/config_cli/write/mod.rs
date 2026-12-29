@@ -405,13 +405,13 @@ pub(crate) fn settle_words(path: &str, value: &mut Value) -> Res<()> {
     Ok(())
 }
 
-/// The command that corrects the word-list key `path` holding `value`; `None`
-/// for a key with no word list. A value that is not text is unset.
+/// How to correct the word-list key `path` holding `value`; `None`
+/// for a key with no word list. A value that is not text means no word.
 pub(crate) fn correction(path: &str, value: &Value, local: bool) -> Option<String> {
     let words = words_at(path)?;
     let listed: Vec<&str> = words.iter().map(String::as_str).collect();
     let stored = value.as_str().unwrap_or("");
-    Some(fno_proto::config_words::fix_command(
+    Some(fno_proto::config_words::fix_clause(
         path, stored, &listed, local,
     ))
 }
@@ -460,7 +460,7 @@ pub(crate) fn word_problems(
         return;
     };
     let line = format!(
-        "{file}: {path} = {} is not one of {}; correct it with: {command}",
+        "{file}: {path} = {} is not one of {}; {command}",
         py_repr(value),
         words.join("|"),
     );

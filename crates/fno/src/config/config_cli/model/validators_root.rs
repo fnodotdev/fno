@@ -184,14 +184,14 @@ fn coerce_level(ctx: &mut Ctx, v: Value) -> Result<Value, Fail> {
             return Ok(Value::String(level));
         }
     }
-    let command = fno_proto::config_words::fix_command(
+    let command = fno_proto::config_words::fix_clause(
         "loops.<name>.level",
         v.as_str().unwrap_or(""),
         &LOOP_LEVELS,
         false,
     );
     ctx.note(format!(
-        "config.loops.<name>.level={} invalid; using default 'report'; correct it with: {command} (add --local for a project file)",
+        "config.loops.<name>.level={} invalid; using default 'report'; {command} (add --local for a project file)",
         py_repr(&v)
     ));
     Ok(Value::String("report".to_string()))

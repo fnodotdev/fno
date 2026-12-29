@@ -5,7 +5,7 @@
 
 use super::{expanduser, resolve_lenient, sorted_json, state_root};
 use crate::backlog::settings::PrefixError;
-use fno_proto::config_words::{fix_command, WORKTREE_POLICIES};
+use fno_proto::config_words::{fix_clause, WORKTREE_POLICIES};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 
@@ -387,9 +387,10 @@ fn match_project_entry(
 /// holds it.
 fn correction(repo_root: &Path, source: &str, stored: &str) -> String {
     match source {
-        "env" => "unset FNO_WORKTREE_POLICY".to_string(),
+        "env" => "correct it with: unset FNO_WORKTREE_POLICY".to_string(),
         "per-project" => {
-            "edit the worktree value of this repo's work.workspaces projects entry".to_string()
+            "correct it with: edit the worktree value of this repo's work.workspaces projects entry"
+                .to_string()
         }
         _ => {
             let local = std::env::var_os("FNO_CONFIG").is_none()
@@ -401,7 +402,7 @@ fn correction(repo_root: &Path, source: &str, stored: &str) -> String {
                                 .is_some()
                         })
                 });
-            fix_command("worktree.policy", stored, &WORKTREE_POLICIES, local)
+            fix_clause("worktree.policy", stored, &WORKTREE_POLICIES, local)
         }
     }
 }
@@ -441,7 +442,7 @@ pub fn resolve(repo_root: &Path, harness: Option<&str>) -> Result<Resolved, Stri
     // A value that is not text means no word, so its correction unsets it.
     let refusal = |shown: String, stored: &str| {
         format!(
-            "worktree policy {shown} is invalid; valid: {}; correct it with: {}",
+            "worktree policy {shown} is invalid; valid: {}; {}",
             WORKTREE_POLICIES.join(" | "),
             correction(&repo_root, source, stored)
         )

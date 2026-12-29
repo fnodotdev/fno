@@ -14,7 +14,7 @@
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::harness::{AsHarness, Harness};
 use crate::lenient_de::{parse, parse_map};
-use fno_proto::config_words::{fix_command, ON_EXHAUSTED, ON_LOW, ON_UNKNOWN};
+use fno_proto::config_words::{fix_clause, ON_EXHAUSTED, ON_LOW, ON_UNKNOWN};
 use fno_proto::slot_lane::{self, lane_fault, parse_utc_hours};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -943,8 +943,8 @@ fn states_leg(payload: &Value) -> Value {
         let local =
             crate::route_gather::in_project_file(&slot_cwd(), rung_base, None, "on_exhausted");
         format!(
-            "{raw_exhausted} (invalid; correct it with: {})",
-            fix_command(&key, &raw_exhausted, &ON_EXHAUSTED, local)
+            "{raw_exhausted} (invalid; {})",
+            fix_clause(&key, &raw_exhausted, &ON_EXHAUSTED, local)
         )
     };
     let on_low = policy_raw("on_low", "prefer_healthy");
@@ -1704,9 +1704,9 @@ fn resolve_slot_walk(payload: &Value, judged: &mut Option<Value>) -> Value {
             };
             let local = crate::route_gather::in_project_file(&slot_cwd(), &rung_base, band, name);
             chain.push(json!(format!(
-                "slot=config {key} {raw:?} is not one of {}; correct it with: {}",
+                "slot=config {key} {raw:?} is not one of {}; {}",
                 enum_values.join("|"),
-                fix_command(&key, &raw, enum_values, local)
+                fix_clause(&key, &raw, enum_values, local)
             )));
             None
         }
