@@ -1074,7 +1074,7 @@ pub(crate) fn claude_plugin_root() -> Option<PathBuf> {
                 .map(PathBuf::from),
             whoami::plugin_root_from_pointer(),
             whoami::plugin_root_from_stage(),
-            super::plugin_install::claude_installed_root(),
+            super::plugin_root::claude_installed_root(),
         ],
         &crate::codex_converge::codex_home(),
     )
