@@ -21,7 +21,7 @@
 use crate::bounded_cmd::output_with_timeout_result;
 use crate::harness_capabilities::{HarnessContract, ProbeDecl};
 use chrono::Utc;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -418,7 +418,7 @@ fn measurement_record(harness: &str, tier: &'static str, reader: &str) -> Measur
 /// One rubric line's verdict. A pass or fail REQUIRES a positive marker at
 /// construction: a silent success is a skip, and a fail without the marker
 /// it looked for is a guess.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LineVerdict {
     pub line: String,
     pub status: String,
@@ -887,33 +887,36 @@ pub fn isolation_line(positive_read: bool, real_root_absent: Option<bool>) -> Li
     )
 }
 
+/// The parts of a rubric report that decide its exit code.
+#[derive(Deserialize)]
+struct RubricOutcome {
+    refused: Option<String>,
+    #[serde(default)]
+    live: bool,
+    #[serde(default)]
+    lines: Vec<LineVerdict>,
+}
+
 /// Why a rubric report must exit nonzero, or `None` for a clean one. A dry
 /// run skips every line by design, so only a live run is held to that.
 pub fn rubric_failure(report: &serde_json::Value) -> Option<String> {
-    if let Some(refusal) = report.get("refused").and_then(|r| r.as_str()) {
+    let report = match RubricOutcome::deserialize(report) {
+        Ok(report) => report,
+        Err(e) => return Some(format!("unreadable rubric report: {e}")),
+    };
+    if let Some(refusal) = report.refused {
         return Some(format!("refused: {refusal}"));
     }
-    let lines: &[serde_json::Value] = report
-        .get("lines")
-        .and_then(|l| l.as_array())
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    let status = |line: &serde_json::Value, want: &str| {
-        line.get("status").and_then(|s| s.as_str()) == Some(want)
-    };
-    let failed: Vec<String> = lines
+    let failed: Vec<String> = report
+        .lines
         .iter()
-        .filter(|line| status(line, "fail"))
-        .map(|line| {
-            let text = |key: &str| line.get(key).and_then(|v| v.as_str()).unwrap_or("?");
-            format!("{}: {}", text("line"), text("detail"))
-        })
+        .filter(|line| line.status == "fail")
+        .map(|line| format!("{}: {}", line.line, line.detail))
         .collect();
     if !failed.is_empty() {
         return Some(failed.join("; "));
     }
-    let live = report.get("live").and_then(|l| l.as_bool()) == Some(true);
-    (live && lines.iter().all(|line| status(line, "skip")))
+    (report.live && report.lines.iter().all(|line| line.status == "skip"))
         .then(|| "every line was skipped, so nothing was measured".to_string())
 }
 
