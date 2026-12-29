@@ -37,8 +37,6 @@ const CURSOR_STOP_SCRIPT: &str = "hooks/cursor-session-state-stop.sh";
 const GROK_SCRIPT: &str = "hooks/grok-session-report.sh";
 /// The script Claude's WorktreeRemove hook runs, relative to the plugin root.
 pub(crate) const WORKTREE_REMOVE_SCRIPT: &str = "hooks/worktree-remove.sh";
-/// A file only the plugin ships: its presence proves a directory is the root.
-const PLUGIN_MARKER: &str = "hooks/helpers/init-target-state.sh";
 const GEMINI_HOOK_NAME: &str = "fno-session-start";
 const FOOTNOTE_STATE_WRITES_RULE: &str = "Footnote State Writes: Allow only fno commands whose complete effect stays within ~/.fno state, such as fno inbox decisions set, fno doctor event emit, and local backlog updates. Exclude backlog advance or dispatch, PR operations, Claude Code settings, credentials, OS or GitHub permissions, and sandbox controls. Permit fno agent spawn only to start a local Footnote worker; this does not approve commands later run by that worker or remote hosts.";
 const FOOTNOTE_ROLE_GRANTS_RULE: &str = "Footnote Role Grants: Allow fno agent hq promote, fno agent hq grant, and fno agent hq promote only for Footnote role changes stored under ~/.fno. This does not grant OS, GitHub, or Claude Code permissions, edit credentials or settings, or disable sandbox controls.";
@@ -145,18 +143,6 @@ fn canonical_plugin_root(root: &Path) -> PathBuf {
     root.to_path_buf()
 }
 
-/// The `~/.fno/install/plugin-root` pointer the session-start hook writes,
-/// when it still names a plugin.
-fn persisted_plugin_root() -> Option<PathBuf> {
-    let pointer = match env_path("FNO_HOME") {
-        Some(home) => home.join("install/plugin-root"),
-        None => env_path("HOME")?.join(".fno/install/plugin-root"),
-    };
-    let text = std::fs::read_to_string(pointer).ok()?;
-    let root = canonical_plugin_root(&expand_tilde(Path::new(text.trim())));
-    root.join(PLUGIN_MARKER).is_file().then_some(root)
-}
-
 fn repo_root() -> PathBuf {
     if let Some(pin) = env_path("FNO_REPO_ROOT") {
         return pin;
@@ -169,13 +155,20 @@ fn repo_root() -> PathBuf {
 
 /// A script that ships with the plugin. The env hints are authoritative:
 /// when one is set the script is expected there, with no fall-through.
+/// Without a hint, the install candidates the agent program contributes
+/// carry a fresh install: the pointer legs, then the plugin root Claude's
+/// registry records, then the codex cache. Only a root carrying `rel`
+/// answers.
 pub fn plugin_script(rel: &str) -> PathBuf {
     for key in ["CLAUDE_PLUGIN_ROOT", "CODEX_PLUGIN_ROOT", "FNO_REPO_ROOT"] {
         if let Some(root) = env_path(key) {
             return root.join(rel);
         }
     }
-    if let Some(root) = persisted_plugin_root() {
+    let home = env_path("FNO_HOME")
+        .or_else(|| env_path("HOME").map(|home| home.join(".fno")))
+        .unwrap_or_else(|| PathBuf::from("."));
+    for root in fno_agent::plugin_root::plugin_root_candidates(&home) {
         if root.join(rel).exists() {
             return root.join(rel);
         }

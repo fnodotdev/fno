@@ -86,6 +86,7 @@ pub mod pane_spawn;
 pub mod pi;
 pub mod pi_ask;
 pub mod plugin_install;
+pub mod plugin_root;
 pub mod plugins;
 pub mod project_sandbox;
 pub mod provider;

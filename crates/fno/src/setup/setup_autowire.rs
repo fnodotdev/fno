@@ -547,8 +547,8 @@ pub fn materialize_pi_asset_at(asset: &Path, embedded: &str) -> Option<PathBuf> 
 }
 
 /// The install-asset copy's path: `$FNO_HOME/install/assets/pi/footnote.ts`,
-/// anchored on the same FNO_HOME-then-`~/.fno` root as the plugin-root
-/// pointer (`cli_hooks::persisted_plugin_root`).
+/// anchored on the same FNO_HOME-then-`~/.fno` root the plugin-root readers
+/// resolve (`cli_hooks::plugin_script`).
 fn pi_asset_path() -> PathBuf {
     let root = crate::cli_hooks::env_path("FNO_HOME").unwrap_or_else(|| home_dir().join(".fno"));
     root.join("install/assets/pi/footnote.ts")
