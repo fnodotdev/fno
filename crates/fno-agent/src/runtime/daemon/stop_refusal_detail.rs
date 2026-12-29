@@ -22,16 +22,6 @@ use super::PaneProbe;
 use crate::pane_stop::{MuxCallError, PanePrecheck};
 use crate::state::RegistryEntry;
 
-/// One `pane ls` row, as far as the child check reads it.
-#[derive(serde::Deserialize)]
-struct ListedPane {
-    pane_id: u64,
-    #[serde(default)]
-    child_pid: Option<u32>,
-    #[serde(default)]
-    fno_id: Option<String>,
-}
-
 /// One `pane keeper list` row. `pane_key` is the birth pane id in the keeper
 /// socket's name, the id a row stores.
 #[derive(serde::Deserialize)]
@@ -43,13 +33,13 @@ struct ListedKeeper {
     child_pid: Option<u32>,
 }
 
-fn listing<T: serde::de::DeserializeOwned>(args: &[&str]) -> Result<Vec<T>, MuxCallError> {
-    let run = crate::pane_stop::run_fno(args)?;
+fn keeper_list() -> Result<Vec<ListedKeeper>, MuxCallError> {
+    let run = crate::pane_stop::run_fno(&["mux", "pane", "keeper", "list", "--json"])?;
     if !run.ok {
-        return Err(format!("`fno {}` failed: {}", args.join(" "), run.stderr).into());
+        return Err(format!("the pane keeper list failed: {}", run.stderr).into());
     }
     serde_json::from_slice(&run.stdout)
-        .map_err(|err| format!("`fno {}` is unreadable: {err}", args.join(" ")).into())
+        .map_err(|err| format!("the pane keeper list is unreadable: {err}").into())
 }
 
 /// A zombie has ended. A reused pid is told apart only when the row still
@@ -85,8 +75,7 @@ pub(super) fn pane_child_running(
             return Err(format!("the pane probe for {pane} did not answer").into())
         }
         PaneProbe::Present => {
-            let panes: Vec<ListedPane> =
-                listing(&["mux", "pane", "ls", "--server", session, "--json"])?;
+            let panes = crate::pane_stop::listed_panes(session)?;
             let ours = panes.iter().find(|listed| {
                 listed.pane_id == pane_id
                     && listed.fno_id.as_ref().is_none_or(|id| {
@@ -100,7 +89,7 @@ pub(super) fn pane_child_running(
         }
         PaneProbe::Absent => {}
     }
-    let keepers: Vec<ListedKeeper> = listing(&["mux", "pane", "keeper", "list", "--json"])?;
+    let keepers = keeper_list()?;
     let key = pane_id.to_string();
     match keepers
         .iter()

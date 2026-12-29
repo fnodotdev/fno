@@ -470,6 +470,8 @@ async fn a_stored_exited_pane_row_is_proved_by_its_pane_child() {
         let claims_root = home.root().join("claims-root");
         let spaces = home.root().join("spaces");
         let _fno = crate::claims::EnvVarGuard::set("FNO_BIN", stub.to_str().unwrap());
+        // No mux socket lives here, so the listing goes through the stub.
+        let _mux = crate::claims::EnvVarGuard::set("FNO_MUX_DIR", home.root().to_str().unwrap());
         let _claims =
             crate::claims::EnvVarGuard::set("FNO_CLAIMS_ROOT", claims_root.to_str().unwrap());
         let _spaces = crate::claims::EnvVarGuard::set("FNO_SPACES_DIR", spaces.to_str().unwrap());
