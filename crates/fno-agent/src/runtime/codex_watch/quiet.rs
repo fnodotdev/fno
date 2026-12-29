@@ -1041,7 +1041,7 @@ pub(super) fn run(
     registry: &crate::state::Registry,
     rows: &[Value],
 ) -> Result<(), String> {
-    run_at(home, registry, rows, chrono::Utc::now().timestamp())
+    run_at(home, registry, rows, chrono::Utc::now().timestamp()).map_err(|e| e.to_string())
 }
 
 fn run_at(
@@ -1049,7 +1049,7 @@ fn run_at(
     registry: &crate::state::Registry,
     rows: &[Value],
     now: i64,
-) -> Result<(), String> {
+) -> Result<(), QuietActionError> {
     // A fleet stop that holds spawns orders every worker idle: a resume is
     // re-admission, the scope the loop pause reads for the same reason.
     // Hold every nudge, resume, help and stop until the all-clear; an
