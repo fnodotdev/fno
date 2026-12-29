@@ -2436,9 +2436,11 @@ fn capture(mut git: Command, args: &[&str]) -> Option<String> {
 /// commit failure.
 ///
 /// The save takes new untracked files as well as modifications: this is the
-/// SAME worker's own in-flight work, not a merge in progress (checked below,
-/// not assumed). Build and package folders stay out, and so does a pile of
-/// files over the limit ([`super::wip_stage`]).
+/// SAME worker's own in-flight work. The marker check below catches a merge
+/// that stopped on conflicts; a merge that git aborted half way leaves no
+/// marker, and the staging step leaves its copies out. Build and package
+/// folders stay out too, and so does a pile of files over the limit
+/// ([`super::wip_stage`]).
 fn commit_wip_if_dirty(cwd: &Path, reason: &str, session_id: &str) -> Option<WipRescue> {
     let tree = &Tree::at(cwd);
     if tree.project().is_none() && !cwd.join(".git").exists() {

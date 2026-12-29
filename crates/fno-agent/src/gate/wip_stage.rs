@@ -1,7 +1,9 @@
 //! What an automatic save of unfinished work holds: every tracked change, and
 //! the untracked files that are work. A build or package folder is never work,
-//! and neither is a pile of files over the limit. A file that is left out stays
-//! on disk, and the save's message counts it.
+//! and neither is a pile of files over the limit. A merge that git aborted half
+//! way leaves no marker, so an unstaged file equal to the default branch's or
+//! the upstream's copy is left out too. A file that is left out stays on disk,
+//! and the save's message counts it.
 
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use fno_proto::git::Tree;
@@ -19,6 +21,9 @@ const MAX_BYTES: u64 = 20 * 1024 * 1024;
 /// its output folders, so the tag finds them.
 const PACKAGE_DIRS: [&str; 4] = ["node_modules", ".venv", "__pycache__", "site-packages"];
 const CACHE_TAG: &str = "CACHEDIR.TAG";
+/// How far back a source ref's reflog is read, for a ref that moved after the
+/// merge failed.
+const EARLIER_VALUES: &str = "10";
 
 #[derive(Debug)]
 pub(crate) struct Staged {
@@ -35,10 +40,24 @@ struct NewFile {
     staged: bool,
 }
 
+/// The files whose copies one commit of a source ref already holds.
+struct Merged {
+    name: String,
+    sha: String,
+    paths: Vec<PathBuf>,
+}
+
 /// Stage a save into `index`, or into the worktree's own index. None when git
 /// fails: the caller then commits nothing.
 pub(crate) fn stage(tree: &Tree, index: Option<&Path>) -> Option<Staged> {
     let top = &tree.top()?;
+    // Read from the worktree's own index before any add: a file the worker
+    // staged is theirs, whatever it equals.
+    let by_worker = git(
+        top,
+        None,
+        &["diff", "--cached", "--no-renames", "--name-only", "-z"],
+    )?;
     let nested = top.nested_repos(index)?;
     let own = fno_proto::git::own_tree(&nested)?;
     let mut update = vec!["add", "--update", "--"];
@@ -68,8 +87,24 @@ pub(crate) fn stage(tree: &Tree, index: Option<&Path>) -> Option<Staged> {
     let (work, build, over) = choose(files);
     let add = work.iter().filter(|file| !file.staged);
     let unstage = build.iter().chain(&over).filter(|file| file.staged);
-    on_paths(top, index, &["add"], add)?;
+    on_paths(top, index, &["add"], add.map(|file| file.path.as_path()))?;
+    let unstage = unstage.map(|file| file.path.as_path());
     on_paths(top, index, &["reset", "-q"], unstage)?;
+
+    let all_staged = git(
+        top,
+        index,
+        &[cached.as_slice(), &["--name-only", "-z"]].concat(),
+    )?;
+    let by_worker: HashSet<&[u8]> = names(&by_worker).collect();
+    let open = names(&all_staged)
+        .filter(|name| !by_worker.contains(name))
+        .collect();
+    let merged = merged_copies(top, index, open)?;
+    let copies = merged
+        .iter()
+        .flat_map(|m| m.paths.iter().map(PathBuf::as_path));
+    on_paths(top, index, &["reset", "-q"], copies)?;
 
     let landed = git(
         top,
@@ -81,19 +116,153 @@ pub(crate) fn stage(tree: &Tree, index: Option<&Path>) -> Option<Staged> {
             .lines()
             .map(str::to_string)
             .collect(),
-        left_out: left_out(build.len(), over.len(), repos),
+        left_out: left_out(build.len(), over.len(), repos, &merged),
     })
 }
 
-fn left_out(build: usize, over: usize, repos: usize) -> Option<String> {
-    (build + over + repos > 0).then(|| {
-        format!(
+/// Of the `open` paths (staged by this save, not by the worker), those whose
+/// index entry is the one a source commit has, where that commit is not in HEAD
+/// and changed the path since it forked from HEAD. The sources are the default
+/// branch (local and remote) and the branch's own upstream, never every branch:
+/// a sibling can hold the user's file and be deleted later.
+fn merged_copies(
+    top: &Tree,
+    index: Option<&Path>,
+    mut open: HashSet<&[u8]>,
+) -> Option<Vec<Merged>> {
+    let mut merged = Vec::new();
+    if open.is_empty() {
+        return Some(merged);
+    }
+    for (name, sha) in sources(top, index)? {
+        // No merge base: nothing shows this commit was merged, so keep the files.
+        let Some(base) = merge_base(top, index, "HEAD", &sha) else {
+            continue;
+        };
+        if base == sha {
+            continue;
+        }
+        let diff = ["diff", "--no-renames", "--name-only", "-z"];
+        let changed = git(
+            top,
+            index,
+            &[diff.as_slice(), &[base.as_str(), sha.as_str()]].concat(),
+        )?;
+        let differs = git(
+            top,
+            index,
+            &[diff.as_slice(), &["--cached", sha.as_str()]].concat(),
+        )?;
+        let differs: HashSet<&[u8]> = names(&differs).collect();
+        let mut paths = Vec::new();
+        for path in names(&changed) {
+            if !differs.contains(path) && open.remove(path) {
+                paths.push(PathBuf::from(OsStr::from_bytes(path)));
+            }
+        }
+        if !paths.is_empty() {
+            merged.push(Merged { name, sha, paths });
+        }
+    }
+    Some(merged)
+}
+
+/// `(ref, commit)` for each source: the current tips first, then the earlier
+/// values the reflog holds. An earlier value counts only while the tip still
+/// contains it, so the named ref keeps its bytes.
+fn sources(top: &Tree, index: Option<&Path>) -> Option<Vec<(String, String)>> {
+    let default = crate::canonical_check::default_branch(top.dir());
+    let local = format!("refs/heads/{default}");
+    let remote = format!("refs/remotes/origin/{default}");
+    let heads = [
+        "for-each-ref",
+        "--format=%(HEAD)%00%(upstream)",
+        "refs/heads",
+    ];
+    let heads = String::from_utf8(git(top, index, &heads)?).ok()?;
+    let upstream = heads
+        .lines()
+        .find_map(|line| line.strip_prefix("*\0"))
+        .filter(|name| !name.is_empty());
+
+    let mut list = vec!["for-each-ref", "--format=%(refname)%00%(objectname)"];
+    list.extend([local.as_str(), remote.as_str()]);
+    list.extend(upstream);
+    let tips = String::from_utf8(git(top, index, &list)?).ok()?;
+    let tips: Vec<(&str, &str)> = tips.lines().filter_map(|l| l.split_once('\0')).collect();
+
+    let mut seen = HashSet::new();
+    let mut found = Vec::new();
+    for (name, tip) in &tips {
+        if seen.insert(tip.to_string()) {
+            found.push((name.to_string(), tip.to_string()));
+        }
+    }
+    for (name, tip) in &tips {
+        let log = ["log", "-g", "--no-show-signature", "--format=%H", "-n"];
+        // No readable reflog means no earlier values: those files stay in the save.
+        let Some(log) = git(
+            top,
+            index,
+            &[log.as_slice(), &[EARLIER_VALUES, *name, "--"]].concat(),
+        ) else {
+            continue;
+        };
+        for sha in String::from_utf8(log).ok()?.lines() {
+            if seen.insert(sha.to_string())
+                && merge_base(top, index, sha, tip).as_deref() == Some(sha)
+            {
+                found.push((name.to_string(), sha.to_string()));
+            }
+        }
+    }
+    Some(found)
+}
+
+fn merge_base(top: &Tree, index: Option<&Path>, a: &str, b: &str) -> Option<String> {
+    let out = git(top, index, &["merge-base", a, b])?;
+    Some(String::from_utf8(out).ok()?.trim().to_string())
+}
+
+/// The names in a `-z` listing.
+fn names(listing: &[u8]) -> impl Iterator<Item = &[u8]> {
+    listing
+        .split(|byte| *byte == 0)
+        .filter(|name| !name.is_empty())
+}
+
+fn left_out(build: usize, over: usize, repos: usize, merged: &[Merged]) -> Option<String> {
+    let mut notes = Vec::new();
+    if build + over + repos > 0 {
+        notes.push(format!(
             "Left out, still on disk: {build} file(s) in build or package folders, \
              {repos} nested repository(ies), \
              {over} new file(s) over the limit of {MAX_FILES} files and {} MB.",
             MAX_BYTES / (1024 * 1024)
-        )
-    })
+        ));
+    }
+    notes.extend(merged.iter().map(merged_note));
+    (!notes.is_empty()).then(|| notes.join("\n"))
+}
+
+fn merged_note(merged: &Merged) -> String {
+    let count = merged.paths.len();
+    let mut shown: Vec<String> = merged
+        .paths
+        .iter()
+        .take(20)
+        .map(|path| path.to_string_lossy().into_owned())
+        .collect();
+    if count > shown.len() {
+        shown.push(format!("+{} more", count - shown.len()));
+    }
+    format!(
+        "Left out, not changed on disk: {count} file(s) equal to {} at {}, already in that \
+         commit: {}. A later merge stops on them until they are moved or restored.",
+        merged.name,
+        merged.sha,
+        shown.join("; ")
+    )
 }
 
 /// Sort new files into work, build output, and work over the limit. The
@@ -148,11 +317,11 @@ fn on_paths<'a>(
     top: &Tree,
     index: Option<&Path>,
     command: &[&str],
-    files: impl Iterator<Item = &'a NewFile>,
+    files: impl Iterator<Item = &'a Path>,
 ) -> Option<()> {
     let mut names: Vec<u8> = Vec::new();
     for file in files {
-        names.extend_from_slice(file.path.as_os_str().as_bytes());
+        names.extend_from_slice(file.as_os_str().as_bytes());
         names.push(0);
     }
     if names.is_empty() {
