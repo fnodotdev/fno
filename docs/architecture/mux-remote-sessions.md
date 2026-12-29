@@ -71,4 +71,4 @@ Between drives the pane keeps the host's tile. A drive from this terminal takes 
 
 ## Test it by hand
 
-A terminal that never answers the image query leaves the client's query thread blocked on stdin. That thread eats the next input and restores cooked mode, so a mouse report waits in the line buffer until a newline arrives. A real terminal answers. A pty harness must answer the query or set `FNO_MUX_IMAGE_PROTOCOL=halfblocks`, or every click reads as a dead row.
+A terminal that never answers the image query makes the client wait 2 s at start, then use half-blocks. A pty harness can set `FNO_MUX_IMAGE_PROTOCOL=halfblocks` to skip the wait.
