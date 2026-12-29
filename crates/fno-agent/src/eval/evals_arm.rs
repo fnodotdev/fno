@@ -638,7 +638,10 @@ fn run_tick_mode(
 
     let Some(repo) = bank_repo(o) else {
         let detail = "no evals/bank in the cwd or any registered project";
-        if escalates {
+        // No bank and no earlier run is a user's project: nothing is overdue
+        // and no command there can help, so the receipt is the whole answer.
+        // A bank that ran before and is gone still escalates.
+        if escalates && !summary.never_ran {
             journal_stale(o, age_days, summary.never_ran, "no_bank", detail);
         }
         return receipt(0, Some("no_bank"), detail);

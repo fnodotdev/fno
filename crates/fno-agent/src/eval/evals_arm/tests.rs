@@ -166,6 +166,30 @@ fn clear() -> crate::loops_pause::DispatchPause {
 // trip the progress bound.
 #[test]
 fn fires_past_window_journals_run_and_frees_claim() {
+    // With no bank at all: a first tick says nothing, and a bank that ran
+    // long ago and is gone still journals.
+    let bare = TempDir::new().unwrap();
+    write_fixture(
+        &bare,
+        &[],
+        &bare.path().join("history.jsonl"),
+        &bare.path().join("notify.log"),
+    );
+    for (summary, loud) in [
+        (r#"{"age_days": null, "never_ran": true}"#, false),
+        (r#"{"age_days": 30.0, "never_ran": false}"#, true),
+    ] {
+        let store = bare.path().join("questions.db");
+        let store = store.to_string_lossy();
+        let extra = ["--summary-json", summary, "--questions-store", &store];
+        let o = parse_args(&base_args(&bare, &extra)).unwrap();
+        std::fs::remove_dir_all(bare.path().join("repo").join("evals")).unwrap();
+        run_tick_mode(&o, &ok_gate, &clear, &thread_spawner());
+        assert_eq!(bare.path().join("events.jsonl").exists(), loud);
+        assert_eq!(bare.path().join("notify.log").exists(), loud);
+        assert_eq!(bare.path().join("questions.db").exists(), loud);
+    }
+
     let tmp = TempDir::new().unwrap();
     let history = tmp.path().join("history.jsonl");
     let notify_log = tmp.path().join("notify.log");
