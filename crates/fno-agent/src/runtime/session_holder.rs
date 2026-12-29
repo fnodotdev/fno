@@ -22,9 +22,21 @@ pub(crate) struct Probe<'a> {
 /// Why `session_id` may still be running, or `None` when nothing holds it.
 pub(crate) fn refusal(harness: &str, session_id: &str, probe: &Probe<'_>) -> Option<String> {
     if probe.in_container {
-        return Some("this process runs in a container and cannot see the host".into());
+        let mut why = "this process runs in a container and cannot see the host".to_string();
+        if let Some(command) = resume_by_hand(harness, session_id) {
+            why.push_str(&format!(
+                "; when nothing else runs it, resume it yourself with `{command}`"
+            ));
+        }
+        return Some(why);
     }
-    if !probe.table.iter().any(|row| row.pid == probe.me) {
+    // Our own arguments must read back: a table that answers with short
+    // program names would hide every session id.
+    if !probe
+        .table
+        .iter()
+        .any(|row| row.pid == probe.me && row.command.contains(' '))
+    {
         return Some("the process table cannot be read".into());
     }
     let others = probe.table.iter().filter(|row| row.pid != probe.me);
@@ -44,6 +56,15 @@ pub(crate) fn refusal(harness: &str, session_id: &str, probe: &Probe<'_>) -> Opt
             .clone()
             .find(|row| row.command.contains("opencode") && row.command.contains(" serve"))
             .map(|row| format!("an opencode server (pid {}) is running", row.pid)),
+        _ => None,
+    }
+}
+
+fn resume_by_hand(harness: &str, session_id: &str) -> Option<String> {
+    match harness.as_harness() {
+        Harness::Claude => Some(format!("claude --resume {session_id}")),
+        Harness::Codex => Some(format!("codex resume {session_id}")),
+        Harness::Opencode => Some(format!("opencode --session {session_id}")),
         _ => None,
     }
 }
@@ -142,7 +163,14 @@ pub(crate) fn pane_process_gone(entry: &crate::state::RegistryEntry) -> bool {
     let Some(pid) = entry.pid.filter(|_| running_word && entry.mux.is_some()) else {
         return false;
     };
-    crate::daemon::pid_is_gone(pid)
+    // The claim probe also counts a zombie as gone, as the mux does.
+    let absent = i32::try_from(pid).is_ok_and(|pid| {
+        matches!(
+            crate::claims::probe_pid(pid),
+            crate::claims::PidProbe::Absent
+        )
+    });
+    absent
         || matches!(
             (entry.pid_start_time, crate::daemon::process_start_time(pid)),
             (Some(recorded), Some(now)) if recorded != now
@@ -155,14 +183,14 @@ pub(crate) fn crashed_row_refusal(
     home: &crate::paths::AgentsHome,
     session_id: &str,
 ) -> Option<String> {
-    let registry = crate::state::load_registry(&home.registry_json()).ok()?;
+    let registry = match crate::state::load_registry(&home.registry_json()) {
+        Ok(registry) => registry,
+        Err(e) => return Some(format!("the agent registry cannot be read: {e}")),
+    };
     let entry = registry
         .entries
         .iter()
-        .find(|e| e.harness_session_id.as_deref() == Some(session_id))?;
-    if !pane_process_gone(entry) {
-        return None;
-    }
+        .find(|e| e.harness_session_id.as_deref() == Some(session_id) && pane_process_gone(e))?;
     live_refusal(entry.harness_name(), session_id)
         .map(|why| format!("{} may still be running: {why}", entry.name))
 }

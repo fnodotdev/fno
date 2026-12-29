@@ -645,6 +645,16 @@ fn crash_death_refuses_whatever_could_still_be_running() {
     assert!(!crash_death(&rec, "s-crash", &registry(false), &|_| Some(
         "held".into()
     )));
+    // A parked job holds; a finished or unlisted one lets go.
+    let listed = |state: &str| {
+        let mut job = crate::claude_roster::ClaudeAgentRow::new("436aaa74", Some(state));
+        job.session_id = Some("s-crash-parked".into());
+        crate::claude_roster::ClaudeAgentsSnapshot::known(vec![job])
+    };
+    assert!(roster_hold(&listed("blocked"), "s-crash-parked").is_some());
+    assert!(roster_hold(&listed("done"), "s-crash-parked").is_none());
+    let unread = crate::claude_roster::ClaudeAgentsSnapshot::unknown("timed out");
+    assert!(roster_hold(&unread, "s-crash-parked").is_some());
     let mut codex = rec.clone();
     codex.harness = Some("codex".into());
     assert!(!crash_death(&codex, "s-crash", &registry(false), &nothing));

@@ -1576,8 +1576,10 @@ pub async fn run_session_report(rest: &[String], home: &AgentsHome) -> i32 {
     // so a daemon-hosted harness (opencode's plugin runs inside the
     // per-machine serve daemon) can still be bound from the pane side.
     if let Some(claim) = crate::pane_claim::ambient() {
-        params["pane"] =
-            json!({"session": claim.session, "pane_id": claim.pane_id, "pid": claim.pid});
+        let pane = json!({"session": claim.session, "pane_id": claim.pane_id, "pid": claim.pid});
+        if let Some(object) = params.as_object_mut() {
+            object.insert("pane".to_string(), pane);
+        }
     }
     // The report's cwd rides always now: the worker's own heal keys on it
     // (the retired Python hook passed --cwd on every worker report). An

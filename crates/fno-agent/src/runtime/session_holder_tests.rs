@@ -57,7 +57,10 @@ fn every_way_of_not_knowing_refuses_and_only_an_empty_machine_allows() {
             "{harness}"
         );
     }
-    assert!(ask("claude", true, &quiet, false, none.clone()).is_some());
+    let boxed = ask("claude", true, &quiet, false, none.clone()).unwrap_or_default();
+    assert!(boxed.contains(&format!("claude --resume {SID}")), "{boxed}");
+    let short_names = [row(10, "fno-agent")];
+    assert!(ask("claude", false, &short_names, false, none.clone()).is_some());
     assert!(ask("claude", false, &[], false, none.clone()).is_some());
     let resumed = [me.clone(), row(12, &format!("claude --resume {SID}"))];
     assert!(ask("claude", false, &resumed, false, none.clone()).is_some());

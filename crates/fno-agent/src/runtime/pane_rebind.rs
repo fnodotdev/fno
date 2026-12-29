@@ -190,3 +190,41 @@ fn bind(parsed: &RebindArgs, home: &AgentsHome) -> Result<String, (i32, String)>
     })
     .to_string())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_background_job_keeps_its_own_ref_when_a_pane_attaches() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = AgentsHome::at(dir.path());
+        let session = "9dd72851-aab5-4517-9cbc-a1f2e62017f4";
+        let rows = serde_json::json!({"schema_version": 1, "agents": [{
+            "name": "arlo", "cwd": "/repo", "created_at": "t", "harness": "claude",
+            "status": "live", "substrate": "thread", "short_id": "9dd72851",
+            "harness_session_id": session,
+        }]});
+        std::fs::write(home.registry_json(), rows.to_string()).expect("seed");
+        let args: Vec<String> = [
+            "--harness",
+            "claude",
+            "--session",
+            session,
+            "--mux-session",
+            "main",
+            "--pane",
+            "4",
+            "--pid",
+            "4242",
+        ]
+        .iter()
+        .map(|a| a.to_string())
+        .collect();
+        let receipt = rebind(&args, &home).expect("receipt");
+        assert!(receipt.contains("attach_view"), "{receipt}");
+        let registry = state::load_registry(&home.registry_json()).expect("registry");
+        let entry = registry.entries.first().expect("row");
+        assert!(entry.mux.is_none() && entry.pid.is_none());
+    }
+}

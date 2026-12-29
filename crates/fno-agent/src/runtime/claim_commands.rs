@@ -1107,6 +1107,20 @@ fn roster_terminal_death(
     snapshot.terminal_row(session)
 }
 
+/// Why claude's roster still keeps `session`: a parked job has no process and
+/// can be resumed, so only finished rows, or none, let go of it.
+fn roster_hold(
+    snapshot: &crate::claude_roster::ClaudeAgentsSnapshot,
+    session: &str,
+) -> Option<String> {
+    if !snapshot.is_known() {
+        return Some("the claude roster cannot be read".into());
+    }
+    snapshot
+        .lists_unfinished(session)
+        .then(|| format!("the claude roster still lists session {session}"))
+}
+
 /// A claude claim whose own recorded process is gone, with nothing left that
 /// runs the session. A served or transcript word can outlive a killed process
 /// by hours, so this outranks both. `holder` names whatever still runs it.
@@ -1160,11 +1174,20 @@ fn session_liveness_answer(
         return crate::claims::SessionLiveness::Absent;
     }
     load_session_registry_index(index);
-    let crashed = index.borrow().as_ref().is_some_and(|registry| {
-        crash_death(rec, &session, registry, &|sid| {
-            crate::session_holder::live_refusal("claude", sid)
-        })
-    });
+    // Past the sweep's deadline the claim keeps its other answers: this one
+    // reads the whole process table.
+    let in_time = !lazy_until.is_some_and(|d| std::time::Instant::now() >= d);
+    let crashed = in_time
+        && index.borrow().as_ref().is_some_and(|registry| {
+            crash_death(rec, &session, registry, &|sid| {
+                crate::session_holder::live_refusal("claude", sid).or_else(|| {
+                    let mut cell = roster.borrow_mut();
+                    let snapshot =
+                        cell.get_or_insert_with(crate::claude_roster::read_all_agents_union);
+                    roster_hold(snapshot, sid)
+                })
+            })
+        });
     if crashed {
         memo.borrow_mut()
             .insert(session.clone(), crate::claims::SessionLiveness::Absent);
