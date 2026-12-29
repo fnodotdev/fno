@@ -330,6 +330,8 @@ fn a_codex_worker_runs_only_approved_hooks_and_keeps_an_untrusted_mark() {
     }
 
     let (_, said) = rig.spawn(&quiet, "pane", "pane");
+    let folder = quiet.to_string_lossy().into_owned();
+    assert!(rig.config().contains(&folder), "{}", rig.config());
     let command = std::fs::read_to_string(&pane).unwrap_or_else(|_| panic!("no pane: {said}"));
     let socket = rig.at("tmux").to_string_lossy().into_owned();
     let mut open = vec!["-S", &socket, "new-session", "-d", "-x", "160", "-y", "50"];

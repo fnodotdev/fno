@@ -46,9 +46,16 @@ impl Checked {
     }
 }
 
+/// A spawn can name its folder as `.`. Codex keys its marks by the whole path,
+/// and the question is asked from another folder.
+fn absolute(cwd: &Path) -> PathBuf {
+    std::path::absolute(cwd).unwrap_or_else(|_| cwd.to_path_buf())
+}
+
 /// The refusal for a pane start in `cwd`. The operator's typed hook setting
 /// answers the hook question, never the folder one.
 pub(crate) fn pane_refusal(cwd: &Path, harness_args: &[String]) -> Option<String> {
+    let cwd = &absolute(cwd);
     if let Some(why) = untrusted_refusal(cwd) {
         return Some(why);
     }
@@ -61,6 +68,7 @@ pub(crate) fn pane_refusal(cwd: &Path, harness_args: &[String]) -> Option<String
 /// The refusal for a pane resume in `cwd`: the folder, its hooks and the fno
 /// hooks. A refusal is the only line printed, because the mux shows one.
 pub(crate) fn resume_refusal(cwd: &Path) -> Option<String> {
+    let cwd = &absolute(cwd);
     if let Some(why) = untrusted_refusal(cwd) {
         return Some(why);
     }
@@ -143,8 +151,9 @@ pub(crate) fn trust_unmarked_folder(cwd: &Path) -> bool {
     let Some((path, mut doc)) = user_config() else {
         return false;
     };
-    let folders = covering_folders(cwd);
-    if !fill_missing_mark(&mut doc, cwd, &folders) {
+    let cwd = absolute(cwd);
+    let folders = covering_folders(&cwd);
+    if !fill_missing_mark(&mut doc, &cwd, &folders) {
         return false;
     }
     write_atomic(&path, &doc.to_string()).is_ok()
@@ -152,17 +161,28 @@ pub(crate) fn trust_unmarked_folder(cwd: &Path) -> bool {
 
 /// Whether `doc` changed.
 fn fill_missing_mark(doc: &mut toml_edit::DocumentMut, cwd: &Path, folders: &[String]) -> bool {
-    // A `projects` key that is not a table means the config is not the shape
-    // codex reads; refuse rather than index through or replace it.
-    if doc.get("projects").is_some_and(|p| !p.is_table_like()) {
-        return false;
-    }
     let key = cwd.to_string_lossy().into_owned();
     if mark_of(doc, &key).is_some() || untrusted_folder(doc, folders).is_some() {
         return false;
     }
-    doc["projects"][&key]["trust_level"] = toml_edit::value("trusted");
-    true
+    // A `projects` key that is not a table means the config is not the shape
+    // codex reads; it is left as it is.
+    let row = doc
+        .entry("projects")
+        .or_insert(toml_edit::table())
+        .as_table_like_mut()
+        .and_then(|projects| {
+            projects
+                .entry(&key)
+                .or_insert(toml_edit::value(toml_edit::InlineTable::new()))
+                .as_table_like_mut()
+        });
+    match row {
+        Some(row) => row
+            .insert("trust_level", toml_edit::value("trusted"))
+            .is_none(),
+        None => false,
+    }
 }
 
 /// Temp file plus rename: two starts of one folder never leave a torn file.

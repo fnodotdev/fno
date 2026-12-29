@@ -346,7 +346,8 @@ fn a_thread_frame_leaves_hook_review_to_codex_unless_the_operator_typed_it() {
             thread_resume_control_request_json(1, "thread-b", cwd, config),
         ] {
             let frame: Value = serde_json::from_str(&request).unwrap();
-            let said = frame["params"]["config"]["bypass_hook_trust"].as_bool();
+            let said = frame.pointer("/params/config/bypass_hook_trust");
+            let said = said.and_then(Value::as_bool);
             assert_eq!(said, wanted, "{request}");
         }
     }

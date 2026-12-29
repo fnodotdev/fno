@@ -297,6 +297,25 @@ fn pinned_folder(
     Ok(Some(folder))
 }
 
+/// `cwd`, or the refusal when Codex's screen would stop there for a person.
+/// The refused exit, and no other: the mux resumes on any other failure with a
+/// command of its own.
+fn reviewed_folder(harness: &str, cwd: Option<String>) -> Result<Option<String>, i32> {
+    let folder = cwd
+        .as_deref()
+        .filter(|cwd| !cwd.is_empty() && harness.as_harness() == Harness::Codex);
+    let refusal = folder
+        .map(Path::new)
+        .and_then(crate::spawn::codex_folder_trust::resume_refusal);
+    match refusal {
+        Some(why) => {
+            eprintln!("resume-argv: {why}");
+            Err(crate::reentry::REENTRY_REFUSED_EXIT)
+        }
+        None => Ok(cwd),
+    }
+}
+
 /// Say why a crashed pane row's session may not be resumed yet.
 fn refused_as_crashed(session_id: &str) -> bool {
     let why = crate::paths::AgentsHome::from_env_opt()
@@ -416,19 +435,11 @@ pub fn run_resume_argv(rest: &[String]) -> i32 {
             }
         }
     }
-    let cwd = match pinned_folder(harness, session_id, cwd, pin_cd) {
+    let cwd = pinned_folder(harness, session_id, cwd, pin_cd);
+    let cwd = match cwd.and_then(|cwd| reviewed_folder(harness, cwd)) {
         Ok(cwd) => cwd,
         Err(code) => return code,
     };
-    if harness.as_harness() == Harness::Codex {
-        let folder = cwd.as_deref().filter(|cwd| !cwd.is_empty()).map(Path::new);
-        if let Some(why) = folder.and_then(crate::spawn::codex_folder_trust::resume_refusal) {
-            // The refused exit, and no other: the mux resumes on any other
-            // failure with a command of its own.
-            eprintln!("resume-argv: {why}");
-            return crate::reentry::REENTRY_REFUSED_EXIT;
-        }
-    }
     match build_resume_argv_split(harness, session_id, cwd.as_deref(), pin_cd) {
         Some(argv) => {
             if json {

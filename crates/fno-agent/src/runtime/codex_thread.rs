@@ -262,8 +262,8 @@ pub(crate) fn thread_resume_control_request_json(
         "excludeTurns": true,
         "cwd": cwd,
     });
-    if let Some(config) = saved {
-        params["config"] = Value::Object(config.clone());
+    if let Some(config) = saved.cloned() {
+        params["config"] = Value::Object(config);
     }
     json!({
         "id": id,
