@@ -1475,19 +1475,15 @@ fn assume_record_fields(args: &mut AddArgs, dir: &Path) {
     }
 }
 
-/// The folder a filing is for: `--cwd`, else the `--project` checkout, else
-/// where the caller stands.
+/// The folder a filing is for: the `--project` checkout, else `--cwd`, else
+/// where the caller stands. The same order the node's cwd is stamped in.
 fn filing_dir(args: &AddArgs) -> PathBuf {
     let here = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    args.cwd
+    args.project
         .as_deref()
-        .map(|cwd| here.join(cwd))
-        .or_else(|| {
-            args.project
-                .as_deref()
-                .and_then(super::settings::project_root)
-                .map(PathBuf::from)
-        })
+        .and_then(super::settings::project_root)
+        .map(PathBuf::from)
+        .or_else(|| args.cwd.as_deref().map(|cwd| here.join(cwd)))
         .unwrap_or(here)
 }
 

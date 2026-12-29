@@ -683,7 +683,7 @@ fn surface(tail: &[String]) -> Result<i32, DocsError> {
     let base = match flags.diff_base.clone() {
         Some(base) => base,
         None => super::base_branch::resolve("git", &cwd)
-            .map(|name| crate::pr_body_check::base_ref(&name))
+            .map(|name| format!("origin/{name}"))
             .map_err(|e| DocsError::Read(format!("fno do docs surface: {e}")))?,
     };
     let mut files: Vec<String> = Vec::new();
