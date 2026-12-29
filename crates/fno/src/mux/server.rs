@@ -7987,7 +7987,16 @@ impl Core {
                 .and_then(|row| row.effective_identity())
                 .or_else(|| viewer_row.and_then(|row| row.effective_identity()))
                 .unwrap_or("<unknown>");
-            if !crate::agents_view::pane_answers(&occupants, viewer_row, expected) {
+            // Identity is the id the pane's row answers to - its own fno_id or
+            // its harness session id, either spelling - never the name: a
+            // rename (or a succession successor renamed after spawn) leaves the
+            // pane label stale while the ids still name the same live session.
+            // The answers_to check is the whole gate.
+            let addressed = occupants
+                .first()
+                .or_else(|| viewer_row.as_ref())
+                .is_some_and(|row| row.answers_to(expected));
+            if (occupants.len() != 1 && viewer_row.is_none()) || !addressed {
                 let registry = occupants
                     .iter()
                     .map(|a| a.name.as_str())
