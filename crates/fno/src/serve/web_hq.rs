@@ -694,7 +694,8 @@ mod tests {
         let mut qs = questions(&[None, Some("mac2"), Some("mac2"), Some("answered")]);
         qs.board_lag = Some("Board not synced".into());
         let m = read(&HqCache::default(), Ok(two_machines()), Ok(qs), 100).await;
-        assert_eq!(m["waiting"]["board_lag"], "Board not synced");
+        let lag = m.pointer("/waiting/board_lag").and_then(Value::as_str);
+        assert_eq!(lag, Some("Board not synced"));
         let seats = |i: usize| {
             m["machines"][i]["leads"][0]["seats"]
                 .as_array()
