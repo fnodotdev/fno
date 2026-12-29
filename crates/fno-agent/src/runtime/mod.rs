@@ -291,6 +291,7 @@ pub mod screen;
 pub mod served_liveness;
 pub mod session_activity;
 pub mod session_backfill;
+pub(crate) mod session_holder;
 pub mod session_join;
 pub mod session_lineage;
 pub mod session_names_fold;

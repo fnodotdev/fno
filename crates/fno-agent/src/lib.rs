@@ -105,6 +105,7 @@ pub use eval::proc_table;
 pub use runtime::bus_read;
 pub use runtime::identity_markers;
 pub use runtime::pid;
+pub(crate) use runtime::session_holder;
 pub use spawn::self_identity;
 
 // The flat `crate::<module>` paths stay valid: each module moved into a

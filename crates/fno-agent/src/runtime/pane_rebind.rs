@@ -129,6 +129,7 @@ pub(crate) fn rebind_codex(
 }
 
 fn bind(parsed: &RebindArgs, home: &AgentsHome) -> Result<String, (i32, String)> {
+    let mut background = false;
     let name = state::update_registry(&home.registry_json(), |registry| {
         let matches: Vec<&mut RegistryEntry> = registry
             .entries
@@ -156,6 +157,15 @@ fn bind(parsed: &RebindArgs, home: &AgentsHome) -> Result<String, (i32, String)>
             }
         }
         let entry = matches.into_iter().next().expect("exactly one");
+        // A claude background job keeps its own ref. The pane only attaches
+        // to it, so binding the attach client's pid would read the job dead
+        // when the window closes, and then start it a second time.
+        background = entry.harness_name() == "claude"
+            && entry.substrate.as_deref() == Some("thread")
+            && !entry.short_id.is_empty();
+        if background {
+            return Ok(entry.name.clone());
+        }
         entry.mux = Some(MuxRef {
             session: parsed.mux_session.to_string(),
             pane_id: parsed.pane,
@@ -169,6 +179,9 @@ fn bind(parsed: &RebindArgs, home: &AgentsHome) -> Result<String, (i32, String)>
     })
     .map_err(|e| (3, e.to_string()))?
     .map_err(|reason: String| (3, reason))?;
+    if background {
+        return Ok(serde_json::json!({"rebound": name, "attach_view": true}).to_string());
+    }
     Ok(serde_json::json!({
         "rebound": name,
         "mux": {"session": parsed.mux_session, "pane_id": parsed.pane},

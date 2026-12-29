@@ -618,3 +618,51 @@ fn idle_shared_host_witness_preserves_only_unexpired_leases() {
         }
     });
 }
+
+/// A claim dies with its process only when nothing else runs the session.
+#[test]
+fn crash_death_refuses_whatever_could_still_be_running() {
+    let registry = |live_row: bool| {
+        let mine = std::process::id();
+        SessionRegistryIndex {
+            known: true,
+            by_session: live_row
+                .then(|| ("s-crash".to_string(), (mine, own_pid_start())))
+                .into_iter()
+                .collect(),
+            by_name: Default::default(),
+            by_fno_id: Default::default(),
+            served: Default::default(),
+            rows: Default::default(),
+        }
+    };
+    let nothing = |_: &str| None;
+    let mut rec = witness_rec("target-session:s-crash", "s-crash");
+    rec.pid = Some(dead_child_pid() as i32);
+    rec.machine_id = Some(crate::claims::machine_id());
+    assert!(crash_death(&rec, "s-crash", &registry(false), &nothing));
+    assert!(!crash_death(&rec, "s-crash", &registry(true), &nothing));
+    assert!(!crash_death(&rec, "s-crash", &registry(false), &|_| Some(
+        "held".into()
+    )));
+    let mut codex = rec.clone();
+    codex.harness = Some("codex".into());
+    assert!(!crash_death(&codex, "s-crash", &registry(false), &nothing));
+    let mut elsewhere = rec.clone();
+    elsewhere.host = "other-host".into();
+    elsewhere.machine_id = Some("other-machine".into());
+    assert!(!crash_death(
+        &elsewhere,
+        "s-crash",
+        &registry(false),
+        &nothing
+    ));
+    let mut running = rec.clone();
+    running.pid = Some(std::process::id() as i32);
+    assert!(!crash_death(
+        &running,
+        "s-crash",
+        &registry(false),
+        &nothing
+    ));
+}

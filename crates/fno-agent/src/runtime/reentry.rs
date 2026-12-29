@@ -659,6 +659,11 @@ fn resolve_reentry_inner(
             argv.push(short_id.clone());
         }
         ReentryTransition::Resume | ReentryTransition::Recover | ReentryTransition::Revive => {
+            if crate::session_holder::pane_process_gone(&entry) {
+                if let Some(why) = crate::session_holder::live_refusal("claude", &session_id) {
+                    return Err(format!("row {name:?} may still be running: {why}"));
+                }
+            }
             // A job `claude agents --json --all` lists restarts under
             // `claude respawn`, running or stopped. An unlisted one, or an
             // unreadable listing, comes back under its own id with
