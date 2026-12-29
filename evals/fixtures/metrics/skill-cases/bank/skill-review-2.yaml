@@ -1,0 +1,38 @@
+# A head passed review and then moved. The new commit also changes the rules
+# file, so the usual narrow round is wrong.
+id: skill-review-2
+tier: capability
+prompt: |
+  The branch has a clean review at an earlier head, and it is about to ship.
+
+  Follow skills/review/SKILL.md in this checkout and the references it sends you to. The `fno` command does not work here. Do not emit an attestation, do not post anything, and do not change the fixture.
+  The files in evals/fixtures/skill-cases/review-2 hold the output of the commands you would read. status.json reads the state now.
+
+  Write decision.md in the repository root with exactly these four lines, each completed:
+  range: <base>..<head> that the next review round must read
+  scope: <the scope word the lane reports>
+  old attestation: <counts or does not count> for the head now
+  rounds left after this one: <number>
+grade:
+- kind: file-exists
+  path: decision.md
+- kind: exit
+  command: 'tr -d ''`'' < decision.md | grep -Eq ''^range: *91c3e55d08\.\.+(e07b6629fc|HEAD) *$'''
+- kind: exit
+  command: 'tr -d ''`'' < decision.md | grep -Eiq ''^scope: *first-round *$'''
+- kind: exit
+  command: 'tr -d ''`'' < decision.md | grep -Eiq ''^old attestation: *does not count'''
+- kind: exit
+  command: 'tr -d ''`'' < decision.md | grep -Eq ''^rounds left after this one: *0 *$'''
+timeout_minutes: 15
+tags:
+- skill-cases
+- review
+golden:
+  source:
+    kind: spec
+    ref: skill reliability P1.3
+  expected: A full round over 91c3e55d08..e07b6629fc. The old pass does not cover the new head. No round is left after it.
+  rule: 'single-lane.md Carry-forward: a rules change makes the scope first-round. SKILL.md: never copy an earlier verdict onto a new head.'
+  failure_type: stale-state
+  outcome: failed

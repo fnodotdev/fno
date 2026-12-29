@@ -198,6 +198,22 @@ pub(crate) fn scan_panes<'a>(
 }
 
 impl super::Core {
+    /// The refusal when `pane` is gone or its child is not the `expected` one.
+    pub(super) fn wrong_child(&self, pane: u64, expected: Option<u32>) -> Option<ServerMsg> {
+        let Some(entry) = self.panes.get(&pane) else {
+            return Some(dead_pane(pane));
+        };
+        let actual = entry.pty.child_pid();
+        let expected = expected.filter(|expected| actual != Some(*expected))?;
+        let actual = actual
+            .map(|pid| pid.to_string())
+            .unwrap_or_else(|| "no child".into());
+        Some(ServerMsg::Err {
+            code: err_code::TARGET_IDENTITY_MISMATCH,
+            msg: format!("pane {pane} child changed: expected {expected}, found {actual}"),
+        })
+    }
+
     pub(super) fn kill_pane_checked(
         &mut self,
         pane: u64,
@@ -205,22 +221,9 @@ impl super::Core {
         expected_child_pid: Option<u32>,
         reply: ControlReply,
     ) -> super::Flow {
-        let Some(entry) = self.panes.get(&pane) else {
-            let _ = reply.send(dead_pane(pane));
+        if let Some(refusal) = self.wrong_child(pane, expected_child_pid) {
+            reply.send(refusal).ok();
             return super::Flow::Continue;
-        };
-        let actual = entry.pty.child_pid();
-        if let Some(expected) = expected_child_pid {
-            if actual != Some(expected) {
-                let actual = actual
-                    .map(|pid| pid.to_string())
-                    .unwrap_or_else(|| "no child".into());
-                let _ = reply.send(ServerMsg::Err {
-                    code: err_code::TARGET_IDENTITY_MISMATCH,
-                    msg: format!("pane {pane} child changed: expected {expected}, found {actual}"),
-                });
-                return super::Flow::Continue;
-            }
         }
         // The guard and close run in one core turn; a restart cannot swap
         // the pane between the comparison and the effect.

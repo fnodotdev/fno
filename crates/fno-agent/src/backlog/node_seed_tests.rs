@@ -37,6 +37,27 @@ fn a_build_worker_on_a_node_that_owes_a_plan_is_refused_with_the_architect_step(
 }
 
 #[test]
+fn an_unscoped_target_seed_refuses_even_when_it_matches_the_derived_command() {
+    let mut p = base();
+    p.as_object_mut().unwrap().extend([
+        ("effective_command".into(), json!("/target")),
+        ("stored_command".into(), json!("/target")),
+        (
+            "argv".into(),
+            json!(["spawn", "w", "/fno:target x-1", "--node", "x-1"]),
+        ),
+        ("seed_index".into(), json!(2)),
+        ("seed_form".into(), json!("positional")),
+    ]);
+    let rows = [json!({"id":"x-1", "audience":"customers"})];
+    let out = decide_in(&p, &rows);
+    assert_eq!(out.get("action").and_then(Value::as_str), Some("refuse"));
+    let message = out.get("message").and_then(Value::as_str).unwrap();
+    assert!(message.contains("done_means=<text>"));
+    assert!(message.contains("customer:<persona>"));
+}
+
+#[test]
 fn a_node_that_derives_target_admits_a_blueprint_payload_with_a_notice() {
     let mut p = base();
     p.as_object_mut().unwrap().extend([

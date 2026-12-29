@@ -348,9 +348,8 @@ pub fn run_critique_prep(args: &[String]) -> i32 {
         .and_then(|i| args.get(i + 1));
     let head = match flag {
         Some(h) => h.clone(),
-        None => match std::process::Command::new("git")
+        None => match fno_proto::git::git_in(&cwd)
             .args(["rev-parse", "HEAD"])
-            .current_dir(&cwd)
             .output_bounded(LOCAL_SECS)
         {
             Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).trim().to_string(),

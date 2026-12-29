@@ -2,7 +2,7 @@
 //!
 //! Three stop answerers decided "this pane worker stopped" and none asked
 //! the process: the reap asked a roster or a worker socket that never held
-//! the pane, and `fno agent rm` killed the row's STORED pane id and read a
+//! the pane, and `fno agent session rm` killed the row's STORED pane id and read a
 //! missing pane as absent - while a server that re-adopts a keeper re-mints
 //! pane ids, so the stored id is not an address for a process. One helper
 //! answers the question the same way for every caller: verify the row's
@@ -10,7 +10,9 @@
 //! only. Extracted from daemon.rs under the file-budget gate; `run_mux_pane_kill`
 //! and `mux_pane_is_absent` moved with the code that uses them.
 
-use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
+use crate::bounded_cmd::{
+    output_with_timeout_result, output_with_timeout_stdin, OutputBounded, LOCAL_SECS,
+};
 use crate::pid::{Pid, SignalResult};
 use crate::state::RegistryEntry;
 use std::time::Duration;
@@ -102,7 +104,7 @@ pub(crate) fn requires_pane_stop(e: &RegistryEntry) -> bool {
                 && e.harness_session_id.as_deref().is_none_or(str::is_empty)))
 }
 
-/// The one pane-stop body, shared by the reap and `fno agent rm`. Resolves
+/// The one pane-stop body, shared by the reap and `fno agent session rm`. Resolves
 /// the process to end once, then requires both its death and removal of
 /// any pane still hosting that child.
 pub(crate) fn stop_pane_process_confirmed_with(
@@ -543,7 +545,7 @@ pub(crate) enum LsofRead {
 }
 
 /// The one pane-stop precheck, shared by the real stop, the reap dry run,
-/// `fno agent rm`, and the merge trigger. A map of [`resolve_stop_target`],
+/// `fno agent session rm`, and the merge trigger. A map of [`resolve_stop_target`],
 /// so a dry run can never answer differently from the real stop.
 pub(crate) fn precheck_pane_stop_with(e: &RegistryEntry, seams: &PaneStopSeams) -> PanePrecheck {
     match resolve_stop_target(e, seams) {
@@ -676,7 +678,7 @@ fn session_holder_live(e: &RegistryEntry) -> SessionHolder {
             );
             match answer {
                 SessionHolder::Unmeasured(why) => {
-                    let snapshot = crate::claude_roster::read_all_agents_union();
+                    let snapshot = crate::claude_roster::read_all_agents_union_fresh();
                     match crate::daemon::row_death_reason(e, &snapshot) {
                         Some(reason) => SessionHolder::NotHeld(reason),
                         None => SessionHolder::Unmeasured(format!(
@@ -814,12 +816,23 @@ pub(crate) struct FnoRun {
 /// stderr, because several callers treat "the command refused" as data rather
 /// than as a failure of their own.
 pub(crate) fn run_fno(args: &[&str]) -> Result<FnoRun, String> {
-    let output = std::process::Command::new(crate::scrape::fno_bin())
-        .args(args)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .output_bounded(LOCAL_SECS)
-        .map_err(|error| format!("fno {} failed to start: {error}", args.join(" ")))?;
+    run_fno_with(args, None)
+        .map_err(|error| format!("fno {} failed to start: {error}", args.join(" ")))
+}
+
+/// The `fno` that [`run_fno`] starts, for a pane that must start the same one.
+pub(crate) fn fno_program() -> std::ffi::OsString {
+    crate::scrape::fno_bin()
+}
+
+/// [`run_fno`], with `input` on stdin.
+pub(crate) fn run_fno_with(args: &[&str], input: Option<&str>) -> std::io::Result<FnoRun> {
+    let mut cmd = std::process::Command::new(fno_program());
+    cmd.args(args);
+    let output = match input {
+        Some(input) => output_with_timeout_stdin(cmd, LOCAL_SECS, input),
+        None => output_with_timeout_result(cmd, LOCAL_SECS),
+    }?;
     Ok(FnoRun {
         ok: output.status.success(),
         stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
@@ -852,6 +865,16 @@ fn pane_list_checked(session: Option<&str>) -> Result<Vec<PaneSighting>, MuxCall
 }
 
 fn pane_list_for_session(session: &str) -> Result<Vec<PaneSighting>, MuxCallError> {
+    if let Some(panes) = crate::runtime::mux_client::pane_ls(Some(session)) {
+        return Ok(panes
+            .into_iter()
+            .map(|pane| PaneSighting {
+                session: session.to_string(),
+                pane_id: pane.pane_id,
+                child_pid: pane.child_pid,
+            })
+            .collect());
+    }
     let run = run_fno(&["mux", "pane", "ls", "--server", session, "--json"])?;
     if !run.ok {
         if mux_pane_is_absent(&run.stderr) {
@@ -919,40 +942,30 @@ fn mux_session_names() -> Vec<String> {
 /// not on the pane.
 fn run_mux_pane_kill(session: &str, pane_id: u64, child_pid: u32) -> Result<bool, String> {
     let pane_id = pane_id.to_string();
-    let mut child = std::process::Command::new(crate::scrape::fno_bin())
-        .args(["mux", "pane", "kill", "--server", session, &pane_id])
-        .args(["--expect-child-pid", &child_pid.to_string()])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|error| format!("mux pane kill failed to start: {error}"))?;
-    let deadline = std::time::Instant::now() + crate::daemon::CASCADE_TIMEOUT;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) if status.success() => return Ok(true),
-            Ok(Some(status)) => {
-                let code = status.code().unwrap_or(-1);
-                let output = child.wait_with_output().ok();
-                let detail = output
-                    .as_ref()
-                    .map(|output| String::from_utf8_lossy(&output.stderr).to_ascii_lowercase())
-                    .unwrap_or_default();
-                if mux_pane_is_absent(&detail) {
-                    return Ok(false);
-                }
-                return Err(format!("mux pane kill exited {code}: {}", detail.trim()));
-            }
-            Ok(None) if std::time::Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("mux pane kill timed out".into());
-            }
-            Err(error) => return Err(format!("mux pane kill wait failed: {error}")),
-        }
+    use crate::bounded_cmd::OutputBounded;
+    // `fno mux` can start a mux server that keeps the pipes: they get one
+    // second after the exit, and a kill that exited 0 is done.
+    let output = fno_proto::capture::settled(
+        std::process::Command::new(crate::scrape::fno_bin())
+            .args(["mux", "pane", "kill", "--server", session, &pane_id])
+            .args(["--expect-child-pid", &child_pid.to_string()])
+            .output_bounded_after(
+                crate::daemon::CASCADE_TIMEOUT.as_secs(),
+                Duration::from_secs(1),
+            ),
+    )
+    .map_err(|error| format!("mux pane kill failed to run: {error}"))?;
+    if output.status.success() {
+        return Ok(true);
     }
+    let Some(code) = output.status.code() else {
+        return Err("mux pane kill timed out".into());
+    };
+    let detail = String::from_utf8_lossy(&output.stderr).to_ascii_lowercase();
+    if mux_pane_is_absent(&detail) {
+        return Ok(false);
+    }
+    Err(format!("mux pane kill exited {code}: {}", detail.trim()))
 }
 
 /// The absence vocabulary the kill cascade and the pane probe both trust.

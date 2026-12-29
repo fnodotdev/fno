@@ -458,6 +458,7 @@ pub(crate) fn spawn_failed_refusal(
             pane_id: pane.pane_id,
             child_pid: pane.child_pid,
             spawn_started_ms: pane.spawn_started_ms,
+            fenced: pane.fenced,
         }),
     }
 }

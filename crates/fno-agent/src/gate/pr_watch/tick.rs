@@ -312,7 +312,7 @@ impl Seams for Live {
             });
         };
         let program = argv.remove(0);
-        let out = clock::run(Call {
+        let out = clock::run_settled(Call {
             program: std::ffi::OsStr::new(&program),
             args: &argv,
             stdin: None,
@@ -444,7 +444,7 @@ impl Seams for Live {
     }
 
     fn merge(&self, pr: i64, cwd: &Path) -> Result<Value, DoorError> {
-        clock::door(
+        clock::door_settled(
             &["authorized-merge"],
             Some(
                 &json!({"op": "merge", "argv": [pr.to_string()], "authority": "durable_grant", "cwd": cwd}),
@@ -664,15 +664,12 @@ fn registered_checkout_from_pin(text: &str) -> Option<PathBuf> {
 }
 
 fn origin_url(root: &Path) -> Option<String> {
-    let child = std::process::Command::new("git")
-        .arg("-C")
-        .arg(root)
+    use crate::bounded_cmd::OutputBounded;
+    // A cut read is an Err, so it reads unknown, never a known origin.
+    let out = fno_proto::git::git_at(root)
         .args(["config", "--get", "remote.origin.url"])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
+        .output_bounded(crate::bounded_cmd::LOCAL_SECS)
         .ok()?;
-    let out = child.wait_with_output().ok()?;
     let url = String::from_utf8_lossy(&out.stdout).trim().to_string();
     (out.status.success() && !url.is_empty()).then_some(url)
 }
@@ -1210,6 +1207,25 @@ fn stranded_cut_token(completed_roots: usize, cut_streak: u32) -> Option<&'stati
     (completed_roots > 0 || cut_streak < STRANDED_WEDGE_CUTS).then_some("progressing")
 }
 
+/// The arm row for a sweep that paused with roots left: what landed and where
+/// the next run starts.
+fn stranded_pause_note(walked: &[String], failed: &[String], of: usize, next: &str) -> String {
+    let names = if walked.is_empty() {
+        "no root".to_string()
+    } else {
+        walked.join(", ")
+    };
+    let failed = if failed.is_empty() {
+        String::new()
+    } else {
+        format!("; failed: {}", failed.join(", "))
+    };
+    format!(
+        "walked {} of {of} root(s) inside the slice ({names}){failed}; the next run starts at {next}",
+        walked.len()
+    )
+}
+
 /// The stranded leg's carry: roots sort oldest sweep first (never swept = 0),
 /// ties keep the configured order. The unhandled roots of a cut tick lead the
 /// next one, the way the merge queue's unhandled rows do.
@@ -1226,8 +1242,8 @@ fn merge_cut_token(counts: &QueueCounts) -> Option<&'static str> {
     (handled > 0).then_some("progressing")
 }
 
-/// Report, never reap: only STRANDED rows get pushed and filed; only UNKNOWN
-/// rows get recorded. The sweep always feeds the board's provenance cache;
+/// Report, never reap and never push: only STRANDED rows get a local ref; only
+/// UNKNOWN rows get recorded. The sweep always feeds the board's provenance cache;
 /// the lane's arming decides only whether it acts.
 fn phase_stranded(t: &mut Tick, _slice: f64) -> Result<(), DoorError> {
     clock::set_phase("stranded");
@@ -1246,13 +1262,17 @@ fn phase_stranded(t: &mut Tick, _slice: f64) -> Result<(), DoorError> {
     let roots = carry_order(t.roots(), state::stranded_swept_at);
     let (mut changed, mut stranded, mut unknown, mut acted, mut failed) = (false, 0, 0, 0, 0);
     let mut completed = 0usize;
+    let (mut walked, mut failed_roots): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
+    // Where the next run starts when this one paused before the last root.
+    let mut next_root: Option<String> = None;
     for root in &roots {
+        let root_text = root.display().to_string();
         // Per root: a multi-repo tick could blow past the shared deadline
         // after the first root's own check passed.
         if clock::left().unwrap_or(0.0) < STRANDED_FLOOR_S {
+            next_root = Some(root_text);
             break;
         }
-        let root_text = root.display().to_string();
         let mut args = vec![
             "worktree-stranded",
             "--repo",
@@ -1267,6 +1287,7 @@ fn phase_stranded(t: &mut Tick, _slice: f64) -> Result<(), DoorError> {
         let payload = match clock::door(&args, None, 120.0) {
             Ok(payload) => {
                 completed += 1;
+                walked.push(root_text.clone());
                 state::mark_stranded_swept(root, now_secs() as i64);
                 payload
             }
@@ -1276,24 +1297,16 @@ fn phase_stranded(t: &mut Tick, _slice: f64) -> Result<(), DoorError> {
                 } else {
                     0
                 };
-                if let Some(token) = stranded_cut_token(completed, streak) {
-                    // Name what landed and that the rotate resumes, so the
-                    // status verdict stays healthy on routine slicing.
-                    t.live.emitter.row(
-                        "stranded",
-                        t.arm_interval("stranded"),
-                        acted as i64,
-                        Some(token),
-                        Some(&format!(
-                            "slice spent after {completed} root(s); rotate resumes next run"
-                        )),
-                    );
-                    return Ok(());
+                if stranded_cut_token(completed, streak).is_some() {
+                    // A pause, not a cut: the cut root leads the next run.
+                    next_root = Some(root_text);
+                    break;
                 }
                 return Err(DoorError::Cut);
             }
             Err(DoorError::Failed(why)) => {
                 eprintln!("pr-watch: stranded sweep failed for {root_text}: {why}");
+                failed_roots.push(root_text);
                 continue;
             }
         };
@@ -1321,15 +1334,28 @@ fn phase_stranded(t: &mut Tick, _slice: f64) -> Result<(), DoorError> {
             .filter(|o| !o["stopped_at"].is_null())
             .count();
     }
+    if let Some(next) = &next_root {
+        // Name what landed and where the rotate resumes, so the status
+        // verdict stays healthy on routine slicing and the tick end names
+        // no cut for a sweep that only paused.
+        let detail = stranded_pause_note(&walked, &failed_roots, roots.len(), next);
+        t.live.emitter.row(
+            "stranded",
+            t.arm_interval("stranded"),
+            acted as i64,
+            Some("progressing"),
+            Some(&detail),
+        );
+    }
     println!(
         "stranded sweep ({}): stranded={stranded} unknown={unknown} acted={acted} failed={failed}",
         if wake { "wake" } else { "report" }
     );
     if changed {
-        // The cache moves no store version, so the keeper's render pass would
-        // never see the change.
-        let argv = ["backlog", "render-views"].map(String::from).to_vec();
-        clock::door_raw(&argv, 600.0)?;
+        // The cache moves no store version, so neither render owner would
+        // see it. Owe the pass and leave it to them: run here, it was the
+        // door that cut the slice.
+        state::owe_render();
     }
     Ok(())
 }
@@ -1401,12 +1427,17 @@ fn phase_recovery(t: &mut Tick, _slice: f64) -> Result<(), DoorError> {
     Ok(())
 }
 
+/// Seconds of the watchdog slice kept back from the child's own budget.
+const WATCHDOG_ANSWER_MARGIN_S: f64 = 2.0;
+
 fn phase_watchdog(t: &mut Tick, _slice: f64) -> Result<(), DoorError> {
     clock::set_phase("watchdog");
     let interval = t.interval;
     t.watchdog_interval = interval;
     let left = clock::left().unwrap_or(0.0);
-    let budget = format!("{left:.1}");
+    // The child plans inside the slice less its spawn, answer and exit, so a
+    // full pass answers before the door cuts it.
+    let budget = format!("{:.1}", (left - WATCHDOG_ANSWER_MARGIN_S).max(0.0));
     let answer = match clock::door(
         &["census", "watchdog-tick", "--budget-s", &budget],
         None,
@@ -1458,9 +1489,10 @@ fn phase_watchdog(t: &mut Tick, _slice: f64) -> Result<(), DoorError> {
         int("recoverable_applied"),
         int("recoverable_remaining"),
     );
-    println!("watchdog report: {counts} acted={acted} recoverable_applied={applied} recoverable_remaining={remaining}");
+    let steps = text("steps");
+    println!("watchdog report: {counts} acted={acted} recoverable_applied={applied} recoverable_remaining={remaining} {steps}");
     let detail =
-        format!("{counts} recoverable_applied={applied} recoverable_remaining={remaining}");
+        format!("{counts} recoverable_applied={applied} recoverable_remaining={remaining} {steps}");
     t.live
         .emitter
         .row("watchdog", interval, acted, None, Some(&detail));

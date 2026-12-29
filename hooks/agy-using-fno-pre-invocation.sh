@@ -20,5 +20,5 @@ AGENTS_HOME="${FNO_AGENT_HOME:-${HOME:-}/.fno/agents}"
 # Layout: crates/fno-agent/src/backlog/join_marker.rs and mail_teach.rs.
 [[ -e "$AGENTS_HOME/sessions/agy/$SID/joined" ]] || { echo '{}'; exit 0; }
 [[ -e "$AGENTS_HOME/using_fno_teach/$SID.json" ]] && { echo '{}'; exit 0; }
-printf '%s' "$PAYLOAD" | bash "$HOOK_DIR/session-start-using-fno.sh" PreInvocation
+printf '%s' "$PAYLOAD" 2>/dev/null | bash "$HOOK_DIR/session-start-using-fno.sh" PreInvocation
 exit 0

@@ -68,7 +68,7 @@ use std::time::Duration;
 pub fn daemon_main(args: Vec<String>) {
     nano_zone_off();
     crate::chokepoint_events::install();
-    // `version [--json]`: report the baked-in build rev so `fno doctor update` can
+    // `version [--json]`: report the baked-in build rev so `fno update` can
     // verify this bin is the SAME build as its pair sibling, not just present.
     // Execs cheaply and returns without touching a running daemon or the runtime.
     if matches!(
@@ -138,7 +138,7 @@ pub fn daemon_main(args: Vec<String>) {
 
     // Env mutation is only sound while the process is single-threaded: fill
     // the build-dir env before the runtime below spawns threads, so the heal
-    // lane's `fno doctor update` and every other child inherits it even when
+    // lane's `fno update` and every other child inherits it even when
     // the daemon's parent passed no value. Only a footnote-checkout cwd
     // earns the fill; a daemon started from a foreign repo keeps its
     // children's build env untouched (the install path re-resolves its own
@@ -300,7 +300,7 @@ pub fn worker_main(args: Vec<String>) {
         libc::signal(libc::SIGHUP, libc::SIG_IGN);
     }
 
-    // `version [--json]`: report the baked-in build rev so `fno doctor update` can
+    // `version [--json]`: report the baked-in build rev so `fno update` can
     // verify this bin is the SAME build as its pair sibling. Checked BEFORE
     // the --stream gate so `version` is not rejected as "not --stream".
     if matches!(
@@ -317,7 +317,7 @@ pub fn worker_main(args: Vec<String>) {
     // with no lane still refuses on stderr below.
     if matches!(args.first().map(String::as_str), Some("--help" | "-h")) {
         println!(
-            "runtime worker: pass a lane: --keeper (alias --pane), --stream \
+            "Usage: fno agent internal runtime worker <lane> [args]\n\nruntime worker: pass a lane: --keeper (alias --pane), --stream \
              (claude stream-json adoption), --store-keeper (graph store), \
              --store-exec (one store request), --law-exec (one decision request on \
              stdin), or --law-exec-arg <request> (one decision request by argv, \
@@ -354,8 +354,8 @@ pub fn worker_main(args: Vec<String>) {
         return;
     }
     // The MCP channel family's process door: send | status | serve |
-    // sidecar. The front's `fno agent mcp` route and the client's
-    // lazy-start build this argv; humans type `fno agent mcp send`.
+    // sidecar. The front's `fno mail admin mcp` route and the client's
+    // lazy-start build this argv; humans type `fno mail admin mcp send`.
     // Callers build this argv; humans never type it.
     if args.iter().any(|a| a == "--mcp-exec") {
         std::process::exit(crate::mcp::run_mcp_exec(&args));

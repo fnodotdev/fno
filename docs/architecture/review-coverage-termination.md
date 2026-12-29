@@ -51,7 +51,7 @@ Every allowed merge prints `coverage waived: standing operator decision` or `cov
 
 A waiver green can outlive its decision on the GitHub side. A retraction or a conflicting ruling changes the verdict locally at once. The posted status stays green until a publisher next runs. Two surfaces heal it, and both recompute the decision live. One is any `fno do pr status` read: a posted state that disagrees with the computed verdict triggers the republish. The other is every sanctioned merge attempt, which re-derives the verdict and never trusts the marker. No webhook fires on a decision change. The residual exposure is a human merge button in the window before any publisher runs. Every commit status carries the same staleness.
 
-The Python gate and the Rust stop gate read the same law. The Rust side shells the canonical query (`fno backlog decisions <subject> --lane law --state live --json`) and parses only `current_law.status`. Both spell the standing subject identically, and the coverage-path tests pin that parity.
+The Python gate and the Rust stop gate read the same law. The Rust side shells the canonical query (`fno inbox decisions <subject> --lane law --state live --json`) and parses only `current_law.status`. Both spell the standing subject identically, and the coverage-path tests pin that parity.
 
 ## The round budget
 
@@ -83,6 +83,6 @@ A dispatch that was sent and never answered used to read as "never asked": the g
  - The gate-side re-derivation and the four states: `crates/fno-agent/src/gate/loopcheck/coverage_gate.rs` (the Python gate leg retired with the coverage-gate port).
 - The freshness predicate and its interdiff-carry arm: `crates/fno-agent/src/gate/review_freshness.rs`.
 - The Rust gate twin (tiling, dispositions, rounds, human approvals): `crates/fno-agent/src/gate/loopcheck.rs`.
-- The settle sweep: `cli/src/fno/review/invocation.py`.
-- The event schema (finding records, range tiling, round fields): `cli/src/fno/events/schema.yaml`.
+- The settle sweep: `crates/fno-agent/src/gate/review_invocation.rs`.
+- The event schema (finding records, range tiling, round fields): `crates/fno-agent/src/runtime/event_store/schema.yaml`.
 - The review lanes this composes with: [review-lanes.md](review-lanes.md).

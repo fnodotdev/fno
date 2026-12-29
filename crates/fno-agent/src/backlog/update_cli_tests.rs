@@ -159,7 +159,7 @@ fn removing_a_blocker_a_held_hold_names_refuses() {
         Refusal { message, exit } => {
             assert_eq!(exit, 3);
             assert!(message.contains("t-fcb4"), "{message}");
-            assert!(message.contains("authorized-merge"), "{message}");
+            assert!(message.contains("fno do pr hold-release"), "{message}");
         }
     }
 
@@ -234,4 +234,149 @@ fn update_refuses_a_placeholder_why_and_still_clears_with_null() {
     let (err, rows) = apply("null");
     assert_eq!(err, None);
     assert_eq!(why_of(&rows), Some(serde_json::Value::Null));
+}
+
+/// Plan and publish one call over the scoped rows, or over the whole graph.
+fn publish_update(graph: &Path, argv: &[String], scoped: bool) {
+    let args = match UpdateArgs::parse(argv) {
+        ParsedUpdate::Args(args) => args,
+        ParsedUpdate::Refusal { message, .. } => panic!("{argv:?}: {message}"),
+    };
+    let pr = DerivedPr {
+        pr_number: None,
+        pr_url: None,
+        add_pr_url: None,
+        clearing_number: false,
+    };
+    let tokens = referred_tokens(&args);
+    let (base_version, snapshot) = if scoped {
+        write_scope::read_scoped(graph, &scope_ask(&args, &tokens))
+            .unwrap()
+            .unwrap_or_else(|| panic!("{argv:?}: the index names every row"))
+    } else {
+        graph_store::read_snapshot(graph).unwrap()
+    };
+    let within = snapshot.scope.as_ref().map(|scope| &scope.derive);
+    let rows = snapshot.rows.clone();
+    let planned = plan_mutation(rows, within, &args, None, false, None, None, &pr)
+        .unwrap_or_else(|refusal| panic!("{argv:?}: {}", refusal.message));
+    let MutationPlan::Applied { working, rungs, .. } = planned;
+    let input = MutateInput {
+        entries: working,
+        canonical_path: None,
+        base_version,
+        plan_rungs: Some(rungs),
+    };
+    let published = if scoped {
+        graph_store::locked_mutate_snapshot(graph, input, snapshot, LOCK_TIMEOUT)
+    } else {
+        graph_store::locked_mutate(graph, input, LOCK_TIMEOUT)
+    };
+    published.unwrap_or_else(|error| panic!("{argv:?}: {error}"));
+}
+
+/// The scoped write reads a few rows and must answer as if it had read them
+/// all: one case for each class of field an update can change.
+#[test]
+fn a_scoped_update_stores_the_same_rows_as_the_whole_graph_recompute() {
+    use write_scope::tests::{stored, World};
+    let world = World::new();
+    let bind = format!("plan_path={}", world.plan("free", "ready"));
+    let cases: Vec<Vec<&str>> = vec![
+        vec!["x-000b", "title=renamed"],
+        vec!["x-000b", "priority=p1", "size=S"],
+        vec!["x-000b", "tags+=area:fleet"],
+        vec!["x-000c", bind.as_str()],
+        vec!["x-000a", "plan_path=null"],
+        vec!["x-000a", "pr_number=7"],
+        vec!["x-000a", "parent=x-0003"],
+        vec!["x-000a", "parent=null"],
+        vec!["x-0011", "parent=x-0002"],
+        vec!["x-000c", "blocked_by=x-000b"],
+        vec!["x-000b", "blocked_by-=x-000a"],
+        vec!["x-000a", "related+=x-0010"],
+        vec!["x-0010", "related-=x-000b"],
+        vec!["x-0010", "type=epic"],
+        vec!["x-000c", "caused_by=x-0012"],
+    ];
+    for (n, case) in cases.iter().enumerate() {
+        let argv: Vec<String> = case.iter().map(|token| token.to_string()).collect();
+        let whole = world.graph(&format!("whole-{n}"));
+        let scoped = world.graph(&format!("scoped-{n}"));
+        let before = stored(&scoped);
+        assert_eq!(before, stored(&whole), "{case:?}: both stores start alike");
+        publish_update(&whole, &argv, false);
+        publish_update(&scoped, &argv, true);
+        assert_ne!(stored(&scoped), before, "{case:?}: the write landed");
+        assert_eq!(stored(&scoped), stored(&whole), "{case:?}");
+    }
+}
+
+/// The write door itself, not a bypass: the resolver gate accepts a slug for
+/// an archived superseded row, the mutator finds the row by the canonical id
+/// the gate returned, and the write lands without waking the node or moving
+/// its status. A token naming no node has nothing to touch: the gate refuses
+/// before any write (pinned in node_ref_tests, the resolver's own file).
+#[test]
+fn update_superseded_archived_slug() {
+    let _lock = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let _state = crate::claims::EnvVarGuard::set("FNO_STATE_DIR", dir.path().to_str().unwrap());
+    // The door reads exactly this path, so the store seeds there. The
+    // nodes table CHECKs archived_at as a timestamp, so the marker word
+    // would route the row to nodes_raw and miss the index column; a real
+    // timestamp at run time keeps the row in nodes and the date out of the
+    // file.
+    let now = crate::graph_store::now_isoformat();
+    let graph = settings::graph_path();
+    crate::graph_store::seed_rows(
+        &graph,
+        &[
+            serde_json::json!({
+                "id": "x-bbbb2222", "slug": "old-slug", "title": "Old Slug",
+                "type": "feature", "priority": "p2", "project": "fno",
+                "status": "superseded", "superseded_by": "x-cccc3333",
+                "archived_at": now.as_str(), "tags": []
+            }),
+            serde_json::json!({
+                "id": "x-cccc3333", "slug": "charlie-three", "title": "Charlie Three",
+                "type": "feature", "priority": "p2", "status": "done"
+            }),
+        ],
+    )
+    .unwrap();
+    let argv: Vec<String> = ["old-slug", "tags+=fleet"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let args = match UpdateArgs::parse(&argv) {
+        ParsedUpdate::Args(args) => args,
+        ParsedUpdate::Refusal { message, .. } => panic!("parse refused: {message}"),
+    };
+    run_native(&args).unwrap_or_else(|e| panic!("archived slug must apply: {}", e.message));
+    let rows = graph_store::read_rows(&graph).unwrap();
+    let row = rows
+        .iter()
+        .find(|r| r.get("id").and_then(Value::as_str) == Some("x-bbbb2222"))
+        .expect("the seeded row");
+    assert_eq!(
+        row.get("status").and_then(Value::as_str),
+        Some("superseded"),
+        "a write never moves the status"
+    );
+    assert_eq!(
+        row.get("archived_at").and_then(Value::as_str),
+        Some(now.as_str()),
+        "a write never wakes the node"
+    );
+    let tags = row
+        .get("tags")
+        .and_then(Value::as_array)
+        .expect("tags stayed an array");
+    assert!(
+        tags.iter().any(|t| t.as_str() == Some("fleet")),
+        "the write landed: tags now hold fleet"
+    );
 }

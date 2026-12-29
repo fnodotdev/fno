@@ -136,6 +136,10 @@ pub fn maybe_tick(arm: &Arm, home: crate::paths::AgentsHome) {
     }
     let flag = Arc::clone(&arm.in_flight);
     std::thread::spawn(move || {
+        let _pass = crate::runtime::arm_pass::Pass::enter(
+            "slot_cutover",
+            std::time::Duration::from_secs(SLOT_CUTOVER_INTERVAL_S),
+        );
         let _gate = InFlight(flag);
         tick_once(
             &home,

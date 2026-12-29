@@ -441,7 +441,7 @@ fn deliver(sid: &str, text: &str) -> bool {
 }
 
 fn notify_operator(title: &str, body: &str) -> bool {
-    crate::operator_notice::notify_operator_confirmed(title, body, Some("fno agent status"))
+    crate::operator_notice::notify_operator_confirmed(title, body, Some("fno agent session status"))
 }
 
 /// The beat's cron act: a codex lead the wake reached gets its
@@ -999,7 +999,7 @@ pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
     let flag = Arc::clone(&arm.in_flight);
     let config_cwd = arm.config_cwd.clone();
     tokio::task::spawn_blocking(move || {
-        let _gate = crate::daemon::SweepGate(flag);
+        let _gate = crate::runtime::arm_pass::Gate::new(flag, "lead_wake", interval);
         let outcome = match run_pass(&home, &config_cwd) {
             Ok(outcome) => outcome,
             Err(error) => Outcome {

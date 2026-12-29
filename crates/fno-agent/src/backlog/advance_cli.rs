@@ -151,6 +151,11 @@ pub fn run(args: &[String]) -> i32 {
         return 0;
     }
     let canonical = o.epic.as_ref().and_then(|epic| {
+        let graph = super::settings::graph_path();
+        let one = crate::graph_store::read_one(&graph, epic).ok().flatten();
+        if one.is_some_and(|row| s(&row, "id") == epic) {
+            return Some(epic.clone());
+        }
         rows().ok().and_then(|rows| {
             crate::backlog_ready::find_node_index(&rows, epic)
                 .0
@@ -282,7 +287,10 @@ pub(super) fn ready(
     project: Option<&str>,
     epic: Option<&str>,
 ) -> Result<Vec<Value>, String> {
-    let occupied = advance::live_worked_overlay()?.into_keys().collect();
+    let occupied = crate::backlog::worked::live_worked_node_ids(entries)?
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
     let opts = crate::backlog_ready::ReadyOpts {
         project: project.map(str::to_string),
         all: project.is_none(),
@@ -395,7 +403,11 @@ pub(super) fn cap_verdict(
     (left.is_some_and(|n| n <= 0), None, left)
 }
 fn drain(o: &Args) -> Result<Value, String> {
-    let entries = rows()?;
+    let graph = super::settings::graph_path();
+    let entries = match crate::backlog::write_scope::pick_rows(&graph, o.epic.as_deref()) {
+        Some(entries) => entries,
+        None => rows()?,
+    };
     let mut label = o
         .epic
         .as_deref()

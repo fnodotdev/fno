@@ -153,7 +153,7 @@ pub fn maybe_tick(arm: &Arm, home: crate::paths::AgentsHome) {
     let last_fold_gate = Arc::clone(&arm.last_fold);
     let cwd = arm.config_cwd.clone();
     tokio::task::spawn_blocking(move || {
-        let _gate = crate::daemon::SweepGate(flag);
+        let _gate = crate::runtime::arm_pass::Gate::new(flag, "notice_route", interval);
         let outcome = match run_pass(&home, &cwd) {
             Ok(o) => o,
             Err(e) => crate::lead_wake::Outcome {
@@ -831,7 +831,7 @@ pub(crate) struct FoldRow {
 /// The fold's memory: one entry per failure key, persisted at
 /// `~/.fno/state/notice-route/fold.json`. It answers "is there already a node
 /// for this key" without a graph search; the node still carries the
-/// `failure-key:<sha8>` tag a human can grep.
+/// `failure-key-<sha8>` tag a human can grep.
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct FoldState {
     pub(crate) keys: BTreeMap<String, KeyState>,
@@ -844,6 +844,32 @@ pub(crate) struct KeyState {
     pub(crate) completed_at: Option<i64>,
     pub(crate) last_encounter_ts: i64,
     pub(crate) last_question_ts: i64,
+    /// Set when refresh reached the node through `superseded_by`: the key
+    /// inherited its node, so it acts only at the floor. The default keeps
+    /// a stored ledger written before the field loadable.
+    #[serde(default)]
+    pub(crate) retargeted: bool,
+}
+
+impl FoldState {
+    /// The key has a node from here on, so later passes add to that node.
+    fn filed(&mut self, key: &str, node: &str, now: i64) {
+        let entry = self.keys.entry(key.to_string()).or_default();
+        entry.node = Some(node.to_string());
+        entry.created_at = Some(now);
+        entry.completed_at = None;
+        entry.retargeted = false;
+    }
+}
+
+/// The node that already carries `tag`. The graph is asked before a filing,
+/// because the fold's own ledger can miss one: a filing that ran past its
+/// bound, or a ledger file that is gone.
+fn node_tagged(rows: &[Value], tag: &str) -> Option<String> {
+    rows.iter()
+        .find(|row| crate::backlog::tags::row_tags(row).contains(&tag))
+        .and_then(RowFacts::id_of)
+        .map(str::to_string)
 }
 
 /// What the fold decided for one key this pass. The shell layer executes
@@ -918,6 +944,16 @@ pub(crate) fn steady_noise(etype: &str) -> bool {
     etype == "transition_rejected" || etype == "graph_status_drift"
 }
 
+/// The doubling question fires only at or above this many rows in the
+/// trailing 24h. Measured over 40 days of stored history across the
+/// space stores: noise tails double at 3 to 15 rows and the observed
+/// false questions rode counts of 5 to 8, while every real ramp doubled
+/// at 23 rows or more. The doubling question needs the floor for every
+/// key; a key that reached its node through supersession needs it
+/// before it acts at all, so a finished successor stays closed under a
+/// small tail.
+pub(crate) const QUESTION_MIN_ROWS: u64 = 20;
+
 /// The pure fold core over the trailing 7 days of rows. One decision per
 /// key with enough rows to act on; the shell layer executes the actions
 /// (create, encounter, reopen, mail, question) and the tests read them.
@@ -957,6 +993,12 @@ pub(crate) fn fold_pass(rows: &[FoldRow], state: &mut FoldState, now: i64) -> Ve
         let first_ts = c24.iter().map(|r| r.ts).min().unwrap_or(now);
         let last_ts = c24.iter().map(|r| r.ts).max().unwrap_or(now);
         let entry = state.keys.get(key).cloned();
+        // A key that reached its node through supersession acts only at
+        // the floor: a finished successor stays closed under a small
+        // tail, and a small tail raises no alert of any kind.
+        if entry.as_ref().is_some_and(|ks| ks.retargeted) && n24 < QUESTION_MIN_ROWS {
+            continue;
+        }
         // The row's own node hint: a failure naming its node routes to
         // that node's owner even before the fold's own node exists.
         let hint = c24.iter().find_map(|r| r.node.clone());
@@ -1004,17 +1046,19 @@ pub(crate) fn fold_pass(rows: &[FoldRow], state: &mut FoldState, now: i64) -> Ve
                 }
             },
         }
-        // The question leg: the 24h count doubling over the prior 24h (or
-        // a 3-day-old node still growing), once per day per key. The node
-        // named is the filed one; an unfilled key questions nothing.
+        // The question leg: the 24h count doubling over the prior 24h at
+        // QUESTION_MIN_ROWS or more (or a 3-day-old node still growing),
+        // once per day per key. The node named is the filed one; an
+        // unfilled key questions nothing, and a done node escalates
+        // through Reopen instead of aging unclaimed.
         let prior_n = prior.len() as u64;
-        let doubling = prior_n > 0 && n24 >= 2 * prior_n;
+        let doubling = prior_n > 0 && n24 >= 2 * prior_n && n24 >= QUESTION_MIN_ROWS;
         let aged_unclaimed = match &state.keys.get(key) {
             Some(ks) => {
                 let age_ok = ks
                     .created_at
                     .is_some_and(|c| now - c >= 3 * NOTICE_OPEN_SECS);
-                age_ok && n24 > prior_n
+                age_ok && ks.completed_at.is_none() && n24 > prior_n
             }
             None => false,
         };
@@ -1045,62 +1089,123 @@ fn spaces_dir() -> Option<std::path::PathBuf> {
     crate::paths::spaces_root_opt()
 }
 
-/// The trailing 7 days of foldable rows from every space journal
-/// (advance_failed ran 2,705 times in a NON-default space, so the scan is
-/// never one journal).
-pub(crate) fn scan_rows(now: i64) -> Vec<FoldRow> {
+/// The registered event types the fold reads. The store refuses a type the
+/// registry does not hold, so this list misses no stored failure, and naming
+/// the types keeps each read an index seek.
+fn failure_types() -> &'static [String] {
+    #[derive(serde::Deserialize)]
+    struct Registry {
+        event_types: BTreeMap<String, serde::de::IgnoredAny>,
+    }
+    static TYPES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    TYPES.get_or_init(|| {
+        let registry: Registry =
+            serde_json::from_str(include_str!("event_store/events_schema.json"))
+                .expect("events_schema.json must deserialize (generated by build.rs)");
+        registry
+            .event_types
+            .into_keys()
+            .filter(|kind| foldable(kind))
+            .collect()
+    })
+}
+
+/// The rows of `types` that every space store committed in the last
+/// `window` seconds. The fold runs in the daemon, so the walk is bounded
+/// twice: a store nobody wrote inside the window costs a file time check,
+/// and any other store answers one read by type and time.
+fn space_rows(types: &[String], now: i64, window: i64) -> Vec<crate::event_store::EventRow> {
+    let mut out = Vec::new();
     let Some(spaces) = spaces_dir() else {
-        return Vec::new();
+        return out;
     };
-    let week = 7 * NOTICE_OPEN_SECS;
-    let mut out: Vec<FoldRow> = Vec::new();
     let Ok(entries) = std::fs::read_dir(&spaces) else {
         return out;
     };
-    let mut dirs: Vec<std::path::PathBuf> =
-        entries.filter_map(|e| e.ok()).map(|e| e.path()).collect();
+    let query = crate::event_store::EventQuery {
+        types: types.to_vec(),
+        since_ms: Some((now - window) * 1_000),
+        ..Default::default()
+    };
+    let mut dirs: Vec<PathBuf> = entries.filter_map(|e| e.ok()).map(|e| e.path()).collect();
     dirs.sort();
     for space in dirs {
         let journal = space.join("events.jsonl");
-        let Ok(raw) = std::fs::read_to_string(&journal) else {
+        if !written_within(&crate::event_store::store_path(&journal), now, window) {
             continue;
-        };
-        for line in raw.lines() {
-            let row = journal_row(&line, now, week);
-            if let Some(row) = row {
-                out.push(row);
-            }
+        }
+        match crate::event_store::query_events(&journal, &query) {
+            Ok(rows) => out.extend(rows),
+            Err(e) => eprintln!("notice fold: {} not read: {e}", journal.display()),
         }
     }
     out
 }
 
-/// One journal line as a fold row, when it is foldable and inside the
-/// window. Out-of-window and unparseable lines contribute nothing.
-fn journal_row(line: &str, now: i64, week: i64) -> Option<FoldRow> {
-    let v = serde_json::from_str::<Value>(line).ok()?;
-    let ts = v.get("ts").and_then(Value::as_str).and_then(parse_iso)?;
-    if now < ts || now - ts >= week {
+/// True when the store exists and took a write in the last `window` seconds.
+/// A commit lands in the `-wal` file first, so both file times count.
+fn written_within(store: &Path, now: i64, window: i64) -> bool {
+    let mut wal = store.as_os_str().to_owned();
+    wal.push("-wal");
+    store.is_file()
+        && [store, Path::new(&wal)]
+            .into_iter()
+            .any(|file| file_age_secs(file, now).is_some_and(|age| age <= window))
+}
+
+/// The trailing 7 days of foldable rows from every space store
+/// (advance_failed ran 2,705 times in a NON-default space, so the scan is
+/// never one store).
+pub(crate) fn scan_rows(now: i64) -> Vec<FoldRow> {
+    let week = 7 * NOTICE_OPEN_SECS;
+    space_rows(failure_types(), now, week)
+        .iter()
+        .filter_map(|row| fold_row(row, now, week))
+        .collect()
+}
+
+/// The fields a failure row names its cause and its node with.
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+struct FailureData {
+    error: Value,
+    reason: Value,
+    stage: Value,
+    node: Value,
+    node_id: Value,
+}
+
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+struct FailureLine {
+    data: FailureData,
+}
+
+/// The first of `fields` that holds text.
+fn first_text(fields: [&Value; 3]) -> Option<String> {
+    fields
+        .into_iter()
+        .filter_map(Value::as_str)
+        .find(|text| !text.trim().is_empty())
+        .map(str::to_string)
+}
+
+/// One stored row as a fold row, when it is foldable and inside the window.
+/// A type that carries no `error` says what failed in `reason` or `stage`;
+/// without that, every cause of the type would fold into one key.
+fn fold_row(row: &crate::event_store::EventRow, now: i64, week: i64) -> Option<FoldRow> {
+    let ts = row.ts_ms.div_euclid(1_000);
+    if now < ts || now - ts >= week || !foldable(&row.r#type) {
         return None;
     }
-    let etype = v.get("type").and_then(Value::as_str)?;
-    if !foldable(etype) {
-        return None;
-    }
-    let error = v
-        .get("data")
-        .and_then(|d| d.get("error"))
-        .and_then(Value::as_str)
-        .unwrap_or("");
+    let data = serde_json::from_str::<FailureLine>(&row.line)
+        .unwrap_or_default()
+        .data;
     Some(FoldRow {
         ts,
-        etype: etype.to_string(),
-        error: error.to_string(),
-        node: v
-            .get("data")
-            .and_then(|d| d.get("node"))
-            .and_then(Value::as_str)
-            .map(str::to_string),
+        etype: row.r#type.clone(),
+        error: first_text([&data.error, &data.reason, &data.stage]).unwrap_or_default(),
+        node: first_text([&data.node, &data.node_id, &Value::Null]),
     })
 }
 
@@ -1110,10 +1215,33 @@ fn parse_iso(raw: &str) -> Option<i64> {
         .map(|value| value.timestamp())
 }
 
+/// The part of a `context_snapshot` row the banner leg reads.
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+struct Snapshot {
+    session_id: String,
+    source_manifest: Vec<Banner>,
+}
+
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+struct Banner {
+    source_id: String,
+    bytes: Option<u64>,
+    content_hash: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct SnapshotLine {
+    data: Snapshot,
+}
+
 /// The banner leg (AC17): warning producers whose ONE content_hash reached
 /// 3 distinct session_ids inside 24h fold as `banner` rows keyed
 /// `banner_repeated:<producer id>`. The snapshot manifest is the source:
 /// `data.source_manifest[]` carries source_id + content_hash per producer.
+/// A producer that printed nothing hashes the same everywhere, so 0 bytes is
+/// silence and never a repeated banner.
 pub(crate) fn scan_banners(
     now: i64,
     warning_ids: &std::collections::HashSet<String>,
@@ -1122,58 +1250,21 @@ pub(crate) fn scan_banners(
     if warning_ids.is_empty() {
         return out;
     }
-    let Some(spaces) = spaces_dir() else {
-        return out;
-    };
-    let Ok(entries) = std::fs::read_dir(&spaces) else {
-        return out;
-    };
-    let mut dirs: Vec<std::path::PathBuf> =
-        entries.filter_map(|e| e.ok()).map(|e| e.path()).collect();
-    dirs.sort();
     // (producer id, content_hash) -> distinct sessions in 24h.
     let mut seen: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
-    for space in dirs {
-        let journal = space.join("events.jsonl");
-        let Ok(raw) = std::fs::read_to_string(&journal) else {
+    for row in space_rows(&["context_snapshot".to_string()], now, NOTICE_OPEN_SECS) {
+        let Ok(line) = serde_json::from_str::<SnapshotLine>(&row.line) else {
             continue;
         };
-        for line in raw.lines() {
-            let Ok(v) = serde_json::from_str::<Value>(line) else {
+        for banner in line.data.source_manifest {
+            let printed = banner.bytes.is_some_and(|bytes| bytes > 0);
+            let Some(hash) = banner.content_hash.filter(|_| printed) else {
                 continue;
             };
-            if v.get("type").and_then(Value::as_str) != Some("context_snapshot") {
-                continue;
-            }
-            let ts = v.get("ts").and_then(Value::as_str).and_then(parse_iso);
-            let age = now - ts.unwrap_or(i64::MAX);
-            if !(0..NOTICE_OPEN_SECS).contains(&age) {
-                continue;
-            }
-            let sid = v
-                .get("data")
-                .and_then(|d| d.get("session_id"))
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            let manifest = v
-                .get("data")
-                .and_then(|d| d.get("source_manifest"))
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-            for row in manifest {
-                let id = row.get("source_id").and_then(Value::as_str).unwrap_or("");
-                if !warning_ids.contains(id) {
-                    continue;
-                }
-                let hash = row
-                    .get("content_hash")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                seen.entry((id.to_string(), hash.to_string()))
+            if warning_ids.contains(&banner.source_id) {
+                seen.entry((banner.source_id, hash))
                     .or_default()
-                    .push(sid.clone());
+                    .push(line.data.session_id.clone());
             }
         }
     }
@@ -1275,11 +1366,12 @@ fn save_fold_state(state: &FoldState) {
 }
 
 /// The tag a filed node carries, and the fold ledger's key: the first 8
-/// hex of the sha256 over the failure key.
+/// hex of the sha256 over the failure key. A free marker: the filing door
+/// refuses a `:` tag whose facet it does not know.
 pub(crate) fn failure_tag(key: &str) -> String {
     let digest = sha2::Sha256::digest(key.as_bytes());
     let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-    format!("failure-key:{}", &hex[..8])
+    format!("failure-key-{}", &hex[..8])
 }
 
 /// Append one encounter as the system component: the daemon holds no
@@ -1359,10 +1451,30 @@ fn execute_fold(
     detail: &mut Vec<String>,
 ) -> u64 {
     let mut acted = 0u64;
+    // One graph read per pass, and the daemon's shared copy of it: a fresh
+    // parse per filing would hold a second whole graph in the daemon.
+    let mut graph_rows: Option<Result<Arc<Vec<Value>>, crate::backlog::api::ApiError>> = None;
     for action in actions {
         match action {
             FoldAction::FileNode { key, first_ts, last_ts, count, hint } => {
                 let tag = failure_tag(&key);
+                let rows = graph_rows.get_or_insert_with(|| {
+                    crate::gc_sweep::graph_snapshot::working_rows(
+                        &crate::backlog::settings::graph_path(),
+                    )
+                });
+                let known = match rows {
+                    Ok(rows) => node_tagged(rows.as_slice(), &tag),
+                    Err(e) => {
+                        detail.push(format!("fold: {tag} not filed, graph unread: {}", e.0));
+                        continue;
+                    }
+                };
+                if let Some(node) = known {
+                    state.filed(&key, &node, now);
+                    save_fold_state(state);
+                    continue;
+                }
                 let title = format!("Repeated failure: {}", key.split(':').next().unwrap_or("event"));
                 let details = format!(
                     "Folded by notice_route: {count} rows of {key} in 24h (first {first_ts}, last {last_ts}). Tag {tag}."
@@ -1376,21 +1488,32 @@ fn execute_fold(
                     // prompt: --separate always mints its own node.
                     "--separate",
                     "-J", "--details", &details,
-                ]);
+                ]).args(crate::backlog::create_cli::machine_filing_args(&details));
                 let new_node = crate::bounded_cmd::output_with_timeout_result(cmd, 30)
                     .ok()
-                    .filter(|o| o.status.success())
+                    .filter(|o| {
+                        if !o.status.success() {
+                            eprintln!("notice filing refused: {}", String::from_utf8_lossy(&o.stderr));
+                        }
+                        o.status.success()
+                    })
                     .and_then(|o| receipt_id(&String::from_utf8_lossy(&o.stdout)));
-                let entry = state.keys.entry(key.clone()).or_default();
-                entry.node = new_node.clone();
-                entry.created_at = Some(now);
-                entry.completed_at = None;
-                if let Some(node) = new_node.or(hint) {
-                    if mail_node_owner(w, Some(&node), &format!("Repeated failure filed: {count} rows of {key} in 24h. Node carries tag {tag}."), now) {
-                        acted += 1;
-                    } else {
-                        detail.push(format!("fold: undelivered mail for {tag}"));
-                    }
+                // A refused filing leaves no key state, so the next pass tries
+                // again, and it is never counted as an action.
+                let Some(node) = new_node else {
+                    detail.push(format!("fold: filing refused for {tag}"));
+                    continue;
+                };
+                // Saved at once: a daemon that stops mid-pass keeps the filing.
+                state.filed(&key, &node, now);
+                save_fold_state(state);
+                // The failing node's own owner reads it first, when the row
+                // named one.
+                let addressee = hint.as_deref().unwrap_or(&node);
+                if mail_node_owner(w, Some(addressee), &format!("Repeated failure filed as {node}: {count} rows of {key} in 24h. The node carries tag {tag}."), now) {
+                    acted += 1;
+                } else {
+                    detail.push(format!("fold: undelivered mail for {tag}"));
                 }
                 acted += 1;
             }
@@ -1509,19 +1632,30 @@ fn refresh_completion(state: &mut FoldState, now: i64) {
     let Ok(rows) = crate::graph_store::read_rows(&graph) else {
         return;
     };
+    refresh_from_rows(state, &rows, now);
+}
+
+/// The pure half of `refresh_completion`, so the tests can play the
+/// graph. Each key follows its filed node through supersession, then
+/// reads that live row's status: done completes the key, anything else
+/// leaves it open.
+fn refresh_from_rows(state: &mut FoldState, rows: &[Value], now: i64) {
     for ks in state.keys.values_mut() {
-        let Some(node) = &ks.node else { continue };
-        let Some(row) = rows
-            .iter()
-            .find(|r| RowFacts::id_of(r) == Some(node.as_str()))
-        else {
+        let Some(cached) = ks.node.clone() else {
             continue;
         };
-        if row.get("status").and_then(Value::as_str) == Some("done") {
+        let Some((live, row)) = follow_supersession(rows, &cached) else {
+            continue;
+        };
+        if live != cached {
+            ks.node = Some(live);
+            ks.retargeted = true;
+        }
+        let facts = RowFacts::of(row);
+        if facts.and_then(|f| f.status().as_str()) == Some("done") {
             if ks.completed_at.is_none() {
-                ks.completed_at = row
-                    .get("completed_at")
-                    .and_then(Value::as_str)
+                ks.completed_at = facts
+                    .and_then(|f| f.completed_at().as_str())
                     .and_then(parse_iso)
                     .or(Some(now));
             }
@@ -1529,6 +1663,33 @@ fn refresh_completion(state: &mut FoldState, now: i64) {
             ks.completed_at = None;
         }
     }
+}
+
+/// The live row behind `id`: a superseded row hands off to its
+/// `superseded_by` successor, up to a short cap (a cycle stops at the
+/// last resolvable row). A missing row returns None, so the key keeps
+/// its cached node.
+fn follow_supersession<'a>(rows: &'a [Value], id: &str) -> Option<(String, &'a Value)> {
+    let mut live = id.to_string();
+    let mut row = rows
+        .iter()
+        .find(|r| RowFacts::id_of(r) == Some(live.as_str()))?;
+    for _ in 0..8 {
+        let facts = RowFacts::of(row)?;
+        if facts.status().as_str() != Some("superseded") {
+            break;
+        }
+        match facts.superseded_by().as_str() {
+            Some(next) if !next.is_empty() => {
+                live = next.to_string();
+                row = rows
+                    .iter()
+                    .find(|r| RowFacts::id_of(r) == Some(live.as_str()))?;
+            }
+            _ => break,
+        }
+    }
+    Some((live, row))
 }
 
 /// The hourly fold: scan, decide, execute, persist. Returns (acted, skip).

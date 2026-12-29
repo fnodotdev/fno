@@ -121,7 +121,7 @@ pub fn run_drain_self(args: &[String]) -> i32 {
     } else {
         if !to_print.is_empty() {
             out.push_str(&format!(
-                "[fno agent mail] {} message(s) for {handle}:\n",
+                "[fno mail] {} message(s) for {handle}:\n",
                 to_print.len()
             ));
             for m in &to_print {
@@ -133,7 +133,7 @@ pub fn run_drain_self(args: &[String]) -> i32 {
         }
         if !job_to_print.is_empty() {
             out.push_str(&format!(
-                "\n[fno agent mail] {} job message(s) for {}:\n",
+                "\n[fno mail] {} job message(s) for {}:\n",
                 job_to_print.len(),
                 job_addr.as_deref().unwrap_or("")
             ));
@@ -145,9 +145,7 @@ pub fn run_drain_self(args: &[String]) -> i32 {
             }
         }
         if !to_print.is_empty() || !job_to_print.is_empty() {
-            out.push_str(
-                "\n[fno agent mail] to answer one: fno agent mail reply --to <id> --body \"...\"\n",
-            );
+            out.push_str("\n[fno mail] to answer one: fno mail reply --to <id> --body \"...\"\n");
         }
     }
     // Delivery gates the ack: a failed write or flush leaves every cursor

@@ -34,7 +34,7 @@ pub(crate) fn dispatch_spawn_argv(
 ) -> Vec<String> {
     let mut argv: Vec<String> = [
         fno.to_string(),
-        "agents".to_string(),
+        "agent".to_string(),
         "spawn".to_string(),
         "--node".to_string(),
         node_id.to_string(),
@@ -144,9 +144,9 @@ pub(crate) async fn run_fno_captured_full(
     timeout: Duration,
     deadline: tokio::time::Instant,
 ) -> Result<(bool, String, String, i32), CaptureFailure> {
-    let mut command = crate::process_admission::tokio_command(argv[0]);
+    let command = fno_proto::git::argv_in(argv, ".");
+    let mut command = tokio::process::Command::from(command);
     command
-        .args(&argv[1..])
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
     let fut = crate::process_admission::tokio_output(&mut command);
@@ -175,7 +175,7 @@ pub(crate) async fn run_fno_captured_full(
 /// rides only when the user pressed it (the per-request composer override,
 /// journaled server-side).
 pub(crate) fn launch_spawn_argv(fno: &str, req: &AgentLaunchRequest, session: &str) -> Vec<String> {
-    let mut argv: Vec<String> = vec![fno.to_string(), "agents".to_string(), "spawn".to_string()];
+    let mut argv: Vec<String> = vec![fno.to_string(), "agent".to_string(), "spawn".to_string()];
     argv.extend(["--cwd".to_string(), req.cwd.clone()]);
     if let Some(host) = &req.host {
         argv.extend(["--name".to_string(), format!("@{host}")]);
@@ -360,8 +360,8 @@ pub(crate) enum LaunchOutcome {
     Launched {
         name: String,
         pane: Option<u64>,
-        /// Seed fact off the receipt, kept SEPARATE from birth: an
-        /// intentionally empty seed ("unattempted") is not a failed delivery.
+        /// Seed fact off the receipt, kept SEPARATE from birth: a worker can
+        /// be born while its task was held and never sent ("unattempted").
         seed_delivered: Option<bool>,
     },
     /// The door refused before any effect. Deliberate retry is safe.
@@ -523,9 +523,8 @@ pub(crate) fn decode_launch_outcome(exit_ok: bool, stdout: &str, stderr: &str) -
                 .unwrap_or("")
                 .to_string();
             let pane = v.get("pane_id").and_then(|p| p.as_u64());
-            // seed: "submitted" proves delivery; "unattempted" with an empty
-            // request message is the intentional interactive case. Absent or
-            // other -> unproven.
+            // seed: "submitted" proves delivery; "unattempted" means the task
+            // was held and never sent. Absent or other -> unproven.
             let seed_delivered = v
                 .get("seed")
                 .and_then(|s| s.as_str())
@@ -736,7 +735,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::env::set_var("FNO_AGENT_HOME", &dir);
-        let argv = ["fno", "agents", "spawn", "--name", "w"];
+        let argv = ["fno", "agent", "spawn", "--name", "w"];
         note_spawn_refused(
             &argv,
             2,
@@ -761,7 +760,7 @@ mod tests {
         .unwrap();
         assert_eq!(row["type"], "agent_spawn_refused");
         assert_eq!(row["source"], "daemon");
-        assert_eq!(row["data"]["argv"][0], "agents");
+        assert_eq!(row["data"]["argv"][0], "agent");
         assert_eq!(row["data"]["exit_code"], 2);
         assert!(row["data"]["reason"]
             .as_str()
@@ -853,7 +852,7 @@ mod tests {
             launch_spawn_argv("fno", &req, "work"),
             vec![
                 "fno",
-                "agents",
+                "agent",
                 "spawn",
                 "--cwd",
                 "/tmp/proj",
@@ -923,7 +922,7 @@ mod tests {
             launch_spawn_argv("fno", &configured_route, "work"),
             vec![
                 "fno",
-                "agents",
+                "agent",
                 "spawn",
                 "--cwd",
                 "/tmp/open-models",
@@ -971,7 +970,7 @@ mod tests {
             launch_spawn_argv("fno", &thread, "s"),
             vec![
                 "fno",
-                "agents",
+                "agent",
                 "spawn",
                 "--cwd",
                 "/tmp/p2",
@@ -1012,7 +1011,7 @@ mod tests {
             launch_spawn_argv("fno", &pane, "s"),
             vec![
                 "fno",
-                "agents",
+                "agent",
                 "spawn",
                 "--cwd",
                 "/tmp/p6",
@@ -1143,7 +1142,7 @@ mod tests {
             launch_spawn_argv("fno", &new_tab, "s"),
             vec![
                 "fno",
-                "agents",
+                "agent",
                 "spawn",
                 "--cwd",
                 "/tmp/p4",
@@ -1189,7 +1188,7 @@ mod tests {
             launch_spawn_argv("fno", &req, "s"),
             vec![
                 "fno",
-                "agents",
+                "agent",
                 "spawn",
                 "--cwd",
                 "/tmp/proj",
@@ -1232,9 +1231,8 @@ mod tests {
                 seed_delivered: None
             }
         );
-        // An intentionally seedless launch: "unattempted" is NOT a failure
-        // when the request carried no message - it stays a birth whose seed
-        // fact reads false.
+        // A task held and never sent is still a birth; its seed fact reads
+        // false.
         assert_eq!(
             decode_launch_outcome(
                 true,
@@ -1291,7 +1289,7 @@ mod tests {
             .join(format!("fno-spawn-notice-{}", std::process::id()))
             .join("no-such-fno");
         let missing = missing.display().to_string();
-        let argv = [missing.as_str(), "agents", "spawn"];
+        let argv = [missing.as_str(), "agent", "spawn"];
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
 
         let plain = run_fno_captured_full(&argv, Duration::from_secs(5), deadline).await;

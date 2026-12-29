@@ -529,7 +529,7 @@ fn should_close(batch: Option<&Value>, next_node: Option<&Value>) -> (bool, Stri
 
 /// Fetch a node dict through the native get door, or None on any failure.
 fn get_node(node_id: &str) -> Option<Value> {
-    let out = std::process::Command::new(std::env::current_exe().ok()?)
+    let out = std::process::Command::new(crate::agent_binary::resolve())
         .args(["backlog", "get", node_id])
         .output_bounded(LOCAL_SECS)
         .ok()?;
@@ -545,10 +545,7 @@ fn get_node(node_id: &str) -> Option<Value> {
 /// every open batch on one bad tick. The caller skips the tick on Err.
 /// `mission` scopes the peek to the same candidate set the daemon dispatches.
 fn peek_next(project: Option<&str>, mission: Option<&str>) -> Result<Option<Value>, String> {
-    let mut cmd = std::process::Command::new(
-        std::env::current_exe()
-            .map_err(|_| "fno backlog next failed: no current binary".to_string())?,
-    );
+    let mut cmd = std::process::Command::new(crate::agent_binary::resolve());
     cmd.args(["backlog", "next"]);
     if let Some(p) = project {
         cmd.args(["--project", p]);
@@ -629,7 +626,7 @@ fn prepare_start(_node_id: &str, domain: &str, repo: &str, root: &Path) -> Value
     // project refuses and degrades to solo below, never launches on canonical.
     let mut cmd = vec![crate::scrape::fno_bin().to_string_lossy().into_owned()];
     cmd.extend([
-        "agents".to_string(),
+        "agent".to_string(),
         "workspace".to_string(),
         "worktree".to_string(),
         "ensure".to_string(),
@@ -925,9 +922,8 @@ fn check_stale_base(base: &str, cwd: &Path) -> (i32, Option<String>) {
     // The fetch advances the remote-tracking ref, so it takes TWO words
     // (remote + ref), never the `remote/ref` spelling the comparison reads.
     let (remote, refname) = compare.split_once('/').unwrap_or(("origin", base));
-    let fetch = std::process::Command::new("git")
+    let fetch = fno_proto::git::git_in(cwd)
         .args(["fetch", remote, refname, "--quiet"])
-        .current_dir(cwd)
         .output_bounded(crate::bounded_cmd::NET_SECS);
     match fetch {
         Err(_) => {
@@ -947,9 +943,8 @@ fn check_stale_base(base: &str, cwd: &Path) -> (i32, Option<String>) {
         _ => {}
     }
     let run_git = |args: &[&str]| -> Option<std::process::Output> {
-        std::process::Command::new("git")
+        fno_proto::git::git_in(cwd)
             .args(args)
-            .current_dir(cwd)
             .output_bounded(LOCAL_SECS)
             .ok()
     };
@@ -1118,7 +1113,7 @@ fn ship_batch(domain: &str, base: &str, title: Option<&str>, root: &Path) -> Shi
             };
         }
         // The duplicate guard rides the native pr-create check-only door.
-        let dup = std::process::Command::new(std::env::current_exe().unwrap_or_default())
+        let dup = std::process::Command::new(crate::agent_binary::resolve())
             .args([
                 "pr-create",
                 "--check-only",
@@ -1150,10 +1145,13 @@ fn ship_batch(domain: &str, base: &str, title: Option<&str>, root: &Path) -> Shi
         }
         // The ensure pass creates only a LOCAL branch, so push explicitly
         // before `gh pr create --head` (which does not push).
-        let pushed = std::process::Command::new("git")
-            .args(["push", "-u", "origin", &branch])
-            .current_dir(&wt)
-            .output_bounded(crate::bounded_cmd::NET_SECS);
+        // A push that exited 0 landed, even when an ssh master still holds
+        // its stderr: requeueing it would redo the batch.
+        let pushed = fno_proto::capture::settled(
+            fno_proto::git::git_in(&wt)
+                .args(["push", "-u", "origin", &branch])
+                .output_bounded(crate::bounded_cmd::NET_SECS),
+        );
         match pushed {
             Ok(p) if p.status.success() => {}
             Ok(p) => {
@@ -1202,12 +1200,11 @@ fn ship_batch(domain: &str, base: &str, title: Option<&str>, root: &Path) -> Shi
                 eprintln!("batch.ship: warning: no epic issue lines, the graph read failed: {e}")
             }
         }
-        let mut create_cmd = std::process::Command::new("gh");
-        create_cmd.args([
+        let create = [
             "pr", "create", "--title", &pr_title, "--body", &body, "--base", base, "--head",
             &branch,
-        ]);
-        create_cmd.current_dir(&wt);
+        ];
+        let create_cmd = fno_proto::git::tool_in("gh", &create, &wt);
         let created = crate::gh_budget::output(create_cmd);
         let created = match created {
             Ok(c) => c,
@@ -1295,35 +1292,17 @@ fn ship_batch(domain: &str, base: &str, title: Option<&str>, root: &Path) -> Shi
 // Wave-4-trigger metrics: does batching save CI runs net of abandonment waste?
 // ---------------------------------------------------------------------------
 
-const BATCH_EVENT_KINDS: [&str; 2] = ["active_backlog_batch_ship", "active_backlog_batch_abandon"];
+pub(super) const BATCH_EVENT_KINDS: [&str; 2] =
+    ["active_backlog_batch_ship", "active_backlog_batch_abandon"];
 
-/// Parse batch ship/abandon envelopes from an events.jsonl file; skips
-/// unparseable lines (append-only journals accumulate junk). `since` is an
-/// ISO-8601 UTC lower bound compared lexically - safe because the journal's
-/// `ts` is always `YYYY-MM-DDTHH:MM:SSZ`.
-fn read_batch_events(events_path: &Path, since: Option<&str>) -> Vec<Value> {
-    // The events store is the substrate (the cutover replaced the journal
-    // append with a SQL commit); import any legacy journal text, then query.
-    let _ = crate::event_store::import_all(events_path);
-    let query = crate::event_store::EventQuery {
-        types: BATCH_EVENT_KINDS.iter().map(|t| t.to_string()).collect(),
-        ..Default::default()
-    };
-    let Ok(rows) = crate::event_store::query_events(events_path, &query) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for row in rows {
-        let Ok(ev) = serde_json::from_str::<Value>(&row.line) else {
-            continue;
-        };
-        if let Some(since) = since {
-            let ts = ev.get("ts").and_then(Value::as_str).unwrap_or("");
-            if ts < since {
-                continue;
-            }
-        }
-        out.push(ev);
+/// The batch ship/abandon envelopes of one project, oldest first, with the
+/// history its checkout still holds. `since` is an ISO-8601 UTC lower bound
+/// compared lexically - safe because the journal's `ts` is always
+/// `YYYY-MM-DDTHH:MM:SSZ`.
+fn read_batch_events(root: &Path, since: Option<&str>) -> Vec<Value> {
+    let mut out = crate::law_match::project_events_of(root, &BATCH_EVENT_KINDS);
+    if let Some(since) = since {
+        out.retain(|ev| ev.get("ts").and_then(Value::as_str).unwrap_or("") >= since);
     }
     out
 }
@@ -1462,9 +1441,7 @@ fn batch_metrics(rest: &[String]) -> i32 {
     }
     let root = state_root(flag_value(rest, "--root"));
     let since = flag_value(rest, "--since").map(String::from);
-    // The wheel's metrics read the scoped project-root journal; the space
-    // resolver would read a store the wheel's writers never filled.
-    let events = read_batch_events(&root.join(".fno").join("events.jsonl"), since.as_deref());
+    let events = read_batch_events(&root, since.as_deref());
     let m = compute_metrics(&events);
     if has_flag(rest, "--json") || has_flag(rest, "-J") {
         emit_json(&m);

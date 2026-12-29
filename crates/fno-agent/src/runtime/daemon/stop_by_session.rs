@@ -1,7 +1,7 @@
 use crate::paths::AgentsHome;
 
 /// Resolve one registry entry by harness session id and stop it through the
-/// same confirmed worker path used by `fno agent stop`.
+/// same confirmed worker path used by `fno agent session stop`.
 pub(crate) async fn stop_session_for_home(
     home: &AgentsHome,
     session_id: &str,

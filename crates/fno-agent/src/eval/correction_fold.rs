@@ -258,8 +258,8 @@ fn head_reading(cwd: Option<&str>, now: &str) -> Reading {
     let Some(cwd) = cwd.filter(|c| Path::new(c).is_dir()) else {
         return Reading::unmeasured("the session cwd no longer exists");
     };
-    match std::process::Command::new("git")
-        .args(["-C", cwd, "rev-parse", "HEAD"])
+    match fno_proto::git::git_at(cwd)
+        .args(["rev-parse", "HEAD"])
         .output_bounded(LOCAL_SECS)
     {
         Ok(out) if out.status.success() => Reading::with_basis(
@@ -455,9 +455,7 @@ fn skill_reference(path: &str) -> Option<String> {
 
 /// The skill a `<command-name>` invocation names.
 fn command_skill(text: &str) -> Option<String> {
-    let (_, tail) = text.split_once("<command-name>")?;
-    let (name, _) = tail.split_once("</command-name>")?;
-    Some(name.trim().trim_start_matches('/').to_string())
+    crate::runtime::observer::typed_command(text).map(|(name, _)| name.to_string())
 }
 
 /// The ruling's session facts from one tool call, per harness shape. Rendered
@@ -536,7 +534,7 @@ fn command_key(tool: &str, input: &Value) -> Option<String> {
             break;
         }
     }
-    let words: Vec<&str> = rest
+    let mut words: Vec<&str> = rest
         .split_whitespace()
         .take_while(|w| {
             w.chars().next().is_some_and(|c| {
@@ -545,8 +543,15 @@ fn command_key(tool: &str, input: &Value) -> Option<String> {
         })
         .take(4)
         .collect();
+    // `fno mail <command>` is a word shorter than a nested group, so its
+    // fourth word is the recipient, except under `fno mail admin`.
+    if matches!(words.as_slice(), ["fno", "mail", third, _] if *third != "admin") {
+        words.truncate(3);
+    }
     if words.is_empty() {
         None
+    } else if is_help_call(raw) {
+        Some(format!("{} --help", words.join(" ")))
     } else {
         Some(words.join(" "))
     }
@@ -634,6 +639,18 @@ fn pop_codex_call(st: &mut SessionState, call_id: Option<&str>) -> Option<String
         None => st.codex_calls.len().checked_sub(1),
     };
     pos.map(|pos| st.codex_calls.remove(pos).1)
+}
+
+/// A single `--help` command prints usage on purpose: never a refusal, even
+/// when its exit status or flag is missing from the transcript. A pipe is
+/// still one command. A `;`, `&&`, `||` or newline joins a second command
+/// whose refusal this call must not hide.
+fn is_help_call(cmd: &str) -> bool {
+    if cmd.contains([';', '\n']) || cmd.contains("&&") || cmd.contains("||") {
+        return false;
+    }
+    cmd.split_whitespace()
+        .any(|w| matches!(w.trim_matches(|c| c == '"' || c == '\''), "--help"))
 }
 
 /// `fno agent spawn` inside a codex shell call names a child session.
@@ -736,14 +753,22 @@ fn scan_codex_output(
     if !crate::refusal_rate::is_refused(&text, None) {
         return;
     }
+    let cid = p.get("call_id").and_then(Value::as_str);
+    let cmd = pop_codex_call(st, cid);
+    if cmd.as_deref().is_some_and(is_help_call) {
+        return;
+    }
     let Some(bucket) = crate::refusal_rate::buckets_of(&text).find(|b| *b != "timeout") else {
         return;
     };
+    // A pipe (`fno x | tail`) exits 0 after a real refusal, so a clean exit
+    // clears only the usage text a successful call prints.
+    if bucket == "usage_error" && crate::session_activity::codex_output_exited_clean(&text) {
+        return;
+    }
     let line = crate::refusal_rate::bucket_line(&text, bucket);
     let mut counts = ScrubCounts::default();
     let (reason, _) = scrub_quote(&line, &mut counts);
-    let cid = p.get("call_id").and_then(Value::as_str);
-    let cmd = pop_codex_call(st, cid);
     let turn = cid
         .map(str::to_string)
         .unwrap_or_else(|| format!("L{}", st.line));
@@ -859,7 +884,9 @@ fn scan_tool_results(
                 ));
             }
             class @ ("command_failed" | "tool_use_error") => {
-                let bucket = crate::refusal_rate::buckets_of(&output).find(|b| *b != "timeout");
+                let bucket = crate::refusal_rate::buckets_of(&output)
+                    .find(|b| *b != "timeout")
+                    .filter(|_| !cmd.as_deref().is_some_and(is_help_call));
                 if let Some(bucket) = bucket {
                     let line = crate::refusal_rate::bucket_line(&output, bucket);
                     let mut counts = ScrubCounts::default();
@@ -1721,7 +1748,11 @@ pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
     let flag = Arc::clone(&arm.in_flight);
     let last_outcome = Arc::clone(&arm.last_outcome);
     tokio::task::spawn_blocking(move || {
-        let _gate = crate::daemon::SweepGate(flag);
+        let _gate = crate::runtime::arm_pass::Gate::new(
+            flag,
+            "correction_fold",
+            Duration::from_secs(TICK_INTERVAL_S),
+        );
         if let Some(receipt) = run_pass(&home) {
             if let Some(error) = receipt.append_error {
                 eprintln!("correction fold: append failed: {error}");

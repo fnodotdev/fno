@@ -8,7 +8,7 @@
 corpus = [
   "fno backlog get x-0000",
   "fno backlog note x-0000 progress",
-  "fno inbox operator status",
+  "fno inbox user status",
   "fno mail unread",
   "fno whoami",
   "fno agent mail unread",

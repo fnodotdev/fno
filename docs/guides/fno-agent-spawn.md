@@ -50,7 +50,7 @@ Routing is claude-only and reaches the `thread` and `headless` substrates only. 
 fno agent spawn --name frontend-worker --harness claude "/target --no-merge"
 ```
 
-This shells `claude --bg --name frontend-worker <message>` (the subscription lane - never `-p`/`--bare`, which would move billing to the API-credit pool and strip hooks). The peer persists; follow up later with `fno agent mail ask frontend-worker "..."`.
+This shells `claude --bg --name frontend-worker <message>` (the subscription lane - never `-p`/`--bare`, which would move billing to the API-credit pool and strip hooks). The peer persists; follow up later with `fno mail ask frontend-worker "..."`.
 
 stdout is exactly one compact JSON receipt line:
 
@@ -64,13 +64,21 @@ A claude thread spawn with no message is refused before launch. Claude starts th
 
 Pipe it: `fno agent spawn --name w1 -H claude "task" | jq -r .short_id`.
 
-## Persistent codex/gemini peer (daemon PTY)
+## Codex and gemini lanes
 
-Plain `spawn` for codex/gemini creates a PTY-backed hosted worker under the `fno-agent` daemon (lazy-started). The receipt is the daemon's JSON payload, also carrying `.short_id`.
+Plain `spawn` defaults to the thread lane. Each harness seats that lane under its own contract in `crates/fno-agent/src/harness_capabilities.toml`.
+
+A codex thread lives on the shared `codex app-server daemon`. It survives mux death and daemon-lane death, and resumes with `fno agent session resume`. The pane lane seats through the codex pane arm. The headless lane runs one-shot `codex --exec`. All three codex doors pass a `--dry-run` probe.
+
+A codex pane receipt that says `seed: unattempted` means the task was not delivered: fno found no Codex session in the pane, so it sent nothing. Read the pane with `fno mux pane read <pane_id>`, close it, and remove the row with `fno agent session rm <name>`. Then spawn again with `--as thread`.
+
+A gemini thread is refused: `the gemini thread lane is not seatable; add --as headless`, exit 2. A gemini pane is refused on a real spawn. The Gemini CLI was deprecated 2026-07-27. Google's successor is Antigravity. Spawn agy instead. Because the dry run exits before lane seating, a gemini `--dry-run` pane probe still answers exit 0. Only the headless one-shot lane runs a gemini job. `--once` lands there too.
 
 ## Place a pane in a mux workspace
 
 A worker in a pane can join an existing mux workspace and tile beside another pane. Name the pane shape with `--as pane`:
+
+If a pane exits before binding, spawn returns nonzero and writes no registry row. The error includes its exit result and final screen output.
 
 ```bash
 fno agent spawn --name helper \
@@ -146,6 +154,8 @@ fno agent spawn --machine buildbox --tab 1 --portal 2 --split down "fix the fail
 ```
 
 With `--machine`, the worker runs on that host and the portal opens in your own mux. The portal shows `name@host` through the link.
+
+A spawn with no `--machine`, node or account can go to the machine of your fleet with the most free session slots. That machine is asked first, for 8 seconds at most. The questions are: does ssh let this machine in, is `fno` there, and does the `--cwd` folder exist there? When the answer is no, one line names the machine and the reason, and the worker starts here. A machine you name with `--machine` is not asked, and a failure there ends the spawn.
 
 After the birth, a placement that fails never changes the exit code. The last stderr line then reads `launched, not shown: <reason>` and gives the command that shows the worker.
 
@@ -241,7 +251,7 @@ Precedence is `--cwd` > `--fresh` > caller cwd. An explicit `--cwd` always wins;
 | Condition | Exit | Message shape |
 |---|---|---|
 | Name already registered | 2 | `agent '<name>' already exists; use 'fno agent session rm <name>' first or pick another name` |
-| Unknown provider | 2 | `unknown provider '<p>'; supported: claude, codex, gemini` |
+| Unknown harness | 2 | `unknown harness '<p>'; the capability contract knows: <harness roster>` |
 | Unsupported provider/effort pair | 2 | names the provider's supported effort values |
 | Registry unreadable | 12 | `registry read failed: ...` |
 

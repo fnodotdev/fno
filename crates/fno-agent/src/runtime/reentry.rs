@@ -1,6 +1,6 @@
 //! The one resolver of a Claude re-entry.
 //!
-//! Every door that re-enters a Claude session (`fno agent attach`, the dead
+//! Every door that re-enters a Claude session (`fno agent session attach`, the dead
 //! and live resume arms, the mux attach/ResumeAgent gestures, the recovery
 //! command) must restore the SAME launch context the worker was spawned with or
 //! refuse before launching anything. Before this module each door rebuilt its
@@ -127,6 +127,9 @@ pub struct ReentryPlan {
     /// namespace. Only ever `CLAUDE_CONFIG_DIR`; a value is a path, never a
     /// credential.
     pub env: BTreeMap<String, String>,
+    /// The access of a start. An attach starts nothing and has none.
+    #[serde(skip)]
+    pub(crate) access: Option<crate::claude_access::Settled>,
 }
 
 impl ReentryPlan {
@@ -143,13 +146,19 @@ impl ReentryPlan {
         let model = value_after("--model");
         let effort = value_after("--effort");
         crate::resume_pin::append_axes(argv, model.as_deref(), effort.as_deref());
-        if !argv.iter().any(|t| t == "--permission-mode") {
-            if let Some(mode) = value_after("--permission-mode") {
+        self.carry_mode(argv);
+        self
+    }
+
+    /// Name the session's permission mode on `argv`. A respawn plan holds none,
+    /// and a launch built beside it would start on the person's own default.
+    pub(crate) fn carry_mode(&self, argv: &mut Vec<String>) {
+        if let Some(access) = &self.access {
+            if !argv.iter().any(|t| t == "--permission-mode") {
                 argv.push("--permission-mode".into());
-                argv.push(mode);
+                argv.push(access.mode().to_string());
             }
         }
-        self
     }
 }
 
@@ -191,113 +200,130 @@ pub fn validate_route_settings(path: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The cwd a relaunch must run in, and the line that names it.
+pub(crate) struct ResumeCwd {
+    pub(crate) path: std::path::PathBuf,
+    pub(crate) line: String,
+}
+
+impl ResumeCwd {
+    fn new(path: std::path::PathBuf, source: &str) -> Self {
+        let line = format!(
+            "fno agent session resume: resuming in {} ({source})",
+            path.display()
+        );
+        Self { path, line }
+    }
+}
+
 /// The cwd a relaunch must run in: the dir whose projects-dir slug actually
 /// holds the transcript, not the (possibly stale) recorded registration cwd.
 /// A session that ran EnterWorktree after registration has its transcript
 /// under the worktree's project dir, while the recorded cwd is the
 /// pre-EnterWorktree canonical - relaunching there looks for the transcript
-/// in the wrong dir and lands on the wrong branch.
-///
-/// Tries the recorded cwd (which must also still EXIST) then its git
-/// worktrees; the first whose `<projects>/<slug>/<uuid>.jsonl` exists wins.
-/// On a miss it globs every project dir for the transcript and takes the
-/// first existing directory the transcript itself records, newest file and
-/// newest record first. Last fallback is the recorded cwd, naming the branch
-/// on stderr (a probe that does not name the store it read is the trap the
-/// lead's own SKILL.md warns about).
+/// in the wrong dir and lands on the wrong branch. Prints the line that names
+/// the folder it chose, every time.
 pub(crate) fn resolve_resume_cwd(
     claude_home: &crate::claude_ask::ClaudeHome,
     recorded: &str,
     uuid: &str,
 ) -> std::path::PathBuf {
-    if uuid.is_empty() {
+    if !is_session_id(uuid) {
         return std::path::PathBuf::from(recorded);
+    }
+    let chosen = choose_resume_cwd(claude_home, recorded, uuid);
+    eprintln!("{}", chosen.line);
+    chosen.path
+}
+
+/// The newest transcript decides: claude looks for the session under the
+/// folder that this file stands for. When the newest cwd record names a gone
+/// tree, the answer is the first live checkout above it, else the recorded
+/// cwd. An older record is a folder the session already left, so it is never
+/// a fallback. Otherwise tries the recorded cwd (which must also still EXIST),
+/// then its git worktrees, then the newest cwd record.
+pub(crate) fn choose_resume_cwd(
+    claude_home: &crate::claude_ask::ClaudeHome,
+    recorded: &str,
+    uuid: &str,
+) -> ResumeCwd {
+    let recorded_pb = std::path::PathBuf::from(recorded);
+    if let Some(folder) = crate::claude_access::folder(&claude_home.project_dirs(), uuid) {
+        return ResumeCwd::new(folder, "the newest transcript's folder");
+    }
+    let newest = crate::claude_access::newest_cwd(&claude_home.project_dirs(), uuid);
+    if let Some(gone) = newest.as_deref().filter(|cwd| !cwd.is_dir()) {
+        if let Some(root) = gone
+            .ancestors()
+            .find(|dir| dir.join(".git").exists())
+            .map(Path::to_path_buf)
+        {
+            return ResumeCwd::new(root, "the checkout above a removed folder");
+        }
+        let line = format!(
+            "fno agent session resume: {} is gone; resuming in {recorded} (the folder the row recorded)",
+            gone.display()
+        );
+        return ResumeCwd {
+            path: recorded_pb,
+            line,
+        };
     }
     let projects = claude_home.projects_dir();
     let transcript = format!("{}.jsonl", uuid);
-    let recorded_pb = std::path::PathBuf::from(recorded);
     let recorded_slug = crate::claude_ask::claude_cwd_slug(&recorded_pb);
     // Probe the recorded cwd first: the common case (no EnterWorktree) keeps
     // the transcript under its own project dir, and a stat is far cheaper
-    // than spawning `git worktree list` on every resume. Only on a miss do
-    // we enumerate candidates. A missing dir never wins, whatever its slug
-    // holds: launching there would refuse anyway.
+    // than spawning `git worktree list` on every resume. A missing dir never
+    // wins, whatever its slug holds: launching there would refuse anyway.
     if recorded_pb.is_dir() && projects.join(&recorded_slug).join(&transcript).exists() {
-        return recorded_pb;
+        return ResumeCwd::new(recorded_pb, "the recorded cwd holds the transcript");
     }
     let candidates =
         crate::manifest_lookup::git_worktree_paths(Path::new(recorded)).unwrap_or_default();
     for cand in &candidates {
         let slug = crate::claude_ask::claude_cwd_slug(cand);
         if projects.join(&slug).join(&transcript).exists() {
-            eprintln!(
-                "fno agent resume: cwd resolved from the transcript's project dir ({})",
-                cand.display()
-            );
-            return cand.clone();
+            return ResumeCwd::new(cand.clone(), "the transcript's project dir");
         }
     }
-    // Last probe before the fallback: the transcript names its own cwd on
-    // every record. Newest transcript file first, newest record first; the
-    // first entry whose directory still exists wins. The recorded
-    // registration cwd may predate a worktree move no `git worktree list`
-    // knows about.
-    let mut hits: Vec<(std::time::SystemTime, std::path::PathBuf)> = Vec::new();
-    if let Ok(per_project) = std::fs::read_dir(&projects) {
-        for proj in per_project.flatten() {
-            let f = proj.path().join(&transcript);
-            if !f.is_file() {
-                continue;
-            }
-            let modified = f
-                .metadata()
-                .and_then(|m| m.modified())
-                .unwrap_or(std::time::UNIX_EPOCH);
-            hits.push((modified, f));
-        }
+    if let Some(cwd) = newest {
+        return ResumeCwd::new(cwd, "the transcript's own cwd record");
     }
-    hits.sort_by(|a, b| b.0.cmp(&a.0));
-    // Only the newest records matter (the newest record carries the cwd the
-    // session ended in), so read the file's TAIL, not the whole transcript.
-    const TAIL_BYTES: u64 = 256 * 1024;
-    for (_, f) in &hits {
-        let Ok(mut file) = std::fs::File::open(f) else {
-            continue;
-        };
-        let len = file.metadata().map(|m| m.len()).unwrap_or(0);
-        if std::io::Seek::seek(
-            &mut file,
-            std::io::SeekFrom::Start(len.saturating_sub(TAIL_BYTES)),
-        )
-        .is_err()
-        {
-            continue;
-        }
-        let mut text = String::new();
-        if std::io::Read::read_to_string(&mut file, &mut text).is_err() {
-            continue;
-        }
-        for line in text.lines().rev() {
-            let Ok(v) = serde_json::from_str::<Value>(line) else {
-                continue;
-            };
-            if let Some(cwd) = v.get("cwd").and_then(Value::as_str) {
-                if Path::new(cwd).is_dir() {
-                    eprintln!(
-                        "fno agent resume: cwd resolved from the transcript's own cwd record ({})",
-                        cwd
-                    );
-                    return std::path::PathBuf::from(cwd);
-                }
-            }
-        }
-    }
-    eprintln!(
-        "fno agent resume: no transcript found under any candidate for {uuid}; \
-         using the recorded cwd ({})",
-        recorded
+    let line = format!(
+        "fno agent session resume: no transcript found under any candidate for {uuid}; \
+         using the recorded cwd ({recorded})"
     );
-    recorded_pb
+    ResumeCwd {
+        path: recorded_pb,
+        line,
+    }
+}
+
+fn is_session_id(id: &str) -> bool {
+    crate::resume_wake::is_uuid_shaped(&id.to_ascii_lowercase())
+}
+
+/// Why a row's ids are not used, when they do not have claude's shape. They
+/// become parts of file paths and of commands a person runs, so this is asked
+/// before anything reads or prints them.
+pub(crate) fn unusable_ids(row: &RegistryEntry) -> Option<String> {
+    let mut sessions = [&row.harness_session_id, &row.related_session_id]
+        .into_iter()
+        .flatten()
+        .filter(|id| !id.is_empty());
+    let short = &row.short_id;
+    let what = if !sessions.all(|id| is_session_id(id)) {
+        "a session id that is not a UUID"
+    } else if !short.is_empty() && derived_short_id(short) != short.to_ascii_lowercase() {
+        "a job id that is not 8 hex digits"
+    } else {
+        return None;
+    };
+    Some(format!(
+        "row {:?} holds {what}, so nothing starts",
+        row.name
+    ))
 }
 
 fn derived_short_id(session_id: &str) -> String {
@@ -383,6 +409,9 @@ fn resolve_reentry_inner(
         ));
     }
 
+    if let Some(why) = unusable_ids(entry) {
+        return Err(why);
+    }
     // Session identity: primary first, one optional related. An explicit
     // selection must name one of them. A LAUNCHING transition on a two-id row
     // refuses until the caller selects - recovery chooses a valid id, never a
@@ -431,18 +460,15 @@ fn resolve_reentry_inner(
             "row {name:?} records no harness session id; nothing to re-enter"
         ));
     }
-    // The claude jobId IS sessionId[:8] by construction, so a SELECTED id
-    // derives its own short id: on a two-id row, `recover --session <related>`
-    // must resolve the RELATED transport key, not the primary's cached one.
-    // `entry.short_id` is only a cache of the primary's derivation.
-    let short_id = if select_session.is_some_and(|s| Some(s) != entry.harness_session_id.as_deref())
-    {
-        derived_short_id(&session_id)
-    } else if !entry.short_id.is_empty() {
-        entry.short_id.clone()
-    } else {
-        derived_short_id(&session_id)
-    };
+    // A resumed background job keeps its transport id when its session changes.
+    let mut short_id =
+        if select_session.is_some_and(|s| Some(s) != entry.harness_session_id.as_deref()) {
+            derived_short_id(&session_id)
+        } else if !entry.short_id.is_empty() {
+            entry.short_id.clone()
+        } else {
+            derived_short_id(&session_id)
+        };
     // Route evidence: a recorded path must still hold a route.
     if let Some(path) = entry.route_settings_path.as_deref() {
         if !path.is_empty() {
@@ -464,9 +490,19 @@ fn resolve_reentry_inner(
     // live process still names. An attach starts no process, so a wrong
     // witness costs a failed attach and never a restarted session.
     let revive = transition == ReentryTransition::Revive;
-    let verdict = revive.then(|| crate::row_verdict::fno_verdict(entry));
-    let live = matches!(verdict, Some(crate::row_verdict::RowVerdict::Live(_)))
-        || (revive && claude_home.session_live(&session_id));
+    // A pane row a crash left behind is never an attach: its last report
+    // and its pid both outlive the process. The gate below decides it.
+    let crashed = crate::session_holder::pane_process_gone(entry);
+    let verdict = revive.then(|| {
+        if crashed {
+            crate::row_verdict::RowVerdict::Finished("its pane process is gone".into())
+        } else {
+            crate::row_verdict::fno_verdict(entry)
+        }
+    });
+    let live = !crashed
+        && (matches!(verdict, Some(crate::row_verdict::RowVerdict::Live(_)))
+            || (revive && claude_home.session_live(&session_id)));
     let transition = if live {
         ReentryTransition::Attach
     } else {
@@ -476,7 +512,10 @@ fn resolve_reentry_inner(
         JobListing::Unread
     } else {
         let root = binding.clone().and_then(|b| b.ok().flatten());
-        claude_home.listed_job(&short_id, root.as_deref().map(Path::new))
+        let (job, listing) =
+            claude_home.resolve_job(&session_id, &short_id, root.as_deref().map(Path::new));
+        short_id = job;
+        listing
     };
     // fno's rows decide a revive; the vendor listing is a check. An Unread
     // listing refused unconditionally, so a cold `claude agents` daemon hung
@@ -612,6 +651,10 @@ fn resolve_reentry_inner(
         ));
     }
 
+    let projects_base = claude_config_dir
+        .as_deref()
+        .map(|d| Path::new(d).join("projects"));
+    let mut access = None;
     let mut argv: Vec<String> = Vec::new();
     let mut env: BTreeMap<String, String> = BTreeMap::new();
     if let Some(dir) = claude_config_dir.as_deref() {
@@ -626,6 +669,11 @@ fn resolve_reentry_inner(
             argv.push(short_id.clone());
         }
         ReentryTransition::Resume | ReentryTransition::Recover | ReentryTransition::Revive => {
+            if crashed {
+                if let Some(why) = crate::session_holder::live_refusal("claude", &session_id) {
+                    return Err(format!("row {name:?} may still be running: {why}"));
+                }
+            }
             // A job `claude agents --json --all` lists restarts under
             // `claude respawn`, running or stopped. An unlisted one, or an
             // unreadable listing, comes back under its own id with
@@ -639,6 +687,19 @@ fn resolve_reentry_inner(
                 ));
             }
             let listed = matches!(listing, JobListing::Listed(_));
+            let job_state = claude_home.jobs_dir_for(&short_id).join("state.json");
+            let saved_flags = crate::relaunch_flags::saved_flags(&job_state)
+                .filter(|_| !crate::relaunch_flags::is_job_of_another(&job_state, &session_id));
+            let projects = match &projects_base {
+                Some(base) => vec![base.clone()],
+                None => claude_home.project_dirs(),
+            };
+            let start = crate::claude_access::Start {
+                session: &session_id,
+                projects: &projects,
+                job: saved_flags.as_deref(),
+                route: plan_route.as_deref(),
+            };
             // Respawn replays the job's SAVED launch, so a routed plan may
             // take it only when the saved launch still carries the plan's
             // route. A job whose saved flags name no settings file (a bad
@@ -646,10 +707,8 @@ fn resolve_reentry_inner(
             // recorded route itself.
             let job_keeps_route = match &plan_route {
                 None => true,
-                Some(route) => {
-                    saved_job_settings(&claude_home.jobs_dir_for(&short_id).join("state.json"))
-                        .is_some_and(|saved| same_route_file(&saved, route))
-                }
+                Some(route) => saved_job_settings(&job_state)
+                    .is_some_and(|saved| crate::relaunch_flags::same_route_file(&saved, route)),
             };
             // `claude --bg --resume` on a session a live process still holds
             // starts a COPY under a new session id, and the copy then shows
@@ -666,7 +725,12 @@ fn resolve_reentry_inner(
                 argv.push("claude".into());
                 argv.push("respawn".into());
                 argv.push(short_id.clone());
+                access = start.replayed();
             } else {
+                let settled = start.settle().map_err(|why| {
+                    let line = start.by_hand(name, &cwd, claude_config_dir.as_deref());
+                    format!("row {name:?} does not start: {why}. Start it by hand with: {line}")
+                })?;
                 mechanism = "bg-resume".to_string();
                 argv.push("claude".into());
                 argv.push("--bg".into());
@@ -676,17 +740,11 @@ fn resolve_reentry_inner(
                 // retasked row has outgrown: the row's name is the truth.
                 argv.push("--name".into());
                 argv.push(entry.name.clone());
-                // A resume lands on the ambient mode, not the launched one.
-                // Replay only what the row recorded at its own spawn; a saved
-                // job's respawn flags already hold it.
-                if let Some(mode) = entry
-                    .requested_permission_mode
-                    .as_deref()
-                    .filter(|m| !m.is_empty())
-                {
-                    argv.push("--permission-mode".into());
-                    argv.push(mode.to_string());
-                }
+                // A resume lands on the ambient mode, so the mode is always
+                // named. The row only shows it.
+                argv.push("--permission-mode".into());
+                argv.push(settled.mode().to_string());
+                access = Some(settled);
             }
         }
     }
@@ -699,7 +757,8 @@ fn resolve_reentry_inner(
     // start a process from the ambient namespace, so the recorded route must
     // ride along.
     if mechanism != "respawn" {
-        if let Some(path) = plan_route.as_deref() {
+        let settings = access.as_ref().and_then(|access| access.settings());
+        if let Some(path) = settings.or(plan_route.as_deref()) {
             argv.push("--settings".into());
             argv.push(path.to_string());
         } else if mechanism == "bg-resume" {
@@ -716,16 +775,13 @@ fn resolve_reentry_inner(
     // default, so the resume arms ask resume_pin which model the session
     // comes back on: the row's request, else the transcript's birth identity.
     // A routed plan never pins (the route owns the argv); an unresolvable row
-    // leaves the argv as today - `fno agent resume` carries no model flag to
+    // leaves the argv as today - `fno agent session resume` carries no model flag to
     // override a refusal with, so a pin that cannot resolve cannot block an
     // attended resume. The explicit-token guard keeps a `--model`/`--effort`
     // an earlier arm added first (the pane-to-thread transition on this same
     // arm plans to carry the live writer's own axes).
     if mechanism == "bg-resume" {
-        let projects_base = claude_config_dir
-            .as_deref()
-            .map(|d| Path::new(d).join("projects"))
-            .unwrap_or_else(|| claude_home.projects_dir());
+        let projects_base = projects_base.unwrap_or_else(|| claude_home.projects_dir());
         let transcript = crate::claude_drive::find_transcript_in(&projects_base, &session_id);
         let pins = crate::resume_pin::RowPins::from_entry(entry);
         let lookup: crate::resume_pin::RouteProviderOf<'_> =
@@ -763,7 +819,9 @@ fn resolve_reentry_inner(
         }
     }
 
-    if transition == ReentryTransition::Revive {
+    // A finished row turns a revive into a resume above. It is still a tap on
+    // a window, so whatever it starts must end attached in that pane.
+    if revive && transition.starts_a_process() {
         argv = relaunch_then_attach(argv, &short_id);
     }
 
@@ -785,40 +843,18 @@ fn resolve_reentry_inner(
             mux: entry.mux.clone(),
             argv,
             env,
+            access,
         },
         recovered,
     ))
 }
 
 /// The `--settings <path>` a saved claude job replays, read from
-/// `jobs/<short>/state.json`'s `respawnFlags`. `None` on any read or parse
-/// miss, or when the saved flags name no settings file.
+/// `jobs/<short>/state.json`. `None` on any read or parse miss, or when the
+/// saved flags name no settings file.
 pub(crate) fn saved_job_settings(state: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(state).ok()?;
-    let v = serde_json::from_str::<serde_json::Value>(&text).ok()?;
-    let flags = v.get("respawnFlags")?.as_array()?;
-    let mut it = flags.iter().filter_map(|f| f.as_str());
-    while let Some(tok) = it.next() {
-        if tok == "--settings" {
-            return it.next().map(str::to_string);
-        }
-    }
-    None
-}
-
-/// Whether a job's saved `--settings` file applies the plan's route. Claude
-/// reads only the file's bytes, so two paths with the same bytes are the same
-/// route: a lane alias (`lane-zai-flash.json`) and the hashed file it was
-/// written from both qualify. Comparing path strings sent such a revive to
-/// `claude --bg --resume`, which copies a session that is still held.
-fn same_route_file(saved: &str, route: &str) -> bool {
-    if saved == route {
-        return true;
-    }
-    match (std::fs::read(saved), std::fs::read(route)) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => false,
-    }
+    let flags = crate::relaunch_flags::saved_flags(state)?;
+    crate::relaunch_flags::flag_value(&flags, "--settings").map(str::to_string)
 }
 
 /// The revive pane's script. A relaunch can take seconds, so the pane says
@@ -867,17 +903,20 @@ fn receipt_resume_axes(session_id: &str) -> Option<(Option<String>, Option<Strin
 
 /// The registry-reading wrapper the CLI action calls: load, resolve, refuse
 /// on an unreadable store ("registry incomplete" is evidence missing, never
-/// an empty answer).
+/// an empty answer). `starts` is the home of a caller that starts the session
+/// now: the access of that start is recorded, or its lead hears why there is
+/// none. A caller that only looks passes `None`.
 pub fn resolve_reentry(
     registry_path: &Path,
     name: &str,
     transition: ReentryTransition,
     select_session: Option<&str>,
     cwd_override: Option<&str>,
+    starts: Option<&crate::paths::AgentsHome>,
 ) -> Result<ReentryPlan, String> {
     let registry = load_registry(registry_path)
         .map_err(|e| format!("registry unreadable at {}: {e}", registry_path.display()))?;
-    let (plan, recovered) = resolve_reentry_inner(
+    let resolved = resolve_reentry_inner(
         &registry,
         name,
         transition,
@@ -885,7 +924,13 @@ pub fn resolve_reentry(
         &account_binding,
         &crate::claude_ask::ClaudeHome::from_env(),
         cwd_override,
-    )?;
+    );
+    let row = registry.entries.iter().find(|row| row.name == name);
+    if let (Some(home), Some(row)) = (starts, row) {
+        let plan = resolved.as_ref().map(|(plan, _)| plan);
+        crate::claude_access::after_plan(home, row, plan.map_err(String::as_str));
+    }
+    let (plan, recovered) = resolved?;
     if let Some(r) = &recovered {
         match crate::route_recovery::persist(registry_path, &plan.session_id, r) {
             Ok(true) => eprintln!(
@@ -930,7 +975,19 @@ pub(crate) fn revival_identity(
         }
         return carried;
     }
-    if let Some(carried) = crate::wake_name::lookup_beside(registry_path, session_id) {
+    if let Some(mut carried) = crate::wake_name::lookup_beside(registry_path, session_id)
+        .filter(|carried| !crate::wake_name::is_session_id_name(&carried.name, session_id))
+    {
+        if registry.entries.iter().any(|entry| {
+            entry.status.is_drive_eligible()
+                && (entry.harness_session_id.as_deref() == Some(session_id)
+                    || entry
+                        .predecessor_session_ids
+                        .iter()
+                        .any(|p| p == session_id))
+        }) {
+            carried.fno_id = None;
+        }
         return carried;
     }
     if let Some(name) =
@@ -955,6 +1012,7 @@ fn named_row<'a>(
 ) -> Option<&'a crate::state::RegistryEntry> {
     registry.entries.iter().rev().find(|e| {
         !e.name.is_empty()
+            && !crate::wake_name::is_session_id_name(&e.name, session_id)
             && (e.harness_session_id.as_deref() == Some(session_id)
                 || e.predecessor_session_ids.iter().any(|p| p == session_id))
     })
@@ -1032,6 +1090,7 @@ pub fn run_reentry_plan(args: &[String], home: &crate::paths::AgentsHome) -> i32
         transition,
         select_session.as_deref(),
         None,
+        Some(home),
     ) {
         Ok(plan) => {
             match serde_json::to_string_pretty(&plan) {

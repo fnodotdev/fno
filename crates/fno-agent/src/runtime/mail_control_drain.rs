@@ -737,7 +737,7 @@ pub fn drain(bus_dir: &Path, session: &str) -> Option<Landed> {
     let joined = rendered.join("\n");
     let defanged = defang(&joined);
     let context = format!(
-        "<system-reminder>\n[fno agent mail] CONTROL delivery (tool boundary):{defanged}\n</system-reminder>"
+        "<system-reminder>\n[fno mail] CONTROL delivery (tool boundary):{defanged}\n</system-reminder>"
     );
     Some(Landed { context, ids })
 }

@@ -7,6 +7,11 @@ fn bare_words_wake_containing_does_not() {
         assert!(is_wake_word(&format!("  {word}\n")), "trimmed {word}");
         assert!(is_wake_word(&word.to_uppercase()), "case-folded {word}");
     }
+    let mailed = |sender: &str| {
+        format!("`@{sender} \u{b7} fmail-0badc0de1234`\ncontinue\nreply: fno mail reply --to fmail-0badc0de1234")
+    };
+    assert!(is_wake_word(&mailed("fno/watchdog")));
+    assert!(!is_wake_word(&mailed("candor")), "a peer's mail is no wake");
     assert!(!is_wake_word("go fix the flake in ci"));
     assert!(!is_wake_word("good morning"));
     assert!(!is_wake_word("going to need a review"));

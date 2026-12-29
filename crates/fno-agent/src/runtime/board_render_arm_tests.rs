@@ -98,3 +98,29 @@ fn the_arm_renders_a_moved_version_once_and_backs_off_failures() {
     assert!(log.contains("\"acted\":1"), "log: {log}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A change the version counter cannot see (the stranded arm's provenance
+/// cache) forgets the stamp: the next beat owes exactly one pass, and the
+/// stamp holds again after it.
+#[test]
+fn a_forgotten_stamp_owes_one_pass() {
+    let (arm, home, dir) = arm_home();
+    let graph = dir.join("graph.json");
+    seed_render_store(&graph);
+    let mut runs = 0;
+    let beat = |runs: &mut u32| {
+        emit_one(&home, &graph, &arm.state, || {
+            *runs += 1;
+            Ok(())
+        })
+    };
+    beat(&mut runs);
+    beat(&mut runs);
+    assert_eq!(runs, 1, "a stamped store renders no second pass");
+    crate::backlog::owe_render(&graph).unwrap();
+    beat(&mut runs);
+    assert_eq!(runs, 2, "the forgotten stamp owes one pass");
+    beat(&mut runs);
+    assert_eq!(runs, 2, "the pass stamps again");
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -30,7 +30,7 @@ fn relay_units_guard_their_contracts() {
     assert_eq!(sh_quote("two words"), "'two words'");
     // A peek runs the current spelling on the far side.
     let words = peek_words("nemo".into(), &["-n".into(), "5".into()]);
-    assert_eq!(words, ["agents", "session", "peek", "nemo", "-n", "5"]);
+    assert_eq!(words, ["agent", "session", "peek", "nemo", "-n", "5"]);
     let argv = ssh_argv("mbp3", &words);
     assert_eq!(argv[0], "ssh");
     assert_eq!(argv[1], "-o");
@@ -43,7 +43,7 @@ fn relay_units_guard_their_contracts() {
     assert_eq!(argv[8], "-lc");
     assert_eq!(argv[9], "'exec fno \"$@\"'");
     assert_eq!(argv[10], "sh");
-    assert_eq!(argv[11], "'agents'");
+    assert_eq!(argv[11], "'agent'");
     assert_eq!(argv[14], "'nemo'");
     // The send tail lifts identity flags and keeps the rest in order.
     let tail = parse_send_tail(&[
@@ -98,7 +98,6 @@ fn relay_units_guard_their_contracts() {
     assert_eq!(
         words,
         vec![
-            "agents".to_string(),
             "mail".to_string(),
             "send".to_string(),
             "Quinlan".to_string(),
@@ -117,7 +116,7 @@ fn relay_units_guard_their_contracts() {
         "u",
         "mbp3",
     );
-    assert_eq!(floored[5], "u:mbp3/operator");
+    assert_eq!(floored[4], "u:mbp3/operator");
     let named = SendTail {
         from_name: Some("rowan".to_string()),
         ..SendTail::default()
@@ -516,7 +515,7 @@ fn relay_units_guard_their_contracts() {
         reply_route("u@some-remote/u"),
         ReplyRoute::Refuse(
             "sender u@some-remote/u carries no role name; send to the lead \
-                 by name with fno agent mail send <name>@some-remote \"...\""
+                 by name with fno mail send <name>@some-remote \"...\""
                 .to_string()
         )
     );
@@ -534,6 +533,31 @@ fn relay_units_guard_their_contracts() {
         reply_route(""),
         ReplyRoute::Forward,
         "an empty address forwards"
+    );
+    // The send side of the same choice: a known host other than this one
+    // wins; no known host, or a known host that IS this one, leaves the
+    // local ladder as the only path.
+    assert_eq!(
+        crate::mail_remote::remote_host_for(Some("some-remote"), "mac2"),
+        Some("some-remote".to_string()),
+        "a known foreign host wins over the local ladder"
+    );
+    assert_eq!(
+        crate::mail_remote::remote_host_for(Some("mac2"), "mac2"),
+        None,
+        "a known host that is this machine makes no choice"
+    );
+    assert_eq!(
+        crate::mail_remote::remote_host_for(None, "mac2"),
+        None,
+        "no known host makes no choice"
+    );
+    // A zero-evidence refusal needs a confirmed-empty store, never a
+    // guess: with no shared store configured (this process's default in
+    // test), the read must stay false so the caller falls open.
+    assert!(
+        !crate::mail_remote::store_has_no_record_of("ed2495bd"),
+        "no configured store never reads as a confirmed absence"
     );
     // The route gate: uncarryable words never short-circuit it (the
     // foreign route refuses them naming each; Python keeps its own

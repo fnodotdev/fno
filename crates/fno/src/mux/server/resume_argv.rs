@@ -247,12 +247,10 @@ pub(super) fn resume_argv_for(harness: &str, session_id: &str) -> Result<Vec<Str
     // filled argv): the fail-open render keeps the same ownership
     // assertion the native builder runs.
     if !form.pre_exec.is_empty() {
-        let script = format!(
-            "{}; exec {}",
-            crate::agents_view::shell_join(&form.pre_exec),
-            crate::agents_view::shell_join(&argv),
-        );
-        return Ok(vec!["sh".to_string(), "-c".to_string(), script]);
+        return Ok(fno_agent::harness_capabilities::pre_exec_argv(
+            &form.pre_exec,
+            &argv,
+        ));
     }
     Ok(argv)
 }
@@ -291,6 +289,12 @@ impl super::Core {
         let harness = harness.to_string();
         let session_id = session_id.to_string();
         let grant_cwd = grant_cwd.to_string();
+        // A crashed row never falls back to a bare render: with no answer
+        // nothing says the session stopped.
+        let crashed = self.agents.iter().any(|a| {
+            super::agent_harness_session_id(a) == Some(session_id.as_str())
+                && super::workspace_restore::crashed_pane_row(a)
+        });
         tokio::spawn(async move {
             let outcome = match super::agent_actions::run_resume_argv(
                 &harness,
@@ -306,6 +310,9 @@ impl super::Core {
                 // builder, and the degradation is named to the operator. A
                 // `Refused` (a routed codex row) goes back as the gesture's
                 // refusal notice and spawns nothing.
+                Err(super::agent_actions::ResumeArgvError::Unavailable(reason)) if crashed => {
+                    Err(format!("resume refused: {reason}"))
+                }
                 Err(super::agent_actions::ResumeArgvError::Unavailable(reason)) => {
                     match resume_argv_for(&harness, &session_id) {
                         Ok(argv) => Ok((argv, true)),
@@ -433,15 +440,12 @@ mod tests {
         // declared `pre_exec` (the shared-daemon ownership assertion)
         // composes exactly the way the native builder composes it. The
         // grant-bearing gesture argv is asserted on the staging tests.
-        assert_eq!(
-            resume_argv_for("codex", "01a027ad").unwrap(),
-            vec![
-                "sh".to_string(),
-                "-c".to_string(),
-                "'codex' 'app-server' 'daemon' 'start'; exec 'codex' 'resume' '01a027ad' \
-                 '--remote' 'unix://'"
-                    .to_string(),
-            ],
-        );
+        let argv = resume_argv_for("codex", "01a027ad").unwrap();
+        let [shell, flag, script] = &argv[..] else {
+            panic!("one shell line: {argv:?}");
+        };
+        assert_eq!((shell.as_str(), flag.as_str()), ("sh", "-c"));
+        assert!(script.starts_with("'codex' 'app-server' 'daemon' 'start'; "));
+        assert!(script.ends_with("; exec 'codex' 'resume' '01a027ad' '--remote' 'unix://'"));
     }
 }

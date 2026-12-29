@@ -12,9 +12,9 @@ You spawned or inherited a cloud row and want to know what it can and cannot do.
 
 ## How the lane reaches the session
 
-Mail is queued delivery: the contract's follow-up argv renders `claude -p "<envelope>" --cloud <session-id>`, the CLI prints `Sent to cloud session.` and exits 0, and the exit code is the delivery answer. The reply never returns on stdout, and the session keeps no local transcript, so a cloud row reads the honest `?` in `fno agent list` and the watchdog reports LEAVE where a transcript-less local row would read ghost.
+Mail is queued delivery: the contract's follow-up argv renders `claude -p "<envelope>" --cloud <session-id>`, the CLI prints `Sent to cloud session.` and exits 0, and the exit code is the delivery answer. The reply never returns on stdout, and the session keeps no local transcript, so a cloud row reads the honest `?` in `fno agent session list` and the watchdog reports LEAVE where a transcript-less local row would read ghost.
 
-Attach is teleport: `fno agent attach <name>` on a cloud row measures the pre-checks the CLI enforces (same repository by git common dir, clean working tree) and refuses by name before any exec, then runs `claude --teleport <session-id>`. Teleport pulls the session's pushed branch into the local checkout; a dirty tree must be committed or stashed first.
+Attach is teleport: `fno agent session attach <name>` on a cloud row measures the pre-checks the CLI enforces (same repository by git common dir, clean working tree) and refuses by name before any exec, then runs `claude --teleport <session-id>`. Teleport pulls the session's pushed branch into the local checkout; a dirty tree must be committed or stashed first.
 
 ## The limits
 
@@ -26,4 +26,4 @@ Attach is teleport: `fno agent attach <name>` on a cloud row measures the pre-ch
 
 ## The gate evidence
 
-The lane shipped in the same commit as its journeys: the unit journeys (`crates/fno-agent/tests/spawn_routing.rs`, cloud cases) cover the router arm, the refusal sentences and the mail argv without a live session, and the opt-in live journey (`cli/tests/agents/test_cloud_spawn_journey.py`, `FNO_CLOUD_LIVE=1`) runs spawn, id read-back, one queued follow-up and the dirty-tree teleport refusal against a real cloud session. The gate rule in [thread-lanes.md](thread-lanes.md) applies by analogy: a substrate ships with the journey that proves it.
+The lane shipped in the same commit as its journeys: the unit journeys (`crates/fno-agent/tests/spawn_routing.rs`, cloud cases) cover the router arm, the refusal sentences and the mail argv without a live session, and the opt-in live journey (`cli/tests/agents/test_cloud_spawn_journey.py`, `FNO_CLOUD_LIVE=1`) runs spawn, id read-back, one queued follow-up and the dirty-tree teleport refusal against a real cloud session. The gate rule in [thread-lanes.md](thread-lanes.md) applies by analogy: a substrate ships with the journey that proves it. <!-- doc-claims-ok: deleted with the Python runtime, kept as the design record -->

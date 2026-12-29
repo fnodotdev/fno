@@ -69,10 +69,7 @@ fn drift_warning_names_restart_command() {
     // AC1-HP (message half): a Drifted state warns, names the restart command,
     // and weaves in the pid when present.
     let msg = drift_warning(&drift_state(), Some(91627)).expect("warns on drift");
-    assert!(
-        msg.contains("fno agent restart"),
-        "names the remedy command"
-    );
+    assert!(msg.contains("fno restart"), "names the remedy command");
     assert!(msg.contains("build"), "describes a build mismatch");
     assert!(msg.contains("91627"), "names the pid when known");
     assert!(

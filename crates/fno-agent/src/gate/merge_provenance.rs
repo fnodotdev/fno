@@ -82,7 +82,7 @@ impl TestJournal {
             std::env::remove_var(key);
         }
         TEST_JOURNAL.with(|j| {
-            *j.borrow_mut() = Some(crate::law_match::project_events_journal_in(root.path()));
+            *j.borrow_mut() = Some(crate::paths::project_journal(root.path()));
         });
         Self {
             root,
@@ -93,7 +93,7 @@ impl TestJournal {
 
     /// The journal path under the temp root (the store sits beside it).
     pub(crate) fn journal(&self) -> PathBuf {
-        crate::law_match::project_events_journal_in(self.root.path())
+        crate::paths::project_journal(self.root.path())
     }
 
     /// The temp root, for fixtures that need the repo root as a cwd.
@@ -130,7 +130,7 @@ impl Drop for TestJournal {
 /// the record cwd, no process-wide pin.
 pub(crate) fn journal_for(cwd: Option<&str>) -> Option<PathBuf> {
     let cwd = cwd.filter(|c| !c.is_empty())?;
-    Some(crate::law_match::project_events_journal_in(Path::new(cwd)))
+    Some(crate::paths::project_journal(Path::new(cwd)))
 }
 
 fn trace_for(session: Option<String>, source: &str) -> Trace {
@@ -194,7 +194,7 @@ pub fn record_outcome(request: &Request, facts: &PrFacts, outcome: &Outcome) {
     attrs.insert("head".into(), json!(facts.head_sha));
     attrs.insert("path".into(), json!(path));
     attrs.insert("grant".into(), json!(grant));
-    let journal = crate::law_match::project_events_journal_in(&request.cwd);
+    let journal = crate::paths::project_journal(&request.cwd);
     write_span(
         &journal,
         span_kind,
@@ -222,7 +222,7 @@ pub(crate) fn record_freeze(span_kind: &str, cwd: Option<&str>, attrs: Map<Strin
         return;
     }
     let journal = match cwd {
-        Some(c) if !c.is_empty() => crate::law_match::project_events_journal_in(Path::new(c)),
+        Some(c) if !c.is_empty() => crate::paths::project_journal(Path::new(c)),
         _ => crate::law_match::project_events_journal(),
     };
     let session = crate::identity::ambient_agent_handle();
@@ -305,7 +305,7 @@ pub fn record_request(command: &[String], cwd: Option<&str>, path: &str) {
     );
     attrs.insert("path".into(), json!(path));
     let journal = match cwd {
-        Some(c) if !c.is_empty() => crate::law_match::project_events_journal_in(Path::new(c)),
+        Some(c) if !c.is_empty() => crate::paths::project_journal(Path::new(c)),
         _ => crate::law_match::project_events_journal(),
     };
     write_span(

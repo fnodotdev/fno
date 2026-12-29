@@ -224,7 +224,7 @@ for old in "${RENAMED_OLD_NAMES[@]}"; do
 done
 
 # --- Retired command surfaces --------------------------------
-# Messaging consolidated into the `fno agent mail` namespace: the `fno inbox <command>`
+# Messaging consolidated into the `fno mail` namespace: the `fno inbox <command>`
 # surface and the `fno agent send` command are deleted clean (no shim). A stale
 # caller in production code would break at runtime, so reject any surviving
 # invocation. The inbox pattern is command-anchored so a documentation mention of
@@ -256,7 +256,7 @@ for pat in "${CUT_SURFACE_PATTERNS[@]}"; do
   done <<<"$raw"
   if [[ -n "$filtered" ]]; then
     FAILURES+=("$pat")
-    echo "AUDIT FAIL: stale reference to a retired messaging surface (now \`fno agent mail\`):"
+    echo "AUDIT FAIL: stale reference to a retired messaging surface (now \`fno mail\`):"
     echo "$filtered" | sed 's/^/  /'
     echo ""
     fail=1

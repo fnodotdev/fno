@@ -38,7 +38,12 @@ on:
       - 'scripts/ci/check-readme-install-commands.sh'
   schedule:
     - cron: '23 5 * * *'
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      only:
+        description: "Run only the rows whose id starts with this; empty runs every row"
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -59,6 +64,7 @@ jobs:
         shell: bash
         env:
           EVENT: ${{ github.event_name }}
+          ONLY: ${{ inputs.only }}
           ROWS: |
               - id: claude-marketplace
                 runs-on: ubuntu-24.04
@@ -179,6 +185,18 @@ jobs:
                 node: ''
                 live: false
                 readme: []
+              - id: uninstall-reinstall
+                runs-on: ubuntu-24.04
+                expect: pass
+                node: ''
+                live: true
+                readme: []
+              - id: uninstall-reinstall-macos
+                runs-on: macos-15
+                expect: pass
+                node: ''
+                live: true
+                readme: []
               - id: readme-commands
                 runs-on: ubuntu-24.04
                 expect: pass
@@ -197,7 +215,11 @@ jobs:
             picked="$(printf '%s' "$all" | jq -c '[.[] | select(.live == false)]')"
             printf '%s' "$all" | jq -r '.[] | select(.live) | "live row left out on pull_request: \(.id)"' >> "$GITHUB_STEP_SUMMARY"
           else
-            picked="$all"
+            picked="$(printf '%s' "$all" | jq -c --arg only "${ONLY:-}" '[.[] | select(.id | startswith($only))]')"
+          fi
+          if [ "$picked" = '[]' ]; then
+            echo "no row id starts with '$ONLY'" >&2
+            exit 1
           fi
           echo "rows=$picked" >> "$GITHUB_OUTPUT"
 

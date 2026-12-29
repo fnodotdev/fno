@@ -97,6 +97,13 @@ pub(crate) fn rebind(
                 (Vec::new(), Some(holder))
             }
         };
+    let listed_job = (harness.as_harness() == Harness::Claude)
+        .then(|| crate::claude_roster::read_all_agents_union())
+        .and_then(|snapshot| {
+            snapshot
+                .job_for_session(new_session)
+                .map(|row| row.short_id.clone())
+        });
     let manifest_only = row_moved_to.is_some();
     crate::lead_state::set_manifest_fields(
         &root,
@@ -104,16 +111,50 @@ pub(crate) fn rebind(
         &[("harness_session_id", new_session)],
         Some(&old),
     )?;
-    if let Some(holder) = &row_moved_to {
-        stamp_moved_lineage(&home, &harness, new_session, &old, holder);
-    } else {
-        move_registry_row(&home, &harness, &old, new_session, &folded).map_err(|e| {
-            format!(
-                "registry move failed after the manifest rewrite: {e}; the manifest now \
-                 names {new_session} but the row still names {old}"
-            )
-        })?;
+    apply_registry_rebind(
+        &home,
+        &harness,
+        &old,
+        new_session,
+        &folded,
+        row_moved_to.as_deref(),
+        listed_job.as_deref(),
+    )
+    .map_err(|e| e.to_string())?;
+    emit_rebind(
+        &home,
+        scope,
+        &harness,
+        &old,
+        new_session,
+        &manifest_path,
+        manifest_only,
+    );
+    let mut lines = vec![
+        if manifest_only {
+            "lead: role rebound (manifest only; the registry row already moved)".to_string()
+        } else {
+            "lead: role rebound".to_string()
+        },
+        format!("  scope: {scope}"),
+        format!("  manifest: {}", manifest_path.display()),
+        format!("  session: {old} -> {new_session}"),
+    ];
+    for name in &folded {
+        lines.push(format!("  folded stray row: {name}"));
     }
+    Ok(lines)
+}
+
+fn emit_rebind(
+    home: &AgentsHome,
+    scope: &str,
+    harness: &str,
+    old: &str,
+    new_session: &str,
+    manifest_path: &Path,
+    manifest_only: bool,
+) {
     let events = crate::events::EventEmitter::new(home.events_jsonl(), "agents");
     let _ = events.emit(
         "session_id_restamped",
@@ -130,20 +171,6 @@ pub(crate) fn rebind(
             },
         }),
     );
-    let mut lines = vec![
-        if manifest_only {
-            "lead: role rebound (manifest only; the registry row already moved)".to_string()
-        } else {
-            "lead: role rebound".to_string()
-        },
-        format!("  scope: {scope}"),
-        format!("  manifest: {}", manifest_path.display()),
-        format!("  session: {old} -> {new_session}"),
-    ];
-    for name in &folded {
-        lines.push(format!("  folded stray row: {name}"));
-    }
-    Ok(lines)
 }
 
 /// Preflight the registry BEFORE any write: exactly one row must name the
@@ -202,12 +229,32 @@ fn preflight_registry(
 /// write lock. Folds stray un-roled rows already sitting on `new_session`
 /// (the fresh row registering the backgrounded session mis-attributes the
 /// live session once the role row lands); refuses a stray that holds a role.
+fn apply_registry_rebind(
+    home: &AgentsHome,
+    harness: &str,
+    old: &str,
+    new_session: &str,
+    folded: &[String],
+    holder: Option<&str>,
+    job: Option<&str>,
+) -> std::io::Result<()> {
+    if let Some(holder) = holder {
+        stamp_moved_lineage(home, harness, new_session, old, holder, job);
+        Ok(())
+    } else {
+        move_registry_row(home, harness, old, new_session, folded, job).map_err(|e| std::io::Error::other(format!(
+            "registry move failed after the manifest rewrite: {e}; the manifest now names {new_session} but the row still names {old}"
+        )))
+    }
+}
+
 fn move_registry_row(
     home: &AgentsHome,
     harness: &str,
     old: &str,
     new_session: &str,
     retiring: &[String],
+    job: Option<&str>,
 ) -> Result<(), String> {
     let path = home.registry_json();
     let retire: std::collections::BTreeSet<String> = retiring.iter().cloned().collect();
@@ -217,6 +264,7 @@ fn move_registry_row(
         // aliases, then remove it. An alias keeps mail and resolve_agent
         // answering the label the backgrounded session registered under.
         let mut folded_aliases: Vec<String> = Vec::new();
+        let mut transcript = None;
         for name in retiring {
             let Some(pos) = reg.entries.iter().position(|e| &e.name == name) else {
                 continue;
@@ -230,7 +278,11 @@ fn move_registry_row(
                     "stray row {name} gained a role under the lock; rerun the rebind"
                 ));
             }
-            folded_aliases.push(reg.entries.remove(pos).name);
+            let stray = reg.entries.remove(pos);
+            if stray.harness_session_id.as_deref() == Some(new_session) {
+                transcript = stray.transcript_path;
+            }
+            folded_aliases.push(stray.name);
         }
         let mut holder = Vec::new();
         for (i, e) in reg.entries.iter().enumerate() {
@@ -254,6 +306,9 @@ fn move_registry_row(
                 }
             }
             row.harness_session_id = Some(new_session.to_string());
+            if transcript.is_some() {
+                row.transcript_path = transcript;
+            }
             if harness.as_harness() == Harness::Claude && row.mux.is_none() {
                 let lead = new_session
                     .split('-')
@@ -261,8 +316,8 @@ fn move_registry_row(
                     .unwrap_or("")
                     .to_ascii_lowercase();
                 let stale = old.split('-').next().unwrap_or("").to_ascii_lowercase();
-                if row.short_id.is_empty() || row.short_id == stale {
-                    row.short_id = lead;
+                if job.is_some() || row.short_id.is_empty() || row.short_id == stale {
+                    row.short_id = job.unwrap_or(&lead).to_string();
                 }
             }
         }
@@ -315,6 +370,7 @@ fn stamp_moved_lineage(
     new_session: &str,
     old: &str,
     holder_name: &str,
+    job: Option<&str>,
 ) {
     let path = home.registry_json();
     // Best-effort by design: lineage is provenance, not authority, and the
@@ -329,8 +385,9 @@ fn stamp_moved_lineage(
                     row.predecessor_session_ids.push(old.to_string());
                     if harness.as_harness() == Harness::Claude && row.mux.is_none() {
                         let stale = old.split('-').next().unwrap_or("").to_ascii_lowercase();
-                        if row.short_id.is_empty() || row.short_id == stale {
-                            row.short_id = new_session
+                        if job.is_some() || row.short_id.is_empty() || row.short_id == stale {
+                            row.short_id = job
+                                .unwrap_or(new_session)
                                 .split('-')
                                 .next()
                                 .unwrap_or("")

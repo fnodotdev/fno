@@ -270,7 +270,7 @@ fn check_receipt(text: &str, exit: i32) -> Result<u64, String> {
         if exit != 0 {
             format!(
                 "board-render exited {exit} with an unreadable receipt; the installed \
-                 fno may predate the public board render; run `fno doctor update --rust`"
+                 fno may predate the public board render; run `fno update --rust`"
             )
         } else {
             format!(
@@ -456,8 +456,8 @@ fn mktree(root: &Path, lines: &[String]) -> Result<String, String> {
 /// command's text input when given (mktree, hash-object --stdin), else it
 /// is closed.
 fn git_in(root: &Path, args: &[&str], stdin: Option<&str>) -> Result<String, String> {
-    let mut cmd = Command::new("git");
-    cmd.args(args).current_dir(root);
+    let mut cmd = fno_proto::git::git_in(root);
+    cmd.args(args);
     cmd.stdout(Stdio::piped());
     match stdin {
         Some(text) => {

@@ -26,7 +26,7 @@ fn assert_flag_registry(cmd: &clap::Command, path: &str) {
 
 #[test]
 fn registry_flags_have_help_and_no_duplicates() {
-    assert_flag_registry(&RestartArgs::command(), "fno-agent restart");
+    assert_flag_registry(&RestartArgs::command(), "fno restart");
     assert_flag_registry(&ScratchArgs::command(), "fno-agent scratch");
     assert_flag_registry(&ReviewSummaryArgs::command(), "fno-agent review-summary");
     for sub in ScratchArgs::command().get_subcommands() {
@@ -36,7 +36,7 @@ fn registry_flags_have_help_and_no_duplicates() {
 
 #[test]
 fn restart_parses_the_python_adapter_invocation() {
-    // this exact argv (post-command) is what `fno agent restart` passes
+    // this exact argv (post-command) is what `fno restart` passes
     // on; the dispatch strips the command before the parser runs.
     let a = RestartArgs::try_parse_from(["--json"]).expect("--json parses");
     assert!(a.json.json);
@@ -137,7 +137,7 @@ fn review_summary_evidence_replaces_branch_and_head() {
 fn duplicate_scalar_flag_refuses() {
     let err =
         RestartArgs::try_parse_from(["--force", "--force"]).expect_err("duplicate scalar refuses");
-    assert!(refusal_line("fno-agent restart", &err).contains("--force"));
+    assert!(refusal_line("fno restart", &err).contains("--force"));
 }
 
 #[test]

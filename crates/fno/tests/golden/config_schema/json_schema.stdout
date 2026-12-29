@@ -443,6 +443,9 @@
           "title": "Territory Caps",
           "type": "object"
         },
+        "thread_permission": {
+          "$ref": "#/$defs/ThreadPermissionBlock"
+        },
         "worker_qos": {
           "default": "utility",
           "title": "Worker Qos",
@@ -1082,6 +1085,11 @@
           },
           "title": "Artifacts",
           "type": "object"
+        },
+        "repeat_rules": {
+          "default": false,
+          "title": "Repeat Rules",
+          "type": "boolean"
         }
       },
       "title": "ContextBlock",
@@ -1247,6 +1255,9 @@
     "EvalsBlock": {
       "description": "Eval-suite settings: the grading-worker gate plus the demand keys.\nFull key docs live in the generated reference and docs/evals.md.",
       "properties": {
+        "drafter": {
+          "$ref": "#/$defs/EvalsDrafterBlock"
+        },
         "enabled": {
           "default": true,
           "title": "Enabled",
@@ -1259,6 +1270,9 @@
             "lane": "zai-flash",
             "lane_usd": {}
           }
+        },
+        "labels": {
+          "$ref": "#/$defs/EvalsLabelsBlock"
         },
         "propose": {
           "$ref": "#/$defs/ProposeBlock",
@@ -1288,6 +1302,54 @@
         }
       },
       "title": "EvalsBlock",
+      "type": "object"
+    },
+    "EvalsDrafterBlock": {
+      "properties": {
+        "max_per_day": {
+          "default": 5,
+          "description": "Most golden drafts the drafter writes per day. 0 turns the drafter off. config set takes 0 up to this default; a higher value goes in the config file by hand.",
+          "minimum": 0,
+          "title": "Max Per Day",
+          "type": "integer"
+        }
+      },
+      "title": "EvalsDrafterBlock",
+      "type": "object"
+    },
+    "EvalsLabelsBlock": {
+      "properties": {
+        "go_parent": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Backlog node the label pass files its go findings under. Unset files them with no parent.",
+          "title": "Go Parent"
+        },
+        "max_sessions_per_day": {
+          "default": 40,
+          "description": "Most sessions the daily label pass scores. config set takes 0 up to this default; a higher value goes in the config file by hand.",
+          "minimum": 0,
+          "title": "Max Sessions Per Day",
+          "type": "integer"
+        }
+      },
+      "title": "EvalsLabelsBlock",
+      "type": "object"
+    },
+    "ExecutorsBlock": {
+      "properties": {
+        "impeccable": {
+          "$ref": "#/$defs/ImpeccableBlock"
+        }
+      },
+      "title": "ExecutorsBlock",
       "type": "object"
     },
     "ExperimentalBlock": {
@@ -1323,6 +1385,19 @@
     "FleetBlock": {
       "description": "Fleet identity (nested under 'config.fleet').",
       "properties": {
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "This machine's display name on its fleet row. Unset shows the host name. Read from the global config only.",
+          "title": "Name"
+        },
         "owner": {
           "anyOf": [
             {
@@ -1334,9 +1409,63 @@
           ],
           "default": null,
           "title": "Owner"
+        },
+        "role": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "This machine's fleet role on its beacon row. Unset reads as worker. Read from the global config only.",
+          "title": "Role"
         }
       },
       "title": "FleetBlock",
+      "type": "object"
+    },
+    "FnodBlock": {
+      "properties": {
+        "judge": {
+          "$ref": "#/$defs/FnodJudgeBlock"
+        },
+        "questions": {
+          "additionalProperties": true,
+          "default": {},
+          "description": "Question overrides keyed by question id.",
+          "title": "Questions",
+          "type": "object"
+        },
+        "timeout_ms": {
+          "default": 500,
+          "description": "Timeout in milliseconds for fnod scoring.",
+          "minimum": 0,
+          "title": "Timeout Ms",
+          "type": "integer"
+        },
+        "url": {
+          "default": "http://127.0.0.1:8008",
+          "description": "URL of the fnod service. An empty value disables scoring.",
+          "title": "Url",
+          "type": "string"
+        }
+      },
+      "title": "FnodBlock",
+      "type": "object"
+    },
+    "FnodJudgeBlock": {
+      "properties": {
+        "tags_file": {
+          "default": "",
+          "description": "Path to the judge decision tags file.",
+          "title": "Tags File",
+          "type": "string"
+        }
+      },
+      "title": "FnodJudgeBlock",
       "type": "object"
     },
     "FrictionBlock": {
@@ -1356,6 +1485,18 @@
           "default": true,
           "title": "File Nodes",
           "type": "boolean"
+        },
+        "parent": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parent"
         }
       },
       "title": "FrictionRefusalFoldBlock",
@@ -1606,7 +1747,7 @@
           "type": "integer"
         },
         "orphan_feature_rate": {
-          "default": 1.0,
+          "default": 0.3,
           "title": "Orphan Feature Rate",
           "type": "number"
         },
@@ -1622,6 +1763,40 @@
         }
       },
       "title": "HealthThresholdsBlock",
+      "type": "object"
+    },
+    "ImpeccableBlock": {
+      "properties": {
+        "backlog_filings_per_iteration": {
+          "default": 3,
+          "description": "Most backlog nodes one critique pass files. Read from the project file only: set it with -l.",
+          "minimum": 0,
+          "title": "Backlog Filings Per Iteration",
+          "type": "integer"
+        },
+        "critique_floor": {
+          "default": 25,
+          "description": "Lowest critique score the frontend executor accepts. Read from the project file only: set it with -l.",
+          "minimum": 0,
+          "title": "Critique Floor",
+          "type": "integer"
+        },
+        "critique_target": {
+          "default": 35,
+          "description": "Critique score the frontend executor works toward. Read from the project file only: set it with -l.",
+          "minimum": 0,
+          "title": "Critique Target",
+          "type": "integer"
+        },
+        "max_iterations_per_task": {
+          "default": 8,
+          "description": "Most critique passes the frontend executor runs on one task. Read from the project file only: set it with -l.",
+          "minimum": 0,
+          "title": "Max Iterations Per Task",
+          "type": "integer"
+        }
+      },
+      "title": "ImpeccableBlock",
       "type": "object"
     },
     "InboxBlock": {
@@ -1693,7 +1868,7 @@
       "type": "object"
     },
     "LeadBlock": {
-      "description": "The lead loop (config.lead). Field detail is in registry.py's Meta\ntext, surfaced by `fno config schema`.\n\nThe wake arm runs inside the fno-agent daemon, so a machine without the\ndaemon has no waker; ``wake_enabled`` does not change that.",
+      "description": "The lead loop (config.lead). Field detail is in registry.py's Meta\ntext, surfaced by `fno doctor schema`.\n\nThe wake arm runs inside the fno-agent daemon, so a machine without the\ndaemon has no waker; ``wake_enabled`` does not change that.",
       "properties": {
         "autonomous_merge": {
           "default": false,
@@ -1724,6 +1899,13 @@
           "default": "refuse",
           "title": "Implementation Guard",
           "type": "string"
+        },
+        "quiet_worker_minutes": {
+          "default": 30,
+          "description": "Minutes a worker may go without a turn before the lead's answer read calls it quiet.",
+          "minimum": 0,
+          "title": "Quiet Worker Minutes",
+          "type": "integer"
         },
         "wake_backstop_seconds": {
           "default": 1800,
@@ -1879,6 +2061,7 @@
         "routes": {
           "default": [
             "claude-opus-5-5",
+            "claude-opus-5-6",
             "claude-opus",
             "codex-sol"
           ],
@@ -1916,6 +2099,7 @@
             "enabled": true,
             "routes": [
               "claude-opus-5-5",
+              "claude-opus-5-6",
               "claude-opus",
               "codex-sol"
             ],
@@ -2015,6 +2199,15 @@
           ],
           "default": null,
           "title": "Engine"
+        },
+        "extra_env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "description": "Provider environment overrides applied after built-in defaults and model_routing.extra_env.",
+          "title": "Extra Env",
+          "type": "object"
         },
         "haiku_model": {
           "anyOf": [
@@ -2580,6 +2773,13 @@
           "default": null,
           "title": "Theme"
         },
+        "themes": {
+          "additionalProperties": true,
+          "default": {},
+          "description": "Named mux color themes, one [mux.themes.<name>] table each, mapping a role to a color. config set takes the whole table at once.",
+          "title": "Themes",
+          "type": "object"
+        },
         "viewer": {
           "default": "panel",
           "enum": [
@@ -2646,6 +2846,42 @@
         }
       },
       "title": "NamingBlock",
+      "type": "object"
+    },
+    "NotifyBlock": {
+      "properties": {
+        "arm_failing_after_s": {
+          "default": 1800,
+          "description": "Seconds an arm stays failing before the operator is told, and the floor between arm notices. 0 reads as the default.",
+          "minimum": 0,
+          "title": "Arm Failing After S",
+          "type": "integer"
+        },
+        "arm_starved_after_s": {
+          "default": 604800,
+          "description": "Seconds an armed loop may tick without acting before the arms table calls it starved. 0 reads as the default; capped at the telemetry retention.",
+          "minimum": 0,
+          "title": "Arm Starved After S",
+          "type": "integer"
+        },
+        "min_interval_s": {
+          "default": 300,
+          "description": "Seconds a changed token waits before the same change may notify again.",
+          "minimum": 0,
+          "title": "Min Interval S",
+          "type": "integer"
+        },
+        "signals": {
+          "default": [],
+          "description": "Signals the notify_watch arm samples. Default empty: the arm samples nothing.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Signals",
+          "type": "array"
+        }
+      },
+      "title": "NotifyBlock",
       "type": "object"
     },
     "ObsidianBlock": {
@@ -4276,6 +4512,19 @@
           "title": "Raw Body",
           "type": "boolean"
         },
+        "scope": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "lead-mail only: the team scope the sink mails, the string fno mail send --to-lead takes.",
+          "title": "Scope"
+        },
         "template": {
           "anyOf": [
             {
@@ -4636,6 +4885,19 @@
       "title": "ThinkSpawnBlock",
       "type": "object"
     },
+    "ThreadPermissionBlock": {
+      "properties": {
+        "hold_minutes": {
+          "default": 30,
+          "description": "Minutes an opencode thread's permission ask waits for an answer before it is rejected.",
+          "minimum": 0,
+          "title": "Hold Minutes",
+          "type": "integer"
+        }
+      },
+      "title": "ThreadPermissionBlock",
+      "type": "object"
+    },
     "TrackerBlock": {
       "description": "config.tracker.* - which work-item tracker answers the backlog. One backend per invocation; the graph store stays the default forever.",
       "properties": {
@@ -4985,11 +5247,17 @@
     "evals": {
       "$ref": "#/$defs/EvalsBlock"
     },
+    "executors": {
+      "$ref": "#/$defs/ExecutorsBlock"
+    },
     "experimental": {
       "$ref": "#/$defs/ExperimentalBlock"
     },
     "fleet": {
       "$ref": "#/$defs/FleetBlock"
+    },
+    "fnod": {
+      "$ref": "#/$defs/FnodBlock"
     },
     "friction": {
       "$ref": "#/$defs/FrictionBlock"
@@ -5039,6 +5307,9 @@
     },
     "mux": {
       "$ref": "#/$defs/MuxBlock"
+    },
+    "notify": {
+      "$ref": "#/$defs/NotifyBlock"
     },
     "obsidian": {
       "$ref": "#/$defs/ObsidianBlock"

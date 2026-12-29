@@ -27,6 +27,7 @@ fn a_pane_model_on_a_declared_server_carries_the_provider_and_the_key_in_env_onl
          openai = { base_url = \"http://192.168.50.234:6464/v1\" }\n",
     )
     .unwrap();
+    std::env::set_var("FNO_CONFIG", dir.path().join(".fno/config.toml"));
     let key = |k: &str| (k == "STUDIO64_API_KEY").then(|| "sk-secret".to_string());
     let env = opencode_local_env("opencode", dir.path(), &toks(&["-m", "studio64/m"]), &key)
         .unwrap_or_else(|e| panic!("{}", e.line));
@@ -43,4 +44,5 @@ fn a_pane_model_on_a_declared_server_carries_the_provider_and_the_key_in_env_onl
             .unwrap()
             .is_empty()
     );
+    std::env::remove_var("FNO_CONFIG");
 }

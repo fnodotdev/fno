@@ -318,14 +318,14 @@ pub fn classify(
     let child_pid = entry.pid.ok_or_else(|| {
         ConvertRefusal::Refused(format!(
             "{name} carries no verified pid, so no live pane can be matched to it; \
-             run `fno agent reconcile` and retry"
+             run `fno agent registry reconcile` and retry"
         ))
     })?;
     // A hand-off that landed releases the pane, so the pane listing stops
     // naming this child. That is NOT "no running session": the keeper is
     // live on the thread lane and the child never stopped. Recognise it and
     // finish the flip, because the alternative refusal points the operator
-    // at `fno agent resume`, which starts a SECOND writer over that child.
+    // at `fno agent session resume`, which starts a SECOND writer over that child.
     // Only the keeper lane hands a socket off, so only it can leave this
     // shape behind. A handoff strategy that finds no pane genuinely has no
     // session to convert, and must not be handed a host that seats none.
@@ -367,7 +367,7 @@ pub fn classify(
             ConvertRefusal::Refused(format!(
                 "no live pane hosts {name}'s child pid {child_pid}, and no keeper holds it on \
                  the thread lane; there is no running session to convert. Resume it first: \
-                 fno agent resume {name}"
+                 fno agent session resume {name}"
             ))
         })?;
 
@@ -380,7 +380,7 @@ pub fn classify(
             ConvertRefusal::Refused(format!(
                 "{name} runs the {} strategy, which moves the keeper that holds the pane, but no \
                  live keeper holds child pid {child_pid}. Relaunch it keeper-hosted first: \
-                 fno agent stop {name}, then fno agent resume {name}, then convert.",
+                 fno agent session stop {name}, then fno agent session resume {name}, then convert.",
                 contract.strategy
             ))
         })?;

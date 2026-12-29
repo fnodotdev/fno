@@ -1280,6 +1280,169 @@ fn refresh_gate_probes_a_stale_lane_and_the_pick_uses_the_fresh_reading() {
     assert_eq!(out["candidate"]["evidence"]["window"], "window");
 }
 
+/// AC1/AC2: a route lane with no account is judged on its vendor's own
+/// reading, never the claude slot account's. zai reads fresh while the proven
+/// slot account is stale: the lane picks and nothing refreshes. When zai is
+/// really exhausted the lane reads exhausted, and a vendor with no entry at
+/// all reads unknown on window `absent` so the refresh arms.
+#[test]
+fn vendor_route_lane_reads_its_vendor_not_the_slot() {
+    let zai_row = |used: f64| {
+        format!(
+            r#"{{"probed_at": {:.0}, "partial": false, "windows": [{{"label": "5h", "used_pct": {used}, "resets_at": null}}]}}"#,
+            now_secs()
+        )
+    };
+    let state = |zai: Option<String>| {
+        let zai = zai.map(|z| format!(r#""zai": {z}, "#)).unwrap_or_default();
+        format!(r#"{{"usage": {{{zai}"makers": {}}}}}"#, stale_codex_row())
+    };
+    let env = CapacityEnv::new(&state(Some(zai_row(16.0))));
+    let cfg = env.dir.path().join("config.toml");
+    std::fs::write(
+        &cfg,
+        format!(
+            "state_dir = '{}'\n[[accounts.records]]\nid = \"zai\"\nharness = \"claude\"\n",
+            env.dir.path().display()
+        ),
+    )
+    .unwrap();
+    let marker = env.dir.path().join("marker");
+    let _stub = write_refresh_stub(&makers_row(), &marker);
+    let flash = json!({"name": "zai-flash", "harness": "claude", "model": "glm",
+                       "route": "zai/glm-5.3-flash[1m]"});
+    let walk = || {
+        resolve_slot_payload(&slot_env_payload(json!({
+            "lanes_raw": ["zai-flash"],
+            "declared_rows": {"zai-flash": flash},
+            "inventory": {"declared": false, "rows": [
+                {"name": "slot-makers", "harness": "claude", "model": "sonnet", "account": "makers"},
+                flash,
+            ]},
+            "capacity_refresh": true,
+        })))
+    };
+
+    let out = walk();
+    assert_eq!(out["status"], "pick", "chain: {:?}", out["chain"]);
+    assert_eq!(out.pointer("/candidate/lane"), Some(&json!("zai-flash")));
+    assert!(!marker.exists(), "a fresh vendor reading refreshed anyway");
+
+    // zai really exhausted: the lane reads exhausted, not the slot's unknown.
+    std::fs::write(
+        env.dir.path().join("state.json"),
+        state(Some(zai_row(100.0))),
+    )
+    .unwrap();
+    let out = walk();
+    assert_eq!(
+        out.pointer("/status"),
+        Some(&json!("none")),
+        "chain: {:?}",
+        chain_of(&out)
+    );
+    assert!(
+        chain_of(&out)
+            .iter()
+            .any(|l| l.contains("zai-flash capacity=exhausted")),
+        "chain: {:?}",
+        chain_of(&out)
+    );
+    assert!(!marker.exists(), "an exhausted vendor reading refreshed");
+
+    // A vendor with no account record still reads its own probe reading.
+    std::fs::write(
+        &cfg,
+        format!("state_dir = '{}'\n", env.dir.path().display()),
+    )
+    .unwrap();
+    std::fs::write(
+        env.dir.path().join("state.json"),
+        state(Some(zai_row(16.0))),
+    )
+    .unwrap();
+    let out = walk();
+    assert_eq!(out["status"], "pick", "chain: {:?}", out["chain"]);
+    assert!(!marker.exists(), "a record-less vendor reading was ignored");
+
+    // The vendor reading rides every harness's detail: a zai route on codex
+    // reads zai, and a bare-state-string detail keeps today's answer. A plain
+    // claude lane with no account sees none of the vendor keys.
+    let codex_flash = json!({"name": "flash-codex", "harness": "codex", "model": "glm",
+                             "route": "zai/glm-5.3-flash[1m]"});
+    let detail = json!({"state": "unknown", "window": "identity:codex",
+                        "accounts": {"zai": "ok", "codex": "unknown"},
+                        "sources": {"zai": "fresh"}, "resets": {"zai": 1.0}});
+    let (got, win, _) = row_capacity(&codex_flash, Some(&detail));
+    assert_eq!((got.as_str(), win.as_str()), ("ok", "fresh"));
+    let bare = json!("ok");
+    let (got, _, _) = row_capacity(&codex_flash, Some(&bare));
+    assert_eq!(got, "ok", "a bare state string reads as it did before");
+    let plain = json!({"name": "plain", "harness": "claude", "model": "sonnet"});
+    let (slot_reset, zai_reset) = (now_secs() + 1000.0, now_secs() + 10.0);
+    let exhausted_slot = json!({"state": "exhausted", "window": "identity:makers",
+                                "accounts": {"makers": "exhausted", "zai": "ok"},
+                                "resets": {"makers": slot_reset, "zai": zai_reset}});
+    let out = resolve_slot_payload(&slot_env_payload(json!({
+        "lanes_raw": ["plain"],
+        "declared_rows": {"plain": plain},
+        "profile": {"on_exhausted": "queue", "on_unknown": "skip"},
+        "capacity": {"claude": exhausted_slot},
+    })));
+    let retry = format!("slot=exhausted queue retry_at={}", slot_reset as i64);
+    assert!(
+        chain_of(&out).contains(&retry),
+        "a plain lane printed the vendor's reset: {:?}",
+        chain_of(&out)
+    );
+
+    // No vendor reading at all: unknown on `absent`, and the refresh arms.
+    std::fs::write(env.dir.path().join("state.json"), state(None)).unwrap();
+    let out = walk();
+    assert!(marker.exists(), "an absent vendor reading never refreshed");
+    assert!(
+        chain_of(&out).iter().any(|l| l.contains("zai-flash")
+            && l.contains("capacity=unknown")
+            && l.contains("source=absent")),
+        "chain: {:?}",
+        chain_of(&out)
+    );
+}
+
+/// AC3: every walking lane unknown on a window that is neither stale nor
+/// absent (the slot's `identity:<acct>`) still arms the one refresh.
+#[test]
+fn every_unknown_lane_arms_the_refresh_in_any_window() {
+    let env = CapacityEnv::new(&format!(
+        r#"{{"usage": {{"makers": {}}}}}"#,
+        stale_codex_row()
+    ));
+    let marker = env.dir.path().join("marker");
+    let fresh = format!(
+        r#"{{"makers": {{"source": "probe", "probed_at": {:.0}, "partial": false, "windows": [{{"label": "daily", "used_pct": 10.0, "resets_at": null}}]}}}}"#,
+        now_secs()
+    );
+    let _stub = write_refresh_stub(&fresh, &marker);
+    let lane = |name: &str| json!({"name": name, "harness": "claude", "model": "claude-sonnet-5"});
+    let inv_row = |name: &str| json!({"name": name, "harness": "claude", "model": "claude-sonnet-5", "account": "makers"});
+    let out = resolve_slot_payload(&slot_env_payload(json!({
+        "lanes_raw": ["sonnet-a", "sonnet-b"],
+        "declared_rows": {"sonnet-a": lane("sonnet-a"), "sonnet-b": lane("sonnet-b")},
+        "inventory": {"declared": false, "rows": [inv_row("sonnet-a"), inv_row("sonnet-b")]},
+        "capacity_refresh": true,
+    })));
+    assert!(marker.exists(), "chain: {:?}", chain_of(&out));
+    assert_eq!(out["status"], "pick", "chain: {:?}", out["chain"]);
+    assert_eq!(out.pointer("/candidate/lane"), Some(&json!("sonnet-a")));
+    assert!(
+        chain_of(&out)
+            .iter()
+            .any(|l| l == "slot refresh accounts usage (2 lanes unknown)"),
+        "chain: {:?}",
+        chain_of(&out)
+    );
+}
+
 /// AC7-HP: without capacity_refresh the refresh stub never runs; the
 /// positive-control run with the flag proves the marker would be written.
 #[test]

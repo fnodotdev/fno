@@ -14,7 +14,8 @@
      {
       "argv": [
        "fno",
-       "agents",
+       "agent",
+       "session",
        "stop",
        "t-x-1-slug"
       ],
@@ -25,7 +26,7 @@
      {
       "argv": [
        "fno",
-       "agents",
+       "agent",
        "claim",
        "release",
        "node:x-1",
@@ -40,7 +41,7 @@
      {
       "argv": [
        "fno",
-       "agents",
+       "agent",
        "spawn",
        "--harness",
        "claude",
@@ -80,7 +81,8 @@
      {
       "argv": [
        "fno",
-       "agents",
+       "agent",
+       "session",
        "stop",
        "t-x-1-slug"
       ],
@@ -107,7 +109,8 @@
      {
       "argv": [
        "fno",
-       "agents",
+       "agent",
+       "session",
        "stop",
        "t-x-1-slug"
       ],
@@ -138,7 +141,8 @@
      {
       "argv": [
        "fno",
-       "agents",
+       "agent",
+       "session",
        "stop",
        "t-x-1-slug"
       ],
@@ -163,7 +167,7 @@
      {
       "argv": [
        "fno",
-       "agents",
+       "agent",
        "claim",
        "release",
        "node:x-1",
@@ -178,7 +182,7 @@
      {
       "argv": [
        "fno",
-       "agents",
+       "agent",
        "spawn",
        "--harness",
        "claude",
@@ -221,7 +225,8 @@
      {
       "argv": [
        "fno",
-       "agents",
+       "agent",
+       "session",
        "stop",
        "t-x-1-slug"
       ],
@@ -263,7 +268,8 @@
      {
       "argv": [
        "fno",
-       "agents",
+       "agent",
+       "session",
        "stop",
        "t-x-1-slug"
       ],
@@ -274,7 +280,7 @@
      {
       "argv": [
        "fno",
-       "agents",
+       "agent",
        "claim",
        "release",
        "node:x-1",
@@ -308,7 +314,8 @@
      {
       "argv": [
        "fno",
-       "agents",
+       "agent",
+       "session",
        "stop",
        "t-x-1-slug"
       ],
@@ -319,7 +326,7 @@
      {
       "argv": [
        "fno",
-       "agents",
+       "agent",
        "claim",
        "release",
        "node:x-1",
@@ -334,7 +341,7 @@
      {
       "argv": [
        "fno",
-       "agents",
+       "agent",
        "spawn",
        "--harness",
        "claude",
@@ -383,7 +390,8 @@
      {
       "argv": [
        "fno",
-       "agents",
+       "agent",
+       "session",
        "stop",
        "t-x-1-slug"
       ],
@@ -394,7 +402,7 @@
      {
       "argv": [
        "fno",
-       "agents",
+       "agent",
        "claim",
        "release",
        "node:x-1",
@@ -409,7 +417,7 @@
      {
       "argv": [
        "fno",
-       "agents",
+       "agent",
        "spawn",
        "--harness",
        "claude",
@@ -445,7 +453,8 @@
      {
       "argv": [
        "fno",
-       "agents",
+       "agent",
+       "session",
        "stop",
        "t-x-1-slug"
       ],
@@ -456,7 +465,7 @@
      {
       "argv": [
        "fno",
-       "agents",
+       "agent",
        "claim",
        "release",
        "node:x-1",
@@ -500,7 +509,8 @@
      {
       "argv": [
        "fno",
-       "agents",
+       "agent",
+       "session",
        "stop",
        "t-x-1-slug"
       ],
@@ -511,7 +521,7 @@
      {
       "argv": [
        "fno",
-       "agents",
+       "agent",
        "claim",
        "release",
        "node:x-1",
@@ -526,7 +536,7 @@
      {
       "argv": [
        "fno",
-       "agents",
+       "agent",
        "spawn",
        "--harness",
        "claude",
@@ -573,7 +583,8 @@
      {
       "argv": [
        "fno",
-       "agents",
+       "agent",
+       "session",
        "stop",
        "t-x-1-slug"
       ],
@@ -584,7 +595,7 @@
      {
       "argv": [
        "fno",
-       "agents",
+       "agent",
        "claim",
        "release",
        "node:x-1",
@@ -599,7 +610,7 @@
      {
       "argv": [
        "fno",
-       "agents",
+       "agent",
        "spawn",
        "--harness",
        "codex",
@@ -639,7 +650,7 @@
      {
       "argv": [
        "fno",
-       "agents",
+       "agent",
        "claim",
        "release",
        "node:x-1",
@@ -654,7 +665,7 @@
      {
       "argv": [
        "fno",
-       "agents",
+       "agent",
        "spawn",
        "--harness",
        "claude",
@@ -726,7 +737,8 @@
      {
       "argv": [
        "fno",
-       "agents",
+       "agent",
+       "session",
        "stop",
        "bp-x-1-slug"
       ],
@@ -737,7 +749,7 @@
      {
       "argv": [
        "fno",
-       "agents",
+       "agent",
        "claim",
        "release",
        "node:x-1",
@@ -752,7 +764,7 @@
      {
       "argv": [
        "fno",
-       "agents",
+       "agent",
        "spawn",
        "--harness",
        "claude",
@@ -791,7 +803,8 @@
      {
       "argv": [
        "fno",
-       "agents",
+       "agent",
+       "session",
        "stop",
        "scratch"
       ],
@@ -802,7 +815,7 @@
      {
       "argv": [
        "fno",
-       "agents",
+       "agent",
        "claim",
        "release",
        "node:x-1",
@@ -817,7 +830,7 @@
      {
       "argv": [
        "fno",
-       "agents",
+       "agent",
        "spawn",
        "--harness",
        "claude",

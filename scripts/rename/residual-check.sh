@@ -36,7 +36,9 @@ PATTERNS=(
   '/abilities:|skill namespace|'
   '\.abilities\b|state dir|'
   'src/abilities|python package path|'
-  '(?<![\w-])abi(?![\w-])|bare command abi|:!cli/benchmarks/**'
+  # AppArmor's own statement `abi <abi/4.0>,` is not the old command. No `|`
+  # inside a pattern: it ends the pattern field.
+  '(?<![\w-])(?<!abi <)abi(?![\w-])(?! <abi/)|bare command abi|:!cli/benchmarks/**'
 )
 
 fail=0

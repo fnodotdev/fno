@@ -6,7 +6,7 @@
 //! `edit` holds tests. The record carries the expiry, so the hold lifts
 //! when the time box ends, and every door already reads it.
 //!
-//! `fno agent incident reserve stream|edit [--for 2h]` arms it by hand.
+//! `fno agent audit incident reserve stream|edit [--for 2h]` arms it by hand.
 //! The daemon tick arms it too while an app on `agents.reserve_apps` runs
 //! (OBS, Final Cut Pro, Premiere Pro and DaVinci Resolve by default), renews
 //! it while the app stays open, and lifts it when the app quits. A reserve never replaces a stop someone armed, the
@@ -228,7 +228,7 @@ pub fn auto_tick(
 
 fn auto_reason(app: &App) -> String {
     format!(
-        "{} is running, so the fleet keeps the machine free for {} (agents.reserve_auto); `fno agent incident clear` lifts it until {} restarts",
+        "{} is running, so the fleet keeps the machine free for {} (agents.reserve_auto); `fno agent audit incident clear` lifts it until {} restarts",
         app.name, app.preset, app.name
     )
 }

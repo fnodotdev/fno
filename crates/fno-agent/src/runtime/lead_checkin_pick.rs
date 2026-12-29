@@ -11,9 +11,6 @@ const PICK_LINE: &str = "pick_line";
 /// The journal key that carries the starts a `--pick` answer already settled.
 const PICK_ANSWERED: &str = "pick_answered";
 
-/// The most answers a beat remembers.
-const ANSWERED_CAP: usize = 16;
-
 /// How long an answer keeps a start off the pick. A decline that never ended
 /// hid startable nodes for good.
 const ANSWER_HOLD_S: i64 = 24 * 60 * 60;
@@ -67,7 +64,7 @@ pub(crate) fn settled(
         }
     }
     answers.retain(|a| now - a.ts < ANSWER_HOLD_S && !taken(&a.node));
-    answers.split_off(answers.len().saturating_sub(ANSWERED_CAP))
+    answers
 }
 
 fn ids(bp: &Value, key: &str) -> Vec<String> {
@@ -228,6 +225,69 @@ pub(crate) fn lines(data: &Map<String, Value>) -> Vec<String> {
         .and_then(Value::as_str)
         .map(|l| vec![l.to_string()])
         .unwrap_or_default()
+}
+
+pub(crate) fn premise_warning(row: &Value, now: i64) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Evidence {
+        created_at: Option<String>,
+        pr_number: Option<Value>,
+        pr_url: Option<String>,
+        #[serde(default)]
+        additional_prs: Vec<Value>,
+    }
+    let evidence = Evidence::deserialize(row).ok()?;
+    if evidence.pr_number.is_some()
+        || evidence.pr_url.is_some_and(|url| !url.is_empty())
+        || !evidence.additional_prs.is_empty()
+    {
+        return None;
+    }
+    let created = chrono::DateTime::parse_from_rfc3339(evidence.created_at.as_deref()?).ok()?;
+    let days = (now - created.timestamp()) / 86_400;
+    (days > 14).then(|| format!("filed {days}d ago; verify the premise before spawn"))
+}
+
+pub(crate) fn titled_lines(
+    data: &Map<String, Value>,
+    graph: Result<&[Value], &str>,
+) -> Vec<String> {
+    let mut out = lines(data);
+    let Some(node) =
+        crate::announce::row_str(&Value::Object(data.clone()), "pick_node").map(str::to_owned)
+    else {
+        return out;
+    };
+    let rows = match graph {
+        Ok(rows) => rows,
+        Err(error) => {
+            out.push(format!("READER FAILED pick titles: {error}"));
+            return out;
+        }
+    };
+    if let Some(warning) = rows
+        .iter()
+        .find(|row| crate::announce::row_str(row, "id") == Some(node.as_str()))
+        .and_then(|row| premise_warning(row, chrono::Utc::now().timestamp()))
+    {
+        if let Some(line) = out.first_mut() {
+            line.push_str(&format!(" ({warning})"));
+        }
+    }
+    let title = rows
+        .iter()
+        .find(|row| crate::announce::row_str(row, "id") == Some(node.as_str()))
+        .and_then(|row| crate::announce::row_str(row, "title"))
+        .filter(|title| !title.is_empty())
+        .unwrap_or("-");
+    out.push("| node | title |".to_string());
+    out.push("|---|---|".to_string());
+    out.push(format!(
+        "| {} | {} |",
+        node.replace('|', "\\|"),
+        title.replace('|', "\\|")
+    ));
+    out
 }
 
 #[cfg(test)]

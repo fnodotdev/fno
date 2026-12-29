@@ -33,12 +33,15 @@ const SID: &str = "11111111-2222-3333-4444-555555555555";
 fn ac2_hp_zai_door_hint_prints_the_receipt_line_and_the_note() {
     // AC2-HP: the route-door receipt prints its own line and names the
     // session-id change a copied command causes.
-    let mut receipt = receipt_value(SID, "fno agent resume 11111111-2222-3333-4444-555555555555");
-    receipt["resume_argv"] = serde_json::json!(["fno", "agents", "resume", SID]);
+    let mut receipt = receipt_value(
+        SID,
+        "fno agent session resume 11111111-2222-3333-4444-555555555555",
+    );
+    receipt["resume_argv"] = serde_json::json!(["fno", "agent", "session", "resume", SID]);
     let (_dir, home) = home_with_receipt(receipt);
     let hint = resume_hint(&home, SID).unwrap();
     assert!(
-        hint.contains(&format!("  resume: fno agent resume {SID}\n")),
+        hint.contains(&format!("  resume: fno agent session resume {SID}\n")),
         "{hint}"
     );
     assert!(hint.contains("the session id changes"), "{hint}");

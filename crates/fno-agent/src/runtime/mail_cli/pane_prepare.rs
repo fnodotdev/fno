@@ -1,7 +1,7 @@
 //! `fno-agent mail pane-prepare`: gate one pane payload and frame it as
 //! attributed agent mail, printing the exact bytes to type on stdout.
 //!
-//! Ported from the Python leaf (`fno agent mail pane-prepare`). The mux's
+//! Ported from the Python leaf (`fno mail admin pane-prepare`). The mux's
 //! pane-send crossing in the `fno` front binary is the production caller; the
 //! golden suite under `tests/golden/mail_pane_prepare/` pins every refusal
 //! text byte-exact against the Python leg that used to own them.

@@ -427,7 +427,7 @@ pub fn dispatch_once(
             return outcome(
                 2,
                 String::new(),
-                format!("agent {name} already exists; use 'fno agent rm {name}' first\n"),
+                format!("agent {name} already exists; use 'fno agent session rm {name}' first\n"),
             );
         }
         Err(e) => return outcome(12, String::new(), format!("registry read failed: {e}\n")),
@@ -517,7 +517,7 @@ pub fn dispatch_once(
     out
 }
 
-/// `fno agent ask <name>` on a footnote row: resume by name, then the input.
+/// `fno mail ask <name>` on a footnote row: resume by name, then the input.
 /// Returns None for any other harness (fall through).
 pub fn maybe_run_ask(home: &AgentsHome, params: &Value, name: &str) -> Option<i32> {
     let reg = load_registry(&home.registry_json()).ok()?;

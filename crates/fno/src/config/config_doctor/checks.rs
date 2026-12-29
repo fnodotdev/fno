@@ -262,11 +262,11 @@ fn detected_harness() -> &'static str {
 
 fn remedy(harness: &str) -> &'static str {
     match harness.as_harness() {
-        Harness::Claude => "add the state root to permissions.additionalDirectories in your ~/.claude/settings.json",
-        Harness::Codex => "add the state root to sandbox_workspace_write.writable_roots in your ~/.codex/config.toml, or run this session on a bypass posture",
-        Harness::Agy => "grant the state root write access in your agy settings",
+        Harness::Claude => "add ~/.fno/db to permissions.additionalDirectories in your ~/.claude/settings.json",
+        Harness::Codex => "add ~/.fno/db to sandbox_workspace_write.writable_roots in your ~/.codex/config.toml, or run this session on a bypass posture. Never add ~/.fno itself: it holds the config your gates read",
+        Harness::Agy => "grant ~/.fno/db write access in your agy settings",
         Harness::Opencode => "opencode's --dir SETS the working directory rather than adding one, so launch this session from a root that contains the state directory",
-        _ => "grant this session write access to the state root",
+        _ => "grant this session write access to ~/.fno/db",
     }
 }
 
@@ -286,7 +286,9 @@ fn check_state_root_writable() -> Vec<String> {
     if test_mode() {
         return Vec::new();
     }
-    let store = super::global_claims_dir();
+    // Claims live in the graph store. The old claims path is a marker file
+    // once its records moved, so a probe there fails on a healthy root.
+    let store = super::global_claims_dir().with_file_name("db");
     let probe = || -> std::io::Result<()> {
         std::fs::create_dir_all(&store)?;
         let path = store.join(format!(".doctor-probe-{}", std::process::id()));
@@ -740,30 +742,7 @@ pub fn run_doctor(out: &mut String) -> i32 {
         super::worktree_space_dir(&settings).to_string_lossy()
     );
 
-    let accessors: [(&str, PathBuf); 7] = [
-        ("state_dir", super::state_dir(&settings)),
-        ("graph_json", super::graph_json(&settings)),
-        (
-            "briefs_dir",
-            super::state_child(&settings, "briefs_dir", "briefs"),
-        ),
-        (
-            "postmortems_dir",
-            super::state_child(&settings, "postmortems_dir", "db/postmortems"),
-        ),
-        (
-            "worktrees_base",
-            super::state_child(&settings, "worktrees_base", "spaces/worktrees"),
-        ),
-        (
-            "memory_dir",
-            super::state_child(&settings, "memory_dir", "memory"),
-        ),
-        (
-            "hook_logs_dir",
-            super::state_child(&settings, "hook_logs_dir", "hook-logs"),
-        ),
-    ];
+    let accessors = resolved_paths(&settings);
     let suspicious: Vec<(&str, &str)> = SUSPICIOUS_PATHS
         .iter()
         .filter(|(pattern, _)| !(test_mode() && TEMP_PATTERNS.contains(pattern)))
@@ -874,4 +853,31 @@ pub fn run_doctor(out: &mut String) -> i32 {
     }
     out.push_str("\n[doctor] OK; no suspicious paths detected.\n");
     0
+}
+
+pub(super) fn resolved_paths(settings: &Settings) -> [(&'static str, PathBuf); 7] {
+    [
+        ("state_dir", super::state_dir(settings)),
+        ("graph_json", super::graph_json(settings)),
+        (
+            "briefs_dir",
+            super::state_child(settings, "briefs_dir", "briefs"),
+        ),
+        (
+            "postmortems_dir",
+            super::state_child(settings, "postmortems_dir", "db/postmortems"),
+        ),
+        (
+            "worktrees_base",
+            super::state_child(settings, "worktrees_base", "spaces/worktrees"),
+        ),
+        (
+            "memory_dir",
+            super::state_child(settings, "memory_dir", "memory"),
+        ),
+        (
+            "hook_logs_dir",
+            super::state_child(settings, "hook_logs_dir", "hook-logs"),
+        ),
+    ]
 }

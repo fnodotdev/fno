@@ -7,6 +7,7 @@
 
 use super::*;
 use crate::pid::Pid;
+use crate::pty::keeper_identify_over;
 
 /// `fno mux pane keeper list`: one row per keeper socket under the panes
 /// dir, probed DIRECTLY (connect + Identify, short timeout). Answers "did
@@ -135,38 +136,4 @@ pub(crate) fn pane_keeper_list(json: bool, stale_after: Option<std::time::Durati
         }
     }
     EXIT_OK
-}
-
-/// One connect+Identify probe over an ALREADY-CONNECTED keeper stream, with
-/// the same short timeouts the listing uses. `None` = no identify answer
-/// inside the timeout. Shared with the host-wide pane list
-/// (pane_host_list.rs), which probes the same sockets for sessions whose
-/// server did not answer.
-pub(crate) fn keeper_identify_over(
-    mut stream: std::os::unix::net::UnixStream,
-) -> Option<serde_json::Value> {
-    let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(750)));
-    let _ = stream.set_write_timeout(Some(std::time::Duration::from_millis(750)));
-    use crate::pty::{keeper_decode, keeper_frame_identify, KeeperRead, KEEPER_TAG_IDENTIFY_REPLY};
-    use std::io::{Read as _, Write as _};
-    let mut buf: Vec<u8> = Vec::new();
-    let mut read_buf = [0u8; 4096];
-    stream.write_all(&keeper_frame_identify()).ok()?;
-    loop {
-        loop {
-            match keeper_decode(&buf) {
-                KeeperRead::NeedMore => break,
-                KeeperRead::Frame(tag, payload, used) => {
-                    buf.drain(..used);
-                    if tag == KEEPER_TAG_IDENTIFY_REPLY {
-                        return serde_json::from_slice(&payload).ok();
-                    }
-                }
-            }
-        }
-        match stream.read(&mut read_buf) {
-            Ok(0) | Err(_) => return None,
-            Ok(n) => buf.extend_from_slice(&read_buf[..n]),
-        }
-    }
 }

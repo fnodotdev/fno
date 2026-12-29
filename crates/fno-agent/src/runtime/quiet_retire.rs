@@ -194,7 +194,11 @@ impl DriftFlag {
                 let slot = Arc::clone(&self.slot);
                 let fingerprint = fingerprint.cloned();
                 tokio::task::spawn_blocking(move || {
-                    let _gate = crate::daemon::SweepGate(gate);
+                    let _gate = crate::runtime::arm_pass::Gate::new(
+                        gate,
+                        "quiet_retire",
+                        std::time::Duration::from_secs(30),
+                    );
                     let drifted = fingerprint
                         .map(|fp| {
                             matches!(

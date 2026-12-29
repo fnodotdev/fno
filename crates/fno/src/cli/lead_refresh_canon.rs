@@ -91,7 +91,7 @@ pub fn run(args: &[OsString]) -> i32 {
 /// output and the child inherits it, so the caller never forwards one.
 fn run_to(args: &[OsString], stderr: &mut impl Write) -> i32 {
     if matches!(args, [a] if a == "--help" || a == "-h") {
-        println!("usage: fno agent lead refresh-canon\n\nRefresh the beat's canon doc. Takes no arguments.");
+        println!("usage: fno agent hq refresh-canon\n\nRefresh the beat's canon doc. Takes no arguments.");
         return 0;
     }
     if !args.is_empty() {

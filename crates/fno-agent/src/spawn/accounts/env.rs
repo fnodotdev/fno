@@ -114,34 +114,37 @@ fn env_for_oauth(record: &Record, root: &Path) -> BTreeMap<String, String> {
     BTreeMap::from([(key.to_string(), dir.display().to_string())])
 }
 
-/// `dispatch._env_for_api_key`: a route record takes the routed env for its
-/// `provider/model` (resolved against `route_cwd`'s config); any other
-/// record resolves every env reference, never returning a partial map.
+/// `dispatch._env_for_api_key`: Claude route records take the routed env for
+/// their `provider/model`; other records resolve their env references without
+/// asking the Claude router to resolve a different harness's provider.
 fn env_for_api_key(
     record: &Record,
     route_cwd: &Path,
     src: &Sources<'_>,
 ) -> Result<BTreeMap<String, String>, EnvError> {
-    if let Some(route) = record.route.as_deref().filter(|r| !r.is_empty()) {
-        let refuse = |why: &str| {
-            unavailable(format!(
-                "Cannot resolve route '{route}' for account '{}': {why}",
-                record.id
-            ))
-        };
-        let (provider, model) = crate::spawn_route::parse_target(route)
-            .ok_or_else(|| refuse("malformed provider/model"))?;
-        let ctx = RouteCtx::Peer(provider.clone());
-        return match crate::provider_route::claude_route(
-            route_cwd,
-            &provider,
-            &model,
-            &ctx,
-            src.env_get,
-        ) {
-            ClaudeRoute::Routed { env, .. } => Ok(env),
-            ClaudeRoute::Skipped { .. } => Err(refuse("route unavailable")),
-        };
+    if record.harness.as_harness() == Harness::Claude {
+        if let Some(route) = record.route.as_deref().filter(|r| !r.is_empty()) {
+            let refuse = |why: &str| {
+                unavailable(format!(
+                    "Cannot resolve route '{route}' for account '{}': {why}",
+                    record.id
+                ))
+            };
+            let (provider, model) = crate::spawn_route::parse_target(route)
+                .ok_or_else(|| refuse("malformed provider/model"))?;
+            let ctx = RouteCtx::Peer(provider.clone());
+            return match crate::provider_route::claude_route(
+                route_cwd,
+                &provider,
+                &model,
+                &ctx,
+                src.env_get,
+            ) {
+                ClaudeRoute::Routed { env, .. } => Ok(env),
+                ClaudeRoute::Skipped { .. } => Err(refuse("route unavailable")),
+                ClaudeRoute::Refused { notices } => Err(refuse(&notices.join("; "))),
+            };
+        }
     }
     let mut resolved = BTreeMap::new();
     for (key, raw) in record.env.iter().flatten() {
@@ -206,12 +209,16 @@ pub fn launch_env(
     let root = root.map_or_else(|| staging::providers_root(cwd), Path::to_path_buf);
     let accounts = load(repo_root, cwd)?;
     let Some(record) = accounts.by_id(provider_id) else {
+        let message =
+            records::ignored_record_note(repo_root, cwd, provider_id).unwrap_or_else(|| {
+                format!(
+                    "Provider '{provider_id}' is not configured. \
+                 Check config.providers.records in settings.yaml."
+                )
+            });
         return Err(EnvError {
             kind: EnvErrorKind::NotFound,
-            message: format!(
-                "Provider '{provider_id}' is not configured. \
-                 Check config.providers.records in settings.yaml."
-            ),
+            message,
         });
     };
     // A config-dir account lives in its own dir, whatever its auth; falling

@@ -331,6 +331,57 @@ fn a_shared_pr_child_does_not_hold_its_parent_in_the_gate() {
     assert_eq!(gated.len(), 2, "{gated:?}");
     assert!(held.is_empty(), "{held:?}");
 }
+/// The bind reads and writes a few rows, and leaves the store a write of the
+/// whole backlog would: the node, its epics and the rows it blocks.
+#[test]
+fn a_scoped_bind_leaves_the_store_a_whole_write_would() {
+    use crate::backlog::write_scope::tests::{stored, World};
+    let world = World::new();
+    let heal = |node: &str, pr: i64| OpenBindingHeal {
+        node_id: node.into(),
+        pr_number: pr,
+        pr_url: Some(format!("https://github.com/o/r/pull/{pr}")),
+        rebind: false,
+        followup: false,
+    };
+    let (scoped, whole) = (world.graph("scoped"), world.graph("whole"));
+    // This one waits for x-000b, and its stored status does not say so.
+    for graph in [&scoped, &whole] {
+        graph_store::mutate_rows(graph, Duration::from_secs(5), None, None, |rows| {
+            let waits = rows
+                .iter_mut()
+                .find(|row| RowFacts::id_of(row) == Some("x-000c"))
+                .and_then(Value::as_object_mut)
+                .unwrap();
+            waits.insert("blocked_by".into(), json!(["x-000b"]));
+            Ok(true)
+        })
+        .unwrap();
+    }
+    let seeded = stored(&scoped);
+    // A planned node with dependents, a blocked sibling, a node under no epic.
+    for (node, pr) in [("x-000a", 7), ("x-000b", 8), ("x-0010", 9)] {
+        let mut entries = read_rows(&scoped).unwrap();
+        let kept = heals_leg_persist(&mut entries, &scoped, vec![heal(node, pr)], None, false);
+        assert_eq!(kept.len(), 1, "{node}: {kept:?}");
+        assert_eq!(entries, read_rows(&scoped).unwrap(), "{node}: healed rows");
+        graph_store::mutate_rows(&whole, Duration::from_secs(5), None, None, |rows| {
+            Ok(bind_heal(rows, &heal(node, pr)).is_some())
+        })
+        .unwrap();
+        assert_eq!(stored(&scoped), stored(&whole), "{node}");
+    }
+    let bound = stored(&scoped);
+    assert_ne!(bound, seeded);
+
+    // The caller's rows still read unbound. The fresh rows hold a PR, so a
+    // second PR does not bind; two PRs for one node never do.
+    let mut stale = seeded;
+    let late = vec![heal("x-000a", 70), heal("x-000c", 71), heal("x-000c", 72)];
+    assert!(heals_leg_persist(&mut stale, &scoped, late, None, false).is_empty());
+    assert_eq!(stored(&scoped), bound);
+}
+
 #[test]
 fn a_followup_heal_persists_for_a_done_node_in_the_dry_run() {
     let mut entries = vec![json!({
@@ -471,6 +522,44 @@ fn the_sweep_closes_a_merged_node_and_leaves_a_closed_pr_open() {
     assert_eq!(a["merge_status"], "merged", "{a}");
     assert!(a["completed_at"].is_string(), "{a}");
     assert_eq!(b["status"], "in_review", "the control stays open: {b}");
+}
+
+/// A missing link is written once. The second call names no graph at all, so
+/// it passes only if it asks for no lock.
+#[test]
+fn a_link_is_written_once_and_then_left_alone() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("graph.json");
+    let row = json!({
+        "id": "x-aaaa001", "slug": "a-node", "title": "a node", "type": "feature",
+        "status": "in_progress", "priority": "p2", "domain": "code",
+        "created_at": "2026-11-20T00:00:00Z",
+    });
+    graph_store::seed_rows(&path, &[row]).expect("seed lands");
+    let claims = ["x-aaaa001".to_string()];
+    let url = "https://github.com/o/r/pull/7";
+    let bind = |graph: &Path| {
+        let mut entries = read_rows(&path).expect("read back");
+        bind_claims(
+            &mut entries,
+            graph,
+            &claims,
+            7,
+            Some(url),
+            Some("o/r"),
+            false,
+        )
+    };
+    assert_eq!(bind(&path), (None, claims.to_vec()));
+    let stored = read_rows(&path).expect("read back");
+    let links: Vec<_> = stored
+        .iter()
+        .flat_map(crate::backlog::merge_evidence::node_pr_refs)
+        .collect();
+    assert_eq!(links, [(7, Some(url.to_string()))]);
+    let nowhere = dir.path().join("no/graph.json");
+    assert_eq!(bind(&nowhere), (None, Vec::new()));
+    assert!(!nowhere.parent().expect("a parent").exists());
 }
 
 /// The kill window the merge door's detach closes: a worker that dies
@@ -643,6 +732,88 @@ fn merged_record(node: &str, pr: i64) -> MergeDriftRecord {
     }
 }
 
+/// A pass that would change no row never opens the store: here the path cannot
+/// be opened at all. A pass that would change one judges again on the rows the
+/// store holds by then.
+#[test]
+fn a_close_writes_only_when_a_row_changes_and_judges_the_fresh_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let rows = |successor: &str| {
+        vec![
+            json!({"id": "x-aaaa", "slug": "the-successor", "title": "the successor",
+                   "type": "feature", "status": "done", "priority": "p2", "domain": "code",
+                   "created_at": "2026-11-20T00:00:00Z", "completed_at": "2026-11-21T00:00:00Z",
+                   "pr_number": 9, "pr_url": "https://github.com/o/r/pull/9"}),
+            json!({"id": "x-bbbb", "slug": "the-old-node", "title": "the old node",
+                   "type": "feature", "status": "superseded", "priority": "p2", "domain": "code",
+                   "created_at": "2026-11-20T00:00:00Z", "superseded_by": successor,
+                   "supersession": {"cause": "same work", "surfaces": ["src/a.rs"]}}),
+        ]
+    };
+    let close = |graph: &Path, changed: &str| {
+        let sweep = Sweep {
+            closeable: Vec::new(),
+            closed_unmerged: Vec::new(),
+            failures: Vec::new(),
+            strandable_epics: Vec::new(),
+            strandable_contained: Vec::new(),
+            strandable_orphans: Vec::new(),
+            owed_evidence: vec![(
+                "x-aaaa".into(),
+                json!({"changed_files": [changed], "files_truncated": false,
+                       "pr_number": 9, "merged_at": "2026-11-21T00:00:00Z"}),
+            )],
+            owed_failures: Vec::new(),
+            settlement: json!({}),
+        };
+        let none = HashMap::new();
+        close_leg(
+            graph,
+            &rows("x-aaaa"),
+            &[],
+            &none,
+            &none,
+            &sweep,
+            &[],
+            true,
+            &Default::default(),
+            &mut Vec::new(),
+        )
+    };
+
+    let file = dir.path().join("a-file");
+    std::fs::write(&file, "").unwrap();
+    let no_store = file.join("graph.json");
+    let held = close(&no_store, "src/other.rs").expect("no write, so nothing to fail");
+    assert_eq!(held.supersession_unverified.len(), 1);
+    assert!(close(&no_store, "src/a.rs").is_none(), "a change writes");
+    let mut stderr_log = Vec::new();
+    let unmet: HeldRow = ("x-aaaa".into(), "docs".into(), "promise_unmet".into());
+    let merged = [merged_record("x-aaaa", 9)];
+    stamp_held_merges(
+        &no_store,
+        &rows("x-aaaa"),
+        &merged,
+        &[unmet],
+        &mut stderr_log,
+    );
+    assert!(stderr_log.is_empty(), "{stderr_log:?}");
+
+    for (stored, verified) in [("x-aaaa", true), ("x-cccc", false)] {
+        let graph = dir.path().join(stored).join("graph.json");
+        std::fs::create_dir_all(graph.parent().unwrap()).unwrap();
+        graph_store::seed_rows(&graph, &rows(stored)).unwrap();
+        assert!(close(&graph, "src/a.rs").is_some());
+        let after = read_rows(&graph).unwrap();
+        let old = after
+            .iter()
+            .find(|r| RowFacts::id_of(r) == Some("x-bbbb"))
+            .unwrap();
+        let stamp = old.pointer("/supersession/verified_at");
+        assert_eq!(stamp.is_some(), verified, "{stored}: {old}");
+    }
+}
+
 #[test]
 fn a_held_merged_node_gets_the_merge_stamp_and_stays_open() {
     let mut rows = vec![
@@ -700,4 +871,25 @@ fn a_held_merged_node_gets_the_merge_stamp_and_stays_open() {
             .is_set(),
         "a foreign PR never stamps"
     );
+}
+
+#[test]
+fn the_sweep_stores_a_status_its_plan_outran() {
+    let dir = tempfile::tempdir().unwrap();
+    let plan = dir.path().join("plan.md");
+    std::fs::write(&plan, "---\nstatus: ready\n---\n").unwrap();
+    let graph = dir.path().join("graph.json");
+    let row = json!({
+        "id": "x-0001", "slug": "one", "title": "One", "status": "design",
+        "type": "feature", "priority": "p2",
+        "plan_path": plan.display().to_string(),
+    });
+    crate::graph_store::seed_rows(&graph, &[row]).unwrap();
+    let read = || crate::graph_store::read_rows(&graph).unwrap();
+    let drift = status_drift(&read());
+    let named = ["x-0001", "design", "ready"].map(str::to_string);
+    assert_eq!(drift, vec![<(String, String, String)>::from(named)]);
+    let repaired = write_status_drift(&graph, &drift, &mut Vec::new());
+    assert!(repaired.contains("x-0001"));
+    assert!(status_drift(&read()).is_empty());
 }

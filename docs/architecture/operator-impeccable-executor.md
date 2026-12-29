@@ -78,8 +78,7 @@ and would misroute to `frontend-executor` if the directory matched
 unconditionally. Next.js App Router files are still caught correctly via
 the `.tsx`/`.jsx` arms regardless of directory.
 
-The implementation is `scripts/lib/infer-task-executor.sh`. It is bash 3.2
-compatible (macOS default) and reads file paths from stdin.
+The implementation is the native `executor-route surface` door. `skills/execute/scripts/resolve-executor.sh` pipes the task's file paths to it on stdin.
 
 ## The frontend-executor inner loop
 
@@ -91,7 +90,7 @@ craft -> critique -> score parse -> next-subcommand parse -> loop
 
 Termination conditions:
 
-- **Convergence**: score crosses `config.executors.impeccable.critique_threshold`
+- **Convergence**: score crosses `executors.impeccable.critique_target`
   (default 35/40). Loop exits SUCCESS.
 - **Ceiling**: iteration count reaches `max_iterations_per_task`
   (default 8). Loop exits FAILED with `reason=max_iterations_reached`.
@@ -149,18 +148,14 @@ field is omitted entirely when no impeccable tasks ran.
 
 ## Configuration surface
 
-Project-local settings (`.fno/config.toml`) under
-`config.executors.impeccable`:
+Project-local settings (`.fno/config.toml`) under `[executors.impeccable]`, set with `fno config set -l`:
 
 | Key | Default | Effect |
 |-----|---------|--------|
-| `critique_threshold` | `35` | Score gate (out of 40). Loop exits SUCCESS at or above this. |
+| `critique_target` | `35` | Score gate (out of 40). Loop exits SUCCESS at or above this. The executor also reads the legacy spelling `critique_threshold`. |
 | `max_iterations_per_task` | `8` | Per-task ceiling. Loop exits FAILED at this iteration. |
-| `auto_route_frontend` | `true` | When false, surface inference is disabled; tasks without explicit executor default to `tdd`. |
 
-The `auto_route_frontend` falsey gate accepts the common YAML spellings
-(`false`, `False`, `FALSE`, `0`, `no`, `No`) since YAML readers stringify
-booleans inconsistently.
+Surface inference reads the environment, not config: `AUTO_ROUTE_FRONTEND` in `resolve-executor.sh` takes the common falsey spellings (`false`, `False`, `FALSE`, `0`, `no`, `No`).
 
 ## Files
 
@@ -171,7 +166,7 @@ booleans inconsistently.
 | `skills/execute/scripts/resolve-executor.sh` | this plan | env-var-driven resolver shim |
 | `skills/execute/scripts/run-critique-loop.sh` | this plan | testable shell port of agent loop |
 | `agents/frontend-executor.md` | this plan | sonnet subagent definition |
-| `scripts/lib/infer-task-executor.sh` | this plan | surface inference helper |
+| `skills/execute/scripts/resolve-executor.sh` | this plan | calls the `executor-route surface` door for surface inference |
 | `tests/operator/test_executor_resolution.sh` | this plan | three-tier resolver tests |
 | `tests/operator/test_surface_inference.sh` | this plan | locked pattern tests |
 | `tests/operator/test_critique_loop.sh` | this plan | convergence + drift detection |

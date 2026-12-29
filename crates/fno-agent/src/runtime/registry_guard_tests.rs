@@ -89,6 +89,19 @@ fn a_fixture_replacing_the_fleet_refuses() {
 }
 
 #[test]
+fn one_live_row_loss_is_below_the_majority_guard_threshold() {
+    let before = fleet(1);
+    let replacement = fleet(1)
+        .into_iter()
+        .map(|mut entry| {
+            entry.harness_session_id = Some("replacement".into());
+            entry
+        })
+        .collect::<Vec<_>>();
+    assert!(guard(&before, &replacement, &BTreeSet::new()).is_ok());
+}
+
+#[test]
 fn declared_retirements_are_not_loss() {
     let before = fleet(96);
     let after = &before[54..];

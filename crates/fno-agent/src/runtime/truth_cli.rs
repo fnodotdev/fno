@@ -1,4 +1,4 @@
-//! `fno agent truth`: classify a worker's supervision state from its
+//! `fno agent fleet truth`: classify a worker's supervision state from its
 //! transcript tail. A read leaf with no action of its own: the router rewrites
 //! it into `status --truth`, because the binary's action list is shrink-only.
 //!
@@ -16,7 +16,7 @@ use serde_json::{Map, Value};
 const USAGE: &str = "pass exactly one of: a positional handle, or --handles a,b,c";
 
 const HELP: &str = "\
-Usage: fno agent truth [OPTIONS] [HANDLE]
+Usage: fno agent fleet truth [OPTIONS] [HANDLE]
 
   Classify a worker's supervision state from its transcript TAIL.
 
@@ -64,7 +64,7 @@ fn now_epoch_s() -> f64 {
 
 /// One truth payload per handle, in order, read in this process from the
 /// ambient registry and stores. In-process callers use this instead of
-/// spawning `fno agent truth`.
+/// spawning `fno agent fleet truth`.
 pub fn truth_payloads(handles: &[String]) -> Vec<(String, Value)> {
     truth_payloads_at(handles, now_epoch_s())
 }
@@ -183,7 +183,8 @@ pub fn truth_line(payload: &Value) -> String {
         let reason = nonempty(&payload["reason"]).unwrap_or_else(|| "unresolved".to_string());
         format!("truth {handle}: unknown ({reason})")
     } else {
-        let age = humanize_age(payload["last_activity_age_s"].as_i64());
+        let stamp = payload.get("last_event_at").and_then(Value::as_str);
+        let age = humanize_age(crate::truth_probe::real_age_from_now(stamp).map(|a| a as i64));
         let model = model_clause(&payload["observed_model"]);
         let suffix = nonempty(&payload["last_activity_basis"])
             .map(|b| format!(" by {b}"))
@@ -226,17 +227,17 @@ fn parse(args: &[String]) -> Result<Args, i32> {
             "--handles" => match it.next() {
                 Some(v) => out.handles = Some(v),
                 None => {
-                    eprintln!("fno agent truth: --handles requires a value");
+                    eprintln!("fno agent fleet truth: --handles requires a value");
                     return Err(2);
                 }
             },
             s if s.starts_with('-') && s.len() > 1 => {
-                eprintln!("fno agent truth: no such option: {s}");
+                eprintln!("fno agent fleet truth: no such option: {s}");
                 return Err(2);
             }
             _ if out.handle.is_none() => out.handle = Some(arg),
             s => {
-                eprintln!("fno agent truth: got unexpected extra argument ({s})");
+                eprintln!("fno agent fleet truth: got unexpected extra argument ({s})");
                 return Err(2);
             }
         }
@@ -255,7 +256,7 @@ fn run_truth_at(args: &[String], now_s: f64) -> i32 {
         Err(code) => return code,
     };
     if args.explain && (args.handles.is_some() || args.json) {
-        eprintln!("fno agent truth: --explain takes one handle and no --json");
+        eprintln!("fno agent fleet truth: --explain takes one handle and no --json");
         return 2;
     }
     let out = match (args.handle, args.handles) {

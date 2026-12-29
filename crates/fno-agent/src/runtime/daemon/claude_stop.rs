@@ -347,20 +347,6 @@ pub(super) async fn stop_claude(
     name: &str,
     entry: &RegistryEntry,
 ) -> Response {
-    // Never stop a session the user is talking to. A typed turn inside the
-    // attended window refuses with the why, whatever the caller believes
-    // about the row's work state.
-    if let Some(why) = crate::attended::stop_refusal(&ctx.home, entry) {
-        let _ = ctx.emitter.emit(
-            "agent_stop_refused",
-            &json!({"name": name, "attended": why}),
-        );
-        return Response::err(
-            req.id,
-            ErrorCode::InvalidStatus,
-            format!("agent {name} is attended ({why}); stop refused - a session the user typed into is not stopped"),
-        );
-    }
     let short = match entry
         .transport_short()
         .or(entry.session_id.as_deref())
@@ -403,7 +389,7 @@ pub(super) async fn stop_claude(
                      to stop. `rm` will refuse this row too while it is stored live, so \
                      stopping has no exit here: the row can neither prove liveness \
                      nor be addressed. The override for that case is documented in \
-                     `fno agent rm --help`, not here."
+                     `fno agent session rm --help`, not here."
                 ),
             );
         }
@@ -466,7 +452,7 @@ pub(super) async fn stop_claude(
                     // retired-ok: reports the shellout that returned, not a step to run.
                     "claude stop {short} returned but pid {listed} for {name} survived \
                      SIGTERM and SIGKILL; the row stays live. The documented override \
-                     for a row whose process survives every stop is `fno agent rm`."
+                     for a row whose process survives every stop is `fno agent session rm`."
                 ),
             )
         }

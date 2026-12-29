@@ -2,7 +2,7 @@
 //!
 //! Moved out of `layout_graft` under the file-budget gate, with the code the
 //! mod slot touched. A `LayoutBinding::Mod` slot carries only a `<pack>/<mod>`
-//! target. The server builds the one fixed argv `fno config plugins open
+//! target. The server builds the one fixed argv `fno config plugin open
 //! <target>`, so no spec can name another command (Locked Decision 9). The
 //! open command re-checks the switch and the digest at launch, so a stale
 //! read here cannot run a switched-off mod.
@@ -57,8 +57,8 @@ fn mod_targets(spec: &AnchoredLayoutSpec) -> Vec<&str> {
 /// through the plugins feed's one read. Blocking subprocess: call from
 /// `spawn_blocking`.
 fn read_switches(targets: &[&str]) -> ModVerdicts {
-    use crate::plugins_feed::{fno_json, parse_installed, LS};
-    let installed = match parse_installed(fno_json(&LS)) {
+    use crate::plugins_feed::{fno_read_json, parse_installed, LS};
+    let installed = match parse_installed(fno_read_json(&LS)) {
         Ok(rows) => rows,
         Err(e) => {
             let why = first_line_or(&e.to_string(), "unreadable listing");
@@ -275,7 +275,7 @@ mod tests {
         let argv = open_argv("p/m");
         assert_eq!(
             argv.get(1..).unwrap_or_default(),
-            ["config", "plugins", "open", "p/m"]
+            ["config", "plugin", "open", "p/m"]
         );
     }
 }

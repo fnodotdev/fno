@@ -371,27 +371,27 @@
       {
         "session_id": "019a0000-0000-7000-8000-000000000001",
         "outcome": "deferred",
-        "detail": "tick budget spent; retry on the next tick"
+        "detail": "the adoption cap for this pass is spent; retry on the next pass"
       },
       {
         "session_id": "019a0000-0000-7000-8000-000000000004",
         "outcome": "deferred",
-        "detail": "tick budget spent; retry on the next tick"
+        "detail": "the adoption cap for this pass is spent; retry on the next pass"
       },
       {
         "session_id": "019a0000-0000-7000-8000-000000000005",
         "outcome": "deferred",
-        "detail": "tick budget spent; retry on the next tick"
+        "detail": "the adoption cap for this pass is spent; retry on the next pass"
       },
       {
         "session_id": "019a0000-0000-7000-8000-000000000006",
         "outcome": "deferred",
-        "detail": "tick budget spent; retry on the next tick"
+        "detail": "the adoption cap for this pass is spent; retry on the next pass"
       },
       {
         "session_id": "019a0000-0000-7000-8000-000000000007",
         "outcome": "deferred",
-        "detail": "tick budget spent; retry on the next tick"
+        "detail": "the adoption cap for this pass is spent; retry on the next pass"
       }
     ],
     "deferred_counts": {

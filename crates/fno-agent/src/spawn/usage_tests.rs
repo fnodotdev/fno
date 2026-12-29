@@ -79,3 +79,24 @@ fn loop_check_help_covers_every_accepted_flag() {
     assert!(one_line.contains("target manifest"));
     assert!(one_line.contains("lead manifest"));
 }
+
+/// Help names the command a person types. A word `fno-agent` refuses when it
+/// is typed must not head its own help.
+#[test]
+fn help_never_teaches_a_refused_word() {
+    for (word, new) in crate::old_spelling::DIRECT {
+        let Some(text) = help_text(word) else {
+            continue;
+        };
+        let head = text.lines().next().unwrap_or_default();
+        assert!(!head.contains("fno-agent"), "{word}: {head}");
+        assert!(head.contains(new), "{word}: {head}");
+    }
+    let door = help_text("finalize").expect("finalize has a usage line");
+    assert!(door.starts_with("usage: fno-agent finalize"), "{door}");
+    let axes = help_text("spawn-axes").expect("spawn-axes has a help body");
+    assert!(
+        axes.starts_with("Usage: fno agent admit axes [args]"),
+        "{axes}"
+    );
+}

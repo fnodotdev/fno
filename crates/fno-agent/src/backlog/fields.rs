@@ -6,7 +6,6 @@
 
 use serde_json::{json, Map, Value};
 
-use super::settings;
 use crate::naming;
 
 /// `("low", "medium", "high")`.
@@ -105,7 +104,11 @@ pub fn dispatch_command_gate(value: &str) -> (Option<String>, Option<String>) {
     if crate::naming::command_code_for(Some(value)).is_ok() {
         return (None, None);
     }
-    let (allowed, registry) = settings::dispatch_commands_from_config();
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let allowed = super::dispatch_resolve::allowed_commands(&cwd);
+    let registry: Vec<String> = super::dispatch_resolve::command_registry(&cwd)
+        .into_keys()
+        .collect();
     let chosen = canonical_command_key(value);
     if allowed.iter().any(|a| a == &chosen) || registry.iter().any(|r| r == &chosen) {
         return (

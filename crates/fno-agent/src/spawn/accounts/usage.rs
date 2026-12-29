@@ -15,7 +15,7 @@ use crate::harness::{AsHarness, Harness};
 use serde_json::{json, Map, Value};
 use std::path::Path;
 
-const USAGE_HELP: &str = "Usage: fno config accounts usage [--refresh] [--logins] [--json]\n\n  Show per-account rate-limit windows: used % and reset time.\n\n  A provider with no fresh snapshot shows `unknown` with the reason, and the\n  command still exits 0: probing is advisory and fail-open.\n\n  --refresh   Force a fresh probe (bypass the TTL cache).\n  --logins    Read every login on this machine, managed or not: the plain\n              claude Keychain item (System default), each claude config\n              dir, codex auth.json, and API keys in the env or ~/.fno/.env.\n              Read-only: the live token is sent as stored, never refreshed.\n  --json, -J  Emit a one-line JSON object keyed by provider id.";
+const USAGE_HELP: &str = "Usage: fno config accounts usage [--window [--warn-seconds N]] [--refresh] [--logins] [--json]\n\n  Show per-account rate-limit windows: used % and reset time.\n\n  A provider with no fresh snapshot shows `unknown` with the reason, and the\n  command still exits 0: probing is advisory and fail-open.\n\n  --refresh   Force a fresh probe (bypass the TTL cache).\n  --logins    Read every login on this machine, managed or not: the plain\n              claude Keychain item (System default), each claude config\n              dir, codex auth.json, and API keys in the env or ~/.fno/.env.\n              Read-only: the live token is sent as stored, never refreshed.\n  --json, -J  Emit a one-line JSON object keyed by provider id.";
 
 /// The world one report reads. The probe and the cache write are passed in,
 /// so a test drives the report without a network or a lock.
@@ -326,9 +326,23 @@ fn lane_records(cwd: &Path, configured: &[Record]) -> Vec<Record> {
 
 /// The live report for `cwd`: the configured records, the lane rows and every row.
 pub fn report(cwd: &Path, refresh: bool, now: f64) -> Result<(Vec<Record>, Vec<Row>, f64), String> {
-    let mut accounts = records::load(Some(cwd), cwd).map_err(|e| e.to_string())?;
+    report_scoped(cwd, refresh, now, None).map_err(|e| e.to_string())
+}
+
+/// [`report`] over the records named in `scope` only: an out-of-scope account
+/// is neither probed nor written, so its cached reading stands as it was.
+fn report_scoped(
+    cwd: &Path,
+    refresh: bool,
+    now: f64,
+    scope: Option<&[String]>,
+) -> Result<(Vec<Record>, Vec<Row>, f64), records::LoadError> {
+    let mut accounts = records::load(Some(cwd), cwd)?;
     let lanes = lane_records(cwd, &accounts.records);
     accounts.records.extend(lanes);
+    if let Some(ids) = scope {
+        accounts.records.retain(|r| ids.contains(&r.id));
+    }
     let quota = crate::backlog::quota_route::load_quota_config(cwd.to_str());
     let rows = with_live(
         cwd,
@@ -356,8 +370,24 @@ pub fn refreshed(cwd: &Path) -> Option<Map<String, Value>> {
     Some(to_map(&records, &rows))
 }
 
-/// `fno-agent spawn-overlay accounts usage [--refresh] [--json]`.
+/// [`refreshed`] for the named record ids only: the walk's one refresh probes
+/// the accounts and vendors its lanes read, so it fits the 60s bound.
+pub fn refreshed_for(cwd: &Path, ids: &[String]) -> Option<Map<String, Value>> {
+    let (records, rows, _) = report_scoped(cwd, true, state::wall_now(), Some(ids)).ok()?;
+    Some(to_map(&records, &rows))
+}
+
+/// `fno-agent spawn-overlay accounts usage [--window [--warn-seconds N]] [--refresh] [--json]`.
 pub fn run(args: &[String]) -> i32 {
+    if args.iter().any(|arg| arg == "--window") {
+        return super::window::run(
+            &args
+                .iter()
+                .filter(|arg| arg.as_str() != "--window")
+                .cloned()
+                .collect::<Vec<_>>(),
+        );
+    }
     let mut refresh = false;
     let mut as_json = false;
     let mut logins = false;

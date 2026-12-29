@@ -471,11 +471,16 @@ pub fn overdue(e: &Escalation, now: chrono::DateTime<chrono::Utc>) -> bool {
         .unwrap_or(false)
 }
 
-/// Every note in the directory, path-stamped and sorted. An unreadable
-/// directory is an error, never an empty list; one unreadable note logs and
-/// skips.
+/// Every note in the directory, path-stamped and sorted. A directory that
+/// does not exist holds no notes. Any other unreadable directory is an error,
+/// never an empty list; one unreadable note logs and skips.
 pub fn scan(dir: &Path) -> std::io::Result<Vec<Escalation>> {
-    let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)?
+    let read = match std::fs::read_dir(dir) {
+        Ok(read) => read,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(err),
+    };
+    let mut entries: Vec<PathBuf> = read
         .filter_map(|entry| entry.ok())
         .map(|entry| entry.path())
         .filter(|path| path.extension().and_then(|e| e.to_str()) == Some("md"))

@@ -14,6 +14,7 @@ use std::process::Stdio;
 
 use crate::model_catalog::state_dir;
 use crate::update_prebuilt::{self, BINARIES};
+pub(crate) use fno_agent::release_fetch::{release_tag, version_key};
 
 /// The front door's member name in the tarball and in `bin_dir()`.
 const FRONT_DOOR: &str = BINARIES[1];
@@ -100,20 +101,6 @@ pub(crate) fn current_channel() -> InstallChannel {
     }
 }
 
-/// The release tag that ships `version` (the semver the binaries report).
-/// release.yml tags PEP 440: `0.4.6-rc.1` ships as `v0.4.6rc1`, and a
-/// `-dev.N` build ships on the rolling `nightly` release.
-pub(crate) fn release_tag(version: &str) -> Option<String> {
-    version_key(version)?;
-    Some(match version.split_once('-') {
-        None => format!("v{version}"),
-        Some((core, pre)) => match pre.strip_prefix("rc.") {
-            Some(n) => format!("v{core}rc{n}"),
-            None => "nightly".to_string(),
-        },
-    })
-}
-
 /// The semver a release tag ships: the inverse of [`release_tag`].
 pub(crate) fn tag_version(tag: &str) -> Option<String> {
     let bare = tag.strip_prefix('v')?;
@@ -122,29 +109,6 @@ pub(crate) fn tag_version(tag: &str) -> Option<String> {
         None => bare.to_string(),
     };
     version_key(&version).map(|_| version)
-}
-
-/// An order key for `X.Y.Z`, `X.Y.Z-rc.N` and `X.Y.Z-dev.N`: dev before rc
-/// before stable. None for any other shape.
-pub(crate) fn version_key(version: &str) -> Option<(u64, u64, u64, u8, u64)> {
-    let (core, pre) = match version.split_once('-') {
-        Some((c, p)) => (c, Some(p)),
-        None => (version, None),
-    };
-    let mut parts = core.split('.').map(|p| p.parse::<u64>().ok());
-    let (x, y, z) = (parts.next()??, parts.next()??, parts.next()??);
-    if parts.next().is_some() {
-        return None;
-    }
-    let (rank, n) = match pre {
-        None => (2, 0),
-        Some(p) => match (p.strip_prefix("rc."), p.strip_prefix("dev.")) {
-            (Some(n), _) => (1, n.parse().ok()?),
-            (_, Some(n)) => (0, n.parse().ok()?),
-            _ => return None,
-        },
-    };
-    Some((x, y, z, rank, n))
 }
 
 /// The renumber: the release line restarted at v0.0.14 (the 0.4.x tags were
@@ -759,7 +723,8 @@ pub(crate) fn update(channel: &InstallChannel, dry_run: bool, force: bool) -> i3
         println!("fno update: {line}");
     }
     sync_plugin(&want);
-    println!("fno update: done; {} runs {want}. Restart the daemon and mux to run the new code: fno agent session restart --mux. This ends live mux sessions.", bin.join(FRONT_DOOR).display());
+    refresh_plugin_tree(&bin);
+    println!("fno update: done; {} runs {want}. Restart the daemon and mux to run the new code: fno restart --mux. This ends live mux sessions.", bin.join(FRONT_DOOR).display());
     0
 }
 
@@ -962,6 +927,27 @@ fn claude_plugin(args: &[&str], secs: u64) -> Result<String, ClaudeErr> {
         Ok(out)
     } else {
         Err(ClaudeErr::Run(format!("exited {status}")))
+    }
+}
+
+/// The new binary refetches its own plugin files, when this machine holds
+/// any. Best effort: a failure keeps the old tree and the update stands.
+fn refresh_plugin_tree(bin: &Path) {
+    let mut cmd = crate::process_admission::std_command(bin.join("fno-agent"));
+    cmd.args(["plugin-install", "--refresh-tree"]);
+    match crate::process_admission::output_bounded(&mut cmd, TOOL_SECS) {
+        Ok(out) if out.status.success() => {
+            eprint!("{}", String::from_utf8_lossy(&out.stderr));
+            let home = fno_agent::plugin_tree::fno_home();
+            if fno_agent::plugin_tree::current_link(&home).exists() {
+                println!("fno update: OpenCode and Antigravity CLI keep their own copies; `fno config setup auto-wire` updates them");
+            }
+        }
+        Ok(out) => eprintln!(
+            "fno update: WARNING: the plugin files were not refreshed (exit {})",
+            out.status.code().unwrap_or(1)
+        ),
+        Err(e) => eprintln!("fno update: WARNING: the plugin files were not refreshed: {e}"),
     }
 }
 

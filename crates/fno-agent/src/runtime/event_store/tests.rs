@@ -384,7 +384,77 @@ fn query_runs_folds_two_carriers_to_the_newest_and_drops_a_covered_import() {
     assert_eq!(runs[0]["cost_usd"], 2.0);
     assert_eq!(runs[0]["verifier_verdict"], "pass");
     assert_eq!(runs[1]["fno_id"], "s2", "uncovered import still answers");
+
+    // One PR's read parses few lines and answers like the whole history: a
+    // run whose newest row left the PR, or has none, is not an answer.
+    let row = |ty: &str, run: serde_json::Value| json!({"ts":"2026-01-01T00:00:05Z","type":ty,"source":"target","data":{"run":run}});
+    append(
+        &journal,
+        &[
+            row("run_recorded", json!({"fno_id":"moved","pr_number":70})),
+            row("run_recorded", json!({"fno_id":"moved","pr_number":71})),
+            row(
+                "run_recorded",
+                json!({"session_id":"cleared","pr_number":70}),
+            ),
+            row(
+                "run_recorded",
+                json!({"session_id":"cleared","pr_number":null}),
+            ),
+            row("run_recorded", json!({"fno_id":"opened"})),
+            row(
+                "run_recorded",
+                json!({"fno_id":"opened","pr_number":70,"plan_path":"p"}),
+            ),
+            row("run_recorded", json!({"node":"x-1","pr_number":70})),
+            row("run_recorded", json!({"fno_id":"caf\u{e9}","pr_number":70})),
+            row("run_recorded", json!({"fno_id":"caf\u{e9}","pr_number":72})),
+            row("run_imported", json!({"fno_id":"cleared","pr_number":70})),
+            row("run_imported", json!({"fno_id":"old","pr_number":70})),
+        ],
+    );
+    import_all(&journal).unwrap();
+    let all = runs::query_runs(&journal, &runs::RunFilter::default()).unwrap();
+    for (pr, count) in [(70, 3), (71, 1), (72, 1), (7, 0)] {
+        let filter = runs::RunFilter {
+            pr_number: Some(pr),
+            ..Default::default()
+        };
+        let want: Vec<_> = all.iter().filter(|r| r["pr_number"] == pr).collect();
+        assert_eq!(want.len(), count, "PR {pr}");
+        let got = runs::query_runs(&journal, &filter).unwrap();
+        assert_eq!(got.iter().collect::<Vec<_>>(), want, "PR {pr}");
+    }
 }
 
 mod coverage;
 mod observation;
+
+/// The suffix count answers from the store's type index: only `_refused`
+/// rows at or after the window start count, and a journal with no store
+/// answers `None` so the caller keeps its text read.
+#[test]
+fn count_type_suffix_since_counts_windowed_suffix_rows_and_none_without_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let live = dir.path().join("events.jsonl");
+    assert_eq!(count_type_suffix_since(&live, "_refused", 0).unwrap(), None);
+    let now = chrono::Utc::now();
+    let at = |hours: i64| {
+        (now - chrono::Duration::hours(hours)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    };
+    append(
+        &live,
+        &[
+            json!({"ts": at(5), "type": "agent_stop_refused", "source": "daemon", "data": {}}),
+            json!({"ts": at(3), "type": "agent_stop_refused", "source": "daemon", "data": {}}),
+            json!({"ts": at(1), "type": "join_refused", "source": "agents", "data": {}}),
+            checkin(&at(1), "x-aaaa", "not a refusal"),
+        ],
+    );
+    sync(&live).unwrap();
+    let since = (now - chrono::Duration::hours(4)).timestamp_millis();
+    assert_eq!(
+        count_type_suffix_since(&live, "_refused", since).unwrap(),
+        Some(2)
+    );
+}

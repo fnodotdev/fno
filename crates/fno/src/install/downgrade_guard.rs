@@ -38,7 +38,7 @@ pub(crate) fn verdict(
     // two empties are not "equal revs".
     if installed.is_empty() || candidate.is_empty() {
         return Some(format!(
-            "fno doctor update: refusing the install: a rev is empty (installed \
+            "fno update: refusing the install: a rev is empty (installed \
              {:?} vs candidate {:?}); the rev probe failed. Rerun with --force \
              to override, or repair the rev stamping and retry.",
             installed, candidate
@@ -54,7 +54,7 @@ pub(crate) fn verdict(
         (Some(_), Some(_)) => return None,
         _ => {
             return Some(format!(
-                "fno doctor update: refusing the install: the commit-type read \
+                "fno update: refusing the install: the commit-type read \
                  could not answer (installed {} vs candidate {}); git spawn or \
                  plumbing failed. Rerun with --force to override, or repair git \
                  and retry.",
@@ -66,7 +66,7 @@ pub(crate) fn verdict(
     match ancestor(repo, installed, candidate) {
         Some(true) => None,
         Some(false) => Some(format!(
-            "fno doctor update: refusing the install: installed rev {} is not an \
+            "fno update: refusing the install: installed rev {} is not an \
              ancestor of candidate {}; the candidate is a downgrade or an unrelated \
              build. Install a descendant of {} or replace the bytes by hand for a \
              deliberate rollback.",
@@ -75,7 +75,7 @@ pub(crate) fn verdict(
             short(installed)
         )),
         None => Some(format!(
-            "fno doctor update: refusing the install: the ancestry read could not \
+            "fno update: refusing the install: the ancestry read could not \
              answer (installed {} vs candidate {}); git spawn or plumbing failed. \
              Rerun with --force to override, or repair git and retry.",
             short(installed),
@@ -92,11 +92,8 @@ pub(crate) fn verdict(
 /// refuses.
 fn known_commit(repo: &Path, rev: &str) -> Option<bool> {
     let out = run_admitted(|| {
-        let mut cmd = crate::process_admission::std_command("git");
-        cmd.arg("-C")
-            .arg(repo)
-            .args(["cat-file", "-t", rev])
-            .stdin(Stdio::null());
+        let mut cmd = fno_proto::git::git_at(repo);
+        cmd.args(["cat-file", "-t", rev]).stdin(Stdio::null());
         cmd
     })?;
     let parsed = String::from_utf8_lossy(&out.stdout).trim().to_string();
@@ -162,10 +159,8 @@ fn run_admitted(build: impl FnOnce() -> std::process::Command) -> Option<std::pr
 /// exit code itself.
 fn git_ancestor(repo: &Path, older: &str, newer: &str) -> Option<bool> {
     let out = run_admitted(|| {
-        let mut cmd = crate::process_admission::std_command("git");
-        cmd.arg("-C")
-            .arg(repo)
-            .args(["merge-base", "--is-ancestor", older, newer])
+        let mut cmd = fno_proto::git::git_at(repo);
+        cmd.args(["merge-base", "--is-ancestor", older, newer])
             .stdin(Stdio::null());
         cmd
     })?;

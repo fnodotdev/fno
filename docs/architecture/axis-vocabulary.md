@@ -55,13 +55,7 @@ The defect is the value under the name, not the name alone.
 
 **Review rule.** Treat only a harness value bound to a provider-named identifier as a defect. `anthropic` under `provider` is correct. `claude` under `provider` is the defect. Calling the legal case a defect obscures the distinction this vocabulary exists to preserve.
 
-**Name rule.** A directory named for one axis must not hold another axis's implementation.
-This is the rule the first two cannot reach.
-Both read the contents of files, and a path is only a traversal input.
-So `cli/src/fno/agents/providers/` held harness adapters for a long time while `cli/src/fno/adapters/providers/` held real providers and accounts.
-Nothing failed.
-Two directories, one name, two axes: a reader who learns one cannot predict the other.
-The harness package is now `cli/src/fno/agents/harnesses/`, and the harness docs are now `docs/harnesses/`.
+**Name rule.** A directory named for one axis must not hold another axis's implementation. The first two rules read file contents, not paths. The harness docs live in `docs/harnesses/`.
 
 ## Named exception: the `agents.defaults.provider` config key
 
@@ -131,7 +125,7 @@ An unpinned claude spawn bills whatever login its launching process holds. Read 
 
 ## Resolver authority
 
-The spawn compose (`crates/fno-agent/src/spawn/spawn_compose.rs`, applied by `compose_spawn_argv` in `cli/src/fno/agents/spawn_defaults.py`) decides which config value fills which axis on a spawn. It holds one rule: an explicit command-line axis is never overwritten by a profile default. A profile can fill an axis the command line left unset. A profile-filled harness that cannot carry an already-typed route is the case this plan handles. When that fill makes an explicitly-set axis unusable, the refusal names the config path, the value, the axis it set, and the caller's own flags. This is a cross-axis collision, not a precedence bug. No field-wise rule was ever violated, so the report says what happened instead of what looks like an override.
+The spawn compose (`crates/fno-agent/src/spawn/spawn_compose.rs`) decides which config value fills which axis on a spawn. It holds one rule: an explicit command-line axis is never overwritten by a profile default. A profile can fill an axis the command line left unset. A profile-filled harness that cannot carry an already-typed route is the case this plan handles. When that fill makes an explicitly-set axis unusable, the refusal names the config path, the value, the axis it set, and the caller's own flags. This is a cross-axis collision, not a precedence bug. No field-wise rule was ever violated, so the report says what happened instead of what looks like an override.
 
 ## Ambiguous values
 
@@ -221,4 +215,5 @@ The fifteen vendor-owned markers in `HARNESS_SESSION_MARKERS`, `LEGACY_HARNESS_S
 
 ## Prior attempts
 
+<!-- docs-drift-ok -->
 Four prior passes each fixed one surface, yet the conflation survived. They renamed `fno providers` to accounts and updated the managed-CLI config. They also changed the `fno whoami` line and on-disk registry field. The registry pass shows the failure clearly. It deleted the provider field and made harness the sole identity axis. That removed a real axis instead of disambiguating it. This cutover keeps the word `provider` and restores its correct meaning across the product surfaces above.

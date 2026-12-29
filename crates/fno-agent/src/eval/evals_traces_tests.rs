@@ -7,7 +7,7 @@ fn append(journal: &Path, kind: &str, mut data: Value) {
         data["rule_version"] = json!("v1");
     }
     crate::event_store::append_envelope(journal, &json!({
-            "ts": "2026-11-01T00:00:00Z", "type": kind,
+            "ts": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true), "type": kind,
             "source": if kind == "termination" { "hook" } else if kind == "review_attestation" { "target" } else { "daemon" }, "data": data,
         }).to_string(), None).unwrap();
 }
@@ -223,6 +223,39 @@ fn evals_traces_machine_signals_require_evidence_and_retry_an_unfinished_refusal
     assert_eq!(
         pass(tmp.path(), &journal, tmp.path(), &prs).unwrap()["new"],
         0
+    );
+
+    // Ten steps on, a refusal is settled: the pass must not read it again,
+    // so a bypass written into its transcript afterwards stays unseen.
+    let quiet = tmp.path().join("quiet.jsonl");
+    let call = |id: &str, command: &str| json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":id,"name":"Bash","input":{"command":command}}]}});
+    let result = |id: &str, failed: bool| json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":id,"is_error":failed,"content":"-"}]}});
+    let write = |rows: &[Value]| {
+        let text: Vec<_> = rows.iter().map(Value::to_string).collect();
+        std::fs::write(&quiet, text.join("\n")).unwrap();
+    };
+    let refused = [call("settled", "git push"), result("settled", true)];
+    let mut later = refused.to_vec();
+    later.extend((0..11).map(|i| call(&format!("n{i}"), "ls")));
+    write(&later);
+    append(
+        &journal,
+        "agent_corrected",
+        json!({"correction_id":"settled","corrected_by":"machine","kind":"refused","session_id":"q","harness":"claude","turn":"settled","source_file":quiet}),
+    );
+    let next = || {
+        pass(tmp.path(), &journal, tmp.path(), &prs)
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(next(), r#"{"new":0}"#);
+    let mut bypassed = refused.to_vec();
+    bypassed.extend([call("again", "git push"), result("again", false)]);
+    write(&bypassed);
+    assert_eq!(
+        next(),
+        r#"{"new":0}"#,
+        "a settled refusal is not read again"
     );
 
     let secs = |n| retry_delay(n).as_secs();

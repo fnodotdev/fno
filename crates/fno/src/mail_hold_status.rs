@@ -1,4 +1,4 @@
-//! `fno agent mail hold --status`, answered in process: the caller's own
+//! `fno mail admin hold --status`, answered in process: the caller's own
 //! do-not-disturb line, read from the hold store and the registry row. Every
 //! other hold argv (arming, `--off`) writes records only fno-agent owns, so
 //! it returns `None` and the caller execs the sibling binary. So does an

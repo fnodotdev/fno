@@ -45,50 +45,68 @@ _wt_reapable_verdict() {
     return 2
 }
 
+# The gate binary, printed, or nothing: an explicit override first
+# ($FNO_AGENT_BIN, the same name the Python runtime honors - a fixture or an
+# operator who set it meant it), then the checkout's own cargo build (release
+# then debug, the same order fno.rust_binary uses), then PATH. A repo binary
+# outranks an installed one so a dev tree and CI always ask THEIR gate, never
+# a deployed older one.
+_wt_reapable_bin() {
+    if [[ -n "${FNO_AGENT_BIN:-}" && -x "${FNO_AGENT_BIN:-}" ]]; then
+        printf '%s\n' "$FNO_AGENT_BIN"
+        return 0
+    fi
+    # Anchor on THIS FILE, never on the target: the target is frequently a
+    # worktree of some other repo (or a bare temp repo in tests) with no
+    # build of anything.
+    local root cand
+    root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+    for cand in \
+        "$root/crates/fno-agent/target/release/fno-agent" \
+        "$root/target/release/fno-agent" \
+        "$root/crates/fno-agent/target/debug/fno-agent" \
+        "$root/target/debug/fno-agent"
+    do
+        if [[ -x "$cand" ]]; then printf '%s\n' "$cand"; return 0; fi
+    done
+    command -v fno-agent 2>/dev/null
+}
+
+_wt_reapable_flags() {
+    [[ "${WT_REAPABLE_ALLOW_UNBORN:-0}" == "1" ]] && printf ' --allow-unborn'
+    [[ "${WT_REAPABLE_DONE_NODE:-0}" == "1" ]] && printf ' --done-node'
+    return 0
+}
+
+# Read paths on stdin and print `<path>\t<receipt>` for each, with one backlog
+# read for the whole list. A binary that predates the flag prints nothing, and
+# the caller asks about each tree alone.
+wt_reapable_batch() {
+    local bin
+    bin="$(_wt_reapable_bin)" || return 0
+    # shellcheck disable=SC2046  # empty flags must vanish, not arrive empty
+    "$bin" worktree-reapable --batch $(_wt_reapable_flags) 2>/dev/null
+}
+
+# wt_reapable <tree> [receipt]: a receipt from wt_reapable_batch stands in for
+# the question. It is minutes old, so it never decides a removal: the archive
+# script asks again, without one.
 wt_reapable() {
-    local target="${1:-}"
+    local target="${1:-}" known="${2:-}"
     WT_REAPABLE_LINE=""
     if [[ -z "$target" || ! -d "$target" ]]; then
         WT_REAPABLE_LINE="reapable=no reason=probe-failed detail=no-such-directory"
         return 1
     fi
 
-    # Anchor on THIS FILE, never on the target: the target is frequently a
-    # worktree of some other repo (or a bare temp repo in tests) with no
-    # build of anything.
-    local root
-    root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+    case "$known" in
+        reapable=yes*) WT_REAPABLE_LINE="$known"; return 0 ;;
+        reapable=no*) WT_REAPABLE_LINE="$known"; return 1 ;;
+    esac
 
-    # The gate binary: an explicit override first ($FNO_AGENT_BIN, the same
-    # name the Python runtime honors - a fixture or an operator who set it
-    # meant it), then the checkout's own cargo build (release then debug, the
-    # same order fno.rust_binary uses), then PATH. A repo binary outranks an
-    # installed one so a dev tree and CI always ask THEIR gate, never a
-    # deployed older one.
-    local bin="" cand
-    if [[ -n "${FNO_AGENT_BIN:-}" && -x "${FNO_AGENT_BIN:-}" ]]; then
-        bin="${FNO_AGENT_BIN}"
-    else
-        for cand in \
-            "$root/crates/fno-agent/target/release/fno-agent" \
-            "$root/target/release/fno-agent" \
-            "$root/crates/fno-agent/target/debug/fno-agent" \
-            "$root/target/debug/fno-agent"
-        do
-            if [[ -x "$cand" ]]; then bin="$cand"; break; fi
-        done
-        if [[ -z "$bin" ]]; then
-            cand="$(command -v fno-agent 2>/dev/null)" && bin="$cand"
-        fi
-    fi
-    if [[ -z "$bin" ]]; then
-        cand="$(command -v fno-agent 2>/dev/null)" && bin="$cand"
-    fi
-
-    local flags=""
-    # shellcheck disable=SC2086  # empty flags must vanish, not arrive empty
-    [[ "${WT_REAPABLE_ALLOW_UNBORN:-0}" == "1" ]] && flags="$flags --allow-unborn"
-    [[ "${WT_REAPABLE_DONE_NODE:-0}" == "1" ]] && flags="$flags --done-node"
+    local bin flags
+    bin="$(_wt_reapable_bin)" || bin=""
+    flags="$(_wt_reapable_flags)"
 
     local out="" rc=0 verdict=2
     if [[ -n "$bin" ]]; then

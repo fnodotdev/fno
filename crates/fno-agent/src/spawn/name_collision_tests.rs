@@ -65,7 +65,7 @@ fn a_live_working_holder_refuses_with_pid_and_the_way_out() {
         line.contains(&format!("holder pid {}", worker.id())),
         "{line}"
     );
-    assert!(line.contains("fno agent rm t-live-lead"), "{line}");
+    assert!(line.contains("fno agent session rm t-live-lead"), "{line}");
     assert!(read_back(&home, "t-live-lead"), "the refusal keeps the row");
     worker.kill().unwrap();
     worker.wait().unwrap();
@@ -136,7 +136,7 @@ fn a_pidless_row_refuses_with_the_untouched_line() {
     };
     assert_eq!(
         line,
-        "agent 't-pidless' already exists; use 'fno agent rm t-pidless' first or pick another name"
+        "agent 't-pidless' already exists; use 'fno agent session rm t-pidless' first or pick another name"
     );
 }
 

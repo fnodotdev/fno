@@ -58,7 +58,7 @@ An unread half says `unknown` and names its reason. A half past its TTL keeps it
 
 ## Two measured budgets, and why neither was chosen by reasoning
 
-The panel's fold budget is 10 seconds and its cache TTL is 15. Both are pinned to one measurement: `fno doctor lanes --json` took 8.07 seconds on a machine at 1-minute load 107. The command's own `macmon` sample is bounded at 5.0 seconds, so a read over five seconds is its designed worst case rather than a fault.
+The panel's fold budget is 10 seconds and its cache TTL is 15. When the socket answers, the daemon serves `agent.lanes` using the caller's working directory. When it does not, the panel falls back to `fno doctor lanes --json`. That command took 8.07 seconds on a machine at 1-minute load 107. The command's own `macmon` sample is bounded at 5.0 seconds, so a read over five seconds is its designed worst case rather than a fault.
 
 When the machine is busy, a shorter budget guarantees a degrade. That is the only time a person opens the panel. When the TTL is under the read's own cost, every open refetches and every reading is stale on arrival. That is a busy loop wearing a cache's clothes.
 

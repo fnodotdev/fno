@@ -42,13 +42,18 @@ pub(crate) fn sigil(harness: &str) -> Option<char> {
 /// Every skill the picked harness can run from `project`. Harnesses with
 /// no known on-disk layout list none.
 pub(crate) fn list(harness: &str, project: &str) -> Vec<Skill> {
-    type Key = (String, String);
+    type Key = (String, String, Vec<(u64, Option<std::time::SystemTime>)>);
     type Cache = std::collections::HashMap<Key, (std::time::Instant, Vec<Skill>)>;
     // A session switch reads hundreds of SKILL.md heads (140 ms for 336
     // files measured on a dev machine), so a read stands for 30 seconds.
     static CACHE: std::sync::Mutex<Option<Cache>> = std::sync::Mutex::new(None);
     const TTL: std::time::Duration = std::time::Duration::from_secs(30);
-    let key = (harness.to_string(), project.to_string());
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let key = (
+        harness.to_string(),
+        project.to_string(),
+        plugin_stamp(home.as_deref(), Path::new(project)),
+    );
     if let Ok(guard) = CACHE.lock() {
         if let Some((at, hit)) = guard.as_ref().and_then(|c| c.get(&key)) {
             if at.elapsed() < TTL {
@@ -56,14 +61,34 @@ pub(crate) fn list(harness: &str, project: &str) -> Vec<Skill> {
             }
         }
     }
-    let home = std::env::var_os("HOME").map(PathBuf::from);
     let fresh = list_in(harness, project, home.as_deref());
     if let Ok(mut guard) = CACHE.lock() {
-        guard
-            .get_or_insert_with(Default::default)
-            .insert(key, (std::time::Instant::now(), fresh.clone()));
+        let cache = guard.get_or_insert_with(Default::default);
+        cache.retain(|old, _| old.0 != key.0 || old.1 != key.1);
+        cache.insert(key, (std::time::Instant::now(), fresh.clone()));
     }
     fresh
+}
+
+fn plugin_stamp(home: Option<&Path>, project: &Path) -> Vec<(u64, Option<std::time::SystemTime>)> {
+    let mut paths = vec![
+        project.join(".claude/settings.json"),
+        project.join(".claude/settings.local.json"),
+    ];
+    if let Some(home) = home {
+        paths.extend([
+            home.join(".claude/plugins/installed_plugins.json"),
+            home.join(".claude/settings.json"),
+        ]);
+    }
+    paths
+        .iter()
+        .map(|p| {
+            std::fs::metadata(p)
+                .map(|m| (m.len(), m.modified().ok()))
+                .unwrap_or_default()
+        })
+        .collect()
 }
 
 pub(crate) fn list_in(harness: &str, project: &str, home: Option<&Path>) -> Vec<Skill> {

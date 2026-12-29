@@ -32,7 +32,7 @@ pub(crate) enum AuxAction {
     /// (Locked Decision 6); the modal rendered it as a tappable Entry only
     /// because the URL existed.
     OpenPr(String),
-    /// (change 7) Queue `fno agent restart --mux` off the UI loop. Never
+    /// (change 7) Queue `fno restart --mux` off the UI loop. Never
     /// `--force`: the modal named what survives, and the tap is the confirmation.
     RestartAgents,
     /// Queue the channel's release upgrade (`fno update`, `brew upgrade fno`).

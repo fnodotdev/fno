@@ -1,7 +1,7 @@
 //! A teammate's side of a shared epic: file the nodes it claimed.
 //!
 //! Each owner line on the epic issue ends with a hidden id marker. A teammate
-//! who claimed lines with `/claim` runs `fno backlog add requests --epic <n>`.
+//! who claimed lines with `/claim` runs `fno backlog import-requests --epic <n>`.
 //! The import reads the issue body, keeps the open lines that name the
 //! teammate's own login, and files each as a local node under the owner's id.
 //! The PR's `Fixes <id>` line then names the owner's node too, and no id map
@@ -144,7 +144,7 @@ fn mirror_row(id: &str, title: &str, ctx: &Ctx) -> Value {
         "id": id,
         "title": title,
         "details": format!(
-            "Claimed on https://github.com/{repo}/issues/{n} by {login}. The id is the owner's, so a `Fixes {id}` line in the PR names the owner's node too. Filed by `fno backlog add requests --epic {n}`.",
+            "Claimed on https://github.com/{repo}/issues/{n} by {login}. The id is the owner's, so a `Fixes {id}` line in the PR names the owner's node too. Filed by `fno backlog import-requests --epic {n}`.",
             repo = ctx.repo, n = ctx.number, login = ctx.login,
         ),
         "type": "feature",

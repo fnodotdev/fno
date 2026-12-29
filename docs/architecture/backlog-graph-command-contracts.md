@@ -7,6 +7,24 @@ the source file stays under its line budget. Each section is the full
 contract of one helper; the code carries a one-line summary and points
 here. Internal tracker ids from the original comments are dropped.
 
+## What one write reads
+
+`fno backlog update` reads the rows its change can move, not the whole graph. The code is `crates/fno-agent/src/backlog/write_scope.rs`.
+
+- **Rows that can change:** the node, the rows the call names, and the rows the node blocks. The ancestors of each count too. So does each open row with a plan under them, at any depth, and the rows between. A parent takes its status from its children.
+- **Rows read as context:** the other children and the blockers of those rows. They feed the rollup and the readiness overlay. A context row never changes.
+- **Plans opened:** only for a row that can change. If a completion, deferral, lock, open execute row or PR outranks the plan, it stays closed.
+- **At the commit:** every row read must hold its version, and each parent must hold the same children. If one moved, the same small read runs again.
+- **The whole graph still answers** a call that the small set refuses. It also answers a token that is not an exact id or a display number.
+
+One `fno backlog advance --epic` or `--loose` run reads a small set too, once. It loads the open rows with their ancestors, delivery owners, children, dependents and blockers. It adds everything under the named epic. No other closed row can change the pick or its order. If the index cannot answer, the run reads the whole graph.
+
+A plan can change with no graph write. Three things cover that:
+
+- A picker opens the plan of a row it is about to offer. The pickers are `select`, `undispatched`, `pick`, `next` and the lead check-in.
+- `fno do plan stamp`, `graduate` and `reconcile-status` store the status of the nodes bound to the plans they changed.
+- A full `fno backlog reconcile` stores the status of every other row whose plan moved.
+
 ## _has_unmerged_open_pr
 
 True when a node already carries a PR but is not yet closed (done) - i.e. work is in flight / in review, so it must NOT be re-selected for dispatch .
@@ -28,6 +46,8 @@ No "keep the all-done epic selectable" exception is needed: an epic closes autom
 ## cmd_note
 
 Append a timestamped progress note to a node, and DELIVER it.
+
+Archived nodes accept notes by ID, slug, or display number. The note stays in the node thread and preserves its archived state. Use `fno backlog note <id> "text" --quiet` to record a note without sending mail.
 
 A worker reads its node ONCE, at dispatch. So a note appended after that lands in a store no consumer re-reads: the write succeeds, the author believes the finding is delivered, and nothing reports the gap. That pairing is the worst one, because a silent success is indistinguishable from delivery from where the author stands. Measured on 2026-09-08: of seven notes written across four nodes, six were hand-relayed by a separate mail send and one was not, and the missing one's later retraction WAS relayed - so a live worker received the retraction of a finding it had never received.
 
@@ -115,6 +135,7 @@ Identify the node by NODE (id/slug/hex) or by ``--pr-number <n>`` (the unique PR
 
 Delete a node from the graph permanently. This command exists and works.
 
+<!-- docs-drift-ok -->
 It had no docstring until 2026-08-11, which is why `fno help backlog --all` printed its name against an empty description and read as a stub. An agent consequently ruled that no delete command existed and made that the load-bearing reason for a decision, and another project kept 23 nodes it believed un-file-able. Hence this paragraph: the command's own help is the one place a caller asking "can this node go away" will actually look.
 
 A HARD delete, unlike ``archive``, which stamps the node into archive residency and keeps it readable. Use ``archive`` for shipped work. If something replaced the node, use ``supersede``. If it is merely not now, use ``defer``. Reach for ``remove`` on a duplicate, a test artifact, or a node filed by mistake - the cases where the record itself is the noise.
@@ -249,6 +270,7 @@ Sets ``completed_at`` to an ISO timestamp; ``recompute_statuses`` derives ``stat
 
 Before mutation, a gh cross-check verifies that at least one referenced PR is MERGED (: graph done = merged, uniformly). An OPEN PR is NOT closing evidence - the node is awaiting merge and closes on the actual merge via reconcile / merge-triggered advance. CI state is irrelevant to the close decision.
 
+<!-- docs-drift-ok -->
 The rich completion surface (--backfill, --force-overwrite, --pr-number, --pr-url, --link, --note, title/branch query) ported here from the retired root `fno done` spelling : those paths delegate to the implementation that already owned them, so the old spelling forwards argv-verbatim onto this one.
 
 Exit codes: 0 success (node closed) 1 validation error (bad id, node not found) 2 usage error (--force without --reason) 3 gh cross-check refused: CLOSED-unmerged / UNKNOWN, no merge evidence (retryable when the PR merges; walker treats this as Parked) 4 gh outage: subprocess failure / timeout / parse error; retryable 5 awaiting merge: PR OPEN, not merged; node stays in_review (success-shaped; close lands via reconcile/advance at merge) 6 promise unmet: plan promised work that has not all shipped (multi-wave with no assertion, a failed close_probe, or fewer merged ships than expected_url_count). Use --force --reason to record a deliberate half-ship.

@@ -28,12 +28,12 @@ pub fn run_capabilities(args: &[String]) -> i32 {
         .iter()
         .find(|a| a.starts_with('-') && *a != "--json" && *a != "-J");
     if let Some(flag) = unknown {
-        eprintln!("fno agent capabilities: unknown flag {flag:?} (expected [--json|-J])");
+        eprintln!("fno agent admit capabilities: unknown flag {flag:?} (expected [--json|-J])");
         return 2;
     }
     let positional: Vec<&String> = args.iter().filter(|a| !a.starts_with('-')).collect();
     if positional.len() != 1 {
-        eprintln!("fno agent capabilities: exactly one harness argument is required");
+        eprintln!("fno agent admit capabilities: exactly one harness argument is required");
         return 2;
     }
     let harness = positional[0].as_str();
@@ -57,17 +57,17 @@ pub fn run_capabilities(args: &[String]) -> i32 {
 /// `Err` carries the stderr line (the harness named, plus the declared list).
 fn capabilities_json(harness: &str) -> Result<Value, String> {
     let contract = crate::harness_capabilities::HarnessContract::packaged()
-        .map_err(|e| format!("fno agent capabilities: capability contract error: {e}"))?;
+        .map_err(|e| format!("fno agent admit capabilities: capability contract error: {e}"))?;
     let caps = contract.capabilities(harness).map_err(|_| {
         let declared: Vec<&str> = contract.harness.keys().map(String::as_str).collect();
         format!(
-            "fno agent capabilities: unknown harness {harness:?}; the \
+            "fno agent admit capabilities: unknown harness {harness:?}; the \
              packaged capability contract knows: {}",
             declared.join(", ")
         )
     })?;
     let caps_value = serde_json::to_value(caps)
-        .map_err(|e| format!("fno agent capabilities: serialization error: {e}"))?;
+        .map_err(|e| format!("fno agent admit capabilities: serialization error: {e}"))?;
     // Header fields first, then the harness table flattened beside them: the
     // key order the Python leaf printed (`{"map_version": ..., "harness":
     // ..., **caps_table}`).
@@ -99,53 +99,55 @@ pub fn run_target_family(args: &[String]) -> i32 {
         let arg = args[i].as_str();
         if let Some(v) = arg.strip_prefix("--message=") {
             if message.is_some() {
-                eprintln!("fno agent target-family: --message given twice");
+                eprintln!("fno agent internal target family: --message given twice");
                 return 2;
             }
             message = Some(v.to_string());
             i += 1;
         } else if let Some(v) = arg.strip_prefix("--harness=") {
             if harness.is_some() {
-                eprintln!("fno agent target-family: --harness given twice");
+                eprintln!("fno agent internal target family: --harness given twice");
                 return 2;
             }
             harness = Some(v.to_string());
             i += 1;
         } else if let Some(v) = arg.strip_prefix("--extension-src=") {
             if extension_src.is_some() {
-                eprintln!("fno agent target-family: --extension-src given twice");
+                eprintln!("fno agent internal target family: --extension-src given twice");
                 return 2;
             }
             extension_src = Some(v.to_string());
             i += 1;
         } else if arg == "--message" || arg == "-m" {
             if message.is_some() || i + 1 >= args.len() {
-                eprintln!("fno agent target-family: --message takes exactly one value");
+                eprintln!("fno agent internal target family: --message takes exactly one value");
                 return 2;
             }
             message = Some(args[i + 1].clone());
             i += 2;
         } else if arg == "--harness" {
             if harness.is_some() || i + 1 >= args.len() {
-                eprintln!("fno agent target-family: --harness takes exactly one value");
+                eprintln!("fno agent internal target family: --harness takes exactly one value");
                 return 2;
             }
             harness = Some(args[i + 1].clone());
             i += 2;
         } else if arg == "--extension-src" {
             if extension_src.is_some() || i + 1 >= args.len() {
-                eprintln!("fno agent target-family: --extension-src takes exactly one value");
+                eprintln!(
+                    "fno agent internal target family: --extension-src takes exactly one value"
+                );
                 return 2;
             }
             extension_src = Some(args[i + 1].clone());
             i += 2;
         } else {
-            eprintln!("fno agent target-family: unknown argument {arg:?}");
+            eprintln!("fno agent internal target family: unknown argument {arg:?}");
             return 2;
         }
     }
     let Some(message) = message else {
-        eprintln!("fno agent target-family: --message is required");
+        eprintln!("fno agent internal target family: --message is required");
         return 2;
     };
     let Some(harness) = harness else {

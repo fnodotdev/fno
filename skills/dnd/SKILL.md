@@ -18,12 +18,12 @@ Do-not-disturb for this session. Mail addressed to this session never pastes int
 
 | The user says | You run |
 |---|---|
-| A duration: "20", "for 20 minutes", "I need your time for 20 minutes" | `fno agent mail admin hold --for <N>` |
-| A range: "10-15 minutes" | `fno agent mail admin hold --for 15` (the upper bound, so the hold cannot lift inside the window) |
-| No duration | `fno agent mail admin hold --for 20` |
-| "Until I go idle", with a duration | `fno agent mail admin hold --minutes <N>` |
-| "Off", "cancel", "stop", "release", "done", "allow mail" | `fno agent mail admin hold --off` |
-| "Is DND on?" | `fno agent mail admin hold --status` |
+| A duration: "20", "for 20 minutes", "I need your time for 20 minutes" | `fno mail admin hold --for <N>` |
+| A range: "10-15 minutes" | `fno mail admin hold --for 15` (the upper bound, so the hold cannot lift inside the window) |
+| No duration | `fno mail admin hold --for 20` |
+| "Until I go idle", with a duration | `fno mail admin hold --minutes <N>` |
+| "Off", "cancel", "stop", "release", "done", "allow mail" | `fno mail admin hold --off` |
+| "Is DND on?" | `fno mail admin hold --status` |
 
 "Until I go idle" arms the idle clock, not the wall clock. Say in the report that this clock restarts on every prompt and ends at twice the window. Every other route arms the wall clock: a fixed deadline that never moves.
 

@@ -138,7 +138,7 @@ enum Claim {
 fn resume_argv(sid: &str, text: &str) -> Vec<String> {
     [
         "fno",
-        "agents",
+        "agent",
         "session",
         "resume",
         sid,
@@ -199,17 +199,19 @@ fn run_pass_with(
         {
             continue;
         }
-        let mut disabled: Vec<String> = [
-            ["recovery", "enabled"].as_slice(),
-            ["autonomy", "enabled"].as_slice(),
-        ]
-        .iter()
-        .filter(|keys| {
-            crate::agents_config::config_lookup(Path::new(&row.cwd), keys).and_then(|v| v.as_bool())
-                == Some(false)
-        })
-        .map(|keys| keys.join("."))
-        .collect();
+        if row.is_stopped_on_purpose() {
+            report_skip(dry_run, row, "stopped");
+            continue;
+        }
+        let recovery =
+            crate::agents_config::config_lookup(Path::new(&row.cwd), &["recovery", "enabled"]);
+        let mut disabled: Vec<String> = Vec::new();
+        if recovery.and_then(|v| v.as_bool()) == Some(false) {
+            disabled.push("recovery.enabled".to_string());
+        }
+        if !crate::agents_config::autonomy_enabled(Path::new(&row.cwd)) {
+            disabled.push("autonomy.enabled".to_string());
+        }
         if !crate::autonomy_policy::restart_allowed(Path::new(&row.cwd)) {
             disabled.push("autonomy.mode".to_string());
         }
@@ -568,8 +570,11 @@ fn run_pass(home: &AgentsHome, dry_run: bool) -> Result<u64, String> {
             .1
         },
         &|sid, drive, text| match drive {
-            Drive::TurnStart => match crate::codex_inject::deliver_via_codex_daemon_sync(sid, text)
-            {
+            Drive::TurnStart => match crate::codex_inject::deliver_via_codex_daemon_sync(
+                sid,
+                "fno/worker-wake",
+                text,
+            ) {
                 Ok(_)
                 | Err(crate::codex_inject::ReviewStartError::Reason("turn-start-unacked")) => {
                     Ok(())
@@ -589,7 +594,6 @@ fn run_pass(home: &AgentsHome, dry_run: bool) -> Result<u64, String> {
         &|sid, text| {
             let argv = [
                 "fno",
-                "agents",
                 "mail",
                 "send",
                 "--from-name",
@@ -642,7 +646,7 @@ pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
     *last = Some(Instant::now());
     let flag = Arc::clone(&arm.in_flight);
     tokio::task::spawn_blocking(move || {
-        let _gate = crate::daemon::SweepGate(flag);
+        let _gate = crate::runtime::arm_pass::Gate::new(flag, "worker_wake", INTERVAL);
         let journal = crate::loop_runtime::Journal::new_raw(
             home.events_jsonl(),
             crate::daemon::global_events_path(&home),

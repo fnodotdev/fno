@@ -1,9 +1,8 @@
-//! The hold front commands: `hold` (alias `dnd`) and `hold-release`.
+//! The hold front commands: `hold` and `hold-release`.
 //!
 //! Both read and write the session's hold record in the fno-mail hold
-//! store. The receipt and help name do-not-disturb (DND);
-//! the command stays `hold` with `dnd` accepted as an alias everywhere the
-//! front dispatches.
+//! store. The receipt and help name do-not-disturb (DND); the command
+//! is `hold`.
 
 use crate::mail_header::{render_held_release, HeldMessage, HeldRelease};
 use crate::mail_hold::{clock_description, hold_store, live_hold, max_hold, put_hold};
@@ -45,14 +44,14 @@ fn self_identity_or_exit() -> Option<(String, String)> {
 const HOLD_WRITER: &str = "hold_verb"; // verb-wording: allow (event writer enum value)
 
 const HOLD_USAGE: &str =
-    "usage: fno agent mail admin hold (--on | --for <minutes> | --minutes <minutes> | --off | --status)
+    "usage: fno mail admin hold (--on | --for <minutes> | --minutes <minutes> | --off | --status)
   --on         do-not-disturb until the hold ceiling (mail.hold.max_minutes)
   --for N      do-not-disturb for N wall-clock minutes
   --minutes N  do-not-disturb until N quiet minutes pass
   --off        lift do-not-disturb and deliver what it held
   --status     say whether do-not-disturb is on";
 
-/// `hold` (alias `dnd`): write this session's hold record. A bare call
+/// `hold`: write this session's hold record. A bare call
 /// prints usage and writes nothing: an arm is always a choice the caller
 /// names, never a default a stray call falls into. Every hold has an end:
 /// `--on` asks for the ceiling, and a longer ask is capped there.
@@ -516,15 +515,7 @@ fn register_session_row(
 /// as `mail-inject` with the framed payload on stdin. Success is exit 0; a
 /// clean failure surfaces the inject outcome's own reason when it prints one.
 fn deliver_live(session_id: &str, framed: &str) -> (bool, Option<String>) {
-    let exe = match std::env::current_exe() {
-        Ok(p) => p,
-        Err(e) => {
-            return (
-                false,
-                Some(truncate_160(format!("deliver-raised:OSError: {e}"))),
-            )
-        }
-    };
+    let exe = crate::agent_binary::resolve();
     let mut child = match Command::new(exe)
         .args(["mail-inject", "--session", session_id])
         .stdin(Stdio::piped())

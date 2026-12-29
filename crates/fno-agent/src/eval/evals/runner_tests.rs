@@ -73,6 +73,81 @@ fn a_timeout_exit_reads_started_and_scores_a_failed_grade() {
         Some(false),
         "a sealed wrong answer still reads as a failed grade"
     );
+    // The unreachable-server shape: a worker that started, timed out, and
+    // shows zero model turns met a server that would not serve. The grader
+    // failing on the empty transcript must not read as a failed grade,
+    // which is how an unreachable server scored 0 of 3.
+    let mut sealed_no_answer = sealed_fail.clone();
+    if let Some(o) = sealed_no_answer
+        .get_mut("obs")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        o.insert("model_turns".into(), json!(0));
+    }
+    let verdict = crate::eval_attempt::classify(&sealed_no_answer, None);
+    assert_eq!((verdict.status, verdict.graded), ("unavailable", None));
+    assert!(verdict.retryable);
+    // A pass with no model behind it is not a grade either.
+    let mut sealed_pass_no_answer = sealed_pass.clone();
+    if let Some(o) = sealed_pass_no_answer
+        .get_mut("obs")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        o.insert("model_turns".into(), json!(0));
+    }
+    assert_eq!(
+        crate::eval_attempt::classify(&sealed_pass_no_answer, None).status,
+        "unavailable",
+        "a pass with no model behind it is not a grade"
+    );
+    // A timed-out worker with model turns keeps the stall verdict: the
+    // sealed artifact is what the eval grades.
+    let mut sealed_with_turns = sealed_fail.clone();
+    if let Some(o) = sealed_with_turns
+        .get_mut("obs")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        o.insert("model_turns".into(), json!(2));
+    }
+    assert_eq!(
+        crate::eval_attempt::classify(&sealed_with_turns, None).graded,
+        Some(false),
+        "a timed-out worker with model turns still grades on its sealed artifact"
+    );
+    // The heal: an older row carries the zero-turn tell only in its
+    // top-level lane evidence (a read transcript, no observed model, no
+    // usage). The real cohort rows that scored graded(false) carried
+    // exactly this shape.
+    let healed = json!({
+        "obs": {
+            "fixture_prepared": true, "worker_required": true, "worker_started": true,
+            "worker_timed_out": true, "worker_sealed": true,
+            "grader_ran": true, "grader_passed": false,
+        },
+        "lane_status": "substituted",
+        "observed_session_id": "1048d390",
+        "observed_model": null,
+        "usage": null,
+    });
+    let verdict = crate::eval_attempt::classify(&healed, None);
+    assert_eq!(
+        verdict.status, "unavailable",
+        "a zero-turn row heals at read time"
+    );
+    assert!(verdict.retryable);
+    // The tell must not fire when a model answered: usage present.
+    let mut answered = healed.clone();
+    if let Some(o) = answered.as_object_mut() {
+        o.insert(
+            "usage".into(),
+            json!({"input": 10, "output": 5, "cache_read": 0, "cache_write": 0}),
+        );
+    }
+    assert_eq!(
+        crate::eval_attempt::classify(&answered, None).graded,
+        Some(false),
+        "a timed-out worker a model answered still reads as a failed grade"
+    );
 
     let refused = json!({"obs": {
         "fixture_prepared": true, "worker_required": true, "worker_started": false,
@@ -210,6 +285,14 @@ fn a_sealed_tree_keeps_no_link_to_the_repo_and_no_answer_key() {
     );
     let config = std::fs::read_to_string(tree.join(".git/config")).unwrap();
     assert!(!config.contains(repo.to_str().unwrap()), "{config}");
+    assert_eq!(
+        (
+            in_tree(&["config", "--local", "gc.auto"]).as_str(),
+            in_tree(&["config", "--local", "maintenance.auto"]).as_str()
+        ),
+        ("0", "false"),
+        "git repacks nothing while a trial copies the tree"
+    );
 
     // A tree no worker touched carries to the next attempt; any change,
     // even an ignored file, forces a rebuild.
@@ -424,4 +507,59 @@ fn a_worker_spawn_pins_the_spaces_root_to_a_throwaway_dir() {
     );
     drop(guard);
     assert!(!pinned.exists(), "the pinned root dies with the guard");
+}
+
+#[test]
+fn a_quota_refusal_holds_its_seat_until_the_reset() {
+    use crate::spawn::spawn_gate::{verdict_line, Refusal};
+    use crate::spawn::spawn_gate_lanes::{meter_refusal, quota_lock_refusal};
+    // The text the gate really prints: its own renderer over its own builders.
+    let window = crate::accounts::state::Window {
+        label: "weekly".into(),
+        used_pct: 96.0,
+        resets_at: Some(2000.0),
+    };
+    let meter = verdict_line(&meter_refusal("zai", &window, 1000.0));
+    let lock = verdict_line(&quota_lock_refusal("zai-main", 3000.0));
+    let stderr =
+        format!("spawn-gate: provider lane zai weekly window is 96% used; refusing\n{meter}\n");
+    let refusal = seat_refusal(78, &stderr, "").expect("meter refusal parsed");
+    assert_eq!(refusal.reason, "provider_meter_low");
+    assert_eq!(refusal.resets_at, Some(2000.0));
+    let locked = seat_refusal(78, &lock, "").expect("quota lock parsed");
+    assert_eq!(locked.reason, "provider_quota_lock");
+    assert_eq!(locked.resets_at, Some(3000.0));
+    // Another exit code, another reason, or no verdict is no seat refusal.
+    assert!(seat_refusal(1, &meter, "").is_none());
+    let fleet = verdict_line(&Refusal::with_receipt(
+        78,
+        serde_json::json!({"status": "refused", "reason": "fleet_cap"}),
+    ));
+    assert!(seat_refusal(78, &fleet, "").is_none());
+    assert!(seat_refusal(78, "", "").is_none());
+
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("holds.json");
+    assert_eq!(seat_held_until(&path, "claude/zai/a", 1000.0), None);
+    assert_eq!(hold_seat(&path, "claude/zai/a", &refusal, 1000.0), 2000.0);
+    assert_eq!(seat_held_until(&path, "claude/zai/a", 1500.0), Some(2000.0));
+    assert_eq!(
+        seat_held_until(&path, "claude/other/b", 1500.0),
+        None,
+        "another seat keeps running"
+    );
+    assert_eq!(
+        seat_held_until(&path, "claude/zai/a", 2000.0),
+        None,
+        "reset releases it"
+    );
+    // No reset time still holds, for the fixed fallback.
+    let unknown = SeatRefusal {
+        reason: "provider_quota_lock".into(),
+        resets_at: None,
+    };
+    assert_eq!(
+        hold_seat(&path, "x", &unknown, 1000.0),
+        1000.0 + UNKNOWN_RESET_HOLD_SECS
+    );
 }

@@ -1,5 +1,35 @@
 use super::*;
 
+#[test]
+fn tier_wake_releases_the_parked_seat() {
+    let watch = Evidence {
+        event_id: "watch".into(),
+        seq: 1,
+        ts_ms: 100,
+        kind: WATCH_IDLE.into(),
+        session_id: Some("session".into()),
+        data: serde_json::json!({"blocker":"ci_tier", "expires_at_ms":1000}),
+    };
+    let wake = Evidence {
+        event_id: "wake".into(),
+        seq: 2,
+        ts_ms: 200,
+        kind: "ci_tier_wake".into(),
+        session_id: Some("session".into()),
+        data: serde_json::json!({}),
+    };
+    assert_eq!(
+        watch_blockers(&[watch.clone()], &BTreeMap::new())
+            .get("session")
+            .map(String::as_str),
+        Some("ci_tier")
+    );
+    let mut queued = wake.clone();
+    queued.data = serde_json::json!({"via": "durable"});
+    assert!(watch_blockers(&[watch.clone(), queued], &BTreeMap::new()).contains_key("session"));
+    assert!(!watch_blockers(&[watch, wake], &BTreeMap::new()).contains_key("session"));
+}
+
 fn stage(path: &std::path::Path, row: Value) {
     use std::io::Write;
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -238,6 +268,7 @@ fn due_wakes_on_a_lost_host_or_a_spent_bound_and_stops_after_three() {
     }
     // A stop row that carries only the run id still ends the watch.
     let mut evidence = vec![watch_row("ci")];
+    assert_eq!(current_watches(&evidence).len(), 1);
     evidence.push(Evidence {
         event_id: "t".into(),
         seq: 1,
@@ -249,6 +280,7 @@ fn due_wakes_on_a_lost_host_or_a_spent_bound_and_stops_after_three() {
     let watch = watch_of(&evidence[0]).unwrap();
     assert_eq!(watch.session_id, "harness");
     assert!(!is_current_watch(&watch, &evidence));
+    assert!(current_watches(&evidence).is_empty());
 }
 
 #[test]
@@ -329,7 +361,7 @@ fn replay_a_resumed_host_wakes_its_session_once_by_the_harness_id() {
 
     let mut mails: Vec<(String, String)> = Vec::new();
     let runner: crate::burn_watch::Runner = &mut |argv: &[String], _: &str| {
-        mails.push((argv[8].clone(), argv[9].clone()));
+        mails.push((argv[7].clone(), argv[8].clone()));
         (0, "msg-1 accepted-new-turn".to_string(), String::new())
     };
     run_pass_with(&home, runner).unwrap();

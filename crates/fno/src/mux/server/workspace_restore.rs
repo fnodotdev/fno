@@ -27,6 +27,12 @@ pub(super) fn rebind_runtime_ready() -> bool {
     tokio::runtime::Handle::try_current().is_ok()
 }
 
+/// A pane row that still reads running while its recorded process is gone.
+/// Resuming one asks `fno-agent` first whether anything else runs it.
+pub(super) fn crashed_pane_row(a: &crate::agents_view::RegistryAgent) -> bool {
+    !a.exited && a.mux.is_some() && a.liveness == crate::agents_view::Liveness::Dead
+}
+
 /// What the shelled muse revive answered, so the restore row reads the
 /// truth instead of parsing the door's prose twice.
 #[derive(Debug, Clone, PartialEq)]
@@ -142,7 +148,12 @@ impl super::Core {
         // Every member re-seats a row that already held a seat, so no spawn
         // gate is asked: with no off-loop resolution owed (claude plans,
         // portal plans, muse revives), the apply runs now.
-        if claude_names.is_empty() && portal_names.is_empty() && muse_names.is_empty() {
+        let crashed = self.crashed_non_claude(harness.as_deref(), member_session.as_deref());
+        if claude_names.is_empty()
+            && portal_names.is_empty()
+            && muse_names.is_empty()
+            && crashed.is_empty()
+        {
             self.workspace_restore_apply(
                 dry_run,
                 harness,
@@ -155,7 +166,18 @@ impl super::Core {
         }
         let core_tx = self.self_tx.clone();
         tokio::spawn(async move {
-            let plans = agent_actions::resolve_restore_plans(claude_names, portal_names).await;
+            let mut plans = agent_actions::resolve_restore_plans(claude_names, portal_names).await;
+            // A crashed non-claude row restores only when the resume door
+            // does not refuse it; no answer refuses too.
+            for (name, harness, session, cwd) in crashed {
+                use agent_actions::ResumeArgvError;
+                match agent_actions::run_resume_argv(&harness, &session, &cwd, false).await {
+                    Ok(_) => {}
+                    Err(ResumeArgvError::Refused(why) | ResumeArgvError::Unavailable(why)) => {
+                        plans.insert(name, Err(why));
+                    }
+                }
+            }
             // The muse revives shell in the same off-loop batch: each shells
             // `fno-agent resume` bounded, and the apply reads the verdicts
             // like the claude plans. A dry run owes no shells.
@@ -184,6 +206,30 @@ impl super::Core {
                 })
                 .await;
         });
+    }
+
+    /// The non-claude candidates whose row a crash left behind, as (member,
+    /// harness, session, cwd).
+    fn crashed_non_claude(
+        &self,
+        harness: Option<&str>,
+        member_session: Option<&str>,
+    ) -> Vec<(String, String, String, String)> {
+        self.targeted_restore_candidates(harness, member_session)
+            .into_iter()
+            .filter_map(|(name, member)| {
+                let harness = member
+                    .harness
+                    .filter(|h| h.as_harness() != Harness::Claude)?;
+                let session = member.harness_session_id?;
+                self.agents
+                    .iter()
+                    .any(|a| {
+                        agent_harness_session_id(a) == Some(session.as_str()) && crashed_pane_row(a)
+                    })
+                    .then(|| (name, harness, session, member.cwd.unwrap_or_default()))
+            })
+            .collect()
     }
 
     /// Registry muse thread rows the restore's muse pass owns: harness
@@ -231,7 +277,7 @@ impl super::Core {
         // One rebind job per resumed member whose registry row
         // carried a native session id: the pane is running, and the row it
         // left behind names the DEAD pane, so mail, pane send, and
-        // `fno agent resume` refuse it until this lands. The jobs run
+        // `fno agent session resume` refuse it until this lands. The jobs run
         // off-loop after the walk (the tail of this fn); the dry run
         // reports nothing and spawns nothing.
         let mut rebind_jobs: Vec<RebindJob> = Vec::new();
@@ -279,7 +325,7 @@ impl super::Core {
             let harness_name = member.harness.clone();
             // a routed codex member refuses before any staging. A pane
             // spawn's only env channel is an argv prefix (visible in ps), so it
-            // cannot carry the route's key; `fno agent resume` is the door
+            // cannot carry the route's key; `fno agent session resume` is the door
             // that restores the route, and the member is marked refused here.
             if harness_name.as_deref().map(Harness::parse) == Some(Harness::Codex) {
                 let row = self.agents.iter().find(|a| {
@@ -322,6 +368,15 @@ impl super::Core {
                         continue;
                     }
                 }
+            }
+            let claude = harness_name.as_deref().map(Harness::parse) == Some(Harness::Claude);
+            if let (false, false, Some(Err(why))) = (dry_run, claude, plans.get(&name)) {
+                rows.push(restore_route_gate::refused_row(
+                    name,
+                    harness_name,
+                    why.clone(),
+                ));
+                continue;
             }
             let structural = member_structural_refusal(&member);
             // Pre-stage the sync render so the non-claude arm never

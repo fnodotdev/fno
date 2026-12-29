@@ -380,13 +380,35 @@ fn fold(index: &Path) -> Fold {
     out
 }
 
-/// How many rungs a question row climbed; a newer count is a climb the
-/// other side has not seen.
+/// How many rungs a question row climbed.
 fn climbs(event: &Value) -> usize {
     event["data"]["via"].as_array().map_or(0, Vec::len)
 }
 
-const CLIMBS_SQL: &str = "CAST(COALESCE(json_array_length(record, '$.data.via'), 0) AS TEXT)";
+/// What the other side compares: the climbs, then the stamp. The top lead
+/// keeps a row with a new stamp each beat and no climb, and a copy that missed
+/// the stamp reads as a row nobody holds.
+type Revision = (usize, Option<i64>);
+
+fn revision(event: &Value) -> Revision {
+    let ts = event.pointer("/ts").and_then(Value::as_str);
+    (
+        climbs(event),
+        ts.and_then(crate::event_store::parse_rfc3339_ms),
+    )
+}
+
+const REVISION_SQL: &str = "CAST(COALESCE(json_array_length(record, '$.data.via'), 0) AS TEXT), \
+COALESCE(json_extract(record, '$.ts'), '')";
+
+/// The [`REVISION_SQL`] pair of a primary row, from column `at` on.
+fn primary_revision(row: &[SqlValue], at: usize) -> Revision {
+    let text = |i: usize| row.get(i).and_then(SqlValue::text).unwrap_or_default();
+    (
+        text(at).parse().unwrap_or(0),
+        crate::event_store::parse_rfc3339_ms(text(at + 1)),
+    )
+}
 
 fn is_own(event: &Value, machine: &str) -> bool {
     event["data"]["origin_machine"]
@@ -485,28 +507,22 @@ AND f.question_id = fleet_question_image.question_id)",
 fn publish(remote: &Remote, me: &Host, local: &Fold) -> Result<usize, String> {
     let reply = remote.execute(
         &format!(
-            "SELECT question_id, {CLIMBS_SQL} FROM fleet_question \
+            "SELECT question_id, {REVISION_SQL} FROM fleet_question \
 WHERE machine_id = ? AND closed_at IS NULL"
         ),
         &[SqlValue::Text(me.machine.clone())],
     )?;
-    let on_primary: HashMap<&str, usize> = reply
+    let on_primary: HashMap<&str, Revision> = reply
         .rows
         .iter()
-        .filter_map(|r| {
-            let climbs = r
-                .get(1)
-                .and_then(SqlValue::text)
-                .and_then(|n| n.parse().ok());
-            Some((r.first()?.text()?, climbs.unwrap_or(0)))
-        })
+        .filter_map(|r| Some((r.first()?.text()?, primary_revision(r, 1))))
         .collect();
     let mine = SqlValue::Text(me.machine.clone());
     let mut steps: Vec<(String, Vec<SqlValue>)> = Vec::new();
     for (qid, event) in local.asked.iter().filter(|(_, e)| is_own(e, &me.machine)) {
         let id = SqlValue::Text(qid.clone());
-        let primary_climbs = on_primary.get(qid.as_str()).copied();
-        if local.closed.get(qid).is_none() && primary_climbs.is_some_and(|n| n < climbs(event)) {
+        let published = on_primary.get(qid.as_str()).copied();
+        if local.closed.get(qid).is_none() && published.is_some_and(|old| old < revision(event)) {
             steps.push((
                 "UPDATE fleet_question SET record = ? \
 WHERE machine_id = ? AND question_id = ? AND closed_at IS NULL"
@@ -515,7 +531,7 @@ WHERE machine_id = ? AND question_id = ? AND closed_at IS NULL"
             ));
             continue;
         }
-        match (local.closed.get(qid), primary_climbs.is_some()) {
+        match (local.closed.get(qid), published.is_some()) {
             (None, false) => steps.push((
                 format!(
                     "INSERT OR IGNORE INTO fleet_question \
@@ -766,7 +782,7 @@ fn apply_one(me: &Host, local: &Fold, answerer: &str, record: &Value) -> Applied
         "question_bus",
         answerer,
         None,
-        false,
+        crate::attention_arm::Lane::Elsewhere,
     ) {
         Ok((_, false)) => Applied::Done,
         Ok((_, true)) => Applied::Refused(EARLIER.into()),
@@ -856,7 +872,8 @@ WHERE machine_id = ? AND question_id = ?"
 
 /// The origin's half for a relay: re-read the journal, since an earlier row
 /// of this beat may have closed the question, then close it through this
-/// machine's own door. A chat answer records under `chat_attested`; a
+/// machine's own door. A chat answer records as unproven with the user's
+/// quote, because the relay row travels through stores a worker can write; a
 /// withdrawal closes with no answer.
 fn apply_relay(me: &Host, answerer: &str, record: &Value) -> Applied {
     let data = &record["data"];
@@ -946,7 +963,7 @@ fn apply_relay(me: &Host, answerer: &str, record: &Value) -> Applied {
 
 /// The clear request the origin runs for a relayed act on its own question.
 /// The default caller carries no session, so this daemon never acts as an
-/// agent, and the authority comes from the relay, never `operator`.
+/// agent. The relay proves no user, so an answer records as unproven.
 fn peer_request(
     me: &Host,
     qid: &str,
@@ -969,6 +986,7 @@ fn peer_request(
         ground: None,
         caller: Some(crate::question_clear::ClearCaller::default()),
         home: Some(me.home.clone()),
+        proven: false,
         journal_path: crate::paths::events_path(&cwd),
         index_path: me.index(),
         decisions_path: me.root.join("decisions.jsonl"),
@@ -1099,6 +1117,7 @@ fn tell_withdrawer(
         asker: session.clone(),
         session_id: Some(session),
         decision_id: String::new(),
+        caveat: None,
         body: Some(format!(
             "{host} did not take your withdrawal of {copy}: {why}. The question stays open."
         )),
@@ -1160,7 +1179,7 @@ fn pull(
 ) -> Result<(usize, usize, usize, Vec<String>), String> {
     let reply = remote.execute(
         &format!(
-            "SELECT machine_id, question_id, host, closed_at, close_reason, {CLIMBS_SQL} \
+            "SELECT machine_id, question_id, host, closed_at, close_reason, {REVISION_SQL} \
 FROM fleet_question WHERE machine_id != ?"
         ),
         &[SqlValue::Text(me.machine.clone())],
@@ -1178,7 +1197,7 @@ FROM fleet_question WHERE machine_id != ?"
         if !hosts.iter().any(|h| h == host) {
             hosts.push(host.to_string());
         }
-        let remote_climbs: usize = text(5).parse().unwrap_or(0);
+        let published = primary_revision(row, 5);
         let local_copy = local.asked.get(&id);
         // A number has no host tail: a peer's row under the number of a
         // question asked here never amends or closes it.
@@ -1186,7 +1205,7 @@ FROM fleet_question WHERE machine_id != ?"
             seen.insert(id);
             continue;
         }
-        let stale = local_copy.is_some_and(|copy| climbs(copy) < remote_climbs);
+        let stale = local_copy.is_some_and(|copy| revision(copy) < published);
         // A copy whose bytes never landed here retries: one small record
         // read per beat, and it stops once every shot exists locally.
         let needs_images = local_copy.is_some_and(|copy| {

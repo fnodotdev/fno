@@ -18,13 +18,16 @@ The arms: [background-processes.md](background-processes.md#arms) holds every ar
 
 The row shape is owned by `crates/fno-agent/src/eval/tick_ledger.rs`. The Python arms that emitted it left with the retired Python leg. `crates/fno-agent/src/runtime/event_store/schema.yaml` pins the validator on the shape.
 
-The readout: `fno agent session status` prints one row per arm. The reader folds each journal's committed store rows plus its live bytes, through `event_store::journal_text`. Writers commit to the store only, so a fold over the raw file stops at the store cutover. Every row carries producer evidence, the honest runtime claim about its receipt. When the journals hold no tick row for the arm, the evidence is `unobserved`. When a tick row exists, the evidence is `observed`. An unobserved row reads `UNOBSERVED`, never red. An empty journal cannot say whether a producer exists or died before its first tick. Only an observed receipt is a measurement. When an observed row's newest tick is older than twice the row's own `interval_s`, the row reads red `STALE`. A fresh observed row whose skip reason is a failure token (`timeout`, `error`, `budget_spent`, `select-unmeasured`, `wake_failed`, `sweep_failed`, `notify_failed`) reads `FAIL`. A pass that stopped before it covered every unit it enumerated reads `FAIL`, and its detail names how many of N it reached (`evaluated=0/5`). A scheduler does not stop one arm at a time. When every observed interval-bearing arm misses a run, and no arm ticks within twice the shortest interval, the readout reads them all red. The job stopped, not the arm. The Rust owner selects the attention rows into the status payload's `arms_attention` list. Attention means unobserved, stale, or failing. `fno doctor` prints each selected row's rendered `line` and never re-derives the verdict in Python. A payload without `arms_attention` (older binary) reads unknown, never green. A row without a `line` falls back to the skip-reason sentence. `stop_hook` is event-driven (`interval_s: 0`) and reads `UNOBSERVED` from quiet like every arm. An unreadable readout reports unknown, never green.
+The readout: `fno agent session status` prints one row per arm. The reader folds each journal's committed store rows plus its live bytes, through `event_store::journal_text`. Writers commit to the store only, so a fold over the raw file stops at the store cutover. Every row carries producer evidence, the honest runtime claim about its receipt. When the journals hold no tick row for the arm, the evidence is `unobserved`. When a tick row exists, the evidence is `observed`. An unobserved row reads `UNOBSERVED`, never red. An empty journal cannot say whether a producer exists or died before its first tick. Only an observed receipt is a measurement. When an observed row's newest tick is older than twice the row's own `interval_s`, the row reads red `STALE`. A daemon job is judged by its passes instead, because a pass that finds nothing to do writes no row. The daemon keeps the time of each job's last finished pass and of its open pass in memory, and serves both as `arm_passes`. When its last pass is older than its current gap plus its interval, the job reads `STALE`. An interval under 60 seconds counts as 60. A job with no row gets one only then. When the daemon is down or does not answer, each daemon row reads `UNKNOWN`. A fresh observed row whose skip reason is a failure token (`timeout`, `error`, `budget_spent`, `select-unmeasured`, `wake_failed`, `sweep_failed`, `notify_failed`) reads `FAIL`. A pass that stopped before it covered every unit it enumerated reads `FAIL`, and its detail names how many of N it reached (`evaluated=0/5`). A scheduler does not stop one arm at a time. When every observed interval-bearing arm misses a run, and no arm ticks within twice the shortest interval, the readout reads them all red. The job stopped, not the arm. The Rust owner selects the attention rows into the status payload's `arms_attention` list. Attention means unobserved, stale, failing, or unknown. `fno doctor` prints each selected row's rendered `line` and never re-derives the verdict in Python. A payload without `arms_attention` (older binary) reads unknown, never green. A row without a `line` falls back to the skip-reason sentence. `stop_hook` is event-driven (`interval_s: 0`) and reads `UNOBSERVED` from quiet like every arm. An unreadable readout reports unknown, never green.
 
 Every red row names its cause as the first rule that holds. If no rule fires, the row reads `unexplained`, so a reader can see the rules ran. When arms stay failing, or go stale from a dead scheduler, longer than `[notify] arm_failing_after_s` (default 1800), the `arm_watch` arm sends one operator notice. The notice is deduped on the set of arms and their anchors, and recovery is silent.
 
 - `daemon_young`: A daemon-scheduled arm reads `pending`, not red, while the daemon is up less than twice the interval. The first window has not elapsed.
-- `stale_daemon`: The daemon predates the installed build. Run `fno agent session restart`.
-- `daemon_down`: The daemon is not running.
+- `stale_daemon`: The daemon predates the installed build. Run `fno restart`.
+- `daemon_down`, `daemon_unread`: The daemon is not running, or it did not answer. The row reads `UNKNOWN`.
+- `pass_late`: The daemon answers, but the job finished no pass inside its gap.
+- `pass_hung`: The job's pass has been open for more than 10 minutes. `merge_close` has its own limit of 15 minutes. The detail reads `running since <n>s`.
+- `pass_unread`: The newest row is an old hold, and this reader cannot ask the daemon for the last pass. The row reads `UNKNOWN`.
 - `tick_timeout`: The newest pr-watch tick end named this arm's phase (or, for `pr_watch_merge`, the `merge` phase) in its cut list. A killed, errored, or legacy tick end carries no cut list. That case falls back to blaming `pr_watch_merge`'s own row.
 - `tick_overdue`: No completed pr-watch tick stamp inside 2x interval. When the tick's attempt/end records show a tick started and did not complete, the cause names the phase. Run `fno do pr watch status`.
 - `scheduler_down`: Every interval-bearing arm on the scheduler is silent together, and at least one holds an observed receipt. The job is not running, and the arm is fine.
@@ -37,14 +40,16 @@ A red row says more than how long it has been down. `crates/fno-agent/src/runtim
 | cause | repair | heal |
 |---|---|---|
 | `tick_overdue`, `launchd_foreign_plist`, `scheduler_down` on launchd | `fno do pr watch refresh` | auto |
-| `scheduler_down` on the daemon, `stale_daemon`, `daemon_down` | `fno agent session restart` | operator |
+| `scheduler_down` on the daemon, `stale_daemon`, `daemon_down`, `pass_late`, `pass_hung` | `fno restart` | operator |
 | `tick_timeout`, `timeout` | `fno do pr watch status` | operator |
 | `dead_holder` | `fno agent claim release <key> --holder <holder>` | auto |
-| `stale_build` | `fno doctor update` | auto |
+| `stale_build` | `fno update` | auto |
 | `upstream_down` | the upstream row's repair | the upstream row's owner |
 | `parent_gone` | `fno backlog reconcile --json` | operator |
 | `sweep_failures` | `fno backlog reconcile --json` | operator |
 | `select_unmeasured` | `fno backlog advance --project <project> --source ac --json` | auto |
+| `daemon_unread` | `fno agent session status` | operator |
+| `pass_unread` | `fno agent session status` | none |
 | `unclassified`, `unexplained` | none | operator |
 | `configured_off`, `daemon_young` | none | none, the row is not a fault |
 
@@ -63,7 +68,7 @@ Every `arm_watch` tick runs the `heal=auto` repairs before it pages, and then pa
 
 - **Dead holder.** The tick releases each dead `flight:` hold. It reads the claim again and probes the pid just before the release, and the release is holder-bound. A claim that a live holder took in the meantime stays, and the detail reads `skipped:1`.
 - **Launchd refresh.** A launchd arm can be stale past the threshold with `tick_overdue`, `scheduler_down` or `launchd_foreign_plist`. Then the tick runs `fno do pr watch refresh` with a 120 s limit. It runs once for each episode. The set of stale arms and their last ticks is the episode token in the notify signal store.
-- **Stale build.** A row can read `stale_build`. Then the tick starts `fno doctor update` in the background from the canonical checkout. It does this at most once in 6 hours. The source-pin gate in `fno doctor update` still refuses a source that is not eligible. The next tick reads the pin again to see the result.
+- **Stale build.** A row can read `stale_build`. Then the tick starts `fno update` in the background from the canonical checkout. It does this at most once in 6 hours. The source-pin gate in `fno update` still refuses a source that is not eligible. The next tick reads the pin again to see the result.
 - **Unmeasured selection.** A `select-unmeasured` row means the bounded backlog read did not answer or the store refused it. The bound comes from `[auto_continue] select_timeout_s` and defaults to 120 seconds. The tick starts one detached `fno backlog advance` retry per failed attempt. It starts at most one retry per 300-second `arm_watch` tick. The single-flight guard prevents overlap. A new failure timestamp permits the next retry.
 
 `recovery.self_heal.enabled` (default `true`) is the switch. When it is `false`, no repair runs, the tick detail reads `heal=off`, and the rows still print their repair commands for the operator.
@@ -92,7 +97,7 @@ Three layers of bash control-plane machinery were removed:
 | Layer | LOC | What it was |
 |---|---|---|
 | Stop hook + detectors | ~7575 | 1101-line `hooks/target-stop-hook.sh` + 27 `scripts/lib/` helpers (thrash/budget/phase-stall/help-escalation/orphan detectors, gate-provenance, cancel/blocked handlers) |
-| `fno gate` CLI surface | ~1460 | the Python `gates` package + both `gate_reality_map.yaml` copies; `fno gate ...` now exits unknown-command |
+| `fno gate` CLI surface | ~1460 | the Python `gates` package + both `gate_reality_map.yaml` copies; `fno gate ...` now exits unknown-command | <!-- docs-drift-ok -->
 | Phase verifiers | ~900 | `skills/target/scripts/verifiers/verify-{phase}.sh` + orchestrator (11 files) |
 
 Total deleted: ~9935 LOC. Replaced by: `fno agent loop check` Rust command (~1830 LOC including unit tests) + 118-line bash shim.
@@ -317,7 +322,7 @@ When a node is found, these **graph node** fields append: `graph_node_id`, `targ
 
 ## Event types
 
-All events land in BOTH `<cwd>/.fno/events.jsonl` AND `~/.fno/events.jsonl` with envelope `{ts, type, source:"hook", data}`.
+All events land in BOTH the project journal `~/.fno/spaces/<repo>/events.jsonl` AND `~/.fno/events.jsonl` with envelope `{ts, type, source:"hook", data}`.
 
 | Event type | Emitted by | When |
 |---|---|---|
@@ -335,7 +340,7 @@ Legacy manifests (those with a `status:` key written by the pre-wedge init) are 
 
 ## The lead board's budget, and the dispatch census
 
-Two measured facts shaped this, both from 2026-09-02 on the reference machine. First, the board was unreadable. `read_lead_board` wrapped the whole board in a 30s kill. The Python board handed each of its 13 subprocess reads a 60s budget of its own. That is twice the outer bound, so no inner timeout ever fired. Thirteen interpreter startups cost about 41s against a 30s ceiling, and ~0.25s of that was query time. Second, the same load killed the dispatch channel. A `fno agent mail send` killed at 180s wrote nothing. Its durable bus row came only after a 70.37s `resolve_or_suggest` and a missed inject ladder.
+Two measured facts shaped this, both from 2026-09-02 on the reference machine. First, the board was unreadable. `read_lead_board` wrapped the whole board in a 30s kill. The Python board handed each of its 13 subprocess reads a 60s budget of its own. That is twice the outer bound, so no inner timeout ever fired. Thirteen interpreter startups cost about 41s against a 30s ceiling, and ~0.25s of that was query time. Second, the same load killed the dispatch channel. A `fno mail send` killed at 180s wrote nothing. Its durable bus row came only after a 70.37s `resolve_or_suggest` and a missed inject ladder.
 
 The remedy for both is a port, and the file-budget gate decides that, not preference: Python is the compatibility shell, and the lead board plus the mail send lane are the two Python surfaces this failure indicts. Both porting efforts are filed in the backlog with the measurements and the built-but-unlanded branch work attached. The board port ends with `lead/board.py` retired entirely; the mail port ends with a send whose durable row exists before resolution runs, so a kill in the resolution window leaves the message on the bus.
 
@@ -347,6 +352,7 @@ What landed here is the part that is already Rust.
 
 - **Step 5 group 1**: `run-target-loop.sh` replaced by the Rust loop runtime + target driver + 74-line exec shim. See [unified-loop.md](unified-loop.md).
 - **Step 5 group 2**: megawalk driver added - `MegawalkQueue` / `MegawalkDispatcher` + deletion of the Python walker (~4135 LOC). See [unified-loop.md](unified-loop.md) "The megawalk driver" section.
+<!-- docs-drift-ok -->
 - **Step 5 group 3**: megatron driver - `MegatronQueue` over fleet projects, each walked as a megawalk one altitude down; the Python commander poll loop deleted; batch-queue deprecated; the exit-12 `fno loop` stub removed. See [unified-loop.md](unified-loop.md) "The megatron driver" section.
 - **Step 6**: side-effect re-homing - the final step. The mechanical side-effects (ledger session-record, plan stamp/graduate, handoff artifact) move OUT of the skill's pre-promise bash into a new `fno agent loop finalize` writer the shim invokes on a terminal-allow decision, so they fire in every mode even when the agent compacted before pre-promise. Goal-verification is deleted (intent rides the CI read), and browser/memory/deferrals/docs are demoted to advisory run-and-log. `config.gates.strict` retires; `config.unattended.enabled` survives as the mode discriminator. See "The finalize writer" below.
 

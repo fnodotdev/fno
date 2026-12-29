@@ -11,7 +11,7 @@
 //! - a store that cannot be read refuses a short token: a partial answer
 //!   cannot prove it unique.
 //!
-//! `fno agent heal-token` prints the healed row; the lifecycle commands
+//! `fno agent internal registry heal-token` prints the healed row; the lifecycle commands
 //! (logs, attach, resume, trace) call [`heal_all_sources`] in process.
 
 use crate::client_commands::py_repr_str;
@@ -23,7 +23,7 @@ use serde_json::Value;
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
 
-/// `fno agent rm` stamps removed sessions here, beside the registry; the
+/// `fno agent session rm` stamps removed sessions here, beside the registry; the
 /// healer refuses to re-adopt them inside the grace window.
 const RM_TOMBSTONE_FILENAME: &str = "rm_tombstones.json";
 const RM_TOMBSTONE_GRACE_SECS: i64 = 86_400;
@@ -437,7 +437,7 @@ fn transcript_last_write(hit: &StoreHit) -> Option<String> {
         .map(|t| t.format("%Y-%m-%dT%H:%M:%SZ").to_string())
 }
 
-/// The session's in-window `fno agent rm` stamp, if any.
+/// The session's in-window `fno agent session rm` stamp, if any.
 fn recent_rm_tombstone(harness: &str, session_id: &str, registry_path: &Path) -> bool {
     let Some(parent) = registry_path.parent() else {
         return false;
@@ -494,7 +494,7 @@ fn adopt(
     use crate::state::RegistryEntry;
     if recent_rm_tombstone(hit.harness, &hit.session_id, registry_path) {
         return Err(HealError::Ambiguous(format!(
-            "session {} ({}) was removed by `fno agent rm` inside the grace window ({}h); it \
+            "session {} ({}) was removed by `fno agent session rm` inside the grace window ({}h); it \
 is not re-adopted from the harness store. Re-spawn the work, or wait out the window to adopt it \
 deliberately.",
             hit.session_id,
@@ -575,7 +575,7 @@ fno-me, no launch record); resolved without adopting a row",
             if log_path.is_some() {
                 row.log_path = log_path.clone();
             }
-            if !short_id.is_empty() {
+            if row.short_id.is_empty() && !short_id.is_empty() {
                 row.short_id = short_id.clone();
             }
             // A refresh stamps adopted only under the law too: a row a bare
@@ -855,7 +855,7 @@ pub(crate) fn heal_all_sources(
     }
 }
 
-/// `fno agent heal-token <token> [--registry FILE] [--all-sources]`: the
+/// `fno agent internal registry heal-token <token> [--registry FILE] [--all-sources]`: the
 /// healed row as one JSON line. Exit 13 on a miss, 3 with the candidates on
 /// stderr when ambiguous, 12 when identity evidence is unreadable.
 pub fn run_heal_token(args: &[String]) -> i32 {
@@ -874,7 +874,7 @@ pub fn run_heal_token(args: &[String]) -> i32 {
             },
             "--all-sources" => all_sources = true,
             "-h" | "--help" => {
-                println!("usage: fno agent heal-token <token> [--registry FILE] [--all-sources]");
+                println!("usage: fno agent internal registry heal-token <token> [--registry FILE] [--all-sources]");
                 return 0;
             }
             other if other.starts_with('-') => {

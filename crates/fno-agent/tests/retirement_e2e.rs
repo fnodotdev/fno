@@ -193,7 +193,7 @@ fn ac2_hp_receipt_v2_keeps_identity_locator_and_resume_past_retention() {
     assert!(receipt.resume.contains(&receipt.harness_session_id));
 
     // The retention window passes; the expendable detail ages out but the
-    // mapping survives, so `fno agent resume` can still find the session.
+    // mapping survives, so `fno agent session resume` can still find the session.
     let mut aged = receipt.clone();
     aged.ledger = Some(serde_json::json!({"feature": "x-9"}));
     aged.effects = Vec::new();
@@ -348,7 +348,7 @@ fn assignment_recovery_joins_name_and_first_directive_against_the_graph() {
 /// machine missing the very binary whose staleness this test exists to
 /// catch - so anything short of both resolving is a loud, named skip,
 /// never a verified pass. A resolved binary predating its rev field fails
-/// loudly too - `fno doctor update` deploys the current one.
+/// loudly too - `fno update` deploys the current one.
 #[test]
 fn the_deployed_cohort_agrees_on_the_build_pin() {
     let names = ["fno-agent", "fno"];
@@ -399,7 +399,7 @@ fn the_deployed_cohort_agrees_on_the_build_pin() {
 
 /// Read one field off a bin's `version --json`, failing loud on a missing
 /// field or a non-zero exit (a resolved-but-unpinned binary predates the
-/// pin entirely; `fno doctor update` deploys the current one).
+/// pin entirely; `fno update` deploys the current one).
 fn version_field(bin: &str, field: &str) -> serde_json::Value {
     let out = std::process::Command::new(bin)
         .args(["version", "--json"])

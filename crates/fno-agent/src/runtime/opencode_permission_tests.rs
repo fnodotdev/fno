@@ -67,7 +67,7 @@ fn each_contract_lists_the_session_ask_and_replies_in_its_shape() {
             (
                 "GET /api/session/ses_a/permission",
                 "200 OK",
-                r#"{"data":[{"id":"per_1","sessionID":"ses_a","action":"shell","resources":["touch /tmp/x"]}]}"#.into(),
+                r#"{"data":[{"id":"per_1","sessionID":"ses_a","action":"edit","resources":["a.rs","b.rs"],"metadata":{"files":[{"patch":"+first"},{"patch":"+second"}]}}]}"#.into(),
             ),
             ("POST /api/session/ses_a/permission/per_1/reply", "200 OK", "true".into()),
         ]);
@@ -78,7 +78,9 @@ fn each_contract_lists_the_session_ask_and_replies_in_its_shape() {
         };
         let dir = tempfile::tempdir().unwrap();
         let listed = list_pending(&serve, Path::new("/w"), "ses_a").unwrap();
-        assert_eq!(listed, vec![pending("ses_a")]);
+        let question = thread_ask(&listed[0], Path::new("/w"), Some("w1"), true);
+        assert!(question.grantable);
+        assert!(question.evidence.contains("+first") && question.evidence.contains("+second"));
         answer(
             &serve,
             Path::new("/w"),

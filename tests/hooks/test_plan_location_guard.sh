@@ -181,6 +181,9 @@ git init -q -b main "$CANON" 2>/dev/null
 git -C "$CANON" config user.name t
 git -C "$CANON" config user.email t@t
 git -C "$CANON" commit -q --allow-empty -m init 2>/dev/null
+# The write guard holds a repo fno manages.
+mkdir -p "$CANON/.fno"
+printf '[project]\nid = "fixture"\n' > "$CANON/.fno/config.toml"
 CANON_BRANCH="$(git -C "$CANON" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "")"
 # A linked worktree of the SAME repo. The guard protects one root - the canonical
 # worktree of the session's own git common dir - so this is the cwd that is safe

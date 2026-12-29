@@ -60,7 +60,7 @@ pub fn maybe_tick(arm: &Arm) {
     let flag = Arc::clone(&arm.in_flight);
     let held = Arc::clone(&arm.held);
     tokio::task::spawn_blocking(move || {
-        let _gate = crate::daemon::SweepGate(flag);
+        let _gate = crate::runtime::arm_pass::Gate::new(flag, "lease_heartbeat", INTERVAL);
         let mut held = held.lock().unwrap_or_else(|e| e.into_inner());
         if let Err(error) = beat(&remote, &mut held, LEASE.as_millis() as i64) {
             eprintln!("lease-heartbeat: {error}");
@@ -81,7 +81,15 @@ pub(crate) fn beat(
     }
     let alive: Vec<ClaimRecord> = crate::claim_store::leased_on(remote, &machine)?
         .into_iter()
-        .filter(claims::is_live)
+        .filter(|rec| {
+            claims::is_live(rec)
+                && !super::claim_idle::shared_host_idle(
+                    rec,
+                    rec.session_id.as_deref(),
+                    None,
+                    claims::now_ms() / 1000,
+                )
+        })
         .collect();
     let renewed = crate::claim_store::extend_leases(remote, &machine, &alive, lease_ms)?;
     let mut lost = Vec::new();

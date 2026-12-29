@@ -40,6 +40,12 @@ The resume lane is stricter than the attach lane, because the resume builder hon
 
 Claude is the one special case. A claude member never resumes as a foreground `claude --resume` pane. It resolves a `revive` re-entry plan off the core loop (`fno agent internal session reentry-plan <name> --transition revive`), and the plan reads `claude agents --json --all`, never the files under `~/.claude/jobs/`. A running job attaches: `claude attach <job id>`. A listed job that is not running is respawned, then attached: `claude respawn <job id>`. An unlisted job comes back under its own id, then is attached: `claude --bg --resume <full session id>`. The seat runs that one argv, so it shows the session it just brought back. A member whose plan fails or is absent is refused, never resumed bare. The mux tap on a sideline row and the focus of a held pane take the same plan.
 
+## The permission mode of a claude session
+
+A claude worker keeps the access it was started with. When fno starts the session again it always names the permission mode, so the default in the person's own settings does not decide it. The registry row only shows the mode. A `claude_access_settled` event names a mode that is new on record, and a mode that stops at prompts.
+
+When fno cannot tell the mode, the session does not start. The refusal names the reason and the command to start it by hand with a mode the reader chooses. The lead of its node gets one question about it. When the session is a lead itself, the question goes to the user's board. Without an open node for the question, or after a refusal of it, the user gets a notice. The session comes back in its own folder, and `fno agent session resume <name> --cwd <path>` names another one.
+
 ## Startup policy and the on-demand command
 
 Startup restore is governed by `[mux.restore] policy`. `hold` (default) rebuilds named held panes and resumes on focus. `idle` leaves members as idle rows. `resume` runs the bulk restore at startup, without being asked. The command is the same bulk resume, on demand. A session that started under `hold` or `idle` can be restored in one command later. A script can drive the whole reboot-recovery without opening the TUI. See [pane-worker-relaunch](pane-worker-relaunch.md) for the held-pane and idle-row mechanics this builds on. A held portal follows the same shape: it resumes on focus of its seat, or on the row's reach.
@@ -79,6 +85,10 @@ Not necessarily. The label means fno holds no session id for the member. The spa
 
 A revival re-seats a row that already held a seat, so it never asks the spawn gate and never needs `FNO_SPAWN_GATE=0`. That holds for the restore command, the sideline tap, the held-pane focus and `fno agent session resume`. Every restore member that can spawn resolves to a registry row, so no member is new, and the restore asks no headroom probe.
 
+## After a crash, a pane row whose process is gone
+
+A pane row can still read `live` after every process was killed. Restore reads the recorded pid with its start time, and a gone or reused process outranks that word. Before a resume, `fno-agent` checks that nothing still runs the session. It reads the process table, claude's session records and codex's loaded threads. Any question it cannot answer refuses. Known gap: a row written inside a container, by a harness that puts no session id on its command line, reads dead from the host.
+
 ## After a reboot, without a tap
 
 The first `fno-agent` daemon start of a boot revives the fleet on its own (`crates/fno-agent/src/runtime/boot_revival.rs`). It plans after the startup keeper sweep. A keeper that survives the reboot re-binds there first. The plan reads the world as the machine went down, plus the sweep's verdicts. If a row was live at the boot, it counts: a live-ish status, or an exit stamped after the boot began. A claude row needs the `claude agents --json --all` listing to name its job stopped or failed and its node still open. It respawns through `claude respawn <job id>`. A keeper-lane row of a harness whose `[harness.<h>.keeper]` carries `resume_session_id` (agy, cursor-agent) skips that listing. The listing never lists their jobs. The row comes back through its own keeper revival on the contract's `interactive_resume` form. The revival runs behind the same resume gate and reservation the manual door uses. A worker whose node's PR merged and whose row proves a deliberate stop stays down, recorded as a skipped receipt row. Leads go first, then the rest in parallel. One receipt row per worker, revived, skipped with its reason, or failed with its error, lands in `~/.fno/agents/boot-revival.json`. That file's boot stamp makes the pass run once per boot. Its `done` marker tells the daemon's retire arm the pass finished. The arm holds its vacates and row reaps until the done marker lands. It kicks the pass each interval and drops the hold 30 minutes past boot. If the listing cannot be read, only the claude rows wait. They land as named skip rows. The hold's interval kick retries the pass until a listing reads. Keeper rows revive regardless. A row the pass never reached still revives on one tap. A tap refuses while the listing cannot be read, because a bg resume of a live session starts a copy.
@@ -102,6 +112,7 @@ Beyond this page, [thread lanes](thread-lanes.md) owns the lane contract these r
 
 - `crates/fno/src/mux/server/workspace_restore.rs` - the bulk driver (`workspace_restore_start` / `workspace_restore_apply`)
 - `crates/fno-agent/src/runtime/reentry.rs` - the claude re-entry plan, including the `revive` transition
+- `crates/fno-agent/src/spawn/claude_access.rs` - the mode and settings file of a claude session that starts again
 - `crates/fno-agent/src/eval/muse/thread.rs` - the muse host revive (probe, relaunch, row flip)
 - `crates/fno-agent/src/runtime/boot_revival.rs` - the once-per-boot revival pass
 - `crates/fno-agent/src/runtime/keeper_revival.rs` - the keeper launch, its Identify proof and the row flip

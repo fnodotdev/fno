@@ -38,27 +38,13 @@ pub(crate) fn review_events_path() -> PathBuf {
             }
         }
     }
-    let mut command = crate::process_admission::std_command("git");
-    command.args(["-C", &cwd.to_string_lossy(), "rev-parse", "--show-toplevel"]);
-    let probe = crate::process_admission::std_output(&mut command);
-    if let Err(error) = &probe {
-        // The spawn itself failed (admission refusal, missing git). Say so, or
-        // the fallback silently lands the journal where no reader looks.
-        eprintln!("fno mux: review-events git probe failed ({error}); events fall back to the current directory");
-    }
-    let root = probe
-        .ok()
-        .filter(|output| output.status.success())
-        .and_then(|output| String::from_utf8(output.stdout).ok())
-        .map(|root| PathBuf::from(root.trim()))
-        .filter(|root| !root.as_os_str().is_empty())
-        .unwrap_or(cwd);
-    root.join(".fno/events.jsonl")
+    // No fno-agent answered: this binary's own space resolver.
+    crate::config_doctor::project_events_json(&crate::config_doctor::Settings::load())
 }
 
 fn review_invocation_branch_and_head() -> (Option<String>, Option<String>) {
     let git = |args: &[&str]| {
-        let mut command = crate::process_admission::std_command("git");
+        let mut command = fno_proto::git::git_in(".");
         command.args(["rev-parse", "--verify"]).args(args);
         let probe = crate::process_admission::std_output(&mut command);
         if let Err(error) = &probe {
@@ -74,7 +60,7 @@ fn review_invocation_branch_and_head() -> (Option<String>, Option<String>) {
             .filter(|value| !value.is_empty())
     };
     let head = git(&["HEAD"]);
-    let mut command = crate::process_admission::std_command("git");
+    let mut command = fno_proto::git::git_in(".");
     command.args(["rev-parse", "--abbrev-ref", "HEAD"]);
     let branch = crate::process_admission::std_output(&mut command)
         .ok()

@@ -25,8 +25,9 @@ use crate::digest_overlay::{config_roots, config_str, non_empty_env_os, read_nes
 pub const FRONT_DOOR_SPAWN_FLAGS: &[&str] = &["--floor", "--mux"];
 
 /// The env `--mux` sets for the forwarded spawn. The headless claude lane
-/// (`fno_agent::claude_ask::SHOW_ROW_ENV`, same spelling) then keeps the
-/// run's registry row, so the one-shot shows in the mux while it runs.
+/// (`fno_agent::claude_ask::SHOW_ROW_ENV`, same spelling) then marks the
+/// run's registry row as watched, so the one-shot shows in the mux while it
+/// runs. Every headless run keeps its row either way.
 pub const SHOW_ROW_ENV: &str = "FNO_SPAWN_SHOW_ROW";
 
 /// The default the receipt prints when the config carries no floor yet.
@@ -587,7 +588,7 @@ mod tests {
         assert!(p.mux && p.floor.is_none());
         assert_eq!(p.rest, vec!["agents", "spawn", "w1", "--once", "go"]);
         assert!(peel_of(&["agents", "spawn", "--mux", "--as", "headless", "w1"]).is_ok());
-        // Only a one-shot loses its row, so --mux elsewhere refuses.
+        // Only a one-shot has a sideline place to opt in to, so --mux elsewhere refuses.
         let err = peel_of(&["agents", "spawn", "--mux", "w1", "go"]).expect_err("no one-shot");
         assert!(err.contains("add --once"), "{err}");
         // Help is recognized with and without a floor, and stays in rest.

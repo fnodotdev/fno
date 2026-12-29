@@ -139,7 +139,7 @@ fn finish_healed_row(token: &str, row: &mut Value) -> Result<(), String> {
 }
 
 /// Fill a freshly healed bare claude row with the route its transcript's
-/// birth identity proves, so `fno agent adopt` records the route at the
+/// birth identity proves, so `fno agent registry adopt` records the route at the
 /// heal door instead of at the first relaunch. Acts only on a claude row
 /// that records no route and no launch account; every miss (no transcript,
 /// an Anthropic birth, no usable route file, a failed write) leaves the row

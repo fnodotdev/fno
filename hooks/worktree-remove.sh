@@ -31,6 +31,10 @@ if [[ -f "$_CBD_LIB_DIR/git-common-dir.sh" ]]; then
     # shellcheck source=/dev/null
     source "$_CBD_LIB_DIR/git-common-dir.sh"
 fi
+if [[ -f "$_CBD_LIB_DIR/own-git.sh" ]]; then
+    # shellcheck source=/dev/null
+    source "$_CBD_LIB_DIR/own-git.sh"
+fi
 
 INPUT=$(cat)
 WORKTREE_PATH=$(printf '%s' "$INPUT" | jq -r '.worktree_path // empty' 2>/dev/null || echo "")
@@ -69,13 +73,14 @@ fi
 # transient `fno do target init` wrapper pid, dead about a second after init
 # returns, so before the claim check this guard preserved essentially nothing.
 ST="$WORKTREE_PATH/.fno/target-state.md"
+GUARD_LIB="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}/scripts/lib/target-guard.sh"
+# shellcheck source=../scripts/lib/target-guard.sh
+[[ -f "$GUARD_LIB" ]] && source "$GUARD_LIB" 2>/dev/null && ST="$(target_state_path "$WORKTREE_PATH")"
 if [[ -f "$ST" ]]; then
     PRESERVE=""
     grep -qE '^status:[[:space:]]*IN_PROGRESS' "$ST" 2>/dev/null && PRESERVE="active_target"
     if [[ -z "$PRESERVE" ]]; then
-        GUARD_LIB="${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}/scripts/lib/target-guard.sh"
-        # shellcheck source=../scripts/lib/target-guard.sh
-        [[ -f "$GUARD_LIB" ]] && source "$GUARD_LIB" 2>/dev/null \
+        declare -F target_claim_is_live >/dev/null 2>&1 \
             && target_claim_is_live "$ST" && PRESERVE="live_claim"
     fi
     if [[ -z "$PRESERVE" ]]; then

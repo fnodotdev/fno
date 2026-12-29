@@ -462,6 +462,17 @@ pub(crate) fn write_provenance_cache(repo: &Path, rows: &[Value]) -> bool {
     written.is_ok()
 }
 
+/// A changed cache moves no store version, so neither render owner would see
+/// it. Forget the rendered stamp: the keeper's trigger and the daemon's
+/// `board_render` arm each owe a pass to a store with no stamp, and each runs
+/// it under its own bound. The pass is seconds of CPU, and inside the
+/// stranded slice it was the door that cut the tick.
+pub(crate) fn owe_render() {
+    if let Err(err) = crate::backlog::owe_render(&crate::backlog::settings::graph_path()) {
+        eprintln!("pr-watch: provenance cache changed but the render stamp stayed: {err}");
+    }
+}
+
 #[cfg(test)]
 #[path = "state_tests.rs"]
 mod tests;

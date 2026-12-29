@@ -34,7 +34,7 @@ fn plugin_verdict((err, verdict): (Option<String>, Value)) -> Value {
         "detail": err.unwrap_or_else(|| "plugin-install codex --status: not a JSON object".into()),
         // The plugin install runs through the same binary, so it cannot be
         // the repair for a binary that did not answer.
-        "remedy": "fno doctor update --rust",
+        "remedy": "fno update --rust",
     })
 }
 
@@ -58,7 +58,20 @@ pub(crate) fn codex_app_server_report() -> Value {
         "present": present,
         "socket_path": socket_path.to_string_lossy(),
     });
+    if let (Some(note), Some(map)) = (
+        std::env::current_dir()
+            .ok()
+            .and_then(|cwd| fno_agent::codex_profile::doctor_note(&cwd)),
+        row.as_object_mut(),
+    ) {
+        map.insert("sandbox_note".into(), json!(note));
+    }
     if present {
+        let login = fno_agent::codex_daemon_login::login();
+        let lost = fno_agent::codex_daemon_login::report(&login);
+        if let (Some(line), Some(map)) = (lost, row.as_object_mut()) {
+            map.insert("login_lost".into(), json!(line));
+        }
         if let Some(identity) =
             daemon_identity_at(&codex_home().join("app-server-daemon/daemon.pid"))
         {
@@ -69,12 +82,6 @@ pub(crate) fn codex_app_server_report() -> Value {
                     json!(now_secs().saturating_sub(identity.started_epoch)),
                 );
                 map.insert("daemon_started_epoch".into(), json!(identity.started_epoch));
-                map.insert(
-                    "credential_remedy".into(),
-                    json!(
-                        "restart the daemon from a GUI login (`fno agent restart`, session-preserving); the boot env then carries GH_TOKEN, and threads stop losing keychain reads"
-                    ),
-                );
             }
         }
     }
@@ -124,8 +131,9 @@ fn now_secs() -> u64 {
 }
 
 /// The surface-report view of the hooks inspection (doctor.py:3812-3825):
-/// dual layers plus any foreign hooks in `~/.codex/hooks.json`.
-pub(crate) fn codex_hooks_dual_and_foreign() -> (bool, Value) {
+/// dual layers, any foreign hooks in `~/.codex/hooks.json`, and the
+/// plugin-hook trust verdict.
+pub(crate) fn codex_hooks_surface() -> (bool, Value, Option<Value>) {
     let codex = codex_hooks_report();
     let duplicate = codex.get("duplicate_layers") == Some(&Value::Bool(true));
     let footnote = codex
@@ -137,7 +145,8 @@ pub(crate) fn codex_hooks_dual_and_foreign() -> (bool, Value) {
         .get("foreign_json_hooks")
         .cloned()
         .unwrap_or_else(|| Value::Array(vec![]));
-    (duplicate && footnote, foreign)
+    let trust = codex.pointer("/plugin_hooks").cloned();
+    (duplicate && footnote, foreign, trust)
 }
 
 #[cfg(test)]

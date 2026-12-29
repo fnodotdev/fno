@@ -31,7 +31,7 @@ fn two_sweeps_of_an_unchanged_set_send_once() {
     let mail_sends = std::cell::Cell::new(0usize);
     let resume_calls = std::cell::Cell::new(0usize);
     let mut runner: crate::burn_watch::Runner = &mut |argv: &[String], _cwd: &str| {
-        if argv.get(2).is_some_and(|step| step == "mail") {
+        if argv.get(1).is_some_and(|step| step == "mail") {
             mail_sends.set(mail_sends.get() + 1);
             let stdout = format!(
                 "{}\n{}",
@@ -164,6 +164,12 @@ fn ac10_to_ac17_readers_dedupe_and_fold_decisions() {
     );
     assert!(steady_noise("transition_rejected"));
     assert!(!steady_noise("advance_failed"));
+    // The filing door refuses a tag whose facet it does not know, so the
+    // fold's own tag has to pass that door's check.
+    assert_eq!(
+        crate::backlog::tags::check(&failure_tag("advance_failed:boom")),
+        Ok(())
+    );
 
     // AC13: three rows of one key in 24h and no filed node -> one
     // FileNode, and no action for the two-row key below the bar.
@@ -257,6 +263,198 @@ fn ac10_to_ac17_readers_dedupe_and_fold_decisions() {
             .any(|a| matches!(a, FoldAction::FileNode { .. })),
         "a spike past three times the 7-day average files: {actions:?}"
     );
+
+    // The doubling question carries a floor: a small count that doubles
+    // stays silent. The probe rows collapse to the same key as the AC13
+    // rows above (the digit vanishes), so k names the same key here.
+    let prow = |age| row(age, "advance_failed", "substrate pane 7");
+    let mut small = FoldState::default();
+    small.keys.insert(
+        k.clone(),
+        KeyState {
+            node: Some("fno-abcd".to_string()),
+            created_at: Some(now - day),
+            ..Default::default()
+        },
+    );
+    let mut rows: Vec<FoldRow> = vec![prow(day + 100), prow(day + 200)];
+    for i in 0..4 {
+        rows.push(prow(100 + 50 * i as i64));
+    }
+    let actions = fold_pass(&rows, &mut small, now);
+    assert!(
+        actions
+            .iter()
+            .all(|a| !matches!(a, FoldAction::Question { .. })),
+        "a 2 -> 4 doubling under the floor asks nothing: {actions:?}"
+    );
+
+    // A real ramp clears the floor: 40 fresh rows after 2 prior ask
+    // once, and the question names the filed node.
+    let mut grown = FoldState::default();
+    grown.keys.insert(
+        k.clone(),
+        KeyState {
+            node: Some("fno-abcd".to_string()),
+            created_at: Some(now - day),
+            last_question_ts: now - 2 * day,
+            ..Default::default()
+        },
+    );
+    let mut rows: Vec<FoldRow> = vec![prow(day + 100), prow(day + 200)];
+    for i in 0..40 {
+        rows.push(prow(100 + 10 * i as i64));
+    }
+    let actions = fold_pass(&rows, &mut grown, now);
+    let asked: Vec<&str> = actions
+        .iter()
+        .filter_map(|a| match a {
+            FoldAction::Question { node, .. } => Some(node.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(asked.as_slice(), ["fno-abcd"], "{actions:?}");
+
+    // A done node does not age unclaimed: 3 fresh rows over 2 prior
+    // with a 4-day-old created_at would satisfy the old aged arm and
+    // ask; the done gate routes the recurrence through Reopen alone.
+    let mut done_key = FoldState::default();
+    done_key.keys.insert(
+        k.clone(),
+        KeyState {
+            node: Some("fno-abcd".to_string()),
+            created_at: Some(now - 4 * day),
+            completed_at: Some(now - day),
+            ..Default::default()
+        },
+    );
+    let mut rows: Vec<FoldRow> = vec![prow(day + 100), prow(day + 200)];
+    for i in 0..3 {
+        rows.push(prow(100 + 10 * i as i64));
+    }
+    let actions = fold_pass(&rows, &mut done_key, now);
+    assert!(
+        matches!(
+            actions.as_slice(),
+            [FoldAction::Reopen { node, .. }] if node == "fno-abcd"
+        ),
+        "{actions:?}"
+    );
+
+    // refresh_from_rows follows the supersession chain: the key's node
+    // retargets to the live successor and a done successor completes
+    // the key, so an alert names a node that can act. The timestamp
+    // builds from the epoch, never as a literal.
+    let done_ts = chrono::DateTime::from_timestamp(now - day, 0)
+        .unwrap()
+        .to_rfc3339();
+    let graph_rows = vec![
+        serde_json::json!({"id": "x-old", "status": "superseded", "superseded_by": "x-mid"}),
+        serde_json::json!({"id": "x-mid", "status": "superseded", "superseded_by": "x-new"}),
+        serde_json::json!({"id": "x-new", "status": "done", "completed_at": done_ts}),
+    ];
+    let mut chained = FoldState::default();
+    chained.keys.insert(
+        k.clone(),
+        KeyState {
+            node: Some("x-old".to_string()),
+            created_at: Some(now - 5 * day),
+            ..Default::default()
+        },
+    );
+    refresh_from_rows(&mut chained, &graph_rows, now);
+    let ks = chained.keys.get(&k).unwrap();
+    assert_eq!(ks.node.as_deref(), Some("x-new"));
+    assert_eq!(ks.completed_at, Some(now - day));
+
+    // A dangling successor stops the walk at the last resolvable row:
+    // the cached node stands and the key stays open.
+    let graph_rows = vec![serde_json::json!(
+        {"id": "x-old", "status": "superseded", "superseded_by": "x-gone"}
+    )];
+    let mut dangling = FoldState::default();
+    dangling.keys.insert(
+        k.clone(),
+        KeyState {
+            node: Some("x-old".to_string()),
+            created_at: Some(now - 5 * day),
+            ..Default::default()
+        },
+    );
+    refresh_from_rows(&mut dangling, &graph_rows, now);
+    let ks = dangling.keys.get(&k).unwrap();
+    assert_eq!(ks.node.as_deref(), Some("x-old"));
+    assert_eq!(ks.completed_at, None);
+
+    // A key that reached a done successor through supersession stays
+    // silent on the small tail: 5 fresh rows reopen nothing, file
+    // nothing, and ask nothing. The flag rides the retarget.
+    let chain = vec![
+        serde_json::json!({"id": "x-old", "status": "superseded", "superseded_by": "x-mid"}),
+        serde_json::json!({"id": "x-mid", "status": "superseded", "superseded_by": "x-new"}),
+        serde_json::json!({"id": "x-new", "status": "done", "completed_at": done_ts}),
+    ];
+    let mut tail = FoldState::default();
+    tail.keys.insert(
+        k.clone(),
+        KeyState {
+            node: Some("x-old".to_string()),
+            created_at: Some(now - 5 * day),
+            ..Default::default()
+        },
+    );
+    refresh_from_rows(&mut tail, &chain, now);
+    let mut rows: Vec<FoldRow> = Vec::new();
+    for i in 0..5 {
+        rows.push(prow(100 + 10 * i as i64));
+    }
+    let actions = fold_pass(&rows, &mut tail, now);
+    assert!(
+        actions.is_empty(),
+        "a supersession-resolved done successor stays closed on a small tail: {actions:?}"
+    );
+
+    // The same retargeted key at the floor reopens the live successor
+    // once, and names it.
+    let mut ramp = FoldState::default();
+    ramp.keys.insert(
+        k.clone(),
+        KeyState {
+            node: Some("x-old".to_string()),
+            created_at: Some(now - 5 * day),
+            ..Default::default()
+        },
+    );
+    refresh_from_rows(&mut ramp, &chain, now);
+    let mut rows: Vec<FoldRow> = Vec::new();
+    for i in 0..20 {
+        rows.push(prow(100 + 10 * i as i64));
+    }
+    let actions = fold_pass(&rows, &mut ramp, now);
+    assert!(
+        matches!(
+            actions.as_slice(),
+            [FoldAction::Reopen { node, .. }] if node == "x-new"
+        ),
+        "20 fresh rows reopen the live successor once: {actions:?}"
+    );
+
+    // A ledger written before the flag carries no retargeted field and
+    // still loads; the serde default reads false.
+    let ledger = serde_json::json!({
+        "keys": {
+            "agent_send_failed:k": {
+                "node": "x-old",
+                "created_at": now - day,
+                "completed_at": null,
+                "last_encounter_ts": 0,
+                "last_question_ts": 0
+            }
+        }
+    });
+    let loaded: FoldState = serde_json::from_value(ledger).unwrap();
+    let ks = loaded.keys.get("agent_send_failed:k").unwrap();
+    assert!(!ks.retargeted);
 }
 
 #[test]
@@ -545,4 +743,126 @@ fn worktree_root_result_files_join_the_sweep() {
     let listed = vec![with_result.clone(), with_orphan.clone(), bare];
     let roots = with_worktrees(vec![root.clone()], |_| listed.clone());
     assert_eq!(roots, vec![root, with_result, with_orphan]);
+}
+
+/// Every space keeps its rows in `events.db` and has no `events.jsonl`. The
+/// fold reads those rows from each space, and an idle store is not opened.
+#[test]
+fn the_fold_reads_space_stores_that_have_no_raw_file() {
+    let root = crate::paths::DeclaredRoot::declare("notice_fold_store");
+    let now = now_epoch();
+    let stamp = |age: i64| {
+        chrono::DateTime::from_timestamp(now - age, 0)
+            .unwrap()
+            .to_rfc3339()
+    };
+    let commit = |space: &str, row: Value| {
+        let journal = root.path().join(space).join("events.jsonl");
+        crate::event_store::append_envelope(&journal, &row.to_string(), None).unwrap();
+        assert!(!journal.exists(), "the store is the only file");
+        crate::event_store::store_path(&journal)
+    };
+    let failed = |age: i64, error: &str| {
+        serde_json::json!({"ts": stamp(age), "type": "advance_failed", "source": "backlog",
+            "data": {"node_id": "x-1", "error": error}})
+    };
+    commit("a", failed(60, "boom 1"));
+    commit("a", failed(8 * NOTICE_OPEN_SECS, "older than the window"));
+    commit(
+        "b",
+        serde_json::json!({"ts": stamp(30), "type": "agent_send_failed", "source": "daemon",
+            "data": {"stage": "unknown-name", "name": "01a29e6c"}}),
+    );
+    let idle = commit("idle", failed(45, "never opened"));
+    let long_ago =
+        std::time::SystemTime::now() - std::time::Duration::from_secs(8 * NOTICE_OPEN_SECS as u64);
+    let mut wal = idle.as_os_str().to_owned();
+    wal.push("-wal");
+    for file in [idle, PathBuf::from(wal)] {
+        if file.exists() {
+            let handle = std::fs::File::options().write(true).open(&file).unwrap();
+            handle.set_modified(long_ago).unwrap();
+        }
+    }
+
+    let read: Vec<(String, String, Option<String>)> = scan_rows(now)
+        .into_iter()
+        .map(|row| (row.etype, row.error, row.node))
+        .collect();
+    let row = |etype: &str, error: &str, node: Option<&str>| {
+        (etype.to_string(), error.to_string(), node.map(String::from))
+    };
+    assert_eq!(
+        read,
+        [
+            row("advance_failed", "boom 1", Some("x-1")),
+            row("agent_send_failed", "unknown-name", None),
+        ]
+    );
+}
+
+/// Three sessions that saw one warning fold as a banner. Three sessions whose
+/// producer printed nothing share a hash too, and they never do.
+#[test]
+fn a_silent_producer_is_not_a_repeated_banner() {
+    let root = crate::paths::DeclaredRoot::declare("notice_banner_store");
+    let journal = root.path().join("a").join("events.jsonl");
+    for session in ["s-1", "s-2", "s-3"] {
+        let manifest =
+            [("loud", 103, "h-loud"), ("silent", 0, "h-empty")].map(|(id, bytes, hash)| {
+                serde_json::json!({"source_id": id, "status": "observed", "bytes": bytes,
+                    "content_hash": hash})
+            });
+        let snapshot =
+            crate::context_run::build_snapshot(session, "claude", "startup", &manifest, &[])
+                .unwrap();
+        crate::event_store::append_envelope(&journal, &snapshot.to_string(), None).unwrap();
+    }
+    let ids = ["loud", "silent"].map(String::from).into();
+    let banners = scan_banners(now_epoch() + 1, &ids);
+    assert_eq!(banners.len(), 3);
+    assert!(banners.iter().all(|row| row.error == "loud"));
+}
+
+/// One failure files one node. The scan an hour later sees the same rows, and
+/// the ledger read back from disk turns them into an encounter. With the
+/// ledger gone, the tag on the graph row still names the node.
+#[test]
+fn a_second_hourly_scan_files_no_duplicate() {
+    let root = crate::paths::DeclaredRoot::declare("notice_fold_twice");
+    let now = now_epoch();
+    let journal = root.path().join("a").join("events.jsonl");
+    for n in 0..3 {
+        let ts = chrono::DateTime::from_timestamp(now - 60 - n, 0).unwrap();
+        let row = serde_json::json!({"ts": ts.to_rfc3339(), "type": "agent_send_failed",
+            "source": "daemon", "data": {"stage": "unknown-name"}});
+        crate::event_store::append_envelope(&journal, &row.to_string(), None).unwrap();
+    }
+    let key = fold_key("agent_send_failed", "unknown-name");
+
+    let mut state = load_fold_state();
+    let first = fold_pass(&scan_rows(now), &mut state, now);
+    assert!(
+        matches!(first.as_slice(), [FoldAction::FileNode { key: filed, .. }] if *filed == key),
+        "{first:?}"
+    );
+    state.filed(&key, "x-1", now);
+    save_fold_state(&state);
+
+    let later = now + FOLD_INTERVAL_S as i64;
+    let second = fold_pass(&scan_rows(later), &mut load_fold_state(), later);
+    assert!(
+        matches!(second.as_slice(), [FoldAction::Encounter { node, .. }] if node == "x-1"),
+        "{second:?}"
+    );
+
+    let rows = [
+        serde_json::json!({"id": "x-0", "tags": ["audience:internal"]}),
+        serde_json::json!({"id": "x-1", "tags": [failure_tag(&key)]}),
+    ];
+    assert_eq!(
+        node_tagged(&rows, &failure_tag(&key)).as_deref(),
+        Some("x-1")
+    );
+    assert_eq!(node_tagged(&rows, &failure_tag("other:key")), None);
 }

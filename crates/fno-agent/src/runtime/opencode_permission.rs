@@ -145,10 +145,16 @@ impl Pending {
         resources.join(", ")
     }
 
-    /// One text field of the row's `metadata`.
+    fn metadata_value(&self, at: &str) -> Option<&Value> {
+        self.details
+            .iter()
+            .find(|(key, _)| *key == "metadata")?
+            .1
+            .pointer(at)
+    }
+
     fn metadata(&self, at: &str) -> Option<&str> {
-        let (_, metadata) = self.details.iter().find(|(key, _)| *key == "metadata")?;
-        metadata.pointer(at)?.as_str()
+        self.metadata_value(at)?.as_str()
     }
 
     fn is_shell(&self) -> bool {
@@ -192,7 +198,20 @@ impl Pending {
                 .is_some_and(|text| !text.trim().is_empty())
         };
         let whole = match self.action.as_str() {
-            "edit" => filled("/diff"),
+            "edit" => {
+                filled("/diff")
+                    || self
+                        .metadata_value("/files")
+                        .and_then(Value::as_array)
+                        .is_some_and(|files| {
+                            !files.is_empty()
+                                && files.iter().all(|file| {
+                                    file.pointer("/patch")
+                                        .and_then(Value::as_str)
+                                        .is_some_and(|patch| !patch.trim().is_empty())
+                                })
+                        })
+            }
             _ if self.is_shell() => filled("/command"),
             _ => true,
         };

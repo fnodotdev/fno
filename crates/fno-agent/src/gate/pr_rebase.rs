@@ -11,7 +11,9 @@
 //!           status "refused"        (guardrails blocked auto-resolve)
 //!           status "fetch_failed"   (git fetch failed)
 //!     2  -> status "dirty"          (working tree has uncommitted changes)
-//!     3  -> status "refused"        (called from main/master/develop/dev)
+//!           status "status_read_failed" (git status could not be read)
+//!     3  -> status "refused"        (called from main/master/develop/dev, or
+//!           the branch read failed)
 //!     42 -> status "needs_resolver" (guardrails passed; caller invokes the agent)
 //!
 //! PHASE B (`--continue`): assume the agent staged + committed resolutions.
@@ -48,8 +50,7 @@ fn run_git(
     cwd: &Path,
     echo: bool,
 ) -> Result<(i32, String, String), String> {
-    let mut cmd = std::process::Command::new(git_bin);
-    cmd.args(args).current_dir(cwd);
+    let mut cmd = fno_proto::git::tool_in(git_bin, args, cwd);
     git_env(&mut cmd);
     match cmd.output_bounded(LOCAL_SECS) {
         Ok(out) => {
@@ -243,10 +244,27 @@ fn phase_b_continue(base: &str, cwd: &Path, git_bin: &str) -> (i32, Value) {
 
 /// Initial rebase onto `base`.
 pub(crate) fn phase_a(base: &str, cwd: &Path, git_bin: &str) -> (i32, Value) {
-    // (1) Refuse on protected branches.
-    let curr = run_git(git_bin, &["rev-parse", "--abbrev-ref", "HEAD"], cwd, false)
-        .map(|(_, out, _)| out.trim().to_string())
-        .unwrap_or_default();
+    // (1) Refuse on protected branches. A branch read that fails leaves the
+    // name unknown, so it refuses too: an unread name is never pushable.
+    let curr = match run_git(git_bin, &["rev-parse", "--abbrev-ref", "HEAD"], cwd, false) {
+        Ok((0, out, _)) => out.trim().to_string(),
+        Ok((_, _, stderr)) | Err(stderr) => {
+            let stderr = stderr.trim();
+            eprintln!("Error: git branch read failed ({stderr}); refusing");
+            return (
+                3,
+                json!({"status": "refused", "base": base, "reason": format!("git branch read failed ({stderr})")}),
+            );
+        }
+    };
+    // A read that exits 0 and prints no name (ambiguous HEAD) is no name.
+    if curr.is_empty() {
+        eprintln!("Error: git branch read failed (empty branch name); refusing");
+        return (
+            3,
+            json!({"status": "refused", "base": base, "reason": "git branch read failed (empty branch name)"}),
+        );
+    }
     if PROTECTED.contains(&curr.as_str()) {
         eprintln!("Error: refusing to rebase on protected branch '{curr}'");
         return (
@@ -255,11 +273,20 @@ pub(crate) fn phase_a(base: &str, cwd: &Path, git_bin: &str) -> (i32, Value) {
         );
     }
 
-    // (2) Dirty tree guard.
-    let dirty = run_git(git_bin, &["status", "--porcelain"], cwd, false)
-        .map(|(_, out, _)| !out.trim().is_empty())
-        .unwrap_or(true);
-    if dirty {
+    // (2) Tree guard. A status read that fails is named, never read as
+    // uncommitted changes: the caller must know the tree could not be read.
+    let status = match run_git(git_bin, &["status", "--porcelain"], cwd, false) {
+        Ok((0, out, _)) => out.trim().to_string(),
+        Ok((_, _, stderr)) | Err(stderr) => {
+            let stderr = stderr.trim();
+            eprintln!("Error: git status failed ({stderr})");
+            return (
+                2,
+                json!({"status": "status_read_failed", "base": base, "reason": format!("git status failed ({stderr})")}),
+            );
+        }
+    };
+    if !status.is_empty() {
         eprintln!("Error: working tree has uncommitted changes");
         return (
             2,
@@ -397,4 +424,4 @@ pub fn run_rebase(argv: &[String]) -> i32 {
 
 #[cfg(test)]
 #[path = "pr_rebase_tests.rs"]
-mod tests;
+pub(crate) mod tests;

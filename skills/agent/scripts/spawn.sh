@@ -436,9 +436,9 @@ maybe_auto_worktree   # self-gating: no-op unless code payload + main checkout
 
 # ---- Spawn (subscription lane only) -------------------------------------
 # Run the GENUINE command. claude `spawn` builds `claude --bg --name <name> <msg>`
-# client-side (Group 1 moved the create off `ask`); codex/gemini
-# `spawn` workers are daemon-managed PTY workers (Locked Decision 1) and
-# `spawn --once` is the ephemeral one-shot. Name is POSITIONAL (Locked
+# client-side (Group 1 moved the create off `ask`); the codex `spawn` worker is
+# a daemon-hosted app-server thread, gemini keeps only a headless one-shot
+# lane, and `spawn --once` is the ephemeral one-shot. Name is POSITIONAL (Locked
 # Decision 8). Never default to claude `-p`/`--bare` (amended from
 # "never -p"): `pane`/`thread` use owned-PTY / `claude --bg`, never `-p`; `-p` is
 # reachable only via the explicit `--substrate headless` command (which the Rust

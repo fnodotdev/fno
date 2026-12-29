@@ -66,7 +66,7 @@ pub struct CreateContext {
     pub append_system_prompt: Option<String>,
 }
 
-/// Inputs for continuing an existing session (`fno agent ask`).
+/// Inputs for continuing an existing session (`fno mail ask`).
 #[derive(Debug, Clone)]
 pub struct ResumeContext {
     pub session_id: String,
@@ -726,9 +726,7 @@ pub(crate) fn git_write_roots(cwd: &std::path::Path) -> Vec<String> {
 
 /// `git rev-parse --absolute-git-dir` for `cwd`; `None` on any failure.
 fn linked_git_dir(cwd: &std::path::Path) -> Option<String> {
-    let out = std::process::Command::new("git")
-        .arg("-C")
-        .arg(cwd)
+    let out = fno_proto::git::git_at(cwd)
         .args(["rev-parse", "--absolute-git-dir"])
         .output_bounded(LOCAL_SECS)
         .ok()?;
@@ -781,13 +779,16 @@ pub(crate) fn codex_writable_roots(cwd: &std::path::Path) -> Vec<String> {
 /// says nothing about the thread being steered.
 pub(crate) fn codex_writable_roots_for(cwd: &std::path::Path, sealed: bool) -> Vec<String> {
     let mut roots: Vec<String> = git_write_roots(cwd);
-    // The state root rides here too, and it MUST: `writable_roots` is a
-    // whole-value override, so a list that omits ~/.fno leaves a resumed bounded
-    // worker unable to create its claim lockfile. It then holds no claim and the
+    // The named state-root folders ride here too, and they MUST:
+    // `writable_roots` is a whole-value override, so a list that omits them
+    // leaves a resumed bounded worker unable to claim. It holds no claim and the
     // graph reads that node free while it runs. The dirs resolve from `cwd`,
     // never from the sender's `FNO_WORKER_ADD_DIRS`: a lead has none, and a
     // worker's belong to its own project.
-    let granted = crate::spawn_seam::granted_dirs(cwd, sealed);
+    let mut granted = crate::spawn_seam::granted_dirs(cwd, sealed);
+    if !sealed {
+        granted.extend(crate::spawn_seam::worker_writable_files(cwd));
+    }
     for extra in granted {
         if !roots.contains(&extra) {
             roots.push(extra);
@@ -925,7 +926,7 @@ impl Provider for CodexProvider {
         // '-- ...'"), so a leading-flag seed is the PROMPT, not a flag.
         argv.push("--".into());
         argv.push(render_command_seed(&ctx.message, "codex"));
-        argv
+        crate::codex_profile::fence_argv(argv, &ctx.cwd)
     }
 
     fn resume_argv(&self, ctx: &ResumeContext) -> Vec<String> {
@@ -947,7 +948,7 @@ impl Provider for CodexProvider {
         // '-- ...'"), so a leading-flag seed is the PROMPT, not a flag.
         argv.push("--".into());
         argv.push(render_command_seed(&ctx.message, "codex"));
-        argv
+        crate::codex_profile::fence_argv(argv, &ctx.cwd)
     }
 
     fn parse_stream_event(&self, chunk: &str) -> ParsedEvent {

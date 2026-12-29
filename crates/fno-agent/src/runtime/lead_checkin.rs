@@ -8,8 +8,7 @@
 //!
 //! Python resolves the paths Python owns (journals, graph, handoffs, FAQs)
 //! and relays here, the same split `lead-history` applies; the caller's
-//! team scope, level and board state are resolved NATIVELY when `--scope`
-//! is not passed (the scope fold's `resolve_scope`); the gather and
+//! team scope, level and board state use the native scope resolver; the gather and
 //! the row write are native so the Python-tree ratchet holds. The scope fold
 //! is the `org-fold` fold in process, the previous row comes through the
 //! `lead-history` scan, and the board is the `board` payload read in
@@ -55,6 +54,9 @@ pub(crate) mod prompt_parked;
 
 #[path = "lead_checkin_review_board.rs"]
 mod review_board;
+
+#[path = "lead_checkin_slots.rs"]
+mod slots;
 
 #[path = "lead_checkin_rate_limits.rs"]
 mod rate_limits;
@@ -166,6 +168,7 @@ fn run_capture_within(
         .stderr(std::process::Stdio::piped())
         .spawn()
         .map_err(|e| format!("{}: {e}", prog.to_string_lossy()))?;
+    crate::runtime::arm_pass::note_launch();
     // The pipes drain on threads while the deadline polls: a child whose
     // output fills a pipe buffer must never block on write, or the deadline
     // would kill a healthy call that only needed its reader.
@@ -424,7 +427,7 @@ fn r_board(
 
 /// The lead's own undispositioned operator turns (law d-2d9ee096): the queue
 /// payload for the session this beat runs in, resolved the same way
-/// `fno inbox operator status` resolves it. Unreadable is a named failure,
+/// `fno inbox user status` resolves it. Unreadable is a named failure,
 /// never a zero. The read rides the reading closure inline: a named `fn`
 /// signature would add one more String-error alias the R6 ratchet refuses.
 
@@ -611,7 +614,7 @@ fn r_capacity() -> Result<Value, String> {
     }
     let payload: Value = serde_json::from_str(out.trim())
         .map_err(|e| format!("footprint payload did not parse: {e}"))?;
-    let (_, gate_out, gate_err) = fno_command(&["agents", "admit", "status"])?;
+    let (_, gate_out, gate_err) = fno_command(&["agent", "admit", "status"])?;
     let gate: Value = serde_json::from_str(gate_out.trim())
         .map_err(|e| format!("gate payload did not parse: {e}: {}", gate_err.trim()))?;
     r_capacity_pair(&payload, &gate)
@@ -622,6 +625,8 @@ fn r_capacity() -> Result<Value, String> {
 fn r_capacity_pair(footprint_payload: &Value, gate_payload: &Value) -> Result<Value, String> {
     let fp = de::parse::<de::FootprintPayload>(footprint_payload);
     let gate = de::parse::<de::GatePayload>(gate_payload);
+    let lanes = slots::lanes_text(&gate);
+    let slot_lines = slots::slot_lines(&gate);
     let footprint = fp.admission.and_then(|a| a.verdict).unwrap_or(Value::Null);
     let gate_verdict = gate.verdict.unwrap_or_default();
     let gate_cpu = gate
@@ -645,39 +650,6 @@ fn r_capacity_pair(footprint_payload: &Value, gate_payload: &Value) -> Result<Va
             _ => None,
         }
     }
-    let lanes = gate
-        .lanes
-        .map(|lanes| {
-            let mut rows = lanes
-                .iter()
-                .filter(|(provider, _)| provider.as_str() != "quota_source")
-                .filter_map(|(provider, lane)| {
-                    let live = lane.live?;
-                    let cap = lane
-                        .cap
-                        .map(|value| value.to_string())
-                        .unwrap_or_else(|| "-".into());
-                    let quota = lane.quota.as_deref().unwrap_or("unmeasured");
-                    let blocked = if lane.quota_blocked.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" blocked: {}", lane.quota_blocked.join(", "))
-                    };
-                    Some(format!("{provider} {live}/{cap} {quota}{blocked}"))
-                })
-                .collect::<Vec<_>>();
-            rows.sort();
-            if rows.is_empty() {
-                "lanes unreadable".into()
-            } else {
-                rows.join(", ")
-            }
-        })
-        .unwrap_or_else(|| "lanes unreadable".into());
-    let cap = gate
-        .cap_clause
-        .as_deref()
-        .map(|clause| format!(" | {clause}"));
     let cpu_str = gate_cpu.as_str().unwrap_or("").to_string();
     let disagree = match (meaning(&fp_str), meaning(&cpu_str)) {
         (Some(a), Some(b)) => a != b,
@@ -694,12 +666,13 @@ fn r_capacity_pair(footprint_payload: &Value, gate_payload: &Value) -> Result<Va
         // apart (decision D3 revised). The probe answers at top level; an
         // older probe without the field reads as none.
         "occupants_yours": gate.yours.unwrap_or(0),
-        "lanes": format!("{lanes}{}", cap.unwrap_or_default()),
+        "lanes": lanes,
+        "slot_lines": slot_lines,
     }))
 }
 
 fn r_team() -> Result<Value, String> {
-    let (_, out, err) = fno_command(&["agents", "hq", "--json"])?;
+    let (_, out, err) = fno_command(&["agent", "hq", "--json"])?;
     let payload: Value = serde_json::from_str(out.trim())
         .map_err(|e| format!("org payload did not parse: {e}: {}", err.trim()))?;
     let hq = de::parse::<de::HqPayload>(&payload);
@@ -814,18 +787,18 @@ fn team_split_fields(
                             None => String::new(),
                         };
                         format!(
-                            "stale team {} on {} (stored status {}): session {} stopped inside a {} call made at {}{}; fno agent resume {} relaunches it, fno agent rm {} drops the row and its team",
+                            "stale team {} on {} (stored status {}): session {} stopped inside a {} call made at {}{}; fno agent session resume {} relaunches it, fno agent session rm {} drops the row and its team",
                             s.scope, s.row, s.stored_status, session_id, tool, at, boot_clause, s.row, s.row
                         )
                     }
                     Some(crate::team_split::DeadCallReading::Unread(reason)) => {
                         format!(
-                            "stale team {} on {} (stored status {}); fno agent rm {} (tool-call reading: {})",
+                            "stale team {} on {} (stored status {}); fno agent session rm {} (tool-call reading: {})",
                             s.scope, s.row, s.stored_status, s.row, reason
                         )
                     }
                     _ => format!(
-                        "stale team {} on {} (stored status {}); fno agent rm {}",
+                        "stale team {} on {} (stored status {}); fno agent session rm {}",
                         s.scope, s.row, s.stored_status, s.row
                     ),
                 })
@@ -848,8 +821,8 @@ fn team_split_fields(
     }
 }
 
-/// The trailing-window refusal rate: the cheapest available proxy for
-/// context degradation, no model introspection needed. Resolves its OWN
+/// The trailing-window refusal rate: the share of the last 200 tool calls
+/// that were refused or failed. Resolves its OWN
 /// ambient identity (same primitive `claim_store`/`lead_verdict_inputs`
 /// already use) rather than taking a flag, so no CLI surface or Python
 /// wiring is needed to reach it - every harness with a transcript store the
@@ -1054,8 +1027,8 @@ fn control_plane_attention(
         .collect();
     if let (false, Some(p)) = (paused.is_empty(), trace.pause.as_ref()) {
         let command = match p {
-            crate::loops_pause::DispatchPause::Manual { .. } => "fno do loops status",
-            _ => "fno agent incident status",
+            crate::loops_pause::DispatchPause::Manual { .. } => "fno agent loop control status",
+            _ => "fno agent audit incident status",
         };
         // The tail reads the breaker's typed reach, never a fixed claim:
         // what is held and what proceeds come from the record the moment
@@ -1663,13 +1636,41 @@ fn build_data(readings: &[Reading], scope: &str) -> Map<String, Value> {
             "blueprint_target_ready".into(),
             bp.value["target_ready"].clone(),
         );
+        let tail = de::parse::<de::BlueprintTail>(&bp.value);
         data.insert(
             "blueprint_plan_ready".into(),
-            de::parse::<de::BlueprintTail>(&bp.value)
-                .plan_ready
-                .unwrap_or(Value::Null),
+            tail.plan_ready.unwrap_or(Value::Null),
         );
-        data.insert("blueprint_skips".into(), bp.value["skips"].clone());
+        let skips = &tail.skips;
+        let mut missing = Map::new();
+        let mut samples = Vec::new();
+        for skip in skips {
+            let reason = s_str(skip, "reason").unwrap_or("");
+            let mut codes = Vec::new();
+            for (needle, field) in [
+                ("--done-means is required", "done_means"),
+                ("--audience is required", "audience"),
+                ("--audience customers needs its persona", "persona"),
+            ] {
+                if reason.contains(needle) {
+                    let count = missing.entry(field.to_string()).or_insert(json!(0));
+                    *count = json!(count.as_u64().unwrap_or(0) + 1);
+                    codes.push(field);
+                }
+            }
+            if samples.len() < 10 {
+                let id = s_str(skip, "id")
+                    .unwrap_or("")
+                    .chars()
+                    .take(128)
+                    .collect::<String>();
+                samples.push(json!({"id": id, "reason": if codes.is_empty() { "other".to_string() } else { codes.join(",") }}));
+            }
+        }
+        data.insert(
+            "blueprint_skips".into(),
+            json!({"total": skips.len(), "missing_fields": missing, "samples": samples}),
+        );
         // The idle-scope attention reads these; deliberately NOT diff keys
         // (NUMERIC_DIFF_KEYS), so every historical baseline stays measurable.
         data.insert(
@@ -1887,48 +1888,6 @@ fn previous_row(ctx: &Ctx, holder: Option<&str>) -> (Option<Value>, String) {
     }
 }
 
-/// Sets `refusal_rate_rising`: true only when the current rate exceeds the
-/// last beat's, and that beat's exceeded the one before it. A single high
-/// tick is noise; two consecutive rises is the handoff signal. The priors
-/// come from [`crate::refusal_trend`], whose baseline advances with every
-/// measured beat, journalled or not. A missing pair reads unmeasured, never
-/// rising, and a trend that crosses the machine-load discount (a discounted
-/// beat against full-rate priors, either direction) reads unmeasured too:
-/// the two rates count different refusal sets.
-fn mark_refusal_rate_trend(
-    data: &mut Map<String, Value>,
-    previous_rate: Option<(f64, bool)>,
-    second_previous_rate: Option<(f64, bool)>,
-) {
-    let beat = de::BeatData::snapshot(data);
-    let current = beat
-        .refusal_rate
-        .map(|rate| (rate, beat.load_discounted.unwrap_or(false)));
-    let rising = flags_match(current, previous_rate, second_previous_rate)
-        && match (current, previous_rate, second_previous_rate) {
-            (Some((c, _)), Some((p1, _)), Some((p2, _))) => c > p1 && p1 > p2,
-            _ => false,
-        };
-    data.insert("refusal_rate_rising".into(), json!(rising));
-    let unmeasured = current.is_some()
-        && (previous_rate.is_none()
-            || second_previous_rate.is_none()
-            || !flags_match(current, previous_rate, second_previous_rate));
-    data.insert("refusal_rate_trend_unmeasured".into(), json!(unmeasured));
-}
-
-/// True when all three beats carry the same discount flag.
-fn flags_match(
-    current: Option<(f64, bool)>,
-    previous_rate: Option<(f64, bool)>,
-    second_previous_rate: Option<(f64, bool)>,
-) -> bool {
-    match (current, previous_rate, second_previous_rate) {
-        (Some((_, cf)), Some((_, f1)), Some((_, f2))) => cf == f1 && f1 == f2,
-        _ => false,
-    }
-}
-
 fn derive_change(
     previous_data: Option<&Value>,
     data: &Map<String, Value>,
@@ -1981,13 +1940,6 @@ fn derive_change(
             attention.push(line);
         }
     }
-    if beat.refusal_rate_rising == Some(true) {
-        let name = beat.harness.as_deref();
-        attention.push(format!(
-            "refusal rate rising two consecutive beats: handoff point ({})",
-            name.unwrap_or("unknown")
-        ));
-    }
     if beat.wake_over.unwrap_or(false) {
         let item = match beat.wake_ratio {
             Some(ratio) => format!("wake ratio {ratio:.1} to 1 over 3 to 1"),
@@ -2025,9 +1977,8 @@ fn derive_change(
             "held park: {held} open question(s) hold the scope; the wake sleeps until one moves (daily heartbeat excepted)"
         ));
     }
-    // Attention outranks silence: a control plane failing for 30 minutes,
-    // or a refusal rate climbing two beats running, is never journaled as
-    // "no change", whatever the counts did.
+    // Attention outranks silence: a control plane failing for 30 minutes is
+    // never journaled as "no change", whatever the counts did.
     if !attention.is_empty() {
         let moved_suffix = if moved.is_empty() {
             String::new()
@@ -2264,7 +2215,7 @@ fn render_lines_with(
                 lines.push(text);
                 if age.is_some_and(|s| s > 86_400) {
                     lines.push(
-                        "operator turns ATTENTION: oldest undispositioned turn is past 24h; disposition it before the tick ends (fno inbox operator list)".into(),
+                        "operator turns ATTENTION: oldest undispositioned turn is past 24h; disposition it before the tick ends (fno inbox user list)".into(),
                     );
                 }
                 if let Some(excerpt) = v
@@ -2428,7 +2379,7 @@ fn render_lines_with(
             lines.push(format!("territory: {} scopes", rows.len()));
             for row in rows.iter().take(MAX_ORG_ROWS) {
                 lines.push(format!(
-                    "  {} rung {} mission {} live {}/{}{}{}",
+                    "  {} rung {} mission {} live {} of team cap {}{}{}",
                     dash(row.scope.as_ref()),
                     dash(row.rung.as_ref()),
                     dash(row.mission.as_ref()),
@@ -2458,7 +2409,10 @@ fn render_lines_with(
     }
 
     match failed("capacity") {
-        Some(r) => lines.push(format!("READER FAILED capacity: {}", r.error)),
+        Some(r) => {
+            lines.push(format!("READER FAILED capacity: {}", r.error));
+            lines.push("slots: unknown (capacity unread)".into());
+        }
         None => {
             let mut text = format!(
                 "capacity: footprint {} / gate {}",
@@ -2480,6 +2434,9 @@ fn render_lines_with(
             }
             text.push_str(&format!(" | lanes {}", dash(beat.capacity_lanes.as_ref())));
             lines.push(text);
+            if let Some(capacity) = by_name("capacity") {
+                lines.extend(de::parse::<de::SlotLines>(&capacity.value).slot_lines);
+            }
         }
     }
 
@@ -2556,13 +2513,6 @@ fn render_lines_with(
                     dash(rr.total.as_ref()),
                     dash(rr.window.as_ref()),
                 );
-                let rising = beat.refusal_rate_rising.unwrap_or(false);
-                let trend_unmeasured = beat.refusal_rate_trend_unmeasured.unwrap_or(false);
-                if rising {
-                    text.push_str(" - RISING (handoff signal)");
-                } else if trend_unmeasured {
-                    text.push_str(" - UNMEASURED (needs two prior beats)");
-                }
                 if beat.load_discounted.unwrap_or(false) {
                     text.push_str(" (load-free: timeouts and gate refusals dropped)");
                 }
@@ -2827,7 +2777,7 @@ fn render_lines_with(
             lines.push(format!("vs last beat ({ts}): {}", parts.join(", ")));
         }
     }
-    lines.extend(crate::lead_checkin_pick::lines(data));
+    lines.extend(crate::lead_checkin_pick::titled_lines(data, lineup.graph));
     lines.push(format!("change: {change}"));
     // The beat closes on the report rule (verify-footnotes sections 2 and
     // 3), so the lead re-reads it before composing the report from these
@@ -2990,8 +2940,7 @@ fn finish_checkin(
 // entry
 
 /// Fill in the caller-team inputs the retired Python shell used to resolve:
-/// the scope when `--scope` was not passed (refusing when the team cannot
-/// be resolved), the team level from the registry row holding that scope,
+/// the scope and any granted role, the team level from its registry row,
 /// and the board-state manifest for the named scope when one exists. The
 /// registry read tolerates unknown keys, so a row carrying a field this
 /// binary predates no longer blinds the resolution.
@@ -3011,9 +2960,10 @@ fn resolve_missing_team_inputs(
             *scope = wider;
         }
     }
-    if scope.is_empty() {
-        *scope = crate::lead_verdict_inputs::resolve_scope(None, &registry_path)?;
-    }
+    *scope = crate::lead_verdict_inputs::resolve_scope(
+        (!scope.is_empty()).then_some(scope.as_str()),
+        &registry_path,
+    )?;
     if level.is_none() {
         match crate::state::load_registry(&registry_path) {
             Ok(registry) => {
@@ -3271,6 +3221,20 @@ pub fn run_lead_checkin(args: &[String]) -> i32 {
         }
     }
 
+    // A missing name or theme refuses here, before the long reads.
+    let home = crate::paths::AgentsHome::from_env();
+    if let Err(e) = crate::team_names::naming_gaps(
+        &home.team_names_json(),
+        &home.registry_json(),
+        team_name.is_some() || keep_name_from.is_some(),
+        theme.as_deref(),
+        ctx.level,
+        &ctx.scope,
+    ) {
+        eprintln!("fno-agent lead-checkin: {e}");
+        return 2;
+    }
+
     // The two long reads (graph, board) share ONE graph materialization: the
     // beat reads the rows once, then hands the same Arc to the board fetch,
     // so the board never runs its own full scan. On a 7,693-row board each
@@ -3370,7 +3334,6 @@ pub fn run_lead_checkin(args: &[String]) -> i32 {
     }
 
     let ts = iso_now();
-    let home = crate::paths::AgentsHome::from_env();
     if let Err(e) = crate::team_names::apply_team_naming(
         &home.team_names_json(),
         &home.registry_json(),
@@ -3384,7 +3347,7 @@ pub fn run_lead_checkin(args: &[String]) -> i32 {
         return 2;
     }
     // The beat stamps the lead clock first: the holder session it names is
-    // what the previous-beat lookup and the refusal trend key on. The
+    // what the previous-beat lookup keys on. The
     // harness title rename runs after the row is out (see the emit site),
     // never before it.
     let holder = crate::team_names::stamp_beat_lead(&home.team_names_json(), &ctx.cwd, &ctx.scope);
@@ -3439,23 +3402,13 @@ pub fn run_lead_checkin(args: &[String]) -> i32 {
         blueprint_error,
         &answers,
     );
-    let trend_dir = home.refusal_trend_dir();
-    let trend_key = holder.as_deref().unwrap_or(&ctx.scope);
-    let (previous_rate, second_previous_rate) = crate::refusal_trend::priors(&trend_dir, trend_key);
-    mark_refusal_rate_trend(&mut data, previous_rate, second_previous_rate);
-    // The baseline advances on the measurement the beat just printed,
-    // whether or not the full row journals below. The discount flag rides
-    // the ring: a discounted beat must never be trend-compared against
-    // two full-rate beats (the handoff signal reads unmeasured instead).
     let data_view = de::BeatData::snapshot(&data);
-    if let Some(rate) = data_view.refusal_rate {
-        let discounted = data_view.load_discounted.unwrap_or(false);
-        crate::refusal_trend::record(&trend_dir, trend_key, &ts, rate, discounted);
-    }
     let derived = derive_change(previous_data, &data, &previous_error);
     let change = finish_change(derived.clone(), model_change.as_deref(), &mut data);
-    // A worker ENTERING a prompt announces to the bell once; a failed announce never fails the beat.
-    prompt_parked::announce_entries(&data, previous_data);
+    // A worker ENTERING a prompt announces to the lead once; a worker LEAVING
+    // one gets the notice withdrawn, so a late reader never sees a stale
+    // approval wait. A failed announce never fails the beat.
+    prompt_parked::announce_transitions(&data, previous_data);
     // The lineup's remaining reads: the registry for a seated row's
     // harness/model and the manifest for the recorded queue. The graph read
     // already happened before the --queue write. A failed read is a named

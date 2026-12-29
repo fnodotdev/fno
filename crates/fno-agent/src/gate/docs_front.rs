@@ -14,14 +14,14 @@
 //!
 //! The first action was once named `bind`, a shell builtin, and the Claude
 //! Code worktree guard refuses any isolated-session command whose string
-//! names it. The old spelling stays one release as a hidden alias: it
-//! dispatches to `link`, no help line names it.
+//! names it. `command-names.tsv` moves the old spelling to `link` at the front
+//! door, for one release.
 //!
 //! The front door (crates/fno) claims `do docs` lexically and execs this
 //! binary with the argv intact (the `do pr` handover); the arm in
 //! bin/client.rs strips `do docs` and lands here.
 
-use crate::bounded_cmd::output_with_timeout;
+use crate::bounded_cmd::{output_with_timeout, output_with_timeout_result};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -292,11 +292,8 @@ fn web_root(cwd: &Path, flag: Option<&str>) -> Result<PathBuf, DocsError> {
 /// an unreadable freshness never blocks.
 fn commits_behind(web: &Path) -> Option<u64> {
     let git = |args: &[&str], secs: u64| {
-        let mut cmd = Command::new("git");
-        cmd.arg("-C")
-            .arg(web)
-            .args(args)
-            .env("GIT_TERMINAL_PROMPT", "0");
+        let mut cmd = fno_proto::git::git_at(web);
+        cmd.args(args).env("GIT_TERMINAL_PROMPT", "0");
         output_with_timeout(cmd, secs)
     };
     let _ = git(&["fetch", "--quiet", "origin", "main"], 30);
@@ -684,14 +681,10 @@ fn surface(tail: &[String]) -> Result<i32, DocsError> {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let mut files: Vec<String> = Vec::new();
     for spec in [format!("{base}...HEAD"), "HEAD".to_string()] {
-        let out = Command::new("git")
-            .args(["diff", "--name-only", &spec])
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .map_err(|e| DocsError::Read(format!("fno do docs surface: git failed: {e}")))?
-            .wait_with_output()
-            .map_err(|e| DocsError::Read(format!("fno do docs surface: git read failed: {e}")))?;
+        let mut git = fno_proto::git::git_in(".");
+        git.args(["diff", "--name-only", &spec]);
+        let out = output_with_timeout_result(git, crate::bounded_cmd::LOCAL_SECS)
+            .map_err(|e| DocsError::Read(format!("fno do docs surface: git failed: {e}")))?;
         if !out.status.success() {
             return Err(DocsError::Read(format!(
                 "fno do docs surface: git diff {} failed; is {} a ref here?",
@@ -720,11 +713,10 @@ fn gate(tail: &[String]) -> Result<i32, DocsError> {
     run_gate(&web, flags.apply)
 }
 
-/// The advertised spelling for a typed action word. `bind` maps to
-/// `link` (the hidden alias); an unknown word reads None.
+/// The spelling for a typed action word; an unknown word reads None.
 fn canonical(action: &str) -> Option<&'static str> {
     match action {
-        "link" | "bind" => Some("link"),
+        "link" => Some("link"),
         "surface" => Some("surface"),
         "gate" => Some("gate"),
         _ => None,
@@ -734,8 +726,7 @@ fn canonical(action: &str) -> Option<&'static str> {
 /// The family door: `fno do docs <action> [args]`.
 pub fn run(args: &[String]) -> i32 {
     // A known action with its own --help prints the same help row the
-    // grouped help carries (the pr front door's contract). The alias
-    // prints the advertised spelling it maps to.
+    // grouped help carries (the pr front door's contract).
     if let Some(name) = args.first().and_then(|a| canonical(a)) {
         if args.iter().skip(1).any(|a| a == "--help" || a == "-h") {
             if let Some(wording) = spelling_help(name) {
@@ -752,7 +743,7 @@ pub fn run(args: &[String]) -> i32 {
             print_help();
             return 0;
         }
-        Some("link" | "bind") => link(tail),
+        Some("link") => link(tail),
         Some("surface") => surface(tail),
         Some("gate") => gate(tail),
         Some(other) => Err(DocsError::Usage(format!(

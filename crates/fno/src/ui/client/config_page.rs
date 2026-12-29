@@ -682,14 +682,20 @@ async fn unset_key(id: &str) {
     reload_rows();
 }
 
-/// A key that belongs to the user file: the host list, and the keys that
-/// grant access, which a project file cannot set.
+/// A key that belongs to the user file: the host list, and the keys only
+/// the machine config sets.
 fn machine_only(id: &str) -> bool {
-    id == "mux.remote_hosts" || trusted_key(id).is_some()
+    id == "mux.remote_hosts"
+        || TrustedKey::ALL
+            .into_iter()
+            .any(|key| key.refuses_project_write() && key.dotted() == id)
 }
 
+/// A grant list: its row edits the trusted file's rows, never a merged view.
 fn trusted_key(id: &str) -> Option<TrustedKey> {
-    TrustedKey::ALL.into_iter().find(|key| key.dotted() == id)
+    TrustedKey::ALL
+        .into_iter()
+        .find(|key| key.rule() == crate::trusted_config::Rule::Rows && key.dotted() == id)
 }
 
 /// The one write door: `fno config set`, project scope, except a

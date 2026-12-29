@@ -1,4 +1,4 @@
-//! `fno backlog admin backfill-tags`: stamp the required facets (audience,
+//! `fno backlog backfill-tags`: stamp the required facets (audience,
 //! area) on open nodes from the vocabulary classifier. Only a high-confidence
 //! guess is written; every low-confidence guess prints on the review list,
 //! so a guess never lands silently. A tag a node already carries is never
@@ -12,7 +12,7 @@ use super::tags::{classify, Confidence, Guess, REQUIRED_FACETS};
 use super::workflows::{refuse_non_graph_backend, text_at};
 use crate::graph_store;
 
-const HELP: &str = "Usage: fno backlog admin backfill-tags [--apply] [--json]
+const HELP: &str = "Usage: fno backlog backfill-tags [--apply] [--json]
 
 Guess the audience and area tags open nodes lack, from the keywords in
 crates/fno-agent/src/backlog/tag_vocabulary.toml. Only a high-confidence
@@ -186,7 +186,7 @@ pub fn run(tail: &[String]) -> i32 {
             "--apply" => apply = true,
             "-J" | "--json" => json_out = true,
             other => {
-                eprintln!("fno backlog admin backfill-tags: unexpected argument {other:?}");
+                eprintln!("fno backlog backfill-tags: unexpected argument {other:?}");
                 return 2;
             }
         }

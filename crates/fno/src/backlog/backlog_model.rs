@@ -1318,17 +1318,152 @@ fn reverse_links(inp: &Inputs, id: &str, edge: Edge) -> Vec<Link> {
         .collect()
 }
 
+/// Lookups shared by every detail view in one frozen render input.
+pub(crate) struct NodeIndex<'a> {
+    inputs: &'a Inputs,
+    by_id: HashMap<&'a str, &'a NodeRow>,
+    by_slug: HashMap<&'a str, &'a NodeRow>,
+    blockers: HashMap<&'a str, &'a NodeRow>,
+    reverse: HashMap<(&'static str, &'a str), Vec<&'a NodeRow>>,
+}
+
+impl<'a> NodeIndex<'a> {
+    pub(crate) fn new(inputs: &'a Inputs) -> Self {
+        let mut index = Self {
+            inputs,
+            by_id: HashMap::new(),
+            by_slug: HashMap::new(),
+            blockers: board_refs(inputs),
+            reverse: HashMap::new(),
+        };
+        for row in &inputs.rows {
+            if let Some(id) = row.id() {
+                // Resolution keeps the first row; board_refs keeps the last.
+                index.by_id.entry(id).or_insert(row);
+                for edge in [Edge::Parent, Edge::ContainedIn, Edge::BlockedBy] {
+                    let ids = row.edge_ids(edge);
+                    for (i, target) in ids.iter().enumerate() {
+                        if !ids.iter().take(i).any(|prior| prior == target) {
+                            index
+                                .reverse
+                                .entry((edge.field(), *target))
+                                .or_default()
+                                .push(row);
+                        }
+                    }
+                }
+            }
+            if let Some(slug) = row.slug.as_deref() {
+                index.by_slug.entry(slug).or_insert(row);
+            }
+        }
+        index
+    }
+
+    fn resolve(&self, id: &str) -> Option<&'a NodeRow> {
+        self.by_id.get(id).or_else(|| self.by_slug.get(id)).copied()
+    }
+
+    fn reverse_links(&self, id: &str, edge: Edge) -> Vec<Link> {
+        self.reverse
+            .get(&(edge.field(), id))
+            .into_iter()
+            .flatten()
+            .filter_map(|row| Some(link_to(self.inputs, row.id()?, Some(row))))
+            .collect()
+    }
+
+    pub(crate) fn node(&self, id: &str) -> Option<NodeView> {
+        node_with_index(self.inputs, id, Some(self))
+    }
+}
+
 /// The node's answer, or `None` when the read holds no such node.
 pub fn node(inp: &Inputs, id: &str) -> Option<NodeView> {
-    let e = resolve_row(inp, id)?;
+    node_with_index(inp, id, None)
+}
+
+fn node_with_index(inp: &Inputs, id: &str, index: Option<&NodeIndex<'_>>) -> Option<NodeView> {
+    let e = match index {
+        Some(index) => index.resolve(id),
+        None => resolve_row(inp, id),
+    }?;
     let node_id = e.id.clone()?;
     let order = order_of(inp);
-    let blocked = has_open_dependency(e, &board_refs(inp));
+    let blocked = match index {
+        Some(index) => has_open_dependency(e, &index.blockers),
+        None => has_open_dependency(e, &board_refs(inp)),
+    };
+    let reverse = |edge| match index {
+        Some(index) => index.reverse_links(&node_id, edge),
+        None => reverse_links(inp, &node_id, edge),
+    };
+    let forward = |edge| match index {
+        Some(index) => e
+            .edge_ids(edge)
+            .into_iter()
+            .map(|id| link_to(inp, id, index.resolve(id)))
+            .collect(),
+        None => links(inp, e, edge),
+    };
     let card = card_of(inp, e, order, blocked)?;
+    let sessions = node_sessions(inp, e);
+    // PRs: the node's own binding plus any additional PRs.
+    let primary = e.pr_number.map(|number| Pr {
+        number,
+        url: e.pr_url.clone(),
+        merge_status: e.merge_status.clone(),
+    });
+    let additional = e.additional_prs().iter().filter_map(|p| {
+        Some(Pr {
+            number: p.number?,
+            url: p.url.clone(),
+            merge_status: p.merge_status.clone(),
+        })
+    });
+    let mut prs: Vec<Pr> = primary.into_iter().chain(additional).collect();
+    // Newest first, once each: `additional_prs` repeats the primary PR.
+    // The stable sort keeps the primary's row (and its merge status) first.
+    prs.sort_by(|a, b| b.number.cmp(&a.number));
+    prs.dedup_by_key(|p| p.number);
+    let notes = node_notes(e);
+    let decisions = e
+        .decisions
+        .as_ref()
+        .or(e.decision_ids.as_ref())
+        .cloned()
+        .unwrap_or_default();
+    Some(NodeView {
+        unavailable: unavailable(inp),
+        children: reverse(Edge::Parent),
+        contained: reverse(Edge::ContainedIn),
+        blocked_by: forward(Edge::BlockedBy),
+        blocks: reverse(Edge::BlockedBy),
+        related: forward(Edge::Related),
+        parent: forward(Edge::Parent),
+        sessions,
+        prs,
+        notes,
+        decisions,
+        card,
+        details: e.details.clone().map(Value::String),
+        current_state: e.current_state.clone().unwrap_or(Value::Null),
+        plan_path: e.plan_path.clone(),
+        cwd: e.cwd.clone(),
+        difficulty: e.difficulty.clone(),
+        kind: e.kind.clone(),
+        created_at: e.created_at.clone(),
+        completed_at: e.completed_at.clone(),
+        origin: e.source_kind.clone(),
+        origin_evidence: e.origin_evidence.clone(),
+        origin_session: origin_session_of(inp, e),
+    })
+}
+
+fn node_sessions(inp: &Inputs, e: &NodeRow) -> Vec<SessionView> {
     // Sessions joined to the roster: the model carries the answer.
     let node_cwd = e.cwd.as_deref();
-    let sessions = e
-        .sessions()
+    e.sessions()
         .iter()
         .map(|s| {
             let sid = s.session_id.as_deref();
@@ -1356,25 +1491,10 @@ pub fn node(inp: &Inputs, id: &str) -> Option<NodeView> {
                 command,
             }
         })
-        .collect();
-    // PRs: the node's own binding plus any additional PRs.
-    let primary = e.pr_number.map(|number| Pr {
-        number,
-        url: e.pr_url.clone(),
-        merge_status: e.merge_status.clone(),
-    });
-    let additional = e.additional_prs().iter().filter_map(|p| {
-        Some(Pr {
-            number: p.number?,
-            url: p.url.clone(),
-            merge_status: p.merge_status.clone(),
-        })
-    });
-    let mut prs: Vec<Pr> = primary.into_iter().chain(additional).collect();
-    // Newest first, once each: `additional_prs` repeats the primary PR.
-    // The stable sort keeps the primary's row (and its merge status) first.
-    prs.sort_by(|a, b| b.number.cmp(&a.number));
-    prs.dedup_by_key(|p| p.number);
+        .collect()
+}
+
+fn node_notes(e: &NodeRow) -> Vec<Note> {
     // Notes: progress_notes newest first, EXCEPT thread rows (kind
     // comment, reply, or one of the note kinds), which read oldest
     // first - a thread reads top to bottom. Non-thread rows keep their
@@ -1424,37 +1544,7 @@ pub fn node(inp: &Inputs, id: &str) -> Option<NodeView> {
     });
     let mut notes = threads;
     notes.extend(plain);
-    let decisions = e
-        .decisions
-        .as_ref()
-        .or(e.decision_ids.as_ref())
-        .cloned()
-        .unwrap_or_default();
-    Some(NodeView {
-        unavailable: unavailable(inp),
-        children: reverse_links(inp, &node_id, Edge::Parent),
-        contained: reverse_links(inp, &node_id, Edge::ContainedIn),
-        blocked_by: links(inp, e, Edge::BlockedBy),
-        blocks: reverse_links(inp, &node_id, Edge::BlockedBy),
-        related: links(inp, e, Edge::Related),
-        parent: links(inp, e, Edge::Parent),
-        sessions,
-        prs,
-        notes,
-        decisions,
-        card,
-        details: e.details.clone().map(Value::String),
-        current_state: e.current_state.clone().unwrap_or(Value::Null),
-        plan_path: e.plan_path.clone(),
-        cwd: e.cwd.clone(),
-        difficulty: e.difficulty.clone(),
-        kind: e.kind.clone(),
-        created_at: e.created_at.clone(),
-        completed_at: e.completed_at.clone(),
-        origin: e.source_kind.clone(),
-        origin_evidence: e.origin_evidence.clone(),
-        origin_session: origin_session_of(inp, e),
-    })
+    notes
 }
 
 // ---------------------------------------------------------------------------

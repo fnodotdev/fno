@@ -1,6 +1,7 @@
 //! The `claim acquire` leaf, ported from `cli/src/fno/claims/cli.py::acquire`
 //! (cli.py:116-364) plus the native-resume rebind it drives
-//! (`core.compare_and_rebind`, whose only caller this leaf is).
+//! (`core.compare_and_rebind`), which `fno do target start` also drives
+//! through [`adopt_handover`].
 //!
 //! Output contract: the human line is the DEFAULT (the operator surface the
 //! Python leaf owned); `--json` prints the claim record. The one behavioral
@@ -552,6 +553,41 @@ fn bad_parameter(flag: &str, msg: &str) -> i32 {
 struct BoundClaim {
     claim: ClaimRecord,
     mode: &'static str,
+}
+
+/// Why a launch-window claim stayed where it was.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub(crate) struct HandoverDeclined(String);
+
+/// The `--handover-from` takeover for a caller in this process: swap the
+/// launch-window claim `expected` holds to `session`'s own holder, then open
+/// the execute row as the acquire command does.
+pub(crate) fn adopt_handover(
+    key: &str,
+    expected: &str,
+    session: &str,
+    pid: Option<u32>,
+    ttl_ms: i64,
+) -> Result<(), HandoverDeclined> {
+    let holder = format!("target-session:{session}");
+    let bound = compare_and_rebind(
+        key,
+        expected,
+        &holder,
+        None,
+        Some(session),
+        None,
+        "target start handover",
+        Map::new(),
+        pid,
+        pid.is_none(),
+        Some(ttl_ms),
+        node_aware_root(key).as_deref(),
+    )
+    .map_err(HandoverDeclined)?;
+    stamp_do_on_acquire(key, &bound.claim, &holder);
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]

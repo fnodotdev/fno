@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# The test drives fno-agent itself, so it stands for the front door.
+export FNO_FRONT_DOOR=1
 
 # This probe covers the mux-side identity claim. Thread PTY survival is already
 # exercised by the daemon client tests in crates/fno-agent/src/client.rs.
@@ -84,7 +86,7 @@ fi
 SIDECAR="$MUX_DIR/$SESSION.ver"
 printf '57\n' >"$SIDECAR"
 RESTART_RC=0
-RESTART_OUTPUT="$("$MUX_BIN" agents restart --json 2>&1)" || RESTART_RC=$?
+RESTART_OUTPUT="$("$MUX_BIN" restart --json 2>&1)" || RESTART_RC=$?
 printf '%s\n' "$RESTART_OUTPUT"
 # A spared stale-wire server is a reported FAILURE, not success: the command
 # must exit 1 so exit-code automation sees the fleet is still skewed (the

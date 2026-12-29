@@ -298,3 +298,359 @@ fn x0d87_live_replacement_pr_holds_the_early_allow() {
         "no stamp row while a live PR row is open; events: {events}"
     );
 }
+
+/// The park fold's full contract. A deferred node folds when its
+/// deferred_by stamp is absent, JSON null, the literal "null", or another
+/// session's id; it keeps the block for a self-authored deferral, unknown,
+/// empty, blank, or a non-string value, and when the session id is missing.
+/// Superseded folds only when every recorded PR row positively reads closed
+/// (stamped or live); a merged row keeps the tail's early allow without a
+/// REST read (DonePRGreen), an open row keeps the block, and unshipped
+/// local work still holds with "open no PR".
+#[test]
+fn parked_stop_allows_whatever_author_wrote_it_and_only_closed_prs() {
+    let restore_home = std::env::var_os("FNO_HOME").unwrap_or_default();
+    let restore_state = std::env::var_os("FNO_STATE_DIR").unwrap_or_default();
+    // (label, status, deferred_by, prs, allow); a None deferred_by leaves the
+    // stamp out of the extras entirely, as an automatic deferral writes.
+    // Allow rows retire DoneAdvisory ("parked"), except superseded-merged-row,
+    // which retires DonePRGreen ("without the REST read") off the stamp.
+    for (label, status, deferred_by, prs, allow) in [
+        (
+            "no-author-stamp",
+            "deferred",
+            None,
+            serde_json::json!([]),
+            true,
+        ),
+        (
+            "another-author",
+            "deferred",
+            Some(serde_json::json!("lead")),
+            serde_json::json!([]),
+            true,
+        ),
+        (
+            "no-harness-another-author",
+            "deferred",
+            Some(serde_json::json!("lead")),
+            serde_json::json!([]),
+            false,
+        ),
+        (
+            "self-author",
+            "deferred",
+            Some(serde_json::json!("worker")),
+            serde_json::json!([]),
+            false,
+        ),
+        (
+            "null-author",
+            "deferred",
+            Some(serde_json::json!(null)),
+            serde_json::json!([]),
+            true,
+        ),
+        (
+            "literal-null-author",
+            "deferred",
+            Some(serde_json::json!("null")),
+            serde_json::json!([]),
+            false,
+        ),
+        (
+            "empty-author",
+            "deferred",
+            Some(serde_json::json!("")),
+            serde_json::json!([]),
+            false,
+        ),
+        (
+            "blank-author",
+            "deferred",
+            Some(serde_json::json!("  ")),
+            serde_json::json!([]),
+            false,
+        ),
+        (
+            "unknown-author",
+            "deferred",
+            Some(serde_json::json!("unknown")),
+            serde_json::json!([]),
+            false,
+        ),
+        (
+            "numeric-author",
+            "deferred",
+            Some(serde_json::json!(17)),
+            serde_json::json!([]),
+            false,
+        ),
+        (
+            "remoteless",
+            "deferred",
+            Some(serde_json::json!("lead")),
+            serde_json::json!([]),
+            true,
+        ),
+        (
+            "dirty",
+            "deferred",
+            Some(serde_json::json!("lead")),
+            serde_json::json!([]),
+            false,
+        ),
+        (
+            "unpushed",
+            "deferred",
+            Some(serde_json::json!("lead")),
+            serde_json::json!([]),
+            false,
+        ),
+        (
+            "closed-rows",
+            "deferred",
+            Some(serde_json::json!("lead")),
+            serde_json::json!([{"number":42,"merge_status":"closed"}]),
+            true,
+        ),
+        (
+            "read-closed",
+            "deferred",
+            Some(serde_json::json!("lead")),
+            serde_json::json!([{"number":42,"url":"https://github.com/acme/widget/pull/42"}]),
+            true,
+        ),
+        (
+            "open-row",
+            "deferred",
+            Some(serde_json::json!("lead")),
+            serde_json::json!([{"number":42,"merge_status":"open"}]),
+            false,
+        ),
+        (
+            "merged-row",
+            "deferred",
+            Some(serde_json::json!("lead")),
+            serde_json::json!([{"number":42,"merge_status":"merged"}]),
+            false,
+        ),
+        (
+            "number-only-row",
+            "deferred",
+            Some(serde_json::json!("lead")),
+            serde_json::json!([{"number":42}]),
+            false,
+        ),
+        (
+            "bare-row",
+            "deferred",
+            Some(serde_json::json!("lead")),
+            serde_json::json!([{}]),
+            false,
+        ),
+        (
+            "closed-plus-open-history",
+            "deferred",
+            Some(serde_json::json!("lead")),
+            serde_json::json!([{"number":42,"merge_status":"closed"},{"number":43,"merge_status":"open","history":true}]),
+            false,
+        ),
+        (
+            "superseded-no-prs",
+            "superseded",
+            None,
+            serde_json::json!([]),
+            false,
+        ),
+        (
+            "superseded-closed-rows",
+            "superseded",
+            Some(serde_json::json!("lead")),
+            serde_json::json!([{"number":42,"merge_status":"closed"}]),
+            true,
+        ),
+        (
+            "superseded-read-closed",
+            "superseded",
+            Some(serde_json::json!("lead")),
+            serde_json::json!([{"number":42,"url":"https://github.com/acme/widget/pull/42"}]),
+            true,
+        ),
+        (
+            "superseded-merged-row",
+            "superseded",
+            Some(serde_json::json!("lead")),
+            serde_json::json!([{"number":42,"merge_status":"merged"}]),
+            true,
+        ),
+        (
+            "superseded-open-row",
+            "superseded",
+            Some(serde_json::json!("lead")),
+            serde_json::json!([{"number":42,"merge_status":"open"}]),
+            false,
+        ),
+    ] {
+        let mut row = serde_json::json!({
+            "id":"x-park", "slug":"x-park", "title":"parked", "type":"bug",
+            "status":status, "deferred_at":"2026-06-05T00:00:00Z",
+            "deferred_reason":"waiting", "additional_prs":prs
+        });
+        if let Some(author) = deferred_by {
+            row.as_object_mut()
+                .unwrap()
+                .insert("deferred_by".to_string(), author);
+        }
+        let (tmp, manifest, transcript) = stamped_rig("x-park", "worker", row);
+        // The rig stamps every manifest with the harness session id; the
+        // no-harness row omits it so the gate cannot answer "who deferred".
+        if label != "no-harness-another-author" {
+            let manifest_text = fs::read_to_string(&manifest).unwrap().replace(
+                "session_id: worker\n",
+                "session_id: worker\nharness_session_id: worker\n",
+            );
+            fs::write(&manifest, manifest_text).unwrap();
+        }
+        let gh = make_script(
+            tmp.path(),
+            "gh",
+            if label == "read-closed" || label == "superseded-read-closed" {
+                r#"case "$*" in
+*search/issues*) echo '{"items":[]}' ;;
+*) echo '{"state":"CLOSED","number":42}' ;;
+esac"#
+            } else {
+                "exit 1"
+            },
+        );
+        let dirty_git = r#"case "$*" in
+*ls-files*) ;;
+*) echo dirty ;;
+esac"#;
+        let unpushed_git = r#"case "$*" in
+*porcelain*) ;;
+*) echo unpushed ;;
+esac"#;
+        let remoteless_git = r#"case "$*" in
+*remote.origin.url*) exit 1 ;;
+*porcelain*) ;;
+*) echo local-head ;;
+esac"#;
+        // The merged-row tail carries the shipped-work hold the done-node
+        // terminal evaluates, so its git must read shipped: HEAD at its push
+        // target and a clean tree.
+        let shipped_git = r#"case "$*" in
+  *"@{push}"*) echo sha1111111111111111111111111111111111111111 ;;
+  *"rev-parse"*) echo sha1111111111111111111111111111111111111111 ;;
+  *"porcelain"*) exit 0 ;;
+  *) echo deadbeefdeadbeefdeadbeefdeadbeef00000001 ;;
+esac"#;
+        let git = make_script(
+            tmp.path(),
+            "git",
+            if label == "superseded-merged-row" {
+                shipped_git
+            } else if label == "remoteless" {
+                remoteless_git
+            } else if label == "dirty" || label == "unpushed" {
+                if label == "dirty" {
+                    dirty_git
+                } else {
+                    unpushed_git
+                }
+            } else {
+                r#"case "$*" in
+  *"@{push}"*) exit 1 ;;
+  *remote.origin.url*) echo "https://example.test/acme/widget" ;;
+  *porcelain*|*rev-list*) ;;
+  *) echo deadbeefdeadbeefdeadbeefdeadbeef00000001 ;;
+esac"#
+            },
+        );
+        let gh_arg = format!("--gh-bin={}", gh.display());
+        let git_arg = format!("--git-bin={}", git.display());
+        let args = [
+            "loop-check",
+            "--state",
+            manifest.to_str().unwrap(),
+            "--transcript",
+            transcript.to_str().unwrap(),
+            "--cwd",
+            tmp.path().to_str().unwrap(),
+            "--now",
+            "2026-06-05T00:30:00Z",
+            gh_arg.as_str(),
+            git_arg.as_str(),
+        ];
+        let (_, decision) = fire(&args);
+        if label == "dirty" {
+            assert!(decision.message.contains("open no PR"));
+            let mut args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+            let now_index = args.iter().position(|s| s == "--now").unwrap() + 1;
+            for minute in [35, 40, 45, 50] {
+                *args.get_mut(now_index).unwrap() = format!("2026-06-05T00:{minute}:00Z");
+                let (_, next) = fire(&args.iter().map(String::as_str).collect::<Vec<_>>());
+                if minute == 50 {
+                    assert_eq!(next.termination_reason.as_deref(), Some("NoProgress"));
+                }
+            }
+        }
+        assert_eq!(
+            decision.decision == "allow",
+            allow,
+            "{label}: {}",
+            decision.message
+        );
+        if allow {
+            if label == "superseded-merged-row" {
+                assert_eq!(
+                    decision.termination_reason.as_deref(),
+                    Some("DonePRGreen"),
+                    "{label}: {}",
+                    decision.message
+                );
+                assert!(decision.message.contains("without the REST read"));
+            } else {
+                assert_eq!(
+                    decision.termination_reason.as_deref(),
+                    Some("DoneAdvisory"),
+                    "{label}: {}",
+                    decision.message
+                );
+                assert!(decision.message.contains("parked"));
+            }
+        }
+    }
+    // Fail closed: the bound node missing from the store (the same None the
+    // unreadable-store arm answers) keeps the full gate's block.
+    {
+        let row = serde_json::json!({
+            "id":"x-other", "slug":"x-other", "title":"other", "type":"bug",
+            "status":"deferred", "deferred_at":"2026-06-05T00:00:00Z"
+        });
+        let (tmp, manifest, transcript) = stamped_rig("x-ghost", "worker", row);
+        let gh = make_script(tmp.path(), "gh", "exit 1");
+        let git = make_script(tmp.path(), "git", "exit 1");
+        let (_, decision) = fire(&[
+            "loop-check",
+            "--state",
+            manifest.to_str().unwrap(),
+            "--transcript",
+            transcript.to_str().unwrap(),
+            "--cwd",
+            tmp.path().to_str().unwrap(),
+            "--now",
+            "2026-06-05T00:30:00Z",
+            &format!("--gh-bin={}", gh.display()),
+            &format!("--git-bin={}", git.display()),
+        ]);
+        assert_eq!(
+            decision.decision, "block",
+            "a node the store cannot answer for must keep the block: {}",
+            decision.message
+        );
+    }
+    std::env::set_var("FNO_HOME", restore_home);
+    std::env::set_var("FNO_STATE_DIR", restore_state);
+}

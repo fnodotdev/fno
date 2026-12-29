@@ -1,8 +1,10 @@
 //! Read-confirmed recovery for unfinished workers. Runs under the settle arm's
 //! existing cadence and one-in-flight gate; a quiet transcript is not death.
 
+use crate::backlog_ready::{hold_verdict_receipt, RowLookup};
 use crate::harness::Harness;
 use crate::paths::AgentsHome;
+use crate::pr_status::cache::CachedFacts;
 use crate::state::RegistryEntry;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -71,6 +73,15 @@ struct Episode {
     /// row revives the session, so a later finalization emits again.
     #[serde(default)]
     terminal_skip: Option<String>,
+    /// The merge hold the ladder last stood down for, so a hold emits one
+    /// quiet_worker_skip and a lifted one lets the ladder act again.
+    #[serde(default)]
+    hold_skip: Option<String>,
+    /// The open permission prompt the vendor listing showed for the
+    /// worker's row, so a wait emits one quiet_worker_skip and an
+    /// answered one lets the ladder act again.
+    #[serde(default)]
+    prompt_skip: Option<String>,
 }
 
 /// A tool call the transcript shows open: a `tool_use` with no `tool_result`
@@ -275,6 +286,11 @@ pub(super) fn tail(path: &Path, marker: Option<&str>) -> Option<Tail> {
         .then_some(out)
 }
 
+pub(crate) fn claim_activity(path: &Path, now: i64) -> Option<(i64, bool)> {
+    let tail = tail(path, None)?;
+    Some((tail.activity, tail.call_open(now)))
+}
+
 /// The future reset a quota-capped transcript tail names, when it does.
 /// Real work at the tail, a reset that already passed, and an unreadable
 /// tail all read `None`: the hold must never be older news than the worker.
@@ -417,13 +433,13 @@ enum Action {
     Stop(&'static str),
 }
 
-/// Fold the terminal reading into the ladder verdict: a finished run's
-/// nudge, resume and help become a one-shot skip (one `quiet_worker_skip`
-/// per new reason, persisted in the episode), and a revival clears the
-/// persisted reason so a later finalization emits again. The `Some` side of
-/// the pair names the reason to emit now. Stop passes through: freeing a
-/// finished seat is not a request against the pool.
-fn terminal_hold(
+/// Fold a stand-down reading (a terminal run, a merge hold) into the ladder
+/// verdict: a quiet worker's nudge, resume and help become a one-shot skip
+/// (one `quiet_worker_skip` per new reason, persisted in the episode), and
+/// a revival clears the persisted reason so a later reading emits again. The
+/// `Some` side of the pair names the reason to emit now. Stop passes
+/// through: freeing a finished seat is not a request against the pool.
+fn stand_down(
     decision: Action,
     terminal: Option<&str>,
     skip: &mut Option<String>,
@@ -440,6 +456,50 @@ fn terminal_hold(
         }
         (_, decision) => (decision, None),
     }
+}
+
+#[derive(Deserialize, Default)]
+struct BoundPr {
+    #[serde(default, deserialize_with = "crate::lenient_de::opt_string")]
+    id: Option<String>,
+    #[serde(default, deserialize_with = "crate::lenient_de::opt_u64")]
+    pr_number: Option<u64>,
+}
+
+/// The node rows one pass read, by id.
+struct PassRows<'a>(&'a [Value]);
+
+impl RowLookup for PassRows<'_> {
+    fn row(&self, id: &str) -> Option<&Value> {
+        self.0
+            .iter()
+            .find(|row| crate::lenient_de::parse::<BoundPr>(row).id.as_deref() == Some(id))
+    }
+}
+
+/// Why a worker with nothing left to do sits under a merge hold, or `None`.
+/// A hold counts only on an open node with a bound PR whose newest stored
+/// status is settled with no fixable red: a lead sets a node hold while the
+/// worker still builds, so the hold alone proves nothing. A failed status,
+/// node or label read is no hold, and recovery runs as before.
+fn merge_hold(
+    row: &Value,
+    rows: &impl RowLookup,
+    facts: impl FnOnce(u64) -> Option<CachedFacts>,
+    label: impl FnOnce(u64) -> bool,
+) -> Option<String> {
+    if closed(row).is_some() {
+        return None;
+    }
+    let pr = crate::lenient_de::parse::<BoundPr>(row).pr_number?;
+    let status = facts(pr)?;
+    if !status.settled || status.red {
+        return None;
+    }
+    if let Some(hold) = hold_verdict_receipt(row, rows).filter(|r| r.held && !r.unavailable) {
+        return Some(hold.guard_reason);
+    }
+    label(pr).then(|| format!("pr-hold label on #{pr}"))
 }
 
 /// The reason a node is closed to its worker, or `None` while work remains.
@@ -708,7 +768,7 @@ fn condensed(out: &str, error: &str) -> String {
 fn resume_argv<'a>(sid: &'a str, text: &'a str) -> [&'a str; 9] {
     [
         "fno",
-        "agents",
+        "agent",
         "session",
         "resume",
         sid,
@@ -724,7 +784,6 @@ fn help(entry: &RegistryEntry, scope: &str, node: &str, reason: &str) -> Result<
     let (code, out, error) = command(
         &[
             "fno",
-            "agents",
             "mail",
             "send",
             "--from-name",
@@ -788,7 +847,6 @@ fn send_recovery(entry: &RegistryEntry, sid: &str, text: &str) -> Result<(), Str
     let (code, out, error) = command(
         &[
             "fno",
-            "agents",
             "mail",
             "send",
             "--from-name",
@@ -887,19 +945,18 @@ fn salvage(
     // ended up. Salvaging the recorded cwd in that case commits canonical's
     // own stray files under a `recovery/` ref - never the worker's.
     let tree = crate::reentry::resolve_resume_cwd(claude_home, entry.cwd.as_str(), sid);
-    if crate::canonical_check::is_canonical_checkout(&tree) {
+    let tree = fno_proto::git::Tree::at(tree);
+    if tree.project().is_none() && crate::canonical_check::is_canonical_checkout(tree.dir()) {
         return Err(format!(
             "salvage skipped: {} is the main worktree, not the worker's",
-            tree.display()
+            tree.dir().display()
         ));
     }
     let temp = tempfile::tempdir().map_err(|e| e.to_string())?;
     let index_path = temp.path().join("index");
     let run = |args: &[&str]| -> Result<String, String> {
-        let mut cmd = std::process::Command::new("git");
-        cmd.current_dir(&tree)
-            .env("GIT_INDEX_FILE", &index_path)
-            .args(args);
+        let mut cmd = tree.git_on_index(&index_path);
+        cmd.args(args);
         let out =
             crate::bounded_cmd::output_with_timeout_result(cmd, 30).map_err(|e| e.to_string())?;
         if out.status.success() {
@@ -910,17 +967,12 @@ fn salvage(
     };
     let head = run(&["rev-parse", "HEAD"])?.trim().to_string();
     run(&["read-tree", "HEAD"])?;
-    run(&["add", "--update"])?;
-    let untracked = run(&["ls-files", "--others", "--exclude-standard", "-z"])?;
-    let mut add = vec!["add", "--"];
-    add.extend(untracked.split('\0').filter(|name| !name.is_empty()));
-    if add.len() > 2 {
-        run(&add)?;
-    }
-    let tree = run(&["write-tree"])?.trim().to_string();
+    let staged = crate::gate::wip_stage::stage(&tree, Some(&index_path))
+        .ok_or_else(|| "git could not stage the unfinished files".to_string())?;
+    let saved = run(&["write-tree"])?.trim().to_string();
     let commit = run(&[
         "commit-tree",
-        &tree,
+        &saved,
         "-p",
         &head,
         "-m",
@@ -936,7 +988,10 @@ fn salvage(
         "0000000000000000000000000000000000000000",
     ])?;
     Ok(format!(
-        "salvaged {branch} at {commit}; original index and worktree preserved"
+        "salvaged {branch} at {commit}; original index and worktree preserved{}",
+        staged
+            .left_out
+            .map_or(String::new(), |note| format!(". {note}"))
     ))
 }
 
@@ -981,7 +1036,11 @@ fn vendor_stopped(
         .is_some_and(|word| word.trim() == "stopped")
 }
 
-pub(super) fn run(home: &AgentsHome) -> Result<(), String> {
+pub(super) fn run(
+    home: &AgentsHome,
+    registry: &crate::state::Registry,
+    rows: &[Value],
+) -> Result<(), String> {
     // A fleet stop that holds spawns orders every worker idle: a resume is
     // re-admission, the scope the loop pause reads for the same reason.
     // Hold every nudge, resume, help and stop until the all-clear; an
@@ -990,445 +1049,774 @@ pub(super) fn run(home: &AgentsHome) -> Result<(), String> {
     {
         return Ok(());
     }
-    let registry = crate::state::load_registry(&home.registry_json()).map_err(|e| e.to_string())?;
-    let rows = crate::graph_store::read_rows_where(
-        &crate::gc_sweep::graph_path(home),
-        &crate::backlog::RowQuery {
-            fields: Some(
-                [
-                    "id",
-                    "status",
-                    "merge_status",
-                    "superseded_by",
-                    "sessions",
-                    "parent",
-                    "project",
-                    "type",
-                ]
-                .into_iter()
-                .map(str::to_string)
-                .collect(),
-            ),
-            ..Default::default()
-        },
-    )
-    .map_err(|e| e.to_string())?;
-    // The live rulings the decisions surface renders, loaded once per tick:
-    // the park gate reads the same set `fno backlog decisions` shows.
-    let rulings = crate::decision_index::default_store_live()
-        .map(|index| index.rows)
-        .unwrap_or_default();
-    // The newest help route per session, folded once per tick: the park
-    // shield reads the same rows the help-router sweep acts on.
-    let help_parks = newest_help_routes(&home.events_jsonl());
-    let now = chrono::Utc::now().timestamp();
-    let claude_home = crate::claude_ask::ClaudeHome::from_env();
-    let watches = crate::watch_expiry::read_evidence(home, now * 1000)?;
-    // The evidence reader stamps each `agent_stopped` row with the session
-    // that held the stopped name at the time, so a respawn under the same
-    // name keeps its own recovery.
-    let stopped: std::collections::HashSet<_> = watches
-        .iter()
-        .filter(|e| e.kind == "agent_stopped")
-        .filter_map(|e| e.session_id.as_deref())
-        .collect();
-    let mut stores = crate::gc_inventory::HarnessStoreIndex::default();
-    let mut loaded = None;
-    let mut codex_daemon_dead = None;
-    let emitter = crate::events::EventEmitter::new(home.events_jsonl(), "daemon");
-    let dir = home.root().join("quiet-recovery");
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let settle_watches = super::settle_watches(&watches);
-    // A wait on a person has no age limit, so the park sweep owns its wake.
-    let person_parks: std::collections::HashSet<String> =
-        crate::park_sweep::current_parks(home, now * 1000)
-            .map_err(|e| e.to_string())?
-            .into_iter()
-            .map(|park| park.session_id)
-            .collect();
-    let hosts = crate::watch_expiry::host_facts(home, now * 1000).map_err(|e| e.to_string())?;
-    let mut owners = None;
-    let mut vendor_listing_memo: Option<crate::claude_roster::ClaudeAgentsSnapshot> = None;
-    let mut acted = 0;
+
+    let mut pass = QuietPass::new(home, rows).map_err(|e| e.to_string())?;
     for entry in &registry.entries {
-        let result = (|| -> Result<(), String> {
-            let Some(sid) = entry
-                .harness_session_id
-                .as_deref()
-                .filter(|s| crate::resume_wake::is_uuid_shaped(s))
-            else {
-                return Ok(());
-            };
-            let Some(node) = entry.node.as_deref() else {
-                return Ok(());
-            };
-            let Some(row) = rows
-                .iter()
-                .find(|r| r.get("id").and_then(Value::as_str) == Some(node))
-            else {
-                return Ok(());
-            };
-            let field = |k: &str| row.get(k).and_then(Value::as_str);
-            if field("status") == Some("deferred") {
-                return Ok(());
-            }
-            let closed = closed(row);
-            // A park ruling on the node or a pause ruling on its project
-            // holds any worker in the seat: the ruling, not quiet recovery,
-            // decides when the work resumes. A closed node keeps its
-            // stop-and-free-seat ritual.
-            if closed.is_none()
-                && crate::gc::paused_reason(
-                    node,
-                    field("status").unwrap_or(""),
-                    field("project"),
-                    &rulings,
+        if let Err(error) = pass.process(entry) {
+            pass.emitter
+                .emit(
+                    "quiet_worker_error",
+                    &json!({"name": entry.name, "reason": error.to_string()}),
                 )
-                .is_some()
-            {
-                return Ok(());
-            }
-            if settle_watches.iter().any(|w| {
-                (w.watch.session_id == sid || w.codex_thread_id.as_deref() == Some(sid))
-                    && watch_shielded(&w.watch, &watches, now * 1000)
-            }) {
-                return Ok(());
-            }
-            if closed.is_none() && person_parks.contains(sid) {
-                return Ok(());
-            }
-            let (claim_state, claim) = crate::claims::status(&format!("node:{node}"), None);
-            let own = claim.as_ref().is_some_and(|c| {
-                c.session_id.as_deref() == Some(sid) || c.holder == format!("target-session:{sid}")
-            });
-            if matches!(
-                claim_state,
-                crate::claims::ClaimState::Live | crate::claims::ClaimState::Suspect
-            ) && !own
-            {
-                return Ok(());
-            }
-            if claim_state == crate::claims::ClaimState::Corrupted {
-                return Ok(());
-            }
-            // A row a lead stopped on purpose is the lead's, not quiet
-            // recovery's: send no nudge, no resume and no help for it. When
-            // its work also delivered, the revival rule records the skip it
-            // mandates; an open node stays the silent grace skip. A claude
-            // stop run outside fno journals nothing, so its stop is read
-            // off the vendor listing further down, once the row is dead.
-            if stopped.contains(sid) {
-                if let Some(reason) = stopped_skip_reason(closed) {
-                    emitter
-                        .emit(
-                            "quiet_worker_skip",
-                            &json!({"session_id": sid, "node": node, "reason": reason}),
-                        )
-                        .map_err(|e| e.to_string())?;
+                .map_err(|e| e.to_string())?;
+        }
+        if pass.acted >= 4 {
+            break;
+        }
+    }
+    prune_salvage_refs(registry, &pass.dir, pass.now)?;
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+struct QuietWorker<'a> {
+    entry: &'a RegistryEntry,
+    sid: &'a str,
+    node: &'a str,
+}
+
+struct QuietEligibility<'a> {
+    worker: QuietWorker<'a>,
+    closed: Option<&'static str>,
+    live_claim: bool,
+}
+
+struct QuietObservation {
+    path: Option<std::path::PathBuf>,
+    tail: Tail,
+    dead: bool,
+}
+
+struct QuietPass<'a> {
+    home: &'a AgentsHome,
+    rows: &'a [Value],
+    rulings: Vec<Value>,
+    /// Each ruling number's node, resolved once per pass. A miss is asked
+    /// again: a store that failed to answer once must not unpark every seat.
+    numbers: std::cell::RefCell<std::collections::HashMap<String, String>>,
+    help_parks: std::collections::HashMap<String, (i64, String)>,
+    now: i64,
+    claude_home: crate::claude_ask::ClaudeHome,
+    watches: Vec<crate::watch_expiry::Evidence>,
+    stopped: std::collections::HashSet<String>,
+    stores: crate::gc_inventory::HarnessStoreIndex,
+    loaded: Option<Result<std::collections::HashSet<String>, &'static str>>,
+    codex_daemon_dead: Option<bool>,
+    emitter: crate::events::EventEmitter,
+    dir: std::path::PathBuf,
+    settle_watches: Vec<super::SettleWatch>,
+    person_parks: std::collections::HashSet<String>,
+    hosts: std::collections::BTreeMap<String, crate::watch_expiry::HostFacts>,
+    owners: Option<std::collections::HashMap<String, String>>,
+    vendor_listing_memo: Option<crate::claude_roster::ClaudeAgentsSnapshot>,
+    acted: usize,
+}
+
+impl<'a> QuietPass<'a> {
+    fn new(home: &'a AgentsHome, rows: &'a [Value]) -> Result<Self, QuietActionError> {
+        // The live rulings the decisions surface renders, loaded once per tick:
+        // the park gate reads the same set `fno inbox decisions` shows.
+        let rulings = crate::decision_index::default_store_live()
+            .map(|index| index.rows)
+            .unwrap_or_default();
+        // The newest help route per session, folded once per tick: the park
+        // shield reads the same rows the help-router sweep acts on.
+        let help_parks = newest_help_routes(&home.events_jsonl());
+        let now = chrono::Utc::now().timestamp();
+        let claude_home = crate::claude_ask::ClaudeHome::from_env();
+        let watches = crate::watch_expiry::read_evidence(home, now * 1000)?;
+        // The evidence reader stamps each `agent_stopped` row with the session
+        // that held the stopped name at the time, so a respawn under the same
+        // name keeps its own recovery.
+        let stopped: std::collections::HashSet<_> = watches
+            .iter()
+            .filter(|e| e.kind == "agent_stopped")
+            .filter_map(|e| e.session_id.clone())
+            .collect();
+        let stores = crate::gc_inventory::HarnessStoreIndex::default();
+        let loaded = None;
+        let codex_daemon_dead = None;
+        let emitter = crate::events::EventEmitter::new(home.events_jsonl(), "daemon");
+        let dir = home.root().join("quiet-recovery");
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let settle_watches = super::settle_watches(&watches);
+        // A wait on a person has no age limit, so the park sweep owns its wake.
+        // An unreadable park record holds no seat: a recovery it blocked
+        // would strand every quiet worker in the fleet.
+        let person_parks: std::collections::HashSet<String> =
+            crate::park_sweep::current_parks(home, now * 1000)
+                .unwrap_or_else(|error| {
+                    eprintln!("quiet-recovery: parks unread, none held: {error}");
+                    Vec::new()
+                })
+                .into_iter()
+                .map(|park| park.session_id)
+                .collect();
+        let hosts = crate::watch_expiry::host_facts(home, now * 1000).map_err(|e| e.to_string())?;
+        let owners = None;
+        let vendor_listing_memo: Option<crate::claude_roster::ClaudeAgentsSnapshot> = None;
+        let acted = 0;
+        Ok(Self {
+            home,
+            rows,
+            rulings,
+            numbers: Default::default(),
+            help_parks,
+            now,
+            claude_home,
+            watches,
+            stopped,
+            stores,
+            loaded,
+            codex_daemon_dead,
+            emitter,
+            dir,
+            settle_watches,
+            person_parks,
+            hosts,
+            owners,
+            vendor_listing_memo,
+            acted,
+        })
+    }
+    fn eligible<'entry>(
+        &self,
+        entry: &'entry RegistryEntry,
+    ) -> Result<Option<QuietEligibility<'entry>>, QuietActionError> {
+        if entry.is_headless_once()
+            && (entry.node.is_none() || entry.node_basis.as_deref() == Some("first-turn"))
+        {
+            return Ok(None);
+        }
+        let Some(sid) = entry
+            .harness_session_id
+            .as_deref()
+            .filter(|s| crate::resume_wake::is_uuid_shaped(s))
+        else {
+            return Ok(None);
+        };
+        let Some(node) = entry.node.as_deref() else {
+            return Ok(None);
+        };
+        let Some(row) = self
+            .rows
+            .iter()
+            .find(|r| r.get("id").and_then(Value::as_str) == Some(node))
+        else {
+            return Ok(None);
+        };
+        let closed = closed(row);
+        if (QuietGuards {
+            row,
+            node,
+            sid,
+            rulings: &self.rulings,
+            resolve: &|token| {
+                if let Some(node) = self.numbers.borrow().get(token) {
+                    return Some(node.clone());
                 }
-                return Ok(());
-            }
-            let state_path = dir.join(format!("{sid}.json"));
-            let mut episode: Episode = match std::fs::read(&state_path) {
-                Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| e.to_string())?,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Episode::default(),
-                Err(e) => return Err(e.to_string()),
-            };
-            let path = entry
-                .transcript_path
-                .as_deref()
-                .filter(|p| Path::new(p).is_file())
-                .map(std::path::PathBuf::from)
-                .or_else(|| {
-                    stores
-                        .matches(entry)?
-                        .into_iter()
-                        .max_by_key(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok())
-                });
-            let native_codex_thread = entry.harness_kind() == Harness::Codex && entry.mux.is_none();
-            let daemon_dead = native_codex_thread
-                && *codex_daemon_dead.get_or_insert_with(|| {
-                    let adapter = crate::codex_inject::CodexDaemonAdapter::from_environment();
-                    adapter.provider_pid_start().map_or_else(
-                        || !adapter.socket_up(),
-                        |(pid, start)| !crate::daemon::pid_is_ours(pid, Some(start)),
-                    )
-                });
-            let thread_unloaded = native_codex_thread
-                && !daemon_dead
-                && loaded
-                    .get_or_insert_with(crate::codex_inject::loaded_thread_ids)
-                    .as_ref()
-                    .is_ok_and(|roster| !roster.contains(sid));
-            let dead = matches!(
-                entry.status,
-                crate::AgentStatus::Failed
-                    | crate::AgentStatus::Exited
-                    | crate::AgentStatus::PermanentDead
-            ) || entry.pid.is_some_and(|pid| crate::daemon::pid_is_gone(pid))
-                || daemon_dead
-                || thread_unloaded;
-            // A claude row fno reads dead whose vendor word reads stopped
-            // is a deliberate stop the journal never recorded. The listing
-            // read is spent only on dead rows, never on a healthy fleet's
-            // pass: a vendor-stopped row's pid is gone, so it reads dead
-            // on the same probe the rest of the ladder uses.
-            if dead && vendor_stopped(entry, &mut vendor_listing_memo) {
-                return Ok(());
-            }
-            let transcript_tail = match path.as_deref() {
-                Some(path) => tail(path, episode.pending.as_ref().map(|p| p.0.as_str())),
-                None if dead => Some(Tail::default()),
-                None => None,
-            };
-            let Some(tail) = transcript_tail else {
-                return Ok(());
-            };
-            // A tool call still open inside its own timeout is a worker in
-            // a foreground wait (a REST loop, a long test run). Not quiet.
-            // A dead pid cannot be waiting on its own call, so it skips the hold.
-            if !dead && tail.call_open(now) {
-                return Ok(());
-            }
-            // A worker whose newest help route still parks it waits on the
-            // route's own owner, the sweep's timer or a human answer, so the
-            // ladder holds. Activity newer than the row lifts the park back
-            // into the ordinary ladder: the worker is back, or the owner's
-            // wake just landed.
-            if help_parked(help_parks.get(sid), tail.activity, dead) {
-                return Ok(());
-            }
-            let read_receipt = episode
-                .pending
-                .as_ref()
-                .filter(|_| tail.read)
-                .map(|(marker, _, stage)| (marker.clone(), *stage));
-            let decision = on_closed(
-                action(
-                    &mut episode,
-                    &tail,
-                    now,
-                    own && claim_state == crate::claims::ClaimState::Live,
-                    dead,
-                ),
-                closed,
-            );
-            // A run that already reached a terminal verdict (DonePRGreen and
-            // every other TerminationReason) reads to this ladder like a
-            // merely quiet worker: a stale transcript tail plus a live
-            // run-driver claim is exactly the ended-run shape. The newest
-            // termination row holds every move past Wait - no nudge, resume
-            // or help against finished work - while the closed-node stop
-            // still passes through, freeing a finished seat is not a request
-            // against the pool.
-            let worked_ms = hosts.get(sid).and_then(|host| host.worked_ms);
-            let terminal = terminal_run(&watches, sid, worked_ms);
-            let (decision, skip_reason) =
-                terminal_hold(decision, terminal.as_deref(), &mut episode.terminal_skip);
-            if let Some(reason) = skip_reason {
-                emitter
+                let node = crate::numbers::resolve_node(token)?;
+                self.numbers
+                    .borrow_mut()
+                    .insert(token.to_string(), node.clone());
+                Some(node)
+            },
+            settle_watches: &self.settle_watches,
+            watches: &self.watches,
+            person_parks: &self.person_parks,
+            now: self.now,
+        })
+        .holds()
+        {
+            return Ok(None);
+        }
+        let (claim_state, claim) = crate::claims::status(&format!("node:{node}"), None);
+        let own = claim.as_ref().is_some_and(|c| {
+            c.session_id.as_deref() == Some(sid) || c.holder == format!("target-session:{sid}")
+        });
+        if matches!(
+            claim_state,
+            crate::claims::ClaimState::Live | crate::claims::ClaimState::Suspect
+        ) && !own
+        {
+            return Ok(None);
+        }
+        if claim_state == crate::claims::ClaimState::Corrupted {
+            return Ok(None);
+        }
+        // A row a lead stopped on purpose is the lead's, not quiet
+        // recovery's: send no nudge, no resume and no help for it. When
+        // its work also delivered, the revival rule records the skip it
+        // mandates; an open node stays the silent grace skip. A claude
+        // stop run outside fno journals nothing, so its stop is read
+        // off the vendor listing further down, once the row is dead.
+        if self.stopped.contains(sid) {
+            if let Some(reason) = stopped_skip_reason(closed) {
+                self.emitter
                     .emit(
                         "quiet_worker_skip",
-                        &json!({"session_id": sid, "node": node,
+                        &json!({"session_id": sid, "node": node, "reason": reason}),
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
+            return Ok(None);
+        }
+        Ok(Some(QuietEligibility {
+            worker: QuietWorker { entry, sid, node },
+            closed,
+            live_claim: own && claim_state == crate::claims::ClaimState::Live,
+        }))
+    }
+    fn process(&mut self, entry: &RegistryEntry) -> Result<(), QuietActionError> {
+        let Some(QuietEligibility {
+            worker,
+            closed,
+            live_claim,
+        }) = self.eligible(entry)?
+        else {
+            return Ok(());
+        };
+        let QuietWorker { sid, node, .. } = worker;
+        let state_path = self.dir.join(format!("{sid}.json"));
+        let mut episode: Episode = match std::fs::read(&state_path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| e.to_string())?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Episode::default(),
+            Err(e) => return Err(QuietActionError(e.to_string())),
+        };
+        let Some(QuietObservation { path, tail, dead }) = self.observe(entry, sid, &episode) else {
+            return Ok(());
+        };
+        let read_receipt = episode
+            .pending
+            .as_ref()
+            .filter(|_| tail.read)
+            .map(|(marker, _, stage)| (marker.clone(), *stage));
+        let decision = on_closed(
+            action(&mut episode, &tail, self.now, live_claim, dead),
+            closed,
+        );
+        let decision = self.shield(
+            QuietWorker { entry, sid, node },
+            &mut episode,
+            path.as_deref(),
+            decision,
+        )?;
+        if decision != Action::Wait {
+            self.acted += 1;
+        }
+        let handoff = perform_quiet_action(
+            QuietAction {
+                entry,
+                sid,
+                node,
+                episode: &mut episode,
+                tail: &tail,
+                now: self.now,
+                emitter: &self.emitter,
+                claude_home: &self.claude_home,
+            },
+            decision,
+        )
+        .map_err(|e| e.to_string())?;
+        self.persist(
+            QuietWorker { entry, sid, node },
+            &mut episode,
+            &state_path,
+            read_receipt,
+            handoff,
+        )
+    }
+    fn observe(
+        &mut self,
+        entry: &RegistryEntry,
+        sid: &str,
+        episode: &Episode,
+    ) -> Option<QuietObservation> {
+        let path = entry
+            .transcript_path
+            .as_deref()
+            .filter(|p| Path::new(p).is_file())
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                self.stores
+                    .matches(entry)?
+                    .into_iter()
+                    .max_by_key(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok())
+            });
+        let native_codex_thread = entry.harness_kind() == Harness::Codex && entry.mux.is_none();
+        let daemon_dead = native_codex_thread
+            && *self.codex_daemon_dead.get_or_insert_with(|| {
+                let adapter = crate::codex_inject::CodexDaemonAdapter::from_environment();
+                adapter.provider_pid_start().map_or_else(
+                    || !adapter.socket_up(),
+                    |(pid, start)| !crate::daemon::pid_is_ours(pid, Some(start)),
+                )
+            });
+        let thread_unloaded = native_codex_thread
+            && !daemon_dead
+            && self
+                .loaded
+                .get_or_insert_with(crate::codex_inject::loaded_thread_ids)
+                .as_ref()
+                .is_ok_and(|roster| !roster.contains(sid));
+        let dead = matches!(
+            entry.status,
+            crate::AgentStatus::Failed
+                | crate::AgentStatus::Exited
+                | crate::AgentStatus::PermanentDead
+        ) || entry.pid.is_some_and(|pid| crate::daemon::pid_is_gone(pid))
+            || daemon_dead
+            || thread_unloaded;
+        // A claude row fno reads dead whose vendor word reads stopped
+        // is a deliberate stop the journal never recorded. The listing
+        // read is spent only on dead rows, never on a healthy fleet's
+        // pass: a vendor-stopped row's pid is gone, so it reads dead
+        // on the same probe the rest of the ladder uses.
+        if dead && vendor_stopped(entry, &mut self.vendor_listing_memo) {
+            return None;
+        }
+        let transcript_tail = match path.as_deref() {
+            Some(path) => tail(path, episode.pending.as_ref().map(|p| p.0.as_str())),
+            None if dead => Some(Tail::default()),
+            None => None,
+        };
+        let tail = transcript_tail?;
+        // A tool call still open inside its own timeout is a worker in
+        // a foreground wait (a REST loop, a long test run). Not quiet.
+        // A dead pid cannot be waiting on its own call, so it skips the hold.
+        if !dead && tail.call_open(self.now) {
+            return None;
+        }
+        // A worker whose newest help route still parks it waits on the
+        // route's own owner, the sweep's timer or a human answer, so the
+        // ladder holds. Activity newer than the row lifts the park back
+        // into the ordinary ladder: the worker is back, or the owner's
+        // wake just landed.
+        if help_parked(self.help_parks.get(sid), tail.activity, dead) {
+            return None;
+        }
+        Some(QuietObservation { path, tail, dead })
+    }
+    /// The merge hold on the worker's bound PR, read only on a tick the
+    /// ladder wants to act. A failed read of any kind is no hold.
+    fn hold_reading(&self, entry: &RegistryEntry, node: &str) -> Option<String> {
+        let rows = PassRows(self.rows);
+        let cwd = Path::new(&entry.cwd);
+        merge_hold(
+            rows.row(node)?,
+            &rows,
+            |pr| crate::pr_status::cache::cached_facts(cwd, pr, None),
+            |pr| crate::pr_admission::hold_label_live("gh", cwd, pr),
+        )
+    }
+    /// The worker's row id when the complete claude listing shows it
+    /// waiting on a permission prompt, else `None`. The one judge of the
+    /// row is the prompt-wait predicate; this adds no second prompt
+    /// test. The read rides the same memoized listing [`vendor_stopped`]
+    /// uses, so one pass spends one read. A failed or partial listing, a
+    /// non-claude harness and an unmatched row hold no seat: recovery
+    /// runs as before.
+    fn prompt_wait_reading(&mut self, entry: &RegistryEntry) -> Option<String> {
+        if entry.harness_kind() != Harness::Claude {
+            return None;
+        }
+        let snapshot = self.vendor_listing_memo.get_or_insert_with(vendor_listing);
+        if !snapshot.is_known() {
+            return None;
+        }
+        let carries_pids = snapshot.carries_pids();
+        let row_id = crate::daemon::roster_death::claude_row_id(entry)?;
+        snapshot
+            .find(&row_id)
+            .filter(|row| crate::prompt_wait::waiting_on_permission(row, carries_pids))
+            .map(|_| row_id)
+    }
+    fn shield(
+        &mut self,
+        worker: QuietWorker<'_>,
+        episode: &mut Episode,
+        path: Option<&Path>,
+        decision: Action,
+    ) -> Result<Action, QuietActionError> {
+        let QuietWorker { entry, sid, node } = worker;
+        // A run that already reached a terminal verdict (DonePRGreen and
+        // every other TerminationReason) reads to this ladder like a
+        // merely quiet worker: a stale transcript tail plus a live
+        // run-driver claim is exactly the ended-run shape. The newest
+        // termination row holds every move past Wait - no nudge, resume
+        // or help against finished work - while the closed-node stop
+        // still passes through, freeing a finished seat is not a request
+        // against the pool.
+        let worked_ms = self.hosts.get(sid).and_then(|host| host.worked_ms);
+        let terminal = terminal_run(&self.watches, sid, worked_ms);
+        let (decision, skip_reason) =
+            stand_down(decision, terminal.as_deref(), &mut episode.terminal_skip);
+        if let Some(reason) = skip_reason {
+            self.emitter
+                .emit(
+                    "quiet_worker_skip",
+                    &json!({"session_id": sid, "node": node,
                     "reason": format!("run terminal ({reason}); quiet-recovery stands down")}),
-                    )
-                    .map_err(|e| e.to_string())?;
-            }
-            // A worker blocked on a provider quota wall reads exactly like a
-            // stuck one: silent transcript, failing tail. Every nudge, resume
-            // and help mail is one more rejected request against the shared
-            // pool, so the ladder holds until the 429's reset; the check-in's
-            // lane reading carries the block instead.
-            let quota_reading =
-                if matches!(decision, Action::Nudge(_) | Action::Recover | Action::Help) {
-                    quota_reset_ahead(
-                        path.as_deref(),
-                        entry.harness_kind() == Harness::Codex,
-                        now,
-                        || entry_reset_zone(entry),
-                    )
-                } else {
-                    None
-                };
-            let (decision, quota_event) =
-                hold(decision, &mut episode.quota_reset_at, quota_reading, now);
-            if let Some(held) = quota_event {
-                let row = match quota_reading {
-                    Some(reset) => json!({"session_id": sid, "node": node, "held": held,
+                )
+                .map_err(|e| e.to_string())?;
+        }
+        let held = matches!(decision, Action::Nudge(_) | Action::Recover | Action::Help)
+            .then(|| self.hold_reading(entry, node))
+            .flatten();
+        let (decision, skip_reason) = stand_down(decision, held.as_deref(), &mut episode.hold_skip);
+        if let Some(reason) = skip_reason {
+            self.emitter
+                .emit(
+                    "quiet_worker_skip",
+                    &json!({"session_id": sid, "node": node,
+                    "reason": format!("merge hold ({reason}); quiet-recovery stands down")}),
+                )
+                .map_err(|e| e.to_string())?;
+        }
+        // A worker parked on a permission prompt reads exactly like a
+        // stuck one: silent transcript, live pid, one takeover mail away
+        // from stepping on an answer a person owns. The vendor listing is
+        // the only witness for a native claude thread (no pane to
+        // scrape), so the prompt-wait predicate folds in as a stand-down
+        // reason: no nudge, resume or help against the wait; the
+        // prompt-wait notice stays the only message. The read rides the
+        // same memoized listing the vendor-stopped check uses and is
+        // spent only on a tick the ladder wants to act. A listing that
+        // failed or is partial holds no seat, and the closed-node stop
+        // still passes through.
+        let waiting = matches!(decision, Action::Nudge(_) | Action::Recover | Action::Help)
+            .then(|| self.prompt_wait_reading(entry))
+            .flatten();
+        let (decision, skip_reason) =
+            stand_down(decision, waiting.as_deref(), &mut episode.prompt_skip);
+        if let Some(reason) = skip_reason {
+            self.emitter
+                .emit(
+                    "quiet_worker_skip",
+                    &json!({"session_id": sid, "node": node,
+                    "reason": format!("permission prompt ({reason}); quiet-recovery stands down")}),
+                )
+                .map_err(|e| e.to_string())?;
+        }
+        // A worker blocked on a provider quota wall reads exactly like a
+        // stuck one: silent transcript, failing tail. Every nudge, resume
+        // and help mail is one more rejected request against the shared
+        // pool, so the ladder holds until the 429's reset; the check-in's
+        // lane reading carries the block instead.
+        let quota_reading = if matches!(decision, Action::Nudge(_) | Action::Recover | Action::Help)
+        {
+            quota_reset_ahead(
+                path,
+                entry.harness_kind() == Harness::Codex,
+                self.now,
+                || entry_reset_zone(entry),
+            )
+        } else {
+            None
+        };
+        let (decision, quota_event) = hold(
+            decision,
+            &mut episode.quota_reset_at,
+            quota_reading,
+            self.now,
+        );
+        if let Some(held) = quota_event {
+            let row = match quota_reading {
+                Some(reset) => json!({"session_id": sid, "node": node, "held": held,
                         "reset_at_iso": crate::provider_cap::epoch_to_rfc3339(reset)}),
-                    None => json!({"session_id": sid, "node": node, "held": held}),
-                };
-                emitter
-                    .emit("quiet_worker_quota_hold", &row)
+                None => json!({"session_id": sid, "node": node, "held": held}),
+            };
+            self.emitter
+                .emit("quiet_worker_quota_hold", &row)
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(decision)
+    }
+    fn persist(
+        &mut self,
+        worker: QuietWorker<'_>,
+        episode: &mut Episode,
+        state_path: &Path,
+        read_receipt: Option<(String, u8)>,
+        handoff: Option<String>,
+    ) -> Result<(), QuietActionError> {
+        let QuietWorker { entry, sid, node } = worker;
+        if let Some((marker, stage)) = read_receipt {
+            if stage == 3 {
+                self.emitter
+                    .emit(
+                        "quiet_worker_recovery",
+                        &json!({"session_id": sid, "node": node,
+                        "reason": format!("recipient transcript confirms recovery read [{marker}]"),
+                        "delivery": "read"}),
+                    )
+                    .map_err(|e| e.to_string())?;
+            } else {
+                self.emitter
+                    .emit(
+                        "quiet_worker_nudge",
+                        &json!({"session_id": sid, "node": node,
+                        "stage": stage, "marker": marker, "delivery": "read"}),
+                    )
                     .map_err(|e| e.to_string())?;
             }
-            if decision != Action::Wait {
-                acted += 1;
+        }
+        let bytes = serde_json::to_vec(episode).map_err(|e| e.to_string())?;
+        let tmp = state_path.with_extension("tmp");
+        std::fs::write(&tmp, bytes)
+            .and_then(|_| std::fs::rename(tmp, state_path))
+            .map_err(|e| e.to_string())?;
+        if let Some(reason) = handoff {
+            escalate_handoff(
+                &self.dir,
+                state_path,
+                sid,
+                episode,
+                entry,
+                &crate::gc_sweep::read_graph_rows(self.home)
+                    .ok_or_else(|| "graph unreadable".to_string())?
+                    .as_slice(),
+                &self.home.registry_json(),
+                &mut self.owners,
+                node,
+                &reason,
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+}
+
+struct QuietGuards<'a> {
+    row: &'a Value,
+    node: &'a str,
+    sid: &'a str,
+    rulings: &'a [Value],
+    resolve: &'a dyn Fn(&str) -> Option<String>,
+    settle_watches: &'a [super::SettleWatch],
+    watches: &'a [crate::watch_expiry::Evidence],
+    person_parks: &'a std::collections::HashSet<String>,
+    now: i64,
+}
+
+impl QuietGuards<'_> {
+    fn holds(self) -> bool {
+        let Self {
+            row,
+            node,
+            sid,
+            rulings,
+            resolve,
+            settle_watches,
+            watches,
+            person_parks,
+            now,
+        } = self;
+        let field = |k: &str| row.get(k).and_then(Value::as_str);
+        let closed = closed(row);
+        if field("status") == Some("deferred") {
+            return true;
+        }
+
+        // A park ruling on the node or a pause ruling on its project
+        // holds any worker in the seat: the ruling, not quiet recovery,
+        // decides when the work resumes. A closed node keeps its
+        // stop-and-free-seat ritual.
+        if closed.is_none()
+            && crate::gc::paused_reason_with(
+                node,
+                field("status").unwrap_or(""),
+                field("project"),
+                rulings,
+                resolve,
+            )
+            .is_some()
+        {
+            return true;
+        }
+        if settle_watches.iter().any(|w| {
+            (w.watch.session_id == sid || w.codex_thread_id.as_deref() == Some(sid))
+                && watch_shielded(&w.watch, watches, now * 1000)
+        }) {
+            return true;
+        }
+        if closed.is_none() && person_parks.contains(sid) {
+            return true;
+        }
+        false
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+struct QuietActionError(String);
+
+impl From<String> for QuietActionError {
+    fn from(error: String) -> Self {
+        Self(error)
+    }
+}
+
+struct QuietAction<'a> {
+    entry: &'a RegistryEntry,
+    sid: &'a str,
+    node: &'a str,
+    episode: &'a mut Episode,
+    tail: &'a Tail,
+    now: i64,
+    emitter: &'a crate::events::EventEmitter,
+    claude_home: &'a crate::claude_ask::ClaudeHome,
+}
+
+fn perform_quiet_action(
+    context: QuietAction<'_>,
+    decision: Action,
+) -> Result<Option<String>, QuietActionError> {
+    let QuietAction {
+        entry,
+        sid,
+        node,
+        episode,
+        tail,
+        now,
+        emitter,
+        claude_home,
+    } = context;
+    let mut handoff = None;
+    match decision {
+        Action::Wait => {}
+        Action::Nudge(stage) => {
+            nudge_worker(
+                QuietAction {
+                    entry,
+                    sid,
+                    node,
+                    episode,
+                    tail,
+                    now,
+                    emitter,
+                    claude_home,
+                },
+                stage,
+            )?;
+        }
+        Action::Recover => {
+            let marker = format!("quiet-recovery:{sid}:{}:resume", episode.activity);
+            let text = format!("control: The previous worker stopped with unfinished work. Continue the assigned work in this same worktree from the last completed step, preserving all changes. [{marker}]");
+            let result = restore(entry, sid, &text);
+            episode.recovered = true;
+            let reason = match &result {
+                Ok(()) => format!("resume sent; transcript read pending [{marker}]"),
+                Err(error) => format!(
+                    "{error}; {}",
+                    salvage(entry, sid, now, claude_home).unwrap_or_else(|e| format!(
+                        "salvage refused: {e}; preserve worktree {}",
+                        entry.cwd
+                    ))
+                ),
+            };
+            emitter
+                .emit(
+                    "quiet_worker_recovery",
+                    &json!({"session_id": sid, "node": node, "reason": reason}),
+                )
+                .map_err(|e| e.to_string())?;
+            if result.is_err() {
+                episode.recovery_reason = Some(reason.clone());
+                handoff = Some(reason);
+                // The escalation intent persists with the state save
+                // below, before the handoff runs: a failed owner
+                // resolution must not re-decide this on a later pass.
+                episode.escalated = true;
+            } else {
+                episode.recovery_reason = Some(reason.clone());
+                episode.pending = Some((marker, now, 3));
             }
-            let mut handoff = None;
-            match decision {
-                Action::Wait => {}
-                Action::Nudge(stage) => {
-                    let marker = format!("quiet-recovery:{sid}:{}:{stage}", episode.activity);
-                    let receipt = crate::receipt::build_reap_receipt(
-                        entry,
-                        None,
-                        crate::receipt::Writer::RegistryWrite,
-                        &|_| None,
-                    )?;
-                    let text = if stage == 1 {
-                        if tail.failed {
-                            format!("control: previous turn failed on {node}. Continue the assigned work or emit <help>. [{marker}]")
-                        } else {
-                            format!("control: quiet 15 min on {node}, what blocks you? continue or emit <help>. {} [{marker}]", park_hint(node))
-                        }
-                    } else {
-                        format!("control: quiet 30 min on {node}. Continue or emit <help>. {} Exact harness resume: {} [{marker}]", park_hint(node), receipt.resume)
-                    };
-                    // A transport ack is only handed. The next transcript read
-                    // confirms read before this attempt can advance the ladder.
-                    episode.pending = Some((marker.clone(), now, stage));
-                    let (code, out, error) = command(
-                        &[
-                            "fno",
-                            "agents",
-                            "mail",
-                            "send",
-                            "--from-name",
-                            SENDER,
-                            "--origin",
-                            "scheduler",
-                            sid,
-                            &text,
-                        ],
-                        &entry.cwd,
-                    );
-                    let delivery = if crate::mail_inject::mail_send_accepted(code, &out) {
-                        "handed"
-                    } else if crate::mail_inject::mail_send_receipt(&out).contains("durable") {
-                        "queued"
-                    } else {
-                        "failed"
-                    };
-                    emitter
-                        .emit(
-                            "quiet_worker_nudge",
-                            &json!({"session_id": sid, "node": node, "stage": stage,
-                    "marker": marker, "delivery": delivery, "exit": code, "receipt": out, "error": error}),
-                        )
-                        .map_err(|e| e.to_string())?;
-                }
-                Action::Recover => {
-                    let marker = format!("quiet-recovery:{sid}:{}:resume", episode.activity);
-                    let text = format!("control: The previous worker stopped with unfinished work. Continue the assigned work in this same worktree from the last completed step, preserving all changes. [{marker}]");
-                    let result = restore(entry, sid, &text);
-                    episode.recovered = true;
-                    let reason = match &result {
-                        Ok(()) => format!("resume sent; transcript read pending [{marker}]"),
-                        Err(error) => format!(
-                            "{error}; {}",
-                            salvage(entry, sid, now, &claude_home).unwrap_or_else(|e| format!(
-                                "salvage refused: {e}; preserve worktree {}",
-                                entry.cwd
-                            ))
-                        ),
-                    };
-                    emitter
-                        .emit(
-                            "quiet_worker_recovery",
-                            &json!({"session_id": sid, "node": node, "reason": reason}),
-                        )
-                        .map_err(|e| e.to_string())?;
-                    if result.is_err() {
-                        episode.recovery_reason = Some(reason.clone());
-                        handoff = Some(reason);
-                        // The escalation intent persists with the state save
-                        // below, before the handoff runs: a failed owner
-                        // resolution must not re-decide this on a later pass.
-                        episode.escalated = true;
-                    } else {
-                        episode.recovery_reason = Some(reason.clone());
-                        episode.pending = Some((marker, now, 3));
-                    }
-                }
-                Action::Stop(why) => {
-                    let (code, out, error) = command(&["fno", "agents", "stop", sid], &entry.cwd);
-                    episode.escalated = true;
-                    let receipt =
-                        crate::attention_arm::last_line(if code == 0 { &out } else { &error });
-                    emitter
+        }
+        Action::Stop(why) => {
+            let (code, out, error) = command(&["fno", "agent", "session", "stop", sid], &entry.cwd);
+            episode.escalated = true;
+            let receipt = crate::attention_arm::last_line(if code == 0 { &out } else { &error });
+            emitter
                         .emit(
                             "quiet_worker_recovery",
                             &json!({"session_id": sid, "node": node,
                         "reason": format!("node {why}: stopped the idle worker instead of resuming it (exit {code}: {receipt})")}),
                         )
                         .map_err(|e| e.to_string())?;
-                }
-                Action::Help => {
-                    // Persisted with the save below, before the handoff: one
-                    // escalation attempt per episode, and the single error
-                    // row names the failure when the lead never gets it.
-                    episode.escalated = true;
-                    handoff = Some(episode.recovery_reason.clone().unwrap_or_else(|| {
-                        "worker stayed quiet after read-confirmed nudges".to_string()
-                    }));
-                }
-            }
-            if let Some((marker, stage)) = read_receipt {
-                if stage == 3 {
-                    emitter
-                        .emit(
-                            "quiet_worker_recovery",
-                            &json!({"session_id": sid, "node": node,
-                        "reason": format!("recipient transcript confirms recovery read [{marker}]"),
-                        "delivery": "read"}),
-                        )
-                        .map_err(|e| e.to_string())?;
-                } else {
-                    emitter
-                        .emit(
-                            "quiet_worker_nudge",
-                            &json!({"session_id": sid, "node": node,
-                        "stage": stage, "marker": marker, "delivery": "read"}),
-                        )
-                        .map_err(|e| e.to_string())?;
-                }
-            }
-            let bytes = serde_json::to_vec(&episode).map_err(|e| e.to_string())?;
-            let tmp = state_path.with_extension("tmp");
-            std::fs::write(&tmp, bytes)
-                .and_then(|_| std::fs::rename(tmp, &state_path))
-                .map_err(|e| e.to_string())?;
-            if let Some(reason) = handoff {
-                escalate_handoff(
-                    &dir,
-                    &state_path,
-                    sid,
-                    &mut episode,
-                    entry,
-                    &rows,
-                    &home.registry_json(),
-                    &mut owners,
-                    node,
-                    &reason,
-                )
-                .map_err(|e| e.to_string())?;
-            }
-            Ok(())
-        })();
-        if let Err(error) = result {
-            emitter
-                .emit(
-                    "quiet_worker_error",
-                    &json!({"name": entry.name, "reason": error}),
-                )
-                .map_err(|e| e.to_string())?;
         }
-        if acted >= 4 {
-            break;
+        Action::Help => {
+            // Persisted with the save below, before the handoff: one
+            // escalation attempt per episode, and the single error
+            // row names the failure when the lead never gets it.
+            episode.escalated = true;
+            handoff =
+                Some(episode.recovery_reason.clone().unwrap_or_else(|| {
+                    "worker stayed quiet after read-confirmed nudges".to_string()
+                }));
         }
     }
-    prune_salvage_refs(&registry, &dir, now)?;
+    Ok(handoff)
+}
+
+fn nudge_worker(context: QuietAction<'_>, stage: u8) -> Result<(), QuietActionError> {
+    let QuietAction {
+        entry,
+        sid,
+        node,
+        episode,
+        tail,
+        now,
+        emitter,
+        ..
+    } = context;
+    let marker = format!("quiet-recovery:{sid}:{}:{stage}", episode.activity);
+    let receipt = crate::receipt::build_reap_receipt(
+        entry,
+        None,
+        crate::receipt::Writer::RegistryWrite,
+        &|_| None,
+    )?;
+    let text = if stage == 1 {
+        if tail.failed {
+            format!("control: previous turn failed on {node}. Continue the assigned work or emit <help>. [{marker}]")
+        } else {
+            format!("control: quiet 15 min on {node}, what blocks you? continue or emit <help>. {} [{marker}]", park_hint(node))
+        }
+    } else {
+        format!("control: quiet 30 min on {node}. Continue or emit <help>. {} Exact harness resume: {} [{marker}]", park_hint(node), receipt.resume)
+    };
+    // A transport ack is only handed. The next transcript read
+    // confirms read before this attempt can advance the ladder.
+    episode.pending = Some((marker.clone(), now, stage));
+    let (code, out, error) = command(
+        &[
+            "fno",
+            "mail",
+            "send",
+            "--from-name",
+            SENDER,
+            "--origin",
+            "scheduler",
+            sid,
+            &text,
+        ],
+        &entry.cwd,
+    );
+    let delivery = if crate::mail_inject::mail_send_accepted(code, &out) {
+        "handed"
+    } else if crate::mail_inject::mail_send_receipt(&out).contains("durable") {
+        "queued"
+    } else {
+        "failed"
+    };
+    emitter
+                        .emit(
+                            "quiet_worker_nudge",
+                            &json!({"session_id": sid, "node": node, "stage": stage,
+                    "marker": marker, "delivery": delivery, "exit": code, "receipt": out, "error": error}),
+                        )
+                        .map_err(|e| e.to_string())?;
     Ok(())
 }
 
