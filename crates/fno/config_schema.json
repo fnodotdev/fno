@@ -1944,6 +1944,37 @@
       ],
       "default": null,
       "title": "Lifecycle"
+     },
+     "peak": {
+      "anyOf": [
+       {
+        "items": {
+         "additionalProperties": {},
+         "type": "object"
+        },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Peak"
+     },
+     "billed_by": {
+      "anyOf": [
+       {
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "title": "Billed By"
      }
     },
     "title": "ModelProvider",

@@ -105,3 +105,47 @@ fn utc_hours_window_rows() {
         "chain: {chain:?}"
     );
 }
+
+/// Monday 2026-12-28T08:00:00Z, inside the shipped z.ai window.
+const PEAK: u64 = 1_798_444_800;
+
+fn text<'a>(out: &'a serde_json::Value, at: &str) -> Option<&'a str> {
+    out.pointer(at).and_then(serde_json::Value::as_str)
+}
+
+/// Peak hours skip a held lane only when another lane can take the work.
+#[test]
+fn peak_hours_move_the_pick_only_when_another_lane_is_free() {
+    let out = resolve_slot_payload(&payload(json!({"now_epoch": PEAK})));
+    assert_eq!(text(&out, "/candidate/lane"), Some("sonnet-x"));
+    let chain = chain_of(&out);
+    assert!(
+        chain
+            .iter()
+            .any(|l| l.contains("peak provider=zai off_peak=2026-12-28T10:00Z")),
+        "chain: {chain:?}"
+    );
+
+    for on_exhausted in ["refuse", "queue"] {
+        let out = resolve_slot_payload(&payload(json!({
+            "now_epoch": PEAK,
+            "lanes_raw": ["flash-x"],
+            "profile": {"on_exhausted": on_exhausted, "by_difficulty": {}},
+        })));
+        assert_eq!(
+            text(&out, "/candidate/lane"),
+            Some("flash-x"),
+            "{on_exhausted}: {out}"
+        );
+    }
+
+    // Every lane spent, held one included: the profile answers as before.
+    let out = resolve_slot_payload(&payload(json!({
+        "now_epoch": PEAK,
+        "lanes_raw": ["flash-x"],
+        "profile": {"on_exhausted": "queue", "by_difficulty": {}},
+        "capacity": {"claude": {"state": "ok", "accounts": {"zai-main": "exhausted"},
+                                "evidence": {}, "resets": {}}},
+    })));
+    assert_eq!(text(&out, "/reason_kind"), Some("capacity-queue"), "{out}");
+}

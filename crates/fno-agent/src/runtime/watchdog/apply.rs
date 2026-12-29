@@ -3,6 +3,7 @@
 use super::tail::{tail_facts, CONFIRM_RECORDS, TAIL_RECORDS};
 use super::{branch_commit_count, sandbox_denial_text, Verdict, SANDBOX_BLOCKED, STRANDED, WAKE};
 use crate::harness::{AsHarness, Harness};
+use crate::paths::AgentsHome;
 use std::path::Path;
 use std::process::{Command, Output};
 use std::time::Duration;
@@ -106,6 +107,28 @@ pub(crate) fn apply_verdict(
     apply_wake(v, cwd, agent, None)
 }
 
+/// Why a wake waits: the vendor it would land on is inside its peak hours.
+fn wake_waits(
+    home: &AgentsHome,
+    v: &Verdict,
+    cwd: &str,
+    route: Option<&str>,
+    now_s: f64,
+) -> Option<String> {
+    let dir = std::path::Path::new(cwd);
+    let now = now_s as i64;
+    let held = match route {
+        Some(route) => {
+            crate::spawn::peak::held(dir, &crate::spawn_route::route_vendor(route, dir)?, now)
+        }
+        None => crate::spawn::peak::session_held(home, &v.row_id, now),
+    }?;
+    Some(format!(
+        "{} wake waits: provider {} is at peak hours until {}",
+        v.verdict, held.vendor, held.off_peak
+    ))
+}
+
 /// Move a stranded row off the capped provider, by hand. The tick starts the
 /// same move through [`super::restart`].
 fn apply_stranded(v: &Verdict, cwd: &str, agent: &str) -> (String, String) {
@@ -203,6 +226,15 @@ fn apply_sandbox_blocked(v: &Verdict, cwd: &str, node: Option<&str>) -> (String,
 }
 
 fn apply_wake(v: &Verdict, cwd: &str, agent: &str, route: Option<&str>) -> (String, String) {
+    if let Some(line) = wake_waits(
+        &AgentsHome::from_env(),
+        v,
+        cwd,
+        route,
+        super::sweep::now_epoch_s(),
+    ) {
+        return (SKIPPED.to_string(), line);
+    }
     let before = tail_facts(&v.row_id, cwd, agent, TAIL_RECORDS);
     let before_epoch = before.and_then(|f| f.last_event_epoch);
     let mut args = vec![

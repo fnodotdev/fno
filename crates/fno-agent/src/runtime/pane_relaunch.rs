@@ -412,7 +412,20 @@ pub fn run_resume_argv(rest: &[String]) -> i32 {
     match build_resume_argv_split(harness, session_id, cwd.as_deref(), pin_cd) {
         Some(argv) => {
             if json {
-                println!("{}", serde_json::json!({ "argv": argv }).to_string());
+                let mut reply = serde_json::json!({ "argv": argv });
+                let held = crate::paths::AgentsHome::from_env_opt().and_then(|home| {
+                    crate::spawn::peak::session_held(
+                        &home,
+                        session_id,
+                        crate::spawn::peak::now_epoch(),
+                    )
+                });
+                if let Some(held) = held {
+                    if let Some(map) = reply.as_object_mut() {
+                        map.insert("peak_until".into(), serde_json::json!(held.off_peak));
+                    }
+                }
+                println!("{reply}");
             } else {
                 let quoted = argv
                     .iter()

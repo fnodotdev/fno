@@ -2092,6 +2092,7 @@ async fn portal_ctl_claude_row_replies_the_landing_not_the_fallback() {
             env: vec![],
             config_dir: None,
             plan_ms: 0,
+            peak_until: None,
         }),
     });
 
@@ -2892,6 +2893,7 @@ fn portal_revive_key_swaps_the_verdict_argv_into_the_parked_seat() {
         env: Vec::new(),
         config_dir: None,
         plan_ms: 0,
+        peak_until: None,
     };
     core.reentry_verdict = Some(verdict);
     core.finish_seat_revive(client_id, seat);

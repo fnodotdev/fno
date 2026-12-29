@@ -734,7 +734,14 @@ pub(crate) fn grid_leg(payload: &Value, _rung_base: &str, chain: &mut Vec<Value>
     let prefer = inv_view.prefer_harness.clone().unwrap_or_default();
     clearing = order_candidates(clearing, &objective, &prefer);
     let effort_ok = p.effort_ok.clone().unwrap_or_else(|| json!({}));
+    let peak = peak_clock(&p);
     for row in clearing.iter().chain(unbanded.iter()) {
+        if let Some(held) = peak.as_ref().and_then(|(now, records)| {
+            row_held(&row.raw, records, p.account_record_vendors.as_ref(), *now)
+        }) {
+            chain.push(json!(peak_line(&row.name, &held)));
+            continue;
+        }
         let detail = capacity.get(&row.harness);
         let (mut state, window, _age) = row_capacity(&row.raw, detail);
         if state == "exhausted" || state == "blocked" {
@@ -1231,6 +1238,21 @@ pub fn resolve_slot_payload(payload: &Value) -> Value {
     let mut judged: Option<Value> = None;
     let (resolved, family_lines) = crate::model_family::resolve_payload(payload);
     let mut out = resolve_slot_walk(&resolved, &mut judged);
+    // Peak hours hold a lane only when another lane can take the work. When
+    // the walk found none, judge once more with every lane open, so the
+    // profile's own on_exhausted answers over all of them.
+    if held_a_lane(&out)
+        && out.pointer("/status").and_then(Value::as_str) != Some("pick")
+        && !strict_peak(&resolved)
+    {
+        let mut open = resolved.clone();
+        if let Some(obj) = open.as_object_mut() {
+            obj.insert("peak_off".into(), json!(true));
+            // The first pass already refreshed what it needed.
+            obj.insert("capacity_refresh".into(), json!(false));
+        }
+        out = resolve_slot_walk(&open, &mut judged);
+    }
     if let Some(obj) = out.as_object_mut() {
         // Family lines prepend; the walk's last chain entry stays terminal
         // (spawn_defaults reads slot_chain[-1]).
@@ -1254,6 +1276,69 @@ pub fn resolve_slot_payload(payload: &Value) -> Value {
     }
     crate::route_node_pin::attach_effort_pin(&mut out, payload);
     out
+}
+
+/// The marker every peak skip line carries, in the walk and the grid.
+pub(crate) const PEAK_SKIP: &str = " peak provider=";
+
+fn held_a_lane(out: &Value) -> bool {
+    out.pointer("/chain")
+        .and_then(Value::as_array)
+        .is_some_and(|chain| {
+            chain
+                .iter()
+                .any(|line| line.as_str().is_some_and(|l| l.contains(PEAK_SKIP)))
+        })
+}
+
+/// A caller asking only "is another lane free" wants no second pass.
+fn strict_peak(payload: &Value) -> bool {
+    parse::<de::SlotPayload>(payload)
+        .peak_strict
+        .unwrap_or(false)
+}
+
+/// The provider a lane row bills and whose peak hours hold it now: the route's
+/// vendor, else the account record's, else the vendor the harness names.
+fn row_held(
+    row: &Value,
+    records: &std::collections::BTreeMap<String, crate::provider_route::ProviderRecord>,
+    account_record_vendors: Option<&Value>,
+    now: i64,
+) -> Option<crate::spawn::peak::Held> {
+    let route = row_value(row, "route");
+    let account = row_value(row, "account");
+    let vendor = if route.is_empty() {
+        account_record_vendors
+            .and_then(|v| v.get(&account))
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .or_else(|| {
+                crate::spawn::peak::vendor_of(&row_value(row, "harness"), &row_value(row, "model"))
+            })
+    } else {
+        crate::spawn_route::route_vendor(&route, &slot_cwd())
+    }?;
+    crate::spawn::peak::held_in(records, &vendor, now)
+}
+
+fn peak_line(label: &str, held: &crate::spawn::peak::Held) -> String {
+    format!(
+        "slot skip {label}{PEAK_SKIP}{} off_peak={}",
+        held.vendor, held.off_peak
+    )
+}
+
+/// The clock a walk judges peak hours by, with the provider records.
+fn peak_clock(
+    p: &de::SlotPayload,
+) -> Option<(
+    i64,
+    std::collections::BTreeMap<String, crate::provider_route::ProviderRecord>,
+)> {
+    let now = p.now_epoch.filter(|_| !p.peak_off.unwrap_or(false))?;
+    let records = crate::provider_route::providers(&slot_cwd());
+    Some((i64::try_from(now).ok()?, records))
 }
 
 /// The cwd the command's own capacity read resolves config against: the process
@@ -1701,6 +1786,7 @@ fn resolve_slot_walk(payload: &Value, judged: &mut Option<Value>) -> Value {
     let mut policy_skips: usize = 0;
     let mut capacity_unknown_skips: usize = 0;
     let mut resets_seen: Vec<f64> = Vec::new();
+    let peak = peak_clock(&p);
 
     for (index, (rung, row_name)) in plan.iter().enumerate() {
         let row = match rows.get(row_name) {
@@ -1746,6 +1832,14 @@ fn resolve_slot_walk(payload: &Value, judged: &mut Option<Value>) -> Value {
                 continue;
             }
             windowed = true;
+        }
+        // A held provider never feeds retry_at: a peak end is not a capacity
+        // reset.
+        if let Some(held) = peak.as_ref().and_then(|(now, records)| {
+            row_held(&row, records, p.account_record_vendors.as_ref(), *now)
+        }) {
+            chain.push(json!(peak_line(&lane_label(rung, row_name), &held)));
+            continue;
         }
         if !candidate_supported(&harness, substrate, permission_mode, &thread_seatable) {
             chain.push(json!(format!(

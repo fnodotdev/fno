@@ -791,6 +791,75 @@ fn a_min_band_floor_refuses_a_typed_pin_below_it() {
     assert_eq!(at.exit, 0, "{:?}", at.stderr);
 }
 
+/// At a provider's peak hours an agent that names it is refused while another
+/// lane can take the work; a person, and a caller with no other lane, start
+/// with one warning.
+#[test]
+fn a_named_start_at_peak_is_refused_only_when_another_lane_is_free() {
+    let (guard, root, saved) = hermetic();
+    let rows = "[[routing.models]]\nname = \"zai-flash\"\nharness = \"claude\"\n\
+                model = \"glm-5.3-flash[1m]\"\nroute = \"zai/glm-5.3-flash[1m]\"\n\n\
+                [[routing.models]]\nname = \"sonnet\"\nharness = \"claude\"\n\
+                model = \"claude-sonnet-5-5\"\n";
+    let compose_for = |lanes: &str, person: bool| {
+        let profile = format!("[agents.profiles.target]\nlanes = {lanes}\n\n");
+        std::fs::write(root.join("config.toml"), format!("{profile}{rows}")).unwrap();
+        let argv: Vec<String> = [
+            "spawn",
+            "--name",
+            "w",
+            "--harness",
+            "claude",
+            "--route",
+            "zai/glm-5.3-flash[1m]",
+            "/fno:target x-1",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+        compose(&Inputs {
+            scan: crate::spawn_admission::scan_projection(argv.get(1..).unwrap_or_default()),
+            argv,
+            defaults: toml::Value::Table(toml::map::Map::new()),
+            profiles: format!("target = {{ lanes = {lanes} }}").parse().unwrap(),
+            dispatch_commands: toml::Value::Table(toml::map::Map::new()),
+            roster: vec!["target".to_string()],
+            node_command: None,
+            env_node: None,
+            ambient_harness: "claude".to_string(),
+            apply_permission_builtin: true,
+            // Monday 2026-12-28T08:00:00Z, inside the shipped z.ai window.
+            facts: serde_json::json!({
+                "role_resolves": null,
+                "now_epoch": 1_798_444_800_i64,
+                "person": person,
+            }),
+            leads: toml::Value::Table(toml::map::Map::new()),
+            predecessor_model: None,
+            predecessor_harness: None,
+            hand_off_scope: None,
+            node: None,
+            node_row: None,
+            verbose: false,
+        })
+    };
+    let both = "[\"zai-flash\", \"sonnet\"]";
+    let agent = compose_for(both, false);
+    let person = compose_for(both, true);
+    let only_zai = compose_for("[\"zai-flash\"]", false);
+    drop(guard);
+    clear_hermetic(&root, saved);
+    let said =
+        |answer: &Answer, needle: &str| answer.stderr.iter().filter(|l| l.contains(needle)).count();
+    assert_eq!(agent.exit, 2, "{:?}", agent.stderr);
+    assert_eq!(said(&agent, "lane sonnet can take the work"), 1);
+    assert_eq!(said(&agent, "2026-12-28T10:00Z"), 1);
+    for answer in [&person, &only_zai] {
+        assert_eq!(answer.exit, 0, "{:?}", answer.stderr);
+        assert_eq!(said(answer, "starting anyway"), 1, "{:?}", answer.stderr);
+    }
+}
+
 /// A take-over reason in the environment is a forgery or a stale
 /// leak: nothing sets it, so any spawn under one refuses.
 #[test]

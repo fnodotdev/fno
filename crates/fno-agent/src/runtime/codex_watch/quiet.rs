@@ -1701,6 +1701,11 @@ fn perform_quiet_action(
             )?;
         }
         Action::Recover => {
+            // The episode stays unconsumed, so the first pass after the window
+            // recovers it.
+            if crate::spawn::peak::entry_held(Path::new(&entry.cwd), entry, now).is_some() {
+                return Ok(None);
+            }
             let marker = format!("quiet-recovery:{sid}:{}:resume", episode.activity);
             let text = format!("control: The previous worker stopped with unfinished work. Continue the assigned work in this same worktree from the last completed step, preserving all changes. [{marker}]");
             let result = restore(entry, sid, &text);

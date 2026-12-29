@@ -3706,6 +3706,7 @@ fn staged_reentry_verdict() -> ReentryVerdict {
         ],
         config_dir: Some("/acct/makers/cfg".into()),
         plan_ms: 0,
+        peak_until: None,
     }
 }
 

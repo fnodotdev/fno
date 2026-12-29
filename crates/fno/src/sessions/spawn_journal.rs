@@ -135,6 +135,8 @@ pub(crate) struct ReentryVerdict {
     /// How long the resolver subprocess took; 0 for a verdict built without
     /// one. Read by the portal open's timing row.
     pub(crate) plan_ms: u64,
+    /// When the resumed provider's peak hours end, for a start inside them.
+    pub(crate) peak_until: Option<String>,
 }
 
 impl ReentryVerdict {
@@ -184,6 +186,10 @@ impl ReentryVerdict {
             env,
             config_dir,
             plan_ms: 0,
+            peak_until: value
+                .get("peak_until")
+                .and_then(|v| v.as_str())
+                .map(str::to_string),
         })
     }
 

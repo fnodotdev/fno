@@ -196,7 +196,10 @@ pub fn admit_spawn(args: Vec<String>) -> Result<SpawnAdmitted, i32> {
         let harness = spawn_harness(&argv);
         argv.splice(1..1, ["--harness".to_string(), harness]);
     }
-    crate::claims::take_caller_identity(&crate::pane_spawn::env_wrap::AMBIENT_IDENTITY_ENV);
+    // The person mark is this caller's alone too: no child may inherit it.
+    let mut names = crate::pane_spawn::env_wrap::AMBIENT_IDENTITY_ENV.to_vec();
+    names.push(crate::spawn::peak::PERSON_ENV);
+    crate::claims::take_caller_identity(&names);
     Ok(SpawnAdmitted { argv, model_basis })
 }
 

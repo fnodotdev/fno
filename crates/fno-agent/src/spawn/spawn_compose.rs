@@ -125,7 +125,7 @@ pub fn gather(ask: &Value, cwd: &Path) -> Inputs {
             .unwrap_or_default(),
         ),
         env_node,
-        facts: ask.get("facts").cloned().unwrap_or_else(|| json!({})),
+        facts: peak_facts(ask.get("facts").cloned().unwrap_or_else(|| json!({}))),
         leads: cfg(&["agents", "leads"]),
         predecessor_model: seed
             .predecessor_model
@@ -711,6 +711,9 @@ fn compose_body(inputs: &Inputs, scan: Axes, seam: &mut Seam) {
     {
         let fields = stage.fields();
         if early_return(&stage, fields, seam) {
+            if seam.exit.is_none() {
+                peak_stage(&stage, seam);
+            }
             return;
         }
     }
@@ -729,6 +732,143 @@ fn compose_body(inputs: &Inputs, scan: Axes, seam: &mut Seam) {
         return;
     }
     assemble(&mut stage, seam);
+    peak_stage(&stage, seam);
+}
+
+/// The clock and the person mark a spawn is judged by. A caller that passed
+/// none (the goldens) judges no peak.
+#[derive(serde::Deserialize, Default)]
+#[serde(default)]
+struct PeakFacts {
+    now_epoch: Option<i64>,
+    person: bool,
+}
+
+impl PeakFacts {
+    fn read(facts: &Value) -> Self {
+        PeakFacts::deserialize(facts).unwrap_or_default()
+    }
+}
+
+/// Stamp the clock and the caller's person proof onto the gathered facts; a
+/// value the caller already passed wins, so a test pins both.
+fn peak_facts(mut facts: Value) -> Value {
+    if let Some(map) = facts.as_object_mut() {
+        map.entry("now_epoch")
+            .or_insert_with(|| json!(crate::spawn::peak::now_epoch()));
+        map.entry("person")
+            .or_insert_with(|| json!(crate::spawn::peak::caller_is_person()));
+    }
+    facts
+}
+
+/// A start on a provider inside its peak hours. A person, a resume, a node pin
+/// and a start with no other lane warn and run; any other caller is refused
+/// while another lane can take the work. Judged on the final argv, before any
+/// claim is reserved, and `--force` does not lift it. A relayed spawn is judged
+/// by the machine that runs it.
+fn peak_stage(stage: &Stage, seam: &mut Seam) {
+    let facts = PeakFacts::read(&stage.inputs.facts);
+    let Some(now) = facts.now_epoch else {
+        return;
+    };
+    let argv = seam.argv.clone().unwrap_or_default();
+    let head = match argv.iter().position(|t| t == "--argv" || t == "--") {
+        Some(cut) => argv.get(..cut).unwrap_or(&[]),
+        None => argv.as_slice(),
+    };
+    if flag_of(head, &["--machine"]).is_some()
+        || flag_of(head, &["--name"]).is_some_and(|n| n.contains('@'))
+    {
+        return;
+    }
+    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let Some(vendor) = argv_vendor(stage, head, &argv, &cwd) else {
+        return;
+    };
+    let Some(held) = crate::spawn::peak::held(&cwd, &vendor, now) else {
+        return;
+    };
+    let free = if facts.person || stage.scan.has_resume {
+        None
+    } else {
+        command_free_lane(stage, &cwd, now)
+    };
+    match free {
+        Some(lane) => seam.refuse(format!(
+            "fno agent spawn: provider {} is at peak hours until {}; lane {lane} can take the \
+             work\nfno agent spawn: refusing; no worker launched. Start on that lane, or wait \
+             for off-peak.",
+            held.vendor, held.off_peak
+        )),
+        None => seam.note(format!("fno agent spawn: {}", held.warning())),
+    }
+}
+
+/// `--flag value` or `--flag=value` among `tokens`.
+fn flag_of(tokens: &[String], flags: &[&str]) -> Option<String> {
+    let mut words = tokens.iter();
+    while let Some(word) = words.next() {
+        for flag in flags {
+            if word == flag {
+                return words.next().cloned();
+            }
+            if let Some(v) = word.strip_prefix(flag).and_then(|r| r.strip_prefix('=')) {
+                return Some(v.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// The provider the composed argv bills: its route, else `-P`, else the vendor
+/// its harness and model name. The ambient route stamp is never read, since an
+/// unrouted child has it cleared.
+fn argv_vendor(stage: &Stage, head: &[String], argv: &[String], cwd: &Path) -> Option<String> {
+    if let Some(route) = flag_of(head, &["--route"]) {
+        return crate::spawn_route::route_vendor(&route, cwd);
+    }
+    if let Some(vendor) = flag_of(head, &["--provider", "-P"]) {
+        return Some(vendor);
+    }
+    let harness = flag_of(head, &["--harness", "-H"]).or_else(|| resolved_harness(stage))?;
+    let model = flag_of(argv, &["--model", "-m"]).unwrap_or_default();
+    crate::spawn::peak::vendor_of(&harness, &model)
+}
+
+/// The lane another start could take: the walk for this command's profile.
+fn command_free_lane(stage: &Stage, cwd: &Path, now: i64) -> Option<String> {
+    let constrain = Some(cfg_str(stage.profile, "provider")).filter(|v| !v.trim().is_empty());
+    free_lane(
+        cwd,
+        json!({
+            "rung_base": format!("agents.profiles.{}", stage.profile_command),
+            "lanes_raw": lanes_payload(stage.profile),
+            "profile": crate::route_gather::profile_fields_for(stage.profile),
+            "node": stage.inputs.node_row,
+            "substrate": stage.scan.explicit_substrate,
+            "permission_mode": stage.scan.permission_value,
+            "constrain_harness": constrain,
+            "work_command": stage.command,
+            "now_epoch": now,
+        }),
+    )
+}
+
+/// "Another lane can take the work": the walk `ask` names, with held providers
+/// left out, picks a configured lane. A grid pick or a node pin carries no
+/// `lane_rung`, so a profile with no lanes and a pinned node have no other lane.
+pub(crate) fn free_lane(cwd: &Path, mut ask: Value) -> Option<String> {
+    if let Some(map) = ask.as_object_mut() {
+        map.insert("peak_strict".into(), json!(true));
+    }
+    let out = crate::route_slot::resolve_slot_payload(&crate::route_gather::fill(&ask, cwd));
+    let text = |at: &str| out.pointer(at).and_then(Value::as_str);
+    if text("/status") != Some("pick") {
+        return None;
+    }
+    text("/candidate/lane_rung")?;
+    text("/candidate/lane").map(str::to_string)
 }
 
 /// `agents.profiles.<command>.min_band`: refuse a spawn whose resolved model
@@ -946,6 +1086,7 @@ fn walk_stage(stage: &mut Stage, seam: &mut Seam) {
             None
         },
         "capacity_refresh": true,
+        "now_epoch": PeakFacts::read(&stage.inputs.facts).now_epoch,
     });
     let filled = crate::route_gather::fill(&ask, &cwd);
     let out = crate::route_slot::resolve_slot_payload(&filled);
@@ -971,7 +1112,13 @@ fn apply_walk_answer(stage: &mut Stage, seam: &mut Seam, out: &Value) {
             || line.starts_with("slot note")
             || line.starts_with("slot demote")
         {
-            seam.detail(format!("fno agent spawn: {line}"));
+            let shown = format!("fno agent spawn: {line}");
+            // A peak skip changes which vendor bills, so it always prints.
+            if line.contains(crate::route_slot::PEAK_SKIP) {
+                seam.note(shown);
+            } else {
+                seam.detail(shown);
+            }
             seam.suppressed.push(json!(["slot", "", "", line]));
         }
     }

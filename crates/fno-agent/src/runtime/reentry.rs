@@ -1093,7 +1093,27 @@ pub fn run_reentry_plan(args: &[String], home: &crate::paths::AgentsHome) -> i32
         Some(home),
     ) {
         Ok(plan) => {
-            match serde_json::to_string_pretty(&plan) {
+            // The mux posts one notice on a start at peak; an attach starts
+            // nothing.
+            let held = (transition != ReentryTransition::Attach)
+                .then(|| {
+                    crate::spawn::peak::session_held(
+                        home,
+                        &plan.session_id,
+                        crate::spawn::peak::now_epoch(),
+                    )
+                })
+                .flatten();
+            let rendered = match held {
+                Some(held) => serde_json::to_value(&plan).and_then(|mut value| {
+                    if let Some(map) = value.as_object_mut() {
+                        map.insert("peak_until".into(), serde_json::json!(held.off_peak));
+                    }
+                    serde_json::to_string_pretty(&value)
+                }),
+                None => serde_json::to_string_pretty(&plan),
+            };
+            match rendered {
                 Ok(json) => println!("{json}"),
                 Err(e) => {
                     eprintln!("reentry-plan: could not serialize the plan: {e}");

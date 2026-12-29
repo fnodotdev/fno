@@ -22,6 +22,7 @@ use std::sync::OnceLock;
 
 use crate::agents_config::{authority_table, trusted_routing};
 use crate::model_env_scrub::MODEL_ENV_KEYS;
+use crate::spawn::peak::PeakWindow;
 use crate::trusted_config::TrustedKey;
 
 /// How a provider speaks. A record without `protocol` reads `Anthropic`,
@@ -166,6 +167,11 @@ pub struct ProviderRecord {
     /// The server declaration beyond the endpoints: models, harness
     /// profiles, limits, probe paths, lifecycle hints.
     pub decl: ServerDecl,
+    /// The hours a new start on this provider is held, when another lane can
+    /// take the work.
+    pub peak: Vec<PeakWindow>,
+    /// Harness tags that bill this provider's quota (a `zcode` row).
+    pub billed_by: Vec<String>,
 }
 
 /// What a local inference server declares beside its endpoints. Every field
@@ -353,6 +359,37 @@ struct RawRecord {
     tier_models: Option<toml::Table>,
     extra_env: BTreeMap<String, String>,
     decl: ServerDecl,
+    /// `None` inherits the preset; `Some([])` removes the windows.
+    peak: Option<Vec<PeakWindow>>,
+    billed_by: Option<Vec<String>>,
+}
+
+/// A config or preset record's `peak` and `billed_by`, named for the one
+/// warning a malformed `peak` prints.
+fn peak_fields(
+    name: &str,
+    peak: Option<&toml::Value>,
+    billed_by: Option<&toml::Value>,
+) -> (Option<Vec<PeakWindow>>, Option<Vec<String>>) {
+    let billed_by: Option<Vec<String>> = billed_by.and_then(toml::Value::as_array).map(|items| {
+        items
+            .iter()
+            .filter_map(toml::Value::as_str)
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .collect()
+    });
+    (
+        peak.and_then(|v| crate::spawn::peak::parse_windows(name, v)),
+        billed_by,
+    )
+}
+
+/// A config record under `model_routing.providers.<name>`.
+fn config_record(name: &str, table: &toml::Table) -> RawRecord {
+    let mut raw = RawRecord::from(table);
+    (raw.peak, raw.billed_by) = peak_fields(name, table.get("peak"), table.get("billed_by"));
+    raw
 }
 
 /// A present, non-empty string field: the merge treats anything else as
@@ -386,6 +423,8 @@ impl From<&toml::Table> for RawRecord {
                 .filter_map(|(key, value)| scalar_string(&value).map(|value| (key, value)))
                 .collect(),
             decl: ServerDecl::from_table(table),
+            peak: None,
+            billed_by: None,
         }
     }
 }
@@ -405,6 +444,8 @@ impl RawRecord {
             haiku_model: config.haiku_model.or(self.haiku_model),
             tier_models: config.tier_models.or(self.tier_models),
             extra_env: self.extra_env.into_iter().chain(config.extra_env).collect(),
+            peak: config.peak.or(self.peak),
+            billed_by: config.billed_by.or(self.billed_by),
             decl: if config.decl == ServerDecl::default() {
                 self.decl
             } else {
@@ -444,6 +485,8 @@ impl RawRecord {
             tier_models: tiers,
             extra_env: self.extra_env,
             decl: self.decl,
+            peak: self.peak.unwrap_or_default(),
+            billed_by: self.billed_by.unwrap_or_default(),
         }
     }
 }
@@ -462,6 +505,10 @@ struct ReachVendor {
     anthropic: Option<toml::Table>,
     openai: Option<toml::Table>,
     haiku_model: Option<String>,
+    #[serde(default)]
+    peak: Option<toml::Value>,
+    #[serde(default)]
+    billed_by: Option<toml::Value>,
 }
 
 fn reach_file() -> &'static ReachFile {
@@ -534,6 +581,8 @@ fn reach_presets() -> &'static BTreeMap<String, (RawRecord, bool)> {
                     .filter(|v| !v.is_empty())
                     .map(str::to_string);
             }
+            (raw.peak, raw.billed_by) =
+                peak_fields(name, row.peak.as_ref(), row.billed_by.as_ref());
             raw.protocol = Some("anthropic".to_string());
             raw.haiku_model = row.haiku_model.clone().filter(|v| !v.is_empty());
             out.insert(name.clone(), (raw, row.builtin));
@@ -559,7 +608,7 @@ pub fn providers(cwd: &Path) -> BTreeMap<String, ProviderRecord> {
                 .remove(name)
                 .or_else(|| record_base(name))
                 .unwrap_or_default();
-            out.insert(name.clone(), base.overlay(RawRecord::from(record)));
+            out.insert(name.clone(), base.overlay(config_record(name, record)));
         }
     }
     out.into_iter()
@@ -600,7 +649,7 @@ fn record_from_block(block: &toml::Table, name: &str) -> Option<ProviderRecord> 
         .and_then(toml::Value::as_table)
         .and_then(|records| records.get(name))
         .and_then(toml::Value::as_table)
-        .map(RawRecord::from);
+        .map(|record| config_record(name, record));
     let raw = match (builtin_providers().get(name).cloned(), overlay) {
         (None, None) => return None,
         (Some(preset), None) => preset,

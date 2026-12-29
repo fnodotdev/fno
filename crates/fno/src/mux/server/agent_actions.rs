@@ -47,7 +47,7 @@ pub(super) async fn run_resume_argv(
     session_id: &str,
     grant_cwd: &str,
     pin_cd: bool,
-) -> Result<Vec<String>, ResumeArgvError> {
+) -> Result<(Vec<String>, Option<String>), ResumeArgvError> {
     const ARGV_TIMEOUT: Duration = Duration::from_secs(20);
     let refused = |o: &std::process::Output| {
         ResumeArgvError::Refused(first_line_or(
@@ -102,7 +102,11 @@ pub(super) async fn run_resume_argv(
                     "resume argv for {harness}: empty argv"
                 )));
             }
-            Ok(argv)
+            let peak = v
+                .get("peak_until")
+                .and_then(|u| u.as_str())
+                .map(str::to_string);
+            Ok((argv, peak))
         }
         Ok(Ok(o)) if o.status.code() == Some(REENTRY_REFUSED_EXIT) => Err(refused(&o)),
         Ok(Ok(o)) => Err(ResumeArgvError::Unavailable(first_line_or(
