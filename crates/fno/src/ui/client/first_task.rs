@@ -27,7 +27,17 @@ pub(super) struct Tip {
 }
 
 impl Tip {
-    /// The tip the `--view first-task` shot shows.
+    /// The `--view first-task` shot: the agent the shot's world names, else
+    /// Claude Code.
+    pub(super) fn shot() -> Self {
+        let demo = Self::demo();
+        Tip {
+            agent: first_step::wired_agent().unwrap_or(demo.agent),
+            ..demo
+        }
+    }
+
+    /// A Claude Code tip in a git project, whatever the machine holds.
     pub(super) fn demo() -> Self {
         Tip {
             agent: first_step::CLAUDE,

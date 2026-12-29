@@ -38,8 +38,8 @@ pub enum Format {
 /// flips the same state the live keys flip, then paints.
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub enum ViewKind {
-    /// The status row's first-task tip, as Claude Code reads it, so the shot
-    /// does not depend on the machine.
+    /// The status row's first-task tip, naming the agent the shot's world
+    /// prefers, else Claude Code.
     FirstTask,
     Report,
     ReportPreview,
@@ -2569,7 +2569,7 @@ fn stage_modal(view: &mut View, kind: Option<&ViewKind>) -> Result<bool, ShotErr
             view.aux = Some(view.build_settings_modal());
             view.aux_esc.clear();
         }
-        Some(ViewKind::FirstTask) => view.first_task = Some(super::first_task::Tip::demo()),
+        Some(ViewKind::FirstTask) => view.first_task = Some(super::first_task::Tip::shot()),
         Some(ViewKind::Keys) => {
             reinstall_keymap();
             view.open_keys_modal();

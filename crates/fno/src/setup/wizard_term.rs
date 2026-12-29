@@ -1153,14 +1153,51 @@ fn wire_found(exe: &std::path::Path, raw: bool, json: bool) -> bool {
     false
 }
 
+const START_PROMPT: &str = "Which agent do you want to start with?";
+
+/// One pick for a person with two or more start CLIs wired and no stored
+/// choice. Enter takes the first. Only a terminal is asked, and a cancel
+/// stores nothing.
+fn ask_start_agent(raw: bool, json: bool) -> Option<setup_run::Proposal> {
+    if json || !io::stdin().is_terminal() {
+        return None;
+    }
+    let wired = super::first_step::wired_agents();
+    let options = super::first_step::choices_to_ask(&wired, &super::first_step::stored_choice())?;
+    flush_typeahead();
+    let _raw_guard = RawGuard::enable_if(raw);
+    let mut pr = TermPrompter {
+        raw,
+        back_live: false,
+        json,
+        skip: false,
+    };
+    let Pick::Ok(at) = pr.select("interview", START_PROMPT, &options, 0) else {
+        return None;
+    };
+    Some(setup_run::Proposal {
+        id: "interview",
+        key: "agents.defaults.provider".into(),
+        value: options.get(at)?.to_string(),
+        scope: "global",
+        reason: "the agent this person starts with".into(),
+        source: "wizard",
+    })
+}
+
 /// The skip door: the person pressed the skip key on some screen, or took
 /// the first screen's recommended setup (`recommended`). Wire the found
 /// CLIs, write the safe defaults the config does not already set, stamp the
 /// done marker, and name the command that reopens the wizard. Always exit
 /// 0, so the front door goes on to the mux.
 fn skip_setup(exe: &std::path::Path, rid: &str, raw: bool, json: bool, recommended: bool) -> i32 {
+    let terminal_raw = raw;
     let raw = wire_found(exe, raw, json);
-    let rows = wizard::skip_defaults(&global_config_value);
+    let mut rows = wizard::skip_defaults(&global_config_value);
+    // A person who skipped asked for no questions.
+    if recommended {
+        rows.extend(ask_start_agent(terminal_raw, json));
+    }
     if !rows.is_empty() {
         let global = crate::config_defaults::global_config_path();
         match setup_profile::backup(&global) {
@@ -1543,12 +1580,20 @@ fn run_inner(tail: &[OsString], quiet_cancel: bool) -> i32 {
                 setup_run::apply_wizard_pending(&exe, &setup_run::repo_root(), &rid, &rows);
         }
     }
+    // The apply ran before wiring, so its fallback line names no agent.
+    let unwired = super::first_step::for_repo();
     wire_found(&exe, raw, json);
+    if !skip {
+        if let Some(row) = ask_start_agent(raw, json) {
+            setup_run::apply_wizard_pending(&exe, &setup_run::repo_root(), &rid, &[row]);
+        }
+    }
 
     let next_action = apply_wizard
         .get("next_action")
         .and_then(|v| v.as_str())
         .or_else(|| apply_join.get("next_action").and_then(|v| v.as_str()))
+        .filter(|next| *next != unwired)
         .map(str::to_string)
         .unwrap_or_else(|| {
             if skip {

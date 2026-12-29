@@ -28,13 +28,46 @@ const OPENCODE: StartAgent = StartAgent {
     sigil: '/',
 };
 
-/// The first of Claude Code, Codex and OpenCode that is on PATH and carries
-/// the fno plugin. File reads only; a read that fails counts as not wired.
+/// The agent to name: the user's `agents.defaults.provider` while it is wired,
+/// else the first wired of Claude Code, Codex and OpenCode. Wired means on PATH
+/// and carrying the fno plugin. File reads only; a read that fails counts as
+/// not wired. A project's config wins over the user's, as for a bare spawn.
 pub(crate) fn wired_agent() -> Option<StartAgent> {
-    let home = crate::cli_hooks::env_path("HOME")?;
+    preferred(&wired_agents(), &stored_choice())
+}
+
+/// The wired ones of Claude Code, Codex and OpenCode, in that order.
+pub(crate) fn wired_agents() -> Vec<StartAgent> {
+    let Some(home) = crate::cli_hooks::env_path("HOME") else {
+        return Vec::new();
+    };
     [CLAUDE, CODEX, OPENCODE]
         .into_iter()
-        .find(|agent| crate::setup_autowire::on_path(agent.program) && plugin_wired(*agent, &home))
+        .filter(|agent| {
+            crate::setup_autowire::on_path(agent.program) && plugin_wired(*agent, &home)
+        })
+        .collect()
+}
+
+/// The stored `agents.defaults.provider`, empty when nobody chose.
+pub(crate) fn stored_choice() -> String {
+    let stored = crate::config_doctor::Settings::load().get("agents.defaults.provider");
+    stored.as_str().unwrap_or_default().to_string()
+}
+
+/// The programs setup offers to start with: asked only when two or more are
+/// wired and no choice is stored.
+pub(crate) fn choices_to_ask(wired: &[StartAgent], stored: &str) -> Option<Vec<&'static str>> {
+    (stored.is_empty() && wired.len() >= 2).then(|| wired.iter().map(|a| a.program).collect())
+}
+
+/// The stored choice when it names a wired agent, else the first wired one.
+fn preferred(wired: &[StartAgent], stored: &str) -> Option<StartAgent> {
+    wired
+        .iter()
+        .find(|agent| agent.program.eq_ignore_ascii_case(stored))
+        .or_else(|| wired.first())
+        .copied()
 }
 
 fn plugin_wired(agent: StartAgent, home: &Path) -> bool {
@@ -186,5 +219,17 @@ mod tests {
         let broken = tempfile::tempdir().unwrap();
         std::fs::write(broken.path().join(".git"), "not a repo\n").unwrap();
         assert!(first_step(broken.path(), false, None).starts_with("gh repo create"));
+
+        // Which agent the line names: the stored choice, else today's order.
+        let two = [CLAUDE, CODEX];
+        assert_eq!(preferred(&two, "Codex"), Some(CODEX));
+        assert_eq!(preferred(&two, "opencode"), Some(CLAUDE));
+        assert_eq!(preferred(&two, ""), Some(CLAUDE));
+        assert_eq!(preferred(&[CODEX], "claude"), Some(CODEX));
+        assert_eq!(preferred(&[], "codex"), None);
+        // Setup asks only a two-agent user who has not chosen.
+        assert_eq!(choices_to_ask(&two, ""), Some(vec!["claude", "codex"]));
+        assert_eq!(choices_to_ask(&two, "codex"), None);
+        assert_eq!(choices_to_ask(&[CLAUDE], ""), None);
     }
 }

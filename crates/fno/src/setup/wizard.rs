@@ -1294,7 +1294,16 @@ fn screen_interview(state: &mut State, pr: &mut dyn Prompter, stops: bool) -> Ou
         picked
     };
     let lane = if !stops {
-        auto_lane
+        // With two or more of the CLIs a person starts by hand, the host
+        // asks which one once they are wired.
+        let start = lanes
+            .iter()
+            .filter(|p| matches!(p.as_str(), "claude" | "codex" | "opencode"));
+        if start.count() >= 2 {
+            String::new()
+        } else {
+            auto_lane
+        }
     } else if lanes.is_empty() {
         pr.note(
             "interview",
