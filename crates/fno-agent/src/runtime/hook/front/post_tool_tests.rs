@@ -224,11 +224,13 @@ fn close_probe_cmd(name: &str) -> String {
     format!("fno agent spawn w-{name}-seed --name {name}")
 }
 
-fn close_probe_payload(name: &str, caller: &str, tool_name: &str, response: Value) -> String {
+/// The payload carries `command` verbatim, so each arm passes the exact
+/// text its record stored and the matcher's command equality is real.
+fn close_probe_payload(command: &str, caller: &str, tool_name: &str, response: Value) -> String {
     json!({
         "session_id": caller,
         "tool_name": tool_name,
-        "tool_input": {"command": close_probe_cmd(name)},
+        "tool_input": {"command": command},
         "tool_response": response,
     })
     .to_string()
@@ -358,13 +360,18 @@ fn spawn_watch_close_closes_a_launch_the_world_cannot_prove() {
 /// the shell returns 0, so the payload reads as a success.
 fn close_arm_off_bash_and_close(home: &crate::paths::AgentsHome, caller: &str, t0: i64) {
     close_probe_record(home, &close_probe_cmd("wt1p1"), caller, t0);
-    close_probe_run(&close_probe_payload("wt1p1", caller, "Read", json!({})));
+    close_probe_run(&close_probe_payload(
+        &close_probe_cmd("wt1p1"),
+        caller,
+        "Read",
+        json!({}),
+    ));
     assert!(
         close_probe_pending(home, "wt1p1").is_some(),
         "a Read call closes nothing"
     );
     close_probe_run(&close_probe_payload(
-        "wt1p1",
+        &close_probe_cmd("wt1p1"),
         caller,
         "Bash",
         json!({"stdout": "refused: no node\n", "interrupted": false}),
@@ -384,7 +391,7 @@ fn close_arm_off_bash_and_close(home: &crate::paths::AgentsHome, caller: &str, t
 fn close_arm_interrupted(home: &crate::paths::AgentsHome, caller: &str, t0: i64) {
     close_probe_record(home, &close_probe_cmd("wt1p2"), caller, t0 + 60_000);
     close_probe_run(&close_probe_payload(
-        "wt1p2",
+        &close_probe_cmd("wt1p2"),
         caller,
         "Bash",
         json!({"stdout": "", "interrupted": true}),
@@ -400,7 +407,7 @@ fn close_arm_interrupted(home: &crate::paths::AgentsHome, caller: &str, t0: i64)
 fn close_arm_timeout(home: &crate::paths::AgentsHome, caller: &str, t0: i64) {
     close_probe_record(home, &close_probe_cmd("wt1p3"), caller, t0 + 120_000);
     close_probe_run(&close_probe_payload(
-        "wt1p3",
+        &close_probe_cmd("wt1p3"),
         caller,
         "Bash",
         json!("Exit code 124: timed out after 4m"),
@@ -420,7 +427,7 @@ fn close_arm_head(home: &crate::paths::AgentsHome, caller: &str, t0: i64) {
         "abcd1234"
     ));
     close_probe_run(&close_probe_payload(
-        "wt1p4",
+        &close_probe_cmd("wt1p4"),
         caller,
         "Bash",
         json!({"stdout": "", "interrupted": false}),
@@ -454,7 +461,7 @@ fn close_arm_twin_no_head(home: &crate::paths::AgentsHome, caller: &str, t0: i64
     )
     .expect("twin record");
     close_probe_run(&close_probe_payload(
-        "wt1p5",
+        &close_probe_cmd("wt1p5"),
         caller,
         "Bash",
         json!({"stdout": "", "interrupted": false}),
@@ -470,7 +477,9 @@ fn close_arm_twin_no_head(home: &crate::paths::AgentsHome, caller: &str, t0: i64
 fn close_arm_row(home: &crate::paths::AgentsHome, caller: &str, t0: i64) {
     close_probe_record(home, &close_probe_cmd("wt1p6"), caller, t0 + 300_000);
     let mut row = crate::state::RegistryEntry::new(
-        None,
+        // The resolvable-handle invariant refuses a brand-new row with no
+        // pid, no log_path and no session, so the row carries a session id.
+        Some("sess-wt1p6".into()),
         crate::state::Lineage::captured((
             Some(caller.into()),
             Some("claude".into()),
@@ -482,7 +491,7 @@ fn close_arm_row(home: &crate::paths::AgentsHome, caller: &str, t0: i64) {
     row.created_at = close_probe_stamp(t0 + 308_000);
     crate::state::update_registry(&home.registry_json(), |r| r.entries.push(row)).expect("row");
     close_probe_run(&close_probe_payload(
-        "wt1p6",
+        &close_probe_cmd("wt1p6"),
         caller,
         "Bash",
         json!({"stdout": "", "interrupted": false}),
@@ -511,7 +520,7 @@ fn close_arm_claim(home: &crate::paths::AgentsHome, root: &Path, caller: &str, t
         "probe claim"
     );
     close_probe_run(&close_probe_payload(
-        "wt1p7",
+        &close_probe_cmd("wt1p7"),
         caller,
         "Bash",
         json!({"stdout": "", "interrupted": false}),
@@ -536,7 +545,7 @@ fn close_arm_claimed_record(home: &crate::paths::AgentsHome, caller: &str, t0: i
     );
     std::fs::remove_file(&pending_path).expect("pending copy removed");
     close_probe_run(&close_probe_payload(
-        "wt1p8",
+        &close_probe_cmd("wt1p8"),
         caller,
         "Bash",
         json!({"stdout": "", "interrupted": false}),
@@ -571,6 +580,7 @@ fn spawn_watch_close_custody_and_match_arms() {
     custody_arm_claimed_twin(&home, caller, t0);
     custody_arm_unattributed_twin(&home, caller, t0);
     custody_arm_unnamed_close(&home, caller, t0);
+    custody_arm_relay_no_receipt(&home, caller, t0);
 
     match prior_home {
         Some(v) => std::env::set_var("FNO_AGENT_HOME", v),
@@ -593,7 +603,7 @@ fn custody_arm_foreign_session(
     let foreign_cmd = "fno agent spawn w-t2foreign-seed";
     close_probe_record(home, foreign_cmd, other, t0 + 60_000);
     close_probe_run(&close_probe_payload(
-        "w-t2foreign-seed",
+        foreign_cmd,
         caller,
         "Bash",
         json!({"stdout": "", "interrupted": false}),
@@ -669,7 +679,7 @@ fn custody_arm_pi_omp(home: &crate::paths::AgentsHome, caller: &str, t0: i64) {
     let pi_cmd = "fno agent spawn -H pi w-t2pi-seed";
     close_probe_record(home, pi_cmd, caller, t0 + 240_000);
     close_probe_run(&close_probe_payload(
-        "w-t2pi-seed",
+        pi_cmd,
         caller,
         "Bash",
         json!({"stdout": "", "interrupted": false}),
@@ -681,7 +691,7 @@ fn custody_arm_pi_omp(home: &crate::paths::AgentsHome, caller: &str, t0: i64) {
     let omp_cmd = "fno agent spawn -H omp w-t2omp-seed";
     close_probe_record(home, omp_cmd, caller, t0 + 250_000);
     close_probe_run(&close_probe_payload(
-        "w-t2omp-seed",
+        omp_cmd,
         caller,
         "Bash",
         json!({"stdout": "", "interrupted": false}),
@@ -698,7 +708,7 @@ fn custody_arm_claimed_twin(home: &crate::paths::AgentsHome, caller: &str, t0: i
     close_probe_record(home, &close_probe_cmd("wt2p6"), caller, t0 + 300_000);
     close_probe_claimed(home, "wt2p6", caller, t0 + 305_000, "");
     close_probe_run(&close_probe_payload(
-        "wt2p6",
+        &close_probe_cmd("wt2p6"),
         caller,
         "Bash",
         json!({"stdout": "", "interrupted": false}),
@@ -732,7 +742,7 @@ fn custody_arm_unattributed_twin(home: &crate::paths::AgentsHome, caller: &str, 
     )
     .expect("unattributed twin");
     close_probe_run(&close_probe_payload(
-        "wt2p7",
+        &close_probe_cmd("wt2p7"),
         caller,
         "Bash",
         json!({"stdout": "", "interrupted": false}),
@@ -749,7 +759,7 @@ fn custody_arm_unnamed_close(home: &crate::paths::AgentsHome, caller: &str, t0: 
     let unnamed_cmd = "fno agent spawn w-t2unnamed-seed";
     close_probe_record(home, unnamed_cmd, caller, t0 + 360_000);
     close_probe_run(&close_probe_payload(
-        "w-t2unnamed-seed",
+        unnamed_cmd,
         caller,
         "Bash",
         json!({"stdout": "", "interrupted": false}),
@@ -763,5 +773,37 @@ fn custody_arm_unnamed_close(home: &crate::paths::AgentsHome, caller: &str, t0: 
             .iter()
             .any(|text| text == "the call ended before any launch"),
         "the unnamed close answers through close_watch"
+    );
+}
+
+/// A relay with no receipt keeps its watch on purpose: the ssh hop can time
+/// out after the worker started on the other host, and settle_relayed
+/// closes only the calls that returned a receipt. Both relay marks hold a
+/// record open on their own: a --machine pin in the command, and a name
+/// whose @host half the record stores unstripped.
+fn custody_arm_relay_no_receipt(home: &crate::paths::AgentsHome, caller: &str, t0: i64) {
+    let machine_cmd = "fno agent spawn --machine relay-host w-t2relaym-seed --name wt2p8";
+    close_probe_record(home, machine_cmd, caller, t0 + 370_000);
+    close_probe_run(&close_probe_payload(
+        machine_cmd,
+        caller,
+        "Bash",
+        json!({"stdout": "", "interrupted": false}),
+    ));
+    assert!(
+        close_probe_pending(home, "wt2p8").is_some(),
+        "a --machine relay with no receipt keeps the watch open"
+    );
+    let name_cmd = "fno agent spawn --name wt2p9@relay-host w-t2relayn-seed";
+    close_probe_record(home, name_cmd, caller, t0 + 380_000);
+    close_probe_run(&close_probe_payload(
+        name_cmd,
+        caller,
+        "Bash",
+        json!({"stdout": "", "interrupted": false}),
+    ));
+    assert!(
+        close_probe_pending(home, "wt2p9").is_some(),
+        "a --name relay with no receipt keeps the watch open"
     );
 }

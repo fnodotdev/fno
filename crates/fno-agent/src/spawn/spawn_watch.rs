@@ -312,10 +312,34 @@ fn launch_absent(
     if harness == "pi" || harness == "omp" {
         return false;
     }
+    // A relay with no receipt keeps its watch on purpose: ssh can time out
+    // after the worker started on the other host, and settle_relayed closes
+    // only the calls that returned a receipt. The caller-typed marks are the
+    // ones the record can carry: a --machine pin in the command, or a --name
+    // whose @host half the record stores unstripped. An automatically placed
+    // spawn carries no such mark, and the docs name that gap.
+    if command.contains("--machine")
+        || record
+            .launch
+            .name
+            .as_deref()
+            .is_some_and(|n| n.contains('@'))
+    {
+        return false;
+    }
     if record.launch_short_id.is_some() || record.child_session.is_some() {
         return false;
     }
-    if let Some(name) = &record.launch.name {
+    // `--name redraw` draws a fresh person name, so the record stores the
+    // literal while the row, the claim and the twin carry the drawn name
+    // (spawn_promote's settle does the draw). Read it as no name, so the
+    // evidence checks match on their own fields alone.
+    let named = record
+        .launch
+        .name
+        .as_deref()
+        .filter(|n| !n.eq_ignore_ascii_case("redraw"));
+    if let Some(name) = named {
         let root = crate::claims::global_claims_root();
         let (held, _) = crate::claims::status(&format!("worker:{name}"), root.as_deref());
         if held == crate::claims::ClaimState::Live {
@@ -325,7 +349,7 @@ fn launch_absent(
     let row_evidence = registry.entries.iter().any(|r| {
         r.spawned_by_session.as_deref() == Some(caller)
             && r.harness_name() == harness
-            && record.launch.name.as_ref().is_none_or(|n| &r.name == n)
+            && named.is_none_or(|n| r.name == n)
             && millis(&r.created_at).is_some_and(|ms| ms >= record.launched_at_ms - 5_000)
     });
     if row_evidence {
@@ -344,11 +368,7 @@ fn launch_absent(
         twin_path != path
             && (twin.launcher_session == caller || twin.launcher_session.is_empty())
             && twin.launched_at_ms >= record.launched_at_ms
-            && record
-                .launch
-                .name
-                .as_ref()
-                .is_none_or(|n| twin.launch.name.as_deref() == Some(n.as_str()))
+            && named.is_none_or(|n| twin.launch.name.as_deref() == Some(n))
             && twin.command != command
     });
     !twin
