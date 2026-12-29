@@ -138,6 +138,10 @@ fn token(args: &[String], cwd: &Path) -> Option<String> {
 /// ride the stdin config, never argv, so `ps` never shows the token.
 fn curl(get: &Get, token: &str, timeout: Duration) -> Option<String> {
     let timeout = crate::bounded_cmd::push_deadline_limit(timeout, "api");
+    let _step = crate::bounded_cmd::push_step(
+        "gh".as_ref(),
+        [std::ffi::OsStr::new("api"), std::ffi::OsStr::new(get.path)],
+    );
     let quote = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
     let mut config = format!(
         "silent\nshow-error\ninclude\nsuppress-connect-headers\nmax-time = {}\nurl = \"https://api.github.com/{}\"\nheader = \"Accept: application/vnd.github+json\"\nheader = \"X-GitHub-Api-Version: 2022-11-28\"\nheader = \"Authorization: Bearer {}\"\n",

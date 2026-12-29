@@ -352,10 +352,18 @@ impl GhReadError {
     /// The kill bound when this error is a timeout, so a render site can
     /// classify without parsing the rendered prose.
     pub(crate) fn timeout_bound(&self) -> Option<std::time::Duration> {
+        if self.never_started() {
+            return None;
+        }
         match self.kind {
             ReadErrorKind::TimedOut => self.elapsed,
             _ => None,
         }
+    }
+
+    /// True when the push deadline was gone before this read could start.
+    pub(crate) fn never_started(&self) -> bool {
+        self.stderr_tail == crate::bounded_cmd::NEVER_STARTED
     }
 
     /// True when the fleet request budget refused before the spawn. A
@@ -456,6 +464,12 @@ fn stderr_names_network(stderr: &str) -> bool {
 }
 
 pub(crate) fn bounded_read_diagnostic(context: &str, error: &GhReadError) -> String {
+    if error.never_started() {
+        return format!(
+            "loop-check: {context}: external read '{}' {}",
+            error.read, error.stderr_tail
+        );
+    }
     let elapsed = error
         .elapsed
         .map(|duration| format!("{:.1}", duration.as_secs_f64()))
@@ -507,7 +521,7 @@ pub(crate) fn bounded_read_env(
         return Err(GhReadError::timed_out(
             read_name,
             timeout,
-            "push deadline expired".into(),
+            crate::bounded_cmd::NEVER_STARTED.into(),
         ));
     }
     // The fleet request budget admits before the spawn: a refusal leaves no
@@ -522,6 +536,7 @@ pub(crate) fn bounded_read_env(
         timeout,
         args.first().copied().unwrap_or(read_name),
     );
+    let _step = crate::bounded_cmd::push_step(bin, args.iter().map(OsStr::new));
     if let Some(answer) = in_process_helper_read(bin, args, cwd, read_name, timeout) {
         return answer.and_then(|out| finish_bounded_read(read_name, out));
     }

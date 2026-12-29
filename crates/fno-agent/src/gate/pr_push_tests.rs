@@ -1105,3 +1105,34 @@ fn effective_push_timeout_honors_remaining_in_both_directions_and_the_floor_with
     assert_eq!(effective_push_timeout(Some(shorter)), shorter);
     assert_eq!(effective_push_timeout(None), PUSH_TIMEOUT);
 }
+
+#[test]
+fn a_spent_deadline_names_the_slow_step_and_the_step_that_never_started() {
+    use crate::bounded_cmd::{push_deadline_finish, push_deadline_slowest, push_deadline_start};
+    let cwd = std::env::temp_dir();
+    let read = |script: &str| {
+        crate::loopcheck::bounded_read(
+            "sh".as_ref(),
+            &["-c", script],
+            &cwd,
+            "pr-push-fmt",
+            FMT_TIMEOUT,
+        )
+    };
+    push_deadline_start(Duration::from_millis(500));
+    let slow = read("sleep 30");
+    let late = read("exit 0");
+    let slowest = push_deadline_slowest();
+    let _ = push_deadline_finish();
+
+    assert!(slow.is_err_and(|e| !e.never_started()));
+    let (label, took) = slowest.expect("the slow step was timed");
+    assert_eq!(label, "sh -c sleep 30");
+    assert!(took >= Duration::from_millis(400), "{took:?}");
+    let Err(late) = late else {
+        panic!("a read started with no time left");
+    };
+    let line = crate::loopcheck::bounded_read_diagnostic("pr-push-fmt", &late);
+    assert!(line.ends_with(crate::bounded_cmd::NEVER_STARTED), "{line}");
+    assert!(late.timeout_bound().is_none());
+}

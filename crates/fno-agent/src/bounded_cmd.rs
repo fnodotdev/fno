@@ -5,9 +5,64 @@ use crate::pid::Pid;
 
 thread_local! {
     static PUSH_DEADLINE: std::cell::RefCell<Option<(std::time::Instant, String)>> = const { std::cell::RefCell::new(None) };
+    static PUSH_SLOWEST: std::cell::RefCell<Option<(String, std::time::Duration)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// What a step says when the push deadline left it no time to start.
+pub(crate) const NEVER_STARTED: &str = "never started: the push deadline was already gone";
+
+/// One timed step under a push deadline. Dropping it keeps the longest one, so
+/// a run that ran out of time can name what used it.
+pub(crate) struct PushStep {
+    label: String,
+    started: std::time::Instant,
+}
+
+/// Start timing `program args`, or `None` when no push deadline is running.
+pub(crate) fn push_step<'a>(
+    program: &std::ffi::OsStr,
+    args: impl IntoIterator<Item = &'a std::ffi::OsStr>,
+) -> Option<PushStep> {
+    if !push_deadline_active() {
+        return None;
+    }
+    let name = std::path::Path::new(program).file_name().unwrap_or(program);
+    let mut label = name.to_string_lossy().into_owned();
+    for arg in args {
+        label.push(' ');
+        label.push_str(&arg.to_string_lossy());
+    }
+    Some(PushStep {
+        label: label.chars().take(100).collect(),
+        started: std::time::Instant::now(),
+    })
+}
+
+impl Drop for PushStep {
+    fn drop(&mut self) {
+        let took = self.started.elapsed();
+        PUSH_SLOWEST.with(|slowest| {
+            let mut slowest = slowest.borrow_mut();
+            if slowest.as_ref().is_none_or(|(_, longest)| took > *longest) {
+                *slowest = Some((std::mem::take(&mut self.label), took));
+            }
+        });
+    }
+}
+
+/// The longest step since the deadline started, and how long it took.
+pub(crate) fn push_deadline_slowest() -> Option<(String, std::time::Duration)> {
+    PUSH_SLOWEST.with(|slowest| slowest.borrow().clone())
+}
+
+/// The active deadline has no time left to start another step.
+pub(crate) fn push_deadline_spent() -> bool {
+    push_deadline_active()
+        && push_deadline_remaining(std::time::Duration::MAX) <= std::time::Duration::from_millis(1)
 }
 
 pub(crate) fn push_deadline_start(duration: std::time::Duration) {
+    PUSH_SLOWEST.with(|slowest| *slowest.borrow_mut() = None);
     PUSH_DEADLINE.with(|state| {
         *state.borrow_mut() = Some((
             std::time::Instant::now() + duration,
@@ -195,9 +250,10 @@ fn run_unadmitted(
     if limit.is_zero() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::TimedOut,
-            "push deadline expired",
+            NEVER_STARTED,
         ));
     }
+    let _step = push_step(cmd.get_program(), cmd.get_args());
     let limits = fno_proto::capture::Limits {
         after_exit,
         ..fno_proto::capture::Limits::until(std::time::Instant::now() + limit)

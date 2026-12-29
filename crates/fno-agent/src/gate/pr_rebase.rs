@@ -66,6 +66,9 @@ fn run_git(
             }
             Ok((out.status.code().unwrap_or(1), stdout, stderr))
         }
+        Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {
+            Err(format!("git {}: {e}", args.join(" ")))
+        }
         Err(e) => Err(format!("git spawn failed: {e}")),
     }
 }
