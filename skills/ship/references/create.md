@@ -32,9 +32,12 @@ RESULT: BLOCKED step=<step-name> reason=<one line> draft=.fno/pr-body.md
 # Get branch name (rev-parse works on older Git and in detached HEAD)
 BRANCH=$(git rev-parse --abbrev-ref HEAD)
 
-# Resolve the base: $BASE if set and resolvable, else the first that resolves
+# Resolve the base: $BASE if set and resolvable, else the remote's own
+# default branch (the same ls-remote ask the push and create gates run),
+# else the first local fallback that resolves
 if [ -z "${BASE:-}" ] || ! git rev-parse --verify --quiet "$BASE" >/dev/null 2>&1; then
-  for cand in origin/main "$(git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null)" main master; do
+  asked=$(git ls-remote --symref origin HEAD 2>/dev/null | sed -n 's|^ref: refs/heads/||p' | cut -f1)
+  for cand in "origin/$asked" origin/main "$(git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null)" main master; do
     if git rev-parse --verify --quiet "$cand" >/dev/null 2>&1; then BASE="$cand"; break; fi
   done
 fi
