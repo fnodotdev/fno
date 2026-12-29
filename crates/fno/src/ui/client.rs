@@ -3996,7 +3996,7 @@ async fn attach_and_run(
                 }
                 Ok(ServerMsg::Bye { reason }) => break Ok(exit_with_notice(reason)),
                 Err(ProtoError::Closed) => {
-                    break Ok(exit_with_notice("session ended (server closed)".into()));
+                    break Ok(exit_with_notice(crate::proto::reopen_line(&view.session)));
                 }
                 // A decode failure mid-session is not a clean IO drop. It is
                 // either a corrupt/truncated frame on the socket, or a newer
