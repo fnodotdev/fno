@@ -219,3 +219,69 @@ fn a_routine_notice_is_marked_and_addressed_to_the_holders_session() {
     assert!(!stored);
     assert_eq!(read_bus(tmp.path()).len(), 1);
 }
+
+/// An inform notice is one stored row that wakes nothing and renders at the
+/// holder's next prompt. An act notice, and an inform notice to a session that
+/// holds no role, take the live wake.
+#[test]
+fn inform_notice_is_stored_and_wakes_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dot_fno = tmp.path().join(".fno");
+    let _pinned = pin_home(tmp.path());
+    let home = dot_fno.join("agents");
+    std::fs::create_dir_all(&home).unwrap();
+    crate::registry_store::seed_raw(
+        &home.join("registry.json"),
+        json!({
+            "schema_version": crate::state::REGISTRY_SCHEMA_VERSION,
+            "agents": [team_row("lead-a", "fno", 1, "live")],
+        })
+        .to_string(),
+    );
+    let live = std::cell::RefCell::new(0usize);
+    let mut runner: crate::burn_watch::Runner = &mut |_argv: &[String], _cwd: &str| {
+        *live.borrow_mut() += 1;
+        (0, "queued (durable)".to_string(), String::new())
+    };
+
+    let stored = notify_session(
+        Urgency::Inform,
+        "sess-lead-a",
+        "fno/notice-router",
+        "merged already",
+        &mut runner,
+    );
+    assert_eq!(stored, (false, "durable"));
+    assert_eq!(*live.borrow(), 0);
+    let bus_dir = crate::mail_paths::bus_log_path(&dot_fno)
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let msgs = crate::mail_notify_self::read_bus(&bus_dir);
+    assert_eq!(msgs.len(), 1);
+    assert!(!crate::lead_wake_triggers::has_wake_mail(
+        &bus_dir,
+        &msgs,
+        "sess-lead-a"
+    ));
+    let pending =
+        crate::mail_notify_self::pending(&bus_dir, &msgs, "sess-lead-a", tmp.path(), &[], false);
+    assert!(pending.lines.join("\n").contains("merged already"));
+
+    notify_session(
+        Urgency::Act,
+        "sess-lead-a",
+        "fno/notice-router",
+        "decide this",
+        &mut runner,
+    );
+    notify_session(
+        Urgency::Inform,
+        "sess-nobody",
+        "fno/notice-router",
+        "no role here",
+        &mut runner,
+    );
+    assert!(*live.borrow() >= 2);
+    assert_eq!(crate::mail_notify_self::read_bus(&bus_dir).len(), 1);
+}

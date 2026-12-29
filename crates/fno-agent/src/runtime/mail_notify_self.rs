@@ -231,17 +231,39 @@ pub(crate) fn pending<'a>(
             "[fno mail] {} message(s) for {handle}:",
             to_render.len()
         ));
+        // Stored notices trail the whole mail, one line per sender.
+        let mut stored = Vec::new();
         for m in &to_render {
-            let id = m.get("id").and_then(Value::as_str).unwrap_or("");
-            let from = m.get("from").and_then(Value::as_str).unwrap_or("");
-            let ts = m.get("ts").and_then(Value::as_str).unwrap_or("");
-            let body = m.get("body").and_then(Value::as_str).unwrap_or("");
-            lines.push(format!("\n--- from {from} ({ts})  id:{id} ---"));
-            lines.push(body.trim_end_matches('\n').to_string());
+            let field = |key| crate::bus_read::str_field(m, key);
+            let row = crate::mail_header::StoredRow {
+                from: field("from"),
+                id: field("id"),
+                ts: field("ts"),
+                body: field("body"),
+            };
+            if m.get("routine").and_then(Value::as_bool) == Some(true) {
+                stored.push(row);
+                continue;
+            }
+            lines.push(format!(
+                "\n--- from {} ({})  id:{} ---",
+                row.from, row.ts, row.id
+            ));
+            lines.push(row.body.trim_end_matches('\n').to_string());
         }
-        lines.push(
-            "\n[fno mail] to answer one: fno mail reply --to <id> --body \"...\"".to_string(),
-        );
+        let any_whole = stored.len() < to_render.len();
+        if !stored.is_empty() {
+            lines.push(String::new());
+            lines.extend(crate::mail_header::stored_lines(
+                &stored,
+                chrono::Local::now().fixed_offset(),
+            ));
+        }
+        if any_whole {
+            lines.push(
+                "\n[fno mail] to answer one: fno mail reply --to <id> --body \"...\"".to_string(),
+            );
+        }
     }
     Pending {
         handle,

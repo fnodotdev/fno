@@ -151,3 +151,27 @@ fn a_red_row_mails_nothing() {
     assert!(log.borrow().is_empty());
     assert!(crate::operator_notice::stored_token(&store, &settle_key("s1", "x-1")).is_none());
 }
+
+/// A green PR with blockers is stored; the same head reading ready mails live.
+#[test]
+fn green_blocked_settle_is_stored() {
+    let store = temp_store("blocked");
+    let payload = json!({"roles": [team("s1", json!([covered_node("x-1", 7, json!(true))]))]});
+    let graph = |_pr: i64| -> Result<Vec<Value>, String> { Ok(vec![]) };
+    let log = Log::new(RefCell::new(Vec::new()));
+    let routine_flags = Rc::new(RefCell::new(Vec::new()));
+    let mut mail = mail_log_flags(Rc::clone(&log), Rc::clone(&routine_flags));
+    for (state, at) in [("UNSTABLE", NOW), ("CLEAN", NOW + 300)] {
+        let rows = vec![listed_row(
+            7,
+            "abcdef1234567890",
+            "MERGEABLE",
+            state,
+            green_rollup(),
+        )];
+        let mut list = move |_cwd: &Path| -> Result<Vec<Value>, String> { Ok(rows.clone()) };
+        let out = evaluate(&payload, &store, &graph, &mut list, &mut mail, at);
+        assert_eq!(out.mailed, 1);
+    }
+    assert_eq!(routine_flags.borrow().as_slice(), &[true, false]);
+}

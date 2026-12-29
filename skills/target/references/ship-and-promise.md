@@ -63,7 +63,7 @@ When it is `false` (the default), stop at a **green, reviewed, mergeable PR**. H
 
    - local form: `<watching reason="local" task_id="<task-id>" timeout="15m">` ties the lease to the harness task being watched. Write no `pr`. `pr` is a real PR number or left out. Never write `pr="0"` or `pr="pending"`: a lead reads that as a watch on a PR that does not exist.
 
-   - person form: `<watching reason="person" on="<question id>|lead|freeze" pr="<N>">` for a question, an order from your lead or a merge freeze. Arm no watcher for it. The answer wakes you.
+   - person form: `<watching reason="person" on="<question id>|lead|freeze|user" pr="<N>">` for a question, an order from your lead, a merge freeze or a line only the user can type. Arm no watcher for it. The answer wakes you.
 
 Only harnesses with the daemon-backed expiry wake can idle on `<watching>`. For Codex local work, bound the foreground command with `bash -c 'source scripts/lib/with-timeout.sh; with_timeout N command ...'`. `exec_command.yield_time_ms` only sets the tool polling interval. It does not stop the command. Add the returned task id to `task_id` on an accepted Codex local watch so expiry mail names the run. A goal-backed wait can use `clock.sleep` while the goal stays active.
 
