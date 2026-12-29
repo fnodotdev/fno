@@ -385,11 +385,20 @@ fn a_shared_opencode_server_name_never_takes_a_bound_row() {
         json!({
             "name": "w1", "cwd": "/repo", "status": "live",
             "created_at": "2026-09-26T00:00:00Z", "harness": "opencode",
-            "harness_session_id": "ses_first"
+            "harness_session_id": "ses_first",
+            "mux": {"session": "main", "pane_id": 1}
         }),
     );
     let rows = read_rows(&home);
     assert!(find_row(&rows, "opencode", "ses_second", Some("w1")).is_none());
+    // A proven pane fills an unbound row only, so the bound row keeps its id.
+    let params = report_params(
+        "opencode",
+        "ses_second",
+        json!({"agent_self": "w1", "pane": {"session": "main", "pane_id": 1}}),
+    );
+    handle_session_report(&home, &emitter(&home), &req(params));
+    assert_eq!(read_rows(&home)[0].harness_session_id.as_deref(), Some("ses_first"));
 }
 
 #[test]

@@ -1028,7 +1028,9 @@ async function setup(ctx) {
               if (queued) eventLog("session.created:hooks", sid)
             })
             .catch((e) => console.error(`[footnote] SessionStart hooks failed: ${e}`))
-          handle("created", sid)
+          // A subagent's session shares its parent's pane and folder, so its
+          // report must not reach the daemon as a session of that pane.
+          if (!event.data?.parentID) handle("created", sid)
         } else if (event?.type === "session.execution.started") {
           // A new execution is a new turn: re-arm the latch. A runtime retry
           // after a failed execution fires this without a prompt hook, so the

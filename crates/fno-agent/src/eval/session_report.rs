@@ -454,13 +454,15 @@ pub(crate) fn handle_session_report(
                 );
             }
         }
-        // For OpenCode the pane proven to run the session outranks the name.
+        // For OpenCode the pane proven to run the session outranks the name,
+        // and like the name it fills an unbound row only.
         let by_pane = effective_claim
             .as_ref()
             .filter(|_| harness.as_harness() == Harness::Opencode)
             .and_then(|claim| {
                 r.entries.iter().position(|e| {
                     e.harness_name() == harness
+                        && e.harness_session_id.as_deref().is_none_or(str::is_empty)
                         && e.mux.as_ref().is_some_and(|m| {
                             m.session == claim.session && m.pane_id == claim.pane_id
                         })
