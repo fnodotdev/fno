@@ -4,6 +4,7 @@
 //! `current` link the plugin-root pointer names. A version change installs a
 //! new folder and moves the link, so the pointer never names a missing dir.
 
+use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
 use crate::release_fetch::{download_verified, release_repo, release_tag, FetchError};
@@ -133,13 +134,15 @@ fn place(staging: &Path, tree: &Path, url: &str) -> Result<(), FetchError> {
     if !crate::opencode_install::is_footnote_tree(&unpacked) {
         return Err(FetchError(format!("{url} holds no footnote plugin tree")));
     }
-    // A half-written folder of an older run is in the way, and nothing
-    // points into a folder that fails the tree check.
-    std::fs::remove_dir_all(tree).ok();
+    // Rename first: a good folder another installer placed is never
+    // removed. Only one that fails the tree check is cleared.
     match std::fs::rename(&unpacked, tree) {
         Ok(()) => Ok(()),
         Err(_) if crate::opencode_install::is_footnote_tree(tree) => Ok(()),
-        Err(e) => Err(io_err(tree, e)),
+        Err(_) => {
+            std::fs::remove_dir_all(tree).ok();
+            std::fs::rename(&unpacked, tree).map_err(|e| io_err(tree, e))
+        }
     }
 }
 
@@ -201,8 +204,9 @@ fn write_pointer(pointer: &Path, root: &Path) -> Result<(), FetchError> {
     std::fs::rename(&next, pointer).map_err(|e| io_err(pointer, e))
 }
 
-/// Keep the new folder and the one before it: a running session may still
-/// hold the previous path.
+/// Keep the new folder, the one before it (a running session may still hold
+/// that path) and any folder placed in the last hour (another installer may
+/// not have linked it yet).
 fn prune(dir: &Path, version: &str, previous: Option<&Path>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -212,11 +216,23 @@ fn prune(dir: &Path, version: &str, previous: Option<&Path>) {
         let keep = name == version
             || previous == Some(Path::new(&name))
             || name.starts_with('.')
-            || name == "current";
+            || name == "current"
+            || placed_recently(&entry);
         if !keep {
             std::fs::remove_dir_all(entry.path()).ok();
         }
     }
+}
+
+/// A rename stamps the change time, so it dates the placing even though the
+/// archive's own file times are old.
+fn placed_recently(entry: &std::fs::DirEntry) -> bool {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    entry
+        .metadata()
+        .is_ok_and(|m| now.saturating_sub(m.ctime()) < 3600)
 }
 
 /// Older OpenCode installs cloned the whole repository here. It goes once no
