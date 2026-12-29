@@ -77,13 +77,13 @@ pub(super) fn probe_keepers(
         let reply = match crate::pty::keeper_probe(&sock) {
             crate::pty::KeeperProbe::Gone => continue,
             crate::pty::KeeperProbe::Silent => {
-                unanswered = Some(key);
+                unanswered = Some(sock.display().to_string());
                 continue;
             }
             crate::pty::KeeperProbe::Reply(reply) => reply,
         };
         let Ok(KeeperArgv { argv }) = serde_json::from_value(reply) else {
-            unanswered = Some(key);
+            unanswered = Some(sock.display().to_string());
             continue;
         };
         if !adopted_joins(&argv, Some(worker), session) {
@@ -101,7 +101,9 @@ pub(super) fn probe_keepers(
         };
     }
     match unanswered {
-        Some(key) => HeldKeeperVerdict::Failed(format!("the keeper at pane {key} did not answer")),
+        Some(sock) => HeldKeeperVerdict::Failed(format!(
+            "the keeper at {sock} did not answer; remove that socket if its keeper is gone"
+        )),
         None => HeldKeeperVerdict::NoKeeper,
     }
 }
