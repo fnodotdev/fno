@@ -479,11 +479,12 @@ fn an_answer_retired_by_a_ruling_on_another_subject_still_allows() {
         Some("D4502"),
         "Allow it to merge.",
     );
-    assert_eq!(ruling(&[agent.clone(), replaced], Some(false)), None);
+    assert_eq!(ruling(&[agent, replaced], Some(false)), None);
     // Its superseder of record is the newest; an older one on this subject
     // still ends it.
-    let mut agent = agent;
-    agent["supersedes"] = json!("D4501");
+    let agent = json!({"decision_id": "D4502", "subject": here, "lane": "agent",
+                       "lifecycle": "live", "ts": "1970-01-01T00:02:00Z", "decision": "Allow",
+                       "supersedes": "D4501"});
     let retold = row(
         "D4501",
         here,
