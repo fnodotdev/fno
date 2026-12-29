@@ -821,8 +821,8 @@ fn flag_of(tokens: &[String], flags: &[&str]) -> Option<String> {
     None
 }
 
-/// The provider the composed argv bills: its route, else `-P`, else the vendor
-/// its harness and model name. The ambient route stamp is never read, since an
+/// The provider the composed argv bills: its route, else `-P`, else its account
+/// record's vendor, else the vendor its harness and model name. The ambient route stamp is never read, since an
 /// unrouted child has it cleared.
 fn argv_vendor(stage: &Stage, head: &[String], argv: &[String], cwd: &Path) -> Option<String> {
     if let Some(route) = flag_of(head, &["--route"]) {
@@ -830,6 +830,12 @@ fn argv_vendor(stage: &Stage, head: &[String], argv: &[String], cwd: &Path) -> O
     }
     if let Some(vendor) = flag_of(head, &["--provider", "-P"]) {
         return Some(vendor);
+    }
+    if let Some(account) = flag_of(head, &["--account"]) {
+        let vendors = crate::route_gather::account_record_vendors(cwd);
+        if let Some(vendor) = vendors.get(&account).and_then(Value::as_str) {
+            return Some(vendor.to_string());
+        }
     }
     let harness = flag_of(head, &["--harness", "-H"]).or_else(|| resolved_harness(stage))?;
     let model = flag_of(argv, &["--model", "-m"]).unwrap_or_default();

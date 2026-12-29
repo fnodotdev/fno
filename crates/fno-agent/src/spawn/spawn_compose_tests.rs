@@ -800,8 +800,9 @@ fn a_named_start_at_peak_is_refused_only_when_another_lane_is_free() {
     let rows = "[[routing.models]]\nname = \"zai-flash\"\nharness = \"claude\"\n\
                 model = \"glm-5.3-flash[1m]\"\nroute = \"zai/glm-5.3-flash[1m]\"\n\n\
                 [[routing.models]]\nname = \"sonnet\"\nharness = \"claude\"\n\
-                model = \"claude-sonnet-5-5\"\n";
-    let compose_for = |lanes: &str, person: bool| {
+                model = \"claude-sonnet-5-5\"\n\n\
+                [[accounts.records]]\nid = \"zai-main\"\nroute = \"zai/glm-5.3-flash\"\n";
+    let compose_for = |lanes: &str, person: bool, names: [&str; 2]| {
         let profile = format!("[agents.profiles.target]\nlanes = {lanes}\n\n");
         std::fs::write(root.join("config.toml"), format!("{profile}{rows}")).unwrap();
         let argv: Vec<String> = [
@@ -810,8 +811,8 @@ fn a_named_start_at_peak_is_refused_only_when_another_lane_is_free() {
             "w",
             "--harness",
             "claude",
-            "--route",
-            "zai/glm-5.3-flash[1m]",
+            names[0],
+            names[1],
             "/fno:target x-1",
         ]
         .into_iter()
@@ -844,15 +845,19 @@ fn a_named_start_at_peak_is_refused_only_when_another_lane_is_free() {
         })
     };
     let both = "[\"zai-flash\", \"sonnet\"]";
-    let agent = compose_for(both, false);
-    let person = compose_for(both, true);
-    let only_zai = compose_for("[\"zai-flash\"]", false);
+    let route = ["--route", "zai/glm-5.3-flash[1m]"];
+    let agent = compose_for(both, false, route);
+    let by_account = compose_for(both, false, ["--account", "zai-main"]);
+    let person = compose_for(both, true, route);
+    let only_zai = compose_for("[\"zai-flash\"]", false, route);
     drop(guard);
     clear_hermetic(&root, saved);
     let said =
         |answer: &Answer, needle: &str| answer.stderr.iter().filter(|l| l.contains(needle)).count();
-    assert_eq!(agent.exit, 2, "{:?}", agent.stderr);
-    assert_eq!(said(&agent, "lane sonnet can take the work"), 1);
+    for answer in [&agent, &by_account] {
+        assert_eq!(answer.exit, 2, "{:?}", answer.stderr);
+        assert_eq!(said(answer, "lane sonnet can take the work"), 1);
+    }
     assert_eq!(said(&agent, "2026-12-28T10:00Z"), 1);
     for answer in [&person, &only_zai] {
         assert_eq!(answer.exit, 0, "{:?}", answer.stderr);

@@ -248,7 +248,7 @@ fn policy(cwd: &Path) -> Value {
 }
 
 /// `{account_id: vendor}` from the account records' `route` first segments.
-fn account_record_vendors(cwd: &Path) -> Value {
+pub(crate) fn account_record_vendors(cwd: &Path) -> Value {
     let mut out = Map::new();
     for record in &crate::accounts::records::raw_records(None, cwd) {
         let id = toml_str(record.get("id"));
