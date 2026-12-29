@@ -731,7 +731,7 @@ pub fn plan(
         "kind": "role-settle", "scope": scope, "succession": hand_off,
         "proposed_name": if redraw { Value::Null } else { json!(name) }, "redraw": redraw,
         "caller": match &caller_name { Some(n) => json!({"kind": "agent", "name": n}), None => json!({"kind": "human"}) },
-        "exclude_name": Value::Null,
+        "exclude_name": Value::Null, "dry_run": params["dry_run"] == true,
         "rows": serde_json::to_value(&rows.entries).unwrap_or_default(),
     });
     if let Some(reason) = params["take_over"].as_str() {
@@ -803,7 +803,8 @@ pub fn dry_run_report(params: &Value, name: &str, promotion: Option<&Promotion>)
     let promoted = promotion.map(
         |p| json!({"scope": p.scope, "hand_off": p.hand_off, "role_level": params["role_level"]}),
     );
-    json!({"dry_run": true, "launched": false, "name": name, "promote": promoted})
+    json!({"dry_run": true, "launched": false, "name": (!name.is_empty()).then_some(name),
+        "drawn_at_launch": name.is_empty() && promoted.is_some(), "promote": promoted})
 }
 
 /// The gate input a promoted spawn carries: the caller session, and the
@@ -821,22 +822,28 @@ pub fn gate_input(promotion: Option<&Promotion>) -> crate::spawn_gate::GateInput
 /// a short id arms a dead gate and a hand-off must carry the full one.
 const SUCCESSOR_ID_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 
+fn names_a_session(r: &crate::state::RegistryEntry) -> bool {
+    [r.harness_session_id.as_deref(), r.cc_session_id.as_deref()]
+        .into_iter()
+        .flatten()
+        .any(|s| !s.is_empty())
+}
+
 /// The registry row of the launched successor, read once its harness session
 /// id lands. A row that never names a session within [`SUCCESSOR_ID_WAIT`]
 /// answers as it stands, so the settle names the unarmed manifest instead of
 /// hanging.
-fn successor_row(home: &AgentsHome, name: &str) -> Option<crate::state::RegistryEntry> {
-    let deadline = std::time::Instant::now() + SUCCESSOR_ID_WAIT;
+fn successor_row(
+    home: &AgentsHome,
+    name: &str,
+    wait: std::time::Duration,
+) -> Option<crate::state::RegistryEntry> {
+    let deadline = std::time::Instant::now() + wait;
     loop {
         let row = crate::state::load_registry(&home.registry_json())
             .ok()
             .and_then(|r| r.find(name).cloned());
-        let named = row.as_ref().is_none_or(|r| {
-            [r.harness_session_id.as_deref(), r.cc_session_id.as_deref()]
-                .into_iter()
-                .flatten()
-                .any(|s| !s.is_empty())
-        });
+        let named = row.as_ref().is_none_or(names_a_session);
         if named || std::time::Instant::now() >= deadline {
             return row;
         }
@@ -848,11 +855,42 @@ fn successor_row(home: &AgentsHome, name: &str) -> Option<crate::state::Registry
 /// the row the lane wrote. A failed launch settles nothing. A failure after
 /// launch prints the remedy and keeps the exit: the worker runs.
 pub fn settle(promotion: Option<&Promotion>, exit: i32, name: &str) -> i32 {
+    settle_within(promotion, exit, name, SUCCESSOR_ID_WAIT)
+}
+
+fn settle_within(
+    promotion: Option<&Promotion>,
+    exit: i32,
+    name: &str,
+    wait: std::time::Duration,
+) -> i32 {
     let Some(promotion) = promotion.filter(|_| exit == 0) else {
         return exit;
     };
     let home = AgentsHome::from_env();
-    let row = successor_row(&home, name);
+    let row = successor_row(&home, name, wait);
+    if row.as_ref().is_some_and(|r| !names_a_session(r)) {
+        // A short id is not a session the role manifest can match, so the
+        // role stays with its holder and the lane's mint stamp is undone.
+        if let Err(e) = crate::state::update_registry(&home.registry_json(), |reg| {
+            if let Some(r) = reg.find_mut(name) {
+                r.role_level = None;
+                r.role_scope = None;
+                r.role_grantor = None;
+            }
+        }) {
+            eprintln!("spawn: clearing the role stamped on {name} failed: {e}");
+        }
+        eprintln!(
+            "spawn: {name} named no harness session within {}s; the role over {} stays with its \
+             holder. A pane whose harness reports no session id (a claude happy pane, a codex or \
+             opencode pane that has not bound, grok, agy, gemini) cannot take a role by hand-off. \
+             Hand off to a thread, or run fno agent hq promote once the id lands.",
+            wait.as_secs(),
+            promotion.scope
+        );
+        return exit;
+    }
     let mut ask = promotion.ask.clone();
     ask["op"] = json!("settle");
     ask["name"] = json!(name);
@@ -860,7 +898,6 @@ pub fn settle(promotion: Option<&Promotion>, exit: i32, name: &str) -> i32 {
         let session = [
             row.harness_session_id.as_deref(),
             row.cc_session_id.as_deref(),
-            Some(row.short_id.as_str()),
         ]
         .into_iter()
         .flatten()
