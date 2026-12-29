@@ -1464,7 +1464,7 @@ fn fmt_crates(changed: &str) -> Vec<&'static str> {
 /// one-minute `cargo fmt --check` on each crate the push changed. A red here
 /// would otherwise cost a full CI round. A missing pinned toolchain skips
 /// with a note, never a false red.
-fn fmt_gate(git_bin: &str, cwd: &Path) -> Option<(PreflightMode, bool, String)> {
+fn fmt_gate(git_bin: &str, cwd: &Path, base: &str) -> Option<(PreflightMode, bool, String)> {
     let read = |args: &[&str]| match run_labeled("pr-push-fmt", git_bin, args, cwd, READ_TIMEOUT) {
         Ok((true, out, _)) => Some(out),
         Ok((false, _, err)) => {
@@ -1483,7 +1483,8 @@ fn fmt_gate(git_bin: &str, cwd: &Path) -> Option<(PreflightMode, bool, String)> 
             None
         }
     };
-    let crates = fmt_crates(&read(&["diff", "--name-only", "origin/main...HEAD"])?);
+    let crate_range = format!("{base}...HEAD");
+    let crates = fmt_crates(&read(&["diff", "--name-only", crate_range.as_str()])?);
     if crates.is_empty() {
         return None;
     }
@@ -1539,13 +1540,14 @@ const DOC_GATE_TIMEOUT: Duration = Duration::from_secs(300);
 /// otherwise cost a full CI round. `None` when the diff touches no doc, so a
 /// code-only push spends nothing here. A script that is not present skips with
 /// a note, never a false red.
-fn docs_gate(git_bin: &str, cwd: &Path) -> Option<(PreflightMode, bool, String)> {
-    docs_gate_bounded(git_bin, cwd, DOC_GATE_TIMEOUT)
+fn docs_gate(git_bin: &str, cwd: &Path, base: &str) -> Option<(PreflightMode, bool, String)> {
+    docs_gate_bounded(git_bin, cwd, base, DOC_GATE_TIMEOUT)
 }
 
 fn docs_gate_bounded(
     git_bin: &str,
     cwd: &Path,
+    base: &str,
     doc_gate_timeout: Duration,
 ) -> Option<(PreflightMode, bool, String)> {
     let read = |args: &[&str]| match run_labeled("pr-push-docs", git_bin, args, cwd, READ_TIMEOUT) {
@@ -1566,7 +1568,8 @@ fn docs_gate_bounded(
             None
         }
     };
-    let changed = read(&["diff", "--name-only", "origin/main...HEAD"])?;
+    let base_range = format!("{base}...HEAD");
+    let changed = read(&["diff", "--name-only", base_range.as_str()])?;
     if !changed.lines().any(|l| l.starts_with("docs/")) {
         return None;
     }
@@ -1651,14 +1654,15 @@ fn resolve_preflight_runner(git_bin: &str, cwd: &Path) -> Option<PathBuf> {
     }
 }
 
-/// Measure `HEAD..origin/main`. A non-digit answer records
+/// Measure `HEAD..` the fetched base. A non-digit answer records
 /// `behind=unmeasured:<why>`, never a silent zero - the receipt convention
 /// `cli/src/fno/target_cli.py` established.
-fn behind(git_bin: &str, cwd: &Path) -> String {
+fn behind(git_bin: &str, cwd: &Path, base: &str) -> String {
+    let range = format!("HEAD..{base}");
     match run_labeled(
         "pr-push",
         git_bin,
-        &["rev-list", "--count", "HEAD..origin/main"],
+        &["rev-list", "--count", range.as_str()],
         cwd,
         READ_TIMEOUT,
     ) {
@@ -1682,12 +1686,12 @@ fn behind(git_bin: &str, cwd: &Path) -> String {
 /// a push never needs integration to succeed, and the ruling forbids a
 /// routine refresh, so uncertainty lands on pushing the branch as it
 /// stands.
-fn pr_merge_state(gh_bin: &str, cwd: &Path, branch: &str) -> Option<String> {
+fn pr_merge_state(gh_bin: &str, cwd: &Path, branch: &str, base_name: &str) -> Option<String> {
     let raw = gh_api(
         gh_bin,
         cwd,
         &format!(
-            "repos/{{owner}}/{{repo}}/pulls?state=open&head={{owner}}:{}&base=main",
+            "repos/{{owner}}/{{repo}}/pulls?state=open&head={{owner}}:{}&base={base_name}",
             crate::claims::encode_key(branch)
         ),
         &[],
@@ -1802,19 +1806,18 @@ fn test_fn_names(src: &str) -> std::collections::BTreeSet<String> {
 }
 
 /// The integrate leg: bring the fetched base into the branch. The fold is a merge, never a rebase: a rebase rewrites the pushed commits, so the compare leg's patch-equivalence check could refuse the very commits this leg produced, and the forced push it needs cancels CI on the old head and invalidates a head-pinned attestation. A merge keeps the remote commits as true ancestors of HEAD, so the compare passes trivially and the push fast-forwards. A conflicted fold is LEFT in progress for the caller (the door never aborts the integration it started); the dirty guard refuses the next push until it is concluded. `Err` carries the exit code.
-fn integrate_origin_main(git: &str, cwd: &Path, unattended: bool) -> Result<&'static str, i32> {
-    let fold = [
-        "-c",
-        crate::git_paths::NO_HOOKS,
-        "merge",
-        "--no-edit",
-        "origin/main",
-    ];
+fn integrate_origin_main(
+    git: &str,
+    cwd: &Path,
+    base: &str,
+    unattended: bool,
+) -> Result<&'static str, i32> {
+    let fold = ["-c", crate::git_paths::NO_HOOKS, "merge", "--no-edit", base];
     let fold = if unattended { &fold[..] } else { &fold[2..] };
     let (ok, _, err) = match run_labeled("pr-push", git, fold, cwd, READ_TIMEOUT) {
         Ok(result) => result,
         Err(e) => {
-            eprintln!("pr-push: the fold merge of origin/main could not run ({e}); nothing moved");
+            eprintln!("pr-push: the fold merge of {base} could not run ({e}); nothing moved");
             return Err(3);
         }
     };
@@ -1822,14 +1825,14 @@ fn integrate_origin_main(git: &str, cwd: &Path, unattended: bool) -> Result<&'st
         let files = crate::pr_rebase::conflict_files(git, cwd);
         if files.is_empty() {
             eprintln!(
-                "pr-push: the fold merge of origin/main refused ({}); nothing moved",
+                "pr-push: the fold merge of {base} refused ({}); nothing moved",
                 err.trim()
             );
             return Err(3);
         }
         // The parenthetical keeps the `files: X)` shape heal's conflict parser reads, and the marker below is the parser's conflict key.
         eprintln!(
-            "pr-push: the branch is not safely mergeable onto origin/main \
+            "pr-push: the branch is not safely mergeable onto {base} \
              (status merge_conflict; files: {}). Resolve, then \
              `git merge --continue`, and re-run the push.",
             files.join(", ")
@@ -1840,14 +1843,14 @@ fn integrate_origin_main(git: &str, cwd: &Path, unattended: bool) -> Result<&'st
     match run_labeled(
         "pr-push",
         git,
-        &["merge-base", "--is-ancestor", "origin/main", "HEAD"],
+        &["merge-base", "--is-ancestor", base, "HEAD"],
         cwd,
         READ_TIMEOUT,
     ) {
         Ok((true, _, _)) => Ok("merge"),
         Ok((false, _, _)) => {
             eprintln!(
-                "pr-push: the fold merge exited 0 but origin/main is not an ancestor of HEAD (a non-committing merge option is in effect); conclude or undo the staged merge, then re-run the push"
+                "pr-push: the fold merge exited 0 but {base} is not an ancestor of HEAD (a non-committing merge option is in effect); conclude or undo the staged merge, then re-run the push"
             );
             Err(3)
         }
@@ -2051,6 +2054,10 @@ pub fn run_push(argv: &[String]) -> i32 {
         eprintln!("pr-push: refusing to push the protected branch '{branch}'");
         return 3;
     }
+    // fno's own files never dirty a user's tree: the two owned patterns are
+    // recorded before the status read, so a push without an earlier target
+    // start reads clean too. A tracked change under .fno/ still refuses.
+    super::exclude::ensure(&git, &cwd);
     // A status read that fails is a read error, the fetch's class: a tree
     // git could not read is unknown, never clean, so nothing pushes off it.
     let status = match run_labeled(
@@ -2075,6 +2082,29 @@ pub fn run_push(argv: &[String]) -> i32 {
         return 4;
     }
 
+    // (2a) The base every range below diffs against: the remote's own
+    // default branch, asked with `ls-remote --symref` and materialized with
+    // a targeted fetch. The local refs/remotes/origin/HEAD is never read:
+    // `git init` plus `gh repo create --push` leaves it unset, where every
+    // read below would fail on a repo whose default is not main. An unknown
+    // base refuses with one line; a guessed base diffed the wrong range and
+    // pushed the result anyway. The default branch itself never pushes,
+    // whatever its name: PROTECTED above holds the four usual spellings so
+    // the refusal reads before any remote ask, and this holds the resolved
+    // answer, so a default named trunk refuses too.
+    let base_name = match super::base_branch::resolve(&git, &cwd) {
+        Ok(name) => name,
+        Err(msg) => {
+            eprintln!("pr-push: {msg}; nothing pushed");
+            return 4;
+        }
+    };
+    if branch == base_name {
+        eprintln!("pr-push: refusing to push the protected branch '{branch}'");
+        return 3;
+    }
+    let base = format!("origin/{base_name}");
+
     // (2b) The origin branch this push lands on, read after the fetch so a
     // tracked PR head is current. Every remote read and the push use it.
     let target = match push_target(&git, &a.gh_bin, &cwd, &branch) {
@@ -2093,7 +2123,7 @@ pub fn run_push(argv: &[String]) -> i32 {
     }
 
     // (3) behind-before.
-    let before = behind(&git, &cwd);
+    let before = behind(&git, &cwd, &base);
 
     // (4) Integrate the fetched base ONLY when GitHub reports a reason: the
     // PR reads dirty (a merge conflict), or its base requires an up-to-date
@@ -2104,28 +2134,30 @@ pub fn run_push(argv: &[String]) -> i32 {
     let integrate = if before == "0" {
         "none"
     } else {
-        match pr_merge_state(&a.gh_bin, &cwd, &target).as_deref() {
-            Some("dirty") | Some("behind") => match integrate_origin_main(&git, &cwd, a.unattended)
-            {
-                Ok(which) => which,
-                Err(rc) => return rc,
-            },
+        match pr_merge_state(&a.gh_bin, &cwd, &target, &base_name).as_deref() {
+            Some("dirty") | Some("behind") => {
+                match integrate_origin_main(&git, &cwd, &base, a.unattended) {
+                    Ok(which) => which,
+                    Err(rc) => return rc,
+                }
+            }
             _ => "none",
         }
     };
 
     // (5) behind-after.
-    let after = behind(&git, &cwd);
+    let after = behind(&git, &cwd, &base);
 
     // (5b) Ruling citations in the commit messages of exactly the commits
-    // this push sends: the rebase has landed, so origin/main..HEAD is the
+    // this push sends: the rebase has landed, so base..HEAD is the
     // range the push sends. A fabricated ruling converts a refused gate
     // into a claimed pass, and the commit message is where such a claim
     // reaches every downstream reader.
+    let range = format!("{base}..HEAD");
     let (ok, out, err) = match run_labeled(
         "pr-push",
         &git,
-        &["log", "--format=%h%x1f%B%x1e", "origin/main..HEAD"],
+        &["log", "--format=%h%x1f%B%x1e", range.as_str()],
         &cwd,
         READ_TIMEOUT,
     ) {
@@ -2161,7 +2193,7 @@ pub fn run_push(argv: &[String]) -> i32 {
             "--first-parent",
             "--name-only",
             "--format=%x1e%h",
-            "origin/main..HEAD",
+            range.as_str(),
         ],
         &cwd,
         READ_TIMEOUT,
@@ -2188,7 +2220,7 @@ pub fn run_push(argv: &[String]) -> i32 {
             "diff",
             "--name-only",
             "--diff-filter=M",
-            "origin/main",
+            base.as_str(),
             "HEAD",
             "--",
             "*.rs",
@@ -2209,8 +2241,7 @@ pub fn run_push(argv: &[String]) -> i32 {
             };
             let mut refused = false;
             for path in out.lines().map(str::trim).filter(|l| !l.is_empty()) {
-                let (Some(main_src), Some(head_src)) =
-                    (show("origin/main", path), show("HEAD", path))
+                let (Some(main_src), Some(head_src)) = (show(&base, path), show("HEAD", path))
                 else {
                     continue;
                 };
@@ -2221,7 +2252,7 @@ pub fn run_push(argv: &[String]) -> i32 {
                     continue;
                 }
                 let dir = Path::new(path).parent().unwrap_or(Path::new(""));
-                let main_tests = show("origin/main", &dir.join(&include).to_string_lossy())
+                let main_tests = show(&base, &dir.join(&include).to_string_lossy())
                     .map(|t| test_fn_names(&t))
                     .unwrap_or_default();
                 let missing: Vec<String> = test_fn_names(&head_src)
@@ -2235,7 +2266,7 @@ pub fn run_push(argv: &[String]) -> i32 {
                     format!("port only these fns main lacks: {}", missing.join(", "))
                 };
                 eprintln!(
-                    "pr-push: refusing: {path} has an inline `mod tests {{` but origin/main moved its tests to {include}. Keep main's `#[path]` include; {delta}."
+                    "pr-push: refusing: {path} has an inline `mod tests {{` but {base} moved its tests to {include}. Keep main's `#[path]` include; {delta}."
                 );
                 refused = true;
             }
@@ -2254,7 +2285,7 @@ pub fn run_push(argv: &[String]) -> i32 {
     if let Err(gate) = crate::test_delta::shrink_only_gate(
         &git,
         &cwd,
-        "origin/main",
+        base.as_str(),
         crate::test_delta::max_net_new(&cwd),
     ) {
         match gate {
@@ -2277,7 +2308,7 @@ pub fn run_push(argv: &[String]) -> i32 {
     // CI without this. A malformed table refuses too: a cap
     // that cannot be read is never read as no cap, and CI would refuse the
     // same branch one full round later.
-    if let Err(gate) = crate::test_delta::scoped_gate(&git, &cwd, "origin/main", "HEAD") {
+    if let Err(gate) = crate::test_delta::scoped_gate(&git, &cwd, base.as_str(), "HEAD") {
         match gate {
             crate::test_delta::ShrinkGate::OverCap(msg)
             | crate::test_delta::ShrinkGate::Table(msg) => {
@@ -2339,7 +2370,7 @@ pub fn run_push(argv: &[String]) -> i32 {
             .map(|(_, out, _)| out.trim().to_string())
             .unwrap_or_default();
             println!(
-                "pr-push: origin/main behind-before={before} behind-after={after} \
+                "pr-push: {base} behind-before={before} behind-after={after} \
                  integrate=none sha={sha} ref=refs/heads/{target} pushed=0 nothing to push"
             );
             return 3;
@@ -2523,7 +2554,7 @@ pub fn run_push(argv: &[String]) -> i32 {
             }
             None => (PreflightMode::Absent, true),
         }
-    } else if let Some((m, ok, report)) = fmt_gate(&git, &cwd) {
+    } else if let Some((m, ok, report)) = fmt_gate(&git, &cwd, &base) {
         if !ok {
             eprintln!("pr-push: cargo fmt --check is red; nothing pushed");
             eprint!("{report}");
@@ -2536,7 +2567,7 @@ pub fn run_push(argv: &[String]) -> i32 {
     // the full rehearsal or not. `preflight.sh` runs no shipped-text guard, so
     // gating only the focused path would leave an opted-in push one CI round
     // short.
-    if let Some((m, ok, report)) = docs_gate(&git, &cwd) {
+    if let Some((m, ok, report)) = docs_gate(&git, &cwd, &base) {
         if !ok {
             eprintln!("pr-push: the doc gates are red; nothing pushed");
             eprint!("{report}");
@@ -2561,7 +2592,7 @@ pub fn run_push(argv: &[String]) -> i32 {
         } => {
             emit_landed(&ctx, &remote_branch);
             println!(
-                "pr-push: origin/main behind-before={before} behind-after={after} integrate={integrate} \
+                "pr-push: {base} behind-before={before} behind-after={after} integrate={integrate} \
                  preflight={} ci={ci} sha={sha} ref=refs/heads/{remote_branch} pushed=1",
                 mode.label()
             );
