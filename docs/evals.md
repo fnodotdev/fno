@@ -78,7 +78,7 @@ Tagged `review-score`, the set scores the review lane against stored incidents. 
 | `fno doctor evals report --by-failure-type [--repeats N] [--json]` | Rank the named failure types by cost, then by failing goldens. See Failure types. |
 | `fno doctor evals report --check-metrics [--json]` | Run each golden's grader on its labelled cases. Exit 1 when a type is not proved. No model spend. See Failure types. |
 | `fno agent internal evals evals candidates [--limit N] [--source KIND] [--json]` | Rank real failures to label as goldens. See Goldens. Read-only. |
-| `fno agent internal evals evals candidates --traces` | Run the local failure-trace intake now. The daemon runs the same pass daily. |
+| `fno agent internal evals evals candidates --traces` | Run the local failure-trace intake now. The daemon runs the same pass daily. Both need `user.learn_from_conversations`. |
 | `fno doctor evals report --decay [--json]` | Failure traces per model by context-percent band and compaction count, with n per cell. See Weekly and decay reports. |
 | `fno doctor evals report --weekly [--json]` | This week's label slice to check, judge agreement against the rubric bar, stale goldens and the failure trend. See Weekly and decay reports. |
 | `fno doctor evals report --learnings [--record ROW.json] [--json]` | Read the learnings ledger, or append one row. See Learnings ledger. |

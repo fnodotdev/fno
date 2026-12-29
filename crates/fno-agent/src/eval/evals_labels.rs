@@ -812,6 +812,9 @@ pub fn run(args: &[String]) -> i32 {
         return 0;
     }
     if args.iter().any(|a| a == "--pass") {
+        if crate::own_conversations::allowed_or_say("evals candidates --labels --pass").is_none() {
+            return 1;
+        }
         let repo = crate::evals::canonical_repo_root();
         return match score(&state, now_ms(), max_sessions(&repo), &|name, prompt| {
             spawn_judge(&repo, name, prompt)

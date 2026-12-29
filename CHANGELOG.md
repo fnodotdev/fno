@@ -8,6 +8,10 @@ Releases before 0.4.8 were built in a private repository. Their entries here sum
 
 ### Added
 
+* Added the setting `user.learn_from_conversations`, off by default. While it is off, fno keeps no words from the agent conversations it did not start and where no fno command or skill ran. Before, the background service read every Claude Code and Codex conversation on the computer and kept short quotes of the messages where you corrected an agent. While it is off, such a conversation also has no saved copy, no row in the You view or the Requests list, and no stop on an open correction. To turn it on, run `fno config set user.learn_from_conversations true` in your own terminal. Turning it off deletes nothing. PRIVACY.md lists what is read, what is kept, and how to delete it.
+
+* Setup now says that it approved fno's own hooks in Codex, and names the command that lists them: `fno doctor --codex-hooks`.
+
 * Added the attention ledger: `fno inbox attention-ledger` reports the week's orchestration tax. The lead checkin shows the numbers as one line. The weekly report lands under the vault reports dir.
 
 ### Changed

@@ -10,6 +10,7 @@
 #   AC3  the stdin temp file is cleaned up
 #   AC4  a machine with no fno-agent exits 0 and saves nothing
 #   AC5  a session fno has no part in is not saved
+#   AC6  compaction saves a copy of a joined session and none of a person's own
 
 set -uo pipefail
 
@@ -116,5 +117,19 @@ pass "no fno-agent: exit 0 in ${elapsed_ms}ms, nothing saved"
 own=$(find "$FNO_HOME" -name 'warmupsid-*.md' 2>/dev/null | wc -l)
 [[ "$own" -eq 0 ]] || fail "a session fno has no part in was saved: $own"
 pass "a session fno has no part in is not saved"
+
+# AC6: the same at compaction, one session of each kind.
+mkdir -p "$FNO_AGENT_HOME/sessions/claude/compactjoined"
+printf spawn > "$FNO_AGENT_HOME/sessions/claude/compactjoined/joined"
+for sid in compactown compactjoined; do
+    printf '{"session_id":"%s","transcript_path":"%s","cwd":"%s","hook_event_name":"PreCompact","trigger":"auto"}\n' \
+        "$sid" "$SBX/transcript.jsonl" "$SBX" \
+        | "$AGENTS_BIN" hook save-session >/dev/null 2>&1 || fail "compaction save of $sid exited nonzero"
+done
+own=$(find "$FNO_HOME" -name 'compactown-*.md' 2>/dev/null | wc -l)
+joined=$(find "$FNO_HOME" -name 'compactjoined-*.md' 2>/dev/null | wc -l)
+[[ "$own" -eq 0 ]] || fail "compaction saved a session fno has no part in: $own"
+[[ "$joined" -eq 1 ]] || fail "compaction saved $joined copies of a joined session, want 1"
+pass "compaction saves a joined session and not a person's own"
 
 echo "PASS: save-session hook returns fast and still saves"

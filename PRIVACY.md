@@ -12,7 +12,7 @@ Claude Code, Codex and other agent CLIs keep each conversation as a file on your
 |---|---|---|
 | Token count in the desktop app | Every Claude Code and Codex conversation, older ones too | Token numbers and file paths, in `~/.fno/agents/intel/token-totals.json` |
 | Codex usage, if you added a Codex account to the config | Recent Codex conversations | Your rate-limit numbers |
-| Session list and team page | Conversations that run now, and background jobs you started with `claude --bg` | Ids, times and the title of the job |
+| Session list and team page | Conversations that run now, and background jobs you started with `claude --bg` | Ids, times and the title Claude Code gave the job |
 | Hooks in the open session | That conversation | Token use, ids and model names. If the agent writes a Footnote help tag, its reason, up to 500 characters |
 
 **Conversations that use Footnote** are the ones it started, and the ones where you or the agent ran a Footnote command or skill. Footnote reads these in full, with either setting, to show status, find your requests and hand work over. It keeps text from them in these places:
@@ -40,7 +40,9 @@ These stay on your computer, with one exception. If you registered a project tha
 
 If you set `store.remote_url`, the last prompt and last reply of your listed sessions go to your own remote database, with either setting. It is not set by default.
 
-To change the setting, run `fno config set user.learn_from_conversations true` or `false`. Only a person at a terminal can turn it on. A project's config file cannot. Turning it off stops the reading and deletes nothing. To delete what was kept, remove the folders above. `fno uninstall --purge` removes all of `~/.fno`.
+Some reports run only when you or an agent ask for them. `fno agent internal evals intel` and its `--fleet` form count the turns in every conversation of the project or the computer. With the setting off, they keep numbers and times from your own conversations, and no words. The reports that copy your messages out for evals refuse to run.
+
+To change the setting, run `fno config set user.learn_from_conversations true` or `false`. Only a person at a terminal can turn it on. A project's config file cannot. If Footnote cannot read the setting, it counts as off. Turning it off stops the reading and deletes nothing. To delete what was kept, remove the folders above. `fno uninstall --purge` removes all of `~/.fno`.
 
 Versions up to 0.0.25 had no such setting. They read and kept all of this.
 

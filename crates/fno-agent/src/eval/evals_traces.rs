@@ -513,6 +513,9 @@ pub fn run(args: &[String]) -> i32 {
         eprintln!("usage: fno-agent evals candidates --traces");
         return 2;
     }
+    if crate::own_conversations::allowed_or_say("evals candidates --traces").is_none() {
+        return 1;
+    }
     match daily(
         &crate::evals_candidates::state_root(),
         &crate::evals::canonical_repo_root(),

@@ -848,6 +848,9 @@ fn export_pairs_command(rest: &[String], out_path: &str) -> i32 {
             return 2;
         }
     };
+    if crate::own_conversations::allowed_or_say("evals export --pairs").is_none() {
+        return 1;
+    }
     let (sources, mut ctx) = crate::intel_corpus::local_export(&["claude", "codex"]);
     let out = std::path::Path::new(out_path);
     match crate::correction_pairs::export_pairs(&sources, days, &mut ctx, out) {

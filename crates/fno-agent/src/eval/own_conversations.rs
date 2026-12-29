@@ -18,16 +18,29 @@ pub struct Allowed(());
 /// never opens a person's conversations.
 pub(crate) fn allowed() -> Option<Allowed> {
     let value = crate::agents_config::config_lookup_global(&["user", "learn_from_conversations"]);
-    allowed_by(value.as_ref())
+    allowed_by(crate::agents_config::global_config_broken(), value.as_ref())
 }
 
-/// A value of the wrong type reads as off.
-fn allowed_by(value: Option<&toml::Value>) -> Option<Allowed> {
+/// A file that does not read and a value of the wrong type are both off,
+/// whatever the default is.
+fn allowed_by(broken: bool, value: Option<&toml::Value>) -> Option<Allowed> {
     let on = match value {
         None => LEARN_FROM_CONVERSATIONS_DEFAULT,
         Some(value) => value.as_bool().unwrap_or(false),
     };
-    on.then_some(Allowed(()))
+    (on && !broken).then_some(Allowed(()))
+}
+
+/// [`allowed`] for a command that reads every conversation on the machine.
+/// While the switch is off it prints why the command does nothing.
+pub(crate) fn allowed_or_say(command: &str) -> Option<Allowed> {
+    let allowed = allowed();
+    if allowed.is_none() {
+        eprintln!(
+            "{command}: user.learn_from_conversations is off, so fno opens none of your own conversations. To turn it on, run this in your own terminal: fno config set user.learn_from_conversations true"
+        );
+    }
+    allowed
 }
 
 /// Whether a reader that keeps the person's words may open this session: the
@@ -35,6 +48,12 @@ fn allowed_by(value: Option<&toml::Value>) -> Option<Allowed> {
 /// person used fno in it. `root` is the agents home.
 pub(crate) fn may_read(root: &Path, session_id: &str) -> bool {
     allowed().is_some() || crate::join_marker::is_joined_any(root, session_id)
+}
+
+/// Whether a report the person asked for may keep this session's words in its
+/// cache. It still counts the session. No agents home: it keeps none.
+pub(crate) fn may_keep_words(session_id: &str) -> bool {
+    crate::paths::AgentsHome::from_env_opt().is_some_and(|home| may_read(home.root(), session_id))
 }
 
 #[cfg(test)]

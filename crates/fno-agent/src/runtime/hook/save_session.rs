@@ -3,7 +3,8 @@
 //! `{session}-{YYYYmmdd-HHMMSS}-{trigger}.md`. Model, cost and context come
 //! from Claude Code's statusline sidecar (`~/.claude/.session-context.json`)
 //! when it is fresh. A session fno has no part in is saved only while
-//! `user.learn_from_conversations` is on. Always exits 0: a hook that saves nothing never blocks.
+//! `user.learn_from_conversations` is on. Always exits 0: a hook that saves
+//! nothing never blocks.
 
 use serde_json::Value;
 use std::path::{Path, PathBuf};
