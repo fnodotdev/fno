@@ -1,5 +1,6 @@
-//! `fno-agent pr-push` -- the one guarded push: fetch, integrate origin/main
-//! only when GitHub reports a reason (the PR reads dirty, or its base
+//! `fno-agent pr-push` -- the one guarded push: fetch, resolve the remote's
+//! default branch (an unknown base refuses with one line), integrate that
+//! base only when GitHub reports a reason (the PR reads dirty, or its base
 //! requires an up-to-date branch), preflight, read the in-flight state, push
 //! exactly once, print one receipt. Every push site in `skills/ship` calls
 //! this through `fno do pr push`. A green, mergeable PR is never moved by a
@@ -1862,7 +1863,7 @@ fn integrate_origin_main(
     }
 }
 
-/// The guarded push, command entry. Sequence: refuse protected/dirty, fetch, measure behind-before, integrate origin/main only when GitHub reads the PR dirty or behind (one fold merge; a conflict stays in progress for the caller; otherwise none), measure behind-after, compare against the fetched remote branch (refuse remote-only commits), preflight, in-flight read on the remote head, push exactly once (leased only when a caller-rebased head demands it), stamp, receipt. Exit codes: 0 pushed, 1 preflight red, 2 in flight, 3 refusal, 4 read error.
+/// The guarded push, command entry. Sequence: refuse protected/dirty, fetch, resolve the remote's default branch (an unknown base refuses with one line; the resolved default itself refuses), measure behind-before, integrate the resolved base only when GitHub reads the PR dirty or behind (one fold merge; a conflict stays in progress for the caller; otherwise none), measure behind-after, compare against the fetched remote branch (refuse remote-only commits), preflight, in-flight read on the remote head, push exactly once (leased only when a caller-rebased head demands it), stamp, receipt. Exit codes: 0 pushed, 1 preflight red, 2 in flight, 3 refusal, 4 read error.
 pub fn run_push_with_deadline(argv: &[String]) -> i32 {
     let args = match parse_command_args(argv) {
         Ok(args) => args,
