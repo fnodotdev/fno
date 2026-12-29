@@ -155,9 +155,10 @@ fn payload_cwd(payload: &Value) -> PathBuf {
 /// folders leave the folder uncertain, and None keeps the answer of today:
 /// the probe reads `base`, the tool call's work folder. Uncertain too: a
 /// subshell parenthesis anywhere, a separator that breaks the cd's reach
-/// (a pipe, or an async `&`), a pushd or popd, a wrapper before git, a
-/// repo-moving env assignment, or any git global option besides `-C`
-/// and `-c`.
+/// (a pipe, or an async `&`), a wrapper before git, a repo-moving env
+/// assignment, any git global option besides `-C` and `-c`, a cd target
+/// that is neither absolute nor `./`-prefixed, and any command in the
+/// chain besides the leading cd and the git calls.
 pub(super) fn push_probe_dir(command: &str, base: &Path) -> Option<PathBuf> {
     // A `(` opens a subshell: a cd inside one moves that shell, not the
     // shell the push runs in. A quoted or commented paren keeps the same
@@ -193,6 +194,10 @@ pub(super) fn push_probe_dir(command: &str, base: &Path) -> Option<PathBuf> {
             .first()
             .map(|t| segments::base_lower(t))
             .unwrap_or_default();
+        // Allowlist: the stated folder is honored only when every
+        // top-level segment is the leading cd or a git call. Anything else
+        // (an export, a source, an eval, a function) can move git or the
+        // shell behind the walk's back.
         if cmd == "cd" {
             // One plain leading cd: `cd <dir> && git push`. Anything else
             // leaves the folder unknown.
@@ -205,13 +210,15 @@ pub(super) fn push_probe_dir(command: &str, base: &Path) -> Option<PathBuf> {
             if target.contains(['$', '`', '*', '?']) {
                 return None;
             }
-            // A leading cd resolves its target against the work folder,
-            // absolute or relative alike.
+            // A relative cd target follows CDPATH in bash: when the plain
+            // path misses, the shell searches CDPATH and can land in
+            // another tree. Only an absolute or ./-prefixed target names
+            // the folder it resolves to.
+            if !(target.starts_with('/') || target.starts_with("./")) {
+                return None;
+            }
+            // A leading cd resolves its target against the work folder.
             cd_dir = Some(base.join(home_expanded(target)));
-        } else if cmd == "pushd" || cmd == "popd" {
-            // A pushd or popd moves the shell's folder to a stack top the
-            // command text does not name.
-            return None;
         } else if cmd == "git" {
             let sub = segments::strip_git_global_opts(&argv);
             if !matches!(sub.get(1).map(String::as_str), Some("push")) {
@@ -245,6 +252,8 @@ pub(super) fn push_probe_dir(command: &str, base: &Path) -> Option<PathBuf> {
                 _ => return None,
             };
             push_dirs.push(dir);
+        } else {
+            return None;
         }
     }
     // The cd carries only along `&&` and `;`: a pipe or an async `&`

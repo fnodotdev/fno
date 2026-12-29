@@ -95,7 +95,7 @@ fn the_fallback_branch_read_follows_the_folder_the_push_runs_in() {
     for cmd in [
         format!("cd {} && git push origin HEAD", task.display()),
         format!("cd {} && git push", task.display()),
-        "cd task && git push origin HEAD".to_string(),
+        "cd ./task && git push origin HEAD".to_string(),
         format!("git -C {} push origin HEAD", task.display()),
         "git -C task push origin HEAD".to_string(),
     ] {
@@ -133,6 +133,16 @@ fn the_fallback_branch_read_follows_the_folder_the_push_runs_in() {
         format!("git --git-dir={}/.git push", other.display()),
         format!("GIT_DIR={}/.git git push", other.display()),
         format!("pushd {} && git push", task.display()),
+        // A command between the cd and the push can move git: the
+        // allowlist returns None and the fallback reads the work folder.
+        format!(
+            "cd {} && export GIT_DIR={}/.git && git push",
+            task.display(),
+            other.display()
+        ),
+        // A bare relative cd target follows CDPATH in bash and can land in
+        // another tree, so it stays uncertain too.
+        "cd task && git push origin HEAD".to_string(),
     ] {
         let refusal = judge_with(&bash(&cmd), &c).unwrap_or_else(|| panic!("allowed: {cmd}"));
         assert!(
@@ -146,12 +156,12 @@ fn the_fallback_branch_read_follows_the_folder_the_push_runs_in() {
 fn the_walker_names_only_a_plainly_stated_folder() {
     let base = PathBuf::from("/work");
     // One plain leading cd or one literal -C names the folder, absolute or
-    // relative; after a cd a relative -C joins the folder the cd left. A
+    // ./-prefixed; after a cd a relative -C joins the folder the cd left. A
     // bare push is certain too: it runs in the work folder.
     for (cmd, want) in [
         ("cd /task && git push", Some(PathBuf::from("/task"))),
         ("git -C /r push origin HEAD", Some(PathBuf::from("/r"))),
-        ("cd task && git push", Some(PathBuf::from("/work/task"))),
+        ("cd ./task && git push", Some(PathBuf::from("/work/task"))),
         (
             "git -C task push origin HEAD",
             Some(PathBuf::from("/work/task")),
@@ -162,8 +172,9 @@ fn the_walker_names_only_a_plainly_stated_folder() {
         assert_eq!(push_probe_dir(cmd, &base), want, "{cmd}");
     }
     // A variable, a substitution, two cds, two -Cs, pushes naming different
-    // folders, a bare or flagged cd, and a git call that is no push at all
-    // leave the folder uncertain: None keeps the work folder.
+    // folders, a bare or flagged cd, a bare relative cd target (CDPATH), a
+    // command that is neither the cd nor a git call, and a git call that is
+    // no push at all leave the folder uncertain: None keeps the work folder.
     for cmd in [
         "cd $x && git push",
         "cd /a && echo $(git push)",
@@ -173,6 +184,8 @@ fn the_walker_names_only_a_plainly_stated_folder() {
         "cd",
         "cd -L x && git push",
         "cd /a && git status",
+        "cd task && git push",
+        "cd /a && export GIT_DIR=/b/.git && git push",
     ] {
         assert_eq!(push_probe_dir(cmd, &base), None, "{cmd}");
     }
