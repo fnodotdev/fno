@@ -636,9 +636,12 @@ pub(crate) fn handle_session_report(
                             // still reads reachable.
                             let same_pane = harness.as_harness() == Harness::Opencode
                                 && pane_claim.as_ref().is_some_and(|claim| {
-                                    r.entries[i].mux.as_ref().is_some_and(|m| {
-                                        m.session == claim.session && m.pane_id == claim.pane_id
-                                    })
+                                    r.entries
+                                        .get(i)
+                                        .and_then(|e| e.mux.as_ref())
+                                        .is_some_and(|m| {
+                                            m.session == claim.session && m.pane_id == claim.pane_id
+                                        })
                                 });
                             let classification = if same_pane {
                                 state::SessionTransition::Succession
@@ -1626,23 +1629,23 @@ pub async fn run_session_report(rest: &[String], home: &AgentsHome) -> i32 {
         }
     };
     let mut params = params;
+    if let Some(payload) = read_stdin_payload() {
+        params["payload"] = payload;
+    }
+    let harness = params.as_object().and_then(|p| str_field(p, "harness"));
     // A shared OpenCode service carries another pane's name, in the flag the
     // plugin passed and in the env the launch claim reads.
-    if params["harness"] == "opencode"
-        && crate::pane_claim::in_opencode_service(&crate::spawn_context::ancestry_table(), unsafe {
-            libc::getppid()
-        }
-            as u32)
+    if harness.as_deref() == Some("opencode")
+        && crate::pane_claim::in_opencode_service(
+            &crate::spawn_context::ancestry_table(),
+            std::os::unix::process::parent_id(),
+        )
     {
         std::env::remove_var("FNO_AGENT_SELF");
         if let Some(object) = params.as_object_mut() {
             object.remove("agent_self");
         }
     }
-    if let Some(payload) = read_stdin_payload() {
-        params["payload"] = payload;
-    }
-    let harness = params.as_object().and_then(|p| str_field(p, "harness"));
     let (record, child_name) = claim_launch(&params, home);
     stamp_row_words(&mut params, record.is_some());
     record_origin(&params);
