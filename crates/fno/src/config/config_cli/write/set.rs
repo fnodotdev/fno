@@ -918,8 +918,8 @@ mod tests {
             .expect("config written")
             .contains("\"demo/clock\" = true"));
 
-        let done =
-            super::unset::unset_value("mods.switches.demo/clock", "project").expect("switch unset");
+        let done = super::super::unset::unset_value("mods.switches.demo/clock", "project")
+            .expect("switch unset");
         assert!(done.present, "the entry was there");
         assert!(!file().expect("config written").contains("demo/clock"));
         std::env::remove_var("FNO_CONFIG");
@@ -950,7 +950,7 @@ mod tests {
             "{}",
             refusal.message
         );
-        let unset = super::unset::unset_value("mods.switches.pack.mod", "project");
+        let unset = super::super::unset::unset_value("mods.switches.pack.mod", "project");
         assert!(unset.is_err(), "a dotted target unset");
         assert!(
             !project.join(".fno/config.toml").exists(),
