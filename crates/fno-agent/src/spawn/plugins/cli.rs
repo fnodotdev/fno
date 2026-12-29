@@ -186,7 +186,16 @@ impl Ctx {
     }
 }
 
-pub fn run(args: &[String]) -> i32 {
+/// The options before the command name, and where the command name starts.
+struct GroupOptions {
+    json: bool,
+    root: Option<PathBuf>,
+    project: Option<PathBuf>,
+    rest: usize,
+}
+
+/// Parse the group options. `Err` is the exit code of a run that ends here.
+fn group_options(args: &[String]) -> Result<GroupOptions, i32> {
     let mut json_flag = false;
     let mut root: Option<PathBuf> = None;
     let mut project: Option<PathBuf> = None;
@@ -197,7 +206,7 @@ pub fn run(args: &[String]) -> i32 {
             "--json" | "-J" => json_flag = true,
             "--help" | "-h" => {
                 print!("{GROUP_HELP}");
-                return 0;
+                return Err(0);
             }
             "--project" => {
                 i += 1;
@@ -205,7 +214,7 @@ pub fn run(args: &[String]) -> i32 {
                     Some(value) => project = Some(PathBuf::from(value)),
                     None => {
                         eprintln!("Error: Option '--project' requires an argument.");
-                        return 2;
+                        return Err(2);
                     }
                 }
             }
@@ -218,18 +227,38 @@ pub fn run(args: &[String]) -> i32 {
                     Some(value) => root = Some(PathBuf::from(value)),
                     None => {
                         eprintln!("Error: Option '--root' requires an argument.");
-                        return 2;
+                        return Err(2);
                     }
                 }
             }
             a if a.starts_with("--root=") => {
                 root = Some(PathBuf::from(&a["--root=".len()..]));
             }
-            a if a.starts_with('-') => return group_usage_error(&format!("No such option: {a}")),
+            a if a.starts_with('-') => {
+                return Err(group_usage_error(&format!("No such option: {a}")))
+            }
             _ => break,
         }
         i += 1;
     }
+    Ok(GroupOptions {
+        json: json_flag,
+        root,
+        project,
+        rest: i,
+    })
+}
+
+pub fn run(args: &[String]) -> i32 {
+    let GroupOptions {
+        json: json_flag,
+        root,
+        project,
+        rest: i,
+    } = match group_options(args) {
+        Ok(options) => options,
+        Err(code) => return code,
+    };
     let Some(name) = args.get(i) else {
         print!("{GROUP_HELP}");
         return 2;

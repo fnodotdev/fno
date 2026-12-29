@@ -83,7 +83,8 @@ fn mod_profile_global_table_ignored_and_named() {
     assert_eq!(profile.switch("demo/tool"), None);
     assert_eq!(profile.notes.len(), 1, "{:?}", profile.notes);
     assert!(
-        profile.notes[0].contains("mods.switches") && profile.notes[0].contains("ignored"),
+        profile.notes.concat().contains("mods.switches")
+            && profile.notes.concat().contains("ignored"),
         "{:?}",
         profile.notes
     );
@@ -107,7 +108,7 @@ fn mod_profile_unparsable_project_file_falls_back_to_machine() {
     assert_eq!(profile.switches.len(), 0);
     assert_eq!(profile.notes.len(), 1, "{:?}", profile.notes);
     assert!(
-        profile.notes[0].contains("config.toml"),
+        profile.notes.concat().contains("config.toml"),
         "{:?}",
         profile.notes
     );
@@ -121,7 +122,7 @@ fn mod_profile_unparsable_project_file_falls_back_to_machine() {
     assert_eq!(profile.switch("demo/tool"), None);
     assert_eq!(profile.notes.len(), 1, "{:?}", profile.notes);
     assert!(
-        profile.notes[0].contains("demo/tool"),
+        profile.notes.concat().contains("demo/tool"),
         "{:?}",
         profile.notes
     );

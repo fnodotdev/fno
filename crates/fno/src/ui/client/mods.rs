@@ -188,7 +188,8 @@ pub(super) fn kick(view: &mut View, tx: &OrgTx) {
                     .await
                     .unwrap_or_else(|e| Err(ReadFailed(e.to_string()))),
             };
-            let _ = tx.send((0, OrgMsg::Mods(Landed::Installed(project, read))));
+            tx.send((0, OrgMsg::Mods(Landed::Installed(project, read))))
+                .ok();
         });
     }
     if let Some(ask) = page.pane.take() {
