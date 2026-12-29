@@ -15,7 +15,7 @@ Not for: per-CLI command syntax or hook wiring detail. Those are the harness's o
 |---|---|---|
 | Claude Code | Native target. All hooks, all features. | Yes |
 | Codex CLI | Native plugin: core workflows, supported lifecycle hooks, `AGENTS.md`, and project custom agents. | Yes where `spawn_agent` is available; explicit sequential fallback otherwise |
-| Gemini CLI | Multi-CLI hook integration. | Sequential |
+| Gemini CLI | Multi-CLI hook integration. Upstream deprecated; one-shot headless spawn only, no worker lane. | Sequential |
 | Hermes | Loop-wrapper path. | Sequential |
 | Openclaw | Loop-wrapper path. | Sequential |
 | OpenCode | First-class: `fno config plugin install opencode` installs commands, agents, skills and the bridge for every project, and switches oh-my-openagent off with consent. The bridge hosts footnote's hooks.json through opencode's plugin events (guards, injections, compaction, identity stamp) and drives the same completion gate on idle. The repo-local plugin keeps task delegation and the orchestrator prompt. Replacement guide: docs/guide/opencode.md. | Yes on the 1.x task tool. V2 seats agents from installed files. The capability row carries no `subagent_dispatch` claim, so the matrix cell reads unmeasured |
@@ -100,6 +100,8 @@ One-time setup: put a `zcode` launcher on PATH that execs `node /Applications/ZC
 Other CLIs (Cursor's GUI editor, GitHub Copilot Agents, Kiro, Qoder, Rovo Dev, Trae) are out of scope for footnote orchestration. For a new harness that enters scope, run `fno doctor harness <name> --live` and record its positive markers before adding a capability row; the runnable rubric is the evidence gate, not this summary.
 
 The live rubric reads the spawn form from the capability table. A harness that declares no interactive create form and a headless one (zcode) spawns with `--as headless`. footnote declares both, so its live rubric takes the pane form. Its VIEW and MANIFEST PINNED lines then skip as declared unsupported. The one-shot exits after its answer, so MAIL BOTH WAYS and SURVIVE send their turns through the declared `headless_resume` form. A model-borrowing harness needs a model and a provider. Set `FNO_PROBE_MODEL` and `FNO_PROBE_PROVIDER`, for example `FNO_PROBE_PROVIDER=zai FNO_PROBE_MODEL=glm-5.3-flash fno doctor harness footnote --live`. The probe copies only that provider's `model_routing.providers` record into the isolated config. The `--provider` flag is a claude route. For footnote and opencode the probe joins the two values into `--model <provider>/<model>`, and every other harness gets the model as given. That is also the footnote spawn form: `fno agent spawn -H footnote --as pane "<seed>" -- -m zai/glm-5.3-flash`. The seed goes before the fence. A flag-shaped seed with a fence refuses. A prefix that names a `model_routing.providers` record selects that record, and the rest is the model id. When `ANTHROPIC_BASE_URL` is set, that endpoint wins and the id goes whole.
+
+A live run exits nonzero and names the reason when it is refused, when the run nonce leaks into the real state root, when a line fails, or when every line skips.
 
 What each CLI can DO - a review command, a spawn arm, rpc, plugins, MCP - is the features dimension of the capability table, rendered per harness in [docs/harnesses/capability-matrix.md](harnesses/capability-matrix.md). That matrix is generated; never edit it by hand.
 

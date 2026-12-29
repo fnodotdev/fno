@@ -108,6 +108,8 @@ A Claude session that started on the Codex cache keeps loading it. Claude Code w
 
 Every 5 minutes the daemon compares the installed bundle and its trust rows with what it last saw. If they changed, it asks the running Codex whether it still trusts the hooks. A refusal that still stands on the next pass sends one mail to the head lead from `fno/codex-trust`. The daemon never refreshes the trust itself, because that approves a change nobody read. If Codex does not answer, it asks again on the next pass.
 
+A mail or wake load of a dropped worker thread carries the same worker config a driver start does. That config gives the thread the hook-trust bypass, codex memory off, and every plugin but one fno off. Whichever fno client loads the thread, its fno hooks run and its turn reports reach the daemon. A session a person joined by hand carries origin operator, and keeps its own hook review. A `codex resume <id> --remote unix://` portal is the exception: it sends no frame, so codex resumes the thread from its own saved config.
+
 The install and `fno update` refresh trust after every stage. If Codex still refuses a hook, `fno config plugin install codex` and the update both exit 1 and print `codex hook trust FAILED`. Plain `fno doctor` counts the refused hooks too.
 
 Codex may report `loading hooks from both ... hooks.json and ... config.toml` when the
@@ -204,26 +206,6 @@ CODEX_HOME=/private/tmp/fno-continuation-proof/codex \
 bash scripts/diagnostics/harness-command-control-smoke.sh \
   --session <full-disposable-session-id> --harness <codex|claude>
 ```
-
-The independent continuation probe creates its own private Git repository,
-`CODEX_HOME`, and FNO state. It sends one initial prompt and never sends mail
-or queue input. The current runner measures the independent Stop-to-nonce
-journey, but does not collect provider goal/window, quiet-park/wake, or repeated
-boundary receipts yet. It exits blocked without writing a full verification
-receipt; it never fills those fields from expected constants. The verifier
-accepts only the current receipt schema and rejects older synthetic receipts.
-
-```bash
-python3 scripts/diagnostics/codex-lead-continuation-smoke.py --run
-python3 scripts/diagnostics/codex-lead-continuation-smoke.py \
-  --verify-latest --max-age-hours 24
-```
-
-The verifier reports one primary failure class and its failed reader for
-missing plugin/session refresh, disabled hooks, stale lifecycle markers,
-identity misses, malformed or rejected Stop output, explicit park, and wake
-refusals. The observed Escape plus `/compact` sequence is interruption and
-compaction-boundary evidence only; it is not autonomous continuation proof.
 
 Do not copy the full Claude hook manifest into Codex. Codex does not support every
 Claude lifecycle event in `hooks/hooks.json`; `WorktreeCreate`, `CwdChanged`,

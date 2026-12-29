@@ -378,17 +378,6 @@ impl AgentsHome {
         self.root.join("test-pause.json")
     }
 
-    /// Per-scope refusal-rate trend baseline (`refusal-trend/`), beside
-    /// `registry.json`. One file per scope, so concurrent beats of different
-    /// teams share no document. The `lead_checkin` journal is the diff
-    /// corpus, not the trend baseline: a beat that prints but does not
-    /// journal must still advance the baseline, or a falling series reads
-    /// RISING against the same stale pair on every beat. See
-    /// [`crate::refusal_trend`].
-    pub fn refusal_trend_dir(&self) -> PathBuf {
-        self.root.join("refusal-trend")
-    }
-
     pub fn events_jsonl(&self) -> PathBuf {
         self.root.join("events.jsonl")
     }

@@ -180,10 +180,12 @@ fn worker_row(row: &Value, now: &str) -> String {
             )
         })
         .unwrap_or_default();
+    let event_at = row.get("last_event_at").and_then(Value::as_str);
+    let real_age = crate::truth_probe::real_age_from_now(event_at)
+        .map_or_else(|| "unknown".to_string(), |a| format!("{a:.0}"));
     let activity = format!(
-        "{} · {} seconds old ({})",
+        "{} · {real_age} seconds old ({})",
         text(row, "last_event_at"),
-        text(row, "last_activity_age_s"),
         text(row, "last_activity_basis")
     );
     let detail = format!("<p>{meter} {} used · {} of {} tokens · measured {} ({} old)</p><p>Activity: {}; last activity: {}; progress: {}</p><p>Runtime: up {} · Queue: {} unread</p><p>Needs-you: {}</p>",

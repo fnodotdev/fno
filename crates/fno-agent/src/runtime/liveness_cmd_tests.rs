@@ -22,7 +22,10 @@ fn probe(state: &str, age: f64) -> Option<TruthProbe> {
         basis: Some("transcript".into()),
         last_activity_age_s: Some(age),
         last_activity_basis: Some("mtime".into()),
-        last_event_at: None,
+        last_event_at: Some(
+            (chrono::Utc::now() - chrono::Duration::seconds(age as i64))
+                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        ),
         last_message: None,
         observed_model: Value::Null,
         provider_refusal: None,
@@ -129,6 +132,10 @@ fn live_control_and_census_shape() {
     for field in fields {
         assert!(answer.get(field).is_some(), "missing field {field}");
     }
-    assert_eq!(answer.get("transcript_age_s"), Some(&json!(7.0)));
+    let age = answer.get("transcript_age_s").and_then(Value::as_f64);
+    assert!(
+        age.is_some_and(|a| (6.0..10.0).contains(&a)),
+        "real age off the stamp: {age:?}"
+    );
     assert_eq!(answer.get("pid_alive"), Some(&json!(true)));
 }

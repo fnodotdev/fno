@@ -88,9 +88,19 @@ fn write_config(dir: &Path, identity: &str, token_env: &str) {
     .unwrap();
 }
 
-/// Config paths derive from `cwd`; each test gets its own temp dir so the
-/// suite runs in parallel. HOME is not consulted: the project layer
-/// carries both keys.
+/// The env a publish reads: `FNO_CONFIG` pins `dir`'s config as the machine
+/// file, and every other name answers `token`.
+fn env_at(dir: &Path, token: Option<&str>) -> impl Fn(&str) -> Option<String> {
+    let pin = dir.join(".fno/config.toml").to_string_lossy().into_owned();
+    let token = token.map(str::to_string);
+    move |name: &str| match name {
+        "FNO_CONFIG" => Some(pin.clone()),
+        _ => token.clone(),
+    }
+}
+
+/// Each test gets its own temp dir so the suite runs in parallel, and pins
+/// its own machine file through the env seam.
 fn temp_repo(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("fno-publish-review-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -128,7 +138,7 @@ fn scan_rows() {
         &json!({"pr_number": 931, "head_sha": "abc123", "verdict": "pass",
                     "reviewer": "r", "cwd": dir.to_string_lossy(), "dry_run": false}),
         &fake,
-        &|_| None,
+        &env_at(&dir, None),
     );
     assert_eq!(answer.status, "skipped");
     assert!(answer.reason.contains("bot_identity"));
@@ -144,7 +154,7 @@ fn scan_rows() {
         &json!({"pr_number": 931, "head_sha": "abc123", "verdict": "pass",
                     "reviewer": "r", "cwd": dir.to_string_lossy(), "dry_run": false}),
         &fake,
-        &|_| None,
+        &env_at(&dir, None),
     );
     assert_eq!(answer.status, "skipped");
     assert!(answer.reason.contains("FNO_PUBLISH_REVIEW_TEST_UNSET"));
@@ -158,7 +168,7 @@ fn scan_rows() {
                     "reviewer": "local_attestation", "cwd": dir.to_string_lossy(),
                     "dry_run": false}),
         &fake,
-        &|_| Some("tok-123".to_string()),
+        &env_at(&dir, Some("tok-123")),
     );
     assert_eq!(answer.status, "posted");
     assert_eq!(answer.review_decision.as_deref(), Some("APPROVED"));
@@ -183,7 +193,7 @@ fn scan_rows() {
         &json!({"pr_number": 931, "head_sha": "abc123", "verdict": "fail",
                     "reviewer": "r", "cwd": dir.to_string_lossy(), "dry_run": false}),
         &fake,
-        &|_| Some("tok-123".to_string()),
+        &env_at(&dir, Some("tok-123")),
     );
     assert_eq!(answer.status, "posted");
     assert_eq!(answer.event, Some("REQUEST_CHANGES"));
@@ -203,7 +213,7 @@ fn scan_rows() {
         &json!({"pr_number": 931, "head_sha": "abc123", "verdict": "pass",
                     "reviewer": "r", "cwd": dir.to_string_lossy(), "dry_run": false}),
         &fake,
-        &|_| Some("tok-123".to_string()),
+        &env_at(&dir, Some("tok-123")),
     );
     assert_eq!(answer.status, "failed");
     assert_eq!(answer.review_decision, None);
@@ -211,54 +221,23 @@ fn scan_rows() {
     assert!(answer.reason.contains("re-run fno do pr publish-review"));
     assert_eq!(answer.exit(), 1);
 
-    // A real linked worktree: keys live ONLY in the canonical checkout's
-    // project config; a publish running from the worktree must still see
-    // them, or the lane reads unconfigured where all the work happens.
-    let base = temp_repo("wt-base");
-    write_config(&base, "fno-review-bot", "GH_REVIEW_BOT_TOKEN");
-    let setups: &[&[&str]] = &[
-        &["init", "-q", "-b", "main"],
-        &["config", "user.email", "t@t"],
-        &["config", "user.name", "t"],
-    ];
-    for args in setups {
-        let status = std::process::Command::new("git")
-            .args(*args)
-            .current_dir(&base)
-            .status()
-            .unwrap();
-        assert!(status.success());
-    }
-    std::fs::write(base.join("f.txt"), "x").unwrap();
-    let commits: &[&[&str]] = &[&["add", "f.txt"], &["commit", "-qm", "x"]];
-    for args in commits {
-        let status = std::process::Command::new("git")
-            .args(*args)
-            .current_dir(&base)
-            .status()
-            .unwrap();
-        assert!(status.success());
-    }
-    let wt = temp_repo("wt-linked");
-    let out = std::process::Command::new("git")
-        .args(["-C", base.to_str().unwrap(), "worktree", "add", "-q"])
-        .arg(&wt)
-        .status()
-        .unwrap();
-    assert!(out.success());
+    // Keys only a project file names choose no bot: the machine file holds
+    // none, so the publish skips before any gh call.
+    let machine = temp_repo("project-only-machine");
+    let project = temp_repo("project-only");
+    write_config(&project, "fno-review-bot", "GH_REVIEW_BOT_TOKEN");
+    std::fs::create_dir_all(machine.join(".fno")).unwrap();
+    std::fs::write(machine.join(".fno/config.toml"), "").unwrap();
     let fake = GhFake::new(vec![]);
     let answer = publish(
         &json!({"pr_number": 931, "head_sha": "abc123", "verdict": "pass",
-                    "reviewer": "r", "cwd": wt.to_string_lossy(), "dry_run": false}),
+                    "reviewer": "r", "cwd": project.to_string_lossy(), "dry_run": false}),
         &fake,
-        &|_| None,
+        &env_at(&machine, Some("tok-123")),
     );
-    // The canonical leg answered: the env-var name came through the
-    // config chain, and the missing token then skipped before any gh call.
     assert_eq!(answer.status, "skipped");
-    assert!(answer.reason.contains("GH_REVIEW_BOT_TOKEN unset or empty"));
+    assert!(answer.reason.contains("bot_identity"), "{}", answer.reason);
     assert!(fake.calls().is_empty());
-    let _ = std::fs::remove_dir_all(&wt);
 }
 
 #[test]
@@ -270,7 +249,7 @@ fn refuse_rows() {
         &json!({"pr_number": 931, "head_sha": "abc123", "verdict": "pass",
                     "reviewer": "r", "cwd": dir.to_string_lossy(), "dry_run": false}),
         &fake,
-        &|_| Some("tok-123".to_string()),
+        &env_at(&dir, Some("tok-123")),
     );
     assert_eq!(answer.status, "refused");
     assert!(answer.reason.contains("is the PR author"));
@@ -283,7 +262,7 @@ fn refuse_rows() {
         &json!({"pr_number": 931, "head_sha": "deadbeef", "verdict": "pass",
                     "reviewer": "r", "cwd": dir.to_string_lossy(), "dry_run": false}),
         &fake,
-        &|_| Some("tok-123".to_string()),
+        &env_at(&dir, Some("tok-123")),
     );
     assert_eq!(answer.status, "refused");
     assert!(answer.reason.contains("stale pin"));
@@ -298,7 +277,7 @@ fn refuse_rows() {
         &json!({"pr_number": 931, "head_sha": "abc123", "verdict": "comment",
                     "reviewer": "r", "cwd": dir.to_string_lossy(), "dry_run": false}),
         &fake,
-        &|_| Some("tok-123".to_string()),
+        &env_at(&dir, Some("tok-123")),
     );
     assert_eq!(answer.status, "refused");
     assert!(answer.reason.contains("unmappable verdict"));
@@ -311,7 +290,7 @@ fn refuse_rows() {
         &json!({"pr_number": 931, "head_sha": "abc123", "verdict": "pass",
                     "reviewer": "r", "cwd": dir.to_string_lossy(), "dry_run": true}),
         &fake,
-        &|_| Some("tok-123".to_string()),
+        &env_at(&dir, Some("tok-123")),
     );
     assert_eq!(answer.status, "skipped");
     assert_eq!(answer.event, Some("APPROVE"));
@@ -334,7 +313,7 @@ fn refuse_rows() {
         &json!({"pr_number": 931, "head_sha": "abc123", "verdict": "pass",
                     "reviewer": "r", "cwd": dir.to_string_lossy(), "dry_run": false}),
         &fake,
-        &|_| Some("tok-123".to_string()),
+        &env_at(&dir, Some("tok-123")),
     );
     assert_eq!(answer.status, "failed");
     assert_eq!(answer.stderr.as_deref(), Some("HTTP 403: Not Allowed"));

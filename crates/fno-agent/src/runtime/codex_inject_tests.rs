@@ -1092,6 +1092,7 @@ async fn mail_to_a_fenced_thread_sends_no_policy_and_only_it_resumes_with_a_defi
         full_access: false,
         granted_roots: Vec::new(),
         typed_roots: Vec::new(),
+        bypass_hook_trust: None,
         had_profile,
         stopped: false,
     };
@@ -1214,6 +1215,108 @@ async fn a_thread_with_no_turn_gets_mail_only_under_its_profile() {
     assert!(daemon.received().is_empty(), "nothing reached the server");
 }
 
+/// A mail load of a dropped worker thread carries the worker config, so its
+/// fno hooks are trusted: the row's own bypass choice rides, and every plugin
+/// but one fno goes dark. The user's own dropped thread keeps a frame without
+/// a `config` key.
+#[tokio::test]
+async fn a_dropped_worker_thread_loads_with_its_fno_hooks_and_the_users_own_does_not() {
+    let _env = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _guard = crate::path_test_guard();
+    let home = tempfile::tempdir().unwrap();
+    let registry = crate::paths::AgentsHome::at(home.path()).registry_json();
+    crate::state::update_registry(&registry, |registry| {
+        let mut entry = crate::state::RegistryEntry::default();
+        entry.name = "t-worker".to_string();
+        entry.cwd = "/repo".to_string();
+        entry.harness = Some("codex".to_string());
+        entry.harness_session_id = Some("thread-worker".to_string());
+        entry.origin = Some("spawn".to_string());
+        entry.harness_args = vec!["-c".to_string(), "bypass_hook_trust=true".to_string()];
+        registry.entries.push(entry);
+    })
+    .unwrap();
+    let _agents_home =
+        crate::claims::EnvVarGuard::set("FNO_AGENT_HOME", home.path().to_str().unwrap());
+    let _version = crate::claims::EnvVarGuard::set("FNO_CODEX_VERSION", "0.179.0");
+    let daemon = crate::codex_fake_daemon::FakeDaemon::start(crate::codex_fake_daemon::Behavior {
+        thread_id: "thread-worker".to_string(),
+        cold_thread: true,
+        ..crate::codex_fake_daemon::Behavior::quick()
+    });
+    let daemon_home = codex_app_server_socket_path()
+        .ancestors()
+        .nth(2)
+        .expect("daemon home resolves from the control socket")
+        .to_path_buf();
+    std::fs::write(
+        daemon_home.join("config.toml"),
+        "[plugins.\"fno@fno\"]\nenabled = true\n\n[plugins.\"rust-skills@rust-skills\"]\nenabled = true\n\n[mcp_servers.rea]\ncommand = \"rea\"\n",
+    )
+    .unwrap();
+    let sent = deliver_via_codex_daemon("thread-worker", "hello").await;
+    assert!(sent.is_ok(), "{sent:?}");
+    let load = daemon
+        .first_params("thread/resume")
+        .expect("the dropped thread was loaded");
+    assert_eq!(load.get("threadId"), Some(&json!("thread-worker")));
+    let config = load.get("config").expect("the load carries a config");
+    assert_eq!(config.get("bypass_hook_trust"), Some(&json!(true)));
+    assert_eq!(
+        config.pointer("/plugins/rust-skills@rust-skills/enabled"),
+        Some(&json!(false))
+    );
+    assert!(
+        config
+            .get("plugins")
+            .and_then(|plugins| plugins.get("fno@fno"))
+            .is_none(),
+        "{config}"
+    );
+    assert_eq!(config.get("mcp_servers.rea.enabled"), Some(&json!(false)));
+
+    // The user's own dropped thread loads under the frame it always had: no
+    // registry row, no saved profile, no `config` key.
+    let daemon = crate::codex_fake_daemon::FakeDaemon::start(crate::codex_fake_daemon::Behavior {
+        thread_id: "thread-own".to_string(),
+        cold_thread: true,
+        ..crate::codex_fake_daemon::Behavior::quick()
+    });
+    let sent = deliver_via_codex_daemon("thread-own", "hello").await;
+    assert!(sent.is_ok(), "{sent:?}");
+    let load = daemon
+        .first_params("thread/resume")
+        .expect("the dropped thread was loaded");
+    assert!(load.get("config").is_none(), "{load}");
+
+    // A registry row alone is not a worker: a session a person joined by
+    // hand carries origin operator, and keeps its own hook review, so its
+    // frame also stays without a `config` key.
+    crate::state::update_registry(&registry, |registry| {
+        let mut entry = crate::state::RegistryEntry::default();
+        entry.name = "t-joined".to_string();
+        entry.cwd = "/repo".to_string();
+        entry.harness = Some("codex".to_string());
+        entry.harness_session_id = Some("thread-joined".to_string());
+        entry.origin = Some("operator".to_string());
+        registry.entries.push(entry);
+    })
+    .unwrap();
+    let daemon = crate::codex_fake_daemon::FakeDaemon::start(crate::codex_fake_daemon::Behavior {
+        thread_id: "thread-joined".to_string(),
+        cold_thread: true,
+        ..crate::codex_fake_daemon::Behavior::quick()
+    });
+    let sent = deliver_via_codex_daemon("thread-joined", "hello").await;
+    assert!(sent.is_ok(), "{sent:?}");
+    let load = daemon
+        .first_params("thread/resume")
+        .expect("the dropped thread was loaded");
+    assert!(load.get("config").is_none(), "{load}");
+}
+
 /// A newest `turn_context` whose policy is unreadable stops the rollout
 /// read: the lane falls back to the probe instead of echoing an older
 /// turn's policy, so the older policy's own roots never ride.
@@ -1295,4 +1398,23 @@ fn no_token_anywhere_leaves_the_boot_env_empty() {
     assert!(env.is_empty());
     let blank_probe = github_credential_env_from(None, None, || Some("\n".into()));
     assert!(blank_probe.is_empty());
+}
+
+#[test]
+fn boot_stderr_line_takes_the_last_non_empty_line_or_stays_empty() {
+    assert_eq!(
+        boot_stderr_line("warning: config unreadable\n\nfatal: bad config file\n"),
+        "fatal: bad config file"
+    );
+    assert_eq!(boot_stderr_line("   \n\t\n"), "");
+    assert_eq!(boot_stderr_line(""), "");
+}
+
+#[test]
+fn boot_stderr_line_caps_the_line_length() {
+    let long = format!("x{}", "x".repeat(BOOT_STDERR_LINE_CAP + 80));
+    assert_eq!(
+        boot_stderr_line(&long).chars().count(),
+        BOOT_STDERR_LINE_CAP
+    );
 }

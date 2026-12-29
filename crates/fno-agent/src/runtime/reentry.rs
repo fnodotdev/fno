@@ -200,22 +200,29 @@ pub fn validate_route_settings(path: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The cwd a relaunch must run in, and the line that names it.
+pub(crate) struct ResumeCwd {
+    pub(crate) path: std::path::PathBuf,
+    pub(crate) line: String,
+}
+
+impl ResumeCwd {
+    fn new(path: std::path::PathBuf, source: &str) -> Self {
+        let line = format!(
+            "fno agent session resume: resuming in {} ({source})",
+            path.display()
+        );
+        Self { path, line }
+    }
+}
+
 /// The cwd a relaunch must run in: the dir whose projects-dir slug actually
 /// holds the transcript, not the (possibly stale) recorded registration cwd.
 /// A session that ran EnterWorktree after registration has its transcript
 /// under the worktree's project dir, while the recorded cwd is the
 /// pre-EnterWorktree canonical - relaunching there looks for the transcript
-/// in the wrong dir and lands on the wrong branch.
-///
-/// The newest transcript decides: claude looks for the session under the folder
-/// that this file stands for. When its records name no such folder, tries the
-/// recorded cwd (which must also still EXIST) then its git worktrees; the first
-/// whose `<projects>/<slug>/<uuid>.jsonl` exists wins.
-/// On a miss it globs every project dir for the transcript and takes the
-/// first existing directory the transcript itself records, newest file and
-/// newest record first. Last fallback is the recorded cwd, naming the branch
-/// on stderr (a probe that does not name the store it read is the trap the
-/// lead's own SKILL.md warns about).
+/// in the wrong dir and lands on the wrong branch. Prints the line that names
+/// the folder it chose, every time.
 pub(crate) fn resolve_resume_cwd(
     claude_home: &crate::claude_ask::ClaudeHome,
     recorded: &str,
@@ -224,100 +231,73 @@ pub(crate) fn resolve_resume_cwd(
     if !is_session_id(uuid) {
         return std::path::PathBuf::from(recorded);
     }
+    let chosen = choose_resume_cwd(claude_home, recorded, uuid);
+    eprintln!("{}", chosen.line);
+    chosen.path
+}
+
+/// The newest transcript decides: claude looks for the session under the
+/// folder that this file stands for. When the newest cwd record names a gone
+/// tree, the answer is the first live checkout above it, else the recorded
+/// cwd. An older record is a folder the session already left, so it is never
+/// a fallback. Otherwise tries the recorded cwd (which must also still EXIST),
+/// then its git worktrees, then the newest cwd record.
+pub(crate) fn choose_resume_cwd(
+    claude_home: &crate::claude_ask::ClaudeHome,
+    recorded: &str,
+    uuid: &str,
+) -> ResumeCwd {
+    let recorded_pb = std::path::PathBuf::from(recorded);
     if let Some(folder) = crate::claude_access::folder(&claude_home.project_dirs(), uuid) {
-        if folder != Path::new(recorded) {
-            eprintln!(
-                "fno agent session resume: cwd resolved from the newest transcript ({})",
-                folder.display()
-            );
+        return ResumeCwd::new(folder, "the newest transcript's folder");
+    }
+    let newest = crate::claude_access::newest_cwd(&claude_home.project_dirs(), uuid);
+    if let Some(gone) = newest.as_deref().filter(|cwd| !cwd.is_dir()) {
+        if let Some(root) = gone
+            .ancestors()
+            .find(|dir| dir.join(".git").exists())
+            .map(Path::to_path_buf)
+        {
+            return ResumeCwd::new(root, "the checkout above a removed folder");
         }
-        return folder;
+        let line = format!(
+            "fno agent session resume: {} is gone; resuming in {recorded} (the folder the row recorded)",
+            gone.display()
+        );
+        return ResumeCwd {
+            path: recorded_pb,
+            line,
+        };
     }
     let projects = claude_home.projects_dir();
     let transcript = format!("{}.jsonl", uuid);
-    let recorded_pb = std::path::PathBuf::from(recorded);
     let recorded_slug = crate::claude_ask::claude_cwd_slug(&recorded_pb);
     // Probe the recorded cwd first: the common case (no EnterWorktree) keeps
     // the transcript under its own project dir, and a stat is far cheaper
-    // than spawning `git worktree list` on every resume. Only on a miss do
-    // we enumerate candidates. A missing dir never wins, whatever its slug
-    // holds: launching there would refuse anyway.
+    // than spawning `git worktree list` on every resume. A missing dir never
+    // wins, whatever its slug holds: launching there would refuse anyway.
     if recorded_pb.is_dir() && projects.join(&recorded_slug).join(&transcript).exists() {
-        return recorded_pb;
+        return ResumeCwd::new(recorded_pb, "the recorded cwd holds the transcript");
     }
     let candidates =
         crate::manifest_lookup::git_worktree_paths(Path::new(recorded)).unwrap_or_default();
     for cand in &candidates {
         let slug = crate::claude_ask::claude_cwd_slug(cand);
         if projects.join(&slug).join(&transcript).exists() {
-            eprintln!(
-                "fno agent session resume: cwd resolved from the transcript's project dir ({})",
-                cand.display()
-            );
-            return cand.clone();
+            return ResumeCwd::new(cand.clone(), "the transcript's project dir");
         }
     }
-    // Last probe before the fallback: the transcript names its own cwd on
-    // every record. Newest transcript file first, newest record first; the
-    // first entry whose directory still exists wins. The recorded
-    // registration cwd may predate a worktree move no `git worktree list`
-    // knows about.
-    let mut hits: Vec<(std::time::SystemTime, std::path::PathBuf)> = Vec::new();
-    if let Ok(per_project) = std::fs::read_dir(&projects) {
-        for proj in per_project.flatten() {
-            let f = proj.path().join(&transcript);
-            if !f.is_file() {
-                continue;
-            }
-            let modified = f
-                .metadata()
-                .and_then(|m| m.modified())
-                .unwrap_or(std::time::UNIX_EPOCH);
-            hits.push((modified, f));
-        }
+    if let Some(cwd) = newest {
+        return ResumeCwd::new(cwd, "the transcript's own cwd record");
     }
-    hits.sort_by(|a, b| b.0.cmp(&a.0));
-    // Only the newest records matter (the newest record carries the cwd the
-    // session ended in), so read the file's TAIL, not the whole transcript.
-    const TAIL_BYTES: u64 = 256 * 1024;
-    for (_, f) in &hits {
-        let Ok(mut file) = std::fs::File::open(f) else {
-            continue;
-        };
-        let len = file.metadata().map(|m| m.len()).unwrap_or(0);
-        if std::io::Seek::seek(
-            &mut file,
-            std::io::SeekFrom::Start(len.saturating_sub(TAIL_BYTES)),
-        )
-        .is_err()
-        {
-            continue;
-        }
-        let mut text = String::new();
-        if std::io::Read::read_to_string(&mut file, &mut text).is_err() {
-            continue;
-        }
-        for line in text.lines().rev() {
-            let Ok(v) = serde_json::from_str::<Value>(line) else {
-                continue;
-            };
-            if let Some(cwd) = v.get("cwd").and_then(Value::as_str) {
-                if Path::new(cwd).is_dir() {
-                    eprintln!(
-                        "fno agent session resume: cwd resolved from the transcript's own cwd record ({})",
-                        cwd
-                    );
-                    return std::path::PathBuf::from(cwd);
-                }
-            }
-        }
-    }
-    eprintln!(
+    let line = format!(
         "fno agent session resume: no transcript found under any candidate for {uuid}; \
-         using the recorded cwd ({})",
-        recorded
+         using the recorded cwd ({recorded})"
     );
-    recorded_pb
+    ResumeCwd {
+        path: recorded_pb,
+        line,
+    }
 }
 
 fn is_session_id(id: &str) -> bool {
@@ -510,9 +490,19 @@ fn resolve_reentry_inner(
     // live process still names. An attach starts no process, so a wrong
     // witness costs a failed attach and never a restarted session.
     let revive = transition == ReentryTransition::Revive;
-    let verdict = revive.then(|| crate::row_verdict::fno_verdict(entry));
-    let live = matches!(verdict, Some(crate::row_verdict::RowVerdict::Live(_)))
-        || (revive && claude_home.session_live(&session_id));
+    // A pane row a crash left behind is never an attach: its last report
+    // and its pid both outlive the process. The gate below decides it.
+    let crashed = crate::session_holder::pane_process_gone(entry);
+    let verdict = revive.then(|| {
+        if crashed {
+            crate::row_verdict::RowVerdict::Finished("its pane process is gone".into())
+        } else {
+            crate::row_verdict::fno_verdict(entry)
+        }
+    });
+    let live = !crashed
+        && (matches!(verdict, Some(crate::row_verdict::RowVerdict::Live(_)))
+            || (revive && claude_home.session_live(&session_id)));
     let transition = if live {
         ReentryTransition::Attach
     } else {
@@ -679,6 +669,11 @@ fn resolve_reentry_inner(
             argv.push(short_id.clone());
         }
         ReentryTransition::Resume | ReentryTransition::Recover | ReentryTransition::Revive => {
+            if crashed {
+                if let Some(why) = crate::session_holder::live_refusal("claude", &session_id) {
+                    return Err(format!("row {name:?} may still be running: {why}"));
+                }
+            }
             // A job `claude agents --json --all` lists restarts under
             // `claude respawn`, running or stopped. An unlisted one, or an
             // unreadable listing, comes back under its own id with
@@ -824,7 +819,9 @@ fn resolve_reentry_inner(
         }
     }
 
-    if transition == ReentryTransition::Revive {
+    // A finished row turns a revive into a resume above. It is still a tap on
+    // a window, so whatever it starts must end attached in that pane.
+    if revive && transition.starts_a_process() {
         argv = relaunch_then_attach(argv, &short_id);
     }
 

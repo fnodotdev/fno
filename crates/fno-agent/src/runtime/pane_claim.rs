@@ -19,10 +19,13 @@ const MAX_ANCESTRY_DEPTH: usize = 25;
 
 /// A proven pane claim: the mux session name and pane id a foreground
 /// harness is running under right now.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 pub struct PaneClaim {
     pub session: String,
     pub pane_id: u64,
+    /// The harness process in the pane, when the proof saw one.
+    #[serde(default)]
+    pub pid: Option<u32>,
 }
 
 /// True when some process strictly above `parent_pid` is itself a harness:
@@ -102,6 +105,7 @@ pub fn from_parts<F: Fn(&str) -> Option<String>>(
     Some(PaneClaim {
         session: session.trim().to_string(),
         pane_id,
+        pid: Some(collapsed),
     })
 }
 
@@ -173,6 +177,7 @@ pub fn from_pane_side(panes: &[PaneRow], table: &[ProcRow], report_cwd: &str) ->
     Some(PaneClaim {
         session: pane.session.clone(),
         pane_id: pane.pane_id,
+        pid: Some(pane.child_pid),
     })
 }
 
@@ -206,6 +211,31 @@ pub fn bind(
     entries[idx].mux = Some(new_mux.clone());
     entries[idx].short_id.clear();
     Some((old, new_mux))
+}
+
+/// Keep a pane row's recorded process true after a report. A report that
+/// moved the row, or arrives while the recorded process is gone, takes the
+/// claim's pid with its start time, or clears both when no pid is known. A
+/// stale pid would read this live session as dead.
+pub(crate) fn record_pid(
+    entry: &mut crate::state::RegistryEntry,
+    claim: Option<&PaneClaim>,
+    moved: bool,
+) {
+    if entry.mux.is_none() {
+        return;
+    }
+    let gone = entry
+        .pid
+        .is_some_and(|pid| !crate::daemon::pid_is_ours(pid, entry.pid_start_time));
+    if !moved && !gone {
+        return;
+    }
+    let fresh = claim
+        .and_then(|claim| claim.pid)
+        .and_then(|pid| Some((pid, crate::daemon::process_start_time(pid)?)));
+    entry.pid = fresh.map(|(pid, _)| pid);
+    entry.pid_start_time = fresh.map(|(_, start)| start);
 }
 
 #[cfg(test)]

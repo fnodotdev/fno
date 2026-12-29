@@ -219,19 +219,43 @@ check((release_dispatch.get("dry_run") or {}).get("type") == "boolean",
 publish_job = release_jobs.get("publish") or {}
 check(publish_job.get("environment") == "${{ needs.resolve.outputs.channel == 'stable' && 'release' || 'release-rc' }}",
       "release.yml's publish job puts stable behind the release approval environment and an rc in release-rc")
-check((publish_job.get("needs") or []) == ["resolve", "binaries"],
-      "release.yml's publish job runs after resolve and the binaries build workflow")
+check((publish_job.get("needs") or []) == ["resolve", "binaries", "replace-waiting-stable"],
+      "release.yml's publish job runs after resolve, the binaries build workflow and the waiting-run replace")
 # Channel routing resolved through the resolve job's outputs; the group is
 # per channel and the nightly-dispatched rc cancels a still-running candidate.
 publish_if = str(publish_job.get("if", ""))
 check("needs.resolve.outputs.channel != 'nightly'" in publish_if,
       "release.yml's publish job runs only for rc or stable")
+check("!cancelled()" in publish_if and "!failure()" not in publish_if
+      and "needs.resolve.result == 'success'" in publish_if
+      and "needs.binaries.result == 'success'" in publish_if
+      and "needs.replace-waiting-stable.result" not in publish_if,
+      "release.yml's publish job names its needs' results: resolve and binaries succeed, the replace never gates it")
+# A job that needs publish inherits the skipped replace-waiting-stable ancestor
+# through the implicit success(), so each names publish's result under a
+# status function.
+for dependent, dep_job in release_jobs.items():
+    if "publish" in (dep_job.get("needs") or []):
+        dep_if = str(dep_job.get("if", ""))
+        check("!cancelled()" in dep_if and "needs.publish.result == 'success'" in dep_if,
+              f"release.yml's {dependent} job names publish's result under a status function")
 nightly_if = str((release_jobs.get("publish-nightly") or {}).get("if", ""))
 check("needs.resolve.outputs.channel == 'nightly'" in nightly_if,
       "release.yml's nightly job runs only for the nightly channel")
-check(str((release.get("concurrency") or {}).get("group", "")) == "release-${{ inputs.channel || 'nightly' }}"
+check(str((release.get("concurrency") or {}).get("group", "")) == "release-${{ inputs.channel || 'nightly' }}${{ inputs.channel == 'stable' && format('-{0}', github.run_id) || '' }}"
       and str((release.get("concurrency") or {}).get("cancel-in-progress", "")) == "${{ inputs.channel == 'rc' && inputs.from_nightly == true }}",
-      "release.yml serializes per channel; the dispatched rc cancels in progress")
+      "release.yml serializes rc and nightly per channel, gives each stable run its own group, and the dispatched rc cancels in progress")
+check("release-publish-stable" in str((publish_job.get("concurrency") or {}).get("group", ""))
+      and (publish_job.get("concurrency") or {}).get("cancel-in-progress") is False,
+      "release.yml's publish job serializes approved stable publishes and never cancels one in progress")
+replace_job = release_jobs.get("replace-waiting-stable") or {}
+replace_if = str(replace_job.get("if", ""))
+check(replace_job.get("needs") == ["resolve", "binaries"]
+      and "channel == 'stable'" in replace_if and "inputs.dry_run != true" in replace_if
+      and (replace_job.get("permissions") or {}).get("actions") == "write",
+      "release.yml's replace-waiting-stable job runs for a real stable run after the builds, with actions: write")
+check("pending_deployments" not in open(".github/workflows/release.yml").read(),
+      "release.yml never touches pending_deployments: the approval stays with a person")
 
 # Build workflows are callable and build-only: release.yml calls them and owns
 # every publish leg; stable's legs sit behind the release-environment approval.

@@ -315,6 +315,39 @@ fn resume_target(args: &[String]) -> Option<String> {
     flag_value(args, &["-r", "--resume"]).filter(|v| !v.starts_with('-'))
 }
 
+/// Whether a real `--dry-run` argument rides a `fno agent spawn` line: the
+/// client plans, prints and exits (the spawn preflight), so a record here
+/// would sit pending until spawn_watch mailed a false "stalled" at the
+/// 4-minute deadline, and the gate's burst and lane reads would hold a
+/// phantom seat. The tokens mirror the client's own parse (the
+/// normalize_value_flags pass): phone dashes fold, the `--argv` and `--`
+/// fences end flag parsing, `=true` folds to the bare flag, `=false` drops
+/// it. A quoted prompt keeps `--dry-run` inside one token, so the
+/// exact-token match cannot read it as the flag, and an unquoted
+/// `$(cat file)` is positional-looking tokens, watched as a real spawn.
+/// The value-skip unions this file's table with the client's own
+/// value-flag predicate: the client consumes `--plan --dry-run` as a plan
+/// value (client.rs `str_arg`), so a table that lacks `--plan` would
+/// mistake that line for a dry run and unwatch a real spawn.
+fn dry_run_spawn_args(rest: &[String]) -> bool {
+    let folded = crate::cli_args::fold_phone_dashes(rest);
+    let mut it = folded.iter();
+    while let Some(tok) = it.next() {
+        let tok = tok.as_str();
+        if tok == "--argv" || tok == "--" {
+            return false;
+        }
+        if tok == "--dry-run" || tok == "--dry-run=true" {
+            return true;
+        }
+        if VALUE_FLAGS.contains(&tok) || crate::spawn_admission::is_value_flag(tok) {
+            it.next();
+            continue;
+        }
+    }
+    false
+}
+
 /// Why an agent-typed `claude --bg` line must not run, or `None`.
 ///
 /// A `--resume` of a session that still runs starts a COPY under a new id
@@ -600,6 +633,11 @@ fn segment_launches(seg: &[String], here: &mut String, out: &mut Vec<Launch>) {
                 return;
             }
             let rest = &rest[1..];
+            if dry_run_spawn_args(rest) {
+                // A dry run seats nothing: writing its record would leave a
+                // phantom pending launch that spawn_watch reads as stalled.
+                return;
+            }
             let pos = positionals(rest);
             let cwd = flag_value(rest, &["-c", "--cwd"])
                 .map(|d| join_cwd(here, &d))

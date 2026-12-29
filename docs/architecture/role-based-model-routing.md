@@ -88,6 +88,8 @@ config:
 
 Undeclared tiers keep the spawn model. `tier_models.haiku` beats the provider's `haiku_model`. An `extra_env` pin beats both. The pin does not survive a resume, where declared tiers re-resolve against today's registry. A composed route whose five model keys hold one distinct value says so at spawn and names this key. There is no check that the provider serves the named model. A wrong id fails at the endpoint. A bare tier alias (`sonnet`) routed to a non-Anthropic endpoint is refused at compose time.
 
+In a routed claude worker, a subagent tier ask resolves through the worker's own env. The route writes its model into all five Claude tier keys (`ANTHROPIC_MODEL` and the four `ANTHROPIC_DEFAULT_*_MODEL` keys). A subagent that asks for `model: opus` there runs the route model, unless `tier_models` declares `opus`. To get a review from another model, use a session or peer that is not on that route. The [cross-model review](cross-model-review.md) page names the peer paths.
+
 A worked example:
 
 ```yaml

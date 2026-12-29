@@ -547,8 +547,8 @@ pub fn materialize_pi_asset_at(asset: &Path, embedded: &str) -> Option<PathBuf> 
 }
 
 /// The install-asset copy's path: `$FNO_HOME/install/assets/pi/footnote.ts`,
-/// anchored on the same FNO_HOME-then-`~/.fno` root as the plugin-root
-/// pointer (`cli_hooks::persisted_plugin_root`).
+/// anchored on the same FNO_HOME-then-`~/.fno` root the plugin-root readers
+/// resolve (`cli_hooks::plugin_script`).
 fn pi_asset_path() -> PathBuf {
     let root = crate::cli_hooks::env_path("FNO_HOME").unwrap_or_else(|| home_dir().join(".fno"));
     root.join("install/assets/pi/footnote.ts")
@@ -658,11 +658,16 @@ fn agy_wire(agents: &Path, paths: [String; 3], home: &Path, run: Run) -> Outcome
     let [adapter, role, guard] = paths;
     if adapter.is_empty() {
         return Outcome::Manual(
-            "adapter ships in the plugin (not this CLI-only install); wire \
-             hooks/footnote-agy-target-stop-hook.sh into ~/.gemini/config/hooks.json by hand"
+            "not supported on this machine yet: the plugin files are not here; rerun \
+             `fno config setup auto-wire` with network access"
                 .into(),
         );
     }
+    let release = fno_agent::plugin_tree::release_dir(&fno_agent::plugin_tree::fno_home());
+    let root = Path::new(&adapter).parent().and_then(Path::parent);
+    let tree = root
+        .filter(|r| r.starts_with(&release))
+        .map(Path::to_path_buf);
     let hooks_file = home.join(".gemini").join("config").join("hooks.json");
     let hooks = hooks_file.display().to_string();
     // Probe first: a stale fno-agent binary IGNORES unknown flags and would
@@ -712,9 +717,61 @@ fn agy_wire(agents: &Path, paths: [String; 3], home: &Path, run: Run) -> Outcome
                 .ok()
                 .and_then(|v| v.get("note").and_then(Value::as_str).map(String::from))
                 .unwrap_or_else(|| "Stop hook installed".into());
-            Outcome::Installed(note)
+            agy_import(tree.as_deref(), note, run)
         }
         Err(e) => Outcome::Failed(e),
+    }
+}
+
+/// Give agy the plugin from the release tree, which brings the skills, and
+/// say what ran. It gets the three entries `scripts/install/agy-plugin.sh`
+/// stages, never the tree: agy copies what it is handed with links followed,
+/// and a bundled hooks file registers the stop gate a second time. A checkout
+/// is never handed over at all.
+pub fn agy_import(tree: Option<&Path>, hooks_note: String, run: Run) -> Outcome {
+    let Some(tree) = tree else {
+        return Outcome::Installed(hooks_note);
+    };
+    let real = std::fs::canonicalize(tree).unwrap_or_else(|_| tree.to_path_buf());
+    let staging = std::env::temp_dir().join(format!("fno-agy-plugin-{}", std::process::id()));
+    let payload = staging.join("footnote");
+    let from = |name: &str| real.join(name).display().to_string();
+    let to = payload.display().to_string();
+    let imported = std::fs::create_dir_all(&payload)
+        .map_err(|e| format!("{to}: {e}"))
+        .and_then(|()| {
+            run(&[
+                "cp",
+                "-R",
+                &from("plugin.json"),
+                &from("skills"),
+                &from("agents"),
+                &to,
+            ])
+        })
+        .and_then(|_| run(&["agy", "plugin", "install", &to]));
+    std::fs::remove_dir_all(&staging).ok();
+    match imported {
+        Ok(_) => Outcome::Installed(format!("plugin imported; {hooks_note}")),
+        Err(e) => Outcome::Failed(format!("plugin import failed: {e}; {hooks_note}")),
+    }
+}
+
+/// This release's own plugin files, fetched once when a tool that ships no
+/// copy of them is here. None leaves the Claude leg's copy to the legs.
+fn shared_tree(found: &[&Harness]) -> Option<PathBuf> {
+    if !found
+        .iter()
+        .any(|h| matches!(h.name, "opencode" | "pi" | "omp" | "agy"))
+    {
+        return None;
+    }
+    match fno_agent::plugin_tree::ensure(env!("CARGO_PKG_VERSION")) {
+        Ok(root) => root,
+        Err(e) => {
+            println!("  plugin files: not downloaded ({e})");
+            None
+        }
     }
 }
 
@@ -808,6 +865,8 @@ pub fn run() -> i32 {
         || Outcome::Failed("HOME is not set; cannot resolve the harness config dir".into());
     let real_run = |argv: &[&str]| run_capped(argv, SUBPROCESS_TIMEOUT_SECS);
     let codex_run = |argv: &[&str]| run_capped(argv, CODEX_TIMEOUT_SECS);
+    let release = shared_tree(&found);
+    let leg_tree = || release.clone().or_else(|| claude_tree(&home));
     for h in found {
         println!("  {}: wiring...", h.label);
         let outcome = match h.name {
@@ -820,7 +879,7 @@ pub fn run() -> i32 {
             "codex" => codex_wire(&agents, &codex_run),
             "opencode" => {
                 if agents_ok {
-                    opencode_wire(&agents, claude_tree(&home).as_deref(), &real_run)
+                    opencode_wire(&agents, leg_tree().as_deref(), &real_run)
                 } else {
                     Outcome::Failed("the fno-agent binary is missing; run `fno update`".into())
                 }
@@ -834,7 +893,7 @@ pub fn run() -> i32 {
                         h.name,
                         &agents,
                         src.as_deref(),
-                        claude_tree(&home).as_deref(),
+                        leg_tree().as_deref(),
                         &real_run,
                     )
                 }

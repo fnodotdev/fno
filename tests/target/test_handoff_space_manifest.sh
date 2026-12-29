@@ -83,7 +83,8 @@ set -e
 # A hermetic `fno` so the dependency guard never reaches a real install; the
 # state-path command rides the pinned fno-agent stub instead.
 BIN_DIR="${TMP_DIR}/bin"; mkdir -p "$BIN_DIR"
-printf '#!/usr/bin/env bash\nexit 0\n' > "$BIN_DIR/fno"
+# `config get` answers the autonomy master switch on.
+printf '#!/usr/bin/env bash\n[ "$1 $2" = "config get" ] && echo True\nexit 0\n' > "$BIN_DIR/fno"
 chmod +x "$BIN_DIR/fno"
 
 # write_agents_stub <state-path> <events-path>: the stub answers `state path`

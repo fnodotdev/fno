@@ -65,7 +65,6 @@ pub mod reader_cost;
 pub mod refusal_fold;
 pub mod refusal_rate;
 pub(crate) mod refusal_surface_owner;
-pub mod refusal_trend;
 pub mod research;
 pub mod retro;
 pub mod scoreboard;

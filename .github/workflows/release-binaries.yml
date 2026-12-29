@@ -12,13 +12,13 @@ on:
   workflow_dispatch:
     inputs:
       fat_lto:
-        description: "Whole-program optimization, as a release has. It makes a smaller binary and a slower build"
+        description: "Whole-program optimization. No release uses it: the file is about 10% smaller, the download is not, and a macOS build takes almost two hours"
         type: boolean
-        default: true
+        default: false
   workflow_call:
     inputs:
       fat_lto:
-        description: "Whole-program optimization. release.yml asks for it; a main build skips it so fno update does not wait"
+        description: "Whole-program optimization. Neither a release nor a main build uses it"
         type: boolean
         default: false
       version:
@@ -37,7 +37,8 @@ jobs:
   build:
     name: binary ${{ matrix.target.name }}
     runs-on: ${{ matrix.target.runs-on }}
-    timeout-minutes: 120
+    # A fat_lto build of fno takes over 100 minutes on a macOS runner.
+    timeout-minutes: ${{ startsWith(matrix.target.name, 'macos') && 180 || 120 }}
     strategy:
       fail-fast: false
       matrix:

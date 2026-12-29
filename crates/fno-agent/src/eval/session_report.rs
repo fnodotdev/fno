@@ -279,12 +279,8 @@ pub(crate) fn handle_session_report(
     // A proven pane claim rides as {session, pane_id}; anything else (absent,
     // malformed) is ignored - the report still stores normally, it just
     // binds no pane.
-    let pane_claim: Option<crate::pane_claim::PaneClaim> = params_object(p, "pane").and_then(|v| {
-        let obj = v.as_object()?;
-        let session = obj.get("session")?.as_str()?.to_string();
-        let pane_id = obj.get("pane_id")?.as_u64()?;
-        Some(crate::pane_claim::PaneClaim { session, pane_id })
-    });
+    let pane_claim: Option<crate::pane_claim::PaneClaim> =
+        params_object(p, "pane").and_then(|v| serde_json::from_value(v.clone()).ok());
     let mut pane_rebind: Option<(Option<crate::state::MuxRef>, crate::state::MuxRef)> = None;
     // A daemon-hosted harness reports from the per-machine daemon, so the
     // client-side ancestry proof can never fire for it. When no claim rode
@@ -349,21 +345,6 @@ pub(crate) fn handle_session_report(
         report_cwd.as_deref(),
         str_field(p, "agent_substrate").as_deref(),
     );
-
-    // A claude session no row holds may fork one a row holds. The argv read
-    // runs here, outside the lock, and only for a mint.
-    let fork_eligible = harness.as_harness() == Harness::Claude && pending_mint.is_some();
-    let fork_parent = fork_eligible
-        .then(|| crate::native_adopt::claude_fork_parent(&session_id, None))
-        .flatten()
-        .map(|(parent, pid)| (parent, Some(pid)))
-        .or_else(|| {
-            // A typed `claude --bg --resume <old>` line recorded its target
-            // at launch. When the argv is unreadable (the pid is gone), the
-            // record still proves which session this one continues.
-            let parent = launch_record.as_ref()?.launch.resume.clone()?;
-            (fork_eligible && parent != session_id).then_some((parent, None))
-        });
 
     // A claude session reporting against an id a row ALREADY holds
     // (`pending_mint` is `None` exactly in that case, per
@@ -458,26 +439,6 @@ pub(crate) fn handle_session_report(
         }
         let Some(mut find) = find_row(&r.entries, &harness, &session_id, agent_self.as_deref())
         else {
-            if let Some(i) = fork_parent.as_ref().and_then(|(parent, pid)| {
-                crate::native_adopt::bind_fork_child(&mut r.entries, parent, &session_id, *pid)
-            }) {
-                let entry = &mut r.entries[i];
-                entry.last_report_at = Some(now_stamp.clone());
-                if let Some(tp) = &transcript_path {
-                    entry.transcript_path = Some(tp.clone());
-                }
-                if sandbox_transcript.is_some() {
-                    entry.sandbox_transcript = sandbox_transcript.clone();
-                }
-                if let Some(src) = &source {
-                    entry.start_source = Some(src.clone());
-                }
-                row_name = Some(entry.name.clone());
-                outcome = Outcome::Stored {
-                    related_filled: false,
-                };
-                return;
-            }
             match &pending_mint {
                 // A retirement that landed after the pre-read still wins.
                 Some(mint)
@@ -758,7 +719,9 @@ pub(crate) fn handle_session_report(
         if let Some(src) = &source {
             entry.start_source = Some(src.clone());
         }
-        if entry.short_id.is_empty() {
+        // A pane row's live ref is its `mux`; a transport key beside it is
+        // refused at the write, which would drop the whole report.
+        if entry.short_id.is_empty() && entry.mux.is_none() {
             if let Some(short) = &short_backfill {
                 entry.short_id = short.clone();
             }
@@ -777,6 +740,7 @@ pub(crate) fn handle_session_report(
                 entry.cwd = new_cwd.to_string();
             }
         }
+        crate::pane_claim::record_pid(entry, effective_claim.as_ref(), pane_rebind.is_some());
         if let Some((short, pid)) = &bg_refresh {
             // A row already past its live lifetime (exited, retired, ...)
             // never gets reanimated by a roster hit on a recycled pid or
@@ -889,6 +853,16 @@ pub(crate) fn handle_session_report(
     // report.
     if let Some(name) = first_fill_name {
         spawn_pending_open(home, &name, &session_id);
+    }
+
+    // `/clear` and a fork mint a new claude id whose only link to the old
+    // one is a transcript record claude writes after this hook returns.
+    if harness.as_harness() == Harness::Claude
+        && matches!(source.as_deref(), Some("clear" | "resume" | "startup"))
+    {
+        if let (Some(transcript), Some(src)) = (transcript_path.as_deref(), source.as_deref()) {
+            crate::session_lineage::spawn_follow(home, emitter, &session_id, transcript, src);
+        }
     }
 
     match outcome {
@@ -1057,7 +1031,7 @@ fn pane_side_lookup(report_cwd: &str) -> Option<crate::pane_claim::PaneClaim> {
 
 /// The promoted-row fields a manifest arm needs, copied out before the
 /// registry write lock drops.
-struct ManifestArm {
+pub(crate) struct ManifestArm {
     row: String,
     scope: String,
     cwd: String,
@@ -1070,7 +1044,7 @@ struct ManifestArm {
 /// The promoted-row read that decides the arm: a role stamp plus a scope on
 /// the row the report just identified, with the row's own harness so the
 /// rebind never leaves the manifest naming the arming path's harness.
-fn promoted_first_fill(entry: &RegistryEntry, out: &mut Option<ManifestArm>) {
+pub(crate) fn promoted_first_fill(entry: &RegistryEntry, out: &mut Option<ManifestArm>) {
     if entry.role_level.is_none() {
         return;
     }
@@ -1097,7 +1071,7 @@ fn promoted_first_fill(entry: &RegistryEntry, out: &mut Option<ManifestArm>) {
 /// that is off writing nothing. `harness` rides when the row carries one,
 /// so a manifest naming the predecessor's harness never outlives the
 /// succession.
-fn arm_role_manifest(
+pub(crate) fn arm_role_manifest(
     arm: &ManifestArm,
     registry: &Path,
     session_id: &str,
@@ -1602,7 +1576,10 @@ pub async fn run_session_report(rest: &[String], home: &AgentsHome) -> i32 {
     // so a daemon-hosted harness (opencode's plugin runs inside the
     // per-machine serve daemon) can still be bound from the pane side.
     if let Some(claim) = crate::pane_claim::ambient() {
-        params["pane"] = json!({"session": claim.session, "pane_id": claim.pane_id});
+        let pane = json!({"session": claim.session, "pane_id": claim.pane_id, "pid": claim.pid});
+        if let Some(object) = params.as_object_mut() {
+            object.insert("pane".to_string(), pane);
+        }
     }
     // The report's cwd rides always now: the worker's own heal keys on it
     // (the retired Python hook passed --cwd on every worker report). An

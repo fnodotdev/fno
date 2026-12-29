@@ -235,10 +235,13 @@ pub(crate) fn handle(request: &Request, peer: Option<i32>) -> Response {
     match broker.answer(&request.params) {
         Ok(answer) => Response::ok(request.id, json!(answer)),
         Err(error) => {
-            let code = match error {
+            let code = match &error {
                 BrokerError::Busy | BrokerError::Objects(ObjectsError::Busy) => ErrorCode::Busy,
                 BrokerError::Refused(_) => ErrorCode::InvalidParams,
-                BrokerError::Store(_) | BrokerError::Objects(_) => ErrorCode::Internal,
+                BrokerError::Store(_) | BrokerError::Objects(_) => {
+                    eprintln!("daemon: trust: {error}");
+                    ErrorCode::Internal
+                }
             };
             Response::err(request.id, code, error.to_string())
         }

@@ -414,6 +414,18 @@ fn run_body(args: &Args, deadline: Instant) -> Result<i32, Fail> {
         request_codex_native_handoff(&repo_root, &node, &base, deadline);
     }
 
+    // Init refuses without its helper, and a refusal after the claim would
+    // leave the node held. Ask first.
+    if !crate::target_init::resolve_init_script().is_file() {
+        return Err(fail_code(
+            &format!(
+                "fno do target start: needs the footnote plugin (skills + hooks): {} \
+                 Nothing was claimed.",
+                crate::target_init::NO_PLUGIN_FILES
+            ),
+            2,
+        ));
+    }
     // Claim the node BEFORE the slow allocation steps (ensure, setup hook,
     // init): the 2026-10-17 incident killed init at the 540s bound and left a
     // half-made worktree with no claim and no manifest, so a re-dispatch read
@@ -880,7 +892,7 @@ fn run_setup_worktree_hook(repo_root: &Path, worktree_path: &Path) -> (i32, Stri
 /// The manifest for a worktree: the worktree slice of the space when that
 /// exists, else the checkout-local `.fno/target-state.md`, else None. A
 /// symlinked manifest reads as absent (the init helper owns that file).
-fn worktree_manifest(wt_path: &Path) -> Option<PathBuf> {
+pub(crate) fn worktree_manifest(wt_path: &Path) -> Option<PathBuf> {
     let space = crate::paths::worktree_space_dir(wt_path).join("target-state.md");
     if space.is_file() && !space.is_symlink() {
         return Some(space);
@@ -1512,6 +1524,33 @@ fn rebind_manifest_for_successor(manifest: &Path, node: &str) {
     }
 }
 
+/// The same successor write for a claude successor the caller proved from
+/// its transcript lineage, not from a node claim it holds. `Ok(false)` when
+/// the manifest names another session.
+pub(crate) fn rebind_manifest_to(
+    manifest: &Path,
+    predecessor: &str,
+    successor: &str,
+    pid: Option<u32>,
+) -> std::io::Result<bool> {
+    let Some(_lock) = crate::claim_cli::manifest_refresh::lock_manifest(manifest) else {
+        return Err(std::io::Error::other("the manifest stayed locked"));
+    };
+    let content = std::fs::read_to_string(manifest)?;
+    let Some(out) = rebind_manifest_content_for_successor(
+        &content,
+        predecessor,
+        successor,
+        "claude_session_id",
+        pid,
+        &crate::daemon::now_rfc3339_like(),
+    ) else {
+        return Ok(false);
+    };
+    crate::claim_cli::manifest_refresh::atomic_write(manifest, &out)?;
+    Ok(true)
+}
+
 /// `(verdict, state word, record)` for `node:<id>` from THIS session's view:
 /// verdict in {ours, foreign_live, dead_predecessor, free}. Liveness is
 /// pid-based, so a busy owner whose TTL lapsed still reads live. Read-only;
@@ -1555,7 +1594,8 @@ fn print_foreign_holder_park(node_id: &str, rec: &crate::claims::ClaimRecord, wt
          \x20 {holder} (pid={pid}, host={host}).\n\
          \x20 Refusing to displace a live claim (a shared git index would corrupt both sessions).\n\
          \x20 If this is your session, cd {wt} to resume from there;\n\
-         \x20 otherwise wait for it to release the claim, or pick another node.",
+         \x20 otherwise wait for it to release the claim, or pick another node.\n\
+         \x20 If that session is dead: fno agent claim release node:{node_id} --force --reason \"...\"",
         holder = rec.holder,
         pid = rec.pid.map(|p| p.to_string()).unwrap_or_else(|| "?".into()),
         host = rec.host,
@@ -1862,7 +1902,7 @@ fn release_early_claim(claim: &Option<EarlyClaim>) {
 
 /// The minimal record shape the park printer reads, for a holder named by an
 /// acquire refusal rather than read off disk.
-fn placeholder_record(key: &str) -> crate::claims::ClaimRecord {
+pub(super) fn placeholder_record(key: &str) -> crate::claims::ClaimRecord {
     crate::claims::ClaimRecord {
         schema_version: 1,
         key: key.to_string(),
@@ -1895,25 +1935,16 @@ fn takeover_refusal(node: &str, wt_path: &Path, manifest: &Path) -> Option<Strin
             verdict.detail
         ));
     }
-    let content = std::fs::read_to_string(manifest).unwrap_or_default();
-    let field = |key: &str| crate::hook::stop::first_raw_field(&content, &[key]);
-    let Some(session) = field("harness_session_id") else {
+    let Some((session, record)) = super::predecessor::manifest_owner(manifest, node) else {
         return Some(
             "it has unfinished work and its manifest names no session. A human must \
              clear it, then retry."
                 .to_string(),
         );
     };
-    let holder = format!("target-session:{session}");
-    if session_holder().as_deref() == Some(holder.as_str()) {
+    if session_holder().as_deref() == Some(record.holder.as_str()) {
         return None;
     }
-    let record = crate::claims::ClaimRecord {
-        holder,
-        session_id: Some(session.clone()),
-        harness: field("harness"),
-        ..placeholder_record(&format!("node:{node}"))
-    };
     super::predecessor::hold(&record, &session, wt_path).map(|why| {
         format!(
             "it holds unfinished work of session {session}, and {why}. Nothing was \

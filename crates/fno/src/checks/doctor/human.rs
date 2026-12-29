@@ -151,6 +151,9 @@ pub(crate) fn emit_human(rep: &Value, src: Option<&Path>, err: bool, cargo_prese
     emit_codex_refused_hooks(&view, err);
     emit_pre_push(&view, err);
     emit_plugin_hooks(&view, err);
+    if let Some(line) = worktree_remove_hook_line(rep) {
+        emit(err, &line);
+    }
     emit_codex_foreign(&view, err);
     emit_codex_app_server(&view, err);
 }
@@ -487,23 +490,51 @@ fn emit_pr_watch(view: &de::DoctorReport, err: bool) {
     let verdict = pw.and_then(|p| p.verdict.as_deref()).unwrap_or_default();
     let detail = pw.and_then(|p| p.detail.as_deref()).unwrap_or_default();
     if verdict == "dead" || verdict == "wedged" {
-        let fix = pw.and_then(|p| p.fix.as_deref()).unwrap_or_default();
-        let fallback = if verdict == "dead" {
-            "fno do pr watch install"
-        } else {
-            "fno do pr watch refresh"
-        };
-        let fix = if fix.is_empty() { fallback } else { fix };
-        emit(err, &format!(
-            "fno doctor: pr-watch {verdict} ({}); run `{fix}`, then verify with `fno do pr watch status`.",
-            detail
-        ));
+        // pr_watch_down_line filters an empty fix itself, so no Option dance here.
+        let fix = pw.and_then(|p| p.fix.as_deref());
+        emit(
+            err,
+            &pr_watch_down_line(&verdict, &detail, fix, cfg!(target_os = "macos")),
+        );
     } else if verdict == "healthy-pending" {
         emit(
             err,
             &format!("fno doctor: pr-watch installed, awaiting first tick ({detail})."),
         );
     }
+}
+
+/// The one sentence that says pr_watch cannot run on this OS. fno-agent's
+/// verdict detail carries it verbatim off macOS, so renderers append it
+/// only when an older agent's detail does not already have it.
+const PR_WATCH_MACOS_ONLY: &str = "The PR watcher's schedule exists on macOS only.";
+
+/// The pr-watch down-line. Off macOS there is no fix to name: install and
+/// refresh drive launchctl and cannot run here, so the fallback would send
+/// the person to a command that does nothing on that OS, the same trap
+/// emit_observer_unavailable already avoids. The `macos` argument is
+/// injected for tests; the caller passes the host OS.
+fn pr_watch_down_line(verdict: &str, detail: &str, fix: Option<&str>, macos: bool) -> String {
+    if !macos {
+        // A deployed fno-agent older than this renderer still names the
+        // launchd fix in its detail; the sentence then has to be said here.
+        let tail = if detail.contains("macOS only") {
+            String::new()
+        } else {
+            format!("; {PR_WATCH_MACOS_ONLY}")
+        };
+        return format!("fno doctor: pr-watch {verdict} ({detail}){tail}");
+    }
+    let fix = fix
+        .filter(|f| !f.is_empty())
+        .unwrap_or(if verdict == "dead" {
+            "fno do pr watch install"
+        } else {
+            "fno do pr watch refresh"
+        });
+    format!(
+        "fno doctor: pr-watch {verdict} ({detail}); run `{fix}`, then verify with `fno do pr watch status`."
+    )
 }
 
 /// One line per fleet process in the macOS background band, and the count that
@@ -672,10 +703,15 @@ fn emit_observer_unavailable(view: &de::DoctorReport, err: bool) {
         // fix to name, so naming one (`fno config set pr_watch.enabled
         // true`) would send the person to a command that changes a config
         // key and starts nothing.
+        let platform = if detail.contains("macOS only") {
+            String::new()
+        } else {
+            format!(" {PR_WATCH_MACOS_ONLY}")
+        };
         emit(
             err,
             &format!(
-                "fno doctor: observer_unavailable - auto_merge.grant=dispatch is standing, but the PR watcher is {verdict} ({detail}); recorded grants will not execute. The PR watcher's schedule exists on macOS only."
+                "fno doctor: observer_unavailable - auto_merge.grant=dispatch is standing, but the PR watcher is {verdict} ({detail}); recorded grants will not execute.{platform}"
             ),
         );
         return;
@@ -1305,6 +1341,24 @@ fn emit_plugin_hooks(view: &de::DoctorReport, err: bool) {
     }
 }
 
+/// One row, only for stale_copy: the wired WorktreeRemove script is an fno
+/// script whose bytes differ from the installed plugin's own, so sessions
+/// run a copy a plugin upgrade left behind. The row names both paths so the
+/// reader can diff the two files before running the command.
+pub(crate) fn worktree_remove_hook_line(rep: &Value) -> Option<String> {
+    let wr = de::parse::<de::DoctorReport>(rep).worktree_remove_hook;
+    if wr.as_ref().and_then(|w| w.status.as_deref()) != Some("stale_copy") {
+        return None;
+    }
+    let wr = wr?;
+    Some(format!(
+        "fno doctor: the WorktreeRemove hook in {} runs {}, which differs from the installed plugin's own copy ({}). Re-point it: `fno config setup cli-hooks --claude --no-codex --no-gemini --no-cursor --no-grok`.",
+        wr.settings_path.as_deref().unwrap_or_default(),
+        wr.wired_script.as_deref().unwrap_or_default(),
+        wr.installed_script.as_deref().unwrap_or_default()
+    ))
+}
+
 /// Codex workers run with no fno guard and no stop hook in this state, so the
 /// plain report says it, not only `--codex-hooks`.
 fn emit_codex_refused_hooks(view: &de::DoctorReport, err: bool) {
@@ -1562,5 +1616,24 @@ mod tests {
                 "  cause: nothing reads it",
             ]
         );
+    }
+
+    #[test]
+    fn pr_watch_down_line_says_the_platform_sentence_once() {
+        let sentence = "The PR watcher's schedule exists on macOS only.";
+        let current = pr_watch_down_line("dead", sentence, None, false);
+        assert_eq!(current, format!("fno doctor: pr-watch dead ({sentence})"));
+        let older_agent = pr_watch_down_line("dead", "launchd agent not loaded", None, false);
+        assert!(
+            older_agent.ends_with(&format!("; {sentence}")),
+            "{older_agent}"
+        );
+        let macos = pr_watch_down_line(
+            "dead",
+            "agent not loaded",
+            Some("fno do pr watch install"),
+            true,
+        );
+        assert!(macos.contains("run `fno do pr watch install`"), "{macos}");
     }
 }

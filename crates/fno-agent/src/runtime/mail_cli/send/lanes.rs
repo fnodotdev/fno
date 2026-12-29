@@ -115,6 +115,28 @@ pub(super) fn durable_leg_story_or_none(
     crate::mail_receipt::durable_leg_story(reason, suffix.as_deref(), recipient)
 }
 
+/// The live refusal of a send that nobody will deliver: a later try could
+/// clear it, and this session cannot reach the daemon to make one.
+fn stranded_reason(reason: Option<&str>) -> Option<&str> {
+    let later_try_can_fix = |reason: &str| {
+        reason.split(';').any(|token| {
+            pane_raw_retry_safe(token)
+                || matches!(
+                    token,
+                    "permission-denied"
+                        | "no-daemon"
+                        | "daemon-refused"
+                        | "user-typing"
+                        | "stop-hooks"
+                )
+                || token.starts_with("session-asking")
+        })
+    };
+    reason
+        .filter(|r| later_try_can_fix(r))
+        .filter(|_| crate::client::main_socket_closed(&AgentsHome::from_env()))
+}
+
 /// The stderr recovery ladder by arm.
 pub(super) fn warn_deferred(target: &str, project: bool, reason: Option<&str>) {
     let arm = if project {
@@ -790,7 +812,10 @@ machine, send to {token}@<host>."
             return Err(12);
         }
     };
-    if !bus_only {
+    let stranded = !bus_only
+        && !self_send
+        && stranded_reason(live_reason.as_deref().or(lane_state.reason())).is_some();
+    if !bus_only && !stranded {
         warn_deferred(&recipient, false, live_reason.as_deref());
     }
     let hold_note = if bus_only {
@@ -803,7 +828,8 @@ machine, send to {token}@<host>."
             "DND (bus-only): recipient polls the bus at each turn boundary".to_string()
         })
     } else {
-        let story = durable_leg_story_or_none(live_reason.as_deref(), Some(&recipient));
+        let story = durable_leg_story_or_none(live_reason.as_deref(), Some(&recipient))
+            .filter(|_| !stranded);
         let mut reason = story.unwrap_or_else(|| {
             if self_send {
                 "self-send".to_string()
@@ -818,13 +844,19 @@ machine, send to {token}@<host>."
         }
         reason
     };
-    let window_tail = crate::mail_receipt::window_clause(owner_ttl_hours(owner));
+    // No process drains a stranded message, so it names no drain window.
+    let window_tail = if stranded {
+        String::new()
+    } else {
+        crate::mail_receipt::window_clause(owner_ttl_hours(owner))
+    };
     let mut hint = String::new();
     if hold_note.is_some() {
         hint = format!(" `fno mail admin withdraw {msg_id}` retracts it.");
     }
     if !self_send
         && !bus_only
+        && !stranded
         && provider.as_deref().map(Harness::parse) == Some(Harness::Codex)
         && codex_daemon_socket_absent()
     {
@@ -860,6 +892,13 @@ machine, send to {token}@<host>."
         {
             eprintln!("escalated to human ({recipient}) [{esc_reason}]");
         }
+    }
+    if stranded {
+        println!(
+            "{}",
+            crate::mail_receipt::nobody_delivers(&thread_id, &recipient)
+        );
+        return Err(NOT_LANDED_EXIT);
     }
     if !bus_only && !self_send {
         // The terminal live-leg reason decides the live-drain receipt: an
@@ -1675,6 +1714,25 @@ pub(super) fn run_dispatch_then_name_lane(
                     println!("`fno mail admin withdraw {}` retracts it.", result.msg_id);
                 }
                 return 0;
+            }
+            let reason = result.reason.as_deref().or(result.state.reason());
+            if let Some(why) =
+                stranded_reason(reason).filter(|_| self_recipient(token, None, false).is_none())
+            {
+                println!(
+                    "{}",
+                    crate::mail_receipt::json_line(
+                        &result.msg_id,
+                        subject,
+                        token,
+                        &format!("queued (durable) [{why}]"),
+                    )
+                );
+                println!(
+                    "{}",
+                    crate::mail_receipt::nobody_delivers(&result.msg_id, token)
+                );
+                return NOT_LANDED_EXIT;
             }
             warn_deferred(token, false, result.reason.as_deref());
             let age_target = token;

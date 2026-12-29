@@ -77,6 +77,11 @@ struct Episode {
     /// quiet_worker_skip and a lifted one lets the ladder act again.
     #[serde(default)]
     hold_skip: Option<String>,
+    /// The open permission prompt the vendor listing showed for the
+    /// worker's row, so a wait emits one quiet_worker_skip and an
+    /// answered one lets the ladder act again.
+    #[serde(default)]
+    prompt_skip: Option<String>,
 }
 
 /// A tool call the transcript shows open: a `tool_use` with no `tool_result`
@@ -1440,8 +1445,30 @@ impl<'a> QuietPass<'a> {
             |pr| crate::pr_admission::hold_label_live("gh", cwd, pr),
         )
     }
+    /// The worker's row id when the complete claude listing shows it
+    /// waiting on a permission prompt, else `None`. The one judge of the
+    /// row is the prompt-wait predicate; this adds no second prompt
+    /// test. The read rides the same memoized listing [`vendor_stopped`]
+    /// uses, so one pass spends one read. A failed or partial listing, a
+    /// non-claude harness and an unmatched row hold no seat: recovery
+    /// runs as before.
+    fn prompt_wait_reading(&mut self, entry: &RegistryEntry) -> Option<String> {
+        if entry.harness_kind() != Harness::Claude {
+            return None;
+        }
+        let snapshot = self.vendor_listing_memo.get_or_insert_with(vendor_listing);
+        if !snapshot.is_known() {
+            return None;
+        }
+        let carries_pids = snapshot.carries_pids();
+        let row_id = crate::daemon::roster_death::claude_row_id(entry)?;
+        snapshot
+            .find(&row_id)
+            .filter(|row| crate::prompt_wait::waiting_on_permission(row, carries_pids))
+            .map(|_| row_id)
+    }
     fn shield(
-        &self,
+        &mut self,
         worker: QuietWorker<'_>,
         episode: &mut Episode,
         tail: &Tail,
@@ -1480,6 +1507,31 @@ impl<'a> QuietPass<'a> {
                     "quiet_worker_skip",
                     &json!({"session_id": sid, "node": node,
                     "reason": format!("merge hold ({reason}); quiet-recovery stands down")}),
+                )
+                .map_err(|e| e.to_string())?;
+        }
+        // A worker parked on a permission prompt reads exactly like a
+        // stuck one: silent transcript, live pid, one takeover mail away
+        // from stepping on an answer a person owns. The vendor listing is
+        // the only witness for a native claude thread (no pane to
+        // scrape), so the prompt-wait predicate folds in as a stand-down
+        // reason: no nudge, resume or help against the wait; the
+        // prompt-wait notice stays the only message. The read rides the
+        // same memoized listing the vendor-stopped check uses and is
+        // spent only on a tick the ladder wants to act. A listing that
+        // failed or is partial holds no seat, and the closed-node stop
+        // still passes through.
+        let waiting = matches!(decision, Action::Nudge(_) | Action::Recover | Action::Help)
+            .then(|| self.prompt_wait_reading(entry))
+            .flatten();
+        let (decision, skip_reason) =
+            stand_down(decision, waiting.as_deref(), &mut episode.prompt_skip);
+        if let Some(reason) = skip_reason {
+            self.emitter
+                .emit(
+                    "quiet_worker_skip",
+                    &json!({"session_id": sid, "node": node,
+                    "reason": format!("permission prompt ({reason}); quiet-recovery stands down")}),
                 )
                 .map_err(|e| e.to_string())?;
         }

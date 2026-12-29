@@ -8,7 +8,7 @@ use serde_json::json;
 use crate::lanes;
 
 fn usage() -> i32 {
-    eprintln!("usage: fno-agent claim lane-acquire --lane ID --max-lanes N [--ttl 1h] [--domain D] [--json]\n       fno-agent claim lane-release --lane ID [--json]\n       fno-agent claim lane-count [--json]");
+    eprintln!("usage: fno agent claim lane-acquire --lane ID --max-lanes N [--ttl 1h] [--domain D] [--json]\n       fno agent claim lane-release --lane ID [--json]\n       fno agent claim lane-count [--json]");
     2
 }
 

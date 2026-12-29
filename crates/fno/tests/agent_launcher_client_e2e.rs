@@ -25,9 +25,11 @@ fn wait_input(h: &mut ClientHarness) {
     h.wait_prompt(15);
 }
 
-/// A configured account row the isolated home exposes to the model tab.
+/// A configured account row in the isolated machine config, the file the
+/// harness names through FNO_GLOBAL_SETTINGS_PATH: only that file defines
+/// account records and providers.
 fn seed_routing_config(scratch: &Scratch) {
-    let dir = scratch.0.join("home").join(".fno");
+    let dir = scratch.0.join("iso-cfg");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("config.toml"),
@@ -546,8 +548,11 @@ fn model_picker_shows_the_flagship_and_the_seeded_provider_group() {
     let scratch = Scratch::new("composer-model-picker-rows");
     let dir = scratch.0.join("home").join(".fno");
     std::fs::create_dir_all(dir.join("cache")).unwrap();
+    // The provider record lives in the isolated machine config.
+    let machine = scratch.0.join("iso-cfg");
+    std::fs::create_dir_all(&machine).unwrap();
     std::fs::write(
-        dir.join("config.toml"),
+        machine.join("config.toml"),
         "[model_routing.providers.deepseek]\n\
          protocol = \"anthropic\"\n\
          base_url = \"https://api.deepseek.com/anthropic\"\n\

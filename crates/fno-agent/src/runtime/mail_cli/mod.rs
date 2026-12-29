@@ -84,7 +84,7 @@ pub fn run(rest: &[String]) -> i32 {
         "drain-self" => drain_self::run_drain_self(&rest[1..]),
         other => {
             eprintln!(
-                "fno-agent mail: unknown command {other:?} (hold | hold-release | seed-provenance | team | withdraw | backfill | sent | send | reply | pane-prepare | unread | ack | drain-self)"
+                "fno mail: unknown command {other:?} (hold | hold-release | seed-provenance | team | withdraw | backfill | sent | send | reply | pane-prepare | unread | ack | drain-self)"
             );
 
             2
@@ -144,6 +144,7 @@ Options:
                            positional arg).
   --body-file <path>       Read the body from a file ('-' = stdin); binds in
                            every mode.
+  --subject <str>          One-line subject, 200 characters at most.
   --ref-pr <int>           With --kind: PR number reference for triage.
   --ref-node <str>         With --kind: graph node id reference.
   --ref-gate <str>         With --kind: named gate/milestone reference.
@@ -230,7 +231,11 @@ Options:
 
 fn print_help(command: Option<&str>) {
     let path = command.unwrap_or("<command>");
-    println!("Usage: fno-agent mail {path} [args]\n\nfno-agent mail - the do-not-disturb hold, team broadcast, sent view, withdraw, backfill, unread listing, ack, raw prompt-line send, reply, and drain-self for agent mail");
+    let front = match command {
+        None | Some("send" | "reply" | "unread" | "ack") => "fno mail",
+        Some(_) => "fno mail admin",
+    };
+    println!("Usage: {front} {path} [args]\n\nfno mail - the do-not-disturb hold, team broadcast, sent view, withdraw, backfill, unread listing, ack, raw prompt-line send, reply, and drain-self for agent mail");
     println!("  hold [--minutes N | --for N] [--status] [--off]");
     println!("  hold-release --handle KEY [--poll-s S]");
     println!("  backfill [--all | --since T --until T] [--apply] [--root DIR]... [--live PATH]");

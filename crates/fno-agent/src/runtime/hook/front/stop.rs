@@ -548,8 +548,13 @@ fn probe_live(transcript: &Path, session: &str, cwd: &Path) -> (String, i32) {
         .name("context-nudge-probe".into())
         .spawn(move || {
             // The receiver has gone once the bound fired.
-            tx.send(crate::context_run::transcript_reading(&t, &s, &c))
-                .ok();
+            tx.send(crate::context_run::transcript_reading(
+                &t,
+                &s,
+                &c,
+                crate::context_window::env_max_context_tokens(),
+            ))
+            .ok();
         });
     if spawned.is_err() {
         return (String::new(), 0);

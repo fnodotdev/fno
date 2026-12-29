@@ -609,6 +609,7 @@ pub(crate) fn cached_status_in(
     if !refresh {
         if let Some(row) = read_row(&dir, &key) {
             if now - num(&row, "ts") < row_ttl(&row, true)
+                && failed_freeze_serves(&row, &pr.to_string(), &slug)
                 && !(plateau_serve(&row, true) && !settled_row_current(&probe, cwd, &slug, &row))
             {
                 if let Some(answer) = serve(&row, false) {
@@ -635,6 +636,7 @@ pub(crate) fn cached_status_in(
         if let Some(row) = read_row(&dir, &key) {
             if checkout_scope_ok(cwd, &slug, &row)
                 && now_secs() - num(&row, "ts") < row_ttl(&row, true)
+                && failed_freeze_serves(&row, &pr.to_string(), &slug)
                 && !(plateau_serve(&row, true) && !settled_row_current(&probe, cwd, &slug, &row))
             {
                 if let Some(answer) = serve(&row, false) {
@@ -761,7 +763,11 @@ fn follower_serve<P: GhProbe>(
     }
     // The share rides this host's resolved store (`primary` resolves the
     // same configured store the row was published through), so the rebuilt
-    // row carries this host's word and the peer's freeze verdict transfers.
+    // row carries this host's word. An unmarked peer row's freeze verdict
+    // transfers; a marked one carries no verdict at all, because
+    // `without_publisher_gates` took the merge decision out, so the mark
+    // goes with it: storing it would gate this host's callers on a claim
+    // the stored payload cannot back.
     let Some(obj) = row.as_object_mut() else {
         return None;
     };
@@ -769,6 +775,7 @@ fn follower_serve<P: GhProbe>(
         "freeze_store".into(),
         json!(crate::pr_status_facts::freeze_store_word()),
     );
+    obj.remove("freeze_read_failed");
     let answer = serve(&row, false)?;
     write_row(dir, &key, &row);
     prune_rows(dir, slug_key, &pr.to_string(), &key);
@@ -974,6 +981,35 @@ fn freeze_store_ok(row: &Value) -> bool {
         == Some(crate::pr_status_facts::freeze_store_word().as_str())
 }
 
+/// Whether the composed answer holds an unreadable-freeze blocker: the row's
+/// freeze verdict came from a failed read, so the row must not answer a
+/// caller whose own read succeeds.
+fn payload_freeze_read_failed(out: &Value) -> bool {
+    out.pointer("/merge_decision/blockers")
+        .and_then(Value::as_array)
+        .is_some_and(|blockers| {
+            blockers.iter().any(|b| {
+                b.pointer("/code").and_then(Value::as_str)
+                    == Some(crate::merge_freeze::MERGE_FREEZE_UNREADABLE)
+            })
+        })
+}
+
+/// Whether a row may answer this caller. A row whose freeze read failed
+/// (`freeze_read_failed`, stamped at write) answers only a caller whose own
+/// freeze verdict is the same unavailable answer the row carries: the walk
+/// refused on an unreadable record or an unreadable decision store, and the
+/// caller's own fold must refuse the same way. Unmarked rows pass as before.
+fn failed_freeze_serves(row: &Value, pr: &str, slug: &str) -> bool {
+    if row.pointer("/freeze_read_failed").and_then(Value::as_bool) != Some(true) {
+        return true;
+    }
+    let Ok(pr) = pr.parse::<u64>() else {
+        return false;
+    };
+    crate::merge_freeze::self_verdict_unavailable(pr, Some(slug))
+}
+
 fn canonical_repo(pulls: Option<&Value>, fallback: &str) -> String {
     pulls
         .and_then(|p| p.get("html_url"))
@@ -1082,6 +1118,9 @@ fn fresh_serve<P: GhProbe>(
     if !freeze_store_ok(&row) || !checkout_scope_ok(cwd, slug, &row) {
         return None;
     }
+    if !failed_freeze_serves(&row, pr, slug) {
+        return None;
+    }
     if !architecture_fresh(cwd, pr, &row) {
         return None;
     }
@@ -1120,11 +1159,13 @@ fn aged_serve(
     head: &str,
 ) -> Option<(i32, String, String)> {
     let row = newest_row(dir, slug_key, pr)?;
+    let slug = slug_key.replace("--", "/");
     if now - num(&row, "ts") >= max_age_s as f64
         || !serve_head_ok(&row, Some(head))
         || !architecture_fresh(cwd, pr, &row)
         || !freeze_store_ok(&row)
-        || !checkout_scope_ok(cwd, &slug_key.replace("--", "/"), &row)
+        || !failed_freeze_serves(&row, pr, &slug)
+        || !checkout_scope_ok(cwd, &slug, &row)
     {
         return None;
     }
@@ -1344,12 +1385,14 @@ fn live_through(
         {
             return (code, out, lines, calls);
         }
+        let freeze_read_failed = payload_freeze_read_failed(&out);
         let row = json!({
             "ts": now_secs(),
             "exit": code,
             "output": out,
             "checkout_repo": git_slug(cwd).unwrap_or_default(),
             "freeze_store": crate::pr_status_facts::freeze_store_word(),
+            "freeze_read_failed": freeze_read_failed,
             "architect": {"repo": repo, "material": material},
             "branch": pulls.and_then(|p| p.pointer("/head/ref")),
         });

@@ -124,7 +124,6 @@ const GROUPS: &[(&str, &[&str])] = &[
         "Lifecycle",
         &[
             "status",
-            "persisted_status",
             "priority",
             "rank",
             "size",

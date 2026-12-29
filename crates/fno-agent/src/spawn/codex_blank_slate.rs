@@ -92,8 +92,8 @@ pub(crate) fn blank_slate_for_user(passthrough: &[String]) -> Vec<String> {
 }
 
 /// [`plugin_off_tokens`] over the user's `$CODEX_HOME/config.toml`, for the
-/// launch paths that already carry the memories pair through
-/// `lean_worker_flags`.
+/// launch paths that add the memories pair through `lean_worker_flags` and for
+/// a pane, which sends none.
 pub(crate) fn plugin_off_for_user() -> Vec<String> {
     plugin_off_tokens(&user_config_text(), &[])
 }
