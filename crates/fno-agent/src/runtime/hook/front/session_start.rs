@@ -484,6 +484,16 @@ fn prime_plugin_root_pointer(root: &Path, home: &Path, codex_home: &Path) {
     if codex_owned(root) && live && !codex_owned(have) {
         return;
     }
+    // The running build's own release tree also stays over a harness cache
+    // copy, which `claude plugin update` deletes under a pi session.
+    let claude_cache = crate::plugin_install::claude_config_dir().join("plugins/cache");
+    if live
+        && (codex_owned(root) || root.starts_with(claude_cache))
+        && have.starts_with(crate::plugin_tree::release_dir(home))
+        && crate::plugin_tree::matches_running_build(home)
+    {
+        return;
+    }
     if std::fs::create_dir_all(home.join("install")).is_err() {
         return;
     }

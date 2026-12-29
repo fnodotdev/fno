@@ -1224,9 +1224,9 @@ pub async fn run(home: AgentsHome, opts: DaemonOptions) -> Result<(), DaemonErro
         &std::env::current_dir().unwrap_or_else(|_| home.root().to_path_buf()),
     );
     let report = recover_with_policy(&home, &emitter, destructive)?;
+    tokio::task::spawn_blocking(crate::plugin_tree::refresh_installed);
 
-    // Architecture B (plan): ONE bounded reconcile sweep on startup,
-    // as part of recovery, CONCURRENTLY with the accept loop, so a
+    // Architecture B: ONE bounded startup reconcile, CONCURRENT with the accept loop, so a
     // large roster no longer keeps a cold daemon silent while it probes. Reuses
     // the same bounded machinery as the `reconcile` RPC (fairness order +
     // 250ms/probe + 5s budget). Strictly non-fatal: a sweep that returns an

@@ -122,6 +122,11 @@ fn dead_footnote_handlers_block_installed_and_are_pruned() {
         gone.display().to_string(),
         "foreign namespace untouched"
     );
+    // Uninstall drops footnote's namespace and leaves the foreign one.
+    assert!(uninstall(&path).unwrap());
+    assert!(!uninstall(&path).unwrap());
+    let left: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert!(left.get("footnote").is_none() && left.get("other").is_some());
 }
 
 /// The per-turn session-state shims register beside the handlers that
