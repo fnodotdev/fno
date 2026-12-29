@@ -9,6 +9,7 @@ use std::collections::HashMap;
 
 /// The installed fno release every test converges to.
 const RELEASE: &str = "0.4.0";
+const SHA: &str = "1eb661a3fb9e365ca38cdc9ceb2084fcfe660181";
 
 #[derive(Default, Clone)]
 struct Registry {
@@ -118,6 +119,11 @@ impl Fake {
         let drop_source = self.drop_market_source && home == self.live;
         let reg = self.homes.entry(home.to_path_buf()).or_default();
         match a.as_slice() {
+            ["git", "ls-remote", _, tag, ..] => Ran {
+                code: 0,
+                stdout: format!("{SHA}\t{tag}\n"),
+                stderr: String::new(),
+            },
             ["codex", "plugin", "marketplace", "list", "--json"] => {
                 let rows: Vec<Value> = reg
                     .marketplaces
@@ -585,11 +591,14 @@ fn a_release_install_pins_the_installed_release_and_moves_only_with_it() {
     let add = format!("codex plugin marketplace add {} --json", root.display());
     assert!(live.contains(&add), "{live:?}");
     assert!(
-        !live.iter().any(|c| c.contains("fnodotdev/fno")),
+        !live
+            .iter()
+            .any(|c| c.starts_with("codex") && c.contains("fnodotdev/fno")),
         "no git marketplace follows main: {live:?}"
     );
     let catalog = fs::read_to_string(root.join(CATALOG_PATH)).unwrap();
     assert!(catalog.contains("\"ref\":\"v0.4.0\""), "{catalog}");
+    assert!(catalog.contains(SHA), "{catalog}");
     assert_eq!(inspect_with(&mut fake)["status"], "fresh");
 
     // fno moves to a new release: the old pin reads stale until a converge.

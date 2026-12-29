@@ -392,11 +392,27 @@ fn release_root(home: &Path) -> PathBuf {
     owned_dir(home).join("release-marketplace")
 }
 
-/// The one-plugin catalog that pins `fno` to the tag of `release`.
-fn write_release_catalog(root: &Path, release: &str) -> Res<()> {
+/// The commit the tag of `release` names. An annotated tag lists its commit
+/// under `^{}`.
+fn release_sha(r: Runner, home: &Path, release: &str) -> Res<String> {
+    const STAGE: &str = "release-tag";
+    let tag = format!("refs/tags/v{release}");
+    let peeled = format!("{tag}^{{}}");
+    let argv = ["git", "ls-remote", RELEASE_URL, &tag, &peeled];
+    let out = run(r, STAGE, &argv, home)?;
+    let rows: Vec<(&str, &str)> = out.lines().filter_map(|l| l.split_once('\t')).collect();
+    rows.iter()
+        .find(|(_, name)| *name == peeled)
+        .or_else(|| rows.iter().find(|(_, name)| *name == tag))
+        .map(|(sha, _)| sha.to_string())
+        .ok_or_else(|| ConvergeError::new(STAGE, format!("{RELEASE_URL} has no {tag}")))
+}
+
+/// The one-plugin catalog that pins `fno` to the tag of `release` and its sha.
+fn write_release_catalog(root: &Path, release: &str, sha: &str) -> Res<()> {
     let catalog = json!({
         "name": MARKETPLACE,
-        "interface": {"displayName": "Footnote Release"},
+        "interface": {"displayName": "F[no]"},
         "plugins": [{
             "name": PLUGIN_DIR,
             "source": {
@@ -404,6 +420,7 @@ fn write_release_catalog(root: &Path, release: &str) -> Res<()> {
                 "url": RELEASE_URL,
                 "path": "plugin-dist/fno",
                 "ref": format!("v{release}"),
+                "sha": sha,
             },
             "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"},
             "category": "Productivity",
@@ -431,6 +448,7 @@ struct CatalogPlugin {
 struct CatalogSource {
     #[serde(rename = "ref")]
     git_ref: String,
+    sha: Option<String>,
 }
 
 /// The version a release marketplace root pins: the `fno` entry's ref in its
@@ -451,6 +469,14 @@ fn catalog_version(root: &Path) -> Res<String> {
         return Err(ConvergeError::new(STAGE, "the catalog pins no version"));
     }
     Ok(version.to_string())
+}
+
+/// Whether the catalog at `root` pins a sha beside its ref.
+fn catalog_has_sha(root: &Path) -> bool {
+    fs::read_to_string(root.join(CATALOG_PATH))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Catalog>(&raw).ok())
+        .is_some_and(|c| c.plugins.iter().any(|p| p.source.sha.is_some()))
 }
 
 /// What a marketplace root says the plugin's version is. Release roots are
@@ -1222,7 +1248,7 @@ fn one_candidate_listed(r: Runner, home: &Path) -> Res<()> {
 /// Prove Codex can parse and install the candidate without touching live state.
 /// A release candidate (no `dev` root) gets its own catalog in the scratch
 /// home, so the live catalog is not written before the proof.
-fn validate_candidate(r: Runner, dev: Option<&Path>, release: &str) -> Res<Candidate> {
+fn validate_candidate(r: Runner, dev: Option<&Path>, release: &str, sha: &str) -> Res<Candidate> {
     let scratch = tempfile::Builder::new()
         .prefix("fno-codex-candidate-")
         .tempdir()
@@ -1232,7 +1258,7 @@ fn validate_candidate(r: Runner, dev: Option<&Path>, release: &str) -> Res<Candi
     let want = match dev {
         Some(root) => Want::Local(root),
         None => {
-            write_release_catalog(&catalog_root, release)?;
+            write_release_catalog(&catalog_root, release, sha)?;
             Want::Release(&catalog_root)
         }
     };
@@ -1692,7 +1718,9 @@ fn converge_at(
         .and_then(|b| serde_json::from_slice::<Value>(b).ok())
         .and_then(|v| v.as_object().cloned());
     let market_ok = market.is_some_and(|m| want.matches(&m.source_type, &m.source));
-    let pin_ok = local.is_some() || catalog_version(&release_dir).is_ok_and(|v| v == release);
+    let pin_ok = local.is_some()
+        || (catalog_version(&release_dir).is_ok_and(|v| v == release)
+            && catalog_has_sha(&release_dir));
     let mut legacy_markets: Vec<String> = state
         .marketplaces
         .iter()
@@ -1742,8 +1770,13 @@ fn converge_at(
             version: plugin.version.clone(),
         });
     }
+    // Only a release install reads the tag; a dev candidate ignores it.
+    let sha = match &local {
+        Some(_) => String::new(),
+        None => release_sha(r, home, release)?,
+    };
     let candidate = if req.validate_candidate {
-        Some(validate_candidate(r, local.as_deref(), release)?)
+        Some(validate_candidate(r, local.as_deref(), release, &sha)?)
     } else {
         None
     };
@@ -1815,7 +1848,7 @@ fn converge_at(
         if needs_install {
             if local.is_none() {
                 changed = true;
-                write_release_catalog(&release_dir, release)?;
+                write_release_catalog(&release_dir, release, &sha)?;
             }
             if market.is_some() && !market_ok {
                 changed = true;
