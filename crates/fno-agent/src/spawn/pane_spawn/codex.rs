@@ -1,5 +1,6 @@
-//! The codex pane arm (PR 2 of the pane-port split): the wrapped argv, the two-oracle bind wait, the seed delivery and the
-//! late-bind pass, ported from the Python leg (`mux_spawn.py`'s
+//! The codex pane arm (PR 2 of the pane-port split): the wrapped argv, the
+//! two-oracle bind wait, the seed delivery and the late-bind pass, ported
+//! from the Python leg (`mux_spawn.py`'s
 //! `build_pane_argv` codex branch and bind section, `codex_pane.py`,
 //! `codex_rollout.py`).
 //!
@@ -760,7 +761,7 @@ mod tests {
 
     #[test]
     fn a_pane_binds_only_the_thread_its_own_screen_shows() {
-        let loaded = ["019a-mine", "019a-late"].map(String::from).into();
+        let loaded: HashSet<String> = ["019a-mine", "019a-late"].map(String::from).into();
         // Another pane's thread is loaded and new; this screen does not show it.
         assert_eq!(shown_thread_id("Update available", &loaded), None);
         assert_eq!(
