@@ -263,7 +263,7 @@ pub fn from_pane_side(
         None => match (free.as_slice(), candidates.as_slice()) {
             ([one], _) => **one,
             (_, [one]) => *one,
-            ([], _) => return None,
+            ([], all) => just_submitted(all.to_vec())?,
             (some, _) => just_submitted(some.iter().map(|c| **c).collect())?,
         },
     };

@@ -213,6 +213,12 @@ fn a_daemon_hosted_codex_binds_the_one_free_tui_pane() {
         from_pane_side(&entered, &oc, "/w/shop", "opencode", &[held(2)]).map(|c| c.pane_id),
         Some(2)
     );
+    // Every codex pane held: the Enter still names one.
+    assert_eq!(
+        from_pane_side(&entered, &table, "/w/shop", "codex", &[held(1), held(2)])
+            .map(|c| c.pane_id),
+        Some(2)
+    );
     assert_eq!(bound(&[held(1)]), Some((2, Some(21))));
     assert_eq!(bound(&[held(1), held(2)]), None);
     assert_eq!(
