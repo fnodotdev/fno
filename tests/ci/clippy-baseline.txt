@@ -6229,7 +6229,7 @@ crates/fno-agent/src/runtime/daemon/shell_writers_sweep.rs	clippy::let_underscor
 crates/fno-agent/src/runtime/daemon/stop.rs	clippy::let_underscore_must_use	let _ = ctx.emitter.emit(
 crates/fno-agent/src/runtime/daemon/stop.rs	clippy::let_underscore_must_use	let _ = ctx.emitter.emit("agent_stopped", &json!({"name": name}));
 crates/fno-agent/src/runtime/daemon/stop.rs	clippy::let_underscore_must_use	let _ = emitter.emit(
-crates/fno-agent/src/runtime/daemon/stop.rs	clippy::too_many_lines	async fn stop_body(ctx: &Ctx, req: &Request) -> Response {
+crates/fno-agent/src/runtime/daemon/stop.rs	clippy::too_many_lines	async fn stop_body(ctx: &Ctx, req: &Request) -> (Response, Option<RegistryEntry>) {
 crates/fno-agent/src/runtime/daemon/store_socket_sweep.rs	clippy::let_underscore_must_use	let _ = emitter.emit(
 crates/fno-agent/src/runtime/daemon/sweeps.rs	clippy::indexing_slicing	row["handled"] = json!(handled);
 crates/fno-agent/src/runtime/daemon/sweeps.rs	clippy::indexing_slicing	row["total"] = json!(total);

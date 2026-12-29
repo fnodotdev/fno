@@ -1,7 +1,7 @@
 //! Stop/rm claim release (x-9c91 change 5): the response-keyed release gate.
 
 use super::*;
-use crate::daemon::stop::attach_stopped_claims_release;
+use crate::daemon::stop::{attach_stopped_claims_release, handle_stop};
 
 /// The pid no OS reports as alive (rm_refusal.rs uses the same token).
 const GONE_PID: i64 = i32::MAX as i64;
@@ -87,7 +87,7 @@ async fn a_stopped_false_response_releases_nothing() {
     let ctx = test_ctx(home.clone(), PathBuf::from("fno"));
     let request = Request::new(1, "agent.stop", json!({"name": "w1"}));
     let mut response = Response::ok(1, json!({"stopped": false, "backend": "codex-thread"}));
-    attach_stopped_claims_release(&ctx, &request, "stop", &mut response).await;
+    attach_stopped_claims_release(&ctx, &request, "stop", &mut response, None).await;
 
     let result = response.result().unwrap();
     assert!(
@@ -129,7 +129,7 @@ async fn a_confirmed_stop_releases_the_stopped_holders_dead_claims() {
     let ctx = test_ctx(home.clone(), PathBuf::from("fno"));
     let request = Request::new(1, "agent.stop", json!({"name": "w1"}));
     let mut response = Response::ok(1, json!({"stopped": true, "short_id": "aaabbb22"}));
-    attach_stopped_claims_release(&ctx, &request, "stop", &mut response).await;
+    attach_stopped_claims_release(&ctx, &request, "stop", &mut response, None).await;
 
     let claims = response
         .result()
@@ -154,4 +154,256 @@ async fn a_confirmed_stop_releases_the_stopped_holders_dead_claims() {
     std::env::remove_var("FNO_CLAIMS_ROOT");
     std::env::remove_var("FNO_SPACES_DIR");
     std::fs::remove_dir_all(home.root()).ok();
+}
+
+/// A `sleep` this test started, ended on every exit path through Drop: the
+/// pid leg proves liveness against a process the test started, never one it
+/// found, and nothing outlives the assertion that killed it.
+struct OwnedSleep(std::process::Child);
+
+impl OwnedSleep {
+    fn spawn() -> OwnedSleep {
+        OwnedSleep(
+            std::process::Command::new("sleep")
+                .arg("30")
+                .spawn()
+                .expect("spawn sleep"),
+        )
+    }
+}
+
+impl Drop for OwnedSleep {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// The gone-or-recycled composite the daemon's own proofs use: a recycled
+/// pid reads gone for the original incarnation, so the assertion never
+/// races an OS pid reuse.
+fn pid_gone(pid: u32, start: Option<u64>) -> bool {
+    crate::runtime::daemon::pid_confirmed_dead(pid)
+        || crate::runtime::daemon::pid_recycled(pid, start)
+}
+
+/// AC1 + AC2: a stored-Exited row is a claim to check, not an answer. The
+/// live-pid arm replays the 0.0.24 incident (two stops, one live process):
+/// the stop ends the pid on the normal claude path, releases the stopped
+/// holder's claims, and journals a real stop. The unreadable-roster arm
+/// answers an error naming what could not be read, never `stopped`.
+#[tokio::test]
+async fn a_stored_exited_row_is_proved_before_it_is_answered() {
+    // Arm 1: a claude row stored Exited whose pid still runs.
+    {
+        let _env = crate::claims::test_env_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let roster_home = short_home("stopclaimsdemo");
+        let roster_dir = roster_home.root().join("roster-dir");
+        std::fs::create_dir_all(&roster_dir).unwrap();
+        std::env::set_var("FNO_CLAUDE_DAEMON_DIR", &roster_dir);
+        let home = short_home("stopclaimsprove");
+        let sleep = OwnedSleep::spawn();
+        let pid = sleep.0.id();
+        let start = crate::runtime::process_probe::process_start_time(pid);
+        let mut row = claude_rm_row("w1", "", "aaabbb21-1111-2222-3333-444444444444");
+        row.pid = Some(pid);
+        row.pid_start_time = start;
+        state::update_registry(&home.registry_json(), |registry| registry.entries.push(row))
+            .unwrap();
+        let claims_root = home.root().join("claims-root");
+        std::env::set_var("FNO_CLAIMS_ROOT", &claims_root);
+        std::env::set_var("FNO_SPACES_DIR", home.root().join("spaces"));
+        let claim_path = write_stop_claim(
+            &claims_root.join(".fno/claims"),
+            "node:x-prove",
+            "spawn-handover:w1",
+            GONE_PID,
+            None,
+        );
+        let ctx = test_ctx(home.clone(), PathBuf::from("fno"));
+        let request = Request::new(1, "agent.stop", json!({"name": "w1"}));
+        let response = handle_stop(&ctx, &request).await;
+        let result = response.result().cloned().unwrap();
+        assert_eq!(result.get("stopped"), Some(&json!(true)), "{result}");
+        assert_eq!(result.get("backend"), Some(&json!("claude")), "{result}");
+        assert!(
+            result.get("already_exited").is_none(),
+            "a live pid is stopped, not waved through: {result}"
+        );
+        assert!(
+            pid_gone(pid, start),
+            "the owned sleep must be gone under a stopped:true"
+        );
+        let claims = result
+            .get("claims")
+            .cloned()
+            .unwrap_or_else(|| panic!("claims receipt missing: {result}"));
+        let released = claims
+            .get("released")
+            .and_then(Value::as_array)
+            .unwrap_or_else(|| panic!("claims receipt lists releases: {claims}"));
+        assert_eq!(released.len(), 1, "{claims}");
+        assert!(
+            !crate::claim_store::read_at_path(&claim_path)
+                .unwrap()
+                .is_some(),
+            "the dead claim is released by the proved stop"
+        );
+        let events = std::fs::read_to_string(home.events_jsonl()).unwrap_or_default();
+        let stopped = events
+            .lines()
+            .filter(|line| line.contains("agent_stopped"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(stopped.contains("claude"), "{stopped}");
+        assert!(
+            !stopped.contains("already_exited"),
+            "the journal carries a real stop, not the wave-through: {stopped}"
+        );
+        let registry = state::load_registry(&home.registry_json()).unwrap();
+        let stamped = &registry
+            .entries
+            .iter()
+            .find(|e| e.name == "w1")
+            .unwrap()
+            .stop;
+        let stamped = stamped.as_ref().expect("the stop is recorded");
+        assert_eq!(stamped.by, "stop-command");
+        std::env::remove_var("FNO_CLAIMS_ROOT");
+        std::env::remove_var("FNO_SPACES_DIR");
+        std::env::remove_var("FNO_CLAUDE_DAEMON_DIR");
+        std::fs::remove_dir_all(home.root()).ok();
+        std::fs::remove_dir_all(roster_home.root()).ok();
+        drop(sleep);
+    }
+    // Arm 2: a claude row with a session id, no pid and no transport, under a
+    // garbage roster: the proof cannot read, so the stop answers an error and
+    // stamps nothing.
+    {
+        let _env = crate::claims::test_env_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let roster_home = short_home("stopclaimsgone");
+        let roster_dir = roster_home.root().join("roster-dir");
+        std::fs::create_dir_all(&roster_dir).unwrap();
+        std::fs::write(roster_dir.join("roster.json"), "not a roster at all").unwrap();
+        std::env::set_var("FNO_CLAUDE_DAEMON_DIR", &roster_dir);
+        let home = short_home("stopclaimsunreadable");
+        let row = claude_rm_row("w2", "", "aaabbb23-1111-2222-3333-444444444444");
+        state::update_registry(&home.registry_json(), |registry| registry.entries.push(row))
+            .unwrap();
+        let ctx = test_ctx(home.clone(), PathBuf::from("fno"));
+        let request = Request::new(1, "agent.stop", json!({"name": "w2"}));
+        let response = handle_stop(&ctx, &request).await;
+        match &response.payload {
+            crate::protocol::ResponsePayload::Err(e) => {
+                assert_eq!(e.code, ErrorCode::InvalidStatus);
+                assert!(
+                    e.message.contains("could not read"),
+                    "the refusal names the unreadable proof: {}",
+                    e.message
+                );
+            }
+            other => panic!("an unreadable proof must not answer stopped: {other:?}"),
+        }
+        let registry = state::load_registry(&home.registry_json()).unwrap();
+        let entry = registry.entries.iter().find(|e| e.name == "w2").unwrap();
+        assert!(
+            entry.stop.is_none(),
+            "no stop is recorded over a proof that could not read"
+        );
+        std::env::remove_var("FNO_CLAUDE_DAEMON_DIR");
+        std::fs::remove_dir_all(home.root()).ok();
+        std::fs::remove_dir_all(roster_home.root()).ok();
+    }
+}
+
+/// AC4 + AC5: the fall-through guards. A non-claude stored-Exited row with a
+/// live pid and an empty short id must not land in the no-op arm (which
+/// reports `stopped: true` while stopping nothing); a claude row whose live
+/// pid carries no recorded start time must refuse, naming that the pid can
+/// belong to another program and that fno did not signal it.
+#[tokio::test]
+async fn a_live_stored_exited_row_is_never_a_no_op_or_an_unproved_kill() {
+    // Arm 1: the no-op guard.
+    {
+        let _env = crate::claims::test_env_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let roster_home = short_home("stopclaimsnoopd");
+        let roster_dir = roster_home.root().join("roster-dir");
+        std::fs::create_dir_all(&roster_dir).unwrap();
+        std::env::set_var("FNO_CLAUDE_DAEMON_DIR", &roster_dir);
+        let home = short_home("stopclaimsnoop");
+        let sleep = OwnedSleep::spawn();
+        let pid = sleep.0.id();
+        let start = crate::runtime::process_probe::process_start_time(pid);
+        let mut row = claude_rm_row("w3", "", "");
+        row.harness = Some("gemini".into());
+        row.harness_session_id = None;
+        row.pid = Some(pid);
+        row.pid_start_time = start;
+        state::update_registry(&home.registry_json(), |registry| registry.entries.push(row))
+            .unwrap();
+        let ctx = test_ctx(home.clone(), PathBuf::from("fno"));
+        let request = Request::new(1, "agent.stop", json!({"name": "w3"}));
+        let response = handle_stop(&ctx, &request).await;
+        match &response.payload {
+            crate::protocol::ResponsePayload::Err(e) => {
+                assert_eq!(e.code, ErrorCode::InvalidStatus);
+                assert!(
+                    e.message.contains(&pid.to_string()),
+                    "the refusal names the live pid: {}",
+                    e.message
+                );
+            }
+            other => panic!("a live pid is never a no-op stop: {other:?}"),
+        }
+        std::env::remove_var("FNO_CLAUDE_DAEMON_DIR");
+        std::fs::remove_dir_all(home.root()).ok();
+        std::fs::remove_dir_all(roster_home.root()).ok();
+        drop(sleep);
+    }
+    // Arm 2: the token refusal.
+    {
+        let _env = crate::claims::test_env_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let roster_home = short_home("stopclaimstokd");
+        let roster_dir = roster_home.root().join("roster-dir");
+        std::fs::create_dir_all(&roster_dir).unwrap();
+        std::env::set_var("FNO_CLAUDE_DAEMON_DIR", &roster_dir);
+        let home = short_home("stopclaimstok");
+        let sleep = OwnedSleep::spawn();
+        let pid = sleep.0.id();
+        let mut row = claude_rm_row("w4", "", "");
+        row.pid = Some(pid);
+        // No pid_start_time: the ownership proof cannot run.
+        state::update_registry(&home.registry_json(), |registry| registry.entries.push(row))
+            .unwrap();
+        let ctx = test_ctx(home.clone(), PathBuf::from("fno"));
+        let request = Request::new(1, "agent.stop", json!({"name": "w4"}));
+        let response = handle_stop(&ctx, &request).await;
+        match &response.payload {
+            crate::protocol::ResponsePayload::Err(e) => {
+                assert_eq!(e.code, ErrorCode::InvalidStatus);
+                assert!(
+                    e.message.contains("start time") && e.message.contains("did not signal"),
+                    "the refusal says the pid can belong to another program: {}",
+                    e.message
+                );
+            }
+            other => panic!("an unproved pid is never signalled: {other:?}"),
+        }
+        assert!(
+            !crate::runtime::daemon::pid_confirmed_dead(pid),
+            "the owned sleep must still run: fno signalled nothing"
+        );
+        std::env::remove_var("FNO_CLAUDE_DAEMON_DIR");
+        std::fs::remove_dir_all(home.root()).ok();
+        std::fs::remove_dir_all(roster_home.root()).ok();
+        drop(sleep);
+    }
 }
