@@ -146,24 +146,25 @@ fn card(q: &Question) -> String {
     facts.push(format!("asked{by} on {}", asked_on(q)));
     facts.extend(q.ts.get(..10).map(str::to_string));
     facts.extend(q.quiet.clone());
-    let clear = format!("Answer: fno inbox outstanding clear {shown} --answer");
+    let clear = format!("fno inbox outstanding clear {shown} --answer");
     let chat = q.session_id.as_deref().map(|session| {
         let worker = asker.map_or("the worker", String::as_str);
         format!("{worker} on {}: claude --resume {session}", asked_on(q))
     });
     let step = match chat {
-        // The gates read the user's answer. The row does not say what was
-        // refused, and a pass in the chat lifts a refused record only.
+        // The row does not say which call was refused, so each line names its
+        // case: a new pass in the chat lifts a refused record only.
         _ if review_refused(q) => {
             let pass = chat.map(|chat| {
-                format!(
-                    "\n  For a refused record, a later pass from its session lifts it too. {chat}"
-                )
+                format!("\n  Only for a refused record, a new review in the chat works too: {chat}")
             });
-            format!("{clear} Allow{}", pass.unwrap_or_default())
+            format!(
+                "Answer, for a refused record, review or merge: {clear} Allow{}",
+                pass.unwrap_or_default()
+            )
         }
         Some(chat) if refused_in_chat(q) => format!("Allow it in the chat of {chat}"),
-        _ => format!("{clear} \"...\""),
+        _ => format!("Answer: {clear} \"...\""),
     };
     format!(
         "{shown}  {}\n  {}\n  {step}",

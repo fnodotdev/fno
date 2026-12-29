@@ -60,8 +60,9 @@ fn a_pr_a_node_or_a_worker_finds_its_question_and_how_to_answer_it() {
         (
             Some("review-refused:acme/fno#feature-b"),
             "Allow it?",
-            "\n  Answer: fno inbox outstanding clear D4649 --answer Allow\n  For a refused record, a \
-later pass from its session lifts it too. t-clippy on studio64: claude --resume 71e61ddb-aeb5",
+            "\n  Answer, for a refused record, review or merge: fno inbox outstanding clear D4649 \
+--answer Allow\n  Only for a refused record, a new review in the chat works too: t-clippy on \
+studio64: claude --resume 71e61ddb-aeb5",
         ),
         (
             None,
