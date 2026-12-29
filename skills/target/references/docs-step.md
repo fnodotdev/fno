@@ -1,6 +1,6 @@
 # The docs step
 
-Every user-facing change ships its user doc in the same change set. In a project other than the fno repo (no `docs/test-audit/scopes.tsv` at the root), update that project's own docs in this PR, skip the rest of this file, and follow no fno-web step. The rest is the fno repo's path. The doc is written with the fno-doc-writing skill and checked with the asd-ste100 skill. It lands in fno-web at `fno-sh-docs/` (guide or reference). The fno PR names it in a `Docs:` line. This step makes the implementing worker write the doc before review. No docs lead catches up after merge.
+Every user-facing change ships its user doc in the same change set. The fno repo has `docs/test-audit/scopes.tsv` at its root. Any other project updates its own docs in this PR. It skips the rest of this file. The rest is the fno repo's path. The doc is written with the fno-doc-writing skill and checked with the asd-ste100 skill. It lands in fno-web at `fno-sh-docs/` (guide or reference). The fno PR names it in a `Docs:` line. This step makes the implementing worker write the doc before review. No docs lead catches up after merge.
 
 ## Trigger
 
