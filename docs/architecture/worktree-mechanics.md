@@ -110,7 +110,7 @@ The plugin installs at the user level, so its hooks fire in every git repo on th
 
 The write guard does not act on that verdict alone. It asks `fno agent hook guard-scope` (`crates/fno-agent/src/runtime/hook/guard_scope.rs`) and refuses in three cases. The repo is one fno manages (`backlog/tracking.rs`, `chosen`). Its config will not parse, and the refusal names the file. The session is governed (`governed`), whatever the repo. In every other case the edit goes through with no text. No answer keeps the refusal: a missing, older, failed or slow binary (5s bound). The helper asks only after a target looks unsafe, so a session in its own worktree starts no extra process. The session-start note on Codex and Gemini reads the same answer. A registered linked worktree nested inside the checkout owns its own files.
 
-The verdict itself is unchanged for `init-target-state.sh`, `/execute` and `/fix`, so a worker spawned into an undeclared repo can still be pushed into worktree ceremony there.
+The verdict itself is unchanged for `init-target-state.sh`, `/execute` and `/fix`. A worker spawned into an undeclared repo can still be pushed into worktree ceremony there.
 
 Measured 2026-09-13 in a fresh `git init` repo with no `.fno` and no config. The policy receipt printed bare `external` with no hint it had degraded. `check-impl-location.sh` from inside printed `verdict=canonical-protected`.
 
