@@ -143,6 +143,10 @@ fn the_fallback_branch_read_follows_the_folder_the_push_runs_in() {
         // A bare relative cd target follows CDPATH in bash and can land in
         // another tree, so it stays uncertain too.
         "cd task && git push origin HEAD".to_string(),
+        // A git call that is not the push can move the branch in the
+        // stated folder before the push runs: the checkout flips task to
+        // main, and the push from task then sends main.
+        format!("cd {} && git checkout main && git push", task.display()),
     ] {
         let refusal = judge_with(&bash(&cmd), &c).unwrap_or_else(|| panic!("allowed: {cmd}"));
         assert!(
@@ -174,7 +178,8 @@ fn the_walker_names_only_a_plainly_stated_folder() {
     // A variable, a substitution, two cds, two -Cs, pushes naming different
     // folders, a bare or flagged cd, a bare relative cd target (CDPATH), a
     // command that is neither the cd nor a git call, and a git call that is
-    // no push at all leave the folder uncertain: None keeps the work folder.
+    // no push (it can move the branch before the push runs) leave the
+    // folder uncertain: None keeps the work folder.
     for cmd in [
         "cd $x && git push",
         "cd /a && echo $(git push)",

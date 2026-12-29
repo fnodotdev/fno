@@ -222,7 +222,11 @@ pub(super) fn push_probe_dir(command: &str, base: &Path) -> Option<PathBuf> {
         } else if cmd == "git" {
             let sub = segments::strip_git_global_opts(&argv);
             if !matches!(sub.get(1).map(String::as_str), Some("push")) {
-                continue;
+                // A git call that is not the push can move the branch
+                // before the push runs (a checkout, a switch, a
+                // symbolic-ref), so the folder the walk saw no longer
+                // decides what the push sends.
+                return None;
             }
             // Only the global options before the subcommand move the push;
             // `git push -C` is not a git option at all. Only `-C` moves the
