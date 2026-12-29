@@ -276,7 +276,7 @@ pub fn settle_ended_call(home: &AgentsHome, caller: &str, command: &str) {
         {
             continue;
         }
-        if !launch_absent(path, caller, command, record, &registry, &candidates)
+        if !launch_absent(path, caller, &command, record, &registry, &candidates)
             || notified_already(home, record)
         {
             continue;
