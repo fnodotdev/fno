@@ -45,22 +45,6 @@ struct LeafArgs {
     host: Option<String>,
 }
 
-/// Acquire `key`. A `node:` or `task:` contention asks whether the holder's
-/// session still runs, the answer `claim status` prints: without it a dead
-/// holder keeps the key until its lease ends, and a pid-less thread claim is
-/// never assessed.
-pub(crate) fn acquire_asking_session(key: &str, holder: &str, opts: AcquireOpts) -> AcquireOutcome {
-    if !(key.starts_with("task:") || key.starts_with("node:")) {
-        return claims::acquire(key, holder, opts);
-    }
-    let witness = |record: &ClaimRecord| {
-        let (witness, _drain) = crate::claim_commands::default_session_witness();
-        witness(record)
-    };
-    let witness: claims::SessionWitness<'_> = &witness;
-    claims::acquire_with_session_witness(key, holder, opts, Some(witness))
-}
-
 pub fn run(args: &[String]) -> i32 {
     let mut a = LeafArgs {
         key: None,
@@ -468,7 +452,7 @@ fn ordinary_acquire(
             )
         }),
     };
-    match acquire_asking_session(key, &a.holder, opts) {
+    match claims::acquire(key, &a.holder, opts) {
         AcquireOutcome::Acquired(claim) => {
             // A launch-window claim is not work: the worker's handover opens the row.
             if key.starts_with("node:") && !a.holder.starts_with(HANDOVER_HOLDER_PREFIX) {

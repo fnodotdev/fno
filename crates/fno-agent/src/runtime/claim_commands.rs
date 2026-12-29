@@ -1104,7 +1104,8 @@ fn roster_terminal_death(
     }
     let mut cell = roster.borrow_mut();
     let snapshot = cell.get_or_insert_with(crate::claude_roster::read_all_agents_union);
-    snapshot.terminal_row(session)
+    // A partial union can miss the live row beside a finished one.
+    snapshot.is_known() && snapshot.terminal_row(session)
 }
 
 /// Why claude's roster still keeps `session`: a parked job has no process and
@@ -1204,18 +1205,32 @@ fn session_liveness_answer(
     ) {
         return crate::claims::SessionLiveness::Unresolved;
     }
-    if let Some(answer) = memo.borrow().get(&session) {
-        return answer.clone();
+    let cached = memo.borrow().get(&session).cloned();
+    let answer = cached.unwrap_or_else(|| {
+        let answer = session_liveness_answer_uncached(
+            &session,
+            index,
+            lazy_until,
+            harness_shared_host,
+            codex_root,
+        );
+        memo.borrow_mut().insert(session.clone(), answer.clone());
+        answer
+    });
+    // An unreachable transcript does not prove a claim holder gone while a
+    // registry row still names its session: that session can be resumed, and
+    // a worker parked on a person has no process. The death rungs above
+    // returned already.
+    let rowed = index
+        .borrow()
+        .as_ref()
+        .is_some_and(|registry| registry.rows.contains_key(&session));
+    match answer {
+        crate::claims::SessionLiveness::Absent if rowed => {
+            crate::claims::SessionLiveness::Unresolved
+        }
+        other => other,
     }
-    let answer = session_liveness_answer_uncached(
-        &session,
-        index,
-        lazy_until,
-        harness_shared_host,
-        codex_root,
-    );
-    memo.borrow_mut().insert(session, answer.clone());
-    answer
 }
 
 /// The registry-backed resolution inputs, built once per invocation and shared
