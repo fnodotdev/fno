@@ -690,9 +690,101 @@ pub fn gate(token: &str, body: Option<&str>, now: chrono::DateTime<chrono::Utc>)
 }
 
 /// Set by the question close on the one `mail send` that carries the user's
-/// own answer, naming the asker's session. It is inherited by the send's
-/// own children, so every gate along the send answers the same way.
-pub(crate) const USER_ANSWER_ENV: &str = "FNO_USER_ANSWER_TO";
+/// own answer, naming the question. It is inherited by the send's own
+/// children, so every gate along the send answers the same way. The value is
+/// only a name: the pass rests on the stored rows ([`user_answer_passes`]).
+pub(crate) const USER_ANSWER_ENV: &str = "FNO_ANSWER_QUESTION";
+
+/// How long after the user's answer is recorded its pass stays good. The send
+/// follows the close at once; an older answer is never replayed into a chat.
+const ANSWER_PASS_S: i64 = 600;
+
+#[derive(serde::Deserialize)]
+struct AskLine {
+    #[serde(rename = "type")]
+    kind: String,
+    data: AskData,
+}
+
+#[derive(serde::Deserialize)]
+struct AskData {
+    #[serde(default)]
+    question_id: String,
+    #[serde(default)]
+    item_id: String,
+    #[serde(default)]
+    session_id: String,
+    #[serde(default)]
+    asker: String,
+}
+
+fn spent_path(qid: &str) -> PathBuf {
+    crate::state_layout::place_in(&state_root(), "mail-hold", &format!("spent/{qid}"))
+}
+
+/// Mark the answer to `qid` as sent: its pass is good once.
+pub fn spend_answer_pass(qid: &str) {
+    let path = spent_path(qid);
+    let written = path
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(&path, ""));
+    if let Err(e) = written {
+        eprintln!("mail-hold: the answer pass for {qid} is not marked spent: {e}");
+    }
+}
+
+/// Whether the stored rows say a send to `session_id` carries the user's own
+/// answer to `qid`: the live decision is the user's proven word and recent,
+/// the session asked the question, and nothing delivered or spent it yet. A
+/// read that fails passes nothing.
+fn user_answer_passes(qid: &str, session_id: &str, now: chrono::DateTime<chrono::Utc>) -> bool {
+    if qid.is_empty() || !qid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return false;
+    }
+    if spent_path(qid).exists() {
+        return false;
+    }
+    let Ok(connection) = crate::backlog::open(&crate::graph_get::default_graph_path()) else {
+        return false;
+    };
+    let Ok(Some((decided_at, _, data))) = crate::backlog::decisions::live_answer(&connection, qid)
+    else {
+        return false;
+    };
+    let recent = chrono::DateTime::parse_from_rfc3339(&decided_at)
+        .is_ok_and(|at| (now - at.with_timezone(&chrono::Utc)).num_seconds() <= ANSWER_PASS_S);
+    let from_user = serde_json::from_str::<serde_json::Value>(&data)
+        .is_ok_and(|row| crate::question_clear::is_from_user(&row));
+    if !recent || !from_user {
+        return false;
+    }
+    let path = crate::provider_cap::questions_path(&AgentsHome::from_env());
+    let Ok(raw) = crate::event_store::journal_text_checked(
+        &path,
+        &crate::event_store::EventQuery::of_types(&["operator_question", "attention_delivery"]),
+    ) else {
+        return false;
+    };
+    let mut asked = false;
+    for line in crate::event_store::activity_text(&raw).lines() {
+        let Ok(row) = serde_json::from_str::<AskLine>(line) else {
+            continue;
+        };
+        if row.kind == "attention_delivery" && row.data.item_id == qid {
+            return false;
+        }
+        if row.kind == "operator_question" && row.data.question_id == qid {
+            let session = identity_key(session_id);
+            asked = if row.data.session_id.is_empty() {
+                row.data.asker.len() >= 8 && session.starts_with(&identity_key(&row.data.asker))
+            } else {
+                identity_key(&row.data.session_id) == session
+            };
+        }
+    }
+    asked
+}
 
 /// How far back an unsent line still stops the user's answer from passing a
 /// conversation hold.
@@ -711,8 +803,8 @@ pub(crate) fn holds_unsent_text(session_id: &str, now: chrono::DateTime<chrono::
     .draft
 }
 
-/// [`gate`] with the answer's addressee as a value: `answer_to` naming the
-/// held session marks the send as the user's own answer to its question.
+/// [`gate`] with the answered question as a value: `answer_to` names it, and
+/// the stored rows decide whether this send is the user's answer to it.
 pub fn gate_with(
     token: &str,
     body: Option<&str>,
@@ -742,10 +834,10 @@ pub fn gate_with(
     // A conversation hold keeps others out of the user's chat. The user's own
     // answer comes from the holder of that chat, so it passes, unless their
     // prompt line holds unsent text. A hold the user set keeps it.
-    if answer_to.is_some_and(|to| identity_key(to) == identity_key(&sid))
-        && hold
-            .as_ref()
-            .is_some_and(|h| h.set_by() == SetBy::Conversation)
+    if hold
+        .as_ref()
+        .is_some_and(|h| h.set_by() == SetBy::Conversation)
+        && answer_to.is_some_and(|qid| user_answer_passes(qid, &sid, now))
         && !holds_unsent_text(&sid, now)
     {
         return deliver(Some("answer"));

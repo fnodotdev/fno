@@ -74,7 +74,7 @@ A meaning not derivable from the read site stays `unclear: <file:line>`, never i
 | `FNO_AGENT_STARTUP_RECONCILE_DELAY_MS` | rs | unclear: crates/fno-agent/src/runtime/daemon.rs:2082 |
 | `FNO_AGENT_SUBSTRATE` | rs | Spawn substrate of the calling agent (`pane`, `thread`, `headless`). The init door's work-start dispatch treats any value other than `pane` (unset included) as unattended. Read in crates/fno-agent/src/gate/target_init.rs `substrate_marks_unattended`. |
 | `FNO_AGENT_TIMER_EXE` | rs | Overrides the binary the mail-hold release timer re-enters (mail_hold.rs spawn_release_timer); empty falls through to the process's own executable. A test suite that arms the standard release leg pins a stub here so no timer escapes the sandbox. |
-| `FNO_USER_ANSWER_TO` | rs | Set by the question close on the one mail send that carries the user's own answer. It names the asker's session, so that send passes its conversation hold (mail_hold.rs gate). Not a setting: nobody sets it by hand. |
+| `FNO_ANSWER_QUESTION` | rs | Set by the question close on the one mail send that carries the user's own answer. It names the question. The gate passes a conversation hold only when the stored rows agree (mail_hold.rs `user_answer_passes`), so a hand-set value passes nothing. |
 | `FNO_AGENT_WORKER` | rs | Marks the process as a footnote worker. |
 | `FNO_AGENT_WORKER_BIN` | rs | Path to the worker binary. The daemon lazy-start passes it on, so a test harness runs its own build. |
 | `FNO_APP_BIN` | rs | Overrides the fno-app binary the `fno mux app` doors launch: a runnable file there wins over the front-door sibling and the PATH scan. `fno mux app shot --bin <path>` wins over it. |

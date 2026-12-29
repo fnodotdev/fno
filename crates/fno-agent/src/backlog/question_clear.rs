@@ -173,7 +173,7 @@ pub(crate) fn answer_caveat(graph: &Path, qid: &str) -> Option<Caveat> {
 
 /// Whether a decision row is the user's own proven word. An agent's row reads
 /// `agent` or `role`, a relayed chat answer reads `chat_attested`.
-fn is_from_user(row: &Value) -> bool {
+pub(crate) fn is_from_user(row: &Value) -> bool {
     crate::decision_index::authority_of(row) == "operator"
         && crate::decision_index::proof_note(row).is_none()
 }
