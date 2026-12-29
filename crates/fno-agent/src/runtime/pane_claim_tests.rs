@@ -128,7 +128,7 @@ fn a_daemon_hosted_codex_binds_the_one_free_tui_pane() {
             panes.get(..1).unwrap_or_default(),
             &table,
             "/w/shop",
-            Harness::Codex,
+            "codex",
             &[held(1)]
         )
         .map(|c| c.pane_id),
