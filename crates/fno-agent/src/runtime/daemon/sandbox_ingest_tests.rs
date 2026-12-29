@@ -11,6 +11,7 @@ fn line_with_output(output: &str) -> String {
 
 #[test]
 fn sandbox_denial_markers_classes_and_offsets_follow_their_contracts() {
+    use crate::claims::{test_env_lock, EnvVarGuard};
     // Marker table: (output, want rule, want path). Only tool-output
     // payload shapes count; a message payload quoting the marker is
     // prose, the false-positive shape the hand analysis counted.
@@ -85,13 +86,9 @@ fn sandbox_denial_markers_classes_and_offsets_follow_their_contracts() {
     let (again, rescanned) = scan_transcript(&path, scanned);
     assert!(again.is_empty());
     assert_eq!(rescanned, 0);
-}
 
-/// With `user.learn_from_conversations` off, the pass opens only the
-/// transcripts of sessions fno has a part in.
-#[test]
-fn the_pass_skips_a_session_that_never_joined_fno() {
-    use crate::claims::{test_env_lock, EnvVarGuard};
+    // With `user.learn_from_conversations` off, the pass opens only the
+    // transcripts of sessions fno has a part in.
     let _lock = test_env_lock().lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
     let _codex = EnvVarGuard::set("CODEX_HOME", &dir.path().display().to_string());
