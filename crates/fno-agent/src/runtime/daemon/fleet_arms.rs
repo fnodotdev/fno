@@ -91,6 +91,7 @@ pub(super) struct FleetArms {
     lease_heartbeat: crate::lease_heartbeat::Arm,
     backlog_share: crate::backlog_share::Arm,
     mail: crate::mail_arm::Arm,
+    mail_handover: crate::mail_cli::send::handover::Arm,
     numbers: crate::numbers::Arm,
     // The daemon's own memory, read every tick; a step row names the arm
     // that first fired in the tick before it.
@@ -250,6 +251,7 @@ impl FleetArms {
             lease_heartbeat: crate::lease_heartbeat::Arm::default(),
             backlog_share: crate::backlog_share::Arm::default(),
             mail: crate::mail_arm::Arm::default(),
+            mail_handover: crate::mail_cli::send::handover::Arm::default(),
             numbers: crate::numbers::Arm::default(),
             board_render: crate::board_render_arm::Arm::default(),
             last_gc_sweep: Instant::now(),
@@ -775,6 +777,8 @@ impl FleetArms {
         // With a shared primary set, pull cross-host mail rows, drain the
         // send-side outbox, and expire rows past their TTL.
         crate::mail_arm::maybe_tick(&self.mail);
+        // Wake the starter of a worker whose mail only the daemon can land.
+        crate::mail_cli::send::handover::maybe_tick(&self.mail_handover);
         // Mint and cache the short numbers for decisions and questions.
         if warm.admit("numbers") && crate::runtime::arm_pass::admit_on("numbers", &ctx.home) {
             crate::numbers::maybe_tick(&self.numbers, &ctx.opts.agents_config_cwd);

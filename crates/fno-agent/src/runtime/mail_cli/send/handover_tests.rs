@@ -1,0 +1,191 @@
+use super::super::engine::prompt_refusal;
+use super::*;
+use serde_json::json;
+
+const WORKER: &str = "1a2b3c4d-0000-4000-8000-000000000001";
+const STARTER: &str = "9f8e7d6c-0000-4000-8000-000000000002";
+const OTHER: &str = "5e6f7a8b-0000-4000-8000-000000000003";
+
+fn registry() -> Vec<Value> {
+    vec![
+        json!({"name": "worker-a", "harness_session_id": WORKER, "spawned_by_session": STARTER}),
+        json!({"name": "starter-a", "harness_session_id": STARTER}),
+        json!({"name": "other-a", "harness_session_id": OTHER}),
+    ]
+}
+
+fn send(id: &str, from: &str, to: &str) -> Value {
+    json!({"id": id, "kind": "send", "from": from, "to": to, "from_session": WORKER, "body": "x"})
+}
+
+/// Only the session recorded as the sender's starter may be woken, and only a
+/// refusal that typed nothing is tried again.
+#[test]
+fn only_the_starter_of_the_sender_is_woken() {
+    let rows = registry();
+    let pair = Some(format!("{WORKER} {STARTER}"));
+    for to in [STARTER, "starter-a"] {
+        assert_eq!(wake_target(&rows, &send("m", "worker-a", to)), pair);
+    }
+    let rowless: Vec<Value> = rows.iter().take(1).cloned().collect();
+    assert_eq!(wake_target(&rowless, &send("m", "worker-a", STARTER)), pair);
+
+    let mut twice = registry();
+    twice.push(json!({"name": "worker-a", "harness_session_id": OTHER}));
+    let mut forged = send("m", "worker-a", STARTER);
+    forged["from_session"] = json!(OTHER);
+    for (registry, row) in [
+        (&rows, send("m", "nobody-a", STARTER)),
+        (&rows, send("m", "other-a", STARTER)),
+        (&rows, send("m", "worker-a", "other-a")),
+        (&rows, forged),
+        (&twice, send("m", "worker-a", STARTER)),
+    ] {
+        assert_eq!(wake_target(registry, &row), None, "{row}");
+    }
+
+    for reason in [
+        "user-typing",
+        "option-prompt",
+        "prompt-unread",
+        "x; io-error",
+    ] {
+        assert!(retry_later(reason), "{reason}");
+    }
+    for reason in ["not-confirmed", "io-error; not-confirmed", "bus-only"] {
+        assert!(!retry_later(reason), "{reason}");
+    }
+    // A screen the daemon cannot read gets no typing; a sender's own try does.
+    let asking = r#"{"text": "Run it? [y/N]"}"#;
+    assert_eq!(prompt_refusal(Some(0), asking, true), Some("option-prompt"));
+    for (status, stdout) in [
+        (Some(1), ""),
+        (None, ""),
+        (Some(0), "torn"),
+        (Some(0), "{}"),
+    ] {
+        assert_eq!(prompt_refusal(status, stdout, true), Some("prompt-unread"));
+        assert_eq!(prompt_refusal(status, stdout, false), None);
+    }
+    assert_eq!(prompt_refusal(Some(0), r#"{"text": "ready"}"#, true), None);
+}
+
+fn places(root: &Path) -> Places {
+    let places = Places {
+        bus: root.join("bus"),
+        ledger: root.join("agents").join("mail-wake").join("ledger.json"),
+        chats: root.join("chats"),
+    };
+    std::fs::create_dir_all(places.folder()).unwrap();
+    places
+}
+
+fn ask(places: &Places, rows: &[Value]) {
+    use std::io::Write as _;
+    let mut bus = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(places.bus.join("messages.jsonl"))
+        .unwrap();
+    for row in rows {
+        writeln!(bus, "{row}").unwrap();
+        std::fs::write(places.file(text(row, "id"), "ask"), b"").unwrap();
+    }
+    take(places);
+}
+
+/// One pass whose every delivery ends in `state`; answers the ids it tried.
+fn run(places: &Places, now: u64, state: DeliveryState) -> Vec<String> {
+    let mut tried = Vec::new();
+    pass(places, now, Some(&registry()), &mut |id| {
+        tried.push(id.to_string());
+        Ok(state.clone())
+    });
+    tried
+}
+
+fn stopped(places: &Places, id: &str) -> Option<String> {
+    let state = newest_state(&bus_rows(&places.bus).unwrap(), id);
+    state.reason().map(str::to_string)
+}
+
+/// A taken message starts at most one turn, waits for a busy starter in
+/// order, and says on the bus when the daemon gives it up.
+#[test]
+fn a_taken_message_starts_at_most_one_turn() {
+    let root = tempfile::tempdir().unwrap();
+    let places = places(root.path());
+    let start = 10_000;
+    let two = [
+        send("m1", "worker-a", STARTER),
+        send("m2", "worker-a", STARTER),
+    ];
+    ask(&places, &two);
+
+    // The sender took its request back first, so the daemon never owns it.
+    std::fs::write(places.file("m0", "ask"), b"").unwrap();
+    std::fs::remove_file(places.file("m0", "ask")).unwrap();
+    take(&places);
+    assert!(!places.file("m0", "taken").exists());
+
+    let busy = DeliveryState::failed("user-typing");
+    assert_eq!(run(&places, start, busy.clone()), ["m1"]);
+    assert!(places.file("m1", "taken").exists() && places.file("m2", "taken").exists());
+
+    assert_eq!(
+        run(&places, start + 15, DeliveryState::Injected),
+        ["m1", "m2"]
+    );
+    assert!(!places.file("m1", "taken").exists() && !places.file("m2", "taken").exists());
+    // Asked for again, a delivered message types nothing.
+    ask(&places, &two[..1]);
+    assert!(run(&places, start + 20, DeliveryState::Injected).is_empty());
+
+    ask(&places, &[send("m3", "worker-a", STARTER)]);
+    let unsure = DeliveryState::failed("not-confirmed");
+    assert_eq!(run(&places, start + 30, unsure), ["m3"]);
+    assert!(stopped(&places, "m3").unwrap().contains("not-confirmed"));
+
+    let mut hosted = send("m4", "worker-a", STARTER);
+    hosted["delivery"] = json!("hosted");
+    ask(&places, &[send("m4", "worker-a", STARTER), hosted]);
+    assert!(run(&places, start + 40, DeliveryState::Injected).is_empty());
+    assert_eq!(stopped(&places, "m4"), None);
+
+    ask(&places, &[send("m5", "worker-a", STARTER)]);
+    assert_eq!(run(&places, start + 50, busy), ["m5"]);
+    assert!(run(&places, start + 50 + HOUR_S, DeliveryState::Injected).is_empty());
+    assert!(stopped(&places, "m5").unwrap().contains("1 hour"));
+    ends_without_typing(&places, start + 3 * HOUR_S);
+}
+
+/// A daemon that died while typing, and a pair past its hourly limit.
+fn ends_without_typing(places: &Places, now: u64) {
+    let pair = format!("{WORKER} {STARTER}");
+    let mut ledger = Ledger::default();
+    ledger.asks.insert(
+        "m6".to_string(),
+        Ask {
+            asked_at: now,
+            typing: true,
+            ..Ask::default()
+        },
+    );
+    ledger.wakes.insert(pair, vec![now; WAKES_PER_HOUR]);
+    save_ledger(&places.ledger, &ledger).unwrap();
+    ask(
+        places,
+        &[
+            send("m6", "worker-a", STARTER),
+            send("m7", "worker-a", STARTER),
+        ],
+    );
+    assert!(run(places, now, DeliveryState::Injected).is_empty());
+    assert!(stopped(places, "m6").unwrap().contains("while it typed"));
+    assert!(stopped(places, "m7").unwrap().contains("wake limit"));
+
+    // A ledger that cannot be parsed starts no turn.
+    std::fs::write(&places.ledger, "{torn").unwrap();
+    ask(places, &[send("m8", "worker-a", STARTER)]);
+    assert!(run(places, now, DeliveryState::Injected).is_empty());
+}

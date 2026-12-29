@@ -45,6 +45,8 @@ The ordinary lane uses the same renderer, cursor and transcript dedup as `mail-n
 
 A send that typed nothing, and that no later turn boundary fixes, exits 14 and keeps its queued copy. When the sender cannot reach the recipient, the receipt says `nobody will deliver this`. No process tries again, and the recipient reads the copy at its next started turn.
 
+One case differs: the recipient started the sender. fno wakes the agent that started a worker when that worker sends it mail. The fno daemon takes the message, runs the live delivery, and retries on a backoff for up to 1 hour. It types only when it can read the pane screen. When it gives up, it writes a `failed` state on the bus. One message starts at most one turn, and one worker starts at most 6 turns in its starter per hour.
+
 ## Failure posture
 
 Every path degrades to silence, never to a blocked turn: no harness identity -> no-op; `fno-agent` missing -> hook no-op; a recipient name rejected by the cursor path guard is skipped instead of crashing the command.
