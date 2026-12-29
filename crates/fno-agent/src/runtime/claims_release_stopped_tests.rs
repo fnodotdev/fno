@@ -116,6 +116,20 @@ fn release_for_stopped_session_releases_owned_dead_and_keeps_live() {
         ),
     );
 
+    // The spawner's reservations. x-a: node freed, spawner gone -> released.
+    // x-b: node freed, spawner still running -> kept. x-d: node not freed ->
+    // untouched.
+    for (key, pid) in [
+        ("dispatch:x-a", dead_pid()),
+        ("dispatch:x-b", std::process::id()),
+        ("dispatch:x-d", dead_pid()),
+    ] {
+        write_rec(
+            &claims_dir,
+            &stopped_rec(key, "spawn-cli:1", Some(pid as i32), None, "ambient"),
+        );
+    }
+
     let target = StoppedHolder {
         name: "w1".into(),
         harness_session_id: Some(session.into()),
@@ -123,20 +137,22 @@ fn release_for_stopped_session_releases_owned_dead_and_keeps_live() {
     let receipt =
         release_for_stopped_session(&target, &[claims_dir.clone()], Some(td.path())).unwrap();
 
-    assert_eq!(receipt.scanned, 5);
+    assert_eq!(receipt.scanned, 8);
     let mut released: Vec<String> = receipt.released.iter().map(|r| r.key.clone()).collect();
     released.sort();
-    assert_eq!(released, vec!["node:x-a", "node:x-b"]);
+    assert_eq!(released, vec!["dispatch:x-a", "node:x-a", "node:x-b"]);
     assert!(!lockfile_of(&claims_dir, "node:x-a").exists());
     assert!(!lockfile_of(&claims_dir, "node:x-b").exists());
-    assert_eq!(receipt.kept.len(), 1);
-    assert_eq!(receipt.kept[0].key, "node:x-c");
-    assert!(
-        receipt.kept[0].observed.contains("present"),
-        "kept reading names the live pid: {}",
-        receipt.kept[0].observed
-    );
-    for untouched in ["node:x-d", "node:x-e"] {
+    let kept: Vec<&str> = receipt.kept.iter().map(|r| r.key.as_str()).collect();
+    assert_eq!(kept, vec!["node:x-c", "dispatch:x-b"]);
+    for row in &receipt.kept {
+        assert!(
+            row.observed.contains("present"),
+            "kept reading names the live pid: {}",
+            row.observed
+        );
+    }
+    for untouched in ["node:x-d", "node:x-e", "dispatch:x-d"] {
         assert!(
             read_claim_file(&lockfile_of(&claims_dir, untouched)).is_ok(),
             "{untouched} must stay on disk"
@@ -149,7 +165,7 @@ fn release_for_stopped_session_releases_owned_dead_and_keeps_live() {
         .iter()
         .filter(|e| e["type"] == "claim_released")
         .count();
-    assert_eq!(released_events, 2, "each release emits claim_released");
+    assert_eq!(released_events, 3, "each release emits claim_released");
 }
 
 fn lockfile_of(dir: &Path, key: &str) -> PathBuf {
