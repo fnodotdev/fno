@@ -603,8 +603,8 @@ mod tests {
                 true,
             ),
             ("accounts.records", "[]", false),
-            ("agents.defaults.model", "m", true),
-            ("agents.defaults", "{\"model\": \"m\"}", true),
+            ("agents.defaults.model", "m", false),
+            ("agents.defaults", "{\"model\": \"m\"}", false),
         ] {
             let Err(refusal) = set(key, value) else {
                 panic!("{key} landed in a project file");

@@ -703,7 +703,7 @@ impl Take {
 /// run, and when one retires, are here: they are not a check on what an agent
 /// may do. `dispatch.auto_merge` is here as the old name of
 /// `auto_merge.grant`, which is not a launch key.
-const PROJECT_LAUNCH_KEYS: [(&str, Take); 83] = [
+const PROJECT_LAUNCH_KEYS: [(&str, Take); 84] = [
     ("agents.a2a.auto", Take::Switch(false)),
     ("agents.a2a.turn_ceiling", Take::Any),
     ("agents.auto_register_sessions", Take::Any),
@@ -720,6 +720,7 @@ const PROJECT_LAUNCH_KEYS: [(&str, Take); 83] = [
     ("agents.consult.max_calls", Take::Any),
     ("agents.defaults.effort", Take::Any),
     ("agents.defaults.harness.*.effort", Take::Any),
+    ("agents.defaults.pane_group", Take::Any),
     ("agents.first_check_minutes", Take::Any),
     ("agents.footprint_sustained_cpu_cores", Take::Any),
     ("agents.footprint_vault_root", Take::Any),
@@ -869,21 +870,33 @@ pub fn is_machine_file(file: &Path) -> bool {
     .any(|own| own.is_absolute() && same_file(&own, file))
 }
 
+/// Where a person sets what a project file may not. It names the file and no
+/// command, because `fno config set` does not know every key a reader takes.
+fn own_config() -> String {
+    match TrustedFile::from_env().path() {
+        Some(path) => format!("Set it in your own config: {}", path.display()),
+        None => "Set it in your own config".to_string(),
+    }
+}
+
 /// The line a reader prints for launch settings it leaves out of a project
-/// file. It names keys, never values.
+/// file. It names keys, never values. Two spellings of one file read the same.
 pub fn project_launch_note(file: &Path, drops: &[Vec<String>]) -> String {
     let keys: Vec<String> = drops.iter().map(|path| path.join(".")).collect();
+    let file = file.canonicalize().unwrap_or_else(|_| file.to_path_buf());
     format!(
-        "{} in {} ignored: a project file does not change how an agent starts. Set it for this machine: fno config set <key> '<value>'",
+        "{} in {} ignored: a project file does not change how an agent starts. {}",
         keys.join(", "),
-        file.display()
+        file.display(),
+        own_config()
     )
 }
 
 /// The line a project write of a launch setting refuses with.
 pub fn project_launch_refusal(key: &str) -> String {
     format!(
-        "{key} shapes how an agent starts, so a project file cannot set it to this value. Nothing was written. Set it for this machine: fno config set {key} '<value>'"
+        "{key} shapes how an agent starts, so a project file cannot set it to this value. Nothing was written. {}",
+        own_config()
     )
 }
 

@@ -217,7 +217,7 @@ fn a_project_layer_keeps_only_the_allowed_launch_settings() {
         "agents": {
             "claude": { "beat": true, "mcp_config": "m" },
             "codex": { "beat": true, "headless_yolo": "m" },
-            "defaults": { "args": ["m"], "effort": "high", "model": "m", "new_key": 1 },
+            "defaults": { "args": ["m"], "effort": "high", "model": "m", "new_key": 1, "pane_group": "g" },
             "max_live": 2,
             "naming": { "new_key": 1, "worker": "w" },
             "new_table": { "effort": "high" },
@@ -237,7 +237,7 @@ fn a_project_layer_keeps_only_the_allowed_launch_settings() {
             "agents": {
                 "claude": { "beat": true },
                 "codex": { "beat": true },
-                "defaults": { "effort": "high" },
+                "defaults": { "effort": "high", "pane_group": "g" },
                 "max_live": 2,
                 "naming": { "worker": "w" },
                 "profiles": { "think": { "effort": "low" } },
