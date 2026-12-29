@@ -81,7 +81,7 @@ fn conflicting_head_with_stale_settled_checks_still_refuses() {
         ..conflicting_pr()
     };
     assert_eq!(async_wait_class(&pr, true, true), None);
-    let reason = build_block_reason(&pr, "abc", true, true);
+    let reason = build_block_reason(&pr, "abc", true, true, None);
     assert!(reason.contains("CONFLICTING"), "got: {reason}");
     assert!(reason.contains("fno do pr push"), "got: {reason}");
     assert!(reason.contains("no new check run"), "got: {reason}");
@@ -124,7 +124,7 @@ fn merge_hold_parks_a_frozen_green_pr_with_no_watcher() {
         async_wait_class(&frozen_pr(), true, true),
         Some("merge_hold")
     );
-    let reason = build_block_reason(&frozen_pr(), "abc", true, true);
+    let reason = build_block_reason(&frozen_pr(), "abc", true, true, None);
     assert!(reason.contains("merge freeze holds"), "got: {reason}");
     assert!(reason.contains("a legal wait"), "got: {reason}");
     assert!(
@@ -146,7 +146,7 @@ fn a_real_check_beside_the_hold_refuses_the_idle() {
         "cargo-test".to_string(),
     ];
     assert_eq!(async_wait_class(&pr, true, true), None);
-    let reason = build_block_reason(&pr, "abc", true, true);
+    let reason = build_block_reason(&pr, "abc", true, true, None);
     assert!(reason.contains("CI red"), "got: {reason}");
 }
 

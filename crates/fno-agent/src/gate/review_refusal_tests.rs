@@ -72,8 +72,7 @@ fn a_refused_record_stops_other_sessions_until_a_new_review_or_the_user() {
     assert_eq!(refusal("me", true, Some(100_001)), None);
     assert_eq!(refusal("me", false, None), None);
 
-    // The Stop text names the refusal and the user, never the record command,
-    // and a reason that asks for the record gives way whole.
+    // The Stop text names the refusal and the user, never the record command.
     let stop = stop_text(state(Some("h2"), None), "b").unwrap();
     assert!(stop.contains("refused a review record on b."), "{stop}");
     assert!(stop.contains("Only the user can lift this"), "{stop}");
@@ -81,11 +80,9 @@ fn a_refused_record_stops_other_sessions_until_a_new_review_or_the_user() {
     for banned in ["emit-attestation", "fno do review", "fno:review", "lead"] {
         assert!(!stop.contains(banned), "{banned}: {stop}");
     }
-    let ask = "run `bash skills/review/scripts/emit-attestation.sh code-review`";
-    assert_eq!(over_stop_reason(Some(&stop), ask.into()), stop);
+    assert_eq!(over_stop_reason(Some(&stop), stop.clone()), stop);
     let red = over_stop_reason(Some(&stop), "CI red".into());
     assert_eq!(red, format!("{stop} CI red"));
-    assert_eq!(over_stop_reason(None, ask.into()), ask);
     assert_eq!(stop_text(state(Some("h1"), None), "b"), None);
 
     // The merge waits at a head with no record, not at one recorded before.

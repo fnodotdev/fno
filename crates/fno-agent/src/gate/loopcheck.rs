@@ -2597,6 +2597,7 @@ pub(crate) fn decide_with_payload(
                 // A failed probe OR a fidelity refusal IS the blocker when
                 // everything else is green; build_block_reason would otherwise
                 // report a healthy PR.
+                let refusal = refusal_stop_text(&cwd);
                 let block_reason = probe_block
                     .clone()
                     .or(fidelity_block.clone())
@@ -2606,6 +2607,7 @@ pub(crate) fn decide_with_payload(
                             &head_sha,
                             open_findings.is_empty() && findings_read_error.is_none(),
                             head_shipped,
+                            refusal.as_deref(),
                         )
                     });
                 let block_reason = match &watching_refusal {
@@ -2622,10 +2624,8 @@ pub(crate) fn decide_with_payload(
                     Some((text, _)) => format!("{text}; {block_reason}"),
                     None => block_reason,
                 };
-                let block_reason = crate::review_refusal::over_stop_reason(
-                    refusal_stop_text(&cwd).as_deref(),
-                    block_reason,
-                );
+                let block_reason =
+                    crate::review_refusal::over_stop_reason(refusal.as_deref(), block_reason);
                 let reason = crate::nudge::append_inbox_nudge(&block_reason, &cwd, &session_id);
                 let mut watch_extra = serde_json::json!({
                     "done_probes": probe_results

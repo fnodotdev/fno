@@ -336,17 +336,11 @@ When no other work is left, end the turn with `<watching reason=\"person\" on=\"
     ))
 }
 
-/// `reason` behind the refusal. A reason that asks for the review or its
-/// record gives way whole, because it asks for the refused step.
+/// `reason` behind the refusal, once.
 pub fn over_stop_reason(refusal: Option<&str>, reason: String) -> String {
-    let Some(refusal) = refusal else {
-        return reason;
-    };
-    let asks = ["emit-attestation", "fno:review", "review command"];
-    if asks.iter().any(|words| reason.contains(words)) {
-        refusal.to_string()
-    } else {
-        format!("{refusal} {reason}")
+    match refusal {
+        Some(refusal) if !reason.contains(refusal) => format!("{refusal} {reason}"),
+        _ => reason,
     }
 }
 
