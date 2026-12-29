@@ -688,8 +688,8 @@ fn deliver_answer(
         );
     }
     let full_id = match asker_session(&shown, &did, asker, session_id, from_user) {
-        Ok(full_id) => full_id,
-        Err(posture) => return posture,
+        Asker::At(full_id) => full_id,
+        Asker::Nobody(posture) => return posture,
     };
     // One copy, mid-turn: a pane asker takes the pane lane, whose typed
     // form a mid-turn claude absorbs with newlines kept; a paneless asker
@@ -780,13 +780,18 @@ fn deliver_answer(
 
 /// The session an answer goes to, or the posture line that says why nobody
 /// gets it.
+enum Asker {
+    At(String),
+    Nobody(String),
+}
+
 fn asker_session(
     shown: &str,
     did: &str,
     asker: &str,
     session_id: Option<&str>,
     from_user: bool,
-) -> Result<String, String> {
+) -> Asker {
     let recovery = format!("Decision {did}; recover it via: fno inbox decisions");
     // Resolve by the full session id first, falling back to the eight-digit
     // handle: the full id was in hand at ask time and is unique by
@@ -798,7 +803,7 @@ fn asker_session(
             from_user,
             &did_not_arrive(shown, asker, "the asker name is ambiguous"),
         );
-        return Err(format!(
+        return Asker::Nobody(format!(
             "outstanding: {shown} answered; asker {asker} is ambiguous across {} stored sessions, not delivered (never guess). Decision {did}",
             reach.ambiguous.len()
         ));
@@ -808,7 +813,7 @@ fn asker_session(
             from_user,
             &did_not_arrive(shown, asker, "it has no stored session"),
         );
-        return Err(format!(
+        return Asker::Nobody(format!(
             "outstanding: {shown} answered, but the answer did NOT reach asker {asker}: it has no stored session. Type the answer in that agent's own window. {recovery}"
         ));
     };
@@ -821,11 +826,11 @@ fn asker_session(
         .hit
         .is_none()
     {
-        return Err(format!(
+        return Asker::Nobody(format!(
             "outstanding: {shown} answered; asker {asker} is not live, so nobody was woken. {recovery}"
         ));
     }
-    Ok(full_id)
+    Asker::At(full_id)
 }
 
 /// Why the answer waits, or None to send it live. A hold, or unsent text in
