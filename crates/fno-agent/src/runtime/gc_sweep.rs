@@ -1874,10 +1874,9 @@ pub(crate) fn worker_finished(
 /// The stop detail for the arms whose injected seam answers a bare bool
 /// (change 1): which arm ran, the session, and the registered pid.
 /// The pane arm carries its own measurement; this fills the gap so a
-/// confirmed-removed effect names the pid the outcome is about, and the
-/// checked-in probe (`scripts/probes/reap-receipt-stop-probe.py`) reads only
-/// a `pid ` token from the worker-arm text, so the claude arm's honest text
-/// (change 1c) costs the probe nothing.
+/// confirmed-removed effect names the pid the outcome is about. A reader of
+/// the worker-arm text takes only a `pid ` token from it, so the claude arm's
+/// honest text (change 1c) costs that reader nothing.
 fn stop_row_detail(e: &state::RegistryEntry) -> Option<String> {
     if crate::gc_native::stop_precedes_removal(e) {
         let sid = e.harness_session_id.as_deref()?;
