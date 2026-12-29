@@ -1313,8 +1313,15 @@ fn detail(root: &Root, cx: &mut Context<Root>) -> Div {
                     .on_click(on(Act::Uninstall(pack.to_string()), cx)),
             )
     } else {
+        // A project can have a row on that this Mac keeps off: it is here
+        // already, so the press is this Mac's switch and not an install.
+        let label = if c.enabled {
+            "Turn on for this Mac"
+        } else {
+            "Install"
+        };
         controls.child(
-            ui::button("ext-add", "Install", Button::Primary, &p)
+            ui::button("ext-add", label, Button::Primary, &p)
                 .on_click(on(Act::Set(want.to_string(), true), cx)),
         )
     };

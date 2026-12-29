@@ -80,8 +80,13 @@ pub(super) fn decider_line(c: &Component) -> Option<String> {
 /// The note under the controls row: the hand-edit line for a target
 /// holding a dot, else the decider line.
 pub(super) fn notes(want: &str, c: &Component, p: &Palette) -> Option<gpui::Div> {
+    // A built-in row takes no project entry, and with no project file there
+    // is no file to add one to.
+    if native(c) {
+        return None;
+    }
+    let file = c.project_file.as_deref()?;
     let line = if want.contains('.') {
-        let file = c.project_file.as_deref().unwrap_or(".fno/config.toml");
         format!("Add \"{want}\" = false (or true) under [mods.switches] in {file} by hand.")
     } else {
         decider_line(c)?
