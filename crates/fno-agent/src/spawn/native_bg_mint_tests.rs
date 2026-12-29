@@ -345,6 +345,10 @@ fn backfill_fills_node_on_a_later_beat() {
         let registry = crate::daemon::load_registry_asserted(&home.registry_json()).unwrap();
         assert_eq!(registry.entries.len(), 1);
         assert_eq!(registry.entries[0].node.as_deref(), Some("x-feedface"));
+        assert_eq!(
+            registry.entries[0].node_basis.as_deref(),
+            Some("first-turn")
+        );
         match saved {
             Some(v) => std::env::set_var("FNO_CLAUDE_PROJECTS_DIR", v),
             None => {}

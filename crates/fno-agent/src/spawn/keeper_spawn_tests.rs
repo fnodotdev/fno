@@ -269,6 +269,8 @@ fn a_spawn_takes_over_the_row_the_session_hook_registered_first() {
                 harness: Some("pi".into()),
                 harness_session_id: Some(SID.to_string()),
                 model: Some("hook-model".into()),
+                node: Some("x-cf00".into()),
+                node_basis: Some("first-turn".into()),
                 cwd: "/tmp".into(),
                 created_at: "2026-10-20T00:00:00Z".into(),
                 ..Default::default()
@@ -301,6 +303,7 @@ fn a_spawn_takes_over_the_row_the_session_hook_registered_first() {
     assert_eq!(row.short_id, SID[..8]);
     assert_eq!(row.origin.as_deref(), Some("spawn"));
     assert_eq!(row.model.as_deref(), Some("hook-model"));
+    assert_eq!(row.node_basis.as_deref(), Some("first-turn"));
     assert_eq!(row.created_at, "2026-10-20T00:00:00Z");
     assert_eq!(row.pid, Some(4242));
 }
