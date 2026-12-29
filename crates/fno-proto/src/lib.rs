@@ -31,6 +31,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 pub mod layout;
 pub use layout::{Axis, Dir, Node, PaneId, Rect, ShellActivity, TabId};
 
+/// The slot-policy word lists and the command that corrects a value outside one.
+pub mod config_words;
+
 /// The queue-load parser doctor and the spawn lane walk share.
 pub mod server_load;
 

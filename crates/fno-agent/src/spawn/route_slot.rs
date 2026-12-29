@@ -14,6 +14,7 @@
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::harness::{AsHarness, Harness};
 use crate::lenient_de::{parse, parse_map};
+use fno_proto::config_words::{fix_clause, ON_EXHAUSTED, ON_LOW, ON_UNKNOWN};
 use fno_proto::slot_lane::{self, lane_fault, parse_utc_hours};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -22,9 +23,6 @@ use std::path::Path;
 #[path = "route_slot_de.rs"]
 mod de;
 
-const ON_EXHAUSTED: [&str; 3] = ["queue", "degrade", "refuse"];
-const ON_LOW: [&str; 3] = ["allow", "prefer_healthy", "skip"];
-const ON_UNKNOWN: [&str; 2] = ["allow", "skip"];
 const DIFFICULTY_KEYS: [&str; 3] = ["low", "medium", "high"];
 
 /// The effective overlay key for a dispatch; missing or odd rounds up to high
@@ -941,7 +939,13 @@ fn states_leg(payload: &Value) -> Value {
     let on_exhausted = if ON_EXHAUSTED.contains(&norm.as_str()) {
         norm
     } else {
-        format!("{raw_exhausted} (invalid)")
+        let key = format!("{rung_base}.on_exhausted");
+        let local =
+            crate::route_gather::in_project_file(&slot_cwd(), rung_base, None, "on_exhausted");
+        format!(
+            "{raw_exhausted} (invalid; {})",
+            fix_clause(&key, &raw_exhausted, &ON_EXHAUSTED, local)
+        )
     };
     let on_low = policy_raw("on_low", "prefer_healthy");
     let on_unknown = policy_raw("on_unknown", "allow");
@@ -1528,6 +1532,7 @@ fn resolve_slot_walk(payload: &Value, judged: &mut Option<Value>) -> Value {
     // attribution then queries the overlay's own path, since the base list
     // the payload carried is not what walked.
     let mut overlay_lanes_keys: Option<(String, String)> = None;
+    let mut overlay_band: Option<String> = None;
     if let Some(bd) = by_difficulty_obj.filter(|bd| !bd.is_empty()) {
         let (diff_key, diff_reason) = {
             let node_difficulty = p.node.as_ref().and_then(|n| n.difficulty.as_deref());
@@ -1559,6 +1564,7 @@ fn resolve_slot_walk(payload: &Value, judged: &mut Option<Value>) -> Value {
                 }
             }
             overlay_fields = ovl.clone();
+            overlay_band = Some(diff_key.clone());
         }
         if let Some(reason) = diff_reason {
             prefix.push(json!(format!("slot note {rung_base} {reason}")));
@@ -1691,9 +1697,16 @@ fn resolve_slot_walk(payload: &Value, judged: &mut Option<Value>) -> Value {
         if allowed(&raw, enum_values) {
             Some(raw)
         } else {
+            let band = overlay_value.and(overlay_band.as_deref());
+            let key = match band {
+                Some(band) => format!("{rung_base}.by_difficulty.{band}.{name}"),
+                None => format!("{rung_base}.{name}"),
+            };
+            let local = crate::route_gather::in_project_file(&slot_cwd(), &rung_base, band, name);
             chain.push(json!(format!(
-                "slot=config {rung_base}.{name} {raw:?} is not one of {}",
-                enum_values.join("|")
+                "slot=config {key} {raw:?} is not one of {}; {}",
+                enum_values.join("|"),
+                fix_clause(&key, &raw, enum_values, local)
             )));
             None
         }

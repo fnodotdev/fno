@@ -629,6 +629,33 @@ pub fn field_node(model: &str, field: &str) -> Option<Value> {
     )
 }
 
+/// The closed word list of one field: a `config_words` list, else the schema enum.
+pub fn allowed_words(model: &str, field: &str) -> Option<Vec<String>> {
+    use fno_proto::config_words::{slot_policy, WORKTREE_POLICIES};
+    let listed: Option<&[&str]> = match (model, field) {
+        ("SpawnProfileBlock" | "DifficultyLaneBlock", _) => slot_policy(field),
+        ("WorktreeBlock", "policy") => Some(&WORKTREE_POLICIES),
+        ("ReviewBlock", "posture") => Some(&validators_core::POSTURES),
+        ("AgentsBlock", "confirm") => Some(&validators_fleet::CONFIRM_WORDS),
+        _ => None,
+    };
+    if let Some(words) = listed {
+        return Some(words.iter().map(|word| word.to_string()).collect());
+    }
+    let node: WordNode = serde_json::from_value(field_node(model, field)?).ok()?;
+    node.words
+        .or_else(|| node.members.into_iter().find_map(|member| member.words))
+}
+
+/// The parts of a field's schema node that carry a closed word list.
+#[derive(serde::Deserialize)]
+struct WordNode {
+    #[serde(rename = "enum")]
+    words: Option<Vec<String>>,
+    #[serde(rename = "anyOf", default)]
+    members: Vec<WordNode>,
+}
+
 /// The field's dumped default (a factory called once), `None` when required.
 pub fn field_default(model: &str, field: &str) -> Option<Value> {
     let spec = models().get(model)?;
@@ -825,6 +852,9 @@ pub fn coerce_float(value: &Value) -> Result<Value, &'static str> {
 pub struct Outcome {
     pub notes: Vec<String>,
     pub result: Result<Value, String>,
+    /// One correcting line per refused word-list value. Apart from
+    /// `result`, whose text is frozen by the load goldens.
+    pub corrections: Vec<String>,
 }
 
 /// Validate the merged config the loader built from `layers` (priority
@@ -863,7 +893,12 @@ pub fn validate_layers(
         Some(value) if walk.errors.is_empty() => Ok(value),
         _ => Err(describe_failure(&walk.errors, layers)),
     };
-    Outcome { notes, result }
+    let corrections = corrections(&walk.errors, layers);
+    Outcome {
+        notes,
+        result,
+        corrections,
+    }
 }
 
 /// Validate one priority-ordered layer list with no worktree-local file:
@@ -895,7 +930,12 @@ pub fn load_validated(repo_root: &Path) -> Result<Value, String> {
     for line in &outcome.notes {
         eprintln!("{line}");
     }
-    outcome.result
+    outcome.result.map_err(|refusal| {
+        outcome
+            .corrections
+            .iter()
+            .fold(refusal, |text, line| format!("{text}\n  {line}"))
+    })
 }
 
 /// Merge-gating opt-outs (`fno/config/optouts.py`): the opt-out value, and
@@ -996,6 +1036,35 @@ fn describe_failure(errors: &[Error], layers: &[(PathBuf, Value)]) -> String {
         lines.push(format!("... and {} more", errors.len() - REFUSAL_ERROR_CAP));
     }
     format!("refusing to load settings:\n  {}", lines.join("\n  "))
+}
+
+/// How to correct each refused value that has a word list.
+fn corrections(errors: &[Error], layers: &[(PathBuf, Value)]) -> Vec<String> {
+    errors
+        .iter()
+        .take(REFUSAL_ERROR_CAP)
+        .filter_map(|error| {
+            let key = error.dotted_loc();
+            let holder = holder_file(layers, &error.loc);
+            let unknown_file = holder == "settings";
+            let local = !unknown_file && is_project_file(&holder);
+            let command = crate::config_cli::write::correction(&key, &error.input, local)?;
+            let hint = if unknown_file && command.contains("fno config") {
+                " (add --local for a project file)"
+            } else {
+                ""
+            };
+            Some(format!("{command}{hint}"))
+        })
+        .collect()
+}
+
+/// Whether a plain `config set` would miss `file`: it sits outside the global
+/// file's folder. Under a `FNO_CONFIG` pin no project file is read, so never.
+pub(crate) fn is_project_file(file: &str) -> bool {
+    let pinned = std::env::var_os("FNO_CONFIG").is_some_and(|v| !v.is_empty());
+    let global = crate::config_cli::global_settings_path();
+    !pinned && std::path::Path::new(file).parent() != global.parent()
 }
 
 /// The first priority-ordered layer holding the key; one trailing segment

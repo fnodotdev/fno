@@ -971,6 +971,28 @@ pub(crate) fn lanes_source_for_subkeys(cwd: &Path, rung_base: &str, subkeys: &[&
     })
 }
 
+/// Whether the value of `name` that won for this profile (or its difficulty
+/// `band`) sits outside the global file, so a correction needs `--local`. A
+/// `FNO_CONFIG` pin is the one file read and reads as global, so never local.
+pub(crate) fn in_project_file(cwd: &Path, rung_base: &str, band: Option<&str>, name: &str) -> bool {
+    let Some(command) = rung_command(rung_base) else {
+        return false;
+    };
+    let mut keys = vec!["agents", "profiles", command.as_str()];
+    if let Some(band) = band {
+        keys.extend(["by_difficulty", band]);
+    }
+    if std::env::var_os("FNO_CONFIG").is_some_and(|v| !v.is_empty()) {
+        return false;
+    }
+    let global = crate::agents_config::global_config_path();
+    let global = global.as_deref().and_then(Path::parent);
+    crate::agents_config::config_sources_deep(cwd, &keys, name)
+        .iter()
+        .find(|source| source.carries_leaf)
+        .is_some_and(|source| source.path.parent() != global)
+}
+
 /// `spawn_compose`'s view of the three helpers the walk ask needs.
 pub(crate) fn policy_for(cwd: &Path) -> Value {
     policy(cwd)
