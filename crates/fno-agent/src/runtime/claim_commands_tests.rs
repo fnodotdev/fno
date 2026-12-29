@@ -696,6 +696,7 @@ fn acquire_takes_a_dead_holders_claim_only_on_proof() {
                 pid: Some(pid),
                 ttl_ms: Some(3_600_000),
                 root: Some(temp.path().to_path_buf()),
+                events_dir: Some(temp.path().to_path_buf()),
                 identity: Some(("5c0f1e2d-dead".into(), "claude".into())),
                 ..Default::default()
             };
