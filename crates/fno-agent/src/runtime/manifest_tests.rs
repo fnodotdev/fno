@@ -239,8 +239,11 @@ fn bundled_manifests_all_parse() {
     // coding CLI we deliberately do not bundle a manifest for.
     assert!(bundled_manifest("goose").is_none(), "unknown agent -> None");
     // pi 1.12.0 paints its spinner as `Working` with no dots, inside a rule.
-    let pi = crate::manifest::evaluate_screen_json("pi", "\u{2500}\u{2500} \u{2826} Working \u{2500}\u{2500}")
-        .expect("pi manifest evaluates");
+    let pi = crate::manifest::evaluate_screen_json(
+        "pi",
+        "\u{2500}\u{2500} \u{2826} Working \u{2500}\u{2500}",
+    )
+    .expect("pi manifest evaluates");
     assert_eq!(pi["state"], "working");
 }
 
