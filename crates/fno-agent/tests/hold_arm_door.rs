@@ -195,7 +195,7 @@ fn seed_answer(qid: &str, session: &str, authority: &str) {
         "data": {"decision_id": format!("d-{}", &qid[2..]), "decision": "yes",
                  "subject": format!("question:{qid}"), "question_id": qid,
                  "question": "which?", "asked_by": "worker", "asked_at": now,
-                 "decided_by": "test", "authority_source": authority},
+                 "decided_by": "test", "authority_source": authority, "proven": true},
     });
     let graph = fno_agent::backlog::settings::graph_path();
     fno_agent::backlog::api::decision_record(
