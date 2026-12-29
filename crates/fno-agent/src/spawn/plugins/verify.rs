@@ -733,7 +733,7 @@ struct FnoVersion {
 /// The release number a pack's compat range is declared against. That is the
 /// front door's version, which this crate no longer shares: the sibling `fno`
 /// reports it, and this crate's own version is the fallback.
-fn release_version() -> String {
+pub(crate) fn release_version() -> String {
     std::env::current_exe()
         .ok()
         .map(|exe| exe.with_file_name("fno"))

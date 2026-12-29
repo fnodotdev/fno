@@ -168,15 +168,31 @@ impl FnoHook {
     }
 }
 
-/// Ask codex which fno plugin hooks it refuses. Read-only.
-pub fn check(home: &Path) -> HookTrustReport {
-    run(home, /*write*/ false)
-}
-
-/// [`check`] for a caller that must not start Codex: with no app-server up it
-/// answers `error`.
+/// Ask codex which fno plugin hooks it refuses. Read-only, and it never starts
+/// Codex: with no app-server up it answers `error`. A start makes Codex sync
+/// its git marketplaces, so a status read such as `fno doctor` must not do it.
 pub(crate) fn check_running(home: &Path) -> HookTrustReport {
     ask(home, /*write*/ false)
+}
+
+/// The refusal for a Codex spawn while the installed fno plugin has hooks Codex
+/// would refuse, naming the fix. Only that positive answer refuses: a machine
+/// with no fno plugin, or a Codex that cannot answer, spawns.
+pub fn spawn_refusal() -> Option<String> {
+    let home = crate::codex_converge::codex_home();
+    if !crate::codex_converge::fno_cache_present(&home) {
+        return None;
+    }
+    refusal_of(&run(&home, /*write*/ false))
+}
+
+fn refusal_of(report: &HookTrustReport) -> Option<String> {
+    (report.status == "untrusted").then(|| {
+        format!(
+            "Codex refuses {} of {} fno hooks in the installed plugin copy, so a Codex worker would run with no fno guard or stop hook. The approval is yours to give: run `fno doctor --codex-hooks --fix`. If it still refuses, `fno config plugin install codex --release` restores the pinned copy and approves it. Then spawn again.",
+            report.not_trusted, report.checked
+        )
+    })
 }
 
 /// Refresh every untrusted enabled hook of the bundle fno staged, then re-read
@@ -379,7 +395,7 @@ async fn write_hook_trust(
 pub fn run_cli(check_only: bool, json_out: bool) -> i32 {
     let home = crate::codex_converge::codex_home();
     let report = if check_only {
-        check(&home)
+        check_running(&home)
     } else {
         trust(&home)
     };

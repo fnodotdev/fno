@@ -320,3 +320,16 @@ fn counts_bucket_every_trust_state() {
     assert_eq!(report.checked, 4);
     assert_eq!(report.disabled, 1);
 }
+
+#[test]
+fn only_a_measured_refusal_stops_a_spawn_and_it_names_the_fix() {
+    let mut report = HookTrustReport::counts(&[]);
+    assert_eq!(refusal_of(&report), None);
+    report.status = "error";
+    assert_eq!(refusal_of(&report), None, "no answer is no refusal");
+    report.status = "untrusted";
+    (report.not_trusted, report.checked) = (42, 42);
+    let text = refusal_of(&report).unwrap();
+    assert!(text.contains("42 of 42"), "{text}");
+    assert!(text.contains("fno doctor --codex-hooks --fix"), "{text}");
+}
