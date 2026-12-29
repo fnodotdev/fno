@@ -395,7 +395,8 @@ pub(super) fn exited_row_verdict(
     }
     // The claude legs: does any account root's roster host the session, and
     // does a live argv hold it? Other harnesses have no existing helper that
-    // answers here (codex threads: the follow-up node under x-7eaa).
+    // answers here (codex threads stay unchecked; a follow-up node tracks
+    // giving them a check).
     if entry.harness_kind() == Harness::Claude {
         let sid = entry
             .harness_session_id

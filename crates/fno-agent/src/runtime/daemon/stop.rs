@@ -92,7 +92,7 @@ async fn retire_stopped_lead(
 /// Resolve the row, run the stop, and return the response plus the row the
 /// follow-ups need without a re-lookup: the requested token may be an
 /// 8-character short id the registry finder cannot resolve, and a miss there
-/// dropped the row's retirement and claims release (x-2c66). Early refusals
+/// dropped the row's retirement and claims release. Early refusals
 /// return None - no row was resolved.
 async fn stop_body(ctx: &Ctx, req: &Request) -> (Response, Option<RegistryEntry>) {
     let requested_name = match req.params.get("name").and_then(|v| v.as_str()) {
@@ -135,7 +135,7 @@ async fn stop_body(ctx: &Ctx, req: &Request) -> (Response, Option<RegistryEntry>
         }
     };
     let name = entry.name.clone();
-    // A stored-Exited row is a claim to check, not an answer (x-2c66): a
+    // A stored-Exited row is a claim to check, not an answer: a
     // Claude job can go on, or be respawned, while its row still reads
     // exited. Run the same proofs the stop paths run before answering
     // anything. `Live` falls through to the normal path below, where the
@@ -390,7 +390,7 @@ async fn stop_body(ctx: &Ctx, req: &Request) -> (Response, Option<RegistryEntry>
 /// settle) releases nothing and carries no `claims` key. `entry` is the row
 /// stop_body already resolved: the requested token may be an 8-character
 /// short id `find_name_or_full_session_id` cannot resolve, and a miss there
-/// released nothing (x-2c66 want 4). Callers without a resolved row pass None
+/// released nothing. Callers without a resolved row pass None
 /// and keep the registry re-lookup.
 pub(super) async fn attach_stopped_claims_release(
     ctx: &Ctx,
