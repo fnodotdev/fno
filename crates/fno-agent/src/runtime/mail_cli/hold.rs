@@ -457,7 +457,12 @@ pub(crate) fn register_existing_session(harness: &str, session_id: &str) -> Resu
     let print_run = crate::claude_ask::hand_typed_print_run(Some(harness));
     // A print run exits with its answer, so it takes no pane. The census
     // walk behind the claim runs before the registry lock.
-    let claim = (!print_run).then(crate::pane_claim::ambient).flatten();
+    let cwd = std::env::current_dir()
+        .map(|p| p.display().to_string())
+        .unwrap_or_default();
+    let claim = (!print_run)
+        .then(|| crate::pane_claim::join_claim(harness, session_id, &cwd))
+        .flatten();
     register_session_row(harness, session_id, print_run, claim.as_ref())
         .map_err(|e| format!("registry write failed: {e}"))
 }

@@ -91,3 +91,48 @@ fn nested_harness_refuses() {
     let get = env(&[("FNO_PANE", "7"), ("FNO_SERVER", "main")]);
     assert_eq!(from_parts(get, &table, 40), None);
 }
+
+/// A daemon-hosted codex reports from no pane, so its TUI names one: the
+/// pane no other session holds, and never an app-server typed into a pane.
+#[test]
+fn a_daemon_hosted_codex_binds_the_one_free_tui_pane() {
+    let table: Vec<ProcRow> = tbl(&[
+        (10, 1, "-bash"),
+        (11, 10, "codex"),
+        (20, 1, "-bash"),
+        (21, 20, "node /usr/bin/codex.js"),
+        (30, 1, "-bash"),
+        (31, 30, "codex app-server"),
+    ])
+    .into_values()
+    .collect();
+    let panes: Vec<PaneRow> = [(1, 10), (2, 20), (3, 30)]
+        .into_iter()
+        .map(|(pane_id, child_pid)| PaneRow {
+            session: "main".into(),
+            pane_id,
+            child_pid,
+            cwd: "/w/shop".into(),
+            alt_cwd: String::new(),
+        })
+        .collect();
+    let held = |id: u64| ("main".to_string(), id);
+    let bound = |claimed: &[(String, u64)]| {
+        from_pane_side(&panes, &table, "/w/shop", "codex", claimed).map(|c| (c.pane_id, c.pid))
+    };
+    assert_eq!(bound(&[]), None, "two free TUIs are a guess");
+    assert_eq!(bound(&[held(1)]), Some((2, Some(21))));
+    assert_eq!(bound(&[held(1), held(2)]), None);
+    assert_eq!(
+        from_pane_side(
+            panes.get(..1).unwrap_or_default(),
+            &table,
+            "/w/shop",
+            Harness::Codex,
+            &[held(1)]
+        )
+        .map(|c| c.pane_id),
+        Some(1),
+        "the one TUI pane takes the next session in it"
+    );
+}

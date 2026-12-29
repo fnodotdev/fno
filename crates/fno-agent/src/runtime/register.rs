@@ -159,7 +159,9 @@ session '{session_id}'; use the full session id directly"
         &session_id,
         &crate::daemon::run_mux_pane_probe,
     );
-    let claim = (!print_run).then(crate::pane_claim::ambient).flatten();
+    let claim = (!print_run)
+        .then(|| crate::pane_claim::join_claim(&harness, &session_id, &cwd))
+        .flatten();
     let outcome = update_registry(
         &crate::paths::AgentsHome::shared_registry_json(),
         |registry| {
