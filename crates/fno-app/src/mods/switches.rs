@@ -94,11 +94,10 @@ pub(super) fn notes(want: &str, c: &Component, p: &Palette) -> Option<gpui::Div>
     Some(ui::text(line, Role::Meta, p))
 }
 
-/// The project actions beside the machine switch in the detail's controls
-/// row: a project file governs layouts the way it governs mods, so they
-/// get the same buttons. `None` for native rows (the mux runs them built
-/// in) and when no workspace is focused, since there is no project to
-/// write in.
+/// The project actions, on their own row under the project line. A project
+/// file governs layouts the way it governs mods, so they get the same
+/// buttons. `None` for native rows (the mux runs them built in) and when no
+/// workspace is focused, since there is no project to write in.
 pub(super) fn controls(
     want: &str,
     c: &Component,
@@ -117,7 +116,7 @@ pub(super) fn controls(
         return None;
     }
     let (way_back, project_off, project_on) = offers(c);
-    let mut row = div().flex().flex_row().items_center().gap_2();
+    let mut row = div().flex().flex_row().flex_wrap().items_center().gap_2();
     if way_back {
         row = row.child(
             ui::button(
@@ -191,7 +190,7 @@ pub(super) fn seed(page: &mut super::Page) {
     .unwrap_or_default()
     .rows;
     page.notes = vec![String::from(
-        "demo/ghost in /demo/workspace/.fno/config.toml names no installed mod or layout; machine switches apply",
+        "demo/ghost is not installed, so its line in /demo/workspace/.fno/config.toml does nothing",
     )];
     page.selected = Some("demo-panels/notes".into());
 }

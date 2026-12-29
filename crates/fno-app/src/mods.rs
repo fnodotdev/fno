@@ -342,6 +342,10 @@ fn is_layout(c: &Component) -> bool {
     c.kind.is_empty()
 }
 
+fn project_decides(c: &Component) -> bool {
+    c.decided_by.as_deref() == Some("project")
+}
+
 /// What you have: built in, on here, or on for this Mac. Everything else is
 /// Available.
 fn installed(c: &Component) -> bool {
@@ -1298,9 +1302,10 @@ fn detail(root: &Root, cx: &mut Context<Root>) -> Div {
     // height whether or not Open shows, so Preview never jumps.
     let pending = page.pending.contains(want);
     let mut controls = div()
-        .h(px(26.0))
+        .min_h(px(26.0))
         .flex()
         .flex_row()
+        .flex_wrap()
         .items_center()
         .gap_2()
         .when(pending, |d| d.opacity(0.5));
@@ -1308,10 +1313,16 @@ fn detail(root: &Root, cx: &mut Context<Root>) -> Div {
         controls
     } else if c.enabled_machine.unwrap_or(c.enabled) {
         let pack = want.split_once('/').map_or(want, |(pack, _)| pack);
+        // Beside a project's own answer, the button names which switch it is.
+        let off = if project_decides(c) {
+            "Turn off on this Mac"
+        } else {
+            "Turn off"
+        };
         controls
             .child(ui::tag("✓ Installed", p.accent, &p))
             .child(
-                ui::button("ext-off", "Turn off", Button::Quiet, &p)
+                ui::button("ext-off", off, Button::Quiet, &p)
                     .on_click(on(Act::Set(want.to_string(), false), cx)),
             )
             .child(
@@ -1321,7 +1332,7 @@ fn detail(root: &Root, cx: &mut Context<Root>) -> Div {
     } else {
         // A project can have a row on that this Mac keeps off: it is here
         // already, so the press is this Mac's switch and not an install.
-        let label = if c.enabled {
+        let label = if c.enabled || project_decides(c) {
             "Turn on for this Mac"
         } else {
             "Install"
@@ -1331,9 +1342,6 @@ fn detail(root: &Root, cx: &mut Context<Root>) -> Div {
                 .on_click(on(Act::Set(want.to_string(), true), cx)),
         )
     };
-    if let Some(project) = switches::controls(want, c, page, &p, cx) {
-        controls = controls.child(project);
-    }
     if can_open(c) {
         controls = controls
             .child(
@@ -1345,6 +1353,9 @@ fn detail(root: &Root, cx: &mut Context<Root>) -> Div {
     out = out.child(controls);
     if let Some(line) = switches::notes(want, c, &p) {
         out = out.child(line);
+    }
+    if let Some(project) = switches::controls(want, c, page, &p, cx) {
+        out = out.child(project.when(pending, |d| d.opacity(0.5)));
     }
     if is_layout(c) && c.enabled {
         out = out.child(layouts::buttons(want, pending, &p, cx));

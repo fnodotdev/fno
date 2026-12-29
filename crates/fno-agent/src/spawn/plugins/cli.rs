@@ -714,8 +714,7 @@ pub(crate) fn unknown_switch_notes(
     };
     let mut out = Vec::new();
     for key in profile.switches.keys() {
-        let unknown =
-            format!("{key} in {file} names no installed mod or layout; machine switches apply");
+        let unknown = format!("{key} is not installed, so its line in {file} does nothing");
         let found = key
             .split_once('/')
             .and_then(|(pack_id, component)| Some((registry.pack_by_id(pack_id)?, component)));
