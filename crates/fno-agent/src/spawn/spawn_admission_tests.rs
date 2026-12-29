@@ -202,6 +202,12 @@ fn a_planless_low_node_passes_a_target_payload() {
         "--machine",
         "far-host",
         "/fno:target x-cccc fix the drag",
+        // The composed model pin sits behind the fence with the harness argv.
+        "--",
+        "--agent",
+        "fno:architect",
+        "--model",
+        "m",
     ]
     .map(String::from);
     let derived = node_seed_rewrite(&typed);
