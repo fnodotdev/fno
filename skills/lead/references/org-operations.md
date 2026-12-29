@@ -43,26 +43,18 @@ Every agent-to-agent AUTHORED payload carries the `<fno_mail>` envelope - lead t
 
 ## Control surfaces
 
-Build `$payload` from the [worker brief](#worker-brief) before launching an implementation worker. Seat teammates paneless, never in panes. Implementation runs on zai glm-5.3-flash[1m]. Spawn stays the one fno launch command. A claude worker launches by its own `claude --bg` line, and spawn prints that line for the lane.
+Build `$payload` from the [worker brief](#worker-brief) before launching an implementation worker. Seat teammates paneless, never in panes. Config picks the lane: with no `--route`, `-H`, `-m` or `--effort`, spawn reads `agents.profiles` and its `by_difficulty` overlay. Route by hand only when the node needs it, and write the reason with `fno backlog note <node> "<reason>"` (one routed launch is shown in [launch-claude.md](../../agent/references/launch-claude.md#example-a-routed-launch)). Spawn stays the one fno launch command.
 
 ```bash
 # Blueprints do NOT use this line; they run as native subagents on the planning session's own non-glm model.
-# 1. Print the lane's native line. This writes the route settings file and launches nothing.
-fno agent spawn --name <node-name> --harness claude \
-  --route 'zai/glm-5.3-flash[1m]' --effort xhigh \
-  --permission-mode bypassPermissions --cwd <checkout> --print "$payload"
-# 2. From <checkout>, run the line it printed:
-#    claude --bg --settings <file> --model 'glm-5.3-flash[1m]' --name <node-name> '<payload>'
-#    The printed line carries the route, not the posture flags: --effort and
-#    --permission-mode are shorthand spawn folds into the line it launches
-#    itself, so drop --print when the posture matters (see skills/agent/SKILL.md).
+fno agent spawn --name <node-name> --cwd <checkout> "$payload"
 ```
 
-Drop `--print` to have spawn run the same line. If you hold the node's claim, do that: a native line moves no claim, and spawn hands it to the child. Other harnesses and their pages: [Launch a worker](../../agent/SKILL.md#launch-a-worker).
+If you hold the node's claim, launch through spawn: a native `claude --bg` line moves no claim, and spawn hands it to the child. Other harnesses and their pages: [Launch a worker](../../agent/SKILL.md#launch-a-worker).
 
 | Job | Command |
 |---|---|
-| Launch a teammate | the printed native line above, or `fno agent spawn --name <n> --as thread --effort <e> "<payload>"` |
+| Launch a teammate | the spawn line above, or `fno agent spawn --name <n> --as thread --effort <e> "<payload>"` |
 | Move a running pane into another workspace | `fno mux layout apply` rebinds a bound live pane into a target tab, PTY intact, but needs a full template (or a spec file) plus its whole slot set - see mux-layout-templates. No `fno mux pane` command does it (`break` only detaches to a new tab in place). A promotion-time move, not a mid-wave shuffle |
 | Arm a wake before you stop | ONE unreconciled teammate: `fno agent session wait --agent <name> --state done --timeout-ms <n>` · a fleet: `fno agent registry subscribe` unfiltered, armed once (harness-tracked either way; never `idle`, never `&`) |
 | Anoint a sub-lead at spawn | `fno agent spawn --as thread --promote <scope> "<payload>"` (a lead running an org belongs in its own mission workspace). Leave out `--name`: spawn names the worker for the scope. Repeat `--promote` for a portfolio; the rung is derived from what you name |
