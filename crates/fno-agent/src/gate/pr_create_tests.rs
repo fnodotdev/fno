@@ -425,6 +425,17 @@ fn the_scoped_scope_refusal_fires_before_the_pr_opens() {
     std::fs::remove_file(dir.path().join("docs/test-audit/scopes.tsv")).unwrap();
     assert_eq!(scoped_delta_refusal(&a), None);
     assert_eq!(run(&a, &clean), 0);
+    // The wording rule is the fno repo's own: the same retired word passes a
+    // project with no table and refuses once the table is back.
+    // verb-wording: allow (the fixture spells the refused word)
+    git(&["commit", "-q", "--allow-empty", "-m", "fix: a verb here"]); // verb-wording: allow
+    assert_eq!(run(&a, &clean), 0);
+    std::fs::write(
+        dir.path().join("docs/test-audit/scopes.tsv"),
+        "key\tpath_regex\texclude_regex\tmax_net\nS\tlib\\.rs\t-\t9\n",
+    )
+    .unwrap();
+    assert_eq!(run(&a, &clean), 10);
 }
 
 fn a_master_default_resolves_and_the_diff_reads_origin_master() {

@@ -1409,8 +1409,10 @@ fn run(a: &Args, gh: Gh) -> i32 {
                 &["log", "--format=%s", &format!("{base}..{}", a.head)],
             )
             .unwrap_or_default();
-            if let Some(code) = wording_gate_refusal(&a.title, &subjects) {
-                return code;
+            if crate::test_delta::house_rules_apply(&a.cwd) {
+                if let Some(code) = wording_gate_refusal(&a.title, &subjects) {
+                    return code;
+                }
             }
             let body = std::fs::read_to_string(&a.body_file).unwrap_or_default();
             if let Some(code) = deferral_gate_refusal(&body) {
