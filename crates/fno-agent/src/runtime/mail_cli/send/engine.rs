@@ -825,7 +825,9 @@ pub(super) fn mail_inject_pane(
     let mut argv = inject_argv("pane", &sid, None, None, None, false);
     argv.push("--pane".to_string());
     argv.push(format!("{session}:{pane}"));
-    inject_with_inflight_mark(&sid, wrapped, || run_mail_inject_child(argv, wrapped, 60.0, reasons))
+    inject_with_inflight_mark(&sid, wrapped, || {
+        run_mail_inject_child(argv, wrapped, 60.0, reasons)
+    })
 }
 
 // The a2a first-use gate (dispatch.py _a2a_first_use_gate twin)

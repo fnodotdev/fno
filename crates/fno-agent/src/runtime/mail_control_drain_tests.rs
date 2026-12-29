@@ -380,7 +380,10 @@ fn an_expired_or_removed_mark_lets_the_row_show_once() {
             } else {
                 assert!(crate::mail_inflight::unmark(session, &id));
             }
-            assert!(boundary(&bus, session).contains(&id), "{tag}: never arrived");
+            assert!(
+                boundary(&bus, session).contains(&id),
+                "{tag}: never arrived"
+            );
             assert_eq!(boundary(&bus, session), "", "{tag}: shown twice");
         }
     });
