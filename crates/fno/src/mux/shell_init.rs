@@ -23,7 +23,8 @@ pub(crate) const ZSH_SHELL_INIT: &str = r#"if [ -z "${_FNO_OSC133:-}" ]; then
   _fno_agent_wait() {
     case "$1 " in
       'claude -p '*|'claude '*' -p '*|'claude --print '*|'claude '*' --print '*) ;;
-      'codex exec '*|'codex e '*|'codex review '*) ;;
+      'codex exec '*|'codex e '*|'codex review '*|'codex update '*|'codex mcp '*|'codex plugin '*) ;;
+      'claude update '*|'claude install '*|'claude doctor '*|'claude mcp '*|'claude plugin '*) ;;
       'claude '*|'codex '*) printf '\033]133;P;fno-agent\a' ;;
     esac
   }
@@ -77,7 +78,8 @@ pub(crate) const BASH_SHELL_INIT: &str = r#"if [ -z "${_FNO_OSC133:-}" ]; then
   _fno_agent_wait() {
     case "$1 " in
       'claude -p '*|'claude '*' -p '*|'claude --print '*|'claude '*' --print '*) ;;
-      'codex exec '*|'codex e '*|'codex review '*) ;;
+      'codex exec '*|'codex e '*|'codex review '*|'codex update '*|'codex mcp '*|'codex plugin '*) ;;
+      'claude update '*|'claude install '*|'claude doctor '*|'claude mcp '*|'claude plugin '*) ;;
       'claude '*|'codex '*) printf '\033]133;P;fno-agent\a' ;;
     esac
   }
@@ -224,6 +226,7 @@ mod tests {
             ("codex -m some-model", true),
             ("claude -p hi", false),
             ("codex exec hi", false),
+            ("claude update", false),
             ("claudette", false),
         ] {
             let (ok, stdout) = tags(line);
