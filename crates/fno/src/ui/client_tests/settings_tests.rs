@@ -244,7 +244,7 @@ fn mods_tab_lists_switches_and_names_a_failed_read() {
     let listing = br#"{"packs": [{"pack_id": "p", "mods": [
         {"id": "on", "title": "On", "enabled": true, "kind": "feed", "preview": "/x.png"},
         {"id": "off", "title": "Off", "enabled": false, "kind": "run", "runs_code": true,
-         "run": ["sh", "-c", "echo hi"]},
+         "run": ["sh", "-c", "echo hi"], "decided_by": "project_request"},
         {"id": "board", "title": "Board", "enabled": true, "kind": "native"}]}]}"#;
     let mut v = two_pane_view();
     v.mods.installed = Some(parse_installed(Ok(listing.to_vec())));
@@ -256,6 +256,7 @@ fn mods_tab_lists_switches_and_names_a_failed_read() {
         "{text}"
     );
     assert!(text.contains("Runs code"), "{text}");
+    assert!(text.contains("This project asks for it"), "{text}");
     let switches: Vec<_> = actions
         .iter()
         .filter_map(|a| match a {

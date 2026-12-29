@@ -338,6 +338,11 @@ pub(super) fn rows(view: &View) -> (Vec<PopupRow>, Vec<AuxAction>) {
                     let machine_on = c.enabled_machine.unwrap_or(c.enabled);
                     actions.push(AuxAction::Mod(Act::Switch(target.clone(), !machine_on)));
                 }
+                if c.decided_by.as_deref() == Some("project_request") {
+                    rows.push(inert(
+                        "  This project asks for it. Turn it on to allow it on this Mac.".into(),
+                    ));
+                }
                 if !c.summary.is_empty() {
                     rows.push(inert(format!("  {}", c.summary)));
                 }

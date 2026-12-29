@@ -50,7 +50,14 @@ impl std::fmt::Display for SpecProblem {
             Self::SpecFile(e) => write!(f, "{e}"),
             Self::LayoutRead(e) => write!(f, "{e}"),
             Self::LayoutOff { target, by_project } => {
-                if *by_project {
+                // The config doors split a key on `.`, so a dotted id has no
+                // unset command.
+                if *by_project && target.contains('.') {
+                    write!(
+                        f,
+                        "{target} is off in this project; delete its line under [mods.switches] in the project's .fno/config.toml"
+                    )
+                } else if *by_project {
                     write!(
                         f,
                         "{target} is off in this project; remove the entry with `fno config unset --local 'mods.switches.{target}'`"
