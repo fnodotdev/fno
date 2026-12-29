@@ -314,6 +314,10 @@ fn candidate_wire(home: &Path, tag: &str, rows: &[PluginRow], run: Run) -> Outco
         row.id == CANDIDATE_ID
             && row.version.as_deref().and_then(candidate_tag).as_deref() == Some(tag)
     });
+    // A failed step turns the stable plugin on only where it was on, or
+    // where fno itself turned it off.
+    let may_enable = rows.iter().any(|row| row.id == STABLE_ID && row.is_on())
+        || stable_off_record(home).exists();
     // A stable a person turned off stays as it is, and leaves no record.
     let mut stable_on = rows.iter().any(|row| row.id == STABLE_ID && row.is_on());
     if !installed {
@@ -361,13 +365,22 @@ fn candidate_wire(home: &Path, tag: &str, rows: &[PluginRow], run: Run) -> Outco
                 ])
                 .ok();
             }
-            let restored = restore_stable(has_stable, run);
+            let restored = restore_stable(has_stable, may_enable, run);
             std::fs::remove_file(stable_off_record(home)).ok();
             return Outcome::Failed(format!(
                 "the candidate {tag} did not install; {restored}; {e}"
             ));
         }
-    } else {
+    } else if rows
+        .iter()
+        .any(|row| row.id == CANDIDATE_ID && !row.is_on())
+    {
+        // Turned on only to take over from a stable plugin that is on.
+        if !stable_on {
+            return Outcome::Manual(format!(
+                "{CANDIDATE_ID} is off, as you set it: claude plugin enable {CANDIDATE_ID}"
+            ));
+        }
         run(&["claude", "plugin", "enable", CANDIDATE_ID]).ok();
     }
     if stable_on {
@@ -409,7 +422,10 @@ fn add_candidate(tag: &str, run: Run) -> Option<String> {
 
 /// Turn the stable plugin on after a failed candidate step, installing it
 /// first where this machine has none.
-fn restore_stable(has_stable: bool, run: Run) -> String {
+fn restore_stable(has_stable: bool, may_enable: bool, run: Run) -> String {
+    if has_stable && !may_enable {
+        return format!("{STABLE_ID} is off, as you set it: claude plugin enable {STABLE_ID}");
+    }
     let result = if has_stable {
         run(&["claude", "plugin", "enable", STABLE_ID])
     } else {
@@ -433,8 +449,15 @@ fn leave_candidate(home: &Path, want: &str, list_json: &str, run: Run) -> Outcom
     let stable = rows.iter().find(|row| row.id == STABLE_ID);
     let turned_off_by_fno = stable_off_record(home).exists();
     // On before the update, so a stable that sat off is updated as a live one.
-    if stable.is_some() && turned_off_by_fno {
-        run(&["claude", "plugin", "enable", STABLE_ID]).ok();
+    if let Some(row) = stable.filter(|_| turned_off_by_fno) {
+        if let Err(e) = run(&["claude", "plugin", "enable", STABLE_ID]) {
+            // With no stable plugin on, the candidate is the one that stays.
+            if !row.is_on() && !e.contains("already enabled") {
+                return Outcome::Failed(format!(
+                    "{STABLE_ID} did not turn on, so the candidate stays; {e}"
+                ));
+            }
+        }
     }
     let outcome = match stable.and_then(|row| row.version.as_deref()) {
         Some(old) if old != want => claude_upgrade(old, want, run),
@@ -605,6 +628,17 @@ fn claude_upgrade(old: &str, want: &str, run: Run) -> Outcome {
 /// carries no checkout, so the gemini and opencode legs install from this
 /// copy. `None` when Claude is absent or wired nothing.
 pub fn claude_tree(home: &Path) -> Option<PathBuf> {
+    claude_tree_for(home, env!("CARGO_PKG_VERSION"))
+}
+
+/// [`claude_tree`] for a named program version: a candidate reads the
+/// `fno@fno-rc` row, and that row only.
+pub fn claude_tree_for(home: &Path, version: &str) -> Option<PathBuf> {
+    let id = if candidate_tag(version).is_some() {
+        CANDIDATE_ID
+    } else {
+        STABLE_ID
+    };
     #[derive(serde::Deserialize)]
     struct Registry {
         #[serde(default)]
@@ -622,7 +656,7 @@ pub fn claude_tree(home: &Path) -> Option<PathBuf> {
         .and_then(|text| serde_json::from_str::<Registry>(&text).ok())
         .and_then(|reg| {
             reg.plugins
-                .get("fno@fno")?
+                .get(id)?
                 .iter()
                 .map(|row| PathBuf::from(&row.install_path))
                 .find(|p| is_tree(p))

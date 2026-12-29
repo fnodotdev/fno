@@ -250,6 +250,43 @@ fn auto_wire_pure_contracts_hold() {
         .any(|c| c == "claude plugin enable fno@fno"));
     assert!(!calls.borrow().iter().any(|c| c.contains("disable fno@fno")));
     broken.set("");
+    // A failed add never turns on a stable plugin the person turned off.
+    calls.borrow_mut().clear();
+    rows.set(r#"[{"id": "fno@fno", "version": "0.0.25", "enabled": false}]"#);
+    broken.set("install fno@fno-rc");
+    assert!(matches!(
+        claude_wire(&home, "0.0.26-rc.1", &claude),
+        Outcome::Failed(m) if m.contains("as you set it")
+    ));
+    assert!(!calls
+        .borrow()
+        .iter()
+        .any(|c| c == "claude plugin enable fno@fno"));
+    broken.set("");
+    // An installed candidate the person turned off stays off.
+    calls.borrow_mut().clear();
+    rows.set(r#"[{"id": "fno@fno", "version": "0.0.25", "enabled": false}, {"id": "fno@fno-rc", "version": "0.0.26rc1", "enabled": false}]"#);
+    assert!(matches!(
+        claude_wire(&home, "0.0.26-rc.1", &claude),
+        Outcome::Manual(m) if m.contains("claude plugin enable fno@fno-rc")
+    ));
+    assert_eq!(calls.borrow().as_slice(), ["claude plugin list --json"]);
+    // A stable plugin that will not turn on keeps the candidate and the record.
+    let record = home.join(".fno/install/claude-stable-off");
+    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+    std::fs::write(&record, "").unwrap();
+    calls.borrow_mut().clear();
+    rows.set(r#"[{"id": "fno@fno", "version": "0.0.26", "enabled": false}, {"id": "fno@fno-rc", "version": "0.0.26rc1"}]"#);
+    broken.set("plugin enable fno@fno");
+    assert!(matches!(
+        claude_wire(&home, "0.0.26", &claude),
+        Outcome::Failed(m) if m.contains("the candidate stays")
+    ));
+    assert!(!calls.borrow().iter().any(|c| c.contains("remove")));
+    assert!(record.exists());
+    std::fs::remove_file(&record).unwrap();
+    broken.set("");
+    rows.set(r#"[{"id": "fno@fno", "version": "0.0.25"}]"#);
     // Replacing an older candidate: a failed add puts the older one back.
     let known = home.join(".claude/plugins/known_marketplaces.json");
     std::fs::create_dir_all(known.parent().unwrap()).unwrap();
@@ -316,6 +353,13 @@ fn auto_wire_pure_contracts_hold() {
     };
     std::fs::write(&registry, rows(&cached)).unwrap();
     assert_eq!(claude_tree(&tree_home), Some(cached.clone()));
+    // A candidate reads its own row, and that row only.
+    assert_eq!(claude_tree_for(&tree_home, "0.0.26-rc.1"), None);
+    std::fs::write(&registry, rows(&cached).replace("fno@fno", "fno@fno-rc")).unwrap();
+    assert_eq!(
+        claude_tree_for(&tree_home, "0.0.26-rc.1"),
+        Some(cached.clone())
+    );
     std::fs::write(&registry, rows(std::path::Path::new("/gone"))).unwrap();
     assert_eq!(claude_tree(&tree_home), None);
     let drop = tree_home.join(".claude/skills").join(SKILLS_DROP);
