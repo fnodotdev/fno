@@ -2186,6 +2186,7 @@ pub fn footprint_command(json_output: bool, cause_only: bool) -> i32 {
         println!("{}", sorted_json(&payload));
         return payload["exit_code"].as_i64().map(|c| c as i32).unwrap_or(0);
     }
+    let exit_code = payload["exit_code"].as_i64().unwrap_or(0) as i32;
     let text = human_text(&HumanInputs {
         reading: &reading,
         payload: &payload,
@@ -2200,8 +2201,9 @@ pub fn footprint_command(json_output: bool, cause_only: bool) -> i32 {
     for line in text {
         println!("{line}");
     }
-    return payload["exit_code"].as_i64().map(|c| c as i32).unwrap_or(0);
+    exit_code
 }
+
 /// What the human readout prints from. The text reads the payload's own
 /// numbers, so it cannot disagree with `--json`.
 pub(crate) struct HumanInputs<'a> {
