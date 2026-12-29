@@ -219,6 +219,14 @@ pub fn fno_read_json_in(args: &[&str], project: &std::path::Path) -> Result<Vec<
     fno_json_inner_in(fno_door(), args, Some(project), Some(15))
 }
 
+/// Run any `fno` command with the child's cwd set to `project`: the
+/// project-scoped writes (`config set --local` / `unset --local`) land in
+/// that project's `.fno/config.toml`. Bounded, since the write door waits
+/// on a lease.
+pub fn fno_json_in(args: &[&str], project: &std::path::Path) -> Result<Vec<u8>, ReadFailed> {
+    fno_json_inner_in(fno_door(), args, Some(project), Some(30))
+}
+
 fn fno_json_inner(
     door: std::path::PathBuf,
     args: &[&str],
@@ -234,14 +242,6 @@ fn fno_json_inner_in(
     timeout_secs: Option<u64>,
 ) -> Result<Vec<u8>, ReadFailed> {
     command_output(&door, args, project, timeout_secs)
-}
-
-fn fno_json_inner(
-    door: std::path::PathBuf,
-    args: &[&str],
-    timeout_secs: Option<u64>,
-) -> Result<Vec<u8>, ReadFailed> {
-    command_output(&door, args, None, timeout_secs)
 }
 
 pub fn command_output(

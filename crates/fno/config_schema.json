@@ -4430,6 +4430,20 @@
     "title": "WordCapBlock",
     "type": "object"
    },
+   "ModsBlock": {
+    "description": "Per-project mod switches ([mods.switches] in a project's .fno/config.toml).\n\nOnly a project file carries this table: the global file's mods.switches is ignored (and named on read), and the machine switch stays the registry (fno config plugin enable/disable). A project may switch any component off, and may lift a component on only when that component runs no code; a component that runs code reads on only where the machine already has it on.",
+    "properties": {
+     "switches": {
+      "additionalProperties": {
+       "type": "boolean"
+      },
+      "title": "Switches",
+      "type": "object"
+     }
+    },
+    "title": "ModsBlock",
+    "type": "object"
+   },
    "WorkBlock": {
     "description": "Workspace / project topology map (TOP-LEVEL ``work:`` in settings.yaml).\n\nStored at the top level (NOT under ``config:``), matching the live file and\nthe bash ``get_workspace`` reader (``scripts/lib/config.sh`` reads\n``.work.workspaces.*``). Load-bearing for project/cwd resolution in\n``fno backlog maintain`` / ``health``. The plan's \"config.work\" phrasing was\ncorrected to top-level to match ground truth and keep promotion non-breaking.",
     "properties": {
@@ -5363,6 +5377,9 @@
    },
    "collision": {
     "$ref": "#/$defs/CollisionBlock"
+   },
+   "mods": {
+    "$ref": "#/$defs/ModsBlock"
    },
    "work": {
     "$ref": "#/$defs/WorkBlock"

@@ -156,6 +156,7 @@ pub fn run(opts: ShotOptions) -> i32 {
                     "layout",
                     "shipped",
                     "fno",
+                    "project",
                 ]
                 .into_iter()
                 .find(|s| state.contains(s))

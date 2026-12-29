@@ -171,11 +171,27 @@ pub(crate) fn warn_retired_root(key: &str) {
     crate::role_migration::warn_retired(root);
 }
 
+/// The `mods.switches.<target>` entry a key names, if it names one: the
+/// free-form bool table a project file addresses one component at a time.
+/// A target holding a dot splits the storage key, so it never lands here
+/// and the doors refuse it like any unknown key.
+fn switch_entry(parts: &[String]) -> bool {
+    matches!(
+        parts,
+        [head, table, target] if head == "mods" && table == "switches" && !target.is_empty()
+    )
+}
+
 /// `_resolve_parent_block`: the model that owns the key's leaf and the
 /// leaf's field, or `None` for an unknown key. One `dict[str, Model]` hop
 /// is writable; a key that ends ON a map entry (a whole sub-block) is not.
+/// The one exception is a `mods.switches.<target>` entry, named above.
 pub(crate) fn resolve_parent_block(key: &str) -> Option<(String, Field)> {
     let parts = storage_parts(key);
+    if switch_entry(&parts) {
+        let field = field_at("ModsBlock", "switches")?;
+        return Some(("ModsBlock".to_string(), field));
+    }
     let (leaf, path) = parts.split_last()?;
     let mut owner = model::ROOT_MODEL.to_string();
     let mut map_model: Option<String> = None;
@@ -375,6 +391,19 @@ pub(crate) fn final_value(
     field: &Field,
 ) -> Res<(Value, Option<(Vec<String>, String)>)> {
     let parts = storage_parts(key);
+    if switch_entry(&parts) {
+        // The value is the bool itself; the block that keeps validating is
+        // the `mods` block the table lives in.
+        let bool_field = Field {
+            shape: Shape::Bool,
+            optional: false,
+        };
+        let value = coerce(raw, &bool_field)?;
+        return Ok((
+            value,
+            Some((vec!["mods".to_string()], "ModsBlock".to_string())),
+        ));
+    }
     let block_parts = parts[..parts.len() - 1].to_vec();
     let deferred = Some((block_parts, owner.to_string()));
     match &field.shape {

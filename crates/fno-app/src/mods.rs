@@ -16,6 +16,7 @@
 mod claude;
 mod harness;
 mod layouts;
+mod switches;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -57,6 +58,13 @@ pub(super) enum Ask {
     /// resolved view path).
     View(String),
     Switch(String, bool),
+    /// Write `target`'s project switch in `dir`: `Some(on)` sets the
+    /// entry, `None` removes it so the machine switch decides again.
+    ProjectSwitch {
+        target: String,
+        on: Option<bool>,
+        dir: PathBuf,
+    },
     /// Uninstall a pack through `fno config plugin remove`.
     Remove(String),
     /// Run `fno config plugin <args>` in a pane split beside `anchor` on
@@ -92,6 +100,7 @@ pub(super) enum Reply {
     Recipe(String, Result<String, ReadFailed>),
     View(String, Result<View, ReadFailed>),
     Switched(String, bool, Result<(), ReadFailed>),
+    ProjectSwitched(String, Option<bool>, Result<(), ReadFailed>),
     Removed(String, Result<(), ReadFailed>),
     Paned(String, Result<(), ReadFailed>),
     Layout(String, Result<Vec<String>, ReadFailed>),
@@ -164,6 +173,10 @@ pub(super) fn start() -> std::io::Result<(Sender<Ask>, UnboundedReceiver<Reply>)
                         let done = feed::switch(&target, on);
                         Reply::Switched(target, on, done)
                     }
+                    Ask::ProjectSwitch { target, on, dir } => {
+                        let done = switches::write(&target, on, &dir);
+                        Reply::ProjectSwitched(target, on, done)
+                    }
                     Ask::Remove(pack) => {
                         let done = feed::remove(&pack);
                         Reply::Removed(pack, done)
@@ -217,6 +230,9 @@ pub(super) enum Act {
     Select(String),
     /// Turn `pack/mod` on (`true`) or off (`false`).
     Set(String, bool),
+    /// The project switch: set it (`Some(on)`) or remove the entry so the
+    /// machine switch decides again (`None`).
+    Project(String, Option<bool>),
     /// Uninstall the pack: its tree and its record go.
     Uninstall(String),
     Confirm,
@@ -246,6 +262,9 @@ fn click_id(act: &Act) -> &'static str {
         Act::Select(_) => "mod_select",
         Act::Set(_, true) => "mod_add",
         Act::Set(_, false) => "mod_off",
+        Act::Project(_, Some(true)) => "mod_project_on",
+        Act::Project(_, Some(false)) => "mod_project_off",
+        Act::Project(_, None) => "mod_project_machine",
         Act::Uninstall(_) => "mod_remove",
         Act::Confirm => "mod_confirm",
         Act::CancelUrl => "mod_cancel_url",
@@ -494,6 +513,12 @@ impl Page {
                     Err(e) => e.0,
                 });
             }
+            Reply::ProjectSwitched(target, asked, done) => {
+                self.pending.remove(&target);
+                self.read();
+                landed.failed = done.is_err();
+                landed.notice = Some(switches::notice(&target, asked, &done));
+            }
             Reply::Removed(pack, done) => {
                 self.pending.remove(&pack);
                 self.read();
@@ -728,6 +753,7 @@ pub(super) fn act(root: &mut Root, act: Act, cx: &mut Context<Root>) {
         Act::Claude(click) => claude::act(root, click),
         Act::Select(t) => root.ext.select(t),
         Act::Set(t, on) => root.ext.press(t, on),
+        Act::Project(t, on) => switches::press(&mut root.ext, t, on),
         Act::Uninstall(pack) => {
             if !root.ext.pending.contains(&pack) && root.ext.ask(Ask::Remove(pack.clone())) {
                 root.ext.pending.insert(pack);
@@ -1272,6 +1298,9 @@ fn detail(root: &Root, cx: &mut Context<Root>) -> Div {
                 .on_click(on(Act::Set(want.to_string(), true), cx)),
         )
     };
+    if let Some(project) = switches::controls(want, c, page, &p, cx) {
+        controls = controls.children(project);
+    }
     if can_open(c) {
         controls = controls
             .child(
@@ -1281,6 +1310,9 @@ fn detail(root: &Root, cx: &mut Context<Root>) -> Div {
             .when(root.picking, |c| c.child(ui::kbd("O", &p)));
     }
     out = out.child(controls);
+    if let Some(line) = switches::notes(want, c, &p) {
+        out = out.child(line);
+    }
     if is_layout(c) && c.enabled {
         out = out.child(layouts::buttons(want, pending, &p, cx));
     }
@@ -1483,7 +1515,11 @@ pub(super) fn render(root: &Root, cx: &mut Context<Root>) -> Div {
 }
 
 pub(super) fn seed_claude_shot(page: &mut Page, state: &str) {
-    claude::seed(page, state);
+    if state == "project" {
+        switches::seed(page);
+    } else {
+        claude::seed(page, state);
+    }
 }
 
 fn render_fno(root: &Root, cx: &mut Context<Root>) -> Div {
