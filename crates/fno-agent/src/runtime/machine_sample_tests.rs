@@ -47,7 +47,9 @@ fn process_pressure_snapshot_is_bounded_once_per_episode_and_names_top_parents()
     assert_eq!(parents[0]["children"], 1999);
     let first = parents.as_array().and_then(|rows| rows.first());
     assert_eq!(
-        first.and_then(|row| row.get("command")).and_then(Value::as_str),
+        first
+            .and_then(|row| row.get("command"))
+            .and_then(Value::as_str),
         Some("launchd")
     );
 

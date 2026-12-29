@@ -656,9 +656,9 @@ pub(crate) fn parse_footprint(
 pub(crate) fn top_holder(reading: &Footprint) -> Option<String> {
     let ranked = top_consumers(&reading.top, 1);
     let first = ranked.first()?;
-    let procs = first.get("procs").and_then(Value::as_u64)?;
-    let cpu_pct = first.get("cpu_pct").and_then(Value::as_f64).unwrap_or(0.0);
-    let name = first.get("name").and_then(Value::as_str).unwrap_or("?");
+    let procs = first["procs"].as_u64()?;
+    let cpu_pct = first["cpu_pct"].as_f64().unwrap_or(0.0);
+    let name = first["name"].as_str().unwrap_or("?");
     Some(format!("{name} {procs} procs {:.2} cores", cpu_pct / 100.0))
 }
 
