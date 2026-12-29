@@ -107,7 +107,8 @@ out="$(run --base HEAD 2>&1)"; rc=$?
 # A throwaway repo with its own history: changed mode is exercised end to end
 # without running the real suite, and every artifact it writes lands there.
 NEW="$TMP/changedrepo"
-mkdir -p "$NEW/tests" "$NEW/docs"
+mkdir -p "$NEW/tests" "$NEW/docs/test-audit"
+: > "$NEW/docs/test-audit/scopes.tsv"   # the fno repo's mark: the runner answers only there
 git -C "$NEW" init -q
 git -C "$NEW" config user.email t@t.t; git -C "$NEW" config user.name t
 printf '.fno/\n' > "$NEW/.gitignore"   # the receipt is runner output, not fixture content
