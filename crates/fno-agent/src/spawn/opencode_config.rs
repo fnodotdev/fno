@@ -139,10 +139,11 @@ pub fn plugin_config_files(cwd: &Path) -> Vec<(PathBuf, bool)> {
 /// The model the user's opencode config names: the last file in the
 /// enumeration whose top-level `"model"` is a non-empty string wins (later
 /// sources override, a file without the key keeps an earlier one alive).
-/// String form only; an object form or an unreadable file answers `None` -
-/// unknown reads unknown, never a guess. Best-effort: opencode resolves its
-/// own default when the launch passes no model, so nothing load-bearing
-/// reads this.
+/// String form only: an object form, or a file that cannot be read or
+/// parsed, overrides whatever came before with `None` - unknown reads
+/// unknown, never a guess - and a later clean string overrides it again.
+/// Best-effort: opencode resolves its own default when the launch passes no
+/// model, so nothing load-bearing reads this.
 pub fn config_model(cwd: &Path) -> Option<String> {
     config_model_from_files(&plugin_config_files(cwd))
 }
@@ -158,14 +159,25 @@ struct ConfigModelField {
 /// The parse half of [`config_model`], over files already enumerated. Tests
 /// name the paths, so no env or home read rides an assertion.
 pub(crate) fn config_model_from_files(files: &[(PathBuf, bool)]) -> Option<String> {
-    files
-        .iter()
-        .filter_map(|(path, _)| {
-            let text = std::fs::read_to_string(path).ok()?;
-            let ConfigModelField { model } = serde_json::from_str(&strip_comments(&text)).ok()?;
-            model.filter(|m| !m.is_empty())
-        })
-        .last()
+    // Fold in merge order: a clean non-empty string names the model, a file
+    // without the key keeps the earlier name, and a file that names a model
+    // in a form this read cannot parse (an object, a doc that will not read
+    // or parse) overrides with the unknown. A later clean name overrides
+    // the unknown again; the last decisive file answers.
+    let mut named: Option<String> = None;
+    for (path, _) in files {
+        let field = std::fs::read_to_string(path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<ConfigModelField>(&strip_comments(&text)).ok());
+        match field {
+            Some(ConfigModelField { model: Some(model) }) if !model.is_empty() => {
+                named = Some(model)
+            }
+            Some(_) => {}
+            None => named = None,
+        }
+    }
+    named
 }
 
 fn walk_up_dirs(cwd: &Path) -> Vec<PathBuf> {
@@ -795,6 +807,27 @@ mod tests {
         assert_eq!(
             config_model_from_files(&[(project, true)]).as_deref(),
             Some("project-prov/project-model")
+        );
+        // A later file naming a model in a form this read cannot parse
+        // overrides the earlier name with the unknown; a file that cannot
+        // be read at all answers the same way, and a later clean name
+        // overrides the unknown again.
+        let named = tmp.path().join("named.json");
+        std::fs::write(&named, r#"{"model": "user-prov/user-model"}"#).unwrap();
+        let later_object = tmp.path().join("later-object.json");
+        std::fs::write(&later_object, r#"{"model": {"providerID": "p"}}"#).unwrap();
+        let never = tmp.path().join("never.json");
+        assert_eq!(
+            config_model_from_files(&[(named.clone(), false), (later_object, false)]),
+            None
+        );
+        assert_eq!(
+            config_model_from_files(&[(named.clone(), false), (never.clone(), false)]),
+            None
+        );
+        assert_eq!(
+            config_model_from_files(&[(never, false), (named, false)]).as_deref(),
+            Some("user-prov/user-model")
         );
     }
 }

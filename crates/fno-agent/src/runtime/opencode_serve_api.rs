@@ -350,7 +350,9 @@ pub(super) fn create_body(
         "permissions": permissions,
     });
     if let Some(model) = model {
-        body["model"] = model.clone();
+        if let Some(map) = body.as_object_mut() {
+            map.insert("model".into(), model.clone());
+        }
     }
     body
 }

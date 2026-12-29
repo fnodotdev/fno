@@ -325,7 +325,7 @@ fn dispatch_mints_the_session_with_rules_and_launches_the_turn_driver() {
         receipt.get("model").is_none(),
         "an unnamed launch names no model: {receipt}"
     );
-    assert_eq!(receipt["model_basis"], "lane-default");
+    assert_eq!(receipt.pointer("/model_basis").unwrap(), "lane-default");
     let reg = load_registry(&h.registry_json()).unwrap();
     assert!(reg.find("wk-serve").is_none(), "the adopt owns the row");
     let pending =
@@ -568,7 +568,7 @@ fn an_unnamed_2x_dispatch_carries_no_model_key_and_names_lane_default() {
         create.get("model").is_none(),
         "the body names no model: the user's config decides: {create}"
     );
-    let rules = create["permissions"].as_array().unwrap();
+    let rules = create.pointer("/permissions").unwrap().as_array().unwrap();
     assert!(
         rules.contains(&serde_json::json!(
             {"action": "external_directory", "resource": "/state/root/*", "effect": "allow"}

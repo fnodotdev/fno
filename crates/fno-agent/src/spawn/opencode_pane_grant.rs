@@ -7,60 +7,54 @@
 //! a person answers (seen on the film HOME with
 //! `spawn -H opencode --as pane`, node opencode-pane-worker-stops).
 //!
-//! `OPENCODE_CONFIG` is precedence slot 3 in opencode's merge chain
-//! (global config, then it, then project configs): the grant is a floor a
-//! user's own project rules can still tighten. Best-effort by
-//! construction: a version that cannot be read or a write that fails
-//! leaves no env pair, which is exactly the pre-fix behavior (the ask a
-//! person can answer at the pane). The one exception is a typed model on
-//! 2.x: the doc is that model's only ride (the argv takes no `--model`), so
-//! an unearned grant refuses the spawn instead of degrading it.
+//! `OPENCODE_CONFIG` is the explicit config source in opencode's merge
+//! chain: after the global config, before the project files (measured on
+//! 2.0.20 through the serve's `/api/config` source list). The grant is a
+//! floor a user's own project rules can still tighten, and that same order
+//! is why the doc carries permissions only: a typed model put here would
+//! lose to a project `model` key. The value rides `OPENCODE_CONFIG_CONTENT`
+//! instead, the one source that loads after every project file
+//! (`pane_spawn::simple::typed_model_env`). Best-effort by construction: a
+//! version that cannot be read or a write that fails leaves no env pair,
+//! which is exactly the pre-fix behavior (the ask a person can answer at
+//! the pane).
 
 use std::path::{Path, PathBuf};
 
 use serde_json::json;
 
-use crate::opencode_install::{classify_contract, OpencodeContract};
+use crate::opencode_install::OpencodeContract;
 use crate::opencode_serve::external_directory_patterns;
 
-/// The env pairs the opencode pane arm adds: `OPENCODE_CONFIG` naming the
+/// The env pair the opencode pane arm adds: `OPENCODE_CONFIG` naming the
 /// written grant file. Empty when the grant cannot be earned (see the
-/// module doc), so `make_plan`'s overlay composes unchanged either way. A
-/// typed model rides the V2 doc, so earning the grant for one refuses on
-/// failure instead of returning empty.
+/// module doc), so `make_plan`'s overlay composes unchanged either way.
 ///
-/// Detection reads the binary the pane LAUNCHES: the arm's argv is the
-/// contract's literal `opencode` (`interactive_create` tokens), and the
-/// env wrapper forwards PATH, so the pane shell and this process resolve
-/// the same binary. `opencode_install::opencode_bin` stays the INSTALL
-/// lane's resolver; its `FNO_OPENCODE_BIN` override never shapes a pane
-/// grant.
-/// The one refusal the pane grant can raise: a 2.x typed model whose config
-/// grant could not be earned (the doc was its only ride). The field is the
-/// user-facing line the spawn door shows.
-#[derive(Debug)]
-pub(crate) struct GrantRefusal(pub String);
-
+/// The contract rides in from `make_plan`'s one probe: the binary it reads
+/// is the pane's own argv[0] (the arm's argv is the contract's literal
+/// `opencode`, `interactive_create` tokens, and the env wrapper forwards
+/// PATH), so one `--version` start answers for the argv build, the typed
+/// ride and the grant both, and the answers cannot disagree.
+/// `opencode_install::opencode_bin` stays the INSTALL lane's resolver; its
+/// `FNO_OPENCODE_BIN` override never shapes a pane grant.
 pub(crate) fn pane_grant_env(
     cwd: &Path,
-    typed: Option<&str>,
-) -> Result<Vec<(String, String)>, GrantRefusal> {
-    pane_grant_env_with(cwd, "opencode", typed)
+    classified: &(OpencodeContract, Option<String>),
+) -> Vec<(String, String)> {
+    pane_grant_env_with(cwd, classified)
 }
 
-/// The testable core: the same grant keyed to an explicit binary.
+/// The testable core: the same grant keyed to a caller-probed contract.
 fn pane_grant_env_with(
     cwd: &Path,
-    bin: &str,
-    typed: Option<&str>,
-) -> Result<Vec<(String, String)>, GrantRefusal> {
-    let (contract, reported) = classify_contract(bin);
+    classified: &(OpencodeContract, Option<String>),
+) -> Vec<(String, String)> {
+    let (contract, reported) = classified;
     if reported.is_none() {
         // A missing or silent binary proves no config shape; writing a
-        // guessed shape would be a guess, not a grant. The unreadable
-        // binary defaults to the 2.x contract, where a typed model had the
-        // doc as its only ride, so it refuses instead of degrading.
-        return degrade_or_refuse(typed, contract);
+        // guessed shape would be a guess, not a grant. Degrade to the
+        // ask-a-person behavior.
+        return Vec::new();
     }
     // One canonical cwd spelling for the file key AND the patterns: a
     // process's getcwd() resolves symlinks, so a raw-spelled pattern with a
@@ -69,40 +63,17 @@ fn pane_grant_env_with(
     let resolved = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
     let patterns =
         external_directory_patterns(&resolved, &crate::claude_ask::state_dirs_from_env());
-    let doc = grant_document(contract, &patterns, typed);
+    let doc = grant_document(*contract, &patterns);
     let path = grant_path(&resolved);
     if let Some(parent) = path.parent() {
         if std::fs::create_dir_all(parent).is_err() {
-            return degrade_or_refuse(typed, contract);
+            return Vec::new();
         }
     }
     if crate::state::write_json_atomic(&path, &doc).is_err() {
-        return degrade_or_refuse(typed, contract);
+        return Vec::new();
     }
-    Ok(vec![(
-        "OPENCODE_CONFIG".to_string(),
-        path.display().to_string(),
-    )])
-}
-
-/// The two unearned-grant arms: an unnamed launch degrades to the
-/// ask-a-person behavior (no env pair); a 2.x typed model refuses, its only
-/// ride being the doc that could not be earned.
-fn degrade_or_refuse(
-    typed: Option<&str>,
-    contract: OpencodeContract,
-) -> Result<Vec<(String, String)>, GrantRefusal> {
-    if typed.is_some() && matches!(contract, OpencodeContract::V2) {
-        return Err(GrantRefusal(grant_model_refusal()));
-    }
-    Ok(Vec::new())
-}
-
-/// The one-line refusal a 2.x typed model earns when its ride cannot be
-/// earned. Names the thread lane, where the model rides the launch.
-fn grant_model_refusal() -> String {
-    "refused: opencode 2.x takes no --model flag and the pane's config grant could not be earned, so the typed model has no ride; spawn the worker on the thread lane instead"
-        .to_string()
+    vec![("OPENCODE_CONFIG".to_string(), path.display().to_string())]
 }
 
 /// The config document the TUI merges. 1.x reads the `permission` map,
@@ -110,15 +81,10 @@ fn grant_model_refusal() -> String {
 /// resolves `permission.external_directory` with exactly these rules. 2.x
 /// reads the `permissions` rule list, the document shape
 /// `opencode_permission::user_rule_asks` flattens (`{action, resource,
-/// effect}`). A typed model rides the 2.x doc as the top-level `model`
-/// string (2.x takes no `--model` flag; measured on 2.0.20 the config's
-/// `model` string resolves the session's model). 1.x keeps its real
-/// `--model` flag, so its doc carries no model.
-fn grant_document(
-    contract: OpencodeContract,
-    patterns: &[String],
-    model: Option<&str>,
-) -> serde_json::Value {
+/// effect}`). Permissions only: a typed model rides
+/// `OPENCODE_CONFIG_CONTENT`, never this doc - `OPENCODE_CONFIG` loads
+/// before the project files, so a project `model` key would override it.
+fn grant_document(contract: OpencodeContract, patterns: &[String]) -> serde_json::Value {
     match contract {
         OpencodeContract::V1 => {
             let map: serde_json::Map<String, serde_json::Value> = patterns
@@ -131,7 +97,7 @@ fn grant_document(
             })
         }
         OpencodeContract::V2 => {
-            let mut doc = json!({
+            json!({
                 "$schema": "https://opencode.ai/config.json",
                 "permissions": patterns
                     .iter()
@@ -141,11 +107,7 @@ fn grant_document(
                         "effect": "allow",
                     }))
                     .collect::<Vec<_>>(),
-            });
-            if let Some(model) = model {
-                doc["model"] = json!(model);
-            }
-            doc
+            })
         }
     }
 }

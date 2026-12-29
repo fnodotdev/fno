@@ -18,7 +18,6 @@ use super::{
 use crate::claude_ask::py_repr;
 use crate::harness::{AsHarness, Harness};
 use crate::opencode_install::OpencodeContract;
-use crate::opencode_pane_grant::GrantRefusal;
 
 /// The harnesses whose argv composes from the declared roster's
 /// interactive_create lane plus a grant and passthrough.
@@ -118,9 +117,10 @@ fn pinned_uuid(harness: &str) -> Option<String> {
 /// the worktree grant rides the env overlay (`opencode_grant_env` names an
 /// `OPENCODE_CONFIG` file). The model rides by contract: 1.x takes a real
 /// `--model` flag, so a typed value rides the passthrough as before; 2.x
-/// rejects the flag (measured: "Unrecognized flag"), so a typed
-/// value rides the `OPENCODE_CONFIG` grant doc instead, and an unnamed
-/// launch runs the model the user configured.
+/// rejects the flag (measured: "Unrecognized flag"), so a typed value rides
+/// `OPENCODE_CONFIG_CONTENT` (`typed_model_env`), the one config source
+/// that wins over a project's own `model`, and an unnamed launch runs the
+/// model the user configured.
 fn build_opencode(
     ctx: &PaneContext,
     seed: &str,
@@ -136,7 +136,7 @@ fn build_opencode(
     }
     argv.extend(grant_tokens("opencode"));
     argv.extend(opencode_passthrough_tokens(&ctx.passthrough, contract)?);
-    argv
+    Ok(argv)
 }
 
 /// The pane passthrough as the launched contract may carry it: 1.x keeps
@@ -164,7 +164,7 @@ fn opencode_passthrough_tokens(
                         });
                     }
                 } else if tok.starts_with("--model=") {
-                    // dropped: the value rides the grant doc instead
+                    // dropped: the value rides OPENCODE_CONFIG_CONTENT instead
                 } else {
                     out.push(tok.clone());
                 }
@@ -316,28 +316,23 @@ fn footnote_graph_env(harness: &str, cwd: &std::path::Path) -> Vec<(String, Stri
     }
 }
 
-/// The opencode pane grant pairs (`OPENCODE_CONFIG` naming the written
+/// The opencode pane grant pair (`OPENCODE_CONFIG` naming the written
 /// external-directory grant file): the pane worker must never block on an
 /// ask for its own tree. Empty for every other harness and when the grant
-/// cannot be earned; both degrade to today's ask-and-a-person behavior. A
-/// typed model rides the 2.x grant doc, so earning it for one refuses on
-/// failure instead of degrading.
+/// cannot be earned; both degrade to the ask-a-person behavior. The
+/// contract rides in from `make_plan`'s one probe, so the argv build, the
+/// typed ride and the grant share one `--version` answer.
 fn opencode_grant_env(
     harness: &str,
     cwd: &std::path::Path,
-    typed: Option<&str>,
-) -> Result<Vec<(String, String)>, PaneRefusal> {
+    classified: Option<&(OpencodeContract, Option<String>)>,
+) -> Vec<(String, String)> {
     match harness.as_harness() {
-        Harness::Opencode => {
-            crate::opencode_pane_grant::pane_grant_env(cwd, typed).map_err(|GrantRefusal(line)| {
-                PaneRefusal {
-                    line,
-                    exit_code: EXIT_REFUSAL,
-                    after_pane: None,
-                }
-            })
-        }
-        _ => Ok(Vec::new()),
+        Harness::Opencode => crate::opencode_pane_grant::pane_grant_env(
+            cwd,
+            classified.expect("the opencode probe ran in make_plan"),
+        ),
+        _ => Vec::new(),
     }
 }
 
@@ -388,6 +383,55 @@ fn opencode_local_env(
     })
 }
 
+/// The typed model's 2.x ride. The pane argv drops every model token
+/// (`opencode_passthrough_tokens`), and `OPENCODE_CONFIG`, the file the
+/// grant overlay names, loads before the project docs, so a project
+/// `model` key would override a value carried there (measured on 2.0.20:
+/// the serve's source list named the env-named file before the project
+/// doc, and the effective-value resolver takes the LAST document carrying
+/// a field). The value rides `OPENCODE_CONFIG_CONTENT` instead, the one
+/// source that loads after every project file. One CONTENT pair, never
+/// two: the declared server's provider document, when one rides, gains the
+/// model key and keeps its provider entry; without one, the doc is the
+/// measured schema-plus-model shape. 1.x keeps its real `--model` flag and
+/// no doc is minted; an unnamed launch runs the model the user configured.
+fn typed_model_env(
+    harness: &str,
+    classified: Option<&(OpencodeContract, Option<String>)>,
+    typed: Option<&str>,
+    local_env: Vec<(String, String)>,
+) -> Result<Vec<(String, String)>, PaneRefusal> {
+    if harness.as_harness() != Harness::Opencode {
+        return Ok(local_env);
+    }
+    let (Some((OpencodeContract::V2, _)), Some(model)) = (classified, typed) else {
+        return Ok(local_env);
+    };
+    let mut env = local_env;
+    match env.iter_mut().find(|(k, _)| k == "OPENCODE_CONFIG_CONTENT") {
+        Some((_, text)) => {
+            let mut doc: serde_json::Value =
+                serde_json::from_str(text).map_err(|e| PaneRefusal {
+                    line: format!("the pane's provider document does not re-parse: {e}"),
+                    exit_code: EXIT_REFUSAL,
+                    after_pane: None,
+                })?;
+            if let Some(map) = doc.as_object_mut() {
+                map.insert("model".into(), serde_json::Value::String(model.to_string()));
+            }
+            *text = doc.to_string();
+        }
+        None => {
+            let doc = serde_json::json!({
+                "$schema": "https://opencode.ai/config.json",
+                "model": model,
+            });
+            env.push(("OPENCODE_CONFIG_CONTENT".to_string(), doc.to_string()));
+        }
+    }
+    Ok(env)
+}
+
 /// The plan for one spawn: the wrapped argv, the pinned session id and the
 /// post-readiness seed policy. `pub(crate)` for the row-8 golden-parity
 /// tests, which replay the committed captures through the same entry the
@@ -407,11 +451,17 @@ pub(crate) fn make_plan(arm: &SimpleArm, ctx: &PaneContext) -> Result<ArmPlan, P
         "pi" | "footnote" => pinned_uuid(arm.harness),
         _ => None,
     };
+    // One contract read per pane: `opencode --version` starts once, and the
+    // argv build, the typed ride and the grant share the answer. Two reads
+    // could disagree (the binary can change between them); one cannot.
+    let opencode =
+        (arm.harness == "opencode").then(|| crate::opencode_install::classify_contract("opencode"));
     let argv = match arm.harness {
-        "opencode" => {
-            let (contract, _reported) = crate::opencode_install::classify_contract("opencode");
-            build_opencode(ctx, &seed, contract)?
-        }
+        "opencode" => build_opencode(
+            ctx,
+            &seed,
+            opencode.as_ref().expect("the opencode probe ran above").0,
+        )?,
         "pi" => build_pi(ctx, &seed, uuid.as_deref()),
         "cursor-agent" => {
             cursor_agent_refusal(ctx)?;
@@ -429,7 +479,13 @@ pub(crate) fn make_plan(arm: &SimpleArm, ctx: &PaneContext) -> Result<ArmPlan, P
     let local_env = opencode_local_env(arm.harness, &ctx.cwd, &ctx.passthrough, &|k| {
         std::env::var(k).ok()
     })?;
-    let grant_env = opencode_grant_env(arm.harness, &ctx.cwd, passthrough_model(&ctx.passthrough))?;
+    let content_env = typed_model_env(
+        arm.harness,
+        opencode.as_ref(),
+        passthrough_model(&ctx.passthrough),
+        local_env,
+    )?;
+    let grant_env = opencode_grant_env(arm.harness, &ctx.cwd, opencode.as_ref());
     let wrapped = {
         let seed_prov = seed_provenance_env(&seed);
         let qos_argv = qos_wrap_for(ctx, argv);
@@ -441,7 +497,7 @@ pub(crate) fn make_plan(arm: &SimpleArm, ctx: &PaneContext) -> Result<ArmPlan, P
             .chain(crate::accounts::launch::pane_stamp())
             .chain(footnote_graph_env(arm.harness, &ctx.cwd))
             .chain(grant_env)
-            .chain(local_env)
+            .chain(content_env)
             .chain(crate::spawn::git_identity::overlay_for(&ctx.cwd))
             .chain(
                 (arm.harness == "opencode")

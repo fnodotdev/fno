@@ -1145,7 +1145,12 @@ fn dispatch_opencode_serve_inner(
         "binding": "session-report",
     });
     if let Some(selected) = named {
-        receipt["model"] = serde_json::Value::String(selected.to_string());
+        if let Some(map) = receipt.as_object_mut() {
+            map.insert(
+                "model".into(),
+                serde_json::Value::String(selected.to_string()),
+            );
+        }
     }
     AskOutcome::ok_reply(receipt.to_string())
 }
