@@ -860,7 +860,14 @@ pub(crate) fn quiet_blocker(
     session: &str,
     now_ms: i64,
 ) -> Option<String> {
-    let ts = crate::operator_witness::typing_state(journal, session, now_ms);
+    // The send of the user's own answer honors an unsent line far longer: it
+    // passes a conversation hold, so this gate is what keeps it off the line.
+    let window = if std::env::var_os(crate::mail_hold::USER_ANSWER_ENV).is_some() {
+        crate::mail_hold::ANSWER_DRAFT_LOOKBACK_MS
+    } else {
+        crate::operator_witness::DRAFT_MAX_MS
+    };
+    let ts = crate::operator_witness::typing_state_within(journal, session, now_ms, window);
     let hold = session_hold(registry_path, projects_base, session, now_ms);
     if !ts.recent && !ts.draft {
         return hold;

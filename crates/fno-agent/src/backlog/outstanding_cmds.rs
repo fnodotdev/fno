@@ -693,6 +693,10 @@ fn deliver_answer(
     let token = session_id.filter(|s| !s.is_empty()).unwrap_or(asker);
     let reach = crate::mail_cli::send::resolve::resolve_reachable(token);
     if !reach.ambiguous.is_empty() {
+        tell_user(
+            from_user,
+            &did_not_arrive(&shown, asker, "the asker name is ambiguous"),
+        );
         return format!(
             "outstanding: {shown} answered; asker {asker} is ambiguous across {} stored sessions, not delivered (never guess). Decision {did}",
             reach.ambiguous.len()
@@ -739,14 +743,10 @@ fn deliver_answer(
         Some(format!(
             "held: {asker}'s prompt line holds unsent text, it goes in after you send that line"
         ))
-    } else if !verdict.deliver {
-        Some(
-            verdict
-                .receipt
-                .unwrap_or_else(|| format!("held: {asker} takes bus mail only")),
-        )
     } else {
-        None
+        // Only a hold with an end keeps an answer. A bus-only row has none,
+        // and the ladder's resume is still what reaches it.
+        verdict.until.and(verdict.receipt)
     };
     let mut body = format!("Answer to your question {shown} \"{question}\": {answer}.");
     if let Some(caveat) = caveat {
@@ -818,7 +818,7 @@ fn deliver_answer(
     format!("outstanding: {shown} answered; mail to {asker}{evidence} (decision {did})")
 }
 
-/// The words for a send that failed, shared by the notice and its test.
+/// The words for an answer that was not sent.
 fn did_not_arrive(shown: &str, asker: &str, why: &str) -> String {
     format!("Your answer to {shown} did not arrive at {asker}: {why}")
 }

@@ -696,7 +696,7 @@ pub(crate) const USER_ANSWER_ENV: &str = "FNO_USER_ANSWER_TO";
 
 /// How far back an unsent line still stops the user's answer from passing a
 /// conversation hold.
-const ANSWER_DRAFT_LOOKBACK_MS: i64 = 24 * 3600 * 1000;
+pub(crate) const ANSWER_DRAFT_LOOKBACK_MS: i64 = 24 * 3600 * 1000;
 
 /// Whether the user's prompt line at `session_id` holds text they have not
 /// sent.
