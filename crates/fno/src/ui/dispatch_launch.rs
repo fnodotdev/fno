@@ -16,8 +16,7 @@ use crate::proto::agent_launch::AgentLaunchRequest;
 /// (the launched pane speaks for itself); every error path yields a visible
 /// notice rather than a silent no-op.
 pub(crate) fn dispatch_timeout() -> Duration {
-    // Two bind windows: a codex pane may wait one out behind another pane.
-    Duration::from_secs(135)
+    Duration::from_secs(75)
 }
 
 /// The launch argv for a dispatch (change 3, step 3): pure so a unit
@@ -1289,7 +1288,7 @@ mod tests {
             .filter_map(|binding| binding["timeout_ms"].as_integer())
             .max()
             .unwrap() as u64;
-        assert!(dispatch_timeout() >= Duration::from_millis(2 * max_binding_ms + 15_000));
+        assert!(dispatch_timeout() >= Duration::from_millis(max_binding_ms + 15_000));
     }
 
     /// A spawn that never ran is a decided failure carrying the executable
