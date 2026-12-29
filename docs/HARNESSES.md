@@ -236,6 +236,8 @@ Capability lookups answer "undeclared" by name (`harness_map.capabilities_or_und
 
 It writes `<dir>/receipt.json`. Copy that file to `docs/harnesses/runs/<name>.json` and regenerate the pages with `fno doctor harness-matrix --write`. A receipt holds versions, a date, a model name and fixed words, never a host, path or account.
 
+With `stand_in = true` the run does the load cells and the scripted lead steps. With a real model it does the task and the lead steps only.
+
 Each cell passes on a fact read after the run starts. A load fact is the skill body in the session's transcript. A work fact comes from a store or GitHub: a session row, a `termination` event, a review attestation at the pull request head, a lead check-in. The agent's own words never count. The [command matrix](harnesses/command-matrix.md) prints `loads`, `works`, `fails: <reason>` or `no run`. A stand-in model never prints `works`.
 
 ## Correcting a row, and probing it

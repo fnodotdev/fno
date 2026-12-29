@@ -337,7 +337,7 @@ pub fn check_home(home: &Path, caller_home: &Path) -> Result<Marker, RunError> {
         ))
     })?;
     let marker: Marker = toml::from_str(&text)
-        .map_err(|e| format!("the {MARKER_FILE} marker does not parse: {e}"))?;
+        .map_err(|e| RunError::Home(format!("the {MARKER_FILE} marker does not parse: {e}")))?;
     if !marker.repo.is_dir() {
         return Err(RunError::Home(format!(
             "the {MARKER_FILE} marker names no readable repository"
@@ -893,9 +893,10 @@ fn passed(cells: &[CellResult], cell: Cell) -> bool {
 }
 
 /// The work facts, real model only: one worker takes the task through think,
-/// blueprint and target, then the lead runs. A load verdict is replaced by the
-/// work verdict; a cell the run cannot reach is marked, never left passing.
-fn work_cells(run: &mut Run, cells: &mut [CellResult]) {
+/// blueprint and target, then the lead runs. No load cell runs first, because a
+/// real model would act on the task in each one. A work fact implies its load,
+/// and a cell the run cannot reach keeps a skip with its reason.
+fn work_cells(run: &mut Run, cells: &mut [CellResult], model: &mut Option<String>) {
     let worker_cells = [
         Cell::Think,
         Cell::Blueprint,
@@ -908,9 +909,7 @@ fn work_cells(run: &mut Run, cells: &mut [CellResult]) {
     let lead_cells = [Cell::Lead, Cell::RoleLead];
     let block = |cells: &mut [CellResult], rest: &[Cell], reason: Reason| {
         for cell in rest {
-            if passed(cells, *cell) {
-                set(cells, CellResult::skip(*cell, reason));
-            }
+            set(cells, CellResult::skip(*cell, reason));
         }
     };
     let stop = |run: &Run, need_spend: bool| {
@@ -990,11 +989,9 @@ fn work_cells(run: &mut Run, cells: &mut [CellResult]) {
         (Cell::Ship, facts.ship()),
         (Cell::RoleWorker, facts.worker()),
     ] {
-        // A load that already failed keeps its own reason.
-        if passed(cells, cell) {
-            set(cells, CellResult::of(cell, failed));
-        }
+        set(cells, CellResult::of(cell, failed));
     }
+    *model = transcript_model(&transcript_text(&run.harness, &sid));
     run.remove(&run.name("work-target"));
 
     if let Some(reason) = stop(run, true) {
@@ -1002,12 +999,10 @@ fn work_cells(run: &mut Run, cells: &mut [CellResult]) {
         return;
     }
     let (checked_in, failed) = crate::harness_runs_lead::run_steps(run);
-    if passed(cells, Cell::Lead) {
-        set(
-            cells,
-            CellResult::of(Cell::Lead, (!checked_in).then_some(Reason::Checkin)),
-        );
-    }
+    set(
+        cells,
+        CellResult::of(Cell::Lead, (!checked_in).then_some(Reason::Checkin)),
+    );
     set(cells, CellResult::of(Cell::RoleLead, failed));
 }
 
@@ -1055,18 +1050,20 @@ fn run_inside(harness: &str, home: &Path, marker: Marker) -> Result<Receipt, Run
         .map(|cell| CellResult::skip(*cell, Reason::NoProgram))
         .collect();
     if version.is_ok() {
-        for cell in SKILL_CELLS {
-            let result = load_cell(&mut run, cell, home, &mut model);
-            set(&mut cells, result);
-        }
-        let worker = worker_load(&mut run);
-        set(&mut cells, worker);
         if run.marker.stand_in {
+            for cell in SKILL_CELLS {
+                let result = load_cell(&mut run, cell, home, &mut model);
+                set(&mut cells, result);
+            }
+            let worker = worker_load(&mut run);
+            set(&mut cells, worker);
             let (_, failed) = crate::harness_runs_lead::run_steps(&mut run);
             set(&mut cells, CellResult::of(Cell::RoleLead, failed));
         } else {
-            set(&mut cells, CellResult::of(Cell::RoleLead, None));
-            work_cells(&mut run, &mut cells);
+            for slot in cells.iter_mut() {
+                *slot = CellResult::skip(slot.cell, Reason::Blocked);
+            }
+            work_cells(&mut run, &mut cells, &mut model);
         }
         for (name, _) in &run.sessions {
             run.remove(name);
