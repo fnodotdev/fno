@@ -356,6 +356,7 @@ fn a_codex_worker_runs_only_approved_hooks_and_keeps_an_untrusted_mark() {
     std::fs::write(rig.at("codex/config.toml"), &marked).unwrap();
     let (code, said) = rig.run(&quiet, CLIENT, &args);
     assert_eq!(code, Some(2), "{said}");
+    assert!(said.contains("untrusted"), "{said}");
     assert_eq!(rig.config(), marked, "{said}");
     std::fs::write(rig.at("codex/config.toml"), unmarked).unwrap();
     let (_, said) = rig.run(&quiet, CLIENT, &args);
