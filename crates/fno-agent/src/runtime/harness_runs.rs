@@ -715,7 +715,7 @@ pub(crate) fn transcript_text(harness: &str, sid: &str) -> String {
         return String::new();
     };
     if harness == "opencode" {
-        return opencode_text(&home.join(".local/share/opencode/opencode.db"), sid);
+        return opencode_text(&crate::session_truth::Stores::ambient().opencode_db, sid);
     }
     if let Some(path) = crate::context_run::session_transcript(sid, harness) {
         return std::fs::read_to_string(path).unwrap_or_default();
@@ -1006,12 +1006,12 @@ fn work_cells(run: &mut Run, cells: &mut [CellResult], model: &mut Option<String
         block(cells, &lead_cells, reason);
         return;
     }
-    let (checked_in, failed) = crate::harness_runs_lead::run_steps(run);
+    let (checked_in, role) = crate::harness_runs_lead::run_steps(run);
     set(
         cells,
         CellResult::of(Cell::Lead, (!checked_in).then_some(Reason::Checkin)),
     );
-    set(cells, CellResult::of(Cell::RoleLead, failed));
+    set(cells, role);
 }
 
 /// The run inside the prepared home. Writes `<home>/receipt.json` whatever the
@@ -1023,7 +1023,7 @@ fn run_inside(harness: &str, home: &Path, marker: Marker) -> Result<Receipt, Run
         .find(|p| *p != marker.project)
     {
         return Err(RunError::Home(format!(
-            "the home's fno state holds project {other:?}, not only the test project"
+            "the home's state holds project {other:?}, not only the test project"
         )));
     }
     let nanos = chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0);
@@ -1065,8 +1065,8 @@ fn run_inside(harness: &str, home: &Path, marker: Marker) -> Result<Receipt, Run
             }
             let worker = worker_load(&mut run);
             set(&mut cells, worker);
-            let (_, failed) = crate::harness_runs_lead::run_steps(&mut run);
-            set(&mut cells, CellResult::of(Cell::RoleLead, failed));
+            let (_, role) = crate::harness_runs_lead::run_steps(&mut run);
+            set(&mut cells, role);
         } else {
             for slot in cells.iter_mut() {
                 *slot = CellResult::skip(slot.cell, Reason::Blocked);

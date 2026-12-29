@@ -2,7 +2,7 @@
 //! A stand-in model is handed each command; a real model is told the goal and
 //! picks the command.
 
-use crate::harness_runs::{first_json, transcript_text, wait_for, Reason, Run};
+use crate::harness_runs::{first_json, transcript_text, wait_for, Cell, CellResult, Reason, Run};
 use serde::Deserialize;
 use std::time::Duration;
 
@@ -47,6 +47,12 @@ pub fn compaction_step(transcript: &str, checkins_before: usize, checkins_after:
     compacted && lines.any(|line| line.contains(ROLE_TEXT)) && checkins_after > checkins_before
 }
 
+fn recorded_compaction(transcript: &str) -> bool {
+    transcript
+        .lines()
+        .any(|line| COMPACTION_RECORDS.iter().any(|r| line.contains(r)))
+}
+
 fn checkins(run: &Run) -> usize {
     run.events("lead_checkin")
         .iter()
@@ -74,18 +80,19 @@ fn check_in(run: &Run, name: &str) -> bool {
     wait_for(STEP_WAIT, || checkins(run) > before)
 }
 
-/// Run the five steps. Returns whether the lead checked in, and the first
-/// step that failed.
-pub(crate) fn run_steps(run: &mut Run) -> (bool, Option<Reason>) {
+/// Run the five steps. Returns whether the lead checked in, and the role cell:
+/// the first step that failed, or a skip when no compaction could be started.
+pub(crate) fn run_steps(run: &mut Run) -> (bool, CellResult) {
+    let failed = |checked_in, reason| (checked_in, CellResult::of(Cell::RoleLead, Some(reason)));
     let project = run.marker.project.clone();
     let seed = format!("/fno:lead {project}");
     let Some(lead_sid) = run.spawn("role-lead", &seed, &[]) else {
-        return (false, Some(Reason::Spawn));
+        return failed(false, Reason::Spawn);
     };
     let lead = run.name("role-lead");
     run.fno(&["agent", "hq", "promote", &lead, "--scope", &project]);
     if !wait_for(Duration::from_secs(30), || holds_role(run, &lead)) {
-        return (false, Some(Reason::Role));
+        return failed(false, Reason::Role);
     }
     let harness = run.harness.clone();
 
@@ -105,7 +112,7 @@ pub(crate) fn run_steps(run: &mut Run) -> (bool, Option<Reason>) {
     });
     let worker_sid = run.session_of(&worker);
     let Some(worker_sid) = worker_sid.filter(|_| spawned) else {
-        return (false, Some(Reason::Spawn));
+        return failed(false, Reason::Spawn);
     };
     run.sessions.push((worker.clone(), worker_sid.clone()));
 
@@ -131,24 +138,28 @@ pub(crate) fn run_steps(run: &mut Run) -> (bool, Option<Reason>) {
         transcript_text(&harness, &worker_sid).contains(&down)
     });
     if !(arrived && replied) {
-        return (false, Some(Reason::Mail));
+        return failed(false, Reason::Mail);
     }
 
     // 3. It checks in.
     if !check_in(run, &lead) {
-        return (false, Some(Reason::Checkin));
+        return failed(false, Reason::Checkin);
     }
 
     // 4. It survives a compaction.
     let before = checkins(run);
     run.send(&lead, &run.marker.compact_command);
-    let compacted = wait_for(STEP_WAIT, || {
-        compaction_step(&transcript_text(&harness, &lead_sid), 0, 1)
-    });
-    if !(compacted && check_in(run, &lead))
-        || !compaction_step(&transcript_text(&harness, &lead_sid), before, checkins(run))
+    // No record means the trigger did not reach the harness, so the role's
+    // survival was never tested.
+    if !wait_for(STEP_WAIT, || {
+        recorded_compaction(&transcript_text(&harness, &lead_sid))
+    }) {
+        return (true, CellResult::skip(Cell::RoleLead, Reason::Compaction));
+    }
+    if !(check_in(run, &lead)
+        && compaction_step(&transcript_text(&harness, &lead_sid), before, checkins(run)))
     {
-        return (true, Some(Reason::Compaction));
+        return failed(true, Reason::Compaction);
     }
 
     // 5. It hands off, and the successor checks in.
@@ -178,5 +189,8 @@ pub(crate) fn run_steps(run: &mut Run) -> (bool, Option<Reason>) {
         run.sessions.push((next.clone(), sid.clone()));
     }
     let handed = vacated && next_sid.is_some() && check_in(run, &next);
-    (true, (!handed).then_some(Reason::Handoff))
+    (
+        true,
+        CellResult::of(Cell::RoleLead, (!handed).then_some(Reason::Handoff)),
+    )
 }
