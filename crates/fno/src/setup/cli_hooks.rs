@@ -165,11 +165,9 @@ pub fn plugin_script(rel: &str) -> PathBuf {
             return root.join(rel);
         }
     }
-    let home = match env_path("FNO_HOME") {
-        Some(home) => home,
-        None => env_path("HOME").map(|home| home.join(".fno")),
-    }
-    .unwrap_or_else(|| PathBuf::from("."));
+    let home = env_path("FNO_HOME")
+        .or_else(|| env_path("HOME").map(|home| home.join(".fno")))
+        .unwrap_or_else(|| PathBuf::from("."));
     for root in fno_agent::plugin_root::plugin_root_candidates(&home) {
         if root.join(rel).exists() {
             return root.join(rel);
