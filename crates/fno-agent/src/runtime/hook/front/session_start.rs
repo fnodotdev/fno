@@ -174,11 +174,15 @@ fn install_line(harness: &str) -> String {
     }
 }
 
+/// Setup writes its markers under the state root, which `FNO_STATE_DIR` moves.
 fn setup_finished() -> bool {
-    fno_home().is_some_and(|home| {
-        let sidecar = crate::state_layout::place(&home, "sidecar");
-        sidecar.join("wizard-done").exists() || sidecar.join("setup-done").exists()
-    })
+    env_nonempty("FNO_STATE_DIR")
+        .map(PathBuf::from)
+        .or_else(fno_home)
+        .is_some_and(|root| {
+            let sidecar = crate::state_layout::place(&root, "sidecar");
+            sidecar.join("wizard-done").exists() || sidecar.join("setup-done").exists()
+        })
 }
 
 fn noop() -> i32 {

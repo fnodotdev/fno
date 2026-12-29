@@ -90,7 +90,7 @@ pub(super) async fn read_preamble<R: tokio::io::AsyncRead + Unpin>(
                 // though the sidebar no longer renders it.
                 view.backlog = backlog;
                 view.observers = observers;
-                view.drop_first_task_on_work();
+                view.sync_first_task();
                 // A restart leaves one receipt per session: read it at the
                 // first Layout (the first point panes are known) and delete it.
                 super::server_skew::report_restart_receipt(view);

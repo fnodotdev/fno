@@ -41,9 +41,7 @@ fn plugin_wired(agent: StartAgent, home: &Path) -> bool {
     if agent == CLAUDE {
         crate::setup_autowire::claude_tree(home).is_some()
     } else if agent == CODEX {
-        codex_wired(
-            &crate::cli_hooks::env_path("CODEX_HOME").unwrap_or_else(|| home.join(".codex")),
-        )
+        codex_wired(&crate::must_enable::codex_home())
     } else {
         opencode_dir(home).join("plugins/footnote.js").is_file()
     }

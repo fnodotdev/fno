@@ -367,7 +367,7 @@ run_setup_once() {
 	fi
 	if _out=$("$FNO_BIN/fno" config setup run --once $_yes --json 2>&1); then
 		printf '%s\n' "$_out"
-		if have_agent_cli; then
+		if have claude || have codex || have opencode; then
 			say "next: in your project folder, run your agent (claude, codex or opencode), then type /fno:target with one small task. In Codex, type \$fno:target."
 		else
 			say "next: run 'fno --help' to get started."

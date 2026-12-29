@@ -333,7 +333,7 @@ impl List {
 // Where each harness keeps its rules
 // ---------------------------------------------------------------------------
 
-fn codex_home() -> PathBuf {
+pub(crate) fn codex_home() -> PathBuf {
     crate::cli_hooks::env_path("CODEX_HOME")
         .unwrap_or_else(|| crate::cli_hooks::home().join(".codex"))
 }

@@ -3299,7 +3299,7 @@ async fn attach_and_run(
     view.hover_focus = crate::digest_overlay::hover_focus_enabled(Path::new(&cwd));
     view.card_graph = crate::digest_overlay::card_graph(Path::new(&cwd));
     view.status_on = crate::digest_overlay::status_row_enabled(Path::new(&cwd));
-    view.first_task = first_task::at_attach(Path::new(&cwd));
+    view.first_task = first_task::at_attach();
     view.org = crate::org_overlay::Panel::with_detail(
         crate::digest_overlay::load_readout_detailed(Path::new(&cwd)),
     );

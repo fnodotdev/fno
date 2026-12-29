@@ -44,9 +44,10 @@ impl Tip {
     }
 }
 
-/// The tip for a client attaching from `cwd`. Work is asked first, so an
-/// existing user stops at one query. An unreadable store shows nothing.
-pub(super) fn at_attach(cwd: &Path) -> Option<Tip> {
+/// The tip for an attaching client. Work is asked first, so an existing user
+/// stops at one query. An unreadable store shows nothing. The first Layout
+/// sets the folder form.
+pub(super) fn at_attach() -> Option<Tip> {
     if crate::backlog_view::external_backend_selected() {
         return None;
     }
@@ -55,10 +56,10 @@ pub(super) fn at_attach(cwd: &Path) -> Option<Tip> {
         return None;
     }
     let agent = first_step::wired_agent()?;
-    let in_repo = crate::digest_overlay::repo_root_from(cwd)
-        .join(".git")
-        .exists();
-    Some(Tip { agent, in_repo })
+    Some(Tip {
+        agent,
+        in_repo: true,
+    })
 }
 
 /// Whether the machine holds a backlog node or a registered agent. `None`
@@ -114,10 +115,19 @@ fn has_work(agents: &[AgentRow], backlog: &[BacklogCard]) -> bool {
 }
 
 impl View {
-    /// Drop the tip for good once a Layout shows work.
-    pub(super) fn drop_first_task_on_work(&mut self) {
-        if self.first_task.is_some() && has_work(&self.layout.agents, &self.backlog) {
+    /// Follow a Layout: drop the tip for good once it shows work, else read
+    /// the form from the active workspace's folder, where the shell is.
+    pub(super) fn sync_first_task(&mut self) {
+        if has_work(&self.layout.agents, &self.backlog) {
             self.first_task = None;
+        }
+        let Some(tip) = self.first_task.as_mut() else {
+            return;
+        };
+        let active = self.layout.active_squad;
+        if let Some(squad) = self.layout.squads.iter().find(|s| s.id == active) {
+            let root = crate::digest_overlay::repo_root_from(Path::new(&squad.canonical_cwd));
+            tip.in_repo = root.join(".git").exists();
         }
     }
 

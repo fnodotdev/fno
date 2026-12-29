@@ -55,7 +55,7 @@ impl View {
         self.backlog = backlog;
         self.server_proto = proto;
         self.observers = observers;
-        self.drop_first_task_on_work();
+        self.sync_first_task();
     }
 
     /// How many lines [`View::observer_lines`] returns, without building them:
