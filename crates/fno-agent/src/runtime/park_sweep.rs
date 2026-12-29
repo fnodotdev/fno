@@ -727,7 +727,8 @@ impl Records {
         }
         let dot_fno = home.root().parent().unwrap_or_else(|| home.root());
         if let Some(bus_dir) = crate::mail_paths::bus_log_path(dot_fno).parent() {
-            self.bus = crate::mail_notify_self::read_bus(bus_dir);
+            // Every retained segment: a rotation must not hide a lead's mail.
+            self.bus = fno_mail::log::read_bus_segments(&bus_dir.join("messages.jsonl"));
         }
         if let Ok(registry) = crate::state::load_registry(&home.registry_json()) {
             let id_of = crate::watch_expiry::registry_session_id;
