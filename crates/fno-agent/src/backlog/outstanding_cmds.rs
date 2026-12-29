@@ -598,6 +598,9 @@ fn deliver_notice(delivery: &crate::question_clear::Delivery, body: &str) -> Str
         DELIVERY_SENDER.to_string(),
     ];
     let (code, detail) = mail_send_captured(&argv);
+    if send_is_unconfirmed(code) {
+        return format!("outstanding: {shown}: sent to {asker}, not confirmed");
+    }
     if code != 0 {
         return format!("outstanding: {shown}: the mail to {asker} failed ({detail})");
     }
@@ -743,7 +746,8 @@ fn deliver_answer(
         argv.extend(["--origin".to_string(), "operator".to_string()]);
     }
     let (code, detail) = mail_send_captured(&argv);
-    if code != 0 {
+    let unconfirmed = send_is_unconfirmed(code);
+    if code != 0 && !unconfirmed {
         return format!(
             "outstanding: {shown} answered, but the answer did NOT reach asker {asker}: delivery failed ({detail}). Type the answer in that agent's own window, or retry: fno mail send {full_id} \"<the answer>\" --style-exception \"operator answer verbatim\""
         );
@@ -763,12 +767,23 @@ fn deliver_answer(
         ),
         session_id,
     );
+    if unconfirmed {
+        return format!(
+            "outstanding: {shown} answered; sent, not confirmed: look in the window first, before you type it again. Asker {asker} (decision {did})"
+        );
+    }
     let evidence = if detail.is_empty() {
         String::new()
     } else {
         format!(": {detail}")
     };
     format!("outstanding: {shown} answered; mail to {asker}{evidence} (decision {did})")
+}
+
+/// Exits that leave the answer possibly with the asker: the send's durable or
+/// typed copy with no landing proof, and a send killed at its time bound.
+fn send_is_unconfirmed(code: u32) -> bool {
+    code == crate::mail_receipt::NOT_LANDED_EXIT as u32 || code == 124
 }
 
 /// The registry rows behind the shared home, empty when the store cannot be
