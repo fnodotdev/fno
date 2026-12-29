@@ -335,12 +335,14 @@ fn launch_absent(
     // native lane's dispatch record, the opencode serve's record), pending
     // or claimed by now, born at or after this one. It keeps this record
     // open with or without a launch head, because a started program with no
-    // head is exactly the hang that must still be mailed. The command test
-    // is what keeps two spawns of one call from holding each other open:
-    // both records then store the same text.
+    // head is exactly the hang that must still be mailed. An empty-session
+    // record is the serve's under a dropped edge: unattributable, so it
+    // counts, and the miss direction is a kept watch, never a closed one.
+    // The command test is what keeps two spawns of one call from holding
+    // each other open: both records then store the same text.
     let twin = candidates.iter().any(|(twin_path, twin)| {
         twin_path != path
-            && twin.launcher_session == caller
+            && (twin.launcher_session == caller || twin.launcher_session.is_empty())
             && twin.launched_at_ms >= record.launched_at_ms
             && record
                 .launch

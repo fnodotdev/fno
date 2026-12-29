@@ -541,9 +541,10 @@ fn close_arm_claimed_record(home: &crate::paths::AgentsHome, caller: &str, t0: i
         "Bash",
         json!({"stdout": "", "interrupted": false}),
     ));
+    let (_, claimed) = close_probe_pending(home, "wt1p8").expect("claimed copy");
     assert!(
-        close_probe_pending(home, "wt1p8").is_some(),
-        "a claimed record is never touched"
+        claimed.child_session.as_deref() == Some("sess-wt1p8"),
+        "the claimed copy keeps its child binding"
     );
 }
 
@@ -568,6 +569,7 @@ fn spawn_watch_close_custody_and_match_arms() {
     custody_arm_pair_same_text(&home, caller, t0);
     custody_arm_pi_omp(&home, caller, t0);
     custody_arm_claimed_twin(&home, caller, t0);
+    custody_arm_unattributed_twin(&home, caller, t0);
     custody_arm_unnamed_close(&home, caller, t0);
 
     match prior_home {
@@ -704,6 +706,40 @@ fn custody_arm_claimed_twin(home: &crate::paths::AgentsHome, caller: &str, t0: i
     assert!(
         close_probe_pending_open(home, "wt2p6").is_some(),
         "a claimed twin keeps the pending record open"
+    );
+}
+
+/// An empty-session record is the serve's under a dropped edge:
+/// unattributable, so it keeps the record open too.
+fn custody_arm_unattributed_twin(home: &crate::paths::AgentsHome, caller: &str, t0: i64) {
+    close_probe_record(home, &close_probe_cmd("wt2p7"), caller, t0 + 330_000);
+    crate::launch_record::write_record(
+        home.root(),
+        crate::launch_record::Launch {
+            harness: "claude".into(),
+            resume: None,
+            name: Some("wt2p7".into()),
+            node: None,
+            slot: None,
+            provider: None,
+            model: None,
+            cwd: home.root().to_string_lossy().into_owned(),
+        },
+        "",
+        None,
+        &home.root().to_string_lossy(),
+        t0 + 335_000,
+    )
+    .expect("unattributed twin");
+    close_probe_run(&close_probe_payload(
+        "wt2p7",
+        caller,
+        "Bash",
+        json!({"stdout": "", "interrupted": false}),
+    ));
+    assert!(
+        close_probe_pending_open(home, "wt2p7").is_some(),
+        "an empty-session twin keeps the record open"
     );
 }
 
