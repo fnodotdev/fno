@@ -227,7 +227,9 @@ fn marker_sink(harness: &str, session_id: &str, resume: bool) -> Option<std::pat
         crate::harness::Harness::parse(harness),
         crate::harness::Harness::Codex | crate::harness::Harness::Opencode
     );
-    if !in_pane && (!daemon_hosted || is_spawned_session(session_id)) {
+    if !in_pane
+        && (!daemon_hosted || under_another_harness(harness) || is_spawned_session(session_id))
+    {
         return None;
     }
     let cwd = std::env::current_dir().ok()?;
@@ -247,6 +249,25 @@ fn tty_cache_path(session_id: &str) -> Option<std::path::PathBuf> {
         .map(|c| if c == '/' || c == '.' { '_' } else { c })
         .collect();
     Some(runtime_pin_dir()?.join(key))
+}
+
+/// True when a different harness is among this hook's ancestors: a nested run
+/// (a `codex exec` inside a claude turn) has no pane of its own to mark.
+fn under_another_harness(harness: &str) -> bool {
+    let table = crate::spawn_context::ancestry_table();
+    let mut pid = unsafe { libc::getppid() } as u32;
+    for _ in 0..25 {
+        let Some(row) = table.get(&pid) else {
+            break;
+        };
+        if crate::spawn_context::harness_name_of_command(&row.command)
+            .is_some_and(|name| name != harness)
+        {
+            return true;
+        }
+        pid = row.ppid;
+    }
+    false
 }
 
 /// True when a spawned row holds this session.

@@ -151,6 +151,9 @@ pub struct Pane {
     /// The last marker was a harness's turn end: its process still holds the
     /// pane, so the shell layer stays busy and the pane reads Done.
     turn_done: bool,
+    /// A shell prompt marker was seen, so the shell will say when the harness
+    /// quits. Without one a turn end is not held, or it would never clear.
+    saw_prompt: bool,
     /// Running sum of `text.len()` across retained `blocks`, so eviction can
     /// bound retained block memory by BYTES (a high-output agent's blocks would
     /// otherwise pin gigabytes under a count-only cap - the whole point of
@@ -291,6 +294,7 @@ impl Pane {
             next_seq: 0,
             saw_marker: false,
             turn_done: false,
+            saw_prompt: false,
             retained_bytes: 0,
             max_block_bytes: max_block_bytes.max(1),
             max_retained_bytes: max_retained_bytes.max(1),
@@ -1513,8 +1517,9 @@ impl Pane {
             other => other,
         };
         // `B` sits inside a prompt, after `A`; any other marker ends the turn end.
+        self.saw_prompt |= m == Osc133::PromptStart;
         if m != Osc133::CmdStart {
-            self.turn_done = matches!(m, Osc133::TurnDone);
+            self.turn_done = self.saw_prompt && m == Osc133::TurnDone;
         }
         match m {
             Osc133::OutputStart => {
@@ -3553,6 +3558,8 @@ mod tests {
         // until the shell's own prompt returns.
         let mut agent = Pane::new(6, 40);
         agent.feed(b"\x1b]133;C\x07\x1b]133;D;0;fno-turn\x07");
+        assert!(!agent.turn_done(), "no prompt seen, nothing would clear it");
+        agent.feed(b"\x1b]133;A\x07\x1b]133;C\x07\x1b]133;D;0;fno-turn\x07");
         assert!(agent.turn_done());
         assert_eq!(agent.shell_activity(), ShellActivity::Running);
         agent.feed(b"\x1b]133;C;fno-turn\x07");
