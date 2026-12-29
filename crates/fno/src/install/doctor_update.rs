@@ -2621,8 +2621,8 @@ fn post_install_steps(
 }
 
 /// The plugin-stage restage, plus the codex refresh: a forced converge on the
-/// dev channel, or a move of the release channel's pin to the new release. Codex
-/// syncs no release copy by itself, so only this moves it. The stage holds skills, hooks and scripts, none of them
+/// dev channel, or a move of the release channel's pin. The stage holds skills,
+/// hooks and scripts, none of them
 /// compiled. Returns whether the codex refresh ran; that refresh used to
 /// chain the reclaim inline (plugin-install chains it after every full
 /// install), and the update passes --no-reclaim and runs the janitor after
@@ -2658,26 +2658,19 @@ fn restage_plugin(
         eprintln!("fno update: WARNING: the trust store copy exited {code}; continuing");
         failed.push("trust store copy".into());
     }
-    // A restage keeps the version; codex re-copies its plugin cache only on a
-    // forced converge, so the dev-channel marker gates the refresh.
-    let channel = codex_channel();
-    if channel.as_deref() == Some("release") {
-        let started = Instant::now();
-        let args: Vec<String> =
-            ["plugin-install".into(), "codex".into(), "--release".into()].to_vec();
-        let code = run_inherit(&agents_bin, &args);
+    let started = Instant::now();
+    if let Some(code) = move_codex_release_pin(&agents_bin) {
         phases.push(PhaseTime {
             name: "codex release pin",
             took: started.elapsed(),
         });
         if code != 0 {
-            eprintln!(
-                "fno update: WARNING: post-install codex release pin exited {code}; continuing"
-            );
             failed.push("post-install codex release pin".into());
         }
     }
-    let codex_source = source.filter(|_| channel.as_deref() == Some("dev"));
+    // A restage keeps the version; codex re-copies its plugin cache only on a
+    // forced converge, so the dev-channel marker gates the refresh.
+    let codex_source = source.filter(|_| codex_channel().as_deref() == Some("dev"));
     if let Some(source) = codex_source {
         let started = Instant::now();
         let args: Vec<String> = [
@@ -2700,6 +2693,21 @@ fn restage_plugin(
         }
     }
     codex_source.is_some()
+}
+
+/// Move the Codex release channel's pin to the release `agents_bin` ships, and
+/// return its exit code. Codex syncs no release copy by itself, so only an
+/// update moves it. None on any other channel.
+pub(crate) fn move_codex_release_pin(agents_bin: &Path) -> Option<i32> {
+    if codex_channel().as_deref() != Some("release") {
+        return None;
+    }
+    let args: Vec<String> = ["plugin-install".into(), "codex".into(), "--release".into()].to_vec();
+    let code = run_inherit(agents_bin, &args);
+    if code != 0 {
+        eprintln!("fno update: WARNING: post-install codex release pin exited {code}; continuing");
+    }
+    Some(code)
 }
 
 /// The channel in `$CODEX_HOME/footnote/plugin-channel.json` (env, else
