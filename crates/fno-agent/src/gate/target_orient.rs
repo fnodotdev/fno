@@ -411,7 +411,7 @@ fn cargo_runs_in_ci(project_root: &Path) -> bool {
         || crate::test_run::agent_freeze_set(project_root)
 }
 
-fn tests_line(project_root: &Path) -> String {
+pub(crate) fn tests_line(project_root: &Path) -> String {
     let mut cmds: Vec<&str> = Vec::new();
     if project_root.join("pyproject.toml").is_file()
         || project_root.join("cli/pyproject.toml").is_file()

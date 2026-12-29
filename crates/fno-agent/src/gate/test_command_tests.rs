@@ -59,6 +59,11 @@ fn the_shell_separator_never_reaches_pytest() {
 
 #[test]
 fn repo_root_walks_up_to_the_checkout_marker() {
+    // A user's project is told its own test command; this checkout runs ours.
+    let user = tempfile::tempdir().unwrap();
+    std::fs::write(user.path().join("package.json"), "{}").unwrap();
+    assert!(user_project_answer(user.path()).unwrap().contains("npm test"));
+    assert!(user_project_answer(Path::new(env!("CARGO_MANIFEST_DIR"))).is_none());
     let tmp = tempfile::tempdir().unwrap();
     let deep = tmp.path().join("crates/fno-agent");
     std::fs::create_dir_all(&deep).unwrap();

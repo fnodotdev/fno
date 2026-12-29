@@ -802,8 +802,33 @@ fn parse_command_flags(args: &[String]) -> ParsedFlags {
     ParsedFlags { stream, log, rest }
 }
 
+/// The answer for a user's project, or `None` in the fno repo. This command
+/// runs the fno repo's own suites, so elsewhere it names the project's own
+/// test command instead of running pytest on whatever it finds.
+fn user_project_answer(cwd: &Path) -> Option<String> {
+    if crate::test_delta::house_rules_apply(cwd) {
+        return None;
+    }
+    let root = cwd
+        .ancestors()
+        .find(|dir| dir.join(".git").exists())
+        .unwrap_or(cwd);
+    let own = crate::target_orient::tests_line(root);
+    Some(if own.starts_with("unknown") {
+        "fno doctor test runs the footnote repo's own suite only, and no test command was found in this project. Run the tests the way this project documents them.".to_string()
+    } else {
+        format!("fno doctor test runs the footnote repo's own suite only. This project's tests: {own}")
+    })
+}
+
 /// The command entry: `fno-agent test <argv>`.
 pub fn run_test_command(args: &[String]) -> i32 {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    if let Some(answer) = user_project_answer(&cwd) {
+        // Exit 2: nothing ran, so this never reads as a green suite.
+        eprintln!("{answer}");
+        return 2;
+    }
     let flags = parse_command_flags(args);
     let rest = flags.rest;
     // Scope statement, every RUN, pass or fail: a green run here is pytest's
