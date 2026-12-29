@@ -648,7 +648,10 @@ jobs:
             # pin its own sha; a relative source needs none. Main's catalog
             # moves only at stable.
             catalog="$stamp/.claude-plugin/marketplace.json"
-            jq '.plugins |= map(if .name == "fno" then .source = "./plugin-dist/fno" else . end)' \
+            # The catalog takes its own name, so a candidate never occupies
+            # the public `fno` entry and the public install commands keep
+            # working (claude plugin marketplace add fnodotdev/fno).
+            jq '.name = "fno-rc" | .plugins |= map(select(.name == "fno") | .source = "./plugin-dist/fno")' \
               "$catalog" > "${RUNNER_TEMP}/rc-marketplace.json"
             cp "${RUNNER_TEMP}/rc-marketplace.json" "$catalog"
             git -C "$stamp" add -u
@@ -759,6 +762,7 @@ jobs:
             done
           fi
 
+          RC_NOTE="In Claude Code this candidate installs as fno@fno-rc and turns fno@fno off. Its plugin options and data are its own, not fno@fno's."
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             # Notes span the previous PLAIN release only (rcs use --prerelease).
             start_tag="$(git tag -l 'v[0-9]*' | grep -Ev 'rc|dev' | sort -V | tail -1 || true)"
@@ -768,9 +772,9 @@ jobs:
               # gh appends the generated notes after the provided ones.
               gh release create "$TAG" --prerelease --verify-tag --generate-notes $extra \
                 --title "${TAG} (required patch release: ${REQUIRED})" \
-                --notes "Required patch release: ${REQUIRED} on main is not on crates.io. The stable click publishes it first, then fno-agent and fno at matching pins." dist/*
+                --notes "Required patch release: ${REQUIRED} on main is not on crates.io. The stable click publishes it first, then fno-agent and fno at matching pins. ${RC_NOTE}" dist/*
             elif [ "$CHANNEL" = "rc" ]; then
-              gh release create "$TAG" --prerelease --verify-tag --generate-notes $extra --title "$TAG" dist/*
+              gh release create "$TAG" --prerelease --verify-tag --generate-notes $extra --title "$TAG" --notes "$RC_NOTE" dist/*
             else
               gh release create "$TAG" --latest --verify-tag --notes-file "$notes" --title "$TAG" dist/*
             fi

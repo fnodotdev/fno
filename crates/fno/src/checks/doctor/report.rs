@@ -764,6 +764,8 @@ pub(crate) fn plugin_file_report(active_raw: &str) -> Value {
             "fno@footnote"
         } else if posix.contains("/.claude/plugins/cache/fno-dev/") {
             "fno@fno-dev"
+        } else if posix.contains("/.claude/plugins/cache/fno-rc/") {
+            "fno@fno-rc"
         } else {
             "fno@fno"
         };

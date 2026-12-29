@@ -175,6 +175,8 @@ const LEGACY_MARKETPLACE_NAME: &str = "footnote";
 const PLUGIN_ID: &str = "fno@fno";
 const DEV_PLUGIN_ID: &str = "fno@fno-dev";
 const LEGACY_PLUGIN_ID: &str = "fno@footnote";
+/// The release candidate's id; its catalog is `fno-rc`.
+const CANDIDATE_PLUGIN_ID: &str = "fno@fno-rc";
 
 /// The fno records in a known_marketplaces.json, the local stage first.
 fn known_fno_marketplaces(known: &Value) -> Vec<&Value> {
@@ -204,10 +206,15 @@ fn is_local_source(record: &Value) -> bool {
 /// each. None when no id is registered.
 fn registry_fno_entries(registry: &Value) -> Option<Vec<&Value>> {
     let plugins = registry.get("plugins")?;
-    let lists: Vec<&Vec<Value>> = [DEV_PLUGIN_ID, PLUGIN_ID, LEGACY_PLUGIN_ID]
-        .iter()
-        .filter_map(|id| plugins.get(*id).and_then(Value::as_array))
-        .collect();
+    let lists: Vec<&Vec<Value>> = [
+        DEV_PLUGIN_ID,
+        PLUGIN_ID,
+        LEGACY_PLUGIN_ID,
+        CANDIDATE_PLUGIN_ID,
+    ]
+    .iter()
+    .filter_map(|id| plugins.get(*id).and_then(Value::as_array))
+    .collect();
     (!lists.is_empty()).then(|| lists.into_iter().flatten().collect())
 }
 
@@ -1363,6 +1370,39 @@ fn claude_remote_remedy(plugin_id: &str) -> String {
     )
 }
 
+/// `fno@fno` and a candidate's `fno@fno-rc` both on, so every hook runs
+/// twice: a person ran the public install commands beside a candidate.
+fn candidate_beside_stable(claude: &Path) -> Option<RenameFinding> {
+    #[derive(serde::Deserialize, Default)]
+    struct Registry {
+        #[serde(default)]
+        plugins: std::collections::BTreeMap<String, serde::de::IgnoredAny>,
+    }
+    #[derive(serde::Deserialize, Default)]
+    struct Settings {
+        #[serde(rename = "enabledPlugins", default)]
+        enabled: std::collections::BTreeMap<String, serde_json::Value>,
+    }
+    let read = |name: &str| std::fs::read_to_string(claude.join(name)).ok();
+    let registry: Registry = serde_json::from_str(&read("plugins/installed_plugins.json")?).ok()?;
+    let settings: Settings = read("settings.json")
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    let on = |id: &str| {
+        registry.plugins.contains_key(id)
+            && settings.enabled.get(id).and_then(Value::as_bool) != Some(false)
+    };
+    (on(PLUGIN_ID) && on(CANDIDATE_PLUGIN_ID)).then(|| RenameFinding {
+        harness: "claude",
+        kind: "candidate-beside-stable",
+        name: CANDIDATE_PLUGIN_ID.to_string(),
+        detail: format!(
+            "claude has {PLUGIN_ID} and {CANDIDATE_PLUGIN_ID} both on, so every fno hook runs twice"
+        ),
+        command: "fno config setup auto-wire".to_string(),
+    })
+}
+
 /// The old-name registrations on this machine: Claude marketplaces whose
 /// url still names a renamed repo, plugin ids registered under the
 /// pre-rename marketplace, and the Codex plugin entry that names a
@@ -1450,6 +1490,9 @@ fn rename_findings() -> Vec<RenameFinding> {
                 command,
             });
         }
+    }
+    if let Some(finding) = candidate_beside_stable(&claude) {
+        findings.push(finding);
     }
     if local_stage_holds_public_name(&claude) {
         findings.push(RenameFinding {

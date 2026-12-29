@@ -71,7 +71,11 @@ EOF
   elif version_below_floor "$plugin_v" "$bin_v" && [[ "$PLUGIN_ROOT" == */plugins/cache/* ]]; then
     # Only a marketplace-installed plugin can be fixed by `claude plugin update`;
     # a staged source tree carries a placeholder plugin.json version.
-    echo "fno: the plugin ($plugin_v) is older than the binary ($bin_v). Run: claude plugin update fno@fno, then restart Claude Code."
+    # A candidate's marketplace is pinned at its own tag, so `plugin update`
+    # cannot move it; the wiring step can.
+    local fix="claude plugin update fno@fno"
+    [[ "$PLUGIN_ROOT" == */plugins/cache/fno-rc/* ]] && fix="fno config setup auto-wire"
+    echo "fno: the plugin ($plugin_v) is older than the binary ($bin_v). Run: $fix, then restart Claude Code."
   fi
 }
 if [[ -n "$FNO_BIN" ]]; then

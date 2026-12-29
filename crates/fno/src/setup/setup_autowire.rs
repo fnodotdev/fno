@@ -215,6 +215,232 @@ fn id_starts_fno(row: &Value) -> bool {
         .unwrap_or(false)
 }
 
+/// A release candidate has its own catalog name, so the public `fno`
+/// registration and `claude plugin marketplace add fnodotdev/fno` keep working.
+const CANDIDATE_MARKETPLACE: &str = "fno-rc";
+const CANDIDATE_ID: &str = "fno@fno-rc";
+const STABLE_ID: &str = "fno@fno";
+
+/// Present while fno itself holds `fno@fno` off for a candidate, so a stable
+/// program never turns on a plugin a person turned off.
+fn stable_off_record(home: &Path) -> PathBuf {
+    home.join(".fno/install/claude-stable-off")
+}
+
+fn record_stable_off(home: &Path) {
+    let path = stable_off_record(home);
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Err(e) = std::fs::write(&path, "fno turned fno@fno off for a candidate\n") {
+        eprintln!("  claude: could not record that {STABLE_ID} is off ({e}); a later stable install may leave it off: claude plugin enable {STABLE_ID}");
+    }
+}
+
+/// `v1.2.3rc4` for an rc version in either spelling (`1.2.3-rc.4`,
+/// `1.2.3rc4`); None for anything else.
+pub fn candidate_tag(version: &str) -> Option<String> {
+    let version = version.trim_start_matches('v').replace("-rc.", "rc");
+    let (core, n) = version.split_once("rc")?;
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    (core.split('.').count() == 3 && core.split('.').all(digits) && digits(n))
+        .then(|| format!("v{version}"))
+}
+
+#[derive(serde::Deserialize)]
+struct PluginRow {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    version: Option<String>,
+}
+
+fn plugin_rows(list_json: &str) -> Vec<PluginRow> {
+    serde_json::from_str(list_json).unwrap_or_default()
+}
+
+/// The ref the `fno-rc` marketplace is registered at: None when it is not
+/// registered, Some(None) when it is registered with no ref.
+fn candidate_registration(home: &Path) -> Option<Option<String>> {
+    #[derive(serde::Deserialize)]
+    struct Known {
+        #[serde(rename = "fno-rc")]
+        candidate: Option<Entry>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Entry {
+        source: Source,
+    }
+    #[derive(serde::Deserialize)]
+    struct Source {
+        #[serde(rename = "ref")]
+        git_ref: Option<String>,
+    }
+    let dir = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".claude"));
+    let text = std::fs::read_to_string(dir.join("plugins/known_marketplaces.json")).ok()?;
+    let known: Known = serde_json::from_str(&text).ok()?;
+    known.candidate.map(|entry| entry.source.git_ref)
+}
+
+/// A ref a person set by hand on `fno-rc`: registered, and not an rc tag.
+fn hand_set(registration: &Option<Option<String>>) -> Option<String> {
+    match registration {
+        Some(Some(r)) if candidate_tag(r).is_none() => Some(r.clone()),
+        Some(None) => Some("its default branch".into()),
+        _ => None,
+    }
+}
+
+/// Install this candidate as `fno@fno-rc`. `fno@fno` goes off only after the
+/// candidate installed, so a failed step leaves the stable plugin on.
+fn candidate_wire(home: &Path, tag: &str, rows: &[PluginRow], run: Run) -> Outcome {
+    let registration = candidate_registration(home);
+    if let Some(r) = hand_set(&registration) {
+        return Outcome::Manual(format!(
+            "the {CANDIDATE_MARKETPLACE} marketplace is set to {r} by hand, so it stays; this fno is {tag}"
+        ));
+    }
+    let has_stable = rows.iter().any(|row| row.id == STABLE_ID);
+    let installed = rows.iter().any(|row| {
+        row.id == CANDIDATE_ID
+            && row.version.as_deref().and_then(candidate_tag).as_deref() == Some(tag)
+    });
+    if !installed {
+        if registration.is_some() || rows.iter().any(|row| row.id == CANDIDATE_ID) {
+            // An older candidate: the stable plugin is on while it is replaced.
+            if has_stable && stable_off_record(home).exists() {
+                let _ = run(&["claude", "plugin", "enable", STABLE_ID]);
+            }
+            let _ = run(&[
+                "claude",
+                "plugin",
+                "marketplace",
+                "remove",
+                CANDIDATE_MARKETPLACE,
+            ]);
+        }
+        let source = format!("{MARKETPLACE}#{tag}");
+        let add = [
+            "claude",
+            "plugin",
+            "marketplace",
+            "add",
+            &source,
+            "--sparse",
+            ".claude-plugin",
+            "plugin-dist",
+        ];
+        let failure = retry_once(&add, run)
+            .or_else(|| retry_once(&["claude", "plugin", "install", CANDIDATE_ID], run));
+        if let Some(e) = failure {
+            let _ = run(&[
+                "claude",
+                "plugin",
+                "marketplace",
+                "remove",
+                CANDIDATE_MARKETPLACE,
+            ]);
+            let restored = restore_stable(has_stable, run);
+            let _ = std::fs::remove_file(stable_off_record(home));
+            return Outcome::Failed(format!(
+                "the candidate {tag} did not install; {restored}; {e}"
+            ));
+        }
+    } else {
+        let _ = run(&["claude", "plugin", "enable", CANDIDATE_ID]);
+    }
+    if has_stable {
+        match run(&["claude", "plugin", "disable", STABLE_ID]) {
+            Ok(_) => record_stable_off(home),
+            Err(e) if e.contains("already disabled") => {}
+            Err(e) => {
+                let _ = run(&["claude", "plugin", "disable", CANDIDATE_ID]);
+                return Outcome::Failed(format!(
+                    "{STABLE_ID} did not turn off, so {CANDIDATE_ID} is off; {STABLE_ID} is on; {e}"
+                ));
+            }
+        }
+    }
+    let note = format!("candidate {tag} as {CANDIDATE_ID}; restart Claude Code");
+    if installed {
+        Outcome::Already(note)
+    } else {
+        Outcome::Installed(note)
+    }
+}
+
+/// Turn the stable plugin on after a failed candidate step, installing it
+/// first where this machine has none.
+fn restore_stable(has_stable: bool, run: Run) -> String {
+    let result = if has_stable {
+        run(&["claude", "plugin", "enable", STABLE_ID])
+    } else {
+        run(&["claude", "plugin", "marketplace", "add", MARKETPLACE])
+            .and_then(|_| run(&["claude", "plugin", "install", STABLE_ID]))
+    };
+    match result {
+        Ok(_) => "fno@fno is on".into(),
+        Err(e) if e.contains("already enabled") => "fno@fno is on".into(),
+        Err(e) => format!(
+            "fno@fno could not be turned on ({}): {CLAUDE_INSTALL_FIX}",
+            one_line(&e)
+        ),
+    }
+}
+
+/// A stable program on a machine that ran a candidate: the stable plugin
+/// comes on first, and only then does the candidate go.
+pub fn leave_candidate(home: &Path, want: &str, list_json: &str, run: Run) -> Outcome {
+    let rows = plugin_rows(list_json);
+    let stable = rows.iter().find(|row| row.id == STABLE_ID);
+    let turned_off_by_fno = stable_off_record(home).exists();
+    // On before the update, so a stable that sat off is updated as a live one.
+    if stable.is_some() && turned_off_by_fno {
+        let _ = run(&["claude", "plugin", "enable", STABLE_ID]);
+    }
+    let outcome = match stable.and_then(|row| row.version.as_deref()) {
+        Some(old) if old != want => claude_upgrade(old, want, run),
+        _ if stable.is_some() => Outcome::Already(String::new()),
+        _ => match retry_once(
+            &["claude", "plugin", "marketplace", "add", MARKETPLACE],
+            run,
+        )
+        .or_else(|| retry_once(&["claude", "plugin", "install", STABLE_ID], run))
+        {
+            None => Outcome::Installed(String::new()),
+            Some(e) => Outcome::Failed(format!("the candidate stays; {e}")),
+        },
+    };
+    if stable.is_none() && matches!(outcome, Outcome::Failed(_)) {
+        return outcome;
+    }
+    if turned_off_by_fno {
+        if stable.is_none() {
+            let _ = run(&["claude", "plugin", "enable", STABLE_ID]);
+        }
+        let _ = std::fs::remove_file(stable_off_record(home));
+    }
+    let registration = candidate_registration(home);
+    if hand_set(&registration).is_some() {
+        let _ = run(&["claude", "plugin", "disable", CANDIDATE_ID]);
+    } else {
+        let _ = run(&[
+            "claude",
+            "plugin",
+            "marketplace",
+            "remove",
+            CANDIDATE_MARKETPLACE,
+        ]);
+    }
+    match outcome {
+        Outcome::Failed(m) => Outcome::Failed(m),
+        _ => Outcome::Installed("left the candidate for fno@fno; restart Claude Code".into()),
+    }
+}
+
 /// `want` is this binary's version: the release plugin ships with the same
 /// number, so any other `fno@fno` version is stale, older or not (the
 /// version scheme was reset once, so 0.4.x predates 0.0.x).
@@ -226,6 +452,16 @@ pub fn claude_wire(home: &Path, want: &str, run: Run) -> Outcome {
         return Outcome::Already("skills-dir".into());
     }
     if let Ok(list) = run(&["claude", "plugin", "list", "--json"]) {
+        let rows = plugin_rows(&list);
+        // A dev stage is the one plugin that is on; neither channel moves it.
+        if !rows.iter().any(|row| row.id == "fno@fno-dev") {
+            if let Some(tag) = candidate_tag(want) {
+                return candidate_wire(home, &tag, &rows, run);
+            }
+            if rows.iter().any(|row| row.id == CANDIDATE_ID) {
+                return leave_candidate(home, want, &list, run);
+            }
+        }
         if claude_list_has_fno(&list) {
             return match claude_fno_version(&list) {
                 Some(old) if old != want => claude_upgrade(&old, want, run),

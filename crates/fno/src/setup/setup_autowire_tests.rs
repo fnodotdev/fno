@@ -206,6 +206,82 @@ fn auto_wire_pure_contracts_hold() {
         claude_wire(&home, "0.0.19", &stuck),
         Outcome::Failed(m) if m.contains("still 0.4.5") && m.contains("claude plugin update fno@fno")
     ));
+    // An rc program installs from its own catalog, `fno-rc`, at its own tag.
+    // `fno@fno` goes off only after `fno@fno-rc` installed, so one plugin is
+    // on at every end state, and the public `fno` entry is never touched.
+    let calls = std::cell::RefCell::new(Vec::<String>::new());
+    let rows = std::cell::Cell::new(r#"[{"id": "fno@fno", "version": "0.0.25"}]"#);
+    let broken = std::cell::Cell::new("");
+    let claude = |argv: &[&str]| {
+        let line = argv.join(" ");
+        calls.borrow_mut().push(line.clone());
+        if argv.contains(&"list") {
+            Ok(rows.get().to_string())
+        } else if !broken.get().is_empty() && line.contains(broken.get()) {
+            Err("boom".to_string())
+        } else {
+            Ok(String::new())
+        }
+    };
+    let add = "claude plugin marketplace add fnodotdev/fno#v0.0.26rc1 --sparse .claude-plugin plugin-dist";
+    assert!(matches!(
+        claude_wire(&home, "0.0.26-rc.1", &claude),
+        Outcome::Installed(note) if note.contains("fno@fno-rc")
+    ));
+    assert_eq!(
+        calls.borrow().as_slice(),
+        [
+            "claude plugin list --json",
+            add,
+            "claude plugin install fno@fno-rc",
+            "claude plugin disable fno@fno"
+        ]
+    );
+    // A failed install leaves the stable plugin on and the candidate out.
+    calls.borrow_mut().clear();
+    broken.set("install fno@fno-rc");
+    assert!(matches!(
+        claude_wire(&home, "0.0.26-rc.1", &claude),
+        Outcome::Failed(m) if m.contains("fno@fno is on")
+    ));
+    assert!(calls
+        .borrow()
+        .iter()
+        .any(|c| c == "claude plugin enable fno@fno"));
+    assert!(!calls.borrow().iter().any(|c| c.contains("disable fno@fno")));
+    broken.set("");
+    // A ref a person set by hand stays, and the message names it.
+    let known = home.join(".claude/plugins/known_marketplaces.json");
+    std::fs::create_dir_all(known.parent().unwrap()).unwrap();
+    std::fs::write(&known, r#"{"fno-rc": {"source": {"source": "github", "repo": "fnodotdev/fno", "ref": "my-branch"}}}"#).unwrap();
+    calls.borrow_mut().clear();
+    assert!(matches!(
+        claude_wire(&home, "0.0.26-rc.1", &claude),
+        Outcome::Manual(m) if m.contains("my-branch")
+    ));
+    assert_eq!(calls.borrow().as_slice(), ["claude plugin list --json"]);
+    // A stable program leaves the candidate: the stable plugin first, then
+    // the candidate catalog goes. It turns `fno@fno` on because fno's own
+    // record says fno turned it off.
+    std::fs::create_dir_all(home.join(".fno/install")).unwrap();
+    std::fs::write(home.join(".fno/install/claude-stable-off"), "").unwrap();
+    std::fs::write(&known, r#"{"fno-rc": {"source": {"ref": "v0.0.26rc1"}}}"#).unwrap();
+    rows.set(r#"[{"id": "fno@fno-rc", "version": "0.0.26rc1"}]"#);
+    calls.borrow_mut().clear();
+    assert!(matches!(
+        claude_wire(&home, "0.0.26", &claude),
+        Outcome::Installed(note) if note.contains("left the candidate")
+    ));
+    assert_eq!(
+        calls.borrow().as_slice(),
+        [
+            "claude plugin list --json",
+            "claude plugin marketplace add fnodotdev/fno",
+            "claude plugin install fno@fno",
+            "claude plugin enable fno@fno",
+            "claude plugin marketplace remove fno-rc"
+        ]
+    );
     std::fs::remove_dir_all(&home).ok();
 
     // The gemini and opencode legs install from the tree the Claude leg left:

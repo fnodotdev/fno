@@ -974,6 +974,24 @@ fn sync_plugin(want: &str) {
     if ids.is_empty() {
         return;
     }
+    // `fno update` moves to a stable release, so a candidate plugin goes.
+    if ids.iter().any(|(id, _)| id == "fno@fno-rc")
+        && crate::setup_autowire::candidate_tag(want).is_none()
+    {
+        let run = |argv: &[&str]| {
+            claude_plugin(argv.get(2..).unwrap_or_default(), 120).map_err(|e| e.to_string())
+        };
+        let home = std::env::var_os("HOME")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_default();
+        let list = claude_plugin(&["list", "--json"], 10).unwrap_or_default();
+        let outcome = crate::setup_autowire::leave_candidate(&home, want, &list, &run);
+        println!(
+            "{}",
+            crate::setup_autowire::outcome_line("claude", &outcome)
+        );
+        return;
+    }
     if let Err(why) = claude_plugin(&["marketplace", "update"], 60) {
         eprintln!("fno update: WARNING: marketplace refresh failed ({why}); {BY_HAND}");
     }

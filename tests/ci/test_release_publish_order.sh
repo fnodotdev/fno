@@ -309,6 +309,8 @@ rc_target="$(sed -n 's/^target=//p' "$work/run3/out")"
 [ "$(catalog_source "$rc_target")" = '"./plugin-dist/fno"' ] &&
   [ -n "$(git -C "$ws" ls-tree "$rc_target" plugin-dist)" ]
 check "an rc stamp carries the payload and a catalog that serves it" $?
+[ "$(git -C "$ws" show "$rc_target:.claude-plugin/marketplace.json" | jq -c '[.name, [.plugins[].name]]')" = '["fno-rc",["fno"]]' ]
+check "an rc catalog is named fno-rc and lists only fno" $?
 g tag stamped-probe "$rc_target"
 [ "$(cd "$ws" && bash scripts/release/candidate-sha.sh stamped-probe)" = "$sha" ]
 check "a stamped candidate tag reads as its main commit" $?
