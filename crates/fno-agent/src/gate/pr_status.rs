@@ -1078,18 +1078,6 @@ pub(crate) fn job_ref(check: &Value) -> Option<(String, String, String)> {
         .map(|c| (c[1].to_string(), c[2].to_string(), c[3].to_string()))
 }
 
-/// The (owner, repo, run id) an Actions check names. One read of the run's
-/// jobs answers for every job of the attempt, so the undetailed tail of a
-/// red is proved with one read instead of one per job.
-fn run_ref(check: &Value) -> Option<(String, String, String)> {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| {
-        Regex::new(r"^https?://[^/]+/([^/]+)/([^/]+)/actions/runs/(\d+)/job/\d+").unwrap()
-    });
-    re.captures(check_details_url(check))
-        .map(|c| (c[1].to_string(), c[2].to_string(), c[3].to_string()))
-}
-
 /// One completed attempt's log, cached by job id: `<cache>/job-<slug-key>-<job_id>.json`
 /// holds `{ts, log}`. A job id names one attempt, so the file never needs a
 /// TTL; the gc reaper's window bounds it. A failed read is never cached.
@@ -1331,10 +1319,20 @@ fn mark_no_steps(entry: &mut Value) {
 fn undetailed_jobs_ran_no_steps<P: GhProbe>(probe: &P, cwd: &Path, failing: &[Value]) -> bool {
     let mut runs: BTreeMap<(String, String, String), Vec<String>> = BTreeMap::new();
     for check in failing.iter().skip(MAX_DETAILED_FAILURES) {
-        let (Some(run), Some((_, _, job_id))) = (run_ref(check), job_ref(check)) else {
+        // `job_ref` matched `/actions/runs/<id>/job/<id>`, so the segment
+        // after `runs/` is the run id.
+        let (Some((owner, repo, job_id)), Some(run_id)) = (
+            job_ref(check),
+            check_details_url(check)
+                .split("/actions/runs/")
+                .nth(1)
+                .and_then(|tail| tail.split('/').next()),
+        ) else {
             return false;
         };
-        runs.entry(run).or_default().push(job_id);
+        runs.entry((owner, repo, run_id.to_string()))
+            .or_default()
+            .push(job_id);
     }
     !runs.is_empty()
         && runs.into_iter().all(|((owner, repo, run_id), job_ids)| {
