@@ -65,6 +65,11 @@ fn every_way_of_not_knowing_refuses_and_only_an_empty_machine_allows() {
     let resumed = [me.clone(), row(12, &format!("claude --resume {SID}"))];
     assert!(ask("claude", false, &resumed, false, none.clone()).is_some());
     assert!(ask("claude", false, &quiet, true, none.clone()).is_some());
+    let optioned = [
+        me.clone(),
+        row(14, &format!("codex resume -m some-model {SID}")),
+    ];
+    assert!(ask("codex", false, &optioned, false, none.clone()).is_some());
     let server = [me.clone(), row(13, "opencode serve --port 1")];
     assert!(ask("opencode", false, &server, false, none.clone()).is_some());
 

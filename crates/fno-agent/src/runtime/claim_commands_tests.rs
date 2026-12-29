@@ -642,6 +642,9 @@ fn crash_death_refuses_whatever_could_still_be_running() {
     rec.machine_id = Some(crate::claims::machine_id());
     assert!(crash_death(&rec, "s-crash", &registry(false), &nothing));
     assert!(!crash_death(&rec, "s-crash", &registry(true), &nothing));
+    let mut unread = registry(false);
+    unread.known = false;
+    assert!(!crash_death(&rec, "s-crash", &unread, &nothing));
     assert!(!crash_death(&rec, "s-crash", &registry(false), &|_| Some(
         "held".into()
     )));

@@ -108,8 +108,10 @@ fn names_session(command: &str, session_id: &str) -> bool {
         return false;
     }
     let mut flagged = false;
+    // Options may sit between a `resume` word and the id it resumes.
+    let mut resuming = false;
     for token in tokens {
-        if flagged && token == session_id {
+        if (flagged || resuming) && token == session_id {
             return true;
         }
         if token
@@ -118,10 +120,8 @@ fn names_session(command: &str, session_id: &str) -> bool {
         {
             return true;
         }
-        flagged = matches!(
-            token,
-            "--resume" | "-r" | "--session-id" | "--session" | "resume"
-        );
+        flagged = matches!(token, "--resume" | "-r" | "--session-id" | "--session");
+        resuming |= token == "resume";
     }
     false
 }

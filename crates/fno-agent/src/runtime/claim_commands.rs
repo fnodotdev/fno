@@ -1138,7 +1138,9 @@ fn crash_death(
         .by_session
         .get(session)
         .is_some_and(|&(pid, start)| crate::daemon::pid_is_ours(pid, Some(start)));
+    // An unreadable registry cannot say the row stopped.
     claude
+        && registry.known
         && !row_runs
         && crate::claims::is_same_machine(&rec.host, rec.machine_id.as_deref())
         && rec.pid.is_some_and(|pid| {
