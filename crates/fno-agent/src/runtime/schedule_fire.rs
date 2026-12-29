@@ -151,12 +151,12 @@ pub(crate) fn fire_argv(row: &sched::ScheduledSpawn) -> Vec<String> {
             .iter()
             .any(|t| t == name || t.starts_with(&format!("{name}=")))
     };
+    // Added flags lead the argv: the spawn refuses its own flag after the prompt.
     if row.force && !has_flag("--force") && !has_flag("-F") {
-        argv.push("--force".into());
+        argv.insert(0, "--force".into());
     }
     if !row.scheduler_session.is_empty() && !has_flag("--spawned-by") {
-        argv.push("--spawned-by".into());
-        argv.push(row.scheduler_session.clone());
+        argv.splice(0..0, ["--spawned-by".into(), row.scheduler_session.clone()]);
     }
     if let Ok(seam) = std::env::var(SEAM_ENV) {
         if !seam.is_empty() {

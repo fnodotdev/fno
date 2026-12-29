@@ -111,7 +111,7 @@ fi
 } >> .fno/pr-body.md
 ```
 
-The test-delta output ends with the owner census. A branch that changed production files but neither cut a test declaration nor touched the owner test files prints `Owner tests unaudited: <files>`. That line is an obligation, not an audit. Before the PR opens, run `/fno:test-audit` prune mode over the named owner files. Then land cuts and regenerate the census with a fresh `fno agent internal target test-delta --base "$BASE"`. Or replace the line with the authored form `Audited owners: <file> (no cut: <why each owner survives the value bar>)`. An `Audited owners:` line already present means the diff itself carries the audit evidence. pr create refuses (exit 5) a code PR whose body has neither a cut nor the line.
+The test-delta output ends with the owner census. A branch that changed production files but neither cut a test declaration nor touched the owner test files prints `Owner tests unaudited: <files>`. That line is an obligation only in a repo that opted into the shrink-only rule, which is a repo carrying `docs/test-audit/scopes.tsv`. There, before the PR opens, run `/fno:test-audit` prune mode over the named owner files. Then land cuts and regenerate the census with a fresh `fno agent internal target test-delta --base "$BASE"`. Or replace the line with the authored form `Audited owners: <file> (no cut: <why each owner survives the value bar>)`. An `Audited owners:` line already present means the diff itself carries the audit evidence. pr create refuses (exit 5) a code PR whose body has neither a cut nor the line in such a repo. A repo without the table never opted in: the census line is informational there, and that project's tests are never cut.
 
 `.fno/pr-title.txt` and `.fno/pr-body.md` are the draft of record. Every later step reuses them.
 
@@ -358,7 +358,7 @@ if [[ $RC -eq 3 ]]; then
   echo "fail: duplicate PR: the refusal above names the twin, its branch and its author; pass --not-duplicate <n> ONLY when you have read the twin and it is genuinely not one" >&2
   exit 1
 elif [[ $RC -eq 5 ]]; then
-  echo "fail: audited-owners gate: the refusal names the owner test files; run /fno:test-audit prune on them, land cuts or the authored Audited owners line in .fno/pr-body.md, then rerun the create" >&2
+  echo "fail: audited-owners gate: the refusal names the owner test files; where docs/test-audit/scopes.tsv exists (the repo opted in), run /fno:test-audit prune on them, land cuts or the authored Audited owners line in .fno/pr-body.md, then rerun the create; a repo without the table never opted in, so record the refusal and stop, never cut that project's tests" >&2
   exit 1
 elif [[ $RC -eq 127 ]]; then
   echo "fail: the fno binary predates pr create (exit 127); run fno update --rust, then rerun" >&2

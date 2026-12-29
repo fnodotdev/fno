@@ -440,10 +440,28 @@ fn run_stdin_check_only(payload: &str) -> i32 {
 /// The audited-owners gate for the create leg: a code PR (a changed
 /// non-test Python or Rust file) whose mapped owner test files went
 /// unaudited is refused, so every session either prunes the tests that own
-/// its changed files or records in the body why nothing was cut. Returns
-/// `Some(5)` on refusal. A body or diff read failure is exit 2, never a
-/// refusal: the gate refuses on evidence, not on a broken transport.
+/// its changed files or records in the body why nothing was cut. The rule
+/// is opt-in per repo, on the same table the scoped gate reads: a repo
+/// with no `docs/test-audit/scopes.tsv` never opted in, so the gate is
+/// absent there and an ordinary change with a new test opens its pull
+/// request at the first try. A table that exists and does not read is
+/// exit 2: it never switches the rule off. A body or diff read failure is
+/// exit 2, never a refusal: the gate refuses on evidence, not on a broken
+/// transport.
 fn owners_gate_refusal(a: &Args) -> Option<i32> {
+    match crate::test_delta::scopes_opt_in("git", &a.cwd) {
+        Err(gate) => {
+            let msg = match gate {
+                crate::test_delta::ShrinkGate::OverCap(msg)
+                | crate::test_delta::ShrinkGate::Table(msg)
+                | crate::test_delta::ShrinkGate::Diff(msg) => msg,
+            };
+            eprintln!("pr-create: could not read the shrink opt-in: {msg}");
+            return Some(2);
+        }
+        Ok(None) => return None,
+        Ok(Some(_)) => {}
+    }
     let body = match std::fs::read_to_string(&a.body_file) {
         Ok(b) => b,
         Err(err) => {

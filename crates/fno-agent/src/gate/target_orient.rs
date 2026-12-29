@@ -1101,6 +1101,25 @@ fn local_review_gates(settings: &Settings) -> Vec<String> {
     gates
 }
 
+/// The emit-attestation recovery command the start receipt names. The
+/// binary resolves the plugin root itself (spawn/plugin_root.rs), so the
+/// advice names an absolute path that exists in a user's project too; the
+/// repo-relative spelling never appears here, and a root with no script
+/// names no path at all. The command stays unquoted so the raw text keeps
+/// `emit-attestation.sh code-review` contiguous for the spawn allow rule
+/// (auto_approve.rs, ruling D3750).
+fn emit_recovery_command() -> Option<String> {
+    let anchor = match std::env::var_os("FNO_HOME") {
+        Some(home) if !home.is_empty() => PathBuf::from(home),
+        _ => crate::paths::dirs_home().join(".fno"),
+    };
+    crate::spawn::plugin_root::plugin_root_candidates(&anchor)
+        .into_iter()
+        .map(|root| root.join("skills/review/scripts/emit-attestation.sh"))
+        .find(|script| script.is_file())
+        .map(|script| format!("bash {} code-review", script.display()))
+}
+
 /// The inline self-review command and refusal remedy. The lane is
 /// `/fno:review` on a slash surface and `$fno:review` on codex; an unknown
 /// harness gets the claude spelling (advisory text, never a gate). `None`
@@ -1119,12 +1138,16 @@ fn self_review_clause(project_root: &Path) -> String {
     } else {
         harness.as_str()
     };
+    let recovery = match emit_recovery_command() {
+        Some(cmd) => format!(
+            " (the lane emits its own attestation; `{cmd}` is the recovery \
+             path when emission fails; {EMIT_SHAPE})"
+        ),
+        None => String::new(),
+    };
     format!(
         "self-review required for code ({harness}): run `{spelled} {level} \
-         --comment` (the lane emits its own attestation; \
-         `bash skills/review/scripts/emit-attestation.sh code-review` is the \
-         recovery path when emission fails; {EMIT_SHAPE}); on refusal, report \
-         the literal refusal and stop"
+         --comment`{recovery}; on refusal, report the literal refusal and stop"
     )
 }
 

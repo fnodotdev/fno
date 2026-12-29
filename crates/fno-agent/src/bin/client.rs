@@ -140,7 +140,7 @@ pub fn main() {
     // Raise this process's own open-file soft limit once, here, before the
     // daemon or any one-shot command spawns a thread or a child: every
     // later fork of this process inherits the raised value for free
-    // (crates/fno-agent/src/spawn/subprocess_ask.rs). A no-op off Linux.
+    // (crates/fno-agent/src/spawn/subprocess_ask.rs).
     // `fno`'s own entry point (crates/fno/src/main.rs) carries the same
     // call: the real daemon runs in process there, through
     // `fno agent internal runtime daemon`, and never reaches this bin.

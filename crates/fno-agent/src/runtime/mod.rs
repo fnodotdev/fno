@@ -3,6 +3,7 @@
 pub mod acp_stdio;
 pub(crate) mod adopt_carry;
 pub(crate) mod adopt_identity;
+pub(crate) mod adopt_row;
 pub(crate) mod agent_lock;
 pub mod agent_ref;
 pub(crate) mod agents_event;
