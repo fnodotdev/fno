@@ -13,6 +13,35 @@ fn load_fixture(name: &str) -> Value {
     serde_json::from_str(&text).unwrap()
 }
 
+/// A failure entry's job and zero-step proof.
+#[derive(serde::Deserialize)]
+struct ProofRow {
+    job_id: Option<String>,
+    steps_ran: Option<u64>,
+}
+
+fn proof_row(entry: &Value) -> ProofRow {
+    serde_json::from_value(entry.clone()).unwrap()
+}
+
+/// A fixture's REST check run, written back out in the rollup spelling.
+#[derive(serde::Deserialize, serde::Serialize)]
+struct RestRun {
+    name: Value,
+    status: Value,
+    conclusion: Value,
+    #[serde(rename(deserialize = "started_at", serialize = "startedAt"))]
+    started_at: Value,
+    #[serde(rename(deserialize = "details_url", serialize = "detailsUrl"))]
+    details_url: Value,
+}
+
+/// The run_jobs raw: a run's jobs response, keyed by run id.
+#[derive(serde::Deserialize, Default)]
+struct RunJobsRaw {
+    run_jobs: Option<BTreeMap<String, Value>>,
+}
+
 /// Serves the fixture's raw gh responses off the same URL shapes the fake
 /// runner matched on the Python side.
 struct FakeGh {
@@ -158,7 +187,7 @@ impl GhProbe for FakeGh {
                 .unwrap_or("");
             // A fixture carrying run_jobs answers by run id; a run it does
             // not name is a failed read.
-            if let Some(by_run) = self.raw.get("run_jobs") {
+            if let Some(by_run) = crate::lenient_de::parse::<RunJobsRaw>(&self.raw).run_jobs {
                 return Ok(match by_run.get(run_id) {
                     Some(body) => serve(body),
                     None => (false, String::new(), "gh: Not Found".into()),
@@ -378,13 +407,8 @@ fn the_red_fixture_collection_carries_the_zero_step_proof_only_where_proved() {
     // rows production selects failing from, so the fixture's REST rows are
     // lifted the way the composer lifts them.
     let to_rollup = |cr: &Value| {
-        json!({
-            "name": cr.get("name"),
-            "status": cr.get("status"),
-            "conclusion": cr.get("conclusion"),
-            "startedAt": cr.get("started_at"),
-            "detailsUrl": cr.get("details_url"),
-        })
+        let run: RestRun = serde_json::from_value(cr.clone()).unwrap();
+        serde_json::to_value(run).unwrap()
     };
     let failing: Vec<Value> = load_fixture("red_detailed_capped")
         .pointer("/inputs/raw/check_runs_pages/0/check_runs")
@@ -421,8 +445,8 @@ fn the_red_fixture_collection_carries_the_zero_step_proof_only_where_proved() {
     );
     let proved = |id: &str| {
         out.iter()
-            .find(|e| e.get("job_id").and_then(Value::as_str) == Some(id))
-            .is_some_and(|e| e.get("steps_ran").and_then(Value::as_u64) == Some(0))
+            .map(proof_row)
+            .any(|row| row.job_id.as_deref() == Some(id) && row.steps_ran == Some(0))
     };
     assert!(
         proved("2003"),
@@ -431,8 +455,7 @@ fn the_red_fixture_collection_carries_the_zero_step_proof_only_where_proved() {
     assert!(proved("2004"), "the empty-log route carries the proof");
     assert!(proved("2005"), "the empty-log route carries the proof");
     assert!(
-        out.last()
-            .is_some_and(|e| e.get("steps_ran").and_then(Value::as_u64).is_none()),
+        out.last().is_some_and(|e| proof_row(e).steps_ran.is_none()),
         "no run jobs served, so the truncation row stays proof-free"
     );
 
@@ -522,17 +545,13 @@ fn the_red_fixture_collection_carries_the_zero_step_proof_only_where_proved() {
         assert_eq!(out.len(), 6, "{why}");
         for entry in out.iter().take(5) {
             assert_eq!(
-                entry.get("steps_ran").and_then(Value::as_u64),
+                proof_row(entry).steps_ran,
                 Some(0),
                 "a detailed log-unavailable row carries the proof: {why}"
             );
         }
         assert_eq!(
-            out.last()
-                .unwrap()
-                .get("steps_ran")
-                .and_then(Value::as_u64)
-                .is_some(),
+            proof_row(out.last().unwrap()).steps_ran.is_some(),
             row_proved,
             "the truncation row's proof: {why}"
         );
