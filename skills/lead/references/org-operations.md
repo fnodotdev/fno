@@ -53,7 +53,10 @@ With no axis flag, `fno agent spawn` takes the lane from the user's settings: `a
 fno agent spawn --name <node-name> --substrate thread --cwd <checkout> --print "$payload"
 ```
 
----|---|
+Drop `--print` to have spawn run the same line. If you hold the node's claim, do that: a native line moves no claim, and spawn hands it to the child. Other harnesses and their pages: [Launch a worker](../../agent/SKILL.md#launch-a-worker).
+
+| Job | Command |
+|---|---|
 | Launch a teammate | the printed native line above, or `fno agent spawn --name <n> --as thread --effort <e> "<payload>"` |
 | Move a running pane into another workspace | `fno mux layout apply` rebinds a bound live pane into a target tab, PTY intact, but needs a full template (or a spec file) plus its whole slot set - see mux-layout-templates. No `fno mux pane` command does it (`break` only detaches to a new tab in place). A promotion-time move, not a mid-wave shuffle |
 | Arm a wake before you stop | ONE unreconciled teammate: `fno agent session wait --agent <name> --state done --timeout-ms <n>` · a fleet: `fno agent registry subscribe` unfiltered, armed once (harness-tracked either way; never `idle`, never `&`) |
