@@ -4271,7 +4271,7 @@ pub(crate) mod scope_tests {
         let guard = if date_end {
             json!({"kind": "date", "at": "end-a"})
         } else {
-            json!({"kind": "event", "node_id": "x-0001"})
+            json!({"kind": "event", "node_id": "zz-node"})
         };
         let filters = |k: &str| {
             if filtered {
