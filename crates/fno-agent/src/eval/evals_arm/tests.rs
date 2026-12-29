@@ -185,9 +185,16 @@ fn fires_past_window_journals_run_and_frees_claim() {
         let o = parse_args(&base_args(&bare, &extra)).unwrap();
         std::fs::remove_dir_all(bare.path().join("repo").join("evals")).unwrap();
         run_tick_mode(&o, &ok_gate, &clear, &thread_spawner());
-        assert_eq!(bare.path().join("events.jsonl").exists(), loud);
+        // Rows are committed to the stores, not to the files the paths name.
+        let events = crate::event_store::query_events(
+            &bare.path().join("events.jsonl"),
+            &crate::event_store::EventQuery::default(),
+        )
+        .unwrap_or_default();
+        assert_eq!(!events.is_empty(), loud);
         assert_eq!(bare.path().join("notify.log").exists(), loud);
-        assert_eq!(bare.path().join("questions.db").exists(), loud);
+        let tasks = crate::fleet_task::open_tasks(&bare.path().join("questions.db")).unwrap();
+        assert_eq!(!tasks.is_empty(), loud);
     }
 
     let tmp = TempDir::new().unwrap();
