@@ -153,6 +153,7 @@ pub fn run_restore(argv: &[String]) -> i32 {
         Ok(key) => key,
         Err(error) => return door_refuse(&error.to_string()),
     };
+    let ended = has_ended(&data);
     let envelope = copy_envelope(data, minted.as_deref());
     let Some(new_id) = minted else {
         let after = crate::numbers::mint::After::Nothing;
@@ -163,7 +164,21 @@ pub fn run_restore(argv: &[String]) -> i32 {
     }
     println!("{new_id}");
     eprintln!("fno inbox decisions restore: restored {token} as {new_id}");
+    if ended {
+        eprintln!(
+            "fno inbox decisions restore: its end date has passed, so it binds nothing. \
+             Run `fno inbox decisions renew {new_id} --until <date>`."
+        );
+    }
     0
+}
+
+/// Whether the law's own end already passed: `until` names its last day.
+fn has_ended(data: &Value) -> bool {
+    let today = chrono::Utc::now().date_naive().to_string();
+    let until = data.pointer("/until").and_then(Value::as_str);
+    until.is_some_and(|day| day < today.as_str())
+        || decision_index::date_guard_fired(data, &now_iso())
 }
 
 /// The new row's data, pure over the rows so every refusal is testable
