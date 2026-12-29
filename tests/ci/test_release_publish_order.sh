@@ -238,7 +238,9 @@ check "the two step scripts are readable" $?
 crates_if="$(step crates.io if)"
 
 ws="$work/ws"
-mkdir -p "$ws/scripts/release"
+mkdir -p "$ws/scripts/release" "$ws/.claude-plugin"
+cp scripts/release/candidate-sha.sh "$ws/scripts/release/"
+printf '{"plugins":[{"name":"fno","source":{"ref":"v0.0.17"}},{"name":"buddy","source":{"ref":"main"}}]}\n' > "$ws/.claude-plugin/marketplace.json"
 cat > "$ws/scripts/release/sync-version.sh" <<'EOF'
 #!/usr/bin/env bash
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
@@ -296,6 +298,27 @@ check "the crates wait for the release step, and for no step after it" $?
 case "$(step "Stamp the stable" if)" in *dry_run* | "") false ;; *) true ;; esac
 check "a dry run stamps the candidate too" $?
 
+# The rc is stamped like the stable, and its own catalog serves its own tree.
+catalog_source() { git -C "$ws" show "$1:.claude-plugin/marketplace.json" | jq -c '.plugins[] | select(.name == "fno") | .source'; }
+[ "$(catalog_source "$target")" = '{"ref":"v0.0.17"}' ]
+check "a stable stamp leaves the catalog alone" $?
+mkdir -p "$work/run3"
+(cd "$ws" && env RUNNER_TEMP="$work/run3" GITHUB_OUTPUT="$work/run3/out" GITHUB_ENV="$work/run3/env" \
+  CHANNEL=rc VERSION=0.0.19rc1 TAG=v0.0.19rc1 SHA="$sha" bash "$work/stamp-step.sh" >/dev/null 2>&1)
+rc_target="$(sed -n 's/^target=//p' "$work/run3/out")"
+[ "$(catalog_source "$rc_target")" = '"./plugin-dist/fno"' ] &&
+  [ -n "$(git -C "$ws" ls-tree "$rc_target" plugin-dist)" ]
+check "an rc stamp carries the payload and a catalog that serves it" $?
+g tag stamped-probe "$rc_target"
+[ "$(cd "$ws" && bash scripts/release/candidate-sha.sh stamped-probe)" = "$sha" ]
+check "a stamped candidate tag reads as its main commit" $?
+g tag bare-probe "$sha"
+[ "$(cd "$ws" && bash scripts/release/candidate-sha.sh bare-probe)" = "$sha" ]
+check "an unstamped candidate tag reads as its own commit" $?
+g tag -d stamped-probe bare-probe >/dev/null
+case "$(step "Stamp the stable" if)" in *"'rc'"*) true ;; *) false ;; esac
+check "the stamp step runs for a candidate" $?
+
 # ------- AC8: an rc puts its candidate on a branch before it publishes
 # GITHUB_TOKEN may push a commit only while some branch holds each of its
 # workflow files as they are. The stable tag comes days later, when main can
@@ -314,19 +337,21 @@ while [ \$# -gt 0 ]; do
 done
 EOF
 chmod +x "$sb/fakebin/gh"
-release() { # release <channel> <tag> <sha> [dry_run]
+release() { # release <channel> <tag> <sha> [dry_run] [stamp]
   : > "$work/gh-calls"
   (cd "$ws" && env PATH="$sb/fakebin:$PATH" CHANNEL="$1" TAG="$2" SHA="$3" \
     VERSION="${2#v}" RUNNER_TEMP="$work" STABLE="$([ "$1" = stable ] && echo 1)" \
-    REQUIRED="" DRY_RUN="${4:-false}" STAMP_TARGET="" bash "$work/release-step.sh" >"$work/release-out" 2>&1)
+    REQUIRED="" DRY_RUN="${4:-false}" STAMP_TARGET="${5:-}" bash "$work/release-step.sh" >"$work/release-out" 2>&1)
 }
 heads() { git -C "$work/origin.git" for-each-ref --format='%(refname:strip=2) %(objectname)' refs/heads; }
 release rc v0.0.19rc1 "$sha" true
 [ -z "$(git -C "$work/origin.git" for-each-ref)" ]
 check "a dry run pushes nothing" $?
-release rc v0.0.19rc1 "$sha"
+release rc v0.0.19rc1 "$sha" false "$rc_target"
 [ "$(cat "$work/gh-calls")" = "release create v0.0.19rc1 branch=$sha" ]
 check "the branch holds the candidate when the rc is published" $?
+[ "$(git -C "$work/origin.git" rev-parse -q --verify refs/tags/v0.0.19rc1)" = "$rc_target" ]
+check "the rc tag points at the stamp commit" $?
 newer="$(g rev-parse main)"
 release rc v0.0.19rc2 "$newer"
 release rc v0.0.20rc1 "$newer"
@@ -344,8 +369,8 @@ release stable v0.0.20 "$sha"
 [ $? -ne 0 ] && ! git -C "$work/origin.git" rev-parse -q --verify refs/tags/v0.0.20 >/dev/null
 check "a stable with no notes pushes no tag" $?
 
-# A refused branch costs the rc a warning, and the stable a refusal before the
-# builds. Both name the push, and that push is what lets the stable go on.
+# A refused branch stops the rc before any tag, and refuses the stable before the
+# builds. Both name the push, and that push is what lets the release go on.
 step "Refuse a stable whose candidate has no branch" run > "$work/branch-step.sh"
 [ -s "$work/branch-step.sh" ]
 check "the stable's branch check is readable" $?
@@ -358,13 +383,13 @@ branch_check() { # branch_check <sha>
 mkdir -p "$work/origin.git/hooks"
 printf '#!/bin/sh\nexit 1\n' > "$work/origin.git/hooks/pre-receive"
 chmod +x "$work/origin.git/hooks/pre-receive"
-release rc v0.0.21rc1 "$sha"
-check_rc "a refused branch does not fail the rc" "$?" "0"
-grep -q "^release create v0.0.21rc1 " "$work/gh-calls"
-check "a refused branch does not stop the rc's release" $?
+release rc v0.0.21rc1 "$sha" false "$rc_target"
+check_rc "a refused branch stops the rc" "$?" "1"
+[ ! -s "$work/gh-calls" ] && ! git -C "$work/origin.git" rev-parse -q --verify refs/tags/v0.0.21rc1 >/dev/null
+check "a refused branch leaves no tag and no release" $?
 push="git push origin ${sha}:refs/heads/release/v0.0.21rc1"
-grep "^::warning::" "$work/release-out" | grep -qF "$push"
-check "the rc warns with the push command" $?
+grep "^::error::" "$work/release-out" | grep -qF "$push"
+check "the rc refusal prints the push command" $?
 g tag v0.0.21rc1 "$sha"
 branch_check "$sha"
 check_rc "a stable whose candidate has no branch is refused" "$?" "1"
@@ -373,6 +398,13 @@ check "the refusal prints the same push command" $?
 rm "$work/origin.git/hooks/pre-receive"
 (cd "$ws" && $push 2>/dev/null) && branch_check "$sha"
 check_rc "the printed push lets the stable go on" "$?" "0"
+g tag v0.0.22rc1 "$rc_target"
+git -C "$work/origin.git" update-ref -d refs/heads/release/v0.0.21rc1
+branch_check "$sha"
+grep -qF "v0.0.22rc1 has no branch" "$work/branch-out"
+check "a stamped candidate is found by its main commit" $?
+g tag -d v0.0.22rc1 >/dev/null
+(cd "$ws" && $push 2>/dev/null)
 branch_check "$target"
 [ $? -eq 1 ] && grep -q "is not a candidate" "$work/branch-out"
 check "a commit that is no candidate is told to cut one" $?

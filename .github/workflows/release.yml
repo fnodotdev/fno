@@ -256,7 +256,7 @@ jobs:
               else
                 rc_tag="$(git tag -l 'v*rc*' --sort=-v:refname | head -1 || true)"
                 if [ -n "$rc_tag" ]; then
-                  sha="$(git rev-parse --verify "refs/tags/${rc_tag}^{commit}")"
+                  sha="$(bash scripts/release/candidate-sha.sh "$rc_tag")"
                 else
                   sha=""
                 fi
@@ -308,7 +308,7 @@ jobs:
           if [ "$channel" = "rc" ] && [ "$FROM_NIGHTLY" = "true" ]; then
             newest_rc_tag="$(git tag -l 'v*rc*' --sort=-v:refname | head -1 || true)"
             if [ -n "$newest_rc_tag" ] \
-               && rc_sha="$(git rev-parse --verify "refs/tags/${newest_rc_tag}^{commit}" 2>/dev/null)" \
+               && rc_sha="$(bash scripts/release/candidate-sha.sh "$newest_rc_tag" 2>/dev/null)" \
                && git merge-base --is-ancestor "$sha" "$rc_sha"; then
               echo "the newest candidate ${newest_rc_tag} already carries ${sha} (or newer) - skipping today's rc"
               echo "skip=true" >> "$GITHUB_OUTPUT"
@@ -387,7 +387,13 @@ jobs:
           if grep -q "^${SHA}[[:space:]]" <<< "$heads"; then
             exit 0
           fi
-          rc_tag="$(git tag -l 'v*rc*' --points-at "$SHA" --sort=-v:refname | head -1)"
+          rc_tag=""
+          for tag in $(git tag -l 'v*rc*' --sort=-v:refname); do
+            if [ "$(bash scripts/release/candidate-sha.sh "$tag")" = "$SHA" ]; then
+              rc_tag="$tag"
+              break
+            fi
+          done
           if [ -z "$rc_tag" ]; then
             echo "::error::${SHA} is not a candidate; stable promotes a candidate. Cut one first: gh workflow run release.yml -f channel=rc -f sha=${SHA}"
             exit 1
@@ -602,15 +608,15 @@ jobs:
           merge-multiple: true
           path: dist
 
-      - name: Stamp the stable tag commit (stable only)
+      - name: Stamp the stable or rc tag commit
         id: stamp
-        if: ${{ env.CHANNEL == 'stable' }}
-        # The stable tag points at one stamp commit off main: the resolved
+        if: ${{ env.CHANNEL == 'stable' || env.CHANNEL == 'rc' }}
+        # A stable or rc tag points at one stamp commit off main: the resolved
         # sha plus its own version in every manifest. A tag on the bare sha
         # carried the previous release's plugin.json version, and the plugin
-        # postinstall fetched that older release's binaries. rc tags stay on
-        # main: stable promotion and the reminder read them by ancestry. The
-        # commit stays local until the release step pushes the tag, so a run
+        # postinstall fetched that older release's binaries. Stable promotion
+        # and the reminder read an rc tag through candidate-sha.sh, which
+        # returns the main commit behind the stamp. The commit stays local until the release step pushes the tag, so a run
         # that fails before then leaves no v* tag for release-version.sh.
         # The worktree stays at that commit for the crates.io step: the pin
         # and version-sync steps move the job's own checkout to live main.
@@ -636,6 +642,17 @@ jobs:
           full_tree="$(git -C "$stamp" write-tree)"
           payload_tree="$(cd "$stamp" && bash scripts/release/build-plugin-payload.sh "$full_tree" | jq -r .payload_tree)"
           git -C "$stamp" read-tree -u --prefix=plugin-dist/fno/ "$payload_tree"
+          if [ "$CHANNEL" = "rc" ]; then
+            # An rc program adds the marketplace at its own tag, so this
+            # commit's catalog serves this commit's payload. A commit cannot
+            # pin its own sha; a relative source needs none. Main's catalog
+            # moves only at stable.
+            catalog="$stamp/.claude-plugin/marketplace.json"
+            jq '.plugins |= map(if .name == "fno" then .source = "./plugin-dist/fno" else . end)' \
+              "$catalog" > "${RUNNER_TEMP}/rc-marketplace.json"
+            cp "${RUNNER_TEMP}/rc-marketplace.json" "$catalog"
+            git -C "$stamp" add -u
+          fi
           if ! git -C "$stamp" diff --cached --quiet; then
             git -C "$stamp" -c user.name="github-actions[bot]" \
               -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
@@ -666,7 +683,7 @@ jobs:
           # config check. See scripts/release/gemini-plugin-tarball.sh.
           bash scripts/release/gemini-plugin-tarball.sh "${TARGET}" dist
           # Every candidate ships a downloadable plugin payload with a hash.
-          # For stable, TARGET's stamp commit already carries the built
+          # For stable and rc, TARGET's stamp commit already carries the built
           # payload under plugin-dist/fno/. Re-running the builder on the
           # whole TARGET tree would filter nothing new to drop there and
           # ship the payload nested inside itself. Package that subtree
@@ -684,8 +701,8 @@ jobs:
             jq -n --arg revision "${TARGET}" --arg payload_tree "$payload_tree" \
               '{revision: $revision, payload_tree: $payload_tree}' > dist/fno-plugin.json
           else
-            # Nightly / rc: TARGET is the raw candidate, with no payload
-            # built into it yet.
+            # A tag cut before rc stamping: TARGET is the raw candidate, with
+            # no payload built into it.
             bash scripts/release/build-plugin-payload.sh "${TARGET}" --out dist
           fi
           echo "publishing:"
@@ -717,11 +734,13 @@ jobs:
             # API call gets it through. So each candidate gets its own branch
             # now: a shared one would move on under a stable that waits for its
             # click. Main can have changed one already, and then GitHub refuses
-            # this push too. The rc still ships: its commit is on main, and the
-            # Releases API can tag that. The stable's stamp commit is not, so the
-            # stable refuses until a person pushes the branch.
-            git push origin "${SHA}:refs/heads/release/${TAG}" ||
-              echo "::warning::${TAG} has no branch, so it cannot become a stable yet. Push it with your own login: git fetch origin && git push origin ${SHA}:refs/heads/release/${TAG}"
+            # this push too. The run stops there, before any tag: the stamp
+            # commit could be refused the same way, and a candidate with no
+            # plugin cannot be tested as a user gets it.
+            git push origin "${SHA}:refs/heads/release/${TAG}" || {
+              echo "::error::cannot push release/${TAG}, so no candidate was published. Push it with your own login, then dispatch again: git fetch origin && git push origin ${SHA}:refs/heads/release/${TAG}"
+              exit 1
+            }
           fi
 
           notes="${RUNNER_TEMP}/release-notes.md"
@@ -730,7 +749,7 @@ jobs:
           fi
 
           target="${STAMP_TARGET:-$SHA}"
-          if [ "$CHANNEL" = "stable" ] && ! git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+          if ! git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
             git push origin "${target}:refs/tags/${TAG}"
           fi
           if [ "$CHANNEL" = "stable" ]; then
@@ -747,11 +766,11 @@ jobs:
             [ -n "$start_tag" ] && extra="--notes-start-tag ${start_tag}"
             if [ "$CHANNEL" = "rc" ] && [ -n "$REQUIRED" ]; then
               # gh appends the generated notes after the provided ones.
-              gh release create "$TAG" --prerelease --target "$SHA" --generate-notes $extra \
+              gh release create "$TAG" --prerelease --verify-tag --generate-notes $extra \
                 --title "${TAG} (required patch release: ${REQUIRED})" \
                 --notes "Required patch release: ${REQUIRED} on main is not on crates.io. The stable click publishes it first, then fno-agent and fno at matching pins." dist/*
             elif [ "$CHANNEL" = "rc" ]; then
-              gh release create "$TAG" --prerelease --target "$SHA" --generate-notes $extra --title "$TAG" dist/*
+              gh release create "$TAG" --prerelease --verify-tag --generate-notes $extra --title "$TAG" dist/*
             else
               gh release create "$TAG" --latest --verify-tag --notes-file "$notes" --title "$TAG" dist/*
             fi
@@ -1063,7 +1082,7 @@ jobs:
           fi
           version="${rc_tag#v}"
           version="${version%rc*}"
-          rc_sha="$(git rev-parse --verify "refs/tags/${rc_tag}^{commit}")"
+          rc_sha="$(bash scripts/release/candidate-sha.sh "$rc_tag")"
           cut="$(git for-each-ref "refs/tags/${rc_tag}" --format='%(creatordate:unix)')"
           age_days=$(( ($(date -u +%s) - cut) / 86400 ))
           cut_day="$(date -u -d "@${cut}" +%Y-%m-%d)"
