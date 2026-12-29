@@ -735,14 +735,16 @@ fn deliver_answer(
     let now = chrono::Utc::now();
     let verdict =
         crate::mail_hold::gate_with(&full_id, None, now, from_user.then_some(full_id.as_str()));
-    let kept = if !verdict.deliver {
+    let kept = if crate::mail_hold::holds_unsent_text(&full_id, now) {
+        Some(format!(
+            "held: {asker}'s prompt line holds unsent text, it goes in after you send that line"
+        ))
+    } else if !verdict.deliver {
         Some(
             verdict
                 .receipt
                 .unwrap_or_else(|| format!("held: {asker} takes bus mail only")),
         )
-    } else if crate::mail_hold::holds_unsent_text(&full_id, now) {
-        Some(format!("held: {asker}'s prompt line holds unsent text"))
     } else {
         None
     };
