@@ -468,7 +468,7 @@ fn run_bounded(command: &mut Command) -> bool {
         }
     }
 }
-fn which(bin: &str) -> bool {
+pub(crate) fn which(bin: &str) -> bool {
     std::env::var_os("PATH")
         .map(|path| std::env::split_paths(&path).any(|dir| dir.join(bin).is_file()))
         .unwrap_or(false)
