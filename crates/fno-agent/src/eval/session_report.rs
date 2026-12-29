@@ -304,7 +304,8 @@ pub(crate) fn handle_session_report(
                 .unwrap_or_default()
                 .entries;
             let claimed = crate::pane_claim::claimed_panes(&entries, &session_id);
-            pane_side_lookup(&harness, cwd, &claimed)
+            crate::pane_claim::remembered(&session_id)
+                .or_else(|| pane_side_lookup(&harness, cwd, &claimed, false))
         }
         _ => None,
     };
@@ -989,6 +990,7 @@ pub(crate) fn pane_side_lookup(
     harness: &str,
     report_cwd: &str,
     claimed: &[(String, u64)],
+    by_submit: bool,
 ) -> Option<crate::pane_claim::PaneClaim> {
     let fno = crate::loopcheck::loopcheck_fno_bin();
     let panes_out = std::process::Command::new(&fno)
@@ -1040,6 +1042,13 @@ pub(crate) fn pane_side_lookup(
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_string(),
+            // The mux stamps this file at each Enter into the pane.
+            submit_age: keeper
+                .get("socket")
+                .and_then(Value::as_str)
+                .filter(|_| by_submit)
+                .map(|sock| std::path::Path::new(sock).with_extension("submit"))
+                .and_then(|stamp| std::fs::metadata(stamp).ok()?.modified().ok()?.elapsed().ok()),
         });
     }
     let table = crate::census::process_table();

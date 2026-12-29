@@ -13,13 +13,14 @@ use crate::census::{descendants, ProcRow};
 use crate::harness::Harness;
 use crate::spawn_context;
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 /// Mirrors `self_identity::MAX_ANCESTRY_DEPTH` (private there).
 const MAX_ANCESTRY_DEPTH: usize = 25;
 
 /// A proven pane claim: the mux session name and pane id a foreground
 /// harness is running under right now.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PaneClaim {
     pub session: String,
     pub pane_id: u64,
@@ -131,6 +132,26 @@ pub struct PaneRow {
     pub child_pid: u32,
     pub cwd: String,
     pub alt_cwd: String,
+    /// How long ago an Enter went into the pane; `None` when not asked for.
+    pub submit_age: Option<Duration>,
+}
+
+/// A turn-start hook runs right behind the Enter that started the turn.
+const SUBMIT_WINDOW: Duration = Duration::from_secs(10);
+/// Two Enters closer together than this cannot be told apart.
+const SUBMIT_MARGIN: Duration = Duration::from_secs(1);
+
+/// The one pane just submitted to, when its Enter stands clear of the rest.
+fn just_submitted(mut panes: Vec<(&PaneRow, u32)>) -> Option<(&PaneRow, u32)> {
+    panes.retain(|(pane, _)| pane.submit_age.is_some());
+    panes.sort_by_key(|(pane, _)| pane.submit_age);
+    let first = *panes.first()?;
+    let age = first.0.submit_age?;
+    let clear = panes
+        .get(1)
+        .and_then(|(pane, _)| pane.submit_age)
+        .is_none_or(|next| next >= age + SUBMIT_MARGIN);
+    (age <= SUBMIT_WINDOW && clear).then_some(first)
 }
 
 /// The TUI process of `harness` at or under `root`: a command the
@@ -174,7 +195,8 @@ fn is_daemon(command: &str, harness: &str) -> bool {
 /// panes whose subtree runs that harness's TUI and whose recorded working
 /// directory holds `report_cwd` are candidates. `claimed` names the panes
 /// other live sessions' rows hold: the one candidate outside it binds, else
-/// the one candidate at all (a new session in a pane whose old row lingers).
+/// the one candidate at all (a new session in a pane whose old row lingers),
+/// else the one just submitted to ([`just_submitted`]).
 /// Anything else refuses, because a silent guess would point the row at the
 /// wrong pane. A dead `child_pid` (absent from the table) is never a
 /// candidate.
@@ -205,7 +227,8 @@ pub fn from_pane_side(
     let (pane, tui) = match (free.as_slice(), candidates.as_slice()) {
         ([one], _) => **one,
         (_, [one]) => *one,
-        _ => return None,
+        ([], all) => just_submitted(all.to_vec())?,
+        (some, _) => just_submitted(some.iter().map(|c| **c).collect())?,
     };
     Some(PaneClaim {
         session: pane.session.clone(),
@@ -227,21 +250,70 @@ pub(crate) fn claimed_panes(
         .collect()
 }
 
-/// The join doors' claim: the ancestry proof, else the pane-side proof for a
-/// harness whose tool calls run under its per-machine daemon. Run it before
-/// any registry lock: both proofs read the process table.
+/// The join doors' claim: the ancestry proof, else the pane this session's
+/// turn start proved, else the pane-side proof for a harness whose tool calls
+/// run under its per-machine daemon. Run it before any registry lock: the
+/// proofs read the process table.
 pub(crate) fn join_claim(harness: &str, session_id: &str, cwd: &str) -> Option<PaneClaim> {
     ambient().or_else(|| {
-        if !matches!(Harness::parse(harness), Harness::Codex | Harness::Opencode) {
+        daemon_hosted(harness)
+            .then(|| {
+                remembered(session_id).or_else(|| lookup(harness, session_id, cwd, false))
+            })
+            .flatten()
+    })
+}
+
+/// The claim at a turn start, the one moment an Enter names the pane. It is
+/// kept for the doors that run later, when another pane may hold the newest.
+pub(crate) fn turn_start_claim(harness: &str, session_id: &str, cwd: &str) -> Option<PaneClaim> {
+    ambient().or_else(|| {
+        if !daemon_hosted(harness) {
             return None;
         }
-        let entries =
-            crate::state::load_registry(&crate::paths::AgentsHome::shared_registry_json())
-                .ok()?
-                .entries;
-        let claimed = claimed_panes(&entries, session_id);
-        crate::session_report::pane_side_lookup(harness, cwd, &claimed)
+        let found = lookup(harness, session_id, cwd, true);
+        if let Some(claim) = &found {
+            remember(session_id, claim);
+        }
+        found.or_else(|| remembered(session_id))
     })
+}
+
+fn daemon_hosted(harness: &str) -> bool {
+    matches!(Harness::parse(harness), Harness::Codex | Harness::Opencode)
+}
+
+fn lookup(harness: &str, session_id: &str, cwd: &str, by_submit: bool) -> Option<PaneClaim> {
+    let entries = crate::state::load_registry(&crate::paths::AgentsHome::shared_registry_json())
+        .ok()?
+        .entries;
+    let claimed = claimed_panes(&entries, session_id);
+    crate::session_report::pane_side_lookup(harness, cwd, &claimed, by_submit)
+}
+
+fn claim_path(session_id: &str) -> Option<std::path::PathBuf> {
+    let key: String = session_id
+        .chars()
+        .map(|c| if c == '/' || c == '.' { '_' } else { c })
+        .collect();
+    Some(crate::hook::session_state::runtime_pin_dir()?.join(format!("claim-{key}")))
+}
+
+/// A failed write only costs the later doors their tie-break.
+fn remember(session_id: &str, claim: &PaneClaim) {
+    if let (Some(path), Ok(json)) = (claim_path(session_id), serde_json::to_vec(claim)) {
+        std::fs::write(path, json).ok();
+    }
+}
+
+/// The remembered claim, while the TUI it named still runs.
+pub(crate) fn remembered(session_id: &str) -> Option<PaneClaim> {
+    let claim: PaneClaim =
+        serde_json::from_slice(&std::fs::read(claim_path(session_id)?).ok()?).ok()?;
+    claim
+        .pid
+        .is_some_and(|pid| crate::agent_lock::pid_is_alive(pid.into()))
+        .then_some(claim)
 }
 
 /// The join and register doors' bind: a hand session's row takes the pane it

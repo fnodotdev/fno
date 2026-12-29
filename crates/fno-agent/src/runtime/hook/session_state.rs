@@ -195,7 +195,12 @@ pub(crate) fn marker_bytes(state: &str, event: &str, manifest_present: bool) -> 
 /// daemon), so `/dev/tty` fails there and the bytes go to the tty of the
 /// harness TUI in the pane instead. `FNO_TURN_MARKER_TTY` overrides the sink
 /// for tests. `None` = no pane to mark.
-fn marker_sink(harness: &str, session_id: &str, resume: bool) -> Option<std::path::PathBuf> {
+fn marker_sink(
+    harness: &str,
+    session_id: &str,
+    event: &str,
+    resume: bool,
+) -> Option<std::path::PathBuf> {
     let in_pane =
         std::env::var_os("FNO_PANE").is_some_and(|v| !v.is_empty()) && is_pane_host(session_id);
     if let Some(v) = std::env::var_os("FNO_TURN_MARKER_TTY").filter(|v| !v.is_empty()) {
@@ -233,7 +238,11 @@ fn marker_sink(harness: &str, session_id: &str, resume: bool) -> Option<std::pat
         return None;
     }
     let cwd = std::env::current_dir().ok()?;
-    let claim = crate::pane_claim::join_claim(harness, session_id, cwd.to_str()?)?;
+    let claim_at = match event {
+        "UserPromptSubmit" => crate::pane_claim::turn_start_claim,
+        _ => crate::pane_claim::join_claim,
+    };
+    let claim = claim_at(harness, session_id, cwd.to_str()?)?;
     let tty = tty_of(claim.pid?)?;
     if let Some(cache) = cache {
         // A failed write only costs the next tool call its resume marker.
@@ -319,7 +328,7 @@ fn emit_markers(markers: &[&str], sink: std::path::PathBuf) {
 /// pre-existing path is trusted only as a real, self-owned, non-symlink dir,
 /// re-chmodded to 700 since we did not create it. `None` = anomaly, degrade
 /// to the caller's fail-open behavior.
-fn runtime_pin_dir() -> Option<std::path::PathBuf> {
+pub(crate) fn runtime_pin_dir() -> Option<std::path::PathBuf> {
     let base = std::env::var_os("XDG_RUNTIME_DIR")
         .filter(|v| !v.is_empty())
         .or_else(|| std::env::var_os("TMPDIR").filter(|v| !v.is_empty()))
@@ -760,7 +769,7 @@ fn mark_turn(harness: &str, ev: &HookEvent, decision: &Decision) {
     );
     if !markers.is_empty() {
         let resume = markers == [MARKER_RESUME];
-        if let Some(sink) = marker_sink(harness, &ev.session_id, resume) {
+        if let Some(sink) = marker_sink(harness, &ev.session_id, &ev.event, resume) {
             emit_markers(&markers, sink);
         }
     }

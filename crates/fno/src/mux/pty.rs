@@ -899,7 +899,14 @@ impl PtyShell {
     pub fn write_input(&self, bytes: &[u8]) -> Result<(), PtyError> {
         match self {
             PtyShell::Local(local) => local.write_input(bytes),
-            PtyShell::Keeper(keeper) => keeper.send_frame(keeper_frame_input(bytes)),
+            PtyShell::Keeper(keeper) => {
+                // The turn hook reads this stamp's age to tell apart two agent
+                // TUIs that share a folder. A failed write only loses that.
+                if bytes.contains(&b'\r') {
+                    std::fs::write(keeper.sock_path.with_extension("submit"), b"\r").ok();
+                }
+                keeper.send_frame(keeper_frame_input(bytes))
+            }
         }
     }
 
