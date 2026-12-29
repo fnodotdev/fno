@@ -45,7 +45,7 @@ The ordinary lane uses the same renderer, cursor and transcript dedup as `mail-n
 
 A send that typed nothing, and that no later turn boundary fixes, exits 14 and keeps its queued copy. When the sender cannot reach the recipient, the receipt says `nobody will deliver this`. No process tries again, and the recipient reads the copy at its next started turn.
 
-One case differs: the recipient started the sender. When a worker mails the agent that started it, fno wakes that agent. The fno daemon takes the message, runs the live delivery, and retries on a backoff for up to 1 hour. If it cannot read the pane screen, it types nothing. When it gives up, it writes a `failed` state on the bus. One message starts at most one turn, and one worker starts at most 6 turns in its starter per hour.
+One case differs: the recipient started the sender. When a worker mails the agent that started it, fno wakes that agent. The fno daemon takes the message, runs the live delivery, and retries on a backoff for up to 1 hour. If it cannot read the pane screen, it types nothing. A claude thread with no pane has no screen to read, and keeps its own `session-asking` refusal. When it gives up, it writes a `failed` state on the bus. One message starts at most one turn, and one worker starts at most 6 turns in its starter per hour.
 
 ## Failure posture
 

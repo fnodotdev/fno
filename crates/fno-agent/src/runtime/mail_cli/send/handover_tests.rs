@@ -15,7 +15,8 @@ fn registry() -> Vec<Value> {
 }
 
 fn send(id: &str, from: &str, to: &str) -> Value {
-    json!({"id": id, "kind": "send", "from": from, "to": to, "from_session": WORKER, "body": "x"})
+    let body = format!("`@worker-a · {id}`\nx");
+    json!({"id": id, "kind": "send", "from": from, "to": to, "from_session": WORKER, "body": body})
 }
 
 /// Only the session recorded as the sender's starter may be woken, and only a
@@ -41,6 +42,14 @@ fn only_the_starter_of_the_sender_is_woken() {
         (&twice, send("m", "worker-a", STARTER)),
     ] {
         assert_eq!(wake_target(registry, &row), None, "{row}");
+    }
+
+    let own = send("m", "worker-a", STARTER);
+    assert!(header_names_sender(&rows, &own));
+    for body in ["`@other-a · m`\nx", "`@worker-a · n`\nx", "x"] {
+        let mut row = own.clone();
+        row["body"] = json!(body);
+        assert!(!header_names_sender(&rows, &row), "{body}");
     }
 
     for reason in [

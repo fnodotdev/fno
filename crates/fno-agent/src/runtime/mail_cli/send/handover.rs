@@ -119,6 +119,21 @@ pub(super) fn wake_target(registry: &[Value], send: &Value) -> Option<String> {
     (recipient == starter).then(|| format!("{worker} {starter}"))
 }
 
+/// Whether the header the daemon would type names this message and resolves to
+/// the same registry row as the row's `from`.
+fn header_names_sender(registry: &[Value], send: &Value) -> bool {
+    let first = text(send, "body").lines().next().unwrap_or_default();
+    let Some((who, id, _)) = crate::mail_ids::split_header_span(first)
+        .and_then(|(inner, _)| crate::mail_ids::header_fields(inner))
+    else {
+        return false;
+    };
+    let named = find_agent_entry(registry, who.strip_prefix('@').unwrap_or(who));
+    let sender = find_agent_entry(registry, text(send, "from"));
+    crate::numbers::mail_hash(id) == text(send, "id")
+        && matches!((named, sender), (Ok(a), Ok(b)) if std::ptr::eq(a, b))
+}
+
 /// An absent ledger is empty. One that cannot be read or parsed is `None`.
 fn load_ledger(path: &Path) -> Option<Ledger> {
     match std::fs::read_to_string(path) {
@@ -207,9 +222,16 @@ fn step(
     if !still_unread(&places.bus, rows, id, to) {
         return Step::Forget;
     }
-    let Some(pair) = registry.and_then(|registry| wake_target(registry, send)) else {
-        return Step::Drop("it cannot confirm that the recipient started the sender");
+    let unconfirmed = Step::Drop("it cannot confirm that the recipient started the sender");
+    let Some(registry) = registry else {
+        return unconfirmed;
     };
+    let Some(pair) = wake_target(registry, send) else {
+        return unconfirmed;
+    };
+    if !header_names_sender(registry, send) {
+        return Step::Drop("the header of the message does not match its sender and id");
+    }
     if recent_wakes(ledger, &pair, now) >= WAKES_PER_HOUR {
         return Step::Drop("the wake limit for this hour is reached");
     }
