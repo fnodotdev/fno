@@ -7,9 +7,9 @@
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::reader_route::ReaderRoute;
-
 const READER_PROMPT: &str = include_str!("reader.md");
 const GRADER_PROMPT: &str = include_str!("grader.md");
 const DEFAULT_MODEL: &str = "opus";
@@ -24,9 +24,11 @@ const SECTIONS: [&str; 4] = [
     "PENDING-NODES.md",
 ];
 
-/// One model call: prompt, working dir, timeout seconds, resolved route.
-pub(crate) type Spawn<'a> =
-    &'a (dyn Fn(&str, &Path, u64, &ReaderRoute) -> Result<(i32, String, String), String> + Sync);
+/// One model call: prompt, working dir, timeout seconds, resolved route,
+/// caller label.
+pub(crate) type Spawn<'a> = &'a (
+    dyn Fn(&str, &Path, u64, &ReaderRoute, &str) -> Result<(i32, String, String), String> + Sync,
+);
 
 /// Grade the eval in `dir`. A failure leaves parts 3 and 4 pending and stamps
 /// the index `graded_by: failed: <reason>`.
@@ -42,21 +44,36 @@ pub(crate) fn grade(dir: &Path, value: &Value, cwd: &Path) -> Result<(), String>
     grade_with(dir, value, &route, &spawn)
 }
 
+/// The registry name for one reader or grader call. The pid separates
+/// processes and the per-process counter separates calls within one
+/// process, so two calls never mint the same name. The caller label only
+/// names the call in refusals. The old name was clock-only, and macOS
+/// ticks whole microseconds: two readers started in the same microsecond
+/// minted one name, the spawn door refused the second, and the whole
+/// grade died.
+fn call_name(who: &str, pid: u32, n: u32) -> String {
+    let tag: String = who
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    format!("lead-eval-grader-{tag}-{pid}-{n}")
+}
+
+/// One-shot calls started by this process, in start order.
+static CALL_SEQ: AtomicU32 = AtomicU32::new(0);
+
 fn spawn(
     prompt: &str,
     cwd: &Path,
     timeout_secs: u64,
     route: &ReaderRoute,
+    who: &str,
 ) -> Result<(i32, String, String), String> {
-    // The reader threads run concurrently, so the one-shot name carries a
-    // per-call suffix: a fixed name would put every concurrent reader on
-    // one registry row.
-    let name = format!(
-        "lead-eval-grader-{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.subsec_nanos())
-            .unwrap_or(0)
+    let name = call_name(
+        who,
+        std::process::id(),
+        CALL_SEQ.fetch_add(1, Ordering::Relaxed),
     );
     let argv = crate::reader_route::reader_tools_argv(&name, prompt, cwd, timeout_secs, route, &[])
         .map_err(|e| e.to_string())?;
@@ -207,7 +224,7 @@ fn one_call(
     who: &str,
 ) -> Result<String, String> {
     let (code, out, err) =
-        spawn(prompt, dir, CALL_TIMEOUT_S, route).map_err(|e| format!("{who}: {e}"))?;
+        spawn(prompt, dir, CALL_TIMEOUT_S, route, who).map_err(|e| format!("{who}: {e}"))?;
     if code != 0 {
         let tail: String = err
             .lines()
