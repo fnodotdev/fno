@@ -236,7 +236,8 @@ fn marker_sink(harness: &str, session_id: &str, resume: bool) -> Option<std::pat
     let claim = crate::pane_claim::join_claim(harness, session_id, cwd.to_str()?)?;
     let tty = tty_of(claim.pid?)?;
     if let Some(cache) = cache {
-        let _ = std::fs::write(cache, tty.to_string_lossy().as_bytes());
+        // A failed write only costs the next tool call its resume marker.
+        std::fs::write(cache, tty.to_string_lossy().as_bytes()).ok();
     }
     Some(tty)
 }
@@ -255,6 +256,7 @@ fn tty_cache_path(session_id: &str) -> Option<std::path::PathBuf> {
 /// (a `codex exec` inside a claude turn) has no pane of its own to mark.
 fn under_another_harness(harness: &str) -> bool {
     let table = crate::spawn_context::ancestry_table();
+    // SAFETY: getppid takes no arguments and cannot fail.
     let mut pid = unsafe { libc::getppid() } as u32;
     for _ in 0..25 {
         let Some(row) = table.get(&pid) else {
