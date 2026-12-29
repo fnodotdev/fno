@@ -154,6 +154,7 @@ impl Core {
             ) {
                 Ok(crate::pty::KeeperAdopt::NoListener) => {
                     let _ = std::fs::remove_file(&sock);
+                    std::fs::remove_file(sock.with_extension("submit")).ok();
                     self.notice_all(format!(
                         "keeper readopt: {} had no live keeper behind it; removed",
                         sock.display()
