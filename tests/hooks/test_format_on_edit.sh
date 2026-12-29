@@ -39,6 +39,11 @@ mkdir -p "${REPO}/crates/demo/src" "${REPO}/docs" "${REPO}/scripts"
 # A bare .git DIRECTORY is enough: the hook walks up looking for `.git`, it
 # never runs a git command.
 mkdir -p "${REPO}/.git"
+# The hook formats only a repo that carries the scopes.tsv mark (the fno
+# repo's own opt-in). This suite pins the marked repo's behavior; the
+# unmarked refusal lives in test_format_on_edit_scope.sh.
+mkdir -p "${REPO}/docs/test-audit"
+: > "${REPO}/docs/test-audit/scopes.tsv"
 
 run_hook() {
   python3 -c '
