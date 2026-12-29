@@ -326,7 +326,7 @@ fn lane_records(cwd: &Path, configured: &[Record]) -> Vec<Record> {
 
 /// The live report for `cwd`: the configured records, the lane rows and every row.
 pub fn report(cwd: &Path, refresh: bool, now: f64) -> Result<(Vec<Record>, Vec<Row>, f64), String> {
-    report_scoped(cwd, refresh, now, None)
+    report_scoped(cwd, refresh, now, None).map_err(|e| e.to_string())
 }
 
 /// [`report`] over the records named in `scope` only: an out-of-scope account
@@ -336,8 +336,8 @@ fn report_scoped(
     refresh: bool,
     now: f64,
     scope: Option<&[String]>,
-) -> Result<(Vec<Record>, Vec<Row>, f64), String> {
-    let mut accounts = records::load(Some(cwd), cwd).map_err(|e| e.to_string())?;
+) -> Result<(Vec<Record>, Vec<Row>, f64), records::LoadError> {
+    let mut accounts = records::load(Some(cwd), cwd)?;
     let lanes = lane_records(cwd, &accounts.records);
     accounts.records.extend(lanes);
     if let Some(ids) = scope {
