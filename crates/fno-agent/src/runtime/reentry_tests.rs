@@ -818,6 +818,7 @@ fn a_tap_attaches_by_the_listed_job_after_a_session_change() {
     .unwrap();
     assert_eq!(plan.transition, "resume");
     assert_eq!(plan.mechanism, "bg-resume");
+    assert_eq!(&plan.argv[..3], &["sh", "-c", REVIVE_SCRIPT]);
 
     // AC1: a gone registry pid is stale after a resume, so a live argv
     // naming the session attaches it - even when the listing is unread.

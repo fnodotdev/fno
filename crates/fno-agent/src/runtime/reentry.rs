@@ -809,7 +809,9 @@ fn resolve_reentry_inner(
         }
     }
 
-    if transition == ReentryTransition::Revive {
+    // A finished row turns a revive into a resume above. It is still a tap on
+    // a window, so whatever it starts must end attached in that pane.
+    if revive && transition.starts_a_process() {
         argv = relaunch_then_attach(argv, &short_id);
     }
 
