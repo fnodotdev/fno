@@ -373,8 +373,12 @@ pub(crate) fn fill(
     // Shipped: clear the stage. A refusal above leaves it intact for the
     // next pass.
     for (name, _) in &pending {
-        let _ = std::fs::remove_file(staged.join("bank").join(name));
-        let _ = std::fs::remove_file(staged.join("fixtures").join(name));
+        for part in ["bank", "fixtures"] {
+            let path = staged.join(part).join(name);
+            if let Err(e) = std::fs::remove_file(&path) {
+                eprintln!("golden drafts: {} shipped and stays: {e}", path.display());
+            }
+        }
     }
     Ok(json!({"kept": kept.len(), "dropped": dropped, "pr": url}))
 }
