@@ -237,11 +237,6 @@ struct PaneChild {
 
 type PaneChildRoster = Arc<Mutex<HashSet<PaneChild>>>;
 
-/// The one line a start at a provider's peak hours posts; the start runs.
-pub(super) fn peak_notice(until: &str) -> String {
-    format!("provider is at peak hours until {until}; resuming anyway")
-}
-
 /// Block termination signals and start the one waiter that can end a wedged
 /// core loop. Threads created later inherit this blocked mask.
 fn install_signal_reaper(
@@ -9974,9 +9969,6 @@ impl Core {
                 match verdict {
                     Err(reason) => self.notice(id, reason),
                     Ok(verdict) => {
-                        if let Some(until) = &verdict.peak_until {
-                            self.notice(id, peak_notice(until));
-                        }
                         // Stage one verdict for the receiving arm to take. A
                         // client gone mid-resolution drops the replay.
                         self.reentry_verdict = Some(verdict);
@@ -10193,14 +10185,6 @@ impl Core {
                 muse_results,
                 reply,
             } => {
-                // One notice for a restore that starts sessions at peak.
-                let held = plans
-                    .values()
-                    .filter_map(|plan| plan.as_ref().ok())
-                    .find_map(|verdict| verdict.peak_until.clone());
-                if let Some(until) = held.filter(|_| !dry_run) {
-                    self.notice_all(peak_notice(&until));
-                }
                 self.workspace_restore_apply(
                     dry_run,
                     harness,

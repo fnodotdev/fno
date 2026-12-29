@@ -306,7 +306,7 @@ impl super::Core {
             {
                 Ok((argv, peak)) => {
                     if let Some(until) = peak {
-                        let notice = super::peak_notice(&until);
+                        let notice = super::agent_actions::peak_notice(&until);
                         let _ = core_tx
                             .send(super::CoreMsg::DispatchResult {
                                 id: client_id,

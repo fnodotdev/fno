@@ -3694,9 +3694,8 @@ fn picker_attach_spawn_failure_persists_no_member() {
 }
 // ---- (x-d285) mux gestures through the canonical re-entry plan -------
 
-/// A verdict shaped like the resolver's output for a routed claude row.
-/// `FNO_ACCOUNT` is the positive marker: only the verdict's env prefix
-/// sets it on an attach pane.
+/// A verdict shaped like the resolver's output for a routed claude row. Only
+/// its env prefix sets `FNO_ACCOUNT`, the positive marker, on an attach pane.
 fn staged_reentry_verdict() -> ReentryVerdict {
     ReentryVerdict {
         argv: vec!["/bin/cat".into(), "deadbee1".into()],

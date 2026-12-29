@@ -387,8 +387,16 @@ fn peak_fields(
 
 /// A config record under `model_routing.providers.<name>`.
 fn config_record(name: &str, table: &toml::Table) -> RawRecord {
+    #[derive(serde::Deserialize, Default)]
+    struct PeakKeys {
+        peak: Option<toml::Value>,
+        billed_by: Option<toml::Value>,
+    }
     let mut raw = RawRecord::from(table);
-    (raw.peak, raw.billed_by) = peak_fields(name, table.get("peak"), table.get("billed_by"));
+    let keys: PeakKeys = toml::Value::Table(table.clone())
+        .try_into()
+        .unwrap_or_default();
+    (raw.peak, raw.billed_by) = peak_fields(name, keys.peak.as_ref(), keys.billed_by.as_ref());
     raw
 }
 

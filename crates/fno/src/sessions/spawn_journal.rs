@@ -139,6 +139,17 @@ pub(crate) struct ReentryVerdict {
     pub(crate) peak_until: Option<String>,
 }
 
+/// The `peak_until` a resume answer carries for a start at peak hours.
+pub(crate) fn peak_until(answer: &serde_json::Value) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Answer {
+        peak_until: Option<String>,
+    }
+    <Answer as serde::Deserialize>::deserialize(answer)
+        .ok()
+        .and_then(|a| a.peak_until)
+}
+
 impl ReentryVerdict {
     /// Parse the resolver's machine output. Every non-conforming shape is the
     /// same refusal the raw subprocess failure is: `resolved != true` carries
@@ -186,10 +197,7 @@ impl ReentryVerdict {
             env,
             config_dir,
             plan_ms: 0,
-            peak_until: value
-                .get("peak_until")
-                .and_then(|v| v.as_str())
-                .map(str::to_string),
+            peak_until: peak_until(&value),
         })
     }
 

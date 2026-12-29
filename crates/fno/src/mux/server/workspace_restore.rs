@@ -272,6 +272,14 @@ impl super::Core {
         reply: ControlReply,
     ) {
         use self::portal_reach::RESTORE_CLIENT;
+        // One notice for a restore that starts sessions at peak.
+        let held = plans
+            .values()
+            .filter_map(|plan| plan.as_ref().ok())
+            .find_map(|verdict| verdict.peak_until.clone());
+        if let Some(until) = held.filter(|_| !dry_run) {
+            self.notice_all(agent_actions::peak_notice(&until));
+        }
         let candidates =
             self.targeted_restore_candidates(harness.as_deref(), member_session.as_deref());
         // One rebind job per resumed member whose registry row
