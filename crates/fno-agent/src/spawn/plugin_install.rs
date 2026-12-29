@@ -1408,6 +1408,12 @@ fn candidate_beside_stable(claude: &Path) -> Option<RenameFinding> {
     })
 }
 
+/// The both-plugins-on finding as a doctor row. It reads Claude's own files,
+/// so a release install with no source checkout gets it too.
+pub fn candidate_beside_stable_row() -> Option<Value> {
+    candidate_beside_stable(&claude_config_dir()).and_then(|f| serde_json::to_value(f).ok())
+}
+
 /// The old-name registrations on this machine: Claude marketplaces whose
 /// url still names a renamed repo, plugin ids registered under the
 /// pre-rename marketplace, and the Codex plugin entry that names a
@@ -1754,7 +1760,7 @@ fn print_roots_report(report: &RootsReport) {
         }
     }
     for f in &report.rename_findings {
-        println!("old-name install: {} fix: {}", f.detail, f.command);
+        println!("plugin install: {} fix: {}", f.detail, f.command);
     }
 }
 
@@ -4580,6 +4586,18 @@ mod tests {
         assert!(local_stage_holds_public_name(tmp.path()));
         assert!(commands_for(json!({"fno": github.clone(), "fno-dev": local})).is_empty());
         assert!(!local_stage_holds_public_name(tmp.path()));
+        // A candidate beside the stable plugin is named only while both are on.
+        let put = |rel: &str, v: Value| fs::write(tmp.path().join(rel), v.to_string()).unwrap();
+        put(
+            "plugins/installed_plugins.json",
+            json!({"plugins": {"fno@fno": [], "fno@fno-rc": []}}),
+        );
+        assert!(candidate_beside_stable(tmp.path()).is_some());
+        put(
+            "settings.json",
+            json!({"enabledPlugins": {"fno@fno": false}}),
+        );
+        assert!(candidate_beside_stable(tmp.path()).is_none());
         assert_eq!(
             commands_for(json!({"footnote": github})),
             ["uninstall fno@footnote", "marketplace remove footnote"]

@@ -99,6 +99,32 @@ pub(crate) fn evals_summary() -> Value {
 /// (doctor.py:828-855). The verdict comes from the cargo-installed binary's
 /// own stage check, not from whichever binary auto-resolves.
 pub(crate) fn plugin_cache_report(probes: &Probes) -> Value {
+    // The stage check needs a source checkout; the both-plugins-on finding
+    // does not, so it joins whatever that check could say.
+    with_finding(
+        stage_cache_report(probes),
+        fno_agent::plugin_install::candidate_beside_stable_row(),
+    )
+}
+
+fn with_finding(mut report: Value, finding: Option<Value>) -> Value {
+    let Some(finding) = finding else {
+        return report;
+    };
+    if let Some(map) = report.as_object_mut() {
+        let rows = map
+            .entry("rename_findings")
+            .or_insert_with(|| Value::Array(Vec::new()));
+        if let Some(rows) = rows.as_array_mut() {
+            if !rows.contains(&finding) {
+                rows.push(finding);
+            }
+        }
+    }
+    report
+}
+
+fn stage_cache_report(probes: &Probes) -> Value {
     fn unknown(detail: &str) -> Value {
         json!({
             "status": "unknown",
