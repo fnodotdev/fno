@@ -125,7 +125,7 @@ If the receipt prints `path: small`, read `references/small-path.md` in place of
 | investigate | before the first source edit | `references/investigate-phase.md`, `references/boundary-reconcile.md` on STALE |
 | build | the first commit | `references/phase-bodies.md` |
 | validate | before any push | `references/ship-phase.md` |
-| docs | `fno do docs surface --diff-base origin/main` prints a path | `references/docs-step.md`, `references/phase-bodies.md` |
+| docs | `fno do docs surface` prints a path | `references/docs-step.md`, `references/phase-bodies.md` |
 | review | the final local HEAD is built | `references/phase-bodies.md` |
 | ship and wait | `/fno:ship pr create`, a watcher, or the promise | `references/ship-and-promise.md`, `references/pre-promise.md`, `references/ship-phase.md` |
 
