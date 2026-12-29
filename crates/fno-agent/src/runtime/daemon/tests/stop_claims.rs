@@ -258,14 +258,16 @@ async fn a_stored_exited_row_is_proved_before_any_answer_or_kill() {
         let events = read_events(&home);
         let stopped = events
             .iter()
-            .find(|event| event["type"] == "agent_stopped")
+            .find(|event| event.pointer("/type") == Some(&json!("agent_stopped")))
             .unwrap_or_else(|| panic!("the proved stop journals agent_stopped: {events:?}"));
         assert_eq!(
-            stopped["data"]["backend"], "claude",
+            stopped.pointer("/data/backend"),
+            Some(&json!("claude")),
             "the journal names the backend it stopped: {stopped}"
         );
-        assert!(
-            stopped["data"]["reason"] != "already_exited",
+        assert_ne!(
+            stopped.pointer("/data/reason"),
+            Some(&json!("already_exited")),
             "the journal carries a real stop, not the wave-through: {stopped}"
         );
         let registry = state::load_registry(&home.registry_json()).unwrap();
