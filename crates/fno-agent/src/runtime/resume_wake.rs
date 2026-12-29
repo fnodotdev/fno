@@ -1631,7 +1631,6 @@ fn transcript_exists(claude_home: &ClaudeHome, uuid: &str) -> bool {
 /// The newest `custom-title` the user set on this transcript (what claude
 /// shows as the session name), or `None` when it has none.
 fn transcript_custom_title(claude_home: &ClaudeHome, uuid: &str) -> Option<String> {
-    use std::io::BufRead;
     let file = claude_home.project_dirs().iter().find_map(|projects| {
         std::fs::read_dir(projects)
             .ok()?
@@ -1641,22 +1640,7 @@ fn transcript_custom_title(claude_home: &ClaudeHome, uuid: &str) -> Option<Strin
                 path.is_file().then_some(path)
             })
     })?;
-    let reader = std::io::BufReader::new(std::fs::File::open(file).ok()?);
-    let mut title = None;
-    for line in reader.lines().map_while(Result::ok) {
-        if !line.contains("\"custom-title\"") {
-            continue;
-        }
-        let Ok(record) = serde_json::from_str::<Value>(&line) else {
-            continue;
-        };
-        if record["type"] == "custom-title" {
-            if let Some(text) = record["customTitle"].as_str().filter(|t| !t.is_empty()) {
-                title = Some(text.to_string());
-            }
-        }
-    }
-    title
+    crate::claude_drive::newest_custom_title(&file)
 }
 
 /// The row name a relaunch gives the session. A row that carries a real name

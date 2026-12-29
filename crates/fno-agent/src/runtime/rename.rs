@@ -467,6 +467,32 @@ pub(crate) fn deliver_command_to_session(
     })
 }
 
+/// `/rename` writes no turn, so the paste's landing check can fail on a title
+/// that arrived. The session's own newest `custom-title` row settles it.
+fn settle_title_push(
+    outcome: Result<(), String>,
+    transcript: Option<&std::path::Path>,
+    new_name: &str,
+) -> Result<(), String> {
+    outcome.or_else(|error| {
+        let shown = transcript.and_then(crate::claude_drive::newest_custom_title);
+        if shown.as_deref() == Some(new_name) {
+            Ok(())
+        } else {
+            Err(error)
+        }
+    })
+}
+
+/// Deliver a title push and answer whether the session shows the title.
+fn push_title(session: &str, harness: &str, command: &str, new_name: &str) -> Result<(), String> {
+    let outcome = deliver_command_to_session(session, harness, command, false);
+    let transcript = (outcome.is_err() && harness == "claude")
+        .then(|| crate::claude_drive::find_transcript_any_root(session))
+        .flatten();
+    settle_title_push(outcome, transcript.as_deref(), new_name)
+}
+
 /// Why a rename owes no native push, in the words the receipt prints. `None`
 /// when nothing is owed: the harness title already matches. Every other
 /// skip names its cause, so a rename that cannot reach the harness says so
@@ -608,7 +634,7 @@ pub fn retry_pending_title_pushes(home: &crate::paths::AgentsHome) {
             return true;
         }
         let harness = row.harness.as_deref().unwrap_or_default();
-        if let Err(error) = deliver_command_to_session(session, harness, &command, false) {
+        if let Err(error) = push_title(session, harness, &command, name) {
             eprintln!(
                 "rename: deferred title push to {} failed: {error}",
                 row.name
@@ -677,7 +703,7 @@ pub fn stamp_title_push(home: &crate::paths::AgentsHome, result: &mut Value) {
     }
     // title_push proved both fields present and non-empty, so the defaults
     // below are unreachable spellings of a proved fact, not guesses.
-    let outcome = deliver_command_to_session(session, harness, &command, false);
+    let outcome = push_title(session, harness, &command, new_name);
     result["title_push"] = Value::String(match outcome {
         Ok(()) => "title pushed".to_string(),
         Err(error) => format!("title push failed: {error}"),
@@ -750,6 +776,7 @@ mod tests {
         r.status = crate::AgentStatus::Live;
         r.harness_title = Some("wren".into());
         assert_eq!(title_push(&r, "wren"), None);
+        assert_eq!(title_push_gap(&r, "wren"), None, "and owes no word");
     }
 
     #[test]
@@ -801,10 +828,20 @@ mod tests {
     }
 
     #[test]
-    fn a_matching_title_owes_no_word() {
-        let mut r = row("wren", "sess-1");
-        r.harness_title = Some("wren".into());
-        assert_eq!(title_push_gap(&r, "wren"), None);
+    fn an_unconfirmed_push_reads_pushed_only_when_the_newest_title_matches() {
+        let dir = tmpdir("settle");
+        let path = dir.join("t.jsonl");
+        std::fs::write(
+            &path,
+            "{\"type\":\"custom-title\",\"customTitle\":\"quill\"}\n\
+             {\"type\":\"custom-title\",\"customTitle\":\"wren\"}\n",
+        )
+        .unwrap();
+        let failed = || Err("not-confirmed".to_string());
+        assert_eq!(settle_title_push(failed(), Some(&path), "wren"), Ok(()));
+        assert_eq!(settle_title_push(failed(), Some(&path), "quill"), failed());
+        assert_eq!(settle_title_push(failed(), None, "wren"), failed());
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
