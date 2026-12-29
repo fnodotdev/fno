@@ -505,10 +505,10 @@ pub(super) fn check_target_work(shell: &dyn Shell, plan: &MovePlan) -> Result<()
     let status = ask(format!(
         "git -C {p} status --porcelain -z --untracked-files=all{ignored}"
     ))?;
-    let mut present: HashSet<&str> = status_paths(&status).into_iter().collect();
+    let listed = status_paths(&status);
     // git names a nested repository by its directory alone. List what is in
     // it, so a file the sync replaces there is seen.
-    let dirs: Vec<String> = present
+    let dirs: Vec<String> = listed
         .iter()
         .filter(|d| plan.dirty && d.ends_with('/'))
         .map(|d| sh_quote(d))
@@ -519,7 +519,10 @@ pub(super) fn check_target_work(shell: &dyn Shell, plan: &MovePlan) -> Result<()
         let dirs = dirs.join(" ");
         ask(format!("cd {p} && find {dirs} -type f -print0"))?
     };
-    present.extend(inside.split('\0').filter(|f| !f.is_empty()));
+    let present: HashSet<&str> = listed
+        .into_iter()
+        .chain(inside.split('\0').filter(|f| !f.is_empty()))
+        .collect();
     let mut files: Vec<String> = if plan.dirty {
         // `-v` tags each file. Only `H` is plain: git status stays silent on
         // edits to a skip-worktree or assume-unchanged file.
