@@ -903,7 +903,7 @@ mod tests {
             Some("seat table drawer")
         );
         assert_eq!(fold.items[0].node_stage.as_deref(), Some("in_review"));
-        assert_eq!(fold.items[0].prs, [1990]);
+        assert_eq!(fold.items.first().map(|q| q.prs.clone()), Some(vec![1990]));
         assert_eq!(fold.board_lag.as_deref(), Some("Board not synced"));
         assert_eq!(fold.items[0].on_silence.as_deref(), Some("proceed"));
         assert_eq!(fold.answered.len(), 1);
