@@ -20,7 +20,6 @@ fn send(id: &str, from: &str, to: &str) -> Value {
 
 /// Only the session recorded as the sender's starter may be woken, and only a
 /// refusal that typed nothing is tried again.
-#[test]
 fn only_the_starter_of_the_sender_is_woken() {
     let rows = registry();
     let pair = Some(format!("{WORKER} {STARTER}"));
@@ -109,10 +108,11 @@ fn stopped(places: &Places, id: &str) -> Option<String> {
     state.reason().map(str::to_string)
 }
 
-/// A taken message starts at most one turn, waits for a busy starter in
-/// order, and says on the bus when the daemon gives it up.
+/// Only the starter is woken. A taken message starts at most one turn, waits
+/// for a busy starter in order, and says on the bus when the daemon gives up.
 #[test]
-fn a_taken_message_starts_at_most_one_turn() {
+fn the_starter_alone_is_woken_at_most_once_per_message() {
+    only_the_starter_of_the_sender_is_woken();
     let root = tempfile::tempdir().unwrap();
     let places = places(root.path());
     let start = 10_000;
