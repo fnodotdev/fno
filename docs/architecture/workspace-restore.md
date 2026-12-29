@@ -87,7 +87,7 @@ A revival re-seats a row that already held a seat, so it never asks the spawn ga
 
 ## After a crash, a pane row whose process is gone
 
-A pane row can still read `live` after every process was killed. Restore reads the recorded pid with its start time, and a gone or reused process outranks that word. Before it resumes such a row, `fno-agent` checks that nothing still runs the session: the process table, claude's own session records, and the codex app-server's loaded threads. Any question it cannot answer refuses. Known gap: a row written inside a container, by a harness that puts no session id on its command line, reads dead from the host.
+A pane row can still read `live` after every process was killed. Restore reads the recorded pid with its start time, and a gone or reused process outranks that word. Before a resume, `fno-agent` checks that nothing still runs the session. It reads the process table, claude's session records and codex's loaded threads. Any question it cannot answer refuses. Known gap: a row written inside a container, by a harness that puts no session id on its command line, reads dead from the host.
 
 ## After a reboot, without a tap
 
