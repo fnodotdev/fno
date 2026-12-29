@@ -900,6 +900,30 @@ fn passed(cells: &[CellResult], cell: Cell) -> bool {
         .any(|c| c.cell == cell && c.verdict == RunVerdict::Pass)
 }
 
+/// One design phase on the task: the session row ended, a document exists,
+/// and a blueprint's plan reads ready.
+fn design_cell(run: &mut Run, cell: Cell, phase: &str) -> CellResult {
+    let seed = format!("/fno:{phase} {}", run.marker.task);
+    let label = format!("work-{phase}");
+    let sid = run.spawn(&label, &seed, &[]);
+    let wait = run.work_wait();
+    let done = sid.is_some_and(|sid| wait_for(wait, || run.phase_ended(phase, &sid)));
+    let ready = done
+        && (phase != "blueprint"
+            || run.plan_text().is_some_and(|(path, _)| {
+                let path = path.to_string_lossy().into_owned();
+                run.fno(&["do", "plan", "rung", &path]).1.contains("ready")
+            }));
+    let reason = if phase == "think" {
+        Reason::ThinkSession
+    } else {
+        Reason::BlueprintRung
+    };
+    let failed = !(ready && run.plan_text().is_some());
+    run.remove(&run.name(&label));
+    CellResult::of(cell, failed.then_some(reason))
+}
+
 /// The work facts, real model only: one worker takes the task through think,
 /// blueprint and target, then the lead runs. No load cell runs first, because a
 /// real model would act on the task in each one. A work fact implies its load,
@@ -930,37 +954,19 @@ fn work_cells(run: &mut Run, cells: &mut [CellResult], model: &mut Option<String
         )
     };
 
-    for (index, phase) in ["think", "blueprint"].into_iter().enumerate() {
-        let cell = worker_cells[index];
+    for (index, (cell, phase)) in [(Cell::Think, "think"), (Cell::Blueprint, "blueprint")]
+        .into_iter()
+        .enumerate()
+    {
         if let Some(reason) = stop(run, false) {
-            block(cells, &worker_cells[index..], reason);
+            block(cells, worker_cells.get(index..).unwrap_or_default(), reason);
             block(cells, &lead_cells, reason);
             return;
         }
-        let seed = format!("/fno:{phase} {}", run.marker.task);
-        let label = format!("work-{phase}");
-        let sid = run.spawn(&label, &seed, &[]);
-        let wait = run.work_wait();
-        let done = sid.is_some_and(|sid| wait_for(wait, || run.phase_ended(phase, &sid)));
-        let ready = done
-            && (phase != "blueprint"
-                || run.plan_text().is_some_and(|(path, _)| {
-                    let path = path.to_string_lossy().into_owned();
-                    run.fno(&["do", "plan", "rung", &path]).1.contains("ready")
-                }));
-        let reason = if phase == "think" {
-            Reason::ThinkSession
-        } else {
-            Reason::BlueprintRung
-        };
-        let document = run.plan_text().is_some();
-        set(
-            cells,
-            CellResult::of(cell, (!(ready && document)).then_some(reason)),
-        );
-        run.remove(&run.name(&label));
+        set(cells, design_cell(run, cell, phase));
         if !passed(cells, cell) {
-            block(cells, &worker_cells[index + 1..], Reason::Blocked);
+            let rest = worker_cells.get(index + 1..).unwrap_or_default();
+            block(cells, rest, Reason::Blocked);
             block(cells, &lead_cells, Reason::Blocked);
             return;
         }
