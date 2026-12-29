@@ -118,8 +118,9 @@ fn a_holder_promote_over_own_scope_succeeds() {
     // The fixture config carries no lead.enabled, so the grant armed no
     // manifest; the receipt notice names the exact remedy.
     assert!(
-        receipt["notice"]
-            .as_str()
+        receipt
+            .pointer("/notice")
+            .and_then(serde_json::Value::as_str)
             .is_some_and(|notice| notice.contains("fno config set lead.enabled true")),
         "{receipt}"
     );
