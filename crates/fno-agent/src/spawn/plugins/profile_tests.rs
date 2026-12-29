@@ -4,7 +4,7 @@
 //! optional project entry, so each arm is a function call, and the reader
 //! is exercised against tempdir files.
 
-use super::profile::{self, DecidedBy, Profile};
+use super::profile::{self, DecidedBy};
 
 /// A project directory whose `.fno/config.toml` holds `body`.
 fn project_with(body: &str) -> tempfile::TempDir {
