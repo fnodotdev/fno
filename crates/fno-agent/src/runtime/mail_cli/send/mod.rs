@@ -1355,9 +1355,9 @@ fn enforce_body_cap(body: &str, usage_exit2: bool) -> Result<(), i32> {
 }
 
 /// The refusals that read the body alone: the size cap and a forged
-/// envelope tag. Each answers the same on every retry of the same body, so
-/// both exit 15 (`crate::mail_receipt::PERMANENT_REFUSAL_EXIT`) and the
-/// daemon's send verdict needs no style-door consult to classify them.
+/// envelope tag. Each answers the same on every retry of the same body. The
+/// wrapped send exits 15 (`crate::mail_receipt::PERMANENT_REFUSAL_EXIT`);
+/// the raw lane still exits 1, where this predicate classifies it.
 pub(crate) fn body_refused_for_good(body: &str) -> bool {
     let refuse = body_refuse_bytes();
     (refuse > 0 && body.len() as i64 > refuse)
