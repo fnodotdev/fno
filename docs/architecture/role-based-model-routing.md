@@ -279,7 +279,7 @@ Config is a leaf: the schema validates types only, and the spawn seam and the re
 
 ## Provider peak hours
 
-A provider record can name the hours when its quota costs more. The shipped z.ai record names Monday to Friday, 14:00 to 18:00 Singapore time.
+A provider record can name its costly quota hours. The shipped z.ai record names Monday to Friday, 14:00 to 18:00 Singapore time.
 
 ```toml
 [[model_routing.providers.zai.peak]]
@@ -290,7 +290,7 @@ hours = "14-18"
 
 Your list replaces the built-in windows. `peak = []` removes them. `hours` is local time, with the start held and the end free. A window that wraps midnight belongs to the day it starts. `billed_by` lists harness tags that spend the same quota, and the z.ai record lists `zcode`.
 
-A held provider is skipped or refused only when another configured lane can take the work. With no other lane, the start runs and prints one warning.
+If another configured lane can take the work, a held provider is skipped or refused. With no other lane, the start runs and prints one warning.
 
 | Start | Inside a window |
 |---|---|
