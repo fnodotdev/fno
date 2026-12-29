@@ -2,6 +2,7 @@ use super::*;
 use std::path::Path;
 use std::process::Command;
 
+#[test]
 fn fno_patterns_leave_the_users_tree_clean_while_everything_else_still_refuses() {
     let dir = tempfile::tempdir().unwrap();
     let git = |cwd: &Path, args: &[&str]| {
