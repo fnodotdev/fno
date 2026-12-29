@@ -242,7 +242,12 @@ fn row_capacity(row: &Value, harness_detail: Option<&Value>) -> (String, String,
     // A capacity entry is either the detailed mapping runtime_capacity
     // produces or a bare state string; both are admitted. A named account
     // missing from the detail reads unknown, never the harness-wide best.
-    if let Some(vendor) = account.is_empty().then(|| lane_vendor(row)).flatten() {
+    if let Some(vendor) = account
+        .is_empty()
+        .then(|| lane_vendor(row))
+        .flatten()
+        .filter(|_| detail.is_object())
+    {
         return vendor_capacity(&vendor, detail);
     }
     if account.is_empty() {
@@ -358,7 +363,10 @@ fn refresh_scope(
             .map(|d| parse::<de::CapacityDetail>(d))
             .and_then(|d| d.accounts)
         {
-            for id in accounts.as_object().into_iter().flat_map(|m| m.keys()) {
+            let slot_ids = accounts.as_object().into_iter().flat_map(|m| m.keys());
+            for id in
+                slot_ids.filter(|id| !crate::accounts::usage::LANE_VENDORS.contains(&id.as_str()))
+            {
                 push(id);
             }
         }
@@ -1943,7 +1951,10 @@ fn resolve_slot_walk(payload: &Value, judged: &mut Option<Value>) -> Value {
                     .iter()
                     .filter(|(k, _)| match &vendor {
                         Some(v) => k.as_str() == v,
-                        None => account.is_empty() || k.as_str() == account,
+                        None if account.is_empty() => {
+                            !crate::accounts::usage::LANE_VENDORS.contains(&k.as_str())
+                        }
+                        None => k.as_str() == account,
                     })
                     .filter_map(|(_, v)| v.as_f64())
                     .collect();

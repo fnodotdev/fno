@@ -233,21 +233,15 @@ pub(crate) fn capacity(
     for harness in &harnesses {
         let accounts = harness_accounts(harness, inventory, &records);
         let evidence = identity_evidence(harness, &accounts, &roots);
-        // A route-only lane vendor (zai) has no account record, yet its probe
-        // reading lives in the state file or the refresh. It is read on its
-        // own entry and never joins the slot aggregate below.
-        let extras: Vec<String> = if harness == "claude" {
-            crate::accounts::usage::LANE_VENDORS
-                .iter()
-                .filter(|v| !accounts.iter().any(|a| a == **v))
-                .filter(|v| {
-                    usage.contains_key(**v) || refreshed.is_some_and(|m| m.contains_key(**v))
-                })
-                .map(|v| v.to_string())
-                .collect()
-        } else {
-            Vec::new()
-        };
+        // A lane vendor (zai) is matched on a route, on any harness, and may have
+        // no account record, yet its probe reading lives in the state file or
+        // the refresh. It rides its own entry and never joins the aggregate.
+        let extras: Vec<String> = crate::accounts::usage::LANE_VENDORS
+            .iter()
+            .filter(|v| !accounts.iter().any(|a| a == **v))
+            .filter(|v| usage.contains_key(**v) || refreshed.is_some_and(|m| m.contains_key(**v)))
+            .map(|v| v.to_string())
+            .collect();
         let mut detail: Map<String, Value> = Map::new();
         let mut sources: Map<String, Value> = Map::new();
         let mut observed_at: Map<String, Value> = Map::new();

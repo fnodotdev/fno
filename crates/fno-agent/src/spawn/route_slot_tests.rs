@@ -1360,6 +1360,37 @@ fn vendor_route_lane_reads_its_vendor_not_the_slot() {
     assert_eq!(out["status"], "pick", "chain: {:?}", out["chain"]);
     assert!(!marker.exists(), "a record-less vendor reading was ignored");
 
+    // The vendor reading rides every harness's detail: a zai route on codex
+    // reads zai, and a bare-state-string detail keeps today's answer. A plain
+    // claude lane with no account sees none of the vendor keys.
+    let codex_flash = json!({"name": "flash-codex", "harness": "codex", "model": "glm",
+                             "route": "zai/glm-5.3-flash[1m]"});
+    let detail = json!({"state": "unknown", "window": "identity:codex",
+                        "accounts": {"zai": "ok", "codex": "unknown"},
+                        "sources": {"zai": "fresh"}, "resets": {"zai": 1.0}});
+    let (got, win, _) = row_capacity(&codex_flash, Some(&detail));
+    assert_eq!((got.as_str(), win.as_str()), ("ok", "fresh"));
+    let bare = json!("ok");
+    let (got, _, _) = row_capacity(&codex_flash, Some(&bare));
+    assert_eq!(got, "ok", "a bare state string reads as it did before");
+    let plain = json!({"name": "plain", "harness": "claude", "model": "sonnet"});
+    let (slot_reset, zai_reset) = (now_secs() + 1000.0, now_secs() + 10.0);
+    let exhausted_slot = json!({"state": "exhausted", "window": "identity:makers",
+                                "accounts": {"makers": "exhausted", "zai": "ok"},
+                                "resets": {"makers": slot_reset, "zai": zai_reset}});
+    let out = resolve_slot_payload(&slot_env_payload(json!({
+        "lanes_raw": ["plain"],
+        "declared_rows": {"plain": plain},
+        "profile": {"on_exhausted": "queue", "on_unknown": "skip"},
+        "capacity": {"claude": exhausted_slot},
+    })));
+    let retry = format!("slot=exhausted queue retry_at={}", slot_reset as i64);
+    assert!(
+        chain_of(&out).contains(&retry),
+        "a plain lane printed the vendor's reset: {:?}",
+        chain_of(&out)
+    );
+
     // No vendor reading at all: unknown on `absent`, and the refresh arms.
     std::fs::write(env.dir.path().join("state.json"), state(None)).unwrap();
     let out = walk();
