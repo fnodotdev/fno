@@ -938,7 +938,7 @@ fn a_row_minted_in_another_repo_never_serves_the_home_checkout() {
 }
 
 #[test]
-fn a_hold_only_or_outside_hold_red_is_not_one_the_session_can_fix() {
+fn a_hold_only_or_outside_hold_or_zero_step_red_is_not_one_the_session_can_fix() {
     let red = |failures: Value, hold: Option<&str>| {
         fixable_red(&json!({"verdict": "red", "failures": failures, "ci_hold": hold}))
     };
@@ -948,28 +948,27 @@ fn a_hold_only_or_outside_hold_red_is_not_one_the_session_can_fix() {
         None
     ));
     assert!(!red(json!([{"check": "fno-sh-fresh"}]), None));
-}
-
-#[test]
-fn a_zero_step_red_is_not_one_the_session_can_fix() {
-    let red = |failures: Value| {
-        fixable_red(&json!({"verdict": "red", "failures": failures, "ci_hold": null}))
-    };
     // Every failed job proves no step ran (GitHub started no jobs, a failed
     // billing setup is the common one): no commit fixes it, so the park may
     // hold.
-    assert!(!red(json!([
-        {"check": "fno-sh", "job_id": "1", "steps_ran": 0},
-        {"check": "docs-drift", "job_id": "2", "steps_ran": 0},
-    ])));
+    assert!(!red(
+        json!([
+            {"check": "fno-sh", "job_id": "1", "steps_ran": 0},
+            {"check": "docs-drift", "job_id": "2", "steps_ran": 0},
+        ]),
+        None
+    ));
     // One entry that names a real failed step is work the session can do, so
     // the mixed red stays fixable and the park refuses.
-    assert!(red(json!([
-        {"check": "fno-sh", "job_id": "1", "steps_ran": 0},
-        {"check": "build", "step": "cargo test"},
-    ])));
+    assert!(red(
+        json!([
+            {"check": "fno-sh", "job_id": "1", "steps_ran": 0},
+            {"check": "build", "step": "cargo test"},
+        ]),
+        None
+    ));
     // A missing proof (an unreadable or absent step count) keeps the red.
-    assert!(red(json!([{"check": "fno-sh"}])));
+    assert!(red(json!([{"check": "fno-sh"}]), None));
 }
 
 #[test]

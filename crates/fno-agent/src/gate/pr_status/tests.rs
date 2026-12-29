@@ -344,6 +344,56 @@ fn composer_replays_the_goldens() {
     }
 }
 
+/// The red fixture's collection, replayed directly: the zero-step proof
+/// lands only on entries whose job object proves an empty steps array. The
+/// composer feeds detail in resolved; this is the collection pin its doc
+/// comment names.
+#[test]
+fn the_red_fixture_collection_carries_the_zero_step_proof_only_where_proved() {
+    let fake = FakeGh::from_fixture("red_detailed_capped");
+    let failing: Vec<Value> = load_fixture("red_detailed_capped")["inputs"]["raw"]
+        ["check_runs_pages"][0]["check_runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| classify_check(c) == "fail" && has_settled_marker(c))
+        .cloned()
+        .collect();
+    assert_eq!(failing.len(), 6, "the red fixture's failing checks");
+    let out = collect_failures(
+        &fake,
+        Path::new("/tmp"),
+        "Owner--Repo",
+        &failing,
+        &BTreeMap::new(),
+    );
+    assert_eq!(out.len(), 7, "six details plus the truncation row");
+    // Entries with a runner log name the failed work and carry no proof; the
+    // two logless routes (an unavailable log, an empty one) read the job
+    // object and carry it, because its steps block is empty.
+    assert_eq!(
+        out[0],
+        json!({"check": "smoke", "job_id": "2001"}),
+        "a runner-log entry carries no proof"
+    );
+    assert_eq!(
+        out[1],
+        json!({"check": "pytest", "job_id": "2002"}),
+        "a runner-log entry carries no proof"
+    );
+    let proved = |id: &str| {
+        out.iter()
+            .find(|e| e["job_id"].as_str() == Some(id))
+            .is_some_and(|e| e["steps_ran"].as_u64() == Some(0))
+    };
+    assert!(
+        proved("2003"),
+        "the log-unavailable route carries the proof"
+    );
+    assert!(proved("2004"), "the empty-log route carries the proof");
+    assert!(proved("2005"), "the empty-log route carries the proof");
+}
+
 /// The ci-required aggregate is GitHub's own AND of the required set, so a
 /// settled-success aggregate anchors green while a sibling row still reads
 /// pending. The REST-shaped rows carry the workflow key and the GraphQL-shaped
