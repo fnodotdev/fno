@@ -598,6 +598,9 @@ fn deliver_notice(delivery: &crate::question_clear::Delivery, body: &str) -> Str
         DELIVERY_SENDER.to_string(),
     ];
     let (code, detail) = mail_send_captured(&argv);
+    if send_is_unconfirmed(code) {
+        return format!("outstanding: {shown}: sent to {asker}, not confirmed");
+    }
     if code != 0 {
         return format!("outstanding: {shown}: the mail to {asker} failed ({detail})");
     }
