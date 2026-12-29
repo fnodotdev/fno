@@ -954,9 +954,10 @@ pub(crate) fn acquire(
         };
         !matches!(state, ClaimState::Live | ClaimState::Suspect)
     });
-    // Another machine's pid cannot be probed from here, so only its lease
-    // decides, read on the store's clock: two hosts with skewed clocks still
-    // agree on when a lease ran out.
+    // Another machine's pid cannot be probed from here, so it is never taken
+    // before its lease ends on the store's clock: two hosts with skewed clocks
+    // still agree on that. The classify above can hold it longer, as `status`
+    // does through the unresolved grace.
     let foreign =
         local_dead.is_some_and(|r| !claims::is_same_machine(&r.host, r.machine_id.as_deref()));
     let record = claims::make_claim(key, holder, options);
