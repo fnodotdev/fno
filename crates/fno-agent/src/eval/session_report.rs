@@ -454,7 +454,10 @@ pub(crate) fn handle_session_report(
         if let Some(claim) = effective_claim.as_ref().filter(|_| guessed) {
             match crate::pane_claim::guessed_seat(&r.entries, claim, &session_id) {
                 crate::pane_claim::Seat::Fill(i)
-                    if found.is_none() && r.entries[i].harness_name() == harness =>
+                    if found.is_none()
+                        && r.entries
+                            .get(i)
+                            .is_some_and(|e| e.harness_name() == harness) =>
                 {
                     found = Some(Find::Named(i));
                 }
