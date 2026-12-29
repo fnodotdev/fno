@@ -14,7 +14,7 @@
 use serde::Deserialize;
 use serde_json::json;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -212,16 +212,17 @@ fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
         std::fs::create_dir_all(parent)?;
     }
     let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
-    // The file can hold keys, so it never has a wider mode than its final one.
-    let now = std::fs::metadata(path).map(|now| now.permissions());
-    let mode = now.map_or(0o600, |now| now.mode() & 0o777);
+    // The file can hold keys, so it is private until it has the mode of the file
+    // it replaces.
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(true)
-        .mode(mode)
+        .mode(0o600)
         .open(&tmp)?;
-    file.set_permissions(std::fs::Permissions::from_mode(mode))?;
+    if let Ok(now) = std::fs::metadata(path) {
+        file.set_permissions(now.permissions())?;
+    }
     file.write_all(text.as_bytes())?;
     std::fs::rename(&tmp, path)
 }
