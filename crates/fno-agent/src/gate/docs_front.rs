@@ -85,7 +85,7 @@ struct LiveReleases {
 
 const HELP_ROWS: &[(&str, &str)] = &[
     ("link <page> [--release T] [--nav G] [--pr N] [--web P] [--allow-stale]", "Stamp the front matter the fno-web release gate judges, then rerun the gate with --apply. A page whose since: names a live tag becomes <page>.next.mdx with since: and replaces: (the live page is never edited); a draft gets since: (explicit --release, else the newest since: among pages whose vX.Y.Z tag is not yet live (product tags always name --release), else a refusal naming --release), plus --nav/--pr when given. Exit 0 applied, 2 refusal, 4 page/live-list unreadable, 127 node missing. Refuses when the fno-web checkout trails origin/main unless --allow-stale."),
-    ("surface [--diff-base B]", "Print the changed files (B...HEAD plus the dirty tree, default B=origin/main) that touch a user surface, through the merge gate's own matcher. Empty output means the diff is not user-facing. Always exits 0."),
+    ("surface [--diff-base B]", "Print the changed files (B...HEAD plus the dirty tree, default B is the remote's default branch) that touch a user surface, through the merge gate's own matcher. Empty output means the diff is not user-facing. Always exits 0."),
     ("gate [--apply] [--web P] [--allow-stale]", "Run fno-web's scripts/docs-release-gate.mjs: check (exit 1 on drift) or --apply (move live twins, then pages into or out of the nav). The script's exit passes through; 127 when node is missing. A write (--apply) refuses when the checkout trails origin/main; a check warns."),
 ];
 
@@ -677,8 +677,15 @@ fn run_gate(web: &Path, apply: bool) -> Result<i32, DocsError> {
 /// gate's own matcher, so the docs step and the gate cannot disagree.
 fn surface(tail: &[String]) -> Result<i32, DocsError> {
     let flags = parse_flags(tail)?;
-    let base = flags.diff_base.as_deref().unwrap_or("origin/main");
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    // No --diff-base: the remote's own default branch, the answer `pr push`
+    // and `pr create` use. A project on `master` has no origin/main.
+    let base = match flags.diff_base.clone() {
+        Some(base) => base,
+        None => super::base_branch::resolve("git", &cwd)
+            .map(|name| crate::pr_body_check::base_ref(&name))
+            .map_err(|e| DocsError::Read(format!("fno do docs surface: {e}")))?,
+    };
     let mut files: Vec<String> = Vec::new();
     for spec in [format!("{base}...HEAD"), "HEAD".to_string()] {
         let mut git = fno_proto::git::git_in(".");
