@@ -118,8 +118,7 @@ main() {
 
   WORK="$(mktemp -d)"
   mkdir -p "$WORK/own" "$WORK/tree"
-  own="$HOME/.fno/config.toml"
-  [[ -z "${FNO_GLOBAL_SETTINGS_PATH:-}" ]] || own="$(dirname "$FNO_GLOBAL_SETTINGS_PATH")/config.toml"
+  own="$(dirname "${FNO_GLOBAL_SETTINGS_PATH:-$HOME/.fno/config.toml}")/config.toml"
   [[ ! -f "$own" ]] || { cat "$own"; echo; } >"$WORK/own/config.toml"
   printf '[[routing.models]]\nname = "%s"\nharness = "claude"\nroute = "%s"\nmodel = "%s"\n' \
     "$LANE" "$ROUTE" "${ROUTE#*/}" >>"$WORK/own/config.toml"
