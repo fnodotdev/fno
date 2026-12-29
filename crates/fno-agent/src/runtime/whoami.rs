@@ -162,11 +162,10 @@ fn guide_render(topic: Option<&str>) -> i32 {
     let env = plugin_root_from_env();
     let stage = plugin_root_from_stage();
     let mut slots: Vec<Option<&Path>> = vec![env.as_deref()];
-    if let Some(anchor) = fno_anchor() {
-        for root in crate::spawn::plugin_root::plugin_root_candidates(&anchor) {
-            slots.push(Some(root.as_path()));
-        }
-    }
+    let installed = fno_anchor()
+        .map(|a| crate::spawn::plugin_root::plugin_root_candidates(&a))
+        .unwrap_or_default();
+    slots.extend(installed.iter().map(|r| Some(r.as_path())));
     slots.push(stage.as_deref());
     let Some(root) = guide_root_from(&slots) else {
         eprintln!("whoami guide: no installed plugin carries {GUIDE_REL}");
