@@ -1870,6 +1870,10 @@ fn codex_holder_still_runs(
         return None;
     }
     let session = record.session_id.as_deref().filter(|s| !s.is_empty())?;
+    // A launch window names its worker and carries its dispatcher's session.
+    if record.holder != format!("target-session:{session}") {
+        return None;
+    }
     let why = crate::session_holder::live_refusal("codex", session)?;
     Some((record, why))
 }
