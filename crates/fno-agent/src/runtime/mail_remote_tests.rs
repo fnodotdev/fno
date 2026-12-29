@@ -669,5 +669,9 @@ created_at, expire_at, pubkey, sig) VALUES ('fmail-000000000001', 'u:other/x', '
     let status = remote
         .execute("SELECT status FROM fno_mail_bus", &[])
         .unwrap();
-    assert_eq!(status.rows[0][0].text(), Some("refused"));
+    let word = status.rows.first().and_then(|row| row.first());
+    assert_eq!(
+        word.and_then(crate::store_remote::SqlValue::text),
+        Some("refused")
+    );
 }

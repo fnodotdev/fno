@@ -103,7 +103,7 @@ pub(crate) fn once_ok(
 ) -> Result<(), String> {
     if done.get().is_none() {
         setup()?;
-        let _ = done.set(());
+        done.get_or_init(|| ());
     }
     Ok(())
 }
