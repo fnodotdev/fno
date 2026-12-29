@@ -209,8 +209,10 @@ fn sources(top: &Tree, index: Option<&Path>) -> Option<Vec<(String, String)>> {
             continue;
         };
         for sha in String::from_utf8(log).ok()?.lines() {
-            if seen.insert(sha.to_string())
+            // Marked seen only once accepted: another ref's tip can hold it.
+            if !seen.contains(sha)
                 && merge_base(top, index, sha, tip).as_deref() == Some(sha)
+                && seen.insert(sha.to_string())
             {
                 found.push((name.to_string(), sha.to_string()));
             }
