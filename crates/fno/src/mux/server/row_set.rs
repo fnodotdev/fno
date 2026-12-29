@@ -488,7 +488,7 @@ impl Core {
                                 // signal, but the vt reading is still real and
                                 // one field away: keep it so the client can
                                 // show activity when the badge goes quiet.
-                                pane_activity: pane_entry.map(|e| e.vt.shell_activity()),
+                                pane_activity: pane_entry.map(|e| e.vt.row_activity()),
                                 // Decorative on a pane-hosted row (its
                                 // reach focuses the pane); carried so the field
                                 // never lies about the row's capability.
@@ -574,7 +574,7 @@ impl Core {
                                 // full agent with a live workload, so the row
                                 // carries the pane's OWN vt reading and the
                                 // drain-path activity stamp.
-                                pane_activity: e.map(|e| e.vt.shell_activity()),
+                                pane_activity: e.map(|e| e.vt.row_activity()),
                                 last_activity_age_s: e.map(|e| e.last_output.elapsed().as_secs()),
                                 updated_at: None,
                                 pr: None,
