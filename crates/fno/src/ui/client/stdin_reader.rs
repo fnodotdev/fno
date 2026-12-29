@@ -5,13 +5,13 @@ use std::io::Read;
 
 use tokio::sync::mpsc;
 
-/// Bytes the ground probe consumed that were not its reply - keystrokes
-/// typed during the exchange, a partial reply - ride the channel ahead of
+/// Bytes a terminal probe (ground or image) consumed that were not its reply
+/// - keystrokes typed during the exchange, a partial reply - ride the channel ahead of
 /// the reader thread, in order, before stdin is touched. `try_send`, not
 /// `send`: this is a sync function, so an awaited send is impossible and a
 /// bare `send` future would drop unpolled - the bytes would never enter
 /// the channel. The receiver is alive (the caller owns it) and the channel
-/// is empty here, so `try_send` cannot fail.
+/// holds at most one earlier probe's chunk, so `try_send` cannot fail.
 pub(super) fn feed_prefix(tx: &mpsc::Sender<Vec<u8>>, passthrough: Vec<u8>) {
     if !passthrough.is_empty() {
         let _ = tx.try_send(passthrough);
@@ -22,7 +22,7 @@ pub(super) fn feed_prefix(tx: &mpsc::Sender<Vec<u8>>, passthrough: Vec<u8>) {
 /// order is the point: the protocol query reads the terminal's reply from
 /// stdin, and once this thread owns stdin that reply would reach a pane.
 pub(super) fn spawn(tx: mpsc::Sender<Vec<u8>>) -> Result<(), String> {
-    super::image_layer::detect();
+    feed_prefix(&tx, super::image_layer::detect());
     std::thread::Builder::new()
         .name("fno-mux-stdin".into())
         .spawn(move || {

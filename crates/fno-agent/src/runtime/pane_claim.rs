@@ -237,6 +237,56 @@ pub fn from_pane_side(
     })
 }
 
+/// What a guessed (pane-side) claim finds on its pane.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Seat {
+    /// The worker spawned there has no session id yet: the report is its own.
+    Fill(usize),
+    /// A spawned worker there already answers to another session.
+    Taken,
+    Open,
+}
+
+/// How long after its birth an unbound worker row still takes a guessed
+/// report. A session opened by hand later must not inherit the worker's row,
+/// or its mail would be typed into the worker's pane.
+const FILL_WINDOW_SECS: i64 = 60;
+
+/// A pane-side claim rests on harness and cwd only, and one daemon reports for
+/// every terminal in that folder. So a guess never puts a second session on a
+/// spawned worker's pane, where mail would refuse both.
+pub(crate) fn guessed_seat(
+    entries: &[crate::state::RegistryEntry],
+    claim: &PaneClaim,
+    session_id: &str,
+) -> Seat {
+    let mut unbound = None;
+    for (i, e) in entries.iter().enumerate() {
+        let on_pane = e
+            .mux
+            .as_ref()
+            .is_some_and(|m| m.session == claim.session && m.pane_id == claim.pane_id);
+        if !on_pane
+            || e.origin.as_deref() != Some("spawn")
+            || !crate::spawn_gate::status_is_liveish(&e.status)
+        {
+            continue;
+        }
+        match e.harness_session_id.as_deref().filter(|id| !id.is_empty()) {
+            Some(id) if id != session_id => return Seat::Taken,
+            Some(_) => {}
+            None if born_within(&e.created_at, FILL_WINDOW_SECS) => unbound = Some(i),
+            None => return Seat::Taken,
+        }
+    }
+    unbound.map_or(Seat::Open, Seat::Fill)
+}
+
+fn born_within(created_at: &str, secs: i64) -> bool {
+    chrono::DateTime::parse_from_rfc3339(created_at)
+        .is_ok_and(|born| (chrono::Utc::now() - born.to_utc()).num_seconds() <= secs)
+}
+
 /// The panes that other live sessions' rows hold.
 pub(crate) fn claimed_panes(
     entries: &[crate::state::RegistryEntry],

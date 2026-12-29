@@ -309,7 +309,8 @@ pub(crate) fn handle_session_report(
         }
         _ => None,
     };
-    let effective_claim = pane_claim.clone().or(pane_side);
+    let guessed = pane_claim.is_none() && harness.as_harness() == Harness::Opencode;
+    let mut effective_claim = pane_claim.clone().or(pane_side);
     let wait_row = flag(p, "wait_row")
         .then_some(WAIT_ROW_CAP)
         .unwrap_or(Duration::ZERO);
@@ -449,8 +450,22 @@ pub(crate) fn handle_session_report(
                 );
             }
         }
-        let Some(mut find) = find_row(&r.entries, &harness, &session_id, agent_self.as_deref())
-        else {
+        let mut found = find_row(&r.entries, &harness, &session_id, agent_self.as_deref());
+        if let Some(claim) = effective_claim.as_ref().filter(|_| guessed) {
+            match crate::pane_claim::guessed_seat(&r.entries, claim, &session_id) {
+                crate::pane_claim::Seat::Fill(i)
+                    if found.is_none()
+                        && r.entries
+                            .get(i)
+                            .is_some_and(|e| e.harness_name() == harness) =>
+                {
+                    found = Some(Find::Named(i));
+                }
+                crate::pane_claim::Seat::Taken => effective_claim = None,
+                _ => {}
+            }
+        }
+        let Some(mut find) = found else {
             match &pending_mint {
                 // A retirement that landed after the pre-read still wins.
                 Some(mint)
