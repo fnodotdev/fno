@@ -391,6 +391,10 @@ fn materialize(case: &Case) -> Fixture {
     )
     .expect(".gitconfig");
     if case.flavor == "git" {
+        // The recorded doors are the fno repo's: its scope table marks the
+        // fixture, so the filing rules refuse here as they do there.
+        std::fs::create_dir_all(fixture.join("docs/test-audit")).expect("fixture dirs");
+        std::fs::write(fixture.join("docs/test-audit/scopes.tsv"), "").expect("scopes.tsv");
         let git = |args: &[&str]| {
             Command::new("git")
                 .args(args)
