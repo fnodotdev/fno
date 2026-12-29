@@ -618,7 +618,8 @@ function firstDenial(stdouts) {
 // named file a guard judges the session's folder and refuses the wrong edit.
 const ONE_FILE_TOOLS = new Set(["edit", "multiedit", "write", "read"])
 const PATCH_TOOLS = new Set(["patch", "apply_patch"])
-const PATCH_HEADER = /^\*\*\* (Add File|Update File|Delete File|Move to):(.+)$/
+// Flag s: a path may hold U+2028, U+2029 or a CR, and OpenCode reads it whole.
+const PATCH_HEADER = /^\*\*\* (Add File|Update File|Delete File|Move to):(.+)$/s
 
 /** `{ kind, path, content }` per file a patch names; `content` is an added
  * file's body. Headers match trimmed, as OpenCode's parser reads them, except

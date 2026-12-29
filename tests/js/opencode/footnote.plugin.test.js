@@ -1010,6 +1010,10 @@ describe("opencode file tools name their file to the real guards", () => {
         await expect(run("edit", { path: "~/../a.txt" })).rejects.toThrow("checkout are blocked")
         const quoted = patch(join(task, "a.txt")).patchText.replace("-a", " *** Update File: a.txt\n-a")
         await run("patch", { patchText: quoted })
+        for (const odd of ["\u2028", "\u2029", "\r"]) {
+          const files = `${join(task, "a.txt")}\n*** Update File: q${odd}/../a.txt`
+          await expect(run("patch", patch(files))).rejects.toThrow("checkout are blocked")
+        }
         const add = `*** Begin Patch\n*** Add File: ${join(task, "plans", "q.md")}\n+x\n*** End Patch`
         await expect(run("patch", { patchText: add })).rejects.toThrow("plan-location")
         await expect(run("write", { path: join(task, "plans", "p.md"), content: "x" })).rejects.toThrow(
