@@ -110,7 +110,7 @@ Every 5 minutes the daemon compares the installed bundle and its trust rows with
 
 A mail or wake load of a dropped worker thread carries the same worker config a driver start does. That config gives the thread the hook-trust bypass, codex memory off, and every plugin but one fno off. Whichever fno client loads the thread, its fno hooks run and its turn reports reach the daemon. A session a person joined by hand carries origin operator, and keeps its own hook review. A `codex resume <id> --remote unix://` portal is the exception: it sends no frame, so codex resumes the thread from its own saved config.
 
-A Codex spawn refuses while Codex refuses any fno hook in the installed copy, and names `fno doctor --codex-hooks --fix`. A status read such as `fno doctor` never starts the Codex daemon.
+fno launches Codex workers with the hook-trust bypass. A spawn that runs without it refuses while Codex refuses any fno hook in the installed copy, and names `fno doctor --codex-hooks --fix`. That is codex under 0.148.0 or of unknown version, or `bypass_hook_trust=false`. A status read such as `fno doctor` never starts the Codex daemon.
 
 The install and `fno update` refresh trust after every stage. If Codex still refuses a hook, `fno config plugin install codex` and the update both exit 1 and print `codex hook trust FAILED`. Plain `fno doctor` counts the refused hooks too.
 
