@@ -7407,11 +7407,27 @@ impl Core {
                 if sess == &self.session_name {
                     let pid = *pane;
                     let exited = a.exited || !self.panes.contains_key(&pid);
-                    let badge = if exited { None } else { a.badge };
+                    let badge = if exited {
+                        None
+                    } else {
+                        a.badge.or_else(|| self.turn_badge(pid))
+                    };
                     if badge != Some(AgentBadge::Done) {
                         self.seen.remove(&pid);
                     }
                 }
+            }
+        }
+
+        // A pane with no row takes its Done from the turn marker alone.
+        for (pid, e) in &self.panes {
+            let has_row = self.agents.iter().any(|a| {
+                a.mux
+                    .as_ref()
+                    .is_some_and(|(sess, pane)| sess == &self.session_name && pane == pid)
+            });
+            if !has_row && !e.vt.turn_done() {
+                self.seen.remove(pid);
             }
         }
 
@@ -7766,18 +7782,30 @@ impl Core {
     /// focus, so it clears unseen like FocusPane; the spawn arm mints a
     /// brand-new pane_id that can't already be `Done`, a no-op. A no-op
     /// when `pid`'s current badge isn't `Done`.
+    /// The Done a pane's own turn marker reports, for a pane no report covers.
+    pub(crate) fn turn_badge(&self, pid: u64) -> Option<AgentBadge> {
+        self.panes
+            .get(&pid)
+            .is_some_and(|e| e.vt.turn_done())
+            .then_some(AgentBadge::Done)
+    }
+
     fn mark_seen_if_done(&mut self, pid: u64) {
         // Read `self.agents` directly rather than `self.agent_rows()`: the
         // latter allocates + clones the full registry for a check that only
         // needs this one pane's badge (gemini review).
-        if self.agents.iter().any(|a| {
+        let row = self.agents.iter().find(|a| {
             a.mux
                 .as_ref()
                 .is_some_and(|(sess, pane)| sess == &self.session_name && *pane == pid)
-                && !a.exited
-                && self.panes.contains_key(&pid)
-                && a.badge == Some(AgentBadge::Done)
-        }) {
+        });
+        let done = match row {
+            Some(a) => {
+                !a.exited && a.badge.or_else(|| self.turn_badge(pid)) == Some(AgentBadge::Done)
+            }
+            None => self.turn_badge(pid).is_some(),
+        };
+        if done && self.panes.contains_key(&pid) {
             self.seen.insert(pid);
         }
     }

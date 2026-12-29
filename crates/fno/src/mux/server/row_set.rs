@@ -406,7 +406,11 @@ impl Core {
                                 // Derived every build from the open portals; the row
                                 // stores no index of its own.
                                 portal: self.row_portal_marker(a),
-                                badge: if exited { None } else { a.badge },
+                                badge: if exited {
+                                    None
+                                } else {
+                                    a.badge.or_else(|| self.turn_badge(pid))
+                                },
                                 reason: if exited { None } else { a.reason.clone() },
                                 exited,
                                 result: None,
@@ -523,7 +527,7 @@ impl Core {
                                 // Derived every build from the open portals; the row
                                 // stores no index of its own.
                                 portal: self.portal_marker(Some(pid)),
-                                badge: None,
+                                badge: self.turn_badge(pid),
                                 reason: None,
                                 exited: pane_dead
                                     || e.is_some_and(|entry| entry.refused_worker.is_some()),
