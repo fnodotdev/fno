@@ -6,7 +6,7 @@ Footnote is an open-source workflow plugin. It stores project state, text from a
 
 Claude Code, Codex and other agent CLIs keep each conversation as a file on your computer. Footnote reads some of these files. The setting `user.learn_from_conversations` decides how far it goes. It is off by default.
 
-**Your own conversations** are the ones Footnote did not start and where no Footnote command or skill ran. With the setting off, Footnote keeps no words you typed in them. These parts still open them, and keep only what the table says:
+**Your own conversations** are the ones Footnote did not start and where no Footnote command or skill ran. With the setting off, Footnote keeps no words you typed in them. The exceptions are the saved copies and `store.remote_url`, both off by default and described below. These parts still open them, and keep only what the table says:
 
 | What reads | What it opens | What it keeps |
 |---|---|---|
@@ -37,13 +37,13 @@ When a task has a short description, Footnote can give its worker up to 12 messa
 
 These stay on your computer, with one exception. If you registered a project that has an `evals/bank` folder, as Footnote's own repository does, Footnote sends quotes to an AI model to label them. It also turns quotes from that same repository into test cases and opens a pull request there. A quote from another project never goes into that pull request.
 
-If you set `store.remote_url`, the last prompt and last reply of your listed sessions go to your own remote database, with either setting. It is not set by default.
+If you set `store.remote_url`, the last prompt and last reply of each listed session go to your own remote database. That includes background jobs you started with `claude --bg`, and `user.learn_from_conversations` does not change it. It is not set by default.
 
 **Saved copies** have a setting of their own, `user.save_conversations`. It is off by default, for every conversation, also the ones that use Footnote. While it is on, Footnote writes a readable copy of each Claude Code or pi session to `~/.fno/db/saved-sessions/`, at compaction and at the end. The copy leaves out tool results. Footnote does not remove secrets from it. Both already keep their own file, so this is a second copy. Its use is that it stays after they clean up their old files. Footnote never deletes a copy.
 
 You or an agent can also run a report by hand. `fno agent internal evals intel` and its `--fleet` form count the turns in every conversation of the project or the computer. With the setting off, they keep numbers and times from your own conversations, and no words. The reports that copy your messages out for evals refuse to run.
 
-To change a setting, run `fno config set user.learn_from_conversations true` or `false`, or the same with `user.save_conversations`. Only a person at a terminal can turn one on. A project's config file cannot. If Footnote cannot read a setting, it counts as off. Turning one off deletes nothing. To delete what was kept, remove the folders above. The file `events.db` also holds the history of your Footnote work, so removing it removes that too. `fno uninstall --purge` removes all of `~/.fno`.
+To change a setting, run `fno config set user.learn_from_conversations true` or `false`, or the same with `user.save_conversations`. `fno config set` lets only a person at a terminal turn one on. A project's config file cannot. If Footnote cannot read a setting, it counts as off. Turning one off deletes nothing. To delete what was kept, remove the folders above. The file `events.db` also holds the history of your Footnote work, so removing it removes that too. `fno uninstall --purge` removes all of `~/.fno`.
 
 Versions up to 0.0.25 had neither setting. They read and kept all of this, and an update leaves it in place.
 
