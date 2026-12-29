@@ -560,10 +560,12 @@ pub(crate) fn precheck_pane_stop(e: &RegistryEntry) -> PanePrecheck {
     precheck_pane_stop_with(e, &production_seams())
 }
 
-/// One `lsof -F p` read of one rollout path.
+/// One `lsof -F p` read of one rollout path. `-w` drops the mount warnings a
+/// Linux user always gets (a real error on the path still prints); `-nP` skips
+/// name lookups that outlast the restore budget.
 fn lsof_holders(path: &std::path::Path) -> LsofRead {
     let Ok(output) = std::process::Command::new("lsof")
-        .args(["-F", "p", "--"])
+        .args(["-w", "-nP", "-F", "p", "--"])
         .arg(path)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -571,18 +573,23 @@ fn lsof_holders(path: &std::path::Path) -> LsofRead {
     else {
         return LsofRead::Failed("lsof failed to start".into());
     };
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        if output.status.code() == Some(1) && output.stdout.is_empty() && stderr.trim().is_empty() {
+    lsof_read(output.status.code(), &output.stdout, &output.stderr)
+}
+
+/// The exit-to-answer mapping of [`lsof_holders`].
+fn lsof_read(code: Option<i32>, stdout: &[u8], stderr: &[u8]) -> LsofRead {
+    if code != Some(0) {
+        let stderr = String::from_utf8_lossy(stderr);
+        if code == Some(1) && stdout.is_empty() && stderr.trim().is_empty() {
             return LsofRead::Empty;
         }
         return LsofRead::Failed(format!(
             "lsof exited {}: {}",
-            output.status.code().unwrap_or(-1),
+            code.unwrap_or(-1),
             stderr.trim()
         ));
     }
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = String::from_utf8_lossy(stdout);
     let pids: Vec<u32> = stdout
         .lines()
         .filter_map(|line| line.strip_prefix('p'))
@@ -660,7 +667,7 @@ pub(crate) fn codex_rollout_holder(sid: &str) -> SessionHolder {
 /// would otherwise read as holding nothing. Neither asks nor signals it.
 pub(crate) fn open_files_readable(pid: u32) -> bool {
     std::process::Command::new("lsof")
-        .args(["-a", "-p", &pid.to_string(), "-F", "n"])
+        .args(["-w", "-nP", "-a", "-p", &pid.to_string(), "-F", "n"])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .output_bounded(LOCAL_SECS)

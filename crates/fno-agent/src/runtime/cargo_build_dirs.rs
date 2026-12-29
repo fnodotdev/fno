@@ -898,6 +898,7 @@ pub(crate) fn live_cwds(command: Option<&str>) -> Result<Vec<PathBuf>, ()> {
 
 fn read_lsof_cwds(configure: impl FnOnce(&mut Command)) -> Result<Vec<PathBuf>, ()> {
     let mut cmd = Command::new("lsof");
+    cmd.args(["-w", "-nP"]);
     configure(&mut cmd);
     cmd.arg("-Fn");
     let Ok(output) = cmd.output_bounded(LOCAL_SECS) else {
