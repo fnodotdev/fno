@@ -228,7 +228,9 @@ pub(crate) fn build_resume_argv_tokens_split(
             // codex's own session-directory offer is the one a human can take.
             if pin_cd {
                 let at = (1 + grant_len).min(argv.len());
-                argv.splice(at..at, ["--cd".to_string(), cwd.to_string()]);
+                let folder = crate::spawn::codex_folder_trust::real_folder(Path::new(cwd));
+                let folder = folder.to_string_lossy().into_owned();
+                argv.splice(at..at, ["--cd".to_string(), folder]);
             }
         }
         argv.splice(1..1, crate::spawn::codex_blank_slate::plugin_off_for_user());

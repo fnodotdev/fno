@@ -299,7 +299,8 @@ pub(crate) fn build_wrapped(
     let mut argv =
         crate::harness_capabilities::render_session_argv_raw("codex", "interactive_create", None)
             .expect("embedded codex interactive_create capability");
-    argv.extend(["-C".to_string(), ctx.cwd.to_string_lossy().into_owned()]);
+    let folder = crate::spawn::codex_folder_trust::real_folder(&ctx.cwd);
+    argv.extend(["-C".to_string(), folder.to_string_lossy().into_owned()]);
     argv.extend(posture);
     argv.extend(crate::spawn::codex_blank_slate::plugin_off_for_user());
     // Provider passthrough appends after fno's own tokens (`mux_spawn.py:970`),

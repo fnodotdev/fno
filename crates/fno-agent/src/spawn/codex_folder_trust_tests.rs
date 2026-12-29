@@ -25,7 +25,8 @@ fn a_pane_start_fills_a_missing_mark_and_keeps_every_other() {
     for (marks, writes, refused) in cases {
         let mut doc = doc(marks);
         let before = doc.to_string();
-        assert_eq!(untrusted_folder(&doc, &folders), refused, "{marks:?}");
+        let found = untrusted_folder(&doc, &folders);
+        assert_eq!(found.as_deref(), refused, "{marks:?}");
         assert_eq!(
             fill_missing_mark(&mut doc, cwd, &folders),
             writes,
@@ -38,6 +39,20 @@ fn a_pane_start_fills_a_missing_mark_and_keeps_every_other() {
         } else {
             assert_eq!(doc.to_string(), before);
         }
+    }
+
+    // A mark under a link is a mark on the folder, also beside a trusted one.
+    let tmp = tempfile::tempdir().unwrap();
+    let real = real_folder(tmp.path());
+    let link = real.join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let [real, link] = [real, link].map(|path| path.to_string_lossy().into_owned());
+    for marks in [
+        &[(link.as_str(), "untrusted")][..],
+        &[(real.as_str(), "trusted"), (link.as_str(), "untrusted")],
+    ] {
+        let found = untrusted_folder(&doc(marks), std::slice::from_ref(&real));
+        assert_eq!(found.as_deref(), Some(link.as_str()), "{marks:?}");
     }
 }
 

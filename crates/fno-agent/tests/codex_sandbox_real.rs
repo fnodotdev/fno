@@ -342,10 +342,28 @@ fn a_codex_worker_runs_only_approved_hooks_and_keeps_an_untrusted_mark() {
         ended(lane, &|| said.clone());
     }
 
-    let (_, said) = rig.spawn(&quiet, "pane", "pane");
+    // A pane named by a link opens the folder itself: codex keeps marks and
+    // approvals by path. An untrusted mark under the link counts as well.
+    let by_link = rig.at("by-link");
+    std::os::unix::fs::symlink(&quiet, &by_link).unwrap();
+    let by_link = by_link.to_string_lossy();
+    let args = [
+        "spawn", "-H", "codex", "--as", "pane", "--cwd", &by_link, "--name", "pane", "DO:pane",
+    ];
+    let unmarked = rig.config();
+    let row = format!("[projects.\"{by_link}\"]\ntrust_level = \"untrusted\"\n");
+    let marked = format!("{unmarked}\n{row}");
+    std::fs::write(rig.at("codex/config.toml"), &marked).unwrap();
+    let (code, said) = rig.run(&quiet, CLIENT, &args);
+    assert_eq!(code, Some(2), "{said}");
+    assert_eq!(rig.config(), marked, "{said}");
+    std::fs::write(rig.at("codex/config.toml"), unmarked).unwrap();
+    let (_, said) = rig.run(&quiet, CLIENT, &args);
     let folder = quiet.to_string_lossy().into_owned();
     assert!(rig.config().contains(&folder), "{}", rig.config());
     let command = std::fs::read_to_string(&pane).unwrap_or_else(|_| panic!("no pane: {said}"));
+    let opens = format!("-C\0{folder}\0");
+    assert!(command.contains(&opens), "{command:?}");
     let socket = rig.at("tmux").to_string_lossy().into_owned();
     let mut open = vec!["-S", &socket, "new-session", "-d", "-x", "160", "-y", "50"];
     open.extend(command.split_terminator('\0'));

@@ -213,35 +213,66 @@ impl super::Core {
 
     /// The non-claude candidates the resume door answers for before a pane
     /// opens, as (member, harness, session, cwd, crashed): each row a crash left
-    /// behind, and each codex member, whose screen can stop for a person.
+    /// behind, and each codex member that gets a new pane, because its screen can
+    /// stop for a person. The cwd is the one [`super::Core::resume_one`] opens in.
     fn members_to_ask(
         &self,
         dry_run: bool,
         harness: Option<&str>,
         member_session: Option<&str>,
     ) -> Vec<(String, String, String, String, bool)> {
+        let receipts = crate::spawn_journal::scan_spawn_journal().receipts;
         self.targeted_restore_candidates(harness, member_session)
             .into_iter()
             .filter_map(|(name, member)| {
                 let harness = member
                     .harness
+                    .clone()
                     .filter(|h| h.as_harness() != Harness::Claude)?;
-                let session = member.harness_session_id?;
+                let session = member.harness_session_id.clone()?;
                 let crashed = self.agents.iter().any(|a| {
                     agent_harness_session_id(a) == Some(session.as_str()) && crashed_pane_row(a)
                 });
-                let codex =
-                    !dry_run && harness.as_harness() == Harness::Codex && rebind_runtime_ready();
-                let squad = self.squad_members.iter().find(|(_, members)| {
-                    members
-                        .iter()
-                        .any(|m| m.harness_session_id.as_deref() == Some(session.as_str()))
-                });
-                let sid = squad.map_or(0, |(sid, _)| *sid);
-                let (cwd, _) = self.member_resume_cwd(sid, member.cwd.as_deref());
-                (crashed || codex).then_some((name, harness, session, cwd, crashed))
+                let codex = !dry_run
+                    && harness.as_harness() == Harness::Codex
+                    && rebind_runtime_ready()
+                    && !self.member_has_pane(&name, &member);
+                if !crashed && !codex {
+                    return None;
+                }
+                let row = self
+                    .agents
+                    .iter()
+                    .find(|a| worker_registry_match(&member, a, &name));
+                let recorded = row
+                    .and_then(Self::worker_facts)
+                    .or_else(|| receipt_for_member(&receipts, &member).cloned())
+                    .map(|facts| facts.cwd)
+                    .filter(|cwd| !cwd.is_empty());
+                let sid = row
+                    .and_then(|row| self.thread_workspace(row))
+                    .or_else(|| self.session.find_by_cwd(recorded.as_deref()?))
+                    .unwrap_or(0);
+                let (cwd, _) = self.member_resume_cwd(sid, recorded.as_deref());
+                Some((name, harness, session, cwd, crashed))
             })
             .collect()
+    }
+
+    /// Whether a restore shows a pane the member already has, open or detached,
+    /// and so starts nothing.
+    fn member_has_pane(&self, name: &str, member: &crate::squad_store::StoredMember) -> bool {
+        let open = self
+            .unique_worker_pane_by_name(name)
+            .ok()
+            .flatten()
+            .is_some_and(|pane| {
+                self.panes.contains_key(&pane) && self.session.find_pane(pane).is_some()
+            });
+        open || matches!(
+            self.detached_pane_for_resume(name, Some(member)),
+            Ok(Some(_))
+        )
     }
 
     /// Registry muse thread rows the restore's muse pass owns: harness

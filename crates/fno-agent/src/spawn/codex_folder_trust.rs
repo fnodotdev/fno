@@ -47,10 +47,10 @@ impl Checked {
     }
 }
 
-/// The one path Codex knows a folder by, whatever the spawn called it: `.`,
-/// `../repo`, `repo/` or a link. Under another spelling Codex finds no mark and
-/// names no hook.
-fn real_folder(cwd: &Path) -> PathBuf {
+/// The path fno names a folder by to Codex, whatever the spawn called it: `.`,
+/// `../repo`, `repo/` or a link. Codex keeps marks and hook approvals by path, so
+/// the check and the pane must both use this one.
+pub(crate) fn real_folder(cwd: &Path) -> PathBuf {
     let whole = std::path::absolute(cwd).unwrap_or_else(|_| cwd.to_path_buf());
     crate::paths::resolve_loose(&whole)
 }
@@ -114,12 +114,31 @@ fn mark_of<'a>(doc: &'a toml_edit::DocumentMut, folder: &str) -> Option<&'a str>
         .as_str()
 }
 
-/// The first of `folders` that has a mark, when that mark is `untrusted`.
-fn untrusted_folder<'a>(doc: &toml_edit::DocumentMut, folders: &'a [String]) -> Option<&'a str> {
-    let (folder, mark) = folders
+/// The name of the `untrusted` mark that covers these folders. The first folder
+/// with a mark decides, as in Codex, but a mark a person left under another name
+/// of a folder, such as a link, counts too: Codex reads that name only when it is
+/// started with it.
+fn untrusted_folder(doc: &toml_edit::DocumentMut, folders: &[String]) -> Option<String> {
+    let untrusted: Vec<(&str, PathBuf)> = doc
+        .get("projects")
+        .and_then(|projects| projects.as_table_like())?
         .iter()
-        .find_map(|folder| Some((folder, mark_of(doc, folder)?)))?;
-    (mark == "untrusted").then_some(folder.as_str())
+        .map(|(name, _)| name)
+        .filter(|name| mark_of(doc, name) == Some("untrusted"))
+        .map(|name| (name, crate::paths::resolve_loose(Path::new(name))))
+        .collect();
+    for folder in folders {
+        let named = untrusted
+            .iter()
+            .find(|(name, real)| name == folder || real == Path::new(folder));
+        if let Some((name, _)) = named {
+            return Some(name.to_string());
+        }
+        if mark_of(doc, folder).is_some() {
+            return None;
+        }
+    }
+    None
 }
 
 /// `$CODEX_HOME/config.toml` and its content, empty when there is none. None for
@@ -138,11 +157,10 @@ fn user_config() -> Option<(PathBuf, toml_edit::DocumentMut)> {
 }
 
 fn untrusted_refusal(cwd: &Path) -> Option<String> {
-    let (_, doc) = user_config()?;
-    let folders = covering_folders(cwd);
-    let marked = untrusted_folder(&doc, &folders)?;
+    let (config, doc) = user_config()?;
+    let marked = untrusted_folder(&doc, &covering_folders(cwd))?;
     Some(format!(
-        "Codex marks {marked:?} untrusted, and its screen stops there until a person answers, so no pane was started and the mark stays. Open Codex in {cwd:?} and answer it there, or start the worker as a thread or a one-time worker (`--as thread`, `--as headless`), where the hooks of that project stay off."
+        "Codex marks {marked:?} untrusted, and its screen stops there until a person answers, so no pane was started and the mark stays. Change that mark in {config:?} if you trust the folder, or start the worker as a thread or a one-time worker (`--as thread`, `--as headless`), where the hooks of that project stay off."
     ))
 }
 
