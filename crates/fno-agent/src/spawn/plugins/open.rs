@@ -208,7 +208,11 @@ fn resolve(root: &Path, target: &str, project: Option<&Path>) -> Result<Opened, 
         .ok_or_else(|| OpenError::Target(format!("pack {pack_id} declares no mod {mod_id}")))?;
     let profile = super::profile::read(project);
     let machine = pack.machine_switch(&found.id, found.runs_code());
-    let decision = super::profile::decide(machine, profile.switch(target), found.runs_code());
+    // A built-in mod stays on: no project entry applies.
+    let entry = profile
+        .switch(target)
+        .filter(|_| !matches!(found.render(), Some(Render::Native(_))));
+    let decision = super::profile::decide(machine, entry, found.runs_code());
     if !decision.enabled {
         return Err(OpenError::Target(off_reason(
             target,
@@ -258,10 +262,17 @@ pub(crate) fn off_reason(
         super::profile::DecidedBy::Machine => {
             format!("{target} is off: fno config plugin enable {target}")
         }
-        super::profile::DecidedBy::Project => format!(
-            "{target} is off here: the project switches it off ({}); fno config plugin enable {target} turns it on for this Mac",
-            project_file.unwrap_or("the project's .fno/config.toml")
-        ),
+        super::profile::DecidedBy::Project => {
+            let file = project_file.unwrap_or("the project's .fno/config.toml");
+            // The config doors split a key on `.`, so a dotted id has no
+            // unset command.
+            let way_back = if target.contains('.') {
+                "delete its line in that file".to_string()
+            } else {
+                format!("fno config unset --local 'mods.switches.{target}' removes the entry")
+            };
+            format!("{target} is off here: the project switches it off ({file}); {way_back}")
+        }
         super::profile::DecidedBy::ProjectRequest | super::profile::DecidedBy::ThisMac => format!(
             "{target} is off: the project asks for it and this Mac keeps it off; allow with fno config plugin enable {target}"
         ),

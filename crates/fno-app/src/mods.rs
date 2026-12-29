@@ -1674,6 +1674,17 @@ mod tests {
             Some(("demo-clock/clock".into(), true))
         );
         assert_eq!(page.selected_open(), None, "a disabled mod has no pane");
+        // The project keeps it off but this Mac has it on: the press acts on
+        // this Mac's switch and turns it off.
+        for (p, c) in page.rows.iter_mut() {
+            if target(p, c) == "demo-clock/clock" {
+                c.enabled_machine = Some(true);
+            }
+        }
+        assert_eq!(
+            page.selected_action(),
+            Some(("demo-clock/clock".into(), false))
+        );
         page.select("demo-clock/ci-feed".into());
         assert_eq!(page.selected_open().as_deref(), Some("demo-clock/ci-feed"));
     }
@@ -1831,7 +1842,7 @@ mod tests {
     fn everything_in_use_requires_a_successful_installed_read() {
         let (tx, _rx) = channel();
         let mut page = Page::new(tx);
-        page.apply(Reply::Installed(None, Ok(Vec::new())));
+        page.apply(Reply::Installed(None, Ok(Default::default())));
         assert!(page.can_show_everything_in_use());
 
         page.apply(Reply::Installed(
@@ -1847,7 +1858,7 @@ mod tests {
     fn everything_in_use_hides_above_an_activate_row() {
         let (tx, _rx) = channel();
         let mut page = Page::new(tx);
-        page.apply(Reply::Installed(None, Ok(Vec::new())));
+        page.apply(Reply::Installed(None, Ok(Default::default())));
         assert!(page.can_show_everything_in_use());
 
         page.apply(Reply::ShippedPacks(Ok(vec![feed::Shipped {

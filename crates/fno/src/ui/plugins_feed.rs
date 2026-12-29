@@ -581,10 +581,8 @@ mod tests {
 
     #[test]
     fn empty_pack_listing_parses_as_no_installed_components() {
-        assert_eq!(
-            parse_installed(Ok(br#"{"packs":[]}"#.to_vec())).unwrap(),
-            []
-        );
+        let listed = parse_installed(Ok(br#"{"packs":[]}"#.to_vec())).unwrap();
+        assert!(listed.rows.is_empty() && listed.notes.is_empty());
     }
 
     #[test]

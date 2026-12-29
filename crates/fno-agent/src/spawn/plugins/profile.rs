@@ -11,10 +11,10 @@
 //! `decide` answers from a one-machine switch and an optional project
 //! entry, so the security row is provable exhaustively, without a pack.
 
-use crate::trusted_config::TrustedFile;
+use crate::trusted_config::{same_file, TrustedFile};
 use serde::Deserialize;
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Who decided a component's state in the focused project.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,14 +106,17 @@ pub fn read_with(project: Option<&Path>, global: Option<&Path>) -> Profile {
     let Some(project) = project else {
         return Profile::default();
     };
-    let path = project.join(".fno").join("config.toml");
-    let mut profile = Profile {
-        project_file: Some(path.display().to_string()),
-        ..Profile::default()
-    };
+    let path = checkout_root(project).join(".fno").join("config.toml");
+    let mut profile = Profile::default();
     if let Some(global) = global {
         note_global_table(global, &mut profile.notes);
+        // A project rooted at the home folder has the machine file as its
+        // project file: it names no project and switches nothing.
+        if same_file(global, &path) {
+            return profile;
+        }
     }
+    profile.project_file = Some(path.display().to_string());
     match std::fs::read_to_string(&path) {
         Ok(text) => profile.switches = table_from(&text, &path, &mut profile.notes),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -123,6 +126,15 @@ pub fn read_with(project: Option<&Path>, global: Option<&Path>) -> Profile {
         )),
     }
     profile
+}
+
+/// The checkout root holding `dir`: the nearest ancestor with a `.git`,
+/// which is where `config set --local` writes. A linked worktree is its own
+/// root. A folder outside any checkout is its own project.
+fn checkout_root(dir: &Path) -> PathBuf {
+    let dir = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let root = dir.ancestors().find(|d| d.join(".git").exists());
+    root.map_or_else(|| dir.clone(), Path::to_path_buf)
 }
 
 /// `config.toml` typed at the boundary (R1): only the section this module

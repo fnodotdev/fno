@@ -612,11 +612,11 @@ pub(crate) fn ui_rows(
                         None => "invalid",
                     };
                     let machine = pack.machine_switch(&m.id, m.runs_code());
-                    let decision = super::profile::decide(
-                        machine,
-                        profile.switch(&format!("{}/{}", pack.pack_id, m.id)),
-                        m.runs_code(),
-                    );
+                    // A built-in mod stays on: no project entry applies.
+                    let entry = profile
+                        .switch(&format!("{}/{}", pack.pack_id, m.id))
+                        .filter(|_| kind != "native");
+                    let decision = super::profile::decide(machine, entry, m.runs_code());
                     json!({
                         "id": m.id,
                         "title": m.title,
@@ -672,10 +672,11 @@ pub(crate) fn ui_rows(
     out
 }
 
-/// AC14: a table entry naming no installed mod or layout changes nothing
-/// and is named. One note per entry, naming the entry and the file it
-/// lives in. An unreadable manifest proves nothing, so it stays silent.
-fn unknown_switch_notes(
+/// AC14: a table entry that changes nothing is named, one note per entry
+/// with the file it lives in: it names no installed mod or layout, or it
+/// names a built-in mod. An unreadable manifest proves nothing, so it stays
+/// silent.
+pub(crate) fn unknown_switch_notes(
     profile: &super::profile::Profile,
     registry: &super::registry::Registry,
 ) -> Vec<String> {
@@ -684,18 +685,27 @@ fn unknown_switch_notes(
     };
     let mut out = Vec::new();
     for key in profile.switches.keys() {
-        let known = key.split_once('/').and_then(|(pack_id, component)| {
-            let pack = registry.pack_by_id(pack_id)?;
-            let manifest = load_manifest(Path::new(&pack.manifest_path)).ok()?;
-            Some(
-                manifest.mods.iter().any(|m| m.id == component)
-                    || manifest.layouts.iter().any(|l| l.id == component),
-            )
-        });
-        if known == Some(false) {
-            out.push(format!(
-                "{key} in {file} names no installed mod or layout; machine switches apply"
-            ));
+        let unknown =
+            format!("{key} in {file} names no installed mod or layout; machine switches apply");
+        let found = key
+            .split_once('/')
+            .and_then(|(pack_id, component)| Some((registry.pack_by_id(pack_id)?, component)));
+        let Some((pack, component)) = found else {
+            out.push(unknown);
+            continue;
+        };
+        let Ok(manifest) = load_manifest(Path::new(&pack.manifest_path)) else {
+            continue;
+        };
+        match manifest.mods.iter().find(|m| m.id == component) {
+            Some(m) if matches!(m.render(), Some(super::ui::Render::Native(_))) => {
+                out.push(format!(
+                    "{key} in {file} names a built-in mod, which stays on; the entry is ignored"
+                ))
+            }
+            Some(_) => {}
+            None if manifest.layouts.iter().any(|l| l.id == component) => {}
+            None => out.push(unknown),
         }
     }
     out

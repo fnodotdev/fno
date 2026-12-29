@@ -565,7 +565,14 @@ fn mod_profile_ls_rows_carry_the_project_fields() {
     std::fs::create_dir_all(project.join(".fno")).unwrap();
     std::fs::write(
         project.join(".fno/config.toml"),
-        "[mods.switches]\n\"demo/table\" = true\n\"demo/tool\" = true\n\"demo/ghost\" = false\n",
+        "[mods.switches]\n\"demo/table\" = true\n\"demo/tool\" = true\n\"demo/ghost\" = false\n\"demo/board\" = false\n\"absent/mod\" = true\nbare = true\n",
+    )
+    .unwrap();
+    let manifest = std::fs::read_to_string(pack.join("plugin.yaml")).unwrap();
+    let native = "  - {id: board, title: Board, summary: built in, preview: m/p.png, recipe: m/R.md, native: backlog-board}\nlayouts:";
+    std::fs::write(
+        pack.join("plugin.yaml"),
+        manifest.replace("layouts:", native),
     )
     .unwrap();
     let store = Store::at_root(&root);
@@ -599,11 +606,25 @@ fn mod_profile_ls_rows_carry_the_project_fields() {
     assert_eq!(desk["enabled"], true);
     assert_eq!(desk["decided_by"], "machine");
 
-    // AC14: the unknown entry is named once, with the file it lives in.
+    // A built-in mod stays on whatever the project says.
+    let board = mods
+        .iter()
+        .find(|m| m["id"] == "board")
+        .expect("built-in mod");
+    assert_eq!(board["enabled"], true);
+    assert_eq!(board["decided_by"], "machine");
+
+    // AC14: each entry that changes nothing is named once, with the file it
+    // lives in: unknown mod, built-in mod, uninstalled pack, key with no slash.
     let notes = super::cli::unknown_switch_notes(&profile, &reloaded);
-    assert_eq!(notes.len(), 1, "{notes:?}");
-    assert!(notes[0].contains("demo/ghost"), "{notes:?}");
-    assert!(notes[0].contains("config.toml"), "{notes:?}");
+    assert_eq!(notes.len(), 4, "{notes:?}");
+    for (note, key) in notes
+        .iter()
+        .zip(["absent/mod", "bare", "demo/board", "demo/ghost"])
+    {
+        assert!(note.starts_with(key), "{notes:?}");
+        assert!(note.contains("config.toml"), "{notes:?}");
+    }
 }
 
 #[test]
@@ -632,6 +653,12 @@ fn mod_profile_open_refuses_the_project_ask_for_a_code_mod() {
     assert!(reason.contains("the project asks for it"), "{reason}");
     assert!(
         reason.contains("fno config plugin enable demo/tool"),
+        "{reason}"
+    );
+    // A project's off is undone by removing its entry, not by this Mac.
+    let reason = super::open::off_reason("demo/tool", super::profile::DecidedBy::Project, None);
+    assert!(
+        reason.contains("fno config unset --local 'mods.switches.demo/tool'"),
         "{reason}"
     );
 }

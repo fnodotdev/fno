@@ -58,13 +58,7 @@ pub(super) fn write(
 /// true while the project is silent: withholding is the safe direction.
 pub(super) fn offers(c: &Component) -> (bool, bool, bool) {
     let silent = matches!(c.decided_by.as_deref(), None | Some("machine"));
-    let way_back = !silent;
-    let project_on = silent && !c.runs_code;
-    (way_back, project_off(silent), project_on)
-}
-
-fn project_off(silent: bool) -> bool {
-    silent
+    (!silent, silent, silent && !c.runs_code)
 }
 
 /// The one-line answer to "who decides here", from the row's `decided_by`
@@ -104,7 +98,9 @@ pub(super) fn controls(
     p: &Palette,
     cx: &mut Context<Root>,
 ) -> Option<gpui::Div> {
-    if native(c) || page.focused.is_none() {
+    // No project file means no project to write in: the focused folder is
+    // the home folder, whose file is the machine's own.
+    if native(c) || page.focused.is_none() || c.project_file.is_none() {
         return None;
     }
     let (way_back, project_off, project_on) = offers(c);
@@ -175,7 +171,8 @@ pub(super) fn seed(page: &mut super::Page) {
              "summary":"Read the project review notes",
              "decided_by":"project","project_file":"/demo/workspace/.fno/config.toml"},
             {"id":"nightly","title":"Nightly sweep","kind":"run","runs_code":true,"enabled":false,
-             "summary":"Runs the nightly sweep","run":["demo-sweep"]}
+             "summary":"Runs the nightly sweep","run":["demo-sweep"],
+             "project_file":"/demo/workspace/.fno/config.toml"}
         ]}]}"#
         .to_vec()))
     .unwrap_or_default()
@@ -250,6 +247,10 @@ mod tests {
         assert_eq!(offers(&named_code), (true, false, false));
         let asks = row(Some("project_request"), false);
         assert_eq!(offers(&asks), (true, false, false));
+        // A layout row has no kind and gets the same project actions.
+        let mut layout = row(Some("machine"), false);
+        layout.kind = String::new();
+        assert_eq!(offers(&layout), (false, true, true));
     }
 
     /// Each decider reads as its own sentence, and a machine-decided row

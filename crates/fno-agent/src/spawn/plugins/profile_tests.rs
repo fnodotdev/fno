@@ -58,6 +58,13 @@ fn mod_profile_reader_applies_the_project_file() {
         Some(want.to_string_lossy().as_ref())
     );
 
+    // A subfolder reads the checkout root's file, the one the writer wrote.
+    std::fs::create_dir_all(tmp.path().join(".git")).unwrap();
+    std::fs::create_dir_all(tmp.path().join("a/b")).unwrap();
+    let below = profile::read_with(Some(&tmp.path().join("a/b")), None);
+    assert_eq!(below.switch("demo/table"), Some(false));
+    assert_eq!(below.project_file, profile.project_file);
+
     // No project asked: nothing is named and nothing switches.
     let none = profile::read(None);
     assert_eq!(none.switch("demo/table"), None);
@@ -80,6 +87,16 @@ fn mod_profile_global_table_ignored_and_named() {
         "{:?}",
         profile.notes
     );
+}
+
+#[test]
+fn mod_profile_machine_file_is_never_a_project_file() {
+    let home = project_with("[mods.switches]\n\"demo/table\" = false\n");
+    let global = home.path().join(".fno/config.toml");
+    let profile = profile::read_with(Some(home.path()), Some(&global));
+    assert_eq!(profile.switch("demo/table"), None);
+    assert_eq!(profile.project_file, None);
+    assert_eq!(profile.notes.len(), 1, "{:?}", profile.notes);
 }
 
 #[test]
