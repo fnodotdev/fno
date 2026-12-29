@@ -819,8 +819,9 @@ fn a_fleet_stop_holds_the_whole_arm_and_an_absent_one_does_not() {
 
 #[test]
 fn salvage_preserves_untracked_work_and_the_original_branch_and_index() {
-    let dir = tempfile::tempdir().unwrap();
-    let cwd = dir.path().to_str().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let cwd = dir.to_str().unwrap();
     assert_eq!(command(&["git", "init", "-q"], cwd).0, 0);
     assert_eq!(
         command(&["git", "config", "user.name", "Fixture"], cwd).0,
@@ -834,13 +835,13 @@ fn salvage_preserves_untracked_work_and_the_original_branch_and_index() {
         .0,
         0
     );
-    std::fs::write(dir.path().join("tracked"), "base").unwrap();
+    std::fs::write(dir.join("tracked"), "base").unwrap();
     assert_eq!(command(&["git", "add", "tracked"], cwd).0, 0);
     assert_eq!(command(&["git", "commit", "-qm", "base"], cwd).0, 0);
 
     // A linked worktree off the canonical repo above: this is the
     // worker's own tree, AC7-HP's "transcript names its node worktree".
-    let worker_dir = dir.path().join("worker-wt");
+    let worker_dir = dir.join("worker-wt");
     assert_eq!(
         command(
             &[

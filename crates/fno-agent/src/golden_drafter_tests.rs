@@ -82,6 +82,7 @@ fn kept_waits_below_threshold_and_stages() {
     );
     assert_eq!(*opens.borrow(), 0, "below threshold opens nothing");
     assert_eq!(*calls.borrow(), 3);
+    assert!(prompt("d").contains("newer id in square brackets"));
     let handled = std::fs::read_to_string(dir.path().join(".drafted")).unwrap();
     assert_eq!(handled.lines().count(), 3, "{handled}");
     assert!(handled.contains("aaa\tkept golden-demo"), "{handled}");
