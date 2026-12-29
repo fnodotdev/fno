@@ -594,9 +594,12 @@ fn check_values(settings: &Settings) -> Vec<String> {
 /// Stored values outside their key's word list, per file.
 fn check_words(layers: &[(String, Value)]) -> Vec<String> {
     let global = crate::config_cli::global_settings_path();
+    // A `FNO_CONFIG` pin is where a plain write lands, so it is not local.
+    let pin = std::env::var_os("FNO_CONFIG");
     let mut out = Vec::new();
     for (file, parsed) in layers {
-        let local = Path::new(file).parent() != global.parent();
+        let local = Path::new(file).parent() != global.parent()
+            && pin.as_deref().map(Path::new) != Some(Path::new(file));
         let flat = crate::config_cli::unwrap_config_dict(parsed);
         crate::config_cli::write::word_problems(file, "", &flat, local, &mut out);
     }
