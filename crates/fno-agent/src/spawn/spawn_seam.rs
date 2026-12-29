@@ -485,7 +485,7 @@ fn is_hosted_codex_code_spawn(args: &[String]) -> bool {
 
 /// Whether `--machine` names another host. That host runs its own checks, and
 /// a start with a pin never falls back to this machine.
-fn is_for_another_host(args: &[String]) -> bool {
+pub(crate) fn is_for_another_host(args: &[String]) -> bool {
     crate::spawn_place::pinned_host(args.get(1..).unwrap_or_default())
         .is_ok_and(|pin| pin.is_some_and(|host| !crate::spawn_place::same_host_pin(&host)))
 }
