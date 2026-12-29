@@ -88,6 +88,10 @@ fn effective_push_timeout(remaining: Option<Duration>) -> Duration {
 /// the repo's own doc prices the full rehearsal at 22 to 47 minutes.
 const PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(3600);
 
+/// One crate's `cargo fmt --check`. It takes seconds, so a hung one is killed
+/// here and does not hold the whole push deadline.
+const FMT_TIMEOUT: Duration = Duration::from_secs(300);
+
 /// Branches the push command refuses to move, same set the rebase door
 /// refuses to rebase.
 const PROTECTED: [&str; 4] = ["main", "master", "develop", "dev"];
@@ -258,6 +262,7 @@ pub(crate) fn gh_api(
             Duration::from_secs(secs),
             "GitHub retry backoff",
         );
+        let _step = crate::bounded_cmd::push_step("GitHub retry backoff".as_ref(), []);
         std::thread::sleep(delay);
     };
     crate::gate::gh_retry::retried_read(
@@ -1440,6 +1445,8 @@ enum PreflightMode {
     Docs,
     Skipped,
     Absent,
+    /// The fmt check gave no verdict: neither green nor red.
+    Unfinished,
 }
 
 impl PreflightMode {
@@ -1450,6 +1457,7 @@ impl PreflightMode {
             PreflightMode::Docs => "docs",
             PreflightMode::Skipped => "skipped",
             PreflightMode::Absent => "absent",
+            PreflightMode::Unfinished => "unfinished",
         }
     }
 }
@@ -1483,7 +1491,7 @@ fn fmt_gate(git_bin: &str, cwd: &Path, base: &str) -> Option<(PreflightMode, boo
         Ok((true, out, _)) => Some(out),
         Ok((false, _, err)) => {
             eprintln!(
-                "pr-push: fmt check skipped: git {} failed: {}",
+                "pr-push: fmt check did not run: git {} failed: {}",
                 args.join(" "),
                 err.trim()
             );
@@ -1491,7 +1499,7 @@ fn fmt_gate(git_bin: &str, cwd: &Path, base: &str) -> Option<(PreflightMode, boo
         }
         Err(e) => {
             eprintln!(
-                "pr-push: fmt check skipped: git {} unreadable: {e}",
+                "pr-push: fmt check did not run: git {} unreadable: {e}",
                 args.join(" ")
             );
             None
@@ -1515,6 +1523,10 @@ fn fmt_gate(git_bin: &str, cwd: &Path, base: &str) -> Option<(PreflightMode, boo
             eprintln!("pr-push: pinned rustfmt {PINNED_FMT} not installed; fmt check skipped");
             return None;
         }
+        Err(e) if crate::bounded_cmd::push_deadline_spent() => {
+            let report = format!("rustup toolchain list: {e}\n");
+            return Some((PreflightMode::Unfinished, false, report));
+        }
         Err(e) => {
             eprintln!("pr-push: fmt check skipped: rustup toolchain list unreadable: {e}");
             return None;
@@ -1525,16 +1537,21 @@ fn fmt_gate(git_bin: &str, cwd: &Path, base: &str) -> Option<(PreflightMode, boo
     // refusal as a red), and the installed check above already depends on
     // rustup resolving.
     for c in crates {
-        let (ok, out, err) = run_labeled(
+        match run_labeled(
             "pr-push-fmt",
             "rustup",
             &["run", PINNED_FMT, "cargo", "fmt", "--all", "--check"],
             &root.join(c),
-            PREFLIGHT_TIMEOUT,
-        )
-        .unwrap_or((false, String::new(), "cargo fmt spawn failed".to_string()));
-        if !ok {
-            return Some((PreflightMode::Fmt, false, format!("{c}:\n{out}{err}")));
+            FMT_TIMEOUT,
+        ) {
+            Ok((true, _, _)) => {}
+            Ok((false, out, err)) => {
+                return Some((PreflightMode::Fmt, false, format!("{c}:\n{out}{err}")));
+            }
+            Err(e) => {
+                let report = format!("{c}: cargo fmt --check: {e}\n");
+                return Some((PreflightMode::Unfinished, false, report));
+            }
         }
     }
     Some((PreflightMode::Fmt, true, String::new()))
@@ -1568,7 +1585,7 @@ fn docs_gate_bounded(
         Ok((true, out, _)) => Some(out),
         Ok((false, _, err)) => {
             eprintln!(
-                "pr-push: doc gates skipped: git {} failed: {}",
+                "pr-push: doc gates did not run: git {} failed: {}",
                 args.join(" "),
                 err.trim()
             );
@@ -1576,7 +1593,7 @@ fn docs_gate_bounded(
         }
         Err(e) => {
             eprintln!(
-                "pr-push: doc gates skipped: git {} unreadable: {e}",
+                "pr-push: doc gates did not run: git {} unreadable: {e}",
                 args.join(" ")
             );
             None
@@ -1616,6 +1633,12 @@ fn docs_gate_bounded(
                     String::from_utf8_lossy(&out.stdout),
                     String::from_utf8_lossy(&out.stderr_tail)
                 ));
+            }
+            Err(e) if e.never_started() => {
+                eprintln!(
+                    "pr-push: doc gate {gate} {}",
+                    crate::bounded_cmd::NEVER_STARTED
+                );
             }
             Err(e) => {
                 if let Some(bound) = e.timeout_bound() {
@@ -1893,6 +1916,7 @@ pub fn run_push_with_deadline(argv: &[String]) -> i32 {
     PUSH_ATTEMPTED.with(|attempted| attempted.set(false));
     crate::bounded_cmd::push_deadline_start(args.timeout);
     let code = run_push(argv);
+    let slowest = crate::bounded_cmd::push_deadline_slowest();
     let (expired, step) = crate::bounded_cmd::push_deadline_finish();
     let attempted = PUSH_ATTEMPTED.with(|attempted| attempted.replace(false));
     let target = PUSH_RECEIPT_TARGET.with(|target| target.borrow_mut().take());
@@ -1954,6 +1978,13 @@ pub fn run_push_with_deadline(argv: &[String]) -> i32 {
     } else {
         step.as_str()
     };
+    if let Some((label, took)) = slowest.filter(|_| expired && code != 0 && !landed) {
+        eprintln!(
+            "pr-push: the {}s deadline ran out; the step that used the most time was `{label}` ({:.1}s)",
+            args.timeout.as_secs(),
+            took.as_secs_f64()
+        );
+    }
     println!("pr-push: local_head={local} github_head={remote} verdict={verdict} step={step} deadline={}s expired={expired}", args.timeout.as_secs());
     if landed {
         0
@@ -2578,6 +2609,11 @@ pub fn run_push(argv: &[String]) -> i32 {
             None => (PreflightMode::Absent, true),
         }
     } else if let Some((m, ok, report)) = fmt_gate(&git, &cwd, &base) {
+        if matches!(m, PreflightMode::Unfinished) {
+            eprintln!("pr-push: cargo fmt --check did not complete; nothing pushed");
+            eprint!("{report}");
+            return 4;
+        }
         if !ok {
             eprintln!("pr-push: cargo fmt --check is red; nothing pushed");
             eprint!("{report}");
@@ -2602,6 +2638,11 @@ pub fn run_push(argv: &[String]) -> i32 {
     }
     if !preflight_ok {
         return 1;
+    }
+    // A check the deadline cut off reports no red, so a spent deadline never pushes.
+    if crate::bounded_cmd::push_deadline_spent() {
+        eprintln!("pr-push: the deadline ran out before the push; nothing pushed");
+        return 4;
     }
 
     // (9) In-flight read + the push, leased against the fetched remote sha

@@ -1105,3 +1105,71 @@ fn effective_push_timeout_honors_remaining_in_both_directions_and_the_floor_with
     assert_eq!(effective_push_timeout(Some(shorter)), shorter);
     assert_eq!(effective_push_timeout(None), PUSH_TIMEOUT);
 }
+
+#[test]
+fn a_spent_deadline_names_its_steps_and_a_cut_fmt_run_is_no_verdict() {
+    use crate::bounded_cmd::{push_deadline_finish, push_deadline_slowest, push_deadline_start};
+    let cwd = std::env::temp_dir();
+    let read = |script: &str| {
+        crate::loopcheck::bounded_read(
+            "sh".as_ref(),
+            &["-c", script],
+            &cwd,
+            "pr-push-fmt",
+            FMT_TIMEOUT,
+        )
+    };
+    push_deadline_start(Duration::from_millis(500));
+    let slow = read("sleep 30");
+    let late = read("exit 0");
+    let slowest = push_deadline_slowest();
+    let _ = push_deadline_finish();
+
+    assert!(slow.is_err_and(|e| !e.never_started()));
+    let (label, took) = slowest.expect("the slow step was timed");
+    assert_eq!(label, "sh -c sleep 30");
+    assert!(took >= Duration::from_millis(400), "{took:?}");
+    let Err(late) = late else {
+        panic!("a read started with no time left");
+    };
+    let line = crate::loopcheck::bounded_read_diagnostic("pr-push-fmt", &late);
+    assert!(line.ends_with(crate::bounded_cmd::NEVER_STARTED), "{line}");
+    assert!(late.timeout_bound().is_none());
+
+    // A cut fmt run gives no verdict; one that runs and fails stays red.
+    let _path = crate::path_test_guard();
+    let t = tempfile::tempdir().unwrap();
+    let d = t.path();
+    std::fs::create_dir_all(d.join("crates/fno")).unwrap();
+    let root = d.display();
+    let git = write_exec(
+        d,
+        "git",
+        &format!(
+            "#!/bin/sh\ncase \"$1\" in diff) echo crates/fno/src/a.rs;; rev-parse) echo {root};; esac\n"
+        ),
+    );
+    write_exec(
+        d,
+        "rustup",
+        "#!/bin/sh\nif [ \"$1\" = toolchain ]; then echo 1.94.1; exit 0; fi\nif [ -f \"$(dirname \"$0\")/hang\" ]; then sleep 30; fi\necho 'Diff in a.rs'; exit 1\n",
+    );
+    let git = git.to_string_lossy().into_owned();
+    let saved = std::env::var_os("PATH").unwrap_or_default();
+    let mut path = d.as_os_str().to_os_string();
+    path.push(":");
+    path.push(&saved);
+    std::env::set_var("PATH", &path);
+
+    let red = fmt_gate(&git, d, "origin/main");
+    std::fs::write(d.join("hang"), "").unwrap();
+    crate::bounded_cmd::push_deadline_start(Duration::from_secs(3));
+    let cut = fmt_gate(&git, d, "origin/main");
+    let _ = crate::bounded_cmd::push_deadline_finish();
+    std::env::set_var("PATH", saved);
+
+    assert!(matches!(&red, Some((PreflightMode::Fmt, false, r)) if r.contains("Diff in a.rs")));
+    assert!(
+        matches!(&cut, Some((PreflightMode::Unfinished, false, r)) if r.contains("cargo fmt --check"))
+    );
+}
