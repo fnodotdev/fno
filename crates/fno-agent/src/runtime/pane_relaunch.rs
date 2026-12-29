@@ -343,6 +343,12 @@ pub fn run_resume_argv(rest: &[String]) -> i32 {
     }
     let harness = positional[0];
     let session_id = positional[1];
+    if let Some(why) = crate::paths::AgentsHome::from_env_opt()
+        .and_then(|home| crate::session_holder::crashed_row_refusal(&home, session_id))
+    {
+        eprintln!("resume-argv: {why}");
+        return crate::reentry::REENTRY_REFUSED_EXIT;
+    }
     // this command's stdout is a recipe the mux gesture pastes into a
     // pane, and a pane spawn has no secret-free channel for a route's key
     // (the claude verdict prefix puts `env K=V` on the argv, visible in ps).
@@ -350,12 +356,6 @@ pub fn run_resume_argv(rest: &[String]) -> i32 {
     // the unrouted recipe, and the caller (and the operator) are pointed at
     // the door that restores the route. No row, or an unrouted row, changes
     // nothing.
-    if let Some(why) = crate::paths::AgentsHome::from_env_opt()
-        .and_then(|home| crate::session_holder::crashed_row_refusal(&home, session_id))
-    {
-        eprintln!("resume-argv: {why}");
-        return crate::reentry::REENTRY_REFUSED_EXIT;
-    }
     if harness.as_harness() == Harness::Codex {
         if let Some(home) = crate::paths::AgentsHome::from_env_opt() {
             let entries = match crate::client_commands::read_registry_entries(&home.registry_json())
