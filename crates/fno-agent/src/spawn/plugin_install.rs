@@ -1024,7 +1024,14 @@ fn push_root(
 /// alone, since a registered-but-deleted path is exactly the lie the sweep
 /// must never create.
 fn registry_install_paths(home: &Path) -> Vec<PathBuf> {
-    let text = match std::fs::read_to_string(home.join(".claude/plugins/installed_plugins.json")) {
+    registry_install_paths_in(&home.join(".claude/plugins/installed_plugins.json"))
+}
+
+/// The same read against an explicit registry file, so the fresh-install
+/// reader can honor CLAUDE_CONFIG_DIR the way the session-start writer and
+/// the install door's own resolution do.
+pub(crate) fn registry_install_paths_in(registry: &Path) -> Vec<PathBuf> {
+    let text = match std::fs::read_to_string(registry) {
         Ok(text) => text,
         Err(_) => return Vec::new(),
     };
