@@ -25,9 +25,9 @@ Claude Code, Codex and other agent CLIs keep each conversation as a file on your
 | `~/.fno/state/recovery/` | Recent agent messages and terminal screens, to notice a provider outage |
 | `evals/leads/` beside your plans folder | For lead sessions, the start of messages you typed, and the session's own summaries |
 
-When Footnote starts a worker on a task with a short description, it can add up to 12 messages from the conversation that filed the task to the worker's first message. They then go to the AI provider of that worker.
+When a task has a short description, Footnote can give its worker up to 12 messages from the conversation that filed the task. They then go to the AI provider of that worker.
 
-**With the setting on**, the saves, the You view and the Requests list cover your own conversations too, and the background service reads every conversation file on the computer, also from before you installed Footnote. When it reads a message as you correcting an agent, it keeps up to 280 characters of it. It removes mail addresses and known kinds of secrets first. It keeps these things:
+**With the setting on**, the saves, the You view and the Requests list cover your own conversations too. The background service then reads every conversation file on the computer, also from before you installed Footnote. When it reads a message as you correcting an agent, it keeps up to 280 characters of it. It removes mail addresses and known kinds of secrets first. It keeps these things:
 
 | Folder or file | What it holds |
 |---|---|
@@ -42,7 +42,7 @@ If you set `store.remote_url`, the last prompt and last reply of your listed ses
 
 To change the setting, run `fno config set user.learn_from_conversations true` or `false`. Only a person at a terminal can turn it on. A project's config file cannot. Turning it off stops the reading and deletes nothing. To delete what was kept, remove the folders above. `fno uninstall --purge` removes all of `~/.fno`.
 
-Versions up to 0.0.25 had no such setting and worked as if it were on.
+Versions up to 0.0.25 had no such setting. They read and kept all of this.
 
 ## The daily usage report: you opt in, or nothing goes
 
