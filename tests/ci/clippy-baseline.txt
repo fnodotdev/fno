@@ -3713,7 +3713,6 @@ crates/fno-agent/src/gate/acceptance_evidence.rs	clippy::indexing_slicing	plan =
 crates/fno-agent/src/gate/acceptance_evidence.rs	clippy::indexing_slicing	return crate::main_ci_proof::run(&args[1..]);
 crates/fno-agent/src/gate/acceptance_evidence.rs	clippy::indexing_slicing	return crate::symptom_recheck::run(&args[1..]);
 crates/fno-agent/src/gate/acceptance_evidence.rs	clippy::indexing_slicing	serde_json::from_str::<Value>(&json).unwrap()["passed"],
-crates/fno-agent/src/gate/acceptance_evidence.rs	clippy::let_underscore_must_use	let _ = p.read_to_string(&mut buf);
 crates/fno-agent/src/gate/acceptance_evidence.rs	clippy::too_many_lines	pub(crate) fn decide_probe_run(args: &[String]) -> (i32, String) {
 crates/fno-agent/src/gate/acceptance_evidence.rs	clippy::too_many_lines	pub(crate) fn evaluate_done_probes(
 crates/fno-agent/src/gate/approvals.rs	clippy::indexing_slicing	let arg = args[i].as_str();
@@ -4879,10 +4878,6 @@ crates/fno-agent/src/gate/pr_verify.rs	clippy::too_many_lines	fn bounded_remedia
 crates/fno-agent/src/gate/pr_verify.rs	clippy::too_many_lines	fn verify_merged(
 crates/fno-agent/src/gate/pr_verify.rs	clippy::too_many_lines	fn verify_reviews(
 crates/fno-agent/src/gate/pr_verify/tests.rs	clippy::indexing_slicing	deletes[0], "repos/owner/repo/git/refs/heads/feature/x",
-crates/fno-agent/src/gate/pr_watch/clock.rs	clippy::let_underscore_must_use	let _ = child.wait();
-crates/fno-agent/src/gate/pr_watch/clock.rs	clippy::let_underscore_must_use	let _ = pipe.read_to_end(&mut out);
-crates/fno-agent/src/gate/pr_watch/clock.rs	clippy::let_underscore_must_use	let _ = pipe.write_all(text.as_bytes());
-crates/fno-agent/src/gate/pr_watch/clock.rs	clippy::let_underscore_must_use	let _ = tx.send(String::from_utf8_lossy(&out).into_owned());
 crates/fno-agent/src/gate/pr_watch/clock.rs	clippy::let_underscore_must_use	let _ = tx.send(read());
 crates/fno-agent/src/gate/pr_watch/dispatch.rs	clippy::indexing_slicing	!rig.disk()[KEY]["parked_at"].is_null(),
 crates/fno-agent/src/gate/pr_watch/dispatch.rs	clippy::indexing_slicing	assert!(chunks[0][0]["key"]
@@ -6806,10 +6801,6 @@ crates/fno-agent/src/runtime/gc_inventory.rs	clippy::indexing_slicing	let last =
 crates/fno-agent/src/runtime/gc_inventory_tests.rs	clippy::indexing_slicing	let s = &inv.sessions[0];
 crates/fno-agent/src/runtime/gc_inventory.rs	clippy::indexing_slicing	while end < n && is_hex(bytes[end]) && end - (i + 1) < 12 {
 crates/fno-agent/src/runtime/gc_inventory.rs	clippy::indexing_slicing	while start > 0 && is_pfx(bytes[start - 1]) && i - (start - 1) <= 4 {
-crates/fno-agent/src/runtime/gc_native.rs	clippy::disallowed_methods	.wait_with_output()
-crates/fno-agent/src/runtime/gc_native.rs	clippy::disallowed_methods	let output = child.wait_with_output().ok();
-crates/fno-agent/src/runtime/gc_native.rs	clippy::let_underscore_must_use	let _ = child.kill();
-crates/fno-agent/src/runtime/gc_native.rs	clippy::let_underscore_must_use	let _ = child.wait();
 crates/fno-agent/src/runtime/gc_native.rs	clippy::too_many_lines	pub(crate) fn cascade_harness_session_result_with(
 crates/fno-agent/src/runtime/gc_open_pr_guard.rs	clippy::let_underscore_must_use	let _ = emitter.emit(
 crates/fno-agent/src/runtime/gc_sweep_tests.rs	clippy::indexing_slicing	assert!(summary.expired_claims.kept[0]
@@ -7461,14 +7452,12 @@ crates/fno-agent/src/runtime/lead_wake.rs	clippy::indexing_slicing	assert_eq!(pl
 crates/fno-agent/src/runtime/lead_wake.rs	clippy::indexing_slicing	let plan = &plans[0];
 crates/fno-agent/src/runtime/lead_wake.rs	clippy::indexing_slicing	plans[0]
 crates/fno-agent/src/runtime/lead_wake.rs	clippy::too_many_lines	pub(crate) fn run_pass(home: &AgentsHome, config_cwd: &Path) -> Result<Outcome, String> {
-crates/fno-agent/src/runtime/lead_wake_triggers.rs	clippy::disallowed_methods	.wait_with_output()
 crates/fno-agent/src/runtime/lead_wake_triggers.rs	clippy::indexing_slicing	for target in targets[offset..].iter().chain(targets[..offset].iter()) {
 crates/fno-agent/src/runtime/lead_wake_triggers.rs	clippy::indexing_slicing	if *previous != new[id] {
 crates/fno-agent/src/runtime/lead_wake_triggers.rs	clippy::indexing_slicing	let row = group[0];
 crates/fno-agent/src/runtime/lead_wake_triggers.rs	clippy::indexing_slicing	lines.push(format!("added: {id} ({})", row_label(new[id])));
 crates/fno-agent/src/runtime/lead_wake_triggers.rs	clippy::indexing_slicing	lines.push(format!("removed: {id} ({})", row_label(old[id])));
 crates/fno-agent/src/runtime/lead_wake_triggers.rs	clippy::indexing_slicing	row_label(new[id])
-crates/fno-agent/src/runtime/lead_wake_triggers.rs	clippy::let_underscore_must_use	let _ = stdin.write_all(query.to_string().as_bytes());
 crates/fno-agent/src/runtime/lead_wake_triggers.rs	clippy::let_underscore_must_use	let _ = tx.send(f());
 crates/fno-agent/src/runtime/lead_wake_triggers.rs	clippy::let_underscore_must_use	let _ = tx.send(outcome);
 crates/fno-agent/src/runtime/lead_wake_triggers.rs	clippy::let_underscore_must_use	let _ = writeln!(
@@ -7696,7 +7685,6 @@ crates/fno-agent/src/runtime/machine_watch.rs	clippy::let_underscore_must_use	le
 crates/fno-agent/src/runtime/machine_watch.rs	clippy::let_underscore_must_use	let _ = std::fs::write(
 crates/fno-agent/src/runtime/machine_watch.rs	clippy::too_many_lines	pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
 crates/fno-agent/src/runtime/machine_watch.rs	clippy::too_many_lines	pub fn tick_machine_watch_with_thresholds(
-crates/fno-agent/src/runtime/mail_arm.rs	clippy::disallowed_methods	child.wait_with_output().ok()
 crates/fno-agent/src/runtime/mail_arm.rs	clippy::indexing_slicing	cmd.args(&argv[1..]);
 crates/fno-agent/src/runtime/mail_arm.rs	clippy::indexing_slicing	let mut cmd = std::process::Command::new(&argv[0]);
 crates/fno-agent/src/runtime/mail_arm.rs	clippy::let_underscore_must_use	let _ = home.ensure_root();
@@ -7705,7 +7693,6 @@ crates/fno-agent/src/runtime/mail_arm.rs	clippy::let_underscore_must_use	let _ =
 crates/fno-agent/src/runtime/mail_arm.rs	clippy::let_underscore_must_use	let _ = std::fs::remove_file(crate::mail_remote::retry_path(home));
 crates/fno-agent/src/runtime/mail_arm.rs	clippy::let_underscore_must_use	let _ = std::fs::write(
 crates/fno-agent/src/runtime/mail_arm.rs	clippy::let_underscore_must_use	let _ = std::fs::write(&path, names.join("\\n") + "\\n");
-crates/fno-agent/src/runtime/mail_arm.rs	clippy::let_underscore_must_use	let _ = stdin.write_all(payload.as_bytes());
 crates/fno-agent/src/runtime/mail_backfill.rs	clippy::indexing_slicing	"body_head": norm_head(&sends[*si].body, 60),
 crates/fno-agent/src/runtime/mail_backfill.rs	clippy::indexing_slicing	"from_session": sends[*si].sender_session,
 crates/fno-agent/src/runtime/mail_backfill.rs	clippy::indexing_slicing	"run" => run_backfill(&args[1.min(args.len())..]),
@@ -8415,9 +8402,6 @@ crates/fno-agent/src/runtime/pane_relaunch_tests.rs	clippy::indexing_slicing	ass
 crates/fno-agent/src/runtime/pane_relaunch_tests.rs	clippy::indexing_slicing	assert_eq!(pane[12], "FNO_AGENT_HARNESS=claude");
 crates/fno-agent/src/runtime/pane_relaunch.rs	clippy::indexing_slicing	let harness = positional[0];
 crates/fno-agent/src/runtime/pane_relaunch.rs	clippy::indexing_slicing	let session_id = positional[1];
-crates/fno-agent/src/runtime/pane_stop.rs	clippy::disallowed_methods	let output = child.wait_with_output().ok();
-crates/fno-agent/src/runtime/pane_stop.rs	clippy::let_underscore_must_use	let _ = child.kill();
-crates/fno-agent/src/runtime/pane_stop.rs	clippy::let_underscore_must_use	let _ = child.wait();
 crates/fno-agent/src/runtime/peek.rs	clippy::indexing_slicing	let tail = lines[lines.len().saturating_sub(n)..].join("\\n");
 crates/fno-agent/src/runtime/peek.rs	clippy::let_underscore_must_use	let _ = file.read_to_end(&mut chunk);
 crates/fno-agent/src/runtime/peek.rs	clippy::let_underscore_must_use	let _ = out.flush();
@@ -8707,7 +8691,6 @@ crates/fno-agent/src/runtime/scrape_tests.rs	clippy::indexing_slicing	let v = re
 crates/fno-agent/src/runtime/scrape_tests.rs	clippy::indexing_slicing	write_disposition(&reg.entries[0], &("main".into(), 11)),
 crates/fno-agent/src/runtime/scrape.rs	clippy::let_underscore_must_use	let _ = emitter.emit(
 crates/fno-agent/src/runtime/scrape.rs	clippy::too_many_lines	pub fn scrape_sweep(home: &AgentsHome, emitter: &EventEmitter, notify_on_blocked: bool) {
-crates/fno-agent/src/runtime/scratch.rs	clippy::disallowed_methods	let Ok(out) = child.wait_with_output() else {
 crates/fno-agent/src/runtime/scratch_tests.rs	clippy::indexing_slicing	!idea[0].contains(&"-p".to_string()),
 crates/fno-agent/src/runtime/scratch_tests.rs	clippy::indexing_slicing	assert_eq!(flag(&idea[0], "--wave-of"), Some("x-live1"));
 crates/fno-agent/src/runtime/scratch_tests.rs	clippy::indexing_slicing	let c = &idea[0];
@@ -8717,7 +8700,6 @@ crates/fno-agent/src/runtime/scratch.rs	clippy::indexing_slicing	return Some(RUL
 crates/fno-agent/src/runtime/scratch.rs	clippy::let_underscore_must_use	let _ = crate::event_store::import_all(path);
 crates/fno-agent/src/runtime/scratch.rs	clippy::let_underscore_must_use	let _ = emitter.emit(
 crates/fno-agent/src/runtime/scratch.rs	clippy::let_underscore_must_use	let _ = emitter.emit("scratch_shape_filed", &payload);
-crates/fno-agent/src/runtime/scratch.rs	clippy::let_underscore_must_use	let _ = writeln!(stdin, "{}", p.display());
 crates/fno-agent/src/runtime/scratch.rs	clippy::too_many_lines	pub fn run_sweep(
 crates/fno-agent/src/runtime/session_activity.rs	clippy::indexing_slicing	b.len() >= 8 && b[..8].iter().all(|c| c.is_ascii_digit())
 crates/fno-agent/src/runtime/session_activity.rs	clippy::indexing_slicing	while shared < o.len() && shared < n.len() && o[shared] == n[shared] {
@@ -9244,7 +9226,6 @@ crates/fno-agent/src/runtime/wake_read_tests.rs	clippy::indexing_slicing	assert_
 crates/fno-agent/src/runtime/watch_expiry_tests.rs	clippy::indexing_slicing	assert!(!is_current_watch(&found[0], &evidence));
 crates/fno-agent/src/runtime/watch_expiry.rs	clippy::indexing_slicing	if value["_history_only"] == true {
 crates/fno-agent/src/runtime/watch_expiry.rs	clippy::indexing_slicing	value["type"]
-crates/fno-agent/src/runtime/watchdog/apply.rs	clippy::disallowed_methods	child.wait_with_output()
 crates/fno-agent/src/runtime/watchdog/cli.rs	clippy::indexing_slicing	combined["result_counts"] = rec::recovery_result_counts(&results);
 crates/fno-agent/src/runtime/watchdog/cli.rs	clippy::indexing_slicing	combined["results"] = json!(results);
 crates/fno-agent/src/runtime/watchdog/cli.rs	clippy::indexing_slicing	counts["applied"], counts["refused"], counts["deferred"]

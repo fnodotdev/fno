@@ -49,18 +49,14 @@ pub(super) enum BoundedRun {
     Refused,
 }
 
-/// Run `fno_bin args...` under a native wall-clock bound, killing the
-/// child's whole process group on expiry - the same discipline as
-/// `run_probe` (spawn, poll `try_wait`, `kill_process_group`) - and return
-/// the completed payload (exit status, stdout, capped stderr tail). This is
-/// the single transport boundary for synchronous external work on the stop
-/// path: `Command::output()` alone has no timeout, so it blocks until the
-/// child exits however long that takes, which is exactly how a hang three
-/// calls deep in `fno do plan fidelity` turned into loop-check
-/// itself hanging forever and stranding the session behind it. stdout and
-/// stderr are drained on background threads for the same reason `run_probe`
-/// drains stderr that way: reading a pipe only after the child exits
-/// deadlocks against a child that fills the pipe buffer before exiting.
+/// Run `fno_bin args...` under a native wall-clock bound through
+/// `fno_proto::capture`, killing the child's whole process group on expiry,
+/// and return the completed payload (exit status, stdout, capped stderr
+/// tail). This is the single transport boundary for synchronous external
+/// work on the stop path: `Command::output()` alone has no timeout, so it
+/// blocks until the child exits however long that takes, which is exactly
+/// how a hang three calls deep in `fno do plan fidelity` turned into
+/// loop-check itself hanging forever and stranding the session behind it.
 /// One external stop-gate read: a first attempt that may carry an
 /// installation token, then one attempt with the caller's own auth when the
 /// failure names missing visibility (a stale installation scope). The

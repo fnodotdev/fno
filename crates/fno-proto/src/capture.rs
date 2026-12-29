@@ -145,10 +145,35 @@ pub fn status_of(result: io::Result<Output>) -> io::Result<ExitStatus> {
 /// The stdin writer runs on its own thread and is never waited for, so a child
 /// that never reads its input cannot hold the call past the deadline.
 pub fn capture(
+    child: Child,
+    input: Option<Vec<u8>>,
+    limits: Limits,
+    on_deadline: impl FnOnce(&Child),
+) -> io::Result<Captured> {
+    capture_with(
+        child,
+        input,
+        limits,
+        on_deadline,
+        |child| child.try_wait().map(|status| status.is_some()),
+        |_| {},
+    )
+}
+
+/// [`capture`] with the exit poll and a hook before the reap supplied by the
+/// caller. `exited` answers whether the child has exited; one that peeks
+/// without reaping (`waitid` with `WNOWAIT`) keeps the leader a zombie, so its
+/// pid and group id stay reserved. `before_reap` then runs once, on every
+/// path, before the reap: the one window where signalling the group cannot
+/// reach a process that reused the id. With [`capture`]'s `try_wait` poll the
+/// leader is already reaped by then.
+pub fn capture_with(
     mut child: Child,
     input: Option<Vec<u8>>,
     limits: Limits,
     on_deadline: impl FnOnce(&Child),
+    mut exited: impl FnMut(&mut Child) -> io::Result<bool>,
+    before_reap: impl FnOnce(&Child),
 ) -> io::Result<Captured> {
     match (child.stdin.take(), input) {
         (Some(mut pipe), Some(bytes)) => {
@@ -161,15 +186,15 @@ pub fn capture(
     let err = keep_capped(child.stderr.take(), limits.keep_bytes, done);
 
     let mut pause = Duration::from_millis(1);
-    let (status, timed_out) = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break (status, false),
-            Ok(None) => {
+    let timed_out = loop {
+        match exited(&mut child) {
+            Ok(true) => break false,
+            Ok(false) => {
                 let left = limits.deadline.saturating_duration_since(Instant::now());
                 if left.is_zero() {
                     on_deadline(&child);
                     child.kill().ok();
-                    break (child.wait()?, true);
+                    break true;
                 }
                 std::thread::sleep(pause.min(left));
                 pause = (pause * 2).min(MAX_PAUSE);
@@ -177,11 +202,14 @@ pub fn capture(
             Err(e) => {
                 on_deadline(&child);
                 child.kill().ok();
+                before_reap(&child);
                 child.wait().ok();
                 return Err(e);
             }
         }
     };
+    before_reap(&child);
+    let status = child.wait()?;
 
     // A child that exited 0 between the last poll and the kill finished: its
     // output reads as held, overflow or complete, never as a deadline kill.
