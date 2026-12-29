@@ -86,6 +86,105 @@ pub(crate) fn basename(token: &str) -> &str {
     token.rsplit('/').next().unwrap_or(token)
 }
 
+/// The line that tells a reader where a full command line is.
+pub(crate) const COMMAND_NOTE: &str =
+    "commands show program names only; `ps -o command= -p <pid>` on this machine shows a full line";
+
+/// The longest program name a label carries.
+const PROGRAM_NAME_CHARS: usize = 64;
+
+/// The second words a label may carry. A word outside these lists never
+/// leaves the process: it can be a prompt.
+fn label_subcommands(program: &str) -> &'static [&'static str] {
+    match program {
+        "fno" => &[
+            "agent", "backlog", "config", "do", "doctor", "inbox", "mail", "mux", "whoami",
+            "--server",
+        ],
+        "fno-agent" => &["agent", "daemon", "worker"],
+        "claude" => &[
+            "agents",
+            "daemon",
+            "bg-spare",
+            "bg-pty-host",
+            "--bg-spare",
+            "--bg-pty-host",
+        ],
+        "codex" => &["app-server", "exec", "mcp-server", "resume"],
+        "opencode" => &["acp", "run", "serve"],
+        _ => &[],
+    }
+}
+
+/// argv[0] of a space-joined command line, with the count of words it took. A
+/// path can hold a space, and then its first word ends inside a folder name.
+/// A later word that could continue the path makes the split ambiguous: the
+/// shortest prefix that is a file settles it, and no file means no answer.
+fn program_path(words: &[&str]) -> Option<(String, usize)> {
+    let first = words.first()?;
+    let ambiguous = first.contains('/')
+        && words
+            .iter()
+            .skip(1)
+            .any(|w| w.contains('/') && !w.starts_with('/'));
+    if !ambiguous {
+        return Some((first.to_string(), 1));
+    }
+    let mut path = String::new();
+    for (index, word) in words.iter().enumerate() {
+        if index > 0 {
+            path.push(' ');
+        }
+        path.push_str(word);
+        if Path::new(&path).is_file() {
+            return Some((path, index + 1));
+        }
+    }
+    None
+}
+
+fn name_of_program(path: &str) -> String {
+    let name: String = basename(path).chars().take(PROGRAM_NAME_CHARS).collect();
+    if name.is_empty() {
+        "?".to_string()
+    } else {
+        name
+    }
+}
+
+/// The program a command line runs, by name alone: no folder, no argument.
+pub(crate) fn program_name(command: &str) -> String {
+    let words: Vec<&str> = command.split_whitespace().collect();
+    program_path(&words).map_or_else(|| "?".to_string(), |(path, _)| name_of_program(&path))
+}
+
+/// The one form of a command line that may leave the process: the program
+/// name, plus a known fno or harness subcommand. Classifiers read the full
+/// line; every printed, stored or sent copy reads this.
+pub(crate) fn program_label(command: &str) -> String {
+    let words: Vec<&str> = command.split_whitespace().collect();
+    let Some((path, used)) = program_path(&words) else {
+        return "?".to_string();
+    };
+    let mut label = name_of_program(&path);
+    if let Some(next) = words.get(used) {
+        if label_subcommands(&label).contains(next) {
+            label.push(' ');
+            label.push_str(next);
+        }
+    }
+    label
+}
+
+/// Serde form of [`program_label`], for a struct that keeps the full line for
+/// its own reads.
+pub(crate) fn serialize_label<S: serde::Serializer>(
+    command: &str,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&program_label(command))
+}
+
 /// True when a process's OWN program is a test runner. argv[0] plus the
 /// first non-flag arguments, never a substring scan: a leaked keeper whose
 /// socket path sits under `pytest-of-<user>` is not a test.
@@ -175,6 +274,7 @@ pub(crate) struct McpServerGroup {
 pub(crate) struct OrphanRigBinary {
     pub pid: u32,
     pub elapsed_seconds: u64,
+    #[serde(serialize_with = "serialize_label")]
     pub command: String,
 }
 
@@ -201,9 +301,7 @@ pub(crate) fn mcp_server_groups(table: &[ProcRow]) -> Vec<McpServerGroup> {
         }
         let parent_label = by_pid
             .get(&row.ppid)
-            .map(|parent| {
-                basename(parent.command.split_whitespace().next().unwrap_or("")).to_string()
-            })
+            .map(|parent| program_name(&parent.command))
             .unwrap_or_else(|| "gone".to_string());
         let entry = groups.entry(row.ppid).or_insert((parent_label, 0, 0.0));
         entry.1 += 1;
@@ -268,54 +366,18 @@ fn attributed_command(command: &str) -> bool {
     FNO_BINARIES.contains(&basename(first))
 }
 
-/// The `worktrees/<name>` tail a cluster of commands shares - the one line
-/// that explains a spike ("that tree's test suite is running"). The walk
-/// mirrors main's `_WORKTREE_RE` (`[\w~./-]*worktrees/[\w.-]+`): the prefix
-/// class carries `/`, the tree name does not.
-fn worktree_of(command: &str) -> Option<String> {
-    let abs = command.find("worktrees/")?;
-    let bytes = command.as_bytes();
-    let mut start = abs;
-    while start > 0 && is_prefix_byte(bytes[start - 1]) {
-        start -= 1;
-    }
-    let mut end = abs + "worktrees/".len();
-    while end < bytes.len() && is_tree_name_byte(bytes[end]) {
-        end += 1;
-    }
-    Some(command[start..end].to_string())
-}
-
-fn is_prefix_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'~' | b'.' | b'/' | b'-')
-}
-
-fn is_tree_name_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-')
-}
-
+/// The fleet's CPU by program name. It carries no folder: a worktree name is
+/// read from a command's arguments.
 pub(crate) fn top_consumers(sustained: &[(f64, String)], n: usize) -> Vec<Value> {
-    let mut programs: BTreeMap<String, (u64, f64, BTreeMap<String, u64>)> = BTreeMap::new();
+    let mut programs: BTreeMap<String, (u64, f64)> = BTreeMap::new();
     for (cpu_percent, command) in sustained {
-        let name = command
-            .split_whitespace()
-            .next()
-            .map(basename)
-            .unwrap_or(command)
-            .to_string();
-        let entry = programs.entry(name.clone()).or_default();
+        let entry = programs.entry(program_name(command)).or_default();
         entry.0 += 1;
         entry.1 += cpu_percent;
-        if let Some(tree) = worktree_of(command) {
-            *entry.2.entry(tree).or_insert(0) += 1;
-        }
     }
-    let mut ranked: Vec<(String, u64, f64, Option<(String, u64)>)> = programs
+    let mut ranked: Vec<(String, u64, f64)> = programs
         .into_iter()
-        .map(|(name, e)| {
-            let top_tree = e.2.into_iter().max_by_key(|(_, c)| *c);
-            (name, e.0, e.1, top_tree)
-        })
+        .map(|(name, (procs, cpu))| (name, procs, cpu))
         .collect();
     ranked.sort_by(|a, b| {
         b.2.partial_cmp(&a.2)
@@ -326,23 +388,12 @@ pub(crate) fn top_consumers(sustained: &[(f64, String)], n: usize) -> Vec<Value>
     ranked
         .into_iter()
         .take(n)
-        .map(|(name, procs, cpu, tree)| {
-            let mut row = json!({
+        .map(|(name, procs, cpu)| {
+            json!({
                 "name": name,
                 "procs": procs,
                 "cpu_pct": (cpu * 10.0).round() / 10.0,
-            });
-            match tree {
-                Some((tree_name, tree_procs)) => {
-                    row["worktree"] = json!(tree_name);
-                    row["worktree_procs"] = json!(tree_procs);
-                }
-                None => {
-                    row["worktree"] = Value::Null;
-                    row["worktree_procs"] = json!(0);
-                }
-            }
-            row
+            })
         })
         .collect()
 }
@@ -364,6 +415,7 @@ pub(crate) struct DirectRow {
     pub ppid: u32,
     pub elapsed_s: u64,
     pub cpu_pct: f64,
+    #[serde(serialize_with = "serialize_label")]
     pub command: String,
 }
 
@@ -600,22 +652,14 @@ pub(crate) fn parse_footprint(
     out
 }
 
-/// The single largest fleet program, short enough for a refusal line. The
-/// tree is named only when it accounts for every proc in the cluster.
+/// The single largest fleet program, short enough for a refusal line.
 pub(crate) fn top_holder(reading: &Footprint) -> Option<String> {
     let ranked = top_consumers(&reading.top, 1);
     let first = ranked.first()?;
     let procs = first["procs"].as_u64()?;
-    let tree = first["worktree"].as_str();
-    let tree_procs = first["worktree_procs"].as_u64().unwrap_or(0);
     let cpu_pct = first["cpu_pct"].as_f64().unwrap_or(0.0);
-    let full = tree.is_some_and(|t| !t.is_empty()) && tree_procs == procs && procs >= 2;
     let name = first["name"].as_str().unwrap_or("?");
-    let base = format!("{} {procs} procs {:.2} cores", name, cpu_pct / 100.0);
-    match (tree, full) {
-        (Some(t), true) => Some(format!("{base} in {t}")),
-        _ => Some(base),
-    }
+    Some(format!("{name} {procs} procs {:.2} cores", cpu_pct / 100.0))
 }
 
 fn gap_row_count(gap: &str) -> Option<u64> {
@@ -1744,34 +1788,6 @@ fn unix_now() -> f64 {
         .unwrap_or(0.0)
 }
 
-/// The longest prefix of `command` whose JSON encoding fits `byte_limit`
-/// (the deleted `_bounded_json_command` bisection; the encoding is monotone
-/// in the prefix length, so a boundary scan finds the same prefix).
-fn bounded_json_command(command: &str, byte_limit: usize) -> String {
-    let fits = |end: usize| {
-        serde_json::to_string(&command[..end])
-            .map(|s| s.len())
-            .unwrap_or(usize::MAX)
-            <= byte_limit
-    };
-    let mut best = 0usize;
-    let mut end = 0usize;
-    loop {
-        if !fits(end) {
-            break;
-        }
-        best = end;
-        if end == command.len() {
-            break;
-        }
-        end += 1;
-        while end < command.len() && !command.is_char_boundary(end) {
-            end += 1;
-        }
-    }
-    command[..best].to_string()
-}
-
 /// The payload both the gate and the doctor footprint command emit. `None`
 /// threshold fields stay JSON null so an unread count never reads as zero.
 pub(crate) fn cause_payload(
@@ -1812,7 +1828,6 @@ pub(crate) fn cause_payload(
         }
     }
     let top_limit = if cause_only { 5 } else { usize::MAX };
-    let command_limit = if cause_only { Some(1024usize) } else { None };
     let mut p = Map::new();
     p.insert(
         "sustained_cpu_cores".into(),
@@ -1894,14 +1909,10 @@ pub(crate) fn cause_payload(
         .top
         .iter()
         .take(top_limit)
-        .map(|(cpu, command)| {
-            let bounded = command_limit
-                .map(|limit| bounded_json_command(command, limit))
-                .unwrap_or_else(|| command.clone());
-            json!({"cpu_percent": cpu, "command": bounded})
-        })
+        .map(|(cpu, command)| json!({"cpu_percent": cpu, "command": program_label(command)}))
         .collect();
     p.insert("top".into(), Value::Array(top));
+    p.insert("command_note".into(), json!(COMMAND_NOTE));
     p.insert("unparsed_lines".into(), json!(footprint.unparsed_lines));
     p.insert("unparsed_samples".into(), json!(footprint.unparsed_samples));
     p.insert("exit_code".into(), json!(exit_code));
@@ -2010,8 +2021,6 @@ pub fn sorted_json(value: &Value) -> String {
     serde_json::to_string(&sort(value)).unwrap_or_else(|_| "{}".into())
 }
 
-/// `fno doctor footprint`: the reading, the payload, the human text and the
-/// exit code, in one command body (the deleted `footprint_command`).
 /// Live fleet processes at parent pid 1: the shape a dead driver leaves
 /// behind (the fn-47ea rig: a footnote binary at 91% CPU, parent pid 1, its
 /// driver killed only the parent). Listed so `fno doctor footprint` names
@@ -2023,7 +2032,7 @@ pub fn ppid1_fleet_processes(table: &[ProcRow]) -> Vec<serde_json::Value> {
         .map(|row| {
             serde_json::json!({
                 "pid": row.pid,
-                "command": row.command,
+                "command": program_label(&row.command),
                 "elapsed_s": row.elapsed_s,
                 "cpu_pct": row.cpu_pct,
             })
@@ -2113,6 +2122,8 @@ pub(crate) fn fseventsd_via_ps() -> Option<FseventsdRow> {
     fseventsd_row_from_ps(&String::from_utf8_lossy(&out.stdout))
 }
 
+/// `fno doctor footprint`: the reading, the payload, the human text and the
+/// exit code, in one command body (the deleted `footprint_command`).
 pub fn footprint_command(json_output: bool, cause_only: bool) -> i32 {
     let reading = match cause_reading(!cause_only, Duration::from_secs(5)) {
         Ok(reading) => reading,
@@ -2175,20 +2186,57 @@ pub fn footprint_command(json_output: bool, cause_only: bool) -> i32 {
         println!("{}", sorted_json(&payload));
         return payload["exit_code"].as_i64().map(|c| c as i32).unwrap_or(0);
     }
-    // The human render (the deleted _emit_result's text branch), reading
-    // the payload's own numbers so the two outputs cannot disagree.
-    let fp = &reading.footprint;
-    let adm = &payload["admission"];
     let exit_code = payload["exit_code"].as_i64().unwrap_or(0) as i32;
-    println!(
+    let text = human_text(&HumanInputs {
+        reading: &reading,
+        payload: &payload,
+        fseventsd,
+        launch_lines: launch_cost
+            .as_ref()
+            .map(|lc| lc.lines())
+            .unwrap_or_default(),
+        degraded,
+        cause_only,
+    });
+    for line in text {
+        println!("{line}");
+    }
+    exit_code
+}
+
+/// What the human readout prints from. The text reads the payload's own
+/// numbers, so it cannot disagree with `--json`.
+pub(crate) struct HumanInputs<'a> {
+    pub reading: &'a CauseReading,
+    pub payload: &'a Value,
+    pub fseventsd: Option<FseventsdRow>,
+    pub launch_lines: Vec<String>,
+    pub degraded: Option<&'a str>,
+    pub cause_only: bool,
+}
+
+/// The `fno doctor footprint` text, one entry per printed line.
+pub(crate) fn human_text(input: &HumanInputs) -> Vec<String> {
+    let mut out = Vec::new();
+    human_summary(input.payload, &mut out);
+    human_rows(input.reading, input.payload, &mut out);
+    human_machine(input, &mut out);
+    human_verdict(input, &mut out);
+    out.push(COMMAND_NOTE.to_string());
+    out
+}
+
+fn human_summary(payload: &Value, out: &mut Vec<String>) {
+    let adm = &payload["admission"];
+    out.push(format!(
         "fleet CPU: {:.3} cores ({:.1}% capacity, {:.1}% of measured CPU)",
         payload["fleet_cpu_cores"].as_f64().unwrap_or(0.0),
         payload["fleet_percent_capacity"].as_f64().unwrap_or(0.0),
         payload["fleet_percent_measured_cpu"]
             .as_f64()
             .unwrap_or(0.0),
-    );
-    println!(
+    ));
+    out.push(format!(
         "cpu admission: fleet {:.3} of {:.2} cores ({}) against max_fleet_cpu_share {:.1}% -> {}",
         adm["fleet_cores"].as_f64().unwrap_or(0.0),
         adm["capacity_cores"].as_f64().unwrap_or(0.0),
@@ -2200,140 +2248,164 @@ pub fn footprint_command(json_output: bool, cause_only: bool) -> i32 {
         ),
         adm["ceiling"].as_f64().unwrap_or(0.0) * 100.0,
         adm["verdict"].as_str().unwrap_or("?"),
-    );
-    println!(
+    ));
+    out.push(format!(
         "load average: {} (a separate axis - it did not decide the verdict)",
         load_line(
             payload["load_5m"].as_f64(),
             payload["load_15m"].as_f64(),
             payload["load_cpu_count"].as_u64(),
         ),
-    );
-    println!(
+    ));
+    out.push(format!(
         "sustained CPU: {:.3} cores (threshold {:.3} from {} cpus; a separate axis - it did not decide the verdict)",
         payload["sustained_cpu_cores"].as_f64().unwrap_or(0.0),
         payload["sustained_cpu_threshold_cores"].as_f64().unwrap_or(0.0),
         payload["cpu_capacity_cores"].as_u64().unwrap_or(0),
-    );
-    println!(
+    ));
+    out.push(format!(
         "descendant CPU: {:.3} cores ({} processes)",
         payload["descendant_cpu_cores"].as_f64().unwrap_or(0.0),
         payload["descendant_process_count"].as_u64().unwrap_or(0),
-    );
-    println!(
+    ));
+    out.push(format!(
         "processes: {}",
         payload["process_count"].as_u64().unwrap_or(0)
-    );
+    ));
+}
+
+fn human_rows(reading: &CauseReading, payload: &Value, out: &mut Vec<String>) {
+    let fp = &reading.footprint;
     let threshold = payload["direct_process_count_threshold"].as_u64();
     match threshold {
-        Some(t) => println!(
+        Some(t) => out.push(format!(
             "unexplained processes: {} ({} direct, roster explains {t})",
             fp.direct_process_count.saturating_sub(t),
             fp.direct_process_count
-        ),
-        None => println!(
+        )),
+        None => out.push(format!(
             "unexplained processes: unknown ({} direct, roster unavailable)",
             fp.direct_process_count
-        ),
+        )),
     }
     if threshold.is_some_and(|t| fp.direct_process_count > t) {
-        println!(
+        out.push(format!(
             "direct processes outside the roster's roots ({}; the unexplained count is drawn from these):",
             fp.non_roster_direct.len()
-        );
+        ));
         for row in &fp.non_roster_direct {
-            println!(
+            out.push(format!(
                 "  pid {} ppid {} elapsed {}s cpu {:.1}%: {}",
-                row.pid, row.ppid, row.elapsed_s, row.cpu_pct, row.command
-            );
+                row.pid,
+                row.ppid,
+                row.elapsed_s,
+                row.cpu_pct,
+                program_label(&row.command)
+            ));
         }
     }
-    println!(
+    out.push(format!(
         "transient calls: {}",
         payload["transient_call_count"].as_u64().unwrap_or(0)
-    );
+    ));
     let ppid1 = payload["ppid1_fleet_processes"]
         .as_array()
         .cloned()
         .unwrap_or_default();
     if ppid1.is_empty() {
-        println!("parent-pid-1 fleet processes: none");
+        out.push("parent-pid-1 fleet processes: none".to_string());
     } else {
-        println!("parent-pid-1 fleet processes: {}", ppid1.len());
+        out.push(format!("parent-pid-1 fleet processes: {}", ppid1.len()));
         for row in &ppid1 {
-            println!(
+            out.push(format!(
                 "  pid {} elapsed {}s cpu {:.1}%: {}",
                 row["pid"].as_u64().unwrap_or(0),
                 row["elapsed_s"].as_u64().unwrap_or(0),
                 row["cpu_pct"].as_f64().unwrap_or(0.0),
                 row["command"].as_str().unwrap_or("?"),
-            );
+            ));
         }
     }
+}
+
+fn human_machine(input: &HumanInputs, out: &mut Vec<String>) {
+    let reading = input.reading;
+    let fp = &reading.footprint;
+    let fseventsd = input.fseventsd;
     match reading.sccache_server_pid {
-        Some(pid) => println!(
+        Some(pid) => out.push(format!(
             "sccache server: pid {pid}, restarts last hour: {}",
             reading
                 .sccache_restarts_1h
                 .map(|r| r.to_string())
                 .unwrap_or_else(|| "unknown".into())
-        ),
-        None => println!("sccache server: none running"),
+        )),
+        None => out.push("sccache server: none running".to_string()),
     }
     if let Some(fs) = fseventsd {
         let mb = fs.rss_kb as f64 / 1024.0;
         if fs.rss_kb > FSEVENTSD_RSS_ALARM_KB {
-            println!(
+            out.push(format!(
                 "fseventsd: pid {}, rss {:.0} MB (OVER ALARM at {:.0} MB); a restart frees the swap it holds (launchd relaunches it: sudo kill {})",
                 fs.pid,
                 mb,
                 FSEVENTSD_RSS_ALARM_KB as f64 / 1024.0,
                 fs.pid,
-            );
+            ));
         } else {
-            println!("fseventsd: pid {}, rss {:.0} MB", fs.pid, mb);
+            out.push(format!("fseventsd: pid {}, rss {:.0} MB", fs.pid, mb));
         }
     }
-    for line in launch_cost.iter().flat_map(|lc| lc.lines()) {
-        println!("{line}");
-    }
+    out.extend(input.launch_lines.iter().cloned());
     if fp.spare_pool_process_count > 0 {
-        println!(
+        out.push(format!(
             "claude spare pool: {} processes, {:.2} cores (idle pre-warm, not fleet; never sweep it - a bg spawn is claimed from it)",
             fp.spare_pool_process_count,
             fp.spare_pool_cpu_cores
-        );
+        ));
     }
     if !fp.mcp_servers.is_empty() {
         let total: u64 = fp.mcp_servers.iter().map(|g| g.servers).sum();
-        println!(
+        out.push(format!(
             "mcp servers: {total} across {} parent(s), largest: {} (pid {}) holds {}",
             fp.mcp_servers.len(),
             fp.mcp_servers[0].parent,
             fp.mcp_servers[0].parent_pid,
             fp.mcp_servers[0].servers,
-        );
+        ));
     }
     for rig in fp.orphan_rig_binaries.iter().take(3) {
-        println!(
+        out.push(format!(
             "orphan rig binary: pid {}, up {}s: {}",
-            rig.pid, rig.elapsed_seconds, rig.command
-        );
+            rig.pid,
+            rig.elapsed_seconds,
+            program_label(&rig.command)
+        ));
     }
     if let Some(mem) = &fp.memory {
         if let Some(line) = mem.get("line").and_then(Value::as_str) {
-            println!("{line}");
+            out.push(line.to_string());
         }
     }
+}
+
+fn human_verdict(input: &HumanInputs, out: &mut Vec<String>) {
+    let fp = &input.reading.footprint;
+    let payload = input.payload;
+    let degraded = input.degraded;
+    let cause_only = input.cause_only;
+    let adm = &payload["admission"];
+    let exit_code = payload["exit_code"].as_i64().unwrap_or(0) as i32;
+    let threshold = payload["direct_process_count_threshold"].as_u64();
     if let Some(gap) = fp.gap_text() {
         let bound = if fp.attribution_gap.is_some() {
             "the machine's measured CPU"
         } else {
             "the unjudged rows' own process trees"
         };
-        println!(
+        out.push(format!(
             "attribution gap: {gap} (the share reads as an interval bounded above by {bound})"
-        );
+        ));
     }
     let axis = adm["axis"].as_str().unwrap_or("");
     let axis_numbers = if axis == "fleet_cpu_share" {
@@ -2347,22 +2419,22 @@ pub fn footprint_command(json_output: bool, cause_only: bool) -> i32 {
     };
     if exit_code == EXIT_LEAK {
         let t = threshold.unwrap_or(0);
-        println!(
+        out.push(format!(
             "verdict: leak on unexplained processes ({} of {} direct, roster explains {t}; cpu admission: {} on {axis}{axis_numbers}, a separate axis - it did not decide the verdict) (exit {exit_code})",
             fp.direct_process_count.saturating_sub(t),
             fp.direct_process_count,
             adm["verdict"].as_str().unwrap_or("?"),
-        );
+        ));
     } else {
-        println!(
+        out.push(format!(
             "verdict: {} on {axis}{axis_numbers} (exit {exit_code})",
             adm["verdict"].as_str().unwrap_or("?"),
-        );
+        ));
     }
     if fp.unparsed_lines > 0 {
-        println!("unparsed lines: {}", fp.unparsed_lines);
+        out.push(format!("unparsed lines: {}", fp.unparsed_lines));
         for sample in &fp.unparsed_samples {
-            println!(
+            out.push(format!(
                 "  row {} (pid {}, {}): {}",
                 sample.row,
                 sample
@@ -2371,19 +2443,18 @@ pub fn footprint_command(json_output: bool, cause_only: bool) -> i32 {
                     .unwrap_or_else(|| "?".into()),
                 sample.reason,
                 sample.masked
-            );
+            ));
         }
     }
     if let Some(note) = degraded {
-        println!("degraded: {note}");
+        out.push(format!("degraded: {note}"));
     }
     if exit_code != 0 || cause_only {
-        println!("top fleet consumers:");
+        out.push("top fleet consumers:".to_string());
         for (cpu, command) in fp.top.iter().take(5) {
-            println!("  {command} ({cpu:.1}%)");
+            out.push(format!("  {} ({cpu:.1}%)", program_label(command)));
         }
     }
-    exit_code
 }
 
 // ---------------------------------------------------------------------------
@@ -2429,21 +2500,6 @@ pub(crate) struct SpawnRateParent {
     pub parent: String,
     pub new_children: u64,
     pub per_second: f64,
-}
-
-/// The parent label a spawner row shows: the argv0 basename plus the next
-/// three tokens, truncated. Several `bash` parents must stay apart.
-pub(crate) fn spawn_rate_label(command: &str) -> String {
-    let tokens: Vec<&str> = command.split_whitespace().collect();
-    let mut label = basename(tokens.first().copied().unwrap_or("")).to_string();
-    for token in tokens.iter().skip(1).take(3) {
-        label.push(' ');
-        label.push_str(token);
-    }
-    if label.chars().count() > 80 {
-        label = label.chars().take(77).collect::<String>() + "...";
-    }
-    label
 }
 
 /// The family bucket for a parent row, reusing the footprint's own buckets.
@@ -2508,7 +2564,7 @@ pub(crate) fn spawn_rate_reading(
             SpawnRateParent {
                 parent_pid: pid,
                 family: spawn_rate_family(command, claimed).to_string(),
-                parent: spawn_rate_label(command),
+                parent: program_label(command),
                 new_children: count,
                 per_second: count as f64 / window_s,
             }
@@ -2581,6 +2637,7 @@ pub fn spawn_rate_command(json_output: bool, secs: Option<u64>, alarm: Option<f6
     if code == EXIT_SPAWN_RATE_ALARM {
         println!("verdict: OVER ALARM (above {alarm_per_sec}/s)");
     }
+    println!("{COMMAND_NOTE}");
     code
 }
 

@@ -30,6 +30,7 @@ pub const OWNER_SERVER_MIN_AGE_SECS: u64 = 600;
 #[derive(Debug, PartialEq, Serialize)]
 pub struct OrphanedTestBinary {
     pub pid: u32,
+    #[serde(serialize_with = "crate::footprint_cause::serialize_label")]
     pub command: String,
     pub zombies: usize,
     pub elapsed_seconds: u64,
@@ -40,6 +41,7 @@ pub struct ReapRow {
     pub pid: u32,
     pub elapsed_seconds: u64,
     pub zombies: usize,
+    #[serde(serialize_with = "crate::footprint_cause::serialize_label")]
     pub command: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub owner_session: Option<String>,
@@ -860,7 +862,7 @@ pub fn run_orphan_reap(args: &[String]) -> i32 {
                 row.elapsed_seconds / 3600,
                 (row.elapsed_seconds % 3600) / 60,
                 row.elapsed_seconds % 60,
-                row.command
+                crate::footprint_cause::program_label(&row.command)
             );
         } else if row.owner_session.is_some()
             || crate::process_owner::mux_server_socket(&row.command).is_some()
@@ -873,7 +875,7 @@ pub fn run_orphan_reap(args: &[String]) -> i32 {
                 row.elapsed_seconds / 3600,
                 (row.elapsed_seconds % 3600) / 60,
                 row.elapsed_seconds % 60,
-                row.command
+                crate::footprint_cause::program_label(&row.command)
             );
         } else {
             let _ = writeln!(
@@ -884,7 +886,7 @@ pub fn run_orphan_reap(args: &[String]) -> i32 {
                 (row.elapsed_seconds % 3600) / 60,
                 row.elapsed_seconds % 60,
                 row.zombies,
-                row.command
+                crate::footprint_cause::program_label(&row.command)
             );
         }
         let _ = writeln!(out, "  {}", row.reason);
