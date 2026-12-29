@@ -989,21 +989,19 @@ pub fn thread_reach(harness: Option<&str>, attach_id: Option<&str>) -> Reach {
 /// Whether a send addressed to `expected` may type into a pane holding
 /// `occupants`, or showing the thread `viewer`. Identity is an id the row
 /// answers to, never the name: a rename leaves the pane label stale. A second
-/// row blocks only when it names a session of its own. A spawn placeholder
-/// with no id competes for nothing.
+/// row on the pane refuses, even one with no session id yet: a guessed bind
+/// can put the asker beside an idle worker that then takes the text.
 pub(crate) fn pane_answers(
     occupants: &[&RegistryAgent],
     viewer: Option<&RegistryAgent>,
     expected: &str,
 ) -> bool {
-    occupants
-        .iter()
-        .copied()
-        .chain(viewer)
-        .any(|row| row.answers_to(expected))
+    (occupants.len() == 1 || viewer.is_some())
         && occupants
-            .iter()
-            .all(|row| row.answers_to(expected) || row.harness_session_id.is_none())
+            .first()
+            .copied()
+            .or(viewer)
+            .is_some_and(|row| row.answers_to(expected))
 }
 
 impl RegistryAgent {
@@ -4116,7 +4114,7 @@ config_dir = "~/.claude-alt"
     // fno-truth junior badge
     // -------------------------------------------------------------------
     #[test]
-    fn a_placeholder_beside_the_addressee_does_not_block_a_send() {
+    fn a_second_row_on_the_pane_refuses_the_send() {
         let row = |fno_id: &str, harness_id: Option<&str>| {
             let mut r = plain_row("w", None, false);
             r.session_id = Some(fno_id.into());
@@ -4128,7 +4126,8 @@ config_dir = "~/.claude-alt"
             row("f2", None),
             row("f3", Some("ses_b")),
         );
-        assert!(pane_answers(&[&empty, &mine], None, "ses_a"));
+        assert!(pane_answers(&[&mine], None, "ses_a"));
+        assert!(!pane_answers(&[&empty, &mine], None, "ses_a"));
         assert!(!pane_answers(&[&mine, &other], None, "ses_a"));
         assert!(!pane_answers(&[&empty], None, "ses_a"));
     }

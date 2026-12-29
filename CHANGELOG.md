@@ -37,7 +37,7 @@ Releases before 0.4.8 were built in a private repository. Their entries here sum
 
 * OpenCode edits name their file to the guards. Before, a second OpenCode task was refused edits in its own task folder. A patch is judged once for each file it names.
 
-* An answer to a question from OpenCode in a pane is no longer refused because a second session was bound to the same pane. When an answer cannot be delivered, fno now says it did not arrive and to type it in the agent's window.
+* An answer to a question from OpenCode is never typed into another agent's pane. When an answer cannot be delivered, fno says it did not arrive and to type it in the agent's window. When fno sends it but cannot confirm it, fno says so and asks you to look in the window first.
 
 * One Claude session row with no id no longer stops revival, removal and cleanup for good. If the row has a session id, fno names it by that. If it has none, it holds these jobs back only while its process is alive. A warning names the row and its account. Before, the main account dropped such a row without a word. A live session then read as gone.
 * The automatic WIP commit at the end of a session leaves out build and package folders. It takes at most 500 new files and 20 MB. One such commit held 14,331 files of a cargo home. The files stay on disk, and the commit message counts them.
