@@ -96,7 +96,7 @@ pub(super) fn detect() -> Vec<u8> {
     // queries, for the font size.
     let forced = std::env::var("FNO_MUX_IMAGE_PROTOCOL").ok();
     let mut typed = Vec::new();
-    let _ = PICKER.set(pick(forced.as_deref(), &mut typed));
+    PICKER.get_or_init(|| pick(forced.as_deref(), &mut typed));
     typed
 }
 
@@ -163,12 +163,13 @@ fn read_status_reply(typed: &mut Vec<u8>) -> bool {
     if is_tmux {
         // The crate turns this on before its query; without it tmux drops
         // the wrapped bytes.
-        let _ = std::process::Command::new("tmux")
+        std::process::Command::new("tmux")
             .args(["set", "-p", "allow-passthrough", "on"])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
-            .status();
+            .status()
+            .ok();
     }
     let (start, escape, end) = Parser::tmux_start_escape_end(is_tmux);
     let mut out = std::io::stdout();
@@ -202,7 +203,7 @@ fn read_status_reply(typed: &mut Vec<u8>) -> bool {
         if n <= 0 {
             return false;
         }
-        typed.extend_from_slice(&buf[..n as usize]);
+        typed.extend(buf.iter().take(n as usize));
         if take_status_reply(typed) {
             return true;
         }
