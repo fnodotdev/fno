@@ -219,7 +219,7 @@ pub use runtime::{
     watch_expiry, watchdog, whoami, worker_wake, worktree, worktree_reapable, write_queue,
 };
 pub(crate) use runtime::{
-    adopt_carry, adopt_identity, agents_event, attended, cargo_builds, cargo_orphans,
+    adopt_carry, adopt_identity, adopt_row, agents_event, attended, cargo_builds, cargo_orphans,
     claude_restart_watch, codex_approval, codex_restart_watch, fnod, fnod_tags, footprint_cache,
     keeper_revival, lead_checkin_batch, lead_checkin_beat_budget, lead_checkin_pick,
     ledger_register, ledger_workers, opencode_permission, park_sweep, prompt_wait, reap_evidence,

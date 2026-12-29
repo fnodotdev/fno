@@ -2,6 +2,7 @@
 //! (a move needs no GitHub), add the worktree there, and sync a dirty tree
 //! after the source stops.
 
+use super::guard::{self, Blocked, Held};
 use super::{
     login, rsync_cmd, run_cmd, run_cmds, sh_quote, ssh_argv, ssh_cmd, Cmd, MoveError, MovePlan,
     Shell, Step,
@@ -35,15 +36,50 @@ pub fn push_cmds(plan: &MovePlan) -> Vec<Cmd> {
 }
 
 /// The dirty-tree copy: the same path on the target, `.git` pointer file and
-/// build output left alone.
-pub fn sync_cmd(plan: &MovePlan) -> Cmd {
-    let src = format!("{}/", plan.worktree.display());
-    rsync_cmd(
+/// build output left alone. `--delete` onto a main checkout would destroy it,
+/// so this is the one place the command is built, and it asks git about both
+/// ends first. A target that is absent or unread refuses too.
+pub fn sync_cmd(plan: &MovePlan, shell: &dyn Shell) -> Result<Cmd, Blocked> {
+    let here = plan.worktree.display().to_string();
+    match guard::local_checkout(shell, &here) {
+        Some(c) if !c.is_main() && c.top == plan.worktree => {}
+        _ => return Err(Blocked::NotAWorktree(plan.worktree.clone())),
+    }
+    match guard::target_held(shell, plan)? {
+        Held::Tree {
+            git_dir,
+            common_dir,
+            ..
+        } if git_dir != common_dir => {}
+        Held::Tree { .. } => {
+            return Err(Blocked::TargetMain {
+                host: plan.host.clone(),
+                path: plan.worktree.clone(),
+            })
+        }
+        Held::Absent => {
+            return Err(Blocked::TargetUnread {
+                host: plan.host.clone(),
+                path: plan.worktree.clone(),
+                detail: "no worktree is there".to_string(),
+            })
+        }
+    }
+    let src = format!("{here}/");
+    Ok(rsync_cmd(
         &plan.host,
         &src,
         &src,
-        &["--delete", "--exclude", "/.git", "--exclude", "/target/"],
-    )
+        &[
+            "--delete",
+            "--exclude",
+            "/.git",
+            "--exclude",
+            "/target/",
+            "--exclude",
+            ".DS_Store",
+        ],
+    ))
 }
 
 /// True when the target path already carries the move's branch.
@@ -61,6 +97,9 @@ pub(super) fn run(plan: &MovePlan, step: Step, shell: &dyn Shell) -> Result<(), 
     match step {
         Step::PushCommits if already_carried(plan, shell) => Ok(()),
         Step::PushCommits => run_cmds(shell, step, &push_cmds(plan)),
-        _ => run_cmd(shell, step, &sync_cmd(plan)).map(drop),
+        _ => {
+            let cmd = sync_cmd(plan, shell).map_err(|e| MoveError::failed(step, e.to_string()))?;
+            run_cmd(shell, step, &cmd).map(drop)
+        }
     }
 }

@@ -1,0 +1,177 @@
+//! The carried-row door of `fno agent registry adopt`, for
+//! `fno agent session move`. The source prints its own row, the target writes
+//! that row. A row carried whole keeps the model, the route, the node and the
+//! spawner, so the target never depends on a launch record it does not have.
+//! The door answers success only after a read-back shows the row.
+//!
+//! - `adopt --row-check` answers 0 on a build that has this door.
+//! - `adopt <sid> --print-row` prints the stored row and the manifest worktree.
+//! - `adopt <sid> --row <json>` writes the carried row and reads it back.
+
+use crate::paths::AgentsHome;
+use crate::state::RegistryEntry;
+use serde_json::{json, Value};
+
+/// Why the carried row was not written.
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub(crate) enum CarryError {
+    #[error("the carried row is not a registry row: {0}")]
+    BadRow(String),
+    #[error("the carried row names session {0:?}, not the one asked for")]
+    OtherSession(String),
+    #[error("a row named {name:?} already holds session {session:?} here; remove or rename it")]
+    NameTaken { name: String, session: String },
+    #[error("the registry write failed: {0}")]
+    Write(String),
+    #[error("the read-back shows no row named {0:?} for this session")]
+    NotStored(String),
+}
+
+/// True when the registry holds a row for `sid`.
+pub(crate) fn row_is_stored(home: &AgentsHome, sid: &str) -> bool {
+    crate::state::load_registry(&home.registry_json()).is_ok_and(|reg| {
+        reg.entries
+            .iter()
+            .any(|e| e.harness_session_id.as_deref() == Some(sid))
+    })
+}
+
+/// Clear what only the source machine can know: its processes, its panes and
+/// its readings. A row with a pane ref or a source pid would make the target
+/// look for a worker that runs elsewhere.
+fn strip_runtime(entry: &mut RegistryEntry) {
+    entry.status = crate::AgentStatus::Idle;
+    entry.substrate = Some("thread".to_string());
+    entry.mux = None;
+    entry.pid = None;
+    entry.pid_start_time = None;
+    entry.keeper_child_pid = None;
+    entry.messaging_socket_path = None;
+    entry.mcp_channel_id = None;
+    entry.log_path = None;
+    entry.watch = false;
+    entry.liveness = None;
+    entry.liveness_measured_at = None;
+    entry.last_reconciled_at = None;
+    entry.last_report_at = None;
+    entry.inside_leg = None;
+    entry.screen_state = None;
+    entry.exited_at = None;
+    entry.stop = None;
+    entry.pending_session_row = None;
+}
+
+/// Write the carried row under its own name, keyed on the session id. A row
+/// this session already has here (a half-finished earlier move) is finished in
+/// place and keeps its process facts.
+pub(crate) fn write_carried_row(
+    home: &AgentsHome,
+    sid: &str,
+    row_json: &str,
+) -> Result<String, CarryError> {
+    let mut entry: RegistryEntry =
+        serde_json::from_str(row_json).map_err(|e| CarryError::BadRow(e.to_string()))?;
+    if entry.harness_session_id.as_deref() != Some(sid) {
+        return Err(CarryError::OtherSession(
+            entry.harness_session_id.unwrap_or_default(),
+        ));
+    }
+    strip_runtime(&mut entry);
+    let name = entry.name.clone();
+    let path = home.registry_json();
+    let taken = crate::state::update_registry(&path, |reg| {
+        if let Some(other) = reg
+            .entries
+            .iter()
+            .find(|e| e.name == entry.name && e.harness_session_id.as_deref() != Some(sid))
+        {
+            return Some(other.harness_session_id.clone().unwrap_or_default());
+        }
+        match reg
+            .entries
+            .iter_mut()
+            .find(|e| e.harness_session_id.as_deref() == Some(sid))
+        {
+            Some(old) => {
+                let mut merged = entry.clone();
+                if old.pid.is_some() || old.mux.is_some() {
+                    merged.status = old.status;
+                    merged.substrate = old.substrate.clone();
+                    merged.pid = old.pid;
+                    merged.pid_start_time = old.pid_start_time;
+                    merged.mux = old.mux.clone();
+                    merged.log_path = old.log_path.clone();
+                }
+                *old = merged;
+            }
+            None => reg.entries.push(entry.clone()),
+        }
+        None
+    })
+    .map_err(|e| CarryError::Write(e.to_string()))?;
+    if let Some(session) = taken {
+        return Err(CarryError::NameTaken { name, session });
+    }
+    let stored = crate::state::load_registry(&path).is_ok_and(|reg| {
+        reg.entries
+            .iter()
+            .any(|e| e.name == name && e.harness_session_id.as_deref() == Some(sid))
+    });
+    if stored {
+        Ok(name)
+    } else {
+        Err(CarryError::NotStored(name))
+    }
+}
+
+/// The stored row for `sid` plus the worktree its target manifest owns.
+fn print_row(home: &AgentsHome, sid: &str) -> Option<Value> {
+    let rows = crate::client_commands::read_registry_entries(&home.registry_json()).ok()?;
+    let row = rows
+        .into_iter()
+        .find(|r| r.get("harness_session_id").and_then(Value::as_str) == Some(sid))?;
+    let cwd = row.get("cwd").and_then(Value::as_str).unwrap_or_default();
+    let manifest_cwd =
+        crate::manifest_lookup::find_manifest_for_session_at(sid, std::path::Path::new(cwd))
+            .ok()
+            .flatten()
+            .map(|m| m.owner_cwd);
+    Some(json!({ "row": row, "manifest_cwd": manifest_cwd }))
+}
+
+/// The exit code when `rest` asks for this door, `None` for a plain adopt.
+pub(crate) fn dispatch(rest: &[String], home: &AgentsHome) -> Option<i32> {
+    let words: Vec<&str> = rest.iter().map(String::as_str).collect();
+    match words.as_slice() {
+        ["--row-check"] => {
+            println!("row-carry");
+            Some(0)
+        }
+        [sid, "--print-row"] => Some(match print_row(home, sid) {
+            Some(out) => {
+                println!("{out}");
+                0
+            }
+            None => {
+                eprintln!("fno agent registry adopt: no registry row for session {sid}");
+                13
+            }
+        }),
+        [sid, "--row", row] => Some(match write_carried_row(home, sid, row) {
+            Ok(name) => {
+                println!("{name}");
+                eprintln!("adopted {name} (carried row, read back)");
+                0
+            }
+            Err(e) => {
+                eprintln!("fno agent registry adopt: {e}");
+                13
+            }
+        }),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+#[path = "adopt_row_tests.rs"]
+mod tests;
