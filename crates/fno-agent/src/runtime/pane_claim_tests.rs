@@ -181,3 +181,29 @@ fn a_daemon_hosted_codex_binds_the_one_free_tui_pane() {
         "the one TUI pane takes the next session in it"
     );
 }
+
+#[test]
+fn a_guessed_claim_fills_the_unbound_worker_and_never_adds_a_second_session() {
+    let row = |id: Option<&str>, origin: &str| {
+        let mut e = crate::state::RegistryEntry::new(
+            id.map(str::to_string),
+            crate::state::Lineage::unproven("test"),
+        );
+        e.origin = Some(origin.into());
+        e.status = crate::AgentStatus::Live;
+        e.mux = Some(crate::state::MuxRef {
+            session: "main".into(),
+            pane_id: 2,
+        });
+        e
+    };
+    let claim = PaneClaim {
+        session: "main".into(),
+        pane_id: 2,
+        pid: None,
+    };
+    let seat = |rows: &[crate::state::RegistryEntry]| guessed_seat(rows, &claim, "ses_new");
+    assert_eq!(seat(&[row(None, "spawn")]), Seat::Fill(0));
+    assert_eq!(seat(&[row(Some("ses_worker"), "spawn")]), Seat::Taken);
+    assert_eq!(seat(&[row(Some("ses_old"), "operator")]), Seat::Open);
+}

@@ -7993,10 +7993,15 @@ impl Core {
             // pane label stale while the ids still name the same live session.
             // The answers_to check is the whole gate.
             let addressed = occupants
-                .first()
-                .or_else(|| viewer_row.as_ref())
-                .is_some_and(|row| row.answers_to(expected));
-            if (occupants.len() != 1 && viewer_row.is_none()) || !addressed {
+                .iter()
+                .chain(viewer_row.as_ref())
+                .any(|row| row.answers_to(expected));
+            // A second row on the pane blocks only when it names a session of
+            // its own. A spawn placeholder with no id competes for nothing.
+            let rival = occupants
+                .iter()
+                .any(|row| !row.answers_to(expected) && row.harness_session_id.is_some());
+            if rival || !addressed {
                 let registry = occupants
                     .iter()
                     .map(|a| a.name.as_str())

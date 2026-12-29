@@ -695,7 +695,7 @@ fn deliver_answer(
     }
     let Some(session) = reach.hit else {
         return format!(
-            "outstanding: {shown} answered; asker {asker} has no stored session, nobody to wake. {recovery}"
+            "outstanding: {shown} answered, but the answer did NOT reach asker {asker}: it has no stored session. Type the answer in that agent's own window. {recovery}"
         );
     };
     let full_id = if session.session_id.is_empty() {
@@ -745,7 +745,7 @@ fn deliver_answer(
     let (code, detail) = mail_send_captured(&argv);
     if code != 0 {
         return format!(
-            "outstanding: {shown} answered; delivery failed ({detail}). Retry: fno mail send {full_id} \"<the answer>\" --style-exception \"operator answer verbatim\""
+            "outstanding: {shown} answered, but the answer did NOT reach asker {asker}: delivery failed ({detail}). Type the answer in that agent's own window, or retry: fno mail send {full_id} \"<the answer>\" --style-exception \"operator answer verbatim\""
         );
     }
     // The send is accepted by some lane, so the answer reaches the asker
