@@ -51,7 +51,8 @@ A refusal exits 2 with one line that names the cause. It happens before any step
 - The row records a main checkout and no worktree is found.
 - The target fno cannot take a carried row, or has another row under the same name.
 - The target path is a main checkout, another repository's tree, or unreadable.
-- The target worktree holds uncommitted paths or commits that the source does not have. The refusal names them.
+- The target worktree holds uncommitted paths, links or commits that the source does not have. The refusal names them.
+- The same check runs again right before the worktree sync. A refusal there leaves the source stopped and resumable.
 - The target does not answer `ssh -o BatchMode=yes` with `fno --version`.
 - The target claude daemon is not gui-born. A daemon born in an ssh session or a launchd job loses DNS, and a resume lands under it. Start the daemon from a login session on the target, then retry.
 - The target path already holds a different branch or commit, or a newer transcript or canon doc.

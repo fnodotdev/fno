@@ -132,7 +132,7 @@ impl Checkout {
     }
 }
 
-fn real(path: &Path) -> PathBuf {
+pub(super) fn real(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
@@ -302,10 +302,13 @@ pub(super) fn find_worktree(
     })
 }
 
-/// What the target holds at the worktree path.
+/// What the target holds at the worktree path. Every path is resolved there
+/// with `pwd -P`, so a symlinked prefix on one machine compares equal.
 pub(super) enum Held {
     Absent,
     Tree {
+        want_top: String,
+        want_common: String,
         top: String,
         git_dir: String,
         common_dir: String,
@@ -323,30 +326,51 @@ fn remote_run(shell: &dyn Shell, host: &str, remote: &str) -> Result<String, Fau
     Ok(out.stdout)
 }
 
-/// Absent is only what the target says is absent; a failed read refuses.
-pub(super) fn target_held(shell: &dyn Shell, plan: &MovePlan) -> Result<Held, Blocked> {
-    let p = plan.worktree.display();
-    let unread = |detail: String| Blocked::TargetUnread {
-        host: plan.host.clone(),
-        path: plan.worktree.clone(),
-        detail,
-    };
-    let probe = format!(
-        "if [ -e {p} ]; then git -C {p} rev-parse --path-format=absolute --show-toplevel --git-dir --git-common-dir && git -C {p} rev-parse --abbrev-ref HEAD && git -C {p} rev-parse HEAD; else echo absent; fi"
+/// The script that reads the tree at `tree`, run on the target.
+pub(super) fn held_script(tree: &str, common: &str) -> String {
+    let resolved =
+        |flag: &str| format!("(cd \"$(git rev-parse --path-format=absolute {flag})\" && pwd -P)");
+    let (top, git_dir, shared) = (
+        resolved("--show-toplevel"),
+        resolved("--git-dir"),
+        resolved("--git-common-dir"),
     );
-    let out = remote_run(shell, &plan.host, &probe).map_err(|f| unread(f.0))?;
+    format!(
+        "if [ -e {tree} ]; then cd {tree} && pwd -P && (cd {common} && pwd -P) && {top} && {git_dir} && {shared} && git rev-parse --abbrev-ref HEAD && git rev-parse HEAD; else echo absent; fi"
+    )
+}
+
+/// The answer of [`held_script`], `None` when it is not one.
+pub(super) fn parse_held(out: &str) -> Option<Held> {
     let lines: Vec<&str> = out.lines().map(str::trim).collect();
     match lines.as_slice() {
-        ["absent"] => Ok(Held::Absent),
-        [top, git_dir, common_dir, branch, head] => Ok(Held::Tree {
+        ["absent"] => Some(Held::Absent),
+        [want_top, want_common, top, git_dir, common_dir, branch, head] => Some(Held::Tree {
+            want_top: (*want_top).to_string(),
+            want_common: (*want_common).to_string(),
             top: (*top).to_string(),
             git_dir: (*git_dir).to_string(),
             common_dir: (*common_dir).to_string(),
             branch: (*branch).to_string(),
             head: (*head).to_string(),
         }),
-        _ => Err(unread("git gave no readable answer".to_string())),
+        _ => None,
     }
+}
+
+/// Absent is only what the target says is absent; a failed read refuses.
+pub(super) fn target_held(shell: &dyn Shell, plan: &MovePlan) -> Result<Held, Blocked> {
+    let unread = |detail: String| Blocked::TargetUnread {
+        host: plan.host.clone(),
+        path: plan.worktree.clone(),
+        detail,
+    };
+    let script = held_script(
+        &plan.worktree.display().to_string(),
+        &plan.common_dir.display().to_string(),
+    );
+    let out = remote_run(shell, &plan.host, &script).map_err(|f| unread(f.0))?;
+    parse_held(&out).ok_or_else(|| unread("git gave no readable answer".to_string()))
 }
 
 /// The target commits this host cannot find, newest first.
@@ -381,59 +405,90 @@ fn status_paths(status: &str) -> Vec<&str> {
     paths
 }
 
-/// The paths an itemized rsync dry run would delete or rewrite that are not
-/// clean tracked files on the target: that content exists nowhere else. A name
-/// rsync escaped matches nothing, so it refuses too.
-pub(super) fn lost_by_sync(itemized: &str, clean: &HashSet<&str>) -> Vec<String> {
+/// The paths an itemized rsync dry run would destroy. A deletion or rewrite
+/// loses anything that is not a clean tracked file on the target. An addition
+/// loses what `present` (the target's uncommitted and ignored paths) already
+/// has there: openrsync marks a file replaced by a link as new. A name rsync
+/// escaped matches nothing clean, so it refuses too.
+pub(super) fn lost_by_sync(
+    itemized: &str,
+    clean: &HashSet<&str>,
+    present: &HashSet<&str>,
+) -> Vec<String> {
     let mut lost = Vec::new();
     for line in itemized.lines() {
-        let path = if let Some(rest) = line.strip_prefix("*deleting") {
-            rest.trim_start()
+        let (path, new) = if let Some(rest) = line.strip_prefix("*deleting") {
+            (rest.trim_start(), false)
         } else {
             let Some((code, path)) = line.split_once(' ') else {
                 continue;
             };
             match code.as_bytes() {
-                [b'<' | b'>' | b'c', kind @ (b'f' | b'L' | b'D' | b'S'), _, _, _, _, _, _, _, ..]
-                    if !code.contains("+++") =>
+                [b'<' | b'>' | b'c', kind @ (b'f' | b'd' | b'L' | b'D' | b'S'), _, _, _, _, _, _, _, ..] =>
                 {
-                    match kind {
+                    let path = match kind {
                         b'L' => path.split(" -> ").next().unwrap_or(path),
                         _ => path,
-                    }
+                    };
+                    (path, code.contains("+++"))
                 }
                 _ => continue,
             }
         };
-        if !path.ends_with('/') && !clean.contains(path) {
-            lost.push(path.to_string());
+        let name = path.trim_end_matches('/');
+        let destroys = if new {
+            present.contains(name)
+        } else {
+            !path.ends_with('/') && !clean.contains(name)
+        };
+        if destroys {
+            lost.push(name.to_string());
         }
     }
     lost
 }
 
-/// Refuse when the move would destroy, or run over, work on the target.
-fn check_target_work(shell: &dyn Shell, plan: &MovePlan) -> Result<(), Blocked> {
+/// The target links the source does not hold as they are. openrsync lists no
+/// line for a changed link, so each one is compared here by what it points at.
+/// `listed` is `path<TAB>destination` per line.
+pub(super) fn lost_links(listed: &str, clean: &HashSet<&str>, source: &Path) -> Vec<String> {
+    listed
+        .lines()
+        .filter_map(|line| {
+            let line = line.strip_prefix("./").unwrap_or(line);
+            let (path, points) = line.split_once('\t').unwrap_or((line, ""));
+            let same =
+                std::fs::read_link(source.join(path)).is_ok_and(|here| here.as_os_str() == points);
+            (!clean.contains(path) && !same).then(|| path.to_string())
+        })
+        .collect()
+}
+
+/// Refuse when the move would destroy, or run over, work on the target. Runs
+/// before the source stops, and again right before the sync.
+pub(super) fn check_target_work(shell: &dyn Shell, plan: &MovePlan) -> Result<(), Blocked> {
     let p = plan.worktree.display();
     let unread = |detail: String| Blocked::TargetUnread {
         host: plan.host.clone(),
         path: plan.worktree.clone(),
         detail,
     };
-    let status = remote_run(
-        shell,
-        &plan.host,
-        &format!("git -C {p} status --porcelain -z --untracked-files=all"),
-    )
-    .map_err(|f| unread(f.0))?;
-    let dirty: HashSet<&str> = status_paths(&status).into_iter().collect();
-    let files = if plan.dirty {
-        let tracked = remote_run(shell, &plan.host, &format!("git -C {p} ls-files -z"))
-            .map_err(|f| unread(f.0))?;
+    let ask = |script: String| remote_run(shell, &plan.host, &script).map_err(|f| unread(f.0));
+    // Ignored files matter only when a sync runs: `--delete` takes them too.
+    let ignored = if plan.dirty { " --ignored" } else { "" };
+    let status = ask(format!(
+        "git -C {p} status --porcelain -z --untracked-files=all{ignored}"
+    ))?;
+    let present: HashSet<&str> = status_paths(&status).into_iter().collect();
+    let mut files: Vec<String> = if plan.dirty {
+        let tracked = ask(format!("git -C {p} ls-files -z"))?;
         let clean: HashSet<&str> = tracked
             .split('\0')
-            .filter(|f| !f.is_empty() && !dirty.contains(f))
+            .filter(|f| !f.is_empty() && !present.contains(f))
             .collect();
+        let links = ask(format!(
+            "cd {p} && find . -path ./.git -prune -o -path ./target -prune -o -type l -print | while IFS= read -r l; do printf '%s\\t%s\\n' \"$l\" \"$(readlink \"$l\")\"; done"
+        ))?;
         let dry = code::sync_cmd(plan, shell)?;
         let mut args = strings(&["--dry-run", "--itemize-changes", "--checksum", "-8"]);
         args.extend(dry.args);
@@ -441,17 +496,19 @@ fn check_target_work(shell: &dyn Shell, plan: &MovePlan) -> Result<(), Blocked> 
         if out.code != 0 {
             return Err(unread(format!("rsync dry run exited {}", out.code)));
         }
-        lost_by_sync(&out.stdout, &clean)
+        let mut lost = lost_by_sync(&out.stdout, &clean, &present);
+        lost.extend(lost_links(&links, &clean, &plan.worktree));
+        lost
     } else {
         // No sync will run, so any uncommitted path there is one the clean
         // source does not have.
-        dirty.iter().map(|f| (*f).to_string()).collect()
+        present.iter().map(|f| (*f).to_string()).collect()
     };
     if files.is_empty() {
         return Ok(());
     }
-    let mut files = files;
     files.sort();
+    files.dedup();
     Err(Blocked::TargetDirty {
         host: plan.host.clone(),
         path: plan.worktree.clone(),
@@ -462,6 +519,8 @@ fn check_target_work(shell: &dyn Shell, plan: &MovePlan) -> Result<(), Blocked> 
 /// Every target check on the worktree, run before the source stops.
 pub(super) fn check_target(shell: &dyn Shell, plan: &MovePlan) -> Result<(), Refusal> {
     let Held::Tree {
+        want_top,
+        want_common,
         top,
         git_dir,
         common_dir,
@@ -475,7 +534,7 @@ pub(super) fn check_target(shell: &dyn Shell, plan: &MovePlan) -> Result<(), Ref
     if git_dir == common_dir {
         return Err(Blocked::TargetMain { host, path }.into());
     }
-    if Path::new(&top) != plan.worktree || Path::new(&common_dir) != plan.common_dir {
+    if top != want_top || common_dir != want_common {
         return Err(Blocked::TargetForeign { host, path }.into());
     }
     // The same branch at another commit would run stale code, and a push

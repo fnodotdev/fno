@@ -42,7 +42,7 @@ pub fn push_cmds(plan: &MovePlan) -> Vec<Cmd> {
 pub fn sync_cmd(plan: &MovePlan, shell: &dyn Shell) -> Result<Cmd, Blocked> {
     let here = plan.worktree.display().to_string();
     match guard::local_checkout(shell, &here) {
-        Some(c) if !c.is_main() && c.top == plan.worktree => {}
+        Some(c) if !c.is_main() && guard::real(&c.top) == guard::real(&plan.worktree) => {}
         _ => return Err(Blocked::NotAWorktree(plan.worktree.clone())),
     }
     match guard::target_held(shell, plan)? {
@@ -98,7 +98,11 @@ pub(super) fn run(plan: &MovePlan, step: Step, shell: &dyn Shell) -> Result<(), 
         Step::PushCommits if already_carried(plan, shell) => Ok(()),
         Step::PushCommits => run_cmds(shell, step, &push_cmds(plan)),
         _ => {
-            let cmd = sync_cmd(plan, shell).map_err(|e| MoveError::failed(step, e.to_string()))?;
+            // Another session can write into the target tree between the
+            // preflight and now, so the loss check runs again before --delete.
+            let refused = |e: Blocked| MoveError::failed(step, e.to_string());
+            guard::check_target_work(shell, plan).map_err(refused)?;
+            let cmd = sync_cmd(plan, shell).map_err(refused)?;
             run_cmd(shell, step, &cmd).map(drop)
         }
     }
