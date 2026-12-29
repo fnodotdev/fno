@@ -187,13 +187,17 @@ fn pid_gone(pid: u32, start: Option<u64>) -> bool {
         || crate::runtime::daemon::pid_recycled(pid, start)
 }
 
-/// AC1 + AC2: a stored-Exited row is a claim to check, not an answer. The
-/// live-pid arm replays the 0.0.24 incident (two stops, one live process):
+/// AC1 + AC2 + AC4 + AC5: a stored-Exited row is a claim to check, not an
+/// answer. Arm 1 replays the 0.0.24 incident (two stops, one live process):
 /// the stop ends the pid on the normal claude path, releases the stopped
-/// holder's claims, and journals a real stop. The unreadable-roster arm
-/// answers an error naming what could not be read, never `stopped`.
+/// holder's claims, and journals a real stop. Arm 2 answers an unreadable
+/// roster with an error naming what could not be read, never `stopped`.
+/// Arm 3 keeps a non-claude row with a live pid out of the no-op arm, which
+/// reports `stopped: true` while stopping nothing. Arm 4 refuses a claude
+/// row whose live pid carries no recorded start time: the pid can belong to
+/// another program, and fno did not signal it.
 #[tokio::test]
-async fn a_stored_exited_row_is_proved_before_it_is_answered() {
+async fn a_stored_exited_row_is_proved_before_any_answer_or_kill() {
     // Arm 1: a claude row stored Exited whose pid still runs.
     {
         let _env = crate::claims::test_env_lock()
@@ -318,16 +322,7 @@ async fn a_stored_exited_row_is_proved_before_it_is_answered() {
         std::fs::remove_dir_all(home.root()).ok();
         std::fs::remove_dir_all(roster_home.root()).ok();
     }
-}
-
-/// AC4 + AC5: the fall-through guards. A non-claude stored-Exited row with a
-/// live pid and an empty short id must not land in the no-op arm (which
-/// reports `stopped: true` while stopping nothing); a claude row whose live
-/// pid carries no recorded start time must refuse, naming that the pid can
-/// belong to another program and that fno did not signal it.
-#[tokio::test]
-async fn a_live_stored_exited_row_is_never_a_no_op_or_an_unproved_kill() {
-    // Arm 1: the no-op guard.
+    // Arm 3: the no-op guard.
     {
         let _env = crate::claims::test_env_lock()
             .lock()
@@ -366,7 +361,7 @@ async fn a_live_stored_exited_row_is_never_a_no_op_or_an_unproved_kill() {
         std::fs::remove_dir_all(roster_home.root()).ok();
         drop(sleep);
     }
-    // Arm 2: the token refusal.
+    // Arm 4: the token refusal.
     {
         let _env = crate::claims::test_env_lock()
             .lock()
