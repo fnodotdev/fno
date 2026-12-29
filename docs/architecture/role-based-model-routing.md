@@ -299,8 +299,8 @@ If another configured lane can take the work, a held provider is skipped or refu
 | Any other caller naming it | refused while another lane is free |
 | A node model or route pin | starts, one warning |
 | A role route | the primary model while another lane is free |
-| `session resume`, `session recover`, a re-route | runs, one warning |
-| Watchdog, PR nudge, quiet recovery, worker wake | wait for the window to end, and spend no attempt |
+| `session resume`, `session recover`, `watchdog --apply`, a re-route | runs, one warning |
+| Watchdog restart, PR nudge, quiet recovery, worker wake | wait for the window to end, and spend no attempt |
 | Daemon boot revival and mux restore | run, one warning or notice |
 
 Holidays are not modeled. A running worker is never touched.

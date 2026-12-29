@@ -107,26 +107,22 @@ pub(crate) fn apply_verdict(
     apply_wake(v, cwd, agent, None)
 }
 
-/// Why a wake waits: the vendor it would land on is inside its peak hours.
-fn wake_waits(
+/// The peak hold over the vendor a wake would land on. Only a person or a lead
+/// wakes through this door, so the wake runs and prints the warning.
+fn wake_held(
     home: &AgentsHome,
-    v: &Verdict,
+    session_id: &str,
     cwd: &str,
     route: Option<&str>,
-    now_s: f64,
-) -> Option<String> {
+    now: i64,
+) -> Option<crate::spawn::peak::Held> {
     let dir = std::path::Path::new(cwd);
-    let now = now_s as i64;
-    let held = match route {
+    match route {
         Some(route) => {
             crate::spawn::peak::held(dir, &crate::spawn_route::route_vendor(route, dir)?, now)
         }
-        None => crate::spawn::peak::session_held(home, &v.row_id, now),
-    }?;
-    Some(format!(
-        "{} wake waits: provider {} is at peak hours until {}",
-        v.verdict, held.vendor, held.off_peak
-    ))
+        None => crate::spawn::peak::session_held(home, session_id, now),
+    }
 }
 
 /// Move a stranded row off the capped provider, by hand. The tick starts the
@@ -226,15 +222,14 @@ fn apply_sandbox_blocked(v: &Verdict, cwd: &str, node: Option<&str>) -> (String,
 }
 
 fn apply_wake(v: &Verdict, cwd: &str, agent: &str, route: Option<&str>) -> (String, String) {
-    if let Some(line) = wake_waits(
+    // The child resume prints it too, but this call captures the child's stderr.
+    crate::spawn::peak::warn_resume(wake_held(
         &AgentsHome::from_env(),
-        v,
+        &v.row_id,
         cwd,
         route,
-        super::sweep::now_epoch_s(),
-    ) {
-        return (SKIPPED.to_string(), line);
-    }
+        crate::spawn::peak::now_epoch(),
+    ));
     let before = tail_facts(&v.row_id, cwd, agent, TAIL_RECORDS);
     let before_epoch = before.and_then(|f| f.last_event_epoch);
     let mut args = vec![

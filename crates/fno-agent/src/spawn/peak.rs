@@ -136,8 +136,6 @@ pub fn held_until(windows: &[PeakWindow], now: i64) -> Option<i64> {
 pub struct Held {
     /// The vendor as the start names it.
     pub vendor: String,
-    /// The record whose windows hold it (differs for a `billed_by` row).
-    pub record: String,
     /// Epoch seconds when the hold lifts.
     pub until: i64,
     /// `2026-12-29T10:00Z (18:00 Asia/Singapore)`.
@@ -190,12 +188,11 @@ pub(crate) fn held_in(
                     .iter()
                     .any(|b| b.eq_ignore_ascii_case(&vendor))
         })
-        .find_map(|(name, record)| {
+        .find_map(|(_, record)| {
             let until = held_until(&record.peak, now)?;
             let tz = record.peak.iter().find(|w| end_of(w, now).is_some())?.tz;
             Some(Held {
                 vendor: vendor.clone(),
-                record: name.clone(),
                 until,
                 off_peak: label(until, tz),
             })
