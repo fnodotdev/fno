@@ -13305,7 +13305,6 @@ crates/fno/src/checks/doctor/mod.rs	clippy::indexing_slicing	assert_eq!(written[
 crates/fno/src/checks/doctor/mod.rs	clippy::indexing_slicing	assert_eq!(written["model"], "opus");
 crates/fno/src/checks/doctor/mod.rs	clippy::indexing_slicing	claimed.then(|| Claim::Home(args[1..].to_vec()))
 crates/fno/src/checks/doctor/mod.rs	clippy::indexing_slicing	for a in &args[2..] {
-crates/fno/src/checks/doctor/mod.rs	clippy::indexing_slicing	for a in &args[3..] {
 crates/fno/src/checks/doctor/mod.rs	clippy::indexing_slicing	let claimed = args[1..].iter().any(|a| match a.to_str() {
 crates/fno/src/checks/doctor/mod.rs	clippy::indexing_slicing	let context_audit = args[1..]
 crates/fno/src/checks/doctor/mod.rs	clippy::indexing_slicing	let forbidden = args[1..].iter().any(|a| {
