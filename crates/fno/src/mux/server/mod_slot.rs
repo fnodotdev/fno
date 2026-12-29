@@ -5,7 +5,9 @@
 //! target. The server builds the one fixed argv `fno config plugin open
 //! <target>`, so no spec can name another command (Locked Decision 9). The
 //! open command re-checks the switch and the digest at launch, so a stale
-//! read here cannot run a switched-off mod.
+//! read here cannot run a switched-off mod. The read runs in the anchor
+//! pane's folder, so that project's `[mods.switches]` answer governs the
+//! slot; with no known workspace the machine switch answers alone.
 //!
 //! The switch read is a subprocess. It runs on the async control arm BEFORE
 //! the core turn, never inside it: the core is one serialized loop and a
@@ -54,11 +56,16 @@ fn mod_targets(spec: &AnchoredLayoutSpec) -> Vec<&str> {
 }
 
 /// Read the installed mods' switches once, when the spec binds any mod,
-/// through the plugins feed's one read. Blocking subprocess: call from
-/// `spawn_blocking`.
-fn read_switches(targets: &[&str]) -> ModVerdicts {
-    use crate::plugins_feed::{fno_read_json, parse_installed, LS};
-    let installed = match parse_installed(fno_read_json(&LS)) {
+/// through the plugins feed's one read, in `project` when one is named: the
+/// CLI defaults the project to its working folder, so the read lands in the
+/// anchor's project. Blocking subprocess: call from `spawn_blocking`.
+fn read_switches(targets: &[&str], project: Option<&Path>) -> ModVerdicts {
+    use crate::plugins_feed::{fno_read_json, fno_read_json_in, parse_installed, LS};
+    let read = |dir: Option<&Path>| match dir {
+        Some(dir) => fno_read_json_in(&LS, dir),
+        None => fno_read_json(&LS),
+    };
+    let installed = match parse_installed(read(project)) {
         Ok(rows) => rows,
         Err(e) => {
             let why = first_line_or(&e.to_string(), "unreadable listing");
@@ -93,18 +100,73 @@ fn read_switches(targets: &[&str]) -> ModVerdicts {
         .collect()
 }
 
-/// Resolve every mod slot's verdict off the core loop.
-pub(crate) async fn resolve(spec: &AnchoredLayoutSpec) -> ModVerdicts {
+/// Resolve every mod slot's verdict off the core loop, in `project` when
+/// one is named.
+pub(crate) async fn resolve(spec: &AnchoredLayoutSpec, project: Option<&Path>) -> ModVerdicts {
     let targets: Vec<String> = mod_targets(spec).into_iter().map(String::from).collect();
     if targets.is_empty() {
         return ModVerdicts::new();
     }
+    let dir = project.map(|p| p.to_path_buf());
     tokio::task::spawn_blocking(move || {
         let refs: Vec<&str> = targets.iter().map(String::as_str).collect();
-        read_switches(&refs)
+        read_switches(&refs, dir.as_deref())
     })
     .await
     .unwrap_or_default()
+}
+
+/// Resolve the mod slots with the anchor pane's own project, then hand the
+/// graft to the core. The read runs here, off the core loop: a blocking
+/// subprocess never lands on the serialized core turn. The anchor's cwd is
+/// the squad's canonical root, so the read and the later launch check ask
+/// the same project. An anchor with no known cwd asks no project, and the
+/// machine switch rules alone (AC13 needs no project file to hold).
+pub(crate) async fn resolve_and_send(
+    core_tx: &mpsc::Sender<CoreMsg>,
+    squad: PaneTarget,
+    anchor: u64,
+    spec: AnchoredLayoutSpec,
+    focus: bool,
+    reply: ControlReply,
+) {
+    let project = anchor_workspace(core_tx, anchor).await;
+    let mods = resolve(&spec, project.as_deref()).await;
+    let _ = core_tx
+        .send(CoreMsg::LayoutGraft {
+            squad,
+            anchor,
+            spec,
+            mods,
+            focus,
+            reply,
+        })
+        .await;
+}
+
+/// The anchor pane's cwd (the squad root) via the existing `PaneLs` round
+/// trip. `None` when the anchor has no row: the graft then runs with no
+/// project, and the machine switch rules alone.
+async fn anchor_workspace(
+    core_tx: &mpsc::Sender<CoreMsg>,
+    anchor: u64,
+) -> Option<std::path::PathBuf> {
+    let agents = read_guard_agents().await;
+    let (reply_tx, reply_rx) = oneshot::channel();
+    core_tx
+        .send(CoreMsg::PaneLs {
+            agents,
+            reply: reply_tx,
+        })
+        .await
+        .ok()?;
+    match reply_rx.await.ok()? {
+        ServerMsg::PaneList { panes } => panes
+            .iter()
+            .find(|p| p.pane_id == anchor)
+            .map(|p| std::path::PathBuf::from(&p.cwd)),
+        _ => None,
+    }
 }
 
 /// Slots the binding pass left to spawn, with the receipts already settled.

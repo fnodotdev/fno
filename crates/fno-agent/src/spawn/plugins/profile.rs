@@ -12,6 +12,7 @@
 //! entry, so the security row is provable exhaustively, without a pack.
 
 use crate::trusted_config::TrustedFile;
+use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -124,6 +125,29 @@ pub fn read_with(project: Option<&Path>, global: Option<&Path>) -> Profile {
     profile
 }
 
+/// `config.toml` typed at the boundary (R1): only the section this module
+/// reads, with a `mods.switches` value that refused to be a table kept raw
+/// so the caller can name it (AC14).
+#[derive(Deserialize)]
+struct ConfigDoc {
+    mods: Option<ModsSection>,
+}
+
+#[derive(Deserialize)]
+struct ModsSection {
+    #[serde(default)]
+    switches: Option<Switches>,
+}
+
+/// A `mods.switches` value: either its table, or the raw value that stood
+/// in its place.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Switches {
+    Table(BTreeMap<String, toml::Value>),
+    NotATable(toml::Value),
+}
+
 /// A `[mods.switches]` table in the global file is ignored and named: the
 /// registry stays the one machine switch, and only a project file switches
 /// per project.
@@ -131,10 +155,10 @@ fn note_global_table(global: &Path, notes: &mut Vec<String>) {
     let Ok(text) = std::fs::read_to_string(global) else {
         return;
     };
-    let Ok(doc) = text.parse::<toml::Value>() else {
+    let Ok(doc) = toml::from_str::<ConfigDoc>(&text) else {
         return;
     };
-    if doc.get("mods").and_then(|m| m.get("switches")).is_some() {
+    if doc.mods.and_then(|mods| mods.switches).is_some() {
         notes.push(format!(
             "{} carries a mods.switches table; only a project's .fno/config.toml switches per project, so it is ignored",
             global.display()
@@ -146,7 +170,7 @@ fn note_global_table(global: &Path, notes: &mut Vec<String>) {
 /// switches nothing and is named; so are a table that is not a table and an
 /// entry that is not a boolean (AC14).
 fn table_from(text: &str, path: &Path, notes: &mut Vec<String>) -> BTreeMap<String, bool> {
-    let doc: toml::Value = match text.parse() {
+    let doc: ConfigDoc = match toml::from_str(text) {
         Ok(doc) => doc,
         Err(e) => {
             notes.push(format!(
@@ -156,26 +180,27 @@ fn table_from(text: &str, path: &Path, notes: &mut Vec<String>) -> BTreeMap<Stri
             return BTreeMap::new();
         }
     };
-    let Some(table) = doc.get("mods").and_then(|mods| mods.get("switches")) else {
-        return BTreeMap::new();
-    };
-    let Some(table) = table.as_table() else {
-        notes.push(format!(
+    let mut out = BTreeMap::new();
+    let switches = doc.mods.and_then(|mods| mods.switches);
+    match switches {
+        // The everyday file: no mods section, or no switches table in it.
+        None => {}
+        Some(Switches::NotATable(_)) => notes.push(format!(
             "mods.switches in {} is not a table; machine switches apply",
             path.display()
-        ));
-        return BTreeMap::new();
-    };
-    let mut out = BTreeMap::new();
-    for (key, value) in table {
-        match value.as_bool() {
-            Some(on) => {
-                out.insert(key.clone(), on);
+        )),
+        Some(Switches::Table(table)) => {
+            for (key, value) in table {
+                match value.as_bool() {
+                    Some(on) => {
+                        out.insert(key, on);
+                    }
+                    None => notes.push(format!(
+                        "mods.switches.\"{key}\" in {} is not true or false; that entry is ignored",
+                        path.display()
+                    )),
+                }
             }
-            None => notes.push(format!(
-                "mods.switches.\"{key}\" in {} is not true or false; that entry is ignored",
-                path.display()
-            )),
         }
     }
     out

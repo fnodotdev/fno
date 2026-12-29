@@ -212,6 +212,30 @@ pub fn fno_read_json(args: &[&str]) -> Result<Vec<u8>, ReadFailed> {
     fno_json_inner(fno_door(), args, Some(15))
 }
 
+/// The same read with the child's cwd set to `project`, so the CLI asks
+/// that project's profile: the command defaults the project to its working
+/// folder when `--project` is absent.
+pub fn fno_read_json_in(args: &[&str], project: &std::path::Path) -> Result<Vec<u8>, ReadFailed> {
+    fno_json_inner_in(fno_door(), args, Some(project), Some(15))
+}
+
+fn fno_json_inner(
+    door: std::path::PathBuf,
+    args: &[&str],
+    timeout_secs: Option<u64>,
+) -> Result<Vec<u8>, ReadFailed> {
+    command_output(&door, args, None, timeout_secs)
+}
+
+fn fno_json_inner_in(
+    door: std::path::PathBuf,
+    args: &[&str],
+    project: Option<&std::path::Path>,
+    timeout_secs: Option<u64>,
+) -> Result<Vec<u8>, ReadFailed> {
+    command_output(&door, args, project, timeout_secs)
+}
+
 fn fno_json_inner(
     door: std::path::PathBuf,
     args: &[&str],

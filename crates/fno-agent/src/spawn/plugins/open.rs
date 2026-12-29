@@ -187,8 +187,9 @@ enum Opened {
     },
 }
 
-/// An installed, switched-on mod.
-fn resolve(root: &Path, target: &str) -> Result<Opened, OpenError> {
+/// An installed, switched-on mod, answered for the focused project when
+/// one is named.
+fn resolve(root: &Path, target: &str, project: Option<&Path>) -> Result<Opened, OpenError> {
     let (pack_id, mod_id) = target
         .split_once('/')
         .ok_or_else(|| OpenError::Target(format!("name a mod as PACK_ID/MOD_ID, got {target}")))?;
@@ -205,9 +206,14 @@ fn resolve(root: &Path, target: &str) -> Result<Opened, OpenError> {
         .iter()
         .find(|m| m.id == mod_id)
         .ok_or_else(|| OpenError::Target(format!("pack {pack_id} declares no mod {mod_id}")))?;
-    if !pack.enabled(&found.id, found.runs_code()) {
-        return Err(OpenError::Target(format!(
-            "{target} is off: fno config plugin enable {target}"
+    let profile = super::profile::read(project);
+    let machine = pack.machine_switch(&found.id, found.runs_code());
+    let decision = super::profile::decide(machine, profile.switch(target), found.runs_code());
+    if !decision.enabled {
+        return Err(OpenError::Target(off_reason(
+            target,
+            decision.decided_by,
+            profile.project_file.as_deref(),
         )));
     }
     match found.render() {
@@ -239,6 +245,29 @@ fn resolve(root: &Path, target: &str) -> Result<Opened, OpenError> {
     }
 }
 
+/// Why `open` refuses an off mod, with the way back in. The machine case
+/// keeps the wording hosts parse today; a project's off names the file
+/// that decided, and AC13's withheld ask names the machine switch that
+/// allows it. The project file never gains a write door here.
+pub(crate) fn off_reason(
+    target: &str,
+    decided_by: super::profile::DecidedBy,
+    project_file: Option<&str>,
+) -> String {
+    match decided_by {
+        super::profile::DecidedBy::Machine => {
+            format!("{target} is off: fno config plugin enable {target}")
+        }
+        super::profile::DecidedBy::Project => format!(
+            "{target} is off here: the project switches it off ({}); fno config plugin enable {target} turns it on for this Mac",
+            project_file.unwrap_or("the project's .fno/config.toml")
+        ),
+        super::profile::DecidedBy::ProjectRequest | super::profile::DecidedBy::ThisMac => format!(
+            "{target} is off: the project asks for it and this Mac keeps it off; allow with fno config plugin enable {target}"
+        ),
+    }
+}
+
 fn run_command(argv: &[String], dir: &Path) -> i32 {
     let Some((program, args)) = argv.split_first() else {
         return 2;
@@ -252,8 +281,8 @@ fn run_command(argv: &[String], dir: &Path) -> i32 {
     }
 }
 
-pub fn run(root: &Path, target: &str) -> i32 {
-    match resolve(root, target) {
+pub fn run(root: &Path, target: &str, project: Option<&Path>) -> i32 {
+    match resolve(root, target, project) {
         Ok(Opened::Feed(feed)) => redraw(|| feed_output(&feed).map(|out| table(&feed, &out))),
         Ok(Opened::View(path)) => match read_view(&path) {
             Ok(view) => redraw(|| Ok(view_lines(&view))),

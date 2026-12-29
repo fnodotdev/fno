@@ -1216,3 +1216,61 @@ fn graft_mod_slot_switched_off_mod_fills_a_shell_with_reason() {
     assert_eq!(panel.reason.as_deref(), Some("mod off"));
     assert!(!log.exists(), "a switched-off mod must not be opened");
 }
+
+/// An `FNO_BIN` stand-in whose `config plugin ls --json` answer depends on
+/// the asking cwd: a `.fno/config.toml` naming `noisy` switches the
+/// machine-on run mod off, the way the real CLI answers in a project. The
+/// stub also records its `$PWD`, so the test can prove the read ran in the
+/// anchor's project, not the server's.
+fn mod_stub_in_project(scratch: &Scratch) -> (PathBuf, PathBuf, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let open_log = scratch.0.join("open.argv");
+    let pwd_log = scratch.0.join("ls.pwd");
+    let bin = scratch.0.join("fno-stub");
+    let on = r#"{"packs":[{"pack_id":"fno-panels","mods":[{"id":"noisy","title":"Noisy","kind":"run","enabled":true,"runs_code":true}]}]}"#;
+    let off = r#"{"packs":[{"pack_id":"fno-panels","mods":[{"id":"noisy","title":"Noisy","kind":"run","enabled":false,"runs_code":true}]}]}"#;
+    let script = format!(
+        "#!/bin/sh\ncase \"$*\" in\n\"config plugin ls --json\")\n  printf '%s\\n' \"$PWD\" > '{pwd_log}'\n  if [ -f \"$PWD/.fno/config.toml\" ] && grep -q 'noisy' \"$PWD/.fno/config.toml\"; then\n    echo '{off}'\n  else\n    echo '{on}'\n  fi ;;\n\"config plugin open\"*) echo \"$*\" > '{open_log}'; sleep 30 ;;\nesac\n",
+        pwd_log = pwd_log.display(),
+        open_log = open_log.display(),
+    );
+    std::fs::write(&bin, script).unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    (bin, open_log, pwd_log)
+}
+
+/// Task 3.2: the read that admits a mod slot must ask the anchor pane's
+/// project, so the project's `[mods.switches]` governs the graft. The stub
+/// records its `$PWD` at read time; a machine-only read (the old behavior)
+/// lands in the server's cwd and the switch never fires.
+#[test]
+fn graft_mod_slot_read_runs_in_the_anchor_panes_project() {
+    let scratch = Scratch::new("graft-mod-project");
+    let (stub, open_log, pwd_log) = mod_stub_in_project(&scratch);
+    let _server = spawn_server(
+        &scratch.sock(),
+        &[("SHELL", "/bin/sh"), ("FNO_BIN", stub.to_str().unwrap())],
+    );
+    let ws = scratch.dir("ws");
+    std::fs::create_dir_all(ws.join(".fno")).unwrap();
+    std::fs::write(
+        ws.join(".fno/config.toml"),
+        "[mods.switches]\n\"fno-panels/noisy\" = false\n",
+    )
+    .unwrap();
+    let (_c, pane1) = attach_settled(&scratch, &ws);
+    let results = graft_receipt(&scratch, pane1, mod_spec("fno-panels/noisy")).expect("graft");
+    let panel = results.iter().find(|r| r.slot == "panel").unwrap();
+    assert_eq!(panel.outcome, GraftOutcome::Shell);
+    assert_eq!(panel.reason.as_deref(), Some("mod off"));
+    assert!(
+        !open_log.exists(),
+        "a project-switched-off mod must not be opened"
+    );
+    let seen = std::fs::read_to_string(&pwd_log).expect("the ls read ran");
+    assert_eq!(
+        std::fs::canonicalize(seen.trim()).unwrap(),
+        std::fs::canonicalize(&ws).unwrap(),
+        "the read must run in the anchor's project"
+    );
+}

@@ -2042,6 +2042,10 @@ impl Root {
                         l.focus = self.layout.focus;
                     }
                     self.layout = l;
+                    // The mods page answers the focused workspace's folder:
+                    // the same project the theme pin reads below. A switch
+                    // lands where the operator works.
+                    self.ext.follow(super::palette::project_dir(&self.layout));
                     self.launch.state.refresh_projects(&self.layout);
                     self.steer_launch(cx);
                     self.on_layout_alerts(cx);

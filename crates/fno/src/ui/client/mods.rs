@@ -47,7 +47,9 @@ pub(crate) enum Act {
 /// A read that landed off the input loop.
 #[derive(Debug, Clone)]
 pub(crate) enum Landed {
-    Installed(Result<Vec<u8>, ReadFailed>),
+    /// The installed list and the project the read ran in, so a reply from
+    /// a workspace the user has left never paints.
+    Installed(Option<String>, Result<Vec<u8>, ReadFailed>),
     Gallery(Result<Vec<Published>, ReadFailed>),
     /// A pane launch answered: the notice's subject and the launcher's result.
     Paned(String, Result<(), ReadFailed>),
@@ -79,9 +81,23 @@ pub(crate) struct Mods {
     pub(crate) url: Option<InputField>,
     /// The code mod a first press armed; the second press turns it on.
     pub(crate) confirm: Option<String>,
+    /// The project the installed rows were read in; a reply from a
+    /// different one is dropped (a stale workspace's rows never paint).
+    read_for: Option<String>,
     pane: Option<PaneAsk>,
     reading: bool,
     last_read: Option<Instant>,
+}
+
+/// The focused workspace's folder: the active squad's canonical root, the
+/// same anchor the open-in-pane action targets.
+pub(super) fn focused_workspace(view: &View) -> Option<String> {
+    view.layout
+        .squads
+        .iter()
+        .find(|s| s.id == view.layout.active_squad)
+        .map(|s| s.canonical_cwd.clone())
+        .filter(|cwd| !cwd.is_empty())
 }
 
 /// The snapshot's page: the first-party pack, a URL pack with a code mod
@@ -147,16 +163,28 @@ fn tab_open(view: &View) -> bool {
 pub(super) fn kick(view: &mut View, tx: &OrgTx) {
     let open = tab_open(view);
     let page = &mut view.mods;
+    // A workspace switch makes the last read stale even when it is fresh:
+    // the rows must answer the focused project, not the previous one.
+    let moved = page.read_for != focused_workspace(view);
     let due = page.last_read.is_none_or(|at| at.elapsed() >= REREAD);
-    if open && due && !page.reading {
+    if open && (due || moved) && !page.reading {
         page.reading = true;
         page.last_read = Some(Instant::now());
+        let project = focused_workspace(view);
+        page.read_for = project.clone();
         let tx = tx.clone();
         tokio::spawn(async move {
-            let read = tokio::task::spawn_blocking(|| feed::fno_read_json(&feed::LS))
+            let read = match project {
+                Some(dir) => tokio::task::spawn_blocking(move || {
+                    feed::fno_read_json_in(&feed::LS, Path::new(&dir))
+                })
                 .await
-                .unwrap_or_else(|e| Err(ReadFailed(e.to_string())));
-            let _ = tx.send((0, OrgMsg::Mods(Landed::Installed(read))));
+                .unwrap_or_else(|e| Err(ReadFailed(e.to_string()))),
+                None => tokio::task::spawn_blocking(|| feed::fno_read_json(&feed::LS))
+                    .await
+                    .unwrap_or_else(|e| Err(ReadFailed(e.to_string()))),
+            };
+            let _ = tx.send((0, OrgMsg::Mods(Landed::Installed(project, read))));
         });
     }
     if let Some(ask) = page.pane.take() {
@@ -187,9 +215,15 @@ pub(super) fn kick(view: &mut View, tx: &OrgTx) {
 /// A read landed: store it and repaint the open tab.
 pub(super) fn apply(view: &mut View, landed: Landed) {
     match landed {
-        Landed::Installed(read) => {
+        Landed::Installed(project, read) => {
             view.mods.reading = false;
-            view.mods.installed = Some(parse_installed(read));
+            if project.as_deref() != focused_workspace(view).as_deref() {
+                // The user moved workspaces mid-read: drop the stale rows
+                // and force the next kick to re-read the focused one.
+                view.mods.last_read = None;
+            } else {
+                view.mods.installed = Some(parse_installed(read));
+            }
         }
         Landed::Gallery(read) => view.mods.gallery = GalleryState::Done(read),
         Landed::Paned(what, done) => view.set_notice(match done {

@@ -44,7 +44,11 @@ type Rows = Vec<(String, Component)>;
 /// Work for the plugins thread.
 pub(super) enum Ask {
     Claude(claude::Work),
-    Installed,
+    /// The installed list, asked for `project` when one is named: the read
+    /// runs with the project as the child's cwd.
+    Installed {
+        project: Option<PathBuf>,
+    },
     /// A pack this Mac has not installed, offered under Available (AC11-HP).
     ShippedPacks,
     Gallery,
@@ -81,7 +85,9 @@ pub(super) enum Ask {
 /// What the plugins thread read or did.
 pub(super) enum Reply {
     Claude(claude::Answer),
-    Installed(Result<Rows, ReadFailed>),
+    /// The installed list and the project the read ran in, so a reply from
+    /// a folder the operator left never paints.
+    Installed(Option<PathBuf>, Result<Rows, ReadFailed>),
     Gallery(Result<Vec<Published>, ReadFailed>),
     Recipe(String, Result<String, ReadFailed>),
     View(String, Result<View, ReadFailed>),
@@ -128,8 +134,12 @@ pub(super) fn start() -> std::io::Result<(Sender<Ask>, UnboundedReceiver<Reply>)
                             Err(e) => Reply::Claude(claude::start_failed(failed, e.to_string())),
                         }
                     }
-                    Ask::Installed => {
-                        Reply::Installed(feed::parse_installed(feed::fno_read_json(&feed::LS)))
+                    Ask::Installed { project } => {
+                        let read = match project.as_deref() {
+                            Some(dir) => feed::fno_read_json_in(&feed::LS, dir),
+                            None => feed::fno_read_json(&feed::LS),
+                        };
+                        Reply::Installed(project, feed::parse_installed(read))
                     }
                     Ask::Gallery => Reply::Gallery(feed::read_gallery()),
                     Ask::Recipe(path) => {
@@ -261,6 +271,9 @@ pub(super) struct Page {
     error: Option<ReadFailed>,
     read: bool,
     reading: bool,
+    /// The folder the rows answer: the focused workspace. A read asked for
+    /// another folder never paints, and a switch re-asks the current one.
+    focused: Option<PathBuf>,
     gallery: Gallery,
     selected: Option<String>,
     recipe: Option<(String, Result<String, ReadFailed>)>,
@@ -396,11 +409,27 @@ impl Page {
         (Some(c.title.clone()), view)
     }
 
-    /// Read the installed rows, unless a read is already out.
+    /// Read the installed rows for the focused workspace, unless a read is
+    /// already out.
     pub(super) fn read(&mut self) {
-        if !self.reading && self.ask(Ask::Installed) {
+        if !self.reading
+            && self.ask(Ask::Installed {
+                project: self.focused.clone(),
+            })
+        {
             self.reading = true;
             self.ask(Ask::ShippedPacks);
+        }
+    }
+
+    /// The focused workspace moved: point the page at the new folder and
+    /// re-read. A read already out for the old folder lands stale and is
+    /// dropped by [`Page::apply`], so no rows from a folder the operator
+    /// left ever paint.
+    pub(super) fn follow(&mut self, focused: Option<PathBuf>) {
+        if self.focused != focused {
+            self.focused = focused;
+            self.read();
         }
     }
 
@@ -418,16 +447,22 @@ impl Page {
             Reply::Claude(answer) => {
                 self.claude.apply(answer);
             }
-            Reply::Installed(read) => {
+            Reply::Installed(project, read) => {
                 self.reading = false;
-                self.read = true;
-                match read {
-                    Ok(rows) => {
-                        self.rows = rows;
-                        self.error = None;
+                if project != self.focused {
+                    // The operator switched folders mid-read: drop the stale
+                    // reply and re-ask for the focused folder.
+                    self.read();
+                } else {
+                    self.read = true;
+                    match read {
+                        Ok(rows) => {
+                            self.rows = rows;
+                            self.error = None;
+                        }
+                        // The last good rows stay under the failed read's line.
+                        Err(e) => self.error = Some(e),
                     }
-                    // The last good rows stay under the failed read's line.
-                    Err(e) => self.error = Some(e),
                 }
             }
             Reply::Gallery(read) => self.gallery = Gallery::Done(read),
@@ -1505,9 +1540,10 @@ mod tests {
     fn page() -> (Page, std::sync::mpsc::Receiver<Ask>) {
         let (tx, rx) = channel();
         let mut page = Page::new(tx);
-        page.apply(Reply::Installed(feed::parse_installed(
-            Ok(LISTING.to_vec()),
-        )));
+        page.apply(Reply::Installed(
+            None,
+            feed::parse_installed(Ok(LISTING.to_vec())),
+        ));
         (page, rx)
     }
 
@@ -1612,7 +1648,10 @@ mod tests {
         assert_eq!(page.watch, Watch::Watching(9));
         assert!(rx.try_recv().is_err());
         page.layout(&[1, 2]);
-        assert!(matches!(rx.try_recv(), Ok(Ask::Installed)));
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Ask::Installed { project: None })
+        ));
         assert!(matches!(rx.try_recv(), Ok(Ask::ShippedPacks)));
         page.layout(&[1]);
         assert!(rx.try_recv().is_err(), "the read ran twice");
@@ -1645,17 +1684,21 @@ mod tests {
     #[test]
     fn a_failed_read_keeps_the_last_good_rows() {
         let (mut page, _rx) = page();
-        page.apply(Reply::Installed(Err(ReadFailed(
-            "`fno config plugin ls --json` exited 1: boom".into(),
-        ))));
+        page.apply(Reply::Installed(
+            None,
+            Err(ReadFailed(
+                "`fno config plugin ls --json` exited 1: boom".into(),
+            )),
+        ));
         assert_eq!(page.rows.len(), 7);
         assert!(page
             .error
             .as_ref()
             .is_some_and(|e| e.0.contains("exited 1")));
-        page.apply(Reply::Installed(feed::parse_installed(
-            Ok(LISTING.to_vec()),
-        )));
+        page.apply(Reply::Installed(
+            None,
+            feed::parse_installed(Ok(LISTING.to_vec())),
+        ));
         assert!(page.error.is_none());
     }
 
@@ -1683,17 +1726,44 @@ mod tests {
         assert!(!landed.failed);
         assert!(landed.notice.as_deref() == Some("fno-panels activated"));
         assert!(!page.pending.contains("fno-panels"));
-        assert!(matches!(rx.try_recv(), Ok(Ask::Installed)));
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Ask::Installed { project: None })
+        ));
         assert!(matches!(rx.try_recv(), Ok(Ask::ShippedPacks)));
+    }
+
+    #[test]
+    fn a_reply_from_a_folder_the_operator_left_never_paints() {
+        let (tx, rx) = channel();
+        let mut page = Page::new(tx);
+        page.follow(Some(PathBuf::from("/w1")));
+        assert!(
+            matches!(rx.try_recv(), Ok(Ask::Installed { project }) if project == Some(PathBuf::from("/w1"))),
+            "follow asks the new folder"
+        );
+        page.apply(Reply::Installed(
+            Some(PathBuf::from("/w2")),
+            Err(ReadFailed("stale read".into())),
+        ));
+        assert!(!page.read, "the stale reply painted nothing");
+        assert!(page.reading, "the page re-asked for the focused folder");
+        assert!(
+            matches!(rx.try_recv(), Ok(Ask::Installed { project }) if project == Some(PathBuf::from("/w1"))),
+            "the re-ask names the focused folder"
+        );
     }
 
     #[test]
     fn a_timed_out_installed_read_leaves_reading_and_keeps_the_error() {
         let (mut page, _rx) = page();
         page.reading = true;
-        page.apply(Reply::Installed(Err(ReadFailed(
-            "fno config plugin ls --json gave no answer in 1s".into(),
-        ))));
+        page.apply(Reply::Installed(
+            None,
+            Err(ReadFailed(
+                "fno config plugin ls --json gave no answer in 1s".into(),
+            )),
+        ));
         assert!(!page.reading);
         assert!(page.read);
         assert_eq!(
@@ -1706,10 +1776,13 @@ mod tests {
     fn everything_in_use_requires_a_successful_installed_read() {
         let (tx, _rx) = channel();
         let mut page = Page::new(tx);
-        page.apply(Reply::Installed(Ok(Vec::new())));
+        page.apply(Reply::Installed(None, Ok(Vec::new())));
         assert!(page.can_show_everything_in_use());
 
-        page.apply(Reply::Installed(Err(ReadFailed("list failed".into()))));
+        page.apply(Reply::Installed(
+            None,
+            Err(ReadFailed("list failed".into())),
+        ));
         assert!(page.read);
         assert!(page.error.is_some());
         assert!(!page.can_show_everything_in_use());
@@ -1719,7 +1792,7 @@ mod tests {
     fn everything_in_use_hides_above_an_activate_row() {
         let (tx, _rx) = channel();
         let mut page = Page::new(tx);
-        page.apply(Reply::Installed(Ok(Vec::new())));
+        page.apply(Reply::Installed(None, Ok(Vec::new())));
         assert!(page.can_show_everything_in_use());
 
         page.apply(Reply::ShippedPacks(Ok(vec![feed::Shipped {

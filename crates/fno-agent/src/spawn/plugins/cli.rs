@@ -25,7 +25,7 @@ const GROUP_HELP: &str = "Usage: fno config plugin [OPTIONS] COMMAND [ARGS]...
 Options:
   -J, --json   Emit stable structured JSON.
   --root PATH  Role root (default: conventional).
-  --project PATH  Ask what is on in this project: its .fno/config.toml carries [mods.switches].
+  --project PATH  Ask what is on in this project: its .fno/config.toml carries [mods.switches]. Default: the working folder.
   --help       Show this message and exit.
 
 Commands:
@@ -307,7 +307,9 @@ pub fn run(args: &[String]) -> i32 {
     let ctx = Ctx {
         json,
         root: root.unwrap_or_else(default_role_root),
-        project,
+        // Without --project the working folder is the project: hosts run
+        // this command with the project as cwd, so the read lands there.
+        project: project.or_else(|| std::env::current_dir().ok()),
     };
     dispatch(&ctx, command.name, argument)
 }
