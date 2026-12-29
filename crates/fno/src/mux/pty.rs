@@ -2226,6 +2226,26 @@ pub fn keeper_identify(sock: &std::path::Path) -> Option<serde_json::Value> {
     keeper_identify_over(std::os::unix::net::UnixStream::connect(sock).ok()?)
 }
 
+/// What one keeper socket answered. `Gone`: nothing listens behind it, so no
+/// session runs there. `Silent`: something connected or the connect failed for
+/// another reason, and no Identify reply came inside the bound, so the keeper
+/// may still run its session. Only `Gone` rules a keeper out.
+pub enum KeeperProbe {
+    Gone,
+    Silent,
+    Reply(serde_json::Value),
+}
+
+pub fn keeper_probe(sock: &std::path::Path) -> KeeperProbe {
+    match std::os::unix::net::UnixStream::connect(sock) {
+        Ok(stream) => keeper_identify_over(stream).map_or(KeeperProbe::Silent, KeeperProbe::Reply),
+        Err(e) if stale_connect(&e) || e.kind() == std::io::ErrorKind::NotFound => {
+            KeeperProbe::Gone
+        }
+        Err(_) => KeeperProbe::Silent,
+    }
+}
+
 /// One Identify probe over an ALREADY-CONNECTED keeper stream, with the same
 /// short timeouts. Shared with `pane keeper list` and the host-wide pane
 /// list, which probe sockets they connected themselves.

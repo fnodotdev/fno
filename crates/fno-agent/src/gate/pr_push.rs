@@ -617,7 +617,7 @@ fn status_fail(err: &str) -> i32 {
 /// report for the same failed read.
 fn branch_read_why(err: &str) -> String {
     if err.trim().is_empty() {
-        "git rev-parse exited nonzero".to_string()
+        "git branch exited nonzero".to_string()
     } else {
         err.trim().to_string()
     }
@@ -878,7 +878,9 @@ pub(crate) fn guarded_push(ctx: &PushCtx, head: &str) -> PushOutcome {
 /// The local branch a push names: the bound remote branch for a bound
 /// source, else HEAD's own name. A read that fails, or answers no name,
 /// is Unreadable: an empty name would slip past the protected-branch
-/// check and read as pushable.
+/// check and read as pushable. The read is `branch --show-current`, not
+/// `--abbrev-ref`: a tag named like the branch makes `--abbrev-ref`
+/// answer `heads/<name>`, and that name misses the protected list.
 fn push_branch(ctx: &PushCtx) -> Result<String, PushOutcome> {
     match (&ctx.source, &ctx.remote_branch) {
         (Some(_), Some(target)) => Ok(target.clone()),
@@ -889,7 +891,7 @@ fn push_branch(ctx: &PushCtx) -> Result<String, PushOutcome> {
             let name = match run_labeled(
                 "pr-push",
                 &ctx.git_bin,
-                &["rev-parse", "--abbrev-ref", "HEAD"],
+                &["branch", "--show-current"],
                 &ctx.cwd,
                 READ_TIMEOUT,
             ) {
@@ -1920,7 +1922,7 @@ pub fn run_push_with_deadline(argv: &[String]) -> i32 {
                 .as_ref()
                 .map(|(_, branch)| branch.clone())
                 .or_else(|| {
-                    let branch = read(&["rev-parse", "--abbrev-ref", "HEAD"])?;
+                    let branch = read(&["branch", "--show-current"])?;
                     crate::bounded_cmd::push_deadline_start(Duration::from_secs(5));
                     let resolved =
                         push_target(&args.git_bin, &args.gh_bin, cwd, &branch, None).ok();
@@ -2048,11 +2050,13 @@ pub fn run_push(argv: &[String]) -> i32 {
         };
     }
 
-    // (1) Protected-branch and dirty-tree refusals, exit 3.
+    // (1) Protected-branch and dirty-tree refusals, exit 3. The read is
+    // `branch --show-current`: a tag named like the branch makes
+    // `--abbrev-ref` answer `heads/<name>`, and that name misses the list.
     let branch = match run_labeled(
         "pr-push",
         &git,
-        &["rev-parse", "--abbrev-ref", "HEAD"],
+        &["branch", "--show-current"],
         &cwd,
         READ_TIMEOUT,
     ) {
@@ -2060,7 +2064,7 @@ pub fn run_push(argv: &[String]) -> i32 {
         Ok((false, _, stderr)) => return branch_fail(&stderr),
         Err(diagnostic) => return branch_fail(&diagnostic),
     };
-    // A read that exits 0 and prints no name (ambiguous HEAD) is no name.
+    // A read that exits 0 and prints no name (a detached HEAD) is no name.
     if branch.is_empty() {
         return branch_fail("empty branch name");
     }

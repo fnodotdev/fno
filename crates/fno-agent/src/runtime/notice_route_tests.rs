@@ -866,3 +866,88 @@ fn a_second_hourly_scan_files_no_duplicate() {
     );
     assert_eq!(node_tagged(&rows, &failure_tag("other:key")), None);
 }
+
+#[test]
+fn a_small_tail_past_the_successors_first_week_is_told_once() {
+    let now = 1_700_000_000_i64;
+    let day = NOTICE_OPEN_SECS;
+    let key = fold_key("agent_send_failed", "unknown-name");
+    let done_ts = |age: i64| {
+        chrono::DateTime::from_timestamp(now - age, 0)
+            .unwrap()
+            .to_rfc3339()
+    };
+    let tail = |done_age: i64, dated: bool| {
+        let head = if dated {
+            serde_json::json!({"id": "x-new", "status": "done", "completed_at": done_ts(done_age)})
+        } else {
+            serde_json::json!({"id": "x-new", "status": "done"})
+        };
+        let rows = [
+            serde_json::json!({"id": "x-old", "status": "superseded", "superseded_by": "x-new"}),
+            head,
+        ];
+        let mut state = FoldState::default();
+        state.keys.insert(
+            key.clone(),
+            KeyState {
+                node: Some("x-old".to_string()),
+                created_at: Some(now - 9 * day),
+                ..Default::default()
+            },
+        );
+        refresh_from_rows(&mut state, &rows, now);
+        let seen: Vec<FoldRow> = (0..5)
+            .map(|i| FoldRow {
+                ts: now - 100 - i,
+                etype: "agent_send_failed".to_string(),
+                error: "unknown-name".to_string(),
+                node: None,
+            })
+            .collect();
+        (fold_pass(&seen, &mut state, now), state, seen)
+    };
+
+    // Inside the first week the small tail stays closed; past it the floor
+    // lifts and the live successor reopens, so the tail is told once.
+    assert!(tail(2 * day, true).0.is_empty());
+    let (late, mut state, seen) = tail(8 * day, true);
+    assert!(
+        matches!(late.as_slice(), [FoldAction::Reopen { node, .. }] if node == "x-new"),
+        "{late:?}"
+    );
+
+    // The reopen clears the date, so the tail is not told a second time.
+    refresh_from_rows(
+        &mut state,
+        &[serde_json::json!({"id": "x-new", "status": "triage"})],
+        now,
+    );
+    assert!(state.keys.get(&key).unwrap().completed_at.is_none());
+    assert!(fold_pass(&seen, &mut state, now).is_empty());
+
+    // A done head with no date is dated once and keeps that date.
+    let (_, mut undated, _) = tail(0, false);
+    let first = undated.keys.get(&key).unwrap().completed_at;
+    refresh_from_rows(
+        &mut undated,
+        &[serde_json::json!({"id": "x-new", "status": "done"})],
+        now + 8 * day,
+    );
+    assert_eq!(undated.keys.get(&key).unwrap().completed_at, first);
+
+    // A retarget drops the old node's done date: the successor's own date
+    // decides when the floor lifts.
+    let (_, mut stale, _) = tail(2 * day, true);
+    stale.keys.get_mut(&key).unwrap().node = Some("x-old".to_string());
+    stale.keys.get_mut(&key).unwrap().completed_at = Some(now - 20 * day);
+    let rows = [
+        serde_json::json!({"id": "x-old", "status": "superseded", "superseded_by": "x-new"}),
+        serde_json::json!({"id": "x-new", "status": "done", "completed_at": done_ts(2 * day)}),
+    ];
+    refresh_from_rows(&mut stale, &rows, now);
+    assert_eq!(
+        stale.keys.get(&key).unwrap().completed_at,
+        Some(now - 2 * day)
+    );
+}

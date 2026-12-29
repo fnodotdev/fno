@@ -67,7 +67,7 @@ fn pointer_is_stale(root: &Path, installed: &[&Path]) -> bool {
 /// file sits where the install door's resolution (claude_config_dir) puts
 /// it, so a CLAUDE_CONFIG_DIR machine reads the same ledger its session
 /// start writes.
-fn claude_installed_root() -> Option<PathBuf> {
+pub(crate) fn claude_installed_root() -> Option<PathBuf> {
     registry_install_paths_in(&claude_config_dir().join("plugins/installed_plugins.json"))
         .into_iter()
         .find(|p| p.join(".claude-plugin/plugin.json").is_file())

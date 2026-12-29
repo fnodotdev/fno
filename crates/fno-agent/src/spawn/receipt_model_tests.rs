@@ -83,6 +83,11 @@ fn stamp_line_names_a_lane_default_the_config_answered() {
         m.stamp_line("{\"harness\": \"claude\", \"model_basis\": \"lane-default\", \"status\": \"live\"}\n"),
         "{\"harness\": \"claude\", \"model\": \"opus\", \"model_basis\": \"harness-config\", \"status\": \"live\"}\n"
     );
+    // The serve dispatch receipt renders compact; the pair lands in kind.
+    assert_eq!(
+        m.stamp_line("{\"harness\":\"opencode\",\"model_basis\":\"lane-default\",\"status\":\"live\"}\n"),
+        "{\"harness\":\"opencode\",\"model\":\"opus\",\"model_basis\":\"harness-config\",\"status\":\"live\"}\n"
+    );
 }
 
 #[test]

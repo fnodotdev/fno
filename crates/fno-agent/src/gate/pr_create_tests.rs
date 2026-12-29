@@ -561,6 +561,129 @@ fn a_repo_with_no_remote_refuses_before_any_gh_call() {
     assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
 }
 
+fn a_master_default_resolves_and_the_diff_reads_origin_master() {
+    // The remote's own answer is the base: a bare origin on master, no
+    // real origin/HEAD (a lying one naming main is planted). Exit 0 with
+    // gh reached proves the diff range came from the ls-remote ask:
+    // reading origin/HEAD or guessing "main" fails the diff and exits 2.
+    let dir = tempfile::tempdir().unwrap();
+    let git = |wd: &std::path::Path, args: &[&str]| {
+        let ok = Command::new("git")
+            .args(args)
+            .current_dir(wd)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "git {args:?}");
+    };
+    let bare = dir.path().join("origin.git");
+    std::fs::create_dir_all(&bare).unwrap();
+    git(&bare, &["init", "-q", "--bare", "-b", "master"]);
+    git(dir.path(), &["init", "-q", "-b", "master"]);
+    git(dir.path(), &["config", "user.email", "t@example.com"]);
+    git(dir.path(), &["config", "user.name", "t"]);
+    // The slug parser reads github URLs only, so the URL stays github
+    // and insteadOf points the transport at the local bare.
+    git(
+        dir.path(),
+        &[
+            "config",
+            &format!("url.{}.insteadOf", bare.to_string_lossy()),
+            "git@github.com:o/r.git",
+        ],
+    );
+    git(
+        dir.path(),
+        &["remote", "add", "origin", "git@github.com:o/r.git"],
+    );
+    std::fs::write(dir.path().join("lib.rs"), "#[test]\nfn kept_case() {}\n").unwrap();
+    git(dir.path(), &["add", "lib.rs"]);
+    git(dir.path(), &["commit", "-q", "-m", "base"]);
+    git(dir.path(), &["push", "-q", "origin", "master"]);
+    git(dir.path(), &["fetch", "-q", "origin"]);
+    git(
+        dir.path(),
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/heads/main",
+        ],
+    );
+    git(dir.path(), &["checkout", "-q", "-b", "feature/master-case"]);
+    std::fs::write(
+        dir.path().join("lib.rs"),
+        "#[test]\nfn kept_case() {}\n#[test]\nfn fresh_case() {}\n",
+    )
+    .unwrap();
+    git(dir.path(), &["add", "lib.rs"]);
+    git(
+        dir.path(),
+        &["commit", "-q", "-m", "feat: the master subject"],
+    );
+    let a = Args {
+        title: "feat: the master subject".into(),
+        body_file: String::new(),
+        base: "main".into(),
+        base_given: false,
+        not_duplicates: vec![],
+        check_only: true,
+        cwd: dir.path().to_path_buf(),
+        head: "HEAD".into(),
+        bound_branch: None,
+    };
+    let hits = std::sync::atomic::AtomicUsize::new(0);
+    let clean = |path: &str| {
+        assert!(path.contains("/pulls?state=open"));
+        hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok::<String, String>("[]".to_string())
+    };
+    assert_eq!(run(&a, &clean), 0);
+    assert!(hits.load(std::sync::atomic::Ordering::SeqCst) >= 1);
+}
+
+fn a_repo_with_no_remote_refuses_before_any_gh_call() {
+    // No origin: there is nothing to ask, so the run refuses with one
+    // clear line instead of guessing main. Exit 2, and gh is never read.
+    let dir = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let ok = Command::new("git")
+            .args(args)
+            .current_dir(dir.path())
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "git {args:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["config", "user.email", "t@example.com"]);
+    git(&["config", "user.name", "t"]);
+    std::fs::write(dir.path().join("f.txt"), "base\n").unwrap();
+    git(&["add", "f.txt"]);
+    git(&["commit", "-q", "-m", "base"]);
+    git(&["checkout", "-q", "-b", "feature/no-remote"]);
+    std::fs::write(dir.path().join("f.txt"), "changed\n").unwrap();
+    git(&["add", "f.txt"]);
+    git(&["commit", "-q", "-m", "change"]);
+    let a = Args {
+        title: "fix: the no-remote subject".into(),
+        body_file: String::new(),
+        base: "main".into(),
+        base_given: false,
+        not_duplicates: vec![],
+        check_only: true,
+        cwd: dir.path().to_path_buf(),
+        head: "HEAD".into(),
+        bound_branch: None,
+    };
+    let hits = std::sync::atomic::AtomicUsize::new(0);
+    let gh = |_: &str| {
+        hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok::<String, String>("[]".to_string())
+    };
+    assert_eq!(run(&a, &gh), 2);
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
 #[test]
 fn a_title_or_commit_subject_with_the_retired_word_refuses() {
     // verb-wording: allow (the fixture spells the refused word)

@@ -27,6 +27,9 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use tokio_tungstenite::tungstenite::Message;
 
+/// How long a spawn waits for the answer. A listing takes 2.3-2.6s.
+const SPAWN_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Plugin rows this module reports on.
 pub const FNO_PLUGIN_PREFIX: &str = "fno@";
 
@@ -168,15 +171,50 @@ impl FnoHook {
     }
 }
 
-/// Ask codex which fno plugin hooks it refuses. Read-only.
-pub fn check(home: &Path) -> HookTrustReport {
-    run(home, /*write*/ false)
-}
-
-/// [`check`] for a caller that must not start Codex: with no app-server up it
-/// answers `error`.
+/// Ask codex which fno plugin hooks it refuses. Read-only, and it never starts
+/// Codex: with no app-server up it answers `error`. A start makes Codex sync
+/// its git marketplaces, so a status read such as `fno doctor` must not do it.
 pub(crate) fn check_running(home: &Path) -> HookTrustReport {
     ask(home, /*write*/ false)
+}
+
+/// The refusal for a Codex spawn that runs without the hook-trust bypass while
+/// the installed fno plugin has hooks Codex would refuse, naming the fix. Only
+/// that positive answer refuses: a bypassed launch, a machine with no fno
+/// plugin, or a Codex that cannot answer, spawns.
+pub fn spawn_refusal(harness_args: &[String]) -> Option<String> {
+    if bypasses_hook_trust(&crate::codex_ask::hook_trust_flag(), harness_args) {
+        return None;
+    }
+    let home = crate::codex_converge::codex_home();
+    if !crate::codex_converge::fno_cache_present(&home) {
+        return None;
+    }
+    // A hung daemon must not hold the spawn: no answer in time means spawn.
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        // The receiver is gone once the wait ran out, so the send may fail.
+        drop(tx.send(run(&home, /*write*/ false)));
+    });
+    refusal_of(&rx.recv_timeout(SPAWN_WAIT).ok()?)
+}
+
+/// Every fno Codex lane passes `flag` unless this codex is too old for it, and
+/// a `bypass_hook_trust=false` config from the caller turns it off.
+fn bypasses_hook_trust(flag: &[String], harness_args: &[String]) -> bool {
+    !flag.is_empty()
+        && !harness_args
+            .iter()
+            .any(|arg| arg.replace(' ', "").ends_with("bypass_hook_trust=false"))
+}
+
+fn refusal_of(report: &HookTrustReport) -> Option<String> {
+    (report.status == "untrusted").then(|| {
+        format!(
+            "Codex refuses {} of {} fno hooks in the installed plugin copy, and this launch runs without the hook-trust bypass (codex under 0.148.0 or of unknown version, or bypass_hook_trust=false), so the worker would run with no fno guard or stop hook. The approval is yours to give: run `fno doctor --codex-hooks --fix`. If it still refuses, `fno config plugin install codex --release` restores the pinned copy and approves it. Then spawn again.",
+            report.not_trusted, report.checked
+        )
+    })
 }
 
 /// Refresh every untrusted enabled hook of the bundle fno staged, then re-read
@@ -379,7 +417,7 @@ async fn write_hook_trust(
 pub fn run_cli(check_only: bool, json_out: bool) -> i32 {
     let home = crate::codex_converge::codex_home();
     let report = if check_only {
-        check(&home)
+        check_running(&home)
     } else {
         trust(&home)
     };

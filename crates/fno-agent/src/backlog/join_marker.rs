@@ -67,6 +67,24 @@ pub(crate) fn write_marker(
     std::fs::write(&path, trigger).map_err(|e| format!("marker write: {e}"))
 }
 
+/// fno writes this from its own process the moment it learns the session id
+/// of a row it spawned. Only a spawned row marks: a session a person opened
+/// and fno merely adopted stays without the mark. An empty session id (the
+/// thread lane defaults a missing id to one) writes nothing.
+pub(crate) fn mark_spawned_session(
+    root: &Path,
+    origin: Option<&str>,
+    harness: &str,
+    session_id: &str,
+) {
+    if origin != Some("spawn") || session_id.is_empty() {
+        return;
+    }
+    if let Err(err) = write_marker(root, harness, session_id, "spawn") {
+        eprintln!("fno: spawn mark write failed for {harness} session {session_id}: {err}");
+    }
+}
+
 /// The three ranks a marker word can carry, lowest first (`Ord` derives the
 /// escalation-only compare `write_marker` and `join` both use).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
