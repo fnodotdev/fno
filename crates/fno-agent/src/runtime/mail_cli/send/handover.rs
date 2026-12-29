@@ -12,7 +12,7 @@ use crate::paths::AgentsHome;
 use fno_mail::state::{newest_state, DeliveryState};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -267,7 +267,10 @@ pub(super) fn pass(
     let Some(rows) = bus_rows(&places.bus) else {
         return;
     };
-    ledger.asks.retain(|_, a| now < a.asked_at + 2 * HOUR_S);
+    // A request that still waits keeps its entry, with the typing mark in it.
+    ledger
+        .asks
+        .retain(|id, a| now < a.asked_at + 2 * HOUR_S || places.file(id, "taken").exists());
     ledger.wakes.retain(|_, times| {
         times.retain(|t| now < *t + HOUR_S);
         !times.is_empty()
@@ -283,7 +286,8 @@ pub(super) fn pass(
         })
         .collect();
     queue.sort();
-    let mut waiting: HashSet<String> = HashSet::new();
+    // Recipient -> when its earliest waiting message is tried again.
+    let mut waiting: HashMap<String, u64> = HashMap::new();
     for (_, id) in queue {
         let to = send_row(&rows, &id)
             .map_or("", |r| text(r, "to"))
@@ -296,8 +300,8 @@ pub(super) fn pass(
                 true
             }
             // A later message never passes an earlier one that still waits.
-            Step::Deliver(_) if waiting.contains(&to) || now < ask.next_at => {
-                waiting.insert(to.clone());
+            Step::Deliver(_) if waiting.contains_key(&to) || now < ask.next_at => {
+                ask.next_at = *waiting.entry(to.clone()).or_insert(ask.next_at);
                 false
             }
             Step::Deliver(pair) => {
@@ -316,7 +320,7 @@ pub(super) fn pass(
                     ask.attempts += 1;
                     let wait = crate::mail_arm::retry_backoff(ask.attempts);
                     ask.next_at = now + wait.as_secs();
-                    waiting.insert(to.clone());
+                    waiting.insert(to.clone(), ask.next_at);
                     false
                 } else {
                     let reason = state.reason().unwrap_or("not delivered");
@@ -345,6 +349,17 @@ pub(crate) struct Arm {
     in_flight: Arc<AtomicBool>,
 }
 
+/// Whether a taken request is ready for a try, so an idle tick never reads
+/// the bus. An unreadable ledger is not ready.
+fn due(places: &Places, now: u64) -> bool {
+    let ids = taken_ids(&places.folder());
+    !ids.is_empty()
+        && load_ledger(&places.ledger).is_some_and(|ledger| {
+            ids.iter()
+                .any(|id| ledger.asks.get(id).is_none_or(|a| now >= a.next_at))
+        })
+}
+
 /// One daemon tick: take every request now, so a sender never waits on a slow
 /// delivery, then deliver off the loop, one pass at a time.
 pub(crate) fn maybe_tick(arm: &Arm) {
@@ -352,7 +367,7 @@ pub(crate) fn maybe_tick(arm: &Arm) {
         return;
     };
     take(&places);
-    if taken_ids(&places.folder()).is_empty() || arm.in_flight.swap(true, Ordering::SeqCst) {
+    if !due(&places, now_secs()) || arm.in_flight.swap(true, Ordering::SeqCst) {
         return;
     }
     let flag = Arc::clone(&arm.in_flight);

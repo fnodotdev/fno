@@ -131,6 +131,7 @@ fn a_taken_message_starts_at_most_one_turn() {
     let busy = DeliveryState::failed("user-typing");
     assert_eq!(run(&places, start, busy.clone()), ["m1"]);
     assert!(places.file("m1", "taken").exists() && places.file("m2", "taken").exists());
+    assert!(!due(&places, start + 14) && due(&places, start + 15));
 
     assert_eq!(
         run(&places, start + 15, DeliveryState::Injected),
