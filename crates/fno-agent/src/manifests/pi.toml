@@ -17,6 +17,9 @@
 # running agent. `working_spinner` outranks it, so a screen carrying both
 # resolves to working. Only a screen with the status bar and NO spinner is idle.
 #
+# pi 1.12.0 (measured 2026-12-29, Linux) draws `⠦ Working` with no dots, inside
+# the composer's upper rule. The rule matches both spellings.
+#
 # The spinner glyph is REQUIRED, not decorative. "Working..." on its own is text
 # a model reply can print, and the bottom-six-line region does not exclude an
 # assistant message. The braille frame is drawn by pi and cannot be faked by
@@ -41,7 +44,7 @@ id = "working_spinner"
 state = "working"
 priority = 900
 region = "bottom_non_empty_lines(6)"
-gate = { line_regex = '[\x{280b}\x{2819}\x{2839}\x{2838}\x{283c}\x{2834}\x{2826}\x{2827}\x{2807}\x{280f}]\s+Working\.\.\.' }
+gate = { line_regex = '[\x{280b}\x{2819}\x{2839}\x{2838}\x{283c}\x{2834}\x{2826}\x{2827}\x{2807}\x{280f}]\s+Working\b' }
 
 # pi's status bar: the session cost, the "(sub)" subscription tag, the context
 # percentage, and the "(auto)" compaction tag, all on one line. Present on every

@@ -226,12 +226,13 @@ function runBounded(
         },
         (err, stdout) => resolve(err ? "" : String(stdout)),
       )
-      if (stdin !== undefined && child.stdin) {
+      if (child.stdin) {
         // A fast-exiting child can close the pipe before the payload lands;
         // the resulting EPIPE is an uncaught exception without this.
         child.stdin.on("error", () => {})
-        child.stdin.write(stdin)
-        child.stdin.end()
+        // Always closed: a command that reads stdin to EOF (the session
+        // report) would otherwise hang until the timeout kills it.
+        child.stdin.end(stdin ?? "")
       }
     } catch {
       resolve("")

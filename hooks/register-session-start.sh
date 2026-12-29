@@ -48,6 +48,10 @@ source "$HOOK_DIR/../scripts/lib/with-timeout.sh" 2>/dev/null || exit 0
 # Detect the harness and read the SAME session-id env the rest of fno resolves
 # on (claims.rs HARNESS_SESSION_MARKERS): claude uses CLAUDE_CODE_SESSION_ID,
 # not CLAUDE_SESSION_ID (the old name here was unset, so claude never registered).
+# The opencode plugin runs these claude hooks and reports its session itself.
+# A second report here as claude mints a duplicate row that takes the id.
+[[ "${FNO_HOOK_HARNESS:-}" == "opencode" ]] && exit 0
+
 if [[ -n "${GEMINI_PROJECT_DIR:-}" ]]; then
     HARNESS="gemini"; SESSION_ID="${GEMINI_SESSION_ID:-}"
 elif [[ -n "${CODEX_PLUGIN_ROOT:-}" ]]; then

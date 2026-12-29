@@ -2016,6 +2016,12 @@ fn run_runtime_lane(args: &[OsString]) {
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
     if lane == "daemon" {
+        // The daemon reads panes through `FNO_MUX_DIR` alone, and only this
+        // front door can resolve the dir. A launcher that exported none (the
+        // installer, launchd) would leave the screen scrape blind.
+        if std::env::var_os("FNO_MUX_DIR").is_none_or(|v| v.is_empty()) {
+            std::env::set_var("FNO_MUX_DIR", proto::mux_dir());
+        }
         fno_agent::entry::daemon_main(rest);
     } else {
         fno_agent::entry::worker_main(rest);

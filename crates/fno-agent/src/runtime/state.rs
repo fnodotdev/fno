@@ -1919,8 +1919,7 @@ impl RegistryEntry {
     }
 
     /// True when `sid` names this row in any primary or alias id field.
-    /// Unlike [`crate::runtime::daemon::entry_holds_session`] this also reads
-    /// `harness_session_id`, the field a session-report join or a lane stamp
+    /// `harness_session_id` is the field a session-report join or a lane stamp
     /// writes first, so a lane can recognize the row its own turn produced.
     /// `related_session_id` is deliberately excluded: an additive observation
     /// against another session's primary must not read as ownership.

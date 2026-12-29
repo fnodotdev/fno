@@ -51,6 +51,31 @@ pub(crate) fn buffer_pending_report(
     BufferOutcome::Buffered
 }
 
+/// A plugin's first state push can beat its own session report: the push waits
+/// in the buffer until the row learns the id. Apply it then. Flushing only once
+/// a row holds the id keeps an unmatched report buffered.
+pub(super) fn flush_after_session_report(ctx: &Ctx, req: &Request) {
+    use serde::Deserialize;
+    #[derive(Deserialize)]
+    struct Reported {
+        session_id: String,
+    }
+    let Ok(reported) = Reported::deserialize(&req.params) else {
+        return;
+    };
+    let Ok(registry) = state::load_registry(&ctx.home.registry_json()) else {
+        return;
+    };
+    let Some(row) = registry
+        .entries
+        .iter()
+        .find(|e| entry_holds_session(e, &reported.session_id))
+    else {
+        return;
+    };
+    flush_buffered_inside_leg(ctx, &reported.session_id, &row.name);
+}
+
 /// Flush a buffered early-push report onto its session's row AFTER the row is
 /// registered (E3.3 flush).
 ///
