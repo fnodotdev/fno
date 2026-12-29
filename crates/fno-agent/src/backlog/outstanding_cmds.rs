@@ -701,6 +701,11 @@ fn deliver_answer(
     } else {
         "--steer"
     };
+    // The user's answer is never typed over unsent text, and nothing sends it
+    // later: say so, and record it as not delivered.
+    if from_user && crate::mail_hold::holds_unsent_text(&full_id, chrono::Utc::now()) {
+        return not_sent_over_unsent_text(qid, &shown, &did, asker, session_id);
+    }
     // The pass names the question, and the gate re-reads its stored answer.
     let answer_to = from_user.then_some(qid);
     let kept = keep_reason(&full_id, asker, answer_to);
@@ -745,9 +750,7 @@ fn deliver_answer(
             from_user,
             &format!("Your answer to {shown} is kept and delivers later. {why}"),
         );
-        return format!(
-            "outstanding: {shown} answered and kept: {why}. It delivers to {asker} later; do not type it again. (decision {did})"
-        );
+        return format!("outstanding: {shown} answered and kept: {why}. (decision {did})");
     }
     // The send is accepted by some lane, so the answer reaches the asker
     // exactly once through it: the terminal delivery row keeps the
@@ -833,6 +836,24 @@ fn asker_session(
     Asker::At(full_id)
 }
 
+/// The user's answer that unsent text kept off the asker's prompt line: the
+/// delivery row reads failed, and the user is told how to hand it over.
+fn not_sent_over_unsent_text(
+    qid: &str,
+    shown: &str,
+    did: &str,
+    asker: &str,
+    session_id: Option<&str>,
+) -> String {
+    let why =
+        "its prompt line holds unsent text. Send that line, then type the answer in that window";
+    crate::attention_reply::mark_endpoint_delivery(qid, "failed", why, session_id);
+    tell_user(true, &did_not_arrive(shown, asker, why));
+    format!(
+        "outstanding: {shown} answered, but the answer did NOT go in to asker {asker}: {why}. (decision {did})"
+    )
+}
+
 /// Why the answer waits, or None to send it live. A hold, or unsent text in
 /// the asker's prompt line, keeps it: the plain send queues it on the bus and
 /// the hold's release drains it.
@@ -840,7 +861,7 @@ fn keep_reason(full_id: &str, asker: &str, answer_to: Option<&str>) -> Option<St
     let now = chrono::Utc::now();
     if crate::mail_hold::holds_unsent_text(full_id, now) {
         return Some(format!(
-            "held: {asker}'s prompt line holds unsent text, it goes in after you send that line"
+            "not delivered: {asker}'s prompt line holds unsent text, the answer is queued on the bus"
         ));
     }
     // Only a hold with an end keeps an answer. A bus-only row has none, and
