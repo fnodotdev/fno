@@ -1005,6 +1005,13 @@ describe("opencode file tools name their file to the real guards", () => {
         await run("patch", patch(".claude/worktrees/x-1/a.txt"))
         await expect(run("edit", { path: "a.txt" })).rejects.toThrow("checkout are blocked")
         await expect(run("patch", patch("a.txt"))).rejects.toThrow("checkout are blocked")
+        // `~` is the home folder, an indented context line names no file, and
+        // an added file is judged as a Write.
+        await expect(run("edit", { path: "~/../a.txt" })).rejects.toThrow("checkout are blocked")
+        const quoted = patch(join(task, "a.txt")).patchText.replace("-a", " *** Update File: a.txt\n-a")
+        await run("patch", { patchText: quoted })
+        const add = `*** Begin Patch\n*** Add File: ${join(task, "plans", "q.md")}\n+x\n*** End Patch`
+        await expect(run("patch", { patchText: add })).rejects.toThrow("plan-location")
         await expect(run("write", { path: join(task, "plans", "p.md"), content: "x" })).rejects.toThrow(
           "plan-location",
         )
