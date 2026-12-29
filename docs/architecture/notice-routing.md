@@ -51,7 +51,7 @@ The fold ledger is `~/.fno/state/notice-route/fold.json`. The node still carries
 
 ## Urgency
 
-A daemon notice to a lead is `act` or `inform`. An `act` notice goes live at once. An `inform` notice is stored as a `routine` bus row: it starts no turn, and the lead's next prompt shows it as one line per sender. When the stored write fails or the recipient holds no role, it goes live.
+A daemon notice to a lead is `act` or `inform`. An `act` notice goes live at once. An `inform` notice is stored as a `routine` bus row and starts no turn. The lead's next prompt shows it as one line per sender. When the stored write fails or the recipient holds no role, it goes live.
 
 | Notice | Urgency |
 |---|---|
