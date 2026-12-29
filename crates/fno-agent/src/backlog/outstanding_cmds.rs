@@ -1618,8 +1618,14 @@ pub(crate) fn file_ask(filing: AskFiling, cwd: &Path) -> (i32, Option<String>) {
         (Some(s), Some(_)) => Some(crate::identity::canonical_handle(s)),
         _ => Some(crate::identity::person_token()),
     };
-    // Nothing is recorded on a template request, so no law row can refuse it.
-    let laws = if template {
+    // A permission ask holds a worker's call for the user.
+    let permission_ask = subject
+        .as_deref()
+        .is_some_and(|s| s.contains(crate::thread_permission::SUBJECT_MARK));
+    // No law rows for a template, which records nothing, or a permission ask:
+    // its shown command can name a law, which the intake would read as a
+    // retraction and stamp over the permission subject.
+    let laws = if template || permission_ask {
         Vec::new()
     } else {
         live_law_rows()
@@ -1627,10 +1633,7 @@ pub(crate) fn file_ask(filing: AskFiling, cwd: &Path) -> (i32, Option<String>) {
     let who = crate::backlog::birth::display_name(&crate::paths::worktree_repo_root(&cwd));
     // Under the ladder the row sits with the asker's lead first; no lead with
     // a session to wake is the user rung, today's behavior. A permission ask
-    // holds a worker's call for the user, so no lead's beat delays it.
-    let permission_ask = subject
-        .as_deref()
-        .is_some_and(|s| s.contains(crate::thread_permission::SUBJECT_MARK));
+    // skips the ladder, so no lead's beat delays it.
     let parsed = crate::escalation::parse(&text);
     // Nobody is told of a blocker with no live lead: the daemon hands it to
     // the next one.
