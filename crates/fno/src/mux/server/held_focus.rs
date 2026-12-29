@@ -187,6 +187,15 @@ impl Core {
             KeeperOutcome::Kept => return Some(pid),
             KeeperOutcome::Revive => self.keepers_cleared = Some(pid),
         }
+        let seated = self.revive_held(client_id, pid, held, vp);
+        if !self.held_workers.contains_key(&pid) {
+            self.keepers_cleared = None;
+        }
+        seated
+    }
+
+    /// No keeper holds the session: the canonical revive of a held seat.
+    fn revive_held(&mut self, client_id: u64, pid: u64, held: HeldWorker, vp: Rect) -> Option<u64> {
         let mut focus_pid = pid;
         let current = self.agents.iter().find(|agent| {
             agent.harness.as_deref() == Some(held.harness.as_str())
@@ -290,9 +299,6 @@ impl Core {
                     self.notice(client_id, format!("resume failed: {error}"));
                 }
             }
-        }
-        if !self.held_workers.contains_key(&pid) {
-            self.keepers_cleared = None;
         }
         Some(focus_pid)
     }
@@ -418,12 +424,14 @@ impl Core {
                 &out_tx,
                 &exit_tx,
             );
-            let _ = core_tx.blocking_send(CoreMsg::HeldKeeperReady {
-                id: client_id,
-                pid: held_pid,
-                replay,
-                verdict: Box::new(verdict),
-            });
+            core_tx
+                .blocking_send(CoreMsg::HeldKeeperReady {
+                    id: client_id,
+                    pid: held_pid,
+                    replay,
+                    verdict: Box::new(verdict),
+                })
+                .ok();
         });
         None
     }

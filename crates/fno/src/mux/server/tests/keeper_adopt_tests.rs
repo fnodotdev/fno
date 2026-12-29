@@ -497,7 +497,7 @@ fn focusing_a_held_seat_attaches_the_keeper_that_runs_it_and_starts_nothing() {
         "the adopted pane holds the placeholder's seat, at the socket's own key"
     );
     assert!(
-        !core.panes[&3].unreconciled,
+        core.panes.get(&3).is_some_and(|p| !p.unreconciled),
         "a birth-key adoption stays reconciled"
     );
     assert_eq!(core.panes.len(), panes, "the placeholder swapped, no spawn");
@@ -602,7 +602,9 @@ fn focusing_a_held_seat_whose_keeper_cannot_be_attached_keeps_the_seat() {
 
     assert!(core.panes.contains_key(&held), "the placeholder stays");
     assert!(
-        core.panes[&held].vt.text().contains("re-adopt failed"),
+        core.panes
+            .get(&held)
+            .is_some_and(|p| p.vt.text().contains("re-adopt failed")),
         "the seat says why"
     );
     assert!(
