@@ -96,7 +96,7 @@ The doors split config keys on `.`. A target that itself holds a dot is refused 
 
 `fno config plugin open` re-checks the same project at launch and names the deciding file in its refusal. A layout graft asks the anchor pane's project before it builds: a mod off there fills its slot with a shell.
 
-`.fno` is typically not tracked. A profile travels to another machine only when the project tracks its `.fno/config.toml`; until then it switches on the machine holding the file alone.
+`.fno` is typically not tracked. If a project tracks its `.fno/config.toml`, the profile travels to other machines. Without that, it switches only the machine that holds the file.
 
 ## The trust boundary
 
