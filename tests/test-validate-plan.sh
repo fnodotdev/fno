@@ -1442,6 +1442,16 @@ if grep -q "OK:    ask_num.md: ## Ask and ## Consumers present (step 2c gate)" <
 else
     fail "AC14f: number-form ruling: $ASK_NUM_OUT"
 fi
+# The same bad table, read from a user's project (no scope table at its
+# root): the sibling, law, mux and tui rows are not owed there.
+mkdir -p "$TMPDIR_BASE/userproj"
+USER_OUT=$(cd "$TMPDIR_BASE/userproj" && git init -q && bash "$VALIDATE" "$PLAN_ASK_BAD" 2>&1) || true
+if ! grep -qE "## Consumers has no row for '(sibling|law|mux|tui)'" <<< "$USER_OUT" \
+    && grep -q "## Consumers has no row for 'build'" <<< "$USER_OUT"; then
+    pass "AC14g: a user's project owes no fno-surface Consumers rows"
+else
+    fail "AC14g: user-project rows: $USER_OUT"
+fi
 
 # --- AC15: Probe portability (backslash-b in git grep -E, grep -P, grep -c) ---
 echo ""
