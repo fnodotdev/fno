@@ -2665,11 +2665,9 @@ pub fn run_adopt(rest: &[String], home: &AgentsHome) -> i32 {
         Ok((row, fno_id, source)) => {
             // A store hit can answer with a row it never wrote. Success is
             // only what a read-back shows.
-            let sid = row
-                .get("harness_session_id")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            if source != AdoptSource::Registry && !crate::adopt_row::row_is_stored(home, sid) {
+            if source != AdoptSource::Registry
+                && !crate::adopt_row::answered_row_is_stored(home, &row)
+            {
                 eprintln!(
                     "fno agent registry adopt: no registry row was written for session {session_id}; nothing was adopted"
                 );

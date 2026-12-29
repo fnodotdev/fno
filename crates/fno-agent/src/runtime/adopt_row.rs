@@ -10,6 +10,7 @@
 
 use crate::paths::AgentsHome;
 use crate::state::RegistryEntry;
+use serde::Deserialize;
 use serde_json::{json, Value};
 
 /// Why the carried row was not written.
@@ -25,6 +26,26 @@ pub(crate) enum CarryError {
     Write(String),
     #[error("the read-back shows no row named {0:?} for this session")]
     NotStored(String),
+}
+
+/// The two keys this door reads off a stored or returned row.
+#[derive(Default, Deserialize)]
+struct Keys {
+    #[serde(default)]
+    harness_session_id: Option<String>,
+    #[serde(default)]
+    cwd: Option<String>,
+}
+
+fn keys(row: &Value) -> Keys {
+    Keys::deserialize(row).unwrap_or_default()
+}
+
+/// True when the registry holds the row an adopt answered with.
+pub(crate) fn answered_row_is_stored(home: &AgentsHome, row: &Value) -> bool {
+    keys(row)
+        .harness_session_id
+        .is_some_and(|sid| row_is_stored(home, &sid))
 }
 
 /// True when the registry holds a row for `sid`.
@@ -129,10 +150,10 @@ fn print_row(home: &AgentsHome, sid: &str) -> Option<Value> {
     let rows = crate::client_commands::read_registry_entries(&home.registry_json()).ok()?;
     let row = rows
         .into_iter()
-        .find(|r| r.get("harness_session_id").and_then(Value::as_str) == Some(sid))?;
-    let cwd = row.get("cwd").and_then(Value::as_str).unwrap_or_default();
+        .find(|r| keys(r).harness_session_id.as_deref() == Some(sid))?;
+    let cwd = keys(&row).cwd.unwrap_or_default();
     let manifest_cwd =
-        crate::manifest_lookup::find_manifest_for_session_at(sid, std::path::Path::new(cwd))
+        crate::manifest_lookup::find_manifest_for_session_at(sid, std::path::Path::new(&cwd))
             .ok()
             .flatten()
             .map(|m| m.owner_cwd);

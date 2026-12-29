@@ -2,7 +2,7 @@
 //! session works in, that neither end of the worktree sync is a main checkout,
 //! and that the target holds nothing the move would destroy.
 
-use super::{code, login, sh_quote, ssh_argv, MovePlan, Refusal, Row, Shell, Step};
+use super::{code, login, sh_quote, ssh_argv, Fault, MovePlan, Refusal, Row, Shell, Step};
 use serde::Deserialize;
 use std::collections::HashSet;
 use std::fmt;
@@ -318,13 +318,11 @@ pub(super) enum Held {
     },
 }
 
-fn remote_run(shell: &dyn Shell, host: &str, remote: &str) -> Result<String, String> {
-    let out = shell
-        .run("ssh", &ssh_argv(host, &login(remote)))
-        .map_err(|e| e.0)?;
+fn remote_run(shell: &dyn Shell, host: &str, remote: &str) -> Result<String, Fault> {
+    let out = shell.run("ssh", &ssh_argv(host, &login(remote)))?;
     if out.code != 0 {
         let last = out.stderr.lines().rev().find(|l| !l.trim().is_empty());
-        return Err(last.unwrap_or("ssh exited nonzero").to_string());
+        return Err(Fault(last.unwrap_or("ssh exited nonzero").to_string()));
     }
     Ok(out.stdout)
 }
@@ -340,7 +338,7 @@ pub(super) fn target_held(shell: &dyn Shell, plan: &MovePlan) -> Result<Held, Bl
     let probe = format!(
         "if [ -e {p} ]; then git -C {p} rev-parse --path-format=absolute --show-toplevel --git-dir --git-common-dir && git -C {p} rev-parse --abbrev-ref HEAD && git -C {p} rev-parse HEAD; else echo absent; fi"
     );
-    let out = remote_run(shell, &plan.host, &probe).map_err(unread)?;
+    let out = remote_run(shell, &plan.host, &probe).map_err(|f| unread(f.0))?;
     let lines: Vec<&str> = out.lines().map(str::trim).collect();
     match lines.as_slice() {
         ["absent"] => Ok(Held::Absent),
@@ -431,11 +429,11 @@ fn check_target_work(shell: &dyn Shell, plan: &MovePlan) -> Result<(), Blocked> 
         &plan.host,
         &format!("git -C {p} status --porcelain -z --untracked-files=all"),
     )
-    .map_err(unread)?;
+    .map_err(|f| unread(f.0))?;
     let dirty: HashSet<&str> = status_paths(&status).into_iter().collect();
     let files = if plan.dirty {
-        let tracked =
-            remote_run(shell, &plan.host, &format!("git -C {p} ls-files -z")).map_err(unread)?;
+        let tracked = remote_run(shell, &plan.host, &format!("git -C {p} ls-files -z"))
+            .map_err(|f| unread(f.0))?;
         let clean: HashSet<&str> = tracked
             .split('\0')
             .filter(|f| !f.is_empty() && !dirty.contains(f))
