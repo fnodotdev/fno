@@ -176,7 +176,8 @@ pub(super) fn prove_target_blocking(
 /// reads as unknown (`Err`), never absence: the union's rule is that a
 /// failed root is evidence, never clean absence.
 pub(super) fn roster_still_hosts(short: &str, session_id: Option<&str>) -> Result<bool, ()> {
-    let (roster, failed) = ClaudeRoster::load_merged_accounts().map_err(|_| ())?;
+    let (roster, failed) = ClaudeRoster::load_merged_accounts();
+    let roster = roster.map_err(|_| ())?;
     let hosted = session_id
         .filter(|sid| !sid.is_empty())
         .and_then(|sid| roster.find(sid))

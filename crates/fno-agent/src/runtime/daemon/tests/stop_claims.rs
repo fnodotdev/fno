@@ -146,9 +146,9 @@ async fn a_confirmed_stop_releases_the_stopped_holders_dead_claims() {
     );
     assert_eq!(released[0]["key"], "node:x-stop");
     assert!(
-        !crate::claim_store::read_at_path(&claim_path)
+        crate::claim_store::read_at_path(&claim_path)
             .unwrap()
-            .is_some(),
+            .is_none(),
         "the dead claim is gone"
     );
     std::env::remove_var("FNO_CLAIMS_ROOT");
@@ -246,9 +246,9 @@ async fn a_stored_exited_row_is_proved_before_it_is_answered() {
             .unwrap_or_else(|| panic!("claims receipt lists releases: {claims}"));
         assert_eq!(released.len(), 1, "{claims}");
         assert!(
-            !crate::claim_store::read_at_path(&claim_path)
+            crate::claim_store::read_at_path(&claim_path)
                 .unwrap()
-                .is_some(),
+                .is_none(),
             "the dead claim is released by the proved stop"
         );
         let events = std::fs::read_to_string(home.events_jsonl()).unwrap_or_default();

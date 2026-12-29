@@ -307,7 +307,7 @@ async fn stop_body(ctx: &Ctx, req: &Request) -> (Response, Option<RegistryEntry>
     // PTY path below would write `status = Exited`, which Python's loader
     // rejects (Codex P1, PR #364).
     if entry.short_id.is_empty() {
-        // scarlett change 3: a stored-Exited row that just proved Live never
+        // A stored-Exited row that just proved Live never
         // answers `stopped` from this no-op arm, which stops nothing.
         if let Some(reason) = exited_live {
             let _ = ctx.emitter.emit(
