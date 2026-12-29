@@ -9,15 +9,49 @@
 //! refuses with one line; guessing "main" is what put a master-default user
 //! here. There is no gh read, so the answer costs no API quota.
 
+use std::fmt;
 use std::path::Path;
 
 use super::pr_push::{run_labeled, READ_TIMEOUT};
 
-/// The remote's default branch name, with `origin/<name>` materialized
-/// locally for the caller's diff ranges. One refusal line per failure; the
-/// caller prefixes its own command tag.
-pub(crate) fn resolve(git_bin: &str, cwd: &Path) -> Result<String, String> {
-    let ask = "could not ask origin for its default branch";
+/// Why the remote's default branch is unknowable. Each variant prints the
+/// one line the push and create print before refusing; the caller prefixes
+/// its own command tag.
+#[derive(Debug)]
+pub(crate) enum BaseAskError {
+    /// git itself failed: git's first stderr line.
+    Git(String),
+    /// The remote answered the symref ask with nothing: an empty remote.
+    Empty,
+    /// The advertised name fails `git check-ref-format`.
+    Invalid(String),
+    /// The base ref could not be fetched: the name, then git's first
+    /// stderr line.
+    Fetch(String, String),
+}
+
+impl fmt::Display for BaseAskError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Git(line) => write!(f, "could not ask origin for its default branch: {line}"),
+            Self::Empty => write!(
+                f,
+                "origin advertises no default branch (an empty remote has no base to diff against)"
+            ),
+            Self::Invalid(name) => {
+                write!(f, "origin's default branch name is not a valid ref: {name}")
+            }
+            Self::Fetch(name, line) => write!(
+                f,
+                "could not fetch origin's default branch '{name}': {line}"
+            ),
+        }
+    }
+}
+
+/// The remote's default branch name, with `origin/<name>` fetched so the
+/// caller's diff ranges read it locally. One refusal line per failure.
+pub(crate) fn resolve(git_bin: &str, cwd: &Path) -> Result<String, BaseAskError> {
     let (ok, out, err) = run_labeled(
         "pr-base-branch",
         git_bin,
@@ -25,10 +59,10 @@ pub(crate) fn resolve(git_bin: &str, cwd: &Path) -> Result<String, String> {
         cwd,
         READ_TIMEOUT,
     )
-    .map_err(|e| format!("{ask}: {e}"))?;
+    .map_err(BaseAskError::Git)?;
     if !ok {
         let first = err.lines().next().unwrap_or("git ls-remote failed");
-        return Err(format!("{ask}: {}", first.trim()));
+        return Err(BaseAskError::Git(first.trim().to_string()));
     }
     let name = out
         .lines()
@@ -36,10 +70,7 @@ pub(crate) fn resolve(git_bin: &str, cwd: &Path) -> Result<String, String> {
             line.strip_prefix("ref: refs/heads/")
                 .and_then(|rest| rest.strip_suffix("\tHEAD"))
         })
-        .ok_or_else(|| {
-            "origin advertises no default branch (an empty remote has no base to diff against)"
-                .to_string()
-        })?
+        .ok_or(BaseAskError::Empty)?
         .to_string();
     let refs = format!("refs/heads/{name}");
     let (ok, _, _) = run_labeled(
@@ -49,11 +80,9 @@ pub(crate) fn resolve(git_bin: &str, cwd: &Path) -> Result<String, String> {
         cwd,
         READ_TIMEOUT,
     )
-    .map_err(|e| format!("origin's default branch name is not a valid ref: {e}"))?;
+    .map_err(BaseAskError::Invalid)?;
     if !ok {
-        return Err(format!(
-            "origin's default branch name is not a valid ref: {name}"
-        ));
+        return Err(BaseAskError::Invalid(name));
     }
     let refspec = format!("+refs/heads/{name}:refs/remotes/origin/{name}");
     let (ok, _, err) = run_labeled(
@@ -63,13 +92,10 @@ pub(crate) fn resolve(git_bin: &str, cwd: &Path) -> Result<String, String> {
         cwd,
         READ_TIMEOUT,
     )
-    .map_err(|e| format!("could not fetch origin's default branch '{name}': {e}"))?;
+    .map_err(|e| BaseAskError::Fetch(name.clone(), e))?;
     if !ok {
         let first = err.lines().next().unwrap_or("git fetch failed");
-        return Err(format!(
-            "could not fetch origin's default branch '{name}': {}",
-            first.trim()
-        ));
+        return Err(BaseAskError::Fetch(name, first.trim().to_string()));
     }
     Ok(name)
 }
