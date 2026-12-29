@@ -270,60 +270,57 @@ fn read_and_take_give_one_answer() {
         let held = matches!(take, crate::claims::AcquireOutcome::HeldByOther { .. });
         assert_eq!(held, want != Stale, "{case} take: {take:?}");
     };
-    let row = |name: &str, status: &str, session: &str| {
-        serde_json::json!({
-            "name": name,
-            "status": status,
-            "harness": "claude",
-            "cwd": "/w",
-            "created_at": "2026-12-29T00:00:00Z",
-            "harness_session_id": session,
-        })
-    };
     let exited = "9550b352-0000-4000-8000-000000000000";
-    let mut live = row("w-live", "live", "s-live");
-    live["pid"] = serde_json::json!(std::process::id());
-    live["pid_start_time"] = serde_json::json!(own_pid_start());
-    let mut parked = row("w-parked", "orphaned", "s-parked");
-    parked["liveness"] = serde_json::json!("alive");
-    parked["liveness_measured_at"] = serde_json::json!(z_stamp(10));
-    with_registry(
-        serde_json::json!([live, parked, row("w-exited", "exited", exited)]),
-        || {
-            check("live", "s-live", HOUR, Live);
-            check("parked", "s-parked", -60_000, Live);
-            // Control: the probe itself reads this session unreachable.
-            let probe = crate::truth_probe::family1_truth_probe(exited).expect("probe answers");
-            assert_eq!(probe.reachability.as_deref(), Some("unreachable"));
-            check("unreachable", exited, HOUR, Suspect);
-            check("norow", "s-norow", HOUR, Suspect);
-            check("elsewhere", exited, HOUR, Suspect);
-            check(
-                "ended",
-                "s-ended",
-                -crate::claims::UNRESOLVED_GRACE_MS - 60_000,
-                Stale,
-            );
-            // A record that changes under the witness stays held.
-            let (path, rec) = seed("changed", "s-before", HOUR);
-            let witness = |_: &crate::claims::ClaimRecord| {
-                let mut moved = rec.clone();
-                moved.session_id = Some("s-after".into());
-                crate::claim_store::seed_at_path(&path, &moved);
-                crate::claims::SessionLiveness::Absent
-            };
-            let take = crate::claims::acquire_with_session_witness(
-                &rec.key,
-                "target-session:next",
-                crate::claims::AcquireOpts::default(),
-                Some(&witness),
-            );
-            assert!(
-                matches!(take, crate::claims::AcquireOutcome::HeldByOther { .. }),
-                "{take:?}"
-            );
+    let rows = serde_json::json!([
+        {
+            "name": "w-live", "status": "live", "harness": "claude", "cwd": "/w",
+            "created_at": "2026-12-29T00:00:00Z", "harness_session_id": "s-live",
+            "pid": std::process::id(), "pid_start_time": own_pid_start(),
         },
-    );
+        {
+            "name": "w-parked", "status": "orphaned", "harness": "claude", "cwd": "/w",
+            "created_at": "2026-12-29T00:00:00Z", "harness_session_id": "s-parked",
+            "liveness": "alive", "liveness_measured_at": z_stamp(10),
+        },
+        {
+            "name": "w-exited", "status": "exited", "harness": "claude", "cwd": "/w",
+            "created_at": "2026-12-29T00:00:00Z", "harness_session_id": exited,
+        },
+    ]);
+    with_registry(rows, || {
+        check("live", "s-live", HOUR, Live);
+        check("parked", "s-parked", -60_000, Live);
+        // Control: the probe itself reads this session unreachable.
+        let probe = crate::truth_probe::family1_truth_probe(exited).expect("probe answers");
+        assert_eq!(probe.reachability.as_deref(), Some("unreachable"));
+        check("unreachable", exited, HOUR, Suspect);
+        check("norow", "s-norow", HOUR, Suspect);
+        check("elsewhere", exited, HOUR, Suspect);
+        check(
+            "ended",
+            "s-ended",
+            -crate::claims::UNRESOLVED_GRACE_MS - 60_000,
+            Stale,
+        );
+        // A record that changes under the witness stays held.
+        let (path, rec) = seed("changed", "s-before", HOUR);
+        let witness = |_: &crate::claims::ClaimRecord| {
+            let mut moved = rec.clone();
+            moved.session_id = Some("s-after".into());
+            crate::claim_store::seed_at_path(&path, &moved);
+            crate::claims::SessionLiveness::Absent
+        };
+        let take = crate::claims::acquire_with_session_witness(
+            &rec.key,
+            "target-session:next",
+            crate::claims::AcquireOpts::default(),
+            Some(&witness),
+        );
+        assert!(
+            matches!(take, crate::claims::AcquireOutcome::HeldByOther { .. }),
+            "{take:?}"
+        );
+    });
     with_registry(serde_json::json!("unreadable"), || {
         check("unreadable", "s-unreadable", HOUR, Suspect);
     });
