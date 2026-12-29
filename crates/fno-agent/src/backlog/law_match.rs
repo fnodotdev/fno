@@ -4375,7 +4375,7 @@ pub(crate) mod scope_tests {
                 assert_eq!(renewed.get(key), want.as_ref(), "renew: {key}");
             }
             assert_eq!(renewed.pointer("/reach"), Some(&json!("project:demo")));
-            assert_eq!(renewed.get("quote"), None);
+            assert_eq!(renewed.pointer("/quote"), None);
             // An ordinary project law needs no certificate; a wide one does.
             assert_eq!(crate::law_restore::copy_refusal(&renewed), None);
             let mut wide = renewed.clone();
