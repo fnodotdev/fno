@@ -1059,13 +1059,12 @@ fn corrections(errors: &[Error], layers: &[(PathBuf, Value)]) -> Vec<String> {
         .collect()
 }
 
-/// Whether a plain `config set` would miss `file`: it is neither the global
-/// file's folder nor the `FNO_CONFIG` pin.
-fn is_project_file(file: &str) -> bool {
-    let file = std::path::Path::new(file);
+/// Whether a plain `config set` would miss `file`: it sits outside the global
+/// file's folder. Under a `FNO_CONFIG` pin no project file is read, so never.
+pub(crate) fn is_project_file(file: &str) -> bool {
+    let pinned = std::env::var_os("FNO_CONFIG").is_some_and(|v| !v.is_empty());
     let global = crate::config_cli::global_settings_path();
-    let pin = std::env::var_os("FNO_CONFIG");
-    file.parent() != global.parent() && pin.as_deref().map(std::path::Path::new) != Some(file)
+    !pinned && std::path::Path::new(file).parent() != global.parent()
 }
 
 /// The first priority-ordered layer holding the key; one trailing segment

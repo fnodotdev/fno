@@ -83,10 +83,12 @@ fn layer(path: &Path) -> Res<Option<Layer>> {
                     "sandbox.provider",
                     p,
                     &Provider::VALUES,
-                    path.parent()
-                        != std::env::var_os("HOME")
-                            .map(|home| Path::new(&home).join(".fno"))
-                            .as_deref(),
+                    // A pinned FNO_CONFIG reads as global, as in `policy`.
+                    !std::env::var_os("FNO_CONFIG").is_some_and(|v| !v.is_empty())
+                        && path.parent()
+                            != crate::agents_config::global_config_path()
+                                .as_deref()
+                                .and_then(Path::parent),
                 )
             )));
         }
