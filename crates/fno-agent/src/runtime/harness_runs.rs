@@ -649,11 +649,10 @@ impl Run {
             let mut cmd = Command::new("gh");
             cmd.args(["pr", "view", &pr.to_string(), "--json", "headRefOid"])
                 .current_dir(&self.marker.repo);
-            let (code, output) = run_command_bounded(cmd, COMMAND_BOUND_S);
-            (code == Some(0))
-                .then(|| first_json::<HeadView>(&output))
-                .flatten()
-                .map(|view| view.head)
+            let out = crate::gh_budget::output(cmd)
+                .ok()
+                .filter(|o| o.status.success())?;
+            first_json::<HeadView>(&String::from_utf8_lossy(&out.stdout)).map(|view| view.head)
         });
         TaskFacts {
             done_pr_green: self.events("termination").iter().any(|e| {
