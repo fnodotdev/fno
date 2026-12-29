@@ -1058,7 +1058,7 @@ pub(crate) fn check_name(check: &Value) -> String {
 
 /// The URL an Actions check names its work by: the details URL, or the
 /// target URL when the check run carries no details.
-fn check_details_url(check: &Value) -> String {
+fn check_details_url(check: &Value) -> &str {
     let details = s_str(check, "detailsUrl");
     if !details.is_empty() {
         details
@@ -1074,7 +1074,7 @@ pub(crate) fn job_ref(check: &Value) -> Option<(String, String, String)> {
     let re = RE.get_or_init(|| {
         Regex::new(r"^https?://[^/]+/([^/]+)/([^/]+)/actions/runs/\d+/job/(\d+)").unwrap()
     });
-    re.captures(&check_details_url(check))
+    re.captures(check_details_url(check))
         .map(|c| (c[1].to_string(), c[2].to_string(), c[3].to_string()))
 }
 
@@ -1086,7 +1086,7 @@ fn run_ref(check: &Value) -> Option<(String, String, String)> {
     let re = RE.get_or_init(|| {
         Regex::new(r"^https?://[^/]+/([^/]+)/([^/]+)/actions/runs/(\d+)/job/\d+").unwrap()
     });
-    re.captures(&check_details_url(check))
+    re.captures(check_details_url(check))
         .map(|c| (c[1].to_string(), c[2].to_string(), c[3].to_string()))
 }
 
