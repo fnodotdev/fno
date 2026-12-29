@@ -951,6 +951,28 @@ fn a_hold_only_or_outside_hold_red_is_not_one_the_session_can_fix() {
 }
 
 #[test]
+fn a_zero_step_red_is_not_one_the_session_can_fix() {
+    let red = |failures: Value| {
+        fixable_red(&json!({"verdict": "red", "failures": failures, "ci_hold": null}))
+    };
+    // Every failed job proves no step ran (GitHub started no jobs, a failed
+    // billing setup is the common one): no commit fixes it, so the park may
+    // hold.
+    assert!(!red(json!([
+        {"check": "fno-sh", "job_id": "1", "steps_ran": 0},
+        {"check": "docs-drift", "job_id": "2", "steps_ran": 0},
+    ])));
+    // One entry that names a real failed step is work the session can do, so
+    // the mixed red stays fixable and the park refuses.
+    assert!(red(json!([
+        {"check": "fno-sh", "job_id": "1", "steps_ran": 0},
+        {"check": "build", "step": "cargo test"},
+    ])));
+    // A missing proof (an unreadable or absent step count) keeps the red.
+    assert!(red(json!([{"check": "fno-sh"}])));
+}
+
+#[test]
 fn the_warmer_names_the_repo_it_warms() {
     let dir = temp_cache_dir("warmer-repo");
     let capture = dir.join("argv");

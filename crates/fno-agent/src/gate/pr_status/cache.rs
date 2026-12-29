@@ -879,8 +879,8 @@ pub(crate) fn git_slug(cwd: &Path) -> Option<String> {
 /// What the newest stored answer says about a PR, with no network read.
 pub(crate) struct CachedFacts {
     pub head: String,
-    /// A red this PR can fix: a red made only of outside holds or the pr-hold
-    /// aggregate is not one.
+    /// A red this PR can fix: a red made only of outside holds, the pr-hold
+    /// aggregate or zero-step CI failures that no commit heals is not one.
     pub red: bool,
     /// Every check on the head has answered.
     pub settled: bool,
@@ -900,6 +900,17 @@ fn fixable_red(out: &Value) -> bool {
         && crate::lenient_de::parse::<super::de::CiHoldTail>(out)
             .ci_hold
             .is_none()
+        && !no_steps_red(out)
+}
+
+/// A red whose every detailed failure proves no job step ran: GitHub started
+/// no jobs (a failed billing setup is the common one), so no commit heals it
+/// and a finished worker may park. An absent or empty `failures` array, or
+/// any entry without the `steps_ran: 0` proof, keeps the red fixable.
+fn no_steps_red(out: &Value) -> bool {
+    out["failures"].as_array().is_some_and(|rows| {
+        !rows.is_empty() && rows.iter().all(|row| row["steps_ran"].as_u64() == Some(0))
+    })
 }
 
 pub(crate) fn cached_facts(cwd: &Path, pr: u64, repo: Option<&str>) -> Option<CachedFacts> {

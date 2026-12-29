@@ -1185,11 +1185,25 @@ pub(crate) fn collect_failures<P: GhProbe>(
                 .unwrap_or_default();
                 entry["detail"] =
                     json!(format!("log unavailable: {}{remedy}", truncate(&why, 160)));
+                // A 404 log is what a job that never started reads: the job
+                // object's steps block is the proof. An empty array means
+                // GitHub started no step, so the park gate may treat the red
+                // as one no commit fixes. An unreadable or missing steps
+                // block writes nothing, and the red stays fixable.
+                if fetch_job_steps(probe, cwd, &owner, &repo, &job_id)
+                    .is_some_and(|rows| rows.is_empty())
+                {
+                    entry["steps_ran"] = json!(0);
+                }
             }
             Ok(log) if log.is_empty() => {
                 // No log text (an empty log): the job object still names WHICH
                 // step failed beside the consequence the unreached steps spell out.
                 let steps = fetch_job_steps(probe, cwd, &owner, &repo, &job_id);
+                if steps.as_ref().is_some_and(|rows| rows.is_empty()) {
+                    entry["steps_ran"] = json!(0);
+                }
+                let steps = steps.unwrap_or_default();
                 let unreached = unreached_job_steps(&steps);
                 if !unreached.is_empty() {
                     entry["unreached_steps"] = json!(unreached);
@@ -1217,7 +1231,8 @@ pub(crate) fn collect_failures<P: GhProbe>(
                     None => {
                         // No runner lines: a plain multi-step job, so the
                         // GitHub steps after the failed one are the unreached work.
-                        let steps = fetch_job_steps(probe, cwd, &owner, &repo, &job_id);
+                        let steps =
+                            fetch_job_steps(probe, cwd, &owner, &repo, &job_id).unwrap_or_default();
                         let unreached = unreached_job_steps(&steps);
                         if !unreached.is_empty() {
                             entry["unreached_steps"] = json!(unreached);
@@ -1248,28 +1263,30 @@ pub(crate) fn collect_failures<P: GhProbe>(
     out
 }
 
+/// The Actions job object's steps, or None when the read failed or the job
+/// carried no steps block: "ran no steps" and "unreadable" are different
+/// facts, and only an empty array proves no step ran.
 fn fetch_job_steps<P: GhProbe>(
     probe: &P,
     cwd: &Path,
     owner: &str,
     repo: &str,
     job_id: &str,
-) -> Vec<Value> {
+) -> Option<Vec<Value>> {
     let args = vec![
         "api".to_string(),
         format!("repos/{owner}/{repo}/actions/jobs/{job_id}"),
     ];
     let Ok((ok, stdout, _)) = probe.run_gh(cwd, &args) else {
-        return Vec::new();
+        return None;
     };
     if !ok {
-        return Vec::new();
+        return None;
     }
     serde_json::from_str::<Value>(&stdout)
         .ok()
         .and_then(|job| parse::<de::StepsTail>(&job).steps)
         .and_then(|s| s.as_array().cloned())
-        .unwrap_or_default()
 }
 
 fn truncate(text: &str, cap: usize) -> String {
