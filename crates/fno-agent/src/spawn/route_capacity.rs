@@ -118,24 +118,46 @@ fn identity_evidence(harness: &str, accounts: &[String], root: &Path) -> Map<Str
 /// --json` map. Returns None on an unreadable config or past `timeout`:
 /// fail-open, the readings stay as they were. A probe still running at the
 /// deadline finishes on its thread; its cache write is atomic.
-#[cfg(not(test))]
 pub(crate) fn refresh_usage_readings(
     cwd: &Path,
     timeout: std::time::Duration,
 ) -> Option<Map<String, Value>> {
+    probe_readings(cwd, timeout, None)
+}
+
+/// [`refresh_usage_readings`] over the named record ids only: the walk's lanes
+/// read a few accounts, and probing the rest would spend the bound on them.
+pub(crate) fn refresh_usage_readings_for(
+    cwd: &Path,
+    timeout: std::time::Duration,
+    ids: &[String],
+) -> Option<Map<String, Value>> {
+    probe_readings(cwd, timeout, Some(ids.to_vec()))
+}
+
+#[cfg(not(test))]
+fn probe_readings(
+    cwd: &Path,
+    timeout: std::time::Duration,
+    ids: Option<Vec<String>>,
+) -> Option<Map<String, Value>> {
     let (tx, rx) = std::sync::mpsc::channel();
     let cwd = cwd.to_path_buf();
     std::thread::spawn(move || {
-        let _ = tx.send(crate::accounts::usage::refreshed(&cwd));
+        let _ = tx.send(match ids {
+            Some(ids) => crate::accounts::usage::refreshed_for(&cwd, &ids),
+            None => crate::accounts::usage::refreshed(&cwd),
+        });
     });
     rx.recv_timeout(timeout).ok().flatten()
 }
 
 /// A test never probes the live machine: the installed stub answers.
 #[cfg(test)]
-pub(crate) fn refresh_usage_readings(
+fn probe_readings(
     _cwd: &Path,
     _timeout: std::time::Duration,
+    _ids: Option<Vec<String>>,
 ) -> Option<Map<String, Value>> {
     REFRESH_STUB
         .lock()
