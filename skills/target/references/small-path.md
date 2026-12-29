@@ -7,7 +7,7 @@ This file stands in for the Phase loads table. The hooks, the claim, the review 
 1. Call EnterWorktree with the receipt's `worktree:` path. A shell `cd` does not last. When the user typed `--no-merge`, the start command must have carried it.
 2. Follow the receipt's `owed:` and `next:`. Measure each premise first. Its verdict goes under `## Premises` in the plan. With no plan, it goes on the node with `fno backlog note`.
 3. Build. Load `fno:tdd` before you change behavior. Stage files by name.
-4. Run this project's own checks and tests. The receipt's `tests:` line names them. The fno repo runs `cargo fmt --check` instead. It also runs `bash scripts/ci/check-file-budget.sh`. On changed markdown it runs `fno doctor lint style`. Then run `fno do docs surface`.
+4. Run this project's own checks and tests. The receipt's `tests:` line names them. In the fno repo that means `cargo fmt --check`, plus `bash scripts/ci/check-file-budget.sh`. Changed markdown also gets `fno doctor lint style`. Then run `fno do docs surface`.
 5. Run `/fno:review medium --comment` on the final local HEAD, in this session, before the PR. A small path does not make the review smaller.
 6. Run `/fno:ship pr create`. The body carries the `Docs:` line. Then read `fno backlog get <node> --field pr_number` and check that it names this PR.
 7. Arm one watcher, as the Target entry says. Read each posted review and its inline comments at first post. Green checks do not clear a finding.

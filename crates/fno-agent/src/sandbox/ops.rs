@@ -454,10 +454,23 @@ fn export(b: &Bound) -> Res<super::repo::Export> {
     super::repo::export(&b.engine, &b.id, &b.id, &b.base, &b.worktree, &b.store)
 }
 
+/// `origin/<default>` for a push of `branch`, or the refusal when `branch` is
+/// the remote's default under any name. An unknown default refuses too.
+fn push_base(worktree: &Path, branch: &str) -> Res<String> {
+    let default = crate::gate::base_branch::resolve("git", worktree)
+        .map_err(|e| Refusal(format!("{e}; nothing pushed")))?;
+    if branch == default {
+        return Err(Refusal(format!(
+            "the bound branch {branch} is the remote's default branch; a sandbox never pushes there"
+        )));
+    }
+    Ok(format!("origin/{default}"))
+}
+
 /// The files the sandbox head changes against its merge base with the
-/// default branch, so a merge of main never counts.
-fn changed_files(b: &Bound, head: &str) -> Res<Vec<String>> {
-    let base = git(b, &["merge-base", "origin/main", head]).unwrap_or_else(|_| b.base.clone());
+/// default branch, so a merge of that branch never counts.
+fn changed_files(b: &Bound, base: &str, head: &str) -> Res<Vec<String>> {
+    let base = git(b, &["merge-base", base, head]).unwrap_or_else(|_| b.base.clone());
     let range = format!("{base}..{head}");
     let out = git(
         b,
@@ -484,11 +497,12 @@ pub fn ci_edits(files: &[String]) -> Vec<String> {
 
 fn push(b: &Bound) -> Res<Value> {
     let branch = b.branch()?.to_string();
+    let base = push_base(&b.worktree, &branch)?;
     let out = export(b)?;
     let head = out
         .head
         .ok_or("the sandbox has no commits past its base; commit first")?;
-    let ci = ci_edits(&changed_files(b, &head)?);
+    let ci = ci_edits(&changed_files(b, &base, &head)?);
     if !ci.is_empty() {
         return Err(Refusal(format!(
             "the sandbox head edits CI ({}); a sandbox never pushes workflow or action edits. \

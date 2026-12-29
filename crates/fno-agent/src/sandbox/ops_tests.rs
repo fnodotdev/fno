@@ -36,4 +36,39 @@ fn settle_edits_one_line_or_refuses() {
         receipt_worktree("x\nworktree=/w/x-1  base=origin/main\n"),
         Some(PathBuf::from("/w/x-1"))
     );
+    // The remote's default branch is refused whatever its name, and any other
+    // branch diffs against it.
+    let dir = tempfile::tempdir().unwrap();
+    let origin = dir.path().join("origin.git");
+    let work = dir.path().join("work");
+    let git = |cwd: &Path, args: &[&str]| {
+        let ok = std::process::Command::new("git")
+            .args([
+                "-c",
+                "core.hooksPath=",
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@e",
+            ])
+            .args(args)
+            .current_dir(cwd)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "git {args:?}");
+    };
+    git(
+        dir.path(),
+        &["init", "-q", "--bare", "-b", "trunk", "origin.git"],
+    );
+    git(dir.path(), &["init", "-q", "-b", "trunk", "work"]);
+    git(&work, &["commit", "-q", "--allow-empty", "-m", "base"]);
+    git(
+        &work,
+        &["remote", "add", "origin", origin.to_str().unwrap()],
+    );
+    git(&work, &["push", "-q", "origin", "trunk"]);
+    assert_eq!(push_base(&work, "feature/x").unwrap(), "origin/trunk");
+    assert!(push_base(&work, "trunk").is_err());
 }
