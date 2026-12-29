@@ -27,6 +27,8 @@ Releases before 0.4.8 were built in a private repository. Their entries here sum
 
 ### Fixed
 
+* An answer to a question from OpenCode in a pane is no longer refused because a second session was bound to the same pane. When an answer cannot be delivered, fno now says it did not arrive and to type it in the agent's window.
+
 * One Claude session row with no id no longer stops revival, removal and cleanup for good. If the row has a session id, fno names it by that. If it has none, it holds these jobs back only while its process is alive. A warning names the row and its account. Before, the main account dropped such a row without a word. A live session then read as gone.
 * The automatic WIP commit at the end of a session leaves out build and package folders. It takes at most 500 new files and 20 MB. One such commit held 14,331 files of a cargo home. The files stay on disk, and the commit message counts them.
 * Every line a daemon arm types into a session now starts with the sender and mail id header. `fno agent session resume --from-name` adds it, and so do the codex wakes and the fleet all-clear.

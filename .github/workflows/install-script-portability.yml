@@ -2,7 +2,7 @@ name: install-script-portability
 
 # ab-f49b54c1 US6 / AC6-ERR: a deploy gate that keeps a non-POSIX or broken
 # scripts/install/fno.sh from ever reaching https://fno.sh. The script is served
-# verbatim and run as `curl -fsSL fno.sh | sh`, so a single bashism is a remote
+# verbatim and run as `curl -fsSL https://fno.sh | sh`, so a single bashism is a remote
 # break for every new user. This runs on every PR that touches the installer
 # (the release-binaries smoke runs only on a release build, too late to gate a PR).
 #
