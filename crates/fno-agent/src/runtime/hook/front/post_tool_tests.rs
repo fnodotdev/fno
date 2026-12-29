@@ -253,7 +253,7 @@ fn close_probe_answered(home: &crate::paths::AgentsHome) -> Vec<String> {
         if let Ok(watch) = serde_json::from_str::<Value>(
             &std::fs::read_to_string(entry.path()).unwrap_or_default(),
         ) {
-            if let Some(text) = watch.get("answered").and_then(Value::as_str) {
+            if let Some(text) = watch.pointer("/answered").and_then(Value::as_str) {
                 answered.push(text.to_string());
             }
         }
@@ -632,9 +632,9 @@ fn custody_arm_notified_watch(home: &crate::paths::AgentsHome, caller: &str, t0:
     let reread =
         serde_json::from_str::<Value>(&std::fs::read_to_string(&watch_path).expect("watch reread"))
             .expect("watch json");
-    assert_eq!(reread.get("notified"), Some(&json!(true)));
+    assert_eq!(reread.pointer("/notified"), Some(&json!(true)));
     assert_eq!(
-        reread.get("answered"),
+        reread.pointer("/answered"),
         None,
         "no answered stamp over a notified watch"
     );

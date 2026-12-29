@@ -52,6 +52,22 @@ fn session_state(_args: &[String]) -> i32 {
     }
 }
 
+/// The payload fields the close leg reads, typed once at the boundary.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct SpawnClosePayload {
+    session_id: Option<String>,
+    tool_name: Option<String>,
+    tool_input: Option<SpawnCloseInput>,
+    tool_response: Option<Value>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct SpawnCloseInput {
+    command: Option<String>,
+}
+
 /// The spawn-watch close: at a foreground spawn call's end, each pending
 /// record of this session whose stored command equals this call's closes
 /// its watch unless the world proves a launch, so a refusal that never
@@ -63,10 +79,15 @@ fn session_state(_args: &[String]) -> i32 {
 /// stays for the 4-minute judge.
 fn spawn_watch_close(_args: &[String]) -> i32 {
     let hook: Value = serde_json::from_str(crate::hook::read_stdin().trim()).unwrap_or(Value::Null);
-    if hook.get("tool_name").and_then(Value::as_str) != Some("Bash") {
+    let payload: SpawnClosePayload = fields(Some(&hook));
+    if payload.tool_name.as_deref() != Some("Bash") {
         return 0;
     }
-    let Some(command) = hook.pointer("/tool_input/command").and_then(Value::as_str) else {
+    let Some(command) = payload
+        .tool_input
+        .as_ref()
+        .and_then(|input| input.command.as_deref())
+    else {
         return 0;
     };
     // The writer's own spawn-line predicate, so the plural spelling a
@@ -74,18 +95,17 @@ fn spawn_watch_close(_args: &[String]) -> i32 {
     if !crate::launch_record::names_fno_spawn(command) {
         return 0;
     }
-    let response = hook.get("tool_response");
-    if js_truthy(response.and_then(|r| r.get("backgroundTaskId")))
-        || js_truthy(response.and_then(|r| r.get("interrupted")))
+    let response = payload.tool_response.as_ref();
+    if js_truthy(response.and_then(|r| r.pointer("/backgroundTaskId")))
+        || js_truthy(response.and_then(|r| r.pointer("/interrupted")))
         || timeout_exit(response)
     {
         return 0;
     }
     let (ambient_session, _, _) = crate::claims::ambient_parent_edge();
-    let Some(session) = hook
-        .get("session_id")
-        .and_then(Value::as_str)
-        .map(str::to_string)
+    let Some(session) = payload
+        .session_id
+        .filter(|s| !s.is_empty())
         .or(ambient_session)
     else {
         return 0;
