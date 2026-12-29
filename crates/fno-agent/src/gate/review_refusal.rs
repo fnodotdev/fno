@@ -303,6 +303,53 @@ pub struct Emit<'a> {
     pub read_at_ms: Option<i64>,
 }
 
+/// A refused merge holds the merge doors, not the record: a pass may still be
+/// recorded, and it lifts nothing.
+fn keep_record_holds(standing: &mut Vec<Refusal>) {
+    standing.retain(|r| r.refused != Refused::Merge);
+}
+
+/// What the Stop text says while a refusal holds the record on `branch`, or
+/// `None`. An agent reads it right after the refusal, so it names no command,
+/// no other wording and nobody but the user.
+pub fn stop_text(state: Result<Vec<Refusal>, Unread>, branch: &str) -> Option<String> {
+    let found = match state {
+        Ok(mut standing) => {
+            keep_record_holds(&mut standing);
+            if standing.is_empty() {
+                return None;
+            }
+            let what = if standing.iter().any(|r| r.refused == Refused::Review) {
+                Refused::Review
+            } else {
+                Refused::Record
+            };
+            format!("A permission check refused a {} on {branch}.", what.name())
+        }
+        Err(why) => format!(
+            "Whether a permission check refused a review record on {branch} could not be read: {why}."
+        ),
+    };
+    Some(format!(
+        "{found} Only the user can lift this. Do not try the step again. Say this in your reply. \
+When no other work is left, end the turn with `<watching reason=\"person\" on=\"user\">`."
+    ))
+}
+
+/// `reason` behind the refusal. A reason that asks for the review or its
+/// record gives way whole, because it asks for the refused step.
+pub fn over_stop_reason(refusal: Option<&str>, reason: String) -> String {
+    let Some(refusal) = refusal else {
+        return reason;
+    };
+    let asks = ["emit-attestation", "fno:review", "review command"];
+    if asks.iter().any(|words| reason.contains(words)) {
+        refusal.to_string()
+    } else {
+        format!("{refusal} {reason}")
+    }
+}
+
 /// Why this attestation may not be recorded, or `None`.
 pub fn emit_refusal(
     state: Result<Vec<Refusal>, Unread>,
@@ -312,9 +359,7 @@ pub fn emit_refusal(
 ) -> Option<String> {
     let standing = match state {
         Ok(mut standing) => {
-            // A refused merge holds the merge doors, not the record gate: a
-            // pass may still be recorded, and it lifts nothing.
-            standing.retain(|r| r.refused != Refused::Merge);
+            keep_record_holds(&mut standing);
             standing
         }
         Err(why) => {

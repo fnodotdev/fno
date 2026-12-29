@@ -114,6 +114,11 @@ fn replay_a_wait_on_a_person_parks_once_with_no_watcher() {
         Ok(Hold::Lead { .. })
     ));
     let no_lead_world = records(false, false, false);
+    // A wait on the user's own word parks with no lead over the node.
+    assert_eq!(
+        hold_for(Some("user"), "x-f24c", &no_lead_world),
+        Ok(Hold::User)
+    );
     let red = records(false, true, true);
     for (on, world, node, names) in [
         (Some("D3991"), &plain, "x-f24c", "Use the blue one"),
@@ -155,6 +160,8 @@ fn replay_a_wait_on_a_person_parks_once_with_no_watcher() {
         .all(|(_, row)| row["expires_at_ms"].is_null()));
     assert_eq!(emitted[1].1["held"], serde_json::json!(["D3990"]));
     assert_eq!(emitted[1].1["repo"], "o/b", "the sweep reads the same repo");
+    let stop = park(&Hold::User, None, None, &fire, &|_, _| {});
+    assert!(matches!(stop, QuestionGateStop::Park { .. }));
 }
 
 fn only_an_identical_wait_on_the_last_stop_counts_as_a_repeat() {

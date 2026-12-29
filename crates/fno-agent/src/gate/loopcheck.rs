@@ -124,7 +124,7 @@ use authorship::carry_author_session_forward;
 pub use authorship::AttestationOrigin;
 use authorship::{classify_attestation_origin, default_attestation_origin};
 pub(crate) use awaiting_merge::{is_pre_existing_main_red, main_head_failing_checks};
-use block_reason::{build_block_reason, sized_self_review_hint};
+use block_reason::{build_block_reason, refusal_stop_text, sized_self_review_hint};
 pub(crate) use bot_nudge::bot_profile_logins;
 use bot_nudge::{
     classify_bot_nudge, logins_correspond, nudge_class_idlable, nudge_config_for,
@@ -2064,16 +2064,19 @@ pub(crate) fn decide_with_payload(
                         // terminal act instead. The max here is the same
                         // resolve read_pr_info judged the tiling against.
                         if waiver.is_none() {
-                            let mut cov_line = coverage_receipt_line(
-                                &pr_info.coverage,
-                                sized_self_review_hint(&cwd, author_harness.as_deref()).as_deref(),
-                                pr_info.range_tiling.rounds_exhausted.then(|| {
-                                    (
-                                        pr_info.range_tiling.rounds_used,
-                                        settings.max_rounds.unwrap_or(2).max(1),
-                                    )
-                                }),
-                            );
+                            let mut cov_line = refusal_stop_text(&cwd).unwrap_or_else(|| {
+                                coverage_receipt_line(
+                                    &pr_info.coverage,
+                                    sized_self_review_hint(&cwd, author_harness.as_deref())
+                                        .as_deref(),
+                                    pr_info.range_tiling.rounds_exhausted.then(|| {
+                                        (
+                                            pr_info.range_tiling.rounds_used,
+                                            settings.max_rounds.unwrap_or(2).max(1),
+                                        )
+                                    }),
+                                )
+                            });
                             if _authority_unknown {
                                 cov_line = format!(
                                     "{cov_line}; operator waiver authority unknown (decision probe)"
@@ -2619,6 +2622,10 @@ pub(crate) fn decide_with_payload(
                     Some((text, _)) => format!("{text}; {block_reason}"),
                     None => block_reason,
                 };
+                let block_reason = crate::review_refusal::over_stop_reason(
+                    refusal_stop_text(&cwd).as_deref(),
+                    block_reason,
+                );
                 let reason = crate::nudge::append_inbox_nudge(&block_reason, &cwd, &session_id);
                 let mut watch_extra = serde_json::json!({
                     "done_probes": probe_results
@@ -2997,7 +3004,11 @@ pub(crate) fn decide_with_payload(
 
     // P2: the dominant loop-yield boundary. Enrich the continue
     // message with a one-line inbox nudge so an autonomous loop surfaces mail.
-    let continue_msg = crate::nudge::append_inbox_nudge(CONTINUE_WORKING, &cwd, &session_id);
+    let continue_msg = crate::review_refusal::over_stop_reason(
+        refusal_stop_text(&cwd).as_deref(),
+        CONTINUE_WORKING.to_string(),
+    );
+    let continue_msg = crate::nudge::append_inbox_nudge(&continue_msg, &cwd, &session_id);
     (
         0,
         allow_output("block", None, &continue_msg, this_fire, Some(fingerprint)),
