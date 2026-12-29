@@ -444,7 +444,7 @@ impl Seams for Live {
     }
 
     fn merge(&self, pr: i64, cwd: &Path) -> Result<Value, DoorError> {
-        clock::door(
+        clock::door_settled(
             &["authorized-merge"],
             Some(
                 &json!({"op": "merge", "argv": [pr.to_string()], "authority": "durable_grant", "cwd": cwd}),

@@ -66,6 +66,40 @@ fn a_cut_child_dies_and_reads_as_a_cut() {
     assert!(crate::watchdog::tick::START_FLOOR_S < cap / 2.0);
 }
 
+// Model: 1 child, 1 grandchild, 2 bytes.
+#[test]
+fn a_clock_read_with_a_held_pipe_is_not_a_clean_answer() {
+    let tmp = tempfile::tempdir().unwrap();
+    let pgid_file = tmp.path().join("pgid");
+    let args = vec![
+        "-c".to_string(),
+        "echo $$ > \"$0\"; (sleep 30) & echo x".to_string(),
+        pgid_file.display().to_string(),
+    ];
+    let started = Instant::now();
+    let answer = clock::run(Call {
+        program: std::ffi::OsStr::new("sh"),
+        args: &args,
+        stdin: None,
+        cwd: None,
+        env: &[],
+        timeout_s: 1.0,
+    });
+    let elapsed = started.elapsed();
+    if let Ok(raw) = std::fs::read_to_string(&pgid_file) {
+        if let Some(pgid) = raw.trim().parse::<u32>().ok().and_then(Pid::new) {
+            let _ = pgid.signal_group(libc::SIGKILL);
+        }
+    }
+    assert!(elapsed < std::time::Duration::from_secs(3), "{elapsed:?}");
+    if let Ok(out) = answer {
+        panic!(
+            "a held pipe read as a clean answer: code {} stdout {:?}",
+            out.code, out.stdout
+        );
+    }
+}
+
 #[test]
 fn a_cut_root_leads_the_next_stranded_tick() {
     let dir = tempfile::tempdir().expect("tempdir");
