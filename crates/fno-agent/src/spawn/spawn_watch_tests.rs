@@ -566,3 +566,73 @@ fn a_pre_adopt_exit_names_the_roster_reading_and_the_logs_command() {
     assert_eq!(name, "adopt");
     assert!(evidence.contains("holds no row"), "{evidence}");
 }
+
+fn open_watch_callers(home: &AgentsHome) -> usize {
+    crate::launch_record::records(home.root(), 0).len()
+}
+
+#[test]
+fn a_refused_relay_then_a_good_one_each_close_their_own_record() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = AgentsHome::at(temp.path().join("agents"));
+    let cwd = temp.path().to_string_lossy().into_owned();
+    let t0 = crate::claims::now_ms();
+    unnamed_call(&home, "lead-1", &cwd, t0);
+    unnamed_call(&home, "lead-1", &cwd, t0 + 37_000);
+    // The refused start ran at t0+1s, while only its own record existed.
+    settle_pending(
+        &home,
+        Some("lead-1"),
+        "",
+        Some(t0 + 1_000),
+        "refused".into(),
+    );
+    assert_eq!(open_watch_callers(&home), 1);
+    settle_pending(
+        &home,
+        Some("lead-1"),
+        "",
+        Some(t0 + 38_000),
+        "relayed".into(),
+    );
+    assert_eq!(
+        open_watch_callers(&home),
+        0,
+        "the good start closes its own"
+    );
+}
+
+#[test]
+fn two_parallel_relays_close_one_record_each_whatever_order_they_finish() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = AgentsHome::at(temp.path().join("agents"));
+    let cwd = temp.path().to_string_lossy().into_owned();
+    let t0 = crate::claims::now_ms();
+    unnamed_call(&home, "lead-1", &cwd, t0);
+    unnamed_call(&home, "lead-1", &cwd, t0 + 1_000);
+    // The later call finishes first: it closes the newer record, not the older.
+    settle_pending(
+        &home,
+        Some("lead-1"),
+        "",
+        Some(t0 + 1_500),
+        "relayed".into(),
+    );
+    let left = crate::launch_record::records(home.root(), 0);
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].1.launched_at_ms, t0);
+    settle_pending(&home, Some("lead-1"), "", Some(t0 + 500), "relayed".into());
+    assert_eq!(open_watch_callers(&home), 0);
+}
+
+#[test]
+fn only_a_far_side_refusal_closes_a_relay_watch() {
+    assert!(far_side_refused(2));
+    assert!(far_side_refused(96));
+    for unknown in [0, 1, 124, 137, 255] {
+        assert!(
+            !far_side_refused(unknown),
+            "exit {unknown} leaves the launch unknown"
+        );
+    }
+}

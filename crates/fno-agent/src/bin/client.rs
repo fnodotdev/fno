@@ -1258,6 +1258,8 @@ fn relay_client_spawn(
         // 4-minute deadline on every healthy remote worker.
         let caller = fno_agent::spawn_promote::caller_session_id(home);
         fno_agent::spawn_watch::settle_relayed(home, caller.as_deref(), agent_name, &t.host);
+    } else if fno_agent::spawn_watch::far_side_refused(code) {
+        fno_agent::spawn_watch::settle_unlaunched(home, agent_name, code);
     }
     fno_agent::spawn_promote::settle(lease.promotion.as_ref(), code, agent_name);
     if code == 0 && substrate == "bg" {

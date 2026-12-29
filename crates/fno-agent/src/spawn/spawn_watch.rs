@@ -138,9 +138,17 @@ fn millis(stamp: &str) -> Option<i64> {
 }
 
 /// The pending record this caller most likely wrote for `name`: an exact
-/// name match, else the gate wait's one unnamed record. A caller with two
-/// unnamed launches in flight is ambiguous and matches neither.
-fn pending_for(home: &AgentsHome, caller: &str, name: &str, now: i64) -> Option<(PathBuf, Record)> {
+/// name match, else the gate wait's unnamed record. With several unnamed
+/// launches in flight, the call's own is the newest one written before this
+/// process started: a parallel call's record is written after it, so each
+/// process finds its own.
+fn pending_for(
+    home: &AgentsHome,
+    caller: &str,
+    name: &str,
+    now: i64,
+    started_ms: i64,
+) -> Option<(PathBuf, Record)> {
     let window = crate::launch_record::WINDOW_MS;
     let pending: Vec<(PathBuf, Record)> = crate::launch_record::records(home.root(), now - window)
         .into_iter()
@@ -157,15 +165,48 @@ fn pending_for(home: &AgentsHome, caller: &str, name: &str, now: i64) -> Option<
             r.launch.name.is_none() && now.saturating_sub(r.launched_at_ms) <= GATE_WAIT_MS
         })
         .collect();
+    let own_unnamed = match unnamed.as_slice() {
+        [one] => Some(*one),
+        many => many
+            .iter()
+            .filter(|(_, r)| r.launched_at_ms <= started_ms)
+            .max_by_key(|(_, r)| r.launched_at_ms)
+            .copied(),
+    };
     pending
         .iter()
         .filter(|(_, r)| r.launch.name.as_deref() == Some(name))
         .max_by_key(|(_, r)| r.launched_at_ms)
-        .or(match unnamed.as_slice() {
-            [one] => Some(*one),
-            _ => None,
-        })
+        .or(own_unnamed)
         .cloned()
+}
+
+/// When this process started, in epoch milliseconds: the fence that tells
+/// its own launch record from a parallel call's.
+fn process_started_ms(now: i64) -> i64 {
+    i32::try_from(std::process::id())
+        .ok()
+        .and_then(crate::claims::process_create_time_ms)
+        .unwrap_or(now)
+}
+
+/// Close the watch of the pending record `pending_for` picks.
+fn settle_pending(
+    home: &AgentsHome,
+    caller: Option<&str>,
+    name: &str,
+    started_ms: Option<i64>,
+    answered: String,
+) {
+    let Some(caller) = caller.filter(|c| !c.is_empty()) else {
+        return;
+    };
+    let now = crate::claims::now_ms();
+    let started = started_ms.unwrap_or_else(|| process_started_ms(now));
+    let Some((path, record)) = pending_for(home, caller, name, now, started) else {
+        return;
+    };
+    close_watch(home, &record, &path, answered);
 }
 
 /// Close `record`'s watch right now, before `adopt` ever turns the pending
@@ -195,17 +236,11 @@ fn close_watch(home: &AgentsHome, record: &Record, path: &Path, answered: String
 /// The launch never runs, so its record leaves the claim pool and its watch
 /// closes with no notice.
 pub fn settle_refused(home: &AgentsHome, caller: Option<&str>, name: &str, reason: &str) {
-    let Some(caller) = caller.filter(|c| !c.is_empty()) else {
-        return;
-    };
-    let now = crate::claims::now_ms();
-    let Some((path, record)) = pending_for(home, caller, name, now) else {
-        return;
-    };
-    close_watch(
+    settle_pending(
         home,
-        &record,
-        &path,
+        caller,
+        name,
+        None,
         format!("refused at the gate ({reason})"),
     );
 }
@@ -232,19 +267,21 @@ pub fn settle_unlaunched(home: &AgentsHome, name: &str, code: i32) {
 /// relay that never returns a receipt (ssh refused, timed out) leaves the
 /// record untouched, and the existing deadline notice still fires on it.
 pub fn settle_relayed(home: &AgentsHome, caller: Option<&str>, name: &str, host: &str) {
-    let Some(caller) = caller.filter(|c| !c.is_empty()) else {
-        return;
-    };
-    let now = crate::claims::now_ms();
-    let Some((path, record)) = pending_for(home, caller, name, now) else {
-        return;
-    };
-    close_watch(
+    settle_pending(
         home,
-        &record,
-        &path,
+        caller,
+        name,
+        None,
         format!("relayed to {host}; its first turn is {host}'s own to judge"),
     );
+}
+
+/// Whether a relay's exit says the far side ran and refused: a spawn exit
+/// code, never ssh's own failure (255), a local failure to start ssh (1) or
+/// a timeout wrapper's kill (124 and up). Those leave the launch unknown, so
+/// the watch stays.
+pub fn far_side_refused(code: i32) -> bool {
+    (2..124).contains(&code)
 }
 
 /// The call's end, from the hook side. The PostToolUse front hands every
