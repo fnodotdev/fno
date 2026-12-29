@@ -7,6 +7,7 @@ use super::*;
 fn record_worker_member_keeps_repeated_names_as_distinct_members() {
     let _s = StoreScratch::new("record-worker-repeated-name");
     let mut core = empty_core();
+    core.shells = vec!["/bin/cat".into()];
     let old = core.spawn_pane(24, 80, "/repo").unwrap();
     let new = core.spawn_pane(24, 80, "/repo").unwrap();
     core.session.add_squad(
@@ -26,7 +27,7 @@ fn record_worker_member_keeps_repeated_names_as_distinct_members() {
     core.record_worker_member(7, "reused-name", 100, "/repo", Some("session-one"));
     core.record_worker_member(7, "reused-name", old, "/repo", Some("session-two"));
 
-    let members = &core.squad_members[&7];
+    let members = core.squad_members.get(&7).unwrap();
     assert_eq!(members.len(), 2);
     assert!(members.iter().any(|member| {
         member.harness.as_deref() == Some("codex")
@@ -41,7 +42,7 @@ fn record_worker_member_keeps_repeated_names_as_distinct_members() {
     // seat's member, though it is not the first member of that name.
     core.take_seat(old, new);
 
-    let members = &core.squad_members[&7];
+    let members = core.squad_members.get(&7).unwrap();
     assert_eq!(members.len(), 2, "{members:?}");
     assert!(members.iter().all(|m| m.harness_session_id.is_some()));
     let seat = ("claude".to_string(), "session-two".to_string());
@@ -67,7 +68,7 @@ fn record_worker_member_does_not_collapse_ambiguous_registry_names() {
     core.record_worker_member(7, "reused-name", 100, "/repo", None);
     core.record_worker_member(7, "reused-name", 101, "/repo", None);
 
-    assert_eq!(core.squad_members[&7].len(), 2);
+    assert_eq!(core.squad_members.get(&7).map(Vec::len), Some(2));
 }
 
 #[test]
@@ -116,7 +117,8 @@ fn persist_squad_does_not_copy_one_identity_to_repeated_name_members() {
 
     core.persist_squad(7);
 
-    let members = &crate::squad_store::load().squads[0].members;
+    let squads = crate::squad_store::load().squads;
+    let members = &squads.first().unwrap().members;
     assert!(members
         .iter()
         .all(|member| member.harness.is_none() && member.harness_session_id.is_none()));
