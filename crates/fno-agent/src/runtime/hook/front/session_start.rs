@@ -161,10 +161,24 @@ fn install_line_due() -> bool {
     crate::join_marker::claim_install_line(crate::paths::AgentsHome::from_env().root())
 }
 
-/// Shown to the person, never added to the model's context.
+/// Shown to the person, never added to the model's context. A machine that
+/// finished setup is sent to its first task, not back into setup.
 fn install_line(harness: &str) -> String {
     let sigil = if harness == "codex" { '$' } else { '/' };
-    format!("fno is installed and stays quiet until you use it. To start, run {sigil}fno:setup.")
+    if setup_finished() {
+        format!("fno is ready. To start, type {sigil}fno:target with one small task.")
+    } else {
+        format!(
+            "fno is installed and stays quiet until you use it. To start, run {sigil}fno:setup."
+        )
+    }
+}
+
+fn setup_finished() -> bool {
+    fno_home().is_some_and(|home| {
+        let sidecar = crate::state_layout::place(&home, "sidecar");
+        sidecar.join("wizard-done").exists() || sidecar.join("setup-done").exists()
+    })
 }
 
 fn noop() -> i32 {

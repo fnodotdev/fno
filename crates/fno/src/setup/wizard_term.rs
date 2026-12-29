@@ -1191,6 +1191,7 @@ fn skip_setup(exe: &std::path::Path, rid: &str, raw: bool, json: bool, recommend
         } else {
             println!("You skipped setup. To go through it later, run: fno do wizard");
         }
+        println!("Next step: {}", super::first_step::for_repo());
         println!("wizard-report: {}", report_path().display());
     }
     0

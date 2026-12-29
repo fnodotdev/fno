@@ -616,6 +616,8 @@ pub(crate) struct View {
     /// Manual status-row toggle (prefix+s). Client-local and deliberately
     /// unpersisted: a reattach resets to on (AC4-FR).
     status_on: bool,
+    /// The first-task tip on the status row, while this machine has no work.
+    first_task: Option<first_task::Tip>,
     /// The whole-machine resource meter, rendered in the status row. Off by
     /// default: it needs `macmon` on PATH, which fno core does not depend on.
     resource_meter_on: bool,
@@ -1397,6 +1399,7 @@ mod terminal_cursor;
 use overlay_keys::{answer_keys, move_to_keys, nav_goto, nav_keys, recruit_keys, rename_keys};
 
 mod bottom_row;
+mod first_task;
 
 mod scroll_mode;
 
@@ -1458,6 +1461,7 @@ impl View {
             group_by_lead,
             manual_order,
             status_on: true,
+            first_task: None,
             resource_meter_on: false,
             confirm_lifecycle: view_store::load_confirm_lifecycle(),
             resource_meter_text: None,
@@ -3295,6 +3299,7 @@ async fn attach_and_run(
     view.hover_focus = crate::digest_overlay::hover_focus_enabled(Path::new(&cwd));
     view.card_graph = crate::digest_overlay::card_graph(Path::new(&cwd));
     view.status_on = crate::digest_overlay::status_row_enabled(Path::new(&cwd));
+    view.first_task = first_task::at_attach(Path::new(&cwd));
     view.org = crate::org_overlay::Panel::with_detail(
         crate::digest_overlay::load_readout_detailed(Path::new(&cwd)),
     );

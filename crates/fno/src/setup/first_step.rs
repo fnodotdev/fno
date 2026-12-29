@@ -3,34 +3,117 @@
 //! so the user is never sent to a command that refuses in their folder.
 
 use crate::checks::repo_lint::git_capture;
+use serde::Deserialize;
 use serde_json::Value;
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
-const TARGET: &str = "/fno:target \"<your first feature>\"";
+/// The agent CLI a new user starts, and the sigil it spells an fno command with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct StartAgent {
+    pub program: &'static str,
+    pub sigil: char,
+}
+
+pub(crate) const CLAUDE: StartAgent = StartAgent {
+    program: "claude",
+    sigil: '/',
+};
+pub(crate) const CODEX: StartAgent = StartAgent {
+    program: "codex",
+    sigil: '$',
+};
+const OPENCODE: StartAgent = StartAgent {
+    program: "opencode",
+    sigil: '/',
+};
+
+/// The first of Claude Code, Codex and OpenCode that is on PATH and carries
+/// the fno plugin. File reads only; a read that fails counts as not wired.
+pub(crate) fn wired_agent() -> Option<StartAgent> {
+    let home = crate::cli_hooks::env_path("HOME")?;
+    [CLAUDE, CODEX, OPENCODE]
+        .into_iter()
+        .find(|agent| crate::setup_autowire::on_path(agent.program) && plugin_wired(*agent, &home))
+}
+
+fn plugin_wired(agent: StartAgent, home: &Path) -> bool {
+    if agent == CLAUDE {
+        crate::setup_autowire::claude_tree(home).is_some()
+    } else if agent == CODEX {
+        codex_wired(
+            &crate::cli_hooks::env_path("CODEX_HOME").unwrap_or_else(|| home.join(".codex")),
+        )
+    } else {
+        opencode_dir(home).join("plugins/footnote.js").is_file()
+    }
+}
+
+fn codex_wired(codex_home: &Path) -> bool {
+    #[derive(Deserialize)]
+    struct Config {
+        #[serde(default)]
+        plugins: BTreeMap<String, Plugin>,
+    }
+    #[derive(Deserialize)]
+    struct Plugin {
+        enabled: Option<bool>,
+    }
+    std::fs::read_to_string(codex_home.join("config.toml"))
+        .ok()
+        .and_then(|text| toml::from_str::<Config>(&text).ok())
+        .is_some_and(|config| {
+            config
+                .plugins
+                .iter()
+                .any(|(id, plugin)| id.starts_with("fno@") && plugin.enabled != Some(false))
+        })
+}
+
+fn opencode_dir(home: &Path) -> PathBuf {
+    crate::cli_hooks::env_path("OPENCODE_CONFIG_DIR").unwrap_or_else(|| {
+        crate::cli_hooks::env_path("XDG_CONFIG_HOME")
+            .unwrap_or_else(|| home.join(".config"))
+            .join("opencode")
+    })
+}
+
+/// What to type once the folder is ready: start `agent` here and give target
+/// one task. With no wired agent, the command alone.
+fn target_step(agent: Option<StartAgent>) -> String {
+    match agent {
+        Some(StartAgent { program, sigil }) => format!(
+            "run {program} here (sign in if it asks), then type {sigil}fno:target with one small task"
+        ),
+        None => "/fno:target \"<your first feature>\"".to_string(),
+    }
+}
 
 /// The next step for the repo at `root`. Shapes are tested in order; the
 /// first match wins. `ci_declared_none` is the `ci.declared_none` setting.
-pub(crate) fn first_step(root: &Path, ci_declared_none: bool) -> String {
+pub(crate) fn first_step(root: &Path, ci_declared_none: bool, agent: Option<StartAgent>) -> String {
+    let target = target_step(agent);
     if !root.join(".git").exists() {
+        let sigil = agent.map_or('/', |a| a.sigil);
         return format!(
-            "git init, then gh repo create --source . --private --push, then {TARGET}. \
-             With only an idea and no code yet, start with /fno:talk \"<your idea>\"."
+            "git init, then gh repo create --source . --private --push, then {target}. \
+             With only an idea and no code yet, start with {sigil}fno:talk \"<your idea>\"."
         );
     }
     let origin = git_capture(root, &["remote", "get-url", "origin"]).unwrap_or_default();
     if !origin.contains("github.com") {
         return format!(
             "gh repo create --source . --private --push (target opens a PR, so it needs a \
-             GitHub remote), then {TARGET}"
+             GitHub remote), then {target}"
         );
     }
     if !ci_declared_none && !has_workflow(root) {
         return format!(
             "add a GitHub Actions workflow under .github/workflows, or run \
-             fno config set ci.declared_none true if this repo has no CI; then {TARGET}"
+             fno config set ci.declared_none true if this repo has no CI; then {target}"
         );
     }
-    TARGET.to_string()
+    target
 }
 
 /// The first-step line for the current repo and settings.
@@ -38,7 +121,7 @@ pub(crate) fn for_repo() -> String {
     let root = super::setup_run::repo_root();
     let ci_declared_none =
         crate::config_doctor::Settings::load().get("ci.declared_none") == Value::Bool(true);
-    first_step(&root, ci_declared_none)
+    first_step(&root, ci_declared_none, wired_agent())
 }
 
 fn has_workflow(root: &Path) -> bool {
@@ -70,12 +153,14 @@ mod tests {
     #[test]
     fn first_step_reads_the_folder_shape() {
         let empty = tempfile::tempdir().unwrap();
-        assert!(first_step(empty.path(), false).starts_with("git init"));
-        assert!(first_step(empty.path(), false).contains("/fno:talk"));
+        let line = first_step(empty.path(), false, Some(CODEX));
+        assert!(line.starts_with("git init"));
+        assert!(line.contains("run codex here (sign in if it asks), then type $fno:target"));
+        assert!(line.contains("$fno:talk"));
 
         let no_remote = tempfile::tempdir().unwrap();
         git(no_remote.path(), &["init", "-q"]);
-        assert!(first_step(no_remote.path(), false)
+        assert!(first_step(no_remote.path(), false, None)
             .starts_with("gh repo create --source . --private --push"));
 
         let gh = tempfile::tempdir().unwrap();
@@ -84,16 +169,18 @@ mod tests {
             gh.path(),
             &["remote", "add", "origin", "https://github.com/o/r.git"],
         );
-        assert!(first_step(gh.path(), false).contains("fno config set ci.declared_none true"));
-        assert_eq!(first_step(gh.path(), true), TARGET);
+        assert!(first_step(gh.path(), false, None).contains("fno config set ci.declared_none true"));
+        let ready =
+            "run claude here (sign in if it asks), then type /fno:target with one small task";
+        assert_eq!(first_step(gh.path(), true, Some(CLAUDE)), ready);
 
         std::fs::create_dir_all(gh.path().join(".github/workflows")).unwrap();
         std::fs::write(gh.path().join(".github/workflows/ci.yml"), "name: ci\n").unwrap();
-        assert_eq!(first_step(gh.path(), false), TARGET);
+        assert_eq!(first_step(gh.path(), false, Some(CLAUDE)), ready);
 
         // A `.git` that git cannot read: the probe returns None, which is the no-remote line.
         let broken = tempfile::tempdir().unwrap();
         std::fs::write(broken.path().join(".git"), "not a repo\n").unwrap();
-        assert!(first_step(broken.path(), false).starts_with("gh repo create"));
+        assert!(first_step(broken.path(), false, None).starts_with("gh repo create"));
     }
 }
