@@ -12,16 +12,8 @@ use fno_mail::state::{newest_state, DeliveryState};
 use serde_json::Value;
 
 /// The retry of message `id`: `Err` names why it did not run at all.
-pub(crate) fn retry_message(id: &str) -> Result<DeliveryState, String> {
-    retry(id, false)
-}
-
-/// [`retry_message`] for the daemon, which types into a pane nobody watches.
-pub(super) fn retry_message_guarded(id: &str) -> Result<DeliveryState, String> {
-    retry(id, true)
-}
-
-fn retry(id: &str, guarded: bool) -> Result<DeliveryState, String> {
+/// `guarded` is the daemon's retry, which types into a pane nobody watches.
+pub(crate) fn retry_message(id: &str, guarded: bool) -> Result<DeliveryState, String> {
     let bus = crate::mail_paths::state_bus_dir_opt().ok_or("no mail bus to read")?;
     let text = std::fs::read_to_string(bus.join("messages.jsonl"))
         .map_err(|e| format!("mail bus unreadable: {e}"))?;
@@ -103,7 +95,7 @@ pub(crate) fn run(args: &[String]) -> i32 {
         eprintln!("usage: fno-agent mail-threads retry <msg-id>");
         return 2;
     };
-    match retry_message(id) {
+    match retry_message(id, false) {
         Ok(state) => {
             let mut out = state.to_json();
             if !state.reached() {

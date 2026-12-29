@@ -258,7 +258,7 @@ pub(super) fn pass(
     places: &Places,
     now: u64,
     registry: Option<&[Value]>,
-    deliver: &mut dyn FnMut(&str) -> Result<DeliveryState, String>,
+    deliver: &mut dyn FnMut(&str) -> DeliveryState,
 ) {
     let Some(mut ledger) = load_ledger(&places.ledger) else {
         eprintln!("mail-handover: ledger unreadable, nothing delivered");
@@ -307,32 +307,24 @@ pub(super) fn pass(
                     eprintln!("mail-handover: ledger not saved, nothing delivered: {e}");
                     return;
                 }
-                let outcome = deliver(&id);
+                let state = deliver(&id);
                 ask.typing = false;
-                match outcome {
-                    Ok(state) if state.reached() => {
+                if state.reached() {
+                    ledger.wakes.entry(pair).or_default().push(now);
+                    true
+                } else if state.reason().is_some_and(retry_later) {
+                    ask.attempts += 1;
+                    let wait = crate::mail_arm::retry_backoff(ask.attempts);
+                    ask.next_at = now + wait.as_secs();
+                    waiting.insert(to.clone());
+                    false
+                } else {
+                    let reason = state.reason().unwrap_or("not delivered");
+                    if reason.contains("not-confirmed") {
                         ledger.wakes.entry(pair).or_default().push(now);
-                        true
                     }
-                    Ok(state) if state.reason().is_some_and(retry_later) => {
-                        ask.attempts += 1;
-                        let wait = crate::mail_arm::retry_backoff(ask.attempts);
-                        ask.next_at = now + wait.as_secs();
-                        waiting.insert(to.clone());
-                        false
-                    }
-                    Ok(state) => {
-                        let reason = state.reason().unwrap_or("not delivered");
-                        if reason.contains("not-confirmed") {
-                            ledger.wakes.entry(pair).or_default().push(now);
-                        }
-                        say_dropped(places, &rows, &id, reason);
-                        true
-                    }
-                    Err(why) => {
-                        say_dropped(places, &rows, &id, &why);
-                        true
-                    }
+                    say_dropped(places, &rows, &id, reason);
+                    true
                 }
             }
         };
@@ -369,7 +361,7 @@ pub(crate) fn maybe_tick(arm: &Arm) {
             crate::runtime::arm_pass::Gate::new(flag, "mail_handover", Duration::from_secs(5));
         let registry = load_registry_entries(&AgentsHome::shared_registry_json()).ok();
         pass(&places, now_secs(), registry.as_deref(), &mut |id| {
-            super::retry::retry_message_guarded(id)
+            super::retry::retry_message(id, true).unwrap_or_else(DeliveryState::failed)
         });
     });
 }

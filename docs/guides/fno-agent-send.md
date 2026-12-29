@@ -129,7 +129,7 @@ The per-provider injection gate guarded the daemon PTY-inject lane. That lane wa
 
 ## A worker mails the agent that started it
 
-fno wakes the agent that started a worker when that worker sends it mail.
+When a worker mails the agent that started it, fno wakes that agent.
 
 When the worker's own send cannot land, the fno daemon takes the message and starts a turn in the starter. It follows the starter's hold, open dialog and typing rules. It tries for up to 1 hour. When it stops, it writes a `failed` state for the message on the bus, with the reason.
 

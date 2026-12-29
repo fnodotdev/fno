@@ -99,7 +99,7 @@ fn run(places: &Places, now: u64, state: DeliveryState) -> Vec<String> {
     let mut tried = Vec::new();
     pass(places, now, Some(&registry()), &mut |id| {
         tried.push(id.to_string());
-        Ok(state.clone())
+        state.clone()
     });
     tried
 }
