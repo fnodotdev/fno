@@ -1087,7 +1087,8 @@ fn step_concurrency_band(exe: &Path, rep: &mut Report) {
 fn step_daemon(rep: &mut Report) {
     let Some(agents) = crate::digest_overlay::fno_agent_bin_auto() else {
         let message: String =
-            "daemon: fno-agent binary is missing; reinstall (`curl -fsSL https://fno.sh | sh`)".into();
+            "daemon: fno-agent binary is missing; reinstall (`curl -fsSL https://fno.sh | sh`)"
+                .into();
         rep.rows
             .push(row("needs_human", "daemon_start_failed", message.clone()));
         rep.needs_human.push(message);
