@@ -77,9 +77,9 @@ fn a_refused_record_stops_other_sessions_until_a_new_review_or_the_user() {
     assert!(state(Some("h1"), None).unwrap().is_empty());
 
     // The user's word lifts it when it is later. An agent's word does not.
-    let answer = |ts: &str, lane: &str, text: &str| json!({"ts": ts, "lane": lane, "lifecycle": "live", "decision": text, "proven": true});
+    let answer = |ts: &str, lane: &str, text: &str| json!({"subject": "s", "ts": ts, "lane": lane, "lifecycle": "live", "decision": text, "proven": true});
     let ruling = |answers: &[serde_json::Value]| {
-        allowed_in(json!({"decisions": answers}).to_string().as_bytes()).unwrap()
+        allowed_in(json!({"decisions": answers}).to_string().as_bytes(), "s").unwrap()
     };
     let (early, late) = ("1970-01-01T00:02:00Z", "1970-01-01T00:03:00Z");
     let allow = answer(early, "user", "Allow the record");
@@ -414,9 +414,9 @@ fn a_refused_merge_holds_until_the_user_answers_it() {
             .unwrap()
             .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
     };
-    let answer = |at: String, lane: &str, text: &str| json!({"ts": at, "lane": lane, "lifecycle": "live", "decision": text, "proven": true});
+    let answer = |at: String, lane: &str, text: &str| json!({"subject": "s", "ts": at, "lane": lane, "lifecycle": "live", "decision": text, "proven": true});
     let ruling = |answers: &[serde_json::Value]| {
-        allowed_in(json!({"decisions": answers}).to_string().as_bytes()).unwrap()
+        allowed_in(json!({"decisions": answers}).to_string().as_bytes(), "s").unwrap()
     };
     assert_eq!(ruling(&[answer(ts(140), "agent", "Allow the merge")]), None);
     assert_eq!(state(None, Some(99_000)).unwrap().len(), 1);
@@ -425,4 +425,66 @@ fn a_refused_merge_holds_until_the_user_answers_it() {
             .unwrap()
             .is_empty()
     );
+}
+
+#[test]
+fn an_answer_retired_by_a_ruling_on_another_subject_still_allows() {
+    let here = "review-refused:github.com/o/r#feature/x-c844";
+    let row = |id: &str, subject: &str, lifecycle: &str, by: Option<&str>, text: &str| {
+        json!({"decision_id": id, "subject": subject, "superseded_by": by, "lane": "user",
+               "lifecycle": lifecycle, "proven": true, "ts": format!("1970-01-01T00:0{}:00Z", &id[4..]),
+               "decision": text})
+    };
+    let ruling = |rows: &[serde_json::Value], truncated: Option<bool>| {
+        let payload = json!({"decisions": rows, "truncated": truncated, "damaged": 0});
+        allowed_in(payload.to_string().as_bytes(), here).unwrap()
+    };
+    let allow = row(
+        "D4501",
+        here,
+        "superseded",
+        Some("D4458"),
+        "Allow it to merge.",
+    );
+    assert_eq!(ruling(&[allow.clone()], Some(false)), Some(60_000));
+    // An unread field or an unwhole read leaves the refusal standing.
+    assert_eq!(ruling(&[allow.clone()], None), None);
+    assert_eq!(ruling(&[allow.clone()], Some(true)), None);
+    let unnamed = row("D4501", here, "superseded", None, "Allow it to merge.");
+    assert_eq!(ruling(&[unnamed], Some(false)), None);
+    let elsewhere = row(
+        "D4501",
+        "review-refused:github.com/o/r#x",
+        "live",
+        None,
+        "Allow it.",
+    );
+    assert_eq!(ruling(&[elsewhere], Some(false)), None);
+    // Replaced on its own subject, retracted or expired, it never counts.
+    let keep = row("D4502", here, "live", None, "Keep it refused.");
+    let replaced = row(
+        "D4501",
+        here,
+        "superseded",
+        Some("D4502"),
+        "Allow it to merge.",
+    );
+    assert_eq!(ruling(&[keep, replaced], Some(false)), None);
+    let agent = json!({"decision_id": "D4502", "subject": here, "lane": "agent",
+                       "lifecycle": "live", "ts": "1970-01-01T00:02:00Z", "decision": "Allow"});
+    let replaced = row(
+        "D4501",
+        here,
+        "superseded",
+        Some("D4502"),
+        "Allow it to merge.",
+    );
+    assert_eq!(ruling(&[agent, replaced], Some(false)), None);
+    for gone in ["retracted", "expired"] {
+        let answer = row("D4501", here, gone, None, "Allow it to merge.");
+        assert_eq!(ruling(&[answer], Some(false)), None);
+    }
+    // On the exact subject the newest answer decides.
+    let later = row("D4503", here, "live", None, "Keep it refused.");
+    assert_eq!(ruling(&[allow, later], Some(false)), None);
 }

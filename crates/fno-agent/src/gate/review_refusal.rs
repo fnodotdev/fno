@@ -146,10 +146,14 @@ struct Rulings {
     decisions: Vec<Ruling>,
     #[serde(default)]
     damaged: u64,
+    truncated: Option<bool>,
 }
 
 #[derive(Deserialize)]
 struct Ruling {
+    decision_id: Option<String>,
+    subject: Option<String>,
+    superseded_by: Option<String>,
     ts: Option<String>,
     lane: Option<String>,
     lifecycle: Option<String>,
@@ -163,21 +167,46 @@ struct Ruling {
 fn allowed_at(cwd: &Path, subject: &str) -> Result<Option<i64>, Unread> {
     let bytes = crate::pr_admission::decisions_at(cwd, subject)
         .map_err(|e| Unread::Decisions(e.to_string()))?;
-    allowed_in(&bytes)
+    allowed_in(&bytes, subject)
 }
 
-fn allowed_in(payload: &[u8]) -> Result<Option<i64>, Unread> {
+fn allowed_in(payload: &[u8], subject: &str) -> Result<Option<i64>, Unread> {
     let rulings: Rulings =
         serde_json::from_slice(payload).map_err(|e| Unread::Decisions(e.to_string()))?;
     if rulings.damaged > 0 {
         return Err(Unread::Decisions("damaged rows".into()));
     }
-    // The newest answer decides, so a later "keep it refused" ends an allow.
+    let on_subject = |r: &&Ruling| {
+        r.subject
+            .as_deref()
+            .is_some_and(|s| s.trim().eq_ignore_ascii_case(subject.trim()))
+    };
+    let ids: Vec<&str> = rulings
+        .decisions
+        .iter()
+        .filter(on_subject)
+        .filter_map(|r| r.decision_id.as_deref())
+        .collect();
+    // An answer superseded by a ruling on another subject still answers this
+    // one. The proof is a whole read with no row of that id on this subject.
+    let replaced_elsewhere = |r: &Ruling| {
+        rulings.truncated == Some(false)
+            && r.superseded_by.as_deref().is_some_and(|by| {
+                !by.trim().is_empty() && !ids.iter().any(|id| id.eq_ignore_ascii_case(by.trim()))
+            })
+    };
+    // The newest answer on this exact subject decides, so a later "keep it
+    // refused" ends an allow.
     let newest = rulings
         .decisions
         .iter()
+        .filter(on_subject)
         .filter(|r| r.lane.as_deref() == Some("user") && r.proven != Some(false))
-        .filter(|r| matches!(r.lifecycle.as_deref(), None | Some("live" | "unscoped")))
+        .filter(|r| match r.lifecycle.as_deref() {
+            Some("live" | "unscoped") => true,
+            Some("superseded") => replaced_elsewhere(*r),
+            _ => false,
+        })
         .filter_map(|r| Some((ms(r.ts.as_deref()?)?, r.decision.as_deref()?)))
         .max_by_key(|(at, _)| *at);
     Ok(newest
