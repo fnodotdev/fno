@@ -1358,6 +1358,9 @@ fn hold_daemon_spawn_gate(
                 flags: daemon_gate_flags,
                 seed: daemon_gate_seed.clone(),
                 route_provider: daemon_gate_route_provider.clone(),
+                // The params key "provider" holds the harness value (the axis
+                // rename); nothing writes "harness" into request params.
+                harness: fno_agent::spawn_gate_command::payload_str(params, "provider"),
                 node: fno_agent::spawn_gate::gate_node_from_params(params),
                 ..fno_agent::spawn_promote::gate_input(lease.promotion.as_ref())
             },
@@ -2087,6 +2090,9 @@ fn run_spawn_gate(
                 flags,
                 seed: fno_agent::spawn_phase::params_seed(&params),
                 route_provider: fno_agent::claude_adopt::gate_route_provider(&params),
+                // The params key "provider" holds the harness value (the axis
+                // rename); nothing writes "harness" into request params.
+                harness: fno_agent::spawn_gate_command::payload_str(params, "provider"),
                 node: fno_agent::spawn_gate::gate_node_from_params(&params),
                 account: params
                     .get("account")

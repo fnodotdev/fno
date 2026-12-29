@@ -188,9 +188,11 @@ pub fn transcript_title_in(base: &Path, session_id: &str) -> Option<String> {
 pub fn gate_route_provider(params: &serde_json::Value) -> Option<String> {
     // An opencode spawn takes no `--route`, so no seam binds the stamp for it:
     // an ambient `FNO_ROUTE_PROVIDER` is the spawning session's own route, and
-    // the model it names decides the lane instead.
-    if let Some(vendor) = opencode_params_vendor(params) {
-        return Some(vendor);
+    // the model it names decides the lane instead. A spawn naming no model has
+    // no vendor: unknown skips the axis (the `None` this returns), it never
+    // rides the ambient stamp.
+    if is_opencode_request(params) {
+        return opencode_params_vendor(params);
     }
     if let Some(stamp) = std::env::var_os("FNO_ROUTE_PROVIDER")
         .map(|v| v.to_string_lossy().trim().to_string())
@@ -229,8 +231,9 @@ pub fn opencode_model_vendor(model: &str) -> Option<String> {
 }
 
 /// The model an opencode spawn names: the request's `model`, else the value
-/// after `--model` / `-m` in `harness_args`, else opencode's default model.
-/// `None` for any other harness.
+/// after `--model` / `-m` in `harness_args`. `None` for any other harness,
+/// and for an opencode request naming no model - unknown reads unknown,
+/// never a guess.
 pub fn opencode_params_model(params: &serde_json::Value) -> Option<String> {
     /// The three request fields this read needs, parsed once.
     #[derive(serde::Deserialize, Default)]
@@ -246,14 +249,10 @@ pub fn opencode_params_model(params: &serde_json::Value) -> Option<String> {
     if request.provider.as_deref() != Some("opencode") {
         return None;
     }
-    if let Some(model) = request.model.filter(|m| !m.is_empty()) {
-        return Some(model);
-    }
-    Some(
-        opencode_model_flag(&request.harness_args)
-            .unwrap_or(crate::opencode_ask::OPENCODE_DEFAULT_MODEL)
-            .to_string(),
-    )
+    request
+        .model
+        .filter(|m| !m.is_empty())
+        .or_else(|| opencode_model_flag(&request.harness_args).map(str::to_string))
 }
 
 /// The value after the first `--model` / `-m` token, if one is present.
@@ -270,6 +269,23 @@ pub fn opencode_model_flag(args: &[String]) -> Option<&str> {
 /// [`opencode_model_vendor`] over a spawn request's params.
 pub fn opencode_params_vendor(params: &serde_json::Value) -> Option<String> {
     opencode_model_vendor(&opencode_params_model(params)?)
+}
+
+/// Whether the spawn request addresses the opencode harness at all: the
+/// provider field the dispatch reads. This is the gate's request classifier,
+/// distinct from [`opencode_params_vendor`]'s "names a vendor", so an
+/// unnamed opencode spawn skips the provider axis instead of falling through
+/// to the ambient stamp.
+fn is_opencode_request(params: &serde_json::Value) -> bool {
+    /// The one field this read needs, parsed once (R1).
+    #[derive(serde::Deserialize, Default)]
+    struct ProviderField {
+        provider: Option<String>,
+    }
+    let Ok(request) = serde_json::from_value::<ProviderField>(params.clone()) else {
+        return false;
+    };
+    request.provider.as_deref() == Some("opencode")
 }
 
 /// The model-provider this session's observed model is recorded to run on,
