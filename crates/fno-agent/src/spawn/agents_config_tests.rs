@@ -1241,6 +1241,11 @@ fn auto_merge_grant_dispatches_is_main_checkout_only_from_a_worktree() {
     .unwrap();
 
     assert!(
+        !auto_merge_grant_dispatches(&linked),
+        "a project file never gives the grant"
+    );
+    read_as_machine_file(&linked.parent().unwrap().join("main/.fno/config.toml"));
+    assert!(
         auto_merge_grant_dispatches(&linked),
         "the main checkout's grant=dispatch must win over the worktree's legacy false"
     );

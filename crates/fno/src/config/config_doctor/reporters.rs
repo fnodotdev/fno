@@ -436,6 +436,15 @@ pub fn deprecated_auto_merge(out: &mut String) {
         } else {
             "none"
         };
+        if reads_as == "dispatch"
+            && !crate::trusted_config::is_machine_file(std::path::Path::new(&candidate))
+        {
+            let _ = writeln!(
+                out,
+                "warn: {candidate} sets the deprecated `dispatch.auto_merge`.\n      It is ignored: a project file can withhold the merge grant and never give it.\n      Migrate: fno config set auto_merge.grant dispatch && fno config unset dispatch.auto_merge{flag}"
+            );
+            continue;
+        }
         let _ = writeln!(
             out,
             "warn: {candidate} sets the deprecated `dispatch.auto_merge`.\n      It reads as `auto_merge.grant = \"{reads_as}\"` for one release.\n      Migrate: fno config set auto_merge.grant {reads_as}{flag} && fno config unset dispatch.auto_merge{flag}"

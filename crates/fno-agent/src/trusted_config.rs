@@ -656,10 +656,12 @@ fn names_in(value: &Value, name: &str) -> bool {
     }
 }
 
-/// The tables that shape how an agent starts.
-const LAUNCH_TABLES: [&str; 10] = [
+/// The tables that shape how an agent starts, and the one key outside them
+/// that says whether it may merge.
+const LAUNCH_TABLES: [&str; 11] = [
     "agents",
     "allow_rules",
+    "auto_merge.grant",
     "dispatch",
     "harness",
     "join",
@@ -680,6 +682,9 @@ enum Take {
     Switch(bool),
     /// Only this word, the strict one.
     Word(&'static str),
+    /// Everything but this word, the loose one. The reader takes any other
+    /// value as the strict one.
+    Not(&'static str),
     /// Every value. The reader narrows it: a [`TrustedKey`] rule, or the
     /// sandbox provider's own check.
     Ruled,
@@ -691,6 +696,7 @@ impl Take {
             Self::Any => !value.is_object(),
             Self::Switch(side) => value.as_bool() == Some(side),
             Self::Word(word) => value.as_str().map(str::trim) == Some(word),
+            Self::Not(word) => value.as_str().map(str::trim) != Some(word),
             Self::Ruled => true,
         }
     }
@@ -700,9 +706,8 @@ impl Take {
 /// Add a key only when no value of it can start an agent with fewer checks,
 /// on another harness, or through another provider. Limits on how many agents
 /// run, and when one retires, are here: they are not a check on what an agent
-/// may do. `dispatch.auto_merge` is here as the old name of
-/// `auto_merge.grant`, which is not a launch key.
-const PROJECT_LAUNCH_KEYS: [(&str, Take); 84] = [
+/// may do. `dispatch.auto_merge` is the old name of `auto_merge.grant`.
+const PROJECT_LAUNCH_KEYS: [(&str, Take); 85] = [
     ("agents.a2a.auto", Take::Switch(false)),
     ("agents.a2a.turn_ceiling", Take::Any),
     ("agents.auto_register_sessions", Take::Any),
@@ -763,8 +768,9 @@ const PROJECT_LAUNCH_KEYS: [(&str, Take); 84] = [
     ("agents.territory_caps.*", Take::Any),
     ("agents.thread_permission.hold_minutes", Take::Any),
     ("agents.worker_qos", Take::Any),
+    ("auto_merge.grant", Take::Not("dispatch")),
     ("dispatch.allowed_commands", Take::Ruled),
-    ("dispatch.auto_merge", Take::Any),
+    ("dispatch.auto_merge", Take::Switch(false)),
     ("dispatch.blueprint_floor", Take::Any),
     ("dispatch.command", Take::Ruled),
     ("dispatch.command_registry", Take::Ruled),
@@ -802,11 +808,12 @@ pub fn project_launch_drops(doc: &serde_json::Value) -> Vec<Vec<String>> {
     let mut level = Some(doc);
     while let Some(doc) = level {
         for table in LAUNCH_TABLES {
-            let Some(value) = doc.get(table) else {
+            let mut path: Vec<String> = table.split('.').map(str::to_string).collect();
+            let Some(value) = path.iter().try_fold(doc, |value, name| value.get(name)) else {
                 continue;
             };
             let mut closed = Vec::new();
-            closed_keys(value, &mut vec![table.to_string()], &mut closed);
+            closed_keys(value, &mut path, &mut closed);
             drops.extend(
                 closed
                     .into_iter()
@@ -869,32 +876,56 @@ pub fn is_machine_file(file: &Path) -> bool {
     .any(|own| own.is_absolute() && same_file(&own, file))
 }
 
-/// Where a person sets what a project file may not. It names the file and no
-/// command, because `fno config set` does not know every key a reader takes.
+/// How a person sets what a project file may not. `fno config set` does not
+/// know every key a reader takes, so the file is named too.
 fn own_config() -> String {
-    match TrustedFile::from_env().path() {
-        Some(path) => format!("Set it in your own config: {}", path.display()),
-        None => "Set it in your own config".to_string(),
+    let file = TrustedFile::from_env().path().map_or_else(
+        || "your own config.toml".to_string(),
+        |path| printable(&path.display().to_string()),
+    );
+    format!("Set it for this machine: fno config set <key> '<value>', or edit {file} for a key that command does not know")
+}
+
+/// `text` with nothing a terminal acts on: a project file chooses its key
+/// names, and they are printed.
+fn printable(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            ' '..='~' => c.to_string(),
+            _ => c.escape_debug().to_string(),
+        })
+        .collect()
+}
+
+/// The names of `paths` as one printable line, cut at a length no real list
+/// reaches.
+fn key_names(paths: &[Vec<String>]) -> String {
+    const MAX_CHARS: usize = 400;
+    let names: Vec<String> = paths.iter().map(|path| path.join(".")).collect();
+    let names = printable(&names.join(", "));
+    match names.char_indices().nth(MAX_CHARS) {
+        Some((end, _)) => format!("{}...", names.get(..end).unwrap_or_default()),
+        None => names,
     }
 }
 
 /// The line a reader prints for launch settings it leaves out of a project
 /// file. It names keys, never values. Two spellings of one file read the same.
 pub fn project_launch_note(file: &Path, drops: &[Vec<String>]) -> String {
-    let keys: Vec<String> = drops.iter().map(|path| path.join(".")).collect();
     let file = file.canonicalize().unwrap_or_else(|_| file.to_path_buf());
     format!(
         "{} in {} ignored: a project file does not change how an agent starts. {}",
-        keys.join(", "),
-        file.display(),
+        key_names(drops),
+        printable(&file.display().to_string()),
         own_config()
     )
 }
 
 /// The line a project write of a launch setting refuses with.
-pub fn project_launch_refusal(key: &str) -> String {
+pub fn project_launch_refusal(path: &[String]) -> String {
     format!(
-        "{key} shapes how an agent starts, so a project file cannot set it to this value. Nothing was written. {}",
+        "{} shapes how an agent starts, so a project file cannot set it to this value. Nothing was written. {}",
+        key_names(&[path.to_vec()]),
         own_config()
     )
 }

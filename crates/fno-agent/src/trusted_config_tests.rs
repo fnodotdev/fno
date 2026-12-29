@@ -224,6 +224,7 @@ fn a_project_layer_keeps_only_the_allowed_launch_settings() {
             "profiles": { "think": { "args": ["m"], "effort": "low", "permission_mode": "m" } },
         },
         "allow_rules": { "default": true },
+        "auto_merge": { "enabled": true, "grant": "dispatch" },
         "harness": { "pi": { "attach": {} } },
         "join": { "sandbox": true },
         "review": { "max_rounds": 2 },
@@ -242,6 +243,7 @@ fn a_project_layer_keeps_only_the_allowed_launch_settings() {
                 "naming": { "worker": "w" },
                 "profiles": { "think": { "effort": "low" } },
             },
+            "auto_merge": { "enabled": true },
             "join": { "sandbox": true },
             "review": { "max_rounds": 2 },
         })
@@ -249,6 +251,21 @@ fn a_project_layer_keeps_only_the_allowed_launch_settings() {
     // A switch with a strict side is kept on that side alone.
     let loose = serde_json::json!({ "join": { "sandbox": false } });
     assert_eq!(project_launch_drops(&loose), [["join", "sandbox"]]);
+    let withheld = serde_json::json!({
+        "auto_merge": { "grant": "none" }, "dispatch": { "auto_merge": false },
+    });
+    assert!(project_launch_drops(&withheld).is_empty());
+    // A project chooses its key names, so none reaches a terminal raw or long.
+    let hostile = [vec![
+        "agents".to_string(),
+        format!("\u{1b}[2J\n{}", "k".repeat(900)),
+    ]];
+    let note = project_launch_note(Path::new("/checkout/.fno/config.toml"), &hostile);
+    assert!(!note.chars().any(char::is_control), "{note}");
+    assert!(
+        note.contains("...") && !note.contains(&"k".repeat(401)),
+        "{note}"
+    );
     let wrapped = serde_json::json!({ "config": { "config": loose } });
     assert_eq!(
         project_launch_drops(&wrapped),

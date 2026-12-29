@@ -1,1 +1,1 @@
-fno: dispatch.harness in <FIXTURE>/project/.fno/config.toml ignored: a project file does not change how an agent starts. Set it in your own config: <FIXTURE>/fake_home/.fno/config.toml
+fno: dispatch.harness in <FIXTURE>/project/.fno/config.toml ignored: a project file does not change how an agent starts. Set it for this machine: fno config set <key> '<value>', or edit <FIXTURE>/fake_home/.fno/config.toml for a key that command does not know

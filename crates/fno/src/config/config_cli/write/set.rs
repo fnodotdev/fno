@@ -147,7 +147,7 @@ fn refuse_project_launch(keys: &[String], values: &HashMap<String, String>) -> R
             doc = Value::Object([(part, doc)].into_iter().collect());
         }
         if let Some(path) = project_launch_drops(&doc).first() {
-            return Err(Refusal::new(project_launch_refusal(&path.join(".")), 1));
+            return Err(Refusal::new(project_launch_refusal(path), 1));
         }
     }
     Ok(())
@@ -603,8 +603,10 @@ mod tests {
                 true,
             ),
             ("accounts.records", "[]", false),
-            ("agents.defaults.model", "m", false),
-            ("agents.defaults", "{\"model\": \"m\"}", false),
+            ("agents.defaults.model", "m", true),
+            ("agents.defaults", "{\"model\": \"m\"}", true),
+            ("auto_merge.grant", "dispatch", true),
+            ("dispatch.auto_merge", "true", true),
         ] {
             let Err(refusal) = set(key, value) else {
                 panic!("{key} landed in a project file");

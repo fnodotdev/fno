@@ -31,7 +31,7 @@ fn plan(args: &[String]) -> Result<Value, (i32, String)> {
         let refusal = if op == "unset" {
             "no role in a project file takes effect. Remove them all: fno config unset model_routing.roles --local".to_string()
         } else {
-            crate::trusted_config::project_launch_refusal("model_routing.roles")
+            crate::trusted_config::project_launch_refusal(&["model_routing.roles".to_string()])
         };
         return Err((1, format!("route {op}: {refusal}\n")));
     }

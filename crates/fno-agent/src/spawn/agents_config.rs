@@ -267,7 +267,11 @@ fn parsed_config(path: &Path) -> Option<std::sync::Arc<toml::Table>> {
 
 pub(crate) fn is_machine_file(path: &Path) -> bool {
     #[cfg(test)]
-    if MACHINE_FILES.with_borrow(|files| files.iter().any(|file| file == path)) {
+    if MACHINE_FILES.with_borrow(|files| {
+        files
+            .iter()
+            .any(|file| crate::trusted_config::same_file(file, path))
+    }) {
         return true;
     }
     crate::trusted_config::is_machine_file(path)
@@ -1655,7 +1659,8 @@ fn legacy_dispatch_auto_merge_leaf(table: &toml::Table) -> Option<&toml::Value> 
 
 /// The standing dispatch grant; `None` when no config sets it. Main-checkout-
 /// only, same as `auto_merge_configured` above: a worktree's own file may
-/// never move this, in either its canonical or legacy spelling.
+/// never move this, in either its canonical or legacy spelling. The main
+/// checkout's own file can withhold the grant and never give it.
 fn auto_merge_grant_configured(cwd: &Path) -> Option<bool> {
     let candidates = main_checkout_candidates(cwd, "auto_merge.grant", |t| {
         auto_merge_grant_leaf(t).cloned()
@@ -1674,12 +1679,20 @@ fn auto_merge_grant_configured(cwd: &Path) -> Option<bool> {
         let Some(table) = parse_config(&content) else {
             return Some(false);
         };
-        if let Some(grant) = auto_merge_grant_leaf(&table) {
-            return Some(grant.as_str().map(str::trim) == Some("dispatch"));
+        let (granted, key) = if let Some(grant) = auto_merge_grant_leaf(&table) {
+            let granted = grant.as_str().map(str::trim) == Some("dispatch");
+            (granted, ["auto_merge", "grant"])
+        } else if let Some(flag) = legacy_dispatch_auto_merge_leaf(&table) {
+            (flag.as_bool() == Some(true), ["dispatch", "auto_merge"])
+        } else {
+            continue;
+        };
+        if granted && !is_machine_file(&path) {
+            let drops = [key.map(str::to_string).to_vec()];
+            print_notes_once(&[crate::trusted_config::project_launch_note(&path, &drops)]);
+            continue;
         }
-        if let Some(flag) = legacy_dispatch_auto_merge_leaf(&table) {
-            return Some(flag.as_bool() == Some(true));
-        }
+        return Some(granted);
     }
     None
 }
