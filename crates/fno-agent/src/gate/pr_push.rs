@@ -671,14 +671,17 @@ fn open_pr_has_head(gh_bin: &str, cwd: &Path, name: &str) -> Result<bool, String
 /// track a PR head under another name; pushing `HEAD:<branch>` then makes a
 /// stray remote branch and leaves the PR head where it was. The upstream
 /// wins when an open PR has it as head. A protected upstream (a branch born
-/// off origin/main) or no upstream keeps the same name. Err carries the exit
-/// code and the refusal line: 3 when no open PR names either branch, 4 when
-/// the PR read fails.
+/// off the default branch) or no upstream keeps the same name. The remote's
+/// default branch is protected under any name; `base` is that name when the
+/// caller has it, and `None` asks origin for it. Err carries the exit code
+/// and the refusal line: 3 when no open PR names either branch, 4 when the
+/// default-branch read or the PR read fails.
 pub(crate) fn push_target(
     git_bin: &str,
     gh_bin: &str,
     cwd: &Path,
     branch: &str,
+    base: Option<&str>,
 ) -> Result<String, (i32, String)> {
     let upstream = run_labeled(
         "pr-push",
@@ -698,6 +701,14 @@ pub(crate) fn push_target(
         Some(up) if up != branch && !PROTECTED.contains(&up.as_str()) => up,
         _ => return Ok(branch.to_string()),
     };
+    let base = match base {
+        Some(name) => name.to_string(),
+        None => super::base_branch::resolve(git_bin, cwd)
+            .map_err(|e| (4, format!("{e}; nothing pushed")))?,
+    };
+    if upstream == base {
+        return Ok(branch.to_string());
+    }
     for name in [upstream.as_str(), branch] {
         match open_pr_has_head(gh_bin, cwd, name) {
             Ok(true) => return Ok(name.to_string()),
@@ -848,7 +859,7 @@ pub(crate) fn guarded_push(ctx: &PushCtx, head: &str) -> PushOutcome {
     }
     let target = match &ctx.remote_branch {
         Some(target) => target.clone(),
-        None => match push_target(&ctx.git_bin, &ctx.gh_bin, &ctx.cwd, &branch) {
+        None => match push_target(&ctx.git_bin, &ctx.gh_bin, &ctx.cwd, &branch, None) {
             Ok(target) => target,
             Err((_, msg)) => return PushOutcome::PushFailed(msg),
         },
@@ -1911,7 +1922,8 @@ pub fn run_push_with_deadline(argv: &[String]) -> i32 {
                 .or_else(|| {
                     let branch = read(&["rev-parse", "--abbrev-ref", "HEAD"])?;
                     crate::bounded_cmd::push_deadline_start(Duration::from_secs(5));
-                    let resolved = push_target(&args.git_bin, &args.gh_bin, cwd, &branch).ok();
+                    let resolved =
+                        push_target(&args.git_bin, &args.gh_bin, cwd, &branch, None).ok();
                     let _ = crate::bounded_cmd::push_deadline_finish();
                     resolved
                 })
@@ -2109,13 +2121,18 @@ pub fn run_push(argv: &[String]) -> i32 {
 
     // (2b) The origin branch this push lands on, read after the fetch so a
     // tracked PR head is current. Every remote read and the push use it.
-    let target = match push_target(&git, &a.gh_bin, &cwd, &branch) {
+    let target = match push_target(&git, &a.gh_bin, &cwd, &branch, Some(&base_name)) {
         Ok(target) => target,
         Err((code, msg)) => {
             eprintln!("pr-push: {msg}");
             return code;
         }
     };
+    // Last guard: no target resolution may land the push on the default branch.
+    if target == base_name {
+        eprintln!("pr-push: refusing to push the protected branch '{target}'");
+        return 3;
+    }
     PUSH_RECEIPT_TARGET.with(|receipt| *receipt.borrow_mut() = Some((cwd.clone(), target.clone())));
 
     // (2c) A PR below a full CI tier waits for a slot (ci_tier.rs).

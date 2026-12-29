@@ -151,7 +151,8 @@ fn guarded_push_refuses_a_protected_branch_and_runs_no_push() {
         let repo = tempfile::tempdir().unwrap();
         renamed_checkout(repo.path(), "feat-old", "feat-new");
         let gh = open_prs_gh(repo.path(), &heads);
-        let got = push_target("git", gh.to_str().unwrap(), repo.path(), "feat-new");
+        let gh = gh.to_str().unwrap();
+        let got = push_target("git", gh, repo.path(), "feat-new", Some("main"));
         match (want, got) {
             (Some(target), Ok(pushed)) => assert_eq!(pushed, target),
             (None, Err((code, _))) => assert_eq!(code, 3),
@@ -700,7 +701,7 @@ fn all_base_branch_contracts_in_one_declaration() {
     // same refusal line. A commit sits unpushed on trunk and the exclude
     // pass hides fno's files, so only the resolved-base refusal can fire.
     let dir = tempfile::tempdir().unwrap();
-    let (_origin, work) = default_branch_repo(dir.path(), "trunk", "#[test]\nfn kept_case() {}\n");
+    let (origin, work) = default_branch_repo(dir.path(), "trunk", "#[test]\nfn kept_case() {}\n");
     let git = |args: &[&str]| {
         let out = Command::new("git")
             .args(["-c", "core.hooksPath="])
@@ -733,6 +734,23 @@ fn all_base_branch_contracts_in_one_declaration() {
     ]
     .map(str::to_string);
     assert_eq!(run_push(&argv), 3);
+
+    // Admit: a feature branch that tracks origin/trunk pushes under its own
+    // name, and trunk on the remote stays where it was.
+    let remote_tip = |name: &str| {
+        let out = Command::new("git")
+            .args(["-C", origin.as_str(), "rev-parse", "--verify", name])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "no remote branch {name}");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let trunk_before = remote_tip("trunk");
+    git(&["checkout", "-q", "-b", "feature/x", "origin/trunk"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "feat: off trunk"]);
+    assert_eq!(run_push(&argv), 0);
+    remote_tip("feature/x");
+    assert_eq!(remote_tip("trunk"), trunk_before);
 
     // Withhold: an origin with no answer refuses with one line. A repo with
     // no origin has nothing to ask; an empty remote answers no HEAD.
