@@ -36,6 +36,25 @@ const PLAIN: &[(u32, u32, &str)] = &[
     (40, 30, "fno-agent report --kind session"),
 ];
 
+/// The background OpenCode service carries one pane's env for every tab, so
+/// no claim comes out of it; a private server under its own TUI still binds.
+#[test]
+fn a_report_from_the_opencode_service_claims_no_pane() {
+    let claim = |server: &str| {
+        let table = tbl(&[
+            (1, 0, "/sbin/launchd"),
+            (10, 1, "/bin/zsh -il"),
+            (20, 10, "opencode"),
+            (30, 20, server),
+            (40, 30, "fno-agent report --kind session"),
+        ]);
+        let pairs = env(&[("FNO_PANE", "7"), ("FNO_SERVER", "main")]);
+        from_parts(pairs, &table, 30).map(|c| c.pane_id)
+    };
+    assert_eq!(claim("/opt/opencode serve --service"), None);
+    assert_eq!(claim("/opt/opencode serve --standalone"), Some(7));
+}
+
 /// AC2-HP: FNO_PANE=7, FNO_SERVER=main, zsh -> codex -> bash -> fno-agent
 /// -> session main, pane 7.
 #[test]
@@ -166,6 +185,22 @@ fn a_daemon_hosted_codex_binds_the_one_free_tui_pane() {
     assert_eq!(by_submit(8_000, 200), Some(2));
     assert_eq!(by_submit(700, 200), None);
     assert_eq!(by_submit(40_000, 20_000), None);
+    // A new session in a held tab stays there, though the other tab is free.
+    let entered: Vec<PaneRow> = [(1, 10, 8_000), (2, 20, 200)]
+        .into_iter()
+        .map(|(pane_id, child_pid, ms)| PaneRow {
+            session: "main".into(),
+            pane_id,
+            child_pid,
+            cwd: "/w/shop".into(),
+            alt_cwd: String::new(),
+            submit_age: Some(std::time::Duration::from_millis(ms)),
+        })
+        .collect();
+    assert_eq!(
+        from_pane_side(&entered, &table, "/w/shop", "codex", &[held(2)]).map(|c| c.pane_id),
+        Some(2)
+    );
     assert_eq!(bound(&[held(1)]), Some((2, Some(21))));
     assert_eq!(bound(&[held(1), held(2)]), None);
     assert_eq!(

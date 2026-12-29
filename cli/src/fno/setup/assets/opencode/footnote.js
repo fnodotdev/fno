@@ -871,6 +871,8 @@ async function server({ directory, worktree, client, $ }) {
         if (await runSessionStart(root, dir, runProcSh, contextQueue, event.properties?.sessionID)) {
           eventLog("session.created:hooks", event.properties?.sessionID)
         }
+        // A subagent's session is not the tab's session.
+        if (event.properties?.info?.parentID) return
         return handle("created", event.properties?.sessionID)
       }
       if (event?.type === "session.compacted") {
@@ -1067,6 +1069,8 @@ async function setup(ctx) {
       for await (const event of ctx.event.subscribe({ signal: controller.signal })) {
         if (event?.type === "session.created") {
           const sid = event.data?.sessionID
+          // A subagent's session is not the tab's session.
+          const child = Boolean(event.data?.parentID)
           // Off the event loop's critical path: a slow SessionStart script
           // must not serialize every later event (idle gates included).
           // The context queue drains at the session's first model request,
@@ -1076,7 +1080,7 @@ async function setup(ctx) {
               if (queued) eventLog("session.created:hooks", sid)
             })
             .catch((e) => console.error(`[footnote] SessionStart hooks failed: ${e}`))
-          handle("created", sid)
+          if (!child) handle("created", sid)
         } else if (event?.type === "session.execution.started") {
           // A new execution is a new turn: re-arm the latch. A runtime retry
           // after a failed execution fires this without a prompt hook, so the

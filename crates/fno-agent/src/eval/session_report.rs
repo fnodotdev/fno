@@ -305,7 +305,12 @@ pub(crate) fn handle_session_report(
                 .entries;
             let claimed = crate::pane_claim::claimed_panes(&entries, &session_id);
             crate::pane_claim::remembered(&session_id)
-                .or_else(|| pane_side_lookup(&harness, cwd, &claimed, false))
+                // OpenCode creates a session right behind the Enter that
+                // asked for it, so that Enter names the pane.
+                .or_else(|| {
+                    let by_submit = harness.as_harness() == Harness::Opencode;
+                    pane_side_lookup(&harness, cwd, &claimed, by_submit)
+                })
         }
         _ => None,
     };
@@ -626,8 +631,20 @@ pub(crate) fn handle_session_report(
                                 })
                                 .flatten();
                             let role_present = r.entries[i].role_level.is_some();
-                            let classification =
-                                state::classify_session_transition(&stale, &session_id, reachable);
+                            // An OpenCode `/new` comes from the row's own
+                            // pane: the tab moved on, though the old session
+                            // still reads reachable.
+                            let same_pane = harness.as_harness() == Harness::Opencode
+                                && pane_claim.as_ref().is_some_and(|claim| {
+                                    r.entries[i].mux.as_ref().is_some_and(|m| {
+                                        m.session == claim.session && m.pane_id == claim.pane_id
+                                    })
+                                });
+                            let classification = if same_pane {
+                                state::SessionTransition::Succession
+                            } else {
+                                state::classify_session_transition(&stale, &session_id, reachable)
+                            };
                             let branch_needed =
                                 matches!(classification, state::SessionTransition::Branch)
                                     || (role_present
@@ -1609,6 +1626,17 @@ pub async fn run_session_report(rest: &[String], home: &AgentsHome) -> i32 {
         }
     };
     let mut params = params;
+    // The env name a shared OpenCode service carries is another pane's.
+    if params["harness"] == "opencode"
+        && crate::pane_claim::in_opencode_service(&crate::spawn_context::ancestry_table(), unsafe {
+            libc::getppid()
+        }
+            as u32)
+    {
+        if let Some(object) = params.as_object_mut() {
+            object.remove("agent_self");
+        }
+    }
     if let Some(payload) = read_stdin_payload() {
         params["payload"] = payload;
     }

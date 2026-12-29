@@ -457,11 +457,17 @@ pub(crate) fn make_plan(arm: &SimpleArm, ctx: &PaneContext) -> Result<ArmPlan, P
     let opencode =
         (arm.harness == "opencode").then(|| crate::opencode_install::classify_contract("opencode"));
     let argv = match arm.harness {
-        "opencode" => build_opencode(
-            ctx,
-            &seed,
-            opencode.as_ref().expect("the opencode probe ran above").0,
-        )?,
+        "opencode" => {
+            let (contract, version) = opencode.as_ref().expect("the opencode probe ran above");
+            let mut argv = build_opencode(ctx, &seed, *contract)?;
+            // 2.x runs every terminal in one background service, where this
+            // pane's identity env never arrives. A private server gets it.
+            // Only a measured 2.x: 1.x has no such flag.
+            if *contract == OpencodeContract::V2 && version.is_some() {
+                argv.push("--standalone".to_string());
+            }
+            argv
+        }
         "pi" => build_pi(ctx, &seed, uuid.as_deref()),
         "cursor-agent" => {
             cursor_agent_refusal(ctx)?;

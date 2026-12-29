@@ -33,6 +33,8 @@ Releases before 0.4.8 were built in a private repository. Their entries here sum
 
 ### Fixed
 
+* A second OpenCode tab in one folder, and a new session in a tab, now read Work during a job and Done after it. fno starts its OpenCode 2.x panes with `--standalone`, so each pane has its own server.
+
 * OpenCode edits name their file to the guards. Before, a second OpenCode task was refused edits in its own task folder. A patch is judged once for each file it names.
 
 * An answer to a question from OpenCode in a pane is no longer refused because a second session was bound to the same pane. When an answer cannot be delivered, fno now says it did not arrive and to type it in the agent's window.
