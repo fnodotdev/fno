@@ -1,5 +1,5 @@
 # The one question the write guard and the session-start note ask: does fno
-# own this checkout for this session? `fno-agent hook guard-scope` decides;
+# own this checkout for this session? `fno agent hook guard-scope` decides;
 # nothing here repeats its test.
 #
 # fno_guard_scope PAYLOAD ROOT SECS -> `deny`, `open`, `unreadable<TAB>path`,
