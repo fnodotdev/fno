@@ -159,8 +159,13 @@ pub fn render_plist(agent: &Agent, exe: &Path, home: &AgentsHome) -> String {
 fn launchctl(args: &[&str]) -> i32 {
     let mut cmd = Command::new("launchctl");
     cmd.args(args);
-    match crate::bounded_cmd::output_with_timeout_result(cmd, LAUNCHCTL_TIMEOUT_S) {
-        Ok(out) => out.status.code().unwrap_or(-1),
+    // Status only: a cut after the exit keeps the code, so a bootstrap that
+    // exited 0 is never retried.
+    match fno_proto::capture::status_of(crate::bounded_cmd::output_with_timeout_result(
+        cmd,
+        LAUNCHCTL_TIMEOUT_S,
+    )) {
+        Ok(status) => status.code().unwrap_or(-1),
         Err(_) => -1,
     }
 }

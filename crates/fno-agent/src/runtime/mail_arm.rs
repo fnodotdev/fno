@@ -650,27 +650,15 @@ fn rule_summary(violations: &[StyleDoorViolation]) -> String {
         .join("; ")
 }
 
-/// Spawn the door with `argv`, feed it the payload through a writer
-/// thread, and return the output. `None` when the door cannot start or a
-/// read fails - both read clean.
+/// Run the door with `argv` under the local bound, feeding it the payload
+/// on its stdin. `None` when the door cannot start, a read fails, or the
+/// output is cut - all read clean. A cut is the same known fail-open as a
+/// door that cannot run: this door checks style only, and the receiver
+/// checks again.
 fn ask_style_door(argv: &[String], payload: &str) -> Option<std::process::Output> {
     let mut cmd = std::process::Command::new(crate::mail_remote::fno_binary());
     cmd.args(argv);
-    let mut child = cmd
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .ok()?;
-    crate::runtime::arm_pass::note_launch();
-    let payload = payload.to_string();
-    let mut pipe = child.stdin.take();
-    std::thread::spawn(move || {
-        if let Some(stdin) = pipe.as_mut() {
-            let _ = stdin.write_all(payload.as_bytes());
-        }
-    });
-    child.wait_with_output().ok()
+    crate::bounded_cmd::output_with_timeout_stdin(cmd, LOCAL_SECS, payload).ok()
 }
 
 /// True when the row was already delivered by an earlier beat.
@@ -731,7 +719,9 @@ fn inject_row(remote: &Remote, home: &std::path::Path, row: &BusRow) -> bool {
     );
     let mut cmd = std::process::Command::new(&argv[0]);
     cmd.args(&argv[1..]);
-    match cmd.output_bounded(LOCAL_SECS) {
+    // A send that exited 0 landed even when a helper still holds a pipe:
+    // re-sending it on the next beat would deliver it twice.
+    match fno_proto::capture::settled(cmd.output_bounded(LOCAL_SECS)) {
         Ok(output) => {
             let code = output.status.code();
             // The receiver's own style gate refusing the body replays the

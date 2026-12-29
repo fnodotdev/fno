@@ -1,6 +1,19 @@
 use super::*;
 
-fn fixture(body: &str) -> (PathBuf, std::sync::MutexGuard<'static, ()>) {
+/// The env lock, with `FNO_CONFIG` cleared when the test ends.
+struct Pinned {
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+impl Drop for Pinned {
+    fn drop(&mut self) {
+        std::env::remove_var("FNO_CONFIG");
+    }
+}
+
+/// `<dir>/.fno/config.toml` holds `body` and is pinned as the machine config,
+/// the one file that may define a provider.
+fn fixture(body: &str) -> (PathBuf, Pinned) {
     let guard = crate::claims::test_env_lock()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
@@ -14,7 +27,8 @@ fn fixture(body: &str) -> (PathBuf, std::sync::MutexGuard<'static, ()>) {
     ));
     std::fs::create_dir_all(dir.join(".fno")).unwrap();
     std::fs::write(dir.join(".fno/config.toml"), body).unwrap();
-    (dir, guard)
+    std::env::set_var("FNO_CONFIG", dir.join(".fno/config.toml"));
+    (dir, Pinned { _lock: guard })
 }
 
 const STUDIO: &str = "[model_routing.providers.studio64]\n\

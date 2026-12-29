@@ -958,7 +958,11 @@ pub(super) fn probe_with_verdict(
         basis: Some("transcript".into()),
         last_activity_age_s: Some(12.0),
         last_activity_basis: None,
-        last_event_at: Some("2026-08-15T17:00:00+00:00".into()),
+        // Twelve seconds old on the real clock too, matching the awake age.
+        last_event_at: Some(
+            (chrono::Utc::now() - chrono::Duration::seconds(12))
+                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        ),
         last_message: Some("Still growing (101 lines, 26 percent through the pytest run)".into()),
         observed_model: Value::Null,
         provider_refusal: None,

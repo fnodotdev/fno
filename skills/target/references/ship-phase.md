@@ -170,14 +170,47 @@ above defers to it), and the same-value race converges benignly.
 
 ## Resolve conflicts before merge
 
-A PR GitHub reports as mergeable needs no branch update before merging. Being behind main alone is not a reason to update it. If GitHub reports a conflict, fetch and merge the base:
+A PR GitHub reports as mergeable needs no branch update before merging. Being behind main alone is not a reason to update it. If GitHub reports a conflict, check which files main changed before you merge. Record existing untracked files to protect them during cleanup.
 
 ```bash
-git fetch origin main
-git merge origin/main
+cd "$(git rev-parse --show-toplevel)" &&
+git status --short --untracked-files=all &&
+git fetch origin main &&
+blocked="$(for d in .codex .agents; do
+  if [ -e "$d" ] && [ ! -w "$d" ]; then
+    git diff --name-only HEAD...origin/main -- "$d" || exit 1
+  fi
+done)" &&
+if [ -n "$blocked" ]; then
+  printf 'merge not started, read-only here:\n%s\n' "$blocked"
+else
+  git merge origin/main
+fi
 ```
 
-If the merge conflicts, inspect the conflicting files and dispatch the `conflict-resolver` agent to resolve and stage them. The caller completes the merge commit. After the merge succeeds, push once with a plain `git push`. If Git resolves the merge without conflicts, push once as well. Review and CI must cover the resulting head before merge. A sandboxed worker unable to write `.codex` or `.agents` reports the refusal to its lead.
+On `merge not started`, do not merge or write those files another way. Commit only your own work, check `git status --short`, mail your lead and stop. Report any remaining changes in place of the clean status.
+
+```bash
+fno mail send "<lead>" --body "Merge of origin/main into <branch> (PR <n>) not started. Main changed <files>, which my sandbox cannot write. My worktree is clean at <sha>. You or the user decide how main gets in."
+```
+
+If a merge already stopped with `Operation not permitted`, do not fetch again. The cleanup compares files with the same `origin/main` the merge used. Never use `git clean`, `git reset --hard` or `git stash` here. Each can take your own work. If you can confirm the failed merge created the untracked copies, run this from the repo root. If unsure, leave them and mail your lead.
+
+```bash
+git diff -z --name-only --diff-filter=A HEAD...origin/main | while IFS= read -r -d '' f; do
+  [ -f "$f" ] && [ ! -L "$f" ] || continue
+  git --literal-pathspecs ls-files --others --exclude-standard -z -- "$f" | IFS= read -r -d '' || continue
+  blob=$(git hash-object -- "$f") || continue
+  # A clean filter can hide local edits from the path-based hash.
+  [ "$blob" = "$(git hash-object --stdin < "$f")" ] || continue
+  [ "$blob" = "$(git rev-parse "origin/main:$f")" ] && rm -- "$f"
+done
+git status --short
+```
+
+Mail your lead the refusal and the remaining status, including any tracked changes you did not make. Stop there.
+
+If the merge conflicts, inspect the conflicting files and dispatch the `conflict-resolver` agent to resolve and stage them. The caller completes the merge commit. After the merge succeeds, push once with a plain `git push`. If Git resolves the merge without conflicts, push once as well. Review and CI must cover the resulting head before merge.
 
 Do not delegate automatic resolution of these paths. Report them to the lead.
 

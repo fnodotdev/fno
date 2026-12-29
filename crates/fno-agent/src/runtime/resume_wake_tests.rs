@@ -766,6 +766,59 @@ fn parked_route_skips_the_revive_when_the_ruling_parks() {
 }
 
 #[test]
+fn a_parked_revive_lifts_the_exited_row_live() {
+    let uuid = "0a1b2c3d-4e5f-6071-8293-a4b5c6d7e8f9";
+    let (_temp, home) = parked_home("parked-flip");
+    seed_exited_row(&home, "parked-w", uuid);
+    let revives = std::cell::Cell::new(0u32);
+    let injects = std::cell::RefCell::new(Vec::new());
+    let code = run_parked_route(
+        &home,
+        Some("blocked"),
+        false,
+        Ok(()),
+        vec![Ok(())],
+        Some("go"),
+        &[],
+        &revives,
+        &injects,
+    );
+    assert_eq!(code, Some(0));
+    assert_eq!(revives.get(), 1);
+    let row = crate::state::load_registry(&home.registry_json())
+        .unwrap()
+        .entries
+        .remove(0);
+    assert_eq!(row.status, crate::AgentStatus::Live);
+    assert!(row.exited_at.is_none());
+    assert_eq!(row.fno_id.as_deref(), Some("fid-keep"));
+
+    // A worker still on the roster delivers without a revive: the row stays.
+    let (_temp2, home2) = parked_home("parked-noflip");
+    seed_exited_row(&home2, "parked-w", uuid);
+    let revives = std::cell::Cell::new(0u32);
+    let code = run_parked_route(
+        &home2,
+        Some("blocked"),
+        true,
+        Ok(()),
+        vec![Ok(())],
+        Some("go"),
+        &[],
+        &revives,
+        &injects,
+    );
+    assert_eq!(code, Some(0));
+    assert_eq!(revives.get(), 0);
+    let row = crate::state::load_registry(&home2.registry_json())
+        .unwrap()
+        .entries
+        .remove(0);
+    assert_eq!(row.status, crate::AgentStatus::Exited);
+    assert!(row.exited_at.is_some());
+}
+
+#[test]
 fn exited_relaunch_refuses_the_park_ruling() {
     // AC5 at the relaunch arm: the admission door runs before the
     // launch, so a parked node's transcript never comes back on a

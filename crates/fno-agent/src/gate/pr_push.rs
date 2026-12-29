@@ -19,8 +19,8 @@
 //! * `2` a run in flight on a not-yet-red head (nothing pushed)
 //! * `3` a refusal the caller must fix (protected, dirty, conflict,
 //!   remote-only commits)
-//! * `4` a read error (fetch failed, check read failed, compare failed,
-//!   push failed)
+//! * `4` a read error (fetch failed, branch read failed, status read
+//!   failed, check read failed, compare failed, push failed)
 //!
 //! When the remote head's latest rows already carry a failure, a run still
 //! testing it holds a CI slot the fix waits behind. User law 2026-10-09:
@@ -554,30 +554,25 @@ pub(crate) fn pending_run_ids(rows: &[&Value]) -> Vec<u64> {
     runs
 }
 
+/// The ids of the head's runs a person started by hand (`workflow_dispatch`).
+/// A red elsewhere on the head never cancels them: they have no part in the
+/// PR's verdict, and a release build lost to a red PR run starts over. A
+/// superseded `pull_request` run still goes.
+pub(crate) fn dispatch_run_ids(listing: &[Value]) -> Vec<u64> {
+    listing
+        .iter()
+        .map(crate::lenient_de::parse::<crate::pr_status::de::RunEvent>)
+        .filter(|run| run.event.as_deref() == Some("workflow_dispatch"))
+        .map(|run| run.id)
+        .collect()
+}
+
 /// The Actions run id out of a check's `link`: the cancel endpoint speaks
 /// runs, not jobs.
 pub(crate) fn run_id(link: &str) -> Option<u64> {
     let re =
         regex::Regex::new(r"^https?://[^/]+/[^/]+/[^/]+/actions/runs/(\d+)").expect("static regex");
     re.captures(link)?.get(1)?.as_str().parse().ok()
-}
-
-/// The worktree's porcelain status, for the dirty guard.
-pub(crate) fn porcelain(git_bin: &str, cwd: &Path) -> String {
-    run_labeled(
-        "pr-push",
-        git_bin,
-        &["status", "--porcelain"],
-        cwd,
-        READ_TIMEOUT,
-    )
-    .map(|(_, out, _)| out.trim().to_string())
-    .unwrap_or_default()
-}
-
-/// Whether the worktree carries uncommitted changes.
-pub(crate) fn dirty(git_bin: &str, cwd: &Path) -> bool {
-    !porcelain(git_bin, cwd).is_empty()
 }
 
 // ── the guarded push ────────────────────────────────────────────────────────
@@ -601,6 +596,38 @@ fn compare_fail(remote_ref: &str, err: &str) -> i32 {
         err.to_string()
     };
     eprintln!("pr-push: could not compare with {remote_ref} ({err}); nothing pushed");
+    4
+}
+
+/// The exit-4 refusal for a status read that failed; nothing pushed.
+fn status_fail(err: &str) -> i32 {
+    let err = if err.trim().is_empty() {
+        "git status exited nonzero".to_string()
+    } else {
+        err.trim().to_string()
+    };
+    eprintln!("pr-push: git status failed ({err}); nothing pushed");
+    4
+}
+
+/// The reason a branch read failed: the trimmed git stderr, or the
+/// fallback when git answered nothing. One owner, so the exit-4 guard
+/// and the Unreadable outcome never drift apart in the reason they
+/// report for the same failed read.
+fn branch_read_why(err: &str) -> String {
+    if err.trim().is_empty() {
+        "git rev-parse exited nonzero".to_string()
+    } else {
+        err.trim().to_string()
+    }
+}
+
+/// The exit-4 refusal for a branch read that failed; nothing pushed. The
+/// protected-branch check needs the branch name, so an unread name never
+/// reads as a pushable one.
+fn branch_fail(err: &str) -> i32 {
+    let err = branch_read_why(err);
+    eprintln!("pr-push: git branch read failed ({err}); nothing pushed");
     4
 }
 
@@ -837,22 +864,38 @@ pub(crate) fn guarded_push(ctx: &PushCtx, head: &str) -> PushOutcome {
 }
 
 /// The local branch a push names: the bound remote branch for a bound
-/// source, else HEAD's own name.
+/// source, else HEAD's own name. A read that fails, or answers no name,
+/// is Unreadable: an empty name would slip past the protected-branch
+/// check and read as pushable.
 fn push_branch(ctx: &PushCtx) -> Result<String, PushOutcome> {
     match (&ctx.source, &ctx.remote_branch) {
         (Some(_), Some(target)) => Ok(target.clone()),
         (Some(_), None) => Err(PushOutcome::PushFailed(
             "a bound source needs a bound remote branch; nothing pushed".into(),
         )),
-        _ => Ok(run_labeled(
-            "pr-push",
-            &ctx.git_bin,
-            &["rev-parse", "--abbrev-ref", "HEAD"],
-            &ctx.cwd,
-            READ_TIMEOUT,
-        )
-        .map(|(_, out, _)| out.trim().to_string())
-        .unwrap_or_default()),
+        _ => {
+            let name = match run_labeled(
+                "pr-push",
+                &ctx.git_bin,
+                &["rev-parse", "--abbrev-ref", "HEAD"],
+                &ctx.cwd,
+                READ_TIMEOUT,
+            ) {
+                Ok((true, out, _)) => out.trim().to_string(),
+                Ok((false, _, err)) | Err(err) => {
+                    return Err(PushOutcome::Unreadable(format!(
+                        "git branch read failed ({})",
+                        branch_read_why(&err)
+                    )));
+                }
+            };
+            if name.is_empty() {
+                return Err(PushOutcome::Unreadable(
+                    "git branch read failed (empty branch name)".into(),
+                ));
+            }
+            Ok(name)
+        }
     }
 }
 
@@ -1151,7 +1194,11 @@ pub(crate) fn in_flight(ctx: &PushCtx, branch: &str, head: &str) -> Result<Optio
         .unwrap_or("")
         .to_string();
     let job = job_id(first.get("link").and_then(|v| v.as_str()).unwrap_or(""));
-    let runs = pending_run_ids(&pending);
+    let dispatched = dispatch_run_ids(&listing);
+    let runs = pending_run_ids(&pending)
+        .into_iter()
+        .filter(|id| !dispatched.contains(id))
+        .collect();
     Ok(Some(Flight {
         check,
         job,
@@ -1985,21 +2032,39 @@ pub fn run_push(argv: &[String]) -> i32 {
     }
 
     // (1) Protected-branch and dirty-tree refusals, exit 3.
-    let branch = run_labeled(
+    let branch = match run_labeled(
         "pr-push",
         &git,
         &["rev-parse", "--abbrev-ref", "HEAD"],
         &cwd,
         READ_TIMEOUT,
-    )
-    .map(|(_, out, _)| out.trim().to_string())
-    .unwrap_or_default();
+    ) {
+        Ok((true, out, _)) => out.trim().to_string(),
+        Ok((false, _, stderr)) => return branch_fail(&stderr),
+        Err(diagnostic) => return branch_fail(&diagnostic),
+    };
+    // A read that exits 0 and prints no name (ambiguous HEAD) is no name.
+    if branch.is_empty() {
+        return branch_fail("empty branch name");
+    }
     if PROTECTED.contains(&branch.as_str()) {
         eprintln!("pr-push: refusing to push the protected branch '{branch}'");
         return 3;
     }
-    let dirty = dirty(&git, &cwd);
-    if dirty {
+    // A status read that fails is a read error, the fetch's class: a tree
+    // git could not read is unknown, never clean, so nothing pushes off it.
+    let status = match run_labeled(
+        "pr-push",
+        &git,
+        &["status", "--porcelain"],
+        &cwd,
+        READ_TIMEOUT,
+    ) {
+        Ok((true, out, _)) => out.trim().to_string(),
+        Ok((false, _, stderr)) => return status_fail(&stderr),
+        Err(diagnostic) => return status_fail(&diagnostic),
+    };
+    if !status.is_empty() {
         eprintln!("pr-push: refusing: working tree has uncommitted changes");
         return 3;
     }

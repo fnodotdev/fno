@@ -40,7 +40,7 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 
 use crate::mux_cli::control_roundtrip;
 use crate::proto::{self, ControlCommand, Frame, ObserverHello, ObserverVia, PaneInfo, ServerMsg};
-use crate::server::agent_actions::{run_mail_send, sanitize_mail_text};
+use crate::server::agent_actions::sanitize_mail_text;
 use crate::server::observers::clean_label;
 use crate::{redact, web};
 
@@ -604,7 +604,10 @@ async fn steer_flow(
             "dropped",
             format!("pane {pane} hosts no registered agent; steer dropped"),
         ),
-        Some(id) => ("sent", run_mail_send(&id, &from, &text).await),
+        Some(id) => {
+            let v = crate::serve::mail_door::send_mux(&id, &from, &text).await;
+            (v.state(), v.notice(&id))
+        }
     };
     println!("[s{steer}] {verdict}");
     if let Some(out) = out {

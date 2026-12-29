@@ -545,6 +545,12 @@ fn every_bounded_argv_lane_carries_the_profile_and_no_older_setting() {
     assert!(narrow.windows(4).any(|part| part == pair), "{narrow:?}");
     assert!(pane(&["--yolo", "--permission-mode", "read-only:never"]).is_err());
     assert!(pane(&["--permission-mode", "banana"]).is_err());
+    // The shared server compares each boolean feature with its own and stops on
+    // a question. The `network_proxy` table is not compared.
+    let bare = pane(&[]).unwrap();
+    let compared =
+        |t: &String| t.starts_with("features.") && !t.starts_with("features.network_proxy.");
+    assert!(!bare.iter().any(compared), "{bare:?}");
     let typed = ["-c".to_string(), "sandbox_mode=workspace-write".into()];
     let lanes = [
         crate::codex_ask::build_argv_create(cwd, "do it", false, None, None, Some("/x"), &typed),

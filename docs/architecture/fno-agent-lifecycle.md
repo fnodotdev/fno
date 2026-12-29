@@ -28,7 +28,7 @@ Provider matrix:
 |------|--------|-------|--------|
 | stop | the fno-agent client's `agent.stop` daemon RPC; `stop_claude` proves the worker set from claude's own roster and ends survivors itself | no-op + info on stderr (synchronous between asks) | no-op + info on stderr |
 | rm | `claude rm <id>` then registry-row removal (atomicity invariant); `--force` overrides <!-- retired-ok: a reference table of what each harness teardown invokes, not steps to run. --> | registry-only; on-disk session files stay (operator cleans manually) | registry-only |
-| reconcile | `claude logs <id> --tail 1` exit-code (10s timeout) | presence in `~/.codex/session_index.jsonl` | tri-state reachability probe (see [fno-agent-gemini-commands.md](fno-agent-gemini-commands.md)) |
+| reconcile | `claude logs <id> --tail 1` exit-code (10s timeout) | presence in `~/.codex/session_index.jsonl` | tri-state reachability probe (`provider_readiness_detector` in `crates/fno-agent/src/runtime/daemon.rs`) |
 | attach | `claude attach <id>` with inherited stdio | exit 13 (interactive attach not supported) | exit 13 (interactive attach not supported) |
 
 ## Architecture
@@ -128,7 +128,9 @@ fno agent session rm worker-claude --force
 
 ## Phase 6 Wave 5 — Rust daemon lifecycle commands
 
-The sections above describe the original Python (US4) lifecycle for one-shot agents. Phase 6 Wave 5 implements the same commands in the Rust supervisor daemon (`crates/fno-agent/src/runtime/daemon.rs`), where agents are persistent PTY-backed sessions owned by per-agent worker processes (Outcome B). The commands are JSON-RPC handlers on `supervisor.sock`; the `fno-agent` client maps the daemon's structured `ErrorCode` to process exit codes (`bin/client.rs::exit_code_for`). The driver-awareness is new: a command's behavior depends on whether an operator is currently driving the agent (an interactive/step/paranoid `drive` session, tracked in the daemon's in-memory `DriveTable`).
+> **Status note.** This section is a design record. Agents were then persistent PTY-backed sessions owned by per-agent worker processes (Outcome B). The daemon PTY-inject lane and its PTY workers are retired (`crates/fno-agent/src/tombstones.toml`). The PTY-master shutdown mechanics below describe that retired lane. Today claude stops by shellout, codex stop is a no-op, and gemini has no worker lane to stop.
+
+The sections above describe the original Python (US4) lifecycle for one-shot agents. Phase 6 Wave 5 implemented the same commands in the Rust supervisor daemon (`crates/fno-agent/src/runtime/daemon.rs`). Agents were then persistent PTY-backed sessions owned by per-agent worker processes (Outcome B). The commands are JSON-RPC handlers on `supervisor.sock`. The `fno-agent` client maps the daemon's structured `ErrorCode` to process exit codes (`bin/client.rs::exit_code_for`). The driver-awareness is new. A command's behavior depends on whether an operator currently drives the agent. That means an interactive/step/paranoid `drive` session, tracked in the daemon's in-memory `DriveTable`.
 
 ### Exit-code conventions (client-side)
 
@@ -145,7 +147,7 @@ The sections above describe the original Python (US4) lifecycle for one-shot age
 
 `handle_stop` refuses with **exit 18** (`Busy`) while a controlling driver is active, unless `--force`. A watcher never blocks — only the single controlling driver does. With `--force`, the daemon force-closes the driver (the drive session loop emits `drive_detached{reason:"stop_force"}` and clears its `DriveTable` slot + `state.json` window in `cleanup`), waits up to 2s for the slot to clear (emitting `drive_force_close_timeout` if it does not), then stops the agent.
 
-Worker shutdown escalates: graceful `worker.shutdown` RPC → poll up to a 5s grace → `SIGTERM` the worker → another grace → `SIGKILL`. Killing the worker closes the PTY master, which `SIGHUP`s the child (Outcome B), so the whole PTY tree comes down. The registry flip to `Exited` is only reported after the worker is **confirmed** down. A failed registry write surfaces as `Internal`, never a false "stopped: true". Claude agents have no worker: `stop` shells out to `claude stop` on the short id.
+Worker shutdown escalates: graceful `worker.shutdown` RPC → poll up to a 5s grace → `SIGTERM` the worker → another grace → `SIGKILL`. Killing the worker closed the PTY master, which `SIGHUP`ed the child (Outcome B), so the whole PTY tree came down. The registry flip to `Exited` is only reported after the worker is **confirmed** down. A failed registry write surfaces as `Internal`, never a false "stopped: true". Claude agents have no worker: `stop` shells out to `claude stop` on the short id.
 
 ### rm (US6.8)
 

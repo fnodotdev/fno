@@ -126,6 +126,55 @@ pub(crate) struct RequestRow {
     pub rank_score: i64,
 }
 
+/// How many replied responses a board row carries: the web row lists the
+/// newest four.
+const BOARD_RESPONSES: usize = 4;
+
+/// What the boards show of one row: the fields they render, the newest
+/// replied responses, and how many responses replied in all.
+#[derive(Debug, Serialize, PartialEq)]
+pub(crate) struct BoardRow<'a> {
+    pub text: &'a str,
+    pub ask_count: usize,
+    pub first_ts: &'a str,
+    pub last_ts: &'a str,
+    pub node: Option<&'a str>,
+    pub node_status: Option<&'a str>,
+    pub state: &'static str,
+    pub days_unaddressed: i64,
+    pub reply_excerpt: &'a str,
+    pub outcome: &'static str,
+    pub outcome_why: &'a str,
+    pub replied: usize,
+    pub responses: Vec<&'a ResponseRef>,
+}
+
+impl RequestRow {
+    pub(crate) fn board(&self) -> BoardRow<'_> {
+        let replied: Vec<&ResponseRef> = self
+            .responses
+            .iter()
+            .filter(|r| !r.reply.trim().is_empty())
+            .collect();
+        let skip = replied.len().saturating_sub(BOARD_RESPONSES);
+        BoardRow {
+            text: &self.text,
+            ask_count: self.ask_count,
+            first_ts: &self.first_ts,
+            last_ts: &self.last_ts,
+            node: self.node.as_deref(),
+            node_status: self.node_status.as_deref(),
+            state: self.state,
+            days_unaddressed: self.days_unaddressed,
+            reply_excerpt: &self.reply_excerpt,
+            outcome: self.outcome,
+            outcome_why: &self.outcome_why,
+            replied: replied.len(),
+            responses: replied.into_iter().skip(skip).collect(),
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Fold {
     pub rows: Vec<RequestRow>,
@@ -158,17 +207,22 @@ fn is_reply(turn: &AskTurn) -> bool {
     words < MIN_WORDS || (turn.after_question && words < MIN_WORDS_AFTER_QUESTION)
 }
 
-/// The first node id typed in the ask that names a node in the graph.
-fn mentioned(text: &str, nodes: &HashMap<&str, &NodeFacts>) -> Option<String> {
+/// Every node-id-shaped word typed in the ask, in order.
+fn typed_ids(text: &str) -> Vec<String> {
     static ID: OnceLock<regex::Regex> = OnceLock::new();
     let re = ID.get_or_init(|| {
         regex::Regex::new(r"\b[a-z][a-z0-9]{0,7}-[0-9a-f]{4,12}\b").expect("valid pattern")
     });
-    let lower = text.to_lowercase();
-    re.find_iter(&lower)
-        .map(|m| m.as_str())
-        .find(|id| nodes.contains_key(id))
-        .map(str::to_string)
+    re.find_iter(&text.to_lowercase())
+        .map(|m| m.as_str().to_string())
+        .collect()
+}
+
+/// The first node id typed in the ask that names a node in the graph.
+fn mentioned(text: &str, nodes: &HashMap<&str, &NodeFacts>) -> Option<String> {
+    typed_ids(text)
+        .into_iter()
+        .find(|id| nodes.contains_key(id.as_str()))
 }
 
 fn flat(text: &str, chars: usize) -> String {
@@ -589,12 +643,37 @@ pub(crate) fn load(
             sid,
         )));
     }
-    let rows = crate::backlog::decisions_cli::read_graph_entries().map_err(RequestsError::Graph)?;
-    let nodes: Vec<NodeFacts> = rows
-        .iter()
-        .filter_map(|row| NodeFacts::deserialize(row).ok())
-        .collect();
+    let mut ids: BTreeSet<String> = acks.values().cloned().collect();
+    ids.extend(turns.iter().flat_map(|t| typed_ids(&t.typed_text)));
+    let nodes = read_nodes(&ids)?;
     Ok(fold(&turns, &acks, &nodes, chrono::Utc::now().timestamp()))
+}
+
+/// The graph rows the fold can link: only the ids an ack or an ask names.
+/// The whole graph (7,000 nodes) cost 1.5 s of a 2 s warm read, measured
+/// 2026-12-27.
+fn read_nodes(ids: &BTreeSet<String>) -> Result<Vec<NodeFacts>, RequestsError> {
+    const ID_BATCH: usize = 400;
+    let graph = crate::graph_get::default_graph_path();
+    let ids: Vec<String> = ids.iter().cloned().collect();
+    let mut nodes = Vec::new();
+    for batch in ids.chunks(ID_BATCH) {
+        let query = crate::backlog::RowQuery {
+            filter: crate::backlog::api::NodeFilter {
+                id_in: Some(batch.to_vec()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let rows = crate::graph_store::read_rows_where(&graph, &query)
+            .map_err(|e| RequestsError::Graph(e.to_string()))?;
+        nodes.extend(
+            crate::backlog::api::rows_in(&rows)
+                .iter()
+                .filter_map(|row| NodeFacts::deserialize(row).ok()),
+        );
+    }
+    Ok(nodes)
 }
 
 #[cfg(test)]

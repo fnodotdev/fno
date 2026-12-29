@@ -839,9 +839,10 @@ fn render_list(payload: &QueuePayload, json_out: bool, limit: Option<usize>, now
 /// queue payload; `--render` prints the `fno inbox user` answer the front
 /// door execs this for.
 pub fn run(args: &[String]) -> i32 {
-    const USAGE: &str = "usage: compaction operator-turns [--session <id>] [--transcript <path>] [--capture-dir <dir>] [--render status|list [--json] [--limit <n>] [--all [--since <YYYY-MM-DD>]]] [--render requests [--json] [--since <YYYY-MM-DD>] [--top <n>]]";
+    const USAGE: &str = "usage: compaction operator-turns [--session <id>] [--transcript <path>] [--capture-dir <dir>] [--render status|list [--json] [--limit <n>] [--all [--since <YYYY-MM-DD>]]] [--render requests [--json [--board]] [--since <YYYY-MM-DD>] [--top <n>]]";
     let mut json_out = false;
     let mut all = false;
+    let mut board = false;
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -851,6 +852,7 @@ pub fn run(args: &[String]) -> i32 {
             }
             "--json" | "-J" => json_out = true,
             "--all" => all = true,
+            "--board" => board = true,
             _ => {
                 eprintln!("{USAGE}");
                 return 2;
@@ -860,13 +862,14 @@ pub fn run(args: &[String]) -> i32 {
     let flag = |name: &str| crate::compaction::flag_value(args, name);
     let render = flag("--render");
     if render.as_deref() == Some("requests") {
-        if all || flag("--limit").or_else(|| flag("-L")).is_some() {
+        if all || (board && !json_out) || flag("--limit").or_else(|| flag("-L")).is_some() {
             eprintln!("{USAGE}");
             return 2;
         }
-        return run_requests(json_out, flag("--since"), flag("--top"));
+        return run_requests(json_out, board, flag("--since"), flag("--top"));
     }
-    if flag("--top").is_some()
+    if board
+        || flag("--top").is_some()
         || render
             .as_deref()
             .is_some_and(|mode| mode != "status" && mode != "list")
@@ -1091,8 +1094,8 @@ fn run_all_asks(
 /// `fno inbox user requests`: each ask across sessions once, merged when
 /// repeated, highest rank first. `--since` defaults to the last
 /// `WINDOW_DAYS` days. JSON prints the rows on stdout and the skip counts as
-/// one JSON line on stderr.
-fn run_requests(json_out: bool, since: Option<String>, top: Option<String>) -> i32 {
+/// one JSON line on stderr; `--board` prints only what the boards show.
+fn run_requests(json_out: bool, board: bool, since: Option<String>, top: Option<String>) -> i32 {
     let date = match since {
         None => (chrono::Utc::now()
             - chrono::Duration::days(crate::backlog::requests_fold::WINDOW_DAYS))
@@ -1130,7 +1133,12 @@ fn run_requests(json_out: bool, since: Option<String>, top: Option<String>) -> i
             "{}",
             json!({"skipped": serde_json::to_value(&fold.skipped).unwrap_or(Value::Null)})
         );
-        println!("{}", python_json(&fold.rows));
+        if board {
+            let rows: Vec<_> = fold.rows.iter().map(|row| row.board()).collect();
+            println!("{}", serde_json::to_string(&rows).unwrap_or_default());
+        } else {
+            println!("{}", python_json(&fold.rows));
+        }
         return 0;
     }
     if fold.rows.is_empty() {

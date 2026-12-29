@@ -581,6 +581,8 @@ struct SendArgs {
     review_request: bool,
     force: bool,
     style_exception: Option<String>,
+    /// `--ack-command-risk <command>`: forwarded unchanged to the inject door.
+    ack_command_risk: Option<String>,
     /// `--steer`: the answer's absorb posture. The claude inject
     /// types the body as a TRUE single line, which a mid-turn recipient
     /// absorbs beside its next tool result, instead of the multi-line form
@@ -614,6 +616,7 @@ fn parse_args(args: &[String]) -> Result<SendArgs, i32> {
         review_request: false,
         force: false,
         style_exception: None,
+        ack_command_risk: None,
         steer: false,
         cwd: None,
         subject: None,
@@ -681,6 +684,9 @@ fn parse_args(args: &[String]) -> Result<SendArgs, i32> {
             "--steer" => out.steer = true,
             "--style-exception" => {
                 out.style_exception = Some(take_arg(args, &mut index, "--style-exception")?)
+            }
+            "--ack-command-risk" | "--ack-verb-risk" => {
+                out.ack_command_risk = Some(take_arg(args, &mut index, "--ack-command-risk")?)
             }
             "--subject" => {
                 let value = take_arg(args, &mut index, "--subject")?;
@@ -1677,6 +1683,10 @@ pub fn run(args: &[String]) -> i32 {
         if let Some(reason) = args.style_exception.as_deref() {
             raw_args.push("--style-exception".to_string());
             raw_args.push(reason.to_string());
+        }
+        if let Some(command) = args.ack_command_risk.as_deref() {
+            raw_args.push("--ack-command-risk".to_string());
+            raw_args.push(command.to_string());
         }
         if let Some(origin) = mail_origin {
             raw_args.push("--origin".to_string());

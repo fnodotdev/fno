@@ -1100,6 +1100,11 @@ fn admit_client_spawn(
         return Err(2);
     }
     lease.promotion = fno_agent::spawn_promote::plan(params, agent_name, &substrate)?;
+    // A local promote with the lead loop off launches and records nothing:
+    // the gate refuses before every settle. A relay skips it: that host owns lead.enabled.
+    if !relays_elsewhere {
+        fno_agent::spawn_promote::lead_gate(&lease.promotion)?;
+    }
     if params["dry_run"] == true {
         println!(
             "{}",

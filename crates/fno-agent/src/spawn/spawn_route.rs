@@ -239,7 +239,7 @@ pub fn resolve_target(
     let ctx = RouteCtx::Peer(pname.clone());
     let mut env = match claude_route(cwd, &pname, model.trim(), &ctx, env_get) {
         ClaudeRoute::Routed { env, .. } => env,
-        ClaudeRoute::Skipped { notices } => {
+        ClaudeRoute::Skipped { notices } | ClaudeRoute::Refused { notices } => {
             let reason = if notices.is_empty() {
                 ROUTE_KEYLESS.to_string()
             } else {

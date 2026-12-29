@@ -560,7 +560,7 @@ impl Fleet {
             // config.toml (its parent dir), never the developer's.
             .env(
                 "FNO_GLOBAL_SETTINGS_PATH",
-                self.agents_home().join("settings.toml"),
+                self.agents_home().join("settings.yaml"),
             )
             .env("FNO_AGENT_BIN", fno_agent_bin())
             .env(

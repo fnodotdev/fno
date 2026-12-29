@@ -96,8 +96,9 @@ pub(crate) fn mint_missing_native_bg(
     // for rows born before their transcript existed. The write closure
     // re-decides both under the lock.
     let mut prepared = Vec::new();
-    // (child, parent, child pid): a fork takes its parent's row, never a new one.
-    let mut forks: Vec<(String, String, u32)> = Vec::new();
+    // (child, parent, child pid): a `/clear` successor of a stopped session
+    // takes its row, never a new one.
+    let mut forks: Vec<(String, String, Option<u32>)> = Vec::new();
     let mut deferred = false;
     // State alone lies: a died session keeps its last `working`/`blocked`
     // row with no pid. A listing that carries pids makes the missing pid a
@@ -124,17 +125,17 @@ pub(crate) fn mint_missing_native_bg(
         if crate::native_adopt::superseded(&entries, session) {
             continue;
         }
-        let fork_parent = row
-            .pid
-            .and_then(|pid| crate::native_adopt::claude_fork_parent(session, Some(pid)));
-        if let Some((parent, pid)) = fork_parent {
-            if entries
-                .iter()
-                .any(|e| e.harness_session_id.as_deref() == Some(parent.as_str()))
-            {
-                forks.push((session.to_string(), parent, pid));
-                continue;
-            }
+        let parent = find_transcript_for(row, session).and_then(|transcript| {
+            crate::session_lineage::dead_held_parent(
+                &entries,
+                session,
+                &transcript,
+                &crate::session_lineage::running,
+            )
+        });
+        if let Some(parent) = parent {
+            forks.push((session.to_string(), parent, row.pid));
+            continue;
         }
         // Only a session whose join cause is a law trigger (user law D2402: a
         // /fno: skill other than using-fno, a prompt naming one, /fno:fno-me,
@@ -321,7 +322,7 @@ pub(crate) fn mint_missing_native_bg(
         }
         for (child, parent, pid) in forks {
             if crate::session_report::find_row(&r.entries, "claude", &child, None).is_none() {
-                crate::native_adopt::bind_fork_child(&mut r.entries, &parent, &child, Some(pid));
+                crate::native_adopt::bind_fork_child(&mut r.entries, &parent, &child, pid);
             }
         }
         for cand in prepared {

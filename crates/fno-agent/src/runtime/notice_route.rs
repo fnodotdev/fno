@@ -844,6 +844,11 @@ pub(crate) struct KeyState {
     pub(crate) completed_at: Option<i64>,
     pub(crate) last_encounter_ts: i64,
     pub(crate) last_question_ts: i64,
+    /// Set when refresh reached the node through `superseded_by`: the key
+    /// inherited its node, so it acts only at the floor. The default keeps
+    /// a stored ledger written before the field loadable.
+    #[serde(default)]
+    pub(crate) retargeted: bool,
 }
 
 impl FoldState {
@@ -853,6 +858,7 @@ impl FoldState {
         entry.node = Some(node.to_string());
         entry.created_at = Some(now);
         entry.completed_at = None;
+        entry.retargeted = false;
     }
 }
 
@@ -938,6 +944,16 @@ pub(crate) fn steady_noise(etype: &str) -> bool {
     etype == "transition_rejected" || etype == "graph_status_drift"
 }
 
+/// The doubling question fires only at or above this many rows in the
+/// trailing 24h. Measured over 40 days of stored history across the
+/// space stores: noise tails double at 3 to 15 rows and the observed
+/// false questions rode counts of 5 to 8, while every real ramp doubled
+/// at 23 rows or more. The doubling question needs the floor for every
+/// key; a key that reached its node through supersession needs it
+/// before it acts at all, so a finished successor stays closed under a
+/// small tail.
+pub(crate) const QUESTION_MIN_ROWS: u64 = 20;
+
 /// The pure fold core over the trailing 7 days of rows. One decision per
 /// key with enough rows to act on; the shell layer executes the actions
 /// (create, encounter, reopen, mail, question) and the tests read them.
@@ -977,6 +993,12 @@ pub(crate) fn fold_pass(rows: &[FoldRow], state: &mut FoldState, now: i64) -> Ve
         let first_ts = c24.iter().map(|r| r.ts).min().unwrap_or(now);
         let last_ts = c24.iter().map(|r| r.ts).max().unwrap_or(now);
         let entry = state.keys.get(key).cloned();
+        // A key that reached its node through supersession acts only at
+        // the floor: a finished successor stays closed under a small
+        // tail, and a small tail raises no alert of any kind.
+        if entry.as_ref().is_some_and(|ks| ks.retargeted) && n24 < QUESTION_MIN_ROWS {
+            continue;
+        }
         // The row's own node hint: a failure naming its node routes to
         // that node's owner even before the fold's own node exists.
         let hint = c24.iter().find_map(|r| r.node.clone());
@@ -1024,17 +1046,19 @@ pub(crate) fn fold_pass(rows: &[FoldRow], state: &mut FoldState, now: i64) -> Ve
                 }
             },
         }
-        // The question leg: the 24h count doubling over the prior 24h (or
-        // a 3-day-old node still growing), once per day per key. The node
-        // named is the filed one; an unfilled key questions nothing.
+        // The question leg: the 24h count doubling over the prior 24h at
+        // QUESTION_MIN_ROWS or more (or a 3-day-old node still growing),
+        // once per day per key. The node named is the filed one; an
+        // unfilled key questions nothing, and a done node escalates
+        // through Reopen instead of aging unclaimed.
         let prior_n = prior.len() as u64;
-        let doubling = prior_n > 0 && n24 >= 2 * prior_n;
+        let doubling = prior_n > 0 && n24 >= 2 * prior_n && n24 >= QUESTION_MIN_ROWS;
         let aged_unclaimed = match &state.keys.get(key) {
             Some(ks) => {
                 let age_ok = ks
                     .created_at
                     .is_some_and(|c| now - c >= 3 * NOTICE_OPEN_SECS);
-                age_ok && n24 > prior_n
+                age_ok && ks.completed_at.is_none() && n24 > prior_n
             }
             None => false,
         };
@@ -1608,19 +1632,30 @@ fn refresh_completion(state: &mut FoldState, now: i64) {
     let Ok(rows) = crate::graph_store::read_rows(&graph) else {
         return;
     };
+    refresh_from_rows(state, &rows, now);
+}
+
+/// The pure half of `refresh_completion`, so the tests can play the
+/// graph. Each key follows its filed node through supersession, then
+/// reads that live row's status: done completes the key, anything else
+/// leaves it open.
+fn refresh_from_rows(state: &mut FoldState, rows: &[Value], now: i64) {
     for ks in state.keys.values_mut() {
-        let Some(node) = &ks.node else { continue };
-        let Some(row) = rows
-            .iter()
-            .find(|r| RowFacts::id_of(r) == Some(node.as_str()))
-        else {
+        let Some(cached) = ks.node.clone() else {
             continue;
         };
-        if row.get("status").and_then(Value::as_str) == Some("done") {
+        let Some((live, row)) = follow_supersession(rows, &cached) else {
+            continue;
+        };
+        if live != cached {
+            ks.node = Some(live);
+            ks.retargeted = true;
+        }
+        let facts = RowFacts::of(row);
+        if facts.and_then(|f| f.status().as_str()) == Some("done") {
             if ks.completed_at.is_none() {
-                ks.completed_at = row
-                    .get("completed_at")
-                    .and_then(Value::as_str)
+                ks.completed_at = facts
+                    .and_then(|f| f.completed_at().as_str())
                     .and_then(parse_iso)
                     .or(Some(now));
             }
@@ -1628,6 +1663,33 @@ fn refresh_completion(state: &mut FoldState, now: i64) {
             ks.completed_at = None;
         }
     }
+}
+
+/// The live row behind `id`: a superseded row hands off to its
+/// `superseded_by` successor, up to a short cap (a cycle stops at the
+/// last resolvable row). A missing row returns None, so the key keeps
+/// its cached node.
+fn follow_supersession<'a>(rows: &'a [Value], id: &str) -> Option<(String, &'a Value)> {
+    let mut live = id.to_string();
+    let mut row = rows
+        .iter()
+        .find(|r| RowFacts::id_of(r) == Some(live.as_str()))?;
+    for _ in 0..8 {
+        let facts = RowFacts::of(row)?;
+        if facts.status().as_str() != Some("superseded") {
+            break;
+        }
+        match facts.superseded_by().as_str() {
+            Some(next) if !next.is_empty() => {
+                live = next.to_string();
+                row = rows
+                    .iter()
+                    .find(|r| RowFacts::id_of(r) == Some(live.as_str()))?;
+            }
+            _ => break,
+        }
+    }
+    Some((live, row))
 }
 
 /// The hourly fold: scan, decide, execute, persist. Returns (acted, skip).

@@ -21,7 +21,7 @@
 //! binary with the argv intact (the `do pr` handover); the arm in
 //! bin/client.rs strips `do docs` and lands here.
 
-use crate::bounded_cmd::output_with_timeout;
+use crate::bounded_cmd::{output_with_timeout, output_with_timeout_result};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -681,14 +681,10 @@ fn surface(tail: &[String]) -> Result<i32, DocsError> {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let mut files: Vec<String> = Vec::new();
     for spec in [format!("{base}...HEAD"), "HEAD".to_string()] {
-        let out = fno_proto::git::git_in(".")
-            .args(["diff", "--name-only", &spec])
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .map_err(|e| DocsError::Read(format!("fno do docs surface: git failed: {e}")))?
-            .wait_with_output()
-            .map_err(|e| DocsError::Read(format!("fno do docs surface: git read failed: {e}")))?;
+        let mut git = fno_proto::git::git_in(".");
+        git.args(["diff", "--name-only", &spec]);
+        let out = output_with_timeout_result(git, crate::bounded_cmd::LOCAL_SECS)
+            .map_err(|e| DocsError::Read(format!("fno do docs surface: git failed: {e}")))?;
         if !out.status.success() {
             return Err(DocsError::Read(format!(
                 "fno do docs surface: git diff {} failed; is {} a ref here?",

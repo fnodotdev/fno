@@ -533,6 +533,11 @@ case "$subcmd1 $subcmd2" in
   "agents rm")
     exit 0
     ;;
+  "config get")
+    # The autonomy master switch reads the real answer: a stub that printed
+    # nothing would park every case.
+    exec "$FNO_FRONT_REAL" "$@"
+    ;;
   whoami*)
     # Delegate to the REAL implementation. The context-probe shim resolves to
     # `fno whoami context`, so a stub that silently no-ops it via the *) catch-all
@@ -1386,6 +1391,11 @@ case "$1 $2" in
     esac ;;
 esac
 echo "fno $*" >> "${CALL_LOG:-/dev/null}"
+# The autonomy master switch is on, so the run reaches the rung read.
+if [ "${1:-} ${2:-}" = "config get" ]; then
+  echo True
+  exit 0
+fi
 if [ "${1:-} ${2:-} ${3:-}" = "do plan rung" ]; then
   echo "No such command 'rung'." >&2
   exit 2

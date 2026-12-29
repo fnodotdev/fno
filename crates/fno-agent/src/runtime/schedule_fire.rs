@@ -327,7 +327,7 @@ fn fire_row(home: &AgentsHome, row: &sched::ScheduledSpawn, now: DateTime<Utc>) 
     let Some((program, args)) = argv.split_first() else {
         return;
     };
-    let output = crate::gate::pr_watch::clock::run(crate::gate::pr_watch::clock::Call {
+    let output = crate::gate::pr_watch::clock::run_settled(crate::gate::pr_watch::clock::Call {
         program: std::ffi::OsStr::new(program),
         args,
         stdin: None,
@@ -398,7 +398,7 @@ fn poll_on_row(home: &AgentsHome, row: &sched::ScheduledSpawn, now: DateTime<Utc
         return;
     };
     let args = vec!["-c".to_string(), command.clone()];
-    let output = crate::gate::pr_watch::clock::run(crate::gate::pr_watch::clock::Call {
+    let output = crate::gate::pr_watch::clock::run_settled(crate::gate::pr_watch::clock::Call {
         program: std::ffi::OsStr::new("/bin/sh"),
         args: &args,
         stdin: None,

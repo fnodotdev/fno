@@ -140,3 +140,113 @@ fn terminal_receipts_preserve_missing_and_unsupported_resume_identity() {
         .pointer("/refused")
         .is_some_and(Value::is_string));
 }
+
+#[test]
+fn receipt_memory_serves_an_unchanged_directory_and_rereads_a_changed_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = AgentsHome::at(dir.path());
+    let retain_days = 30u64;
+    let old = (chrono::Utc::now() - chrono::Duration::days(32))
+        .format("%Y-%m-%dT%H:%M:%SZ")
+        .to_string();
+    let fresh = crate::daemon::now_rfc3339_like();
+    let receipt_dir = dir.path().join("reap-receipts");
+    let mut aged =
+        build_reap_receipt(&sample_row("memo-aged"), None, Writer::GcSweep, &|_| None).unwrap();
+    aged.reaped_at = old.clone();
+    write_reap_receipt(&home, &aged).unwrap();
+    let mut stripped =
+        build_reap_receipt(&sample_row("memo-stripped"), None, Writer::GcSweep, &|_| {
+            None
+        })
+        .unwrap();
+    stripped.reaped_at = old.clone();
+    expire_receipt_details(&mut stripped);
+    write_reap_receipt(&home, &stripped).unwrap();
+    let mut young =
+        build_reap_receipt(&sample_row("memo-young"), None, Writer::GcSweep, &|_| None).unwrap();
+    young.reaped_at = fresh;
+    write_reap_receipt(&home, &young).unwrap();
+    let bad_path = receipt_dir.join("memo-bad.json");
+    std::fs::write(&bad_path, b"{not json").unwrap();
+    // An I/O fault that fails on every system, root included: a directory
+    // stats fine and its read refuses, so it must read again each pass.
+    let io_path = receipt_dir.join("memo-io.json");
+    std::fs::create_dir(&io_path).unwrap();
+
+    // Pass 1: everything reads. The aged receipt's detail strips, so its
+    // file is rewritten and its memory entry dropped.
+    let mut summary = crate::runtime::gc_sweep::GcSummary::default();
+    expire_receipt_pass(&home, retain_days, &mut summary);
+    assert_eq!(summary.receipt_reads, 5, "{summary:?}");
+    assert!(
+        summary
+            .expired_receipts
+            .iter()
+            .any(|n| n.contains("memo-aged")),
+        "{summary:?}"
+    );
+
+    // Pass 2: only the rewritten file and the io fault read again; the
+    // stripped verdict of the former is then remembered.
+    let mut summary = crate::runtime::gc_sweep::GcSummary::default();
+    expire_receipt_pass(&home, retain_days, &mut summary);
+    assert_eq!(summary.receipt_reads, 2, "{summary:?}");
+
+    // Pass 3, otherwise unchanged: the memory serves every parsed and
+    // malformed receipt. Only the io fault reads again, and it still
+    // reports its reason, never remembered as a verdict.
+    let mut summary = crate::runtime::gc_sweep::GcSummary::default();
+    expire_receipt_pass(&home, retain_days, &mut summary);
+    assert_eq!(summary.receipt_reads, 1, "{summary:?}");
+    assert!(
+        summary
+            .kept_receipts
+            .iter()
+            .any(|(n, r)| n.contains("memo-io") && r.contains("unreadable")),
+        "{summary:?}"
+    );
+    assert!(
+        summary
+            .kept_receipts
+            .iter()
+            .any(|(n, r)| n.contains("memo-bad") && r.contains("malformed")),
+        "{summary:?}"
+    );
+
+    // Control: a changed file IS read again, and its new verdict lands.
+    young.log_path = Some("/tmp/changed.log".to_string());
+    std::fs::write(
+        receipt_dir.join("claude-memo-young-session.json"),
+        serde_json::to_vec_pretty(&young).unwrap(),
+    )
+    .unwrap();
+    let mut summary = crate::runtime::gc_sweep::GcSummary::default();
+    expire_receipt_pass(&home, retain_days, &mut summary);
+    assert_eq!(
+        summary.receipt_reads, 2,
+        "a changed file reads again: {summary:?}"
+    );
+
+    // A file gone from the directory leaves the memory; the io fault
+    // still reads, still reports, still remembers nothing.
+    std::fs::remove_file(&bad_path).unwrap();
+    let mut summary = crate::runtime::gc_sweep::GcSummary::default();
+    expire_receipt_pass(&home, retain_days, &mut summary);
+    assert_eq!(summary.receipt_reads, 1, "{summary:?}");
+    assert!(
+        !summary
+            .kept_receipts
+            .iter()
+            .any(|(n, _)| n.contains("memo-bad")),
+        "{summary:?}"
+    );
+    assert!(
+        summary
+            .kept_receipts
+            .iter()
+            .any(|(n, r)| n.contains("memo-io") && r.contains("unreadable")),
+        "{summary:?}"
+    );
+    let _ = std::fs::remove_dir_all(dir.path());
+}

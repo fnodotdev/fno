@@ -275,6 +275,57 @@ pub fn window_reading(model: &str, cwd: &Path) -> WindowReading {
     }
 }
 
+/// The env var a spawn route may set to the window the session really runs
+/// with, through `model_routing.providers.<name>.extra_env`.
+pub const ENV_MAX_CONTEXT_TOKENS: &str = "CLAUDE_CODE_MAX_CONTEXT_TOKENS";
+
+/// Claude Code serves every model id in these families natively, and it
+/// ignores `CLAUDE_CODE_MAX_CONTEXT_TOKENS` for those ids, bare or `claude-`-prefixed.
+fn claude_code_known(model: &str) -> bool {
+    model.contains("claude-")
+        || model.contains("opus-")
+        || model.contains("sonnet-")
+        || model.contains("haiku-")
+        || model.contains("fable-")
+}
+
+/// Claude Code honors `CLAUDE_CODE_MAX_CONTEXT_TOKENS` only for a model id it
+/// does not know and that carries no `[1m]` suffix; this gate matches that
+/// rule. A value that is not a positive integer is ignored.
+pub fn env_window_override(model: &str, raw: Option<&str>) -> Option<u64> {
+    if model.contains("[1m]") || claude_code_known(model) {
+        return None;
+    }
+    let tokens = raw?.trim().parse::<u64>().ok()?;
+    (tokens > 0).then_some(tokens)
+}
+
+/// The window the session really runs with: the env var when the gate lets it
+/// through, else [`window_reading`]. Only the session's own meter paths call
+/// this; cross-session readers (eval traces, the liveness sweep) stay on
+/// [`window_reading`] because this process's env is not those sessions' env.
+pub fn session_window_reading(
+    model: &str,
+    cwd: &Path,
+    max_context_env: Option<&str>,
+) -> WindowReading {
+    match env_window_override(model, max_context_env) {
+        Some(tokens) => WindowReading {
+            tokens,
+            measured_at: None,
+            evidence: Some(format!("{ENV_MAX_CONTEXT_TOKENS}={tokens}")),
+        },
+        None => window_reading(model, cwd),
+    }
+}
+
+/// This process's raw max-context var, when set. Session-own meter callers
+/// thread it through [`session_window_reading`]; cross-session readers pass
+/// `None` instead.
+pub fn env_max_context_tokens() -> Option<String> {
+    std::env::var(ENV_MAX_CONTEXT_TOKENS).ok()
+}
+
 pub fn effective_window_for_model(
     model: &str,
     session_id: &str,

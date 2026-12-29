@@ -551,6 +551,9 @@
      },
      "remote": {
       "$ref": "#/$defs/AgentRemoteBlock"
+     },
+     "thread_permission": {
+      "$ref": "#/$defs/ThreadPermissionBlock"
      }
     },
     "title": "AgentsBlock",
@@ -1266,6 +1269,12 @@
       "default": 28,
       "title": "Scratch Window Days",
       "type": "integer"
+     },
+     "drafter": {
+      "$ref": "#/$defs/EvalsDrafterBlock"
+     },
+     "labels": {
+      "$ref": "#/$defs/EvalsLabelsBlock"
      }
     },
     "title": "EvalsBlock",
@@ -1687,6 +1696,13 @@
       "default": "lead check-in. Run fno agent hq checkin: it gathers the check-in readings, prints them, diffs the last beat, and journals lead_checkin. Then act on the printout per the lead skill. When nothing changed and coverage is full, print 'no change' and stop. This beat is a heartbeat. ",
       "title": "Checkin Text",
       "type": "string"
+     },
+     "quiet_worker_minutes": {
+      "type": "integer",
+      "default": 30,
+      "description": "Minutes a worker may go without a turn before the lead's answer read calls it quiet.",
+      "title": "Quiet Worker Minutes",
+      "minimum": 0
      }
     },
     "title": "LeadBlock",
@@ -2405,6 +2421,13 @@
       },
       "title": "Remote Hosts",
       "type": "array"
+     },
+     "themes": {
+      "type": "object",
+      "default": {},
+      "description": "Named mux color themes, one [mux.themes.<name>] table each, mapping a role to a color. config set takes the whole table at once.",
+      "title": "Themes",
+      "additionalProperties": true
      }
     },
     "title": "MuxBlock",
@@ -3977,6 +4000,19 @@
       "default": null,
       "title": "Url Env"
      },
+     "scope": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "lead-mail only: the team scope the sink mails, the string fno mail send --to-lead takes.",
+      "title": "Scope"
+     },
      "template": {
       "anyOf": [
        {
@@ -4830,6 +4866,32 @@
       ],
       "default": null,
       "title": "Owner"
+     },
+     "name": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "This machine's display name on its fleet row. Unset shows the host name. Read from the global config only.",
+      "title": "Name"
+     },
+     "role": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "This machine's fleet role on its beacon row. Unset reads as worker. Read from the global config only.",
+      "title": "Role"
      }
     },
     "title": "FleetBlock",
@@ -4966,6 +5028,137 @@
      }
     },
     "title": "FnodJudgeBlock",
+    "type": "object"
+   },
+   "ThreadPermissionBlock": {
+    "properties": {
+     "hold_minutes": {
+      "type": "integer",
+      "default": 30,
+      "description": "Minutes an opencode thread's permission ask waits for an answer before it is rejected.",
+      "title": "Hold Minutes",
+      "minimum": 0
+     }
+    },
+    "title": "ThreadPermissionBlock",
+    "type": "object"
+   },
+   "EvalsDrafterBlock": {
+    "properties": {
+     "max_per_day": {
+      "type": "integer",
+      "default": 5,
+      "description": "Most golden drafts the drafter writes per day. 0 turns the drafter off. config set takes 0 up to this default; a higher value goes in the config file by hand.",
+      "title": "Max Per Day",
+      "minimum": 0
+     }
+    },
+    "title": "EvalsDrafterBlock",
+    "type": "object"
+   },
+   "EvalsLabelsBlock": {
+    "properties": {
+     "go_parent": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "default": null,
+      "description": "Backlog node the label pass files its go findings under. Unset files them with no parent.",
+      "title": "Go Parent"
+     },
+     "max_sessions_per_day": {
+      "type": "integer",
+      "default": 40,
+      "description": "Most sessions the daily label pass scores. config set takes 0 up to this default; a higher value goes in the config file by hand.",
+      "title": "Max Sessions Per Day",
+      "minimum": 0
+     }
+    },
+    "title": "EvalsLabelsBlock",
+    "type": "object"
+   },
+   "NotifyBlock": {
+    "properties": {
+     "signals": {
+      "type": "array",
+      "default": [],
+      "description": "Signals the notify_watch arm samples. Default empty: the arm samples nothing.",
+      "title": "Signals",
+      "items": {
+       "type": "string"
+      }
+     },
+     "min_interval_s": {
+      "type": "integer",
+      "default": 300,
+      "description": "Seconds a changed token waits before the same change may notify again.",
+      "title": "Min Interval S",
+      "minimum": 0
+     },
+     "arm_failing_after_s": {
+      "type": "integer",
+      "default": 1800,
+      "description": "Seconds an arm stays failing before the operator is told, and the floor between arm notices. 0 reads as the default.",
+      "title": "Arm Failing After S",
+      "minimum": 0
+     },
+     "arm_starved_after_s": {
+      "type": "integer",
+      "default": 604800,
+      "description": "Seconds an armed loop may tick without acting before the arms table calls it starved. 0 reads as the default; capped at the telemetry retention.",
+      "title": "Arm Starved After S",
+      "minimum": 0
+     }
+    },
+    "title": "NotifyBlock",
+    "type": "object"
+   },
+   "ExecutorsBlock": {
+    "properties": {
+     "impeccable": {
+      "$ref": "#/$defs/ImpeccableBlock"
+     }
+    },
+    "title": "ExecutorsBlock",
+    "type": "object"
+   },
+   "ImpeccableBlock": {
+    "properties": {
+     "critique_target": {
+      "type": "integer",
+      "default": 35,
+      "description": "Critique score the frontend executor works toward. Read from the project file only: set it with -l.",
+      "title": "Critique Target",
+      "minimum": 0
+     },
+     "critique_floor": {
+      "type": "integer",
+      "default": 25,
+      "description": "Lowest critique score the frontend executor accepts. Read from the project file only: set it with -l.",
+      "title": "Critique Floor",
+      "minimum": 0
+     },
+     "max_iterations_per_task": {
+      "type": "integer",
+      "default": 8,
+      "description": "Most critique passes the frontend executor runs on one task. Read from the project file only: set it with -l.",
+      "title": "Max Iterations Per Task",
+      "minimum": 0
+     },
+     "backlog_filings_per_iteration": {
+      "type": "integer",
+      "default": 3,
+      "description": "Most backlog nodes one critique pass files. Read from the project file only: set it with -l.",
+      "title": "Backlog Filings Per Iteration",
+      "minimum": 0
+     }
+    },
+    "title": "ImpeccableBlock",
     "type": "object"
    }
   },
@@ -5246,6 +5439,12 @@
    },
    "fnod": {
     "$ref": "#/$defs/FnodBlock"
+   },
+   "notify": {
+    "$ref": "#/$defs/NotifyBlock"
+   },
+   "executors": {
+    "$ref": "#/$defs/ExecutorsBlock"
    }
   },
   "title": "SettingsModel",
@@ -5678,7 +5877,7 @@
    "wizard": "never",
    "question": "",
    "default_source": "default",
-   "doc": "Auto-approve routine worker file work: while true, a new spawn gets Claude Code permission rules that allow reads and edits in its own worktree and plan folder. Claude Code still applies deny and ask rules first, and secret and settings names keep their prompt. Off by default. A worker's entry to its own worktree never needs this setting. Only you turn it on, with `fno config set user.auto_approve_routine true` in an interactive terminal. A command with no terminal cannot set it. That check slows an agent down and does not stop one with a Bash tool, so the Bash permission is the real guard.",
+   "doc": "Auto-approve routine worker file work: while true, a new spawn gets Claude Code permission rules that allow reads and edits in its own worktree and plan folder. Claude Code still applies deny and ask rules first, and secret and settings names keep their prompt. Off by default. A worker's entry to its own worktree never needs this setting. Only you turn it on, with `fno config set user.auto_approve_routine true` in your own terminal or mux pane. Config set refuses turning it on from a call that runs inside an agent session or has no terminal. Turning it off is open to any caller. That check does not cover every route an agent has, so the Bash permission is the real guard.",
    "edit": "toggle"
   },
   {
@@ -6336,7 +6535,7 @@
    "wizard": "always",
    "question": "How much review must a code PR have before it can merge? (default: self_review)",
    "default_source": "",
-   "doc": "How much review a code PR must have before it can merge, as one rung of a nine-step ladder (no_review | tests_pass | self_review | independent_review | github_review | peer_review | self_and_github | self_and_peer | self_github_and_peer). Default self_review: one real final-head review, author context allowed. Auto-merge (config grants, env grants, finalize, GitHub-native arming) refuses below self_review and names the remedy. Unset infers one visible posture from the legacy settings and prints the exact `fno config set review.posture <rung>` command that makes it permanent.",
+   "doc": "How much review a code PR must have before it can merge, as one rung of a nine-step ladder (no_review | tests_pass | self_review | independent_review | github_review | peer_review | self_and_github | self_and_peer | self_github_and_peer). Default self_review: one real final-head review, author context allowed. Auto-merge (config grants, env grants, finalize, GitHub-native arming) refuses below self_review and names the remedy. Unset infers one visible posture from the legacy settings and prints the exact `fno config set review.posture <rung>` command that makes it permanent. target's review step also reads the rung: on independent_review it runs its review round in one fresh reviewer instead of inline, and the coverage gate counts only a fresh-context reviewer toward the rung.",
    "edit": "editor"
   },
   {
@@ -8368,7 +8567,7 @@
    "wizard": "never",
    "question": "",
    "default_source": "",
-   "doc": "Daily USD cap on the daemon's evals change gate over the lanes evals.gate.lane_usd prices. 0 turns the gate off.",
+   "doc": "Daily USD cap on the daemon's evals change gate over the lanes evals.gate.lane_usd prices. 0 turns the gate off. Config set and config unset refuse a raised cap, or a lowered or removed lane price, from a call that runs inside an agent session. A tighter cap is open to any caller.",
    "edit": "editor"
   },
   {
@@ -9694,7 +9893,7 @@
    "wizard": "advanced",
    "question": "",
    "default_source": "",
-   "doc": "Status-fanout subscribers: list of {name, type (json-webhook|text-webhook|backlog-progress), events, match, url|url_env, template, field, cloudevents, enabled}.",
+   "doc": "Status-fanout subscribers: list of {name, type (json-webhook|text-webhook|backlog-progress|lead-mail), events, match, url|url_env, template, field, cloudevents, enabled, scope}. scope names the team a lead-mail sink mails.",
    "edit": "editor"
   },
   {
@@ -10492,6 +10691,182 @@
    "question": "",
    "default_source": "default",
    "doc": "Path to the judge decision tags file.",
+   "edit": "editor"
+  },
+  {
+   "path": "fleet.name",
+   "label": "fleet.name",
+   "type": "str (optional)",
+   "default": null,
+   "wizard": "never",
+   "question": "",
+   "default_source": "default",
+   "doc": "This machine's display name on its fleet row. Unset shows the host name. Read from the global config only.",
+   "edit": "editor"
+  },
+  {
+   "path": "fleet.role",
+   "label": "fleet.role",
+   "type": "str (optional)",
+   "default": null,
+   "wizard": "never",
+   "question": "",
+   "default_source": "default",
+   "doc": "This machine's fleet role on its beacon row. Unset reads as worker. Read from the global config only.",
+   "edit": "editor"
+  },
+  {
+   "path": "evals.drafter.max_per_day",
+   "label": "evals.drafter.max_per_day",
+   "type": "int",
+   "default": 5,
+   "wizard": "never",
+   "question": "",
+   "default_source": "default",
+   "doc": "Most golden drafts the drafter writes per day. 0 turns the drafter off. config set takes 0 up to this default; a higher value goes in the config file by hand.",
+   "edit": "editor"
+  },
+  {
+   "path": "evals.labels.go_parent",
+   "label": "evals.labels.go_parent",
+   "type": "str (optional)",
+   "default": null,
+   "wizard": "never",
+   "question": "",
+   "default_source": "default",
+   "doc": "Backlog node the label pass files its go findings under. Unset files them with no parent.",
+   "edit": "editor"
+  },
+  {
+   "path": "evals.labels.max_sessions_per_day",
+   "label": "evals.labels.max_sessions_per_day",
+   "type": "int",
+   "default": 40,
+   "wizard": "never",
+   "question": "",
+   "default_source": "default",
+   "doc": "Most sessions the daily label pass scores. config set takes 0 up to this default; a higher value goes in the config file by hand.",
+   "edit": "editor"
+  },
+  {
+   "path": "lead.quiet_worker_minutes",
+   "label": "lead.quiet_worker_minutes",
+   "type": "int",
+   "default": 30,
+   "wizard": "never",
+   "question": "",
+   "default_source": "default",
+   "doc": "Minutes a worker may go without a turn before the lead's answer read calls it quiet.",
+   "edit": "editor"
+  },
+  {
+   "path": "agents.thread_permission.hold_minutes",
+   "label": "agents.thread_permission.hold_minutes",
+   "type": "int",
+   "default": 30,
+   "wizard": "never",
+   "question": "",
+   "default_source": "default",
+   "doc": "Minutes an opencode thread's permission ask waits for an answer before it is rejected.",
+   "edit": "editor"
+  },
+  {
+   "path": "notify.signals",
+   "label": "notify.signals",
+   "type": "list[str]",
+   "default": [],
+   "wizard": "never",
+   "question": "",
+   "default_source": "default",
+   "doc": "Signals the notify_watch arm samples. Default empty: the arm samples nothing.",
+   "edit": "editor"
+  },
+  {
+   "path": "notify.min_interval_s",
+   "label": "notify.min_interval_s",
+   "type": "int",
+   "default": 300,
+   "wizard": "never",
+   "question": "",
+   "default_source": "default",
+   "doc": "Seconds a changed token waits before the same change may notify again.",
+   "edit": "editor"
+  },
+  {
+   "path": "notify.arm_failing_after_s",
+   "label": "notify.arm_failing_after_s",
+   "type": "int",
+   "default": 1800,
+   "wizard": "never",
+   "question": "",
+   "default_source": "default",
+   "doc": "Seconds an arm stays failing before the operator is told, and the floor between arm notices. 0 reads as the default.",
+   "edit": "editor"
+  },
+  {
+   "path": "notify.arm_starved_after_s",
+   "label": "notify.arm_starved_after_s",
+   "type": "int",
+   "default": 604800,
+   "wizard": "never",
+   "question": "",
+   "default_source": "default",
+   "doc": "Seconds an armed loop may tick without acting before the arms table calls it starved. 0 reads as the default; capped at the telemetry retention.",
+   "edit": "editor"
+  },
+  {
+   "path": "mux.themes",
+   "label": "mux.themes",
+   "type": "dict[str, Any]",
+   "default": {},
+   "wizard": "never",
+   "question": "",
+   "default_source": "default",
+   "doc": "Named mux color themes, one [mux.themes.<name>] table each, mapping a role to a color. config set takes the whole table at once.",
+   "edit": "editor"
+  },
+  {
+   "path": "executors.impeccable.critique_target",
+   "label": "executors.impeccable.critique_target",
+   "type": "int",
+   "default": 35,
+   "wizard": "never",
+   "question": "",
+   "default_source": "default",
+   "doc": "Critique score the frontend executor works toward. Read from the project file only: set it with -l.",
+   "edit": "editor"
+  },
+  {
+   "path": "executors.impeccable.critique_floor",
+   "label": "executors.impeccable.critique_floor",
+   "type": "int",
+   "default": 25,
+   "wizard": "never",
+   "question": "",
+   "default_source": "default",
+   "doc": "Lowest critique score the frontend executor accepts. Read from the project file only: set it with -l.",
+   "edit": "editor"
+  },
+  {
+   "path": "executors.impeccable.max_iterations_per_task",
+   "label": "executors.impeccable.max_iterations_per_task",
+   "type": "int",
+   "default": 8,
+   "wizard": "never",
+   "question": "",
+   "default_source": "default",
+   "doc": "Most critique passes the frontend executor runs on one task. Read from the project file only: set it with -l.",
+   "edit": "editor"
+  },
+  {
+   "path": "executors.impeccable.backlog_filings_per_iteration",
+   "label": "executors.impeccable.backlog_filings_per_iteration",
+   "type": "int",
+   "default": 3,
+   "wizard": "never",
+   "question": "",
+   "default_source": "default",
+   "doc": "Most backlog nodes one critique pass files. Read from the project file only: set it with -l.",
    "edit": "editor"
   }
  ]

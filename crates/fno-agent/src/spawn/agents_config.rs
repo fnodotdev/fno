@@ -25,6 +25,8 @@ use std::time::Duration;
 
 use toml::Value;
 
+use crate::trusted_config::{TrustedFile, TrustedKey};
+
 /// `std::env::var_os` but an empty value reads as unset, matching the Python
 /// loader's treatment of `FNO_GLOBAL_SETTINGS_PATH=` (and FNO_CONFIG).
 fn non_empty_env(key: &str) -> Option<std::ffi::OsString> {
@@ -233,6 +235,102 @@ pub(crate) fn config_lookup_global(keys: &[&str]) -> Option<toml::Value> {
     Some(cur.clone())
 }
 
+/// The trusted file, as [`config_candidates`] would reach it: a global file
+/// outside the search ceiling reads as one with no keys, never as the
+/// developer's own config.
+fn trusted_file() -> TrustedFile {
+    match TrustedFile::from_env() {
+        TrustedFile::Global(path) if !within_search_ceiling(&path) => {
+            TrustedFile::Global(PathBuf::new())
+        }
+        file => file,
+    }
+}
+
+/// One authority key for `cwd`: the machine value, with `default` standing
+/// in when the machine file sets none, narrowed by every project file that
+/// sets it and never widened. Each line about a project value it does
+/// not use prints once per process.
+pub(crate) fn authority(
+    cwd: &Path,
+    key: TrustedKey,
+    default: Option<&toml::Value>,
+) -> Option<toml::Value> {
+    authority_over(&config_candidates(cwd), key, default).value
+}
+
+/// [`authority`] over an explicit candidate list, with the file in force.
+pub(crate) fn authority_over(
+    candidates: &[PathBuf],
+    key: TrustedKey,
+    default: Option<&toml::Value>,
+) -> crate::trusted_config::Resolved {
+    let resolved = trusted_file().authority(key, candidates, default);
+    print_notes_once(&resolved.notes);
+    resolved
+}
+
+/// The refusal line for a spawn that names `name` when only a project file
+/// defines it under `key`.
+pub(crate) fn ignored_entry(cwd: &Path, key: TrustedKey, name: &str) -> Option<String> {
+    trusted_file().ignored_entry(key, &config_candidates(cwd), name)
+}
+
+/// The `model_routing` tables a route reads, from the machine config alone:
+/// `providers` and `extra_env`. A project file names a provider, never
+/// defines one.
+pub(crate) fn trusted_routing(cwd: &Path) -> toml::Table {
+    let mut block = toml::Table::new();
+    for (name, key) in [
+        ("providers", TrustedKey::RoutingProviders),
+        ("extra_env", TrustedKey::RoutingExtraEnv),
+    ] {
+        if let Some(table) = authority_table(cwd, key) {
+            block.insert(name.to_string(), toml::Value::Table(table));
+        }
+    }
+    block
+}
+
+/// A merged `model_routing` block with its `providers` and `extra_env`
+/// replaced by [`trusted_routing`], so a whole-block reader never sees a
+/// project record.
+pub(crate) fn with_trusted_routing(cwd: &Path, mut block: toml::Table) -> toml::Table {
+    block.remove("providers");
+    block.remove("extra_env");
+    block.extend(trusted_routing(cwd));
+    block
+}
+
+/// [`authority`] for a table-valued key; any other shape reads as unset.
+pub(crate) fn authority_table(cwd: &Path, key: TrustedKey) -> Option<toml::Table> {
+    match authority(cwd, key, None)? {
+        toml::Value::Table(table) => Some(table),
+        _ => None,
+    }
+}
+
+/// `autonomy.enabled`, default on. A project file can switch it off and never
+/// back on; an unreadable machine file reads as off.
+pub fn autonomy_enabled(cwd: &Path) -> bool {
+    let on = toml::Value::Boolean(true);
+    authority(cwd, TrustedKey::AutonomyEnabled, Some(&on)).and_then(|v| v.as_bool()) == Some(true)
+}
+
+/// Print each line once per process: a daemon reads these keys every tick.
+pub(crate) fn print_notes_once(notes: &[String]) {
+    static PRINTED: std::sync::Mutex<std::collections::BTreeSet<String>> =
+        std::sync::Mutex::new(std::collections::BTreeSet::new());
+    let Ok(mut printed) = PRINTED.lock() else {
+        return;
+    };
+    for note in notes {
+        if printed.insert(note.clone()) {
+            eprintln!("fno: {note}");
+        }
+    }
+}
+
 /// The checkouts that `work.workspaces` in the person's own config names. fno's
 /// git starts take them as given, so nothing that a worker can write is a source
 /// for this: not a project's config, the session registry, a node or a manifest.
@@ -259,8 +357,9 @@ pub fn projects() -> Vec<PathBuf> {
 
 /// The guardrail preset for `cwd`: `FNO_GUARD_PRESET` wins over the
 /// `guards.preset` config key, so the preset works before the config schema
-/// carries the field. `strict` runs every gatable guard, `standard` (the
-/// default when nothing is set) keeps the two destructive-write guards on,
+/// carries the field. A project file may only pick a stricter preset.
+/// `strict` runs every gatable guard, `standard` (the default when nothing
+/// is set) keeps the two destructive-write guards on,
 /// `off` runs none. A malformed value reads as `strict`, so a typo never
 /// drops a guard.
 fn normalize_guard_preset(raw: &str) -> &'static str {
@@ -275,7 +374,8 @@ pub(crate) fn guard_preset(cwd: &Path) -> &'static str {
     if let Some(v) = non_empty_env("FNO_GUARD_PRESET") {
         return normalize_guard_preset(&v.to_string_lossy());
     }
-    match config_lookup(cwd, &["guards", "preset"]) {
+    let standard = Value::String("standard".to_string());
+    match authority(cwd, TrustedKey::GuardsPreset, Some(&standard)) {
         Some(v) => normalize_guard_preset(v.as_str().unwrap_or("bogus")),
         None => "standard",
     }
@@ -471,6 +571,21 @@ pub fn state_dir(cwd: &Path) -> Option<PathBuf> {
     }
     if let Some(raw) =
         config_lookup(cwd, &["state_dir"]).and_then(|value| value.as_str().map(str::to_string))
+    {
+        return resolve_state_path(&raw, cwd);
+    }
+    Some(PathBuf::from(std::env::var_os("HOME")?).join(".fno"))
+}
+
+/// [`state_dir`] for a store that decides who may act, the approvals db: a
+/// project file never moves it, so a branch cannot point the gate at a
+/// folder it shaped.
+pub fn trusted_state_dir(cwd: &Path) -> Option<PathBuf> {
+    if let Some(root) = non_empty_env("FNO_STATE_DIR") {
+        return resolve_state_path(&root.to_string_lossy(), cwd);
+    }
+    if let Some(raw) = authority(cwd, TrustedKey::StateDir, None)
+        .and_then(|value| value.as_str().map(str::to_string))
     {
         return resolve_state_path(&raw, cwd);
     }

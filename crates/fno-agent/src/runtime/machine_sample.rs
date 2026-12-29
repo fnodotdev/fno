@@ -895,9 +895,9 @@ pub(crate) fn maybe_capture_process_snapshot(
 /// the same ten minutes the mux census reads (`org_overlay::working_max_s`).
 const WORKING_WINDOW_S: i64 = 600;
 
-/// Seconds since a session's transcript last moved, for any harness: the
-/// served truth the mux rows carry as `last_activity_age_s`, so the bar, the
-/// glance and the census read one answer.
+/// Seconds since a session's transcript last moved, for any harness, in real
+/// time: the age the mux rows carry, so the bar, the glance and the census
+/// read one answer.
 fn session_age_s(
     rows: &[crate::state::RegistryEntry],
     row: &crate::state::RegistryEntry,
@@ -918,7 +918,8 @@ fn session_age_s(
         &stores,
         crate::session_truth::cursor::global(),
     );
-    payload.get("last_activity_age_s")?.as_i64()
+    crate::truth_probe::real_age_from(payload.get("last_event_at")?.as_str(), now_s)
+        .map(|a| a as i64)
 }
 
 /// Working rows, each session once: transcript written inside the window.

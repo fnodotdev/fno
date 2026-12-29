@@ -35,7 +35,10 @@ pub struct RequestRow {
     pub state: String,
     pub days_unaddressed: Option<i64>,
     pub reply_excerpt: String,
+    /// The newest replied responses the board read carries.
     pub responses: Vec<ResponseRef>,
+    /// How many responses replied in all; `responses` holds the newest.
+    pub replied: Option<usize>,
     pub outcome: Option<String>,
     pub outcome_why: Option<String>,
 }
@@ -58,6 +61,7 @@ pub async fn gather() -> RequestsRead {
                 "--render",
                 "requests",
                 "--json",
+                "--board",
             ])
             .stdin(std::process::Stdio::null())
             .kill_on_drop(true)

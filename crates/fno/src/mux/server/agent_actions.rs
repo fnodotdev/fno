@@ -17,7 +17,7 @@ const REENTRY_REFUSED_EXIT: i32 = 3;
 /// shells, so it must not inherit the mux caller marker.
 pub(super) fn mux_command(bin: impl AsRef<std::ffi::OsStr>) -> tokio::process::Command {
     let mut command = crate::process_admission::tokio_command(bin);
-    command.env("FNO_CALLER_KIND", "mux");
+    command.env(crate::serve::mail_door::CALLER_KIND_ENV, "mux");
     command
 }
 
@@ -640,36 +640,6 @@ pub(crate) fn sanitize_mail_text(text: &str) -> Result<String, String> {
     Ok(clean.to_string())
 }
 
-/// Shell `fno mail send --from-name <from_name> <name> <text>` off-loop,
-/// bounded + capturing: the CLI's one-line stdout verdict (`msg-<id>
-/// delivered|queued`) becomes the notice verbatim; a nonzero exit surfaces the
-/// first stderr line. Never silent (Locked Decision 6). Uses the `fno`
-/// porcelain; argv array only.
-pub(crate) async fn run_mail_send(name: &str, from_name: &str, text: &str) -> String {
-    const MAIL_TIMEOUT: Duration = Duration::from_secs(20);
-    // `--` ends option parsing so operator text starting with `-` (e.g. a reply
-    // of `--help`) is delivered as the message, not consumed as a CLI flag.
-    let bin = fno_bin();
-    let mut command = mux_command(&bin);
-    command
-        .args(["mail", "send", "--from-name", from_name, "--", name, text])
-        .stdin(std::process::Stdio::null())
-        .kill_on_drop(true);
-    let fut = crate::process_admission::tokio_output(&mut command);
-    match tokio::time::timeout(MAIL_TIMEOUT, fut).await {
-        Err(_) => format!("mail {name}: timed out"),
-        Ok(Err(e)) => spawn_failure(&format!("mail {name}"), &bin, &e),
-        Ok(Ok(o)) if o.status.success() => first_line_or(
-            &String::from_utf8_lossy(&o.stdout),
-            &format!("mailed {name}"),
-        ),
-        Ok(Ok(o)) => first_line_or(
-            &String::from_utf8_lossy(&o.stderr),
-            &format!("mail {name}: failed"),
-        ),
-    }
-}
-
 impl super::Core {
     /// A resume gesture's re-entry plan. A replayed gesture holds
     /// the staged verdict; otherwise the caller (a claude row only) fires the
@@ -894,17 +864,15 @@ pub(super) async fn run_pane_rebind(
             // The command's receipt is authoritative (it ran under the registry
             // lock); the notice names the pane and pid it joined.
             let stdout = String::from_utf8_lossy(&o.stdout);
-            let v: serde_json::Value = serde_json::from_str(stdout.trim())
+            let receipt: RebindReceipt = serde_json::from_str(stdout.trim())
                 .map_err(|e| format!("registry row rebind: unparseable receipt: {e}"))?;
-            let name = v
-                .get("rebound")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("");
-            let pane_id = v
-                .get("mux")
-                .and_then(|m| m.get("pane_id"))
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or(pane);
+            let name = receipt.rebound;
+            if receipt.attach_view {
+                return Ok(format!(
+                    "registry row {name} stays on its background job; pane {pane} attaches to it"
+                ));
+            }
+            let pane_id = receipt.mux.and_then(|m| m.pane_id).unwrap_or(pane);
             Ok(format!(
                 "registry row {name} rebound to pane {pane_id} (pid {pid}) live"
             ))
@@ -914,6 +882,21 @@ pub(super) async fn run_pane_rebind(
             "registry row rebind refused",
         )),
     }
+}
+
+/// What `fno-agent pane-rebind` prints on success.
+#[derive(serde::Deserialize)]
+struct RebindReceipt {
+    #[serde(default)]
+    rebound: String,
+    #[serde(default)]
+    attach_view: bool,
+    mux: Option<RebindMux>,
+}
+
+#[derive(serde::Deserialize)]
+struct RebindMux {
+    pane_id: Option<u64>,
 }
 
 /// Shell `fno-agent resume <name>` OFF the core loop, the same bounded,
@@ -1236,7 +1219,7 @@ mod tests {
                 run_remove("agent").await;
             }
             RowGesture::Mail => {
-                run_mail_send("agent", "mux-peek", "hello").await;
+                crate::serve::mail_door::send_mux("agent", "mux-peek", "hello").await;
             }
             RowGesture::Reap => {
                 run_reap().await;
@@ -1304,6 +1287,9 @@ mod tests {
     #[tokio::test]
     async fn gesture_notice_quotes_the_spawn_error_when_the_door_is_missing() {
         let _serial = fno_env_lock();
+        let _bin_guard = crate::pane_send_audit::FNO_BIN_GUARD
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let tmp =
             std::env::temp_dir().join(format!("fno-spawn-notice-missing-{}", std::process::id()));
         let missing = tmp.join("no-such-fno-agent");
@@ -1318,11 +1304,26 @@ mod tests {
             assert!(notice.contains("NotFound"), "{notice}");
             assert!(!notice.ends_with("unavailable"), "{notice}");
         }
+
+        let missing_fno = tmp.join("no-such-fno");
+        let _fno = PinnedFnoBin::set(&missing_fno);
+        let mail = crate::serve::mail_door::send_mux("agent", "mux-peek", "hello").await;
+        match mail {
+            crate::serve::mail_door::MailVerdict::Refused(line) => {
+                assert!(line.contains("spawning"), "{line}");
+                assert!(line.contains(&missing_fno.display().to_string()), "{line}");
+                assert!(line.contains("NotFound"), "{line}");
+            }
+            other => panic!("a missing porcelain refuses, never {other:?}"),
+        }
     }
 
     #[tokio::test]
     async fn peek_and_claude_lifecycle_quote_the_spawn_error() {
         let _serial = fno_env_lock();
+        let _bin_guard = crate::pane_send_audit::FNO_BIN_GUARD
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let tmp =
             std::env::temp_dir().join(format!("fno-spawn-notice-peek-{}", std::process::id()));
         let missing_fno = tmp.join("no-such-fno");
