@@ -21,6 +21,7 @@ pub mod gallery;
 pub mod install;
 pub mod manifest;
 pub mod open;
+pub mod profile;
 pub mod registry;
 pub mod ui;
 pub mod verify;

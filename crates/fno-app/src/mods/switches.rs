@@ -67,7 +67,10 @@ pub(super) fn offers(c: &Component) -> (bool, bool, bool) {
 pub(super) fn decider_line(c: &Component) -> Option<String> {
     let file = c.project_file.as_deref().unwrap_or(".fno/config.toml");
     match c.decided_by.as_deref() {
-        Some("project") => Some(format!("This project decides, via {file}.")),
+        Some("project") => {
+            let state = if c.enabled { "On" } else { "Off" };
+            Some(format!("{state} in this project, set in {file}."))
+        }
         Some("this_mac") => Some("This project agrees with this Mac.".into()),
         Some("project_request") => Some("This project asks for it; this Mac keeps it off.".into()),
         _ => None,
@@ -101,6 +104,11 @@ pub(super) fn controls(
     // No project file means no project to write in: the focused folder is
     // the home folder, whose file is the machine's own.
     if native(c) || page.focused.is_none() || c.project_file.is_none() {
+        return None;
+    }
+    // The config doors split a key on `.`, so a dotted target shows the line
+    // to add by hand and no buttons.
+    if want.contains('.') {
         return None;
     }
     let (way_back, project_off, project_on) = offers(c);
@@ -259,7 +267,10 @@ mod tests {
     fn decider_lines_name_the_decider() {
         let mut c = row(Some("project"), false);
         let project = decider_line(&c).expect("project line");
-        assert!(project.contains("/demo/workspace/.fno/config.toml"));
+        assert_eq!(
+            project,
+            "Off in this project, set in /demo/workspace/.fno/config.toml."
+        );
         c.decided_by = Some("this_mac".into());
         assert_eq!(
             decider_line(&c).as_deref(),

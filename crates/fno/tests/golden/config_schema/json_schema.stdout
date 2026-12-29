@@ -2620,6 +2620,20 @@
       "title": "ModelRoutingBlock",
       "type": "object"
     },
+    "ModsBlock": {
+      "description": "Per-project mod switches ([mods.switches] in a project's .fno/config.toml).\n\nOnly a project file carries this table: the global file's mods.switches is ignored (and named on read), and the machine switch stays the registry (fno config plugin enable/disable). A project may switch any component off, and may lift a component on only when that component runs no code; a component that runs code reads on only where the machine already has it on.",
+      "properties": {
+        "switches": {
+          "additionalProperties": {
+            "type": "boolean"
+          },
+          "title": "Switches",
+          "type": "object"
+        }
+      },
+      "title": "ModsBlock",
+      "type": "object"
+    },
     "MuxBlock": {
       "description": "fno mux (terminal multiplexer) settings (nested under 'config.mux').\n\n``shell_integration`` controls whether the mux auto-injects the\nOSC 133 block-marker snippet into the shells it spawns, so command-block\ncapture works with zero user config and WITHOUT touching the user's global\nshell rc. The injection happens ONLY in mux-spawned pane shells (temp\n``ZDOTDIR`` / ``--rcfile``), never in ``~/.zshrc`` / ``~/.bashrc``. Consumed\nby the Rust mux via ``FNO_MUX_SHELL_INTEGRATION``; absent env reads as\n``mux-panes`` (the Rust default is on).\n\n``prefix`` and ``keys`` are the keyboard. The mux prefix shipped as Ctrl-b\nwith no way to move it, which collides with readline, vim and emacs for\nanyone who did not choose tmux's default on purpose. ``prefix`` takes a key\nspec (``C-a``, ``Ctrl-a``, ``^a``, or a bare printable character) and\n``keys`` maps a stable action id to the key that should run it, e.g.\n``keys.detach = \"D\"``. The action ids are the ones ``prefix+?`` lists; the\nRust client reads both straight from config.toml (the same split-brain as\n``attach_digest``, since the interactive attach path has no Python launcher)\nand refuses any rebind that is unparseable, names no action, lands on the\nstructural ``1``-``9`` tab range, or collides with another action, saying so\nin a notice rather than silently running the shipped default.\n\n``notify_on_blocked`` / ``notify_on_done`` are read by the Rust daemon straight\nfrom config.toml; modeling them here keeps them settable via ``fno config``.\n\nFields\n------\nshell_integration:\n    ``mux-panes`` (default): inject into mux-spawned pane shells only.\n    ``off``: never inject (the manual ``fno mux shell-init`` eval still\n    works). Any other value coerces to ``mux-panes`` - only ``off`` is off,\n    matching the Rust ``integration_disabled`` semantics.",
       "properties": {
@@ -5304,6 +5318,9 @@
     },
     "model_routing": {
       "$ref": "#/$defs/ModelRoutingBlock"
+    },
+    "mods": {
+      "$ref": "#/$defs/ModsBlock"
     },
     "mux": {
       "$ref": "#/$defs/MuxBlock"

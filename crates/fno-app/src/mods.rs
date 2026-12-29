@@ -342,9 +342,10 @@ fn is_layout(c: &Component) -> bool {
     c.kind.is_empty()
 }
 
-/// What you have: on, or built in. Everything else is Available.
+/// What you have: built in, on here, or on for this Mac. Everything else is
+/// Available.
 fn installed(c: &Component) -> bool {
-    native(c) || c.enabled
+    native(c) || c.enabled || c.enabled_machine == Some(true)
 }
 
 /// The row's kind tag in plain words. "Runs code" is the one that changes
@@ -1318,7 +1319,7 @@ fn detail(root: &Root, cx: &mut Context<Root>) -> Div {
         )
     };
     if let Some(project) = switches::controls(want, c, page, &p, cx) {
-        controls = controls.children(project);
+        controls = controls.child(project);
     }
     if can_open(c) {
         controls = controls
@@ -1808,6 +1809,7 @@ mod tests {
             matches!(rx.try_recv(), Ok(Ask::Installed { project }) if project == Some(PathBuf::from("/w1"))),
             "follow asks the new folder"
         );
+        assert!(matches!(rx.try_recv(), Ok(Ask::ShippedPacks)));
         page.apply(Reply::Installed(
             Some(PathBuf::from("/w2")),
             Err(ReadFailed("stale read".into())),

@@ -165,16 +165,17 @@ fn tab_open(view: &View) -> bool {
 /// the tab is open, and the gallery once it is asked for.
 pub(super) fn kick(view: &mut View, tx: &OrgTx) {
     let open = tab_open(view);
+    let focused = focused_workspace(view);
     let page = &mut view.mods;
     // A workspace switch makes the last read stale even when it is fresh:
     // the rows must answer the focused project, not the previous one.
-    let moved = page.read_for != focused_workspace(view);
+    let moved = page.read_for != focused;
     let due = page.last_read.is_none_or(|at| at.elapsed() >= REREAD);
     if open && (due || moved) && !page.reading {
         page.reading = true;
         page.last_read = Some(Instant::now());
-        let project = focused_workspace(view);
-        page.read_for = project.clone();
+        let project = focused.clone();
+        page.read_for = focused;
         let tx = tx.clone();
         tokio::spawn(async move {
             let read = match project {
@@ -302,10 +303,9 @@ pub(super) fn rows(view: &View) -> (Vec<PopupRow>, Vec<AuxAction>) {
     match &page.installed {
         None => rows.push(inert("Reading installed packs".into())),
         Some(Err(notice)) => rows.push(inert(notice.0.clone())),
-        Some(Ok(list)) if list.is_empty() => {
-            rows.push(inert("No mods or layouts installed".into()))
-        }
-        Some(Ok(list)) => {
+        Some(Ok(_)) if listed.is_empty() => rows.push(inert("No mods or layouts installed".into())),
+        Some(Ok(_)) => {
+            let list = listed;
             let mut last_pack: Option<&str> = None;
             for (pack, c) in list {
                 // One Uninstall per pack, above its first component; a
@@ -453,7 +453,7 @@ pub(crate) fn act(view: &mut View, act: Act) {
     match act {
         Act::Switch(target, on) => {
             let code = matches!(&view.mods.installed, Some(Ok(list))
-                if list.iter().any(|(p, c)| format!("{p}/{}", c.id) == target && c.runs_code));
+                if list.rows.iter().any(|(p, c)| format!("{p}/{}", c.id) == target && c.runs_code));
             if on && code {
                 view.mods.confirm = Some(target);
             } else {
