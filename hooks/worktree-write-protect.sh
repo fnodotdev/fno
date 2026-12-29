@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
 # fno hook: PreToolUse - worktree write protect
+# Codex's own runner (hooks/codex-hooks.json calls this file directly). The
+# Claude path folded this guard's decision into gate.rs's chain
+# (crates/fno-agent/src/runtime/hook/worktree_write_protect.rs), so
+# hooks/hooks.json no longer registers this script; keep both in sync by
+# hand until a shared Rust runner covers Codex too.
 
 set -uo pipefail
 

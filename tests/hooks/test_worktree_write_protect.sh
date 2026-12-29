@@ -5,6 +5,10 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 GUARD="$REPO_ROOT/hooks/worktree-write-protect.sh"
+# Same fallback test_claude_config_write_guard.sh uses: CI's smoke-setup
+# action exports FNO_AGENT_FRONT, not FNO_AGENT_BIN, for the debug binary it
+# builds first.
+export FNO_AGENT_BIN="${FNO_AGENT_BIN:-${FNO_AGENT_FRONT:-}}"
 
 TMP_BASE="$(mktemp -d -t worktree-write-protect-XXXXXX)"
 trap 'rm -rf "$TMP_BASE"' EXIT
@@ -40,6 +44,46 @@ run_guard() {
     printf '%s' "$1" | bash "$GUARD"
 }
 
+# Native-gate parity: when FNO_AGENT_BIN is set (CI builds fno-agent first;
+# see cli-ci.yml), every case below ALSO runs through `fno agent hook gate`,
+# the in-process fold this guard moved into for Claude. This file's fixtures
+# are pure git state (plus one real .fno/config.toml, no fno/fno-agent PATH
+# stubbing anywhere), so unlike test_plan_location_guard.sh's fake-CLI
+# fixtures, the same payload resolves the same way on both paths. tool_name
+# is rewritten to "Write": the bash guard never reads it (only cwd and
+# tool_input matter to its decision), but gate.rs's chain() only runs this
+# leg for Edit/Write, and this file's payloads carry "apply_patch" (Codex's
+# real tool name), which gate.rs never sees.
+run_guard_native() {
+    local rewritten
+    rewritten="$(printf '%s' "$1" | jq -c '.tool_name = "Write"' 2>/dev/null)"
+    [[ -n "$rewritten" ]] || rewritten="$1"
+    printf '%s' "$rewritten" | "$FNO_AGENT_BIN" hook gate 2>/dev/null
+}
+
+assert_native() {
+    # $1 name  $2 input  $3 allow|block
+    [[ -n "${FNO_AGENT_BIN:-}" ]] || return 0
+    local name="$1" input="$2" want="$3" output
+    output="$(run_guard_native "$input")"
+    case "$want" in
+        allow)
+            if printf '%s' "$output" | jq -e '.decision != "block"' >/dev/null 2>&1; then
+                pass "$name [native]"
+            else
+                fail "$name [native] expected allow, got: $output"
+            fi
+            ;;
+        block)
+            if printf '%s' "$output" | jq -e '.decision == "block"' >/dev/null 2>&1; then
+                pass "$name [native]"
+            else
+                fail "$name [native] expected block, got: $output"
+            fi
+            ;;
+    esac
+}
+
 assert_single_json() {
     local name="$1" output="$2"
     if ! printf '%s' "$output" | jq -e . >/dev/null 2>&1 \
@@ -50,7 +94,7 @@ assert_single_json() {
 }
 
 assert_allow() {
-    local name="$1" input="$2" output rc
+    local name="$1" input="$2" skip_native="${3:-}" output rc
     output="$(run_guard "$input")"
     rc=$?
     if [[ $rc -ne 0 ]]; then
@@ -63,10 +107,11 @@ assert_allow() {
         return
     fi
     pass "$name"
+    [[ "$skip_native" == "skip-native" ]] || assert_native "$name" "$input" allow
 }
 
 assert_block() {
-    local name="$1" input="$2" output rc
+    local name="$1" input="$2" skip_native="${3:-}" output rc
     output="$(run_guard "$input")"
     rc=$?
     if [[ $rc -ne 0 ]]; then
@@ -85,6 +130,7 @@ assert_block() {
         return
     fi
     pass "$name"
+    [[ "$skip_native" == "skip-native" ]] || assert_native "$name" "$input" block
 }
 
 echo "=== worktree write guard ==="
@@ -207,8 +253,13 @@ $1
 
 # AC1-HP: physically external targets are not this project's object.
 assert_allow "external non-git target allows" "$(guarded "*** Add File: $EXTERNAL/note.txt")"
+# No native check here: the merged `hook gate` also runs plan-location-guard
+# for a Write/apply_patch target, and that leg denies any "/plans/" path
+# outside a CONFIGURED plans dir, on its own separate contract, regardless of
+# this guard's own external-target verdict. $GUARDED names no plans_dir, so
+# the merged answer legitimately differs from this guard's answer alone.
 assert_allow "vault target through an in-project symlink allows" \
-    "$(guarded "*** Add File: internal/plans/new-plan.md")"
+    "$(guarded "*** Add File: internal/plans/new-plan.md")" skip-native
 assert_allow "registered linked worktree target allows" \
     "$(guarded "*** Update File: $GUARDED_LINKED/README.md")"
 
@@ -282,11 +333,14 @@ NEVER_REPO="$TMP_BASE/never-policy-vault"
 make_repo "$NEVER_REPO"
 mkdir -p "$NEVER_REPO/.fno" "$NEVER_REPO/plans"
 printf '[worktree]\npolicy = "never"\n' > "$NEVER_REPO/.fno/config.toml"
+# No native check: $NEVER_REPO is not a registered project to the session at
+# $LINK_CANONICAL, so plan-location-guard's own leg denies this "/plans/"
+# target on the merged gate, same reason as above.
 assert_allow \
     "canonical session can write a plan in a never-policy repo" \
     "$(payload "$LINK_CANONICAL" "*** Begin Patch
 *** Add File: $NEVER_REPO/plans/example.md
-*** End Patch")"
+*** End Patch")" skip-native
 
 SPACE_REPO="$TMP_BASE/canonical with spaces"
 make_repo "$SPACE_REPO"

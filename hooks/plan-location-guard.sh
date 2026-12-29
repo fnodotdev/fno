@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
 # fno hook: PreToolUse - plan location guard
+# Codex's own runner (hooks/codex-hooks.json calls this file directly). The
+# Claude path folded this guard's decision into gate.rs's chain
+# (crates/fno-agent/src/runtime/hook/plan_location_guard.rs), so
+# hooks/hooks.json no longer registers this script; keep both in sync by
+# hand until a shared Rust runner covers Codex too.
 # plan-location-guard.sh - PreToolUse hook: a NEW plan/design doc must be saved
 # under the configured plans dir (unified-dispatch PRD G10).
 #

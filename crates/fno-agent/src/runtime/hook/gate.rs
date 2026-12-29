@@ -94,8 +94,12 @@ fn chain(tool: &str, mux: bool) -> Vec<(&'static str, Entry)> {
         out.push(("worktree-owner-guard", super::worktree_owner_guard::run));
     }
     if is(&["Edit", "Write"]) {
+        out.push(("worktree-write-protect", super::worktree_write_protect::run));
         out.push(("join-partition-guard", join_partition));
         out.push(("premises-notice", premises_notice));
+    }
+    if tool == "Write" {
+        out.push(("plan-location-guard", super::plan_location_guard::run));
     }
     if is(&["Edit", "Write", "NotebookEdit", "Bash"]) {
         out.push(("lead-guard", super::lead_guard::run));
