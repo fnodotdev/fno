@@ -1651,7 +1651,7 @@ reader = "live rubric: MAIL BOTH WAYS line"
 [journeys.wait-for-ci]
 kind = "behavioral"
 marker = "a session parked on a CI watch wakes when its watcher exits, on a harness whose watch lease permits idling"
-reader = "the watch lease (loopcheck): only a claude session may idle today; every other harness reads absent with its refusal quoted"
+reader = "the watch lease (loopcheck): a harness in the lease's idle set reads native; every other harness reads absent with its refusal quoted"
 
 [journeys.compact-reopen]
 kind = "behavioral"
