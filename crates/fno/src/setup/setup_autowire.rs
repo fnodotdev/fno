@@ -230,7 +230,7 @@ fn stable_off_record(home: &Path) -> PathBuf {
 fn record_stable_off(home: &Path) {
     let path = stable_off_record(home);
     if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
+        std::fs::create_dir_all(dir).ok();
     }
     if let Err(e) = std::fs::write(&path, "fno turned fno@fno off for a candidate\n") {
         eprintln!("  claude: could not record that {STABLE_ID} is off ({e}); a later stable install may leave it off: claude plugin enable {STABLE_ID}");
@@ -320,25 +320,27 @@ fn candidate_wire(home: &Path, tag: &str, rows: &[PluginRow], run: Run) -> Outco
         if registration.is_some() || rows.iter().any(|row| row.id == CANDIDATE_ID) {
             // An older candidate: the stable plugin is on while it is replaced.
             if has_stable && stable_off_record(home).exists() {
-                let _ = run(&["claude", "plugin", "enable", STABLE_ID]);
+                run(&["claude", "plugin", "enable", STABLE_ID]).ok();
                 stable_on = true;
             }
-            let _ = run(&[
+            run(&[
                 "claude",
                 "plugin",
                 "marketplace",
                 "remove",
                 CANDIDATE_MARKETPLACE,
-            ]);
+            ])
+            .ok();
         }
         if let Some(e) = add_candidate(tag, run) {
-            let _ = run(&[
+            run(&[
                 "claude",
                 "plugin",
                 "marketplace",
                 "remove",
                 CANDIDATE_MARKETPLACE,
-            ]);
+            ])
+            .ok();
             // The candidate that was there comes back first; the stable
             // plugin is the fallback.
             if let Some(old) = registration.clone().flatten() {
@@ -350,29 +352,30 @@ fn candidate_wire(home: &Path, tag: &str, rows: &[PluginRow], run: Run) -> Outco
                         "the candidate {tag} did not install, so {old} is back; {e}"
                     ));
                 }
-                let _ = run(&[
+                run(&[
                     "claude",
                     "plugin",
                     "marketplace",
                     "remove",
                     CANDIDATE_MARKETPLACE,
-                ]);
+                ])
+                .ok();
             }
             let restored = restore_stable(has_stable, run);
-            let _ = std::fs::remove_file(stable_off_record(home));
+            std::fs::remove_file(stable_off_record(home)).ok();
             return Outcome::Failed(format!(
                 "the candidate {tag} did not install; {restored}; {e}"
             ));
         }
     } else {
-        let _ = run(&["claude", "plugin", "enable", CANDIDATE_ID]);
+        run(&["claude", "plugin", "enable", CANDIDATE_ID]).ok();
     }
     if stable_on {
         match run(&["claude", "plugin", "disable", STABLE_ID]) {
             Ok(_) => record_stable_off(home),
             Err(e) if e.contains("already disabled") => {}
             Err(e) => {
-                let _ = run(&["claude", "plugin", "disable", CANDIDATE_ID]);
+                run(&["claude", "plugin", "disable", CANDIDATE_ID]).ok();
                 return Outcome::Failed(format!(
                     "{STABLE_ID} did not turn off, so {CANDIDATE_ID} is off; {STABLE_ID} is on; {e}"
                 ));
@@ -431,7 +434,7 @@ fn leave_candidate(home: &Path, want: &str, list_json: &str, run: Run) -> Outcom
     let turned_off_by_fno = stable_off_record(home).exists();
     // On before the update, so a stable that sat off is updated as a live one.
     if stable.is_some() && turned_off_by_fno {
-        let _ = run(&["claude", "plugin", "enable", STABLE_ID]);
+        run(&["claude", "plugin", "enable", STABLE_ID]).ok();
     }
     let outcome = match stable.and_then(|row| row.version.as_deref()) {
         Some(old) if old != want => claude_upgrade(old, want, run),
@@ -451,21 +454,22 @@ fn leave_candidate(home: &Path, want: &str, list_json: &str, run: Run) -> Outcom
     }
     if turned_off_by_fno {
         if stable.is_none() {
-            let _ = run(&["claude", "plugin", "enable", STABLE_ID]);
+            run(&["claude", "plugin", "enable", STABLE_ID]).ok();
         }
-        let _ = std::fs::remove_file(stable_off_record(home));
+        std::fs::remove_file(stable_off_record(home)).ok();
     }
     let registration = candidate_registration(home);
     if hand_set(&registration).is_some() {
-        let _ = run(&["claude", "plugin", "disable", CANDIDATE_ID]);
+        run(&["claude", "plugin", "disable", CANDIDATE_ID]).ok();
     } else {
-        let _ = run(&[
+        run(&[
             "claude",
             "plugin",
             "marketplace",
             "remove",
             CANDIDATE_MARKETPLACE,
-        ]);
+        ])
+        .ok();
     }
     let left_off = !turned_off_by_fno && stable.is_some_and(|row| !row.is_on());
     match outcome {
