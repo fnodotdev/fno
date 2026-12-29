@@ -157,7 +157,8 @@ struct ModsSection {
 #[serde(untagged)]
 enum Switches {
     Table(BTreeMap<String, toml::Value>),
-    NotATable(toml::Value),
+    /// Held only so the parse succeeds; the note names the file.
+    NotATable(#[allow(dead_code)] toml::Value),
 }
 
 /// A `[mods.switches]` table in the global file is ignored and named: the

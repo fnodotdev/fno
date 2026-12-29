@@ -15,7 +15,7 @@ use super::org_board::{OrgMsg, OrgTx};
 use super::*;
 use crate::plugins_feed::{self as feed, run_in_pane};
 pub(crate) use crate::plugins_feed::{
-    parse_installed, shell_words, Component, Installed, Published, ReadFailed,
+    parse_installed, shell_words, Installed, Published, ReadFailed,
 };
 use std::time::{Duration, Instant};
 
@@ -178,7 +178,7 @@ pub(super) fn kick(view: &mut View, tx: &OrgTx) {
         page.read_for = focused;
         let tx = tx.clone();
         tokio::spawn(async move {
-            let read = match project {
+            let read = match project.clone() {
                 Some(dir) => tokio::task::spawn_blocking(move || {
                     feed::fno_read_json_in(&feed::LS, Path::new(&dir))
                 })
