@@ -757,9 +757,10 @@ fn all_base_branch_contracts_in_one_declaration() {
     git(&repo, &["config", "user.name", "test"]);
     git(&repo, &["commit", "-q", "--allow-empty", "-m", "a"]);
     let err = crate::gate::base_branch::resolve("git", &repo).unwrap_err();
+    let msg = err.to_string();
     assert!(
-        err.contains("could not ask origin"),
-        "a repo with no origin refuses with one line: {err}"
+        msg.contains("could not ask origin"),
+        "a repo with no origin refuses with one line: {msg}"
     );
     let bare = dir.path().join("empty.git");
     std::fs::create_dir_all(&bare).unwrap();
@@ -779,9 +780,10 @@ fn all_base_branch_contracts_in_one_declaration() {
     assert!(o.status.success());
     git(&repo, &["remote", "add", "origin", bare.to_str().unwrap()]);
     let err = crate::gate::base_branch::resolve("git", &repo).unwrap_err();
+    let msg = err.to_string();
     assert!(
-        err.contains("advertises no default branch"),
-        "an empty remote refuses with one line: {err}"
+        msg.contains("advertises no default branch"),
+        "an empty remote refuses with one line: {msg}"
     );
 }
 
