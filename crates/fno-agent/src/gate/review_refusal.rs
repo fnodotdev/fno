@@ -199,20 +199,32 @@ fn allowed_in(payload: &[u8], subject: &str) -> Result<Option<i64>, Unread> {
                 .iter()
                 .any(|o| same(o.decision_id.as_deref(), by) || same(o.supersedes.as_deref(), id))
     };
+    let answers: Vec<&Ruling> = here
+        .iter()
+        .copied()
+        .filter(|r| r.lane.as_deref() == Some("user") && r.proven != Some(false))
+        .collect();
     // The newest answer on this exact subject decides, so a later "keep it
     // refused" ends an allow.
-    let newest = rulings
-        .decisions
+    let newest = answers
         .iter()
-        .filter(on_subject)
-        .filter(|r| r.lane.as_deref() == Some("user") && r.proven != Some(false))
         .filter(|r| match r.lifecycle.as_deref() {
             Some("live" | "unscoped") => true,
-            Some("superseded") => replaced_elsewhere(*r),
+            Some("superseded") => replaced_elsewhere(**r),
             _ => false,
         })
         .filter_map(|r| Some((ms(r.ts.as_deref()?)?, r.decision.as_deref()?)))
         .max_by_key(|(at, _)| *at);
+    // A newer superseded answer that is not proven replaced elsewhere may be
+    // a "keep it refused" this read cannot rule out, so the refusal stands.
+    let doubt = answers.iter().any(|r| {
+        r.lifecycle.as_deref() == Some("superseded")
+            && !replaced_elsewhere(*r)
+            && newest.is_some_and(|(at, _)| r.ts.as_deref().and_then(ms).is_none_or(|t| t > at))
+    });
+    if doubt {
+        return Ok(None);
+    }
     Ok(newest
         .filter(|(_, answer)| {
             let word = answer.trim_start();

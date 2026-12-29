@@ -499,5 +499,19 @@ fn an_answer_retired_by_a_ruling_on_another_subject_still_allows() {
     }
     // On the exact subject the newest answer decides.
     let later = row("D4503", here, "live", None, "Keep it refused.");
-    assert_eq!(ruling(&[allow, later], Some(false)), None);
+    assert_eq!(ruling(&[allow.clone(), later], Some(false)), None);
+    // A newer Keep retired elsewhere still wins as the newest; one that
+    // cannot be proven replaced elsewhere keeps the refusal.
+    let older = row("D4500", here, "live", None, "Allow it to merge.");
+    let keep = row(
+        "D4503",
+        here,
+        "superseded",
+        Some("D4458"),
+        "Keep it refused.",
+    );
+    assert_eq!(ruling(&[older.clone(), keep.clone()], Some(false)), None);
+    assert_eq!(ruling(&[older.clone(), keep], Some(true)), None);
+    let unnamed = row("D4503", here, "superseded", None, "Keep it refused.");
+    assert_eq!(ruling(&[older, unnamed], Some(false)), None);
 }
