@@ -5,6 +5,8 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 GUARD="$REPO_ROOT/hooks/worktree-write-protect.sh"
+# shellcheck disable=SC1091
+source "$REPO_ROOT/tests/helpers/registry-seed.sh"
 
 TMP_BASE="$(mktemp -d -t worktree-write-protect-XXXXXX)"
 trap 'rm -rf "$TMP_BASE"' EXIT
@@ -473,19 +475,19 @@ else
     FNO_HOOK_HARNESS=pi assert_block "hosted target session is refused" \
         "$(session_payload "$PLAIN" "$PI_SID" "$PLAIN/README.md")"
 
-    # A plain file in its own state root: the first read imports it. The
-    # ordinary arm proves the file loads, so the refusal is the worker row's.
-    mkdir -p "$TMP_BASE/worker/agents"
-    jq -nc --arg sid "$WORKER_SID" --arg cwd "$PLAIN" --arg log "$TMP_BASE/w.log" '
-        {schema_version: 26, agents: [{name: "w", status: "live", node: "x-0001",
+    # The store's own version: an older one is refused as a raise, and then no
+    # worker row exists.
+    version="$(REGISTRY_SEED_BIN="$AGENT_BIN" registry_cat "$FNO_AGENT_HOME/registry.json" | jq -r .schema_version)"
+    row="$(jq -nc --argjson v "$version" --arg sid "$WORKER_SID" --arg cwd "$PLAIN" --arg log "$TMP_BASE/w.log" '
+        {schema_version: $v, agents: [{name: "w", status: "live", node: "x-0001",
          cwd: $cwd, log_path: $log, created_at: "1970-01-01T00:00:00Z", session_id: $sid,
-         harness: "codex", harness_session_id: $sid, aliases: ["w"]}]}' \
-        > "$TMP_BASE/worker/agents/registry.json"
-    FNO_AGENT_HOME="$TMP_BASE/worker/agents" assert_allow \
-        "an ordinary session beside a worker row is allowed" "$PLAIN_EDIT"
-    FNO_AGENT_HOME="$TMP_BASE/worker/agents" assert_block \
-        "worker session is refused in an unmanaged repo" \
-        "$(session_payload "$PLAIN" "$WORKER_SID" "$PLAIN/README.md")"
+         harness: "codex", harness_session_id: $sid, aliases: ["w"]}]}')"
+    if printf '%s\n' "$row" | REGISTRY_SEED_BIN="$AGENT_BIN" registry_seed "$FNO_AGENT_HOME/registry.json"; then
+        assert_block "worker session is refused in an unmanaged repo" \
+            "$(session_payload "$PLAIN" "$WORKER_SID" "$PLAIN/README.md")"
+    else
+        fail "worker registry seed at schema_version '$version'"
+    fi
 
     BROKEN="$TMP_BASE/broken-config"
     make_plain_repo "$BROKEN"
