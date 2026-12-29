@@ -4115,6 +4115,24 @@ config_dir = "~/.claude-alt"
     // -------------------------------------------------------------------
     // fno-truth junior badge
     // -------------------------------------------------------------------
+    #[test]
+    fn a_placeholder_beside_the_addressee_does_not_block_a_send() {
+        let row = |fno_id: &str, harness_id: Option<&str>| {
+            let mut r = plain_row("w", None, false);
+            r.session_id = Some(fno_id.into());
+            r.harness_session_id = harness_id.map(str::to_string);
+            r
+        };
+        let (mine, empty, other) = (
+            row("f1", Some("ses_a")),
+            row("f2", None),
+            row("f3", Some("ses_b")),
+        );
+        assert!(pane_answers(&[&empty, &mine], None, "ses_a"));
+        assert!(!pane_answers(&[&mine, &other], None, "ses_a"));
+        assert!(!pane_answers(&[&empty], None, "ses_a"));
+    }
+
     fn plain_row(name: &str, badge: Option<AgentBadge>, exited: bool) -> RegistryAgent {
         RegistryAgent {
             spawned_by_name: None,

@@ -247,6 +247,11 @@ pub(crate) enum Seat {
     Open,
 }
 
+/// How long after its birth an unbound worker row still takes a guessed
+/// report. A session opened by hand later must not inherit the worker's row,
+/// or its mail would be typed into the worker's pane.
+const FILL_WINDOW_SECS: i64 = 60;
+
 /// A pane-side claim rests on harness and cwd only, and one daemon reports for
 /// every terminal in that folder. So a guess never puts a second session on a
 /// spawned worker's pane, where mail would refuse both.
@@ -270,10 +275,16 @@ pub(crate) fn guessed_seat(
         match e.harness_session_id.as_deref().filter(|id| !id.is_empty()) {
             Some(id) if id != session_id => return Seat::Taken,
             Some(_) => {}
-            None => unbound = Some(i),
+            None if born_within(&e.created_at, FILL_WINDOW_SECS) => unbound = Some(i),
+            None => return Seat::Taken,
         }
     }
     unbound.map_or(Seat::Open, Seat::Fill)
+}
+
+fn born_within(created_at: &str, secs: i64) -> bool {
+    chrono::DateTime::parse_from_rfc3339(created_at)
+        .is_ok_and(|born| (chrono::Utc::now() - born.to_utc()).num_seconds() <= secs)
 }
 
 /// The panes that other live sessions' rows hold.

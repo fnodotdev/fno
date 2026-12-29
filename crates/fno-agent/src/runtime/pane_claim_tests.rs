@@ -190,6 +190,7 @@ fn a_guessed_claim_fills_the_unbound_worker_and_never_adds_a_second_session() {
             crate::state::Lineage::unproven("test"),
         );
         e.origin = Some(origin.into());
+        e.created_at = chrono::Utc::now().to_rfc3339();
         e.status = crate::AgentStatus::Live;
         e.mux = Some(crate::state::MuxRef {
             session: "main".into(),
@@ -206,4 +207,7 @@ fn a_guessed_claim_fills_the_unbound_worker_and_never_adds_a_second_session() {
     assert_eq!(seat(&[row(None, "spawn")]), Seat::Fill(0));
     assert_eq!(seat(&[row(Some("ses_worker"), "spawn")]), Seat::Taken);
     assert_eq!(seat(&[row(Some("ses_old"), "operator")]), Seat::Open);
+    let mut stale = row(None, "spawn");
+    stale.created_at = "2026-01-01T00:00:00Z".into();
+    assert_eq!(seat(&[stale]), Seat::Taken);
 }
