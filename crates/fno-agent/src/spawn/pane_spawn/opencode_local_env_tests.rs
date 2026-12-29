@@ -95,7 +95,7 @@ fn a_pane_model_on_a_declared_server_carries_the_provider_and_the_key_in_env_onl
     .unwrap();
     assert_eq!(v1, env);
     // An unnamed launch runs the model the user configured: no doc.
-    let unnamed = typed_model_env("opencode", classified_v2.as_ref(), None, env).unwrap();
+    let unnamed = typed_model_env("opencode", classified_v2.as_ref(), None, env.clone()).unwrap();
     assert_eq!(unnamed, env);
     std::env::remove_var("FNO_CONFIG");
 }
