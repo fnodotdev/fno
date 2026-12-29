@@ -480,7 +480,14 @@ fn is_hosted_codex_code_spawn(args: &[String]) -> bool {
         && is_codex_code_payload(args)
         && !is_headless(args)
         && !has_flag(args, "", &["--print"])
-        && flag_value(args.get(1..).unwrap_or_default(), &["--machine"]).is_none()
+        && !is_for_another_host(args)
+}
+
+/// Whether `--machine` names another host. That host runs its own checks, and
+/// a start with a pin never falls back to this machine.
+fn is_for_another_host(args: &[String]) -> bool {
+    crate::spawn_place::pinned_host(args.get(1..).unwrap_or_default())
+        .is_ok_and(|pin| pin.is_some_and(|host| !crate::spawn_place::same_host_pin(&host)))
 }
 
 /// A code worker on a shared server with no GitHub login builds a change it
@@ -498,9 +505,9 @@ fn refuse_codex_without_github_login(args: &[String]) -> Result<(), i32> {
     }
 }
 
-/// A codex code spawn that will run under a bounded sandbox.
+/// A codex code spawn that will run under a bounded sandbox of this machine.
 fn is_bounded_codex_code_spawn(args: &[String], cwd: &Path) -> bool {
-    is_codex_code_payload(args) && is_bounded_codex_spawn(args, cwd)
+    is_codex_code_payload(args) && !is_for_another_host(args) && is_bounded_codex_spawn(args, cwd)
 }
 
 /// A codex spawn that will run under a bounded sandbox. The headless lane also

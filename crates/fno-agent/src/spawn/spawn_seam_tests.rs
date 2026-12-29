@@ -536,6 +536,9 @@ fn only_a_bounded_codex_code_spawn_needs_the_grant_and_the_probe() {
     assert!(code(&[]));
     assert!(!code(&["--yolo"]));
     assert!(!code(&["--promote"]));
+    assert!(!code(&["--machine", "mac2"]), "that host checks its own");
+    let here = crate::name_ledger::local_bus_host();
+    assert!(code(&["--machine", &here]), "a pin to this machine");
     assert!(!code(&["--permission-mode", "danger-full-access:never"]));
     assert!(
         code(&["--permission-mode", "danger-full-access"]),
