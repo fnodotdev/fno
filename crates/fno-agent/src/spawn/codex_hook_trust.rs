@@ -27,6 +27,9 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use tokio_tungstenite::tungstenite::Message;
 
+/// How long a spawn waits for the answer. A listing takes 2.3-2.6s.
+const SPAWN_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Plugin rows this module reports on.
 pub const FNO_PLUGIN_PREFIX: &str = "fno@";
 
@@ -183,7 +186,13 @@ pub fn spawn_refusal() -> Option<String> {
     if !crate::codex_converge::fno_cache_present(&home) {
         return None;
     }
-    refusal_of(&run(&home, /*write*/ false))
+    // A hung daemon must not hold the spawn: no answer in time means spawn.
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        // The receiver is gone once the wait ran out, so the send may fail.
+        drop(tx.send(run(&home, /*write*/ false)));
+    });
+    refusal_of(&rx.recv_timeout(SPAWN_WAIT).ok()?)
 }
 
 fn refusal_of(report: &HookTrustReport) -> Option<String> {

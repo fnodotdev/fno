@@ -1252,18 +1252,6 @@ fn compose_admission(
     let argv = footnote_headless_as_once(&argv);
     let argv = pick_account_arg(&argv, cwd);
 
-    // A Codex worker on an unapproved plugin copy runs with no fno hooks. Read
-    // the composed argv: the profile or route can name the harness. A cloud
-    // worker runs elsewhere, so this machine's copy says nothing about it.
-    let tail = argv.get(1..).unwrap_or(&[]);
-    if dispatch_harness(tail).as_deref() == Some("codex")
-        && flag_value(tail, &["--as"]).as_deref() != Some("cloud")
-    {
-        if let Some(text) = crate::codex_hook_trust::spawn_refusal() {
-            return Admission::refused(stderr, text);
-        }
-    }
-
     Admission {
         argv,
         stderr,

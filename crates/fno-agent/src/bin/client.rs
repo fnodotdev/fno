@@ -955,6 +955,15 @@ fn run_client_spawn(
         return Some(code);
     }
     // A relay checked for the host it picked. Every other lane is born here.
+    // A Codex worker born here on an unapproved plugin copy runs with no fno
+    // hooks. A relayed or cloud worker does not read this machine's copy.
+    if substrate != "cloud" && params.pointer("/provider").and_then(Value::as_str) == Some("codex")
+    {
+        if let Some(refusal) = fno_agent::codex_hook_trust::spawn_refusal() {
+            eprintln!("fno agent spawn: {refusal}");
+            return Some(2);
+        }
+    }
     if substrate == "bg" {
         if let Err(refusal) = fno_agent::spawn_portal::check_before_birth(params, agent_name, None)
         {
