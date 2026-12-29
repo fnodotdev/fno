@@ -380,7 +380,7 @@ fn a_refused_unnamed_retry_closes_its_watch_and_the_launch_keeps_its_own() {
     let t0 = crate::claims::now_ms();
     let mut notices: Vec<String> = Vec::new();
     let mut deliver = |argv: &[String], _: &str| {
-        notices.push(argv[7].clone());
+        notices.push(argv.get(7).cloned().unwrap_or_default());
         (0, "accepted-new-turn".to_string(), String::new())
     };
 
