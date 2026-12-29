@@ -827,6 +827,8 @@ pub(crate) fn decide_with_payload(
         match stop {
             holds::QuestionGateStop::None => {}
             holds::QuestionGateStop::Block { reason } => {
+                let refusal = refusal_stop_text(&cwd);
+                let reason = crate::review_refusal::over_stop_reason(refusal.as_deref(), reason);
                 return (0, allow_output("block", None, &reason, 0, None));
             }
             holds::QuestionGateStop::Park { message } => {
