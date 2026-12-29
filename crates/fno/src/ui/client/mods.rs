@@ -15,7 +15,7 @@ use super::org_board::{OrgMsg, OrgTx};
 use super::*;
 use crate::plugins_feed::{self as feed, run_in_pane};
 pub(crate) use crate::plugins_feed::{
-    parse_installed, shell_words, Component, Published, ReadFailed,
+    parse_installed, shell_words, Component, Installed, Published, ReadFailed,
 };
 use std::time::{Duration, Instant};
 
@@ -76,7 +76,10 @@ pub(crate) enum GalleryState {
 #[derive(Debug, Default)]
 pub(crate) struct Mods {
     /// `(pack id, component)` pairs, or the failed read's notice.
-    pub(crate) installed: Option<Result<Vec<(String, Component)>, ReadFailed>>,
+    pub(crate) installed: Option<Result<Installed, ReadFailed>>,
+    /// What `ls --json` named as ignored or unparsable (AC14), shown as
+    /// note rows under the installed header.
+    pub(crate) notes: Vec<String>,
     pub(crate) gallery: GalleryState,
     pub(crate) url: Option<InputField>,
     /// The code mod a first press armed; the second press turns it on.
@@ -222,7 +225,12 @@ pub(super) fn apply(view: &mut View, landed: Landed) {
                 // and force the next kick to re-read the focused one.
                 view.mods.last_read = None;
             } else {
-                view.mods.installed = Some(parse_installed(read));
+                let parsed = parse_installed(read);
+                // The last good notes stay under a failed read, like the rows.
+                if let Ok(installed) = &parsed {
+                    view.mods.notes = installed.notes.clone();
+                }
+                view.mods.installed = Some(parsed);
             }
         }
         Landed::Gallery(read) => view.mods.gallery = GalleryState::Done(read),
@@ -265,7 +273,7 @@ pub(super) fn rows(view: &View) -> (Vec<PopupRow>, Vec<AuxAction>) {
         return (rows, actions);
     }
     let listed = match &page.installed {
-        Some(Ok(list)) => list.as_slice(),
+        Some(Ok(installed)) => installed.rows.as_slice(),
         _ => &[],
     };
     if let Some(target) = &page.confirm {
@@ -288,6 +296,9 @@ pub(super) fn rows(view: &View) -> (Vec<PopupRow>, Vec<AuxAction>) {
         }
     }
     rows.push(PopupRow::Header("installed".into()));
+    for note in &page.notes {
+        rows.push(inert(format!("note: {note}")));
+    }
     match &page.installed {
         None => rows.push(inert("Reading installed packs".into())),
         Some(Err(notice)) => rows.push(inert(notice.0.clone())),
@@ -322,7 +333,10 @@ pub(super) fn rows(view: &View) -> (Vec<PopupRow>, Vec<AuxAction>) {
                         hint,
                         true,
                     ));
-                    actions.push(AuxAction::Mod(Act::Switch(target.clone(), !c.enabled)));
+                    // The press flips this Mac's switch; the shown state stays
+                    // the project's answer.
+                    let machine_on = c.enabled_machine.unwrap_or(c.enabled);
+                    actions.push(AuxAction::Mod(Act::Switch(target.clone(), !machine_on)));
                 }
                 if !c.summary.is_empty() {
                     rows.push(inert(format!("  {}", c.summary)));

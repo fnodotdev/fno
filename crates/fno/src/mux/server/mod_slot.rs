@@ -66,7 +66,7 @@ fn read_switches(targets: &[&str], project: Option<&Path>) -> ModVerdicts {
         None => fno_read_json(&LS),
     };
     let installed = match parse_installed(read(project)) {
-        Ok(rows) => rows,
+        Ok(list) => list.rows,
         Err(e) => {
             let why = first_line_or(&e.to_string(), "unreadable listing");
             return targets
@@ -122,6 +122,9 @@ pub(crate) async fn resolve(spec: &AnchoredLayoutSpec, project: Option<&Path>) -
 /// the squad's canonical root, so the read and the later launch check ask
 /// the same project. An anchor with no known cwd asks no project, and the
 /// machine switch rules alone (AC13 needs no project file to hold).
+///
+/// Returns the send result, the type every other command arm yields, so
+/// the caller's one shutdown check (`sent.is_err()`) covers this arm too.
 pub(crate) async fn resolve_and_send(
     core_tx: &mpsc::Sender<CoreMsg>,
     squad: PaneTarget,
@@ -129,10 +132,10 @@ pub(crate) async fn resolve_and_send(
     spec: AnchoredLayoutSpec,
     focus: bool,
     reply: ControlReply,
-) {
+) -> Result<(), mpsc::error::SendError<CoreMsg>> {
     let project = anchor_workspace(core_tx, anchor).await;
     let mods = resolve(&spec, project.as_deref()).await;
-    let _ = core_tx
+    core_tx
         .send(CoreMsg::LayoutGraft {
             squad,
             anchor,
@@ -141,7 +144,7 @@ pub(crate) async fn resolve_and_send(
             focus,
             reply,
         })
-        .await;
+        .await
 }
 
 /// The anchor pane's cwd (the squad root) via the existing `PaneLs` round

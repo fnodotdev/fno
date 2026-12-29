@@ -76,12 +76,14 @@ pub(super) enum Ask {
         server: String,
     },
     /// Graft `target`'s layout at `anchor`, or (`new_tab`) at a fresh tab's
-    /// pane, through `fno mux layout graft --layout`.
+    /// pane, through `fno mux layout graft --layout`. `dir` is the focused
+    /// project's folder: the graft's switch check reads it.
     Layout {
         target: String,
         anchor: u64,
         server: String,
         new_tab: bool,
+        dir: Option<PathBuf>,
     },
     /// Turn a shipped pack on through `config plugin activate <dir>`.
     Activate {
@@ -95,7 +97,7 @@ pub(super) enum Reply {
     Claude(claude::Answer),
     /// The installed list and the project the read ran in, so a reply from
     /// a folder the operator left never paints.
-    Installed(Option<PathBuf>, Result<Rows, ReadFailed>),
+    Installed(Option<PathBuf>, Result<feed::Installed, ReadFailed>),
     Gallery(Result<Vec<Published>, ReadFailed>),
     Recipe(String, Result<String, ReadFailed>),
     View(String, Result<View, ReadFailed>),
@@ -196,8 +198,10 @@ pub(super) fn start() -> std::io::Result<(Sender<Ask>, UnboundedReceiver<Reply>)
                         anchor,
                         server,
                         new_tab,
+                        dir,
                     } => {
-                        let done = layouts::apply(&target, anchor, &server, new_tab);
+                        let done =
+                            layouts::apply(&target, anchor, &server, new_tab, dir.as_deref());
                         Reply::Layout(target, done)
                     }
                     Ask::ShippedPacks => {
@@ -288,6 +292,9 @@ pub(super) struct Page {
     claude: claude::Page,
     rows: Rows,
     error: Option<ReadFailed>,
+    /// What the last good read named as ignored or unparsable (AC14),
+    /// painted under the installed header.
+    notes: Vec<String>,
     read: bool,
     reading: bool,
     /// The folder the rows answer: the focused workspace. A read asked for
@@ -475,8 +482,9 @@ impl Page {
                 } else {
                     self.read = true;
                     match read {
-                        Ok(rows) => {
-                            self.rows = rows;
+                        Ok(list) => {
+                            self.rows = list.rows;
+                            self.notes = list.notes;
                             self.error = None;
                         }
                         // The last good rows stay under the failed read's line.
@@ -599,10 +607,12 @@ impl Page {
     }
 
     /// The selected row's target and what a Space press does: Add (`true`)
-    /// or Remove (`false`). A built-in mod has neither.
+    /// or Remove (`false`). A built-in mod has neither. The press flips
+    /// this Mac's switch; the shown state stays the project's answer.
     fn selected_action(&self) -> Option<(String, bool)> {
         let c = self.selected_component().filter(|c| !native(c))?;
-        Some((self.selected.clone()?, !c.enabled))
+        let machine_on = c.enabled_machine.unwrap_or(c.enabled);
+        Some((self.selected.clone()?, !machine_on))
     }
 
     /// The selected row's target when it can show a pane.
@@ -686,6 +696,7 @@ impl Page {
             anchor,
             server,
             new_tab,
+            dir: self.focused.clone(),
         }) {
             self.pending.insert(target);
         }
@@ -1108,6 +1119,14 @@ fn list(root: &Root, cx: &mut Context<Root>) -> Div {
                 .py_1(),
         );
     }
+    // The profile's notes: one line per ignored or unparsable entry (AC14).
+    for note in &page.notes {
+        out = out.child(
+            ui::text(format!("note: {note}"), Role::Meta, &p)
+                .px_3()
+                .py_1(),
+        );
+    }
     out = out.children(confirm(root, cx));
     if !page.read {
         out = out.child(ui::quiet("Reading...", &p).px_3());
@@ -1280,7 +1299,7 @@ fn detail(root: &Root, cx: &mut Context<Root>) -> Div {
         .when(pending, |d| d.opacity(0.5));
     controls = if native(c) {
         controls
-    } else if c.enabled {
+    } else if c.enabled_machine.unwrap_or(c.enabled) {
         let pack = want.split_once('/').map_or(want, |(pack, _)| pack);
         controls
             .child(ui::tag("✓ Installed", p.accent, &p))

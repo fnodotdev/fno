@@ -6,20 +6,23 @@
 
 use super::*;
 
-/// Run off the UI thread by the plugins thread (`Ask::Layout`). Returns the
-/// reason behind every slot the graft fell back to a shell, empty on a
-/// clean graft.
+/// Run off the UI thread by the plugins thread (`Ask::Layout`). `project`
+/// is the focused workspace's folder: the graft command checks the layout's
+/// switch in its own working folder, so the focused project's answer
+/// governs, not the app's. Returns the reason behind every slot the graft
+/// fell back to a shell, empty on a clean graft.
 pub(super) fn apply(
     target: &str,
     anchor: u64,
     server: &str,
     new_tab: bool,
+    project: Option<&std::path::Path>,
 ) -> Result<Vec<String>, ReadFailed> {
     if !new_tab {
-        return feed::graft_layout(target, anchor, Some(server), false);
+        return feed::graft_layout(target, anchor, Some(server), false, project);
     }
     let (pane, tab) = feed::open_tab(Some(server))?;
-    feed::graft_layout(target, pane, Some(server), true).map_err(|e| {
+    feed::graft_layout(target, pane, Some(server), true, project).map_err(|e| {
         feed::close_tab(tab, Some(server)).ok();
         e
     })

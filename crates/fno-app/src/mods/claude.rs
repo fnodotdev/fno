@@ -685,14 +685,14 @@ pub(super) fn seed(page: &mut super::Page, state: &str) {
     *page = super::Page::default();
     page.read = true;
     if state == "fno" {
-        page.rows = super::feed::parse_installed(Ok(br#"{"packs":[{"pack_id":"demo-panels","mods":[{"id":"notes","title":"Review notes","kind":"feed","enabled":true,"summary":"Read the project review notes"}]}]}"#.to_vec())).unwrap_or_default();
+        page.rows = super::feed::parse_installed(Ok(br#"{"packs":[{"pack_id":"demo-panels","mods":[{"id":"notes","title":"Review notes","kind":"feed","enabled":true,"summary":"Read the project review notes"}]}]}"#.to_vec())).unwrap_or_default().rows;
     }
     if state == "layout" {
-        page.rows = super::feed::parse_installed(Ok(br#"{"packs":[{"pack_id":"fno-panels","layouts":[{"id":"review-desk","title":"Review desk","enabled":true,"summary":"Caller stand-in beside the live review ledger"}]}]}"#.to_vec())).unwrap_or_default();
+        page.rows = super::feed::parse_installed(Ok(br#"{"packs":[{"pack_id":"fno-panels","layouts":[{"id":"review-desk","title":"Review desk","enabled":true,"summary":"Caller stand-in beside the live review ledger"}]}]}"#.to_vec())).unwrap_or_default().rows;
         page.selected = Some("fno-panels/review-desk".into());
     }
     if state == "shipped" {
-        page.rows = super::feed::parse_installed(Ok(br#"{"packs":[{"pack_id":"demo-panels","mods":[{"id":"notes","title":"Review notes","kind":"feed","enabled":true,"summary":"Read the project review notes"}]}]}"#.to_vec())).unwrap_or_default();
+        page.rows = super::feed::parse_installed(Ok(br#"{"packs":[{"pack_id":"demo-panels","mods":[{"id":"notes","title":"Review notes","kind":"feed","enabled":true,"summary":"Read the project review notes"}]}]}"#.to_vec())).unwrap_or_default().rows;
         page.shipped = super::feed::parse_shipped(Ok(br#"{"shipped":[{"pack_id":"fno-panels","dir":"/demo/fno-panels","layouts":[{"id":"review-desk","title":"Review desk","enabled":false}]}]}"#.to_vec())).unwrap_or_default();
     }
     page.claude.plugins = feed::parse_plugins(br#"[{"id":"star-map@demo-market","version":"1.2.0","scope":"project","enabled":false,"installPath":"/demo"},{"id":"paper-notes@demo-market","version":"2.0.1","scope":"user","enabled":true,"installPath":"/demo"}]"#).unwrap_or_default();

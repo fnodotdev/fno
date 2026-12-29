@@ -67,6 +67,19 @@ struct PackRow {
 #[derive(Debug, Deserialize)]
 struct Listing {
     packs: Vec<PackRow>,
+    /// What the profile named as ignored, unparsable or overridden (AC14);
+    /// hosts show these beside the rows.
+    #[serde(default)]
+    notes: Vec<String>,
+}
+
+/// What one `ls --json` parse yields: the rows and the profile's notes.
+/// One parser carries both, so a host never re-reads to name a note.
+#[derive(Debug, Clone, Default)]
+pub struct Installed {
+    /// `(pack id, component)` pairs, mods before layouts per pack.
+    pub rows: Vec<(String, Component)>,
+    pub notes: Vec<String>,
 }
 
 /// One layout row of `ls --json`, typed for a graft: whether it is on, and
@@ -287,25 +300,26 @@ pub fn command_output(
 }
 
 /// Parse `ls --json` into `(pack id, component)` rows, mods before layouts
-/// per pack.
-pub fn parse_installed(
-    read: Result<Vec<u8>, ReadFailed>,
-) -> Result<Vec<(String, Component)>, ReadFailed> {
+/// per pack, with the profile's notes beside them.
+pub fn parse_installed(read: Result<Vec<u8>, ReadFailed>) -> Result<Installed, ReadFailed> {
     let bytes = read?;
     let listing: Listing = serde_json::from_slice(&bytes)
         .map_err(|e| ReadFailed(format!("fno {} printed no listing: {e}", LS.join(" "))))?;
-    Ok(listing
-        .packs
-        .into_iter()
-        .flat_map(|p| {
-            let id = p.pack_id;
-            let commit = p.source.map(|s| s.commit).unwrap_or_default();
-            p.mods.into_iter().chain(p.layouts).map(move |mut c| {
-                c.commit = commit.clone();
-                (id.clone(), c)
+    Ok(Installed {
+        notes: listing.notes,
+        rows: listing
+            .packs
+            .into_iter()
+            .flat_map(|p| {
+                let id = p.pack_id;
+                let commit = p.source.map(|s| s.commit).unwrap_or_default();
+                p.mods.into_iter().chain(p.layouts).map(move |mut c| {
+                    c.commit = commit.clone();
+                    (id.clone(), c)
+                })
             })
-        })
-        .collect())
+            .collect(),
+    })
 }
 
 /// A pack offered under Available because this Mac has not installed it:
@@ -390,12 +404,16 @@ pub fn remove(pack: &str) -> Result<(), ReadFailed> {
 /// graft --layout`, the command task 2.1 built. Not the pane-run door: a
 /// graft moves the mux's own panes, so it runs straight and its result is a
 /// notice, never a terminal. The returned strings name every slot that fell
-/// back to a shell and why, empty on a graft with no fallback.
+/// back to a shell and why, empty on a graft with no fallback. `project` is
+/// the folder the child runs in: the command's switch check reads its
+/// working folder's profile, so the focused project's answer governs, not
+/// the app's own folder.
 pub fn graft_layout(
     target: &str,
     anchor: u64,
     server: Option<&str>,
     focus: bool,
+    project: Option<&std::path::Path>,
 ) -> Result<Vec<String>, ReadFailed> {
     let anchor = anchor.to_string();
     let mut args: Vec<&str> = vec![
@@ -408,7 +426,11 @@ pub fn graft_layout(
     if focus {
         args.push("--focus");
     }
-    graft_fallbacks(&fno_json(&args)?)
+    let read = match project {
+        Some(dir) => fno_json_in(&args, dir),
+        None => fno_json(&args),
+    };
+    graft_fallbacks(&read?)
 }
 
 #[derive(Debug, Deserialize)]
