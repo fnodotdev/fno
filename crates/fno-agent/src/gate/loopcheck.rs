@@ -118,6 +118,7 @@ pub(crate) mod review_inputs;
 pub(crate) mod self_review_floor;
 pub(crate) mod settings;
 pub(crate) mod watch_lease;
+use crate::review_refusal::StopHold;
 pub(crate) use args::{parse_args, try_flag_value, LoopCheckArgs};
 use async_wait::{arm_watch_hint, async_wait_class, conflicting_reason, merge_slot_reason};
 use authorship::carry_author_session_forward;
@@ -827,8 +828,11 @@ pub(crate) fn decide_with_payload(
         match stop {
             holds::QuestionGateStop::None => {}
             holds::QuestionGateStop::Block { reason } => {
-                let refusal = refusal_stop_text(&cwd);
-                let reason = crate::review_refusal::over_stop_reason(refusal.as_deref(), reason);
+                let hold = refusal_stop_text(&cwd);
+                let reason = crate::review_refusal::over_stop_reason(
+                    hold.as_ref().map(StopHold::text),
+                    reason,
+                );
                 return (0, allow_output("block", None, &reason, 0, None));
             }
             holds::QuestionGateStop::Park { message } => {
@@ -1552,8 +1556,9 @@ pub(crate) fn decide_with_payload(
                 ),
                 None => build_findings_block_reason(&open_findings),
             };
+            let hold = refusal_stop_text(&cwd);
             let reason =
-                crate::review_refusal::over_stop_reason(refusal_stop_text(&cwd).as_deref(), reason);
+                crate::review_refusal::over_stop_reason(hold.as_ref().map(StopHold::text), reason);
             fire_row(
                 "block",
                 if intent == Intent::Promise {
@@ -2068,7 +2073,8 @@ pub(crate) fn decide_with_payload(
                         // terminal act instead. The max here is the same
                         // resolve read_pr_info judged the tiling against.
                         if waiver.is_none() {
-                            let mut cov_line = refusal_stop_text(&cwd).unwrap_or_else(|| {
+                            let hold = refusal_stop_text(&cwd).map(|h| h.text().to_string());
+                            let mut cov_line = hold.unwrap_or_else(|| {
                                 coverage_receipt_line(
                                     &pr_info.coverage,
                                     sized_self_review_hint(&cwd, author_harness.as_deref())
@@ -2601,7 +2607,8 @@ pub(crate) fn decide_with_payload(
                 // A failed probe OR a fidelity refusal IS the blocker when
                 // everything else is green; build_block_reason would otherwise
                 // report a healthy PR.
-                let refusal = refusal_stop_text(&cwd);
+                let hold = refusal_stop_text(&cwd);
+                let refusal = hold.as_ref().map(StopHold::text);
                 let block_reason = probe_block
                     .clone()
                     .or(fidelity_block.clone())
@@ -2611,7 +2618,7 @@ pub(crate) fn decide_with_payload(
                             &head_sha,
                             open_findings.is_empty() && findings_read_error.is_none(),
                             head_shipped,
-                            refusal.as_deref(),
+                            refusal,
                         )
                     });
                 let block_reason = match &watching_refusal {
@@ -2628,8 +2635,7 @@ pub(crate) fn decide_with_payload(
                     Some((text, _)) => format!("{text}; {block_reason}"),
                     None => block_reason,
                 };
-                let block_reason =
-                    crate::review_refusal::over_stop_reason(refusal.as_deref(), block_reason);
+                let block_reason = crate::review_refusal::over_stop_reason(refusal, block_reason);
                 let reason = crate::nudge::append_inbox_nudge(&block_reason, &cwd, &session_id);
                 let mut watch_extra = serde_json::json!({
                     "done_probes": probe_results
@@ -3008,8 +3014,8 @@ pub(crate) fn decide_with_payload(
 
     // P2: the dominant loop-yield boundary. Enrich the continue
     // message with a one-line inbox nudge so an autonomous loop surfaces mail.
-    // A refusal replaces the watcher advice: its own text says how to wait.
-    let continue_msg = refusal_stop_text(&cwd).unwrap_or_else(|| CONTINUE_WORKING.to_string());
+    let continue_msg =
+        crate::review_refusal::no_signal_text(refusal_stop_text(&cwd), CONTINUE_WORKING);
     let continue_msg = crate::nudge::append_inbox_nudge(&continue_msg, &cwd, &session_id);
     (
         0,

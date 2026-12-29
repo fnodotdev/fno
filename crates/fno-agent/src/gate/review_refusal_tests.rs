@@ -73,7 +73,8 @@ fn a_refused_record_stops_other_sessions_until_a_new_review_or_the_user() {
     assert_eq!(refusal("me", false, None), None);
 
     // The Stop text names the refusal and the user, never the record command.
-    let stop = stop_text(state(Some("h2"), None), "b").unwrap();
+    let hold = stop_text(state(Some("h2"), None), "b").unwrap();
+    let stop = no_signal_text(Some(hold), "continue working");
     assert!(stop.contains("refused a review record on b."), "{stop}");
     assert!(stop.contains("Only the user can lift this"), "{stop}");
     assert!(stop.contains("on=\"user\""), "{stop}");
@@ -123,8 +124,13 @@ fn a_refused_record_stops_other_sessions_until_a_new_review_or_the_user() {
         read_at_ms: Some(i64::MAX),
     };
     assert!(emit_refusal(Err(Unread::Row), &emit, REPO, "b").is_some());
-    let unread = stop_text(Err(Unread::Row), "b").unwrap();
+    // A failed read asks for nobody and parks nothing, and the advice stays.
+    let unread = no_signal_text(stop_text(Err(Unread::Row), "b"), "continue working");
     assert!(unread.contains("could not be read"), "{unread}");
+    assert!(unread.ends_with(" continue working"), "{unread}");
+    for banned in ["Only the user", "on=\"user\""] {
+        assert!(!unread.contains(banned), "{banned}: {unread}");
+    }
 }
 
 /// A refusal in another machine's log is known here only by its line on the

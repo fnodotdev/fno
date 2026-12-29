@@ -309,31 +309,61 @@ fn keep_record_holds(standing: &mut Vec<Refusal>) {
     standing.retain(|r| r.refused != Refused::Merge);
 }
 
-/// What the Stop text says while a refusal holds the record on `branch`, or
-/// `None`. An agent reads it right after the refusal, so it names no command,
-/// no other wording and nobody but the user.
-pub fn stop_text(state: Result<Vec<Refusal>, Unread>, branch: &str) -> Option<String> {
-    let found = match state {
-        Ok(mut standing) => {
-            keep_record_holds(&mut standing);
-            if standing.is_empty() {
-                return None;
-            }
-            let what = if standing.iter().any(|r| r.refused == Refused::Review) {
-                Refused::Review
-            } else {
-                Refused::Record
-            };
-            format!("A permission check refused a {} on {branch}.", what.name())
+/// What the Stop text says about the refusals of a branch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StopHold {
+    /// A refusal stands: only the user ends the wait.
+    Refused(String),
+    /// The refusals could not be read. The read can work again, so nobody is
+    /// asked and nothing parks.
+    Unread(String),
+}
+
+impl StopHold {
+    pub fn text(&self) -> &str {
+        match self {
+            StopHold::Refused(text) | StopHold::Unread(text) => text,
         }
-        Err(why) => format!(
-            "Whether a permission check refused a review record on {branch} could not be read: {why}."
-        ),
+    }
+}
+
+/// The Stop text of `branch`, or `None` when no refusal holds its record. An
+/// agent reads it right after a refusal, so it names no command, no other
+/// wording and nobody but the user.
+pub fn stop_text(state: Result<Vec<Refusal>, Unread>, branch: &str) -> Option<StopHold> {
+    let mut standing = match state {
+        Ok(standing) => standing,
+        Err(why) => {
+            return Some(StopHold::Unread(format!(
+                "Whether a permission check refused a review record on {branch} could not be read: {why}. \
+No review is recorded until that read works."
+            )))
+        }
     };
-    Some(format!(
-        "{found} Only the user can lift this. Do not try the step again. Say this in your reply. \
-When no other work is left, end the turn with `<watching reason=\"person\" on=\"user\">`."
-    ))
+    keep_record_holds(&mut standing);
+    if standing.is_empty() {
+        return None;
+    }
+    let what = if standing.iter().any(|r| r.refused == Refused::Review) {
+        Refused::Review
+    } else {
+        Refused::Record
+    };
+    Some(StopHold::Refused(format!(
+        "A permission check refused a {} on {branch}. Only the user can lift this. Do not try the step again. \
+Say this in your reply. When no other work is left, end the turn with \
+`<watching reason=\"person\" on=\"user\">`.",
+        what.name()
+    )))
+}
+
+/// The Stop text of a turn with no signal. A refusal replaces the advice,
+/// because its own text says how to wait. A failed read keeps it behind.
+pub fn no_signal_text(hold: Option<StopHold>, advice: &str) -> String {
+    match hold {
+        Some(StopHold::Refused(text)) => text,
+        hold => over_stop_reason(hold.as_ref().map(StopHold::text), advice.to_string()),
+    }
 }
 
 /// `reason` behind the refusal, once.

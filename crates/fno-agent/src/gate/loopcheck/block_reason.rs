@@ -39,7 +39,7 @@ pub(super) fn sized_self_review_hint(cwd: &Path, harness: Option<&str>) -> Optio
 }
 
 /// The Stop text of a refusal that holds the record on this checkout's branch.
-pub(super) fn refusal_stop_text(cwd: &Path) -> Option<String> {
+pub(super) fn refusal_stop_text(cwd: &Path) -> Option<crate::review_refusal::StopHold> {
     let (repo, branch, head) = crate::hook::permission_denied::checkout_identity(cwd)?;
     let journal = default_global_events_path();
     let head = Some(head.as_str()).filter(|head| !head.is_empty());
@@ -353,7 +353,7 @@ pub(super) fn build_block_reason(
             );
         }
         // Every arm below asks for a review, another reader or a person's
-        // approval. After a refusal only the user ends this wait.
+        // approval. None of them may follow a refusal or a failed read of one.
         if let Some(refusal) = refusal {
             return refusal.to_string();
         }
