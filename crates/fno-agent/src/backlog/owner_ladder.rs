@@ -203,18 +203,16 @@ fn beat_in_window(now: i64, beat: i64) -> bool {
 
 /// The node's lead: the deepest live team whose compiled territory holds it.
 fn node_lead<'a>(node: &str, w: &'a World) -> Option<&'a Team> {
-    node_team(node, &w.teams, &w.entries, &w.projects)
+    let (owners, _) = crate::territory::node_owners(&w.teams, &w.entries, &w.projects);
+    owning_team(node, &w.teams, &owners)
 }
 
-/// [`node_lead`] without the rest of a [`World`]: the deepest live team whose
-/// scope holds the node.
-pub(crate) fn node_team<'a>(
+/// The team that `node_owners` names for the node.
+pub(crate) fn owning_team<'a>(
     node: &str,
     teams: &'a [Team],
-    entries: &[Value],
-    projects: &Result<HashMap<String, String>, String>,
+    owners: &HashMap<String, String>,
 ) -> Option<&'a Team> {
-    let (owners, _) = crate::territory::node_owners(teams, entries, projects);
     let scope = owners.get(node)?;
     teams.iter().find(|t| t.scope == *scope)
 }
