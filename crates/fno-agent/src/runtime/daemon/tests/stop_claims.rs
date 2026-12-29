@@ -409,3 +409,94 @@ async fn a_stored_exited_row_is_proved_before_any_answer_or_kill() {
         drop(sleep);
     }
 }
+
+/// A stored-Exited pane row: a listed pane is not life, its child is. A
+/// running child refuses in the pane row's own words, an unreadable pane
+/// refuses, and neither releases the claim. An ended child or an absent pane
+/// answers already exited.
+#[tokio::test]
+async fn a_stored_exited_pane_row_is_proved_by_its_pane_child() {
+    let _env = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let sleep = OwnedSleep::spawn();
+    let listing = |pid: i64| format!("printf '%s' '[{{\"pane_id\":7,\"child_pid\":{pid}}}]'");
+    let live = listing(i64::from(sleep.0.id()));
+    let pane_words = crate::daemon::stop_refusal_detail::pane_row_refusal(
+        "w",
+        "main",
+        7,
+        PaneProbe::Present,
+        None,
+    );
+    let broken = "echo boom >&2; exit 1";
+    let cases = [
+        ("running", "exit 0", live.clone(), Some(pane_words.as_str())),
+        ("noprobe", broken, live.clone(), Some("could not read")),
+        (
+            "nolist",
+            "exit 0",
+            broken.to_string(),
+            Some("could not read"),
+        ),
+        ("ended", "exit 0", listing(GONE_PID), None),
+        ("absent", "echo 'no such pane: 7' >&2; exit 1", live, None),
+    ];
+    for (tag, read, list, refusal) in cases {
+        let home = short_home(tag);
+        let stub = crate::write_exec_stub(
+            home.root(),
+            "fno",
+            &format!(
+                "#!/bin/sh\ncase \"$*\" in\n'mux pane read --server main --lines 1 7') {read} ;;\n'mux pane ls --server main --json') {list} ;;\n*) echo \"unexpected: $*\" >&2; exit 2 ;;\nesac\n"
+            ),
+        );
+        let claims_root = home.root().join("claims-root");
+        let spaces = home.root().join("spaces");
+        let _fno = crate::claims::EnvVarGuard::set("FNO_BIN", stub.to_str().unwrap());
+        let _mux = crate::claims::EnvVarGuard::set("FNO_MUX_DIR", home.root().to_str().unwrap());
+        let _claims =
+            crate::claims::EnvVarGuard::set("FNO_CLAIMS_ROOT", claims_root.to_str().unwrap());
+        let _spaces = crate::claims::EnvVarGuard::set("FNO_SPACES_DIR", spaces.to_str().unwrap());
+        // The swept shape: exited, no recorded pid, only the pane ref.
+        let mut row = ask_row("w", Some("2020-01-01T00:00:00Z"));
+        row.status = AgentStatus::Exited;
+        row.harness = Some("codex".into());
+        row.mux = Some(state::MuxRef {
+            session: "main".into(),
+            pane_id: 7,
+        });
+        state::update_registry(&home.registry_json(), |registry| registry.entries.push(row))
+            .unwrap();
+        let claim_path = write_stop_claim(
+            &claims_root.join(".fno/claims"),
+            "node:x-pane",
+            "spawn-handover:w",
+            GONE_PID,
+            None,
+        );
+        let ctx = test_ctx(home.clone(), PathBuf::from("fno"));
+        let response =
+            handle_stop(&ctx, &Request::new(1, "agent.stop", json!({"name": "w"}))).await;
+        let held = crate::claim_store::read_at_path(&claim_path)
+            .unwrap()
+            .is_some();
+        match refusal {
+            Some(words) => {
+                let message = &response.error().expect(tag).message;
+                assert!(message.contains(words), "{tag}: {message}");
+                assert!(held, "{tag}: a refused stop releases no claim");
+            }
+            None => {
+                let result = response.result().expect(tag);
+                assert_eq!(
+                    result.get("already_exited"),
+                    Some(&json!(true)),
+                    "{tag}: {result}"
+                );
+                assert!(!held, "{tag}: the dead claim is released");
+            }
+        }
+        std::fs::remove_dir_all(home.root()).ok();
+    }
+}

@@ -383,7 +383,7 @@ pub(super) fn exited_row_verdict(
     }
     // A live worker socket is authoritative, pid-reuse-immune liveness - the
     // reconcile probe's fast path in its sync form. Skipped for mux-hosted
-    // rows: their one live ref is the pane, and the pane refusal handles it.
+    // rows: their one live ref is the pane, proved below.
     if let Some(short) = entry.transport_short().filter(|_| entry.mux.is_none()) {
         if std::os::unix::net::UnixStream::connect(home.worker_sock(short)).is_ok() {
             return ExitedRowVerdict::Live(format!("worker socket for {short} still answers"));
@@ -392,6 +392,21 @@ pub(super) fn exited_row_verdict(
     if let Some(sock) = super::keeper_thread_sock(entry) {
         if std::os::unix::net::UnixStream::connect(sock).is_ok() {
             return ExitedRowVerdict::Live("keeper socket still answers".to_string());
+        }
+    }
+    // A `Gone` here returns before the pane refusal, so the pane is proved
+    // in this verdict. A listed pane is not life: it can outlast its child,
+    // so the child's own state decides.
+    if let Some(mux) = entry.mux.as_ref().filter(|_| !entry.is_headless_once()) {
+        match super::stop_refusal_detail::pane_child_running(&mux.session, mux.pane_id) {
+            Ok(Some(pid)) => {
+                return ExitedRowVerdict::Live(format!(
+                    "pane {}:{} child {pid} still runs",
+                    mux.session, mux.pane_id
+                ))
+            }
+            Ok(None) => {}
+            Err(reason) => unreadable = Some(reason.to_string()),
         }
     }
     // The claude legs: does any account root's roster host the session, and

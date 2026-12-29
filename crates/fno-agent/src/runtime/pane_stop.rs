@@ -876,7 +876,7 @@ fn pane_list_checked(session: Option<&str>) -> Result<Vec<PaneSighting>, MuxCall
     Ok(found)
 }
 
-fn pane_list_for_session(session: &str) -> Result<Vec<PaneSighting>, MuxCallError> {
+pub(crate) fn pane_list_for_session(session: &str) -> Result<Vec<PaneSighting>, MuxCallError> {
     if let Some(panes) = crate::runtime::mux_client::pane_ls(Some(session)) {
         return Ok(panes
             .into_iter()

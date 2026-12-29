@@ -19,8 +19,30 @@
 //! d-658e6834).
 
 use super::PaneProbe;
-use crate::pane_stop::PanePrecheck;
+use crate::pane_stop::{MuxCallError, PanePrecheck};
 use crate::state::RegistryEntry;
+
+/// The pid of the pane's child while it still runs; `Ok(None)` once the pane
+/// is absent or its child has ended. The probe answers presence only, so a
+/// present pane is read again for its child pid. `Err` is an unreadable
+/// pane, never proof that the child ended.
+pub(super) fn pane_child_running(session: &str, pane_id: u64) -> Result<Option<u32>, MuxCallError> {
+    match super::run_mux_pane_probe(session, pane_id) {
+        PaneProbe::Absent => return Ok(None),
+        PaneProbe::Unknown => {
+            return Err(format!("the pane probe for {session}:{pane_id} did not answer").into())
+        }
+        PaneProbe::Present => {}
+    }
+    let panes = crate::pane_stop::pane_list_for_session(session)?;
+    let Some(pane) = panes.iter().find(|p| p.pane_id == pane_id) else {
+        return Ok(None);
+    };
+    let Some(pid) = pane.child_pid else {
+        return Err(format!("pane {session}:{pane_id} names no child pid").into());
+    };
+    Ok((!super::pid_confirmed_dead(pid)).then_some(pid))
+}
 
 /// Probe the row's pane, then run the shared pane-stop precheck when the pane
 /// is already gone. Each read is a blocking subprocess, so each runs through
