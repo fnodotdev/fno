@@ -951,3 +951,68 @@ fn a_small_tail_past_the_successors_first_week_is_told_once() {
         Some(now - 2 * day)
     );
 }
+
+/// A wait-only promise warning is stored for the next prompt, a warning that
+/// needs a move goes live, and neither repeats on the next pass.
+#[test]
+fn wait_only_promise_warning_is_stored() {
+    let root = crate::paths::DeclaredRoot::declare("notice_wait_only");
+    let _state = crate::claims::EnvVarGuard::set("FNO_STATE_DIR", &root.path().to_string_lossy());
+    std::fs::create_dir_all(root.path().join("agents")).unwrap();
+    crate::registry_store::seed_raw(
+        &root.path().join("agents/registry.json"),
+        serde_json::json!({
+            "schema_version": crate::state::REGISTRY_SCHEMA_VERSION,
+            "agents": [{
+                "name": "lead-a", "status": "live", "role_scope": "fno", "role_level": 1,
+                "cwd": "/repo", "harness": "claude", "harness_session_id": "sess-lead",
+                "log_path": "/tmp/lead-a.log", "created_at": "2026-09-25T12:00:00Z",
+            }],
+        })
+        .to_string(),
+    );
+    let raw = serde_json::json!({
+        "promise_unmet": [
+            {"node_id": "n-1", "reason": "Refused: n-1 is split across 2 PRs; still unmerged: #548."},
+            {"node_id": "n-2", "reason": "Refused: n-2 close_probe failed."}
+        ]
+    });
+    let groups = || {
+        let mut out = BTreeMap::new();
+        out.insert(
+            "g".to_string(),
+            OwnerGroup {
+                owner: crate::owner_ladder::Owner {
+                    rung: crate::owner_ladder::Rung::NodeLead,
+                    scope: Some("fno".to_string()),
+                    holder: None,
+                    session: Some("sess-lead".to_string()),
+                },
+                warnings: read_reconcile(&raw.to_string()),
+            },
+        );
+        out
+    };
+    let live = std::cell::RefCell::new(Vec::<String>::new());
+    let mut runner: crate::burn_watch::Runner = &mut |argv: &[String], _cwd: &str| {
+        live.borrow_mut().push(argv.join(" "));
+        (0, "msg-1 accepted-new-turn".to_string(), String::new())
+    };
+    let now = 1_796_000_000_i64;
+    let mut detail = Vec::new();
+    route_groups(groups(), now, &mut detail, &read_sent(), &mut runner);
+    assert_eq!(live.borrow().len(), 1);
+    assert!(live
+        .borrow()
+        .iter()
+        .all(|call| call.contains("close_probe")));
+    let bus = std::fs::read_to_string(crate::mail_paths::bus_log_path(root.path())).unwrap();
+    assert_eq!(bus.lines().count(), 1);
+    assert!(bus.contains("still unmerged") && bus.contains("\"routine\":true"));
+    assert!(!bus.contains("close_probe"));
+
+    route_groups(groups(), now + 20, &mut detail, &read_sent(), &mut runner);
+    assert_eq!(live.borrow().len(), 1);
+    let again = std::fs::read_to_string(crate::mail_paths::bus_log_path(root.path())).unwrap();
+    assert_eq!(again.lines().count(), 1);
+}
