@@ -701,7 +701,8 @@ fn all_base_branch_contracts_in_one_declaration() {
     // same refusal line. A commit sits unpushed on trunk and the exclude
     // pass hides fno's files, so only the resolved-base refusal can fire.
     let dir = tempfile::tempdir().unwrap();
-    let (origin, work) = default_branch_repo(dir.path(), "trunk", "#[test]\nfn kept_case() {}\n");
+    let feat_body = "#[test]\nfn kept_case() {}\n\nfn helper() {}\n";
+    let (origin, work) = default_branch_repo(dir.path(), "trunk", feat_body);
     let git = |args: &[&str]| {
         let out = Command::new("git")
             .args(["-c", "core.hooksPath="])

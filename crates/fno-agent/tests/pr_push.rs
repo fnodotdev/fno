@@ -75,6 +75,9 @@ case "$1" in
     esac
     exit 0 ;;
   fetch) exit 0 ;;
+  ls-remote)
+    if [ "$2" = "--symref" ]; then printf 'ref: refs/heads/main\tHEAD\n'; fi
+    exit 0 ;;
   rebase)
     touch "$D/counted"
     exit 0 ;;

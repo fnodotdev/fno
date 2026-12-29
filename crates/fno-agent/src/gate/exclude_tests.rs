@@ -23,7 +23,9 @@ fn fno_patterns_leave_the_users_tree_clean_while_everything_else_still_refuses()
     };
     let status = |cwd: &Path| {
         let mut cmd = Command::new("git");
-        cmd.args(["status", "--porcelain"]).current_dir(cwd);
+        // Every untracked file by path: the short form folds a directory.
+        cmd.args(["status", "--porcelain", "--untracked-files=all"])
+            .current_dir(cwd);
         let out =
             crate::bounded_cmd::output_with_timeout_result(cmd, crate::bounded_cmd::LOCAL_SECS)
                 .expect("fixture git status failed");
