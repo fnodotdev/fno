@@ -10232,7 +10232,7 @@ impl Core {
                 // Notify clients, then let the shared shutdown choke point
                 // capture before killing non-keeper children. Keeper-held
                 // panes outlive this server and are re-adopted by the next.
-                self.bye_all("killed");
+                self.bye_all(&crate::proto::reopen_line(&self.session_name));
                 Flow::Shutdown
             }
             CoreMsg::WorkspaceRestore {

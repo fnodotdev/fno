@@ -1328,7 +1328,7 @@ impl FakeClient {
         }
     }
 
-    /// Like [`wait`], but for a KILL: a killed server sends `Bye(killed)` and
+    /// Like [`wait`], but for a KILL: a killed server sends `Bye` (the reopen line) and
     /// closes its socket in an unordered race, so a closed stream is EQUALLY
     /// valid proof the kill landed. Returns on `pred` or on close; only a
     /// timeout panics. Kept separate from `wait` so a normal wait still treats a
@@ -1342,7 +1342,7 @@ impl FakeClient {
             }
             if Instant::now() >= deadline {
                 panic!(
-                    "never saw the kill (neither Bye(killed) nor a closed stream) within {secs}s; byes: {:?}",
+                    "never saw the kill (neither the Bye nor a closed stream) within {secs}s; byes: {:?}",
                     self.byes
                 );
             }
