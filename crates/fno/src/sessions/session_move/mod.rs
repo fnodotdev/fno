@@ -886,6 +886,12 @@ pub fn move_one(opts: &Options, shell: &dyn Shell, local_host: &str, locate: Loc
         stopped |= step == Step::StopSource;
     }
     println!("moved: {} {} -> {}", plan.name, plan.session_id, plan.host);
+    if let Some(scope) = row.role_scope.as_deref().filter(|s| !s.is_empty()) {
+        println!(
+            "{} moved without its role (scope {scope}); a lead on {} grants it",
+            plan.name, plan.host
+        );
+    }
     0
 }
 

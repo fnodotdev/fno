@@ -18,6 +18,8 @@ use serde_json::{json, Value};
 pub(crate) enum CarryError {
     #[error("the carried row is not a registry row: {0}")]
     BadRow(String),
+    #[error("the carried row runs {0:?}; a move is for claude only")]
+    NotClaude(String),
     #[error("the carried row names session {0:?}, not the one asked for")]
     OtherSession(String),
     #[error("a row named {name:?} already holds session {session:?} here; remove or rename it")]
@@ -57,10 +59,17 @@ pub(crate) fn row_is_stored(home: &AgentsHome, sid: &str) -> bool {
     })
 }
 
-/// Clear what only the source machine can know: its processes, its panes and
-/// its readings. A row with a pane ref or a source pid would make the target
-/// look for a worker that runs elsewhere.
-fn strip_runtime(entry: &mut RegistryEntry) {
+/// Clear what a move never carries. The source's processes, panes and readings
+/// are true there only, and a row with them would make the target look for a
+/// worker that runs elsewhere. A role or a write grant comes only from a grant
+/// on this machine, and unknown keys are not read, so none travels.
+fn strip_uncarried(entry: &mut RegistryEntry) {
+    entry.role_level = None;
+    entry.role_scope = None;
+    entry.role_grantor = None;
+    entry.git_grant = None;
+    entry.granted_writable_roots.clear();
+    entry.extra.clear();
     entry.status = crate::AgentStatus::Idle;
     entry.substrate = Some("thread".to_string());
     entry.mux = None;
@@ -84,7 +93,7 @@ fn strip_runtime(entry: &mut RegistryEntry) {
 
 /// Write the carried row under its own name, keyed on the session id. A row
 /// this session already has here (a half-finished earlier move) is finished in
-/// place and keeps its process facts.
+/// place and keeps its process facts, its role and its grants.
 pub(crate) fn write_carried_row(
     home: &AgentsHome,
     sid: &str,
@@ -97,7 +106,10 @@ pub(crate) fn write_carried_row(
             entry.harness_session_id.unwrap_or_default(),
         ));
     }
-    strip_runtime(&mut entry);
+    if entry.harness.as_deref() != Some("claude") {
+        return Err(CarryError::NotClaude(entry.harness.unwrap_or_default()));
+    }
+    strip_uncarried(&mut entry);
     let name = entry.name.clone();
     let path = home.registry_json();
     let taken = crate::state::update_registry(&path, |reg| {
@@ -115,6 +127,12 @@ pub(crate) fn write_carried_row(
         {
             Some(old) => {
                 let mut merged = entry.clone();
+                merged.role_level = old.role_level;
+                merged.role_scope = old.role_scope.clone();
+                merged.role_grantor = old.role_grantor.clone();
+                merged.git_grant = old.git_grant.clone();
+                merged.granted_writable_roots = old.granted_writable_roots.clone();
+                merged.extra = old.extra.clone();
                 if old.pid.is_some() || old.mux.is_some() {
                     merged.status = old.status;
                     merged.substrate = old.substrate.clone();

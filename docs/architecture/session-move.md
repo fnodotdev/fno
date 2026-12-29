@@ -13,7 +13,7 @@ A move carries six things.
 3. The transcript. The source copies the transcript, its `<session-id>/` sidecar directory and the origin record to the same paths on the target.
 4. The lead canon doc. A row with a `role_scope` carries its handoff file. A lead is not resumed on the target. The move prints the hand-off command for a successor.
 5. The claims. The target takes over the `node:` claims that the session held.
-6. The registry row, written on the target as the source holds it: model, route, node and spawner. A route settings file it names is copied too, and a file the target already has is kept.
+6. The registry row, written on the target as the source holds it: model, route, node and spawner. A move never carries a role. A lead on the target grants it. A route settings file it names is copied too, and a file the target already has is kept.
 
 A move needs the same absolute worktree and transcript paths on both hosts. If they differ, the move refuses.
 
