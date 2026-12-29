@@ -407,6 +407,15 @@ fn relay_units_guard_their_contracts() {
     );
     assert_eq!(send_verdict(Some(1), 0, || true), SendVerdict::Refused);
     assert_eq!(send_verdict(Some(1), 0, || false), SendVerdict::Pending);
+    // The permanent refusal exits 15 with no consult at all: the budget
+    // refusal is ledger state, invisible to the body predicate, and the
+    // measured incident rode that gap for 89 retries.
+    assert_eq!(
+        send_verdict(Some(crate::mail_receipt::PERMANENT_REFUSAL_EXIT), 0, || {
+            false
+        }),
+        SendVerdict::Refused
+    );
     assert_eq!(
         send_verdict(Some(12), W, || unreachable!()),
         SendVerdict::Pending
