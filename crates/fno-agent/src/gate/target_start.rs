@@ -321,6 +321,9 @@ fn run_body(args: &Args, deadline: Instant) -> Result<i32, Fail> {
             ));
         }
         println!("already isolated at {}; nothing created.", cwd.display());
+        // fno's own files must never dirty this tree either: the common-dir
+        // write covers every worktree of this repository.
+        super::exclude::ensure(&cwd);
         // Receipt-only here: nothing branches off the base on this path, so an
         // unresolvable remote degrades to the in-place spelling instead of
         // refusing a bind the tree does not need the ref for.
@@ -361,6 +364,11 @@ fn run_body(args: &Args, deadline: Instant) -> Result<i32, Fail> {
         )));
     };
     let repo_root = PathBuf::from(repo_root_s);
+    // fno's own files must never dirty this tree: register the ignore
+    // patterns in the common dir so every worktree, created or existing,
+    // hides them from git status. A push without a start still calls the
+    // same helper itself.
+    super::exclude::ensure(&repo_root);
     // One graph read feeds the slug resolution, the find, and the hold
     // notice. An unreadable graph on a node-shaped argument still refuses:
     // the node row carries the containment redirect, so a start that cannot
