@@ -310,10 +310,10 @@ fn a_refused_leaked_or_all_skip_live_run_fails_and_a_dry_run_does_not() {
 #[test]
 fn a_run_refuses_the_callers_home_and_an_unprepared_folder() {
     let own = tempfile::tempdir().unwrap();
-    let why = check_home(own.path(), own.path()).unwrap_err();
+    let why = check_home(own.path(), own.path()).unwrap_err().to_string();
     assert!(why.contains("your own home"), "{why}");
     let bare = tempfile::tempdir().unwrap();
-    let why = check_home(bare.path(), own.path()).unwrap_err();
+    let why = check_home(bare.path(), own.path()).unwrap_err().to_string();
     assert!(why.contains("marker"), "{why}");
     assert!(std::fs::read_dir(bare.path()).unwrap().next().is_none());
 }

@@ -178,7 +178,9 @@ fn a_receipt_with_an_unknown_field_or_reason_refuses_and_names_both() {
         ),
     ] {
         std::fs::write(runs.path().join("pi.json"), body).unwrap();
-        let why = fno_agent::harness_runs::load_runs(runs.path()).unwrap_err();
+        let why = fno_agent::harness_runs::load_runs(runs.path())
+            .unwrap_err()
+            .to_string();
         assert!(why.contains("pi.json") && why.contains(field), "{why}");
     }
 }

@@ -35,6 +35,21 @@ const SETUP_BOUND_S: u64 = 600;
 const SPAWN_BOUND_S: u64 = 90;
 const COMMAND_BOUND_S: u64 = 60;
 
+/// Why a receipt or a prepared home was refused.
+#[derive(Debug)]
+pub enum RunError {
+    Receipt(String),
+    Home(String),
+}
+
+impl std::fmt::Display for RunError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RunError::Receipt(why) | RunError::Home(why) => f.write_str(why),
+        }
+    }
+}
+
 // ── the receipt ──────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -202,8 +217,9 @@ pub struct Receipt {
 impl Receipt {
     /// Parse one receipt and refuse any text that could carry a path, a host
     /// or an account.
-    pub fn parse(text: &str) -> Result<Receipt, String> {
-        let receipt: Receipt = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    pub fn parse(text: &str) -> Result<Receipt, RunError> {
+        let receipt: Receipt =
+            serde_json::from_str(text).map_err(|e| RunError::Receipt(e.to_string()))?;
         for (field, value) in [
             ("harness", &receipt.harness),
             ("harness_version", &receipt.harness_version),
@@ -213,9 +229,9 @@ impl Receipt {
             ("model", &receipt.model),
         ] {
             if safe_word(value) != *value {
-                return Err(format!(
+                return Err(RunError::Receipt(format!(
                     "field `{field}` holds more than a plain name or version"
-                ));
+                )));
             }
         }
         Ok(receipt)
@@ -248,23 +264,28 @@ fn safe_word(value: &str) -> String {
 
 /// Committed receipts by harness. A missing directory is no runs; a file that
 /// does not parse refuses, naming the file.
-pub fn load_runs(dir: &Path) -> Result<BTreeMap<String, Receipt>, String> {
+pub fn load_runs(dir: &Path) -> Result<BTreeMap<String, Receipt>, RunError> {
     let mut runs = BTreeMap::new();
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(runs),
-        Err(e) => return Err(format!("cannot read {}: {e}", dir.display())),
+        Err(e) => {
+            return Err(RunError::Receipt(format!(
+                "cannot read {}: {e}",
+                dir.display()
+            )))
+        }
     };
     for entry in entries {
         let path = entry
-            .map_err(|e| format!("cannot read {}: {e}", dir.display()))?
+            .map_err(|e| RunError::Receipt(format!("cannot read {}: {e}", dir.display())))?
             .path();
         if path.extension().is_none_or(|ext| ext != "json") {
             continue;
         }
-        let named = |why: String| format!("{}: {why}", path.display());
+        let named = |why: String| RunError::Receipt(format!("{}: {why}", path.display()));
         let text = std::fs::read_to_string(&path).map_err(|e| named(e.to_string()))?;
-        let receipt = Receipt::parse(&text).map_err(named)?;
+        let receipt = Receipt::parse(&text).map_err(|e| named(e.to_string()))?;
         if path.file_stem().and_then(|s| s.to_str()) != Some(receipt.harness.as_str()) {
             return Err(named("field `harness` does not match the file name".into()));
         }
@@ -301,21 +322,26 @@ fn default_time_limit() -> u64 {
 
 /// Refuse the caller's own home and any folder that was not prepared. Reads
 /// only: nothing is written before this passes.
-pub fn check_home(home: &Path, caller_home: &Path) -> Result<Marker, String> {
+pub fn check_home(home: &Path, caller_home: &Path) -> Result<Marker, RunError> {
     let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let dir = std::fs::canonicalize(home)
-        .map_err(|e| format!("--home {} cannot be read: {e}", home.display()))?;
+        .map_err(|e| RunError::Home(format!("--home {} cannot be read: {e}", home.display())))?;
     if real(caller_home).starts_with(&dir) {
-        return Err("--home holds your own home; a run needs a prepared test home".to_string());
+        return Err(RunError::Home(
+            "--home holds your own home; a run needs a prepared test home".into(),
+        ));
     }
-    let text = std::fs::read_to_string(dir.join(MARKER_FILE))
-        .map_err(|_| format!("--home holds no {MARKER_FILE} marker; it was not prepared"))?;
+    let text = std::fs::read_to_string(dir.join(MARKER_FILE)).map_err(|_| {
+        RunError::Home(format!(
+            "--home holds no {MARKER_FILE} marker; it was not prepared"
+        ))
+    })?;
     let marker: Marker = toml::from_str(&text)
         .map_err(|e| format!("the {MARKER_FILE} marker does not parse: {e}"))?;
     if !marker.repo.is_dir() {
-        return Err(format!(
+        return Err(RunError::Home(format!(
             "the {MARKER_FILE} marker names no readable repository"
-        ));
+        )));
     }
     Ok(marker)
 }
@@ -987,15 +1013,15 @@ fn work_cells(run: &mut Run, cells: &mut [CellResult]) {
 
 /// The run inside the prepared home. Writes `<home>/receipt.json` whatever the
 /// cells read.
-fn run_inside(harness: &str, home: &Path, marker: Marker) -> Result<Receipt, String> {
+fn run_inside(harness: &str, home: &Path, marker: Marker) -> Result<Receipt, RunError> {
     if let Some(other) = nodes()
         .into_iter()
         .filter_map(|n| n.project)
         .find(|p| *p != marker.project)
     {
-        return Err(format!(
+        return Err(RunError::Home(format!(
             "the home's fno state holds project {other:?}, not only the test project"
-        ));
+        )));
     }
     let nanos = chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0);
     let mut run = Run {
@@ -1060,9 +1086,10 @@ fn run_inside(harness: &str, home: &Path, marker: Marker) -> Result<Receipt, Str
         stand_in: run.marker.stand_in,
         cells,
     };
-    let text = serde_json::to_string_pretty(&receipt).map_err(|e| e.to_string())?;
+    let text =
+        serde_json::to_string_pretty(&receipt).map_err(|e| RunError::Receipt(e.to_string()))?;
     std::fs::write(home.join("receipt.json"), text + "\n")
-        .map_err(|e| format!("cannot write the receipt: {e}"))?;
+        .map_err(|e| RunError::Receipt(format!("cannot write the receipt: {e}")))?;
     Ok(receipt)
 }
 
@@ -1092,7 +1119,7 @@ pub(crate) fn run_home(harness: &str, home: &Path, inside: bool, json: bool) -> 
     };
     let marker = match check_home(home, &caller) {
         Ok(marker) => marker,
-        Err(why) => return refuse(why),
+        Err(why) => return refuse(why.to_string()),
     };
     let home = std::fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
     if !inside {
@@ -1122,7 +1149,7 @@ pub(crate) fn run_home(harness: &str, home: &Path, inside: bool, json: bool) -> 
     }
     let receipt = match run_inside(harness, &home, marker) {
         Ok(receipt) => receipt,
-        Err(why) => return refuse(why),
+        Err(why) => return refuse(why.to_string()),
     };
     if json {
         println!(
