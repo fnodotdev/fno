@@ -229,10 +229,7 @@ pub(crate) fn pending<'a>(
             let from = m.get("from").and_then(Value::as_str).unwrap_or("");
             let ts = m.get("ts").and_then(Value::as_str).unwrap_or("");
             let body = m.get("body").and_then(Value::as_str).unwrap_or("");
-            lines.push(format!(
-                "\n--- from {from} ({ts})  id:{} ---",
-                crate::numbers::mail_token(id)
-            ));
+            lines.push(format!("\n--- from {from} ({ts})  id:{id} ---"));
             lines.push(body.trim_end_matches('\n').to_string());
         }
         lines.push(

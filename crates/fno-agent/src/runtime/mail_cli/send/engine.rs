@@ -343,7 +343,27 @@ pub(super) fn mail_inject_claude(
     }
     let delay = crate::mail_inject::enter_delay_for_harness(harness.unwrap_or("claude"));
     let argv = inject_argv("claude", recipient, None, None, Some(delay as u64), steer);
-    run_mail_inject_child(argv, wrapped, 60.0, reasons)
+    inject_with_delivery_hold(recipient, || {
+        run_mail_inject_child(argv, wrapped, 60.0, reasons)
+    })
+}
+
+/// The typed lanes' shared tail: cover the stage-to-confirm window with a
+/// short Wall delivery hold so no boundary lane renders a row whose live
+/// copy is queued and still invisible, then hand the hold back when the
+/// live leg provably did not take the mail (queued or failed), so the
+/// staged row renders at the next boundary. A reached state keeps the arm:
+/// the hosted twin retires the row and the arm expires untouched.
+fn inject_with_delivery_hold(
+    recipient: &str,
+    send: impl FnOnce() -> DeliveryState,
+) -> DeliveryState {
+    let armed = crate::mail_hold::arm_delivery(recipient);
+    let state = send();
+    if armed && !state.reached() {
+        crate::mail_hold::clear_delivery_hold(recipient);
+    }
+    state
 }
 
 /// The app-server daemon thread lane.
@@ -361,14 +381,16 @@ pub(super) fn mail_inject_codex(
         return DeliveryState::failed(BUS_ONLY_POLICY);
     }
     let mut unread = Vec::new();
-    send_or_reopen(
-        reasons.unwrap_or(&mut unread),
-        |reasons| {
-            let argv = inject_argv("codex", thread_id, origin, None, None, false);
-            run_mail_inject_child(argv, wrapped, 60.0, Some(reasons))
-        },
-        || reopen_thread(thread_id),
-    )
+    inject_with_delivery_hold(thread_id, || {
+        send_or_reopen(
+            reasons.unwrap_or(&mut unread),
+            |reasons| {
+                let argv = inject_argv("codex", thread_id, origin, None, None, false);
+                run_mail_inject_child(argv, wrapped, 60.0, Some(reasons))
+            },
+            || reopen_thread(thread_id),
+        )
+    })
 }
 
 /// Why the daemon did not open a thread again.
@@ -434,7 +456,9 @@ pub(super) fn mail_inject_keeper(
         return DeliveryState::failed(BUS_ONLY_POLICY);
     }
     let argv = inject_argv(harness, recipient, None, None, None, false);
-    run_mail_inject_child(argv, wrapped, 60.0, reasons)
+    inject_with_delivery_hold(recipient, || {
+        run_mail_inject_child(argv, wrapped, 60.0, reasons)
+    })
 }
 
 /// The hold gate, in-process.
@@ -775,7 +799,7 @@ pub(super) fn mail_inject_pane(
     let mut argv = inject_argv("pane", &sid, None, None, None, false);
     argv.push("--pane".to_string());
     argv.push(format!("{session}:{pane}"));
-    run_mail_inject_child(argv, wrapped, 60.0, reasons)
+    inject_with_delivery_hold(&sid, || run_mail_inject_child(argv, wrapped, 60.0, reasons))
 }
 
 // The a2a first-use gate (dispatch.py _a2a_first_use_gate twin)

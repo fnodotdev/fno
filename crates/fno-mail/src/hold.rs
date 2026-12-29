@@ -24,6 +24,11 @@ pub enum SetBy {
     User,
     /// The machine, while the user talks to the session.
     Conversation,
+    /// A sender's typed inject, armed to cover the stage-to-confirm window
+    /// so no boundary lane renders a row whose live copy is still in
+    /// flight. Only its owner may clear it, and it is a Wall hold: it ends
+    /// at its fixed time even if the session never prompts again.
+    Delivery,
 }
 
 /// How the end moves. A wall hold ends at a fixed time. An idle hold

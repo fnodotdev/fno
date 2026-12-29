@@ -309,6 +309,7 @@ pub(crate) fn put_hold(
     let writer = match set_by {
         SetBy::User => reason,
         SetBy::Conversation => "conversation_arm",
+        SetBy::Delivery => "delivery_arm",
     };
     record_stamp(writer, session_id);
     Ok(hold)
@@ -362,6 +363,52 @@ pub(crate) fn extend_hold(session_id: &str) -> bool {
         let _ = store.put(&next);
     }
     true
+}
+
+/// The delivery arm's length. It only has to cover the stage-to-confirm
+/// window of one typed inject: the child's own bound is 60s, and the hosted
+/// twin that retires the staged row is appended right after the child
+/// returns. A Wall hold is never extended by prompt traffic, so a session
+/// that dies mid-window loses nothing: the row renders once the arm ends.
+const DELIVERY_ARM_SECS: i64 = 120;
+
+/// Arm a short Wall delivery hold for `session_id` before a typed inject.
+/// True when this caller put the hold; only then may it clear one. Any live
+/// hold already silences every boundary lane, so the arm stands aside
+/// rather than overwrite - a user's hold keeps its owner and its clock.
+pub(crate) fn arm_delivery(session_id: &str) -> bool {
+    let Ok(session) = SessionId::parse(session_id) else {
+        return false;
+    };
+    let store = hold_store();
+    let now = chrono::Utc::now();
+    if store.live(&session, now).is_some() {
+        return false;
+    }
+    store
+        .put(&Hold::new(
+            session,
+            chrono::Duration::seconds(DELIVERY_ARM_SECS),
+            false,
+            now,
+            max_hold(),
+            SetBy::Delivery,
+            "delivery_window",
+        ))
+        .is_ok()
+}
+
+/// Remove the delivery hold this caller armed. A hold owned by anyone else
+/// - the user, the conversation rules - stays: they own their windows.
+pub(crate) fn clear_delivery_hold(session_id: &str) -> bool {
+    let Ok(session) = SessionId::parse(session_id) else {
+        return false;
+    };
+    let store = hold_store();
+    match store.get(&session) {
+        Some(hold) if hold.set_by() == SetBy::Delivery => store.clear(&session).is_ok(),
+        _ => false,
+    }
 }
 
 /// The operator-facing clock prose the status line and the receipts share.
