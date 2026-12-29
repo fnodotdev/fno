@@ -986,6 +986,26 @@ pub fn thread_reach(harness: Option<&str>, attach_id: Option<&str>) -> Reach {
     }
 }
 
+/// Whether a send addressed to `expected` may type into a pane holding
+/// `occupants`, or showing the thread `viewer`. Identity is an id the row
+/// answers to, never the name: a rename leaves the pane label stale. A second
+/// row blocks only when it names a session of its own. A spawn placeholder
+/// with no id competes for nothing.
+pub(crate) fn pane_answers(
+    occupants: &[&RegistryAgent],
+    viewer: Option<&RegistryAgent>,
+    expected: &str,
+) -> bool {
+    occupants
+        .iter()
+        .copied()
+        .chain(viewer)
+        .any(|row| row.answers_to(expected))
+        && occupants
+            .iter()
+            .all(|row| row.answers_to(expected) || row.harness_session_id.is_none())
+}
+
 impl RegistryAgent {
     /// The one durable peer identity, with the legacy session slot winning
     /// when both spellings are present.
