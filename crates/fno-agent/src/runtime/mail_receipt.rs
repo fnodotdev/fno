@@ -270,6 +270,13 @@ pub(crate) fn held_for_turn(msg_id: &str, target: &str) -> String {
     )
 }
 
+/// The verdict for a send that no process will deliver.
+pub(crate) fn nobody_delivers(msg_id: &str, target: &str) -> String {
+    format!(
+        "{msg_id} NOT LANDED - nobody will deliver this. This session cannot reach {target}. {target} sees it only when somebody starts its next turn.\n  do not wait for a reply. Tell the user, or run `fno doctor`, then:\n    fno mail admin withdraw {msg_id}\n    fno mail send {target} '<body>'"
+    )
+}
+
 /// The honest verdict for a `live-drain` owner whose live leg refused
 /// outright: nothing was injected, nothing wakes this recipient, and the
 /// durable copy sits unclaimed. The held line above reads "queued"; this one

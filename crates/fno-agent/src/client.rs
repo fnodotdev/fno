@@ -579,6 +579,12 @@ fn is_closed_here(error: &std::io::Error) -> bool {
     error.kind() == std::io::ErrorKind::PermissionDenied && !sock_pinned()
 }
 
+/// Whether the daemon's main socket refuses this process. One connect, no
+/// request.
+pub(crate) fn main_socket_closed(home: &AgentsHome) -> bool {
+    std::os::unix::net::UnixStream::connect(client_sock(home)).is_err_and(|e| is_closed_here(&e))
+}
+
 /// The error for a second socket that nobody answers.
 fn no_second_socket(error: std::io::Error) -> std::io::Error {
     match error.kind() {

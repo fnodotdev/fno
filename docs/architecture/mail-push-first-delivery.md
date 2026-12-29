@@ -43,6 +43,8 @@ If a control flag exists, or the bus log is newer than the session's stamp (`bus
 
 The ordinary lane uses the same renderer, cursor and transcript dedup as `mail-notify-self`. It writes one `PreToolUse` payload: the bodies go in `additionalContext`, and the person sees one `systemMessage` line, `mail: N message(s) from <senders>`. The cursor moves only after the payload is flushed. A control row that lands in the same pass is not rendered twice. The tool boundary reads a hold without re-arming it, because a tool call is not a prompt. Codex and the other harnesses keep prompt-boundary delivery.
 
+A send that typed nothing, and that no later turn boundary fixes, exits 14 and keeps its queued copy. When the sender cannot reach the recipient, the receipt says `nobody will deliver this`: no process tries again, and the recipient reads the copy at its next started turn.
+
 ## Failure posture
 
 Every path degrades to silence, never to a blocked turn: no harness identity -> no-op; `fno-agent` missing -> hook no-op; a recipient name rejected by the cursor path guard is skipped instead of crashing the command.

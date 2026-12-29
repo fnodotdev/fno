@@ -41,7 +41,7 @@ The bracketed reason on a durable line is the live lane's own cause. A claude ro
 
 A live receipt names the state the send reached (`injected`, `parked`, `accepted-new-turn`, `accepted-steer` or `failed`). The `fno agent internal mail inject` command types the envelope, submits a wire-level CR, and reads the recipient's own turn record for the envelope id. Only that record makes a state `accepted-*`. The full table is in [pane transport](../architecture/pane-transport.md#receipt-vocabulary).
 `queued (durable)` means the message is in the recipient's inbox store, waiting for their next drain.
-Both are exit 0.
+A live receipt exits 0. A `queued (durable)` send exits 0 or 14, as the failure table says.
 The `msg-<8hex>` id is stable and appears in the live `<fno_mail>` envelope, but it exists in the bus log only for a `queued (durable)` send.
 Bus-log reply lookup therefore applies only to durable delivery; hosted delivery is independently evidenced by the recipient transcript.
 
@@ -106,6 +106,8 @@ Send resolves delivery in order:
 | Bus lock timeout before durable append | 12 | `bus lock timeout after 5s at <path>; no durable envelope was written` |
 | Durable envelope write failed | 12 | `durable envelope write failed: ...` |
 | Live delivery demoted | 0 | demotion notice on stderr; stdout says `queued (durable)` |
+| The pane refused the write (`io-error`, `permission-denied`), and this session can reach the recipient | 14 | stdout says `FAILED on the live leg (...)`. Nothing was typed, and the queued copy stays. |
+| This session cannot reach the recipient, and a later try could have landed the message | 14 | stdout says `NOT LANDED - nobody will deliver this`. The queued copy stays. The recipient sees it only when somebody starts its next turn. Do not wait for a reply. |
 | Post-delivery registry stamp timed out | 0 | delivery-success warning says not to retry; stdout keeps the live state word |
 | Discovery alias lock timed out | unchanged | resolution falls back to canonical handles within its fixed budget |
 | Autonomous relay could not fork or detach all standard streams after hop one | 0 | the optional continuation stops; stdout still prints the live state word |

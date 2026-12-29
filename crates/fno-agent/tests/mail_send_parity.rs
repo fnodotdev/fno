@@ -545,6 +545,22 @@ fn pane_seed(root: &Path, name: &str, sid: &str, status: &str) {
     seed_registry(root, &[v]);
 }
 
+/// A working pane recipient, and a daemon socket that this process cannot open.
+fn closed_socket_seed(root: &Path) {
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::os::unix::net::{UnixListener, UnixStream};
+    pane_seed(root, "worker-1", OTHER_SID, "live");
+    plant_turn(root, OTHER_SID, "Running the tests now.");
+    let sock = root.join("agents-home").join("supervisor.sock");
+    drop(UnixListener::bind(&sock).unwrap());
+    std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let refused = UnixStream::connect(&sock).map_err(|e| e.kind());
+    assert!(
+        matches!(refused, Err(std::io::ErrorKind::PermissionDenied)),
+        "a root runner opens a closed socket, so this row would test nothing: {refused:?}"
+    );
+}
+
 /// A bounded codex pane. `answers` links its codex home to the fake server of
 /// this process, which holds no thread.
 fn bounded_pane_seed(root: &Path, answers: bool) {
@@ -671,6 +687,12 @@ fn live_cases() -> Vec<Live> {
             seed: |r| { pane_seed(r, "worker-1", OTHER_SID, "live"); plant_turn(r, OTHER_SID, "Running the tests now.") },
             env: &[], argv: &["worker-1", BODY],
             want: vec![Exit(0), Has(Stdout, "within ~1h"), Has(Stdout, "queued, not landed yet"), Lacks(Stdout, "NOT LANDED"), Has(Stdout, "fno agent session peek worker-1 --grep fmail-")] },
+        Live { contract: "3c6-closed-socket", seed: closed_socket_seed,
+            env: &[("STUB_INJECT_CLAUDE", r#"{"delivered": false, "reason": "io-error"}"#)], argv: &["worker-1", BODY],
+            want: vec![Exit(14), Has(Stdout, "nobody will deliver this"), Has(Stdout, "queued (durable)"), Lacks(Stdout, "typically drains")] },
+        Live { contract: "3c7-refused-write-fails", seed: |r| { pane_seed(r, "worker-1", OTHER_SID, "live"); plant_turn(r, OTHER_SID, "Running the tests now.") },
+            env: &[("STUB_INJECT_CLAUDE", r#"{"delivered": false, "reason": "io-error"}"#)], argv: &["worker-1", BODY],
+            want: vec![Exit(14), Has(Stdout, "FAILED on the live leg (io-error"), Lacks(Stdout, "nobody will deliver this")] },
         Live { contract: "3c3-stopped-codex-pane-gets-its-mail-on-the-thread", seed: |r| bounded_pane_seed(r, true), env: &[("STUB_INJECT_CODEX", OK)],
             argv: &["codework-1", BODY],
             want: vec![Exit(0), Has(Stdout, "[pane-screen-stopped]"), Lacks(Stdout, "queued"), Lines(Log, "mail-inject --harness codex", 1),
