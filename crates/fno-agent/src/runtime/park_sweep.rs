@@ -741,32 +741,45 @@ impl Records {
         Ok(())
     }
 
-    /// The live holder of the scope that `lead` gave up.
-    fn successor(&self, lead: &str) -> Option<Successor> {
+    /// Who took over from `lead`: the live holder of the scope it gave up, else
+    /// (the scope was split again) the deepest live team that holds the node.
+    fn successor(&self, lead: &str, park: &Park) -> Option<Successor> {
         let teams = self.teams.as_ref().ok()?;
         let canon = |scope: &str| crate::territory::canonical_scope(scope);
-        let (_, scope, _) = self
+        let (_, scope, gave_up) = self
             .vacated
             .iter()
             .filter(|(old, _, _)| old == lead)
             .max_by_key(|(_, _, at)| *at)?;
         let scope = canon(scope);
-        let team = teams
+        let same = teams
             .iter()
-            .find(|team| team.scope == scope && team.holder_session.as_deref() != Some(lead))?;
-        let left = self
-            .vacated
-            .iter()
-            .filter(|(_, held, _)| canon(held) == scope)
-            .map(|(_, _, at)| *at)
-            .max();
-        let took = self.promoted.get(&team.holder).copied();
+            .find(|team| team.scope == scope && team.holder_session.as_deref() != Some(lead));
+        let (team, since_ms) = match same {
+            Some(team) => {
+                let left = self
+                    .vacated
+                    .iter()
+                    .filter(|(_, held, _)| canon(held) == scope)
+                    .map(|(_, _, at)| *at)
+                    .max();
+                let took = self.promoted.get(&team.holder).copied();
+                (team, left.into_iter().chain(took).max()?)
+            }
+            None => {
+                let cwd = Path::new(&park.cwd);
+                let entries = crate::territory::graph_entries(cwd).ok()?;
+                let projects = Ok(crate::territory::workspace_paths(cwd));
+                let team = crate::owner_ladder::node_team(&park.node, teams, &entries, &projects)?;
+                (team, *gave_up)
+            }
+        };
         Some(Successor {
             to: team
                 .holder_session
                 .clone()
                 .unwrap_or_else(|| team.holder.clone()),
-            since_ms: left.into_iter().chain(took).max()?,
+            since_ms,
         })
     }
 
@@ -965,7 +978,7 @@ impl Records {
             (Ok(_), None) => HolderBeat::Gone,
         };
         let successor = match (&recorded, park.lead_session.as_deref()) {
-            (HolderBeat::Gone, Some(lead)) => self.successor(lead),
+            (HolderBeat::Gone, Some(lead)) => self.successor(lead, park),
             _ => None,
         };
         let holder = match (&successor, &self.teams) {

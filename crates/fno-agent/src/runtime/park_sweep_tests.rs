@@ -580,18 +580,29 @@ fn a_turn_ends_a_park_a_wake_takes_its_seat_and_a_lost_row_reaches_the_lead() {
 }
 
 /// A hand-off gives the parks to the successor after its own two beats. A park
-/// a live lead has mailed holds, and a park whose scope nobody took is raised.
+/// a live lead has mailed holds, a split scope goes to the part that holds the
+/// node, and a park nobody took over is raised.
 #[test]
 fn park_under_gone_lead_goes_to_successor() {
     use std::io::Write;
     let root = crate::paths::DeclaredRoot::declare("park-successor");
     let _claims =
         crate::claims::EnvVarGuard::set("FNO_CLAIMS_ROOT", &root.path().to_string_lossy());
+    let _fno_home = crate::claims::EnvVarGuard::set("FNO_HOME", &root.path().to_string_lossy());
+    crate::graph_store::seed_rows(
+        &crate::state_layout::graph_anchor(root.path()),
+        &[
+            json!({"id": "x-a", "type": "epic", "title": "a", "slug": "a", "status": "ready", "priority": "p2"}),
+            json!({"id": "x-7", "type": "feature", "title": "c", "parent": "x-a",
+                "slug": "c", "status": "ready", "priority": "p2"}),
+        ],
+    )
+    .unwrap();
     let home = AgentsHome::from_env();
     home.ensure_root().unwrap();
     let mut registry = crate::state::Registry::default();
     for sid in [
-        "s-w1", "s-w2", "s-w3", "s-w4", "s-mailed", "s-orphan", "s-new",
+        "s-w1", "s-w2", "s-w3", "s-w4", "s-mailed", "s-orphan", "s-new", "s-w7", "s-part",
     ] {
         let mut entry = crate::state::RegistryEntry::default();
         entry.name = format!("t-{sid}");
@@ -602,6 +613,10 @@ fn park_under_gone_lead_goes_to_successor() {
             entry.name = "lead-new".into();
             entry.role_scope = Some("fno".into());
             entry.role_level = Some(1);
+        }
+        if sid == "s-part" {
+            entry.role_scope = Some("x-a".into());
+            entry.role_level = Some(2);
         }
         registry.entries.push(entry);
     }
@@ -628,6 +643,7 @@ fn park_under_gone_lead_goes_to_successor() {
         ("s-w4", "x-4", "s-old"),
         ("s-mailed", "x-5", "s-old"),
         ("s-orphan", "x-6", "s-nobody"),
+        ("s-w7", "x-7", "s-split"),
     ] {
         stage(
             &global,
@@ -641,6 +657,11 @@ fn park_under_gone_lead_goes_to_successor() {
         &home.events_jsonl(),
         json!({"ts": at(1), "type": "agent_role_vacated", "source": "agents", "data": {
             "scope": "fno", "holder_session": "s-old"}}),
+    );
+    stage(
+        &home.events_jsonl(),
+        json!({"ts": at(1), "type": "agent_role_vacated", "source": "agents", "data": {
+            "scope": "x-a,x-b", "holder_session": "s-split"}}),
     );
     stage(
         &crate::mail_paths::bus_log_path(root.path()),
@@ -665,5 +686,6 @@ fn park_under_gone_lead_goes_to_successor() {
     run_pass_with(&home, later, &mut runner).unwrap();
     run_pass_with(&home, later, &mut runner).unwrap();
     assert_eq!(asks, [Some("x-6".to_string())]);
-    assert_eq!(mails, ["s-new", "s-new", "s-new", "s-new"]);
+    mails.sort();
+    assert_eq!(mails, ["s-new", "s-new", "s-new", "s-new", "s-part"]);
 }

@@ -68,4 +68,4 @@ A new kind that nobody classified is `act`, because a stored notice waits and a 
 
 ## Parks after a hand-off
 
-A park records the session of the lead it waits under. When that lead handed its team on, the park passes to the live holder of the same scope. The successor's two beats count from the hand-off, then it gets one mail and no question row. A park whose scope nobody holds becomes a blocker as before. A park holds while a live lead has mailed the worker since it parked. A worker that waits on a line only the user can type parks with `on="user"`, and no lead is asked about it.
+A park records the session of the lead it waits under. When that lead handed its team on, the park passes to the live holder of the same scope. When the scope was split again, it passes to the deepest live team that holds the park's node. The successor's two beats count from the hand-off, then it gets one mail and no question row. A park whose node no live team holds becomes a blocker as before. A park holds while a live lead has mailed the worker since it parked. A worker that waits on a line only the user can type parks with `on="user"`, and no lead is asked about it.
