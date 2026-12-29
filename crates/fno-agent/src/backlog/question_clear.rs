@@ -394,7 +394,10 @@ fn resolve_clear_caller(req: &ClearRequest) -> ClearCaller {
         &crate::self_identity::ancestry_table(),
         std::os::unix::process::parent_id(),
         &crate::claude_ask::ClaudeHome::from_env().sessions_dirs(),
-    );
+    )
+    // A child harness the walk cannot name reaches the parent's record. Its
+    // own session id then disagrees, so both reads must name one session.
+    .filter(|id| ancestry_handle.as_deref() == Some(&*crate::identity::canonical_handle(id)));
     ClearCaller {
         ancestry_handle,
         process_session,
