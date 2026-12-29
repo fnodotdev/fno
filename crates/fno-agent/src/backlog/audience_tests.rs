@@ -35,7 +35,7 @@ fn scoping_refusal_names_the_stage_and_the_flag() {
     // A project id that is an absolute path names its own persona directory,
     // so the fixture needs no environment.
     let home = tempfile::tempdir().unwrap();
-    let mut coarse = serde_json::json!({
+    let coarse = serde_json::json!({
         "id": "x-a3",
         "audience": "customers",
         "done_means": "green",
@@ -51,7 +51,6 @@ fn scoping_refusal_names_the_stage_and_the_flag() {
     std::fs::remove_file(home.path().join("solo-operator.md")).unwrap();
     std::fs::create_dir(home.path().join("solo-founder")).unwrap();
     std::fs::write(home.path().join("solo-founder/PERSONA.md"), "persona").unwrap();
-    coarse["id"] = "x-a6".into();
     assert!(scoping_refusal(&coarse, stage).is_some());
 
     let scoped = serde_json::json!({
