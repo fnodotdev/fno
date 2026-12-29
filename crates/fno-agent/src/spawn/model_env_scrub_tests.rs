@@ -38,6 +38,10 @@ fn scrub_settings_floors_exactly_the_dropped_vars() {
         line!()
     ));
     std::env::set_var("FNO_AGENT_HOME", dir.join("agents"));
+    // The machine's own Claude settings must not leak into the file.
+    std::fs::create_dir_all(dir.join("empty-cfg")).unwrap();
+    let prior_cfg = std::env::var_os("CLAUDE_CONFIG_DIR");
+    std::env::set_var("CLAUDE_CONFIG_DIR", dir.join("empty-cfg"));
     let dropped = vec![
         ("ANTHROPIC_MODEL".to_string(), "glm-5.2[1m]".to_string()),
         (
@@ -60,6 +64,10 @@ fn scrub_settings_floors_exactly_the_dropped_vars() {
         path
     );
     std::env::remove_var("FNO_AGENT_HOME");
+    match prior_cfg {
+        Some(v) => std::env::set_var("CLAUDE_CONFIG_DIR", v),
+        None => std::env::remove_var("CLAUDE_CONFIG_DIR"),
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

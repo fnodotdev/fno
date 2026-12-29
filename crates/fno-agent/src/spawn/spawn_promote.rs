@@ -829,10 +829,30 @@ pub fn dry_run_report(params: &Value, name: &str, promotion: Option<&Promotion>)
     let compact = params["provider"]
         .as_str()
         .is_none_or(|p| p == "claude")
-        .then(|| crate::spawn::auto_compact::AutoCompact::for_launch(None).report_lines());
+        .then(|| dry_run_compact_lines(params));
     json!({"dry_run": true, "launched": false, "name": (!name.is_empty()).then_some(name),
         "drawn_at_launch": name.is_empty() && promoted.is_some(), "promote": promoted,
         "auto_compact": compact})
+}
+
+/// The auto-compact lines of a dry run: the worker's own folder and, when a
+/// route or account is named, a line saying the launch resolves its size and
+/// config dir from it (the plan holds no route env to resolve here).
+fn dry_run_compact_lines(params: &Value) -> Vec<String> {
+    let cwd = params["cwd"]
+        .as_str()
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+    let mut lines =
+        crate::spawn::auto_compact::AutoCompact::for_launch_in(None, &cwd).report_lines();
+    for (key, what) in [("route", "route"), ("account", "account")] {
+        if let Some(name) = params[key].as_str().filter(|n| !n.is_empty()) {
+            lines.push(format!(
+                "note: the {what} {name} may set the size or config dir; the launch receipt prints the final values"
+            ));
+        }
+    }
+    lines
 }
 
 /// The gate input a promoted spawn carries: the caller session, and the

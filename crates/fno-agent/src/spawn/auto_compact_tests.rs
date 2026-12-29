@@ -113,3 +113,29 @@ fn a_user_model_window_is_read_and_written_unless_the_route_names_one() {
     assert_eq!(root["autoCompactEnabled"], Value::Bool(true));
     assert!(!root.contains_key("autoCompactWindow"));
 }
+
+#[test]
+fn a_disable_env_var_beats_a_managed_true_and_a_route_names_its_own_size() {
+    let lab = Lab::new();
+    lab.put("managed.json", r#"{"autoCompactEnabled": true}"#);
+    let get = |k: &str| (k == "DISABLE_COMPACT").then(|| "1".to_string());
+    let got = resolve(
+        Some(&lab.cfg()),
+        &lab.cwd(),
+        &get,
+        &lab.dir.path().join("managed.json"),
+    );
+    assert_eq!(got.source, Source::EnvDisable("DISABLE_COMPACT"));
+
+    lab.put(
+        "cfg/settings.json",
+        r#"{"env":{"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE":"50"}}"#,
+    );
+    let mut route = Map::new();
+    route.insert(WINDOW_ENV.into(), Value::String("200000".into()));
+    let lines = lab.run(&[]).report_lines_for(Some(&route));
+    assert!(lines
+        .iter()
+        .any(|l| l.contains("200000") && l.contains("route env")));
+    assert!(!lines.iter().any(|l| l.contains("PCT_OVERRIDE")));
+}

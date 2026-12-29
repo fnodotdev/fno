@@ -163,14 +163,14 @@ fn resolve(
     let local = Settings::load(&cwd.join(".claude").join("settings.local.json"));
     let project = Settings::load(&cwd.join(".claude").join("settings.json"));
 
-    if let Some(on) = managed.auto_compact_enabled {
-        return done(on, Source::ManagedSettings);
-    }
     if let Some(name) = DISABLE_VARS
         .into_iter()
         .find(|name| env(name).is_some_and(|v| truthy(&v)))
     {
         return done(false, Source::EnvDisable(name));
+    }
+    if let Some(on) = managed.auto_compact_enabled {
+        return done(on, Source::ManagedSettings);
     }
     for file in [&managed, &local, &project, &user] {
         if let Some(name) = file.disable_var() {
@@ -243,10 +243,36 @@ impl AutoCompact {
     /// The printed lines: the value and its source, the size and where it
     /// came from, and a warning when the worker will not compact.
     pub fn report_lines(&self) -> Vec<String> {
+        self.report_lines_for(None)
+    }
+
+    /// As [`AutoCompact::report_lines`] for a launch whose route env may set
+    /// the size: the route's values win over the user's, so the size line
+    /// names the route and never the user's percent.
+    pub fn report_lines_for(&self, route_env: Option<&Map<String, Value>>) -> Vec<String> {
         let mut lines = vec![format!("auto-compact: {}", self.describe())];
-        lines.extend(self.size_line());
+        let route_size: Vec<String> = route_env
+            .into_iter()
+            .flat_map(|env| [WINDOW_ENV, PCT_ENV].map(|k| (k, env.get(k))))
+            .filter_map(|(k, v)| Some(format!("{k} {}", v?.as_str()?)))
+            .collect();
+        if route_size.is_empty() {
+            lines.extend(self.size_line());
+        } else {
+            lines.push(format!("size: {} (route env)", route_size.join(", ")));
+        }
         lines.extend(self.off_warning());
         lines
+    }
+
+    /// Resolve for a launch whose env arrives as `(name, value)` pairs, the
+    /// worker's own folder, and report it with the route's size.
+    pub fn launch_lines(extra_env: &[(&str, &str)], cwd: &Path) -> Vec<String> {
+        let env: Map<String, Value> = extra_env
+            .iter()
+            .map(|(k, v)| (k.to_string(), Value::String(v.to_string())))
+            .collect();
+        AutoCompact::for_launch_in(Some(&env), cwd).report_lines_for(Some(&env))
     }
 
     /// The warning for an off result: the worker stops at the context limit.

@@ -441,9 +441,8 @@ impl Core {
         // the user message band that `band_remap` gives readable text.
         // `--settings` is per-session; settings.json is never touched.
         if argv_runs_claude(&order.argv) {
-            if let Some(name) = crate::theme::claude_theme(&osc_reply::theme_at(&order.cwd)) {
-                with_claude_theme(&mut order.argv, name, std::path::Path::new(&order.cwd));
-            }
+            let theme = crate::theme::claude_theme(&osc_reply::theme_at(&order.cwd));
+            with_claude_theme(&mut order.argv, theme, std::path::Path::new(&order.cwd));
         }
         Ok(SpawnJob {
             id: self.reserve_pane_id()?,

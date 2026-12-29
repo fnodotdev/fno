@@ -1152,8 +1152,8 @@ pub(crate) fn merge_authority_tokens(passthrough: &[String]) -> Vec<String> {
 }
 
 /// The launch receipt line: the switch this worker got and where it came from.
-fn announce_auto_compact() {
-    for line in crate::spawn::auto_compact::AutoCompact::for_launch(None).report_lines() {
+fn announce_auto_compact(extra_env: &[(&str, &str)], cwd: &Path) {
+    for line in crate::spawn::auto_compact::AutoCompact::launch_lines(extra_env, cwd) {
         eprintln!("fno: {line}");
     }
 }
@@ -2072,7 +2072,7 @@ pub fn bg_create(
     }
 
     carry_worker_identity(&mut argv, name, cwd);
-    announce_auto_compact();
+    announce_auto_compact(extra_env, cwd);
 
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..]);
@@ -3501,7 +3501,7 @@ pub fn dispatch_claude_headless(
     // at background priority (worker_qos=utility) so it never starves the
     // foreground. Identity when worker_qos=off.
     let argv = crate::spawn_gate::qos_wrap(cwd, argv);
-    announce_auto_compact();
+    announce_auto_compact(extra_env, cwd);
 
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..]);
