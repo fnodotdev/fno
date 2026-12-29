@@ -448,6 +448,37 @@ pub fn gate_and_reserve(
     session_id: &str,
     harness: &str,
 ) -> Option<i32> {
+    crate::spawn::peak::warn_resume(crate::spawn::peak::session_held(
+        home,
+        session_id,
+        crate::spawn::peak::now_epoch(),
+    ));
+    reserve_after_holders(home, row_name, session_id, harness)
+}
+
+/// [`gate_and_reserve`] for a re-route: the peak warning judges the vendor it
+/// moves to, not the one the row records.
+pub fn gate_and_reserve_on(
+    home: &AgentsHome,
+    row_name: &str,
+    session_id: &str,
+    harness: &str,
+    vendor: &str,
+) -> Option<i32> {
+    crate::spawn::peak::warn_resume(crate::spawn::peak::held(
+        &std::env::current_dir().unwrap_or_default(),
+        vendor,
+        crate::spawn::peak::now_epoch(),
+    ));
+    reserve_after_holders(home, row_name, session_id, harness)
+}
+
+fn reserve_after_holders(
+    home: &AgentsHome,
+    row_name: &str,
+    session_id: &str,
+    harness: &str,
+) -> Option<i32> {
     let Some(entries) = gc_sweep::read_graph_rows(home) else {
         eprintln!("fno agent session resume: warning: graph unreadable, holder check skipped");
         return None;

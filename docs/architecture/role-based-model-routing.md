@@ -277,6 +277,34 @@ The walk's answer carries `refusal_terminal {class, text}` beside the verbatim c
 
 Config is a leaf: the schema validates types only, and the spawn seam and the resolver validate meaning. No value validation lives in the config blocks.
 
+## Provider peak hours
+
+A provider record can name its costly quota hours. The shipped z.ai record names Monday to Friday, 14:00 to 18:00 Singapore time.
+
+```toml
+[[model_routing.providers.zai.peak]]
+tz = "Asia/Singapore"
+days = ["mon", "tue", "wed", "thu", "fri"]
+hours = "14-18"
+```
+
+Your list replaces the built-in windows. `peak = []` removes them. `hours` is local time, with the start held and the end free. A window that wraps midnight belongs to the day it starts. `billed_by` lists harness tags that spend the same quota, and the z.ai record lists `zcode`.
+
+If another configured lane can take the work, a held provider is skipped or refused. With no other lane, the start runs and prints one warning.
+
+| Start | Inside a window |
+|---|---|
+| Lane walk and grid | skips the held lane and prints when it frees |
+| A person naming the provider (terminal or mux click) | starts, one warning |
+| Any other caller naming it | refused while another lane is free |
+| A node model or route pin | starts, one warning |
+| A role route | the primary model while another lane is free |
+| `session resume`, `session recover`, `watchdog --apply`, a re-route | runs, one warning |
+| Watchdog restart, PR nudge, quiet recovery, worker wake | wait for the window to end, and spend no attempt |
+| Daemon boot revival and mux restore | run, one warning or notice |
+
+Holidays are not modeled. A running worker is never touched.
+
 ## Two keys, two axes
 
 `[[routing.models]]` is the band inventory the difficulty grid reads (`fno agent admit slot`). `model_routing.roles` is the per-role provider map spawn-env applies. They are different axes and neither seeds the other.

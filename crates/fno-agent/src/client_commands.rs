@@ -2527,6 +2527,12 @@ pub fn run_recover(rest: &[String], home: &AgentsHome) -> i32 {
         return 0;
     }
 
+    crate::spawn::peak::warn_resume(crate::spawn::peak::session_held(
+        home,
+        &plan.session_id,
+        crate::spawn::peak::now_epoch(),
+    ));
+
     // The recovery is proceeding: the same re-seat a resume runs, so a
     // recovered lead comes back holding its vacated seat. Best effort.
     crate::boot_revival::reseat_resumed_row(home, &name);

@@ -2024,6 +2024,7 @@ fn workspace_restore_portal_rows() {
             env: vec![],
             config_dir: None,
             plan_ms: 0,
+            peak_until: None,
         }),
     )]
     .into();
@@ -2411,6 +2412,7 @@ fn focusing_a_held_claude_pane_runs_the_revive_plan_even_when_the_session_is_liv
         env: vec![],
         config_dir: None,
         plan_ms: 0,
+        peak_until: None,
     });
 
     core.command(1, Command::FocusPane(held));
