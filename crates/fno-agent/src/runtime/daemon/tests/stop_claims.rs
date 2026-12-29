@@ -379,9 +379,12 @@ async fn a_stored_exited_row_is_proved_before_any_answer_or_kill() {
         let pid = sleep.0.id();
         let mut row = claude_rm_row("w4", "", "");
         row.pid = Some(pid);
-        // No pid_start_time: the ownership proof cannot run.
-        state::update_registry(&home.registry_json(), |registry| registry.entries.push(row))
-            .unwrap();
+        // No pid_start_time: the ownership proof cannot run. A pre-existing
+        // row of this shape is legal (AC3-FR: the door refuses new rows
+        // only), so the seed writes it raw, the way an older binary left it.
+        let mut reg = state::Registry::default();
+        reg.entries = vec![row];
+        std::fs::write(home.registry_json(), serde_json::to_string(&reg).unwrap()).unwrap();
         let ctx = test_ctx(home.clone(), PathBuf::from("fno"));
         let request = Request::new(1, "agent.stop", json!({"name": "w4"}));
         let response = handle_stop(&ctx, &request).await;
