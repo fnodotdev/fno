@@ -97,7 +97,7 @@ To lead a scope on this machine, follow these steps in order:
 
 1. Run `fno agent registry register`, so this session has a row in this machine's registry.
 2. Check that the scope is an epic. If it is mistyped, `fno backlog update <id> type=epic` fixes it.
-3. Run `fno config set lead.enabled true`. While it is false, `fno agent spawn --promote` refuses with that command, and `fno agent hq promote` gives the role but arms no lead loop.
+3. Run `fno config set lead.enabled true`. While it is false, `fno agent spawn --promote` refuses with that command. `fno agent hq promote` gives the role but arms no lead loop.
 4. A person at an attended shell on this machine runs `fno agent hq promote <handle> --scope <scope>`. A lead on another machine cannot grant here, because its role is not in this registry.
 5. If the grant armed no manifest, run `fno agent hq init --scope <scope> --harness-session-id <full session id>`.
 
