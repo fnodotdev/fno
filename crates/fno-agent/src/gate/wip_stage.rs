@@ -135,6 +135,9 @@ fn merged_copies(
         return Some(merged);
     }
     for (name, sha) in sources(top, index)? {
+        if open.is_empty() {
+            break;
+        }
         // No merge base: nothing shows this commit was merged, so keep the files.
         let Some(base) = merge_base(top, index, "HEAD", &sha) else {
             continue;
