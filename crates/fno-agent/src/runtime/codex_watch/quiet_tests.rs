@@ -1485,10 +1485,11 @@ fn a_permission_prompt_holds_the_seat_and_a_clear_listing_recovers() {
     // re-reads the listing: the memo resets with every seam change.
     let mut pass = QuietPass::new(&home, &[]).unwrap();
     let mut episode = Episode::default();
+    let tail = Tail::default();
     // The wait holds the ladder: no nudge, resume or help, one skip row.
     VENDOR_LISTING.with(|slot| *slot.borrow_mut() = listing(Some("permission prompt")));
     let held = pass
-        .shield(worker, &mut episode, None, Action::Nudge(1))
+        .shield(worker, &mut episode, &tail, None, Action::Nudge(1))
         .unwrap();
     assert_eq!(held, Action::Wait, "a prompt a person owns holds the seat");
     assert_eq!(skips(&home), 1, "one quiet_worker_skip names the wait");
@@ -1500,7 +1501,7 @@ fn a_permission_prompt_holds_the_seat_and_a_clear_listing_recovers() {
     // The same wait on the next pass is silent: the skip is persisted.
     pass.vendor_listing_memo = None;
     let held = pass
-        .shield(worker, &mut episode, None, Action::Nudge(1))
+        .shield(worker, &mut episode, &tail, None, Action::Nudge(1))
         .unwrap();
     assert_eq!(held, Action::Wait);
     assert_eq!(skips(&home), 1, "an unchanged wait emits no second skip");
@@ -1508,7 +1509,7 @@ fn a_permission_prompt_holds_the_seat_and_a_clear_listing_recovers() {
     VENDOR_LISTING.with(|slot| *slot.borrow_mut() = listing(None));
     pass.vendor_listing_memo = None;
     let held = pass
-        .shield(worker, &mut episode, None, Action::Nudge(1))
+        .shield(worker, &mut episode, &tail, None, Action::Nudge(1))
         .unwrap();
     assert_eq!(
         held,
@@ -1523,7 +1524,7 @@ fn a_permission_prompt_holds_the_seat_and_a_clear_listing_recovers() {
     VENDOR_LISTING.with(|slot| *slot.borrow_mut() = listing(Some("permission prompt")));
     pass.vendor_listing_memo = None;
     let held = pass
-        .shield(worker, &mut episode, None, Action::Nudge(1))
+        .shield(worker, &mut episode, &tail, None, Action::Nudge(1))
         .unwrap();
     assert_eq!(held, Action::Wait);
     assert_eq!(skips(&home), 2, "each new wait emits once");
@@ -1533,7 +1534,7 @@ fn a_permission_prompt_holds_the_seat_and_a_clear_listing_recovers() {
     });
     pass.vendor_listing_memo = None;
     let held = pass
-        .shield(worker, &mut episode, None, Action::Nudge(1))
+        .shield(worker, &mut episode, &tail, None, Action::Nudge(1))
         .unwrap();
     assert_eq!(
         held,
