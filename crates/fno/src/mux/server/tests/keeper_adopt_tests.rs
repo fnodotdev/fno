@@ -421,3 +421,158 @@ fn keeper_survives_shutdown_sweep_and_plain_panes_do_not() {
     );
     assert!(core.panes.contains_key(&keeper_pane));
 }
+
+fn wait_for_sock(sock: &std::path::Path) {
+    let bound = Instant::now();
+    while !sock.exists() {
+        assert!(
+            bound.elapsed() < Duration::from_secs(10),
+            "keeper never bound its socket"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+fn held_core(session: &str, worker: &str) -> (Core, u64, tokio::sync::mpsc::Receiver<ServerMsg>) {
+    let mut core = empty_core();
+    core.session_name = session.to_string();
+    core.shells = vec!["/bin/cat".into()];
+    core.next_pane_id = 10;
+    let held = core.spawn_pane(24, 80, "/tmp").unwrap();
+    core.session
+        .add_squad(1, vec!["/tmp".into()], None, leaf_tab(1, held));
+    core.held_workers.insert(
+        held,
+        HeldWorker {
+            name: worker.into(),
+            harness: "claude".into(),
+            harness_session_id: "sess-held".into(),
+            cwd: "/tmp".into(),
+        },
+    );
+    let (mut conn, rx) = client_with_rx(1);
+    conn.view = (1, 1);
+    core.clients.push(conn);
+    (core, held, rx)
+}
+
+#[test]
+fn focusing_a_held_seat_attaches_the_keeper_that_runs_it_and_starts_nothing() {
+    let Some(bin) = keeper_test_bin() else {
+        eprintln!(
+            "SKIPPING focusing_a_held_seat_attaches_the_keeper_that_runs_it_and_starts_nothing: \
+                 build crates/fno first (no built fno image)"
+        );
+        return;
+    };
+    let dir = crate::proto::mux_dir().join("panes");
+    std::fs::create_dir_all(&dir).unwrap();
+    let sock = dir.join("kh-3.sock");
+    let _ = std::fs::remove_file(&sock);
+    let _keeper = spawn_keeper_for_test(
+        &bin,
+        &sock,
+        &["env", "FNO_AGENT_SELF=t-held-worker", "sleep", "300"],
+    );
+    wait_for_sock(&sock);
+
+    let (mut core, held, _rx) = held_core("kh", "t-held-worker");
+    core.keeper_readopt();
+    let adopted = core.keeper_adopted[0].pane;
+    let (panes, next) = (core.panes.len(), core.next_pane_id);
+
+    core.command(1, Command::FocusPane(held));
+
+    assert!(core.held_workers.is_empty(), "the held seat is resolved");
+    assert!(
+        core.session.find_pane(adopted).is_some() && core.session.find_pane(held).is_none(),
+        "the adopted pane holds the placeholder's seat"
+    );
+    assert_eq!(
+        core.panes.len(),
+        panes - 1,
+        "the placeholder ended, no spawn"
+    );
+    assert_eq!(core.next_pane_id, next, "no pane id was reserved");
+
+    // fno reuses worker names: a session id in the argv must equal the row's.
+    let argv = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let other = argv(&[
+        "env",
+        "FNO_AGENT_SELF=t-held-worker",
+        "claude",
+        "--resume",
+        "sess-b",
+    ]);
+    assert!(!held_focus::adopted_joins(
+        &other,
+        Some("t-held-worker"),
+        Some("sess-held")
+    ));
+    assert!(held_focus::adopted_joins(
+        &other,
+        Some("t-held-worker"),
+        Some("sess-b")
+    ));
+    assert!(held_focus::adopted_joins(
+        &argv(&["env", "FNO_AGENT_SELF=t-held-worker", "sleep", "300"]),
+        Some("t-held-worker"),
+        Some("sess-held")
+    ));
+}
+
+#[test]
+fn focusing_a_held_seat_whose_keeper_cannot_be_attached_keeps_the_seat() {
+    let Some(bin) = keeper_test_bin() else {
+        eprintln!(
+            "SKIPPING focusing_a_held_seat_whose_keeper_cannot_be_attached_keeps_the_seat: \
+                 build crates/fno first (no built fno image)"
+        );
+        return;
+    };
+    let dir = crate::proto::mux_dir().join("panes");
+    std::fs::create_dir_all(&dir).unwrap();
+    let sock = dir.join("kj-3.sock");
+    let _ = std::fs::remove_file(&sock);
+    let _keeper = spawn_keeper_for_test(
+        &bin,
+        &sock,
+        &["env", "FNO_AGENT_SELF=t-seat-worker", "sleep", "300"],
+    );
+    wait_for_sock(&sock);
+
+    // A first core holds the keeper's subscriber seat.
+    let mut first = empty_core();
+    first.session_name = "kj".to_string();
+    first.keeper_readopt();
+    assert_eq!(
+        first.keeper_adopted.len(),
+        1,
+        "the first core holds the seat"
+    );
+
+    let (mut core, held, _rx) = held_core("kj", "t-seat-worker");
+    let candidates = crate::pty::keeper_sockets("kj");
+    let verdict = held_focus::probe_keepers(
+        candidates,
+        "t-seat-worker",
+        Some("sess-held"),
+        core.reserve_pane_id().unwrap(),
+        &core.out_tx,
+        &core.exit_tx,
+    );
+    let panes = core.panes.len();
+    core.held_keeper_verdict = Some(verdict);
+    core.command(1, Command::FocusPane(held));
+
+    assert!(core.panes.contains_key(&held), "the placeholder stays");
+    assert!(
+        core.panes[&held].vt.text().contains("re-adopt failed"),
+        "the seat says why"
+    );
+    assert!(
+        core.held_workers.contains_key(&held),
+        "the seat is still held"
+    );
+    assert_eq!(core.panes.len(), panes, "nothing was spawned");
+}

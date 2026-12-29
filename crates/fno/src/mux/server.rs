@@ -86,6 +86,7 @@ mod first_message;
 mod focus_recall;
 mod fresh_attach;
 mod grid_reconcile;
+mod held_focus;
 mod human_input;
 pub(crate) mod image_refs;
 mod input_echo;
@@ -707,6 +708,14 @@ pub(crate) enum CoreMsg {
         id: u64,
         argv: Result<(Vec<String>, bool), String>,
         replay: Box<ResumeReplay>,
+    },
+    /// The off-loop keeper probe for a held seat finished; the focus replays
+    /// with its verdict staged.
+    HeldKeeperReady {
+        id: u64,
+        pid: u64,
+        replay: held_focus::KeeperReplay,
+        verdict: Box<held_focus::HeldKeeperVerdict>,
     },
     /// A batch's pre-resolved attach plans (restore's members or a
     /// picker recruit's selected ids, keyed by attach id), routed back so the
@@ -1788,6 +1797,9 @@ pub(crate) struct Core {
     /// bulk apply, which keeps its sync declared-form render), consumed
     /// exactly once by the receiving arm. Empty in steady state.
     staged_resume_argv: Option<Vec<String>>,
+    /// The keeper probe's verdict for the held focus the `HeldKeeperReady`
+    /// continuation just re-dispatched: one-shot, consumed by `focus_held`.
+    held_keeper_verdict: Option<held_focus::HeldKeeperVerdict>,
     /// A batch's pre-resolved attach plans, keyed by attach id:
     /// staged by the `BatchPlansReady` handler, drained per member by the
     /// consuming loop (restore or a picker recruit). Empty outside a batch
@@ -8590,110 +8602,9 @@ impl Core {
             Command::FocusPane(pid) => {
                 let mut focus_pid = pid;
                 if let Some(held) = self.held_workers.get(&pid).cloned() {
-                    let current = self.agents.iter().find(|agent| {
-                        agent.harness.as_deref() == Some(held.harness.as_str())
-                            && agent_harness_session_id(agent)
-                                == Some(held.harness_session_id.as_str())
-                    });
-                    // The SESSION-AWARE gate, the same one
-                    // `Command::ResumeAgent` and the sideline render use: a
-                    // pane of this session already running the row's session
-                    // is direct observation the backend is live, and resuming
-                    // under it opens a second writer on the live rollout. A
-                    // claude revive attaches a live session instead.
-                    if held.harness.as_harness() != Harness::Claude
-                        && current.is_some_and(|agent| !self.row_resumable_in_session(agent))
-                    {
-                        self.held_workers.remove(&pid);
-                        self.write_restore_message(
-                            pid,
-                            &format!("{} was not resumed: session is live elsewhere", held.name),
-                        );
-                        self.notice(client_id, "session is live elsewhere; resume refused");
-                    } else {
-                        let facts = current.and_then(Self::worker_facts).unwrap_or(held.clone());
-                        let Some((sid, _)) = self.session.find_pane(pid) else {
-                            self.held_workers.remove(&pid);
-                            self.notice(client_id, "held pane vanished");
-                            return Flow::Continue;
-                        };
-                        let (rows, cols) = self
-                            .clients
-                            .iter()
-                            .find(|client| client.id == client_id)
-                            .map(|client| client.dims)
-                            .unwrap_or((vp.rows, vp.cols));
-                        // A claude row's held seat runs the canonical revive
-                        // plan: attach a live session, else respawn or
-                        // bg-resume it, then attach. The `None` arm fires the
-                        // off-loop resolution and this focus replays with the
-                        // verdict staged. A non-claude row does the same with
-                        // its resolved argv.
-                        let plan;
-                        let staged_argv;
-                        if facts.harness.as_harness() == Harness::Claude {
-                            let Some(verdict) = self.resume_gesture_plan(
-                                client_id,
-                                &facts.name,
-                                ReentrySpawnRequest::FocusHeld { pid },
-                            ) else {
-                                return Flow::Continue;
-                            };
-                            plan = Some(verdict);
-                            staged_argv = None;
-                        } else {
-                            match self.staged_resume_argv.take() {
-                                Some(argv) => staged_argv = Some(argv),
-                                None => {
-                                    let stored_cwd =
-                                        (!facts.cwd.is_empty()).then_some(facts.cwd.as_str());
-                                    let (spawn_cwd, gone) = self.member_resume_cwd(sid, stored_cwd);
-                                    self.resolve_resume_argv(
-                                        client_id,
-                                        facts.harness.as_str(),
-                                        &facts.harness_session_id,
-                                        &spawn_cwd,
-                                        gone.is_none(),
-                                        ResumeReplay::Held { pid },
-                                    );
-                                    return Flow::Continue;
-                                }
-                            }
-                            plan = None;
-                        }
-                        match self.resume_worker_into(
-                            &facts,
-                            sid,
-                            Some(pid),
-                            rows,
-                            cols,
-                            plan.as_ref(),
-                            staged_argv.as_deref(),
-                        ) {
-                            Ok((resumed, _, fallback_notice)) => {
-                                focus_pid = resumed;
-                                if let Some(notice) = fallback_notice {
-                                    self.notice(client_id, notice);
-                                }
-                                self.notice(client_id, format!("resumed {}", facts.name));
-                                // The seat's fresh pane needs the same
-                                // registry rebind a gesture resume gets.
-                                self.resume_gesture_rebind(
-                                    client_id,
-                                    &facts.harness,
-                                    &facts.harness_session_id,
-                                    resumed,
-                                );
-                            }
-                            Err(error) => {
-                                self.held_workers.remove(&pid);
-                                self.write_restore_message(
-                                    pid,
-                                    &format!("{} resume failed: {error}", facts.name),
-                                );
-                                self.notice(client_id, format!("resume failed: {error}"));
-                            }
-                        }
+                    match self.focus_held(client_id, pid, held, vp) {
+                        Some(seated) => focus_pid = seated,
+                        None => return Flow::Continue,
                     }
                 }
                 // A focused portal seat that is still the held shell
@@ -10095,6 +10006,24 @@ impl Core {
             // against live state before the pane spawns. The degradation
             // notice fires even when the replay later refuses: the operator
             // asked for a resume and deserves the grant-loss news regardless.
+            CoreMsg::HeldKeeperReady {
+                id,
+                pid,
+                replay,
+                verdict,
+            } => {
+                self.held_keeper_verdict = Some(*verdict);
+                match replay {
+                    held_focus::KeeperReplay::Focus => {
+                        self.command(id, Command::FocusPane(pid));
+                    }
+                    held_focus::KeeperReplay::SeatRevive => {
+                        self.request_seat_revive(id, pid);
+                    }
+                }
+                self.held_keeper_verdict = None;
+                Flow::Continue
+            }
             CoreMsg::ResumeArgvReady { id, argv, replay } => {
                 let parked = self.pending_thread_reply.take().and_then(|p| {
                     if p.client == id {
