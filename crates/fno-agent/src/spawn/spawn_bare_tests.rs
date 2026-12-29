@@ -603,7 +603,7 @@ fn the_lane_check_passes_native_and_routed_lines() {
     assert_eq!(model_lane_refusal(&params, "claude", &cwd), None);
 }
 
-/// A project config carrying the incident's shape: the routed zai-flash
+/// A config carrying the incident's shape: the routed zai-flash
 /// lane and a native claude-sonnet-5 row. The TempDir rides the return so
 /// the config outlives the call.
 fn lane_fixture() -> (Map<String, Value>, std::path::PathBuf, tempfile::TempDir) {
@@ -615,6 +615,7 @@ fn lane_fixture() -> (Map<String, Value>, std::path::PathBuf, tempfile::TempDir)
             "[[routing.models]]\nname = \"zai-flash\"\nharness = \"claude\"\nmodel = \"glm-5.3-flash[1m]\"\nroute = \"zai/glm-5.3-flash[1m]\"\n\n\
              [[routing.models]]\nname = \"claude-sonnet-5\"\nharness = \"claude\"\nmodel = \"claude-sonnet-5\"\n",
         ).unwrap();
+    crate::agents_config::read_as_machine_file(&cfg.join("config.toml"));
     let params = params(&[
         ("provider", json!("claude")),
         ("substrate", json!("thread")),

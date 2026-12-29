@@ -514,6 +514,7 @@ fn consult_worker_line_answers_an_allowed_lane_and_none_off_it() {
             "[agents.consult]\nlanes = [\"zai-flash\"]\n\n[[routing.models]]\nname = \"zai-flash\"\nharness = \"claude\"\nmodel = \"glm-5.3-flash[1m]\"\n",
         )
         .unwrap();
+    crate::agents_config::read_as_machine_file(&root.join(".fno/config.toml"));
     let mut row = RegistryEntry::default();
     row.harness = Some("claude".into());
     row.model = Some("glm-5.3-flash[1m]".into());

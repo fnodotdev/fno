@@ -1016,6 +1016,38 @@ fn deep_read_merges_profile_leaves_across_tiers_ac2_hp() {
     );
 }
 
+/// Every read shape leaves a project's launch settings out and keeps the
+/// person's own, whichever file sets them.
+#[test]
+fn a_project_file_does_not_change_launch_settings() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    clear_config_env();
+    let (cwd, global) = deep_fixture(
+        "launch",
+        "[agents.defaults]\nmodel = \"p\"\nroute = \"p\"\neffort = \"high\"\n",
+        "[agents.defaults]\nmodel = \"m\"\n",
+    );
+    std::env::set_var("FNO_GLOBAL_SETTINGS_PATH", &global);
+    let keys = ["agents", "defaults"];
+    let want = Value::Table(
+        "effort = \"high\"\nmodel = \"m\"\n"
+            .parse()
+            .expect("a table"),
+    );
+    assert_eq!(config_value_deep(&cwd, &keys), Some(want.clone()));
+    assert_eq!(
+        config_table_merged(&cwd, &keys).map(Value::Table),
+        Some(want)
+    );
+    let model = config_lookup(&cwd, &["agents", "defaults", "model"]);
+    assert_eq!(model.as_ref().and_then(Value::as_str), Some("m"));
+    assert_eq!(config_lookup(&cwd, &["agents", "defaults", "route"]), None);
+    let carriers = config_sources_deep(&cwd, &keys, "model");
+    let carriers: Vec<_> = carriers.iter().filter(|s| s.carries_leaf).collect();
+    assert_eq!(carriers.len(), 1);
+    clear_config_env();
+}
+
 #[test]
 fn deep_read_skips_unparseable_and_absent_candidates_ac2_err() {
     let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());

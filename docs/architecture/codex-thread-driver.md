@@ -132,7 +132,7 @@ pre_exec = ["codex", "app-server", "daemon", "start"]
 tokens = ["codex", "resume", "{session_id}", "--remote", "unix://"]
 ```
 
-An operator can override it per harness without a release, in `.fno/config.toml`, project-local first, then global:
+An operator can override it per harness without a release, in their own `~/.fno/config.toml`:
 
 ```toml
 [harness.openclaw.attach]

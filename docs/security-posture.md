@@ -34,6 +34,8 @@ For the keys in the table below, a repository's `.fno/config.toml` never gives f
 | `autonomy.allow`, `dispatch.allowed_commands`, `approvals.authorized_principals` | drop entries the machine grants |
 | `accounts.active`, `accounts.active_combo` | name a machine record or combo |
 
+Project config does not change how an agent starts. A project file sets only the launch keys on an allow list, `PROJECT_LAUNCH_KEYS` in `crates/fno-agent/src/trusted_config.rs`. The list holds `effort`, pane grouping, the worker name, and the timers and limits of `agents`, `dispatch`, `think_spawn` and `provider_cap`. It holds the strict side of a few switches, and the keys in the table above under their own rules. A limit sets how many agents run, not what an agent can do. Every other launch key comes from the machine config. fno prints one line that names each project key it leaves out. `fno config set --local` refuses a key that is not on the list.
+
 The reader ignores a wider project value and prints one line naming the key and the file. An unknown word reads as the strictest one. An unreadable machine file grants nothing. `fno config set --local` and the account writers refuse a machine-only key and write nothing. A spawn that names a provider or account only a project file defines refuses. It never runs on another model.
 
 ## What a sandboxed worker cannot do

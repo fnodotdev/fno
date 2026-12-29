@@ -661,7 +661,8 @@ mod tests {
         std::fs::write(
             &machine,
             "[review]\npeer_token_env = \"MACHINE_TOKEN\"\n[model_routing.extra_env]\nA = \"1\"\n\
-             [accounts.combos.pair]\nmembers = [\"work\"]\n",
+             [accounts.combos.pair]\nmembers = [\"work\"]\n\
+             [agents.defaults]\nmodel = \"machine\"\n",
         )
         .expect("machine file");
         let project = dir.path().join("project");
@@ -670,9 +671,15 @@ mod tests {
             project.join(".fno/config.toml"),
             "state_dir = \"/project/state\"\n[review]\npeer_token_env = \"PROJECT_TOKEN\"\n\
              [model_routing.extra_env]\nB = \"2\"\n[autonomy]\nmode = \"yolo\"\n\
-             [accounts]\nactive_combo = \"pair\"\n",
+             [accounts]\nactive_combo = \"pair\"\n\
+             [agents.defaults]\nmodel = \"project\"\neffort = \"high\"\n",
         )
         .expect("project file");
+        std::fs::write(
+            project.join(".fno/settings.yaml"),
+            "config:\n  agents:\n    defaults:\n      route: project\n",
+        )
+        .expect("legacy project file");
         std::env::set_var("FNO_GLOBAL_SETTINGS_PATH", &machine);
         std::env::set_var("FNO_NO_CANONICAL_CONFIG", "1");
         let mut leaf = Value::String("PROJECT_TOKEN".to_string());
@@ -687,8 +694,15 @@ mod tests {
         let mut combo = serde_json::json!("pair");
         let combo_source =
             apply_authority("accounts.active_combo", &project, &mut combo, &Value::Null);
+        let launch = crate::config_cli::merged_config(&project)
+            .pointer("/agents/defaults")
+            .cloned();
         std::env::remove_var("FNO_GLOBAL_SETTINGS_PATH");
         std::env::remove_var("FNO_NO_CANONICAL_CONFIG");
+        assert_eq!(
+            launch,
+            Some(serde_json::json!({"model": "machine", "effort": "high"}))
+        );
         assert_eq!(leaf, Value::String("MACHINE_TOKEN".to_string()));
         assert_eq!(decider, Some(Some(machine)));
         assert_eq!(parent, None);

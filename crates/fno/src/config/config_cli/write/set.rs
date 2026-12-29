@@ -10,7 +10,7 @@ use super::{
     validate_block, warn_retired_root, Lease, LeaseBook, Parsed, Refusal, Res,
 };
 use crate::config_cli::model::{self, py_repr, py_str};
-use crate::trusted_config::TrustedKey;
+use crate::trusted_config::{project_launch_drops, project_launch_refusal, TrustedKey};
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsString;
@@ -67,6 +67,7 @@ pub fn set_values(
     // Before the target resolves: that step converts a legacy project file.
     if scope == "project" {
         refuse_project_grant(&order)?;
+        refuse_project_launch(&order, &values)?;
     }
     let target = target_path(scope)?;
     let touched = order.iter().any(|key| is_merge_gating(key));
@@ -132,6 +133,24 @@ fn refuse_project_grant(keys: &[String]) -> Res<()> {
         return Ok(());
     };
     Err(Refusal::new(key.project_write_refusal(), 1))
+}
+
+/// A project file never changes how an agent starts, so it takes no write its
+/// readers would leave out. The refusal names the first such key.
+fn refuse_project_launch(keys: &[String], values: &HashMap<String, String>) -> Res<()> {
+    for key in keys {
+        let raw = values.get(key).map(String::as_str).unwrap_or_default();
+        let mut doc = serde_yaml_ng::from_str(raw)
+            .map(crate::config_cli::yaml_to_json)
+            .unwrap_or_else(|_| Value::String(raw.to_string()));
+        for part in storage_parts(key).into_iter().rev() {
+            doc = Value::Object([(part, doc)].into_iter().collect());
+        }
+        if let Some(path) = project_launch_drops(&doc).first() {
+            return Err(Refusal::new(project_launch_refusal(&path.join(".")), 1));
+        }
+    }
+    Ok(())
 }
 
 /// Limits where a higher value raises spend. `config set` takes each one up
@@ -584,6 +603,8 @@ mod tests {
                 true,
             ),
             ("accounts.records", "[]", false),
+            ("agents.defaults.model", "m", true),
+            ("agents.defaults", "{\"model\": \"m\"}", true),
         ] {
             let Err(refusal) = set(key, value) else {
                 panic!("{key} landed in a project file");
@@ -623,6 +644,7 @@ mod tests {
         }
         assert!(!project.join(".fno/config.toml").exists());
         let narrowed = set("guards.preset", "strict");
+        let allowed = set("agents.defaults.effort", "high");
         // Its other readers still take a per-project state root.
         let state_dir = set("state_dir", "/elsewhere");
         match saved {
@@ -631,6 +653,7 @@ mod tests {
         }
         std::env::remove_var("FNO_CONFIG");
         narrowed.expect("a project file may narrow guards.preset");
+        allowed.expect("a project file may set the default effort");
         state_dir.expect("a project file may still set state_dir");
     }
 

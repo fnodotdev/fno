@@ -9,6 +9,10 @@
 //! holds that rule for every reader. The file is the one `fno config set`
 //! writes, so a revoke lands where the readers look. An environment in which
 //! those two would differ names no file at all.
+//!
+//! The tables that shape how an agent starts work the other way round: a
+//! project file sets only what [`PROJECT_LAUNCH_KEYS`] names, and a new key
+//! is closed until it is added there.
 //! The fno crate compiles a generated copy (`build.rs` `sync_module_copy`;
 //! refreshable without a build through `scripts/regen-generated-copies.py`).
 
@@ -649,6 +653,282 @@ fn names_in(value: &Value, name: &str) -> bool {
             .flat_map(|row| row.iter())
             .any(|(field, id)| field == "id" && id.as_str() == Some(name)),
         _ => false,
+    }
+}
+
+/// The tables that shape how an agent starts.
+const LAUNCH_TABLES: [&str; 10] = [
+    "agents",
+    "allow_rules",
+    "dispatch",
+    "harness",
+    "join",
+    "model_routing",
+    "provider_cap",
+    "routing",
+    "sandbox",
+    "think_spawn",
+];
+
+/// Which project value of an allowed launch key counts.
+#[derive(Debug, Clone, Copy)]
+enum Take {
+    /// One value or list. A table is not one, so a name added under the key
+    /// later stays closed.
+    Any,
+    /// Only this side of a switch, the strict one.
+    Switch(bool),
+    /// Only this word, the strict one.
+    Word(&'static str),
+    /// Every value. The reader narrows it: a [`TrustedKey`] rule, or the
+    /// sandbox provider's own check.
+    Ruled,
+}
+
+impl Take {
+    fn admits(self, value: &serde_json::Value) -> bool {
+        match self {
+            Self::Any => !value.is_object(),
+            Self::Switch(side) => value.as_bool() == Some(side),
+            Self::Word(word) => value.as_str().map(str::trim) == Some(word),
+            Self::Ruled => true,
+        }
+    }
+}
+
+/// Every launch-table key a project file may set; `*` stands for one name.
+/// Add a key only when no value of it can start an agent with fewer checks,
+/// on another harness, or through another provider. Limits on how many agents
+/// run, and when one retires, are here: they are not a check on what an agent
+/// may do. `dispatch.auto_merge` is here as the old name of
+/// `auto_merge.grant`, which is not a launch key.
+const PROJECT_LAUNCH_KEYS: [(&str, Take); 83] = [
+    ("agents.a2a.auto", Take::Switch(false)),
+    ("agents.a2a.turn_ceiling", Take::Any),
+    ("agents.auto_register_sessions", Take::Any),
+    ("agents.capacity.cut_fleet_share", Take::Any),
+    ("agents.capacity.cut_fraction", Take::Any),
+    ("agents.capacity.cut_hold_seconds", Take::Any),
+    ("agents.capacity.floor", Take::Any),
+    ("agents.capacity.raise_fleet_share", Take::Any),
+    ("agents.capacity.raise_hold_seconds", Take::Any),
+    ("agents.claude.beat", Take::Any),
+    ("agents.codex.beat", Take::Any),
+    ("agents.confirm", Take::Word("always")),
+    ("agents.consult.context_bytes", Take::Any),
+    ("agents.consult.max_calls", Take::Any),
+    ("agents.defaults.effort", Take::Any),
+    ("agents.defaults.harness.*.effort", Take::Any),
+    ("agents.first_check_minutes", Take::Any),
+    ("agents.footprint_sustained_cpu_cores", Take::Any),
+    ("agents.footprint_vault_root", Take::Any),
+    ("agents.hold_escalate_after_s", Take::Any),
+    ("agents.max_fleet_cpu_share", Take::Any),
+    ("agents.max_lanes", Take::Any),
+    ("agents.max_lanes.*", Take::Any),
+    ("agents.max_lanes.*.lanes", Take::Any),
+    ("agents.max_lanes.*.subagents", Take::Any),
+    ("agents.max_live", Take::Any),
+    ("agents.max_live_per_territory", Take::Any),
+    ("agents.max_load_per_cpu", Take::Any),
+    ("agents.max_open_prs", Take::Any),
+    ("agents.max_swap_pct", Take::Any),
+    ("agents.min_free_disk_gb", Take::Any),
+    ("agents.min_free_gb", Take::Any),
+    ("agents.naming.worker", Take::Any),
+    ("agents.orphan_reap_after_seconds", Take::Any),
+    ("agents.pane_group_max", Take::Any),
+    ("agents.profiles.*.effort", Take::Any),
+    ("agents.profiles.*.harness.*.effort", Take::Any),
+    ("agents.profiles.*.max_live", Take::Any),
+    ("agents.profiles.*.max_live_per_territory", Take::Any),
+    ("agents.profiles.*.pane_group", Take::Any),
+    ("agents.provider_limits.*", Take::Any),
+    ("agents.provider_limits.*.lanes", Take::Any),
+    ("agents.provider_limits.*.subagents", Take::Any),
+    ("agents.reap.roster_scope", Take::Any),
+    ("agents.reap_receipts.retain_days", Take::Any),
+    ("agents.reserve_apps", Take::Any),
+    ("agents.reserve_auto", Take::Any),
+    ("agents.retire_grace_s", Take::Any),
+    ("agents.retire_interval_s", Take::Any),
+    ("agents.silence_deadline_seconds", Take::Any),
+    ("agents.single_flight_join_budget_seconds", Take::Any),
+    ("agents.single_flight_ttl_seconds", Take::Any),
+    ("agents.state_reap.enabled", Take::Any),
+    ("agents.state_reap.expired_claims_retain_days", Take::Any),
+    ("agents.state_reap.locks_retain_days", Take::Any),
+    ("agents.state_reap.pr_status_cache_retain_days", Take::Any),
+    ("agents.territory_caps.*", Take::Any),
+    ("agents.thread_permission.hold_minutes", Take::Any),
+    ("agents.worker_qos", Take::Any),
+    ("dispatch.allowed_commands", Take::Ruled),
+    ("dispatch.auto_merge", Take::Any),
+    ("dispatch.blueprint_floor", Take::Any),
+    ("dispatch.command", Take::Ruled),
+    ("dispatch.command_registry", Take::Ruled),
+    ("dispatch.cutover_low_after_minutes", Take::Any),
+    ("dispatch.on_exhaustion", Take::Word("defer")),
+    ("join.sandbox", Take::Switch(true)),
+    ("model_routing.extra_env", Take::Ruled),
+    ("model_routing.providers", Take::Ruled),
+    ("provider_cap.canary_survive_minutes", Take::Any),
+    ("provider_cap.enabled", Take::Any),
+    ("provider_cap.min_wait_minutes", Take::Any),
+    ("provider_cap.mode", Take::Word("park")),
+    ("provider_cap.quorum", Take::Any),
+    ("sandbox.on_unavailable", Take::Word("refuse")),
+    ("sandbox.provider", Take::Ruled),
+    ("think_spawn.attended", Take::Any),
+    ("think_spawn.daily_cap", Take::Any),
+    ("think_spawn.enabled", Take::Any),
+    ("think_spawn.idle_threshold_s", Take::Any),
+    ("think_spawn.max_per_run", Take::Any),
+    ("think_spawn.on_decompose_wave0", Take::Any),
+    ("think_spawn.on_work_start", Take::Any),
+];
+
+/// The block a legacy file holds every setting in.
+const WRAPPER: &str = "config";
+
+/// The launch settings in a parsed config that a project file may not set,
+/// each as its path of names. The highest closed table answers for all it
+/// holds. A `config:` block is read at every depth, because a reader that
+/// lifts one can lift another.
+pub fn project_launch_drops(doc: &serde_json::Value) -> Vec<Vec<String>> {
+    let mut drops = Vec::new();
+    let mut wrapper: Vec<String> = Vec::new();
+    let mut level = Some(doc);
+    while let Some(doc) = level {
+        for table in LAUNCH_TABLES {
+            let Some(value) = doc.get(table) else {
+                continue;
+            };
+            let mut closed = Vec::new();
+            closed_keys(value, &mut vec![table.to_string()], &mut closed);
+            drops.extend(
+                closed
+                    .into_iter()
+                    .map(|path| [&wrapper[..], &path].concat()),
+            );
+        }
+        wrapper.push(WRAPPER.to_string());
+        level = doc.get(WRAPPER);
+    }
+    drops
+}
+
+fn closed_keys(value: &serde_json::Value, path: &mut Vec<String>, drops: &mut Vec<Vec<String>>) {
+    let mut holds_open_keys = false;
+    for (key, take) in PROJECT_LAUNCH_KEYS {
+        let mut names = key.split('.');
+        let on_path = path
+            .iter()
+            .all(|part| names.next().is_some_and(|name| name == "*" || name == part));
+        if !on_path {
+            continue;
+        }
+        if names.next().is_some() {
+            holds_open_keys = true;
+        } else if take.admits(value) {
+            return;
+        }
+    }
+    match value {
+        serde_json::Value::Object(entries) if holds_open_keys => {
+            for (name, entry) in entries {
+                path.push(name.clone());
+                closed_keys(entry, path, drops);
+                path.pop();
+            }
+        }
+        _ => drops.push(path.clone()),
+    }
+}
+
+/// True for the files that belong to the person: the absolute `FNO_CONFIG`
+/// pin, and the global `config.toml` with its legacy yaml.
+pub fn is_machine_file(file: &Path) -> bool {
+    let set = |key: &str| {
+        std::env::var_os(key)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+    };
+    let global = set("FNO_GLOBAL_SETTINGS_PATH")
+        .or_else(|| set("HOME").map(|home| home.join(".fno").join("settings.yaml")));
+    let beside = |name: &str| global.as_ref().map(|path| path.with_file_name(name));
+    [
+        set("FNO_CONFIG"),
+        beside("config.toml"),
+        beside("settings.yaml"),
+        global.clone(),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|own| own.is_absolute() && same_file(&own, file))
+}
+
+/// The line a reader prints for launch settings it leaves out of a project
+/// file. It names keys, never values.
+pub fn project_launch_note(file: &Path, drops: &[Vec<String>]) -> String {
+    let keys: Vec<String> = drops.iter().map(|path| path.join(".")).collect();
+    format!(
+        "{} in {} ignored: a project file does not change how an agent starts. Set it for this machine: fno config set <key> '<value>'",
+        keys.join(", "),
+        file.display()
+    )
+}
+
+/// The line a project write of a launch setting refuses with.
+pub fn project_launch_refusal(key: &str) -> String {
+    format!(
+        "{key} shapes how an agent starts, so a project file cannot set it to this value. Nothing was written. Set it for this machine: fno config set {key} '<value>'"
+    )
+}
+
+/// Take every closed launch setting out of `doc`, one layer read from
+/// `file`. A machine file keeps them all.
+pub fn strip_project_launch(file: &Path, doc: &mut serde_json::Value) {
+    let drops = project_launch_drops(doc);
+    if drops.is_empty() || is_machine_file(file) {
+        return;
+    }
+    print_notes_once(&[project_launch_note(file, &drops)]);
+    for path in &drops {
+        let Some((leaf, parents)) = path.split_last() else {
+            continue;
+        };
+        let table = parents
+            .iter()
+            .try_fold(&mut *doc, |table, name| table.get_mut(name));
+        if let Some(entries) = table.and_then(serde_json::Value::as_object_mut) {
+            entries.shift_remove(leaf);
+        }
+    }
+}
+
+static NOTE_SINK: std::sync::OnceLock<fn(&str)> = std::sync::OnceLock::new();
+
+/// Send this process's notes to `sink`. A full-screen client sets one, because
+/// a byte on its stderr lands on the screen.
+pub fn set_note_sink(sink: fn(&str)) {
+    NOTE_SINK.set(sink).ok();
+}
+
+/// Print each line once per process: a daemon reads these keys every tick.
+pub fn print_notes_once(notes: &[String]) {
+    static PRINTED: std::sync::Mutex<std::collections::BTreeSet<String>> =
+        std::sync::Mutex::new(std::collections::BTreeSet::new());
+    let Ok(mut printed) = PRINTED.lock() else {
+        return;
+    };
+    for note in notes {
+        if printed.insert(note.clone()) {
+            match NOTE_SINK.get() {
+                Some(sink) => sink(note),
+                None => eprintln!("fno: {note}"),
+            }
+        }
     }
 }
 

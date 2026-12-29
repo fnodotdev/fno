@@ -208,3 +208,50 @@ fn hostile_project_authority_table() {
     let got = file.authority(AutonomyEnabled, &[], Some(&Value::Boolean(true)));
     assert_eq!(got.value, Some(Value::Boolean(false)));
 }
+
+/// A project layer keeps the launch settings the allow list names and loses
+/// every other one, a key nobody has written yet included.
+#[test]
+fn a_project_layer_keeps_only_the_allowed_launch_settings() {
+    let mut layer = serde_json::json!({
+        "agents": {
+            "claude": { "beat": true, "mcp_config": "m" },
+            "codex": { "beat": true, "headless_yolo": "m" },
+            "defaults": { "args": ["m"], "effort": "high", "model": "m", "new_key": 1 },
+            "max_live": 2,
+            "naming": { "new_key": 1, "worker": "w" },
+            "new_table": { "effort": "high" },
+            "profiles": { "think": { "args": ["m"], "effort": "low", "permission_mode": "m" } },
+        },
+        "allow_rules": { "default": true },
+        "harness": { "pi": { "attach": {} } },
+        "join": { "sandbox": true },
+        "review": { "max_rounds": 2 },
+        "routing": { "objective": "o" },
+        "think_spawn": "not a table",
+    });
+    strip_project_launch(Path::new("/checkout/.fno/config.toml"), &mut layer);
+    assert_eq!(
+        layer,
+        serde_json::json!({
+            "agents": {
+                "claude": { "beat": true },
+                "codex": { "beat": true },
+                "defaults": { "effort": "high" },
+                "max_live": 2,
+                "naming": { "worker": "w" },
+                "profiles": { "think": { "effort": "low" } },
+            },
+            "join": { "sandbox": true },
+            "review": { "max_rounds": 2 },
+        })
+    );
+    // A switch with a strict side is kept on that side alone.
+    let loose = serde_json::json!({ "join": { "sandbox": false } });
+    assert_eq!(project_launch_drops(&loose), [["join", "sandbox"]]);
+    let wrapped = serde_json::json!({ "config": { "config": loose } });
+    assert_eq!(
+        project_launch_drops(&wrapped),
+        [["config", "config", "join", "sandbox"]]
+    );
+}
