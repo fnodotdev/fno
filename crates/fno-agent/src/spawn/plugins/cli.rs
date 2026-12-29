@@ -25,6 +25,7 @@ const GROUP_HELP: &str = "Usage: fno config plugin [OPTIONS] COMMAND [ARGS]...
 Options:
   -J, --json   Emit stable structured JSON.
   --root PATH  Role root (default: conventional).
+  --project PATH  Ask what is on in this project: its .fno/config.toml carries [mods.switches].
   --help       Show this message and exit.
 
 Commands:
@@ -165,6 +166,8 @@ fn emit_json(value: &Value) {
 struct Ctx {
     json: bool,
     root: PathBuf,
+    /// The focused project, when `--project` names one.
+    project: Option<PathBuf>,
 }
 
 impl Ctx {
@@ -186,6 +189,7 @@ impl Ctx {
 pub fn run(args: &[String]) -> i32 {
     let mut json_flag = false;
     let mut root: Option<PathBuf> = None;
+    let mut project: Option<PathBuf> = None;
     let mut i = 0;
     while i < args.len() {
         let arg = args[i].as_str();
@@ -194,6 +198,19 @@ pub fn run(args: &[String]) -> i32 {
             "--help" | "-h" => {
                 print!("{GROUP_HELP}");
                 return 0;
+            }
+            "--project" => {
+                i += 1;
+                match args.get(i) {
+                    Some(value) => project = Some(PathBuf::from(value)),
+                    None => {
+                        eprintln!("Error: Option '--project' requires an argument.");
+                        return 2;
+                    }
+                }
+            }
+            a if a.starts_with("--project=") => {
+                project = Some(PathBuf::from(&a["--project=".len()..]));
             }
             "--root" => {
                 i += 1;
@@ -274,12 +291,31 @@ pub fn run(args: &[String]) -> i32 {
             ),
         );
     }
+    let argument = positional.first().copied().unwrap_or_default();
+    // enable/disable write the machine switch; a project switch lives in
+    // the project's own config file, a different door entirely (AC13 keeps
+    // the project file unable to write the machine switch).
+    if ctx_wants_project_writes(command.name, project.as_ref()) {
+        return usage_error(
+            &usage_line(command),
+            &format!("{GROUP} {}", command.name),
+            &format!(
+                "A project switch lives in .fno/config.toml: fno config set --local mods.switches.\"{argument}\" true|false, not fno config plugin {name}."
+            ),
+        );
+    }
     let ctx = Ctx {
         json,
         root: root.unwrap_or_else(default_role_root),
+        project,
     };
-    let argument = positional.first().copied().unwrap_or_default();
     dispatch(&ctx, command.name, argument)
+}
+
+/// True when `--project` was passed to a command that writes the machine
+/// switch: refuse, naming the door that actually writes a project switch.
+fn ctx_wants_project_writes(name: &str, project: Option<&PathBuf>) -> bool {
+    matches!(name, "enable" | "disable") && project.is_some()
 }
 
 fn dispatch(ctx: &Ctx, name: &str, argument: &str) -> i32 {
@@ -293,7 +329,7 @@ fn dispatch(ctx: &Ctx, name: &str, argument: &str) -> i32 {
         "enable" => toggle(ctx, argument, true),
         "disable" => toggle(ctx, argument, false),
         "gallery" => super::gallery::run(ctx.json),
-        "open" => super::open::run(&ctx.root, argument),
+        "open" => super::open::run(&ctx.root, argument, ctx.project.as_deref()),
         _ => inspect(ctx, argument),
     }
 }
@@ -424,7 +460,10 @@ fn list(ctx: &Ctx) -> i32 {
         Ok(registry) => registry,
         Err(e) => return ctx.error(&format!("registry corrupt; cannot list packs: {}", e.0)),
     };
+    let profile = super::profile::read(ctx.project.as_deref());
     let active = |pack_id: &str| registry.receipt_for(pack_id).is_some();
+    let mut notes = profile.notes.clone();
+    notes.extend(unknown_switch_notes(&profile, &registry));
     if ctx.json {
         let packs: Vec<Value> = registry
             .packs
@@ -438,18 +477,23 @@ fn list(ctx: &Ctx) -> i32 {
                     "declared_effects": pack.declared_effects.iter().map(|e| e.to_json()).collect::<Vec<_>>(),
                 });
                 if let Value::Object(map) = &mut row {
-                    map.extend(ui_rows(pack));
+                    map.extend(ui_rows(pack, &profile));
                 }
                 row
             })
             .collect();
         let shipped = shipped_packs(&registry);
-        emit_json(&envelope(json!({"packs": packs, "shipped": shipped})));
+        emit_json(&envelope(
+            json!({"packs": packs, "shipped": shipped, "notes": notes}),
+        ));
         return 0;
     }
     if registry.packs.is_empty() {
         println!("no installed packs");
         return 0;
+    }
+    for note in &notes {
+        eprintln!("note: {note}");
     }
     for pack in &registry.packs {
         let state = if active(&pack.pack_id) {
@@ -536,8 +580,13 @@ fn inspect(ctx: &Ctx, pack_id: &str) -> i32 {
 }
 
 /// The UI keys `ls --json` adds per pack, all additive: `mods`, `layouts`,
-/// `source`, and `manifest_error` when the manifest no longer loads.
-pub(crate) fn ui_rows(pack: &super::registry::InstalledPack) -> serde_json::Map<String, Value> {
+/// `source`, and `manifest_error` when the manifest no longer loads. The
+/// focused project's profile decides each row's `enabled`, with
+/// `enabled_machine` beside it and `decided_by` naming the decider.
+pub(crate) fn ui_rows(
+    pack: &super::registry::InstalledPack,
+    profile: &super::profile::Profile,
+) -> serde_json::Map<String, Value> {
     let mut out = serde_json::Map::new();
     out.insert("source".into(), json!(pack.source));
     let manifest_path = Path::new(&pack.manifest_path);
@@ -560,6 +609,12 @@ pub(crate) fn ui_rows(pack: &super::registry::InstalledPack) -> serde_json::Map<
                         Some(super::ui::Render::View(_)) => "view",
                         None => "invalid",
                     };
+                    let machine = pack.machine_switch(&m.id, m.runs_code());
+                    let decision = super::profile::decide(
+                        machine,
+                        profile.switch(&format!("{}/{}", pack.pack_id, m.id)),
+                        m.runs_code(),
+                    );
                     json!({
                         "id": m.id,
                         "title": m.title,
@@ -572,7 +627,10 @@ pub(crate) fn ui_rows(pack: &super::registry::InstalledPack) -> serde_json::Map<
                         "view": m.view.as_deref().map(|rel| abs(rel)),
                         "runs_code": m.runs_code(),
                         "run": m.run,
-                        "enabled": pack.enabled(&m.id, m.runs_code()),
+                        "enabled": decision.enabled,
+                        "enabled_machine": machine,
+                        "decided_by": decision.decided_by.as_str(),
+                        "project_file": profile.project_file,
                     })
                 })
                 .collect::<Vec<_>>(),
@@ -580,13 +638,22 @@ pub(crate) fn ui_rows(pack: &super::registry::InstalledPack) -> serde_json::Map<
                 .layouts
                 .iter()
                 .map(|l| {
+                    let machine = pack.machine_switch(&l.id, false);
+                    let decision = super::profile::decide(
+                        machine,
+                        profile.switch(&format!("{}/{}", pack.pack_id, l.id)),
+                        false,
+                    );
                     json!({
                         "id": l.id,
                         "title": l.title,
                         "summary": l.summary,
                         "preview": abs(&l.preview),
                         "recipe": abs(&l.recipe),
-                        "enabled": pack.enabled(&l.id, false),
+                        "enabled": decision.enabled,
+                        "enabled_machine": machine,
+                        "decided_by": decision.decided_by.as_str(),
+                        "project_file": profile.project_file,
                         "tree": l.tree,
                         "slots": l.slots,
                     })
@@ -600,6 +667,35 @@ pub(crate) fn ui_rows(pack: &super::registry::InstalledPack) -> serde_json::Map<
     };
     out.insert("mods".into(), json!(mods));
     out.insert("layouts".into(), json!(layouts));
+    out
+}
+
+/// AC14: a table entry naming no installed mod or layout changes nothing
+/// and is named. One note per entry, naming the entry and the file it
+/// lives in. An unreadable manifest proves nothing, so it stays silent.
+fn unknown_switch_notes(
+    profile: &super::profile::Profile,
+    registry: &super::registry::Registry,
+) -> Vec<String> {
+    let Some(file) = profile.project_file.as_deref() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for key in profile.switches.keys() {
+        let known = key.split_once('/').and_then(|(pack_id, component)| {
+            let pack = registry.pack_by_id(pack_id)?;
+            let manifest = load_manifest(Path::new(&pack.manifest_path)).ok()?;
+            Some(
+                manifest.mods.iter().any(|m| m.id == component)
+                    || manifest.layouts.iter().any(|l| l.id == component),
+            )
+        });
+        if known == Some(false) {
+            out.push(format!(
+                "{key} in {file} names no installed mod or layout; machine switches apply"
+            ));
+        }
+    }
     out
 }
 

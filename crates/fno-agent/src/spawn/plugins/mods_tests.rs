@@ -291,7 +291,7 @@ fn an_ls_row_carries_the_view_kind_and_the_resolved_view_path() {
         &pack_dir.join("plugin.yaml"),
     );
     let installed = registry.packs.first().expect("one installed pack");
-    let rows = super::cli::ui_rows(installed);
+    let rows = super::cli::ui_rows(installed, &super::profile::Profile::default());
     let mods = rows
         .get("mods")
         .and_then(|v| v.as_array())
@@ -345,8 +345,11 @@ fn switches_default_by_kind_persist_and_an_unknown_pack_exits_2() {
     store.save(&registry).unwrap();
     let loaded = store.load().unwrap();
     let installed = loaded.packs.first().expect("one pack");
-    assert!(installed.enabled("table", false));
-    assert!(!installed.enabled("tool", true), "code starts off");
+    assert!(super::profile::decide(installed.machine_switch("table", false), None, false).enabled);
+    assert!(
+        !super::profile::decide(installed.machine_switch("tool", true), None, true).enabled,
+        "code starts off"
+    );
     assert!(!registry
         .to_json()
         .pointer("/packs/0")
@@ -367,7 +370,7 @@ fn switches_default_by_kind_persist_and_an_unknown_pack_exits_2() {
         .packs
         .first()
         .expect("one pack")
-        .enabled("table", false));
+        .machine_switch("table", false));
     assert_eq!(super::cli::run(&args(&["enable", "nope/x"])), 2);
     assert_eq!(super::cli::run(&args(&["enable", "demo/missing"])), 2);
 }
@@ -431,7 +434,7 @@ fn a_url_install_waits_for_consent_records_it_and_refuses_an_edited_tree() {
     assert_eq!(source.content_digest, card.content_digest);
     assert_eq!(source.commit.len(), 40);
     assert_eq!(source.consented_by, "test");
-    assert!(!pack.enabled("tool", true));
+    assert!(!pack.machine_switch("tool", true));
     install::launch_check(&root, "demo").unwrap();
     std::fs::write(dest.join("tool.sh"), "#!/bin/sh\necho changed\n").unwrap();
     assert!(matches!(
@@ -550,4 +553,85 @@ fn the_review_ledger_feed_draws_newest_first_as_a_table() {
         "{lines:?}"
     );
     assert_eq!(lines.len(), 3, "the newest row per branch only");
+}
+
+#[test]
+fn mod_profile_ls_rows_carry_the_project_fields() {
+    let tmp = tempfile::tempdir().unwrap();
+    let pack = tmp.path().join("pack");
+    write_pack(&pack, "", "m/p.png");
+    let root = tmp.path().join("roles");
+    let project = tmp.path().join("proj");
+    std::fs::create_dir_all(project.join(".fno")).unwrap();
+    std::fs::write(
+        project.join(".fno/config.toml"),
+        "[mods.switches]\n\"demo/table\" = true\n\"demo/tool\" = true\n\"demo/ghost\" = false\n",
+    )
+    .unwrap();
+    let store = Store::at_root(&root);
+    let mut registry: Registry = store.load().unwrap();
+    registry.install(&load_manifest(&pack).unwrap(), &pack.join("plugin.yaml"));
+    store.save(&registry).unwrap();
+
+    // The profile the ls command reads: this test injects no global file,
+    // so the project table is the whole story.
+    let profile = super::profile::read_with(Some(&project), None);
+    let reloaded = store.load().unwrap();
+    let installed = reloaded.packs.first().expect("one pack");
+    let rows = super::cli::ui_rows(installed, &profile);
+    let mods = rows.get("mods").and_then(|v| v.as_array()).expect("mods");
+    let table = mods.iter().find(|m| m["id"] == "table").expect("feed mod");
+    // The project's on lifts the no-code feed mod, and names the decider.
+    assert_eq!(table["enabled"], true);
+    assert_eq!(table["enabled_machine"], true);
+    assert_eq!(table["decided_by"], "project");
+    let tool = mods.iter().find(|m| m["id"] == "tool").expect("code mod");
+    // AC13: the project asks a code mod on that this Mac keeps off.
+    assert_eq!(tool["enabled"], false);
+    assert_eq!(tool["decided_by"], "project_request");
+    let desk = rows
+        .get("layouts")
+        .and_then(|v| v.as_array())
+        .expect("layouts")
+        .first()
+        .expect("one layout");
+    // An unnamed layout keeps the machine default, on, and says so.
+    assert_eq!(desk["enabled"], true);
+    assert_eq!(desk["decided_by"], "machine");
+
+    // AC14: the unknown entry is named once, with the file it lives in.
+    let notes = super::cli::unknown_switch_notes(&profile, &reloaded);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains("demo/ghost"), "{notes:?}");
+    assert!(notes[0].contains("config.toml"), "{notes:?}");
+}
+
+#[test]
+fn mod_profile_open_refuses_the_project_ask_for_a_code_mod() {
+    let tmp = tempfile::tempdir().unwrap();
+    let pack = tmp.path().join("pack");
+    write_pack(&pack, "", "m/p.png");
+    let root = tmp.path().join("roles");
+    let project = tmp.path().join("proj");
+    std::fs::create_dir_all(project.join(".fno")).unwrap();
+    std::fs::write(
+        project.join(".fno/config.toml"),
+        "[mods.switches]\n\"demo/tool\" = true\n",
+    )
+    .unwrap();
+    let store = Store::at_root(&root);
+    let mut registry: Registry = store.load().unwrap();
+    registry.install(&load_manifest(&pack).unwrap(), &pack.join("plugin.yaml"));
+    store.save(&registry).unwrap();
+
+    // AC13: the project cannot turn the code mod on, so open refuses and
+    // the way back in is this Mac's own switch.
+    assert_eq!(super::open::run(&root, "demo/tool", Some(&project)), 2);
+    let reason =
+        super::open::off_reason("demo/tool", super::profile::DecidedBy::ProjectRequest, None);
+    assert!(reason.contains("the project asks for it"), "{reason}");
+    assert!(
+        reason.contains("fno config plugin enable demo/tool"),
+        "{reason}"
+    );
 }

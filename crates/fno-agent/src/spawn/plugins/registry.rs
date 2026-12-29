@@ -69,7 +69,10 @@ pub struct Source {
 }
 
 impl InstalledPack {
-    pub fn enabled(&self, component: &str, runs_code: bool) -> bool {
+    /// The machine switch alone: the operator's toggle, else the kind
+    /// default (on, off for a mod that runs code). The effective answer is
+    /// `profile::decide`, the one rule that overlays the focused project.
+    pub(crate) fn machine_switch(&self, component: &str, runs_code: bool) -> bool {
         self.toggles.get(component).copied().unwrap_or(!runs_code)
     }
 }

@@ -20,6 +20,18 @@ pub struct Component {
     #[serde(default)]
     pub recipe: String,
     pub enabled: bool,
+    /// What the machine switch alone says; `None` from an older fno
+    /// without per-project profiles.
+    #[serde(default)]
+    pub enabled_machine: Option<bool>,
+    /// `machine`, `project`, `this_mac` or `project_request`; `None` as
+    /// above.
+    #[serde(default)]
+    pub decided_by: Option<String>,
+    /// The project file consulted for this row; `None` when no project
+    /// was asked.
+    #[serde(default)]
+    pub project_file: Option<String>,
     #[serde(default)]
     pub runs_code: bool,
     /// `run`, `feed`, `native` or `view`; a layout carries none.
@@ -63,6 +75,18 @@ struct Listing {
 pub struct LayoutRow {
     pub id: String,
     pub enabled: bool,
+    /// What the machine switch alone says; `None` from an older fno
+    /// without per-project profiles.
+    #[serde(default)]
+    pub enabled_machine: Option<bool>,
+    /// `machine`, `project`, `this_mac` or `project_request`; `None` from
+    /// an older fno without per-project profiles.
+    #[serde(default)]
+    pub decided_by: Option<String>,
+    /// The project file consulted for this row; `None` when no project
+    /// was asked.
+    #[serde(default)]
+    pub project_file: Option<String>,
     pub tree: fno_proto::pack::Tree,
     #[serde(default)]
     pub slots: Vec<fno_proto::pack::Slot>,
