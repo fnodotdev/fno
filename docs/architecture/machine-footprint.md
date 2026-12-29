@@ -75,7 +75,13 @@ An owner-bound `fno --server <socket>` carries `FNO_OWNER_PID`, `FNO_OWNER_BIRTH
 
 ## The output names programs, never arguments
 
-A person pastes this output into an issue, so no command line leaves the reading. The text and `--json` give each process as a program label: the basename of `argv[0]`, plus a second word only when it is on a fixed list of fno and harness subcommands. No folder, prompt, key or email from a command line appears. The fleet consumers carry no worktree folder. A path to a program can hold a space, and the label then needs the file to exist to name it; when no file settles it, the label is `?`. The pid stays, and `ps -o command= -p <pid>` on the same machine shows the full line; the readout ends by saying so (`command_note` in `--json`). The other places that print or store a process command use the same label: machine pages and events, `status`, `orphan-reap` and `--spawn-rate`. The classifiers inside fno still read the full line.
+A person pastes this output into an issue, so no command line leaves the reading. The text and `--json` give each process as a program label. A label is the basename of `argv[0]`. A second word joins it only from a fixed list of fno and harness subcommands. No folder, prompt, key or email from a command line appears, and the fleet consumers carry no worktree folder.
+
+A path to a program can hold a space. The label then needs that file to exist. The label is `?` if no file settles the path. A relative `argv[0]` with a space before its first slash is the one case the reading cannot detect.
+
+The pid stays. `ps -o command= -p <pid>` shows the full line on the same machine, and the readout ends by saying so (`command_note` in `--json`).
+
+Machine pages and events, `status` rows, `orphan-reap` and `--spawn-rate` use the same label. The classifiers inside fno still read the full line. Three places keep more than the label. `census --ps` is a `ps` replica. The process-pressure snapshot is a local file. The store keeper line in `status` shows the path of the fno binary.
 
 ## MCP servers per parent, and orphaned rig binaries
 
