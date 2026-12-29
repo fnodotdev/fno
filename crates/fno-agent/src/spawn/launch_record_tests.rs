@@ -21,8 +21,22 @@ fn reads_and_help_are_not_launches() {
         "codex thread list",
         "codex login",
         "codex",
+        "CODEX_HOME=/tmp/h codex plugin list",
+        "codex --enable hooks --remote unix://run.sock plugin list --json",
+        "codex help remote-control",
+        "codex queue 0197abcd hello",
+        "codex agents",
+        "codex e resume abc",
     ] {
         assert!(parse_command(cmd, "/repo").is_empty(), "{cmd}");
+    }
+    for cmd in [
+        "codex \"plugin list\"",
+        "codex -p work review",
+        "codex fork --last",
+        "codex e go",
+    ] {
+        assert_eq!(parse_command(cmd, "/repo").len(), 1, "{cmd}");
     }
 }
 
