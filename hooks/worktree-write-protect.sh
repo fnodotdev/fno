@@ -51,21 +51,37 @@ fi
 HOOK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HELPER="$HOOK_DIR/helpers/check-impl-location.sh"
 [[ -f "$HELPER" ]] || _approve
+# shellcheck source=lib/guard-scope.sh
+source "$HOOK_DIR/lib/guard-scope.sh" 2>/dev/null || true
 # shellcheck source=helpers/plans-dir.sh
 source "$HOOK_DIR/helpers/plans-dir.sh" 2>/dev/null || true
 
 _deny_canonical() {
-    _block "Canonical ${1:-checkout} is shared; edit blocked before it lands. For a footnote target, run \`fno do target start <node>\`, then continue in a relocated or new Codex session from the \`worktree=\` path in its receipt. Or use Codex Worktree mode or Handoff before retrying."
+    _block "Edits to the shared \`${1:-main}\` checkout are blocked here, so that parallel fno sessions do not overwrite each other. Run \`fno do target start <node>\` and continue in the \`worktree=\` path it prints."
+}
+
+_deny_unreadable() {
+    _block "fno could not read $1, so edits to the shared \`${2:-main}\` checkout stay blocked. Fix that file, then retry the edit."
 }
 
 _location_of() { (cd "$1" && bash "$HELPER" 2>/dev/null); }
 _field() { printf '%s\n' "$2" | sed -n "s/^$1=//p" | head -1; }
 
 _block_if_canonical() {
-    local location
+    local location branch scope=""
     location="$(_location_of "$1")" || return
     [[ "$(_field verdict "$location")" == "canonical-protected" ]] || return
-    _deny_canonical "$(_field branch "$location")"
+    branch="$(_field branch "$location")"
+    # Only a repo fno manages, or a session fno governs, is held. No answer
+    # keeps the refusal.
+    if declare -F fno_guard_scope >/dev/null 2>&1; then
+        scope="$(fno_guard_scope "$PAYLOAD" "$1" 5)"
+    fi
+    case "$scope" in
+        open) return 0 ;;
+        unreadable$'\t'*) _deny_unreadable "${scope#*$'\t'}" "$branch" ;;
+    esac
+    _deny_canonical "$branch"
 }
 
 # _absolute PATH -> PATH anchored against the session cwd when relative.
@@ -152,6 +168,22 @@ _shares_inode_with_tracked() {
     return "${statuses[1]}"
 }
 
+# _in_linked_worktree PHYSICAL_PATH -> 0 when the path belongs to another
+# registered worktree of this repo that sits inside the protected root. Its
+# files are that worktree's, not the shared checkout's. git's own pointer
+# file is not one of them.
+_in_linked_worktree() {
+    local dir="$1" top
+    case "$dir" in
+        */.git|*/.git/*) return 1 ;;
+    esac
+    while [[ ! -d "$dir" ]]; do dir="$(dirname "$dir")"; done
+    top="$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null)" || return 1
+    [[ "$top/" == "$PROTECTED_ROOT/"?* ]] || return 1
+    git -C "$PROTECTED_ROOT" worktree list --porcelain 2>/dev/null \
+        | grep -Fxq -- "worktree $top"
+}
+
 # _target_safe PHYSICAL_PATH -> 0 when this write cannot change protected content.
 #
 # Containment is decided on the PHYSICAL path, so an `internal/` symlink out to
@@ -176,7 +208,8 @@ _target_safe() {
         *) return 0 ;;
     esac
     [[ "$phys" != "$PROTECTED_ROOT" ]] || return 1
-    git -C "$PROTECTED_ROOT" check-ignore -q -- "$phys" 2>/dev/null || return 1
+    git -C "$PROTECTED_ROOT" check-ignore -q -- "$phys" 2>/dev/null \
+        || _in_linked_worktree "$phys" || return 1
     [[ -f "$phys" ]] || return 0
     local links alias_status
     links="$(_link_count "$phys")" || return 1
