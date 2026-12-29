@@ -460,7 +460,7 @@ fn a_target_that_is_a_main_checkout_or_holds_other_work_refuses() {
 
     shell.held = HELD.into();
     shell.status = " M a\0?? b\0".into();
-    shell.tracked = "a\0c\0".into();
+    shell.tracked = "H a\0H c\0".into();
     // A second run after a half sync: rsync finds the dirty files identical.
     assert_eq!(target_refusal(&shell, true), None);
     shell.itemized = "*deleting b\n>fc...... a\n<f.st...... c\n>f+++++++ new\n".into();
@@ -476,6 +476,15 @@ fn a_target_that_is_a_main_checkout_or_holds_other_work_refuses() {
     shell.itemized = "cL+++++++ b -> x\n".into();
     shell.links = "./stray\telsewhere\n".into();
     assert_eq!(lost(&shell, true), ["b", "stray"]);
+
+    // A skip-worktree file reads clean to git status, so it is never clean here.
+    shell.status.clear();
+    shell.links.clear();
+    shell.tracked = "S c\0".into();
+    shell.itemized = "<f.st...... c\n".into();
+    assert_eq!(lost(&shell, true), ["c"]);
+    shell.itemized = String::new();
+    shell.links = "./stray\telsewhere\n".into();
 
     // Work written after the preflight stops the sync itself.
     let calls = shell.calls.borrow().len();

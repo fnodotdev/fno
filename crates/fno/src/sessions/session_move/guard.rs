@@ -171,7 +171,9 @@ struct Printed {
 }
 
 #[derive(Default, Deserialize)]
-struct RouteOf {
+struct RowParts {
+    #[serde(default)]
+    name: Option<String>,
     #[serde(default)]
     route_settings_path: Option<String>,
 }
@@ -193,11 +195,19 @@ pub(super) fn read_record(shell: &dyn Shell, name: &str, sid: &str) -> Result<Re
     }
     let printed: Printed =
         serde_json::from_str(out.stdout.trim()).map_err(|e| fail(e.to_string()))?;
-    let route: RouteOf = serde_json::from_value(printed.row.clone()).unwrap_or_default();
+    let parts: RowParts = serde_json::from_value(printed.row.clone()).unwrap_or_default();
+    // Two rows can hold one session. Carrying the other one fails only at the
+    // read-back, after the source has stopped.
+    if parts.name.as_deref() != Some(name) {
+        return Err(fail(format!(
+            "session {sid} is also the row {}; remove that row, then retry",
+            parts.name.as_deref().unwrap_or("(unnamed)")
+        )));
+    }
     Ok(Record {
         row_json: printed.row.to_string(),
         manifest_cwd: printed.manifest_cwd,
-        route_settings: route
+        route_settings: parts
             .route_settings_path
             .filter(|p| !p.is_empty())
             .map(PathBuf::from),
@@ -481,10 +491,13 @@ pub(super) fn check_target_work(shell: &dyn Shell, plan: &MovePlan) -> Result<()
     ))?;
     let present: HashSet<&str> = status_paths(&status).into_iter().collect();
     let mut files: Vec<String> = if plan.dirty {
-        let tracked = ask(format!("git -C {p} ls-files -z"))?;
+        // `-v` tags each file. Only `H` is plain: git status stays silent on
+        // edits to a skip-worktree or assume-unchanged file.
+        let tracked = ask(format!("git -C {p} ls-files -v -z"))?;
         let clean: HashSet<&str> = tracked
             .split('\0')
-            .filter(|f| !f.is_empty() && !present.contains(f))
+            .filter_map(|f| f.strip_prefix("H "))
+            .filter(|f| !present.contains(f))
             .collect();
         let links = ask(format!(
             "cd {p} && find . -path ./.git -prune -o -path ./target -prune -o -type l -print | while IFS= read -r l; do printf '%s\\t%s\\n' \"$l\" \"$(readlink \"$l\")\"; done"
