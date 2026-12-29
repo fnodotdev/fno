@@ -108,9 +108,14 @@ fn claude_theme_rides_right_after_the_command_and_skips_attach() {
     // A pane with no resolved theme still carries the auto-compact switch.
     let mut bare = v(&["claude"]);
     with_claude_theme(&mut bare, None, std::path::Path::new("/"));
-    let parsed: serde_json::Value = serde_json::from_str(&bare[2]).unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(bare.get(2).unwrap()).unwrap();
     assert!(parsed.get("theme").is_none());
-    assert!(parsed["autoCompactEnabled"].is_boolean(), "{bare:?}");
+    assert!(
+        parsed
+            .get("autoCompactEnabled")
+            .is_some_and(|b| b.is_boolean()),
+        "{bare:?}"
+    );
     for same in [
         &["claude", "attach", "deadbee1"][..],
         &["claude", "--settings", "/s.json"][..],

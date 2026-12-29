@@ -349,6 +349,10 @@ add_violation() {
 CLAUDE_ALLOWLIST=$(cat <<'EOF'
 crates/fno-agent/src/backlog/decision_reach.rs
 crates/fno-agent/src/spawn/auto_approve.rs
+# auto_compact.rs and its tests read Claude Code's own settings.json, settings.local.json
+# and config dir to resolve autoCompactEnabled; they write nothing under .claude.
+crates/fno-agent/src/spawn/auto_compact.rs
+crates/fno-agent/src/spawn/auto_compact_tests.rs
 # checkout_move.rs renames Claude Code's own ~/.claude/projects dirs and rewrites
 # path text in ~/.claude/settings.json when a checkout folder moves. It writes no
 # footnote state there; its test builds that tree under a temp dir.
