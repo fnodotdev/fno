@@ -69,6 +69,7 @@ fn drain_contract() {
     hosted_recovery_requires_covered_absence();
     a_marked_row_is_not_shown_and_the_cursor_stays_before_it();
     an_expired_or_removed_mark_lets_the_row_show_once();
+    a_retired_marked_row_holds_no_control();
     let (_d, bus) = bus_fixture("ordinary");
     let name = "t-x-1-glm";
     let msgs = vec![
@@ -392,4 +393,22 @@ fn an_expired_or_removed_mark_lets_the_row_show_once() {
 fn main_cursor(bus: &Path, session: &str) -> PathBuf {
     let form = crate::spawn_context::session_identity_key(session);
     bus.join("cursors").join(format!("{form}.json"))
+}
+
+fn a_retired_marked_row_holds_no_control() {
+    let session = "ffffabcd-1111-2222-3333-444455556666";
+    crate::mail_hold::tests::with_hold_env(|_home| {
+        let (_d, bus) = bus_fixture("retired-mark");
+        append(&bus, "lead", session, "arrived live");
+        let sent = msg_id("lead", session, "arrived live");
+        assert!(crate::mail_inflight::mark(session, &sent));
+        append_raw(
+            &bus,
+            json!({"id": sent, "to": session, "delivery": "hosted"}),
+        );
+        append(&bus, "lead", session, "control: stop");
+        flag(&bus, session);
+        let landed = drain(&bus, session).expect("the control waited on a retired row");
+        assert_eq!(landed.ids, [msg_id("lead", session, "control: stop")]);
+    });
 }

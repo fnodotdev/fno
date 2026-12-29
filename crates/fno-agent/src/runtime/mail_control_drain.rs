@@ -669,9 +669,19 @@ pub fn drain(bus_dir: &Path, session: &str) -> Option<Landed> {
     let retracted = withdrawn_ids(&msgs);
     let present = present_mail_ids(&crate::claude_drive::claude_projects_dir(), session);
 
-    // Controls after a row still in flight wait with it.
-    let all: Vec<&Value> = msgs.iter().collect();
-    let cut = crate::mail_inflight::first_marked(&all, session);
+    // Controls after a row still in flight wait with it. A row the cursor or
+    // its hosted twin retired keeps its mark until expiry but holds nothing.
+    let unread: Vec<&Value> = forms
+        .iter()
+        .flat_map(|f| unread_messages(bus_dir, &msgs, f))
+        .collect();
+    let rows: Vec<&Value> = msgs
+        .iter()
+        .filter(|m| unread.iter().any(|u| std::ptr::eq(*u, *m)))
+        .collect();
+    let cut = crate::mail_inflight::first_marked(&rows, session)
+        .and_then(|i| rows.get(i))
+        .and_then(|row| msgs.iter().position(|m| std::ptr::eq(m, *row)));
 
     let mut rendered: Vec<String> = Vec::new();
     let mut ids: Vec<String> = Vec::new();
@@ -710,7 +720,7 @@ pub fn drain(bus_dir: &Path, session: &str) -> Option<Landed> {
             }
         }
         if let Some(cut) = cut {
-            controls.retain(|m| all.iter().take(cut).any(|x| std::ptr::eq(*x, *m)));
+            controls.retain(|m| msgs.iter().take(cut).any(|x| std::ptr::eq(x, *m)));
         }
         if controls.is_empty() {
             continue;
