@@ -431,6 +431,10 @@ enum Role {
     /// The command and its tail pass through byte-verbatim.
     MailUnread(Vec<OsString>),
     MailSent(Vec<OsString>),
+    /// `fno mail admin sent-remote`: the shared store's view of rows this
+    /// host sent, with refusal reasons. The fno-agent status leaf answers;
+    /// the front door owns the spelling.
+    MailSentRemote(Vec<OsString>),
     /// `fno mail view`: refused by name; the command is now `show`
     /// (no compat shell, the same rule as a removed mux command).
     MailViewRenamed,
@@ -1275,6 +1279,11 @@ fn classify_mail_show(args: &[OsString]) -> Option<Role> {
             Some(Role::MailReply(tail.to_vec()))
         }
         "sent" => Some(Role::MailSent(
+            std::iter::once(OsString::from(command))
+                .chain(tail.to_vec())
+                .collect(),
+        )),
+        "sent-remote" => Some(Role::MailSentRemote(
             std::iter::once(OsString::from(command))
                 .chain(tail.to_vec())
                 .collect(),
@@ -2507,6 +2516,11 @@ fn run_mail_role(role: Role) -> ControlFlow<(), Role> {
                 }
             }
         }
+        Role::MailSentRemote(rest) => fno::cli_usage::exit(fno_agent_exec(
+            "fno mail admin sent-remote",
+            &["mail-remote", "status"],
+            &rest,
+        )),
         Role::MailViewRenamed => {
             eprintln!("fno mail view was renamed: use fno mail show");
             fno::cli_usage::exit(2);
