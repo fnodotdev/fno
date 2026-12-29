@@ -770,7 +770,8 @@ impl Records {
                 let cwd = Path::new(&park.cwd);
                 let entries = crate::territory::graph_entries(cwd).ok()?;
                 let projects = Ok(crate::territory::workspace_paths(cwd));
-                let team = crate::owner_ladder::node_team(&park.node, teams, &entries, &projects)?;
+                let (owners, _) = crate::territory::node_owners(teams, &entries, &projects);
+                let team = crate::owner_ladder::owning_team(&park.node, teams, &owners)?;
                 (team, *gave_up)
             }
         };
