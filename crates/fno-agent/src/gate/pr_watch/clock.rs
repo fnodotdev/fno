@@ -137,10 +137,11 @@ pub(crate) fn run(call: Call<'_>) -> Result<Output, DoorError> {
     }
 }
 
-/// [`run`] for a write that is done once the child exits 0: a pipe held
-/// after the exit keeps what was read and the exit code, and the caller
-/// decides from them.
-fn run_settled(call: Call<'_>) -> Result<Output, DoorError> {
+/// [`run`] for a spawn or a status-only poll, which is done once the child
+/// exits: a pipe held after the exit keeps what was read and the exit code,
+/// and the caller decides from them, so a spawn that exited 0 is not run
+/// again.
+pub(crate) fn run_settled(call: Call<'_>) -> Result<Output, DoorError> {
     capture(call).map(|(output, _)| output)
 }
 
@@ -268,10 +269,11 @@ fn door_with(
 }
 
 /// Run this binary's own door with raw args, for a command that speaks exit
-/// codes rather than one JSON answer.
+/// codes rather than one JSON answer. The code decides, so a pipe a detached
+/// child holds after the exit does not turn a finished run into a failure.
 pub(crate) fn door_raw(args: &[String], timeout_s: f64) -> Result<Output, DoorError> {
     let exe = self_exe()?;
-    run(Call {
+    run_settled(Call {
         program: exe.as_os_str(),
         args,
         stdin: None,

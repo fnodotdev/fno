@@ -17,6 +17,11 @@ fn the_deadline_stays_under_the_interval_and_the_env_seam_is_unclamped() {
 
 #[test]
 fn a_cut_child_dies_and_reads_as_a_cut() {
+    // The phase deadline is process-global: hold the lock the held-pipe test
+    // takes, so neither reads the other's deadline.
+    let _guard = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     clock::set_deadline(Some(Instant::now() + std::time::Duration::from_millis(100)));
     let args = vec!["5".to_string()];
     let answer = clock::run(Call {
@@ -69,6 +74,9 @@ fn a_cut_child_dies_and_reads_as_a_cut() {
 // Model: 1 child, 1 grandchild, 2 bytes.
 #[test]
 fn a_clock_read_with_a_held_pipe_is_not_a_clean_answer() {
+    let _guard = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let tmp = tempfile::tempdir().unwrap();
     let pgid_file = tmp.path().join("pgid");
     let args = vec![
@@ -76,21 +84,25 @@ fn a_clock_read_with_a_held_pipe_is_not_a_clean_answer() {
         "echo $$ > \"$0\"; (sleep 30) & echo x".to_string(),
         pgid_file.display().to_string(),
     ];
-    let started = Instant::now();
-    let answer = clock::run(Call {
+    let call = || Call {
         program: std::ffi::OsStr::new("sh"),
         args: &args,
         stdin: None,
         cwd: None,
         env: &[],
         timeout_s: 1.0,
-    });
-    let elapsed = started.elapsed();
-    if let Ok(raw) = std::fs::read_to_string(&pgid_file) {
-        if let Some(pgid) = raw.trim().parse::<u32>().ok().and_then(Pid::new) {
-            let _ = pgid.signal_group(libc::SIGKILL);
+    };
+    let kill_holder = || {
+        if let Ok(raw) = std::fs::read_to_string(&pgid_file) {
+            if let Some(pgid) = raw.trim().parse::<u32>().ok().and_then(Pid::new) {
+                let _ = pgid.signal_group(libc::SIGKILL);
+            }
         }
-    }
+    };
+    let started = Instant::now();
+    let answer = clock::run(call());
+    let elapsed = started.elapsed();
+    kill_holder();
     assert!(elapsed < std::time::Duration::from_secs(3), "{elapsed:?}");
     if let Ok(out) = answer {
         panic!(
@@ -98,6 +110,12 @@ fn a_clock_read_with_a_held_pipe_is_not_a_clean_answer() {
             out.code, out.stdout
         );
     }
+    // A spawn reads the same child through the settled form: the exit code
+    // and what arrived, so a finished spawn is not run again.
+    let settled = clock::run_settled(call());
+    kill_holder();
+    let out = settled.unwrap_or_else(|e| panic!("settled read refused: {e:?}"));
+    assert_eq!((out.code, out.stdout.as_str()), (0, "x\n"));
 }
 
 #[test]

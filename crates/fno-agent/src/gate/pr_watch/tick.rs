@@ -312,7 +312,7 @@ impl Seams for Live {
             });
         };
         let program = argv.remove(0);
-        let out = clock::run(Call {
+        let out = clock::run_settled(Call {
             program: std::ffi::OsStr::new(&program),
             args: &argv,
             stdin: None,
