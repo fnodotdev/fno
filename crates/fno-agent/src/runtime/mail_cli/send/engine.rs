@@ -717,6 +717,27 @@ pub(super) fn family1_probe_reachable(handle: &str) -> bool {
 
 // The mux pane lane (dispatch.py _mux_pane_send twin, mail-callers only)
 
+/// Why the pane's screen forbids typing. `guarded` is a delivery nobody
+/// watches: there a screen that cannot be read forbids it too, because typed
+/// text plus Enter answers an open prompt.
+pub(super) fn prompt_refusal(
+    status: Option<i32>,
+    stdout: &str,
+    guarded: bool,
+) -> Option<&'static str> {
+    let text = (status == Some(0))
+        .then(|| serde_json::from_str::<Value>(stdout.trim()).ok())
+        .flatten()
+        .and_then(|tail| tail.get("text").and_then(Value::as_str).map(str::to_string));
+    match text {
+        Some(text) if crate::session_truth::option_prompt_re().is_match(&text) => {
+            Some("option-prompt")
+        }
+        None if guarded => Some("prompt-unread"),
+        _ => None,
+    }
+}
+
 /// The pane rung: `mail-inject --harness pane`, so a pane row gets the
 /// quiet gate, the typed inject with its submit, the hosted harness's own
 /// turn record as the confirm, and the withdraw. A paste exit code is not a
@@ -725,6 +746,7 @@ pub(super) fn mail_inject_pane(
     entry: &Value,
     wrapped: &str,
     reasons: Option<&mut Vec<String>>,
+    guarded: bool,
 ) -> DeliveryState {
     let session = entry
         .pointer("/mux/session")
@@ -764,13 +786,8 @@ pub(super) fn mail_inject_pane(
         "40".to_string(),
     ];
     let captured = run_captured(&read_argv, "", false, 10.0);
-    if captured.status == Some(0) {
-        if let Ok(tail) = serde_json::from_str::<Value>(captured.stdout.trim()) {
-            let text = tail.get("text").and_then(Value::as_str).unwrap_or("");
-            if crate::session_truth::option_prompt_re().is_match(text) {
-                return refused(reasons, "option-prompt");
-            }
-        }
+    if let Some(why) = prompt_refusal(captured.status, &captured.stdout, guarded) {
+        return refused(reasons, why);
     }
     let mut argv = inject_argv("pane", &sid, None, None, None, false);
     argv.push("--pane".to_string());
@@ -884,6 +901,24 @@ pub(super) fn deliver_live(
     .0
 }
 
+/// [`deliver_live`] for a delivery nobody watches: an unread pane screen
+/// types nothing, and the raw door stays shut.
+pub(super) fn deliver_live_guarded(
+    row: &Value,
+    turn: &TurnText,
+    from_name: &str,
+    reason_out: &mut Vec<String>,
+) -> DeliveryState {
+    let cx = LiveCtx {
+        row,
+        from_name,
+        sender_entry: None,
+        steer: true,
+        guarded: true,
+    };
+    deliver_rungs(cx, turn, reason_out).0
+}
+
 /// The pane inject's pre-byte refusals the raw door may retry. Never
 /// `option-prompt` (a submit picks the default), the bus-only policy, a
 /// refused body, `not-confirmed` (the bytes may have landed) or a missing ref.
@@ -968,6 +1003,22 @@ pub(super) fn deliver_live_lane(
     _family1_state: &str,
     steer: bool,
 ) -> (DeliveryState, String) {
+    let cx = LiveCtx {
+        row,
+        from_name,
+        sender_entry,
+        steer,
+        guarded: false,
+    };
+    deliver_rungs(cx, turn, reason_out)
+}
+
+fn deliver_rungs(
+    cx: LiveCtx<'_>,
+    turn: &TurnText,
+    reason_out: &mut Vec<String>,
+) -> (DeliveryState, String) {
+    let row = cx.row;
     // Bus-only bounds EVERY live transport below, this fn's first gate.
     let policy = crate::mail_hold::gate(
         &opt_str_field(row, "name").unwrap_or_default(),
@@ -978,12 +1029,6 @@ pub(super) fn deliver_live_lane(
         reason_out.push(BUS_ONLY_POLICY.to_string());
         return (DeliveryState::failed(BUS_ONLY_POLICY), String::new());
     }
-    let cx = LiveCtx {
-        row,
-        from_name,
-        sender_entry,
-        steer,
-    };
     let target = live_target(row);
     // The order is `mail::lane::LADDER`'s; the match gives each kind its adapter.
     let lanes: Vec<Box<dyn Lane + '_>> = LADDER
@@ -1011,7 +1056,9 @@ pub(super) fn deliver_live_lane(
         .pointer("/mux/pane_id")
         .and_then(Value::as_i64)
         .unwrap_or(-1);
-    pane_fallback(lane.kind(), state, pane, || pane_raw_send(row, turn))
+    pane_fallback(lane.kind(), state, pane, || {
+        !cx.guarded && pane_raw_send(row, turn)
+    })
 }
 
 /// What a lane needs from the send beside the wrapped text.
@@ -1022,6 +1069,8 @@ struct LiveCtx<'a> {
     sender_entry: Option<&'a Value>,
     /// The caller's absorb posture; only the claude switchboard lane reads it.
     steer: bool,
+    /// Nobody watches this delivery; see [`prompt_refusal`].
+    guarded: bool,
 }
 
 /// The registry row flattened to the shape `mail::lane` selects on.
@@ -1098,7 +1147,7 @@ impl Lane for PaneLane<'_> {
             }
         }
         let typed = turn.render(self.newline_rule());
-        let state = mail_inject_pane(row, &typed, Some(reason_out));
+        let state = mail_inject_pane(row, &typed, Some(reason_out), self.0.guarded);
         if state.reached() {
             return state;
         }
@@ -1174,7 +1223,17 @@ impl Lane for DaemonDeliverLane<'_> {
     }
 
     fn deliver(&self, turn: &TurnText, _t: &Target, reason_out: &mut Vec<String>) -> DeliveryState {
-        let LiveCtx { row, from_name, .. } = self.0;
+        let LiveCtx {
+            row,
+            from_name,
+            guarded,
+            ..
+        } = self.0;
+        // The daemon's own PTY write reads no screen first.
+        if guarded {
+            reason_out.push("no-screen-read".to_string());
+            return DeliveryState::failed("no-screen-read");
+        }
         let wrapped = turn.render(self.newline_rule());
         let result = daemon_answer(
             "agent.deliver",
