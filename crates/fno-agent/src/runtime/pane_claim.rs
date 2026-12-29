@@ -220,8 +220,9 @@ fn is_daemon(command: &str, harness: &str) -> bool {
 /// harness that reports from a per-machine daemon (opencode's `serve`,
 /// codex's `app-server`), parented by pid 1. This walks DOWN instead. The
 /// panes whose subtree runs that harness's TUI and whose recorded working
-/// directory holds `report_cwd` are candidates. The one just submitted to
-/// ([`just_submitted`]) wins, so a new session in a held pane stays there.
+/// directory holds `report_cwd` are candidates. For opencode the one just
+/// submitted to ([`just_submitted`]) wins, so a new session in a held pane
+/// stays there.
 /// `claimed` names the panes other live sessions' rows hold: without a fresh
 /// Enter the one candidate outside it binds, else the one candidate at all (a
 /// new session in a pane whose old row lingers).
@@ -252,7 +253,12 @@ pub fn from_pane_side(
                 .any(|(session, id)| *session == pane.session && *id == pane.pane_id)
         })
         .collect();
-    let (pane, tui) = match just_submitted(candidates.clone()) {
+    // OpenCode only: it opens a session on an Enter, where a codex turn can
+    // start with none.
+    let entered = (harness == "opencode")
+        .then(|| just_submitted(candidates.clone()))
+        .flatten();
+    let (pane, tui) = match entered {
         Some(hit) => hit,
         None => match (free.as_slice(), candidates.as_slice()) {
             ([one], _) => **one,

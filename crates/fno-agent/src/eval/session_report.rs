@@ -1626,13 +1626,15 @@ pub async fn run_session_report(rest: &[String], home: &AgentsHome) -> i32 {
         }
     };
     let mut params = params;
-    // The env name a shared OpenCode service carries is another pane's.
+    // A shared OpenCode service carries another pane's name, in the flag the
+    // plugin passed and in the env the launch claim reads.
     if params["harness"] == "opencode"
         && crate::pane_claim::in_opencode_service(&crate::spawn_context::ancestry_table(), unsafe {
             libc::getppid()
         }
             as u32)
     {
+        std::env::remove_var("FNO_AGENT_SELF");
         if let Some(object) = params.as_object_mut() {
             object.remove("agent_self");
         }

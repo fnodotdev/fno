@@ -185,7 +185,19 @@ fn a_daemon_hosted_codex_binds_the_one_free_tui_pane() {
     assert_eq!(by_submit(8_000, 200), Some(2));
     assert_eq!(by_submit(700, 200), None);
     assert_eq!(by_submit(40_000, 20_000), None);
-    // A new session in a held tab stays there, though the other tab is free.
+    // A new OpenCode session in a held tab stays there, though the other is free.
+    let oc: Vec<ProcRow> = [(10, "opencode"), (20, "opencode")]
+        .into_iter()
+        .map(|(pid, command)| ProcRow {
+            pid,
+            ppid: 1,
+            state: 'S',
+            elapsed_s: 0,
+            cpu_pct: 0.0,
+            rss_kb: 0,
+            command: command.to_string(),
+        })
+        .collect();
     let entered: Vec<PaneRow> = [(1, 10, 8_000), (2, 20, 200)]
         .into_iter()
         .map(|(pane_id, child_pid, ms)| PaneRow {
@@ -198,7 +210,7 @@ fn a_daemon_hosted_codex_binds_the_one_free_tui_pane() {
         })
         .collect();
     assert_eq!(
-        from_pane_side(&entered, &table, "/w/shop", "codex", &[held(2)]).map(|c| c.pane_id),
+        from_pane_side(&entered, &oc, "/w/shop", "opencode", &[held(2)]).map(|c| c.pane_id),
         Some(2)
     );
     assert_eq!(bound(&[held(1)]), Some((2, Some(21))));
