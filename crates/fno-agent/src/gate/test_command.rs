@@ -817,7 +817,9 @@ fn user_project_answer(cwd: &Path) -> Option<String> {
     Some(if own.starts_with("unknown") {
         "fno doctor test runs the footnote repo's own suite only, and no test command was found in this project. Run the tests the way this project documents them.".to_string()
     } else {
-        format!("fno doctor test runs the footnote repo's own suite only. This project's tests: {own}")
+        format!(
+            "fno doctor test runs the footnote repo's own suite only. This project's tests: {own}"
+        )
     })
 }
 
