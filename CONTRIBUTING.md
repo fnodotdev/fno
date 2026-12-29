@@ -109,7 +109,7 @@ Never hand-edit `~/.fno/db/graph.db` or the session manifest `target-state.md`. 
 
 ## Conventions
 
-- **Vocabulary.** F[no] uses **target** as the command for autonomous delivery. We do not use "AFK", "autonomous coding agent", "background agent", or generic search terms. The distinctive command is the brand; PRs that introduce generic terms will be asked to rename.
+- **Vocabulary.** F[no] uses **target** as the command for autonomous delivery. We do not use "AFK", "autonomous coding agent", "background agent", or generic search terms. The distinctive command is the brand. PRs that introduce generic terms will be asked to rename.
 - **Surgical changes.** Touch only what the change requires. Match the surrounding style. Don't refactor adjacent code that isn't broken.
 - **Tests first** for behavior changes: a failing test that captures the bug or feature, then the code that makes it pass.
 

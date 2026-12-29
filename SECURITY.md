@@ -8,7 +8,7 @@ Report it privately via a GitHub security advisory at https://github.com/fnodotd
 
 ## Trust boundary (read this before running plans)
 
-F[no] is not a sandbox. The autonomous loop executes the plan you point it at, with your credentials, on your machine. That is the intended design for a single operator running their own work; it is also the main thing to understand about its security posture.
+F[no] is not a sandbox. The autonomous loop executes the plan you point it at, with your credentials, on your machine. That is the intended design for a single operator running their own work. It is also the main thing to understand about its security posture.
 
 - Plans you wrote, or reviewed, are the expected input.
 - Plans from untrusted sources (random contributors, gists, copied bug reports) should be read carefully before you run them. The loop will execute them with your credentials.
