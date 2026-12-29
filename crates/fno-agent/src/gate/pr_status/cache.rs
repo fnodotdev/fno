@@ -903,9 +903,9 @@ fn fixable_red(out: &Value) -> bool {
         && !no_steps_red(out)
 }
 
-/// A red whose every detailed failure proves no job step ran: GitHub started
-/// no jobs (a failed billing setup is the common one), so no commit heals it
-/// and a finished worker may park. An absent or empty `failures` array, or
+/// A red whose every failure row, the truncation row included, proves no job
+/// step ran: GitHub started no jobs (a failed billing setup is the common
+/// one), so no commit heals it and a finished worker may park. An absent or empty `failures` array, or
 /// any entry without the `steps_ran: 0` proof, keeps the red fixable.
 fn no_steps_red(out: &Value) -> bool {
     out["failures"].as_array().is_some_and(|rows| {
