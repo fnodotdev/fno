@@ -111,11 +111,18 @@ fn untrusted_folder<'a>(doc: &toml_edit::DocumentMut, folders: &'a [String]) -> 
     (mark == "untrusted").then_some(folder.as_str())
 }
 
-/// `$CODEX_HOME/config.toml` and its content. None for a file that does not
-/// parse: it is left alone, and Codex names the error itself.
+/// `$CODEX_HOME/config.toml` and its content, empty when there is none. None for
+/// a file that does not read or parse: it is left alone, and Codex names the
+/// error itself.
 fn user_config() -> Option<(PathBuf, toml_edit::DocumentMut)> {
     let path = crate::codex_store::codex_home()?.join("config.toml");
-    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    // Behind a link the real file is the one to write.
+    let path = std::fs::canonicalize(&path).unwrap_or(path);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(_) => return None,
+    };
     Some((path, text.parse().ok()?))
 }
 
@@ -165,6 +172,9 @@ fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
     }
     let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
     std::fs::write(&tmp, text)?;
+    if let Ok(now) = std::fs::metadata(path) {
+        std::fs::set_permissions(&tmp, now.permissions())?;
+    }
     std::fs::rename(&tmp, path)
 }
 
