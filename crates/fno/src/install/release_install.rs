@@ -723,6 +723,8 @@ pub(crate) fn update(channel: &InstallChannel, dry_run: bool, force: bool) -> i3
         println!("fno update: {line}");
     }
     sync_plugin(&want);
+    // The new binary does it, so the pin names the release just installed.
+    crate::doctor_update::move_codex_release_pin(&bin.join("fno-agent"));
     refresh_plugin_tree(&bin);
     println!("fno update: done; {} runs {want}. Restart the daemon and mux to run the new code: fno restart --mux. This ends live mux sessions.", bin.join(FRONT_DOOR).display());
     0

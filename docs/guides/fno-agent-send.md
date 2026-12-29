@@ -108,6 +108,8 @@ Send resolves delivery in order:
 | Live delivery demoted | 0 | demotion notice on stderr; stdout says `queued (durable)` |
 | The pane refused the write (`io-error`, `permission-denied`), and this session can reach the recipient | 14 | stdout says `FAILED on the live leg (...)`. Nothing was typed, and the queued copy stays. |
 | This session cannot reach the recipient, and a later try could have landed the message | 14 | stdout says `NOT LANDED - nobody will deliver this`. The queued copy stays. The recipient sees it only when somebody starts its next turn. Do not wait for a reply. |
+| The recipient started the sender, and the daemon delivers | 0 | stdout ends `[by the fno daemon]`. |
+| The recipient started the sender, and the daemon still tries | 0 | stdout says `the fno daemon took it`. Do not send it again. |
 | Post-delivery registry stamp timed out | 0 | delivery-success warning says not to retry; stdout keeps the live state word |
 | Discovery alias lock timed out | unchanged | resolution falls back to canonical handles within its fixed budget |
 | Autonomous relay could not fork or detach all standard streams after hop one | 0 | the optional continuation stops; stdout still prints the live state word |
@@ -124,3 +126,13 @@ The per-provider injection gate guarded the daemon PTY-inject lane. That lane wa
 - [fno-agent-spawn.md](fno-agent-spawn.md) - create the peer before sending
 - [fno-agent-ask-followup.md](fno-agent-ask-followup.md) - synchronous ask (blocks for the reply)
 - [docs/architecture/fno-agent-deliver-gate.md](../architecture/fno-agent-deliver-gate.md) - daemon RPC internals, injection gate schema, event kinds
+
+## A worker mails the agent that started it
+
+When a worker mails the agent that started it, fno wakes that agent.
+
+When the worker's own send cannot land, the fno daemon takes the message and starts a turn in the starter. It follows the starter's hold, open dialog and typing rules. It tries for up to 1 hour. When it stops, it writes a `failed` state for the message on the bus, with the reason.
+
+One worker gets at most 6 such turns in its starter per hour. Over that, the send says `nobody will deliver this` and names the limit.
+
+Mail to any other agent keeps the outcomes above.

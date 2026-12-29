@@ -270,6 +270,13 @@ pub(crate) fn held_for_turn(msg_id: &str, target: &str) -> String {
     )
 }
 
+/// The verdict for a send the daemon owns and has not delivered yet.
+pub(crate) fn daemon_took_it(msg_id: &str, target: &str) -> String {
+    format!(
+        "{msg_id} queued, not landed yet - the fno daemon took it and starts a turn when {target} is free. It tries for up to 1 hour. Do not send it again.\n  verify later:           fno agent session peek {target} --grep {msg_id}"
+    )
+}
+
 /// The verdict for a send that no process will deliver.
 pub(crate) fn nobody_delivers(msg_id: &str, target: &str) -> String {
     format!(

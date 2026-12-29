@@ -38,6 +38,7 @@ use std::path::{Path, PathBuf};
 // lanes and resolve are crate-visible: the reply leaf is their second
 // caller, and a sibling cannot see a private module.
 pub(crate) mod engine;
+pub(crate) mod handover;
 pub(crate) mod lanes;
 pub(crate) mod resolve;
 pub(crate) mod retry;
