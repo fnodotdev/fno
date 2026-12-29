@@ -255,15 +255,17 @@ async fn a_stored_exited_row_is_proved_before_any_answer_or_kill() {
                 .is_none(),
             "the dead claim is released by the proved stop"
         );
-        let events = std::fs::read_to_string(home.events_jsonl()).unwrap_or_default();
+        let events = read_events(&home);
         let stopped = events
-            .lines()
-            .filter(|line| line.contains("agent_stopped"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(stopped.contains("claude"), "{stopped}");
+            .iter()
+            .find(|event| event["type"] == "agent_stopped")
+            .unwrap_or_else(|| panic!("the proved stop journals agent_stopped: {events:?}"));
+        assert_eq!(
+            stopped["data"]["backend"], "claude",
+            "the journal names the backend it stopped: {stopped}"
+        );
         assert!(
-            !stopped.contains("already_exited"),
+            stopped["data"]["reason"] != "already_exited",
             "the journal carries a real stop, not the wave-through: {stopped}"
         );
         let registry = state::load_registry(&home.registry_json()).unwrap();
