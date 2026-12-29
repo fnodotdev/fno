@@ -1315,9 +1315,9 @@ fn launch_keeper(
 }
 
 /// One wall-clock bound over the whole handshake (connect, Identify, ring
-/// drain), shared by the spawn road and the adopt road. A wedged or chatty
-/// keeper parks the startup thread for at most this long, then the caller
-/// moves on to the next socket.
+/// drain), shared by the spawn road and the adopt road. A wedged keeper
+/// parks the startup thread for at most this long, then the caller moves on
+/// to the next socket. A chatty one is cut off by `KEEPER_DRAIN_CAP` first.
 const KEEPER_HANDSHAKE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(3);
 /// The ring drain's own cap, counted from the Identify reply. A child that
 /// prints without a quiet gap would otherwise hold each adoption for the
