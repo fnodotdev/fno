@@ -18,6 +18,8 @@ Releases before 0.4.8 were built in a private repository. Their entries here sum
 
 ### Changed
 
+* Project config no longer changes agent launch protections. How an agent starts comes from your own config and the command you type. fno prints one line for each project setting it leaves out. To keep such a setting, put it in your own `~/.fno/config.toml`.
+
 * `fno backlog update` reads only the rows and plans its change can affect. A write that lost a race repeats only that small read. Before, each update read the whole backlog and opened every plan file. After a hand edit moves a plan to ready, its node is offered at once.
 
 * A claude worker on a local provider now auto-compacts near 130K tokens. Local means a loopback, private-network or `.local` base URL. `model_routing.extra_env` still overrides it.

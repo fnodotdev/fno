@@ -147,7 +147,10 @@ pub fn add_project(path: &str) -> Result<ConfigProject, AddProjectError> {
         let why = String::from_utf8_lossy(&out.stderr);
         return Err(AddProjectError(format!(
             "fno config set refused: {}",
-            why.lines().next().unwrap_or("no reason given")
+            why.lines()
+                // A project setting left out is named first, and is no refusal.
+                .find(|line| !line.contains(" ignored: "))
+                .unwrap_or("no reason given")
         )));
     }
     Ok(ConfigProject {

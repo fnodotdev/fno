@@ -537,6 +537,7 @@ fn ac2_arm_config_defaults_to_park_and_reads_overrides() {
         "[provider_cap]\nenabled = false\nmode = \"auto\"\nmin_wait_minutes = 45\nquorum = 1\n",
     )
     .unwrap();
+    crate::agents_config::read_as_machine_file(&root.join(".fno/config.toml"));
     let armed = provider_cap_config(&provider_cap_config_test_cwd(&root));
     assert!(!armed.enabled);
     assert_eq!(armed.mode, "auto");
@@ -651,6 +652,7 @@ fn scan_fixture() -> (tempfile::TempDir, CapScan) {
             "agents:\n  fallback:\n    default:\n      - harness: codex\n        route: openai\n        model: gpt-5.6-sol\n        account: codex-main\n",
         )
         .unwrap();
+    crate::agents_config::read_as_machine_file(&root.join("settings.yaml"));
     // Fresh healthy usage for the destination, else the UNKNOWN filter
     // correctly refuses it (trap 3).
     std::fs::write(

@@ -194,20 +194,97 @@ pub(crate) fn resolve_main_checkout_only<T>(
     None
 }
 
-static PARSED_CONFIGS: crate::stamp_cache::StampCache<Option<std::sync::Arc<toml::Table>>> =
+/// One parsed candidate: the whole table, and the part of it a project file
+/// may set.
+struct ParsedConfig {
+    whole: std::sync::Arc<toml::Table>,
+    project: std::sync::Arc<toml::Table>,
+    /// The launch settings `project` leaves out.
+    drops: Vec<Vec<String>>,
+}
+
+impl ParsedConfig {
+    fn new(table: toml::Table) -> Self {
+        // A table that does not convert cannot be checked, so none of it counts.
+        let drops = serde_json::to_value(&table).map_or_else(
+            |_| table.keys().map(|key| vec![key.clone()]).collect(),
+            |doc| crate::trusted_config::project_launch_drops(&doc),
+        );
+        let whole = std::sync::Arc::new(table);
+        let mut project = std::sync::Arc::clone(&whole);
+        for path in &drops {
+            remove_at(std::sync::Arc::make_mut(&mut project), path);
+        }
+        Self {
+            whole,
+            project,
+            drops,
+        }
+    }
+}
+
+fn remove_at(table: &mut toml::Table, path: &[String]) {
+    match path {
+        [] => {}
+        [leaf] => {
+            table.remove(leaf);
+        }
+        [parent, rest @ ..] => {
+            if let Some(Value::Table(inner)) = table.get_mut(parent) {
+                remove_at(inner, rest);
+            }
+        }
+    }
+}
+
+static PARSED_CONFIGS: crate::stamp_cache::StampCache<Option<std::sync::Arc<ParsedConfig>>> =
     crate::stamp_cache::StampCache::new();
 
 /// One candidate's parsed table, reused while the file is unchanged. Path
 /// resolution reads config on every call, and one PR door resolves paths
 /// hundreds of times: re-parsing the same TOML was a measured share of
 /// `pr status`. An unreadable file answers `None`, as a failed read did.
+///
+/// A project file answers without its launch settings
+/// ([`crate::trusted_config::project_launch_drops`]), so every reader of a
+/// launch setting must come through here.
 fn parsed_config(path: &Path) -> Option<std::sync::Arc<toml::Table>> {
-    PARSED_CONFIGS
+    let parsed = PARSED_CONFIGS
         .get_or_read(path, |p| {
             let content = std::fs::read_to_string(p).ok()?;
-            Some(parse_config(&content).map(std::sync::Arc::new))
+            Some(parse_config(&content).map(|table| std::sync::Arc::new(ParsedConfig::new(table))))
         })
-        .flatten()
+        .flatten()?;
+    if parsed.drops.is_empty() || is_machine_file(path) {
+        return Some(std::sync::Arc::clone(&parsed.whole));
+    }
+    print_notes_once(&[crate::trusted_config::project_launch_note(
+        path,
+        &parsed.drops,
+    )]);
+    Some(std::sync::Arc::clone(&parsed.project))
+}
+
+pub(crate) fn is_machine_file(path: &Path) -> bool {
+    #[cfg(test)]
+    if MACHINE_FILES.with_borrow(|files| {
+        files
+            .iter()
+            .any(|file| crate::trusted_config::same_file(file, path))
+    }) {
+        return true;
+    }
+    crate::trusted_config::is_machine_file(path)
+}
+
+#[cfg(test)]
+thread_local!(static MACHINE_FILES: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) });
+
+/// Read `path` as the person's own config on this test thread, so a test of
+/// another contract can stage launch settings without moving the env.
+#[cfg(test)]
+pub(crate) fn read_as_machine_file(path: &Path) {
+    MACHINE_FILES.with_borrow_mut(|files| files.push(path.to_path_buf()));
 }
 
 /// Walk a dotted key path (`["paths", "graph_json"]`) through the candidate
@@ -324,19 +401,7 @@ pub fn autonomy_enabled(cwd: &Path) -> bool {
     authority(cwd, TrustedKey::AutonomyEnabled, Some(&on)).and_then(|v| v.as_bool()) == Some(true)
 }
 
-/// Print each line once per process: a daemon reads these keys every tick.
-pub(crate) fn print_notes_once(notes: &[String]) {
-    static PRINTED: std::sync::Mutex<std::collections::BTreeSet<String>> =
-        std::sync::Mutex::new(std::collections::BTreeSet::new());
-    let Ok(mut printed) = PRINTED.lock() else {
-        return;
-    };
-    for note in notes {
-        if printed.insert(note.clone()) {
-            eprintln!("fno: {note}");
-        }
-    }
-}
+pub(crate) use crate::trusted_config::print_notes_once;
 
 /// The checkouts that `work.workspaces` in the person's own config names. fno's
 /// git starts take them as given, so nothing that a worker can write is a source
@@ -418,13 +483,10 @@ pub(crate) fn config_table_merged(cwd: &Path, keys: &[&str]) -> Option<toml::Tab
     let mut merged = toml::Table::new();
     let mut found = false;
     for path in config_candidates(cwd) {
-        let Ok(content) = std::fs::read_to_string(&path) else {
+        let Some(table) = parsed_config(&path) else {
             continue;
         };
-        let Some(table) = parse_config(&content) else {
-            continue;
-        };
-        let mut cur = &table;
+        let mut cur: &toml::Table = &table;
         let mut ok = true;
         for k in keys {
             match cur.get(*k).and_then(toml::Value::as_table) {
@@ -457,13 +519,10 @@ pub(crate) fn config_table_merged(cwd: &Path, keys: &[&str]) -> Option<toml::Tab
 pub(crate) fn config_value_deep(cwd: &Path, keys: &[&str]) -> Option<toml::Value> {
     let mut merged: Option<toml::Value> = None;
     for path in config_candidates(cwd) {
-        let Ok(content) = std::fs::read_to_string(&path) else {
+        let Some(table) = parsed_config(&path) else {
             continue;
         };
-        let Some(table) = parse_config(&content) else {
-            continue;
-        };
-        let root = toml::Value::Table(table);
+        let root = toml::Value::Table((*table).clone());
         let mut cur: &toml::Value = &root;
         let mut present = true;
         for k in keys {
@@ -527,13 +586,10 @@ pub(crate) fn config_sources_deep(cwd: &Path, keys: &[&str], leaf: &str) -> Vec<
         if out.iter().any(|s| s.path == path) {
             continue;
         }
-        let Ok(content) = std::fs::read_to_string(&path) else {
+        let Some(table) = parsed_config(&path) else {
             continue;
         };
-        let Some(table) = parse_config(&content) else {
-            continue;
-        };
-        let root = toml::Value::Table(table);
+        let root = toml::Value::Table((*table).clone());
         let mut cur: &toml::Value = &root;
         let mut present = true;
         for k in keys {
@@ -841,11 +897,12 @@ pub fn sandbox_on_unavailable(cwd: &Path) -> SandboxUnavailablePolicy {
         let Some(value) = sandbox.get("on_unavailable") else {
             continue;
         };
-        return match value.as_str().map(str::trim) {
-            Some("warn") => SandboxUnavailablePolicy::Warn,
-            Some("refuse") => SandboxUnavailablePolicy::Refuse,
-            _ => SandboxUnavailablePolicy::Refuse,
-        };
+        match value.as_str().map(str::trim) {
+            Some("warn") if is_machine_file(&path) => return SandboxUnavailablePolicy::Warn,
+            // A project file may pick the strict word and never the loose one.
+            Some("warn") => continue,
+            _ => return SandboxUnavailablePolicy::Refuse,
+        }
     }
     SandboxUnavailablePolicy::Refuse
 }
@@ -1582,7 +1639,7 @@ fn auto_merge_configured(cwd: &Path) -> Option<bool> {
 /// canonical `grant = "none"` is never masked by the file's own legacy key);
 /// otherwise a `[dispatch] auto_merge` leaf decides it, and only a real TOML
 /// boolean `true` grants. A file with neither leaf falls through to the next
-/// candidate. Only the trimmed string `dispatch` grants; anything else, and
+/// candidate, and so does a project file that grants: it can only withhold. Only the trimmed string `dispatch` grants; anything else, and
 /// every malformed value, fails safe toward withheld.
 pub fn auto_merge_grant_dispatches(cwd: &Path) -> bool {
     crate::autonomy_policy::merge_value(merge_disposition(cwd), auto_merge_grant_configured(cwd))
@@ -1602,7 +1659,8 @@ fn legacy_dispatch_auto_merge_leaf(table: &toml::Table) -> Option<&toml::Value> 
 
 /// The standing dispatch grant; `None` when no config sets it. Main-checkout-
 /// only, same as `auto_merge_configured` above: a worktree's own file may
-/// never move this, in either its canonical or legacy spelling.
+/// never move this, in either its canonical or legacy spelling. The main
+/// checkout's own file can withhold the grant and never give it.
 fn auto_merge_grant_configured(cwd: &Path) -> Option<bool> {
     let candidates = main_checkout_candidates(cwd, "auto_merge.grant", |t| {
         auto_merge_grant_leaf(t).cloned()
@@ -1621,12 +1679,19 @@ fn auto_merge_grant_configured(cwd: &Path) -> Option<bool> {
         let Some(table) = parse_config(&content) else {
             return Some(false);
         };
-        if let Some(grant) = auto_merge_grant_leaf(&table) {
-            return Some(grant.as_str().map(str::trim) == Some("dispatch"));
+        let granted = if let Some(grant) = auto_merge_grant_leaf(&table) {
+            grant.as_str().map(str::trim) == Some("dispatch")
+        } else if let Some(flag) = legacy_dispatch_auto_merge_leaf(&table) {
+            flag.as_bool() == Some(true)
+        } else {
+            continue;
+        };
+        if granted && !is_machine_file(&path) {
+            // The filtered read names the key, in the file's one notice.
+            parsed_config(&path);
+            continue;
         }
-        if let Some(flag) = legacy_dispatch_auto_merge_leaf(&table) {
-            return Some(flag.as_bool() == Some(true));
-        }
+        return Some(granted);
     }
     None
 }

@@ -79,8 +79,8 @@ fn parse_file(path: &Path) -> Option<serde_json::Value> {
     };
     // A parsed non-table contributes nothing (config_io._load_raw), and a
     // parse failure warns once and skips the layer - the Python loader never
-    // fails the whole read over one file. The `config:` unwrap happens ONCE,
-    // after the merge (see unwrap_config_dict), not per file.
+    // fails the whole read over one file. The caller unwraps `config:` per
+    // file, before the project launch filter reads it.
     match value {
         serde_json::Value::Object(_) => Some(value),
         _ => None,
@@ -146,7 +146,13 @@ pub fn load_merged(project_root: Option<&Path>) -> serde_json::Value {
             continue;
         }
         match parse_file(path) {
-            Some(doc) => deep_merge(&mut merged, doc),
+            // Unwrapped per layer, so the launch filter sees each key where a
+            // reader finds it.
+            Some(doc) => {
+                let mut doc = unwrap_config_dict(doc);
+                crate::trusted_config::strip_project_launch(path, &mut doc);
+                deep_merge(&mut merged, doc);
+            }
             None => {
                 eprintln!(
                     "fno: warning: settings file at {} failed to parse; using defaults",
@@ -155,7 +161,7 @@ pub fn load_merged(project_root: Option<&Path>) -> serde_json::Value {
             }
         }
     }
-    unwrap_config_dict(serde_json::Value::Object(merged))
+    serde_json::Value::Object(merged)
 }
 
 /// The GLOBAL config files alone, config.toml winning per leaf

@@ -117,6 +117,7 @@ fn print_world(
     if let Some(cfg) = config {
         std::fs::create_dir_all(dir.path().join(".fno")).unwrap();
         std::fs::write(dir.path().join(".fno/config.toml"), cfg).unwrap();
+        crate::agents_config::read_as_machine_file(&dir.path().join(".fno/config.toml"));
     }
     let saved = std::env::var_os("FNO_STATE_DIR");
     std::env::set_var("FNO_STATE_DIR", dir.path().join("state"));

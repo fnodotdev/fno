@@ -392,6 +392,7 @@ pub fn run(session: &str) -> i32 {
 fn run_inner(session: &str) -> Result<i32, String> {
     // An interactive client drops an inherited worker identity: no composer child reads as agent-origin.
     std::env::remove_var("FNO_AGENT_SELF");
+    crate::trusted_config::set_note_sink(|note| crate::mux_log::client("warn", note));
     // Resolve + record the config warning BEFORE any early exit below (the
     // nested-session guard, an invalid session name): a pinned config whose
     // dir diverged must say so on every path, not only the happy attach. The

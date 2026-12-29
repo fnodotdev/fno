@@ -114,7 +114,7 @@ _get_from_settings() {
             # presence probe separates "config said false" from "never
             # set"), so a default read refuses, same as the yq path.
             case "$raw" in *"source: default"*) return 1 ;; esac
-            value=$(printf '%s\n' "$raw" | grep -v '^source:' | tr '[:upper:]' '[:lower:]')
+            value=$(printf '%s\n' "$raw" | grep -vE '^(source|fno|fno config):' | tr '[:upper:]' '[:lower:]')
             if [[ -n "$value" ]]; then
                 echo "$value"
                 return 0
