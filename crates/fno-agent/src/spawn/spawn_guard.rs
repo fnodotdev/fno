@@ -1064,7 +1064,8 @@ pub fn run_guarded_pane(
     };
     let code = launch();
     settle(&mut hold, code, name);
-    if code != 0 {
+    // A tab-cap refusal falls back to a thread in the same call, so its watch stays open.
+    if code != 0 && code != crate::pane_spawn::EXIT_PANE_TAB_FULL {
         crate::spawn_watch::settle_unlaunched(&crate::paths::AgentsHome::from_env(), name, code);
     }
     code

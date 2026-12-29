@@ -22,7 +22,7 @@ Each pass reads the world and names the furthest stage it can prove.
 
 The fno worker row appears at session adopt, so a live worker can run for minutes with none. Before it names a claude launch stuck, the watch reads the harness roster (`claude agents --json --all`, every account root, at most once per pass). A live row that carries the launch's name gives the watch its session id. The watch then reads that session's transcript, so a working spawn reaches its first turn instead of an alarm. An unnamed launch has nothing to match on and stays as before.
 
-Every exit that launched nothing closes the watch through `settle_unlaunched`. It sits at the client's choke points: admission, the preflights, the relay pin checks, the gate, the node guard and a failed pane. A spawn refused with `already-running` or `live-claim` never mails a stuck notice. A launch that hangs or dies after birth stays watched.
+Every exit that launched nothing closes the watch through `settle_unlaunched`. It sits at the client's choke points: admission, the preflights, the relay pin checks, the gate, the node guard and a failed pane. A spawn refused with `already-running` or `live-claim` never mails a stuck notice. A pane that falls back to a thread keeps its watch. A launch that never returns, or that exits 0, stays watched.
 
 The watch finds the worker row by its harness session id once one is known. Before that, it takes the first row the caller spawned on the same harness after the call. If the record has a name, the row must carry it too. A row one launch took is never matched to a second launch.
 
