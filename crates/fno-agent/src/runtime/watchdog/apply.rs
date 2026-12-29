@@ -45,10 +45,15 @@ pub(super) fn fno_command(args: &[&str], cwd: &str) -> Command {
     command
 }
 
+/// A watchdog write under the local bound. A resumed session may keep the
+/// pipes: they get one second after the exit, and the exit status decides,
+/// so a write that exited 0 is never run again.
 fn run_fno(args: &[&str], cwd: &str) -> std::io::Result<Output> {
-    let child = fno_command(args, cwd).spawn()?;
-    crate::runtime::arm_pass::note_launch();
-    child.wait_with_output()
+    use crate::bounded_cmd::OutputBounded;
+    fno_proto::capture::settled(
+        fno_command(args, cwd)
+            .output_bounded_after(crate::bounded_cmd::LOCAL_SECS, Duration::from_secs(1)),
+    )
 }
 
 /// The same seam under a wall clock, for lanes that cannot spend the tick on

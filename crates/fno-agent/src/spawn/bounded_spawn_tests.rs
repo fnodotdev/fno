@@ -127,7 +127,7 @@ fn before_reap_runs_while_the_leader_is_a_zombie() {
     let seen = seen.into_inner();
     assert_eq!(seen.len(), 1, "{seen:?}");
     assert!(
-        seen[0].starts_with('Z'),
+        seen.first().is_some_and(|stat| stat.starts_with('Z')),
         "the leader was reaped early: {seen:?}"
     );
     assert!(got.output.status.success());
