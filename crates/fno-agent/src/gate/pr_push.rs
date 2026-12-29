@@ -1691,8 +1691,9 @@ fn pr_merge_state(gh_bin: &str, cwd: &Path, branch: &str, base_name: &str) -> Op
         gh_bin,
         cwd,
         &format!(
-            "repos/{{owner}}/{{repo}}/pulls?state=open&head={{owner}}:{}&base={base_name}",
-            crate::claims::encode_key(branch)
+            "repos/{{owner}}/{{repo}}/pulls?state=open&head={{owner}}:{}&base={}",
+            crate::claims::encode_key(branch),
+            crate::claims::encode_key(base_name)
         ),
         &[],
     )
@@ -2057,7 +2058,7 @@ pub fn run_push(argv: &[String]) -> i32 {
     // fno's own files never dirty a user's tree: the two owned patterns are
     // recorded before the status read, so a push without an earlier target
     // start reads clean too. A tracked change under .fno/ still refuses.
-    super::exclude::ensure(&git, &cwd);
+    super::exclude::ensure(&cwd);
     // A status read that fails is a read error, the fetch's class: a tree
     // git could not read is unknown, never clean, so nothing pushes off it.
     let status = match run_labeled(

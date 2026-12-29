@@ -9,30 +9,24 @@
 
 use std::path::Path;
 
-use super::pr_push::run_labeled;
-
-/// The two patterns fno's own files need. Order-stable so repeat writes
-/// dedupe against themselves.
-const FNO_PATTERNS: [&str; 2] = [".fno/", ".claude/worktrees/"];
+/// The two patterns fno's own files need, anchored to the repo root where
+/// fno writes: unanchored, they would also hide a same-named directory
+/// deeper in the user's tree. Order-stable so repeat writes dedupe
+/// against themselves.
+const FNO_PATTERNS: [&str; 2] = ["/.fno/", "/.claude/worktrees/"];
 
 /// Append fno's patterns to `<git-common-dir>/info/exclude`, skipping the
 /// lines already present. Failures are reported, never fatal: a repo whose
 /// exclude cannot be written behaves exactly as before this call.
-pub(crate) fn ensure(git_bin: &str, cwd: &Path) {
-    let common = match run_labeled(
-        "fno-exclude",
-        git_bin,
-        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-        cwd,
-        super::pr_push::READ_TIMEOUT,
-    ) {
-        Ok((true, out, _)) => out.trim().to_string(),
-        _ => return,
-    };
-    if common.is_empty() {
+pub(crate) fn ensure(cwd: &Path) {
+    // git_paths::common_dir, never a raw rev-parse: git older than 2.31
+    // answers `--path-format=absolute` by echoing the flag back, and a raw
+    // read turns that echo into a garbage exclude path and silently skips
+    // the write.
+    let Some(common) = crate::git_paths::common_dir(cwd) else {
         return;
-    }
-    let file = Path::new(&common).join("info").join("exclude");
+    };
+    let file = common.join("info").join("exclude");
     let current = match std::fs::read_to_string(&file) {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),

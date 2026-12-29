@@ -36,7 +36,7 @@ fn fno_patterns_leave_the_users_tree_clean_while_everything_else_still_refuses()
     std::fs::write(dir.path().join(".fno/state.json"), "{}\n").unwrap();
     std::fs::create_dir_all(dir.path().join(".claude/worktrees/lost")).unwrap();
     std::fs::write(dir.path().join(".claude/worktrees/lost/note.txt"), "n\n").unwrap();
-    ensure("git", dir.path());
+    ensure(dir.path());
     let clean = status(dir.path());
     assert!(
         !clean.contains(".fno/state.json"),
@@ -59,6 +59,15 @@ fn fno_patterns_leave_the_users_tree_clean_while_everything_else_still_refuses()
     assert!(
         listed.contains("README.md"),
         "plain untracked file must still list: {listed}"
+    );
+    // The patterns anchor to the root: a same-named directory deeper in
+    // the tree is the user's own content and still lists.
+    std::fs::create_dir_all(dir.path().join("packages/app/.fno")).unwrap();
+    std::fs::write(dir.path().join("packages/app/.fno/note.txt"), "n\n").unwrap();
+    let nested = status(dir.path());
+    assert!(
+        nested.contains("packages/app/.fno/note.txt"),
+        "a nested same-named .fno/ must still list: {nested}"
     );
     // A linked worktree reads the exclude from the common dir, so fno's
     // own files read clean there too.
@@ -83,17 +92,17 @@ fn fno_patterns_leave_the_users_tree_clean_while_everything_else_still_refuses()
         "worktree .fno/ must read clean after ensure: {wt_status}"
     );
     // A second pass appends nothing.
-    ensure("git", dir.path());
+    ensure(dir.path());
     let exclude = std::fs::read_to_string(dir.path().join(".git/info/exclude")).unwrap();
     assert_eq!(
-        exclude.lines().filter(|l| l.trim() == ".fno/").count(),
+        exclude.lines().filter(|l| l.trim() == "/.fno/").count(),
         1,
         "the .fno/ pattern must appear exactly once"
     );
     assert_eq!(
         exclude
             .lines()
-            .filter(|l| l.trim() == ".claude/worktrees/")
+            .filter(|l| l.trim() == "/.claude/worktrees/")
             .count(),
         1,
         "the .claude/worktrees/ pattern must appear exactly once"

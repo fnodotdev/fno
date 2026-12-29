@@ -80,7 +80,9 @@ pub(crate) fn resolve(git_bin: &str, cwd: &Path) -> Result<String, BaseAskError>
         cwd,
         READ_TIMEOUT,
     )
-    .map_err(BaseAskError::Invalid)?;
+    // A spawn failure is git being broken, not a bad name: Git carries the
+    // diagnostic; only the `!ok` arm below names the ref invalid.
+    .map_err(BaseAskError::Git)?;
     if !ok {
         return Err(BaseAskError::Invalid(name));
     }
