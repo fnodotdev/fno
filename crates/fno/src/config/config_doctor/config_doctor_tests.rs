@@ -183,7 +183,7 @@ fn a_word_list_key_stores_the_plain_word_and_doctor_names_a_wrong_one() {
     let stored = json!({"worktree": {"policy": "Never"}, "mux": {"viewer": "x"}});
     word_problems("/cfg/config.toml", "", &stored, false, &mut found);
     let keys: Vec<&str> = found.iter().map(|(key, _)| key.as_str()).collect();
-    assert_eq!(keys, vec!["mux.viewer", "worktree.policy"]);
+    assert_eq!(keys, vec!["worktree.policy", "mux.viewer"]);
     let mut none = Vec::new();
     word_problems(
         "/cfg/config.toml",
