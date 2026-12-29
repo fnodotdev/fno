@@ -1594,7 +1594,8 @@ fn print_foreign_holder_park(node_id: &str, rec: &crate::claims::ClaimRecord, wt
          \x20 {holder} (pid={pid}, host={host}).\n\
          \x20 Refusing to displace a live claim (a shared git index would corrupt both sessions).\n\
          \x20 If this is your session, cd {wt} to resume from there;\n\
-         \x20 otherwise wait for it to release the claim, or pick another node.",
+         \x20 otherwise wait for it to release the claim, or pick another node.\n\
+         \x20 If that session is dead: fno agent claim release node:{node_id} --force --reason \"...\"",
         holder = rec.holder,
         pid = rec.pid.map(|p| p.to_string()).unwrap_or_else(|| "?".into()),
         host = rec.host,

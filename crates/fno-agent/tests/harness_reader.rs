@@ -5,8 +5,8 @@
 
 use fno_agent::harness_capabilities::{HarnessContract, ProbeDecl};
 use fno_agent::harness_reader::{
-    isolated_provider_config, probe_route_args, probe_substrate, retry_marker, wait_for_ci_cell,
-    LineVerdict,
+    isolated_provider_config, isolation_line, probe_route_args, probe_substrate, retry_marker,
+    rubric_failure, wait_for_ci_cell, LineVerdict,
 };
 use std::time::Duration;
 
@@ -286,4 +286,21 @@ fn the_isolated_config_carries_one_provider_with_its_key_file_pinned_to_the_real
         Some("/real/home/.fno/.env")
     );
     assert_eq!(copied["base_url"].as_str(), Some("https://example.test/v1"));
+}
+
+#[test]
+fn a_refused_leaked_or_all_skip_live_run_fails_and_a_dry_run_does_not() {
+    let report =
+        |live: bool, lines: Vec<LineVerdict>| serde_json::json!({ "live": live, "lines": lines });
+    let skip = LineVerdict::new("VIEW", "skip", "screen", 1, "none".to_string());
+    let refused = serde_json::json!({ "live": true, "refused": "no root", "lines": [] });
+    assert!(rubric_failure(&refused).unwrap().contains("no root"));
+    let leaked = report(true, vec![isolation_line(true, Some(false))]);
+    assert!(rubric_failure(&leaked).unwrap().contains("leaked"));
+    assert!(rubric_failure(&report(true, vec![skip.clone()]))
+        .unwrap()
+        .contains("skipped"));
+    assert_eq!(rubric_failure(&report(false, vec![skip])), None);
+    let clean = report(true, vec![isolation_line(true, Some(true))]);
+    assert_eq!(rubric_failure(&clean), None);
 }

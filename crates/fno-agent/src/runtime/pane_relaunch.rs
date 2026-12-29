@@ -301,6 +301,16 @@ fn pinned_folder(
     Ok(Some(folder))
 }
 
+/// Say why a crashed pane row's session may not be resumed yet.
+fn refused_as_crashed(session_id: &str) -> bool {
+    let why = crate::paths::AgentsHome::from_env_opt()
+        .and_then(|home| crate::session_holder::crashed_row_refusal(&home, session_id));
+    if let Some(why) = &why {
+        eprintln!("resume-argv: {why}");
+    }
+    why.is_some()
+}
+
 /// The `fno-agent resume-argv` command: render one harness's
 /// interactive-resume argv through the ONE builder the CLI command lane uses,
 /// so the mux gesture consumes the same argv instead of re-deriving the
@@ -343,6 +353,9 @@ pub fn run_resume_argv(rest: &[String]) -> i32 {
     }
     let harness = positional[0];
     let session_id = positional[1];
+    if refused_as_crashed(session_id) {
+        return crate::reentry::REENTRY_REFUSED_EXIT;
+    }
     // this command's stdout is a recipe the mux gesture pastes into a
     // pane, and a pane spawn has no secret-free channel for a route's key
     // (the claude verdict prefix puts `env K=V` on the argv, visible in ps).
