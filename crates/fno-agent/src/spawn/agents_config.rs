@@ -235,6 +235,13 @@ pub(crate) fn config_lookup_global(keys: &[&str]) -> Option<toml::Value> {
     Some(cur.clone())
 }
 
+/// True when the global config file is there and does not read or parse. A
+/// lookup answers `None` for that file too, the same as for an unset key.
+pub(crate) fn global_config_broken() -> bool {
+    global_config_path()
+        .is_some_and(|path| path.try_exists().unwrap_or(true) && parsed_config(&path).is_none())
+}
+
 /// The trusted file, as [`config_candidates`] would reach it: a global file
 /// outside the search ceiling reads as one with no keys, never as the
 /// developer's own config.

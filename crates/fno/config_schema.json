@@ -4385,10 +4385,20 @@
       "title": "Favorite Skills",
       "type": "array"
      },
+     "learn_from_conversations": {
+      "default": false,
+      "title": "Learn From Conversations",
+      "type": "boolean"
+     },
      "name": {
       "default": "",
       "title": "Name",
       "type": "string"
+     },
+     "save_conversations": {
+      "default": false,
+      "title": "Save Conversations",
+      "type": "boolean"
      },
      "timezone": {
       "default": "",
@@ -5909,6 +5919,28 @@
    "question": "",
    "default_source": "default",
    "doc": "Auto-approve routine worker file work: while true, a new spawn gets Claude Code permission rules that allow reads and edits in its own worktree and plan folder. Claude Code still applies deny and ask rules first, and secret and settings names keep their prompt. Off by default. A worker's entry to its own worktree never needs this setting. Only you turn it on, with `fno config set user.auto_approve_routine true` in your own terminal or mux pane. Config set refuses turning it on from a call that runs inside an agent session or has no terminal. Turning it off is open to any caller. That check does not cover every route an agent has, so the Bash permission is the real guard.",
+   "edit": "toggle"
+  },
+  {
+   "path": "user.learn_from_conversations",
+   "label": "Learn from conversations",
+   "type": "bool",
+   "default": false,
+   "wizard": "never",
+   "question": "",
+   "default_source": "default",
+   "doc": "Let fno learn from your own agent conversations. Off by default. While on, the background service reads the conversation files of every agent CLI on this machine, older ones too, and keeps short quotes of the messages where you correct an agent. The You view and the Requests list then cover every session. If a registered project holds evals/bank, fno sends quotes to a model that labels them, and drafts eval cases from the quotes of that repository into a pull request there. While off, fno does none of this in a session it did not start and where no fno command or skill ran. PRIVACY.md lists what is read and kept. Read from the global config only. Only you turn it on, with `fno config set user.learn_from_conversations true` in your own terminal or mux pane. Turning it off is open to any caller, and it deletes nothing already kept.",
+   "edit": "toggle"
+  },
+  {
+   "path": "user.save_conversations",
+   "label": "Save conversations",
+   "type": "bool",
+   "default": false,
+   "wizard": "never",
+   "question": "",
+   "default_source": "default",
+   "doc": "Keep a readable copy of each Claude Code or pi session in ~/.fno/db/saved-sessions, written at compaction and at the end. Off by default, for every session. Both keep their own file of the conversation, so this is a second copy. It stays after they clean up their files, and fno never deletes it. Read from the global config only. Only you turn it on, with `fno config set user.save_conversations true` in your own terminal or mux pane. Turning it off is open to any caller, and it deletes no copy.",
    "edit": "toggle"
   },
   {
