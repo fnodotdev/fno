@@ -163,12 +163,11 @@ session '{session_id}'; use the full session id directly"
     let outcome = update_registry(
         &crate::paths::AgentsHome::shared_registry_json(),
         |registry| {
-            let existing = registry.entries.iter().position(|e| {
+            let existing = registry.entries.iter_mut().enumerate().find(|(_, e)| {
                 e.harness.as_deref() == Some(harness.as_str())
                     && e.harness_session_id.as_deref() == Some(session_id.as_str())
             });
-            if let Some(idx) = existing {
-                let row = &mut registry.entries[idx];
+            if let Some((idx, row)) = existing {
                 // The command passes no explicit status, so the refresh is
                 // unconditional: a hand-started session is never live-transport.
                 row.status = crate::AgentStatus::Idle;

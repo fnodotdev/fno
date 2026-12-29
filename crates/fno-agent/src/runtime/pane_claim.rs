@@ -192,15 +192,21 @@ pub(crate) fn bind_row(
     let Some(claim) = claim else {
         return;
     };
-    if entries[idx].origin.as_deref() == Some("spawn") {
+    if entries
+        .get(idx)
+        .is_none_or(|e| e.origin.as_deref() == Some("spawn"))
+    {
         return;
     }
     let moved = bind(entries, idx, claim).is_some();
+    let Some(entry) = entries.get_mut(idx) else {
+        return;
+    };
     // A row with a pane is not a thread row, whatever a dead ref left behind.
-    if entries[idx].substrate.as_deref() == Some("thread") {
-        entries[idx].substrate = None;
+    if entry.substrate.as_deref() == Some("thread") {
+        entry.substrate = None;
     }
-    record_pid(&mut entries[idx], Some(claim), moved);
+    record_pid(entry, Some(claim), moved);
 }
 
 /// Binds `entries[idx]` to `claim`: sets its `mux` and clears `short_id` (the
