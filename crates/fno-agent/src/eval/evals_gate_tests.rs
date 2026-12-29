@@ -32,6 +32,8 @@ struct World {
     /// The state the combined-status read answers for the evals/gate
     /// context; empty means the context is absent.
     gate_status: String,
+    /// Seconds before the tick's `now` that the status was last updated.
+    gate_age_s: i64,
     /// The zai 5h window answer `real_room` would give; None is a failed
     /// probe.
     room: Option<bool>,
@@ -80,6 +82,7 @@ impl World {
             files_b: String::new(),
             armed: false,
             gate_status: String::new(),
+            gate_age_s: 60,
             // The healthy window: a zai pick keeps its lane. The capped
             // and unreadable shapes set their own room.
             room: Some(true),
@@ -260,12 +263,21 @@ impl World {
                     ok(&Value::Array(rows).to_string())
                 }
                 ["gh", "api", ..] if args.iter().any(|a| a.contains("/status")) => {
+                    if self.gate_status == "unread" {
+                        return Some(Run {
+                            ok: false,
+                            code: Some(1),
+                            stdout: String::new(),
+                            stderr: String::new(),
+                        });
+                    }
                     // GitHub's REST commit-status states are lowercase.
                     let statuses = if self.gate_status.is_empty() {
                         Vec::new()
                     } else {
                         vec![
-                            json!({"context": CONTEXT, "state": self.gate_status, "description": "fixture"}),
+                            json!({"context": CONTEXT, "state": self.gate_status, "description": "fixture",
+                                "updated_at": (now - chrono::Duration::seconds(self.gate_age_s)).to_rfc3339()}),
                         ]
                     };
                     ok(&json!({"statuses": statuses}).to_string())
@@ -1264,6 +1276,77 @@ fn a_second_grader_holding_a_stale_state_never_reposts_a_settled_run() {
     assert_eq!(posts.borrow().len(), 1, "the stale grader must not repost");
     // And it synced: the stale clone's run is gone after the re-read.
     assert!(stale.head_run.is_none());
+}
+
+// ── one machine owns a head's evals/gate status ──────────────────────
+
+/// A machine that first sees a head carrying another machine's status
+/// yields it: no post, no run. A pending past two hours is taken over, an
+/// unread status leaves the head for the next tick, and a head this machine
+/// queued yields too once a finished status lands before its launch.
+#[test]
+fn a_head_another_machine_posted_is_yielded_and_never_overwritten() {
+    let now = Utc::now();
+    for state in ["success", "pending", "unread"] {
+        let mut w = World::new("skills/x/SKILL.md\n");
+        w.with_baseline();
+        w.gate_status = state.into();
+        w.tick(true, now);
+        assert!(
+            w.posts.borrow().is_empty(),
+            "{state}: {:?}",
+            w.posts.borrow()
+        );
+        assert!(w.spawns.borrow().is_empty(), "{state}");
+        let held = load_state(&dir_of(&w)).heads.get(SHA).cloned();
+        match state {
+            "unread" => assert_eq!(held, None),
+            _ => assert_eq!(held.as_deref(), Some(ELSEWHERE), "{state}"),
+        }
+    }
+
+    // A pending the owner posted over two hours ago is taken over.
+    let mut w = World::new("skills/x/SKILL.md\n");
+    w.with_baseline();
+    w.gate_status = "pending".into();
+    w.gate_age_s = STALE_ELSEWHERE_S + 3600;
+    w.tick(true, now);
+    let posts = w.posts.borrow().join("\n");
+    assert!(posts.contains("run in flight"), "{posts}");
+    assert_eq!(w.spawns.borrow().len(), 1);
+
+    // A head queued here whose status another machine finished meanwhile
+    // yields at launch; an unread status keeps it queued.
+    let mut w = World::new("skills/x/SKILL.md\n");
+    w.with_baseline();
+    w.tick_as(true, now, false);
+    assert_eq!(w.posts.borrow().len(), 1, "queued pending only");
+    w.gate_status = "unread".into();
+    w.tick(true, now);
+    assert_eq!(
+        load_state(&dir_of(&w)).heads.get(SHA).map(String::as_str),
+        Some(QUEUED)
+    );
+    w.gate_status = "success".into();
+    w.tick(true, now);
+    assert_eq!(w.posts.borrow().len(), 1, "{:?}", w.posts.borrow());
+    assert!(w.spawns.borrow().is_empty());
+    assert_eq!(
+        load_state(&dir_of(&w)).heads.get(SHA).map(String::as_str),
+        Some(ELSEWHERE)
+    );
+
+    // gate-retry queues the yielded head and marks it: it launches here
+    // though the live status still reads success, and the launch clears the mark.
+    w.state(|s| {
+        queue_head(s, SHA, now.timestamp());
+        s.retried.insert(SHA.into());
+    });
+    w.tick(true, now);
+    assert_eq!(w.spawns.borrow().len(), 1);
+    let posts = w.posts.borrow().join("\n");
+    assert!(posts.contains("run in flight"), "{posts}");
+    assert!(load_state(&dir_of(&w)).retried.is_empty());
 }
 
 // ── the disarm sweep ─────────────────────────────────────────────────

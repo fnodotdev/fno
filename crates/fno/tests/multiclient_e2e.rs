@@ -876,10 +876,12 @@ fn multiclient_kill_server_live_stale_and_missing() {
         &["mux", "kill-server", "main", "--end-unkept", "--yes"],
     );
     assert!(out.status.success(), "end-unkept kill exits 0: {out:?}");
-    // Bounded wait for the kill to land: the Bye(killed) frame OR the socket
+    // Bounded wait for the kill to land: the Bye frame OR the socket
     // closing, whichever wins the race (the two are unordered). Capped well
     // under the job timeout; a timeout fails with a named reason + state dump.
-    c.wait_killed(10, |c| c.byes.iter().any(|r| r.contains("killed")));
+    c.wait_killed(10, |c| {
+        c.byes.iter().any(|r| r.contains("Open it again with: fno"))
+    });
     assert!(!scratch.sock().exists(), "socket must be unlinked");
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     loop {

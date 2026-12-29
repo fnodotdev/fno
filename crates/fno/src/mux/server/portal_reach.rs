@@ -1999,6 +1999,27 @@ impl Core {
             return true;
         }
         let name = row.name.clone();
+        let session = agent_harness_session_id(row).map(str::to_string);
+        let Some(verdict) = self.live_keeper_for(
+            client_id,
+            pid,
+            &name,
+            session.as_deref(),
+            held_focus::KeeperReplay::SeatRevive,
+        ) else {
+            return true;
+        };
+        match self.keeper_attach(pid, &name, verdict) {
+            held_focus::KeeperOutcome::Attached(_) => {
+                self.notice(
+                    client_id,
+                    format!("portal {idx}: re-adopted {name} from its keeper"),
+                );
+                return true;
+            }
+            held_focus::KeeperOutcome::Kept => return true,
+            held_focus::KeeperOutcome::Revive => {}
+        }
         self.notice(client_id, format!("portal {idx}: reviving {name}"));
         self.resolve_reentry(
             client_id,
