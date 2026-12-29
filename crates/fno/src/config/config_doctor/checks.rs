@@ -720,7 +720,7 @@ pub fn run_doctor(out: &mut String) -> i32 {
     // correcting command.
     let wrong_words = check_words(&layer_rows);
     for problem in &wrong_words {
-        let _ = writeln!(out, "[doctor] {problem}");
+        out.push_str(&format!("[doctor] {problem}\n"));
     }
     let refused = super::schema_walk::refusals(settings.json_schema(), &settings.raw);
     if !refused.is_empty() {
