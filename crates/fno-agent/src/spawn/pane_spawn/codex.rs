@@ -15,6 +15,7 @@
 //! default posture. A `--role` routes only claude, so it changes nothing here.
 //! The arm's gate is therefore the payload scan plus the `--node` leg, and the
 //! identity leaf renders from [`super::PaneContext::worker_name`].
+use crate::agent_lock::AgentLock;
 use crate::harness::{AsHarness, Harness};
 use crate::pid::Pid;
 use serde_json::Value;
@@ -29,6 +30,7 @@ use super::{
 use super::{FsMux, EXIT_REFUSAL, EXIT_SPAWN_FAILED};
 use crate::claims::now_ms;
 use crate::codex_inject::ReviewStartError;
+use crate::paths::AgentsHome;
 
 /// `_CODE_PAYLOAD_PREFIXES` (`rust_runtime.py:621`): a seed opening with one
 /// of these is a code workflow payload, and needs a resolved git grant.
@@ -123,7 +125,16 @@ impl PaneArm for CodexArm {
         // it, so a sibling pane's thread can never read as "the one new id".
         // An unreachable daemon stores None - distinct from empty, which
         // would let a loaded stranger bind (codex_pane.py:151-159).
-        store_baseline(capture_baseline(ctx));
+        // One bind at a time in a folder: the daemon names no pane for a new
+        // thread, so two panes booting together each see two new ids and
+        // neither binds. Release the old slot first, a second take of the
+        // same lock in this process would wait on itself.
+        drop(take_baseline());
+        let turn = bind_turn(&AgentsHome::from_env(), &ctx.cwd);
+        store_baseline(Baseline {
+            loaded: capture_baseline(ctx),
+            _turn: turn,
+        });
         // Pre-trust the launch cwd (`simple.rs`'s agy twin): the pane reaches
         // its prompt instead of parking on the folder-trust modal, whose row
         // carries no session id and stalled every spawn read behind it.
@@ -150,7 +161,10 @@ impl PaneArm for CodexArm {
     ) -> Result<ArmBind, PaneRefusal> {
         // The prepare() snapshot, taken. A later spawn overwrites the slot,
         // which is why the door answers one spawn per process.
-        let baseline = take_baseline();
+        let Baseline {
+            loaded: baseline,
+            _turn: turn,
+        } = take_baseline().unwrap_or_default();
         if pane.child_pid.is_none() {
             if let Err(failure) =
                 super::readiness::wait_alive_for_arm(&pane.session, pane.pane_id, &super::FsMux)
@@ -170,6 +184,8 @@ impl PaneArm for CodexArm {
             pane,
             &mut probe,
         );
+        // The next pane's baseline now holds this pane's thread.
+        drop(turn);
         if let ArmBind::Bound { session_id } = &bind {
             if let Some(seed) = &plan.held_seed {
                 deliver_seed_sync(session_id, seed, &ctx.cwd)
@@ -469,26 +485,65 @@ fn strip_remote_add_dirs(argv: &mut Vec<String>) {
     }
 }
 
-/// The prepare() -> bind_and_seed() channel for the pre-spawn daemon
-/// baseline. The pane door answers ONE spawn per process, so a single slot
-/// holds exactly this spawn's snapshot; prepare() overwrites, bind_and_seed()
-/// takes. `None` means the daemon could not answer pre-spawn - the oracle is
-/// DISABLED for the spawn, never treated as empty (codex_pane.py:151-159).
-fn baseline_slot() -> &'static Mutex<Option<HashSet<String>>> {
+/// The pre-spawn daemon snapshot and this folder's bind turn. `loaded: None`
+/// means the daemon could not answer pre-spawn - the oracle is DISABLED for the
+/// spawn, never treated as empty (codex_pane.py:151-159).
+#[derive(Default)]
+struct Baseline {
+    loaded: Option<HashSet<String>>,
+    _turn: Option<AgentLock>,
+}
+
+/// The prepare() -> bind_and_seed() channel. The pane door answers ONE spawn
+/// per process, so a single slot holds exactly this spawn's snapshot;
+/// prepare() overwrites, bind_and_seed() takes.
+fn baseline_slot() -> &'static Mutex<Option<Baseline>> {
     use std::sync::OnceLock;
-    static SLOT: OnceLock<Mutex<Option<HashSet<String>>>> = OnceLock::new();
+    static SLOT: OnceLock<Mutex<Option<Baseline>>> = OnceLock::new();
     SLOT.get_or_init(|| Mutex::new(None))
 }
 
-fn store_baseline(baseline: Option<HashSet<String>>) {
-    *baseline_slot().lock().unwrap_or_else(|p| p.into_inner()) = baseline;
+fn store_baseline(baseline: Baseline) {
+    *baseline_slot().lock().unwrap_or_else(|p| p.into_inner()) = Some(baseline);
 }
 
-fn take_baseline() -> Option<HashSet<String>> {
+fn take_baseline() -> Option<Baseline> {
     baseline_slot()
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .take()
+}
+
+/// How long a spawn waits for the panes ahead of it. Each holds its turn for
+/// one bind window at most, so this covers a queue of them.
+const BIND_TURN_WAIT: Duration = Duration::from_secs(600);
+
+/// The flock that orders codex pane binds in one folder. `None` after the wait
+/// ceiling or on an unwritable locks dir: the spawn goes on unordered.
+fn bind_turn(home: &AgentsHome, cwd: &Path) -> Option<AgentLock> {
+    use sha2::{Digest, Sha256};
+    let cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
+    let digest = format!("{:x}", Sha256::digest(cwd.to_string_lossy().as_bytes()));
+    AgentLock::acquire(
+        home,
+        &format!("codex-bind-{}", &digest[..16]),
+        BIND_TURN_WAIT,
+    )
+    .ok()
+}
+
+/// Session ids some registry row already names. A thread spawned beside this
+/// pane is new to the daemon too, and it is not this pane's.
+fn held_session_ids() -> HashSet<String> {
+    crate::state::load_registry(&AgentsHome::shared_registry_json())
+        .map(|registry| {
+            registry
+                .entries
+                .into_iter()
+                .filter_map(|entry| entry.harness_session_id)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// The loaded-session ids the daemon reports for `ctx.cwd`, as a
@@ -538,13 +593,17 @@ fn binding_window_ms() -> u64 {
         .unwrap_or(60_000)
 }
 
-/// The one new session id the daemon reports for this cwd, or `None` (zero,
-/// or two-or-more - a sibling race). Pure form of `_codex_daemon_candidate`'s
-/// diff (codex_pane.py:184-191).
-fn sole_new_id(loaded: &HashSet<String>, baseline: &HashSet<String>) -> Option<String> {
-    let new_ids: Vec<&String> = loaded.difference(baseline).collect();
-    match new_ids.len() {
-        1 => Some(new_ids[0].clone()),
+/// The one new session id the daemon reports for this cwd that no row holds, or
+/// `None` (zero, or two-or-more - a sibling race). Pure form of
+/// `_codex_daemon_candidate`'s diff (codex_pane.py:184-191).
+fn sole_new_id(
+    loaded: &HashSet<String>,
+    baseline: &HashSet<String>,
+    held: &HashSet<String>,
+) -> Option<String> {
+    let mut new_ids = loaded.difference(baseline).filter(|id| !held.contains(*id));
+    match (new_ids.next(), new_ids.next()) {
+        (Some(id), None) => Some(id.clone()),
         _ => None,
     }
 }
@@ -583,7 +642,7 @@ impl<'a> BindProbe<'a> {
         let daemon_probe = Box::new(move || {
             let baseline = owned_baseline.as_ref()?;
             let loaded = discover_loaded_for_cwd(&cwd).ok()?;
-            sole_new_id(&loaded, baseline)
+            sole_new_id(&loaded, baseline, &held_session_ids())
         });
         let session = pane.session.clone();
         let pane_id = pane.pane_id;
@@ -808,4 +867,21 @@ fn open_file_paths(pid: i32) -> Vec<PathBuf> {
     Pid::try_from(i64::from(pid))
         .map(|p| p.open_file_paths())
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_session_binds_only_when_it_is_the_one_no_row_holds() {
+        let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<HashSet<_>>();
+        let loaded = ids(&["old", "thread", "pane"]);
+        let baseline = ids(&["old"]);
+        assert_eq!(sole_new_id(&loaded, &baseline, &ids(&[])), None);
+        assert_eq!(
+            sole_new_id(&loaded, &baseline, &ids(&["thread"])),
+            Some("pane".to_string())
+        );
+    }
 }
