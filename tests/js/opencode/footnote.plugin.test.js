@@ -1001,6 +1001,7 @@ describe("opencode file tools name their file to the real guards", () => {
         // OpenCode 2 `path`, OpenCode 1 `filePath`, and a patch's headers.
         await run("edit", { path: join(task, "a.txt") })
         await run("write", { filePath: join(task, "a.txt"), content: "x" })
+        await run("multiedit", { filePath: join(task, "a.txt"), edits: [] })
         await run("patch", patch(".claude/worktrees/x-1/a.txt"))
         await expect(run("edit", { path: "a.txt" })).rejects.toThrow("checkout are blocked")
         await expect(run("patch", patch("a.txt"))).rejects.toThrow("checkout are blocked")

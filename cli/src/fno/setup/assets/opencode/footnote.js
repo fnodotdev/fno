@@ -448,6 +448,7 @@ const TOOL_TO_CLAUDE = {
   bash: "Bash",
   shell: "Bash",
   edit: "Edit",
+  multiedit: "Edit",
   write: "Write",
   patch: "Edit",
   apply_patch: "Edit",
@@ -614,7 +615,7 @@ function firstDenial(stdouts) {
 // The guards read tool_input.file_path. OpenCode names the file `path` (2.x)
 // or `filePath` (1.x), and a patch names its files inside its text. Without a
 // named file a guard judges the session's folder and refuses the wrong edit.
-const ONE_FILE_TOOLS = new Set(["edit", "write", "read"])
+const ONE_FILE_TOOLS = new Set(["edit", "multiedit", "write", "read"])
 const PATCH_TOOLS = new Set(["patch", "apply_patch"])
 // Trimmed before the match: OpenCode's patch parser accepts indented headers.
 const PATCH_HEADER = /^\*\*\* (?:Add File|Update File|Delete File|Move to):(.+)$/
