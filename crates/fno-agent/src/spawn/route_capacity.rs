@@ -11,7 +11,7 @@
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 
-use crate::accounts::state::{parse_health, parse_usage};
+use crate::accounts::state::{parse_health, parse_usage, Health, Snapshot};
 use crate::fallback_chain::headroom;
 
 /// The harnesses the Python default named, plus every inventory row's harness.
@@ -205,6 +205,50 @@ fn rank(state: &str) -> i32 {
     }
 }
 
+/// One account's reading: the refresh's in-memory observation wins over the
+/// disk read, and a refresh that itself reported unknown names its reason.
+fn account_reading(
+    account: &str,
+    refreshed: Option<&Map<String, Value>>,
+    health: Option<&Health>,
+    usage: Option<&Snapshot>,
+    now: f64,
+) -> (String, String, Option<f64>, Option<f64>) {
+    match refreshed.and_then(|m| m.get(account)) {
+        Some(row) if row.get("windows").is_some() => {
+            let snap = crate::accounts::state::parse_snapshot(row);
+            let hv = headroom(None, snap.as_ref(), now);
+            (
+                hv.verdict.as_str().to_string(),
+                hv.source.to_string(),
+                hv.observed_at,
+                hv.resets_at,
+            )
+        }
+        Some(row) => {
+            let reason = row
+                .get("reason")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown");
+            (
+                "unknown".to_string(),
+                format!("refresh:{reason}"),
+                None,
+                None,
+            )
+        }
+        None => {
+            let hv = headroom(health, usage, now);
+            (
+                hv.verdict.as_str().to_string(),
+                hv.source.to_string(),
+                hv.observed_at,
+                hv.resets_at,
+            )
+        }
+    }
+}
+
 /// The lane vendors without an account record that `has_reading` finds a probe
 /// reading for.
 fn lane_vendor_extras(accounts: &[String], has_reading: impl Fn(&str) -> bool) -> Vec<String> {
@@ -258,43 +302,13 @@ pub(crate) fn capacity(
         let mut best: Option<String> = None;
         let mut window = "absent".to_string();
         for account in accounts.iter().chain(&extras) {
-            let (state, source, observed, reset): (String, String, Option<f64>, Option<f64>) =
-                match refreshed.and_then(|m| m.get(account)) {
-                    // The in-memory observation wins over the disk read.
-                    Some(row) if row.get("windows").is_some() => {
-                        let snap = crate::accounts::state::parse_snapshot(row);
-                        let hv = headroom(None, snap.as_ref(), now);
-                        (
-                            hv.verdict.as_str().to_string(),
-                            hv.source.to_string(),
-                            hv.observed_at,
-                            hv.resets_at,
-                        )
-                    }
-                    // The refresh itself reported unknown for this account:
-                    // its reason is the provenance.
-                    Some(row) => {
-                        let reason = row
-                            .get("reason")
-                            .and_then(Value::as_str)
-                            .unwrap_or("unknown");
-                        (
-                            "unknown".to_string(),
-                            format!("refresh:{reason}"),
-                            None,
-                            None,
-                        )
-                    }
-                    None => {
-                        let hv = headroom(health.get(account), usage.get(account), now);
-                        (
-                            hv.verdict.as_str().to_string(),
-                            hv.source.to_string(),
-                            hv.observed_at,
-                            hv.resets_at,
-                        )
-                    }
-                };
+            let (state, source, observed, reset) = account_reading(
+                account,
+                refreshed,
+                health.get(account),
+                usage.get(account),
+                now,
+            );
             detail.insert(account.clone(), json!(state));
             sources.insert(account.clone(), json!(source));
             observed_at.insert(account.clone(), json!(observed));
