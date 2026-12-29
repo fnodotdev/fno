@@ -202,8 +202,15 @@ fn unknown_refusal_names_the_refresh_that_did_not_answer() {
         "lanes_raw": ["codex-luna"],
         "capacity_refresh": true,
     })));
-    assert_eq!(out["refusal_terminal"]["class"], "unknown-refuse", "{out}");
-    let text = out["refusal_terminal"]["text"].as_str().unwrap();
+    assert_eq!(
+        out.pointer("/refusal_terminal/class"),
+        Some(&json!("unknown-refuse")),
+        "{out}"
+    );
+    let text = out
+        .pointer("/refusal_terminal/text")
+        .and_then(Value::as_str)
+        .unwrap();
     assert!(
         text.contains("the usage refresh in this call did not answer in time"),
         "terminal: {text}"
@@ -213,7 +220,10 @@ fn unknown_refusal_names_the_refresh_that_did_not_answer() {
         "terminal: {text}"
     );
     let plain = resolve_slot_payload(&slot_env_payload(json!({"lanes_raw": ["codex-luna"]})));
-    let text = plain["refusal_terminal"]["text"].as_str().unwrap();
+    let text = plain
+        .pointer("/refusal_terminal/text")
+        .and_then(Value::as_str)
+        .unwrap();
     assert!(!text.contains("in this call"), "terminal: {text}");
 }
 

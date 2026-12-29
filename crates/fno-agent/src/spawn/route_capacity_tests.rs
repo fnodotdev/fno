@@ -255,18 +255,22 @@ fn scoped_refresh_leaves_other_accounts_untouched() {
         ],
     );
     let before = capacity(&inv(json!([])), env.dir.path(), now(), None);
-    assert_eq!(before["claude"]["accounts"]["a"], "unknown");
+    assert_eq!(
+        before.pointer("/claude/accounts/a"),
+        Some(&json!("unknown"))
+    );
     let scoped: Map<String, Value> = serde_json::from_value(json!({
         "a": {"source": "probe", "probed_at": now(), "partial": false,
               "windows": [{"label": "daily", "used_pct": 1.0, "resets_at": null}]},
     }))
     .unwrap();
     let after = capacity(&inv(json!([])), env.dir.path(), now(), Some(&scoped));
-    assert_eq!(after["claude"]["accounts"]["a"], "ok");
+    assert_eq!(after.pointer("/claude/accounts/a"), Some(&json!("ok")));
     for key in ["accounts", "sources", "observed_at", "resets"] {
         for other in ["b", "c"] {
             assert_eq!(
-                after["claude"][key][other], before["claude"][key][other],
+                after.pointer(&format!("/claude/{key}/{other}")),
+                before.pointer(&format!("/claude/{key}/{other}")),
                 "{key}.{other} moved under a refresh scoped to a"
             );
         }

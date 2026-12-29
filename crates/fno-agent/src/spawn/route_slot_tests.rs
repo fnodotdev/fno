@@ -1325,7 +1325,7 @@ fn vendor_route_lane_reads_its_vendor_not_the_slot() {
 
     let out = walk();
     assert_eq!(out["status"], "pick", "chain: {:?}", out["chain"]);
-    assert_eq!(out["candidate"]["lane"], "zai-flash");
+    assert_eq!(out.pointer("/candidate/lane"), Some(&json!("zai-flash")));
     assert!(!marker.exists(), "a fresh vendor reading refreshed anyway");
 
     // zai really exhausted: the lane reads exhausted, not the slot's unknown.
@@ -1335,7 +1335,12 @@ fn vendor_route_lane_reads_its_vendor_not_the_slot() {
     )
     .unwrap();
     let out = walk();
-    assert_eq!(out["status"], "none", "chain: {:?}", out["chain"]);
+    assert_eq!(
+        out.pointer("/status"),
+        Some(&json!("none")),
+        "chain: {:?}",
+        chain_of(&out)
+    );
     assert!(
         chain_of(&out)
             .iter()
@@ -1426,9 +1431,9 @@ fn every_unknown_lane_arms_the_refresh_in_any_window() {
         "inventory": {"declared": false, "rows": [inv_row("sonnet-a"), inv_row("sonnet-b")]},
         "capacity_refresh": true,
     })));
-    assert!(marker.exists(), "chain: {:?}", out["chain"]);
+    assert!(marker.exists(), "chain: {:?}", chain_of(&out));
     assert_eq!(out["status"], "pick", "chain: {:?}", out["chain"]);
-    assert_eq!(out["candidate"]["lane"], "sonnet-a");
+    assert_eq!(out.pointer("/candidate/lane"), Some(&json!("sonnet-a")));
     assert!(
         chain_of(&out)
             .iter()

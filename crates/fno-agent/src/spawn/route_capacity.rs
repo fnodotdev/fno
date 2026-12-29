@@ -144,10 +144,11 @@ fn probe_readings(
     let (tx, rx) = std::sync::mpsc::channel();
     let cwd = cwd.to_path_buf();
     std::thread::spawn(move || {
-        let _ = tx.send(match ids {
+        let answer = match ids {
             Some(ids) => crate::accounts::usage::refreshed_for(&cwd, &ids),
             None => crate::accounts::usage::refreshed(&cwd),
-        });
+        };
+        tx.send(answer).ok();
     });
     rx.recv_timeout(timeout).ok().flatten()
 }
@@ -204,6 +205,17 @@ fn rank(state: &str) -> i32 {
     }
 }
 
+/// The lane vendors without an account record that `has_reading` finds a probe
+/// reading for.
+fn lane_vendor_extras(accounts: &[String], has_reading: impl Fn(&str) -> bool) -> Vec<String> {
+    crate::accounts::usage::LANE_VENDORS
+        .iter()
+        .filter(|v| !accounts.iter().any(|a| a == **v))
+        .filter(|v| has_reading(**v))
+        .map(|v| v.to_string())
+        .collect()
+}
+
 /// The capacity map the walk reads: `{harness: {state, window, accounts,
 /// sources, observed_at, evidence, resets}}`, byte-compatible with what the
 /// Python resolver produced and `route_slot::row_capacity` already reads.
@@ -236,12 +248,9 @@ pub(crate) fn capacity(
         // A lane vendor (zai) is matched on a route, on any harness, and may have
         // no account record, yet its probe reading lives in the state file or
         // the refresh. It rides its own entry and never joins the aggregate.
-        let extras: Vec<String> = crate::accounts::usage::LANE_VENDORS
-            .iter()
-            .filter(|v| !accounts.iter().any(|a| a == **v))
-            .filter(|v| usage.contains_key(**v) || refreshed.is_some_and(|m| m.contains_key(**v)))
-            .map(|v| v.to_string())
-            .collect();
+        let extras = lane_vendor_extras(&accounts, |v| {
+            usage.contains_key(v) || refreshed.is_some_and(|m| m.contains_key(v))
+        });
         let mut detail: Map<String, Value> = Map::new();
         let mut sources: Map<String, Value> = Map::new();
         let mut observed_at: Map<String, Value> = Map::new();
