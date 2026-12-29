@@ -1140,7 +1140,7 @@ fn a_spent_deadline_names_its_steps_and_a_cut_fmt_run_is_no_verdict() {
     let _path = crate::path_test_guard();
     let t = tempfile::tempdir().unwrap();
     let d = t.path();
-    std::fs::create_dir_all(d.join("crates").join("fno")).unwrap();
+    std::fs::create_dir_all(d.join("crates/fno")).unwrap();
     let root = d.display();
     let git = write_exec(
         d,
