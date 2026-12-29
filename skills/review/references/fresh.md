@@ -44,7 +44,7 @@ Per harness the dispatch primitive is:
 **A report with findings.** The reviewer returns the report and a findings JSON array (the shape single-lane.md's Report section defines). Write the array to a temp file with the Write tool, and emit from THIS session with the fresh context stamps in the positional slots. Run from the worktree root. The shell resolves a variable such as `${SKILL_DIR}` against its own environment, and an empty value breaks the path. Spell the skill's absolute base directory, the one the harness names at skill load, in the command.
 
 ```bash
-bash <SKILL_DIR>/skills/review/scripts/emit-attestation.sh code-review pass fresh fork --findings-file "$FINDINGS"
+bash <SKILL_DIR>/scripts/emit-attestation.sh code-review pass fresh fork --findings-file "$FINDINGS"
 ```
 
 `reviewer_context=fresh`, `execution_context=fork`. The typed `pass` is ignored on this path: the classifier measures the verdict from the findings record. Then fix the findings HERE, in this session, and run `--verify-fixes` here. A scoped fix-verification is not a round.
@@ -54,7 +54,7 @@ bash <SKILL_DIR>/skills/review/scripts/emit-attestation.sh code-review pass fres
 **Silence.** No return, an error, an empty message, or prose with no findings array is NOT a review, never a pass. A report that leaves out a file in the diff Phase 0 served (`fno do review read`) is silence too. The receipt line prints `files <n>`. Emit no attestation. Journal the terminal attempt with the emitter's refusal mode, as a plain argv call:
 
 ```bash
-bash <SKILL_DIR>/skills/review/scripts/emit-attestation.sh --refuse fresh_reviewer_silent
+bash <SKILL_DIR>/scripts/emit-attestation.sh --refuse fresh_reviewer_silent
 ```
 
 The writer resolves the invocation id, head, and branch itself, journals one refused `review_invocation` row, and exits 1. The exit is the refusal. The row is the record, so the attempt reads as attempted-and-refused, never as never-attempted. Print `fresh review did not return; not reviewed` and stop the fresh attempt. Re-run bare only as a user decision. Under `/fno:target`, the run takes the bare rerun itself and prints the fallback line from phase-bodies.md Review Phase (4). The bare round still records self.
