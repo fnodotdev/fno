@@ -200,6 +200,7 @@ fn marker_sink(
     session_id: &str,
     event: &str,
     resume: bool,
+    paneless: bool,
 ) -> Option<std::path::PathBuf> {
     let in_pane =
         std::env::var_os("FNO_PANE").is_some_and(|v| !v.is_empty()) && is_pane_host(session_id);
@@ -233,7 +234,10 @@ fn marker_sink(
         crate::harness::Harness::Codex | crate::harness::Harness::Opencode
     );
     if !in_pane
-        && (!daemon_hosted || under_another_harness(harness) || is_spawned_session(session_id))
+        && (!daemon_hosted
+            || paneless
+            || under_another_harness(harness)
+            || is_spawned_session(session_id))
     {
         return None;
     }
@@ -249,6 +253,42 @@ fn marker_sink(
         std::fs::write(cache, tty.to_string_lossy().as_bytes()).ok();
     }
     Some(tty)
+}
+
+/// True when the payload's codex rollout names a client with no terminal of
+/// its own (`codex exec`, the desktop app): it has no pane to mark.
+fn is_paneless_codex(payload: &serde_json::Value) -> bool {
+    use serde::Deserialize;
+    use std::io::BufRead;
+    #[derive(Deserialize)]
+    struct Fire {
+        transcript_path: Option<std::path::PathBuf>,
+    }
+    #[derive(Deserialize)]
+    struct Head {
+        payload: Meta,
+    }
+    #[derive(Deserialize)]
+    struct Meta {
+        originator: Option<String>,
+    }
+    let Some(path) = Fire::deserialize(payload)
+        .ok()
+        .and_then(|fire| fire.transcript_path)
+    else {
+        return false;
+    };
+    let Ok(file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut line = String::new();
+    if std::io::BufReader::new(file).read_line(&mut line).is_err() {
+        return false;
+    }
+    serde_json::from_str::<Head>(&line)
+        .ok()
+        .and_then(|head| head.payload.originator)
+        .is_some_and(|o| o.contains("exec") || o.contains("Desktop"))
 }
 
 /// Where a session's harness tty is remembered, per pane.
@@ -748,13 +788,13 @@ pub(crate) fn process(harness: &str, event: &str, payload: &serde_json::Value) {
     }
     // The report goes first: a marker lookup that runs long must not cost it.
     report_state(&ev, &decision);
-    mark_turn(harness, &ev, &decision);
+    mark_turn(harness, &ev, &decision, payload);
 }
 
 /// Marker lane: mux panes only, and independent of the parse (a malformed
 /// payload still emits via the presence-gate degrade), so a pane's block
 /// scanner segments every turn even when the report cannot fly.
-fn mark_turn(harness: &str, ev: &HookEvent, decision: &Decision) {
+fn mark_turn(harness: &str, ev: &HookEvent, decision: &Decision, payload: &serde_json::Value) {
     // Only the session that runs `/target` here re-opens after a done.
     let owns_manifest = || {
         !ev.session_id.is_empty()
@@ -769,7 +809,8 @@ fn mark_turn(harness: &str, ev: &HookEvent, decision: &Decision) {
     );
     if !markers.is_empty() {
         let resume = markers == [MARKER_RESUME];
-        if let Some(sink) = marker_sink(harness, &ev.session_id, &ev.event, resume) {
+        let paneless = !resume && is_paneless_codex(payload);
+        if let Some(sink) = marker_sink(harness, &ev.session_id, &ev.event, resume, paneless) {
             emit_markers(&markers, sink);
         }
     }
