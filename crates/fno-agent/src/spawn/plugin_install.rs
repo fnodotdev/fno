@@ -1209,9 +1209,14 @@ pub fn pack_status(harness: &str) -> Option<String> {
 
 /// Where claude reads its plugins from: the install door's resolution.
 pub(crate) fn claude_config_dir() -> PathBuf {
+    claude_config_dir_in(&dirs_home())
+}
+
+/// The same resolution under a named home.
+pub fn claude_config_dir_in(home: &Path) -> PathBuf {
     match std::env::var_os("CLAUDE_CONFIG_DIR") {
         Some(dir) if !dir.is_empty() => PathBuf::from(dir),
-        _ => dirs_home().join(".claude"),
+        _ => home.join(".claude"),
     }
 }
 

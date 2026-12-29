@@ -285,10 +285,7 @@ fn candidate_registration(home: &Path) -> Option<Option<String>> {
         #[serde(rename = "ref")]
         git_ref: Option<String>,
     }
-    let dir = std::env::var_os("CLAUDE_CONFIG_DIR")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".claude"));
+    let dir = fno_agent::plugin_install::claude_config_dir_in(home);
     let text = std::fs::read_to_string(dir.join("plugins/known_marketplaces.json")).ok()?;
     let known: Known = serde_json::from_str(&text).ok()?;
     known.candidate.map(|entry| entry.source.git_ref)
