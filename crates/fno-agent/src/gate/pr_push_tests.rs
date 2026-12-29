@@ -1136,3 +1136,42 @@ fn a_spent_deadline_names_the_slow_step_and_the_step_that_never_started() {
     assert!(line.ends_with(crate::bounded_cmd::NEVER_STARTED), "{line}");
     assert!(late.timeout_bound().is_none());
 }
+
+#[test]
+fn a_fmt_run_that_is_cut_is_unfinished_and_one_that_fails_is_red() {
+    let _path = crate::path_test_guard();
+    let t = tempfile::tempdir().unwrap();
+    let d = t.path();
+    std::fs::create_dir_all(d.join("crates").join("fno")).unwrap();
+    let root = d.display();
+    let git = write_exec(
+        d,
+        "git",
+        &format!(
+            "#!/bin/sh\ncase \"$1\" in diff) echo crates/fno/src/a.rs;; rev-parse) echo {root};; esac\n"
+        ),
+    );
+    write_exec(
+        d,
+        "rustup",
+        "#!/bin/sh\nif [ \"$1\" = toolchain ]; then echo 1.94.1; exit 0; fi\nif [ -f \"$(dirname \"$0\")/hang\" ]; then sleep 30; fi\necho 'Diff in a.rs'; exit 1\n",
+    );
+    let git = git.to_string_lossy().into_owned();
+    let saved = std::env::var_os("PATH").unwrap_or_default();
+    let mut path = d.as_os_str().to_os_string();
+    path.push(":");
+    path.push(&saved);
+    std::env::set_var("PATH", &path);
+
+    let red = fmt_gate(&git, d, "origin/main");
+    std::fs::write(d.join("hang"), "").unwrap();
+    crate::bounded_cmd::push_deadline_start(Duration::from_secs(3));
+    let cut = fmt_gate(&git, d, "origin/main");
+    let _ = crate::bounded_cmd::push_deadline_finish();
+    std::env::set_var("PATH", saved);
+
+    assert!(matches!(&red, Some((PreflightMode::Fmt, false, r)) if r.contains("Diff in a.rs")));
+    assert!(
+        matches!(&cut, Some((PreflightMode::Unfinished, false, r)) if r.contains("cargo fmt --check"))
+    );
+}
