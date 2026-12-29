@@ -6,6 +6,10 @@ use std::cell::RefCell;
 #[derive(Default)]
 pub struct Fake {
     pub branch: Option<String>,
+    /// Branch answers for named folders, read before `branch`; a None entry
+    /// is a folder where the read fails (no checkout). A folder not named
+    /// here reads `branch`, which keeps the one-field tests simple.
+    pub branches: Vec<(PathBuf, Option<String>)>,
     pub node_ids: Vec<String>,
     pub in_flight: Option<Value>,
     pub stamps: PathBuf,
@@ -14,7 +18,10 @@ pub struct Fake {
 }
 
 impl Probes for Fake {
-    fn current_branch(&self) -> Option<String> {
+    fn current_branch_in(&self, dir: &Path) -> Option<String> {
+        if let Some((_, branch)) = self.branches.iter().find(|(d, _)| d == dir) {
+            return branch.clone();
+        }
         self.branch.clone()
     }
     fn branch_node_ids(&self, _head_ref: &str) -> Vec<String> {

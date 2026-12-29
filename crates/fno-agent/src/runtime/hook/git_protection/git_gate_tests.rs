@@ -1,5 +1,5 @@
 use super::super::fake::{bash, Fake};
-use super::super::{judge_with, Ctx};
+use super::super::{judge_with, push_probe_dir, Ctx};
 use super::*;
 
 fn ctx<'a>(dir: &Path, fake: &'a Fake) -> Ctx<'a> {
@@ -21,7 +21,8 @@ fn feature(dir: &Path) -> Fake {
 #[test]
 fn a_push_to_a_protected_branch_is_refused_in_every_spelling() {
     let dir = tempfile::tempdir().unwrap();
-    let fake = feature(dir.path());
+    let mut fake = feature(dir.path());
+    fake.branches = vec![(PathBuf::from("/mainrepo"), Some("main".into()))];
     let c = ctx(dir.path(), &fake);
     for cmd in [
         "git push origin main",
@@ -36,6 +37,8 @@ fn a_push_to_a_protected_branch_is_refused_in_every_spelling() {
         "sudo -u me git push origin develop",
         "bash -c \"git push origin main\"",
         "echo 'oops && git push origin main",
+        "cd $x && git push origin main",
+        "cd /task && git -C /mainrepo push origin HEAD",
     ] {
         let refusal = judge_with(&bash(cmd), &c).unwrap_or_else(|| panic!("allowed: {cmd}"));
         assert!(
@@ -68,6 +71,129 @@ fn a_feature_push_and_quoted_prose_are_not_protected_pushes() {
     // From a cwd on main, a bare or remote-only push lands on main.
     assert!(judge_with(&bash("git push"), &c).is_some());
     assert!(judge_with(&bash("git push origin HEAD"), &c).is_some());
+}
+
+#[test]
+fn the_fallback_branch_read_follows_the_folder_the_push_runs_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut fake = feature(dir.path());
+    // The work folder sits on main; the task folder runs its own branch; a
+    // second repo sits on main; one folder has no checkout to read.
+    fake.branch = Some("main".into());
+    let task = dir.path().join("task");
+    let other = dir.path().join("other-on-main");
+    let ghost = dir.path().join("ghost");
+    fake.branches = vec![
+        (task.clone(), Some("feature/first".into())),
+        (other.clone(), Some("main".into())),
+        (ghost.clone(), None),
+    ];
+    let c = ctx(dir.path(), &fake);
+
+    // A plain leading cd or a literal -C names the folder the push runs in,
+    // so a task folder on its own branch pushes without a refusal.
+    for cmd in [
+        format!("cd {} && git push origin HEAD", task.display()),
+        format!("cd {} && git push", task.display()),
+        "cd ./task && git push origin HEAD".to_string(),
+        format!("git -C {} push origin HEAD", task.display()),
+        "git -C task push origin HEAD".to_string(),
+    ] {
+        assert_eq!(judge_with(&bash(&cmd), &c), None, "{}", cmd);
+    }
+
+    // The payload's work folder itself on its own branch reads the same way
+    // when it is the folder the guard holds.
+    let c_task = ctx(&task, &fake);
+    assert_eq!(judge_with(&bash("git push"), &c_task), None);
+
+    // Every push that lands on main or master stays refused: the named
+    // folder, the work folder, or a stated folder whose branch read fails.
+    for cmd in [
+        "git push origin main".to_string(),
+        format!("git -C {} push origin HEAD", other.display()),
+        format!(
+            "cd {} && git -C {} push origin HEAD",
+            task.display(),
+            other.display()
+        ),
+        format!("cd {} && git push", ghost.display()),
+        "cd $x && git push".to_string(),
+        format!(
+            "cd {} && git push && git -C {} push origin HEAD",
+            task.display(),
+            other.display()
+        ),
+        // A separator that breaks the cd's reach, a subshell, a git global
+        // or env assignment that moves the repo, and a pushd each leave the
+        // folder the push runs in uncertain, so the fallback reads the work
+        // folder, and the work folder is on main.
+        format!("cd {} | git push", task.display()),
+        format!("(cd {}) && git push", task.display()),
+        format!("git --git-dir={}/.git push", other.display()),
+        format!("GIT_DIR={}/.git git push", other.display()),
+        format!("pushd {} && git push", task.display()),
+        // A command between the cd and the push can move git: the
+        // allowlist returns None and the fallback reads the work folder.
+        format!(
+            "cd {} && export GIT_DIR={}/.git && git push",
+            task.display(),
+            other.display()
+        ),
+        // A bare relative cd target follows CDPATH in bash and can land in
+        // another tree, so it stays uncertain too.
+        "cd task && git push origin HEAD".to_string(),
+        // A git call that is not the push can move the branch in the
+        // stated folder before the push runs: the checkout flips task to
+        // main, and the push from task then sends main.
+        format!("cd {} && git checkout main && git push", task.display()),
+    ] {
+        let refusal = judge_with(&bash(&cmd), &c).unwrap_or_else(|| panic!("allowed: {cmd}"));
+        assert!(
+            refusal.contains("BLOCKED: Direct push to protected branch"),
+            "{cmd}: {refusal}"
+        );
+    }
+}
+
+#[test]
+fn the_walker_names_only_a_plainly_stated_folder() {
+    let base = PathBuf::from("/work");
+    // One plain leading cd or one literal -C names the folder, absolute or
+    // ./-prefixed; after a cd a relative -C joins the folder the cd left. A
+    // bare push is certain too: it runs in the work folder.
+    for (cmd, want) in [
+        ("cd /task && git push", Some(PathBuf::from("/task"))),
+        ("git -C /r push origin HEAD", Some(PathBuf::from("/r"))),
+        ("cd ./task && git push", Some(PathBuf::from("/work/task"))),
+        (
+            "git -C task push origin HEAD",
+            Some(PathBuf::from("/work/task")),
+        ),
+        ("cd /a && git -C rel push", Some(PathBuf::from("/a/rel"))),
+        ("git push", Some(PathBuf::from("/work"))),
+    ] {
+        assert_eq!(push_probe_dir(cmd, &base), want, "{cmd}");
+    }
+    // A variable, a substitution, two cds, two -Cs, pushes naming different
+    // folders, a bare or flagged cd, a bare relative cd target (CDPATH), a
+    // command that is neither the cd nor a git call, and a git call that is
+    // no push (it can move the branch before the push runs) leave the
+    // folder uncertain: None keeps the work folder.
+    for cmd in [
+        "cd $x && git push",
+        "cd /a && echo $(git push)",
+        "cd /a && cd /b && git push",
+        "git -C /a -C /b push",
+        "cd /a && git push && git -C /b push",
+        "cd",
+        "cd -L x && git push",
+        "cd /a && git status",
+        "cd task && git push",
+        "cd /a && export GIT_DIR=/b/.git && git push",
+    ] {
+        assert_eq!(push_probe_dir(cmd, &base), None, "{cmd}");
+    }
 }
 
 #[test]

@@ -202,7 +202,7 @@ fn one_closure_refusal(
         return None;
     }
     let head_ref = head
-        .or_else(|| ctx.probes.current_branch())
+        .or_else(|| ctx.probes.current_branch_in(&ctx.cwd))
         .unwrap_or_default();
     let ids = ctx.probes.branch_node_ids(&head_ref);
     if ids.is_empty() || closure_marker().is_match(command) {

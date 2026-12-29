@@ -173,7 +173,7 @@ pub(super) fn is_a_push(command: &str) -> bool {
 }
 
 /// The protected branch this push lands on, or None.
-fn protected_push_target(command: &str, ctx: &Ctx) -> Option<String> {
+fn protected_push_target(command: &str, ctx: &Ctx, probe_dir: Option<&Path>) -> Option<String> {
     static ALL: OnceLock<Regex> = OnceLock::new();
     if !is_a_push(command) {
         return None;
@@ -187,14 +187,24 @@ fn protected_push_target(command: &str, ctx: &Ctx) -> Option<String> {
         if PROTECTED_BRANCHES.contains(&branch.as_str()) {
             return Some(branch.clone());
         }
-        // A named non-protected destination is authoritative over the cwd's
-        // branch: a background ship from a cwd on main pushes feature/x.
+        // A named non-protected destination is authoritative over the folder's
+        // branch: a background ship from a folder on main pushes feature/x.
         if push_names_explicit_dest(command) {
             return None;
         }
     }
+    // The push's own folder when the command states it plainly, else the
+    // tool call's work folder (the answer of today). A read that fails in a
+    // stated folder leans back to the work folder: `cd /gone; git push`
+    // leaves the push where the shell stands, which is the work folder.
+    let dir = probe_dir.unwrap_or(ctx.cwd.as_path());
     ctx.probes
-        .current_branch()
+        .current_branch_in(dir)
+        .or_else(|| {
+            (probe_dir.is_some() && probe_dir != Some(ctx.cwd.as_path()))
+                .then(|| ctx.probes.current_branch_in(ctx.cwd.as_path()))
+                .flatten()
+        })
         .filter(|b| PROTECTED_BRANCHES.contains(&b.as_str()))
 }
 
@@ -252,8 +262,9 @@ pub(super) fn evaluate(
     has_approval: bool,
     allowlist_ok: bool,
     ctx: &Ctx,
+    probe_dir: Option<&Path>,
 ) -> Option<Decision> {
-    evaluate_gates(command, has_approval, allowlist_ok, ctx)
+    evaluate_gates(command, has_approval, allowlist_ok, ctx, probe_dir)
         .or_else(|| stale_lock_notice(command, ctx).map(Decision::Warn))
 }
 
@@ -262,13 +273,14 @@ fn evaluate_gates(
     has_approval: bool,
     allowlist_ok: bool,
     ctx: &Ctx,
+    probe_dir: Option<&Path>,
 ) -> Option<Decision> {
     if allowlist_ok && is_allowed_git_command(command) {
         return None;
     }
     // The branch gate first: it outranks the --no-verify approval, so
     // `git push --no-verify origin main` is a branch refusal.
-    let protected = protected_push_target(command, ctx);
+    let protected = protected_push_target(command, ctx, probe_dir);
     if let Some(branch) = &protected {
         record_block(&ctx.home, command);
         let no_verify = command.to_lowercase().contains("--no-verify");
@@ -293,7 +305,7 @@ fn evaluate_gates(
     // the sentence the operator reads. The debounce warns and proceeds.
     if is_a_push(command) {
         let branch = extract_branch_from_push(command)
-            .or_else(|| ctx.probes.current_branch())
+            .or_else(|| ctx.probes.current_branch_in(&ctx.cwd))
             .unwrap_or_default();
         if let Some(notice) = push_debounce_warning(&branch, ctx) {
             return Some(Decision::Warn(notice));

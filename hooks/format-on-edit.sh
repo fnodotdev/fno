@@ -17,6 +17,14 @@
 # real gate in scripts/ci/preflight.sh, so the hook here does work CI demands.
 # Add the Python leg the day the repo adopts `ruff format` repo-wide.
 #
+# fno formats Rust files only in its own repository. A repo carries the
+# docs/test-audit/scopes.tsv mark at its root when it wants this hook (the
+# fno repo does); in any other repo the hook prints nothing and changes
+# nothing, so an edit in a user's own project never installs a toolchain or
+# restyles a file fno's way. The rustfmt call itself sets
+# RUSTUP_AUTO_INSTALL=0: a missing pinned toolchain refuses, rustup never
+# downloads one in the middle of an edit.
+#
 # The one invariant: a formatter must NEVER fail the edit. Every failure path
 # here exits 0 - a missing toolchain, a syntax error the formatter rejects, a
 # path outside the repo. Type checks (mypy) and lints (clippy) stay in
@@ -74,6 +82,10 @@ format_one() {
     [ -f "$FILE_PATH" ] || return 0
     REPO_ROOT="$(_repo_root "$FILE_PATH" || true)"
     [ -n "$REPO_ROOT" ] || return 0
+    # fno formats Rust files only in its own repository: the scopes.tsv mark
+    # at the repo root is the opt-in (the same mark the pr-create test gate
+    # reads). Any other repo: print nothing, change nothing.
+    [ -f "$REPO_ROOT/docs/test-audit/scopes.tsv" ] || return 0
     case "$FILE_PATH" in
         /*) ABS="$FILE_PATH" ;;
         *)  ABS="$(cd "$(dirname "$FILE_PATH")" 2>/dev/null && pwd)/$(basename "$FILE_PATH")" || return 0 ;;
@@ -89,7 +101,9 @@ format_one() {
             esac
             command -v rustfmt >/dev/null 2>&1 || return 0
             local FMT_ERR ERR_FIRST
-            FMT_ERR="$(rustfmt "+$PINNED_FMT" --edition 2021 "$ABS" 2>&1 >/dev/null || true)"
+            # RUSTUP_AUTO_INSTALL=0: rustfmt's +channel refusal stays a
+            # refusal; rustup installs nothing for an edit.
+            FMT_ERR="$(RUSTUP_AUTO_INSTALL=0 rustfmt "+$PINNED_FMT" --edition 2021 "$ABS" 2>&1 >/dev/null || true)"
             ERR_FIRST="${FMT_ERR%%$'\n'*}"
             # A refusal that names a `-->` location is a parse break the next
             # cargo build would only find later; a refusal without one is the

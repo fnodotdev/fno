@@ -13,8 +13,11 @@
 //!
 //! A PreToolUse allow approves the whole Bash call, so anything this guard
 //! authorizes (an approved `--no-verify`) must stand alone. Its state
-//! lives under `${FNO_HOME:-~/.fno}`. Git reads run in the process cwd,
-//! never the payload cwd.
+//! lives under `${FNO_HOME:-~/.fno}`. Branch reads run in the folder the
+//! push runs in: the payload names the tool call's work folder, a plain
+//! leading `cd` or a literal `git -C` moves it, and an uncertain folder
+//! keeps the work folder (the answer this guard gave before it read
+//! payloads).
 
 mod gh_gates;
 mod git_gate;
@@ -33,7 +36,7 @@ pub(super) type Exec = Result<(i32, String, String), String>;
 /// Every read the guard makes outside its own state files. The real side
 /// runs git and this binary's own doors; tests answer from a fake.
 pub(super) trait Probes {
-    fn current_branch(&self) -> Option<String>;
+    fn current_branch_in(&self, dir: &Path) -> Option<String>;
     fn branch_node_ids(&self, head_ref: &str) -> Vec<String>;
     fn in_flight(&self, branch: &str) -> Option<Value>;
     fn push_stamps_dir(&self) -> PathBuf;
@@ -61,7 +64,7 @@ pub(super) enum Verdict {
 pub fn run(_args: &[String]) -> i32 {
     let raw = super::read_stdin();
     let payload: Value = serde_json::from_str(raw.trim()).unwrap_or(Value::Null);
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let cwd = payload_cwd(&payload);
     match judge(&payload, &cwd) {
         Verdict::Block(reason) => super::refusal::emit_one(super::refusal::Refusal::new(
             super::refusal::Guard::GitProtection,
@@ -132,6 +135,157 @@ fn home_expanded(dir: &str) -> PathBuf {
         }
         _ => PathBuf::from(dir),
     }
+}
+
+/// The folder the tool call runs in: the payload names it, and a harness
+/// that sends none leaves the process cwd.
+fn payload_cwd(payload: &Value) -> PathBuf {
+    payload
+        .pointer("/cwd")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
+}
+
+/// The folder a push in `command` runs in, when the command states it
+/// plainly: one plain `cd <dir>` as the first segment, or one literal
+/// `git -C <dir>` on the push. A variable, a substitution, a bare or
+/// flagged `cd`, a second `cd`, a second `-C`, or pushes naming different
+/// folders leave the folder uncertain, and None keeps the answer of today:
+/// the probe reads `base`, the tool call's work folder. Uncertain too: a
+/// subshell parenthesis anywhere, a separator that breaks the cd's reach
+/// (a pipe, or an async `&`), a wrapper before git, a repo-moving env
+/// assignment, any git global option besides `-C` and `-c`, a cd target
+/// that is neither absolute nor `./`-prefixed, and any command in the
+/// chain besides the leading cd and the git calls.
+pub(super) fn push_probe_dir(command: &str, base: &Path) -> Option<PathBuf> {
+    // A `(` opens a subshell: a cd inside one moves that shell, not the
+    // shell the push runs in. A quoted or commented paren keeps the same
+    // answer of today, so the raw check is safe.
+    if command.contains('(') {
+        return None;
+    }
+    let segs = segments::top_level_segments(command);
+    // A substitution runs in a subshell the walk cannot see into, so any
+    // command carrying one is uncertain throughout.
+    let carries_substitution = segs
+        .iter()
+        .flatten()
+        .any(|t| t.contains("SUBST") || t.contains('`') || t.contains("<(") || t.contains(">("));
+    if carries_substitution {
+        return None;
+    }
+    let mut cd_dir: Option<PathBuf> = None;
+    let mut push_dirs: Vec<PathBuf> = Vec::new();
+    for (at, seg) in segs.iter().enumerate() {
+        let (argv, assignments) = segments::effective_argv_and_assignments(seg);
+        // An assignment that points git at another repository moves the
+        // push, and so does a wrapper the argv strip consumed: the folder
+        // the push runs in is then unknowable.
+        if assignments.iter().any(|a| moves_the_repo(a)) {
+            return None;
+        }
+        let git_at = seg.len().saturating_sub(argv.len());
+        if seg[..git_at].iter().any(|t| segments::is_a_wrapper(t)) {
+            return None;
+        }
+        let cmd = argv
+            .first()
+            .map(|t| segments::base_lower(t))
+            .unwrap_or_default();
+        // Allowlist: the stated folder is honored only when every
+        // top-level segment is the leading cd or a git call. Anything else
+        // (an export, a source, an eval, a function) can move git or the
+        // shell behind the walk's back.
+        if cmd == "cd" {
+            // One plain leading cd: `cd <dir> && git push`. Anything else
+            // leaves the folder unknown.
+            if at != 0 || cd_dir.is_some() || argv.len() != 2 {
+                return None;
+            }
+            let Some(target) = argv.get(1) else {
+                return None;
+            };
+            if target.contains(['$', '`', '*', '?']) {
+                return None;
+            }
+            // A relative cd target follows CDPATH in bash: when the plain
+            // path misses, the shell searches CDPATH and can land in
+            // another tree. Only an absolute or ./-prefixed target names
+            // the folder it resolves to.
+            if !(target.starts_with('/') || target.starts_with("./")) {
+                return None;
+            }
+            // A leading cd resolves its target against the work folder.
+            cd_dir = Some(base.join(home_expanded(target)));
+        } else if cmd == "git" {
+            let sub = segments::strip_git_global_opts(&argv);
+            if !matches!(sub.get(1).map(String::as_str), Some("push")) {
+                // A git call that is not the push can move the branch
+                // before the push runs (a checkout, a switch, a
+                // symbolic-ref), so the folder the walk saw no longer
+                // decides what the push sends.
+                return None;
+            }
+            // Only the global options before the subcommand move the push;
+            // `git push -C` is not a git option at all. Only `-C` moves the
+            // repo, and `-c` only sets config; any other global can point
+            // git at a repository the walk cannot see.
+            let globals = argv.get(1..argv.len() + 1 - sub.len()).unwrap_or_default();
+            let mut c_dirs: Vec<&str> = Vec::new();
+            let mut tokens = globals.iter();
+            while let Some(tok) = tokens.next() {
+                match tok.as_str() {
+                    "-C" => {
+                        if let Some(next) = tokens.next() {
+                            c_dirs.push(next.as_str());
+                        }
+                    }
+                    "-c" => {
+                        tokens.next();
+                    }
+                    _ => return None,
+                }
+            }
+            let anchor = cd_dir.clone().unwrap_or_else(|| base.to_path_buf());
+            let dir = match c_dirs.as_slice() {
+                [] => anchor,
+                [one] if Path::new(one).is_absolute() => PathBuf::from(one),
+                [one] => anchor.join(home_expanded(one)),
+                _ => return None,
+            };
+            push_dirs.push(dir);
+        } else {
+            return None;
+        }
+    }
+    // The cd carries only along `&&` and `;`: a pipe or an async `&`
+    // detaches the push from it, so the folder the cd named is not the
+    // folder the push runs in.
+    if cd_dir.is_some() && segments::cd_breaking_separator(command) {
+        return None;
+    }
+    let Some(first) = push_dirs.first().cloned() else {
+        return None;
+    };
+    if push_dirs.iter().all(|d| d == &first) {
+        Some(first)
+    } else {
+        None
+    }
+}
+
+/// True for an env assignment that points git at another repository: the
+/// push then lands wherever that repository lives, a folder the command
+/// never names as a cd.
+fn moves_the_repo(assignment: &str) -> bool {
+    let key = assignment
+        .split('=')
+        .next()
+        .unwrap_or_default()
+        .to_lowercase();
+    matches!(key.as_str(), "git_dir" | "git_work_tree" | "git_common_dir")
 }
 
 /// The verdict for one payload with the real probes.
@@ -221,8 +375,15 @@ pub(super) fn judge_verdict(payload: &Value, ctx: &Ctx) -> Verdict {
     // gate's notice is remembered, and surfaces only when no gate refuses
     // (the closure notice keeps its head start over the debounce notice).
     let mut git_allows: Vec<(String, String)> = Vec::new();
+    let probe_dir = push_probe_dir(command, &ctx.cwd);
     for (seg, origin) in &git_segs {
-        match git_gate::evaluate(seg, has_approval, segments.is_some(), ctx) {
+        match git_gate::evaluate(
+            seg,
+            has_approval,
+            segments.is_some(),
+            ctx,
+            probe_dir.as_deref(),
+        ) {
             Some(git_gate::Decision::Deny(r)) => return Verdict::Block(r + &origin_tail(*origin)),
             Some(git_gate::Decision::Warn(reason)) => {
                 if notice.is_none() {
@@ -327,11 +488,11 @@ struct RealProbes {
 }
 
 impl RealProbes {
-    fn git(&self, args: &[&str], secs: u64) -> Option<String> {
+    fn git(&self, args: &[&str], dir: &Path, secs: u64) -> Option<String> {
         let out = crate::loopcheck::bounded_read_unadmitted(
             "git".as_ref(),
             args,
-            &self.cwd,
+            dir,
             "git-protection",
             Duration::from_secs(secs),
         )
@@ -360,8 +521,8 @@ impl RealProbes {
 }
 
 impl Probes for RealProbes {
-    fn current_branch(&self) -> Option<String> {
-        self.git(&["symbolic-ref", "--short", "HEAD"], 1)
+    fn current_branch_in(&self, dir: &Path) -> Option<String> {
+        self.git(&["symbolic-ref", "--short", "HEAD"], dir, 1)
             .map(|out| out.trim().to_string())
             .filter(|b| !b.is_empty())
     }

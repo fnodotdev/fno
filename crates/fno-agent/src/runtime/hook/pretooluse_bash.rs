@@ -56,10 +56,11 @@ fn run_chain() -> i32 {
     }
 
     if crate::agents_config::preset_runs(preset, "git-protection") {
-        // Git reads and the guard's state run in the process cwd, never the
-        // payload cwd. A pacing notice warns and proceeds; only a refusal
-        // blocks.
-        match super::git_protection::judge(&payload, &process_cwd) {
+        // Git reads run in the folder the push runs in: the payload names
+        // the tool call's work folder, a plain leading `cd` or a literal
+        // `git -C` moves it, and an uncertain command folder falls back to
+        // it. A pacing notice warns and proceeds; only a refusal blocks.
+        match super::git_protection::judge(&payload, &cwd) {
             super::git_protection::Verdict::Block(reason) => {
                 super::emit_guard_decision(&cwd, "git-protection", "Bash", true);
                 refusals.push(Refusal::new(super::refusal::Guard::GitProtection, reason));

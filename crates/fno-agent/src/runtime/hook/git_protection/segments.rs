@@ -23,6 +23,48 @@ fn is_separator(tok: &str) -> bool {
     SEPARATORS.contains(&tok)
         || (tok.chars().all(|c| ";&|()".contains(c)) && tok.chars().any(|c| ";&|)".contains(c)))
 }
+
+/// True when the token is a command wrapper (`sudo`, `env`, `xargs`, ...):
+/// a wrapper can move or relocate the command it runs, so the folder the
+/// bare argv names is not certain.
+pub(super) fn is_a_wrapper(tok: &str) -> bool {
+    CMD_WRAPPERS.contains(&base_lower(tok).as_str())
+}
+
+/// True when the command carries a separator that breaks a leading `cd`'s
+/// reach: a pipe (`|`, `|&`), or an async `&`. `&&` and `;` carry the
+/// folder to the next command. A command the lexer cannot split vetoes.
+pub(super) fn cd_breaking_separator(command: &str) -> bool {
+    let Some(tokens) = shlex_lex(
+        command,
+        Lex {
+            punct: true,
+            comments: true,
+        },
+    ) else {
+        return true;
+    };
+    tokens
+        .iter()
+        .any(|tok| is_separator(tok) && (tok.contains('|') || has_unpaired_amp(tok)))
+}
+
+/// True when a run of `&` inside the token holds an odd member: the async
+/// `&`, or a glued run like `&&&`. A paired `&&` carries the cd.
+fn has_unpaired_amp(tok: &str) -> bool {
+    let mut run = 0usize;
+    for c in tok.chars() {
+        if c == '&' {
+            run += 1;
+        } else {
+            if run % 2 == 1 {
+                return true;
+            }
+            run = 0;
+        }
+    }
+    run % 2 == 1
+}
 // Keywords occupy command position, so the real command is the next token:
 // `! git push origin main` and `if git push ...; then` hide nothing.
 const KEYWORDS: &[&str] = &[
