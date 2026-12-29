@@ -57,10 +57,14 @@ fn claude_theme_rides_right_after_the_command_and_skips_attach() {
     let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     let themed = |a: &[&str]| {
         let mut argv = v(a);
-        with_claude_theme(&mut argv, "custom:fno:footnote-paper");
+        with_claude_theme(
+            &mut argv,
+            "custom:fno:footnote-paper",
+            std::path::Path::new("/"),
+        );
         argv
     };
-    let blob = pane_settings_blob("custom:fno:footnote-paper");
+    let blob = pane_settings_blob("custom:fno:footnote-paper", std::path::Path::new("/"));
     let flag = ["--settings", blob.as_str()];
     let parsed: serde_json::Value = serde_json::from_str(&blob).unwrap();
     assert_eq!(

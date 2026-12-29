@@ -442,7 +442,7 @@ impl Core {
         // `--settings` is per-session; settings.json is never touched.
         if argv_runs_claude(&order.argv) {
             if let Some(name) = crate::theme::claude_theme(&osc_reply::theme_at(&order.cwd)) {
-                with_claude_theme(&mut order.argv, name);
+                with_claude_theme(&mut order.argv, name, std::path::Path::new(&order.cwd));
             }
         }
         Ok(SpawnJob {

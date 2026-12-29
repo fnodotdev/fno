@@ -56,7 +56,7 @@ pub struct AutoCompact {
 #[derive(Deserialize, Default)]
 struct ModelSetting {
     #[serde(default, rename = "autoCompactWindow")]
-    auto_compact_window: Option<u64>,
+    auto_compact_window: Option<Value>,
 }
 
 #[derive(Deserialize, Default)]
@@ -64,7 +64,7 @@ struct Settings {
     #[serde(default, rename = "autoCompactEnabled")]
     auto_compact_enabled: Option<bool>,
     #[serde(default, rename = "autoCompactWindow")]
-    auto_compact_window: Option<u64>,
+    auto_compact_window: Option<Value>,
     #[serde(default, rename = "modelSettings")]
     model_settings: BTreeMap<String, ModelSetting>,
     #[serde(default)]
@@ -100,11 +100,13 @@ impl Settings {
 
     fn user_size(&self) -> UserSize {
         UserSize {
-            window: self.auto_compact_window,
+            window: self.auto_compact_window.as_ref().and_then(Value::as_u64),
             model_windows: self
                 .model_settings
                 .iter()
-                .filter_map(|(model, s)| Some((model.clone(), s.auto_compact_window?)))
+                .filter_map(|(model, s)| {
+                    Some((model.clone(), s.auto_compact_window.as_ref()?.as_u64()?))
+                })
                 .collect(),
             env_window: self.env_str(WINDOW_ENV),
             env_pct: self.env_str(PCT_ENV),
@@ -204,6 +206,12 @@ impl AutoCompact {
     /// map: its `CLAUDE_CONFIG_DIR` (an account's) wins over the process's.
     pub fn for_launch(route_env: Option<&Map<String, Value>>) -> AutoCompact {
         let cwd = std::env::current_dir().unwrap_or_default();
+        AutoCompact::for_launch_in(route_env, &cwd)
+    }
+
+    /// As [`AutoCompact::for_launch`], reading the project and local settings
+    /// of `cwd`, the folder the worker starts in.
+    pub fn for_launch_in(route_env: Option<&Map<String, Value>>, cwd: &Path) -> AutoCompact {
         let from_route = route_env
             .and_then(|m| m.get(CONFIG_DIR_ENV))
             .and_then(Value::as_str)
@@ -213,7 +221,7 @@ impl AutoCompact {
             .filter(|s| !s.is_empty())
             .map(PathBuf::from);
         let dir = from_route.or(from_env);
-        auto_compact_choice(dir.as_deref(), &cwd, &|k| std::env::var(k).ok())
+        auto_compact_choice(dir.as_deref(), cwd, &|k| std::env::var(k).ok())
     }
 
     /// One line: `on (default)`, `on (over a .claude.json leftover false)`,

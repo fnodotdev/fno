@@ -60,6 +60,14 @@ fn a_user_false_or_a_disable_var_is_a_choice() {
     assert_eq!(got.describe(), "off (DISABLE_AUTO_COMPACT in env)");
     assert!(got.off_warning().unwrap().contains("off for this worker"));
 
+    // A malformed size never hides an explicit false.
+    let lab = Lab::new();
+    lab.put(
+        "cfg/settings.json",
+        r#"{"autoCompactEnabled": false, "autoCompactWindow": "big"}"#,
+    );
+    assert!(!lab.run(&[]).on);
+
     let lab = Lab::new();
     lab.put("cfg/settings.json", r#"{"env":{"DISABLE_COMPACT":"1"}}"#);
     assert_eq!(lab.run(&[]).source, Source::EnvDisable("DISABLE_COMPACT"));
