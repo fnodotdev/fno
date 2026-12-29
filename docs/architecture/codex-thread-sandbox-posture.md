@@ -117,6 +117,8 @@ A thread can also be narrowed after launch by a settings change fno did not send
 
 The pre-launch sandbox probe judges the worker's OWN requested posture (never a hardcoded `workspace-write`), and proves access with a harmless canary write inside the granted roots beside the `gh` and git ref-lock checks. Its negative control closes the detector gap: a write OUTSIDE the granted roots must fail, and when that control succeeds the verdict is `unknown`, never `reachable` - a detector that cannot fail has proved nothing. Exit 85 and the `sandbox-probe:` marker are unchanged.
 
+The probe and the git check run for a code worker on each lane, in each spelling of the lane (`--as headless`, `--once`, `-o`). They are left out only when the worker gets no codex sandbox: with `--yolo`, with a full-access mode, for a promoted spawn that names no mode, and on the headless lane also with `headless_yolo` or in fno's own container. A mode behind the `--` fence counts. Words of the prompt do not. The check of the shared server's GitHub login does not run for a headless worker, because that worker runs in the caller's session.
+
 ## The default scope (an operator decision, recorded open)
 
 Footnote reads no `~/.codex/config.toml` and writes none. The one key that sets a codex worker's default posture is `config.agents.defaults.harness.codex.permission_mode` (and its per-command overlays), and it is UNSET by default: a worker launched with nothing named keeps the lane's bounded default, `workspace-write:never`. The key sits in the existing harness-overlay precedence line documented in [role-based-model-routing.md](role-based-model-routing.md).

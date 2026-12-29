@@ -290,23 +290,17 @@ fn write_atomic(path: &std::path::Path, text: &str) -> std::io::Result<()> {
 /// a complete role-level and scope) gets full access, because a lead writes
 /// the state root, and each other spawn the bounded pair.
 pub(crate) fn posture_tokens(ctx: &PaneContext) -> Result<(Vec<String>, Vec<String>), PaneRefusal> {
-    use crate::codex_posture::{permission_pane_tokens, resolve_thread_posture, CodexPosture};
+    use crate::codex_posture::{
+        permission_pane_tokens, resolve_thread_posture, typed_posture, CodexPosture,
+    };
     let refuse = |why: String| PaneRefusal {
         line: format!("fno agent spawn: {why}"),
         exit_code: EXIT_REFUSAL,
         after_pane: None,
     };
-    let (mut yolo, mut mode, mut rest) = (None, None, Vec::new());
-    let mut tokens = ctx.passthrough.iter();
-    while let Some(token) = tokens.next() {
-        match (token.as_str(), token.strip_prefix("--permission-mode=")) {
-            (_, Some(inline)) => mode = Some(inline),
-            ("--yolo" | "--dangerously-bypass-approvals-and-sandbox", _) => yolo = Some(true),
-            ("--permission-mode", _) => mode = tokens.next().map(String::as_str),
-            _ => rest.push(token.clone()),
-        }
-    }
-    let posture = resolve_thread_posture(yolo, mode, ctx.promoted.then_some(1)).map_err(refuse)?;
+    let typed = typed_posture(&ctx.passthrough);
+    let posture = resolve_thread_posture(typed.yolo, typed.mode, ctx.promoted.then_some(1))
+        .map_err(refuse)?;
     let (sandbox, approval) = (posture.sandbox, posture.approval);
     let full = CodexPosture::full_access();
     let mode = if (sandbox, approval) == (full.sandbox, full.approval) {
@@ -315,7 +309,7 @@ pub(crate) fn posture_tokens(ctx: &PaneContext) -> Result<(Vec<String>, Vec<Stri
         format!("{}:{}", sandbox.as_scalar(), approval.as_str())
     };
     let tokens = permission_pane_tokens("codex", &mode).map_err(refuse)?;
-    Ok((tokens, rest))
+    Ok((tokens, typed.rest))
 }
 
 /// The wrapped provider argv and its held seed, byte-parity-checked against
