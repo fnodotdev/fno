@@ -4,12 +4,13 @@ mod tests;
 use crate::backlog::api::{self, Store};
 use crate::decision_index::{from_device, UNPROVEN};
 use crate::decision_trace::{actor_kind_from_authority, Trace};
+use crate::proc_table::ProcRow;
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -20,6 +21,9 @@ use std::path::{Path, PathBuf};
 pub struct ClearCaller {
     /// The agent handle the Rust ancestry prover resolved in this process.
     pub ancestry_handle: Option<String>,
+    /// The full session id the harness process above this one records for
+    /// itself. No env value and no flag sets it.
+    pub process_session: Option<String>,
     /// Whether the caller's handle holds a live team.
     pub teamed: bool,
     /// The live teams the caller holds.
@@ -256,6 +260,38 @@ pub(crate) fn denied_class(question_event: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
+#[derive(Deserialize)]
+struct ProcessRecord {
+    #[serde(rename = "sessionId")]
+    session_id: String,
+}
+
+/// The session id of the nearest harness process at or above `pid`, read from
+/// the record claude keeps per pid. The walk stops at that first harness: a
+/// child harness with no record never borrows its parent's session. Only
+/// claude keeps such a record, so another harness answers `None`.
+fn process_session(
+    table: &BTreeMap<u32, ProcRow>,
+    mut pid: u32,
+    dirs: &[PathBuf],
+) -> Option<String> {
+    for _ in 0..32 {
+        let row = table.get(&pid)?;
+        if let Some(harness) = crate::self_identity::harness_name_of_command(&row.command) {
+            if harness != "claude" {
+                return None;
+            }
+            return dirs.iter().find_map(|dir| {
+                let text = std::fs::read_to_string(dir.join(format!("{pid}.json"))).ok()?;
+                let record: ProcessRecord = serde_json::from_str(&text).ok()?;
+                (!record.session_id.is_empty()).then_some(record.session_id)
+            });
+        }
+        pid = row.ppid;
+    }
+    None
+}
+
 /// The asker's own question: the full session-id pair decides, the
 /// eight-character handle is the backstop (two same-window codex sessions
 /// can share it, identity.rs). The ask stores the session id in full
@@ -264,12 +300,19 @@ pub(crate) fn denied_class(question_event: &Value) -> Option<String> {
 /// self-answer receipt read the one matcher. Attendance is never a
 /// caller assertion: both sides come off the question row and the
 /// process, never off a flag.
+///
+/// Inside a target worktree `closed_by` is the run id, never the session id
+/// the ask stored, so the process's own session record also proves the asker.
 fn is_own_ask(
     req: &ClearRequest,
+    caller: &ClearCaller,
     asker: &str,
     asker_session: Option<&str>,
     agent: Option<&str>,
 ) -> bool {
+    if asker_session.is_some() && caller.process_session.as_deref() == asker_session {
+        return true;
+    }
     match (
         req.closed_by.as_deref().filter(|value| !value.is_empty()),
         asker_session,
@@ -347,8 +390,17 @@ fn resolve_clear_caller(req: &ClearRequest) -> ClearCaller {
                 .is_some_and(|handle| holds_team(std::slice::from_ref(team), handle))
         })
         .collect();
+    let process_session = process_session(
+        &crate::self_identity::ancestry_table(),
+        std::os::unix::process::parent_id(),
+        &crate::claude_ask::ClaudeHome::from_env().sessions_dirs(),
+    )
+    // A child harness the walk cannot name reaches the parent's record. Its
+    // own session id then disagrees, so both reads must name one session.
+    .filter(|id| ancestry_handle.as_deref() == Some(&*crate::identity::canonical_handle(id)));
     ClearCaller {
         ancestry_handle,
+        process_session,
         teamed: !teams.is_empty(),
         top: teams.iter().any(|team| Some(team.level) == top_level),
         teams,
@@ -596,7 +648,7 @@ fn ground_reason(
     let field = |key| crate::question_intake::str_field(question_event, key);
     let asker = field("asker").unwrap_or_default();
     let session = field("session_id").filter(|id| !id.is_empty());
-    let own_ask = is_own_ask(req, asker, session, closer);
+    let own_ask = is_own_ask(req, caller, asker, session, closer);
     check_withdrawer(req, caller, question_event, closer, own_ask)?;
     let mut why = match ground {
         WithdrawGround::DuplicateOf(typed) => check_twin(req, asked, closed, qid, typed)?,
@@ -1048,7 +1100,7 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
             }
         }
         if let Some(agent) = closer.as_deref().filter(|_| req.ground.is_none()) {
-            let own_ask = is_own_ask(req, asker, asker_session, closer.as_deref());
+            let own_ask = is_own_ask(req, &caller, asker, asker_session, closer.as_deref());
             let authority = req
                 .provenance
                 .get("authority_source")
@@ -1532,7 +1584,7 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
             // gate's one matcher decides here too, so the gate that let the
             // close through and the receipt that skips the mail can never
             // disagree.
-            let self_answer = is_own_ask(req, asker, asker_session, closer.as_deref());
+            let self_answer = is_own_ask(req, &caller, asker, asker_session, closer.as_deref());
             if !asker.is_empty() && self_answer {
                 answer.lines.push(format!(
                     "outstanding: {shown} answered by its own asker {asker}; no answer mail sent"
@@ -1604,7 +1656,7 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
             // is moot; the user's reads plainly "withdrawn".
             let withdrawn = if let Some(reason) = lead_reason.clone() {
                 reason
-            } else if is_own_ask(req, asker, asker_session, closer.as_deref()) {
+            } else if is_own_ask(req, &caller, asker, asker_session, closer.as_deref()) {
                 Withdrawal::from("withdrawn by asker: moot")
             } else {
                 Withdrawal::from("withdrawn")
@@ -1629,7 +1681,9 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
                 "outstanding: closed {shown} ({})",
                 withdrawn.reason
             ));
-            if req.ground.is_some() && !is_own_ask(req, asker, asker_session, closer.as_deref()) {
+            if req.ground.is_some()
+                && !is_own_ask(req, &caller, asker, asker_session, closer.as_deref())
+            {
                 answer
                     .deliveries
                     .extend(withdrawal_notice(qid, question_event, &withdrawn));

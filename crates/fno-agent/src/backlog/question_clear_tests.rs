@@ -1543,3 +1543,68 @@ fn a_raw_answer_row_closes_as_unproven_and_rejects_other_text() {
         }
     }
 }
+
+/// Inside a target worktree the close carries the run id, so only the
+/// process's own session record proves the asker. A copied id never does.
+#[test]
+fn only_the_asking_process_withdraws_when_the_close_names_the_run() {
+    let asker = "b46339b3-ff15-47de-89b6-5dc7d39b0269";
+    let other = "469133f3-4ce2-4195-8275-955adb2ca285";
+
+    // What the process walk reads: the nearest harness's own record.
+    let tmp = tempfile::tempdir().unwrap();
+    for (pid, session) in [(20, asker), (40, other)] {
+        let record = json!({"sessionId": session}).to_string();
+        std::fs::write(tmp.path().join(format!("{pid}.json")), record).unwrap();
+    }
+    let table: BTreeMap<u32, ProcRow> = [
+        (20, 1, "claude bg-spare --bg-spare sock"),
+        (21, 20, "/bin/zsh -c run"),
+        (30, 21, "codex exec"),
+        (40, 21, "claude -p hi"),
+        (50, 21, "claude -p no-record"),
+    ]
+    .into_iter()
+    .map(|(pid, ppid, command)| {
+        let row = ProcRow {
+            pid,
+            ppid,
+            state: 'S',
+            elapsed_s: 0,
+            cpu_pct: 0.0,
+            rss_kb: 0,
+            command: command.to_string(),
+        };
+        (pid, row)
+    })
+    .collect();
+    let dirs = [tmp.path().to_path_buf()];
+    for (from, expected) in [(21, Some(asker)), (30, None), (40, Some(other)), (50, None)] {
+        let found = process_session(&table, from, &dirs);
+        assert_eq!(found.as_deref(), expected, "from pid {from}");
+    }
+
+    // What the door does with it. `typed` is an id the caller put in the
+    // request; the handle is what a copied env value resolves to.
+    for (name, process, typed, allowed) in [
+        ("the asker", Some(asker), None, true),
+        ("another session", Some(other), None, false),
+        ("copied env value", Some(other), Some("b46339b3"), false),
+        ("typed decided_by", None, Some(asker), false),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut req = request(&tmp, "q-run", None);
+        req.closed_by = Some("9463e795-8931-4e24-9316-382c8e125fe7".to_string());
+        req.provenance = match typed {
+            Some(id) => json!({"decided_by": id, "authority_source": "agent"}),
+            None => json!({}),
+        };
+        let caller = req.caller.as_mut().unwrap();
+        caller.ancestry_handle = Some("b46339b3".to_string());
+        caller.process_session = process.map(str::to_string);
+        seed_question(&req, &ask_with_session("q-run", "b46339b3", asker));
+        let result = run_clear(&req);
+        let closed = result.exit_code == 0;
+        assert_eq!(closed, allowed, "{name}: {:?}", result.lines);
+    }
+}
