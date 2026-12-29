@@ -86,3 +86,33 @@ fn sandbox_denial_markers_classes_and_offsets_follow_their_contracts() {
     assert!(again.is_empty());
     assert_eq!(rescanned, 0);
 }
+
+/// With `user.learn_from_conversations` off, the pass opens only the
+/// transcripts of sessions fno has a part in.
+#[test]
+fn the_pass_skips_a_session_that_never_joined_fno() {
+    use crate::claims::{test_env_lock, EnvVarGuard};
+    let _lock = test_env_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let _codex = EnvVarGuard::set("CODEX_HOME", &dir.path().display().to_string());
+    let sessions = dir.path().join("sessions");
+    let home = AgentsHome::at(dir.path().join("agents"));
+    std::fs::create_dir_all(&sessions).unwrap();
+    std::fs::create_dir_all(home.root()).unwrap();
+    let joined = "0f0e1d2c-3b4a-4958-8675-3092f4c1b2a3";
+    let own = "1f0e1d2c-3b4a-4958-8675-3092f4c1b2a3";
+    for sid in [joined, own] {
+        std::fs::write(
+            sessions.join(format!("rollout-2026-10-06T00-00-00-{sid}.jsonl")),
+            line_with_output("ps failed to run: Operation not permitted (os error 1)") + "\n",
+        )
+        .unwrap();
+    }
+    crate::join_marker::write_marker(home.root(), "codex", joined, "spawn").unwrap();
+    let emitter = EventEmitter::new(home.events_jsonl(), "daemon");
+
+    assert_eq!(sandbox_ingest(&home, &emitter, 1_000_000), 1);
+    let state = std::fs::read_to_string(home.root().join("sandbox-ingest-state.json")).unwrap();
+    assert!(state.contains(joined), "{state}");
+    assert!(!state.contains(own), "{state}");
+}

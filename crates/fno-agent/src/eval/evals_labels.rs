@@ -1139,7 +1139,11 @@ pub struct Arm {
 
 /// The fleet tick's entry: once a day, one pass in flight, off the core
 /// loop. A failed pass retries in five minutes.
-pub fn maybe_tick(arm: &Arm, home: crate::paths::AgentsHome) {
+pub fn maybe_tick(
+    arm: &Arm,
+    home: crate::paths::AgentsHome,
+    _allowed: crate::own_conversations::Allowed,
+) {
     let stamp = home.root().join("evals-labels.stamp");
     {
         let mut next = arm.next.lock().unwrap_or_else(|e| e.into_inner());

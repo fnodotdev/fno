@@ -2,7 +2,8 @@
 //! under the `saved-sessions` state folder, as
 //! `{session}-{YYYYmmdd-HHMMSS}-{trigger}.md`. Model, cost and context come
 //! from Claude Code's statusline sidecar (`~/.claude/.session-context.json`)
-//! when it is fresh. Always exits 0: a hook that saves nothing never blocks.
+//! when it is fresh. A session fno has no part in is saved only while
+//! `user.learn_from_conversations` is on. Always exits 0: a hook that saves nothing never blocks.
 
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -28,6 +29,10 @@ pub fn run(_args: &[String]) -> i32 {
             return 0;
         }
     };
+    let root = crate::paths::AgentsHome::from_env();
+    if !crate::own_conversations::may_read(root.root(), s(&input, "session_id")) {
+        return 0;
+    }
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_default();

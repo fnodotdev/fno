@@ -626,6 +626,13 @@ fn a_suffix_after_a_closed_item_lands_its_gap_on_the_cached_item() {
     let _ = std::fs::remove_file(&file);
 }
 
+/// The sessions fno has a part in; every other session is a person's own.
+fn join(home: &Path, sids: &[&str]) {
+    for sid in sids {
+        crate::join_marker::write_marker(home, "claude", sid, "spawn").unwrap();
+    }
+}
+
 /// AC5: asks_rows flattens two fixture sessions, pending rows first
 /// even when the answered row is newer, newest first within each half.
 #[test]
@@ -655,9 +662,16 @@ fn ac5_asks_rows_flatten_two_sessions_pending_first() {
         row("user", "status on the gate?", "2026-11-06T09:00:00Z") + "\n",
     )
     .unwrap();
+    // Session own: a person's own conversation. With the switch off neither
+    // reach opens it, so none of its words land in a row or a cache.
+    let own = dir.join("own.jsonl");
+    let own_row = row("user", "my own private ask", "2026-11-06T11:00:00Z") + "\n";
+    std::fs::write(&own, &own_row).unwrap();
+    join(&dir.join("home"), &["sess-a", "sess-b", "sess-c", "sess-d"]);
     for (sid, path) in [
         ("sess-a", ta.display().to_string()),
         ("sess-b", tb.display().to_string()),
+        ("sess-own", own.display().to_string()),
     ] {
         std::fs::write(
             capture.join(format!("{sid}.scan.json")),
@@ -700,6 +714,7 @@ fn ac5_asks_rows_flatten_two_sessions_pending_first() {
             + "\n",
     )
     .unwrap();
+    std::fs::write(proj.join("sess-own.jsonl"), &own_row).unwrap();
     std::fs::write(
         fixture.join("sess-d.jsonl"),
         row("user", "scripted eval turn", "2026-08-20T10:00:00Z") + "\n",
@@ -721,6 +736,10 @@ fn ac5_asks_rows_flatten_two_sessions_pending_first() {
         since.first().and_then(|r| r["project"].as_str()),
         Some("-Users-me-repo")
     );
+    for cache in ["you-cache.json", "reach.json"] {
+        let kept = std::fs::read_to_string(dir.join(cache)).unwrap();
+        assert!(!kept.contains("my own private ask"), "{cache}: {kept}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -760,6 +779,7 @@ fn the_reach_cache_rereads_only_a_grown_transcript_and_drops_an_old_version() {
         cache_path: dir.join("you-cache.json"),
         capture_dir: dir.join("capture"),
     };
+    join(&dir.join("home"), &["s-a", "s-b"]);
     let codex = dir.join("codex");
     let texts =
         |turns: &[AskTurn]| -> Vec<String> { turns.iter().map(|t| t.typed_text.clone()).collect() };

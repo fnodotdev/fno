@@ -685,7 +685,11 @@ fn retry_delay(failures: u32) -> std::time::Duration {
     std::time::Duration::from_secs((300u64 << failures.min(7)).min(6 * 3600))
 }
 
-pub fn maybe_tick(arm: &Arm, home: crate::paths::AgentsHome) {
+pub fn maybe_tick(
+    arm: &Arm,
+    home: crate::paths::AgentsHome,
+    _allowed: crate::own_conversations::Allowed,
+) {
     use std::sync::atomic::Ordering;
     let stamp = home.root().join("evals-traces.stamp");
     {

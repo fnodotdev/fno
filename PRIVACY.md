@@ -1,6 +1,48 @@
 # Privacy
 
-Footnote is an open-source workflow plugin. It stores project state, agent transcripts, and configuration on the user's machine. User prompts and selected project context go to the AI provider they invoke under that provider's terms. Footnote runs locally and does not operate a hosted service.
+Footnote is an open-source workflow plugin. It stores project state, text from agent conversations, and configuration on the user's machine. User prompts and selected project context go to the AI provider they invoke under that provider's terms. Footnote runs locally and does not operate a hosted service.
+
+## Your agent conversations
+
+Claude Code, Codex and other agent CLIs keep each conversation as a file on your computer. Footnote reads some of these files. One setting, `user.learn_from_conversations`, decides how far it goes. It is off by default.
+
+**Your own conversations** are the ones Footnote did not start and where no Footnote command or skill ran. With the setting off, Footnote keeps no words you typed in them. These parts still open them, and keep only what the table says:
+
+| What reads | What it opens | What it keeps |
+|---|---|---|
+| Token count in the desktop app | Every Claude Code and Codex conversation, older ones too | Token numbers and file paths, in `~/.fno/agents/intel/token-totals.json` |
+| Codex usage, if you added a Codex account to the config | Recent Codex conversations | Your rate-limit numbers |
+| Session list and team page | Conversations that run now, and background jobs you started with `claude --bg` | Ids, times and the title of the job |
+| Hooks in the open session | That conversation | Token use, ids and model names. If the agent writes a Footnote help tag, its reason, up to 500 characters |
+
+**Conversations that use Footnote** are the ones it started, and the ones where you or the agent ran a Footnote command or skill. Footnote reads these in full, with either setting, to show status, find your requests and hand work over. It keeps text from them in these places:
+
+| Folder or file | What it holds |
+|---|---|
+| `~/.fno/db/saved-sessions/` | A readable copy of the whole conversation, saved at compaction and at the end |
+| `~/.fno/db/operator-capture/` | The messages you typed that are not marked as handled yet |
+| `~/.fno/agents/intel/you-threads.json`, `requests-walk.json` | Your messages and the replies, for the You view and the Requests list |
+| `~/.fno/state/recovery/` | Recent agent messages and terminal screens, to notice a provider outage |
+| `evals/leads/` beside your plans folder | For lead sessions, the start of messages you typed, and the session's own summaries |
+
+When Footnote starts a worker on a task with a short description, it can add up to 12 messages from the conversation that filed the task to the worker's first message. They then go to the AI provider of that worker.
+
+**With the setting on**, the saves, the You view and the Requests list cover your own conversations too, and the background service reads every conversation file on the computer, also from before you installed Footnote. When it reads a message as you correcting an agent, it keeps up to 280 characters of it. It removes mail addresses and known kinds of secrets first. It keeps these things:
+
+| Folder or file | What it holds |
+|---|---|
+| `~/.fno/db/events.db` | The quotes, with the session and the project folder |
+| `~/.fno/db/evals/golden-drafts/` | One draft test case per quote. A draft goes away after 30 days |
+| `~/.fno/db/evals/traces/` | The quote and the last agent statements and tool names before it |
+| `~/.cache/fno/corrections/cursors.json` | How far each file was read, and some command names |
+
+These stay on your computer, with one exception. If you registered a project that has an `evals/bank` folder, as Footnote's own repository does, Footnote sends quotes to an AI model to label them. It also turns quotes from that same repository into test cases and opens a pull request there. A quote from another project never goes into that pull request.
+
+If you set `store.remote_url`, the last prompt and last reply of your listed sessions go to your own remote database, with either setting. It is not set by default.
+
+To change the setting, run `fno config set user.learn_from_conversations true` or `false`. Only a person at a terminal can turn it on. A project's config file cannot. Turning it off stops the reading and deletes nothing. To delete what was kept, remove the folders above. `fno uninstall --purge` removes all of `~/.fno`.
+
+Versions up to 0.0.25 had no such setting and worked as if it were on.
 
 ## The daily usage report: you opt in, or nothing goes
 

@@ -32,6 +32,9 @@ pub(super) fn correction_gate(
     if crate::owner_ladder::role_now(session, &home, cwd) == crate::owner_ladder::Role::Worker {
         return None;
     }
+    if !crate::own_conversations::may_read(home.root(), session) {
+        return None;
+    }
     let capture_dir = crate::operator_turns::capture_dir(cwd)?;
     let outcome = crate::operator_turns::read_queue(
         session,

@@ -9,6 +9,7 @@
 #   AC2  the detached child still writes the transcript under saved-sessions
 #   AC3  the stdin temp file is cleaned up
 #   AC4  a machine with no fno-agent exits 0 and saves nothing
+#   AC5  a session fno has no part in is not saved
 
 set -uo pipefail
 
@@ -44,12 +45,18 @@ EOF
 
 export HOME="$SBX"
 export FNO_HOME="$SBX/fno-home"
+export FNO_AGENT_HOME="$SBX/agents"
 export CLAUDE_PLUGIN_ROOT="$REPO_ROOT"
 export FNO_HOOK_CONTEXT=1
 export TMPDIR="$SBX/tmp"
 mkdir -p "$TMPDIR"
 PATH="$(dirname "$AGENTS_BIN"):$PATH"
 export PATH
+
+# fno has a part in this session. `warmupsid` below has no marker: it is a
+# person's own session, and AC5 reads that nothing of it was kept.
+mkdir -p "$FNO_AGENT_HOME/sessions/claude/fastreturntest"
+printf spawn > "$FNO_AGENT_HOME/sessions/claude/fastreturntest/joined"
 
 # Warm the binary once: page-in and first-touch dir creation are cold-start
 # cost, not the contract under test. A different session id, so its artifact
@@ -104,5 +111,10 @@ elapsed_ms=$(perl -e "printf '%d', ($t1 - $t0) * 1000")
 saved=$(find "$FNO_HOME" -name 'fastreturntest-*.md' 2>/dev/null | wc -l)
 [[ "$saved" -eq 1 ]] || fail "no-fno-agent run changed the save count: $saved"
 pass "no fno-agent: exit 0 in ${elapsed_ms}ms, nothing saved"
+
+# AC5: the warm-up session never joined fno and the setting is off.
+own=$(find "$FNO_HOME" -name 'warmupsid-*.md' 2>/dev/null | wc -l)
+[[ "$own" -eq 0 ]] || fail "a session fno has no part in was saved: $own"
+pass "a session fno has no part in is not saved"
 
 echo "PASS: save-session hook returns fast and still saves"

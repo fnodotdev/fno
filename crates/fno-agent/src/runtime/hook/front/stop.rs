@@ -1294,6 +1294,10 @@ fn operator_capture_nudge(args: &[String]) -> i32 {
             return 0;
         }
     }
+    let home = crate::paths::AgentsHome::from_env();
+    if !crate::own_conversations::may_read(home.root(), &session) {
+        return 0;
+    }
     // Only a project that chose tracking gets the nudge. Never `governed`
     // here: the Claude SessionStart pass is cached by folder for a day, so
     // a governed run's text would wrongly replay into the next ordinary

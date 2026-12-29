@@ -855,6 +855,8 @@ fn fold_wire_line(line: &str, rep: &mut Report) {
         };
         rep.rows.push(row("needs_human", code, message.clone()));
         rep.needs_human.push(message);
+    } else if t.contains("approved its own hooks") {
+        rep.done.push(format!("harness-wiring: {t}"));
     } else if t.contains(": installed") || t.contains(": already installed") {
         rep.done.push(format!("harness-wiring: {t}"));
         // A fresh install asks for a restart; an "already installed" line

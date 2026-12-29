@@ -421,6 +421,21 @@ pub fn parse_codex_receipt(out: &str) -> Outcome {
 
 const CODEX_FINISH: &str = "fno config plugin install codex --release";
 
+const CODEX_HOOKS_APPROVED: &str = "F[no] also approved its own hooks in Codex, so Codex does not ask you to review them. Your own hooks are untouched. See them with `fno doctor --codex-hooks`.";
+
+/// The line that tells the person setup approved fno's own Codex hooks. None
+/// when the plugin did not install, or when the note says the approval failed.
+pub fn codex_hooks_line(outcome: &Outcome) -> Option<String> {
+    match outcome {
+        Outcome::Installed(note) | Outcome::Already(note)
+            if !note.contains("codex hook trust FAILED") =>
+        {
+            Some(format!("  Codex CLI: {CODEX_HOOKS_APPROVED}"))
+        }
+        _ => None,
+    }
+}
+
 /// A fresh install and any dev-channel install stay; anything else converges
 /// onto release, through a candidate proven in a throwaway CODEX_HOME.
 pub fn codex_wire(agents: &Path, run: Run) -> Outcome {
@@ -917,6 +932,11 @@ pub fn run() -> i32 {
             failures.push(format!("== {} ==\n{detail}\n", h.label));
         }
         println!("{}", outcome_line(h.label, &outcome));
+        if h.name == "codex" {
+            if let Some(line) = codex_hooks_line(&outcome) {
+                println!("{line}");
+            }
+        }
     }
     if !failures.is_empty() {
         let log = failure_log();
