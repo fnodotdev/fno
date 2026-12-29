@@ -355,8 +355,8 @@ fn run_verdict_lanes(args: &Args, now: f64) -> i32 {
         }
         shown_counts = Value::Object(counts);
     }
-    // Push, not pull: mail before writing the sweep file, so only a delivered
-    // digest advances the change gate.
+    // Push, not pull: mail before writing the sweep file, so only a digest
+    // that left a copy advances the change gate.
     let recipient = args.mail_to.clone().unwrap_or_else(config_mail_to);
     let (ok, receipt, signature) = mail_gate(&payload, &recipient);
     if !ok {
