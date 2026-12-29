@@ -1507,6 +1507,11 @@ impl Pane {
     /// prompt/command boundaries the output-span model needs no transition for.
     fn on_marker(&mut self, m: Osc133) {
         self.saw_marker = true;
+        let m = match m {
+            Osc133::TurnResume if self.turn_done => Osc133::OutputStart,
+            Osc133::TurnResume => return,
+            other => other,
+        };
         // `B` sits inside a prompt, after `A`; any other marker ends the turn end.
         if m != Osc133::CmdStart {
             self.turn_done = matches!(m, Osc133::TurnDone);
@@ -1547,7 +1552,7 @@ impl Pane {
                     raw: Vec::new(),
                 })
             }
-            Osc133::PromptStart => {}
+            Osc133::PromptStart | Osc133::TurnResume => {}
         }
     }
 
@@ -2181,6 +2186,8 @@ pub enum Osc133 {
     },
     /// `D;<exit>;fno-turn`: fno's session hook at a harness's turn end.
     TurnDone,
+    /// `C;fno-turn`: a harness tool call, which reopens an ended turn only.
+    TurnResume,
 }
 
 /// One unit of scanner output, in stream order: bytes bound for the Term, or a
@@ -2554,6 +2561,7 @@ fn parse_osc133(buf: &[u8]) -> Option<Osc133> {
     match fields.next()? {
         "A" => Some(Osc133::PromptStart),
         "B" => Some(Osc133::CmdStart),
+        "C" if fields.next() == Some("fno-turn") => Some(Osc133::TurnResume),
         "C" => Some(Osc133::OutputStart),
         "D" => {
             // `D` or `D;<exit>[;...]`; the exit is the first field, if numeric.
@@ -3547,6 +3555,9 @@ mod tests {
         agent.feed(b"\x1b]133;C\x07\x1b]133;D;0;fno-turn\x07");
         assert!(agent.turn_done());
         assert_eq!(agent.shell_activity(), ShellActivity::Running);
+        agent.feed(b"\x1b]133;C;fno-turn\x07");
+        assert!(!agent.turn_done(), "a tool call reopens the turn");
+        agent.feed(b"\x1b]133;D;0;fno-turn\x07");
         agent.feed(b"\x1b]133;D;0\x07\x1b]133;A\x07\x1b]133;B\x07");
         assert!(!agent.turn_done(), "the agent quit to its shell");
         assert_eq!(agent.shell_activity(), ShellActivity::Idle);
