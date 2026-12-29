@@ -409,3 +409,114 @@ async fn a_stored_exited_row_is_proved_before_any_answer_or_kill() {
         drop(sleep);
     }
 }
+
+/// A stored-Exited pane row: a listed pane is not life, its child is. A
+/// running child refuses in the pane row's own words, also when the mux
+/// server is gone and only the keeper holds it. An unreadable pane refuses.
+/// Neither releases the claim. An ended child, or a pane that no server and
+/// no keeper holds, answers already exited.
+#[tokio::test]
+async fn a_stored_exited_pane_row_is_proved_by_its_pane_child() {
+    let _env = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let sleep = OwnedSleep::spawn();
+    let pid = i64::from(sleep.0.id());
+    let pane = |pid: i64| {
+        format!("printf '%s' '[{{\"pane_id\":7,\"child_pid\":{pid},\"fno_id\":\"w-own\"}}]'")
+    };
+    let keeper = |pid: i64| {
+        format!("printf '%s' '[{{\"session\":\"main\",\"pane_key\":\"7\",\"child_pid\":{pid}}}]'")
+    };
+    // Pane 7 now hosts another worker.
+    let other = format!("printf '%s' '[{{\"pane_id\":7,\"child_pid\":{pid},\"fno_id\":\"o\"}}]'");
+    let none = "printf '%s' '[]'".to_string();
+    let broken = "echo boom >&2; exit 1";
+    let up = "exit 0";
+    let gone = "echo 'no such pane: 7' >&2; exit 1";
+    let down = "echo 'cannot reach session main: connection refused' >&2; exit 1";
+    let words = crate::daemon::stop_refusal_detail::pane_row_refusal(
+        "w",
+        "main",
+        7,
+        PaneProbe::Present,
+        None,
+    );
+    let unread = Some("no claim was released");
+    // (tag, `pane read`, `pane ls`, `keeper list`, refusal)
+    let cases = [
+        ("running", up, pane(pid), none.clone(), Some(words.as_str())),
+        ("noprobe", broken, pane(pid), none.clone(), unread),
+        ("nolist", up, broken.to_string(), none.clone(), unread),
+        (
+            "downrun",
+            down,
+            none.clone(),
+            keeper(pid),
+            Some(words.as_str()),
+        ),
+        ("downblind", down, none.clone(), broken.to_string(), unread),
+        ("ended", up, pane(GONE_PID), none.clone(), None),
+        ("taken", up, other, keeper(pid), None),
+        ("absent", gone, none.clone(), none.clone(), None),
+    ];
+    for (tag, read, list, keepers, refusal) in cases {
+        let home = short_home(tag);
+        let stub = crate::write_exec_stub(
+            home.root(),
+            "fno",
+            &format!(
+                "#!/bin/sh\ncase \"$*\" in\n'mux pane read --server main --lines 1 7') {read} ;;\n'mux pane ls --server main --json') {list} ;;\n'mux pane keeper list --json') {keepers} ;;\n*) echo \"unexpected: $*\" >&2; exit 2 ;;\nesac\n"
+            ),
+        );
+        let claims_root = home.root().join("claims-root");
+        let spaces = home.root().join("spaces");
+        let _fno = crate::claims::EnvVarGuard::set("FNO_BIN", stub.to_str().unwrap());
+        // No mux socket lives here, so the listing goes through the stub.
+        let _mux = crate::claims::EnvVarGuard::set("FNO_MUX_DIR", home.root().to_str().unwrap());
+        let _claims =
+            crate::claims::EnvVarGuard::set("FNO_CLAIMS_ROOT", claims_root.to_str().unwrap());
+        let _spaces = crate::claims::EnvVarGuard::set("FNO_SPACES_DIR", spaces.to_str().unwrap());
+        // The swept shape: exited, no recorded pid, only the pane ref.
+        let mut row = ask_row("w", Some("2020-01-01T00:00:00Z"));
+        row.status = AgentStatus::Exited;
+        row.harness = Some("codex".into());
+        row.fno_id = Some("w-own".into());
+        row.mux = Some(state::MuxRef {
+            session: "main".into(),
+            pane_id: 7,
+        });
+        state::update_registry(&home.registry_json(), |registry| registry.entries.push(row))
+            .unwrap();
+        let claim_path = write_stop_claim(
+            &claims_root.join(".fno/claims"),
+            "node:x-pane",
+            "spawn-handover:w",
+            GONE_PID,
+            None,
+        );
+        let ctx = test_ctx(home.clone(), PathBuf::from("fno"));
+        let response =
+            handle_stop(&ctx, &Request::new(1, "agent.stop", json!({"name": "w"}))).await;
+        let held = crate::claim_store::read_at_path(&claim_path)
+            .unwrap()
+            .is_some();
+        match refusal {
+            Some(words) => {
+                let message = &response.error().expect(tag).message;
+                assert!(message.contains(words), "{tag}: {message}");
+                assert!(held, "{tag}: a refused stop releases no claim");
+            }
+            None => {
+                let result = response.result().expect(tag);
+                assert_eq!(
+                    result.get("already_exited"),
+                    Some(&json!(true)),
+                    "{tag}: {result}"
+                );
+                assert!(!held, "{tag}: the dead claim is released");
+            }
+        }
+        std::fs::remove_dir_all(home.root()).ok();
+    }
+}
