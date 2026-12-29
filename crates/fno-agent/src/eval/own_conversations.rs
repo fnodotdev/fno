@@ -3,32 +3,48 @@
 //! fno's own improvement. While it is off, none of them opens a conversation
 //! fno has no part in. PRIVACY.md names each reader on both sides of the
 //! switch.
+//!
+//! The readable copy of a session is a second purpose, so it has a switch of
+//! its own: [`may_save_copy`].
 
 use std::path::Path;
 
 /// What an unset `user.learn_from_conversations` reads as.
 pub(crate) const LEARN_FROM_CONVERSATIONS_DEFAULT: bool = false;
 
+/// What an unset `user.save_conversations` reads as.
+pub(crate) const SAVE_CONVERSATIONS_DEFAULT: bool = false;
+
 /// Proof that the switch is on. A gated reader's entry takes one, so a caller
 /// that did not ask does not compile.
 #[derive(Clone, Copy, Debug)]
 pub struct Allowed(());
 
-/// Read from the machine's own config only: a cloned repository's config file
-/// never opens a person's conversations.
 pub(crate) fn allowed() -> Option<Allowed> {
-    let value = crate::agents_config::config_lookup_global(&["user", "learn_from_conversations"]);
-    allowed_by(crate::agents_config::global_config_broken(), value.as_ref())
+    switch("learn_from_conversations", LEARN_FROM_CONVERSATIONS_DEFAULT).then_some(Allowed(()))
+}
+
+/// Whether the session hook writes a readable copy of a session. Off covers
+/// every session, the ones fno started too: the harness keeps its own file.
+pub(crate) fn may_save_copy() -> bool {
+    switch("save_conversations", SAVE_CONVERSATIONS_DEFAULT)
+}
+
+/// One `user.<key>` switch, read from the machine's own config only: a cloned
+/// repository's config file never opens a person's conversations.
+fn switch(key: &str, default: bool) -> bool {
+    let value = crate::agents_config::config_lookup_global(&["user", key]);
+    reads_on(
+        crate::agents_config::global_config_broken(),
+        value.as_ref(),
+        default,
+    )
 }
 
 /// A file that does not read and a value of the wrong type are both off,
 /// whatever the default is.
-fn allowed_by(broken: bool, value: Option<&toml::Value>) -> Option<Allowed> {
-    let on = match value {
-        None => LEARN_FROM_CONVERSATIONS_DEFAULT,
-        Some(value) => value.as_bool().unwrap_or(false),
-    };
-    (on && !broken).then_some(Allowed(()))
+fn reads_on(broken: bool, value: Option<&toml::Value>, default: bool) -> bool {
+    !broken && value.map_or(default, |value| value.as_bool().unwrap_or(false))
 }
 
 /// [`allowed`] for a command that reads every conversation on the machine.

@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 /// Keys only a person turns on, each with the reason its refusal gives.
 /// Turning one on needs a person at a terminal, whichever key path or parent
 /// table carries it. Turning one off is open to any caller.
-const OPERATOR_ONLY: [(&str, &str); 2] = [
+const OPERATOR_ONLY: [(&str, &str); 3] = [
     (
         "user.auto_approve_routine",
         "widens what workers do without asking",
@@ -21,6 +21,10 @@ const OPERATOR_ONLY: [(&str, &str); 2] = [
     (
         "user.learn_from_conversations",
         "lets fno read your agent conversations and keep quotes of your messages",
+    ),
+    (
+        "user.save_conversations",
+        "keeps a second copy of each whole conversation on this computer",
     ),
 ];
 
@@ -374,6 +378,11 @@ mod tests {
                 json!({"user": {"learn_from_conversations": true}}),
                 json!({"user": {"learn_from_conversations": false}}),
                 false,
+            ),
+            (
+                json!({}),
+                json!({"user": {"save_conversations": true}}),
+                true,
             ),
             (json!({}), gate(json!({"daily_usd": 20.0})), true),
             (

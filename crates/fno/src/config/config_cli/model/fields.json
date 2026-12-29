@@ -1178,6 +1178,10 @@
     {
      "name": "learn_from_conversations",
      "default": false
+    },
+    {
+     "name": "save_conversations",
+     "default": false
     }
    ]
   },
@@ -4337,6 +4341,7 @@
   "user.working_hours",
   "user.auto_approve_routine",
   "user.learn_from_conversations",
+  "user.save_conversations",
   "allow_rules.default",
   "allow_rules.roles",
   "join.sandbox",

@@ -52,7 +52,7 @@ Every other harness has its own page under [harnesses/](harnesses/). [HARNESSES.
 
 ### What fno reads from your own conversations
 
-fno does not learn from the agent conversations it did not start, unless you turn that on. To turn it on, run `fno config set user.learn_from_conversations true` in your own terminal. An agent cannot do it for you. [PRIVACY.md](../PRIVACY.md) lists what fno reads and keeps with the setting on and off, and how to delete it.
+fno does not learn from the agent conversations it did not start, unless you turn that on. To turn it on, run `fno config set user.learn_from_conversations true` in your own terminal. An agent cannot do it for you. A second setting, `user.save_conversations`, keeps a readable copy of each Claude Code or pi session. It is off by default too. [PRIVACY.md](../PRIVACY.md) lists what fno reads and keeps with each setting on and off, and how to delete it.
 
 ### The CLI alone
 

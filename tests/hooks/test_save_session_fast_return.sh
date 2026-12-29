@@ -9,8 +9,9 @@
 #   AC2  the detached child still writes the transcript under saved-sessions
 #   AC3  the stdin temp file is cleaned up
 #   AC4  a machine with no fno-agent exits 0 and saves nothing
-#   AC5  a session fno has no part in is not saved
-#   AC6  compaction saves a copy of a joined session and none of a person's own
+#   AC5  with user.save_conversations unset, no session is saved: neither one
+#        fno has a part in nor a person's own
+#   AC6  with it on, a person's own session is saved too
 
 set -uo pipefail
 
@@ -47,6 +48,8 @@ EOF
 export HOME="$SBX"
 export FNO_HOME="$SBX/fno-home"
 export FNO_AGENT_HOME="$SBX/agents"
+export FNO_CONFIG="$SBX/config.toml"
+unset FNO_GLOBAL_SETTINGS_PATH
 export CLAUDE_PLUGIN_ROOT="$REPO_ROOT"
 export FNO_HOOK_CONTEXT=1
 export TMPDIR="$SBX/tmp"
@@ -54,10 +57,28 @@ mkdir -p "$TMPDIR"
 PATH="$(dirname "$AGENTS_BIN"):$PATH"
 export PATH
 
-# fno has a part in this session. `warmupsid` below has no marker: it is a
-# person's own session, and AC5 reads that nothing of it was kept.
-mkdir -p "$FNO_AGENT_HOME/sessions/claude/fastreturntest"
-printf spawn > "$FNO_AGENT_HOME/sessions/claude/fastreturntest/joined"
+# One compaction of session $1, run without the detaching wrapper.
+compact() {
+    printf '{"session_id":"%s","transcript_path":"%s","cwd":"%s","hook_event_name":"PreCompact","trigger":"auto"}\n' \
+        "$1" "$SBX/transcript.jsonl" "$SBX" \
+        | "$AGENTS_BIN" hook save-session >/dev/null 2>&1 || fail "compaction save of $1 exited nonzero"
+}
+copies() { find "$FNO_HOME" -name "$1-*.md" 2>/dev/null | wc -l; }
+
+# AC5: nothing set. The joined marker makes one session fno's.
+mkdir -p "$FNO_AGENT_HOME/sessions/claude/compactjoined"
+printf spawn > "$FNO_AGENT_HOME/sessions/claude/compactjoined/joined"
+for sid in compactown compactjoined; do
+    compact "$sid"
+    [[ "$(copies "$sid")" -eq 0 ]] || fail "$sid was saved with the setting unset"
+done
+pass "with the setting unset, no session is saved"
+
+# AC6, and the setting every case below runs under.
+printf '[user]\nsave_conversations = true\n' > "$FNO_CONFIG"
+compact compactown
+[[ "$(copies compactown)" -eq 1 ]] || fail "want one copy of compactown with the setting on"
+pass "with the setting on, a person's own session is saved"
 
 # Warm the binary once: page-in and first-touch dir creation are cold-start
 # cost, not the contract under test. A different session id, so its artifact
@@ -112,24 +133,5 @@ elapsed_ms=$(perl -e "printf '%d', ($t1 - $t0) * 1000")
 saved=$(find "$FNO_HOME" -name 'fastreturntest-*.md' 2>/dev/null | wc -l)
 [[ "$saved" -eq 1 ]] || fail "no-fno-agent run changed the save count: $saved"
 pass "no fno-agent: exit 0 in ${elapsed_ms}ms, nothing saved"
-
-# AC5: the warm-up session never joined fno and the setting is off.
-own=$(find "$FNO_HOME" -name 'warmupsid-*.md' 2>/dev/null | wc -l)
-[[ "$own" -eq 0 ]] || fail "a session fno has no part in was saved: $own"
-pass "a session fno has no part in is not saved"
-
-# AC6: the same at compaction, one session of each kind.
-mkdir -p "$FNO_AGENT_HOME/sessions/claude/compactjoined"
-printf spawn > "$FNO_AGENT_HOME/sessions/claude/compactjoined/joined"
-for sid in compactown compactjoined; do
-    printf '{"session_id":"%s","transcript_path":"%s","cwd":"%s","hook_event_name":"PreCompact","trigger":"auto"}\n' \
-        "$sid" "$SBX/transcript.jsonl" "$SBX" \
-        | "$AGENTS_BIN" hook save-session >/dev/null 2>&1 || fail "compaction save of $sid exited nonzero"
-done
-own=$(find "$FNO_HOME" -name 'compactown-*.md' 2>/dev/null | wc -l)
-joined=$(find "$FNO_HOME" -name 'compactjoined-*.md' 2>/dev/null | wc -l)
-[[ "$own" -eq 0 ]] || fail "compaction saved a session fno has no part in: $own"
-[[ "$joined" -eq 1 ]] || fail "compaction saved $joined copies of a joined session, want 1"
-pass "compaction saves a joined session and not a person's own"
 
 echo "PASS: save-session hook returns fast and still saves"

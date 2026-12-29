@@ -4,7 +4,7 @@ Footnote is an open-source workflow plugin. It stores project state, text from a
 
 ## Your agent conversations
 
-Claude Code, Codex and other agent CLIs keep each conversation as a file on your computer. Footnote reads some of these files. One setting, `user.learn_from_conversations`, decides how far it goes. It is off by default.
+Claude Code, Codex and other agent CLIs keep each conversation as a file on your computer. Footnote reads some of these files. The setting `user.learn_from_conversations` decides how far it goes. It is off by default.
 
 **Your own conversations** are the ones Footnote did not start and where no Footnote command or skill ran. With the setting off, Footnote keeps no words you typed in them. These parts still open them, and keep only what the table says:
 
@@ -19,7 +19,6 @@ Claude Code, Codex and other agent CLIs keep each conversation as a file on your
 
 | Folder or file | What it holds |
 |---|---|
-| `~/.fno/db/saved-sessions/` | A readable copy of the whole conversation, saved at compaction and at the end |
 | `~/.fno/db/operator-capture/` | The messages you typed that are not marked as handled yet |
 | `~/.fno/agents/intel/you-threads.json`, `requests-walk.json` | Your messages and the replies, for the You view and the Requests list |
 | `~/.fno/state/recovery/` | Recent agent messages and terminal screens, to notice a provider outage |
@@ -27,7 +26,7 @@ Claude Code, Codex and other agent CLIs keep each conversation as a file on your
 
 When a task has a short description, Footnote can give its worker up to 12 messages from the conversation that filed the task. They then go to the AI provider of that worker.
 
-**With the setting on**, the saves, the You view and the Requests list cover your own conversations too. The background service then reads every conversation file on the computer, also from before you installed Footnote. When it reads a message as you correcting an agent, it keeps up to 280 characters of it. It removes mail addresses and known kinds of secrets first. It keeps these things:
+**With the setting on**, the You view and the Requests list cover your own conversations too. The background service then reads every conversation file on the computer, also from before you installed Footnote. When it reads a message as you correcting an agent, it keeps up to 280 characters of it. It removes mail addresses and known kinds of secrets first. It keeps these things:
 
 | Folder or file | What it holds |
 |---|---|
@@ -40,11 +39,13 @@ These stay on your computer, with one exception. If you registered a project tha
 
 If you set `store.remote_url`, the last prompt and last reply of your listed sessions go to your own remote database, with either setting. It is not set by default.
 
-Some reports run only when you or an agent ask for them. `fno agent internal evals intel` and its `--fleet` form count the turns in every conversation of the project or the computer. With the setting off, they keep numbers and times from your own conversations, and no words. The reports that copy your messages out for evals refuse to run.
+**Saved copies** have a setting of their own, `user.save_conversations`. It is off by default, for every conversation, also the ones that use Footnote. While it is on, Footnote writes a readable copy of each Claude Code or pi session to `~/.fno/db/saved-sessions/`, at compaction and at the end. The copy leaves out tool results. Footnote does not remove secrets from it. Both already keep their own file, so this is a second copy. Its use is that it stays after they clean up their old files. Footnote never deletes a copy.
 
-To change the setting, run `fno config set user.learn_from_conversations true` or `false`. Only a person at a terminal can turn it on. A project's config file cannot. If Footnote cannot read the setting, it counts as off. Turning it off stops the reading and deletes nothing. To delete what was kept, remove the folders above. `fno uninstall --purge` removes all of `~/.fno`.
+You or an agent can also run a report by hand. `fno agent internal evals intel` and its `--fleet` form count the turns in every conversation of the project or the computer. With the setting off, they keep numbers and times from your own conversations, and no words. The reports that copy your messages out for evals refuse to run.
 
-Versions up to 0.0.25 had no such setting. They read and kept all of this.
+To change a setting, run `fno config set user.learn_from_conversations true` or `false`, or the same with `user.save_conversations`. Only a person at a terminal can turn one on. A project's config file cannot. If Footnote cannot read a setting, it counts as off. Turning one off deletes nothing. To delete what was kept, remove the folders above. The file `events.db` also holds the history of your Footnote work, so removing it removes that too. `fno uninstall --purge` removes all of `~/.fno`.
+
+Versions up to 0.0.25 had neither setting. They read and kept all of this, and an update leaves it in place.
 
 ## The daily usage report: you opt in, or nothing goes
 
