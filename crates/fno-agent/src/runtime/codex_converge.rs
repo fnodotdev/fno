@@ -443,6 +443,43 @@ pub(crate) fn in_plugin_cache(root: &Path, codex_home: &Path) -> bool {
     real(root).starts_with(real(&codex_home.join("plugins").join("cache")))
 }
 
+/// The newest owned-marketplace cache copy of the fno plugin that carries
+/// the Claude manifest, or None. Ties break by path so the pick is
+/// deterministic across directory-order differences.
+pub(crate) fn newest_owned_cache_root() -> Option<PathBuf> {
+    let home = codex_home();
+    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
+    for name in OWNED_MARKETPLACES {
+        let dir = cache_dir(&home, name).join(PLUGIN_DIR);
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let root = entry.path();
+            if !root.is_dir() || !root.join(".claude-plugin/plugin.json").is_file() {
+                continue;
+            }
+            let mtime = fs::metadata(&root)
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::UNIX_EPOCH);
+            let better = match &best {
+                None => true,
+                Some((seen, path)) => mtime > *seen || (mtime == *seen && root > *path),
+            };
+            if better {
+                best = Some((mtime, root));
+            }
+        }
+    }
+    best.map(|(_, root)| root)
+}
+
+/// The codex plugin cache root, for the pointer guard that decides whether
+/// a pointer names a harness cache folder.
+pub(crate) fn codex_cache_root() -> PathBuf {
+    codex_home().join("plugins").join("cache")
+}
+
 fn version_cache(home: &Path, version: &str) -> PathBuf {
     cache_dir(home, MARKETPLACE).join(PLUGIN_DIR).join(version)
 }

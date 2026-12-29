@@ -20,9 +20,77 @@ fn takes_decision_token(s: &str) -> bool {
     is_decision_id(s) || crate::numbers::reads_as_number(s)
 }
 
-/// The fields a restore copies from the retracted row, verbatim.
-const COPIED: &str = "decision subject scope paths filters strength when graduation \
-                      graduation_ref rationale reads options";
+/// What a re-recorded law carries from the old row: every field that says
+/// what the law is. Authority, authors, the quote, ids and signatures belong
+/// to the new recording and never carry. Restore and renew share this list.
+const COPIED: &[&str] = &[
+    "decision",
+    "subject",
+    "subject_kind",
+    "scope",
+    "audience",
+    "why",
+    "job",
+    "options",
+    "rationale",
+    "reads",
+    "expiry_ref",
+    "guard",
+    "filters",
+    "at_skill",
+    "at_command",
+    "at_door",
+    "delivery",
+    "paths",
+    "strength",
+    "when",
+    "until",
+    "graduation",
+    "graduation_ref",
+];
+
+/// Copy the law onto the new row's `data`. The reach is the effective one:
+/// a rescope rewrote the old row's stamp, and a row without one reads as the
+/// fallback, which the copy then states.
+pub(crate) fn copy_law(old: &Value, data: &mut Value) {
+    let Some(map) = data.as_object_mut() else {
+        return;
+    };
+    for key in COPIED {
+        if let Some(value) = old.get(*key).filter(|v| !v.is_null()) {
+            map.insert((*key).to_string(), value.clone());
+        }
+    }
+    map.insert("reach".into(), json!(decision_index::row_scope(old)));
+}
+
+/// The record door's user gate on a copy: a wide law signs like a new one.
+/// The stored audience is checked for rows that kept their reach there. A
+/// fleet subject at `global` needs no certificate, as at the record door.
+pub(crate) fn copy_refusal(data: &Value) -> Option<String> {
+    let audience = crate::backlog::audience::stored_audience(data)
+        .and_then(Value::as_str)
+        .and_then(wide_scope_refusal);
+    audience.or_else(|| {
+        let reach = decision_index::row_scope(data);
+        if reach == "global" && decision_index::is_fleet_subject(row_subject(data)) {
+            None
+        } else {
+            wide_scope_refusal(reach)
+        }
+    })
+}
+
+/// The copy's envelope. A minted id signs now; a queued row signs at the
+/// drain. One ts for the signature and the envelope.
+pub(crate) fn copy_envelope(mut data: Value, minted: Option<&str>) -> Value {
+    let ts = now_iso();
+    if let (Some(map), Some(id)) = (data.as_object_mut(), minted) {
+        map.insert("decision_id".into(), json!(id));
+        crate::identity::sign_law_row(map, "operator_decision", &ts);
+    }
+    json!({"ts": ts, "type": "operator_decision", "source": "target", "data": data})
+}
 
 pub fn run_restore(argv: &[String]) -> i32 {
     let (token, quote) = match argv {
@@ -74,28 +142,19 @@ pub fn run_restore(argv: &[String]) -> i32 {
         );
     }
     let rows = scope_filtered_rows(rows);
-    let mut data = match restored_data(&token, &rows, &caller) {
+    let data = match restored_data(&token, &rows, &caller) {
         Ok(d) => d,
         Err(message) => return door_refuse(&message),
     };
-    // The record door's user gate: a restored wide law signs like a new one.
-    if let Some(refusal) = crate::backlog::audience::stored_audience(&data)
-        .and_then(Value::as_str)
-        .and_then(wide_scope_refusal)
-    {
+    if let Some(refusal) = copy_refusal(&data) {
         return door_refuse(&refusal);
     }
     let minted = match crate::numbers::mint::mint_key() {
         Ok(key) => key,
         Err(error) => return door_refuse(&error.to_string()),
     };
-    // One ts for the signature and the envelope.
-    let ts = now_iso();
-    if let (Some(map), Some(id)) = (data.as_object_mut(), &minted) {
-        map.insert("decision_id".into(), json!(id));
-        crate::identity::sign_law_row(map, "operator_decision", &ts);
-    }
-    let envelope = json!({"ts": ts, "type": "operator_decision", "source": "target", "data": data});
+    let ended = has_ended(&data);
+    let envelope = copy_envelope(data, minted.as_deref());
     let Some(new_id) = minted else {
         let after = crate::numbers::mint::After::Nothing;
         return queue_ruling(envelope, project_events_journal(), true, after);
@@ -105,12 +164,26 @@ pub fn run_restore(argv: &[String]) -> i32 {
     }
     println!("{new_id}");
     eprintln!("fno inbox decisions restore: restored {token} as {new_id}");
+    if ended {
+        eprintln!(
+            "fno inbox decisions restore: its end date has passed, so it binds nothing. \
+             Run `fno inbox decisions renew {new_id} --until <date>`."
+        );
+    }
     0
+}
+
+/// Whether the law's own end already passed: `until` names its last day.
+fn has_ended(data: &Value) -> bool {
+    let today = chrono::Utc::now().date_naive().to_string();
+    let until = data.pointer("/until").and_then(Value::as_str);
+    until.is_some_and(|day| day < today.as_str())
+        || decision_index::date_guard_fired(data, &now_iso())
 }
 
 /// The new row's data, pure over the rows so every refusal is testable
 /// without env surgery. `Err` carries the refusal text.
-fn restored_data(token: &str, rows: &[Value], caller: &Caller) -> Result<Value, String> {
+pub(crate) fn restored_data(token: &str, rows: &[Value], caller: &Caller) -> Result<Value, String> {
     let want = token.to_lowercase();
     let old = rows
         .iter()
@@ -176,11 +249,7 @@ fn restored_data(token: &str, rows: &[Value], caller: &Caller) -> Result<Value, 
         "supersedes": row_id(old),
         "restores": retraction.map(|r| field(r, "retraction_id")).unwrap_or(""),
     });
-    for key in COPIED.split(' ') {
-        if let Some(value) = old.get(key).filter(|v| !v.is_null()) {
-            data[key] = value.clone();
-        }
-    }
+    copy_law(old, &mut data);
     if let Some(a) = &caller.attested_by {
         data["attested_by"] = json!(a);
     }

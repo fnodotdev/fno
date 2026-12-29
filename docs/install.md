@@ -239,6 +239,16 @@ A running process keeps its old code until it restarts. `fno restart` restarts t
 
 In a running Claude Code session, update the plugin or start a new session to load new skills and hooks.
 
+### A source install that refuses to update
+
+A source install built before the Python removal refuses `fno update`. The installed binary asks for a `pyproject.toml` that the checkout no longer has. The check rides the installed binary, so no rebuild inside the checkout clears it. Install the published release instead:
+
+```bash
+curl -fsSL fno.sh | sh
+```
+
+The script installs the release tarball into `~/.fno/install/bin` and links it from `~/.local/bin`. If `PATH` lacks the directory, the script adds `~/.local/bin` to your shell profile (set `FNO_NO_MODIFY_PATH` to skip it). The script never removes an old `~/.cargo/bin/fno`. Check which binary wins: open a new terminal and run `command -v fno`. If it prints `~/.cargo/bin/fno`, the old cargo binary still comes first. Remove it with `cargo uninstall fno`, or put `~/.local/bin` first in `PATH`.
+
 ### Move from the old Python wheel
 
 The wheel from `uv tool install fno` is frozen at 0.4.8. Run `fno update` twice. The first run upgrades the wheel. The second run installs the release binaries in `~/.fno/install/bin`.

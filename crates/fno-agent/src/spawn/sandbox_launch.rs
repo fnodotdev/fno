@@ -407,14 +407,40 @@ pub fn sandboxed(cmd: Command) -> Command {
 }
 
 /// The session the relay stamps. Claude takes a pre-minted id; a caller id
-/// already on the argv wins. Other harnesses bind none here.
-fn bind_session(harness: &str, mut argv: Vec<String>) -> (Vec<String>, Option<String>) {
+/// already on the argv wins, in both the `--session-id <id>` and the
+/// `--session-id=<id>` spelling. A resume or continue run re-opens an
+/// existing session, and claude refuses a fresh id beside one, so it stays
+/// unstamped and the row behaves as it did before. Flags are read before the
+/// `--` fence only: the prompt may hold any of these words. Other harnesses
+/// bind none here.
+pub(crate) fn bind_session(harness: &str, mut argv: Vec<String>) -> (Vec<String>, Option<String>) {
     if harness != "claude" {
         return (argv, None);
     }
-    if let Some(i) = argv.iter().position(|a| a == "--session-id") {
-        let sid = argv.get(i + 1).cloned();
-        return (argv, sid);
+    let fence = argv.iter().position(|a| a == "--").unwrap_or(argv.len());
+    let caller_id = argv
+        .iter()
+        .take(fence)
+        .find_map(|a| a.strip_prefix("--session-id=").map(str::to_string));
+    if caller_id.is_none() {
+        if let Some(i) = argv.iter().take(fence).position(|a| a == "--session-id") {
+            if i + 1 < fence {
+                let sid = argv.get(i + 1).cloned();
+                return (argv, sid);
+            }
+            // A dangling `--session-id` is the caller's malformed argv; no
+            // mint beside it.
+            return (argv, None);
+        }
+    }
+    if let Some(sid) = caller_id {
+        return (argv, Some(sid));
+    }
+    let resume_run = argv.iter().take(fence).any(|a| {
+        a.starts_with("--resume=") || matches!(a.as_str(), "--resume" | "-r" | "--continue" | "-c")
+    });
+    if resume_run {
+        return (argv, None);
     }
     let mut b = [0u8; 16];
     getrandom::fill(&mut b).ok();
@@ -430,8 +456,7 @@ fn bind_session(harness: &str, mut argv: Vec<String>) -> (Vec<String>, Option<St
         &h[20..32]
     );
     // Before a `--` prompt fence, so the id stays a flag.
-    let at = argv.iter().position(|a| a == "--").unwrap_or(argv.len());
-    argv.splice(at..at, ["--session-id".to_string(), sid.clone()]);
+    argv.splice(fence..fence, ["--session-id".to_string(), sid.clone()]);
     (argv, Some(sid))
 }
 

@@ -207,26 +207,6 @@ bash scripts/diagnostics/harness-command-control-smoke.sh \
   --session <full-disposable-session-id> --harness <codex|claude>
 ```
 
-The independent continuation probe creates its own private Git repository,
-`CODEX_HOME`, and FNO state. It sends one initial prompt and never sends mail
-or queue input. The current runner measures the independent Stop-to-nonce
-journey, but does not collect provider goal/window, quiet-park/wake, or repeated
-boundary receipts yet. It exits blocked without writing a full verification
-receipt; it never fills those fields from expected constants. The verifier
-accepts only the current receipt schema and rejects older synthetic receipts.
-
-```bash
-python3 scripts/diagnostics/codex-lead-continuation-smoke.py --run
-python3 scripts/diagnostics/codex-lead-continuation-smoke.py \
-  --verify-latest --max-age-hours 24
-```
-
-The verifier reports one primary failure class and its failed reader for
-missing plugin/session refresh, disabled hooks, stale lifecycle markers,
-identity misses, malformed or rejected Stop output, explicit park, and wake
-refusals. The observed Escape plus `/compact` sequence is interruption and
-compaction-boundary evidence only; it is not autonomous continuation proof.
-
 Do not copy the full Claude hook manifest into Codex. Codex does not support every
 Claude lifecycle event in `hooks/hooks.json`; `WorktreeCreate`, `CwdChanged`,
 `FileChanged`, `SessionEnd`, and `StopFailure` are intentionally excluded here.

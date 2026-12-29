@@ -942,40 +942,30 @@ fn mux_session_names() -> Vec<String> {
 /// not on the pane.
 fn run_mux_pane_kill(session: &str, pane_id: u64, child_pid: u32) -> Result<bool, String> {
     let pane_id = pane_id.to_string();
-    let mut child = std::process::Command::new(crate::scrape::fno_bin())
-        .args(["mux", "pane", "kill", "--server", session, &pane_id])
-        .args(["--expect-child-pid", &child_pid.to_string()])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|error| format!("mux pane kill failed to start: {error}"))?;
-    let deadline = std::time::Instant::now() + crate::daemon::CASCADE_TIMEOUT;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) if status.success() => return Ok(true),
-            Ok(Some(status)) => {
-                let code = status.code().unwrap_or(-1);
-                let output = child.wait_with_output().ok();
-                let detail = output
-                    .as_ref()
-                    .map(|output| String::from_utf8_lossy(&output.stderr).to_ascii_lowercase())
-                    .unwrap_or_default();
-                if mux_pane_is_absent(&detail) {
-                    return Ok(false);
-                }
-                return Err(format!("mux pane kill exited {code}: {}", detail.trim()));
-            }
-            Ok(None) if std::time::Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("mux pane kill timed out".into());
-            }
-            Err(error) => return Err(format!("mux pane kill wait failed: {error}")),
-        }
+    use crate::bounded_cmd::OutputBounded;
+    // `fno mux` can start a mux server that keeps the pipes: they get one
+    // second after the exit, and a kill that exited 0 is done.
+    let output = fno_proto::capture::settled(
+        std::process::Command::new(crate::scrape::fno_bin())
+            .args(["mux", "pane", "kill", "--server", session, &pane_id])
+            .args(["--expect-child-pid", &child_pid.to_string()])
+            .output_bounded_after(
+                crate::daemon::CASCADE_TIMEOUT.as_secs(),
+                Duration::from_secs(1),
+            ),
+    )
+    .map_err(|error| format!("mux pane kill failed to run: {error}"))?;
+    if output.status.success() {
+        return Ok(true);
     }
+    let Some(code) = output.status.code() else {
+        return Err("mux pane kill timed out".into());
+    };
+    let detail = String::from_utf8_lossy(&output.stderr).to_ascii_lowercase();
+    if mux_pane_is_absent(&detail) {
+        return Ok(false);
+    }
+    Err(format!("mux pane kill exited {code}: {}", detail.trim()))
 }
 
 /// The absence vocabulary the kill cascade and the pane probe both trust.

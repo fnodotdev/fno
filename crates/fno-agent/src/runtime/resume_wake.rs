@@ -779,7 +779,11 @@ where
         return crate::claude_supervisor::BIRTH_REFUSED_EXIT;
     }
     if bg_resume {
-        let out = match command.output_bounded(LOCAL_SECS) {
+        // The background session may keep the pipes: they get one second
+        // after the exit, and the exit status still decides.
+        let out = match fno_proto::capture::settled(
+            command.output_bounded_after(LOCAL_SECS, std::time::Duration::from_secs(1)),
+        ) {
             Ok(o) => o,
             Err(e) => {
                 eprintln!(

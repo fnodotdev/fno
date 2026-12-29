@@ -2570,7 +2570,7 @@ fn run_agents_role(role: Role) -> ControlFlow<(), Role> {
                     "fno agent session status: requires the 'fno-agent' binary, which was not found \
                      (a runnable $FNO_AGENT_BIN, beside the front door, the dev target, PATH -- \
                      the default lookup deliberately skips a stale or non-executable override). \
-                     Get it via `pip install fno` (bundled), `cargo install fno-agent`, or \
+                     It installs beside `fno`: run `fno update`, `cargo install fno-agent`, or \
                      `cargo build --release -p fno-agent` plus `export FNO_AGENT_BIN=<path>`."
                 );
                 fno::cli_usage::exit(127);

@@ -1217,11 +1217,7 @@ pub fn direct_dependents(
         // "now-unblocked" == ready OR a plan-less idea. The stored status is
         // the honest readiness: the derived view still reads blocked from
         // the blocked_by edge the close just satisfied.
-        let status = e
-            .get("persisted_status")
-            .or_else(|| e.get("status"))
-            .and_then(Value::as_str)
-            .unwrap_or("");
+        let status = e.get("status").and_then(Value::as_str).unwrap_or("");
         let cold = crate::backlog_ready::is_cold_dispatchable(e);
         if status != "ready" && !cold {
             continue;

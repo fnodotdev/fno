@@ -190,7 +190,7 @@ Most commands operate on the registry or daemon. When the capability contract de
 | `rm <name>` | Refused while live. Claude removes by short ID, Codex removes the session-index entry, and Gemini/Agy/OpenCode remove only the fno registry row. |
 | `reap [--json]` | Garbage-collect exited rows in bulk (same sweep as the daemon's idle tick; keeps rows whose worktree is dirty and tells you why). |
 | `reconcile` | Sync registry status with harness reality; a live id-less Codex pane is bound from the rollout open in its own PID tree, while unresolved live panes remain `spawning` and dead panes retain orphan/exited behavior. |
-| `restart` | Restart a stale daemon to pick up a new build; PTY workers survive. |
+| `restart` | Restart a stale daemon to pick up a new build; keeper-hosted panes and codex threads survive. |
 | `ping` | **Placeholder stub** - prints `(not yet implemented)` and exits 0 without probing anything. Do not script against it; use `status` for a real daemon probe. |
 
 ## Commands: waiting and catch-up (harness-agnostic)

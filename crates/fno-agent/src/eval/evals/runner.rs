@@ -716,6 +716,17 @@ fn commit_all(dir: &std::path::Path, message: &str) -> Result<String, String> {
     git_in(dir, &["rev-parse", "HEAD"])
 }
 
+/// `git worktree add --detach`. A cut after exit 0 is an added worktree, so
+/// the caller never prunes and re-adds it.
+fn worktree_added(repo_root: &std::path::Path, dir: &std::path::Path, sha: &str) -> bool {
+    let added = fno_proto::git::git_in(repo_root)
+        .args(["worktree", "add", "--detach"])
+        .arg(dir)
+        .arg(sha)
+        .output_bounded(LOCAL_SECS);
+    fno_proto::capture::status_of(added).is_ok_and(|status| status.success())
+}
+
 fn remove_worktree(repo_root: &std::path::Path, path: &std::path::Path) {
     let _git_step = git_step_lock();
     fno_proto::git::git_in(repo_root)
@@ -1506,13 +1517,7 @@ fn prepare_fixture_tree(
     }
     if !prepared {
         let _git_step = git_step_lock();
-        prepared = fno_proto::git::git_in(repo_root)
-            .args(["worktree", "add", "--detach"])
-            .arg(dir)
-            .arg(sha)
-            .output_bounded(LOCAL_SECS)
-            .map(|o| o.status.success())
-            .unwrap_or(false);
+        prepared = worktree_added(repo_root, dir, sha);
         if !prepared {
             // Stale registration or junk left at the path: prune and clear,
             // then one retry before giving up to the disposable tree.
@@ -1521,13 +1526,7 @@ fn prepare_fixture_tree(
                 .output_bounded(LOCAL_SECS)
                 .ok();
             drop(std::fs::remove_dir_all(dir));
-            prepared = fno_proto::git::git_in(repo_root)
-                .args(["worktree", "add", "--detach"])
-                .arg(dir)
-                .arg(sha)
-                .output_bounded(LOCAL_SECS)
-                .map(|o| o.status.success())
-                .unwrap_or(false);
+            prepared = worktree_added(repo_root, dir, sha);
         }
     }
     if !prepared {

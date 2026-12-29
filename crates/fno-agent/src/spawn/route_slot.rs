@@ -190,6 +190,49 @@ fn lane_label(rung: &str, row_name: &str) -> String {
     }
 }
 
+/// The vendor of an account-less route lane when that vendor has its own quota
+/// reader. Such a lane bills the vendor, never the claude slot account.
+fn lane_vendor(row: &Value) -> Option<String> {
+    let route = row_value(row, "route");
+    if route.is_empty() {
+        return None;
+    }
+    crate::spawn_route::route_vendor(&route, &slot_cwd())
+        .map(|v| v.to_lowercase())
+        .filter(|v| crate::accounts::usage::LANE_VENDORS.contains(&v.as_str()))
+}
+
+/// A vendor lane's own reading out of its harness detail. A vendor with no
+/// entry reads `unknown` on window `absent`, never the harness slot.
+fn vendor_capacity(vendor: &str, detail: &Value) -> (String, String, String) {
+    let d: de::CapacityDetail = parse(detail);
+    let state = d
+        .accounts
+        .as_ref()
+        .and_then(|a| a.get(vendor))
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty());
+    let Some(state) = state else {
+        return ("unknown".to_string(), "absent".to_string(), String::new());
+    };
+    let window = d
+        .sources
+        .as_ref()
+        .and_then(|s| s.get(vendor))
+        .and_then(Value::as_str)
+        .unwrap_or("absent")
+        .to_string();
+    let age = d
+        .observed_at
+        .as_ref()
+        .and_then(Value::as_object)
+        .and_then(|obs| obs.get(vendor))
+        .map(|v| age_label(v.as_f64()))
+        .unwrap_or_default();
+    (state, window, age)
+}
+
 fn row_capacity(row: &Value, harness_detail: Option<&Value>) -> (String, String, String) {
     let account = row_value(row, "account");
     let detail = match harness_detail {
@@ -199,6 +242,14 @@ fn row_capacity(row: &Value, harness_detail: Option<&Value>) -> (String, String,
     // A capacity entry is either the detailed mapping runtime_capacity
     // produces or a bare state string; both are admitted. A named account
     // missing from the detail reads unknown, never the harness-wide best.
+    if let Some(vendor) = account
+        .is_empty()
+        .then(|| lane_vendor(row))
+        .flatten()
+        .filter(|_| detail.is_object())
+    {
+        return vendor_capacity(&vendor, detail);
+    }
     if account.is_empty() {
         let (state, window) = match detail.as_object() {
             Some(_) => {
@@ -255,31 +306,77 @@ fn row_capacity(row: &Value, harness_detail: Option<&Value>) -> (String, String,
     }
 }
 
-/// How many planned lanes the walk would judge unknown on an outdated
-/// reading: state `unknown` with window `stale` or `absent`. The refresh
-/// gate's trigger count; a lane missing its declared row counts, because the
-/// walk would skip it unknown all the same.
-fn outdated_lane_count(
+/// What the refresh gate reads off the planned lanes: how many the walk would
+/// judge unknown on an outdated reading (state `unknown`, window `stale` or
+/// `absent`), whether every walking lane reads unknown in any window, and the
+/// record ids those lanes read, so the one refresh probes only them. A lane the
+/// clock already closes this hour is not walking, so it counts toward none.
+struct RefreshScope {
+    outdated: usize,
+    walking: usize,
+    all_unknown: bool,
+    ids: Vec<String>,
+}
+
+fn refresh_scope(
     plan: &[(String, String)],
     rows: &Map<String, Value>,
     capacity: &Value,
-) -> usize {
-    plan.iter()
-        .filter(|(_, row_name)| rows.contains_key(row_name))
-        .filter_map(|(_, row_name)| rows.get(row_name))
-        .filter(|r| {
-            // A lane the clock already closes this hour is not walking, so
-            // its staleness never arms the refresh pass.
-            if let Some((start, end)) = parse_utc_hours(&row_value(r, "utc_hours")) {
-                if !hour_in_utc_window(utc_hour_now(), start, end) {
-                    return false;
-                }
+) -> RefreshScope {
+    let mut ids: Vec<String> = Vec::new();
+    let mut push = |id: &str| {
+        if !ids.iter().any(|x| x == id) {
+            ids.push(id.to_string());
+        }
+    };
+    let mut lanes = Vec::new();
+    for (_, row_name) in plan {
+        let Some(r) = rows.get(row_name) else {
+            continue;
+        };
+        if let Some((start, end)) = parse_utc_hours(&row_value(r, "utc_hours")) {
+            if !hour_in_utc_window(utc_hour_now(), start, end) {
+                continue;
             }
-            let harness = row_value(r, "harness");
-            let (state, window, _age) = row_capacity(r, capacity.get(&harness));
-            state == "unknown" && (window == "stale" || window == "absent")
-        })
-        .count()
+        }
+        lanes.push(r);
+    }
+    let mut outdated = 0;
+    let mut all_unknown = true;
+    for r in &lanes {
+        let harness = row_value(r, "harness");
+        let detail = capacity.get(&harness);
+        let (state, window, _age) = row_capacity(r, detail);
+        if state == "unknown" {
+            if window == "stale" || window == "absent" {
+                outdated += 1;
+            }
+        } else {
+            all_unknown = false;
+        }
+        let account = row_value(r, "account");
+        if !account.is_empty() {
+            push(&account);
+        } else if let Some(vendor) = lane_vendor(r) {
+            push(&vendor);
+        } else if let Some(accounts) = detail
+            .map(|d| parse::<de::CapacityDetail>(d))
+            .and_then(|d| d.accounts)
+        {
+            let slot_ids = accounts.as_object().into_iter().flat_map(|m| m.keys());
+            for id in
+                slot_ids.filter(|id| !crate::accounts::usage::LANE_VENDORS.contains(&id.as_str()))
+            {
+                push(id);
+            }
+        }
+    }
+    RefreshScope {
+        outdated,
+        walking: lanes.len(),
+        all_unknown: all_unknown && !lanes.is_empty(),
+        ids,
+    }
 }
 
 /// `never` when nothing was observed (the positive marker: an empty field is
@@ -1552,29 +1649,42 @@ fn resolve_slot_walk(payload: &Value, judged: &mut Option<Value>) -> Value {
     // is given).
     let capacity_refresh_armed = capacity_computed && p.capacity_refresh.unwrap_or(false);
     if capacity_refresh_armed && on_unknown == "skip" {
-        let outdated = outdated_lane_count(&plan, &rows, &capacity);
-        if outdated > 0 {
+        let scope = refresh_scope(&plan, &rows, &capacity);
+        if scope.outdated > 0 || scope.all_unknown {
             // The readout's arm travels through the states leg, which bounds
             // its probe tighter than the dispatch seam's 60s.
             let timeout = p
                 .capacity_refresh_timeout_secs
                 .map(std::time::Duration::from_secs)
                 .unwrap_or(crate::route_capacity::REFRESH_TIMEOUT);
-            chain.push(json!(match crate::route_capacity::refresh_usage_readings(
-                &slot_cwd(),
-                timeout
-            ) {
-                Some(refreshed) => {
-                    capacity = crate::route_capacity::capacity(
-                        &p.inventory.clone().unwrap_or_else(|| json!({})),
-                        &slot_cwd(),
-                        slot_now(),
-                        Some(&refreshed),
-                    );
-                    format!("slot refresh accounts usage ({outdated} lanes outdated)")
+            chain.push(json!(
+                match crate::route_capacity::refresh_usage_readings_for(
+                    &slot_cwd(),
+                    timeout,
+                    &scope.ids,
+                ) {
+                    Some(refreshed) => {
+                        capacity = crate::route_capacity::capacity(
+                            &p.inventory.clone().unwrap_or_else(|| json!({})),
+                            &slot_cwd(),
+                            slot_now(),
+                            Some(&refreshed),
+                        );
+                        if scope.outdated > 0 {
+                            format!(
+                                "slot refresh accounts usage ({} lanes outdated)",
+                                scope.outdated
+                            )
+                        } else {
+                            format!(
+                                "slot refresh accounts usage ({} lanes unknown)",
+                                scope.walking
+                            )
+                        }
+                    }
+                    None => "slot refresh unavailable".to_string(),
                 }
-                None => "slot refresh unavailable".to_string(),
-            }));
+            ));
         }
     }
     *judged = Some(capacity.clone());
@@ -1832,9 +1942,20 @@ fn resolve_slot_walk(payload: &Value, judged: &mut Option<Value>) -> Value {
         let (mut state, window, age) = row_capacity(&row, harness_detail);
         if state == "exhausted" || state == "blocked" {
             if let Some(resets) = detail_tail.resets.as_ref().and_then(Value::as_object) {
+                let vendor = if account.is_empty() {
+                    lane_vendor(&row)
+                } else {
+                    None
+                };
                 let candidates: Vec<f64> = resets
                     .iter()
-                    .filter(|(k, _)| account.is_empty() || k.as_str() == account)
+                    .filter(|(k, _)| match &vendor {
+                        Some(v) => k.as_str() == v,
+                        None if account.is_empty() => {
+                            !crate::accounts::usage::LANE_VENDORS.contains(&k.as_str())
+                        }
+                        None => k.as_str() == account,
+                    })
                     .filter_map(|(_, v)| v.as_f64())
                     .collect();
                 if let Some(min) = candidates.iter().cloned().reduce(f64::min) {
@@ -2163,13 +2284,31 @@ fn refusal_terminal(chain: &[Value]) -> Option<(String, String)> {
         // None of the lanes was exhausted, so the text must not send the
         // operator to wait for a quota reset: the cause is unknown capacity
         // and the refresh command is the fix.
-        let text = match oldest_evidence(chain) {
-            Some((label, src)) => format!(
-                "every configured lane reads capacity unknown (on_unknown=skip); none is exhausted; oldest evidence {label} old (source={src}). Run `fno config accounts usage --refresh` to re-measure."
+        // A refresh this call ran is named: a stale reading and a probe that
+        // failed are different causes, and the operator needs the real one.
+        let refreshed = match chain
+            .iter()
+            .filter_map(Value::as_str)
+            .find(|l| l.starts_with("slot refresh"))
+        {
+            Some("slot refresh unavailable") => {
+                "; the usage refresh in this call did not answer in time".to_string()
+            }
+            Some(_) => format!(
+                "; after the usage refresh in this call: {}",
+                unknown_lane_sources(chain).join(", ")
             ),
-            None => "every configured lane reads capacity unknown (on_unknown=skip); none is exhausted. Run `fno config accounts usage --refresh` to re-measure."
-                .to_string(),
+            None => String::new(),
         };
+        let evidence = oldest_evidence(chain)
+            .map(|(label, src)| match label.as_str() {
+                "never" => format!("; oldest evidence never observed (source={src})"),
+                _ => format!("; oldest evidence {label} old (source={src})"),
+            })
+            .unwrap_or_default();
+        let text = format!(
+            "every configured lane reads capacity unknown (on_unknown=skip); none is exhausted{refreshed}{evidence}. Run `fno config accounts usage --refresh` to re-measure."
+        );
         return Some(("unknown-refuse".to_string(), text));
     }
     if terminal == "slot=exhausted refuse" {
@@ -2241,7 +2380,29 @@ fn oldest_evidence(chain: &[Value]) -> Option<(String, String)> {
     best.map(|(_, label, src)| (label, src))
 }
 
+/// Each unknown lane's evidence source after the walk's refresh, as
+/// `<lane> source=<src>`.
+fn unknown_lane_sources(chain: &[Value]) -> Vec<String> {
+    chain
+        .iter()
+        .filter_map(Value::as_str)
+        .filter_map(|line| {
+            let (lane, rest) = line
+                .strip_prefix("slot skip ")?
+                .split_once(" capacity=unknown")?;
+            let src = rest
+                .split_whitespace()
+                .find_map(|t| t.strip_prefix("source="))?;
+            Some(format!("{lane} source={src}"))
+        })
+        .collect()
+}
+
 fn parse_age_seconds(label: &str) -> Option<f64> {
+    // A never-observed lane is the oldest evidence there is.
+    if label == "never" {
+        return Some(f64::INFINITY);
+    }
     let (digits, unit) = label.split_at(label.len().saturating_sub(1));
     let n: f64 = digits.parse().ok()?;
     match unit {

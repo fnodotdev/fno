@@ -1,5 +1,5 @@
 {
-  "description": "One declaration of every fno context producer group. hooks/context-run.sh <group> runs a group; cli/src/fno/context_audit.py expands groups for the census.",
+  "description": "One declaration of every fno context producer group. hooks/context-run.sh <group> runs a group; crates/fno-agent/src/eval/context_audit.rs expands groups for the census.",
   "groups": {
     "claude-session-start": {
       "harness": "claude",
@@ -14,14 +14,14 @@
         {"id": "worktree-peers-session-start", "argv": ["${PLUGIN_ROOT}/hooks/worktree-peers-session-start.sh"]},
         {"id": "reconcile-session-start", "argv": ["${PLUGIN_ROOT}/hooks/reconcile-session-start.sh"], "warning": true},
         {"id": "eval-sweep-session-start", "argv": ["${PLUGIN_ROOT}/hooks/eval-sweep-session-start.sh"]},
-        {"id": "groom-self-heal-session-start", "argv": ["${PLUGIN_ROOT}/hooks/groom-self-heal-session-start.sh"]},
-        {"id": "inject-announce", "argv": ["${PLUGIN_ROOT}/hooks/inject-announce.sh", "start"]}
+        {"id": "groom-self-heal-session-start", "argv": ["${PLUGIN_ROOT}/hooks/groom-self-heal-session-start.sh"]}
       ]
     },
     "claude-session-start-live": {
       "harness": "claude",
       "event": "SessionStart",
       "producers": [
+        {"id": "inject-announce", "argv": ["${PLUGIN_ROOT}/hooks/inject-announce.sh", "start"]},
         {"id": "inject-fno-agent-whoami", "argv": ["${PLUGIN_ROOT}/hooks/inject-fno-agent-whoami.sh"]},
         {"id": "register-session-start", "argv": ["${PLUGIN_ROOT}/hooks/register-session-start.sh"]},
         {"id": "inject-mail-drain-session-start", "argv": ["${PLUGIN_ROOT}/hooks/inject-mail-drain-session-start.sh"]},
@@ -40,6 +40,16 @@
         {"id": "session-start-combined", "argv": ["${PLUGIN_ROOT}/hooks/session-start.sh"]},
         {"id": "frontdoor-nudge-session-start", "argv": ["${PLUGIN_ROOT}/hooks/frontdoor-nudge-session-start.sh"]},
         {"id": "wheel-move-session-start", "argv": ["${PLUGIN_ROOT}/hooks/wheel-move-session-start.sh"]}
+      ]
+    },
+    "codex-session-start-live": {
+      "harness": "codex",
+      "event": "SessionStart",
+      "producers": [
+        {"id": "register-session-start", "argv": ["${PLUGIN_ROOT}/hooks/register-session-start.sh"]},
+        {"id": "inject-mail-drain-session-start", "argv": ["${PLUGIN_ROOT}/hooks/inject-mail-drain-session-start.sh"]},
+        {"id": "outstanding-session-start", "argv": ["${PLUGIN_ROOT}/hooks/outstanding-session-start.sh"]},
+        {"id": "spawn-seed-provenance-session-start", "argv": ["${PLUGIN_ROOT}/hooks/spawn-seed-provenance-session-start.sh"]}
       ]
     },
     "codex-whoami": {

@@ -589,9 +589,13 @@ pub fn gc_sweep(
     // The settle writes the graph FIRST: the row pass then reads the file it
     // wrote, so a filled row reads closed and its session falls through to
     // the ordinary quiet and receipt gates. A refused settle leaves the row
-    // kept under its existing reason.
+    // kept under its existing reason. The wrapper times the two settle
+    // calls: the pass cannot see them, so `settle` is a part clock the
+    // wrapper fills before the summary lands.
+    let settle_t = crate::runtime::arm_pass::stage_cpu_ns();
     let (settled, mut refused) = gc_sweep::settle_stale_do_rows(home);
     refused.extend(crate::phase_close::settle_ship_rows(home));
+    let settle_ms = crate::runtime::arm_pass::cpu_ms_since(settle_t);
     let store = std::cell::RefCell::new(gc_sweep::HarnessStoreIndex::default());
     let mut summary = gc_sweep::run(
         home,
@@ -614,6 +618,9 @@ pub fn gc_sweep(
         .map(|row| (row.node, row.harness, row.session_id))
         .collect();
     summary.settle_refused = refused;
+    // The settle part rides the summary here: the pass cannot clock its
+    // own wrapper's settle, so the wrapper fills it before the row lands.
+    summary.gc_parts.settle = settle_ms;
     // A reap leaves nothing behind: a retired worker's dead cargo still
     // holds the build lock and a run slot under its own pid.
     let freed = crate::claim_commands::reap_dead_cargo_claims();
@@ -1376,13 +1383,20 @@ pub fn maybe_state_sweep(
 /// stages actually pays for the governor's cost_ns, instead of one opaque
 /// total: `arm_pass::launches_for` returns the live, still-growing count
 /// for the pass that is on the stack when this runs.
-fn stage_mark(arm: &str, launches_before: &mut u64, clock: &mut Instant) -> (u64, u64) {
+fn stage_mark(
+    arm: &str,
+    launches_before: &mut u64,
+    clock: &mut Instant,
+    cpu_before: &mut Option<u64>,
+) -> (u64, u64, u64) {
     let elapsed_ms = clock.elapsed().as_millis() as u64;
     *clock = Instant::now();
     let now = crate::runtime::arm_pass::launches_for(arm).unwrap_or(*launches_before);
     let delta = now.saturating_sub(*launches_before);
     *launches_before = now;
-    (elapsed_ms, delta)
+    let cpu_ms = crate::runtime::arm_pass::cpu_ms_since(*cpu_before);
+    *cpu_before = crate::runtime::arm_pass::stage_cpu_ns();
+    (elapsed_ms, delta, cpu_ms)
 }
 
 pub fn maybe_retirement_sweep(
@@ -1429,33 +1443,59 @@ pub fn maybe_retirement_sweep(
         let mut stage_launches =
             crate::runtime::arm_pass::launches_for("retirement_sweep").unwrap_or(0);
         let mut stage_clock = Instant::now();
-        let mut stages: Vec<(&'static str, u64, u64)> = Vec::with_capacity(7);
+        let mut stage_cpu = crate::runtime::arm_pass::stage_cpu_ns();
+        let mut stages: Vec<(&'static str, u64, u64, u64)> = Vec::with_capacity(7);
         // The dead-team sweep runs BEFORE the registry sweep: a vacated
         // team frees the territory this tick, so the registry pass reads a
         // world that already answers for it.
         let teams = team_sweep(&home, &grace_cwd);
-        let (ms, launches) = stage_mark("retirement_sweep", &mut stage_launches, &mut stage_clock);
-        stages.push(("teams", ms, launches));
+        let (ms, launches, cpu_ms) = stage_mark(
+            "retirement_sweep",
+            &mut stage_launches,
+            &mut stage_clock,
+            &mut stage_cpu,
+        );
+        stages.push(("teams", ms, launches, cpu_ms));
         // A zombie row's claims release first, so this tick's registry sweep
         // can reap the row they were holding.
         crate::session_zombie::sweep(&home, &emitter, &grace_cwd);
-        let (ms, launches) = stage_mark("retirement_sweep", &mut stage_launches, &mut stage_clock);
-        stages.push(("zombie", ms, launches));
+        let (ms, launches, cpu_ms) = stage_mark(
+            "retirement_sweep",
+            &mut stage_launches,
+            &mut stage_clock,
+            &mut stage_cpu,
+        );
+        stages.push(("zombie", ms, launches, cpu_ms));
         let summary = gc_sweep(&home, &emitter, grace_secs, retain_days);
-        let (ms, launches) = stage_mark("retirement_sweep", &mut stage_launches, &mut stage_clock);
-        stages.push(("gc", ms, launches));
+        let (ms, launches, cpu_ms) = stage_mark(
+            "retirement_sweep",
+            &mut stage_launches,
+            &mut stage_clock,
+            &mut stage_cpu,
+        );
+        stages.push(("gc", ms, launches, cpu_ms));
         // Locked Decision 5: the nudge ladder rides the daemon's retire arm
         // only, after the sweep that classified the open-PR rows. A manual
         // command run never nudges; its dry run prints the plan. The ladder's
         // input is the concatenation: open-PR rows first, then the
         // dead-worker rows, in one slice so `cleanup_state_files` sees both.
         let ladder_rows = summary.open_pr_rows.clone();
-        crate::pr_nudge::run_ladder(&home, &emitter, &ladder_rows, grace_secs);
-        let (ms, launches) = stage_mark("retirement_sweep", &mut stage_launches, &mut stage_clock);
-        stages.push(("nudge", ms, launches));
+        let ladder_parts = crate::pr_nudge::run_ladder(&home, &emitter, &ladder_rows, grace_secs);
+        let (ms, launches, cpu_ms) = stage_mark(
+            "retirement_sweep",
+            &mut stage_launches,
+            &mut stage_clock,
+            &mut stage_cpu,
+        );
+        stages.push(("nudge", ms, launches, cpu_ms));
         unowned_sweeps(&home, &emitter, &grace_cwd);
-        let (ms, launches) = stage_mark("retirement_sweep", &mut stage_launches, &mut stage_clock);
-        stages.push(("unowned", ms, launches));
+        let (ms, launches, cpu_ms) = stage_mark(
+            "retirement_sweep",
+            &mut stage_launches,
+            &mut stage_clock,
+            &mut stage_cpu,
+        );
+        stages.push(("unowned", ms, launches, cpu_ms));
         // The roster-clear stage moved to its own cadence (`maybe_roster_sweep`,
         // arm "roster_sweep"), decoupled from this arm's gc-dominated
         // self-throttle. roster_reap already defers to
@@ -1476,8 +1516,13 @@ pub fn maybe_retirement_sweep(
             builds_bytes += report.reclaimed_bytes;
             builds_unread |= report.unread.is_some();
         }
-        let (ms, launches) = stage_mark("retirement_sweep", &mut stage_launches, &mut stage_clock);
-        stages.push(("builds", ms, launches));
+        let (ms, launches, cpu_ms) = stage_mark(
+            "retirement_sweep",
+            &mut stage_launches,
+            &mut stage_clock,
+            &mut stage_cpu,
+        );
+        stages.push(("builds", ms, launches, cpu_ms));
         let builds_detail = if builds_unread {
             "builds=unread".to_string()
         } else {
@@ -1488,8 +1533,13 @@ pub fn maybe_retirement_sweep(
         // cadence, so the operator never runs the manual
         // reap command just to clear tabs.
         let mux = tab_sweep();
-        let (ms, launches) = stage_mark("retirement_sweep", &mut stage_launches, &mut stage_clock);
-        stages.push(("mux", ms, launches));
+        let (ms, launches, cpu_ms) = stage_mark(
+            "retirement_sweep",
+            &mut stage_launches,
+            &mut stage_clock,
+            &mut stage_cpu,
+        );
+        stages.push(("mux", ms, launches, cpu_ms));
         let mux_detail = match &mux {
             crate::reap_render::MuxSweep::Ran { receipt } => {
                 format!("mux=ran closed={}", receipt.closed)
@@ -1575,18 +1625,33 @@ pub fn maybe_retirement_sweep(
             );
         }
         // Per-stage cost breakdown for this tick: which of the sweep's own
-        // stages spent the launches and wall time the governor's gaps()
-        // charges "retirement_sweep" for. One row per tick, never gated on
-        // any threshold, so a quiet tick is as visible as a costly one.
+        // stages spent the launches, wall time and cpu time the governor's
+        // gaps() charges "retirement_sweep" for. One row per tick, never
+        // gated on any threshold, so a quiet tick is as visible as a costly
+        // one. The gc and nudge rows carry their part split beside them:
+        // the gc parts' names live on GcPartCpu, the nudge parts' on
+        // LadderParts, each beside its own timers.
         let _ = journal.append(
             "retire_stage_cost",
             serde_json::json!({
                 "scheduler": "daemon",
                 "stages": stages
                     .iter()
-                    .map(|(stage, ms, launches)| serde_json::json!({
-                        "stage": stage, "ms": ms, "launches": launches,
-                    }))
+                    .map(|(stage, ms, launches, cpu_ms)| {
+                        let mut row = serde_json::json!({
+                            "stage": stage, "ms": ms, "launches": launches,
+                            "cpu_ms": cpu_ms,
+                        });
+                        let parts = match *stage {
+                            "gc" => Some(summary.gc_parts.row()),
+                            "nudge" => Some(ladder_parts.row()),
+                            _ => None,
+                        };
+                        if let (Some(parts), Some(obj)) = (parts, row.as_object_mut()) {
+                            obj.insert("parts".to_string(), parts);
+                        }
+                        row
+                    })
                     .collect::<Vec<_>>(),
             }),
         );
@@ -1649,11 +1714,17 @@ pub fn maybe_roster_sweep(
         let mut stage_launches =
             crate::runtime::arm_pass::launches_for("roster_sweep").unwrap_or(0);
         let mut stage_clock = Instant::now();
+        let mut stage_cpu = crate::runtime::arm_pass::stage_cpu_ns();
         let grace_secs = crate::agents_config::retire_grace_secs(&grace_cwd) as i64;
         let scope = crate::agents_config::roster_scope(&grace_cwd);
         let scope_off = scope == crate::agents_config::RosterScope::Off;
         let roster = roster_sweep(&home, &grace_cwd, grace_secs, scope);
-        let (ms, launches) = stage_mark("roster_sweep", &mut stage_launches, &mut stage_clock);
+        let (ms, launches, cpu_ms) = stage_mark(
+            "roster_sweep",
+            &mut stage_launches,
+            &mut stage_clock,
+            &mut stage_cpu,
+        );
         let roster_detail = if scope_off {
             "off".to_string()
         } else if roster.instrument_unread {
@@ -1712,7 +1783,7 @@ pub fn maybe_roster_sweep(
             "retire_stage_cost",
             serde_json::json!({
                 "scheduler": "daemon",
-                "stages": [serde_json::json!({"stage": "roster", "ms": ms, "launches": launches})],
+                "stages": [serde_json::json!({"stage": "roster", "ms": ms, "launches": launches, "cpu_ms": cpu_ms})],
             }),
         );
     });
@@ -2252,11 +2323,19 @@ mod tests {
         assert_eq!(holds[0]["id"], "bp-x-h1-a");
         assert_eq!(holds[0]["reason"], "probe unread");
         assert_eq!(holds_row["data"]["scheduler"], "daemon");
-        // Every stage the sweep ran names its own launches and wall time,
-        // so a slow tick is diagnosed by stage instead of guessed at.
+        // Every stage the sweep ran names its own launches, wall time and
+        // cpu time, so a slow tick is diagnosed by stage instead of guessed
+        // at. The gc and nudge rows carry their part split beside them.
+        #[derive(serde::Deserialize, Debug)]
+        struct StagePart {
+            part: String,
+            cpu_ms: u64,
+        }
         #[derive(serde::Deserialize, Debug)]
         struct StageEntry {
             stage: String,
+            cpu_ms: u64,
+            parts: Option<Vec<StagePart>>,
         }
         #[derive(serde::Deserialize, Debug)]
         struct StageCostData {
@@ -2282,6 +2361,63 @@ mod tests {
             ["teams", "zombie", "gc", "nudge", "unowned", "builds", "mux"],
             "{cost_row:?}"
         );
+        let gc_parts = cost_row
+            .data
+            .stages
+            .iter()
+            .find(|s| s.stage == "gc")
+            .expect("gc stage row")
+            .parts
+            .as_ref()
+            .expect("the gc row carries its parts");
+        assert_eq!(
+            gc_parts.iter().map(|p| p.part.as_str()).collect::<Vec<_>>(),
+            ["receipts", "shared_reads", "row_loop", "settle", "commit"],
+            "{cost_row:?}"
+        );
+        let nudge_parts = cost_row
+            .data
+            .stages
+            .iter()
+            .find(|s| s.stage == "nudge")
+            .expect("nudge stage row")
+            .parts
+            .as_ref()
+            .expect("the nudge row carries its parts");
+        assert_eq!(
+            nudge_parts
+                .iter()
+                .map(|p| p.part.as_str())
+                .collect::<Vec<_>>(),
+            ["first_read", "row_loop"],
+            "{cost_row:?}"
+        );
+        for entry in &cost_row.data.stages {
+            if entry.stage != "gc" && entry.stage != "nudge" {
+                assert!(
+                    entry.parts.is_none(),
+                    "{} carries no parts row: {cost_row:?}",
+                    entry.stage
+                );
+            }
+        }
+        // Every part clock reads the same cpu counter inside its stage
+        // window, so the parts together never out-report their stage.
+        for name in ["gc", "nudge"] {
+            let row = cost_row
+                .data
+                .stages
+                .iter()
+                .find(|s| s.stage == name)
+                .expect("stage row");
+            let parts = row.parts.as_ref().expect("parts list");
+            let part_cpu: u64 = parts.iter().map(|p| p.cpu_ms).sum();
+            assert!(
+                part_cpu <= row.cpu_ms,
+                "{name} parts sum to {part_cpu} cpu_ms, above the stage's {}",
+                row.cpu_ms
+            );
+        }
         let _ = std::fs::remove_dir_all(dir.path());
     }
 

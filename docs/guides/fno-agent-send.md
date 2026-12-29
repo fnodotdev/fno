@@ -16,7 +16,7 @@ Use this guide when a script or LLM session needs to hand off work to a peer wit
 
 ## Prerequisites
 
-- `fno` CLI installed; the compiled `fno-agent` binary on `$PATH` for codex/gemini hosted delivery.
+- `fno` CLI installed. The compiled `fno-agent` binary sits on `$PATH` for daemon-delivered rows (footnote and muse thread rows).
 - The target agent already registered via `fno agent spawn --name <n> --harness <h> "<prompt>"` - see [fno-agent-spawn.md](fno-agent-spawn.md).
 
 ## Basic send
@@ -40,8 +40,8 @@ msg-3a7f1c2e queued (durable) [not-confirmed]
 The bracketed reason on a durable line is the live lane's own cause. A claude row with no pane ref is always tried live, and the daemon roster decides. A refusal from that roster reads `not-injectable`. A codex thread is always tried live too, however long it was quiet. When the transcript veto skips a pane row or another harness, the reason reads `transcript-stalled` or `transcript-done`. `worker-stopped` means that someone stopped the codex worker. `thread-not-reopened` means that its recorded limits did not come back. Both start no turn, and the receipt names the command that opens the worker again. `loops-paused` means that a pause holds the recipient. Only automatic notices wait for it, and mail from a person or a lead goes through. One token is the exception. `agent-lock-timeout` means another command on the same agent held the per-agent lock past the wait. `send`, `ask`, `spawn`, `stop` and `rm` all take that flock. So the holder can be a peer sender, or the `stop` that just killed the recipient. No live attempt was made. The token says nothing about the recipient in either direction. Run `fno agent session peek <name>` before you act on it. Withdraw the queued copy before you re-send, or the recipient gets it twice.
 
 A live receipt names the state the send reached (`injected`, `parked`, `accepted-new-turn`, `accepted-steer` or `failed`). The `fno agent internal mail inject` command types the envelope, submits a wire-level CR, and reads the recipient's own turn record for the envelope id. Only that record makes a state `accepted-*`. The full table is in [pane transport](../architecture/pane-transport.md#receipt-vocabulary).
-`queued (durable)` means the message is in the recipient's inbox store, waiting for their next drain.
-Both are exit 0.
+
+`queued (durable)` means the message is in the recipient's inbox store, waiting for their next drain. A live receipt exits 0. A `queued (durable)` send exits 0 or 14, as the failure table says.
 The `msg-<8hex>` id is stable and appears in the live `<fno_mail>` envelope, but it exists in the bus log only for a `queued (durable)` send.
 Bus-log reply lookup therefore applies only to durable delivery; hosted delivery is independently evidenced by the recipient transcript.
 
@@ -82,9 +82,13 @@ Send resolves delivery in order:
 
 **claude peers.** Delivery goes through the provider socket path (MCP-channel probe first with a 0.25 s timeout, then the messaging socket). This is fire-and-forget - no reply wait. The daemon never writes to the terminal of a Claude peer. Its `agent.deliver` call answers `delivered: false, reason: "claude-routes-via-socket"`, and the client delivers over the socket.
 
-**codex and gemini hosted peers.** The client calls the daemon's `agent.deliver` RPC over the Unix supervisor socket. The daemon checks the per-provider injection gate, then writes the bracketed-paste frame into the worker's PTY socket. If the daemon is unreachable, `_daemon_rpc` returns None and the message goes durable with a stderr notice - no exception raised, no nonzero exit.
+**codex peers.** Live delivery rides the codex lanes in order. A pane row takes the pane lane. A thread row takes the thread lane on the shared `codex app-server daemon`. When no lane delivers, the message goes durable with a stderr notice - no exception raised, no nonzero exit.
 
-**Everything else** (offline peer, gate not passed, inject failed). The message stays in the durable inbox store. The recipient picks it up at their next drain or turn-start.
+**gemini rows.** No live lane delivers to it, so the send goes durable. A one-shot gemini job runs one prompt and exits. A Gemini session with the fno hooks reads that queue at its next start. Pass new work to gemini in a fresh one-shot spawn prompt.
+
+**footnote and muse thread rows.** The client calls the daemon's `agent.deliver` RPC over the Unix supervisor socket. When the daemon is unreachable, the message goes durable with a stderr notice - no exception raised, no nonzero exit.
+
+**Everything else** (offline peer, no lane delivered). The message stays in the durable inbox store. The recipient picks it up at their next drain or turn-start.
 
 ## Failure modes
 
@@ -102,6 +106,8 @@ Send resolves delivery in order:
 | Bus lock timeout before durable append | 12 | `bus lock timeout after 5s at <path>; no durable envelope was written` |
 | Durable envelope write failed | 12 | `durable envelope write failed: ...` |
 | Live delivery demoted | 0 | demotion notice on stderr; stdout says `queued (durable)` |
+| The pane refused the write (`io-error`, `permission-denied`), and this session can reach the recipient | 14 | stdout says `FAILED on the live leg (...)`. Nothing was typed, and the queued copy stays. |
+| This session cannot reach the recipient, and a later try could have landed the message | 14 | stdout says `NOT LANDED - nobody will deliver this`. The queued copy stays. The recipient sees it only when somebody starts its next turn. Do not wait for a reply. |
 | Post-delivery registry stamp timed out | 0 | delivery-success warning says not to retry; stdout keeps the live state word |
 | Discovery alias lock timed out | unchanged | resolution falls back to canonical handles within its fixed budget |
 | Autonomous relay could not fork or detach all standard streams after hop one | 0 | the optional continuation stops; stdout still prints the live state word |

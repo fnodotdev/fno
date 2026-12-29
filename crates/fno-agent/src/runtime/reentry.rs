@@ -490,9 +490,19 @@ fn resolve_reentry_inner(
     // live process still names. An attach starts no process, so a wrong
     // witness costs a failed attach and never a restarted session.
     let revive = transition == ReentryTransition::Revive;
-    let verdict = revive.then(|| crate::row_verdict::fno_verdict(entry));
-    let live = matches!(verdict, Some(crate::row_verdict::RowVerdict::Live(_)))
-        || (revive && claude_home.session_live(&session_id));
+    // A pane row a crash left behind is never an attach: its last report
+    // and its pid both outlive the process. The gate below decides it.
+    let crashed = crate::session_holder::pane_process_gone(entry);
+    let verdict = revive.then(|| {
+        if crashed {
+            crate::row_verdict::RowVerdict::Finished("its pane process is gone".into())
+        } else {
+            crate::row_verdict::fno_verdict(entry)
+        }
+    });
+    let live = !crashed
+        && (matches!(verdict, Some(crate::row_verdict::RowVerdict::Live(_)))
+            || (revive && claude_home.session_live(&session_id)));
     let transition = if live {
         ReentryTransition::Attach
     } else {
@@ -659,6 +669,11 @@ fn resolve_reentry_inner(
             argv.push(short_id.clone());
         }
         ReentryTransition::Resume | ReentryTransition::Recover | ReentryTransition::Revive => {
+            if crashed {
+                if let Some(why) = crate::session_holder::live_refusal("claude", &session_id) {
+                    return Err(format!("row {name:?} may still be running: {why}"));
+                }
+            }
             // A job `claude agents --json --all` lists restarts under
             // `claude respawn`, running or stopped. An unlisted one, or an
             // unreadable listing, comes back under its own id with
@@ -804,7 +819,9 @@ fn resolve_reentry_inner(
         }
     }
 
-    if transition == ReentryTransition::Revive {
+    // A finished row turns a revive into a resume above. It is still a tap on
+    // a window, so whatever it starts must end attached in that pane.
+    if revive && transition.starts_a_process() {
         argv = relaunch_then_attach(argv, &short_id);
     }
 

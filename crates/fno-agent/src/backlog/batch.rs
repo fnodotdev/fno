@@ -1145,9 +1145,13 @@ fn ship_batch(domain: &str, base: &str, title: Option<&str>, root: &Path) -> Shi
         }
         // The ensure pass creates only a LOCAL branch, so push explicitly
         // before `gh pr create --head` (which does not push).
-        let pushed = fno_proto::git::git_in(&wt)
-            .args(["push", "-u", "origin", &branch])
-            .output_bounded(crate::bounded_cmd::NET_SECS);
+        // A push that exited 0 landed, even when an ssh master still holds
+        // its stderr: requeueing it would redo the batch.
+        let pushed = fno_proto::capture::settled(
+            fno_proto::git::git_in(&wt)
+                .args(["push", "-u", "origin", &branch])
+                .output_bounded(crate::bounded_cmd::NET_SECS),
+        );
         match pushed {
             Ok(p) if p.status.success() => {}
             Ok(p) => {

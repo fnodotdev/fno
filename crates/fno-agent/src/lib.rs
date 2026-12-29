@@ -105,6 +105,7 @@ pub use eval::proc_table;
 pub use runtime::bus_read;
 pub use runtime::identity_markers;
 pub use runtime::pid;
+pub(crate) use runtime::session_holder;
 pub use spawn::self_identity;
 
 // The flat `crate::<module>` paths stay valid: each module moved into a
@@ -138,10 +139,10 @@ pub use eval::{
     feedback, friction, golden_drafter, honesty_sweep, intel, intel_corpus, intel_html,
     intel_insights, intel_lens, intel_plans, intel_rollup, intel_rules_lens, intel_scorecard,
     lead_checkin_evals, lead_eval, memory_groups, muse, otel_ingest, otel_read, otlp_export,
-    prove_it_verdicts, reader_cost, refusal_fold, refusal_rate, refusal_trend, research, retro,
-    scoreboard, scoreboard_escalation, scoreboard_provider, session_cost, session_report,
-    skill_diff, skill_drift, skill_use, stability_report, test_census, tick_ledger, token_totals,
-    usage_events, usage_report, wake_meter,
+    prove_it_verdicts, reader_cost, refusal_fold, refusal_rate, research, retro, scoreboard,
+    scoreboard_escalation, scoreboard_provider, session_cost, session_report, skill_diff,
+    skill_drift, skill_use, stability_report, test_census, tick_ledger, token_totals, usage_events,
+    usage_report, wake_meter,
 };
 pub use gate::{
     acceptance_evidence, approvals, attest, authorized_merge, autonomy_policy, autonomy_status,
@@ -242,16 +243,17 @@ pub use spawn::{
     machine_key, model_env_scrub, model_family, model_price, name_draw, name_ledger, naming,
     native_bg_mint, occupancy_classify, occupancy_login, omp, opencode_ask, opencode_config,
     opencode_install, opencode_local, pack_profile, pane_spawn, pi, pi_ask, plugin_install,
-    plugins, project_sandbox, provider, provider_cap, provider_cap_commands, provider_key,
-    provider_route, receipt_model, retask, role_cwd, role_grant, role_migration, route_capacity,
-    route_gather, route_inventory, route_node_pin, route_recovery, route_settings, route_slot,
-    sandbox_launch, sandbox_probe, session_role, spawn_admission, spawn_axes, spawn_backends,
-    spawn_bare, spawn_compose, spawn_context, spawn_contract, spawn_cwd, spawn_edge, spawn_gate,
-    spawn_gate_admission, spawn_gate_command, spawn_gate_forced, spawn_gate_lanes,
-    spawn_gate_reservations, spawn_guard, spawn_lineage, spawn_overlay, spawn_payload, spawn_phase,
-    spawn_place, spawn_portal, spawn_promote, spawn_remote, spawn_role, spawn_route, spawn_seam,
-    spawn_transaction, spawn_watch, stale_lane, subprocess_ask, team_spawn, terminal_route,
-    terminal_run, terminal_vocab, thread_host, usage, usage_refresh, zcode, zcode_ask,
+    plugin_root, plugin_tree, plugins, project_sandbox, provider, provider_cap,
+    provider_cap_commands, provider_key, provider_route, receipt_model, release_fetch, retask,
+    role_cwd, role_grant, role_migration, route_capacity, route_gather, route_inventory,
+    route_node_pin, route_recovery, route_settings, route_slot, sandbox_launch, sandbox_probe,
+    session_role, spawn_admission, spawn_axes, spawn_backends, spawn_bare, spawn_compose,
+    spawn_context, spawn_contract, spawn_cwd, spawn_edge, spawn_gate, spawn_gate_admission,
+    spawn_gate_command, spawn_gate_forced, spawn_gate_lanes, spawn_gate_reservations, spawn_guard,
+    spawn_lineage, spawn_overlay, spawn_payload, spawn_phase, spawn_place, spawn_portal,
+    spawn_promote, spawn_remote, spawn_role, spawn_route, spawn_seam, spawn_transaction,
+    spawn_watch, stale_lane, subprocess_ask, team_spawn, terminal_route, terminal_run,
+    terminal_vocab, thread_host, usage, usage_refresh, zcode, zcode_ask,
 };
 use spawn::{bounded_spawn, lifecycle_child, spawn_gate_spend};
 pub(crate) use spawn::{

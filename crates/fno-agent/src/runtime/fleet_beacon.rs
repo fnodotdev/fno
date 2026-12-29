@@ -695,6 +695,28 @@ pub fn publish(remote: &Remote, machine: &Machine, sessions: &[Session]) -> Resu
             ),
             vec![id.clone(), SqlValue::Integer(machine.beat_at)],
         ),
+    ];
+    // Before the `fleet_session` delete: each carry reads the session row it
+    // replaces. A live session's vendor lane does not change mid-session, so a
+    // census that misses its provider keeps the last stamped route. The id
+    // check keeps a reused worker name from inheriting another session's lane.
+    for s in sessions {
+        if let (None, Some(session)) = (&s.route, &s.session) {
+            steps.push((
+                "UPDATE fleet_route SET beat_at = ?3 WHERE machine_id = ?1 AND name = ?2 \
+                 AND EXISTS (SELECT 1 FROM fleet_session f \
+                 WHERE f.machine_id = ?1 AND f.name = ?2 AND f.session = ?4)"
+                    .to_string(),
+                vec![
+                    id.clone(),
+                    SqlValue::Text(s.name.clone()),
+                    SqlValue::Integer(machine.beat_at),
+                    SqlValue::Text(session.clone()),
+                ],
+            ));
+        }
+    }
+    steps.extend([
         (
             "DELETE FROM fleet_session WHERE machine_id = ?1".to_string(),
             vec![id.clone()],
@@ -716,10 +738,6 @@ pub fn publish(remote: &Remote, machine: &Machine, sessions: &[Session]) -> Resu
             vec![id.clone()],
         ),
         (
-            "DELETE FROM fleet_route WHERE machine_id = ?1".to_string(),
-            vec![id.clone()],
-        ),
-        (
             "DELETE FROM fleet_login WHERE machine_id = ?1".to_string(),
             vec![id.clone()],
         ),
@@ -735,7 +753,7 @@ pub fn publish(remote: &Remote, machine: &Machine, sessions: &[Session]) -> Resu
                 SqlValue::Integer(machine.beat_at),
             ],
         ),
-    ];
+    ]);
     if let Some(login) = &machine.login {
         steps.push((
             format!("INSERT INTO fleet_login ({LOGIN_COLUMNS}) VALUES (?1, ?2, ?3)"),
@@ -862,6 +880,12 @@ pub fn publish(remote: &Remote, machine: &Machine, sessions: &[Session]) -> Resu
             ],
         ));
     }
+    // A session that left this beat loses its route row; carried and stamped
+    // rows already hold this beat.
+    steps.push((
+        "DELETE FROM fleet_route WHERE machine_id = ?1 AND beat_at <> ?2".to_string(),
+        vec![id.clone(), SqlValue::Integer(machine.beat_at)],
+    ));
     remote.transaction(&steps).map(drop).map_err(|(_, e)| e)
 }
 

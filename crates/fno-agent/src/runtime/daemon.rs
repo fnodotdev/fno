@@ -1224,9 +1224,9 @@ pub async fn run(home: AgentsHome, opts: DaemonOptions) -> Result<(), DaemonErro
         &std::env::current_dir().unwrap_or_else(|_| home.root().to_path_buf()),
     );
     let report = recover_with_policy(&home, &emitter, destructive)?;
+    tokio::task::spawn_blocking(crate::plugin_tree::refresh_installed);
 
-    // Architecture B (plan): ONE bounded reconcile sweep on startup,
-    // as part of recovery, CONCURRENTLY with the accept loop, so a
+    // Architecture B: ONE bounded startup reconcile, CONCURRENT with the accept loop, so a
     // large roster no longer keeps a cold daemon silent while it probes. Reuses
     // the same bounded machinery as the `reconcile` RPC (fairness order +
     // 250ms/probe + 5s budget). Strictly non-fatal: a sweep that returns an
@@ -3770,49 +3770,25 @@ pub enum PaneProbe {
 /// vocabulary is the same `mux_pane_is_absent` set the kill cascade trusts, so
 /// "absent" means the mux layer itself said the pane is gone.
 pub(crate) fn run_mux_pane_probe(session: &str, pane_id: u64) -> PaneProbe {
+    use crate::bounded_cmd::OutputBounded;
     let pane = pane_id.to_string();
-    let mut child = match std::process::Command::new(crate::scrape::fno_bin())
+    let Ok(out) = std::process::Command::new(crate::scrape::fno_bin())
         .args([
             "mux", "pane", "read", "--server", session, "--lines", "1", &pane,
         ])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-    {
-        Ok(child) => child,
-        Err(_) => return PaneProbe::Unknown,
+        .output_bounded(CASCADE_TIMEOUT.as_secs())
+    else {
+        return PaneProbe::Unknown;
     };
-    let deadline = std::time::Instant::now() + CASCADE_TIMEOUT;
-    loop {
-        match child.try_wait() {
-            Ok(Some(exit)) => {
-                if exit.success() {
-                    return PaneProbe::Present;
-                }
-                let output = child.wait_with_output().ok();
-                let detail = output
-                    .as_ref()
-                    .map(|o| {
-                        let mut text = String::from_utf8_lossy(&o.stderr).to_ascii_lowercase();
-                        text.push_str(&String::from_utf8_lossy(&o.stdout).to_ascii_lowercase());
-                        text
-                    })
-                    .unwrap_or_default();
-                if mux_pane_is_absent(&detail) {
-                    return PaneProbe::Absent;
-                }
-                return PaneProbe::Unknown;
-            }
-            Ok(None) if std::time::Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return PaneProbe::Unknown;
-            }
-            Err(_) => return PaneProbe::Unknown,
-        }
+    if out.status.success() {
+        return PaneProbe::Present;
+    }
+    let mut detail = String::from_utf8_lossy(&out.stderr).to_ascii_lowercase();
+    detail.push_str(&String::from_utf8_lossy(&out.stdout).to_ascii_lowercase());
+    if mux_pane_is_absent(&detail) {
+        PaneProbe::Absent
+    } else {
+        PaneProbe::Unknown
     }
 }
 
