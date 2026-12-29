@@ -585,6 +585,8 @@ fn a_turn_ends_a_park_a_wake_takes_its_seat_and_a_lost_row_reaches_the_lead() {
 fn park_under_gone_lead_goes_to_successor() {
     use std::io::Write;
     let root = crate::paths::DeclaredRoot::declare("park-successor");
+    let _claims =
+        crate::claims::EnvVarGuard::set("FNO_CLAIMS_ROOT", &root.path().to_string_lossy());
     let home = AgentsHome::from_env();
     home.ensure_root().unwrap();
     let mut registry = crate::state::Registry::default();

@@ -233,8 +233,8 @@ pub(crate) fn pending<'a>(
         ));
         // Stored notices trail the whole mail, one line per sender.
         let mut stored = Vec::new();
-        for m in &to_render {
-            let field = |key| crate::bus_read::str_field(m, key);
+        for &m in &to_render {
+            let field = move |key| crate::bus_read::str_field(m, key);
             let row = crate::mail_header::StoredRow {
                 from: field("from"),
                 id: field("id"),

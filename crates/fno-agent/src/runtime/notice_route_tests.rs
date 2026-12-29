@@ -996,7 +996,7 @@ fn wait_only_promise_warning_is_stored() {
     let live = std::cell::RefCell::new(Vec::<String>::new());
     let mut runner: crate::burn_watch::Runner = &mut |argv: &[String], _cwd: &str| {
         live.borrow_mut().push(argv.join(" "));
-        (0, "queued (durable)".to_string(), String::new())
+        (0, "msg-1 accepted-new-turn".to_string(), String::new())
     };
     let now = 1_796_000_000_i64;
     let mut detail = Vec::new();

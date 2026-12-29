@@ -784,8 +784,8 @@ impl Records {
             })
             .flatten()
             .collect();
-        let ids = || std::iter::once(&park.session_id).chain(&park.former);
-        let worker: HashSet<String> = ids()
+        let worker: HashSet<String> = std::iter::once(&park.session_id)
+            .chain(&park.former)
             .flat_map(|id| {
                 [
                     Some(id.clone()),
