@@ -237,7 +237,10 @@ fn only_the_users_answer_passes_a_conversation_hold() {
     // than the ten-minute draft window of other mail.
     let journal = AgentsHome::from_env().events_jsonl();
     let witness = |kind: &str, field: &str, ms: i64| {
-        let row = serde_json::json!({"resolution": "ok", "harness_session": SID, field: ms});
+        let row = serde_json::json!({
+            "mux_session": "main", "pane": 1, "via": "pane",
+            "resolution": "ok", "harness_session": SID, field: ms,
+        });
         let serde_json::Value::Object(row) = row else {
             unreachable!()
         };
