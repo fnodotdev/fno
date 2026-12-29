@@ -113,9 +113,6 @@ pub(crate) fn first_marked(rows: &[&Value], session: &str) -> Option<usize> {
     if live.is_empty() {
         return None;
     }
-    rows.iter().position(|m| {
-        m.get("id")
-            .and_then(Value::as_str)
-            .is_some_and(|id| live.contains(id))
-    })
+    rows.iter()
+        .position(|m| live.contains(crate::bus_read::str_field(m, "id")))
 }
