@@ -1473,6 +1473,9 @@ pub struct GateInput {
     pub substrate: String,
     pub flags: GateFlags,
     pub route_provider: Option<String>,
+    /// The spawn's harness, when the caller names one. The account-login
+    /// probe is claude-only, so a named non-claude harness admits without it.
+    pub harness: Option<String>,
     pub node: Option<String>,
     pub account: Option<String>,
     pub caller_session: Option<String>,
@@ -1690,7 +1693,12 @@ fn decide_gate(
     if let Some(account) = input.account.as_deref() {
         let mut quota_warnings = Vec::new();
         check_account_quota_lock(config_cwd, account, &mut quota_warnings)?;
-        check_account_login(route_provider, account, &mut quota_warnings)?;
+        check_account_login(
+            input.harness.as_deref(),
+            route_provider,
+            account,
+            &mut quota_warnings,
+        )?;
         for w in &quota_warnings {
             eprintln!("{w}");
         }
