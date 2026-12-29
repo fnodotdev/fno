@@ -233,13 +233,28 @@ pub(crate) fn capacity(
     for harness in &harnesses {
         let accounts = harness_accounts(harness, inventory, &records);
         let evidence = identity_evidence(harness, &accounts, &roots);
+        // A route-only lane vendor (zai) has no account record, yet its probe
+        // reading lives in the state file or the refresh. It is read on its
+        // own entry and never joins the slot aggregate below.
+        let extras: Vec<String> = if harness == "claude" {
+            crate::accounts::usage::LANE_VENDORS
+                .iter()
+                .filter(|v| !accounts.iter().any(|a| a == **v))
+                .filter(|v| {
+                    usage.contains_key(**v) || refreshed.is_some_and(|m| m.contains_key(**v))
+                })
+                .map(|v| v.to_string())
+                .collect()
+        } else {
+            Vec::new()
+        };
         let mut detail: Map<String, Value> = Map::new();
         let mut sources: Map<String, Value> = Map::new();
         let mut observed_at: Map<String, Value> = Map::new();
         let mut resets: Map<String, Value> = Map::new();
         let mut best: Option<String> = None;
         let mut window = "absent".to_string();
-        for account in &accounts {
+        for account in accounts.iter().chain(&extras) {
             let (state, source, observed, reset): (String, String, Option<f64>, Option<f64>) =
                 match refreshed.and_then(|m| m.get(account)) {
                     // The in-memory observation wins over the disk read.
@@ -281,7 +296,8 @@ pub(crate) fn capacity(
             sources.insert(account.clone(), json!(source));
             observed_at.insert(account.clone(), json!(observed));
             resets.insert(account.clone(), json!(reset));
-            if best.as_deref().map_or(true, |b| rank(&state) > rank(b)) {
+            if !extras.contains(account) && best.as_deref().map_or(true, |b| rank(&state) > rank(b))
+            {
                 best = Some(state.clone());
                 window = source.clone();
             }

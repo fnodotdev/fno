@@ -1345,6 +1345,21 @@ fn vendor_route_lane_reads_its_vendor_not_the_slot() {
     );
     assert!(!marker.exists(), "an exhausted vendor reading refreshed");
 
+    // A vendor with no account record still reads its own probe reading.
+    std::fs::write(
+        &cfg,
+        format!("state_dir = '{}'\n", env.dir.path().display()),
+    )
+    .unwrap();
+    std::fs::write(
+        env.dir.path().join("state.json"),
+        state(Some(zai_row(16.0))),
+    )
+    .unwrap();
+    let out = walk();
+    assert_eq!(out["status"], "pick", "chain: {:?}", out["chain"]);
+    assert!(!marker.exists(), "a record-less vendor reading was ignored");
+
     // No vendor reading at all: unknown on `absent`, and the refresh arms.
     std::fs::write(env.dir.path().join("state.json"), state(None)).unwrap();
     let out = walk();
