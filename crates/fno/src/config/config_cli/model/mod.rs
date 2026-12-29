@@ -852,6 +852,9 @@ pub fn coerce_float(value: &Value) -> Result<Value, &'static str> {
 pub struct Outcome {
     pub notes: Vec<String>,
     pub result: Result<Value, String>,
+    /// One `correct it with:` line per refused word-list value. Apart from
+    /// `result`, whose text is frozen by the load goldens.
+    pub corrections: Vec<String>,
 }
 
 /// Validate the merged config the loader built from `layers` (priority
@@ -890,7 +893,12 @@ pub fn validate_layers(
         Some(value) if walk.errors.is_empty() => Ok(value),
         _ => Err(describe_failure(&walk.errors, layers)),
     };
-    Outcome { notes, result }
+    let corrections = corrections(&walk.errors, layers);
+    Outcome {
+        notes,
+        result,
+        corrections,
+    }
 }
 
 /// Validate one priority-ordered layer list with no worktree-local file:
@@ -922,7 +930,12 @@ pub fn load_validated(repo_root: &Path) -> Result<Value, String> {
     for line in &outcome.notes {
         eprintln!("{line}");
     }
-    outcome.result
+    outcome.result.map_err(|refusal| {
+        outcome
+            .corrections
+            .iter()
+            .fold(refusal, |text, line| format!("{text}\n  {line}"))
+    })
 }
 
 /// Merge-gating opt-outs (`fno/config/optouts.py`): the opt-out value, and
@@ -1009,21 +1022,12 @@ fn describe_failure(errors: &[Error], layers: &[(PathBuf, Value)]) -> String {
     for error in errors.iter().take(REFUSAL_ERROR_CAP) {
         let key: Vec<String> = error.loc.iter().map(Loc::render).collect();
         let holder = holder_file(layers, &error.loc);
-        let key = key.join(".");
-        let mut line = format!(
-            "{holder}: {key} = {}; {}",
+        lines.push(format!(
+            "{holder}: {} = {}; {}",
+            key.join("."),
             py_repr(&error.input),
             error.text
-        );
-        let unknown_file = holder == "settings";
-        let local = !unknown_file && is_project_file(&holder);
-        if let Some(command) = crate::config_cli::write::correction(&key, &error.input, local) {
-            line.push_str(&format!("; correct it with: {command}"));
-            if unknown_file {
-                line.push_str(" (add --local for a project file)");
-            }
-        }
-        lines.push(line);
+        ));
     }
     if lines.is_empty() {
         return "refusing to load settings: invalid settings".to_string();
@@ -1032,6 +1036,27 @@ fn describe_failure(errors: &[Error], layers: &[(PathBuf, Value)]) -> String {
         lines.push(format!("... and {} more", errors.len() - REFUSAL_ERROR_CAP));
     }
     format!("refusing to load settings:\n  {}", lines.join("\n  "))
+}
+
+/// The correcting command for each refused value that has a word list.
+fn corrections(errors: &[Error], layers: &[(PathBuf, Value)]) -> Vec<String> {
+    errors
+        .iter()
+        .take(REFUSAL_ERROR_CAP)
+        .filter_map(|error| {
+            let key = error.dotted_loc();
+            let holder = holder_file(layers, &error.loc);
+            let unknown_file = holder == "settings";
+            let local = !unknown_file && is_project_file(&holder);
+            let command = crate::config_cli::write::correction(&key, &error.input, local)?;
+            let hint = if unknown_file {
+                " (add --local for a project file)"
+            } else {
+                ""
+            };
+            Some(format!("correct it with: {command}{hint}"))
+        })
+        .collect()
 }
 
 /// Whether a plain `config set` would miss `file`: it is neither the global
