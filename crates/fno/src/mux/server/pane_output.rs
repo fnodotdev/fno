@@ -64,9 +64,9 @@ pub(super) fn drain_pty_output(
                     }
                     if let Some(entry) = core.panes.get_mut(&pid) {
                         let t0 = Instant::now();
-                        let was_done = entry.vt.turn_done();
+                        let was = (entry.vt.turn_done(), entry.vt.agent_waiting());
                         entry.vt.feed(&bytes);
-                        turn_moved |= was_done != entry.vt.turn_done();
+                        turn_moved |= was != (entry.vt.turn_done(), entry.vt.agent_waiting());
                         // Notifications ride out of the pane at capture
                         // time: drained here so the queue never carries a
                         // live pane's notice across feeds, then re-emitted

@@ -1833,7 +1833,7 @@ fn reacquire_node_claim(node_id: &str, wt_path: &Path) -> Result<(), Fail> {
             code: 1,
         });
     }
-    match crate::claim_cli::acquire::acquire_asking_session(&key, &holder, opts) {
+    match crate::claims::acquire(&key, &holder, opts) {
         crate::claims::AcquireOutcome::Acquired(_) => Ok(()),
         crate::claims::AcquireOutcome::HeldByOther { holder, pid, host } => {
             print_foreign_holder_park(

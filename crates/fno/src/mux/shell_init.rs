@@ -18,7 +18,16 @@ pub(crate) const ZSH_SHELL_INIT: &str = r#"if [ -z "${_FNO_OSC133:-}" ]; then
   _FNO_OSC133=1
   autoload -Uz add-zsh-hook
   _fno_osc133_precmd() { local e=$?; printf '\033]133;D;%s\a\033]133;A\a' "$e" }
-  _fno_osc133_preexec() { printf '\033]133;C\a' }
+  _fno_osc133_preexec() { printf '\033]133;C\a'; _fno_agent_wait "$3" }
+  # A claude or codex typed with no headless subcommand waits for a job; say so.
+  _fno_agent_wait() {
+    case "$1 " in
+      'claude -p '*|'claude '*' -p '*|'claude --print '*|'claude '*' --print '*) ;;
+      'codex exec '*|'codex e '*|'codex review '*|'codex update '*|'codex mcp '*|'codex plugin '*) ;;
+      'claude update '*|'claude install '*|'claude doctor '*|'claude mcp '*|'claude plugin '*) ;;
+      'claude '*|'codex '*) printf '\033]133;P;fno-agent\a' ;;
+    esac
+  }
   add-zsh-hook precmd _fno_osc133_precmd
   add-zsh-hook preexec _fno_osc133_preexec
   PROMPT="${PROMPT}%{"$'\033]133;B\a'"%}"
@@ -63,6 +72,16 @@ pub(crate) const BASH_SHELL_INIT: &str = r#"if [ -z "${_FNO_OSC133:-}" ]; then
     case "$BASH_COMMAND" in _fno_osc133_prompt) return ;; esac
     _fno_osc133_armed=""
     printf '\033]133;C\a'
+    _fno_agent_wait "$BASH_COMMAND"
+  }
+  # A claude or codex typed with no headless subcommand waits for a job; say so.
+  _fno_agent_wait() {
+    case "$1 " in
+      'claude -p '*|'claude '*' -p '*|'claude --print '*|'claude '*' --print '*) ;;
+      'codex exec '*|'codex e '*|'codex review '*|'codex update '*|'codex mcp '*|'codex plugin '*) ;;
+      'claude update '*|'claude install '*|'claude doctor '*|'claude mcp '*|'claude plugin '*) ;;
+      'claude '*|'codex '*) printf '\033]133;P;fno-agent\a' ;;
+    esac
   }
   case "$PROMPT_COMMAND" in
     *_fno_osc133_prompt*) ;;
@@ -196,6 +215,24 @@ mod tests {
             !stdout.contains("footnote-paper"),
             "bash user-settings: the pinned theme must not leak past a user --settings: {stdout:?}"
         );
+
+        // Only a launch that waits for a job is tagged.
+        let tags = |line: &str| {
+            let call = format!("x; _fno_agent_wait '{line}'");
+            run(BASH_SHELL_INIT, "", &call, "bash")
+        };
+        for (line, tagged) in [
+            ("claude", true),
+            ("codex -m some-model", true),
+            ("claude -p hi", false),
+            ("codex exec hi", false),
+            ("claude update", false),
+            ("claudette", false),
+        ] {
+            let (ok, stdout) = tags(line);
+            assert!(ok, "{line}: script failed");
+            assert_eq!(stdout.contains("fno-agent"), tagged, "{line}: {stdout:?}");
+        }
 
         // Nothing pinned: passthrough, no injection.
         let (ok, stdout) = run(BASH_SHELL_INIT, "", "--version", "bash");

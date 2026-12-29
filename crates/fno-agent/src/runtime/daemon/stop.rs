@@ -143,6 +143,7 @@ async fn stop_body(ctx: &Ctx, req: &Request) -> (Response, Option<RegistryEntry>
     // confirmed stop; `Gone` keeps the already-exited answer quiet recovery
     // and the claims release read; `CannotRead` never answers `stopped`.
     let mut exited_live: Option<String> = None;
+    let mut pane_child_runs = false;
     if entry.status == AgentStatus::Exited {
         match off_executor(|| claude_stop::exited_row_verdict(&ctx.home, &entry)) {
             claude_stop::ExitedRowVerdict::Gone => {
@@ -174,13 +175,17 @@ async fn stop_body(ctx: &Ctx, req: &Request) -> (Response, Option<RegistryEntry>
                         req.id,
                         ErrorCode::InvalidStatus,
                         format!(
-                            "agent {name} is stored exited but the liveness proof could not read: {reason}; it may still be running, so it is not reported stopped"
+                            "agent {name} is stored exited but the liveness proof could not read: {reason}; it may still be running, so it is not reported stopped and no claim was released. Retry once the reading answers; `fno agent session rm {name} --force` clears the row after you have checked the process."
                         ),
                     ),
                     Some(entry),
                 );
             }
             claude_stop::ExitedRowVerdict::Live(reason) => exited_live = Some(reason),
+            claude_stop::ExitedRowVerdict::PaneLive(reason) => {
+                pane_child_runs = true;
+                exited_live = Some(reason);
+            }
         }
     }
     if let Some(why) = crate::attended::stop_refusal(&ctx.home, &entry) {
@@ -201,7 +206,13 @@ async fn stop_body(ctx: &Ctx, req: &Request) -> (Response, Option<RegistryEntry>
     // stop_refusal_detail). Above the claude branch on purpose: stop_claude's
     // fallback signals the recorded pid and leaves the pane.
     if let Some(mux) = entry.mux.as_ref() {
-        let (probe, precheck) = stop_refusal_detail::pane_verdict(&entry);
+        // A pane whose child runs answers as any pane row does, also while
+        // its server is gone and the probe would read it absent.
+        let (probe, precheck) = if pane_child_runs {
+            (PaneProbe::Present, None)
+        } else {
+            stop_refusal_detail::pane_verdict(&entry)
+        };
         return (
             Response::err(
                 req.id,

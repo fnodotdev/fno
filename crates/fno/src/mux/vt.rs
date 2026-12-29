@@ -154,6 +154,9 @@ pub struct Pane {
     /// A shell prompt marker was seen, so the shell will say when the harness
     /// quits. Without one a turn end is not held, or it would never clear.
     saw_prompt: bool,
+    /// The shell launched a claude or codex and no marker has followed: it
+    /// waits for its first job.
+    agent_waiting: bool,
     /// Running sum of `text.len()` across retained `blocks`, so eviction can
     /// bound retained block memory by BYTES (a high-output agent's blocks would
     /// otherwise pin gigabytes under a count-only cap - the whole point of
@@ -295,6 +298,7 @@ impl Pane {
             saw_marker: false,
             turn_done: false,
             saw_prompt: false,
+            agent_waiting: false,
             retained_bytes: 0,
             max_block_bytes: max_block_bytes.max(1),
             max_retained_bytes: max_retained_bytes.max(1),
@@ -497,6 +501,21 @@ impl Pane {
     /// A harness ended its turn here and has not started another.
     pub fn turn_done(&self) -> bool {
         self.turn_done
+    }
+
+    /// A hand-typed agent sits at its prompt with no job yet.
+    pub fn agent_waiting(&self) -> bool {
+        self.agent_waiting
+    }
+
+    /// The reading a row shows. A waiting agent reads Idle; the take-over and
+    /// prune gates keep [`Self::shell_activity`], which still says Running.
+    pub fn row_activity(&self) -> ShellActivity {
+        if self.agent_waiting {
+            ShellActivity::Idle
+        } else {
+            self.shell_activity()
+        }
     }
 
     /// The pane's shell activity as a four-way reading. This is the
@@ -1511,6 +1530,14 @@ impl Pane {
     /// prompt/command boundaries the output-span model needs no transition for.
     fn on_marker(&mut self, m: Osc133) {
         self.saw_marker = true;
+        if m == Osc133::AgentStart {
+            self.agent_waiting = true;
+            return;
+        }
+        // A turn, a tool call, or the shell's own return ends the wait.
+        if m != Osc133::CmdStart {
+            self.agent_waiting = false;
+        }
         let m = match m {
             Osc133::TurnResume if self.turn_done => Osc133::OutputStart,
             Osc133::TurnResume => return,
@@ -1557,7 +1584,7 @@ impl Pane {
                     raw: Vec::new(),
                 })
             }
-            Osc133::PromptStart | Osc133::TurnResume => {}
+            Osc133::PromptStart | Osc133::TurnResume | Osc133::AgentStart => {}
         }
     }
 
@@ -2193,6 +2220,8 @@ pub enum Osc133 {
     TurnDone,
     /// `C;fno-turn`: a harness tool call, which reopens an ended turn only.
     TurnResume,
+    /// `P;fno-agent`: the shell's preexec launched a claude or codex.
+    AgentStart,
 }
 
 /// One unit of scanner output, in stream order: bytes bound for the Term, or a
@@ -2566,6 +2595,7 @@ fn parse_osc133(buf: &[u8]) -> Option<Osc133> {
     match fields.next()? {
         "A" => Some(Osc133::PromptStart),
         "B" => Some(Osc133::CmdStart),
+        "P" if fields.next() == Some("fno-agent") => Some(Osc133::AgentStart),
         "C" if fields.next() == Some("fno-turn") => Some(Osc133::TurnResume),
         "C" => Some(Osc133::OutputStart),
         "D" => {
@@ -3568,6 +3598,13 @@ mod tests {
         agent.feed(b"\x1b]133;D;0\x07\x1b]133;A\x07\x1b]133;B\x07");
         assert!(!agent.turn_done(), "the agent quit to its shell");
         assert_eq!(agent.shell_activity(), ShellActivity::Idle);
+
+        // A hand-typed agent with no job shows Idle, yet the pane stays busy.
+        agent.feed(b"\x1b]133;C\x07\x1b]133;P;fno-agent\x07");
+        assert_eq!(agent.row_activity(), ShellActivity::Idle);
+        assert_eq!(agent.shell_activity(), ShellActivity::Running);
+        agent.feed(b"\x1b]133;C\x07");
+        assert_eq!(agent.row_activity(), ShellActivity::Running, "first job");
     }
 
     // -- Turn blocks (hook-emitted markers) -------------------------------------
