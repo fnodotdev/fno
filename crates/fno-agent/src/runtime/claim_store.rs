@@ -940,10 +940,15 @@ pub(crate) fn acquire(
     // Takeover is a compare-and-swap on the row we classified. The clock
     // alone never decides: an expired lease whose pid or session is live stays held.
     let local_dead = observed.as_ref().filter(|r| {
-        !matches!(
-            claims::classify_with_session_witness(r, witness),
-            ClaimState::Live | ClaimState::Suspect
-        )
+        // Another holder's node or task claim asks the holder's session, the
+        // answer `claim status` prints, so no door takes on pid or clock alone
+        // what `status` reads held, or waits out a lease it reads stale.
+        let state = if witness.is_none() && r.holder != holder && claims::is_node_or_task(r) {
+            crate::claim_commands::status_verdict(r).0
+        } else {
+            claims::classify_with_session_witness(r, witness)
+        };
+        !matches!(state, ClaimState::Live | ClaimState::Suspect)
     });
     // Another machine's pid cannot be probed from here, so only its lease
     // decides, read on the store's clock: two hosts with skewed clocks still

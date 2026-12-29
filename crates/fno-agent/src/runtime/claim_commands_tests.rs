@@ -237,6 +237,47 @@ fn handover_witness_reads_the_recorded_beneficiary_not_the_reused_name() {
     );
 }
 
+/// A worker parked on a person has no process: its row reads exited and its
+/// transcript unreachable, yet the session can be resumed. The claim stays held.
+#[test]
+fn parked_session_with_a_row_keeps_its_claim() {
+    let session = "9550b352-0000-4000-8000-000000000000";
+    with_registry(
+        serde_json::json!([{
+            "name": "t-parked-on-a-person",
+            "status": "exited",
+            "harness": "claude",
+            "cwd": "/w",
+            "created_at": "2026-12-29T00:00:00Z",
+            "harness_session_id": session,
+        }]),
+        || {
+            // Control: the probe itself reads this session unreachable.
+            let probe = crate::truth_probe::family1_truth_probe(session).expect("probe answers");
+            assert_eq!(probe.reachability.as_deref(), Some("unreachable"));
+            let mut rec = witness_rec(&format!("target-session:{session}"), session);
+            rec.host = crate::claims::hostname();
+            rec.machine_id = Some(crate::claims::machine_id());
+            rec.expires_at = Some(crate::claims::now_ms() + 3_600_000);
+            rec.pid_unavailable = true;
+            rec.schema_version = 2;
+            let (witness, _drain) = default_session_witness();
+            assert_eq!(witness(&rec), crate::claims::SessionLiveness::Unresolved);
+            let path = crate::claims::claim_path(&rec.key, None).unwrap();
+            crate::claim_store::seed_at_path(&path, &rec);
+            let outcome = crate::claims::acquire(
+                &rec.key,
+                "target-session:next",
+                crate::claims::AcquireOpts::default(),
+            );
+            assert!(
+                matches!(outcome, crate::claims::AcquireOutcome::HeldByOther { .. }),
+                "{outcome:?}"
+            );
+        },
+    );
+}
+
 // ---- the served-liveness tier ------------------------------------------
 
 /// The 20-byte Z stamp `rfc3339_like_to_secs` accepts, generated at test
@@ -700,7 +741,7 @@ fn acquire_takes_a_dead_holders_claim_only_on_proof() {
                 identity: Some(("5c0f1e2d-dead".into(), "claude".into())),
                 ..Default::default()
             };
-            crate::claim_cli::acquire::acquire_asking_session("node:x-t", holder, opts)
+            crate::claims::acquire("node:x-t", holder, opts)
         };
         let taken = |outcome: crate::claims::AcquireOutcome| {
             matches!(outcome, crate::claims::AcquireOutcome::Acquired(_))
