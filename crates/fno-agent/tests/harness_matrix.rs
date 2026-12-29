@@ -155,12 +155,12 @@ fn a_need_with_no_receipt_renders_unmeasured_not_native() {
     std::fs::create_dir(&runs).unwrap();
     std::fs::write(
         runs.join("claude.json"),
-        r#"{"harness":"claude","harness_version":"2.1.0","fno_version":"0.0.25","platform":"linux-arm64","date":"2026-12-30","model":"stand","stand_in":true,"cells":[{"cell":"lead","verdict":"pass"}]}"#,
+        r#"{"harness":"claude","harness_version":"2.1.0","fno_version":"0.0.25","platform":"linux-arm64","date":"day-one","model":"stand","stand_in":true,"cells":[{"cell":"lead","verdict":"pass"}]}"#,
     )
     .unwrap();
     let page = render_command_matrix(&contract, &roster, skills.path(), &runs).unwrap();
     assert!(
-        page.contains("| lead | spawn | unmeasured, loads (2.1.0, 2026-12-30) |"),
+        page.contains("| lead | spawn | unmeasured, loads (2.1.0, day-one) |"),
         "{page}"
     );
     assert!(!page.contains("works ("), "{page}");
@@ -169,7 +169,7 @@ fn a_need_with_no_receipt_renders_unmeasured_not_native() {
 #[test]
 fn a_receipt_with_an_unknown_field_or_reason_refuses_and_names_both() {
     let runs = tempfile::tempdir().unwrap();
-    let base = r#""harness":"pi","harness_version":"1.0","fno_version":"0.0.25","platform":"linux-arm64","date":"2026-12-30","model":"m","stand_in":true"#;
+    let base = r#""harness":"pi","harness_version":"1.0","fno_version":"0.0.25","platform":"linux-arm64","date":"day-one","model":"m","stand_in":true"#;
     for (body, field) in [
         (format!(r#"{{{base},"cells":[],"host":"x"}}"#), "host"),
         (
