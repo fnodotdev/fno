@@ -27,7 +27,7 @@ const PATHS_FIELDS: [&str; 14] = [
 const RESERVED_PREFIXES: [&str; 3] = ["cv-", "fu-", "tgt-"];
 
 /// `REVIEW_POSTURES` keys, sorted.
-const POSTURES: [&str; 9] = [
+pub(super) const POSTURES: [&str; 9] = [
     "github_review",
     "independent_review",
     "no_review",

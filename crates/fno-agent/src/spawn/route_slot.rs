@@ -939,7 +939,13 @@ fn states_leg(payload: &Value) -> Value {
     let on_exhausted = if ON_EXHAUSTED.contains(&norm.as_str()) {
         norm
     } else {
-        format!("{raw_exhausted} (invalid)")
+        let key = format!("{rung_base}.on_exhausted");
+        let local =
+            crate::route_gather::in_project_file(&slot_cwd(), rung_base, None, "on_exhausted");
+        format!(
+            "{raw_exhausted} (invalid; correct it with: {})",
+            fix_command(&key, &raw_exhausted, &ON_EXHAUSTED, local)
+        )
     };
     let on_low = policy_raw("on_low", "prefer_healthy");
     let on_unknown = policy_raw("on_unknown", "allow");

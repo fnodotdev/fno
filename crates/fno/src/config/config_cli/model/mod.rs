@@ -635,6 +635,8 @@ pub fn allowed_words(model: &str, field: &str) -> Option<Vec<String>> {
     let listed: Option<&[&str]> = match (model, field) {
         ("SpawnProfileBlock" | "DifficultyLaneBlock", _) => slot_policy(field),
         ("WorktreeBlock", "policy") => Some(&WORKTREE_POLICIES),
+        ("ReviewBlock", "posture") => Some(&validators_core::POSTURES),
+        ("AgentsBlock", "confirm") => Some(&validators_fleet::CONFIRM_WORDS),
         _ => None,
     };
     if let Some(words) = listed {
@@ -1007,12 +1009,21 @@ fn describe_failure(errors: &[Error], layers: &[(PathBuf, Value)]) -> String {
     for error in errors.iter().take(REFUSAL_ERROR_CAP) {
         let key: Vec<String> = error.loc.iter().map(Loc::render).collect();
         let holder = holder_file(layers, &error.loc);
-        lines.push(format!(
-            "{holder}: {} = {}; {}",
-            key.join("."),
+        let key = key.join(".");
+        let mut line = format!(
+            "{holder}: {key} = {}; {}",
             py_repr(&error.input),
             error.text
-        ));
+        );
+        let unknown_file = holder == "settings";
+        let local = !unknown_file && is_project_file(&holder);
+        if let Some(command) = crate::config_cli::write::correction(&key, &error.input, local) {
+            line.push_str(&format!("; correct it with: {command}"));
+            if unknown_file {
+                line.push_str(" (add --local for a project file)");
+            }
+        }
+        lines.push(line);
     }
     if lines.is_empty() {
         return "refusing to load settings: invalid settings".to_string();
@@ -1021,6 +1032,15 @@ fn describe_failure(errors: &[Error], layers: &[(PathBuf, Value)]) -> String {
         lines.push(format!("... and {} more", errors.len() - REFUSAL_ERROR_CAP));
     }
     format!("refusing to load settings:\n  {}", lines.join("\n  "))
+}
+
+/// Whether a plain `config set` would miss `file`: it is neither the global
+/// file's folder nor the `FNO_CONFIG` pin.
+fn is_project_file(file: &str) -> bool {
+    let file = std::path::Path::new(file);
+    let global = crate::config_cli::global_settings_path();
+    let pin = std::env::var_os("FNO_CONFIG");
+    file.parent() != global.parent() && pin.as_deref().map(std::path::Path::new) != Some(file)
 }
 
 /// The first priority-ordered layer holding the key; one trailing segment

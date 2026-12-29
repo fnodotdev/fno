@@ -76,9 +76,18 @@ fn layer(path: &Path) -> Res<Option<Layer>> {
     if let Some(p) = &provider {
         if Provider::parse(p).is_none() {
             return Err(Refusal(format!(
-                "{}: sandbox.provider = {p:?} is not one of {}",
+                "{}: sandbox.provider = {p:?} is not one of {}; correct it with: {}",
                 path.display(),
-                Provider::VALUES.join(", ")
+                Provider::VALUES.join(", "),
+                fno_proto::config_words::fix_command(
+                    "sandbox.provider",
+                    p,
+                    &Provider::VALUES,
+                    path.parent()
+                        != std::env::var_os("HOME")
+                            .map(|home| Path::new(&home).join(".fno"))
+                            .as_deref(),
+                )
             )));
         }
     }

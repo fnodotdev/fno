@@ -193,6 +193,18 @@ fn a_word_list_key_stores_the_plain_word_and_doctor_names_a_wrong_one() {
         &mut none,
     );
     assert!(none.is_empty());
+    word_problems(
+        "/cfg/config.toml",
+        "",
+        &json!({"worktree": {"policy": 5}}),
+        false,
+        &mut none,
+    );
+    assert!(none
+        .first()
+        .unwrap()
+        .1
+        .ends_with("fno config unset worktree.policy"));
     let table = crate::config_schema::schema_table();
     let mut refused = schema_walk::refusals(table.pointer("/json_schema").unwrap(), &stored);
     assert!(!refused.is_empty());

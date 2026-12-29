@@ -405,6 +405,17 @@ pub(crate) fn settle_words(path: &str, value: &mut Value) -> Res<()> {
     Ok(())
 }
 
+/// The command that corrects the word-list key `path` holding `value`; `None`
+/// for a key with no word list. A value that is not text is unset.
+pub(crate) fn correction(path: &str, value: &Value, local: bool) -> Option<String> {
+    let words = words_at(path)?;
+    let listed: Vec<&str> = words.iter().map(String::as_str).collect();
+    let stored = value.as_str().unwrap_or("");
+    Some(fno_proto::config_words::fix_command(
+        path, stored, &listed, local,
+    ))
+}
+
 /// Each stored value below `path` that its word list does not hold, as its key
 /// and the line doctor prints: the file, key, value and correcting command.
 pub(crate) fn word_problems(
@@ -414,39 +425,44 @@ pub(crate) fn word_problems(
     local: bool,
     out: &mut Vec<(String, String)>,
 ) {
-    if let Value::Object(map) = value {
-        for (name, child) in map {
-            let here = if path.is_empty() {
-                name.clone()
-            } else {
-                format!("{path}.{name}")
-            };
-            word_problems(file, &here, child, local, out);
+    let Some(words) = words_at(path) else {
+        if let Value::Object(map) = value {
+            for (name, child) in map {
+                let here = if path.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{path}.{name}")
+                };
+                word_problems(file, &here, child, local, out);
+            }
         }
         return;
-    }
-    let Value::String(text) = value else {
-        return;
     };
-    let Some(words) = words_at(path) else {
-        return;
-    };
-    // The worktree reader takes the exact word only. The other readers trim,
-    // ignore case and read empty text as the default.
-    let read_as_written = if path == "worktree.policy" {
-        words.contains(text)
-    } else {
-        text.trim().is_empty() || words.iter().any(|w| w.eq_ignore_ascii_case(text.trim()))
+    // These readers take the exact word only. The others trim, ignore case
+    // and read empty text as the default.
+    let exact = matches!(
+        path,
+        "worktree.policy" | "agents.confirm" | "review.posture"
+    );
+    let read_as_written = match value {
+        Value::Null => true,
+        Value::String(text) if exact => words.contains(text),
+        Value::String(text) => {
+            let text = text.trim();
+            text.is_empty() || words.iter().any(|w| w.eq_ignore_ascii_case(text))
+        }
+        _ => false,
     };
     if read_as_written {
         return;
     }
-    let listed: Vec<&str> = words.iter().map(String::as_str).collect();
+    let Some(command) = correction(path, value, local) else {
+        return;
+    };
     let line = format!(
-        "{file}: {path} = {} is not one of {}; correct it with: {}",
-        repr(text),
-        listed.join("|"),
-        fno_proto::config_words::fix_command(path, text, &listed, local)
+        "{file}: {path} = {} is not one of {}; correct it with: {command}",
+        py_repr(value),
+        words.join("|"),
     );
     out.push((path.to_string(), line));
 }

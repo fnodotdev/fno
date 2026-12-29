@@ -750,7 +750,7 @@ pub fn run_doctor(out: &mut String) -> i32 {
     for (key, raw) in degraded(&settings.raw) {
         let _ = writeln!(
             out,
-            "[doctor] {key}: bad value {raw} ignored; using the default"
+            "[doctor] {key}: bad value {raw} ignored; using the default; correct it with: fno config unset {key} (add --local for a project file)"
         );
     }
     let _ = writeln!(
