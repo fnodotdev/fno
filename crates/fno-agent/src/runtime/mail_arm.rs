@@ -384,6 +384,7 @@ pub(crate) fn send_verdict(
 ) -> SendVerdict {
     match code {
         Some(0) | Some(crate::mail_receipt::NOT_LANDED_EXIT) => SendVerdict::Delivered,
+        Some(crate::mail_receipt::PERMANENT_REFUSAL_EXIT) => SendVerdict::Refused,
         Some(1) if body_refused() => SendVerdict::Refused,
         Some(UNKNOWN_HANDLE_EXIT) if row_age_secs >= UNKNOWN_HANDLE_WINDOW_S => {
             SendVerdict::Refused
