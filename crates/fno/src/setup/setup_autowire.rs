@@ -723,15 +723,35 @@ fn agy_wire(agents: &Path, paths: [String; 3], home: &Path, run: Run) -> Outcome
     }
 }
 
-/// Import the release tree into agy, which brings the skills, and say what
-/// ran. A checkout is never handed over: agy copies everything under the
-/// folder it is given.
-fn agy_import(tree: Option<&Path>, hooks_note: String, run: Run) -> Outcome {
+/// Give agy the plugin from the release tree, which brings the skills, and
+/// say what ran. It gets the three entries `scripts/install/agy-plugin.sh`
+/// stages, never the tree: agy copies what it is handed with links followed,
+/// and a bundled hooks file registers the stop gate a second time. A checkout
+/// is never handed over at all.
+pub fn agy_import(tree: Option<&Path>, hooks_note: String, run: Run) -> Outcome {
     let Some(tree) = tree else {
         return Outcome::Installed(hooks_note);
     };
     let real = std::fs::canonicalize(tree).unwrap_or_else(|_| tree.to_path_buf());
-    match run(&["agy", "plugin", "install", &real.display().to_string()]) {
+    let staging = std::env::temp_dir().join(format!("fno-agy-plugin-{}", std::process::id()));
+    let payload = staging.join("footnote");
+    let from = |name: &str| real.join(name).display().to_string();
+    let to = payload.display().to_string();
+    let imported = std::fs::create_dir_all(&payload)
+        .map_err(|e| format!("{to}: {e}"))
+        .and_then(|()| {
+            run(&[
+                "cp",
+                "-R",
+                &from("plugin.json"),
+                &from("skills"),
+                &from("agents"),
+                &to,
+            ])
+        })
+        .and_then(|_| run(&["agy", "plugin", "install", &to]));
+    std::fs::remove_dir_all(&staging).ok();
+    match imported {
         Ok(_) => Outcome::Installed(format!("plugin imported; {hooks_note}")),
         Err(e) => Outcome::Failed(format!("plugin import failed: {e}; {hooks_note}")),
     }

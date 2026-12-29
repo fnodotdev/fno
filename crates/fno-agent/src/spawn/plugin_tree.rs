@@ -206,18 +206,20 @@ fn write_pointer(pointer: &Path, root: &Path) -> Result<(), FetchError> {
 
 /// Keep the new folder, the one before it (a running session may still hold
 /// that path) and any folder placed in the last hour (another installer may
-/// not have linked it yet).
+/// not have linked it yet). A staging folder a killed run left goes after a
+/// day.
 fn prune(dir: &Path, version: &str, previous: Option<&Path>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
+        let staging = name.starts_with(".staging-");
         let keep = name == version
             || previous == Some(Path::new(&name))
-            || name.starts_with('.')
+            || (name.starts_with('.') && !staging)
             || name == "current"
-            || placed_recently(&entry);
+            || placed_within(&entry, if staging { 86_400 } else { 3_600 });
         if !keep {
             std::fs::remove_dir_all(entry.path()).ok();
         }
@@ -226,13 +228,13 @@ fn prune(dir: &Path, version: &str, previous: Option<&Path>) {
 
 /// A rename stamps the change time, so it dates the placing even though the
 /// archive's own file times are old.
-fn placed_recently(entry: &std::fs::DirEntry) -> bool {
+fn placed_within(entry: &std::fs::DirEntry, secs: i64) -> bool {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
     entry
         .metadata()
-        .is_ok_and(|m| now.saturating_sub(m.ctime()) < 3600)
+        .is_ok_and(|m| now.saturating_sub(m.ctime()) < secs)
 }
 
 /// Older OpenCode installs cloned the whole repository here. It goes once no

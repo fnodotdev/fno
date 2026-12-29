@@ -936,7 +936,13 @@ fn refresh_plugin_tree(bin: &Path) {
     let mut cmd = crate::process_admission::std_command(bin.join("fno-agent"));
     cmd.args(["plugin-install", "--refresh-tree"]);
     match crate::process_admission::output_bounded(&mut cmd, TOOL_SECS) {
-        Ok(out) if out.status.success() => eprint!("{}", String::from_utf8_lossy(&out.stderr)),
+        Ok(out) if out.status.success() => {
+            eprint!("{}", String::from_utf8_lossy(&out.stderr));
+            let home = fno_agent::plugin_tree::fno_home();
+            if fno_agent::plugin_tree::current_link(&home).exists() {
+                println!("fno update: OpenCode and Antigravity CLI keep their own copies; `fno config setup auto-wire` updates them");
+            }
+        }
         Ok(out) => eprintln!(
             "fno update: WARNING: the plugin files were not refreshed (exit {})",
             out.status.code().unwrap_or(1)
