@@ -2639,9 +2639,9 @@ pub fn run_push(argv: &[String]) -> i32 {
     if !preflight_ok {
         return 1;
     }
-    // A check the deadline cut off reports no red, so it must not push either.
+    // A check the deadline cut off reports no red, so a spent deadline never pushes.
     if crate::bounded_cmd::push_deadline_spent() {
-        eprintln!("pr-push: the deadline ran out before the checks finished; nothing pushed");
+        eprintln!("pr-push: the deadline ran out before the push; nothing pushed");
         return 4;
     }
 

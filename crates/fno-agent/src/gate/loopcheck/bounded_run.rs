@@ -515,14 +515,11 @@ pub(crate) fn bounded_read_env(
         timeout,
         args.first().copied().unwrap_or(read_name),
     );
-    if crate::bounded_cmd::push_deadline_active()
-        && timeout <= super::read_bounds::STOPGATE_PRE_DRAIN_SPENT_BOUND
-    {
-        return Err(GhReadError::timed_out(
-            read_name,
-            timeout,
-            crate::bounded_cmd::NEVER_STARTED.into(),
-        ));
+    let never_started = |timeout| {
+        GhReadError::timed_out(read_name, timeout, crate::bounded_cmd::NEVER_STARTED.into())
+    };
+    if crate::bounded_cmd::push_deadline_spent() {
+        return Err(never_started(timeout));
     }
     // The fleet request budget admits before the spawn: a refusal leaves no
     // child and carries the ledger's refusal line. gh and the loop-check
@@ -536,6 +533,10 @@ pub(crate) fn bounded_read_env(
         timeout,
         args.first().copied().unwrap_or(read_name),
     );
+    // Admission can wait, so the time can be gone only now.
+    if crate::bounded_cmd::push_deadline_spent() {
+        return Err(never_started(timeout));
+    }
     let _step = crate::bounded_cmd::push_step(bin, args.iter().map(OsStr::new));
     if let Some(answer) = in_process_helper_read(bin, args, cwd, read_name, timeout) {
         return answer.and_then(|out| finish_bounded_read(read_name, out));
