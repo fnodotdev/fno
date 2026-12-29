@@ -400,6 +400,22 @@ pub fn shrink_only_gate(
 /// passes the same path to `--scopes`.
 const SCOPES_TABLE: &str = "docs/test-audit/scopes.tsv";
 
+/// Whether `cwd` sits in a checkout of the fno repo: its git root holds the
+/// scope table. The rules this repo keeps for itself (refusals, wording, its
+/// own suite) read this; a user's project has no table. A folder with no git
+/// root answers false.
+pub fn house_rules_apply(cwd: &Path) -> bool {
+    let Ok(out) = fno_proto::git::tool_in("git", &["rev-parse", "--show-toplevel"], cwd)
+        .output_bounded(LOCAL_SECS)
+    else {
+        return false;
+    };
+    out.status.success()
+        && Path::new(String::from_utf8_lossy(&out.stdout).trim())
+            .join(SCOPES_TABLE)
+            .exists()
+}
+
 /// The scoped test-delta gate the push and create doors share with CI: nets
 /// per scope over the committed `{base}...{head}` diff, refused when a scope
 /// exceeds its cap (`docs/test-audit/scopes.tsv`). A repo with no table
