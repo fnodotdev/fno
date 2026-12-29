@@ -1037,8 +1037,8 @@ jobs:
     # nudge - without it a candidate waits on memory. The stable reminder
     # posts one warning on the scheduled run once a published candidate has
     # waited 3+ days (1+ for a required patch release: a sub-crate version
-    # crates.io lacks) on the promotion click, naming the approval door and the notes-drafting
-    # command. An rc publishes with no click, so no rc reminder exists.
+    # crates.io lacks) on the promotion click, naming the approval door. An
+    # rc publishes with no click, so no rc reminder exists.
     if: github.event_name == 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
