@@ -13,6 +13,7 @@ pub(crate) enum HeldKeeperVerdict {
     /// A keeper runs the session and was adopted at `id`; not yet registered.
     Adopted {
         id: u64,
+        reconciled: bool,
         sock: std::path::PathBuf,
         adoption: crate::pty::KeeperAdoption,
     },
@@ -48,28 +49,48 @@ struct KeeperArgv {
     argv: Vec<String>,
 }
 
-/// Whether a keeper's argv runs the held row's session. A session id in the
-/// argv must equal the row's: fno reuses worker names, so a different id is no
-/// match whatever the name. A name alone counts only when the argv carries none.
-pub(super) fn adopted_joins(argv: &[String], worker: Option<&str>, session: Option<&str>) -> bool {
+/// How a keeper's argv relates to the held row. The id wins over the name:
+/// the same id attaches under any name. The same name with no id in the argv
+/// attaches. The same name under another id is a conflict (an agent that ran
+/// /clear has a new id while its keeper still carries the old one): neither
+/// attach nor revive.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Join {
+    Exact,
+    NameOnly,
+    Conflict,
+    No,
+}
+
+pub(super) fn adopted_joins(argv: &[String], worker: Option<&str>, session: Option<&str>) -> Join {
+    let named = worker.is_some() && agent_self_from_argv(argv).as_deref() == worker;
     match resume_target_from_argv(argv) {
-        Some(sid) => session == Some(sid.as_str()),
-        None => worker.is_some() && agent_self_from_argv(argv).as_deref() == worker,
+        Some(sid) if session == Some(sid.as_str()) => Join::Exact,
+        Some(_) if named && session.is_some() => Join::Conflict,
+        _ if named => Join::NameOnly,
+        _ => Join::No,
     }
 }
 
+fn conflict_reason(name: &str) -> String {
+    format!("a keeper runs {name} under another session id")
+}
+
 /// Probe each socket for the held row and adopt the one that runs its session.
-/// Blocking: runs on a plain thread, never on the core loop.
+/// An exact id match anywhere beats a name-only match; a conflict with no
+/// match is Failed. Adopts at the socket's own key; key 0 takes `fresh` and
+/// reads unreconciled. Blocking: runs on a plain thread, never on the core loop.
 pub(super) fn probe_keepers(
     candidates: Vec<(u64, std::path::PathBuf)>,
     worker: &str,
     session: Option<&str>,
-    id: u64,
+    fresh: Option<u64>,
+    mut conflict: bool,
     out_tx: &tokio::sync::mpsc::Sender<(u64, crate::pty::PaneChunk)>,
     exit_tx: &tokio::sync::mpsc::Sender<u64>,
 ) -> HeldKeeperVerdict {
     let deadline = std::time::Instant::now() + HELD_PROBE_BUDGET;
-    let mut unanswered = None;
+    let (mut exact, mut name_only, mut unanswered) = (None, None, None);
     for (key, sock) in candidates {
         if std::time::Instant::now() >= deadline {
             return HeldKeeperVerdict::Failed(format!("the keeper probe timed out at pane {key}"));
@@ -86,30 +107,51 @@ pub(super) fn probe_keepers(
             unanswered = Some(sock.display().to_string());
             continue;
         };
-        if !adopted_joins(&argv, Some(worker), session) {
-            continue;
+        match adopted_joins(&argv, Some(worker), session) {
+            Join::Exact => {
+                exact = Some((key, sock));
+                break;
+            }
+            Join::NameOnly => {
+                name_only.get_or_insert((key, sock));
+            }
+            Join::Conflict => conflict = true,
+            Join::No => {}
         }
-        return match crate::pty::adopt_keeper_socket(&sock, id, out_tx.clone(), exit_tx.clone()) {
-            Ok(crate::pty::KeeperAdopt::Adopted(adoption)) => {
-                HeldKeeperVerdict::Adopted { id, sock, adoption }
-            }
-            Ok(crate::pty::KeeperAdopt::NoListener) => continue,
-            Ok(crate::pty::KeeperAdopt::SeatHeld) => {
-                HeldKeeperVerdict::Failed("another server holds its seat".to_string())
-            }
-            Err(e) => HeldKeeperVerdict::Failed(e),
-        };
     }
-    match unanswered {
-        Some(sock) => HeldKeeperVerdict::Failed(format!(
-            "the keeper at {sock} did not answer; remove that socket if its keeper is gone"
-        )),
-        None => HeldKeeperVerdict::NoKeeper,
+    let Some((key, sock)) = exact.or(name_only) else {
+        return match (conflict, unanswered) {
+            (true, _) => HeldKeeperVerdict::Failed(conflict_reason(worker)),
+            (false, Some(sock)) => HeldKeeperVerdict::Failed(format!(
+                "the keeper at {sock} did not answer; remove that socket if its keeper is gone"
+            )),
+            (false, None) => HeldKeeperVerdict::NoKeeper,
+        };
+    };
+    let (id, reconciled) = match (key, fresh) {
+        (0, Some(fresh)) => (fresh, false),
+        (0, None) => return HeldKeeperVerdict::Failed("pane key 0 is not adoptable".to_string()),
+        (key, _) => (key, true),
+    };
+    match crate::pty::adopt_keeper_socket(&sock, id, out_tx.clone(), exit_tx.clone()) {
+        Ok(crate::pty::KeeperAdopt::Adopted(adoption)) => HeldKeeperVerdict::Adopted {
+            id,
+            reconciled,
+            sock,
+            adoption,
+        },
+        Ok(crate::pty::KeeperAdopt::NoListener) => {
+            HeldKeeperVerdict::Failed("the keeper ended while attaching".to_string())
+        }
+        Ok(crate::pty::KeeperAdopt::SeatHeld) => {
+            HeldKeeperVerdict::Failed("another server holds its seat".to_string())
+        }
+        Err(e) => HeldKeeperVerdict::Failed(e),
     }
 }
 
 fn held_keeper_failed(name: &str, why: &str) -> String {
-    format!("{name} still runs in its keeper; re-adopt failed: {why} - focus again to retry")
+    format!("{name} may still run in its keeper; re-adopt failed: {why} - focus again to retry")
 }
 
 impl Core {
@@ -265,8 +307,13 @@ impl Core {
     ) -> KeeperOutcome {
         let id = match verdict {
             HeldKeeperVerdict::Placed(id) => id,
-            HeldKeeperVerdict::Adopted { id, sock, adoption } => {
-                if !self.register_adoption(id, true, &sock, adoption) {
+            HeldKeeperVerdict::Adopted {
+                id,
+                reconciled,
+                sock,
+                adoption,
+            } => {
+                if !self.register_adoption(id, reconciled, &sock, adoption) {
                     self.write_restore_message(
                         pid,
                         &held_keeper_failed(name, "the pane was refused"),
@@ -314,15 +361,26 @@ impl Core {
         }
         let held_panes: std::collections::HashSet<u64> =
             self.held_workers.keys().copied().collect();
-        let hit = self.keeper_adopted.iter().find(|a| {
+        let (mut exact, mut name_only, mut conflict) = (None, None, false);
+        for a in self.keeper_adopted.iter().filter(|a| {
             !a.placed
                 && a.pane != held_pid
                 && !held_panes.contains(&a.pane)
                 && self.panes.contains_key(&a.pane)
-                && adopted_joins(&a.argv, Some(name), session)
-        });
-        if let Some(a) = hit {
-            return Some(HeldKeeperVerdict::Placed(a.pane));
+        }) {
+            match adopted_joins(&a.argv, Some(name), session) {
+                Join::Exact => {
+                    exact.get_or_insert(a.pane);
+                }
+                Join::NameOnly => {
+                    name_only.get_or_insert(a.pane);
+                }
+                Join::Conflict => conflict = true,
+                Join::No => {}
+            }
+        }
+        if let Some(pane) = exact.or(name_only) {
+            return Some(HeldKeeperVerdict::Placed(pane));
         }
         let candidates: Vec<(u64, std::path::PathBuf)> =
             crate::pty::keeper_sockets(&self.session_name)
@@ -330,11 +388,19 @@ impl Core {
                 .filter(|(key, _)| !self.panes.contains_key(key))
                 .collect();
         if candidates.is_empty() {
-            return Some(HeldKeeperVerdict::NoKeeper);
+            return Some(if conflict {
+                HeldKeeperVerdict::Failed(conflict_reason(name))
+            } else {
+                HeldKeeperVerdict::NoKeeper
+            });
         }
-        let id = match self.reserve_pane_id() {
-            Ok(id) => id,
-            Err(e) => return Some(HeldKeeperVerdict::Failed(e)),
+        let fresh = if candidates.iter().any(|(key, _)| *key == 0) {
+            match self.reserve_pane_id() {
+                Ok(id) => Some(id),
+                Err(e) => return Some(HeldKeeperVerdict::Failed(e)),
+            }
+        } else {
+            None
         };
         let (out_tx, exit_tx, core_tx) = (
             self.out_tx.clone(),
@@ -343,8 +409,15 @@ impl Core {
         );
         let (name, session) = (name.to_string(), session.map(str::to_string));
         std::thread::spawn(move || {
-            let verdict =
-                probe_keepers(candidates, &name, session.as_deref(), id, &out_tx, &exit_tx);
+            let verdict = probe_keepers(
+                candidates,
+                &name,
+                session.as_deref(),
+                fresh,
+                conflict,
+                &out_tx,
+                &exit_tx,
+            );
             let _ = core_tx.blocking_send(CoreMsg::HeldKeeperReady {
                 id: client_id,
                 pid: held_pid,

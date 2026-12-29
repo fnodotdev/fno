@@ -477,48 +477,82 @@ fn focusing_a_held_seat_attaches_the_keeper_that_runs_it_and_starts_nothing() {
     wait_for_sock(&sock);
 
     let (mut core, held, _rx) = held_core("kh", "t-held-worker");
-    core.keeper_readopt();
-    let adopted = core.keeper_adopted[0].pane;
-    let (panes, next) = (core.panes.len(), core.next_pane_id);
+    let verdict = held_focus::probe_keepers(
+        crate::pty::keeper_sockets("kh"),
+        "t-held-worker",
+        Some("sess-held"),
+        None,
+        false,
+        &core.out_tx,
+        &core.exit_tx,
+    );
+    let panes = core.panes.len();
+    core.held_keeper_verdict = Some(verdict);
 
     core.command(1, Command::FocusPane(held));
 
     assert!(core.held_workers.is_empty(), "the held seat is resolved");
     assert!(
-        core.session.find_pane(adopted).is_some() && core.session.find_pane(held).is_none(),
-        "the adopted pane holds the placeholder's seat"
+        core.session.find_pane(3).is_some() && core.session.find_pane(held).is_none(),
+        "the adopted pane holds the placeholder's seat, at the socket's own key"
     );
-    assert_eq!(
-        core.panes.len(),
-        panes - 1,
-        "the placeholder ended, no spawn"
+    assert!(
+        !core.panes[&3].unreconciled,
+        "a birth-key adoption stays reconciled"
     );
-    assert_eq!(core.next_pane_id, next, "no pane id was reserved");
+    assert_eq!(core.panes.len(), panes, "the placeholder swapped, no spawn");
 
-    // fno reuses worker names: a session id in the argv must equal the row's.
+    // Name and id: the id wins, no id in the argv joins by name, the same
+    // name under another id is a conflict, another name and id is no match.
+    use held_focus::Join;
     let argv = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-    let other = argv(&[
-        "env",
-        "FNO_AGENT_SELF=t-held-worker",
-        "claude",
-        "--resume",
-        "sess-b",
-    ]);
-    assert!(!held_focus::adopted_joins(
-        &other,
-        Some("t-held-worker"),
-        Some("sess-held")
-    ));
-    assert!(held_focus::adopted_joins(
-        &other,
-        Some("t-held-worker"),
-        Some("sess-b")
-    ));
-    assert!(held_focus::adopted_joins(
-        &argv(&["env", "FNO_AGENT_SELF=t-held-worker", "sleep", "300"]),
-        Some("t-held-worker"),
-        Some("sess-held")
-    ));
+    let w = Some("t-held-worker");
+    let named = |id: &[&str]| {
+        let mut v = vec!["env", "FNO_AGENT_SELF=t-held-worker", "claude"];
+        v.extend_from_slice(id);
+        argv(&v)
+    };
+    assert!(
+        held_focus::adopted_joins(&named(&["--resume", "sess-held"]), w, Some("sess-held"))
+            == Join::Exact
+    );
+    assert!(
+        held_focus::adopted_joins(
+            &argv(&[
+                "env",
+                "FNO_AGENT_SELF=other",
+                "claude",
+                "--resume",
+                "sess-held"
+            ]),
+            w,
+            Some("sess-held")
+        ) == Join::Exact
+    );
+    assert!(
+        held_focus::adopted_joins(
+            &argv(&["env", "FNO_AGENT_SELF=t-held-worker", "sleep", "300"]),
+            w,
+            Some("sess-held")
+        ) == Join::NameOnly
+    );
+    assert!(
+        held_focus::adopted_joins(&named(&["--resume", "sess-b"]), w, Some("sess-held"))
+            == Join::Conflict
+    );
+    assert!(
+        held_focus::adopted_joins(
+            &argv(&[
+                "env",
+                "FNO_AGENT_SELF=other",
+                "claude",
+                "--resume",
+                "sess-b"
+            ]),
+            w,
+            Some("sess-held")
+        ) == Join::No
+    );
 }
 
 #[test]
@@ -557,7 +591,8 @@ fn focusing_a_held_seat_whose_keeper_cannot_be_attached_keeps_the_seat() {
         candidates,
         "t-seat-worker",
         Some("sess-held"),
-        core.reserve_pane_id().unwrap(),
+        None,
+        false,
         &core.out_tx,
         &core.exit_tx,
     );
