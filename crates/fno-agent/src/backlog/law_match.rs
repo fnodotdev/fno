@@ -1345,9 +1345,13 @@ fn scope_split_answer_in(
         // The reason rides stderr, not the note, so a caller's labels stay
         // byte-stable.
         Err(reason) => {
-            eprintln!(
-                "fno inbox decisions: project unresolvable ({reason}); no project decision hidden"
-            );
+            // No row means nothing to hide: a clean install, where every
+            // filed question would print this line, stays quiet.
+            if !req.rows.is_empty() {
+                eprintln!(
+                    "fno inbox decisions: project unresolvable ({reason}); no project decision hidden"
+                );
+            }
             None
         }
     };
