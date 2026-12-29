@@ -381,7 +381,13 @@ fn candidate_wire(home: &Path, tag: &str, rows: &[PluginRow], run: Run) -> Outco
                 "{CANDIDATE_ID} is off, as you set it: claude plugin enable {CANDIDATE_ID}"
             ));
         }
-        run(&["claude", "plugin", "enable", CANDIDATE_ID]).ok();
+        if let Err(e) = run(&["claude", "plugin", "enable", CANDIDATE_ID]) {
+            if !e.contains("already enabled") {
+                return Outcome::Failed(format!(
+                    "{CANDIDATE_ID} did not turn on, so {STABLE_ID} stays on; {e}"
+                ));
+            }
+        }
     }
     if stable_on {
         match run(&["claude", "plugin", "disable", STABLE_ID]) {

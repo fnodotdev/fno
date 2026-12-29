@@ -271,6 +271,16 @@ fn auto_wire_pure_contracts_hold() {
         Outcome::Manual(m) if m.contains("claude plugin enable fno@fno-rc")
     ));
     assert_eq!(calls.borrow().as_slice(), ["claude plugin list --json"]);
+    // A candidate that will not turn on leaves the stable plugin on.
+    calls.borrow_mut().clear();
+    rows.set(r#"[{"id": "fno@fno", "version": "0.0.25"}, {"id": "fno@fno-rc", "version": "0.0.26rc1", "enabled": false}]"#);
+    broken.set("plugin enable fno@fno-rc");
+    assert!(matches!(
+        claude_wire(&home, "0.0.26-rc.1", &claude),
+        Outcome::Failed(m) if m.contains("fno@fno stays on")
+    ));
+    assert!(!calls.borrow().iter().any(|c| c.contains("disable")));
+    broken.set("");
     // A stable plugin that will not turn on keeps the candidate and the record.
     let record = home.join(".fno/install/claude-stable-off");
     std::fs::create_dir_all(record.parent().unwrap()).unwrap();
