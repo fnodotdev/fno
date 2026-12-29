@@ -107,7 +107,7 @@ pub(crate) fn first_marked(rows: &[&Value], session: &str) -> Option<usize> {
         if mark.until_ms > now {
             live.insert(mark.row);
         } else {
-            let _ = std::fs::remove_file(entry.path());
+            std::fs::remove_file(entry.path()).ok();
         }
     }
     if live.is_empty() {

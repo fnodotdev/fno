@@ -710,7 +710,7 @@ pub fn drain(bus_dir: &Path, session: &str) -> Option<Landed> {
             }
         }
         if let Some(cut) = cut {
-            controls.retain(|m| all[..cut].iter().any(|x| std::ptr::eq(*x, *m)));
+            controls.retain(|m| all.iter().take(cut).any(|x| std::ptr::eq(*x, *m)));
         }
         if controls.is_empty() {
             continue;
