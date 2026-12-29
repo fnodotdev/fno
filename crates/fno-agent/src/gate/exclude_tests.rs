@@ -5,13 +5,16 @@ use std::process::Command;
 #[test]
 fn fno_patterns_leave_the_users_tree_clean_while_everything_else_still_refuses() {
     let dir = tempfile::tempdir().unwrap();
+    // Command::output is disallowed at new call sites; the fixtures run
+    // through the crate's bounded read.
     let git = |cwd: &Path, args: &[&str]| {
-        let out = Command::new("git")
-            .args(["-c", "core.hooksPath="])
+        let mut cmd = Command::new("git");
+        cmd.args(["-c", "core.hooksPath="])
             .args(args)
-            .current_dir(cwd)
-            .output()
-            .unwrap();
+            .current_dir(cwd);
+        let out =
+            crate::bounded_cmd::output_with_timeout_result(cmd, crate::bounded_cmd::LOCAL_SECS)
+                .expect("fixture git failed");
         assert!(
             out.status.success(),
             "{}",
@@ -19,11 +22,11 @@ fn fno_patterns_leave_the_users_tree_clean_while_everything_else_still_refuses()
         );
     };
     let status = |cwd: &Path| {
-        let out = Command::new("git")
-            .args(["status", "--porcelain"])
-            .current_dir(cwd)
-            .output()
-            .unwrap();
+        let mut cmd = Command::new("git");
+        cmd.args(["status", "--porcelain"]).current_dir(cwd);
+        let out =
+            crate::bounded_cmd::output_with_timeout_result(cmd, crate::bounded_cmd::LOCAL_SECS)
+                .expect("fixture git status failed");
         String::from_utf8_lossy(&out.stdout).into_owned()
     };
     git(dir.path(), &["init", "-q", "-b", "main"]);
