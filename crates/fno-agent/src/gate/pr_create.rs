@@ -638,12 +638,14 @@ fn unknowns_gate_refusal(a: &Args) -> Option<i32> {
         if !premises_missing(&plan) {
             return None;
         }
-        eprintln!(
-            "pr-create: REFUSED: {} has no ## Premises section",
-            index.display()
+        return house_refusal(
+            a,
+            6,
+            &format!(
+                "{} has no ## Premises section\n  load /fno:verify-footnotes, measure each premise the node and plan assert, and write one verdict per line under ## Premises",
+                index.display()
+            ),
         );
-        eprintln!("  load /fno:verify-footnotes, measure each premise the node and plan assert, and write one verdict per line under ## Premises");
-        return Some(6);
     }
     eprintln!(
         "pr-create: REFUSED: {} unknown(s) still open in {}",
