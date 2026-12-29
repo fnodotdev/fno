@@ -825,7 +825,7 @@ fn late_bind_marks_a_spawned_row_at_its_first_bind_and_nothing_else() {
         "the bind itself is unchanged; only the mark is withheld"
     );
     assert!(
-        crate::join_marker::marker_path(home.root(), "codex", "sid-late-adopted").is_none(),
+        !crate::join_marker::is_joined(home.root(), "codex", "sid-late-adopted"),
         "an adopted pane must not gain the spawn mark"
     );
     std::fs::remove_dir_all(home.root()).ok();
@@ -858,7 +858,7 @@ fn late_bind_marks_a_spawned_row_at_its_first_bind_and_nothing_else() {
         "the succession itself still lands"
     );
     assert!(
-        crate::join_marker::marker_path(home.root(), "codex", "sid-new").is_none(),
+        !crate::join_marker::is_joined(home.root(), "codex", "sid-new"),
         "a rebirth is not a birth: the new id takes no spawn mark"
     );
     std::fs::remove_dir_all(home.root()).ok();
