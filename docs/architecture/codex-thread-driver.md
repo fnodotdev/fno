@@ -47,15 +47,17 @@ Before reading the protocol below, rule it out. Codex has three re-entry lanes a
 
 | lane | PTY | settings it carries | drives a turn with nobody watching |
 |---|---|---|---|
-| `codex resume <id> "<prompt>"` | required | `--cd`, `-s/--sandbox`, `--add-dir`, `-a/--ask-for-approval`, `-m/--model`, `--dangerously-bypass-hook-trust`, `-c` | no |
+| `codex resume <id> "<prompt>"` | required | `--cd`, `-s/--sandbox`, `--add-dir`, `-a/--ask-for-approval`, `-m/--model`, `-c` | no |
 | `codex exec resume <id>` | no | `-c` only | yes, one turn per process |
 | `codex app-server` | no | typed params on `thread/resume` | yes, many turns per process |
 
 **`codex resume` is the right tool for materialise-on-selection.** It needs no driver. It takes the prompt as a positional argument, so it resumes and drives one turn in a single command. A row holding an id and a cwd survives any server restart on its own, because the rollout on disk is the durable object. The pane is disposable by design.
 
-Two flags on that lane close the modals recorded as blocking unattended restore. `--cd <DIR>` sets the working root. Codex then never renders its "use session directory or current directory" prompt. That prompt defaults to the canonical checkout, and the correct answer is the worktree. `--dangerously-bypass-hook-trust` runs enabled hooks without persisted trust, which clears the hooks-trust gate. Neither needs a protocol and both were answered by hand three times on 2026-08-25.
+One flag on that lane closes the directory prompt. `--cd <DIR>` sets the working root. Codex then never renders its "use session directory or current directory" prompt. That prompt defaults to the canonical checkout, and the correct answer is the worktree. The hook review screen waits for a person. fno asks Codex first and refuses the resume when that screen would stop it, see below.
 
-**fno resumes with `--cd` and hook trust, not an approvals bypass.** Hook trust skips hook review and does not change sandbox posture. The thread lane applies it on every resume. The installed Codex must support the flag. Codex 0.148.0 is the minimum. `FNO_CODEX_VERSION` pins that version. The approvals bypass remains separate. A registry row once carried no sandbox posture. The lane did not distinguish bounded workers from yolo workers. A forced bypass resumed both with approvals off. Registry v19 fixed this. The thread lane stamps `sandbox_posture` at spawn and `thread/resume` reapplies it. Yolo workers keep `danger-full-access` across daemon restarts. Pre-v19 rows use the safe `workspace-write` default.
+**Codex reviews the hooks of every worker.** By default a worker runs only the hooks someone approved. The fno plugin hooks are approved by their exact bytes at install and update. Before a spawn on any lane, fno asks Codex about them and refuses when one is not approved. A pane start and a pane resume also ask `hooks/list` about the folder. When a hook there waits for review, or the folder is marked untrusted, they refuse and open no pane, because Codex's screen would stop with nobody to answer. The refusal names each hook. A thread and a one-time worker start in the same folder, and Codex leaves those hooks off. A pane start keeps an existing trust mark. When Codex gives no answer, the launch goes on and prints that the hooks were not checked. The code is `crates/fno-agent/src/spawn/codex_folder_trust.rs`.
+
+**fno resumes with `--cd`, not an approvals bypass.** A registry row once carried no sandbox posture. The lane did not distinguish bounded workers from yolo workers. A forced bypass resumed both with approvals off. Registry v19 fixed this. The thread lane stamps `sandbox_posture` at spawn and `thread/resume` reapplies it. Yolo workers keep `danger-full-access` across daemon restarts. Pre-v19 rows use the safe `workspace-write` default.
 
 **What rules `codex resume` out is not capability, it is the terminal.** With stdin redirected it exits 1 in under a tenth of a second:
 

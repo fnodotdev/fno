@@ -1,13 +1,14 @@
-//! Opt-in check against a real codex on Linux: a bounded worker that fno starts
-//! runs a command, headless and as a thread. The model is a local stand-in, so
-//! no login is used. Runs only with FNO_REAL_CODEX_SANDBOX_TEST=1 and a `codex`
-//! on PATH whose sandbox works on this machine.
+//! Opt-in checks against a real codex on Linux: a bounded worker that fno starts
+//! runs a command, and a worker runs only approved hooks. The model is a local
+//! stand-in, so no login is used. Runs only with FNO_REAL_CODEX_SANDBOX_TEST=1,
+//! a `codex` on PATH whose sandbox works on this machine, and `tmux`.
 
 // Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
 #![allow(clippy::disallowed_methods)]
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -92,75 +93,250 @@ fn answer(mut stream: TcpStream) -> std::io::Result<()> {
     )
 }
 
-#[test]
-fn a_bounded_codex_worker_runs_a_command_headless_and_as_a_thread() {
-    if std::env::var("FNO_REAL_CODEX_SANDBOX_TEST").as_deref() != Ok("1") {
-        eprintln!("skipped: set FNO_REAL_CODEX_SANDBOX_TEST=1 to run against a real codex");
-        return;
-    }
-    let tmp = tempfile::tempdir().unwrap();
-    let [repo, home, codex_home] = ["repo", "home", "codex"].map(|name| {
-        let dir = tmp.path().join(name);
-        std::fs::create_dir(&dir).unwrap();
-        dir
-    });
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    std::thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
-            std::thread::spawn(move || answer(stream).ok());
+/// A home of its own with a stand-in model, and the fno client in it.
+struct Rig {
+    tmp: tempfile::TempDir,
+    shims: [PathBuf; 2],
+}
+
+impl Rig {
+    /// None when this run did not ask for a real codex.
+    fn new() -> Option<Self> {
+        if std::env::var("FNO_REAL_CODEX_SANDBOX_TEST").as_deref() != Ok("1") {
+            eprintln!("skipped: set FNO_REAL_CODEX_SANDBOX_TEST=1 to run against a real codex");
+            return None;
         }
-    });
-    let config = format!(
-        "model = \"stand-in\"\nmodel_provider = \"local\"\n[model_providers.local]\n\
-         name = \"local\"\nbase_url = \"http://127.0.0.1:{port}/v1\"\nwire_api = \"responses\"\n\
-         [projects.\"{}\"]\ntrust_level = \"trusted\"\n",
-        repo.display()
-    );
-    std::fs::write(codex_home.join("config.toml"), config).unwrap();
-    // Each worker of a person finds the agents journal there.
-    let agents = home.join(".fno/agents");
-    std::fs::create_dir_all(&agents).unwrap();
-    std::fs::write(agents.join("events.db"), "").unwrap();
-    let shims = ["daemon", "worker"].map(|lane| common::write_lane_shim(tmp.path(), lane));
-    let run = |program: &str, args: &[&str]| {
+        let tmp = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                std::thread::spawn(move || answer(stream).ok());
+            }
+        });
+        let shims = ["daemon", "worker"].map(|lane| common::write_lane_shim(tmp.path(), lane));
+        let rig = Self { tmp, shims };
+        std::fs::create_dir(rig.at("codex")).unwrap();
+        let config = format!(
+            "model = \"stand-in\"\nmodel_provider = \"local\"\n[model_providers.local]\n\
+             name = \"local\"\nbase_url = \"http://127.0.0.1:{port}/v1\"\nwire_api = \"responses\"\n"
+        );
+        std::fs::write(rig.at("codex/config.toml"), config).unwrap();
+        // Each worker of a person finds the agents journal there.
+        std::fs::create_dir_all(rig.at("home/.fno/agents")).unwrap();
+        std::fs::write(rig.at("home/.fno/agents/events.db"), "").unwrap();
+        Some(rig)
+    }
+
+    fn at(&self, name: &str) -> PathBuf {
+        self.tmp.path().join(name)
+    }
+
+    /// A repo with one commit, and the mark codex has for it.
+    fn repo(&self, name: &str, mark: Option<&str>) -> PathBuf {
+        let repo = self.at(name);
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::write(repo.join("a"), "a").unwrap();
+        self.run(&repo, "git", &["init", "-q", "-b", "main"]);
+        self.run(&repo, "git", &["add", "."]);
+        let name = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+        self.run(
+            &repo,
+            "git",
+            &[&name[..], &["commit", "-q", "-m", "a"]].concat(),
+        );
+        if let Some(mark) = mark {
+            let row = format!(
+                "[projects.\"{}\"]\ntrust_level = \"{mark}\"\n",
+                repo.display()
+            );
+            std::fs::write(self.at("codex/config.toml"), self.config() + &row).unwrap();
+        }
+        repo
+    }
+
+    fn config(&self) -> String {
+        std::fs::read_to_string(self.at("codex/config.toml")).unwrap()
+    }
+
+    /// The exit code and everything it printed.
+    fn run(&self, cwd: &Path, program: &str, args: &[&str]) -> (Option<i32>, String) {
         let out = Command::new(program)
             .args(args)
-            .current_dir(&repo)
+            .current_dir(cwd)
             .env_clear()
             .envs(fno_agent::test_run::self_owner_env())
             .env("PATH", std::env::var_os("PATH").unwrap())
-            .env("HOME", &home)
-            .env("CODEX_HOME", &codex_home)
-            .env("FNO_AGENT_DAEMON_BIN", &shims[0])
-            .env("FNO_AGENT_WORKER_BIN", &shims[1])
+            .env("TERM", "xterm-256color")
+            .env("HOME", self.at("home"))
+            .env("CODEX_HOME", self.at("codex"))
+            .env("FNO_AGENT_DAEMON_BIN", &self.shims[0])
+            .env("FNO_AGENT_WORKER_BIN", &self.shims[1])
+            .env("FNO_BIN", self.at("fno"))
             .env("FNO_AGENT_NO_STARTUP_RECONCILE", "1")
             .stdin(Stdio::null())
             .output()
             .unwrap();
         let said = [out.stdout, out.stderr].concat();
-        String::from_utf8_lossy(&said).into_owned()
-    };
-    std::fs::write(repo.join("a"), "a").unwrap();
-    run("git", &["init", "-q", "-b", "main"]);
-    run("git", &["add", "a"]);
-    let name = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
-    run("git", &[&name[..], &["commit", "-q", "-m", "a"]].concat());
+        (out.status.code(), String::from_utf8_lossy(&said).into())
+    }
+
+    fn spawn(&self, cwd: &Path, lane: &str, name: &str) -> (Option<i32>, String) {
+        let prompt = format!("DO:{name}");
+        let args = [
+            "spawn", "-H", "codex", "--as", lane, "--name", name, &prompt,
+        ];
+        self.run(cwd, CLIENT, &args)
+    }
+}
+
+fn wait_for(done: impl Fn() -> bool) -> bool {
+    let end = Instant::now() + Duration::from_secs(60);
+    while !done() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    done()
+}
+
+#[test]
+fn a_bounded_codex_worker_runs_a_command_headless_and_as_a_thread() {
+    let Some(rig) = Rig::new() else { return };
+    let repo = rig.repo("repo", Some("trusted"));
     let mut failed = Vec::new();
     for lane in ["headless", "thread"] {
-        let prompt = format!("DO:{lane}");
-        let spawn = [
-            "spawn", "-H", "codex", "--as", lane, "--name", lane, &prompt,
-        ];
-        let said = run(CLIENT, &spawn);
-        let end = Instant::now() + Duration::from_secs(60);
-        while !repo.join(lane).is_file() && Instant::now() < end {
-            std::thread::sleep(Duration::from_millis(200));
-        }
-        if !repo.join(lane).is_file() {
+        let (_, said) = rig.spawn(&repo, lane, lane);
+        if !wait_for(|| repo.join(lane).is_file()) {
             failed.push(format!("{lane}: {said}"));
         }
     }
-    run("codex", &["app-server", "daemon", "stop"]);
+    rig.run(&repo, "codex", &["app-server", "daemon", "stop"]);
     assert!(failed.is_empty(), "no command ran\n{}", failed.join("\n"));
+}
+
+/// A codex hook file whose hooks write their event to `mark`.
+fn write_hooks(file: &Path, mark: &Path) {
+    let command = |event: &str| format!("echo {event} >> '{}'", mark.display());
+    let hook = |event: &str| json!([{"hooks": [{"type": "command", "command": command(event)}]}]);
+    let events = ["SessionStart", "UserPromptSubmit", "Stop"];
+    let hooks: serde_json::Map<String, Value> = events
+        .into_iter()
+        .map(|event| (event.to_string(), hook(event)))
+        .collect();
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(file, json!({"hooks": hooks}).to_string()).unwrap();
+}
+
+/// Install an `fno@fno` plugin with nothing but hooks that write to `mark`, and
+/// approve it with fno's own command.
+fn install_approved_plugin(rig: &Rig, mark: &Path) {
+    let market = rig.at("market");
+    let plugin = market.join("plugins/fno");
+    write_hooks(&plugin.join("hooks/codex-hooks.json"), mark);
+    let files = [
+        (
+            plugin.join(".codex-plugin/plugin.json"),
+            json!({"name": "fno", "version": "0.0.1", "description": "hooks only",
+                   "hooks": "./hooks/codex-hooks.json"}),
+        ),
+        (
+            market.join(".agents/plugins/marketplace.json"),
+            json!({"name": "fno", "plugins": [{
+                "name": "fno", "source": {"source": "local", "path": "./plugins/fno"},
+                "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"},
+                "category": "Productivity"}]}),
+        ),
+    ];
+    for (path, content) in files {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content.to_string()).unwrap();
+    }
+    let home = rig.at("home");
+    let from = market.to_string_lossy();
+    let mut said = String::new();
+    for args in [
+        ["plugin", "marketplace", "add", &from].as_slice(),
+        &["plugin", "add", "fno@fno"],
+    ] {
+        said += &rig.run(&home, "codex", args).1;
+    }
+    // The record an install leaves of the bytes it staged.
+    let cache = rig.at("codex/plugins/cache/fno/fno/0.0.1");
+    let digest = fno_agent::codex_converge::payload_digest(&cache)
+        .unwrap_or_else(|error| panic!("{error}\n{said}"));
+    let record = json!({"channel": "dev", "payload_digest": digest, "marketplace": "fno",
+                        "ref": null, "source": from});
+    std::fs::create_dir_all(rig.at("codex/footnote")).unwrap();
+    std::fs::write(
+        rig.at("codex/footnote/plugin-channel.json"),
+        record.to_string(),
+    )
+    .unwrap();
+    let (code, said) = rig.run(&home, CLIENT, &["plugin-install", "codex", "--trust-hooks"]);
+    assert_eq!(code, Some(0), "{said}");
+}
+
+#[test]
+fn a_codex_worker_runs_only_approved_hooks_and_keeps_an_untrusted_mark() {
+    let Some(rig) = Rig::new() else { return };
+    let marks = rig.at("marks");
+    std::fs::create_dir(&marks).unwrap();
+    let [approved, unreviewed] = ["fno", "project"].map(|name| marks.join(name));
+    install_approved_plugin(&rig, &approved);
+    let [cloned, marked] = ["cloned", "marked"].map(|name| {
+        write_hooks(&rig.at(name).join(".codex/hooks.json"), &unreviewed);
+        rig.repo(name, (name == "marked").then_some("untrusted"))
+    });
+    let quiet = rig.repo("quiet", None);
+    // The mux stand-in keeps the command of the pane it is asked to run.
+    let pane = rig.at("pane");
+    let mux = format!(
+        "#!/bin/sh\ncase \"$*\" in *'pane run'*) ;; *) exit 1 ;; esac\n\
+         while [ \"$1\" != -- ]; do shift; done\nshift\nprintf '%s\\0' \"$@\" > '{}'\nexit 1\n",
+        pane.display()
+    );
+    std::fs::write(rig.at("fno"), mux).unwrap();
+    rig.run(&quiet, "chmod", &["+x", &rig.at("fno").to_string_lossy()]);
+
+    // A pane has nobody to answer codex, so it refuses and changes nothing.
+    let before = rig.config();
+    for (repo, reason) in [
+        (&cloned, ".codex/hooks.json:stop:0:0"),
+        (&marked, "untrusted"),
+    ] {
+        let (code, said) = rig.spawn(repo, "pane", "refused");
+        assert_eq!(code, Some(2), "{said}");
+        assert!(said.contains(reason), "{said}");
+        assert!(said.contains("--as thread"), "{said}");
+        assert!(!pane.exists(), "a refused start opens no pane");
+        assert_eq!(rig.config(), before);
+    }
+
+    let ended = |name: &str, said: &dyn Fn() -> String| {
+        let ran = |mark: &Path| std::fs::read_to_string(mark).unwrap_or_default();
+        let done = wait_for(|| ran(&approved).contains("Stop"));
+        assert!(done, "{name}: no approved hook at the end\n{}", said());
+        assert_eq!(ran(&unreviewed), "", "{name}: a hook nobody approved ran");
+        std::fs::remove_file(&approved).unwrap();
+    };
+    for lane in ["headless", "thread"] {
+        let (_, said) = rig.spawn(&cloned, lane, lane);
+        ended(lane, &|| said.clone());
+    }
+
+    let (_, said) = rig.spawn(&quiet, "pane", "pane");
+    let command = std::fs::read_to_string(&pane).unwrap_or_else(|_| panic!("no pane: {said}"));
+    let socket = rig.at("tmux").to_string_lossy().into_owned();
+    let mut open = vec!["-S", &socket, "new-session", "-d", "-x", "160", "-y", "50"];
+    open.extend(command.split_terminator('\0'));
+    open.push("DO:pane");
+    let (_, opened) = rig.run(&quiet, "tmux", &open);
+    let screen = ["-S", &socket, "capture-pane", "-p"];
+    ended("pane", &|| {
+        format!(
+            "{opened}{command:?}\n{}",
+            rig.run(&quiet, "tmux", &screen).1
+        )
+    });
+    rig.run(&quiet, "tmux", &["-S", &socket, "kill-server"]);
+    rig.run(&quiet, "codex", &["app-server", "daemon", "stop"]);
 }

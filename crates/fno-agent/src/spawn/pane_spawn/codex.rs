@@ -112,6 +112,15 @@ impl PaneArm for CodexArm {
             after_pane: None,
         })?;
         let posture = posture_tokens(ctx)?;
+        if let Some(why) =
+            crate::spawn::codex_folder_trust::pane_refusal(&ctx.cwd, &ctx.passthrough)
+        {
+            return Err(PaneRefusal {
+                line: format!("fno agent spawn: {why}"),
+                exit_code: EXIT_REFUSAL,
+                after_pane: None,
+            });
+        }
         if let Err(error) = crate::codex_inject::ensure_codex_daemon() {
             return Err(PaneRefusal {
                 line: format!("codex app-server daemon ensure failed: {error}; no pane spawned"),
@@ -124,10 +133,7 @@ impl PaneArm for CodexArm {
         // An unreachable daemon stores None - distinct from empty, which
         // would let a loaded stranger bind (codex_pane.py:151-159).
         store_baseline(capture_baseline(ctx));
-        // Pre-trust the launch cwd (`simple.rs`'s agy twin): the pane reaches
-        // its prompt instead of parking on the folder-trust modal, whose row
-        // carries no session id and stalled every spawn read behind it.
-        ensure_codex_folder_trust(&ctx.cwd);
+        crate::spawn::codex_folder_trust::trust_unmarked_folder(&ctx.cwd);
         let plan = build_wrapped(ctx, posture);
         match crate::codex_profile::refusal(&plan.wrapped, &ctx.cwd) {
             None => Ok(plan),
@@ -239,50 +245,6 @@ pub(crate) fn is_code_payload(message: &str) -> bool {
         .is_some_and(|word| CODE_PAYLOAD_PREFIXES.contains(&word))
 }
 
-/// `ensure_agy_folder_trust`'s codex twin (`simple.rs`): best-effort upsert
-/// of the launch cwd's trust key in `$CODEX_HOME/config.toml`, so a fresh
-/// worker reaches its prompt instead of parking on the folder-trust modal.
-/// Best-effort like the agy twin: any failure returns false and the pane
-/// spawns anyway. A malformed existing config is left untouched rather than
-/// clobbered.
-fn ensure_codex_folder_trust(cwd: &std::path::Path) -> bool {
-    let Some(home) = crate::codex_store::codex_home() else {
-        return false;
-    };
-    let config = home.join("config.toml");
-    let text = std::fs::read_to_string(&config).unwrap_or_default();
-    let Ok(mut doc) = text.parse::<toml_edit::DocumentMut>() else {
-        return false;
-    };
-    let key = cwd.to_string_lossy().to_string();
-    // A `projects` key that is not a table means the config is not the shape
-    // codex reads; refuse rather than index through or replace it.
-    if doc.get("projects").is_some_and(|p| !p.is_table_like()) {
-        return false;
-    }
-    let trusted = doc
-        .get("projects")
-        .and_then(|p| p.get(&key))
-        .and_then(|t| t.get("trust_level"))
-        .and_then(|v| v.as_str())
-        .is_some_and(|v| v == "trusted");
-    if trusted {
-        return true;
-    }
-    doc["projects"][&key]["trust_level"] = toml_edit::value("trusted");
-    write_atomic(&config, &doc.to_string()).is_ok()
-}
-
-/// Temp file plus rename: two stops of one session never leave a torn file.
-fn write_atomic(path: &std::path::Path, text: &str) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, path)
-}
-
 /// The posture of the pane in codex's own flags, and the passthrough without
 /// the words that named it. codex knows no `--permission-mode`, and it refuses
 /// `--yolo` beside an approval policy, so one posture reaches it. A typed word
@@ -319,8 +281,7 @@ pub(crate) fn posture_tokens(ctx: &PaneContext) -> Result<(Vec<String>, Vec<Stri
 ///
 /// Token order is the Python leg's (`mux_spawn.py:951-978`): the declared
 /// `interactive_create` head (`codex --remote unix://`), `-C <cwd>`, the
-/// bounded posture tokens, hook trust, the passthrough tail, then the seed
-/// fence. The seed is HELD out of the argv (`mux_spawn.py:3497-3500` strips
+/// bounded posture tokens, the passthrough tail, then the seed fence. The seed is HELD out of the argv (`mux_spawn.py:3497-3500` strips
 /// the fence; the seed rides a post-bind turn/start), the identity leaf
 /// splices after the codex token when a name is set (the full-leg goldens
 /// pin it: `plain_pane.pane_run_argv`), and provider passthrough appends
@@ -340,7 +301,6 @@ pub(crate) fn build_wrapped(
             .expect("embedded codex interactive_create capability");
     argv.extend(["-C".to_string(), ctx.cwd.to_string_lossy().into_owned()]);
     argv.extend(posture);
-    argv.extend(crate::codex_ask::hook_trust_flag());
     argv.extend(crate::spawn::codex_blank_slate::plugin_off_for_user());
     // Provider passthrough appends after fno's own tokens (`mux_spawn.py:970`),
     // then the whole argv is add-dir-stripped (`strip_remote_add_dirs`,

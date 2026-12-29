@@ -957,7 +957,7 @@ pub(crate) fn definition_token(profile: &Profile) -> String {
 }
 
 /// `value` as one inline TOML value. JSON strings are valid basic strings.
-fn toml_inline(value: &Value) -> String {
+pub(crate) fn toml_inline(value: &Value) -> String {
     match value {
         Value::Object(map) => {
             let pairs: Vec<String> = map

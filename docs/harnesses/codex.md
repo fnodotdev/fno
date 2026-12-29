@@ -38,8 +38,8 @@ The verified payload preserves one loaded set of:
 - commands from `commands/`
 - plugin-bundled Codex lifecycle hooks through `hooks/codex-hooks.json`
 
-Codex treats plugin hooks as untrusted until you approve them. Approve the footnote
-hooks when prompted. `SessionStart` injects project vision, `fno whoami`, worktree
+Codex treats every hook as untrusted until you approve it, and a worker that fno starts runs only approved hooks. Approve the footnote
+hooks when prompted. A pane start refuses in a project whose hooks wait for review, or that you marked untrusted, and names what to review. A thread or a one-time worker starts there with those hooks off. `SessionStart` injects project vision, `fno whoami`, worktree
 hygiene, and setup nudges through `hookSpecificOutput.additionalContext`; the other
 packaged hooks provide the supported target-loop and safety lifecycle described below.
 

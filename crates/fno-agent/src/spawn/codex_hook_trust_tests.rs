@@ -324,20 +324,33 @@ fn counts_bucket_every_trust_state() {
 #[test]
 fn only_a_measured_refusal_stops_a_spawn_and_it_names_the_fix() {
     let mut report = HookTrustReport::counts(&[]);
-    assert_eq!(refusal_of(&report), None);
+    assert_eq!(checked(Some(&report)), Checked::Clear);
     report.status = "error";
-    assert_eq!(refusal_of(&report), None, "no answer is no refusal");
+    for no_answer in [Some(&report), None] {
+        let Checked::Unanswered(line) = checked(no_answer) else {
+            panic!("no answer is no refusal");
+        };
+        assert!(line.contains("fno hooks") && line.contains("not checked"));
+    }
     report.status = "untrusted";
     (report.not_trusted, report.checked) = (42, 42);
-    let text = refusal_of(&report).unwrap();
+    let Checked::Refused(text) = checked(Some(&report)) else {
+        panic!("42 refused hooks stop a spawn");
+    };
     assert!(text.contains("42 of 42"), "{text}");
     assert!(text.contains("fno doctor --codex-hooks --fix"), "{text}");
-    assert!(text.contains("under 0.148.0"), "{text}");
-    assert!(text.contains("bypass_hook_trust=false"), "{text}");
 
-    let flag = vec!["--dangerously-bypass-hook-trust".to_string()];
-    let off = vec!["-c".to_string(), "bypass_hook_trust = false".to_string()];
-    assert!(bypasses_hook_trust(&flag, &[]));
-    assert!(!bypasses_hook_trust(&flag, &off));
-    assert!(!bypasses_hook_trust(&[], &[]), "an old codex has no flag");
+    let typed = |args: &[&str]| {
+        let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+        hooks_unreviewed_by_operator(&args)
+    };
+    assert!(!typed(&[]), "every hook is reviewed by default");
+    assert!(!typed(&["-c", "model=m"]));
+    assert!(typed(&["-c", "bypass_hook_trust = true"]));
+    assert!(!typed(&[
+        "-c",
+        "bypass_hook_trust=true",
+        "-c",
+        "bypass_hook_trust=false"
+    ]));
 }

@@ -14,7 +14,6 @@
     "never",
     "-c",
     "sandbox_workspace_write.network_access=true",
-    "--dangerously-bypass-hook-trust",
     "--",
     "do x"
    ],
@@ -33,7 +32,6 @@
     "never",
     "-c",
     "sandbox_workspace_write.network_access=true",
-    "--dangerously-bypass-hook-trust",
     "--",
     "--model opus do x"
    ],
@@ -52,7 +50,6 @@
     "never",
     "-c",
     "sandbox_workspace_write.network_access=true",
-    "--dangerously-bypass-hook-trust",
     "--",
     "do x"
    ],
@@ -71,7 +68,6 @@
     "never",
     "-c",
     "sandbox_workspace_write.network_access=true",
-    "--dangerously-bypass-hook-trust",
     "--",
     "do x"
    ],
@@ -178,8 +174,7 @@
     "--ask-for-approval",
     "never",
     "-c",
-    "sandbox_workspace_write.network_access=true",
-    "--dangerously-bypass-hook-trust"
+    "sandbox_workspace_write.network_access=true"
    ],
    "pane_run_env_bridges": {
     "FNO_MUX_SHELL_INTEGRATION": "mux-panes",
@@ -413,8 +408,7 @@
     "--ask-for-approval",
     "never",
     "-c",
-    "sandbox_workspace_write.network_access=true",
-    "--dangerously-bypass-hook-trust"
+    "sandbox_workspace_write.network_access=true"
    ],
    "pane_run_env_bridges": {
     "FNO_MUX_SHELL_INTEGRATION": "mux-panes",
@@ -647,8 +641,7 @@
     "--ask-for-approval",
     "never",
     "-c",
-    "sandbox_workspace_write.network_access=true",
-    "--dangerously-bypass-hook-trust"
+    "sandbox_workspace_write.network_access=true"
    ],
    "pane_run_env_bridges": {
     "FNO_MUX_SHELL_INTEGRATION": "mux-panes",

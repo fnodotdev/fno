@@ -910,7 +910,6 @@ impl Provider for CodexProvider {
             "--skip-git-repo-check".into(),
         ]);
         argv.extend(crate::codex_ask::sandbox_flag(ctx.yolo));
-        argv.extend(crate::codex_ask::hook_trust_flag());
         argv.extend(crate::codex_ask::lean_worker_flags());
         argv.extend(crate::spawn::codex_blank_slate::plugin_off_for_user());
         if !ctx.yolo {
@@ -938,7 +937,6 @@ impl Provider for CodexProvider {
         .expect("embedded codex headless-resume capability");
         argv.extend(["--json".into(), "--skip-git-repo-check".into()]);
         argv.extend(crate::codex_ask::sandbox_flag_resume(ctx.yolo));
-        argv.extend(crate::codex_ask::hook_trust_flag());
         argv.extend(crate::codex_ask::lean_worker_flags());
         argv.extend(crate::spawn::codex_blank_slate::plugin_off_for_user());
         if !ctx.yolo {

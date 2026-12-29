@@ -231,10 +231,6 @@ pub(crate) fn build_resume_argv_tokens_split(
                 argv.splice(at..at, ["--cd".to_string(), cwd.to_string()]);
             }
         }
-        // Hook trust is posture-free, so it rides every resume. It is a global,
-        // so it goes right after the binary, ahead of the grant, as in the
-        // Python twin.
-        argv.splice(1..1, crate::codex_ask::hook_trust_flag());
         argv.splice(1..1, crate::spawn::codex_blank_slate::plugin_off_for_user());
     }
     Some(argv)
@@ -424,6 +420,15 @@ pub fn run_resume_argv(rest: &[String]) -> i32 {
         Ok(cwd) => cwd,
         Err(code) => return code,
     };
+    if harness.as_harness() == Harness::Codex {
+        let folder = cwd.as_deref().filter(|cwd| !cwd.is_empty()).map(Path::new);
+        if let Some(why) = folder.and_then(crate::spawn::codex_folder_trust::resume_refusal) {
+            // The refused exit, and no other: the mux resumes on any other
+            // failure with a command of its own.
+            eprintln!("resume-argv: {why}");
+            return crate::reentry::REENTRY_REFUSED_EXIT;
+        }
+    }
     match build_resume_argv_split(harness, session_id, cwd.as_deref(), pin_cd) {
         Some(argv) => {
             if json {

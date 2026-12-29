@@ -568,7 +568,7 @@ fn segment_launches(seg: &[String], here: &mut String, out: &mut Vec<Launch>) {
         }
         "codex" => {
             // Global options can precede the subcommand (the resume builder
-            // emits `--dangerously-bypass-hook-trust --cd /w resume <id>`),
+            // emits `--cd /w resume <id>`),
             // so the subcommand is the first positional, past flags and
             // flag values.
             #[rustfmt::skip]

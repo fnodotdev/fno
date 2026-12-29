@@ -955,8 +955,8 @@ fn run_client_spawn(
         return Some(code);
     }
     // A relay checked for the host it picked. Every other lane is born here.
-    // A Codex worker born here on an unapproved plugin copy, with no bypass,
-    // runs with no fno hooks. A relayed or cloud worker reads another copy.
+    // A Codex worker born here on an unapproved plugin copy runs with no fno
+    // hooks. A relayed or cloud worker reads another copy.
     if substrate != "cloud" && params.pointer("/provider").and_then(Value::as_str) == Some("codex")
     {
         let harness_args: Vec<String> = params

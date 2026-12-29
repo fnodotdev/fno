@@ -4,9 +4,8 @@
 //! fingerprint (`trusted_hash` + `trusted_content_hash` in
 //! `config.toml [hooks.state]`). A plugin update invalidates both, and codex
 //! then refuses every fno hook ("plugin contents changed; hook approval
-//! required") until the rows are refreshed. fno-launched CLI lanes already
-//! bypass the check; daemon-hosted thread workers do not, so after a plugin
-//! update they run with no fno hooks: no guards, no stop hook, no state.
+//! required") until the rows are refreshed. A worker started then runs with no
+//! fno hooks: no guards, no stop hook, no state. So every spawn asks first.
 //!
 //! The fix never derives a hash itself. `hooks/list` returns each hook's
 //! `current_hash` ("<declaration>/<content>", split server-side on write),
@@ -20,6 +19,7 @@
 //! write into it after the refresh revokes the trust again.
 
 use crate::codex_converge::PLUGIN_ID;
+use crate::spawn::codex_folder_trust::Checked;
 use futures_util::SinkExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -178,43 +178,58 @@ pub(crate) fn check_running(home: &Path) -> HookTrustReport {
     ask(home, /*write*/ false)
 }
 
-/// The refusal for a Codex spawn that runs without the hook-trust bypass while
-/// the installed fno plugin has hooks Codex would refuse, naming the fix. Only
-/// that positive answer refuses: a bypassed launch, a machine with no fno
-/// plugin, or a Codex that cannot answer, spawns.
+/// The refusal for a Codex spawn on any lane while the installed fno plugin has
+/// hooks Codex would refuse, naming the fix. Only that positive answer refuses.
+/// With no answer the spawn goes on, and a printed line says so.
 pub fn spawn_refusal(harness_args: &[String]) -> Option<String> {
-    if bypasses_hook_trust(&crate::codex_ask::hook_trust_flag(), harness_args) {
+    if hooks_unreviewed_by_operator(harness_args) {
         return None;
     }
+    check_before_launch().refusal()
+}
+
+/// What Codex says about the fno hooks now. Clear with no fno plugin installed.
+pub(crate) fn check_before_launch() -> Checked {
     let home = crate::codex_converge::codex_home();
     if !crate::codex_converge::fno_cache_present(&home) {
-        return None;
+        return Checked::Clear;
     }
-    // A hung daemon must not hold the spawn: no answer in time means spawn.
+    // A hung daemon must not hold the launch.
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         // The receiver is gone once the wait ran out, so the send may fail.
         drop(tx.send(run(&home, /*write*/ false)));
     });
-    refusal_of(&rx.recv_timeout(SPAWN_WAIT).ok()?)
+    checked(rx.recv_timeout(SPAWN_WAIT).ok().as_ref())
 }
 
-/// Every fno Codex lane passes `flag` unless this codex is too old for it, and
-/// a `bypass_hook_trust=false` config from the caller turns it off.
-fn bypasses_hook_trust(flag: &[String], harness_args: &[String]) -> bool {
-    !flag.is_empty()
-        && !harness_args
-            .iter()
-            .any(|arg| arg.replace(' ', "").ends_with("bypass_hook_trust=false"))
+/// Whether the operator typed that this worker's hooks run without review. fno
+/// never sets it; the last word typed counts.
+pub(crate) fn hooks_unreviewed_by_operator(harness_args: &[String]) -> bool {
+    harness_args
+        .iter()
+        .rev()
+        .find_map(|arg| {
+            let arg = arg.replace(' ', "");
+            match arg.split_once("bypass_hook_trust=") {
+                Some((_, value)) => Some(value == "true"),
+                None => (arg == "--dangerously-bypass-hook-trust").then_some(true),
+            }
+        })
+        .unwrap_or(false)
 }
 
-fn refusal_of(report: &HookTrustReport) -> Option<String> {
-    (report.status == "untrusted").then(|| {
-        format!(
-            "Codex refuses {} of {} fno hooks in the installed plugin copy, and this launch runs without the hook-trust bypass (codex under 0.148.0 or of unknown version, or bypass_hook_trust=false), so the worker would run with no fno guard or stop hook. The approval is yours to give: run `fno doctor --codex-hooks --fix`. If it still refuses, `fno config plugin install codex --release` restores the pinned copy and approves it. Then spawn again.",
+fn checked(report: Option<&HookTrustReport>) -> Checked {
+    match report {
+        Some(report) if report.status == "ok" => Checked::Clear,
+        Some(report) if report.status == "untrusted" => Checked::Refused(format!(
+            "Codex refuses {} of {} fno hooks in the installed plugin copy, so the worker would run with no fno guard or stop hook. The approval is yours to give: run `fno doctor --codex-hooks --fix`. If it still refuses, `fno config plugin install codex --release` restores the pinned copy and approves it. Then start it again.",
             report.not_trusted, report.checked
-        )
-    })
+        )),
+        _ => Checked::Unanswered(
+            "Codex gave no answer about the fno hooks, so they were not checked".to_string(),
+        ),
+    }
 }
 
 /// Refresh every untrusted enabled hook of the bundle fno staged, then re-read
