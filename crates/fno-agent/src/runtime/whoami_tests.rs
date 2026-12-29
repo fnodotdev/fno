@@ -122,6 +122,7 @@ fn guide_render_without_any_root_refuses_naming_the_routes_tried() {
         "CODEX_PLUGIN_ROOT",
         "FNO_HOME",
         "HOME",
+        "CODEX_HOME",
     ]);
     std::env::set_var("HOME", "/nonexistent-fno-guide-home");
     assert_eq!(guide_render(None), 2);

@@ -160,13 +160,18 @@ pub(crate) const GUIDE_REL: &str = "skills/using-fno/GUIDE.md";
 
 fn guide_render(topic: Option<&str>) -> i32 {
     let env = plugin_root_from_env();
-    let pointer = plugin_root_from_pointer();
     let stage = plugin_root_from_stage();
-    let Some(root) = guide_root_from(&[env.as_deref(), pointer.as_deref(), stage.as_deref()])
-    else {
+    let mut slots: Vec<Option<&Path>> = vec![env.as_deref()];
+    if let Some(anchor) = fno_anchor() {
+        for root in crate::spawn::plugin_root::plugin_root_candidates(&anchor) {
+            slots.push(Some(root.as_path()));
+        }
+    }
+    slots.push(stage.as_deref());
+    let Some(root) = guide_root_from(&slots) else {
         eprintln!("whoami guide: no installed plugin carries {GUIDE_REL}");
         eprintln!(
-            "tried, in order: CLAUDE_PLUGIN_ROOT / CODEX_PLUGIN_ROOT, the install plugin-root pointer, the install plugin stage"
+            "tried, in order: CLAUDE_PLUGIN_ROOT / CODEX_PLUGIN_ROOT, the install plugin-root pointer, the plugin registry Claude records, the codex plugin cache, the install plugin stage"
         );
         return 2;
     };
@@ -212,10 +217,11 @@ fn guide_render(topic: Option<&str>) -> i32 {
 }
 
 /// The plugin roots to try, first match wins: the env root a hook-injected
-/// session already carries, the machine plugin-root pointer, then the
-/// state-root install stage. The chain mirrors the injection hook's own
-/// resolution, so the guide and the injected stub always come from the same
-/// tree.
+/// session already carries, then the install candidates the agent program
+/// contributes (pointer legs, the Claude registry root, the codex cache),
+/// then the state-root install stage. The chain mirrors the injection
+/// hook's own resolution, so the guide and the injected stub always come
+/// from the same tree, and a fresh install resolves with no pointer.
 fn guide_root_from(candidates: &[Option<&Path>]) -> Option<PathBuf> {
     candidates
         .iter()
