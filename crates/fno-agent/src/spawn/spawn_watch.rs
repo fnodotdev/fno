@@ -304,13 +304,13 @@ fn adopt(home: &AgentsHome, now: i64) {
 /// beside the hook's record of the same call. One launch keeps one watch:
 /// the later record folds into the earlier watch from that caller and
 /// harness, inside the gate's wait, whose name matches or is not yet known.
-/// A closed watch never takes it, and the nearest earlier one wins.
+/// A settled watch never takes it, and the nearest earlier one wins.
 fn twin(known: &[(PathBuf, Watch)], r: &Record) -> Option<PathBuf> {
     let name = r.launch.name.as_deref()?;
     let fits = |w: &Watch| {
         w.caller == r.launcher_session
             && w.harness == r.launch.harness
-            && !w.closed
+            && w.answered.is_none()
             && w.called_at_ms < r.launched_at_ms
             && r.launched_at_ms - w.called_at_ms <= GATE_WAIT_MS
     };

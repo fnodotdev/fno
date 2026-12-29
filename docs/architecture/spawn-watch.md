@@ -32,7 +32,7 @@ Four minutes after the call, a launch with no first turn mails its caller once, 
 
 The watch finds the transcript under the ambient config root, then under every isolated account root. A worker on an isolated account writes only under its own root, so an ambient-only scan reads it as "no transcript yet". When the first turn is stamped before the stuck notice went out, the follow-up names both times and says the worker was running.
 
-The gate answers inside the same bound. Its queue gives up after 240 seconds with the spawn's place and reason. When the gate refuses a spawn, the caller holds the refusal, so the client closes that launch's watch and removes its pending record. A named record from the native lane never folds into a closed watch. It takes the nearest earlier open one. The watch sends no second word about it.
+The gate answers inside the same bound. Its queue gives up after 240 seconds with the spawn's place and reason. When the gate refuses a spawn, the caller holds the refusal, so the client closes that launch's watch and removes its pending record. A named record from the native lane never folds into a settled watch. It takes the nearest earlier open one. The watch sends no second word about it.
 
 ## The measurement
 
