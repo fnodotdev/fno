@@ -18,7 +18,7 @@ Releases before 0.4.8 were built in a private repository. Their entries here sum
 
 ### Changed
 
-* After fno update, run fno restart once. Your agents keep running.
+* After fno update, run fno restart once, not fno restart --mux, which ends live mux sessions. Your agents keep running.
 
 * Project config no longer changes agent launch protections. How an agent starts comes from your own config and the command you type. fno prints one line for each project setting it leaves out. To keep such a setting, put it in your own `~/.fno/config.toml`.
 
