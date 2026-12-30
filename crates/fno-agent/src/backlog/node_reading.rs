@@ -9,9 +9,11 @@ use serde_json::Value;
 
 pub const READING_KEY: &str = "_reading";
 
-/// The newest feed row carrying prose, by list position. Ask rows
-/// (`comment`) and their answers (`reply`) are the question thread, not
-/// the reading, so only the feed kinds select here.
+/// The newest feed row carrying prose, by its own time. The list position
+/// decides only between equal times: a note that reached the shared backlog
+/// late stands after newer ones. Ask rows (`comment`) and their answers
+/// (`reply`) are the question thread, not the reading, so only the feed
+/// kinds select here.
 const FEED_KINDS: [&str; 4] = ["progress", "finding", "ruling", "collision"];
 fn newest_thread_row(row: &Value) -> Option<&Value> {
     row.get("progress_notes")
@@ -24,7 +26,7 @@ fn newest_thread_row(row: &Value) -> Option<&Value> {
                             .and_then(Value::as_str)
                             .is_some_and(|t| !t.is_empty())
                 })
-                .last()
+                .max_by_key(|r| crate::backlog::maintenance_archive::parse_ts(r.pointer("/ts")))
         })
 }
 

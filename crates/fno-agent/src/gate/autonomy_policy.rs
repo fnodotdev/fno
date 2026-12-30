@@ -5,11 +5,12 @@
 //! whether the door may act unasked. An unreadable or malformed mode reads
 //! `ask`, so a broken config can never widen authority.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
-use crate::agents_config::{config_candidates, parse_config};
+use crate::agents_config::{authority_over, config_candidates};
+use crate::trusted_config::TrustedKey;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -69,7 +70,10 @@ impl Disposition {
 pub struct Policy {
     pub mode: Mode,
     pub allow: Vec<Action>,
+    /// The file `mode` comes from, or `default`.
     pub source: String,
+    /// The file `allow` comes from, or `default`.
+    pub allow_source: String,
 }
 
 impl Policy {
@@ -88,46 +92,47 @@ impl Policy {
     }
 }
 
-fn fail_closed(source: String) -> Policy {
-    Policy {
-        mode: Mode::Ask,
-        allow: Vec::new(),
-        source,
-    }
+/// The machine config decides both leaves, and a project file may only
+/// narrow them: a stricter mode, or a shorter allow list. A file that cannot
+/// be read could be the one narrowing authority, so it reads as `ask`.
+pub fn resolve(cwd: &Path) -> Policy {
+    resolve_over(&config_candidates(cwd))
 }
 
-/// The first candidate carrying a leaf decides that leaf, the precedence
-/// `auto_merge_enabled` reads. A file that cannot be read or parsed could be
-/// the one narrowing authority, so it fails closed rather than falling through.
-pub fn resolve(cwd: &Path) -> Policy {
-    let mut mode = None;
-    let mut allow = None;
-    for path in config_candidates(cwd) {
-        let content = match std::fs::read_to_string(&path) {
-            Ok(content) => content,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(_) => return fail_closed(path.display().to_string()),
-        };
-        let Some(table) = parse_config(&content) else {
-            return fail_closed(path.display().to_string());
-        };
-        let Some(block) = table.get("autonomy").and_then(toml::Value::as_table) else {
-            continue;
-        };
-        if mode.is_none() {
-            if let Some(leaf) = block.get("mode") {
-                mode = Some((parse_mode(leaf), path.display().to_string()));
-            }
-        }
-        if allow.is_none() {
-            allow = block.get("allow").map(parse_allow);
-        }
-    }
-    let (mode, source) = mode.unwrap_or((Mode::Balanced, "default".to_string()));
+/// `resolve`, but scoped to `crate::agents_config::main_checkout_candidates`
+/// (the main checkout, honoring a pinned `$FNO_CONFIG`, then the global
+/// file), for the merge disposition only: a worktree's own file never moves
+/// a merge leaf, not even to narrow it. The restart and law dispositions keep
+/// reading the worktree-first `resolve` above.
+pub fn resolve_for_merge(cwd: &Path) -> Policy {
+    let leaf = |table: &toml::Table, name: &str| {
+        table
+            .get("autonomy")
+            .and_then(toml::Value::as_table)
+            .and_then(|block| block.get(name))
+            .cloned()
+    };
+    let candidates =
+        crate::agents_config::main_checkout_candidates(cwd, "autonomy.mode", |t| leaf(t, "mode"));
+    // Same candidates either way; this second call's return is unused, kept
+    // only for its ignored-leaf warning on `autonomy.allow`.
+    let _ =
+        crate::agents_config::main_checkout_candidates(cwd, "autonomy.allow", |t| leaf(t, "allow"));
+    resolve_over(&candidates)
+}
+
+fn resolve_over(candidates: &[PathBuf]) -> Policy {
+    let balanced = toml::Value::String(Mode::Balanced.word().to_string());
+    let mode = authority_over(candidates, TrustedKey::AutonomyMode, Some(&balanced));
+    let allow = authority_over(candidates, TrustedKey::AutonomyAllow, None);
+    let source = |file: Option<PathBuf>| {
+        file.map_or_else(|| "default".to_string(), |f| f.display().to_string())
+    };
     Policy {
-        mode,
-        allow: allow.unwrap_or_default(),
-        source,
+        mode: mode.value.as_ref().map_or(Mode::Ask, parse_mode),
+        allow: allow.value.as_ref().map(parse_allow).unwrap_or_default(),
+        source: source(mode.source),
+        allow_source: source(allow.source),
     }
 }
 
@@ -182,8 +187,13 @@ pub fn status_json(cwd: &Path) -> Value {
         "mode": policy.mode.word(),
         "allow": policy.allow.iter().map(|a| a.word()).collect::<Vec<_>>(),
         "source": policy.source,
+        "allow_source": policy.allow_source,
         "restart": word(Action::Restart),
-        "merge": word(Action::Merge),
+        // Merge reads its own, main-checkout-only resolve: `auto_merge_enabled`
+        // below resolves through `resolve_for_merge`, and this field must agree
+        // with the authority it reports on, not with the worktree-first
+        // `policy` above.
+        "merge": resolve_for_merge(cwd).disposition(Action::Merge).word(),
         "law": word(Action::Law),
         "merge_enabled": crate::agents_config::auto_merge_enabled(cwd),
     })

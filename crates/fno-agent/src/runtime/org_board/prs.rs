@@ -460,12 +460,13 @@ struct BindingIndex<'a> {
 }
 
 impl<'a> BindingIndex<'a> {
-    fn new(entries: &'a [Value]) -> Self {
+    fn new<V: std::borrow::Borrow<Value>>(entries: &'a [V]) -> Self {
         let mut index = BindingIndex {
             real_ids: HashSet::new(),
             backrefs: HashMap::new(),
         };
         for entry in entries {
+            let entry: &'a Value = entry.borrow();
             let Some(nid) = s_str(entry, "id") else {
                 continue;
             };
@@ -481,12 +482,12 @@ impl<'a> BindingIndex<'a> {
 /// Compute the three binding keys of one PR against graph `entries`. The one
 /// predicate behind both readers: the board's `pr_node_binding_untracked`
 /// warning and the merge owner's refusal.
-pub(crate) fn pr_binding_keys(
+pub(crate) fn pr_binding_keys<V: std::borrow::Borrow<Value>>(
     number: i64,
     head_ref: &str,
     url: Option<&str>,
     body: Option<&str>,
-    entries: &[Value],
+    entries: &[V],
 ) -> PrBinding {
     binding_keys_in(&BindingIndex::new(entries), number, head_ref, url, body)
 }

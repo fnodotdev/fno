@@ -22,8 +22,6 @@ pub(super) struct UiState {
     pub(super) folds: HashSet<String>,
     pub(super) group_by: GroupBy,
     pub(super) left_w: f32,
-    pub(super) board_next_w: f32,
-    pub(super) board_feed_w: f32,
     pub(super) chat_key: Option<SessionKey>,
     pub(super) right: right_pane::Saved,
     pub(super) path: Option<PathBuf>,
@@ -49,8 +47,6 @@ pub(super) fn record_ui_state(root: &Root, cx: &mut App) {
     ui.folds = root.folds.clone();
     ui.group_by = root.group_by;
     ui.left_w = root.left_w;
-    ui.board_next_w = root.board_next_w;
-    ui.board_feed_w = root.board_feed_w;
     ui.chat_key = root.chat.key.clone();
     ui.right = root.right.saved.clone();
 }
@@ -86,8 +82,6 @@ pub(super) fn persist_window_state(window: &Window, cx: &mut App) {
         group_by: ui.group_by,
         right: ui.right.clone(),
         left_w: Some(ui.left_w),
-        board_next_w: Some(ui.board_next_w),
-        board_feed_w: Some(ui.board_feed_w),
     };
     if let Err(e) = super::app_state::save(path, &state) {
         eprintln!("fno-app: window state save failed: {e}");

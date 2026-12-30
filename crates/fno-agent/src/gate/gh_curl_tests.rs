@@ -84,6 +84,16 @@ fn a_shared_read_goes_out_on_curl_and_keeps_the_token_off_argv() {
     assert!(seen("stdin").contains("Authorization: Bearer tok-secret"));
     assert!(seen("stdin").contains("https://api.github.com/repos/o/r/pulls?page=2"));
 
+    // The gate's probe and the repository lookup go out the same way.
+    let argv = ["gh", "api", "repos/o/r"];
+    let probe = crate::gate_probes::run_probe(fno_proto::git::argv_in(&argv, dir.path())).unwrap();
+    assert_eq!((probe.code, probe.stdout.as_str()), (Some(0), "[7]"));
+    assert_eq!(
+        crate::backlog::pr_link::pr_exists_in_repo("o/r", 7, dir.path().to_str()),
+        Some(true)
+    );
+    assert!(seen("stdin").contains("https://api.github.com/repos/o/r/pulls/7"));
+
     // A write is never curl's to answer.
     std::fs::remove_file(dir.path().join("argv")).unwrap();
     let write = read(&["api", "repos/o/r/pulls/1", "-X", "PATCH"]);

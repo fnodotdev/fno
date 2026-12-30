@@ -12,8 +12,6 @@ fn remote_reconnect_ignores_late_target_and_stops_on_certificate(cx: &mut TestAp
             HashSet::new(),
             GroupBy::Workspaces,
             None,
-            None,
-            None,
             Metrics {
                 font: gpui::font("Menlo"),
                 font_size: px(13.0),

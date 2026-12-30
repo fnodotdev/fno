@@ -242,9 +242,16 @@ fn sample_tick() -> (Vec<DiskSighting>, usize) {
     let sightings = table
         .into_iter()
         .map(|row: ProcRow| {
-            let argv0 = disk_writes_argv0(crate::census::argv_of(row.pid).as_deref(), &row.command);
+            let argv = crate::census::argv_of(row.pid);
+            let argv0 = disk_writes_argv0(argv.as_deref(), &row.command);
             let family = disk_writes_family(&argv0);
-            let program = crate::footprint_cause::basename(&argv0).to_string();
+            // Argv words are exact; a split command line can end argv[0]
+            // inside a folder name that holds a space.
+            let program = if argv.is_some() {
+                crate::footprint_cause::basename(&argv0).to_string()
+            } else {
+                crate::footprint_cause::program_name(&row.command)
+            };
             match read_pid_disk_writes(row.pid) {
                 Some((bytes, token)) => DiskSighting {
                     pid: row.pid,

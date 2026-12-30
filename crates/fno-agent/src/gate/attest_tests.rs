@@ -25,7 +25,7 @@ fn the_push_stamps_the_writing_machine_and_keeps_the_original_writer() {
         &primary.remote,
     )
     .unwrap();
-    let rows = pull_lines("github.com/o/r", &primary.remote).unwrap();
+    let rows = pull_lines("github.com/o/r", &primary.remote, &[]).unwrap();
     let first: Value = serde_json::from_str(&rows[0]).unwrap();
     assert_eq!(
         first
@@ -65,7 +65,7 @@ fn push_then_pull_roundtrips_once_scoped_and_refuses_non_attestations() {
         &primary.remote,
     )
     .unwrap();
-    let rows = pull_lines("github.com/o/r", &primary.remote).unwrap();
+    let rows = pull_lines("github.com/o/r", &primary.remote, &[]).unwrap();
     assert_eq!(rows.len(), 1);
     let val: Value = serde_json::from_str(&rows[0]).unwrap();
     assert_eq!(
@@ -76,6 +76,23 @@ fn push_then_pull_roundtrips_once_scoped_and_refuses_non_attestations() {
         val.pointer("/data/head_sha").and_then(Value::as_str),
         Some("abc123")
     );
+    // A pull that names texts keeps the rows that hold one of them, byte for
+    // byte: a wildcard sign is text, and case counts.
+    for (second, head) in [("02", "fix/a_b"), ("03", "fix/aXb"), ("04", "50%off")] {
+        let ts = format!("2026-10-13T09:00:{second}Z");
+        push_line(&line(&ts, "peer", head), "github.com/o/r", &primary.remote).unwrap();
+    }
+    let every = pull_lines("github.com/o/r", &primary.remote, &[]).unwrap();
+    assert_eq!(every.len(), 4);
+    for names in [&["abc123", "fix/a_b"][..], &["50%"], &["ABC123"], &["%"]] {
+        let kept: Vec<String> = every
+            .iter()
+            .filter(|row| names.iter().any(|name| row.contains(name)))
+            .cloned()
+            .collect();
+        let named = pull_lines("github.com/o/r", &primary.remote, names).unwrap();
+        assert_eq!(named, kept, "{names:?}");
+    }
 }
 
 /// The conflict refusal byte-matches the Python exception text the

@@ -136,6 +136,50 @@ pub fn plugin_config_files(cwd: &Path) -> Vec<(PathBuf, bool)> {
     out
 }
 
+/// The model the user's opencode config names: the last file in the
+/// enumeration whose top-level `"model"` is a non-empty string wins (later
+/// sources override, a file without the key keeps an earlier one alive).
+/// String form only: an object form, or a file that cannot be read or
+/// parsed, overrides whatever came before with `None` - unknown reads
+/// unknown, never a guess - and a later clean string overrides it again.
+/// Best-effort: opencode resolves its own default when the launch passes no
+/// model, so nothing load-bearing reads this.
+pub fn config_model(cwd: &Path) -> Option<String> {
+    config_model_from_files(&plugin_config_files(cwd))
+}
+
+/// The one field this read needs, parsed once (R1): the config doc's
+/// top-level `model` string. A doc whose model is an object or whose shape
+/// rejects the struct answers nothing, like a file without the key.
+#[derive(serde::Deserialize)]
+struct ConfigModelField {
+    model: Option<String>,
+}
+
+/// The parse half of [`config_model`], over files already enumerated. Tests
+/// name the paths, so no env or home read rides an assertion.
+pub(crate) fn config_model_from_files(files: &[(PathBuf, bool)]) -> Option<String> {
+    // Fold in merge order: a clean non-empty string names the model, a file
+    // without the key keeps the earlier name, and a file that names a model
+    // in a form this read cannot parse (an object, a doc that will not read
+    // or parse) overrides with the unknown. A later clean name overrides
+    // the unknown again; the last decisive file answers.
+    let mut named: Option<String> = None;
+    for (path, _) in files {
+        let field = std::fs::read_to_string(path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<ConfigModelField>(&strip_comments(&text)).ok());
+        match field {
+            Some(ConfigModelField { model: Some(model) }) if !model.is_empty() => {
+                named = Some(model)
+            }
+            Some(_) => {}
+            None => named = None,
+        }
+    }
+    named
+}
+
 fn walk_up_dirs(cwd: &Path) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = Vec::new();
     let mut cur = Some(cwd.to_path_buf());
@@ -713,5 +757,77 @@ mod tests {
         assert_eq!(v["plugin"].as_array().unwrap().len(), 1);
         let backup = undo[0].split('\'').nth(1).unwrap();
         assert_eq!(std::fs::read_to_string(backup).unwrap(), text);
+    }
+
+    /// The receipt's opencode arm reads the user's own default: the last file
+    /// naming a non-empty `"model"` string wins, JSONC comments parse, an
+    /// object form answers nothing, and a file without the key keeps an
+    /// earlier one alive.
+    #[test]
+    fn config_model_reads_the_last_non_empty_string_in_merge_order() {
+        let tmp = tempfile::tempdir().unwrap();
+        let user = tmp.path().join("user.json");
+        std::fs::write(
+            &user,
+            r#"{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "user-prov/user-model"
+}"#,
+        )
+        .unwrap();
+        let project = tmp.path().join("project.jsonc");
+        std::fs::write(
+            &project,
+            r#"{
+  // project overrides the user's choice
+  "model": "project-prov/project-model"
+}"#,
+        )
+        .unwrap();
+        let nameless = tmp.path().join("nameless.json");
+        std::fs::write(&nameless, r#"{"theme": "decoy"}"#).unwrap();
+        let object = tmp.path().join("object.json");
+        std::fs::write(&object, r#"{"model": {"providerID": "p", "modelID": "m"}}"#).unwrap();
+
+        // The project file names the model over the user's.
+        let both = vec![(user.clone(), false), (project.clone(), true)];
+        assert_eq!(
+            config_model_from_files(&both).as_deref(),
+            Some("project-prov/project-model")
+        );
+        // A file without the key keeps an earlier one alive.
+        let user_then_nameless = vec![(user, false), (nameless, false)];
+        assert_eq!(
+            config_model_from_files(&user_then_nameless).as_deref(),
+            Some("user-prov/user-model")
+        );
+        // An object form is not a name: nothing rides, never a guess.
+        assert_eq!(config_model_from_files(&[(object, false)]), None);
+        // JSONC comments still parse to the named string.
+        assert_eq!(
+            config_model_from_files(&[(project, true)]).as_deref(),
+            Some("project-prov/project-model")
+        );
+        // A later file naming a model in a form this read cannot parse
+        // overrides the earlier name with the unknown; a file that cannot
+        // be read at all answers the same way, and a later clean name
+        // overrides the unknown again.
+        let named = tmp.path().join("named.json");
+        std::fs::write(&named, r#"{"model": "user-prov/user-model"}"#).unwrap();
+        let later_object = tmp.path().join("later-object.json");
+        std::fs::write(&later_object, r#"{"model": {"providerID": "p"}}"#).unwrap();
+        let never = tmp.path().join("never.json");
+        assert_eq!(
+            config_model_from_files(&[(named.clone(), false), (later_object, false)]),
+            None
+        );
+        assert_eq!(
+            config_model_from_files(&[(named.clone(), false), (never.clone(), false)]),
+            None
+        );
+        assert_eq!(
+            config_model_from_files(&[(never, false), (named, false)]).as_deref(),
+            Some("user-prov/user-model")
+        );
     }
 }

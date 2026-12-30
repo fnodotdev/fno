@@ -252,11 +252,27 @@ pub(crate) fn paint_panel_banded(
     cells: &mut [Cell],
     rows: usize,
     cols: usize,
+    rect: (usize, usize, usize, usize),
+    lines: &[TLine],
+    follow: Option<usize>,
+    band: (crate::proto::Color, crate::proto::Color, u8),
+    theme: &Theme,
+) {
+    paint_panel_banded_keeping(cells, rows, cols, rect, lines, follow, band, theme, 0);
+}
+
+/// [`paint_panel_banded`] where the band's row keeps the `keep` flags its
+/// own style set, so a bold run still reads bold under the cursor.
+pub(crate) fn paint_panel_banded_keeping(
+    cells: &mut [Cell],
+    rows: usize,
+    cols: usize,
     (x0, top, text_w, area_h): (usize, usize, usize, usize),
     lines: &[TLine],
     follow: Option<usize>,
     band: (crate::proto::Color, crate::proto::Color, u8),
     theme: &Theme,
+    keep: u8,
 ) {
     let area_h = area_h.min(rows.saturating_sub(top));
     if area_h == 0 || text_w == 0 {
@@ -291,7 +307,7 @@ pub(crate) fn paint_panel_banded(
                 let cell = &mut cells[r * cols + c];
                 cell.fg = fg;
                 cell.bg = bg;
-                cell.flags = flags;
+                cell.flags = flags | (cell.flags & keep);
             }
         }
     }

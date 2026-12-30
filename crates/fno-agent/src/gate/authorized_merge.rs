@@ -461,6 +461,9 @@ pub struct PrFacts {
     /// payload as the head, so no second probe can disagree with it about which
     /// head it describes.
     pub armed: bool,
+    /// How many issue comments the PR has, so a PR without any costs no
+    /// comment read. `None` when the payload carried no count.
+    pub comments: Option<u64>,
 }
 
 /// One `fno do pr status` read, both facts. `verdict` is the CI word the
@@ -638,6 +641,11 @@ pub trait Probes {
     /// The owner's per-PR hold, an operator law row at `pr-hold:<slug>#<n>`.
     /// Default `Clear` keeps an impl that does not read law rows inert.
     fn pr_hold(&self, _cwd: &Path, _facts: &PrFacts) -> ProbeOutcome {
+        ProbeOutcome::Clear
+    }
+    /// A review record that a permission check refused, and nobody lifted.
+    /// Default `Clear` keeps an impl that does not read the log inert.
+    fn review_refused(&self, _cwd: &Path, _facts: &PrFacts) -> ProbeOutcome {
         ProbeOutcome::Clear
     }
     /// The merge freeze: an off-pin PR holds until the user lifts the pin.
@@ -1420,11 +1428,23 @@ pub(crate) fn preview_walk_with<P: Probes>(
     if let Some(reason) = probes.pr_hold(cwd, facts).fail_closed() {
         blockers.push(Blocker::held("pr_hold", reason));
     }
+    match probes.review_refused(cwd, facts) {
+        ProbeOutcome::Refused(reason) => blockers.push(Blocker::held("review_refused", reason)),
+        ProbeOutcome::Inconclusive(reason) => {
+            blockers.push(Blocker::unknown("review_refused_unreadable", reason))
+        }
+        ProbeOutcome::Clear => {}
+    }
     if let Some(reason) = probes.blocked_by(cwd, facts).fail_closed() {
         blockers.push(Blocker::held("blocked_by", reason));
     }
-    if let Some(reason) = probes.merge_freeze(cwd, facts).fail_closed() {
-        blockers.push(Blocker::held("merge_freeze", reason));
+    match probes.merge_freeze(cwd, facts) {
+        ProbeOutcome::Refused(reason) => blockers.push(Blocker::held("merge_freeze", reason)),
+        ProbeOutcome::Inconclusive(reason) => blockers.push(Blocker::unknown(
+            crate::merge_freeze::MERGE_FREEZE_UNREADABLE,
+            reason,
+        )),
+        ProbeOutcome::Clear => {}
     }
     if let Some(reason) = probes.rules(cwd, facts).fail_closed() {
         blockers.push(Blocker::held("rule", reason));
@@ -1900,6 +1920,7 @@ fn authority_hold<P: Probes>(probes: &P, cwd: &Path, facts: &PrFacts) -> Option<
     };
     dispatch_hold
         .or_else(|| probes.pr_hold(cwd, facts).fail_closed())
+        .or_else(|| probes.review_refused(cwd, facts).fail_closed())
         .or_else(|| probes.blocked_by(cwd, facts).fail_closed())
         .or_else(|| probes.merge_freeze(cwd, facts).fail_closed())
         .or_else(|| probes.rules(cwd, facts).fail_closed())
@@ -2598,6 +2619,11 @@ impl Probes for RealProbes {
         crate::pr_admission::pr_hold(cwd, facts)
     }
 
+    fn review_refused(&self, cwd: &Path, facts: &PrFacts) -> ProbeOutcome {
+        let _step = step_timer::step("review_refused");
+        crate::review_refusal::probe(cwd, facts)
+    }
+
     fn blocked_by(&self, cwd: &Path, facts: &PrFacts) -> ProbeOutcome {
         let _step = step_timer::step("blocked_by");
         blocked_by_probe(cwd, facts)
@@ -3060,9 +3086,30 @@ impl Probes for RealProbes {
             return None;
         }
         let node = pr_bound_entry(cwd, facts.number);
-        let repair = node
+        let mut repair = node
             .as_ref()
             .is_some_and(|e| node_carries_tag(e, MAIN_REPAIR_TAG));
+        // The release workflow's own pin and version-sync PRs carry no
+        // backlog node - nothing to tag main-repair on - yet a stuck one
+        // (no work item, so it ranks last) blocks every other PR the
+        // publish-freshness gate needs it to clear first. Grant the same
+        // rank by branch shape instead, gated on the repo's own release
+        // bot as the PR author: naming a branch this way claims nothing
+        // for anyone else.
+        if !repair && release_bot_repair_branch(&facts.head_ref) {
+            repair = self
+                .run_gh(
+                    cwd,
+                    &[
+                        "api".to_string(),
+                        format!("repos/{{owner}}/{{repo}}/pulls/{}", facts.number),
+                        "--jq".to_string(),
+                        ".user.login".to_string(),
+                    ],
+                )
+                .map(|(ok, out)| ok && out.trim() == RELEASE_BOT_LOGIN)
+                .unwrap_or(false);
+        }
         let priority = node
             .as_ref()
             .and_then(|e| e.get("priority")?.as_str()?.strip_prefix('p')?.parse().ok())
@@ -3334,6 +3381,19 @@ pub(crate) fn merge_slot_holder(cwd: &Path, base_ref: &str) -> Option<u64> {
 /// too: the lane's whole point is merging without further ceremony.
 pub(crate) const MAIN_REPAIR_TAG: &str = "main-repair";
 
+/// The identity `release.yml` stamps on every commit its pin and
+/// version-sync steps make (`git config user.email
+/// 41898282+github-actions[bot]@users.noreply.github.com`), and so the
+/// author GitHub records for the PRs those steps open.
+const RELEASE_BOT_LOGIN: &str = "github-actions[bot]";
+
+/// A head ref shaped like the release workflow's own pin or version-sync
+/// branch (`plugin-pin/vX` / `version-sync/vX`, see `.github/workflows/release.yml`).
+/// Shape alone names nothing: [`RELEASE_BOT_LOGIN`] still gates the rank.
+fn release_bot_repair_branch(head_ref: &str) -> bool {
+    head_ref.starts_with("plugin-pin/") || head_ref.starts_with("version-sync/")
+}
+
 /// The refusal: the red run named, then the repair lane.
 fn main_red_reason(workflow: &str, sha: &str, lane: &str) -> String {
     format!(
@@ -3358,7 +3418,42 @@ pub(crate) fn node_carries_tag(entry: &Value, tag: &str) -> bool {
 /// than release.
 pub(crate) fn pr_bound_entry(cwd: &Path, pr: u64) -> Option<Value> {
     let graph_path = crate::org_board::scope::graph_json_path(cwd);
-    let rows = pr_bound_rows(&graph_path, pr)?;
+    // The version is read before the rows, so a write between the two leaves
+    // an old key and the next call reads again.
+    let version = crate::backlog::api_version(&graph_path).ok();
+    let Some(version) = version.filter(|version| *version > 0) else {
+        return read_pr_bound_entry(cwd, &graph_path, pr);
+    };
+    let key = (graph_path, version, cwd.to_path_buf(), pr);
+    let known = || BOUND_ENTRIES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, _, entry)) = known()
+        .iter()
+        .find(|(held, at, _)| *held == key && at.elapsed() < BOUND_ENTRY_REUSE)
+    {
+        return Some(entry.clone());
+    }
+    // No node can also mean a read that failed, so it is not remembered.
+    let entry = read_pr_bound_entry(cwd, &key.0, pr)?;
+    let mut known = known();
+    known.retain(|(held, at, _)| *held != key && at.elapsed() < BOUND_ENTRY_REUSE);
+    if known.len() >= BOUND_ENTRY_CAP {
+        known.clear();
+    }
+    known.push((key, std::time::Instant::now(), entry.clone()));
+    Some(entry)
+}
+
+/// One pass over a PR asks for its node from five places. The graph version
+/// is in the key. The bound keeps the origin and the aliases current.
+const BOUND_ENTRY_REUSE: std::time::Duration = std::time::Duration::from_secs(5);
+const BOUND_ENTRY_CAP: usize = 16;
+
+type BoundEntryKey = (PathBuf, i64, PathBuf, u64);
+static BOUND_ENTRIES: std::sync::Mutex<Vec<(BoundEntryKey, std::time::Instant, Value)>> =
+    std::sync::Mutex::new(Vec::new());
+
+fn read_pr_bound_entry(cwd: &Path, graph_path: &Path, pr: u64) -> Option<Value> {
+    let rows = pr_bound_rows(graph_path, pr)?;
     let here = crate::pr_list::origin_slug(cwd, None).ok();
     // A node filed under the repo's former name carries old-name refs; seed
     // the alias map (one bounded probe per unknown old slug, cached) before
@@ -3473,7 +3568,7 @@ pub(crate) fn pr_bound_index(
 /// answers both the bound-node exemption and the lane sentence.
 fn main_repair_hold_probe(cwd: &Path, facts: &PrFacts) -> Option<String> {
     let graph_path = crate::org_board::scope::graph_json_path(cwd);
-    let Some(entries) = node_binding_entries(&graph_path, facts) else {
+    let Some(entries) = node_binding_entries(&graph_path, cwd, facts) else {
         return Some(format!(
             "the graph is unreadable; tag the repair node: \
              fno backlog update <node> tags+={MAIN_REPAIR_TAG}"
@@ -3548,7 +3643,7 @@ fn main_repair_hold_from_entries(cwd: &Path, entries: &[Value], facts: &PrFacts)
 fn node_binding_probe(cwd: &Path, facts: &PrFacts) -> ProbeOutcome {
     let root = canonical_repo_root(cwd).unwrap_or_else(|| cwd.to_path_buf());
     let graph_path = crate::org_board::scope::graph_json_path(cwd);
-    match node_binding_entries(&graph_path, facts) {
+    match node_binding_entries(&graph_path, cwd, facts) {
         None => {
             ProbeOutcome::Inconclusive("graph unreadable; refusing to assume bound".to_string())
         }
@@ -3566,9 +3661,9 @@ fn node_binding_probe(cwd: &Path, facts: &PrFacts) -> ProbeOutcome {
 /// questions, or a tagged node reads as a tag-less twin of itself. The
 /// union answers every question the full read answered for this PR; the
 /// rest of the store never enters the decision.
-fn node_binding_entries(graph_path: &Path, facts: &PrFacts) -> Option<Vec<Value>> {
+fn node_binding_entries(graph_path: &Path, cwd: &Path, facts: &PrFacts) -> Option<Vec<Value>> {
     let mut entries = node_projection(graph_path).ok()?.as_ref().clone();
-    let mut carriers = bound_node_rows(graph_path, facts)?;
+    let mut carriers = bound_node_rows(graph_path, cwd, facts)?;
     entries.append(&mut carriers);
     Some(entries)
 }
@@ -3588,9 +3683,22 @@ pub(crate) fn node_projection(
 
 /// Full rows of every node the PR binds to: the nodes whose pull_requests
 /// rows name it, plus the exact ids its head ref and closure line name.
-fn bound_node_rows(graph_path: &Path, facts: &PrFacts) -> Option<Vec<Value>> {
-    let mut carriers =
-        crate::backlog::read_pr_entries(graph_path, Some(facts.number as i64)).ok()?;
+fn bound_node_rows(graph_path: &Path, cwd: &Path, facts: &PrFacts) -> Option<Vec<Value>> {
+    let carriers = crate::backlog::read_pr_entries(graph_path, Some(facts.number as i64)).ok()?;
+    let here = crate::backlog::pr_link::repo_slug_from_url(Some(&facts.url));
+    let aliases = crate::backlog::pr_link::repo_alias_map(Some(cwd));
+    let root = canonical_repo_root(cwd).unwrap_or_else(|| cwd.to_path_buf());
+    let project = node_projection(graph_path).ok().and_then(|entries| {
+        let refs: Vec<&Value> = entries.iter().collect();
+        detect_project(&refs, &root.to_string_lossy())
+    });
+    let mut carriers = carriers_in_repo(
+        carriers,
+        facts.number,
+        here.as_deref(),
+        &aliases,
+        project.as_deref(),
+    );
     let mut named = crate::backlog::node_branch::node_ids(&facts.head_ref);
     if let Some(body) = facts.body.as_deref() {
         named.extend(crate::org_board::pr_closure::parse(body));
@@ -3626,12 +3734,53 @@ fn bound_node_rows(graph_path: &Path, facts: &PrFacts) -> Option<Vec<Value>> {
     Some(carriers)
 }
 
+/// The PR-number carrier rows [`read_pr_entries`] found that actually
+/// belong to this PR's repository. PR numbers collide across the repos
+/// this graph spans (the specimen: one repo's PR read `blocked_by` because
+/// another repo's PR, its docs pair on a different node, carried the same
+/// number), so a plain number match is a superset, never a bind. A
+/// located ref (its url names a repository) keeps only when it names this
+/// one, renames included, OR when this PR's own url did not resolve to a
+/// slug (an unreadable own url must not drop a real blocker). A bare ref
+/// (no url) keeps only inside its own project: a graph that names no
+/// project for this root scopes nothing, so every bare row stays a
+/// candidate.
+fn carriers_in_repo(
+    carriers: Vec<Value>,
+    pr_number: u64,
+    here: Option<&str>,
+    aliases: &BTreeMap<String, String>,
+    project: Option<&str>,
+) -> Vec<Value> {
+    carriers
+        .into_iter()
+        .filter(|row| {
+            crate::merge_gates::pr_refs_of(row).iter().any(|r| {
+                r.number == pr_number
+                    && match crate::backlog::pr_link::repo_slug_from_url(r.url.as_deref()) {
+                        // A readable carrier URL that matches `here` is kept outright.
+                        // When OUR OWN url did not resolve to a slug, we cannot rule
+                        // the carrier out either: keep the row rather than silently
+                        // drop a real blocker because our own repo is unreadable.
+                        Some(theirs) => match here {
+                            Some(here) => {
+                                crate::backlog::pr_link::same_repo_slug(&theirs, here, aliases)
+                            }
+                            None => true,
+                        },
+                        None => crate::backlog_ready::row_matches_project(row, project),
+                    }
+            })
+        })
+        .collect()
+}
+
 /// A PR whose bound node waits on an open `blocked_by` node does not merge.
 /// The edge is the whole hold: no decision row, no question. It lifts when
 /// the blocker closes, so the verdict is `Held`, never `Refused`.
 fn blocked_by_probe(cwd: &Path, facts: &PrFacts) -> ProbeOutcome {
     let graph_path = crate::org_board::scope::graph_json_path(cwd);
-    let Some(bound) = bound_node_rows(&graph_path, facts) else {
+    let Some(bound) = bound_node_rows(&graph_path, cwd, facts) else {
         return ProbeOutcome::Inconclusive(
             "blocked_by: graph unreadable; refusing to assume unblocked".to_string(),
         );
@@ -3794,6 +3943,7 @@ pub fn facts_from_pulls(pulls: &Value, fallback_pr: Option<u64>) -> Result<PrFac
             .get("auto_merge")
             .map(|v| !v.is_null())
             .unwrap_or(false),
+        comments: pulls.pointer("/comments").and_then(Value::as_u64),
     })
 }
 
@@ -3815,6 +3965,7 @@ pub(crate) fn facts_from_rest(pulls: &Value) -> Option<PrFacts> {
             "html_url": at("/html_url"),
             "body": body,
             "auto_merge": at("/auto_merge"),
+            "comments": at("/comments"),
             "state": crate::pr_status::cache::pr_state_word(pulls),
         }),
         None,
@@ -3877,6 +4028,7 @@ pub fn parse_pr_facts(payload: &Value) -> Result<PrFacts, String> {
             .get("auto_merge")
             .map(|v| !v.is_null())
             .unwrap_or(false),
+        comments: payload.pointer("/comments").and_then(Value::as_u64),
     })
 }
 

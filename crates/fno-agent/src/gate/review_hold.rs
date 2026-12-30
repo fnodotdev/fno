@@ -68,9 +68,28 @@ pub(crate) fn configured_ttl_ms(cwd: &Path) -> i64 {
 }
 
 /// The carried interdiff budget: `review.carry_interdiff_lines`, default
-/// 100, read with the same global-then-local overlay.
+/// 100. A merge-deciding leaf (it waives a review round), so main-checkout-
+/// only through `crate::agents_config::main_checkout_candidates` (honors a
+/// pinned `$FNO_CONFIG`), unlike `configured_ttl_ms`/`config_leaf` above: a
+/// worktree's own file may never move it.
 fn configured_carry_interdiff(cwd: &Path) -> i64 {
-    config_leaf(cwd, |s| s.carry_interdiff_opt()).unwrap_or(100)
+    let read = |path: &Path| -> Option<i64> {
+        let content = std::fs::read_to_string(path).ok()?;
+        crate::loopcheck::settings::parse_settings_result(&content)
+            .ok()
+            .and_then(|s| s.carry_interdiff_opt())
+    };
+    // The extractor goes through the same typed parse `read` above uses
+    // (round-tripped through `toml::to_string`) rather than a raw table
+    // `.get()` walk: `Settings` is the one owner of this leaf's shape, so a
+    // second hand-rolled walk here cannot silently disagree with it.
+    let candidates =
+        crate::agents_config::main_checkout_candidates(cwd, "review.carry_interdiff_lines", |t| {
+            crate::loopcheck::settings::parse_settings_result(&toml::to_string(t).ok()?)
+                .ok()?
+                .carry_interdiff_opt()
+        });
+    candidates.iter().find_map(|p| read(p)).unwrap_or(100)
 }
 
 // ── the chain read the round-cap surfaces share ─────────────────────────────

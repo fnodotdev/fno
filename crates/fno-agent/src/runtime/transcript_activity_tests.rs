@@ -101,7 +101,7 @@ fn ac1_counts_hours_runs_and_one_slowdown() {
     assert_eq!(h16.codex, 0);
     assert_eq!(activity.slowdowns.len(), 1, "exactly one slowdown");
     let s = &activity.slowdowns[0];
-    assert_eq!(s.text, SLOW);
+    assert_eq!(s.text, "", "a person's own words stay out of the cache");
     assert_eq!(s.harness, "claude");
     assert_eq!(s.session, "s-1");
     assert_eq!(receipt.replaced, 0);

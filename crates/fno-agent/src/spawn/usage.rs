@@ -197,41 +197,63 @@ pub fn command_help(command: &str) -> Option<&'static str> {
         "authorized-merge" => Some("fno agent internal pr authorized-merge - The one authorized merge operation over stdin JSON."),
         "autonomy" => Some("fno agent admit autonomy - Every path that can start a session without an operator."),
         "bash-census" => Some("fno agent audit bash-census - Bash-call shares and top command tables over transcripts."),
-        "claim" => Some("fno agent backlog - The shared-store backlog claims."),
+        "claim" => Some("fno agent claim - The shared-store backlog claims."),
         "compaction" => Some("fno agent registry compaction - Compaction stamps."),
-        "fallback-chain" => Some("fno agent fallback - Failover chain walk over a stdin payload."),
+        "fallback-chain" => Some("fno agent admit fallback - Failover chain walk over a stdin payload."),
         "harness" => Some("fno agent audit harness - Instruments over the harness capability table."),
         "honesty-sweep" => Some("fno agent audit honesty-sweep - Declared-vs-measured sweep over declared populations."),
         "judge" => Some("fno agent loop judge - Grade a plan against the five product questions."),
-        "lead" => Some("fno agent refresh-canon - Refresh the beat's canon doc, resolving the plugin root itself."),
-        "lead-checkin" => Some("fno agent checkin-raw - The check-in body over explicit scope and event paths."),
-        "lead-history" => Some("fno agent history-raw - The check-in readback over explicit scope and event paths."),
-        "lead-rundown" => Some("fno agent rundown-raw - The rundown page renderer over explicit inputs."),
+        "lead" => Some("fno agent hq refresh-canon - Refresh the beat's canon doc, resolving the plugin root itself."),
+        "lead-checkin" => Some("fno agent hq chart checkin-raw - The check-in body over explicit scope and event paths."),
+        "lead-history" => Some("fno agent hq chart history-raw - The check-in readback over explicit scope and event paths."),
+        "lead-rundown" => Some("fno agent hq chart rundown-raw - The rundown page renderer over explicit inputs."),
         "journal-text" => Some("fno agent internal target journal-text - The typed events reader: committed rows of --type from --journal."),
         "mcp" => Some("fno mail admin mcp - MCP sidecar client commands."),
         "orphans" => Some("fno agent fleet orphans - Processes that outlived whatever started them."),
         "org-fold" => Some("fno agent hq chart fold - The role scope fold."),
         "org-vacancies" => Some("fno agent hq chart vacancies - Roles whose holder is gone."),
         "permission-tokens" => Some("fno agent internal target permission-tokens - The permission-posture owner over a stdin payload."),
-        "probe-run" => Some("fno agent probe - Evaluate a plan's named probe list."),
-        "prove-it-verdicts" => Some("fno agent prove-it - Read terminal prove-it records."),
+        "probe-run" => Some("fno agent loop probe - Evaluate a plan's named probe list."),
+        "prove-it-verdicts" => Some("fno agent loop prove-it - Read terminal prove-it records."),
         "provider-cap" => Some("fno agent admit provider-cap - The provider-cap actor."),
         "recover" => Some("fno agent session recover - Restore a recorded claude session under its account."),
-        "revival-check" => Some("fno agent revival - Whether a spawn --resume revives an existing row."),
+        "revival-check" => Some("fno agent admit revival - Whether a spawn --resume revives an existing row."),
         "roles" => Some("fno agent hq roles - Bounded business-role definitions and resolutions."),
-        "route-slot" => Some("fno agent slot - Delivery-slot resolver over a stdin payload."),
+        "route-slot" => Some("fno agent admit slot - Delivery-slot resolver over a stdin payload."),
         "sandbox-probe" => Some("fno agent internal target sandbox-probe - The codex sandbox verdict over a stdin payload."),
         "select-read" => Some("fno agent internal backlog select-read - One bounded backlog read under the select timeout."),
         "session-start-bytes" => Some("fno agent internal session start-bytes - The session-start preamble byte total."),
-        "spawn-axes" => Some("fno agent axes - Spawn billing axes (route, account, model) over a stdin payload."),
-        "spawn-gate" => Some("fno agent gate - The one spawn gate: stdin JSON payload in, admitted or refused out."),
-        "spawn-overlay" => Some("fno agent overlay - Harness-keyed spawn-defaults resolver over a stdin payload."),
+        "spawn-axes" => Some("fno agent admit axes - Spawn billing axes (route, account, model) over a stdin payload."),
+        "spawn-gate" => Some("fno agent admit gate - The one spawn gate: stdin JSON payload in, admitted or refused out."),
+        "spawn-overlay" => Some("fno agent admit overlay - Harness-keyed spawn-defaults resolver over a stdin payload."),
         "test-run" => Some("fno agent audit test-run - The native test-suite process-group owner."),
         "transcript" => Some("fno agent registry transcript - Send or receive a session-transcript bundle between machines."),
         "verify-evidence" => Some("fno agent loop verify-evidence - Verify child-promise event evidence."),
         "worked-nodes" => Some("fno agent internal backlog worked-nodes - The worked-overlay join over a stdin rows payload."),
         _ => None,
     }
+}
+
+/// What `--help` prints for `command`, under the name a person types. A command
+/// with a full help body owns its `--help`; the one-line table entry stays for
+/// the top-level list.
+pub fn help_text(command: &str) -> Option<String> {
+    if let Some(body) = command_help(command) {
+        return Some(match body.split_once(" - ") {
+            Some((path, _)) if path.starts_with("fno ") => {
+                format!("Usage: {path} [args]\n\n{body}")
+            }
+            _ => body.to_string(),
+        });
+    }
+    let usage = command_usage(command)?;
+    let new = crate::old_spelling::DIRECT
+        .iter()
+        .find(|(old, _)| *old == command);
+    Some(match (new, usage.strip_prefix(command)) {
+        (Some((_, new)), Some(rest)) => format!("usage: {new}{rest}"),
+        _ => format!("usage: fno-agent {usage}"),
+    })
 }
 
 #[cfg(test)]

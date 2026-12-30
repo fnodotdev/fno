@@ -444,10 +444,7 @@ pub(crate) fn propose_with(
                 }
             }
             if verdict == "propose" {
-                p["accept_line"] = match crate::evals_climb::accept_line(stage, &row.name) {
-                    Some(line) => json!(line),
-                    None => json!(null),
-                };
+                p["accept_line"] = json!(crate::evals_climb::accept_line(stage, &row.name));
                 p["climb_cmd"] = json!(climb_cmd(stage, &incumbent, row));
             }
             if verdict == "explore" {

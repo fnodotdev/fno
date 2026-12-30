@@ -153,8 +153,8 @@ pub use checks::{claude_fallback, doctor, doctor_cost, lint_cli, menu_caps, repo
 #[cfg(feature = "app")]
 pub use cli::{
     accounts_route, agents_client_route, agents_mcp_route, agents_menu, bootstrap, command_names,
-    fleet_route, group_help, lead_refresh_canon, lead_route, paths_route, remote_target,
-    whoami_seam, worktree_door,
+    group_help, lead_refresh_canon, lead_route, paths_route, remote_target, whoami_seam,
+    worktree_door,
 };
 #[cfg(feature = "app")]
 pub use config::{config_cli, config_defaults, config_doctor, config_schema, model_catalog};
@@ -205,9 +205,9 @@ pub use ui::{
     context_used, cursor, decisions_overlay, decisions_table, digest_overlay, dispatch_launch,
     feed_overlay, fno_link, keybindings_file, keys, lane_colors_panel, link, messages_model,
     modal_select, mouse, mux_rows, needs_overlay, notify, open_router, org_model, org_overlay,
-    org_titles, pane_border, popup, provider_picker, ratatui_blit, registry_label, sideline_color,
-    splash, team_census, templates, text_style, theme, theme_import, transcript_tail, tree,
-    ui_usage, view_store, wordmark,
+    org_titles, pane_border, popup, provider_picker, ratatui_blit, registry_label, requests_model,
+    sideline_color, splash, team_census, templates, text_style, theme, theme_import,
+    transcript_tail, tree, ui_usage, view_store, wordmark,
 };
 #[cfg(feature = "app")]
 pub(crate) use ui::{band_remap, lattice, plugins_feed, thread_viewer};

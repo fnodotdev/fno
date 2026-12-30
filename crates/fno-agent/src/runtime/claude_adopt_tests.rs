@@ -17,7 +17,10 @@ fn an_opencode_spawn_counts_against_its_models_vendor() {
         spawn(serde_json::json!(["-m", "openai/gpt-6"])).as_deref(),
         Some("openai")
     );
-    assert_eq!(spawn(serde_json::json!([])).as_deref(), Some("zai"));
+    // No model named: the spawn names no vendor, so the gate skips the
+    // provider axis. An ambient stamp is the spawning session's own route,
+    // not this worker's - it never counts an unnamed opencode spawn.
+    assert_eq!(spawn(serde_json::json!([])), None);
     assert_eq!(opencode_model_vendor("glm-5.3"), None);
 }
 use crate::claude_roster::RosterWorker;

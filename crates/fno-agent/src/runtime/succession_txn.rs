@@ -265,12 +265,11 @@ pub(crate) fn retro(scope: &str, cwd: &Path, cleared: &PendingSuccession, id: &s
         .join("evals")
         .join("leads")
         .join(format!("lead-{tag}-{short}"));
-    let spawned = std::env::current_exe().ok().and_then(|exe| {
-        let home = crate::paths::AgentsHome::from_env_opt()?;
+    let spawned = crate::paths::AgentsHome::from_env_opt().and_then(|home| {
         let log_path = home.root().join(format!("succession-retro-{short}.log"));
         let log = std::fs::File::create(&log_path).ok()?;
         let stderr = log.try_clone().ok()?;
-        std::process::Command::new(exe)
+        std::process::Command::new(crate::agent_binary::resolve())
             .args(retro_args(&session, &dir))
             .stdin(Stdio::null())
             .stdout(log)

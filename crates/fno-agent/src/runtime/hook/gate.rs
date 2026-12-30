@@ -91,6 +91,7 @@ fn chain(tool: &str, mux: bool) -> Vec<(&'static str, Entry)> {
     let mut out: Vec<(&'static str, Entry)> = Vec::new();
     if is(&["Edit", "Write", "Bash"]) {
         out.push(("write-gate", super::write_gate::run));
+        out.push(("worktree-owner-guard", super::worktree_owner_guard::run));
     }
     if is(&["Edit", "Write"]) {
         out.push(("join-partition-guard", join_partition));

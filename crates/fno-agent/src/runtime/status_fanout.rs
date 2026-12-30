@@ -190,6 +190,15 @@ fn tuning_value(cwd: &Path, key: &str, default: f64, min: f64) -> Result<f64, St
     Ok(raw)
 }
 
+/// Every sink type the fanout runs. `fno config set` checks a row against
+/// this list, so a type the fanout takes is one the writer takes.
+pub const SINK_TYPES: [&str; 4] = [
+    "json-webhook",
+    "text-webhook",
+    "backlog-progress",
+    "lead-mail",
+];
+
 fn parse_sink(row: &Value) -> Result<SinkConfig, String> {
     let obj = row
         .as_object()
@@ -215,13 +224,10 @@ fn parse_sink(row: &Value) -> Result<SinkConfig, String> {
         ));
     }
     let kind = str_of("type").unwrap_or_default();
-    if !matches!(
-        kind.as_str(),
-        "json-webhook" | "text-webhook" | "backlog-progress" | "lead-mail"
-    ) {
+    if !SINK_TYPES.contains(&kind.as_str()) {
         return Err(format!(
-            "unknown status sink type {kind:?} (allowed: json-webhook, \
-             text-webhook, backlog-progress, lead-mail)"
+            "unknown status sink type {kind:?} (allowed: {})",
+            SINK_TYPES.join(", ")
         ));
     }
     let url = str_of("url");

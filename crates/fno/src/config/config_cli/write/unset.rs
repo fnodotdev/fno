@@ -14,7 +14,6 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 const HELP_UNSET: &str = include_str!("../../../../tests/golden/config_set/unset_help.out");
-const HELP_RM: &str = include_str!("../../../../tests/golden/config_set/rm_help.out");
 
 /// What one unset found and left.
 pub struct UnsetResult {
@@ -103,6 +102,7 @@ pub fn unset_value(key: &str, scope: &str) -> Res<UnsetResult> {
     let mut was = Value::Null;
     let mut present = false;
     let written = locked_update(&target, scope, None, |mut existing| {
+        let before = existing.clone();
         if let Some(value) = super::deep_unset(&mut existing, &store) {
             was = value;
             present = true;
@@ -115,6 +115,7 @@ pub fn unset_value(key: &str, scope: &str) -> Res<UnsetResult> {
                 }
             }
         }
+        super::caller::refuse_agent_lineage(&before, &existing, scope)?;
         Ok(existing)
     })?;
     if let Some(holder) = &holder {
@@ -159,8 +160,7 @@ pub fn run(command: &str, args: &[OsString]) -> i32 {
     if command == "unset" && args.first().is_some_and(|a| a == "--restore-optout") {
         return run_restore(&args[1..]);
     }
-    let help = if command == "rm" { HELP_RM } else { HELP_UNSET };
-    let (positionals, local) = match parse_argv(command, "KEY", help, args) {
+    let (positionals, local) = match parse_argv(command, "KEY", HELP_UNSET, args) {
         Parsed::Exit(code) => return code,
         Parsed::Args { positionals, local } => (positionals, local),
     };

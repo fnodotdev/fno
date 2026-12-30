@@ -1,16 +1,17 @@
 {
   "name": "fno",
   "interface": {
-    "displayName": "Footnote Release"
+    "displayName": "F[no]"
   },
   "plugins": [
     {
       "name": "fno",
       "source": {
-        "source": "url",
+        "source": "git-subdir",
         "url": "https://github.com/fnodotdev/fno.git",
-        "ref": "v0.0.22",
-        "sha": "66888c12bec4147ee74009551125ded9f1882e4a"
+        "path": "plugin-dist/fno",
+        "ref": "v0.0.25",
+        "sha": "1eb661a3fb9e365ca38cdc9ceb2084fcfe660181"
       },
       "policy": {
         "installation": "AVAILABLE",

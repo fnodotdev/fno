@@ -42,15 +42,21 @@ impl ReceiptModel {
         let body = line.trim_end();
         let tail = &line[body.len()..];
         // A lane that could not name its default says `lane-default`; the
-        // harness config read names it, in the same position.
-        const UNNAMED: &str = "\"model_basis\": \"lane-default\"";
-        if let (Some(model), true) = (&self.model, body.contains(UNNAMED)) {
-            let named = format!(
-                "\"model\": {}, \"model_basis\": {}",
-                crate::claude_ask::json_string_ascii(model),
-                crate::claude_ask::json_string_ascii(&self.basis)
-            );
-            return format!("{}{tail}", body.replacen(UNNAMED, &named, 1));
+        // harness config read names it, in the same position. Lanes render
+        // spaced JSON while the serve dispatch receipt renders compact, so
+        // the needle matches both spacings and the pair re-renders in kind.
+        for (needle, kv, pair) in [
+            ("\"model_basis\": \"lane-default\"", ": ", ", "),
+            ("\"model_basis\":\"lane-default\"", ":", ","),
+        ] {
+            if let (Some(model), true) = (&self.model, body.contains(needle)) {
+                let named = format!(
+                    "\"model\"{kv}{}{pair}\"model_basis\"{kv}{}",
+                    crate::claude_ask::json_string_ascii(model),
+                    crate::claude_ask::json_string_ascii(&self.basis)
+                );
+                return format!("{}{tail}", body.replacen(needle, &named, 1));
+            }
         }
         if !body.starts_with('{') || !body.ends_with('}') || body.contains("\"model_basis\"") {
             return line.to_string();
@@ -175,8 +181,9 @@ fn harness_default(
             codex_config_model(&text, profile.as_deref())
         }
         "claude" => claude_default(passthrough, cwd, worker_env),
-        // Every opencode lane launches on this pinned model when none is typed.
-        "opencode" => Some(crate::opencode_ask::OPENCODE_DEFAULT_MODEL.to_string()),
+        // The model the user's opencode config names, else nothing: opencode
+        // resolves its own default when the launch passes no model.
+        "opencode" => crate::opencode_config::config_model(cwd),
         _ => None,
     }
 }

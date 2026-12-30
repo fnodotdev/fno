@@ -40,11 +40,7 @@ fn parse_worktrees(stdout: &str) -> Vec<(PathBuf, Option<String>)> {
 /// checkout is on it, None when the files are not the plain layout and git
 /// has to answer.
 pub(crate) fn resolve_from_files(cwd: &Path, branch: &str) -> Option<Option<PathBuf>> {
-    let root = crate::paths::canonical_repo_root(cwd)?;
-    let common = root.join(".git");
-    if !common.join("HEAD").is_file() || common.join("reftable").exists() {
-        return None;
-    }
+    let (root, common) = plain_layout(cwd)?;
     let want = format!("ref: refs/heads/{branch}");
     let on_branch = |dir: &Path| {
         let head = std::fs::read_to_string(dir.join("HEAD")).ok()?;
@@ -53,29 +49,79 @@ pub(crate) fn resolve_from_files(cwd: &Path, branch: &str) -> Option<Option<Path
     if on_branch(&common)? {
         return Some(Some(root));
     }
-    let entries = match std::fs::read_dir(common.join("worktrees")) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Some(None),
-        Err(_) => return None,
-    };
-    for entry in entries {
-        let admin = entry.ok()?.path();
+    for admin in linked_admin_dirs(&common)? {
         if !on_branch(&admin)? {
             continue;
         }
-        let dot_git = PathBuf::from(
-            std::fs::read_to_string(admin.join("gitdir"))
-                .ok()?
-                .trim_end(),
-        );
-        if !dot_git.is_absolute() {
-            return None;
-        }
-        if let Some(path) = dot_git.parent().filter(|path| path.is_dir()) {
-            return Some(Some(path.to_path_buf()));
+        let path = checkout_of(&admin)?;
+        if path.is_dir() {
+            return Some(Some(path));
         }
     }
     Some(None)
+}
+
+/// Every checkout of the repo that exists on disk, the main one first. None
+/// when git has to answer, as in [`resolve_from_files`].
+pub(crate) fn paths_from_files(cwd: &Path) -> Option<Vec<PathBuf>> {
+    let (root, common) = plain_layout(cwd)?;
+    let mut paths = vec![root];
+    for admin in linked_admin_dirs(&common)? {
+        paths.push(checkout_of(&admin)?);
+    }
+    paths.retain(|path| path.is_dir());
+    Some(paths)
+}
+
+/// The commit that the full ref `name` holds now, from its own file or its
+/// packed line. None when git has to answer: no such ref, or a symbolic one.
+pub(crate) fn ref_from_files(cwd: &Path, name: &str) -> Option<String> {
+    let (_, common) = plain_layout(cwd)?;
+    // Git writes the packed line before it removes the ref's file, so this
+    // order never misses a ref that is packed between the two reads.
+    let oid = match std::fs::read_to_string(common.join(name)) {
+        Ok(text) => text.trim_end().to_string(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            std::fs::read_to_string(common.join("packed-refs"))
+                .ok()?
+                .lines()
+                .filter_map(|line| line.split_once(' '))
+                .find(|(_, packed)| *packed == name)
+                .map(|(oid, _)| oid.to_string())?
+        }
+        Err(_) => return None,
+    };
+    is_full_oid(&oid).then_some(oid)
+}
+
+pub(crate) fn is_full_oid(text: &str) -> bool {
+    matches!(text.len(), 40 | 64) && text.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// The main checkout and its `.git` folder, when that folder holds the refs
+/// as plain files.
+fn plain_layout(cwd: &Path) -> Option<(PathBuf, PathBuf)> {
+    let root = crate::paths::canonical_repo_root(cwd)?;
+    let common = root.join(".git");
+    (common.join("HEAD").is_file() && !common.join("reftable").exists()).then_some((root, common))
+}
+
+fn linked_admin_dirs(common: &Path) -> Option<Vec<PathBuf>> {
+    match std::fs::read_dir(common.join("worktrees")) {
+        Ok(entries) => entries
+            .map(|entry| entry.ok().map(|entry| entry.path()))
+            .collect(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Some(Vec::new()),
+        Err(_) => None,
+    }
+}
+
+fn checkout_of(admin: &Path) -> Option<PathBuf> {
+    let dot_git = std::fs::read_to_string(admin.join("gitdir")).ok()?;
+    let dot_git = Path::new(dot_git.trim_end());
+    dot_git
+        .is_absolute()
+        .then(|| dot_git.parent().map(Path::to_path_buf))?
 }
 
 pub fn resolve(cwd: &Path, branch: &str) -> Result<PathBuf, String> {

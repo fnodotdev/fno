@@ -203,12 +203,12 @@ pub(crate) fn fno_bin() -> Option<PathBuf> {
 
 /// The fno-agent a leg starts for a read with no library core:
 /// `FNO_AGENT_BIN` first, the binary hook-front.sh also tries first, then
-/// this binary.
+/// the one [`crate::agent_binary::resolve`] names.
 pub(crate) fn fno_agent_bin() -> Option<PathBuf> {
     std::env::var_os("FNO_AGENT_BIN")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
-        .or_else(|| std::env::current_exe().ok())
+        .or_else(|| Some(crate::agent_binary::resolve()))
 }
 
 pub(crate) fn is_executable(path: &Path) -> bool {

@@ -73,6 +73,7 @@ fn draft_body(
             "ts_turn": row.get("ts_turn"),
             "node": row.pointer("/node/value"),
             "head_sha": row.pointer("/head_sha/value"),
+            "repo": row.pointer("/repo"),
         },
     });
     if let Some(l) = labels {
@@ -251,7 +252,11 @@ pub struct Arm {
 
 /// The fleet tick's entry: once a day, one pass in flight, off the core loop.
 /// A daemon restart runs one extra pass, which the watermark makes harmless.
-pub fn maybe_tick(arm: &Arm, home: crate::paths::AgentsHome) {
+pub fn maybe_tick(
+    arm: &Arm,
+    home: crate::paths::AgentsHome,
+    _allowed: crate::own_conversations::Allowed,
+) {
     {
         let mut last = arm.last.lock().unwrap_or_else(|e| e.into_inner());
         if last.is_some_and(|t| t.elapsed() < DAILY) || arm.in_flight.swap(true, Ordering::SeqCst) {

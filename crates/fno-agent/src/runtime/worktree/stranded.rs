@@ -6,7 +6,9 @@
 
 use super::heads::Heads;
 use super::{git_bounded, git_out, sorted_json};
+use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::AgentStatus;
+use fno_proto::git::Tree;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -247,13 +249,16 @@ fn git_facts(repo: &Path, listing: &str) -> GitFacts {
 }
 
 /// Classify every worktree registered to `repo`. The graph read is strict:
-/// an unreadable store fails the leg, never silently zeroes it.
-pub fn sweep(repo: &Path) -> Vec<Row> {
+/// an unreadable store fails the leg, never silently zeroes it. `None` when
+/// git gives no answer about a repository that is there.
+pub fn sweep(repo: &Path) -> Option<Vec<Row>> {
     let listing = match git_out(repo, &["worktree", "list", "--porcelain"]) {
         Some(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).into_owned(),
+        _ if fno_proto::git::has_repository(repo) => return None,
         _ => String::new(),
     };
-    let worktrees = super::parse_porcelain_rows(&listing);
+    let mut worktrees = super::parse_porcelain_rows(&listing);
+    worktrees.retain(|(_, path)| !crate::paths_cli::is_job_worktree(Path::new(path)));
     // The layout table's anchor, not a bare <state>/graph.db: a migrated
     // install keeps the store at <state>/db/graph.db, and a strict read of
     // the legacy spelling would fail the leg on every normal installation
@@ -268,7 +273,14 @@ pub fn sweep(repo: &Path) -> Vec<Row> {
     }
     let (join_map, registry_ok) = super::status::registry_join();
     let facts = git_facts(repo, &listing);
-    sweep_over(worktrees, &facts, entries, graph_ok, join_map, registry_ok)
+    Some(sweep_over(
+        worktrees,
+        &facts,
+        entries,
+        graph_ok,
+        join_map,
+        registry_ok,
+    ))
 }
 
 /// A worker is not stranded while it holds its node. Its registry row can keep
@@ -377,13 +389,14 @@ fn emit_sweep_event(row: &Row, sha: Option<&str>, acts: Vec<String>) -> bool {
 /// most heads need nothing. A ref that holds other work is never moved: this
 /// head then gets a ref with its short sha. Gives the ref, and whether this
 /// call wrote it.
-fn keep_local_ref(dir: &Path, sha: &str) -> Option<(String, bool)> {
-    let git = |args: &[&str]| git_out(dir, args).filter(|out| out.status.success());
+fn keep_local_ref(tree: &Tree, sha: &str) -> Option<(String, bool)> {
+    let git = |args: &[&str]| tree_out(tree, args);
     let write = |reference: &str, old: &str| {
         let no_hooks = ["-c", crate::git_paths::NO_HOOKS];
         git(&[no_hooks.as_slice(), &["update-ref", reference, sha, old]].concat())
     };
-    let own = crate::finalize::salvage_ref(dir, &dir.file_name()?.to_string_lossy());
+    let name = tree.dir().file_name()?.to_string_lossy();
+    let own = crate::finalize::salvage_ref(tree.project().unwrap_or(tree.dir()), &name);
     let second = format!("{own}-{}", sha.get(..8)?);
     for reference in [own, second] {
         let Some(held) = git(&["rev-parse", "--verify", "-q", &reference]) else {
@@ -402,12 +415,17 @@ fn keep_local_ref(dir: &Path, sha: &str) -> Option<(String, bool)> {
     None
 }
 
+/// What git answers in `tree`, when it succeeds.
+fn tree_out(tree: &Tree, args: &[&str]) -> Option<std::process::Output> {
+    let out = tree.git().args(args).output_bounded(LOCAL_SECS).ok()?;
+    out.status.success().then_some(out)
+}
+
 pub fn act_on_stranded(row: &Row) -> Value {
-    let dir = Path::new(row.facts.get("path").and_then(Value::as_str).unwrap_or(""));
-    let sha = git_out(dir, &["rev-parse", "HEAD"])
-        .filter(|out| out.status.success())
+    let tree = &Tree::at(row.facts.get("path").and_then(Value::as_str).unwrap_or(""));
+    let sha = tree_out(tree, &["rev-parse", "HEAD"])
         .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string());
-    let kept = sha.as_deref().and_then(|sha| keep_local_ref(dir, sha));
+    let kept = sha.as_deref().and_then(|sha| keep_local_ref(tree, sha));
     // A head that was already kept is no news: a row each pass would only
     // repeat it.
     let recorded = !matches!(kept, Some((_, true)))
@@ -483,7 +501,10 @@ pub fn run_client(args: &[String]) -> i32 {
 }
 
 fn run_stranded_print(repo: &Path, as_json: bool, apply: bool, wake: bool) -> i32 {
-    let rows = sweep(repo);
+    let Some(rows) = sweep(repo) else {
+        eprintln!("fno-agent worktree-stranded: git gives no answer in {repo:?}");
+        return 1;
+    };
     // Nothing acts or records without --apply: the deleted leg's
     // classify-and-print default, and the reason a plain `stranded --json`
     // stays a read.

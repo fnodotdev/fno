@@ -67,6 +67,8 @@ pub(crate) struct DoctorReport {
     pub(crate) daemon_drift: Option<Value>,
     #[serde(default)]
     pub(crate) index_lock: Option<String>,
+    #[serde(default)]
+    pub(crate) unfinished_restart: Option<String>,
     #[serde(default, deserialize_with = "opt_string")]
     pub(crate) gh_proxy_shim: Option<String>,
     #[serde(default, deserialize_with = "opt_string")]
@@ -111,6 +113,8 @@ pub(crate) struct DoctorReport {
     pub(crate) pre_push_hook: Option<PrePush>,
     #[serde(default, deserialize_with = "opt_struct")]
     pub(crate) plugin_hooks: Option<PluginHooks>,
+    #[serde(default, deserialize_with = "opt_struct")]
+    pub(crate) worktree_remove_hook: Option<WorktreeRemoveHook>,
     #[serde(default, deserialize_with = "opt_struct")]
     pub(crate) codex_app_server: Option<CodexAppServer>,
     #[serde(default, deserialize_with = "opt_struct")]
@@ -194,6 +198,20 @@ pub(crate) struct PrWatch {
     pub(crate) fix: Option<String>,
 }
 
+/// The wired WorktreeRemove hook finding. `status` is `stale_copy` only
+/// when the row prints.
+#[derive(Deserialize, Default)]
+pub(crate) struct WorktreeRemoveHook {
+    #[serde(default, deserialize_with = "opt_string")]
+    pub(crate) status: Option<String>,
+    #[serde(default, deserialize_with = "opt_string")]
+    pub(crate) wired_script: Option<String>,
+    #[serde(default, deserialize_with = "opt_string")]
+    pub(crate) settings_path: Option<String>,
+    #[serde(default, deserialize_with = "opt_string")]
+    pub(crate) installed_script: Option<String>,
+}
+
 #[derive(Deserialize, Default)]
 pub(crate) struct CpaSection {
     #[serde(default, deserialize_with = "opt_string")]
@@ -228,12 +246,10 @@ pub(crate) struct FdLimit {
     pub(crate) verdict: Option<String>,
     #[serde(default)]
     pub(crate) soft: Option<Value>,
+    #[serde(default)]
+    pub(crate) hard: Option<Value>,
     #[serde(default, deserialize_with = "opt_i64")]
     pub(crate) threshold: Option<i64>,
-    #[serde(default, deserialize_with = "opt_value_present")]
-    pub(crate) launchd_soft: Option<Value>,
-    #[serde(default, deserialize_with = "opt_i64")]
-    pub(crate) kern_maxfiles: Option<i64>,
 }
 
 #[derive(Deserialize, Default)]
@@ -376,6 +392,16 @@ pub(crate) struct LaunchAgents {
     pub(crate) applicable: Option<bool>,
     #[serde(default, deserialize_with = "opt_vec_lenient")]
     pub(crate) dead: Option<Vec<DeadEntry>>,
+    #[serde(default)]
+    pub(crate) old: Vec<OldAgent>,
+}
+
+/// One installed launch agent that calls an old spelling.
+#[derive(Deserialize)]
+pub(crate) struct OldAgent {
+    pub(crate) label: String,
+    pub(crate) old: String,
+    pub(crate) new: String,
 }
 
 #[derive(Deserialize, Default)]

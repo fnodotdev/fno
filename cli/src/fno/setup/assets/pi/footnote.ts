@@ -410,6 +410,38 @@ export default function (pi: {
     }
   })
 
+  // TYPED SKILL: pi expands `/skill:<name>` into the skill body before
+  // `before_agent_start`, so `input` is the one event that still holds what
+  // was typed. The rules hook runs there, and its context rides to the next
+  // prompt boundary.
+  pi.on("input", async (event: unknown, ctx: unknown) => {
+    try {
+      const { text, source } = (event || {}) as { text?: string; source?: string }
+      const sid = (ctx as Ctx)?.sessionManager?.getSessionId?.() || ""
+      const root = pluginRoot()
+      if (!sid || !root || source === "extension" || !text?.startsWith("/skill:")) return
+      const payload = JSON.stringify({
+        hook_event_name: "UserPromptSubmit",
+        prompt: text,
+        cwd: process.cwd(),
+        session_id: sid,
+      })
+      const texts = await runCarrierChain(
+        root,
+        [["rules-dispatch.sh", "prompt"]],
+        payload,
+        carrierTimeoutMs(),
+      )
+      if (texts.length) {
+        const q = pendingContext.get(sid) || []
+        q.push(...texts)
+        pendingContext.set(sid, q)
+      }
+    } catch {
+      // best-effort: a failed hook never blocks the prompt
+    }
+  })
+
   // DISCOVERY: put the Footnote commands in pi's own catalog as skills.
   pi.on("resources_discover", () => {
     const skills = skillsRoot()

@@ -5,10 +5,10 @@
 
 use super::{expanduser, resolve_lenient, sorted_json, state_root};
 use crate::backlog::settings::PrefixError;
+use fno_proto::config_words::{fix_clause, WORKTREE_POLICIES};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 
-pub const VALID_POLICIES: [&str; 3] = ["never", "harness-native", "external"];
 const NATIVE_WORKTREE_HARNESSES: [&str; 1] = ["claude"];
 
 /// `UNDECLARED_REPO_RECEIPT`, byte-identical.
@@ -382,6 +382,31 @@ fn match_project_entry(
     Ok(None)
 }
 
+/// What corrects the refused policy that came from `source`. Only the
+/// top-level key takes a `config` command, with `--local` when the repo file
+/// holds it.
+fn correction(repo_root: &Path, source: &str, stored: &str) -> String {
+    match source {
+        "env" => "correct it with: unset FNO_WORKTREE_POLICY".to_string(),
+        "per-project" => {
+            "correct it with: edit the worktree value of this repo's work.workspaces projects entry"
+                .to_string()
+        }
+        _ => {
+            let local = std::env::var_os("FNO_CONFIG").is_none()
+                && repo_config_path(repo_root).is_some_and(|path| {
+                    path.parent() != global_config_path().parent()
+                        && load_flat(&path).is_ok_and(|doc| {
+                            Value::Object(unwrap_config(doc))
+                                .pointer("/worktree/policy")
+                                .is_some()
+                        })
+                });
+            fix_clause("worktree.policy", stored, &WORKTREE_POLICIES, local)
+        }
+    }
+}
+
 pub fn resolve(repo_root: &Path, harness: Option<&str>) -> Result<Resolved, String> {
     let repo_root = resolve_lenient(repo_root);
     let merged = merged_config(&repo_root)?;
@@ -414,15 +439,19 @@ pub fn resolve(repo_root: &Path, harness: Option<&str>) -> Result<Resolved, Stri
         source = "env";
     }
 
-    let Some(raw_str) = requested.as_str().map(str::to_string) else {
-        return Err(format!(
-            "worktree policy {requested} is invalid; valid: never | harness-native | external"
-        ));
+    // A value that is not text means no word, so its correction unsets it.
+    let refusal = |shown: String, stored: &str| {
+        format!(
+            "worktree policy {shown} is invalid; valid: {}; {}",
+            WORKTREE_POLICIES.join(" | "),
+            correction(&repo_root, source, stored)
+        )
     };
-    if !VALID_POLICIES.contains(&raw_str.as_str()) {
-        return Err(format!(
-            "worktree policy '{raw_str}' is invalid; valid: never | harness-native | external"
-        ));
+    let Some(raw_str) = requested.as_str().map(str::to_string) else {
+        return Err(refusal(requested.to_string(), ""));
+    };
+    if !WORKTREE_POLICIES.contains(&raw_str.as_str()) {
+        return Err(refusal(format!("'{raw_str}'"), &raw_str));
     }
 
     let mut policy = raw_str.clone();

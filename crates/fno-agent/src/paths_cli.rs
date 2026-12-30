@@ -749,6 +749,22 @@ pub fn worktrees_base(cwd: &Path) -> PathBuf {
         .unwrap_or_else(|| default_worktrees_base(&state_root_for_worktrees(cwd)))
 }
 
+/// The folder in the worktrees base for the checkouts that fno's own jobs make.
+const JOB_WORKTREES: &str = "fno-short";
+
+/// Where a job of fno makes a checkout of the repository at `cwd`. The job
+/// removes it: no worktree sweep touches one ([`is_job_worktree`]).
+pub(crate) fn job_worktrees(cwd: &Path) -> PathBuf {
+    worktrees_base(cwd).join(JOB_WORKTREES)
+}
+
+/// Whether `tree` is one of the [`job_worktrees`]. The folder's name answers,
+/// because the base of the repository that made it can have moved since.
+pub(crate) fn is_job_worktree(tree: &Path) -> bool {
+    let folder = tree.parent().and_then(Path::file_name);
+    folder.is_some_and(|folder| folder == JOB_WORKTREES)
+}
+
 /// The pre-fold base, only while no override is set: an override means the
 /// operator chose where checkouts live and nothing sits at the old default.
 pub fn legacy_worktrees_base_for(cwd: &Path) -> Option<PathBuf> {

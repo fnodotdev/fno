@@ -167,7 +167,7 @@ fork) is its own background task; include its actual harness task id \
 (e.g. task-123) in `<watching reason=\"local\" task_id=\"task-123\" timeout=\"15m\">` with no \
 pr: pr is a real PR number or left out, never 0. The session idles until the watcher exits \
 instead of re-waking every tick. A wait on a person arms no watcher: end your turn with \
-`<watching reason=\"person\" on=\"<question id>|lead|freeze\">`, and the answer wakes you.";
+`<watching reason=\"person\" on=\"<question id>|lead|freeze|user\">`, and the answer wakes you.";
 
 /// The harnesses whose `<watching>` idle may park. One set, two readers: the
 /// lease gate and the daemon's settle arm, so a harness the lease admits is

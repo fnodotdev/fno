@@ -224,6 +224,8 @@ fn new_core(
         last_topology_flush: None,
         reentry_verdict: None,
         staged_resume_argv: None,
+        held_keeper_verdict: None,
+        keepers_cleared: None,
         batch_plans: HashMap::new(),
         pending_thread_reply: None,
         keeper_adopted: Vec::new(),
@@ -262,7 +264,12 @@ fn spawn_registry_reader(core_tx: mpsc::Sender<CoreMsg>, count_rx: watch::Receiv
             // cwd -> project, resolved once per cwd per server lifetime (git
             // runs on the blocking pool, like `squad::Resolver`).
             project_memo: std::sync::Arc::new(std::sync::Mutex::new(HashMap::new())),
-            last_truth: Instant::now(),
+            // One interval in the past, so the first attached tick probes at
+            // once: a server younger than the interval otherwise paints no
+            // truth age until the interval elapses.
+            last_truth: Instant::now()
+                .checked_sub(TRUTH_PROBE_EVERY)
+                .unwrap_or_else(Instant::now),
             // Shared with the detached probe tasks: clear means no probe is
             // in flight. Held by [`TruthProbeLatch`], which clears it on drop.
             truth_in_flight: Arc::new(AtomicBool::new(false)),

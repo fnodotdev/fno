@@ -3,6 +3,8 @@
 //! own comparator, and a click sends the command the sideline click sends.
 //! A section whose read failed shows the error and keeps its last good rows.
 
+mod remote_seats;
+
 use std::collections::HashSet;
 
 use gpui::{
@@ -11,6 +13,7 @@ use gpui::{
 };
 
 use super::app_state::GroupBy;
+use super::hq_page::{Act, Page};
 use super::link::Layout;
 use super::palette::Palette;
 use super::pr_sheet;
@@ -522,8 +525,8 @@ fn push_workspaces(
 
 /// The one questions row and a failed read's error line under it.
 fn push_questions(out: &mut Vec<Row>, board: &Board) {
-    // One row for the open questions; the list itself lives in the HQ view
-    // the row opens. A failed read keeps its error line under the row.
+    // One row for the open questions; the list itself lives on the HQ Work
+    // page the row opens. A failed read keeps its error line under the row.
     let questions = board.questions_newest_first();
     let (qlabel, qdetail) = match (board.read_yet(), board.questions_error()) {
         (false, _) => ("Questions".to_string(), "reading…".to_string()),
@@ -541,14 +544,15 @@ fn push_questions(out: &mut Vec<Row>, board: &Board) {
         state: None,
         question: false,
         mark: Mark::None,
-        action: Some(Action::Show(MainView::Orchestration)),
+        action: Some(Action::Hq(Act::Page(Page::Work))),
     });
     if let (true, Some(e)) = (board.read_yet(), board.questions_error()) {
         out.push(Row::Error(e.to_string()));
     }
 }
 
-/// The Machines section: the fleet's hosts with their seat counts.
+/// The Machines section: the fleet's hosts with their seat counts, and the
+/// agents of each live host that is not this one.
 fn push_machines(out: &mut Vec<Row>, board: &Board) {
     // Before the first read, a section waits; after it, a failure is an error.
     let failed = |e: Option<&str>| -> Option<Row> {
@@ -594,6 +598,7 @@ fn push_machines(out: &mut Vec<Row>, board: &Board) {
             },
             action: Some(Action::FocusMachine(name)),
         });
+        out.extend(remote_seats::rows(m));
     }
 }
 
@@ -2085,7 +2090,7 @@ mod tests {
     }
 
     #[test]
-    fn one_questions_row_carries_the_count_and_opens_hq() {
+    fn one_questions_row_carries_the_count_and_opens_work() {
         let mut board = Board::default();
         let question = fno::needs_overlay::QuestionItem {
             id: "q-1".into(),
@@ -2099,6 +2104,7 @@ mod tests {
         };
         let none = fno::backlog_model::Inputs::default();
         board.record(Err("no fleet".into()), Ok(fold), None, &none, 1, &[]);
+        board.record_requests(fno::requests_model::RequestsRead::Rows(Vec::new()));
         let rows = rows(
             &Layout::default(),
             &board,
@@ -2117,7 +2123,7 @@ mod tests {
         });
         let (label, action) = qrow.expect("one questions row");
         assert_eq!(label, "Questions 1");
-        assert_eq!(action, Some(Action::Show(MainView::Orchestration)));
+        assert_eq!(action, Some(Action::Hq(Act::Page(Page::Work))));
         // No question titles in the pane.
         assert!(!rows
             .iter()
@@ -2144,6 +2150,7 @@ mod tests {
             1,
             &[],
         );
+        failed.record_requests(fno::requests_model::RequestsRead::Rows(Vec::new()));
         let err_rows = super::rows(
             &Layout::default(),
             &failed,
@@ -2338,15 +2345,18 @@ mod tests {
         assert_eq!(rich.cost.as_deref(), Some("~$44.97"));
         assert_eq!(rich.created.as_deref(), Some("2h"));
         assert_eq!(rich.context.as_deref(), Some("41%"));
-        assert_eq!(rich.tokens.as_deref(), Some("12.3K tk"));
+        assert_eq!(rich.tokens.as_deref(), Some("12.3k tk"));
         assert!(rich.activity.is_some());
         // The columns are the widest value per slot, and a tight budget
         // drops whole slots from the right: model and context stay. The
-        // cost slot is empty by design, so it takes no column.
+        // cost slot is empty by design, so it takes no column. The tight
+        // budget stops one short of the painted token column, so the drop
+        // fires however wide the format paints.
         let model = rich.model.as_deref().unwrap().chars().count();
+        let tokens = rich.tokens.as_deref().unwrap().chars().count();
         let wide = columns(&rows, 200);
         assert_eq!(wide, [(0, model), (2, 3), (3, 8), (4, 5)]);
-        let tight = columns(&rows, model + COL_GAP + 3 + COL_GAP + 7);
+        let tight = columns(&rows, model + COL_GAP + 3 + COL_GAP + tokens - 1);
         assert_eq!(tight, [(0, model), (2, 3)]);
     }
 
@@ -2466,6 +2476,7 @@ mod tests {
         let mut board = Board::default();
         let none = fno::backlog_model::Inputs::default();
         board.record(Ok(fleet), Err("no questions".into()), None, &none, 1, &[]);
+        board.record_requests(fno::requests_model::RequestsRead::Rows(Vec::new()));
         let rows = rows(
             &layout,
             &board,
@@ -2606,7 +2617,14 @@ mod tests {
         let fleet = serde_json::json!({
             "machines": [
                 {"host": "u", "local": true, "fresh": true, "sessions": []},
-                {"host": "laptop-b", "fresh": false, "age_s": 900},
+                {"host": "laptop-b", "fresh": false, "age_s": 900, "sessions": [
+                    {"name": "old", "harness": "claude", "status": "writing"}
+                ]},
+                {"host": "studio", "fresh": true, "sessions": [
+                    {"name": "tester1", "session_id": "s-1", "harness": "claude",
+                     "status": "writing", "node": "x-6666"},
+                    {"name": "writer", "harness": "claude", "status": "parked"}
+                ]},
             ]
         });
         let mut board = Board::default();
@@ -2637,9 +2655,30 @@ mod tests {
             vec![
                 ("u".to_string(), "u".to_string()),
                 ("laptop-b".to_string(), "laptop-b".to_string()),
+                ("studio".to_string(), "studio".to_string()),
             ]
         );
-        // Neither machine has a session, and both bands still render:
+        // A live host names its agents, and an old one names none.
+        let seats: Vec<(&str, &str, &str)> = rows
+            .iter()
+            .filter_map(|r| match r {
+                Row::Item {
+                    label,
+                    detail,
+                    action: Some(Action::Hq(Act::OpenAgent(key))),
+                    ..
+                } => Some((label.trim(), detail.as_str(), key.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            seats,
+            [
+                ("tester1", "x-6666", "studio/s-1"),
+                ("writer", "parked", "studio/writer"),
+            ]
+        );
+        // No machine has a session of this window, and every band renders:
         // the switch never lands on a vanished host.
         let bands: Vec<&str> = rows
             .iter()
@@ -2648,6 +2687,6 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(bands, ["u", "laptop-b"]);
+        assert_eq!(bands, ["u", "laptop-b", "studio"]);
     }
 }

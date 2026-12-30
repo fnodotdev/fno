@@ -125,7 +125,7 @@ check_frontdoor() {
   cand="$(first_executable fno || command -v fno 2>/dev/null || true)"
   if [[ -z "$cand" ]]; then
     emit_check "frontdoor" "missing" 1 "" "the fno front door is not installed (looked in $BIN_DIR, $LINK_DIR and ~/.cargo/bin)." \
-      "run this script with --repair, or: curl -fsSL fno.sh | sh"
+      "run this script with --repair, or: curl -fsSL https://fno.sh | sh"
     return 0
   fi
   # `mux ls` is the discriminator: a foreign `fno` has no mux command and
@@ -244,8 +244,8 @@ usage: scripts/install/bootstrap.sh [--repair | --from-source DIR | --help]
   --repair         run the plugin's own installer (.claude-plugin/postinstall.sh),
                    then re-report. Never edits shell rc files.
   --from-source DIR  build+install from a checkout: cargo install of
-                   DIR/crates/fno and DIR/crates/fno-agent. Prints the
-                   plugin-registration step; never runs it.
+                   DIR/crates/fno, and the link fno-agent beside it. Prints
+                   the plugin-registration step; never runs it.
 EOF
 }
 
@@ -292,14 +292,14 @@ mode_from_source() {
     say "from-source: cargo install crates/fno (the front door; bounded at 900s) ..."
     if run_bounded 900 cargo install --locked --path "$checkout/crates/fno" >&2; then
       actions="${actions:+$actions,}\"cargo install crates/fno\""
+      # fno is also the agent program, when it is started by that name.
+      if ln -sf fno "${CARGO_INSTALL_ROOT:-${CARGO_HOME:-$HOME/.cargo}}/bin/fno-agent"; then
+        actions="$actions,\"link fno-agent\""
+      else
+        say "from-source: the link fno-agent failed."
+      fi
     else
       say "from-source: cargo install crates/fno failed."
-    fi
-    say "from-source: cargo install crates/fno-agent (three agent binaries) ..."
-    if run_bounded 900 cargo install --locked --path "$checkout/crates/fno-agent" >&2; then
-      actions="${actions:+$actions,}\"cargo install crates/fno-agent\""
-    else
-      say "from-source: cargo install crates/fno-agent failed."
     fi
   else
     say "from-source: no cargo; nothing was built. Install Rust (https://rustup.rs) and re-run."

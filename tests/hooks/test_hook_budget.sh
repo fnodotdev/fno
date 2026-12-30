@@ -190,6 +190,50 @@ rc=$?
 [[ ! -e "$ran" && -z "$out" && "$rc" == "0" ]] && pass "past threshold the read still runs, bounded at the busy tier" \
     || fail "threshold run: out='$out' rc=$rc"
 
+echo "=== session-start drain streams under a fired bound ==="
+
+# The real session-start drain hook under this lib, driven twice with a stub
+# fno. The drain advances its own read cursor before it prints, so two facts
+# must hold and each needs its own stub shape: the text reaches the caller
+# even when the bound fires (a stub that outlives the 1s bound - the old
+# capture-then-print path silently dropped it), and nothing the drain leaves
+# behind holds the caller's capture pipe (a stub that exits at once after
+# leaving a 6s helper - a leaked fd 3 copy holds the pipe for the helper's
+# whole life wherever the bound's group kill misses it, so this shape is the
+# discriminating probe for the pipe).
+DRAIN_HOOK="$REPO_ROOT/hooks/inject-mail-drain-session-start.sh"
+DRAIN_HOME="$TMP/drain-home"
+mkdir -p "$DRAIN_HOME"
+run_drain_hook() {  # $1: stub body lines after the echo; echoes "<secs>|<output>"
+    local bin="$TMP/stubbin-$RANDOM"
+    mkdir -p "$bin"
+    {
+        printf '#!/usr/bin/env bash\necho "[fno mail] drained drain-stream-%s"\n' "$RANDOM"
+        printf '%s\n' "$1"
+    } > "$bin/fno"
+    chmod +x "$bin/fno"
+    local t0=$SECONDS
+    local got
+    got="$(PATH="$bin:$PATH" HOME="$DRAIN_HOME" FNO_AGENT_HOME="$DRAIN_HOME/.fno/agents" \
+        FNO_HOOK_BUDGET_SECS=1 bash "$DRAIN_HOOK")"
+    printf '%s|%s' "$((SECONDS - t0))" "$got"
+}
+
+# Shape 1: the stub outlives the bound. The streamed text must survive it.
+drain_run="$(run_drain_hook 'sleep 6 >/dev/null 2>&1 &
+sleep 6')"
+[[ "${drain_run#*|}" == *"[fno mail] drained drain-stream-"* ]] \
+    && pass "fired bound still delivers the streamed drain text" \
+    || fail "streamed text missing: out='${drain_run#*|}'"
+
+# Shape 2: the stub exits at once and leaves the 6s helper behind. The hook
+# must end well before the helper does.
+drain_run="$(run_drain_hook 'sleep 6 >/dev/null 2>&1 &')"
+drain_secs="${drain_run%%|*}"
+[[ "$drain_secs" -lt 4 ]] \
+    && pass "a helper the drain leaves behind holds no pipe copy (${drain_secs}s)" \
+    || fail "capture held past the hook: ${drain_secs}s"
+
 echo "=== hook_cache_serve ==="
 
 load_lib fast

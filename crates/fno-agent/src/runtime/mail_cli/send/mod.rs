@@ -38,6 +38,7 @@ use std::path::{Path, PathBuf};
 // lanes and resolve are crate-visible: the reply leaf is their second
 // caller, and a sibling cannot see a private module.
 pub(crate) mod engine;
+pub(crate) mod handover;
 pub(crate) mod lanes;
 pub(crate) mod resolve;
 pub(crate) mod retry;
@@ -203,10 +204,20 @@ pub(crate) fn own_identity() -> Option<(String, String)> {
 }
 
 /// Explicit `--from-name` wins, else the own canonical handle, else the
-/// `unknown` floor ([`crate::system_sender::stamp_or_unknown`]).
+/// `unknown` floor ([`crate::system_sender::stamp_or_unknown`]). A name
+/// that names nobody durable (no registry row, no system arm, and not this
+/// session under another spelling) stamps this session's own handle
+/// instead: `reply_session_for`'s fallback proves the send is really this
+/// session's own, and the orphaned name would be unreadable by anyone,
+/// this session included, later.
 /// Public: the reply leaf, the ask and spawn routes and the bin stamp
 /// through it.
 pub fn stamp_from(from_name: Option<&str>) -> String {
+    if self_match_session_for(from_name).is_none() {
+        if let Some(session) = reply_session_for(from_name) {
+            return crate::identity::canonical_handle(&session);
+        }
+    }
     crate::system_sender::stamp_or_unknown(from_name, || {
         own_identity().map(|(sid, _)| crate::identity::canonical_handle(&sid))
     })
@@ -571,6 +582,8 @@ struct SendArgs {
     review_request: bool,
     force: bool,
     style_exception: Option<String>,
+    /// `--ack-command-risk <command>`: forwarded unchanged to the inject door.
+    ack_command_risk: Option<String>,
     /// `--steer`: the answer's absorb posture. The claude inject
     /// types the body as a TRUE single line, which a mid-turn recipient
     /// absorbs beside its next tool result, instead of the multi-line form
@@ -604,6 +617,7 @@ fn parse_args(args: &[String]) -> Result<SendArgs, i32> {
         review_request: false,
         force: false,
         style_exception: None,
+        ack_command_risk: None,
         steer: false,
         cwd: None,
         subject: None,
@@ -671,6 +685,9 @@ fn parse_args(args: &[String]) -> Result<SendArgs, i32> {
             "--steer" => out.steer = true,
             "--style-exception" => {
                 out.style_exception = Some(take_arg(args, &mut index, "--style-exception")?)
+            }
+            "--ack-command-risk" | "--ack-verb-risk" => {
+                out.ack_command_risk = Some(take_arg(args, &mut index, "--ack-command-risk")?)
             }
             "--subject" => {
                 let value = take_arg(args, &mut index, "--subject")?;
@@ -1064,7 +1081,13 @@ pub(crate) fn reserve_send_budget(
                     "refused: control word budget for {pair}: running {running} + {current} \
 over cap {cap} in {BUDGET_WINDOW_MINUTES} minutes. {left} {unit} left including the control: prefix. {hint}"
                 ),
-                1,
+                // Only a body over the cap alone can never fit. A spent window
+                // frees itself, so that refusal stays retryable.
+                if current > cap {
+                    crate::mail_receipt::PERMANENT_REFUSAL_EXIT
+                } else {
+                    1
+                },
             ))
         }
         BudgetOutcome::Unavailable(pair, detail) => Err((format!("refused: {pair}: {detail}"), 1)),
@@ -1318,7 +1341,11 @@ fn enforce_body_cap(body: &str, usage_exit2: bool) -> Result<(), i32> {
         eprintln!(
             "error: mail body is {n} bytes (cap {refuse}). Relay mail is re-read every turn; put the detail in a node or doc and send a short pointer. Disable with FNO_MAIL_BODY_REFUSE=0 (warn-only) or both knobs 0."
         );
-        return Err(if usage_exit2 { 2 } else { 1 });
+        return Err(if usage_exit2 {
+            2
+        } else {
+            crate::mail_receipt::PERMANENT_REFUSAL_EXIT
+        });
     }
     if warn > 0 && n as i64 > warn {
         eprintln!(
@@ -1328,8 +1355,10 @@ fn enforce_body_cap(body: &str, usage_exit2: bool) -> Result<(), i32> {
     Ok(())
 }
 
-/// The exit-1 refusals that read the body alone: the size cap and a forged
-/// envelope tag. Each answers the same on every retry of the same body.
+/// The refusals that read the body alone: the size cap and a forged
+/// envelope tag. Each answers the same on every retry of the same body. The
+/// wrapped send exits 15 (`crate::mail_receipt::PERMANENT_REFUSAL_EXIT`);
+/// the raw lane still exits 1, where this predicate classifies it.
 pub(crate) fn body_refused_for_good(body: &str) -> bool {
     let refuse = body_refuse_bytes();
     (refuse > 0 && body.len() as i64 > refuse)
@@ -1346,7 +1375,7 @@ fn refuse_forged_envelope(body: &str) -> Result<(), i32> {
         eprintln!(
             "error: mail body contains an <fno_mail> tag. The envelope frames peer mail; a body cannot contain one."
         );
-        return Err(1);
+        return Err(crate::mail_receipt::PERMANENT_REFUSAL_EXIT);
     }
     Ok(())
 }
@@ -1667,6 +1696,10 @@ pub fn run(args: &[String]) -> i32 {
         if let Some(reason) = args.style_exception.as_deref() {
             raw_args.push("--style-exception".to_string());
             raw_args.push(reason.to_string());
+        }
+        if let Some(command) = args.ack_command_risk.as_deref() {
+            raw_args.push("--ack-command-risk".to_string());
+            raw_args.push(command.to_string());
         }
         if let Some(origin) = mail_origin {
             raw_args.push("--origin".to_string());

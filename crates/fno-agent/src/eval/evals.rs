@@ -672,7 +672,7 @@ fn cohort_gate(
 ) -> CohortVerdict {
     let ids: Vec<String> = tasks.iter().map(|t| t.id.clone()).collect();
     let known = serde_json::to_string(&ids).unwrap_or_default();
-    let exe = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("fno-agent"));
+    let exe = crate::agent_binary::resolve();
     let out = match std::process::Command::new(exe)
         .args(["evals-attempt"])
         .args(["--cohorts-yaml"])
@@ -777,22 +777,8 @@ pub(crate) fn daemon_repo_root_from(
 
 /// The first `work.workspaces` project whose checkout holds `evals/bank`.
 fn workspace_bank_root() -> Option<std::path::PathBuf> {
-    #[derive(serde::Deserialize)]
-    struct Workspace {
-        #[serde(default)]
-        projects: Vec<Project>,
-    }
-    #[derive(serde::Deserialize)]
-    struct Project {
-        path: Option<String>,
-    }
-    let workspaces = crate::agents_config::config_lookup_global(&["work", "workspaces"])?;
-    let workspaces: std::collections::BTreeMap<String, Workspace> = workspaces.try_into().ok()?;
-    workspaces
-        .into_values()
-        .flat_map(|ws| ws.projects)
-        .filter_map(|project| project.path)
-        .map(|path| crate::github_app::expand_tilde(std::path::Path::new(&path)))
+    crate::agents_config::projects()
+        .into_iter()
         .find(|root| root.join("evals").join("bank").is_dir())
 }
 
@@ -800,7 +786,7 @@ fn workspace_bank_root() -> Option<std::path::PathBuf> {
 /// binary or an unreadable answer returns (2, {"error": ...}) so every
 /// caller refuses closed.
 fn attempt_door(flags: &[String], tail: &[String]) -> (i32, serde_json::Value) {
-    let exe = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("fno-agent"));
+    let exe = crate::agent_binary::resolve();
     let out = std::process::Command::new(exe)
         .arg("evals-attempt")
         .args(flags)
@@ -862,6 +848,9 @@ fn export_pairs_command(rest: &[String], out_path: &str) -> i32 {
             return 2;
         }
     };
+    if crate::own_conversations::allowed_or_say("evals export --pairs").is_none() {
+        return 1;
+    }
     let (sources, mut ctx) = crate::intel_corpus::local_export(&["claude", "codex"]);
     let out = std::path::Path::new(out_path);
     match crate::correction_pairs::export_pairs(&sources, days, &mut ctx, out) {

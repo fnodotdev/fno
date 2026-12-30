@@ -9,8 +9,9 @@
 //! cell diff. Half-blocks are plain cells and go straight into the frame.
 
 use std::cell::RefCell;
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Write};
 use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use crossterm::{cursor, queue, style};
 use image::DynamicImage;
@@ -18,6 +19,7 @@ use ratatui_core::buffer::{Buffer, CellDiffOption};
 use ratatui_core::layout::{Rect as RtRect, Size};
 use ratatui_core::style::Color as RtColor;
 use ratatui_core::widgets::Widget;
+use ratatui_image::picker::cap_parser::Parser;
 use ratatui_image::picker::{Picker, ProtocolType};
 use ratatui_image::{Image, Resize};
 
@@ -110,29 +112,134 @@ thread_local! {
 
 /// Pick the protocol once, for this process's terminal. It must run before
 /// anything reads stdin: the terminal's reply would otherwise reach a pane.
-pub(super) fn detect() {
+/// Returns the bytes typed during the probe, for the input channel.
+pub(super) fn detect() -> Vec<u8> {
     // Forces kitty, iterm2, sixel or halfblocks. Any but halfblocks still
     // queries, for the font size.
     let forced = std::env::var("FNO_MUX_IMAGE_PROTOCOL").ok();
-    let _ = PICKER.set(pick(forced.as_deref()));
+    let mut typed = Vec::new();
+    PICKER.get_or_init(|| pick(forced.as_deref(), &mut typed));
+    typed
 }
 
-fn pick(forced: Option<&str>) -> Picker {
+fn pick(forced: Option<&str>, typed: &mut Vec<u8>) -> Picker {
     let forced = forced.and_then(protocol_named);
     if forced == Some(ProtocolType::Halfblocks)
         || !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal())
     {
         return Picker::halfblocks();
     }
-    // The query ends on a status reply every terminal sends, so its crate
-    // default bound (2 s, restarted on each read) costs nothing. A shorter
-    // one is a trap: on a timeout the crate's query thread stays blocked on
-    // stdin, eats the next input, then restores cooked mode over our raw one.
-    let mut picker = Picker::from_query_stdio().unwrap_or_else(|_| Picker::halfblocks());
+    // The crate's query must only run against a terminal that answers: on a
+    // timeout its thread stays blocked on stdin, eats the next input, then
+    // restores cooked mode over our raw one. So ask first, on this thread.
+    let mut picker = if answers_status(typed) {
+        Picker::from_query_stdio().unwrap_or_else(|_| Picker::halfblocks())
+    } else {
+        Picker::halfblocks()
+    };
     if let Some(p) = forced {
         picker.set_protocol_type(p);
     }
     picker
+}
+
+/// The crate query's own bound.
+const STATUS_WAIT: Duration = Duration::from_secs(2);
+
+/// Send the status query the crate's query ends on, wrapped for tmux the same
+/// way, and wait for the reply without leaving a reader behind. Every byte
+/// read that is not the reply lands in `typed`.
+fn answers_status(typed: &mut Vec<u8>) -> bool {
+    // An unterminated line already queued wedges the macOS line discipline on
+    // the switch out of canonical mode, so leave it untouched.
+    let mut pending: libc::c_int = 0;
+    // SAFETY: FIONREAD writes one c_int.
+    if unsafe { libc::ioctl(0, libc::FIONREAD, &mut pending) } == 0 && pending > 0 {
+        return false;
+    }
+    // SAFETY: an all-zero termios is a valid out-parameter.
+    let mut saved: libc::termios = unsafe { std::mem::zeroed() };
+    // SAFETY: fd 0 and a valid termios pointer.
+    if unsafe { libc::tcgetattr(0, &mut saved) } != 0 {
+        return false;
+    }
+    let mut raw = saved;
+    raw.c_lflag &= !(libc::ICANON | libc::ECHO);
+    // Enter stays CR, as the client's raw mode delivers it.
+    raw.c_iflag &= !libc::ICRNL;
+    raw.c_cc[libc::VMIN] = 1;
+    raw.c_cc[libc::VTIME] = 0;
+    // SAFETY: as above.
+    if unsafe { libc::tcsetattr(0, libc::TCSANOW, &raw) } != 0 {
+        return false;
+    }
+    let answered = read_status_reply(typed);
+    // SAFETY: as above.
+    unsafe { libc::tcsetattr(0, libc::TCSANOW, &saved) };
+    answered
+}
+
+fn read_status_reply(typed: &mut Vec<u8>) -> bool {
+    let is_tmux = std::env::var("TERM").is_ok_and(|t| t.starts_with("tmux"))
+        || std::env::var("TERM_PROGRAM").is_ok_and(|t| t == "tmux");
+    if is_tmux {
+        // The crate turns this on before its query; without it tmux drops
+        // the wrapped bytes.
+        std::process::Command::new("tmux")
+            .args(["set", "-p", "allow-passthrough", "on"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .ok();
+    }
+    let (start, escape, end) = Parser::tmux_start_escape_end(is_tmux);
+    let mut out = std::io::stdout();
+    if write!(out, "{start}{escape}[5n{end}")
+        .and_then(|()| out.flush())
+        .is_err()
+    {
+        return false;
+    }
+    let deadline = Instant::now() + STATUS_WAIT;
+    let mut buf = [0u8; 256];
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return false;
+        }
+        let mut fd = libc::pollfd {
+            fd: 0,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: one valid pollfd, count 1.
+        let ready = unsafe { libc::poll(&mut fd, 1, left.as_millis().max(1) as libc::c_int) };
+        if ready <= 0 {
+            // A timeout or an interrupted poll: the deadline decides.
+            continue;
+        }
+        // SAFETY: the pointer and length are `buf`'s. Read the fd directly:
+        // std's buffered stdin could hold bytes the reader thread never sees.
+        let n = unsafe { libc::read(0, buf.as_mut_ptr().cast(), buf.len()) };
+        if n <= 0 {
+            return false;
+        }
+        typed.extend(buf.iter().take(n as usize));
+        if take_status_reply(typed) {
+            return true;
+        }
+    }
+}
+
+/// Cut the first device status reply (`ESC [ 0 n`) out of `bytes`.
+fn take_status_reply(bytes: &mut Vec<u8>) -> bool {
+    const REPLY: &[u8] = b"\x1b[0n";
+    let Some(at) = bytes.windows(REPLY.len()).position(|w| w == REPLY) else {
+        return false;
+    };
+    bytes.drain(at..at + REPLY.len());
+    true
 }
 
 fn protocol_named(name: &str) -> Option<ProtocolType> {
@@ -293,6 +400,16 @@ mod tests {
         w: 8,
         h: 4,
     };
+
+    #[test]
+    fn only_the_status_reply_leaves_the_typed_bytes() {
+        let mut bytes = b"a\x1b[0nb\r".to_vec();
+        assert!(take_status_reply(&mut bytes));
+        assert_eq!(bytes, b"ab\r");
+        let mut typed = b"\x1b[A".to_vec();
+        assert!(!take_status_reply(&mut typed));
+        assert_eq!(typed, b"\x1b[A");
+    }
 
     #[test]
     fn escape_protocols_render_bytes_positioned_at_the_rect() {
