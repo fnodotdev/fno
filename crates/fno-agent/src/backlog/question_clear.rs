@@ -171,6 +171,13 @@ pub(crate) fn answer_caveat(graph: &Path, qid: &str) -> Option<Caveat> {
     Caveat::of(&serde_json::from_str(&data).ok()?)
 }
 
+/// Whether a decision row is the user's own proven word. An agent's row reads
+/// `agent` or `role`, a relayed chat answer reads `chat_attested`.
+pub(crate) fn is_from_user(row: &Value) -> bool {
+    crate::decision_index::authority_of(row) == "operator"
+        && crate::decision_index::proof_note(row).is_none()
+}
+
 fn needs_board(row: &Value) -> bool {
     row.pointer("/needs_board").and_then(Value::as_bool) == Some(true)
 }
@@ -809,6 +816,7 @@ fn withdrawal_notice(
         asker: asker.to_string(),
         session_id: (!session.is_empty()).then(|| session.to_string()),
         decision_id: String::new(),
+        from_user: false,
         caveat: None,
         body: Some(match withdrawn.duplicate_of.as_deref() {
             Some(twin) => format!(
@@ -932,6 +940,8 @@ pub struct Delivery {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     pub decision_id: String,
+    /// The user's own proven answer: not an agent's clear, not a relay.
+    pub from_user: bool,
     /// Why this answer does less than one on the board.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub caveat: Option<Caveat>,
@@ -1473,6 +1483,7 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
             } else {
                 format!("outstanding: closed {shown} ({named} {label})")
             });
+            let from_user = event.pointer("/data").is_some_and(is_from_user);
             let caveat = event.pointer("/data").and_then(Caveat::of);
             if let Some(caveat) = caveat {
                 answer
@@ -1501,11 +1512,9 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
             }
             // A replay finishes what a proven board answer started.
             let by_user = operator_can_grant(req)
-                || event.pointer("/data").is_some_and(|row| {
-                    crate::decision_index::authority_of(row) == "operator"
-                        && crate::decision_index::proof_note(row).is_none()
-                        && !from_device(row)
-                });
+                || event
+                    .pointer("/data")
+                    .is_some_and(|row| is_from_user(row) && !from_device(row));
             if let Some(subject) = merge_grant_subject(question_event) {
                 if !by_user
                     && req
@@ -1600,6 +1609,7 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
                         .and_then(Value::as_str)
                         .map(str::to_string),
                     decision_id,
+                    from_user,
                     caveat,
                     body: None,
                 });

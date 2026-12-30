@@ -567,6 +567,7 @@ pub(crate) fn deliver(delivery: &crate::question_clear::Delivery, answer: &str) 
             &delivery.decision_id,
             answer,
             delivery.caveat,
+            delivery.from_user,
         ),
     }
 }
@@ -670,6 +671,7 @@ fn deliver_answer(
     decision_id: &str,
     answer: &str,
     caveat: Option<Caveat>,
+    from_user: bool,
 ) -> String {
     // Every message names the question and its decision by their sequential
     // numbers; the hashes stay input forms.
@@ -685,35 +687,10 @@ fn deliver_answer(
             "outstanding: {shown} answered; no asker on record (lead escalation), nobody to wake. {recovery}"
         );
     }
-    // Resolve by the full session id first, falling back to the eight-digit
-    // handle: the full id was in hand at ask time and is unique by
-    // construction.
-    let token = session_id.filter(|s| !s.is_empty()).unwrap_or(asker);
-    let reach = crate::mail_cli::send::resolve::resolve_reachable(token);
-    if !reach.ambiguous.is_empty() {
-        return format!(
-            "outstanding: {shown} answered; asker {asker} is ambiguous across {} stored sessions, not delivered (never guess). Decision {did}",
-            reach.ambiguous.len()
-        );
-    }
-    let Some(session) = reach.hit else {
-        return format!(
-            "outstanding: {shown} answered, but the answer did NOT reach asker {asker}: it has no stored session. Type the answer in that agent's own window. {recovery}"
-        );
+    let full_id = match asker_session(&shown, &did, asker, session_id, from_user) {
+        Asker::At(full_id) => full_id,
+        Asker::Nobody(posture) => return posture,
     };
-    let full_id = if session.session_id.is_empty() {
-        token.to_string()
-    } else {
-        session.session_id.clone()
-    };
-    if crate::mail_cli::send::resolve::resolve_reachable(&full_id)
-        .hit
-        .is_none()
-    {
-        return format!(
-            "outstanding: {shown} answered; asker {asker} is not live, so nobody was woken. {recovery}"
-        );
-    }
     // One copy, mid-turn: a pane asker takes the pane lane, whose typed
     // form a mid-turn claude absorbs with newlines kept; a paneless asker
     // takes the control.sock lane as one true line (the user's ruling for
@@ -724,6 +701,13 @@ fn deliver_answer(
     } else {
         "--steer"
     };
+    // The pass names the question, and the gate re-reads its stored answer.
+    let answer_to = from_user.then_some(qid);
+    let kept = keep_reason(&full_id, asker, answer_to);
+    // The user's answer is sent live or not at all: nothing drains a kept one.
+    if from_user && kept.is_some() {
+        return not_sent(qid, &shown, &did, asker, session_id, &full_id);
+    }
     let mut body = format!("Answer to your question {shown} \"{question}\": {answer}.");
     if let Some(caveat) = caveat {
         body.push(' ');
@@ -739,24 +723,36 @@ fn deliver_answer(
         STYLE_EXCEPTION.to_string(),
         "--from-name".to_string(),
         DELIVERY_SENDER.to_string(),
-        transport.to_string(),
     ];
+    if kept.is_none() {
+        argv.push(transport.to_string());
+    }
     // The operator origin tells the asker the user spoke.
     if caveat != Some(Caveat::Unproven) {
         argv.extend(["--origin".to_string(), "operator".to_string()]);
     }
-    let (code, detail) = mail_send_captured(&argv);
+    let (code, detail) = mail_send_answer(&argv, answer_to);
+    // One send per answer: the pass is spent whatever the send did.
+    if let Some(qid) = answer_to {
+        crate::mail_hold::spend_answer_pass(qid);
+    }
     let unconfirmed = send_is_unconfirmed(code);
     if code != 0 && !unconfirmed {
+        tell_user(from_user, &did_not_arrive(&shown, asker, &detail));
         return format!(
             "outstanding: {shown} answered, but the answer did NOT reach asker {asker}: delivery failed ({detail}). Type the answer in that agent's own window, or retry: fno mail send {full_id} \"<the answer>\" --style-exception \"operator answer verbatim\""
         );
+    }
+    if let Some(why) = kept {
+        crate::attention_reply::mark_endpoint_delivery(qid, "held", &why, session_id);
+        return format!("outstanding: {shown} answered and kept: {why}. (decision {did})");
     }
     // The send is accepted by some lane, so the answer reaches the asker
     // exactly once through it: the terminal delivery row keeps the
     // attention ladder from adding its resume copy on top.
     crate::attention_reply::mark_endpoint_delivery(
         qid,
+        "landed",
         &format!(
             "the answer endpoint's own send accepted ({})",
             detail
@@ -778,6 +774,118 @@ fn deliver_answer(
         format!(": {detail}")
     };
     format!("outstanding: {shown} answered; mail to {asker}{evidence} (decision {did})")
+}
+
+/// The session an answer goes to, or the posture line that says why nobody
+/// gets it.
+enum Asker {
+    At(String),
+    Nobody(String),
+}
+
+fn asker_session(
+    shown: &str,
+    did: &str,
+    asker: &str,
+    session_id: Option<&str>,
+    from_user: bool,
+) -> Asker {
+    let recovery = format!("Decision {did}; recover it via: fno inbox decisions");
+    // Resolve by the full session id first, falling back to the eight-digit
+    // handle: the full id was in hand at ask time and is unique by
+    // construction.
+    let token = session_id.filter(|s| !s.is_empty()).unwrap_or(asker);
+    let reach = crate::mail_cli::send::resolve::resolve_reachable(token);
+    if !reach.ambiguous.is_empty() {
+        tell_user(
+            from_user,
+            &did_not_arrive(shown, asker, "the asker name is ambiguous"),
+        );
+        return Asker::Nobody(format!(
+            "outstanding: {shown} answered; asker {asker} is ambiguous across {} stored sessions, not delivered (never guess). Decision {did}",
+            reach.ambiguous.len()
+        ));
+    }
+    let Some(session) = reach.hit else {
+        tell_user(
+            from_user,
+            &did_not_arrive(shown, asker, "it has no stored session"),
+        );
+        return Asker::Nobody(format!(
+            "outstanding: {shown} answered, but the answer did NOT reach asker {asker}: it has no stored session. Type the answer in that agent's own window. {recovery}"
+        ));
+    };
+    let full_id = if session.session_id.is_empty() {
+        token.to_string()
+    } else {
+        session.session_id.clone()
+    };
+    if crate::mail_cli::send::resolve::resolve_reachable(&full_id)
+        .hit
+        .is_none()
+    {
+        return Asker::Nobody(format!(
+            "outstanding: {shown} answered; asker {asker} is not live, so nobody was woken. {recovery}"
+        ));
+    }
+    Asker::At(full_id)
+}
+
+/// The user's answer that unsent text or a hold kept from the asker: the
+/// delivery row reads failed, and the user is told how to hand it over.
+fn not_sent(
+    qid: &str,
+    shown: &str,
+    did: &str,
+    asker: &str,
+    session_id: Option<&str>,
+    full_id: &str,
+) -> String {
+    let now = chrono::Utc::now();
+    let why = if crate::mail_hold::holds_unsent_text(full_id, now) {
+        "its prompt line holds unsent text. Send that line, then type the answer in that window"
+    } else if crate::mail_hold::live_hold(full_id, now)
+        .is_some_and(|hold| hold.set_by() == fno_mail::hold::SetBy::User)
+    {
+        "do-not-disturb is on for it. Type the answer in that window after do-not-disturb ends"
+    } else {
+        "a hold is on it. Type the answer in that window after the hold ends"
+    };
+    crate::attention_reply::mark_endpoint_delivery(qid, "failed", why, session_id);
+    tell_user(true, &did_not_arrive(shown, asker, why));
+    format!(
+        "outstanding: {shown} answered, but the answer did NOT go in to asker {asker}: {why}. (decision {did})"
+    )
+}
+
+/// Why the answer waits, or None to send it live. A hold, or unsent text in
+/// the asker's prompt line, keeps it: the plain send queues it on the bus and
+/// the hold's release drains it.
+fn keep_reason(full_id: &str, asker: &str, answer_to: Option<&str>) -> Option<String> {
+    let now = chrono::Utc::now();
+    if crate::mail_hold::holds_unsent_text(full_id, now) {
+        return Some(format!(
+            "not delivered: {asker}'s prompt line holds unsent text, the answer is queued on the bus"
+        ));
+    }
+    // Only a hold with an end keeps an answer. A bus-only row has none, and
+    // the ladder's resume is still what reaches it.
+    let verdict = crate::mail_hold::gate_with(full_id, None, now, answer_to);
+    verdict.until.and(verdict.receipt)
+}
+
+/// The words for an answer that was not sent.
+fn did_not_arrive(shown: &str, asker: &str, why: &str) -> String {
+    format!("Your answer to {shown} did not arrive at {asker}: {why}")
+}
+
+/// Put one line in front of the user (the mux window when one is attached).
+/// The fno window has already said "recorded, delivering", so a send that
+/// failed or was held must say so here. An agent's clear tells no one.
+fn tell_user(from_user: bool, body: &str) {
+    if from_user {
+        crate::operator_notice::notify_operator_confirmed("fno answer", body, None);
+    }
 }
 
 /// Exits that leave the answer possibly with the asker: the send's durable or
@@ -810,10 +918,21 @@ fn registry_row_names_pane(session_id: &str, rows: &[Value]) -> bool {
 /// line is the evidence the delivered posture leads with. Returns
 /// `(code, detail)` with Python's failure codes: 124 timed out, 127 spawn.
 pub(crate) fn mail_send_captured(argv: &[String]) -> (u32, String) {
+    mail_send_answer(argv, None)
+}
+
+/// [`mail_send_captured`] for a send that may carry the user's own answer:
+/// `answer_to` names the question whose stored answer passes the asker's
+/// conversation hold.
+fn mail_send_answer(argv: &[String], answer_to: Option<&str>) -> (u32, String) {
     use std::io::Read;
     use std::process::{Command, Stdio};
     let mut command = Command::new(&argv[0]);
     command.args(&argv[1..]);
+    command.env_remove(crate::mail_hold::USER_ANSWER_ENV);
+    if let Some(to) = answer_to {
+        command.env(crate::mail_hold::USER_ANSWER_ENV, to);
+    }
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
