@@ -3592,7 +3592,6 @@ mod tests {
         );
         let closed = GcRow {
             on_screen: false,
-            open_prompt: false,
             ..shown.clone()
         };
         assert_eq!(gc_decide(&closed, 900).0, GcAction::Retire);
