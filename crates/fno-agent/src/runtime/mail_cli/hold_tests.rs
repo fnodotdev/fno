@@ -32,6 +32,18 @@ fn release_counts_only_mail_absent_from_the_transcript() {
         }
         let result: ReleaseCount = serde_json::from_value(release(sid, 0, true).0).unwrap();
         assert_eq!(result.held_count, 1);
+
+        // A digest on record names the rows it carried, whatever the harness:
+        // a try that read not-confirmed is never typed twice.
+        let rollout = home.join("rollout.jsonl");
+        let digest = "2 held messages · sent 13:23 · held 3m\n`@lead · fmail-7`\nhi\n`w x2, newest 1m, ids fmail-8,fmail-9`";
+        let seen = json!({"type":"user", "message":"`@lead · fmail-5`\nread elsewhere"});
+        let typed = json!({"type":"response_item", "text": digest});
+        std::fs::write(&rollout, format!("{seen}\n{typed}\n")).unwrap();
+        let ids = ["fmail-5", "fmail-7", "fmail-8", "fmail-9", "fmail-99"].map(String::from);
+        let mut found: Vec<String> = typed_in_digest(&rollout, &ids).into_iter().collect();
+        found.sort();
+        assert_eq!(found, ["fmail-7", "fmail-8", "fmail-9"]);
     });
 }
 

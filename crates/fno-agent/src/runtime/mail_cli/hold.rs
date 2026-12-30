@@ -376,11 +376,16 @@ pub(crate) fn release(session_id: &str, held_for_s: i64, clear: bool) -> (Value,
     let cut = crate::mail_inflight::first_marked(&rows, &drain_id);
     let waits_on_flight = cut == Some(0);
     merged.truncate(cut.unwrap_or(merged.len()));
+    // An unconfirmed try can have landed: never type those again.
+    let landed = match (&lock, &sid) {
+        (Ok(_), Some(sid)) => retire_landed(&mut merged, sid, handle, &bus, &msgs),
+        _ => 0,
+    };
     let more = cut.is_some();
     let held_count = merged.len();
 
     let mut miss_reason: Option<String> = None;
-    let mut outcome = "empty".to_string();
+    let mut outcome = if landed > 0 { "delivered" } else { "empty" }.to_string();
     if lock.is_err() || waits_on_flight {
         outcome = "inject-missed".to_string();
         miss_reason = Some("release-busy".to_string());
@@ -462,27 +467,98 @@ fn deliver_batch(
     }
     let state = deliver_held(sid, &turn);
     if !state.reached() {
+        let reason = state.reason().map(|r| truncate_160(r.to_string()));
+        // The bytes may be in, not yet on record. The marks then stay, so no
+        // lane types these rows until they expire and the transcript shows.
+        let may_be_in = reason.as_deref().is_some_and(|r| {
+            ["not-confirmed", "probe-unavailable", "unreadable"]
+                .iter()
+                .any(|word| r.contains(word))
+        });
         for id in &ids {
-            crate::mail_inflight::unmark(sid, id);
+            if may_be_in {
+                // The lane's own mark drops one of these on a miss.
+                crate::mail_inflight::mark(sid, id);
+            } else {
+                crate::mail_inflight::unmark(sid, id);
+            }
         }
-        return Err(state.reason().map(|r| truncate_160(r.to_string())));
+        return Err(reason);
     }
+    retire(merged, &state, sid, handle, bus, msgs);
+    Ok(())
+}
+
+/// Ack `rows` as delivered to `sid`.
+fn retire(
+    rows: &[Value],
+    state: &DeliveryState,
+    sid: &str,
+    handle: &str,
+    bus: &std::path::Path,
+    msgs: &[Value],
+) {
     let form = crate::spawn_context::session_identity_key(sid);
-    for id in &ids {
-        crate::mail_notify_self::advance_main_cursor(bus, msgs, &form, id);
-    }
-    for m in merged {
+    for m in rows {
+        let id = str_field(m, "id", "?");
+        crate::mail_notify_self::advance_main_cursor(bus, msgs, &form, &id);
         // Without the state row a sender's retry would type this message a
         // second time.
-        crate::mail_receipt::record(
-            &str_field(m, "id", "?"),
-            &state,
-            &str_field(m, "from", "?"),
-            sid,
-        );
+        crate::mail_receipt::record(&id, state, &str_field(m, "from", "?"), sid);
         crate::mail_notify_self::emit_marker(handle, m, "printed");
     }
-    Ok(())
+}
+
+/// Drop from `merged` the rows a digest in `sid`'s transcript already carries,
+/// and ack the leading ones. A later one is passed when the rest delivers.
+fn retire_landed(
+    merged: &mut Vec<Value>,
+    sid: &str,
+    handle: &str,
+    bus: &std::path::Path,
+    msgs: &[Value],
+) -> usize {
+    let Some(transcript) = crate::mail_inject::recipient_transcript(sid) else {
+        return 0;
+    };
+    let ids: Vec<String> = merged.iter().map(|m| str_field(m, "id", "?")).collect();
+    let typed = typed_in_digest(&transcript, &ids);
+    let lead = ids.iter().take_while(|id| typed.contains(*id)).count();
+    retire(
+        &merged[..lead],
+        &DeliveryState::Injected,
+        sid,
+        handle,
+        bus,
+        msgs,
+    );
+    merged.retain(|m| !typed.contains(&str_field(m, "id", "?")));
+    typed.len()
+}
+
+/// Which of `ids` a held-mail digest in `transcript` names. Only digest rows
+/// count, so an id the session merely read elsewhere is still typed.
+fn typed_in_digest(transcript: &std::path::Path, ids: &[String]) -> HashSet<String> {
+    let text = std::fs::read_to_string(transcript).unwrap_or_default();
+    let digests: Vec<&str> = text
+        .lines()
+        .filter(|row| row.contains(" held messages · "))
+        .collect();
+    let names = |row: &str, token: &str| {
+        row.match_indices(token).any(|(at, _)| {
+            row.get(at + token.len()..)
+                .and_then(|rest| rest.chars().next())
+                .is_some_and(|next| !next.is_ascii_alphanumeric())
+        })
+    };
+    ids.iter()
+        .filter(|id| {
+            // The digest shows the numbered token, not the bus row's id.
+            let token = crate::numbers::mail_token_read(id);
+            digests.iter().any(|row| names(row, &token))
+        })
+        .cloned()
+        .collect()
 }
 
 /// The release marker, in the hybrid row shape the deleted Python emitter

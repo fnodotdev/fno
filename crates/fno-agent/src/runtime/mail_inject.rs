@@ -2106,6 +2106,18 @@ fn forged_envelope_decision(text: &str) -> Option<i32> {
     forged_envelope_decision_at(text, None)
 }
 
+/// The file that records `session`'s accepted turns, by its row's harness.
+/// None when the harness keeps none or it is not there yet.
+pub(crate) fn recipient_transcript(session: &str) -> Option<PathBuf> {
+    let harness = resolve_row_harness(session)?;
+    let cwd = resolve_row_cwd(session);
+    let pi_store = crate::pi::pi_store(&cwd).ok();
+    match resolve_confirm(&harness, session, &cwd, pi_store.as_ref(), &grok_root()) {
+        LaneConfirm::Transcript { path, .. } => Some(path),
+        _ => None,
+    }
+}
+
 /// The registry row's harness name for `session`, for the pane lane's
 /// confirm-target resolution; None reads claude (the largest confirm set).
 fn resolve_row_harness(session: &str) -> Option<String> {
