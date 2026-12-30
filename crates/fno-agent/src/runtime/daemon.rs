@@ -31,6 +31,7 @@ mod blocking_bound;
 mod claude_stop;
 mod keeper_stop;
 mod late_bind;
+mod pane_presence;
 mod terminal_stop_sweep;
 pub(crate) use terminal_stop_sweep::terminal_stop_sweep;
 mod fleet_arms;
@@ -52,6 +53,9 @@ use self::claude_stop::stop_claude;
 use self::keeper_stop::stop_keeper_row;
 use self::late_bind::late_bind_codex_sessions;
 use self::lifecycle::entry_for_lifecycle;
+use self::pane_presence::keeper_child_unproven;
+pub use self::pane_presence::PaneProbe;
+pub(crate) use self::pane_presence::{orphaned_pane_child, run_mux_pane_probe};
 use self::roster_death::claude_row_provably_absent;
 pub(crate) use self::roster_death::{claude_row_id, pid_is_gone, row_death_reason};
 pub(crate) use self::store_socket_sweep::store_socket_sweep;
@@ -1110,7 +1114,7 @@ pub async fn bind_supervisor_socket(
     }
     let _ = std::fs::remove_file(&sock);
 
-    let listener = match UnixListener::bind(&sock) {
+    let listener = match connection::bind_main(home) {
         Ok(l) => l,
         Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
             // Defensive: should be unreachable while we hold the lock.
@@ -1213,6 +1217,7 @@ pub async fn run(home: AgentsHome, opts: DaemonOptions) -> Result<(), DaemonErro
         }
         Err(e) => return Err(e),
     };
+    let doors = connection::Doors::open(listener, &home);
     crate::truth_probe::start_daemon_warm(&home);
     let sock_path = home.supervisor_sock();
     let bound_ino = std::fs::metadata(&sock_path).ok().map(|m| m.ino());
@@ -1223,9 +1228,9 @@ pub async fn run(home: AgentsHome, opts: DaemonOptions) -> Result<(), DaemonErro
         &std::env::current_dir().unwrap_or_else(|_| home.root().to_path_buf()),
     );
     let report = recover_with_policy(&home, &emitter, destructive)?;
+    tokio::task::spawn_blocking(crate::plugin_tree::refresh_installed);
 
-    // Architecture B (plan): ONE bounded reconcile sweep on startup,
-    // as part of recovery, CONCURRENTLY with the accept loop, so a
+    // Architecture B: ONE bounded startup reconcile, CONCURRENT with the accept loop, so a
     // large roster no longer keeps a cold daemon silent while it probes. Reuses
     // the same bounded machinery as the `reconcile` RPC (fairness order +
     // 250ms/probe + 5s budget). Strictly non-fatal: a sweep that returns an
@@ -1430,21 +1435,10 @@ pub async fn run(home: AgentsHome, opts: DaemonOptions) -> Result<(), DaemonErro
     // `daemon_exited` can tell an abnormal ending from a graceful one.
     let exit_reason: &str = loop {
         tokio::select! {
-            accepted = listener.accept() => {
-                if let Ok((stream, _)) = accepted {
+            accepted = doors.accept() => {
+                if let Ok((stream, door)) = accepted {
                     last_activity = Instant::now();
-                    // Serve each connection in its own task so a slow or hung
-                    // client cannot block the accept loop, SIGTERM, or other
-                    // clients (Gemini high). Shared state is advisory-lock
-                    // protected, so concurrent handling is safe.
-                    let ctx = Arc::clone(&ctx);
-                    let admission = Arc::clone(&request_admission);
-                    let live = Arc::clone(&live_conns);
-                    live.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    tokio::spawn(async move {
-                        connection::serve_connection(ctx, admission, stream).await;
-                        live.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-                    });
+                    connection::serve(&ctx, &request_admission, &live_conns, stream, door);
                 }
             }
             _ = sigterm.recv() => {
@@ -1583,7 +1577,7 @@ pub async fn run(home: AgentsHome, opts: DaemonOptions) -> Result<(), DaemonErro
         .map(|ino| socket_inode_matches(&sock_path, ino))
         .unwrap_or(true);
     if still_ours {
-        let _ = std::fs::remove_file(&sock_path);
+        connection::remove_sockets(&ctx.home);
     }
     crate::quiet_retire::log_exit(exit_reason);
     emit_state(&ctx.emitter, DaemonState::Exited);
@@ -2220,7 +2214,7 @@ async fn spawn_claude_stream_lane(
             return Response::err(
                 req.id,
                 ErrorCode::InvalidParams,
-                "claude has no fresh interactive host; adopt an idle session: `fno agent promote <name> --from <session-uuid> --provider claude`",
+                "claude has no fresh interactive host; adopt an idle session: `fno agent registry adopt <session-uuid>`",
             );
         }
     };
@@ -3578,15 +3572,17 @@ fn keeper_thread_sock(entry: &RegistryEntry) -> Option<std::path::PathBuf> {
 /// with. Only a seated subscriber's Kill is honored (pane_keeper.rs: first
 /// come, first seated; the slot clears on disconnect), so a viewer holding
 /// the seat makes this time out and the caller refuses rather than reporting
-/// a stop it did not perform. On Kill the keeper SIGKILLs the child, unlinks
-/// its socket and exits, so "down" here covers keeper AND child.
-async fn stop_keeper_confirmed(sock: &std::path::Path) -> bool {
+/// a stop it did not perform. On Kill the keeper ends the child, unlinks
+/// its socket and exits. A refused socket alone is not that: a keeper that died
+/// got no Kill, so the row's child is read too, and its socket file is kept.
+async fn stop_keeper_confirmed(sock: &std::path::Path, entry: &RegistryEntry) -> bool {
     use tokio::io::AsyncWriteExt;
     if let Ok(mut conn) = tokio::net::UnixStream::connect(sock).await {
         let frame = crate::pane_keeper::encode(&crate::pane_keeper::Frame::Kill);
         let _ = tokio::time::timeout(WORKER_ACK_WRITE_TIMEOUT, conn.write_all(&frame)).await;
     }
-    let down = worker_down_within(sock, Duration::from_secs(5)).await;
+    let down = worker_down_within(sock, Duration::from_secs(5)).await
+        && keeper_child_unproven(entry).is_none();
     if down {
         // A SIGKILLed keeper cannot unlink its own socket; reap the stale
         // file only after the listener is confirmed gone (Codex P1 rule).
@@ -3608,7 +3604,7 @@ pub(crate) async fn stop_worker_confirmed_for_home(
     // A lane-B keeper thread's lifecycle lives on its own socket (see
     // `keeper_thread_sock`); delegate before any worker_sock probe.
     if let Some(sock) = keeper_thread_sock(entry) {
-        return stop_keeper_confirmed(&sock).await;
+        return stop_keeper_confirmed(&sock, entry).await;
     }
     // A footnote or muse row has no worker socket: its pid (a headless child,
     // or a thread host that cancels the turn on SIGINT) leads its own group,
@@ -3766,66 +3762,6 @@ pub(crate) async fn pid_gone_within(
     }
 }
 
-/// What a read-only look at the pane referent proved. `Unknown` is the
-/// fail-closed posture: a probe that cannot prove absence changes nothing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PaneProbe {
-    Present,
-    Absent,
-    Unknown,
-}
-
-/// Probe whether the pane a registry row's mux ref names still exists, without
-/// touching it: a one-line `pane read` against that session. The absence
-/// vocabulary is the same `mux_pane_is_absent` set the kill cascade trusts, so
-/// "absent" means the mux layer itself said the pane is gone.
-pub(crate) fn run_mux_pane_probe(session: &str, pane_id: u64) -> PaneProbe {
-    let pane = pane_id.to_string();
-    let mut child = match std::process::Command::new(crate::scrape::fno_bin())
-        .args([
-            "mux", "pane", "read", "--server", session, "--lines", "1", &pane,
-        ])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-    {
-        Ok(child) => child,
-        Err(_) => return PaneProbe::Unknown,
-    };
-    let deadline = std::time::Instant::now() + CASCADE_TIMEOUT;
-    loop {
-        match child.try_wait() {
-            Ok(Some(exit)) => {
-                if exit.success() {
-                    return PaneProbe::Present;
-                }
-                let output = child.wait_with_output().ok();
-                let detail = output
-                    .as_ref()
-                    .map(|o| {
-                        let mut text = String::from_utf8_lossy(&o.stderr).to_ascii_lowercase();
-                        text.push_str(&String::from_utf8_lossy(&o.stdout).to_ascii_lowercase());
-                        text
-                    })
-                    .unwrap_or_default();
-                if mux_pane_is_absent(&detail) {
-                    return PaneProbe::Absent;
-                }
-                return PaneProbe::Unknown;
-            }
-            Ok(None) if std::time::Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return PaneProbe::Unknown;
-            }
-            Err(_) => return PaneProbe::Unknown,
-        }
-    }
-}
-
 /// A row whose ONE live ref is a mux pane is as live as that pane: the stored
 /// enum only records what fno last wrote, so the gate must test the referent.
 /// Proof of absence comes only from the probe's `Absent` verdict.
@@ -3929,6 +3865,15 @@ async fn handle_rm_with(
     let audit = RemovalAuditContext::from_request(req, &entry);
     if let Some(held) = audit.pin_hold(&ctx.home, &entry) {
         return Response::err(req.id, ErrorCode::InvalidStatus, held);
+    }
+    if !force {
+        if let Some(reason) = off_executor(|| rm_teardown::unended_child(&entry)) {
+            let detail = format!(
+                "agent {name}: {reason}. The row is kept; `fno agent session rm {name} --force` \
+                 drops it after you have checked"
+            );
+            return Response::err(req.id, ErrorCode::Busy, detail);
+        }
     }
     // Computed once (self-review finding): every other reference in this
     // handler reuses this allocation instead of re-deriving the same short id.
@@ -4093,12 +4038,16 @@ async fn handle_rm_with(
     // process and can still be alive, so it needs the same confirmation.
     if entry.status == AgentStatus::Live
         && (force || provably_gone || !crate::gc_native::stop_precedes_removal(&entry))
-        && !stop_worker_confirmed(ctx, &entry).await
+        && !stop_worker_confirmed(ctx, &rm_teardown::stop_view(&entry, force)).await
     {
+        let why = keeper_child_unproven(&entry)
+            .filter(|_| !force)
+            .map(|reason| format!(": {reason}, or pass --force"))
+            .unwrap_or_default();
         return Response::err(
             req.id,
             ErrorCode::Internal,
-            format!("agent {name}: could not stop the worker before removing a live row; refusing to orphan a live PTY"),
+            format!("agent {name}: could not stop the worker before removing a live row; refusing to orphan a live PTY{why}"),
         );
     }
     // Orphaned entries are removed with no subprocess action (AC8-FR); the

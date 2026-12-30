@@ -519,7 +519,7 @@ _resolve_plan_node() {
   local -a match_ids=() unit_ids=()
   [[ "$raw_target" == /* ]] || raw_target="$repo_root/$raw_target"
   target="$(realpath "$raw_target" 2>/dev/null || printf '%s' "$raw_target")"
-  rows="$("${FNO_AGENT_FRONT:-fno}" backlog script-door rows 2>/dev/null)" || return 0
+  rows="$(FNO_FRONT_DOOR=1 "${FNO_AGENT_FRONT:-fno}" backlog script-door rows 2>/dev/null)" || return 0
   while IFS=$'\t' read -r id plan contained; do
     [[ -n "$plan" ]] || continue
     [[ "$plan" == /* ]] && abs="$plan" || abs="$repo_root/$plan"

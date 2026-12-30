@@ -36,7 +36,7 @@ resolve node  →  fno do target start <node>   worktree off origin/main + claim
               →  implement                  edit the plan; atomic commits as you go
               →  validate                    cargo fmt --check, bash scripts/ci/check-file-budget.sh, fno doctor lint style  (the receipt's tests: line says where tests run)
               →  docs step                   fno do docs surface --diff-base origin/main; a non-empty list is a user-facing change, so run the docs step (references/docs-step.md) before review; the ship phase puts `Docs: fno-web#<n>` in the PR body
-              →  review                      /fno:review <size> --comment on local HEAD, in this session (held; posts when the PR opens); a named config.review.reviewers entry replaces this step - run its invocation, then emit
+              →  review                      /fno:review <size> --comment on local HEAD, in this session (held; posts when the PR opens), or --fresh when review.posture is independent_review (references/phase-bodies.md); a named config.review.reviewers entry replaces this step - run its invocation, then emit
               →  fix + re-review             only when the round raised findings; one clean round is enough
               →  /fno:ship pr create                  runs inline in this session; the body carries the reviewed-at line
               →  <promise>MISSION COMPLETE...  PR green + reviewed = done; merge if config.auto_merge.enabled
@@ -104,7 +104,7 @@ The stop hook reads your final message and makes ONE decision from it. There are
 
    loop-check renews the node claim lease over the window and idles the session to ZERO re-invocations until the watcher fires. That idle reads no PR state, so the tag must name what you actually wait on. The watcher MUST be harness-tracked (background Bash / Monitor). A detached process (`nohup`, `disown`, a trailing `&` on the task itself) exits without waking anyone. The session then idles forever. When the watcher exits settled, proceed. When the bound fired with the check still pending, re-arm and re-emit. A watcher dies with its host. After a resume, arm a new one.
 
-   **A wait on a person gets the person tag and no watcher.** That covers a question, a lead's order and a merge freeze. End the turn with `<watching reason="person" on="<question id>|lead|freeze">`. The answer wakes you.
+   **A person wait gets a tag, not a watcher.** Questions, lead orders, freezes and typed user lines count. End the turn with `<watching reason="person" on="<question id>|lead|freeze|user">`. The answer wakes you.
 
    **Never name `timeout` in a watcher.** It is GNU coreutils. A stock macOS ships neither it nor `gtimeout`. The command then dies with `command not found` before `gh` runs. The watcher does nothing, nothing wakes you, and the session idles forever on a wait that never started. This section exists to prevent that failure. Bound the wait with shell builtins or a command flag (`--timeout 15m`), as above. Both are always there, so no fallback branch can go wrong.
 3. **Still working** -> just take the next action (a tool call). The stop hook only fires when you STOP, so mid-work turns never reach it.

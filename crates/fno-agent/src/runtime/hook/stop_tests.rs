@@ -721,6 +721,11 @@ fn an_undispositioned_correction_blocks_the_stop_until_acked() {
         "turn-1".to_string(),
         None,
     );
+    // fno has no part in this session yet: the gate opens no transcript and
+    // keeps none of the person's words.
+    assert!(correction_gate(dir.path(), &fire).is_none());
+    assert_eq!(std::fs::read_dir(&capture).unwrap().count(), 0);
+    crate::join_marker::write_marker(home.root(), "claude", "sess-gate", "spawn").unwrap();
     let blocked = correction_gate(dir.path(), &fire).expect("the gate must refuse");
     assert!(blocked.contains("u-corr-1"), "message: {blocked}");
     assert!(blocked.contains("correct"), "message: {blocked}");
@@ -806,6 +811,9 @@ fn the_gate_reads_requests_and_leaves_questions_and_approvals_alone() {
         "turn-1".to_string(),
         None,
     );
+    for sid in ["sess-req", "sess-chatter"] {
+        crate::join_marker::write_marker(home.root(), "claude", sid, "spawn").unwrap();
+    }
     let blocked = correction_gate(dir.path(), &fire).expect("a request must refuse");
     assert!(blocked.contains("u-req-1"), "message: {blocked}");
     assert!(blocked.contains("request"), "message: {blocked}");
@@ -864,7 +872,10 @@ fn an_untracked_project_blocks_only_on_a_turn_about_fno() {
     std::env::set_var("FNO_OPERATOR_CAPTURE_DIR", &capture);
     std::env::set_var("FNO_AGENT_HOME", dir.path().join("home"));
 
+    let home = crate::paths::AgentsHome::from_env();
     let write_turn = |name: &str, uuid: &str, text: &str| -> PathBuf {
+        let sid = name.trim_end_matches(".jsonl");
+        crate::join_marker::write_marker(home.root(), "claude", sid, "spawn").unwrap();
         let transcript = dir.path().join(name);
         let row = serde_json::json!({
             "type": "user",

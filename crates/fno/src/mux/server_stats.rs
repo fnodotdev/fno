@@ -66,10 +66,10 @@ fn paint_line(paint: Option<&crate::paint_stats::PaintReading>) -> String {
     }
 }
 
-/// `fno mux diag stats [--json]`: server-instance telemetry over one
+/// `fno mux diag stats [--server <n>] [--json]`: server-instance telemetry over one
 /// control roundtrip. Read-only; the counter is never reset by reading it.
-pub fn cli(json: bool) -> i32 {
-    let session = resolve_session(None, env_server().as_deref());
+pub fn cli(server: Option<&str>, json: bool) -> i32 {
+    let session = resolve_session(server, env_server().as_deref());
     let sock = match proto::socket_path(&session) {
         Ok(p) => p,
         Err(e) => {

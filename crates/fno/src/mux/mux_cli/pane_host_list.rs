@@ -11,9 +11,9 @@
 //! name). Moved out of mux_cli under the file-budget gate, like the
 //! keeper listing beside it.
 
-use super::pane_keeper_list::keeper_identify_over;
 use super::*;
 use crate::pid::Pid;
+use crate::pty::keeper_identify_over;
 use serde::Serialize;
 
 /// One row of the host-wide list. `pane` is `None` only for a
@@ -373,6 +373,7 @@ mod tests {
             forked_from_session_id: None,
             name: None,
             portal: None,
+            host: None,
         }
     }
 

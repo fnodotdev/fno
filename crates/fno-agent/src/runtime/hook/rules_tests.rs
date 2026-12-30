@@ -159,3 +159,21 @@ fn an_inform_prints_once_per_context_and_again_when_its_words_change() {
     assert_eq!(set("true"), (false, true));
     assert_eq!(set("false"), (true, true));
 }
+
+#[test]
+fn a_typed_skill_names_its_harness_and_reads_as_fno() {
+    let none = |_: &str| None;
+    assert_eq!(caller_harness(Some("ses_abc123"), none), "opencode");
+    let pi = |key: &str| (key == "FNO_HOOK_HARNESS").then(|| "pi".to_string());
+    assert_eq!(caller_harness(Some("ses_abc123"), pi), "pi");
+    assert_eq!(caller_harness(None, none), "claude");
+
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("skills/target");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("SKILL.md"), "").unwrap();
+    let read = |typed: &str| footnote_skill(typed, Some(root.path()));
+    assert_eq!(read("skill:target"), "fno:target");
+    assert_eq!(read("skill:mine"), "skill:mine", "a person's own skill");
+    assert_eq!(read("fno:target"), "fno:target");
+}

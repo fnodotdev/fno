@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use crate::digest_overlay::fno_agent_bin;
+use crate::install::agent_link;
 use crate::model_catalog::state_dir;
 use crate::self_identity::{
     resolve_self_identity, resolve_session_harness_ambient, OwnedDisposition,
@@ -411,13 +412,8 @@ fn install_newest_published_arm(
         }
     };
     let newest_rev = match crate::update_prebuilt::newest_published(platform) {
-        Ok(Some(rev)) => rev,
-        Ok(None) => {
-            return wait(format!("no published build for {platform} at all"));
-        }
-        Err(why) => {
-            return wait(format!("cannot list the published builds ({why})"));
-        }
+        Ok(rev) => rev,
+        Err(why) => return wait(why),
     };
     let got12: String = newest_rev.chars().take(12).collect();
     let eta = subtree.and_then(|rev| publish_eta(repo, rev));
@@ -556,9 +552,7 @@ fn resolve_last_green(
         }
         return Ok(Some((rev, crates)));
     }
-    let published = crate::update_prebuilt::newest_published(platform)
-        .map_err(|why| format!("cannot list the published builds ({why})"))?
-        .ok_or_else(|| format!("no published build for {platform} at all"))?;
+    let published = crate::update_prebuilt::newest_published(platform)?;
     if rust_subtree_rev(source).as_deref() == Some(published.as_str()) {
         return Ok(None);
     }
@@ -1562,7 +1556,8 @@ fn file_eq(a: &Path, b: &Path) -> bool {
 /// client and the `fno` image stay a coherent same-build set wherever the
 /// resolver might pick one up (locked decisions 3-4). A symlink member is the release install's
 /// PATH wiring and is never replaced: its target directory is itself a live
-/// host and receives the fresh bytes directly. A pair member a hosting dir
+/// host and receives the fresh bytes directly. The one link that follows its
+/// source is `fno-agent` to the `fno` beside it. A pair member a hosting dir
 /// lacks is filled; a front door the dir never had is never seeded.
 /// Per-location atomicity: each bin copied to a temp name then renamed, so
 /// running processes keep their inode and the next spawn gets the new bin.
@@ -1575,8 +1570,14 @@ fn sync_rust_bins(cargo_bin_dir: &Path, dry_run: bool) -> Result<(), String> {
     if !complete {
         return Ok(());
     }
+    if !dry_run {
+        if let Err(e) = agent_link::join_same_build(cargo_bin_dir) {
+            eprintln!("fno update: WARNING: fno-agent stays a second copy: {e}");
+        }
+    }
     // The pair gate above guarantees both members, front door included.
-    let members = names.clone();
+    let mut members = names.clone();
+    agent_link::sort_for_landing(&mut members, cargo_bin_dir);
     let cargo_resolved = cargo_bin_dir
         .canonicalize()
         .unwrap_or_else(|_| cargo_bin_dir.to_path_buf());
@@ -1586,7 +1587,14 @@ fn sync_rust_bins(cargo_bin_dir: &Path, dry_run: bool) -> Result<(), String> {
         }
         let stale: Vec<String> = members
             .iter()
-            .filter(|n| sync_member(&cargo_bin_dir.join(n), &dest.join(n), names.contains(n)))
+            .filter(|n| {
+                (n.as_str() == agent_link::AGENT)
+                    .then(|| agent_link::kind_differs(cargo_bin_dir, &dest))
+                    .flatten()
+                    .unwrap_or_else(|| {
+                        sync_member(&cargo_bin_dir.join(n), &dest.join(n), names.contains(n))
+                    })
+            })
             .cloned()
             .collect();
         if stale.is_empty() {
@@ -1603,7 +1611,7 @@ fn sync_rust_bins(cargo_bin_dir: &Path, dry_run: bool) -> Result<(), String> {
         let mut copied: Vec<String> = Vec::new();
         for n in &stale {
             let t = dest.join(format!(".{n}.{}.tmp", std::process::id()));
-            if let Err(e) = std::fs::copy(cargo_bin_dir.join(n), &t) {
+            if let Err(e) = agent_link::stage(cargo_bin_dir, n, &t) {
                 let _ = std::fs::remove_file(&t);
                 return Err(format!(
                     "fno update: ERROR: rust bin sync FAILED at {} ({}). Copied {} before the failure; this location may now hold a MIXED-VERSION rust bin set. Fix the location and re-run `fno update` (or set FNO_AGENT_FRONT to a coherent bin dir).",
@@ -1665,17 +1673,15 @@ fn copied_label(copied: &[String]) -> String {
     }
 }
 
-/// Best-effort: install the crates/fno mux binary (`fno` on PATH, the front
-/// door) into the same --root as the agents bins. Warn-and-continue: the mux
-/// is heavier to build (tokio + pty), and an absent/stale mux is a front-door
-/// problem `fno doctor` surfaces. Returns the mux install's result.
+/// Compile crates/fno into `install_root` and link `fno-agent` to it. False
+/// when the build or the link failed; the caller decides what that costs.
 fn install_mux_front_door(
     source: &Path,
     install_root: &Path,
     dry_run: bool,
     guard_skip: bool,
 ) -> bool {
-    install_crate_bins(
+    let built = install_crate_bins(
         source,
         install_root,
         "fno",
@@ -1683,7 +1689,17 @@ fn install_mux_front_door(
         "fno",
         dry_run,
         guard_skip,
-    )
+    );
+    if !built {
+        return false;
+    }
+    match agent_link::place(&install_root.join("bin")) {
+        Ok(()) => true,
+        Err(e) => {
+            eprintln!("fno update: WARNING: fno-agent was not linked to the new fno: {e}");
+            false
+        }
+    }
 }
 
 /// The downgrade-guard decision for the component-refresh write. The
@@ -1770,6 +1786,34 @@ fn chained_restart_if_drifted(binary: &Path, dry_run: bool) {
     }
 }
 
+/// What the `--adopt` door's closing line adds. The swap already restarted a
+/// drifted daemon through `pr-watch refresh`, so this only reads the result.
+pub(crate) fn adopt_closing_note(agent: &Path) -> String {
+    let home = fno_agent::paths::AgentsHome::from_env();
+    if let Some(hold) = fno_agent::hold_marker::read_hold(&home) {
+        return adopt_restart_note(Some(&hold.reason), None);
+    }
+    adopt_restart_note(None, daemon_verdict(agent, None).err().as_deref())
+}
+
+/// Empty when there is no hold and no problem to report.
+pub(crate) fn adopt_restart_note(hold: Option<&str>, problem: Option<&str>) -> String {
+    if let Some(reason) = hold {
+        return format!(
+            " The daemon restart is held ({reason}). `fno restart --release` lifts the hold and starts the new daemon. Your agents keep running."
+        );
+    }
+    let Some(line) = problem else {
+        return String::new();
+    };
+    let run = if line.contains("run `fno restart`") {
+        ""
+    } else {
+        " Run `fno restart`."
+    };
+    format!(" But {line}.{run} It restarts the daemon, and your agents keep running.")
+}
+
 /// Why the chained restart did not succeed.
 pub(crate) struct RestartFailure {
     line: String,
@@ -1779,6 +1823,10 @@ pub(crate) struct RestartFailure {
 
 /// Set for the whole run by `--no-restart`.
 static NO_RESTART: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+/// Whether this run was started with `--no-restart`.
+pub(crate) fn no_restart() -> bool {
+    NO_RESTART.get().is_some()
+}
 static RESTART_FAILURE: std::sync::OnceLock<RestartFailure> = std::sync::OnceLock::new();
 
 pub(crate) fn restart_failure(
@@ -2174,7 +2222,7 @@ fn refresh_rust_bins(
         }
         if on_main.is_none() {
             eprintln!(
-                "fno update: cannot prove the crates rev is CI-built (origin line unreadable); NOT compiling; the bins stay as installed; force a local build by hand with `cargo install --path <src>/crates/fno-agent`"
+                "fno update: cannot prove the crates rev is CI-built (origin line unreadable); NOT compiling; the bins stay as installed; force a local build by hand with `bash <src>/scripts/install/bootstrap.sh --from-source <src>`"
             );
             render_component_evidence(source, subtree.as_deref(), &install_root);
             return "skipped-no-origin".into();
@@ -2187,25 +2235,13 @@ fn refresh_rust_bins(
             render_component_evidence(source, subtree.as_deref(), &install_root);
             return "skipped-no-cargo".into();
         }
-        let args: Vec<String> = [
-            "install".to_string(),
-            "--path".into(),
-            crate_dir.to_string_lossy().into_owned(),
-            "--bins".into(),
-            "--root".into(),
-            install_root.to_string_lossy().into_owned(),
-        ]
-        .to_vec();
+        // One compile: `fno-agent` is a link to the front door.
+        let built = install_mux_front_door(source, &install_root, dry_run, guard_skip);
         if dry_run {
-            println!("Would run: cargo {}", args.join(" "));
-            install_mux_front_door(source, &install_root, true, guard_skip);
             return "dry-run".into();
         }
-        println!("fno update: refreshing rust bins: cargo {}", args.join(" "));
-        if run_cargo_install(source, &args) != 0 {
-            eprintln!(
-                "fno update: WARNING: cargo install failed; rust bins NOT refreshed; continuing with the install"
-            );
+        if !built {
+            eprintln!("fno update: WARNING: rust bins NOT refreshed; continuing with the install");
             render_component_evidence(source, subtree.as_deref(), &install_root);
             failed.push("rust bins refresh".into());
             return "failed".into();
@@ -2245,10 +2281,6 @@ fn refresh_rust_bins(
         );
         failed.push("rust bins post-deploy verify".into());
         return "failed".into();
-    }
-    // The tarball carries the front door; only a compile builds it apart.
-    if prebuilt.is_err() {
-        install_mux_front_door(source, &install_root, false, guard_skip);
     }
     crate::codesign::sign_placed(&bin_dir, false);
     if let Err(e) = sync_rust_bins(&bin_dir, false) {
@@ -2613,8 +2645,9 @@ fn post_install_steps(
     restage_plugin(plugin.ok().as_deref(), failed, phases)
 }
 
-/// The plugin-stage restage, plus the codex refresh when its channel marker
-/// says dev. The stage holds skills, hooks and scripts, none of them
+/// The plugin-stage restage, plus the codex refresh: a forced converge on the
+/// dev channel, or a move of the release channel's pin. The stage holds skills,
+/// hooks and scripts, none of them
 /// compiled. Returns whether the codex refresh ran; that refresh used to
 /// chain the reclaim inline (plugin-install chains it after every full
 /// install), and the update passes --no-reclaim and runs the janitor after
@@ -2650,9 +2683,19 @@ fn restage_plugin(
         eprintln!("fno update: WARNING: the trust store copy exited {code}; continuing");
         failed.push("trust store copy".into());
     }
+    let started = Instant::now();
+    if let Some(code) = move_codex_release_pin(&agents_bin) {
+        phases.push(PhaseTime {
+            name: "codex release pin",
+            took: started.elapsed(),
+        });
+        if code != 0 {
+            failed.push("post-install codex release pin".into());
+        }
+    }
     // A restage keeps the version; codex re-copies its plugin cache only on a
     // forced converge, so the dev-channel marker gates the refresh.
-    let codex_source = source.filter(|_| codex_channel_is_dev());
+    let codex_source = source.filter(|_| codex_channel().as_deref() == Some("dev"));
     if let Some(source) = codex_source {
         let started = Instant::now();
         let args: Vec<String> = [
@@ -2677,18 +2720,30 @@ fn restage_plugin(
     codex_source.is_some()
 }
 
-/// The codex dev-channel marker: `$CODEX_HOME/footnote/plugin-channel.json`
-/// (env, else ~/.codex), field `channel == "dev"`. Unreadable = not dev.
-fn codex_channel_is_dev() -> bool {
+/// Move the Codex release channel's pin to the release `agents_bin` ships, and
+/// return its exit code. Codex syncs no release copy by itself, so only an
+/// update moves it. None on any other channel.
+pub(crate) fn move_codex_release_pin(agents_bin: &Path) -> Option<i32> {
+    if codex_channel().as_deref() != Some("release") {
+        return None;
+    }
+    let args: Vec<String> = ["plugin-install".into(), "codex".into(), "--release".into()].to_vec();
+    let code = run_inherit(agents_bin, &args);
+    if code != 0 {
+        eprintln!("fno update: WARNING: post-install codex release pin exited {code}; continuing");
+    }
+    Some(code)
+}
+
+/// The channel in `$CODEX_HOME/footnote/plugin-channel.json` (env, else
+/// ~/.codex). None when unreadable: no refresh then.
+fn codex_channel() -> Option<String> {
     let home = std::env::var_os("CODEX_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| home_dir().join(".codex"));
-    let Ok(text) = std::fs::read_to_string(home.join("footnote").join("plugin-channel.json"))
-    else {
-        return false;
-    };
-    let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-    v.get("channel").and_then(Value::as_str) == Some("dev")
+    let text = std::fs::read_to_string(home.join("footnote").join("plugin-channel.json")).ok()?;
+    let v: Value = serde_json::from_str(&text).ok()?;
+    v.get("channel")?.as_str().map(str::to_string)
 }
 
 /// The uv tool dir, or None. Resolved the way uv resolves it (UV_TOOL_DIR,
@@ -3026,7 +3081,7 @@ pub fn run(rest: &[std::ffi::OsString]) -> i32 {
     if is_release_install(&pin, read_marker(&installed_rev_file()).as_deref()) {
         return match &channel {
             crate::release_install::InstallChannel::Other => {
-                eprintln!("fno update: FAILED: this fno is neither a release install nor a source checkout. Install the release with: curl -fsSL fno.sh | sh");
+                eprintln!("fno update: FAILED: this fno is neither a release install nor a source checkout. Install the release with: curl -fsSL https://fno.sh | sh");
                 1
             }
             _ => crate::release_install::update(&channel, flags.dry_run, flags.force),

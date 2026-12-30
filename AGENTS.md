@@ -96,7 +96,7 @@ Surface evolution: an approved native Plan-Mode plan is picked up by the next ba
 
 Day-to-day usage (create/edit/columns/lifecycle/roadmap) is in [docs/backlog-usage.md](docs/backlog-usage.md). Essentials:
 
-- **Node IDs:** `<prefix>-<hex>` (e.g. `fno-a3f9`), config-driven, resolution format-agnostic. Every node has an immutable `slug`. Slugs, bare hex, `next`, fuzzy matches all resolve. Write doors accept a display number (`x-15`): the table resolves it to the id. A miss names both forms, never another node.
+- **Node IDs:** `<prefix>-<hex>` (e.g. `fno-a3f9`), config-driven, resolution format-agnostic. Every node has an immutable `slug`. Slugs, bare hex, `next`, fuzzy matches all resolve. Write doors resolve every spelling get resolves: slugs, bare hex, and display numbers (`x-15`). A miss names both forms, never another node.
 - **Lifecycle:** `intake -> triage -> ready/next -> done`. Side states: `blocked`, `deferred` (`defer`/`undefer`), `superseded`.
 - **Priority:** `p0`..`p3` (default `p2`); orthogonal to `--size S|M|L`.
 - **Editing:** `fno backlog update <id>` in place (`details+=text` appends, `blocked_by+=<id>` adds, ...). Never recreate via `idea` (dupes). Status moves through the same command: `update <id> --status <word>`, a repeatable `--set <field>=<value>`, and `--leave deferred|superseded`. The patch door validates the move. A refusal names the missing fact and the flag or command that supplies it.
@@ -162,7 +162,7 @@ Bug in plan -> fix inline, note in SUMMARY.md. Minor enhancement (<15 min) -> im
 ## CLI subsystems (summary + doc)
 
 - **`fno agent claim`** - the one work-claim primitive with atomic lockfiles. `target init` already claims the node - never `claim acquire` manually. [coordination](docs/architecture/coordination.md).
-- **`fno mail` - coordination.** Review inline via `/fno:review` or Codex `$fno:review`. Never use mail or spawn a reviewer. The merge gate enforces review. `review.self_review_required = false` needs a live claim, expires after `review.optout_ttl_minutes`, and disables auto-merge. [review lanes](docs/architecture/review-lanes.md).
+- **`fno mail` - coordination.** Review inline via `/fno:review` or Codex `$fno:review`, fresh in one reviewer subagent on `review.posture` = `independent_review`. Never use mail or spawn a reviewer session. The merge gate enforces review. `review.self_review_required = false` needs a live claim, expires after `review.optout_ttl_minutes`, and disables auto-merge. [review lanes](docs/architecture/review-lanes.md).
 - **`fno inbox decide`** - records a ruling per subject. `fno inbox decisions X` recovers it, newest first. Every live ruling reads in `decision-log.md` beside the plans dir. `fno inbox decisions --log` prints its path. [decision-record](docs/architecture/decision-record.md).
 - **`fno agent fleet feed`** - one ordered projection of questions.jsonl + the graph store. Rows carry the node id + session id the mux `prefix+e` overlay deep-links through. [activity-feed](docs/architecture/activity-feed.md).
 - **`fno whoami` / `fno whoami status`** - read-only self-introspection; run when confused after compaction.

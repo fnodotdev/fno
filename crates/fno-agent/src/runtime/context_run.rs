@@ -281,37 +281,54 @@ fn run_effective_window(args: &[String]) -> i32 {
     0
 }
 
-fn run_context_probe(args: &[String]) -> i32 {
-    let mut transcript = None;
-    let mut session = std::env::var("CODEX_THREAD_ID")
-        .or_else(|_| std::env::var("FNO_HARNESS_SESSION_ID"))
-        .unwrap_or_default();
-    let mut json_output = false;
-    let mut summary = false;
+struct ProbeArgs {
+    transcript: Option<String>,
+    session: String,
+    json_output: bool,
+    summary: bool,
+}
+
+fn parse_probe_args(args: &[String]) -> Result<ProbeArgs, i32> {
+    let mut parsed = ProbeArgs {
+        transcript: None,
+        session: std::env::var("CODEX_THREAD_ID")
+            .or_else(|_| std::env::var("FNO_HARNESS_SESSION_ID"))
+            .unwrap_or_default(),
+        json_output: false,
+        summary: false,
+    };
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
         if crate::json_output::is_flag(arg) {
-            json_output = true;
+            parsed.json_output = true;
             continue;
         }
         match arg.as_str() {
-            "--transcript" => transcript = rest.next().map(String::as_str),
-            "--summary" => summary = true,
-            "--session" => {
-                session = rest
-                    .next()
-                    .map(String::as_str)
-                    .unwrap_or_default()
-                    .to_string()
-            }
+            "--transcript" => parsed.transcript = rest.next().cloned(),
+            "--summary" => parsed.summary = true,
+            "--session" => parsed.session = rest.next().cloned().unwrap_or_default(),
             other => {
                 eprintln!("context-run --probe: unknown argument `{other}`");
-                return 2;
+                return Err(2);
             }
         }
     }
+    Ok(parsed)
+}
+
+fn run_context_probe(args: &[String]) -> i32 {
+    let probe = match parse_probe_args(args) {
+        Ok(probe) => probe,
+        Err(code) => return code,
+    };
+    let ProbeArgs {
+        transcript,
+        session,
+        json_output,
+        summary,
+    } = probe;
     let transcript = match transcript {
-        Some(t) => t.to_string(),
+        Some(t) => t,
         None => {
             // The deleted leg self-resolved the caller's transcript when the
             // flag was omitted (self_stamp's resolve_own_transcript): the
@@ -330,7 +347,12 @@ fn run_context_probe(args: &[String]) -> i32 {
         }
     };
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let payload = match transcript_reading(Path::new(transcript.as_str()), &session, &cwd) {
+    let payload = match transcript_reading(
+        Path::new(transcript.as_str()),
+        &session,
+        &cwd,
+        crate::context_window::env_max_context_tokens(),
+    ) {
         Ok(payload) => payload,
         Err(error) => {
             if error.starts_with("effective context window unreadable:") {
@@ -345,6 +367,7 @@ fn run_context_probe(args: &[String]) -> i32 {
             payload["window_measured_at"].as_str().unwrap_or("")
         ),
         Some("harness") => " [harness window]".to_string(),
+        Some("env") => format!(" [env {}]", crate::context_window::ENV_MAX_CONTEXT_TOKENS),
         _ => " [unmeasured default]".to_string(),
     };
     if summary {
@@ -393,6 +416,7 @@ pub(crate) fn transcript_reading(
     transcript: &Path,
     session: &str,
     cwd: &Path,
+    max_context_env: Option<String>,
 ) -> Result<Value, String> {
     let session = crate::context_window::rollout_session_id(transcript)
         .unwrap_or_else(|| session.to_string());
@@ -411,9 +435,18 @@ pub(crate) fn transcript_reading(
                 }
             }
         } else {
-            let reading = crate::context_window::window_reading(&usage.model, cwd);
+            let reading = crate::context_window::session_window_reading(
+                &usage.model,
+                cwd,
+                max_context_env.as_deref(),
+            );
+            let env_supplied = reading.evidence.as_deref().is_some_and(|evidence| {
+                evidence.starts_with(crate::context_window::ENV_MAX_CONTEXT_TOKENS)
+            });
             let source = if reading.measured_at.is_some() {
                 "measured"
+            } else if env_supplied {
+                "env"
             } else {
                 "unmeasured"
             };

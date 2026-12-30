@@ -155,7 +155,7 @@ async fn a_quiet_thread_opens_again_only_with_its_recorded_limits() {
         assert_eq!(row().status, AgentStatus::Orphaned);
 
         crate::codex_profile::IN_FORCE.set(true);
-        codex("#!/bin/sh\necho open slash_tmp; echo open tmpdir; echo asked\n");
+        codex("#!/bin/sh\necho open tmpdir; echo asked\n");
         let before = frames("thread/resume");
         let (refused, open) = reopen().await;
         assert!(refused.is_none() && open, "{refused:?}");
@@ -284,11 +284,18 @@ async fn recovery_refuses_a_codex_thread_row_whose_cwd_is_gone() {
     with_fake_codex_daemon(behavior, async {
         let home = tmp_home("codex-recover-live-cwd");
         let ctx = test_ctx(home.clone(), PathBuf::from("/nonexistent"));
+        let _state =
+            crate::claims::EnvVarGuard::set("FNO_STATE_DIR", home.root().to_str().unwrap());
         let worktree = home.root().join("worktree");
         std::fs::create_dir_all(&worktree).unwrap();
         state::update_registry(&home.registry_json(), |registry| {
             let mut entry = thread_entry("t-here", AgentStatus::Live, None);
             entry.cwd = worktree.to_string_lossy().into_owned();
+            // The thread opens in the folder it was started in.
+            crate::launch_access::Access::of(&entry)
+                .record(live_id, "start")
+                .unwrap();
+            entry.cwd = home.root().to_string_lossy().into_owned();
             entry.project_root = entry.cwd.clone();
             entry.harness_session_id = Some(live_id.to_string());
             entry.codex_session_id = Some(live_id.to_string());
@@ -322,6 +329,13 @@ async fn recovery_refuses_a_codex_thread_row_whose_cwd_is_gone() {
             .collect();
         assert_eq!(resumes.len(), 1, "the existing-cwd row resumed once");
         assert_eq!(resumes[0]["params"]["threadId"], live_id);
+        let opened_in = resumes
+            .first()
+            .and_then(|frame| frame.pointer("/params/cwd"));
+        assert_eq!(opened_in, Some(&json!(worktree)));
+        let row = registry.find("t-here").unwrap();
+        let settled = crate::launch_access::settle(row, live_id).unwrap();
+        assert!(settled.differs.is_empty(), "{:?}", settled.differs);
 
         // A connection that dropped reattaches only when an approval waits.
         ctx.codex_threads.lock().await.insert(
@@ -1110,4 +1124,139 @@ async fn forced_codex_stop_preserves_a_recent_typed_turn() {
         AgentStatus::Live
     );
     std::fs::remove_dir_all(home.root()).ok();
+}
+
+/// A stored-exited thread row answers by what the shared server says. A thread
+/// it no longer holds is over, a quiet held one stops, a running turn is
+/// interrupted first, and a turn with no id or a server that does not answer
+/// refuses.
+/// Two threads: the loaded read blocks its caller, and the fake server runs on
+/// this runtime.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stored_exited_thread_row_is_proved_by_the_shared_server() {
+    let id = "0198thread-t-00000000000000";
+    // (tag, server holds it, status, turn in progress, folder exists, key)
+    let cases = [
+        (
+            "unloaded",
+            false,
+            "idle",
+            None,
+            true,
+            Some("already_exited"),
+        ),
+        ("quiet", true, "idle", None, true, Some("stopped")),
+        ("foldergone", true, "idle", None, false, Some("stopped")),
+        (
+            "running",
+            true,
+            "active",
+            Some("turn-out"),
+            true,
+            Some("stopped"),
+        ),
+        (
+            "deadactor",
+            true,
+            "active",
+            Some("turn-out"),
+            true,
+            Some("stopped"),
+        ),
+        ("nextturn", true, "active", Some("turn-out"), true, None),
+        ("deadunread", true, "paused", None, true, None),
+        ("lostid", true, "active", None, true, None),
+        ("strangeword", true, "paused", None, true, None),
+    ];
+    for (tag, held, status, turn, folder, key) in cases {
+        let all = [id];
+        let loaded: &[&str] = if held { &all } else { &[] };
+        let mut behavior = crate::codex_fake_daemon::Behavior::quick()
+            .with_thread_id(id)
+            .with_thread_status(status)
+            .with_loaded_ids(loaded);
+        if let Some(turn) = turn {
+            behavior = behavior.with_outside_turn(turn);
+        }
+        if tag == "nextturn" {
+            behavior = behavior.with_follow_turn("turn-next");
+        }
+        with_fake_codex_daemon(behavior, async {
+            let home = tmp_home(tag);
+            let ctx = test_ctx(home.clone(), PathBuf::from("/nonexistent"));
+            let mut row = thread_entry("t", AgentStatus::Exited, None);
+            row.harness_session_id = Some(id.into());
+            let cwd = if folder {
+                home.root().to_path_buf()
+            } else {
+                home.root().join("gone")
+            };
+            row.cwd = cwd.to_string_lossy().into_owned();
+            state::update_registry(&home.registry_json(), |registry| registry.entries.push(row))
+                .unwrap();
+            if tag.starts_with("dead") {
+                ctx.codex_threads.lock().await.insert(
+                    "t".into(),
+                    std::sync::Arc::new(crate::codex_thread::CodexThreadActor::with_dead_actor()),
+                );
+            }
+            let stop =
+                handle_stop(&ctx, &Request::new(1, "agent.stop", json!({"name": "t"}))).await;
+            let result = stop.result().expect(tag);
+            match key {
+                Some(key) => assert_eq!(result.get(key), Some(&json!(true)), "{tag}: {result}"),
+                None => {
+                    assert_eq!(
+                        result.get("stopped"),
+                        Some(&json!(false)),
+                        "{tag}: {result}"
+                    );
+                    assert!(result.get("claims").is_none(), "{tag}: {result}");
+                }
+            }
+            if turn.is_some() && key.is_some() {
+                assert_eq!(
+                    result.get("interrupt"),
+                    Some(&json!("interrupted")),
+                    "{tag}"
+                );
+            }
+            ctx.codex_threads.lock().await.remove("t");
+            std::fs::remove_dir_all(home.root()).ok();
+        })
+        .await;
+    }
+    // A missing or refused socket is a server that is gone, so the row is over.
+    // A server that accepts and does not answer refuses.
+    let _guard = crate::path_test_guard();
+    for tag in ["nosock", "refused", "silent"] {
+        let home = short_home(tag);
+        let _codex = crate::claims::EnvVarGuard::set("CODEX_HOME", home.root().to_str().unwrap());
+        let control = home.root().join("app-server-control");
+        std::fs::create_dir_all(&control).unwrap();
+        let sock = control.join("app-server-control.sock");
+        // A dropped listener leaves its socket file, which refuses. A held one
+        // connects and never answers.
+        let listener =
+            (tag != "nosock").then(|| std::os::unix::net::UnixListener::bind(&sock).unwrap());
+        let held = listener.filter(|_| tag == "silent");
+        let ctx = test_ctx(home.clone(), PathBuf::from("/nonexistent"));
+        let row = thread_entry("t", AgentStatus::Exited, None);
+        state::update_registry(&home.registry_json(), |registry| registry.entries.push(row))
+            .unwrap();
+        let stop = handle_stop(&ctx, &Request::new(1, "agent.stop", json!({"name": "t"}))).await;
+        if tag == "silent" {
+            let message = &stop.error().expect(tag).message;
+            assert!(message.contains("no claim was released"), "{message}");
+        } else {
+            let result = stop.result().expect(tag);
+            assert_eq!(
+                result.get("already_exited"),
+                Some(&json!(true)),
+                "{tag}: {result}"
+            );
+        }
+        drop(held);
+        std::fs::remove_dir_all(home.root()).ok();
+    }
 }

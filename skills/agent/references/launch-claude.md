@@ -9,9 +9,9 @@ cd <repo-root> && claude --bg --name <name> --model sonnet --effort high --permi
 
 `--bg` hands the session to claude's own supervisor and returns at once. It prints a short id. The session hosts no pane. Launch from the repo root: `/fno:target` cold-starts its own worktree off `origin/main`.
 
-## A routed lane: glm through zai
+## Example: a routed launch
 
-A route rides a `--settings` file, never your shell env. Ask spawn for the exact line, then run what it prints:
+This is one user's lane, shown as an example. With no `--route`, spawn takes the lane from `agents.profiles`. A route rides a `--settings` file, never your shell env. Ask spawn for the exact line, then run what it prints:
 
 ```bash
 fno agent spawn --name <name> --route='zai/glm-5.3-flash[1m]' --effort xhigh --permission-mode bypassPermissions --print '/fno:target <node>'

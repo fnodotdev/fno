@@ -511,9 +511,13 @@ fn vendor_restart(codex: &Path, swap: Swap) -> Result<(), String> {
     // worker.
     let codex = codex.to_path_buf();
     let waited = std::thread::spawn(move || {
+        // The restarted daemon may keep the pipes: they get one second after
+        // the exit, and the exit status still decides.
         let mut cmd = vendor_restart_command(&codex, swap);
-        cmd.output_bounded(VENDOR_SWAP_SECS)
-            .map_err(|e| format!("run codex: {e}"))
+        fno_proto::capture::settled(
+            cmd.output_bounded_after(VENDOR_SWAP_SECS, std::time::Duration::from_secs(1)),
+        )
+        .map_err(|e| format!("run codex: {e}"))
     });
     let output = waited
         .join()

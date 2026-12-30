@@ -79,6 +79,22 @@ pub struct PaneInfo {
     /// JSON shape of `pane ls --json` for plain panes is byte-identical.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub portal: Option<u8>,
+    /// (v143) Who holds this pane's pty master. Absent only from an older
+    /// server, so a reader must not take absence for [`PaneHost::Inline`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<PaneHost>,
+}
+
+/// Who holds a pane's pty master, as the serving process knows it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub enum PaneHost {
+    /// The server itself: the pane dies with it.
+    Inline,
+    /// A keeper behind `sock`. A re-adopted keeper keeps the stem it was born
+    /// with, so the socket name need not carry this pane's id.
+    Keeper { sock: String },
 }
 
 impl PaneInfo {

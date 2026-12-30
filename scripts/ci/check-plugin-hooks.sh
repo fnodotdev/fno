@@ -27,6 +27,9 @@ git -C "$repo" archive HEAD | tar -x -C "$plant"
 git -C "$plant" init -q -b main
 git -C "$plant" config user.name ci
 git -C "$plant" config user.email ci@example.invalid
+# A detached auto-gc still writing objects fails the EXIT trap's rm -rf.
+git -C "$plant" config gc.auto 0
+git -C "$plant" config maintenance.auto false
 git -C "$plant" add -A
 git -C "$plant" commit -qm plant-base
 printf '\n# references ${PLUGIN_ROOT}/crates/x\n' >> "$plant/hooks/write-gate.sh"
@@ -38,6 +41,28 @@ if out=$(cd "$plant" && bash "$repo/scripts/release/build-plugin-payload.sh" "$p
   exit 1
 fi
 grep -qF 'hooks/write-gate.sh' <<<"$out"
+
+# A shipped file that names a docs page must name one that exists.
+git -C "$plant" checkout -q HEAD~1
+printf '\n# see docs/architecture/no-such-page.md\n' >> "$plant/hooks/write-gate.sh"
+git -C "$plant" commit -qam plant-missing-page
+if out=$(cd "$plant" && bash "$repo/scripts/release/build-plugin-payload.sh" HEAD 2>&1); then
+  echo "the builder must refuse a named docs page that does not exist" >&2
+  exit 1
+fi
+grep -qE 'no-such-page\.md, named at hooks/write-gate\.sh:[0-9]+' <<<"$out"
+
+# A program can exit before it reads its input. The writer in front of it then
+# prints "Broken pipe" by chance, and the comparison below reads that as a
+# difference. jq, sed and tr read all their input, so only a pipe into one of
+# our own programs needs the guard.
+unguarded=$(grep -nE '(printf|jq -n) .* \| *("?\$|bash |fno|hook_run|with_timeout)' "$repo"/hooks/*.sh |
+  grep -vE '2>/dev/null \| |^[^:]+:[0-9]+: *#' || true)
+if [[ -n "$unguarded" ]]; then
+  echo "add 2>/dev/null to the writer of these pipes:" >&2
+  echo "$unguarded" >&2
+  exit 1
+fi
 
 # Unknown #2: dropping crates/tests/evals/cli/scripts/.github must not
 # change any Claude hook's observable behavior. Some of these hooks shell

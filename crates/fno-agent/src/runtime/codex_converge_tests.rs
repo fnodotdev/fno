@@ -7,6 +7,10 @@
 use super::*;
 use std::collections::HashMap;
 
+/// The installed fno release every test converges to.
+const RELEASE: &str = "0.4.0";
+const SHA: &str = "1eb661a3fb9e365ca38cdc9ceb2084fcfe660181";
+
 #[derive(Default, Clone)]
 struct Registry {
     marketplaces: Vec<Value>,
@@ -115,6 +119,11 @@ impl Fake {
         let drop_source = self.drop_market_source && home == self.live;
         let reg = self.homes.entry(home.to_path_buf()).or_default();
         match a.as_slice() {
+            ["git", "ls-remote", _, tag, ..] => Ran {
+                code: 0,
+                stdout: format!("{SHA}\t{tag}\n"),
+                stderr: String::new(),
+            },
             ["codex", "plugin", "marketplace", "list", "--json"] => {
                 let rows: Vec<Value> = reg
                     .marketplaces
@@ -329,6 +338,16 @@ fn converge_with(
     source: Option<&Path>,
     refresh: bool,
 ) -> Res<Converged> {
+    converge_release(fake, channel, source, refresh, RELEASE)
+}
+
+fn converge_release(
+    fake: &mut Fake,
+    channel: &str,
+    source: Option<&Path>,
+    refresh: bool,
+    release: &str,
+) -> Res<Converged> {
     let home = fake.live.clone();
     let req = Request {
         channel,
@@ -336,16 +355,25 @@ fn converge_with(
         source,
         validate_candidate: true,
     };
-    converge(
+    converge_at(
         &mut |argv: &[String], h: &Path| fake.call(argv, h),
         &home,
         &req,
+        release,
     )
 }
 
 fn inspect_with(fake: &mut Fake) -> Value {
+    inspect_release(fake, RELEASE)
+}
+
+fn inspect_release(fake: &mut Fake, release: &str) -> Value {
     let home = fake.live.clone();
-    inspect(&mut |argv: &[String], h: &Path| fake.call(argv, h), &home)
+    inspect_at(
+        &mut |argv: &[String], h: &Path| fake.call(argv, h),
+        &home,
+        release,
+    )
 }
 
 /// A machine on the pre-rename dev identity: `fno@footnote-dev` from a
@@ -553,37 +581,44 @@ fn stable_machine(fake: &mut Fake, config: &str) {
 }
 
 #[test]
-fn a_release_install_adds_sparse_and_ends_at_the_catalog_pin() {
+fn a_release_install_pins_the_installed_release_and_moves_only_with_it() {
     let tmp = tempfile::tempdir().unwrap();
     let mut fake = Fake::new(tmp.path());
     let done = converge_with(&mut fake, "release", None, false).unwrap();
-    assert_eq!((done.action, done.version.as_str()), ("installed", "0.4.0"));
+    assert_eq!((done.action, done.version.as_str()), ("installed", RELEASE));
     let live = fake.live_calls();
-    assert!(live.contains(
-        &"codex plugin marketplace add fnodotdev/fno --sparse .agents/plugins --json".to_string()
-    ));
+    let root = resolved(&release_root(&fake.live));
+    let add = format!("codex plugin marketplace add {} --json", root.display());
+    assert!(live.contains(&add), "{live:?}");
     assert!(
         !live
             .iter()
-            .any(|c| c.contains("--ref") || c.contains("upgrade")),
-        "{live:?}"
+            .any(|c| c.starts_with("codex") && c.contains("fnodotdev/fno")),
+        "no git marketplace follows main: {live:?}"
     );
+    let catalog = fs::read_to_string(root.join(CATALOG_PATH)).unwrap();
+    assert!(catalog.contains("\"ref\":\"v0.4.0\""), "{catalog}");
+    assert!(catalog.contains(SHA), "{catalog}");
     assert_eq!(inspect_with(&mut fake)["status"], "fresh");
 
-    // The catalog moves to another version: the install reads stale.
-    catalog_source(&fake.release_root, "v0.5.0");
-    let verdict = inspect_with(&mut fake);
+    // fno moves to a new release: the old pin reads stale until a converge.
+    let verdict = inspect_release(&mut fake, "0.5.0");
     assert_eq!(
         (verdict["status"].as_str(), verdict["issue"].as_str()),
-        (Some("stale"), Some("version-mismatch"))
+        (Some("stale"), Some("release-mismatch"))
     );
-
-    // A refresh keeps the marketplace, so it upgrades, then installs the new pin.
     fake.calls.clear();
-    let done = converge_with(&mut fake, "release", None, true).unwrap();
+    let done = converge_release(&mut fake, "release", None, false, "0.5.0").unwrap();
     assert_eq!(done.version, "0.5.0");
-    assert!(fake.live_calls().iter().any(|c| c.contains("upgrade")));
-    assert_eq!(inspect_with(&mut fake)["status"], "fresh");
+    let live = fake.live_calls();
+    assert!(
+        !live.iter().any(|c| c.contains(" remove ")),
+        "the same marketplace re-adds in place: {live:?}"
+    );
+    assert_eq!(
+        inspect_release(&mut fake, "0.5.0").pointer("/status"),
+        Some(&json!("fresh"))
+    );
 }
 
 #[test]
@@ -618,10 +653,9 @@ fn a_stable_pin_moves_to_the_sparse_release_and_a_failed_move_goes_back() {
 
     fake.calls.clear();
     let done = converge_with(&mut fake, "release", None, false).unwrap();
-    assert_eq!(done.version, "0.4.0");
+    assert_eq!(done.version, RELEASE);
     let live = fake.live_calls();
     assert!(live.iter().any(|c| c.contains("marketplace remove fno")));
-    assert!(!live.iter().any(|c| c.contains("upgrade")), "{live:?}");
     let kept = fs::read_to_string(fake.live.join("config.toml")).unwrap();
     assert!(kept.contains("[model]\nname = \"keep\""), "{kept}");
     assert_eq!(inspect_with(&mut fake)["status"], "fresh");
@@ -657,7 +691,7 @@ fn a_list_that_times_out_fails_before_a_change_and_retries_in_a_rollback() {
         source: None,
         validate_candidate: true,
     };
-    let err = converge(
+    let err = converge_at(
         &mut |argv: &[String], h: &Path| {
             let rollback_list = slow_once
                 && h == home
@@ -675,6 +709,7 @@ fn a_list_that_times_out_fails_before_a_change_and_retries_in_a_rollback() {
         },
         &home,
         &req,
+        RELEASE,
     )
     .unwrap_err();
     assert_eq!(err.stage, "plugin-add");

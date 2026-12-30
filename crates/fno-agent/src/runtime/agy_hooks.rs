@@ -347,6 +347,29 @@ pub fn status(
     s
 }
 
+/// Drop footnote's namespace from agy's hooks file, keeping every other key.
+/// `Ok(false)`: there was nothing of footnote's to drop. A file that does not
+/// parse is refused with nothing written.
+pub fn uninstall(hooks_file: &Path) -> std::io::Result<bool> {
+    let mut root = match read_root(hooks_file) {
+        Root::Ok(map) => map,
+        Root::Absent => return Ok(false),
+        Root::NotObject => {
+            return Err(std::io::Error::other(format!(
+                "{}: not a JSON object",
+                hooks_file.display()
+            )))
+        }
+        Root::Malformed(e) => return Err(e.into()),
+    };
+    if root.remove("footnote").is_none() {
+        return Ok(false);
+    }
+    let text = serde_json::to_string_pretty(&Value::Object(root))? + "\n";
+    std::fs::write(hooks_file, text)?;
+    Ok(true)
+}
+
 /// Install footnote's Stop (and team PreInvocation) handlers, preserving
 /// every other byte of structure: foreign top-level namespaces, foreign
 /// `footnote` keys, and `footnote.enabled` all survive. Refuses - writing

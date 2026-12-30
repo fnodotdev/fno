@@ -27,7 +27,7 @@ for candidate in \
     "$PWD/crates/fno-agent/target/debug/fno-agent"; do
     [ -n "$candidate" ] || continue
     [ -x "$candidate" ] || continue
-    printf '{"merge_provenance":{"hook":%s}}' "$PAYLOAD" \
+    printf '{"merge_provenance":{"hook":%s}}' "$PAYLOAD" 2>/dev/null \
         | "$candidate" graph-get >/dev/null 2>&1
     rc=$?
     [ "$rc" -le 1 ] && exit 0

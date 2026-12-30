@@ -93,6 +93,7 @@ enum Action {
     StripCodexToml(PathBuf),
     StripRc(PathBuf),
     StripCrontab,
+    StripAgyHooks(PathBuf),
     RemovePath(PathBuf),
     /// `claude plugin uninstall` leaves its copy of the plugin behind. `list`
     /// is claude's record of what is installed.
@@ -125,7 +126,10 @@ impl Item {
                     plist.display()
                 )
             }
-            Action::StripJson(p) | Action::StripCodexToml(p) | Action::StripRc(p) => {
+            Action::StripJson(p)
+            | Action::StripCodexToml(p)
+            | Action::StripRc(p)
+            | Action::StripAgyHooks(p) => {
                 format!("edit {}", p.display())
             }
             Action::StripCrontab => "edit crontab (drop the managed block)".into(),
@@ -373,7 +377,7 @@ pub(crate) fn launch_agent_label(file_name: &str, plist: &str) -> Option<String>
     ours.then(|| label.to_string())
 }
 
-fn launch_agents() -> Vec<(String, PathBuf)> {
+pub(crate) fn launch_agents() -> Vec<(String, PathBuf)> {
     if !cfg!(target_os = "macos") {
         return Vec::new();
     }
@@ -915,6 +919,8 @@ fn discover() -> Vec<Item> {
         }
     }
 
+    plugin_tree_items(&home, &mut add);
+
     if on_path("uv").is_some() {
         // FORCE_COLOR in the user's env would wrap the path in ANSI escapes.
         let tools = run(&argv(&["uv", "--color", "never", "tool", "dir"])).unwrap_or_default();
@@ -990,6 +996,14 @@ fn discover() -> Vec<Item> {
                     Action::Run(argv(&["cargo", "uninstall", krate])),
                 );
             }
+        }
+        // A source build links `fno-agent` itself, so cargo does not know it.
+        let bin = env_dir("CARGO_HOME", ".cargo").join("bin");
+        if !crates.contains("\"fno-agent ") && crate::install::agent_link::is_link(&bin) {
+            add(
+                "fno-agent link".into(),
+                Action::RemovePath(bin.join(crate::install::agent_link::AGENT)),
+            );
         }
     }
     // After the daemon and the mux, which write to it.
@@ -1091,6 +1105,32 @@ fn stop_daemon(pids: &[u32]) -> Result<String, String> {
     Err(format!("still running after SIGTERM and 5s: pid {pids:?}"))
 }
 
+/// The release's plugin files, the pointer that names them, and the agy
+/// hooks that run out of them. `--purge` is not needed: this is code fno
+/// downloaded, not the user's data.
+fn plugin_tree_items(home: &Path, add: &mut impl FnMut(String, Action)) {
+    let root = state_root();
+    let release = fno_agent::plugin_tree::release_dir(&root);
+    if !release.is_dir() {
+        return;
+    }
+    let hooks = home.join(".gemini/config/hooks.json");
+    if read(&hooks).contains(&release.display().to_string()) {
+        add(
+            format!("Antigravity CLI hooks ({})", hooks.display()),
+            Action::StripAgyHooks(hooks),
+        );
+    }
+    let pointer = root.join("install/plugin-root");
+    if Path::new(read(&pointer).trim()).starts_with(&release) {
+        add("plugin root pointer".into(), Action::RemovePath(pointer));
+    }
+    add(
+        "downloaded plugin files".into(),
+        Action::RemovePath(release),
+    );
+}
+
 fn execute(action: &Action) -> Result<String, String> {
     match action {
         Action::Run(words) => run(words).map(|_| "removed".into()),
@@ -1158,6 +1198,12 @@ fn execute(action: &Action) -> Result<String, String> {
                 run_stdin(&argv(&["crontab", "-"]), &stripped)?;
             }
             Ok("removed".into())
+        }
+        Action::StripAgyHooks(path) => {
+            backup_once(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            fno_agent::agy_hooks::uninstall(path)
+                .map(|dropped| if dropped { "removed" } else { "already clean" }.into())
+                .map_err(|e| format!("{}: {e}", path.display()))
         }
         Action::RemovePath(path) => {
             let gone = if path.is_dir() {

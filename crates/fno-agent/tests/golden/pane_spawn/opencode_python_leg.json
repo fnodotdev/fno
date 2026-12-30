@@ -4,15 +4,11 @@
   "argv": {
    "plain": [
     "opencode",
-    "--prompt=do x",
-    "--model",
-    "zai-coding-plan/glm-5.3"
+    "--prompt=do x"
    ],
    "seed_leading_flag": [
     "opencode",
-    "--prompt=--model opus do x",
-    "--model",
-    "zai-coding-plan/glm-5.3"
+    "--prompt=--model opus do x"
    ]
   },
   "opencode": {
@@ -101,9 +97,7 @@
     "utility",
     "--",
     "opencode",
-    "--prompt=do x\n\n<fno_relay_compression>\nKeep reports and handoffs at 80 words or fewer unless this payload requires a longer artifact or exact output schema. Think fully; write only the requested result, essential reason, and next action. Drop filler, pleasantries, hedges, repeated context, and articles where clear. Fragments work. Keep technical terms, commands, errors, numbers, units, negation, and code blocks exact. Put long detail in durable artifacts when available; return a path or link.\n</fno_relay_compression>",
-    "--model",
-    "zai-coding-plan/glm-5.3"
+    "--prompt=do x\n\n<fno_relay_compression>\nKeep reports and handoffs at 80 words or fewer unless this payload requires a longer artifact or exact output schema. Think fully; write only the requested result, essential reason, and next action. Drop filler, pleasantries, hedges, repeated context, and articles where clear. Fragments work. Keep technical terms, commands, errors, numbers, units, negation, and code blocks exact. Put long detail in durable artifacts when available; return a path or link.\n</fno_relay_compression>"
    ],
    "attach_send": null,
    "pane_run_env_bridges": {

@@ -87,6 +87,7 @@ fn lane_axes_admit_exactly_one_declared_row() {
             "lane-axes",
             "[[routing.models]]\nname = \"t-lane\"\nharness = \"claude\"\nmodel = \"tm-1\"\nroute = \"tp/tm-1\"\n",
         );
+    crate::agents_config::read_as_machine_file(&tmp.join(".fno/config.toml"));
     let row = lane_for_axes("tp", "tm-1", &tmp).expect("the one row matches");
     assert_eq!(row["name"], json!("t-lane"));
     assert_eq!(row["vendor"], json!("tp"));
@@ -118,32 +119,11 @@ fn unparseable_config_answers_empty_ac8_err() {
 }
 
 #[test]
-fn lanes_source_names_the_project_layer_and_the_overridden_global() {
+fn lanes_source_names_the_machine_file_beside_a_project_layer() {
     let (guard, tmp, saved) = pinned_sandbox(
         "lanes-source-two-layer",
         "[agents.profiles.target]\nlanes = [\"claude-opus-5-5\"]\n",
     );
-    std::fs::write(
-        tmp.join("config.toml"),
-        "[agents.profiles.target]\nlanes = [\"zai-flash\"]\n",
-    )
-    .unwrap();
-    let out = lanes_source_for(&tmp, "agents.profiles.target");
-    assert_eq!(
-        out["from"],
-        json!(tmp.join(".fno/config.toml").display().to_string())
-    );
-    assert_eq!(
-        out["overrides"],
-        json!([tmp.join("config.toml").display().to_string()])
-    );
-    drop(guard);
-    clear_sandbox_env(saved);
-}
-
-#[test]
-fn lanes_source_names_a_single_layer_with_no_override_clause() {
-    let (guard, tmp, saved) = pinned_sandbox("lanes-source-single-layer", "not [ valid {{{{");
     std::fs::write(
         tmp.join("config.toml"),
         "[agents.profiles.target]\nlanes = [\"zai-flash\"]\n",

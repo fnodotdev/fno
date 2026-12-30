@@ -548,8 +548,13 @@ fn probe_live(transcript: &Path, session: &str, cwd: &Path) -> (String, i32) {
         .name("context-nudge-probe".into())
         .spawn(move || {
             // The receiver has gone once the bound fired.
-            tx.send(crate::context_run::transcript_reading(&t, &s, &c))
-                .ok();
+            tx.send(crate::context_run::transcript_reading(
+                &t,
+                &s,
+                &c,
+                crate::context_window::env_max_context_tokens(),
+            ))
+            .ok();
         });
     if spawned.is_err() {
         return (String::new(), 0);
@@ -1288,6 +1293,10 @@ fn operator_capture_nudge(args: &[String]) -> i32 {
         if role.word() == "worker" {
             return 0;
         }
+    }
+    let home = crate::paths::AgentsHome::from_env();
+    if !crate::own_conversations::may_read(home.root(), &session) {
+        return 0;
     }
     // Only a project that chose tracking gets the nudge. Never `governed`
     // here: the Claude SessionStart pass is cached by folder for a day, so

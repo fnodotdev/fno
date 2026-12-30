@@ -63,8 +63,8 @@ def door(
         "FNO_TRACKER_BACKEND": "graph",
         "FNO_CLAIMS_ROOT": str(root / "claims"),
         "CLAUDECODE_SESSION_ID": SESSION_ID,
-        # The test stands for the `fno` front door, so the binary prints no
-        # old-spelling line.
+        # The test stands for the `fno` front door, so the binary does not
+        # refuse the call as a typed one.
         "FNO_FRONT_DOOR": "1",
     }
     if path_prepend:

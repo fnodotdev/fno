@@ -130,6 +130,8 @@ pub(crate) struct Pending<'a> {
     /// are per form.
     form_by_id: HashMap<String, String>,
     pub(crate) lines: Vec<String>,
+    /// A live in-flight mark cut the scan short; a later pass must look again.
+    pub(crate) blocked: bool,
 }
 
 impl Pending<'_> {
@@ -200,7 +202,12 @@ pub(crate) fn pending<'a>(
                 .unwrap_or(usize::MAX)
         });
     }
-    let unread = collected;
+    let mut unread = collected;
+    // Stop before a row whose live copy is still in flight: it and the rows
+    // after it wait, so the cursor never passes it.
+    let cut = crate::mail_inflight::first_marked(&unread, session);
+    let blocked = cut.is_some();
+    unread.truncate(cut.unwrap_or(unread.len()));
     // The transcript can run to tens of MB: read it only when there is mail.
     let present = if unread.is_empty() {
         None
@@ -218,33 +225,60 @@ pub(crate) fn pending<'a>(
         })
         .collect();
     let to_render: Vec<&Value> = rows.iter().filter(|(_, r)| *r).map(|(m, _)| *m).collect();
+    let lines = render_lines(&handle, &to_render);
+    Pending {
+        handle,
+        rows,
+        form_by_id,
+        lines,
+        blocked,
+    }
+}
+
+/// The rendered block: whole mail first, then stored notices as one line per
+/// sender. Empty when nothing renders.
+fn render_lines(handle: &str, to_render: &[&Value]) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     if !to_render.is_empty() {
         lines.push(format!(
             "[fno mail] {} message(s) for {handle}:",
             to_render.len()
         ));
-        for m in &to_render {
-            let id = m.get("id").and_then(Value::as_str).unwrap_or("");
-            let from = m.get("from").and_then(Value::as_str).unwrap_or("");
-            let ts = m.get("ts").and_then(Value::as_str).unwrap_or("");
-            let body = m.get("body").and_then(Value::as_str).unwrap_or("");
+        // Stored notices trail the whole mail, one line per sender.
+        let mut stored = Vec::new();
+        for &m in to_render {
+            let field = move |key| crate::bus_read::str_field(m, key);
+            let row = crate::mail_header::StoredRow {
+                from: field("from"),
+                id: field("id"),
+                ts: field("ts"),
+                body: field("body"),
+            };
+            if m.get("routine").and_then(Value::as_bool) == Some(true) {
+                stored.push(row);
+                continue;
+            }
             lines.push(format!(
-                "\n--- from {from} ({ts})  id:{} ---",
-                crate::numbers::mail_token(id)
+                "\n--- from {} ({})  id:{} ---",
+                row.from, row.ts, row.id
             ));
-            lines.push(body.trim_end_matches('\n').to_string());
+            lines.push(row.body.trim_end_matches('\n').to_string());
         }
-        lines.push(
-            "\n[fno mail] to answer one: fno mail reply --to <id> --body \"...\"".to_string(),
-        );
+        let any_whole = stored.len() < to_render.len();
+        if !stored.is_empty() {
+            lines.push(String::new());
+            lines.extend(crate::mail_header::stored_lines(
+                &stored,
+                chrono::Local::now().fixed_offset(),
+            ));
+        }
+        if any_whole {
+            lines.push(
+                "\n[fno mail] to answer one: fno mail reply --to <id> --body \"...\"".to_string(),
+            );
+        }
     }
-    Pending {
-        handle,
-        rows,
-        form_by_id,
-        lines,
-    }
+    lines
 }
 
 /// Move each read form's cursor to that form's last unread id and write one

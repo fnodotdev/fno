@@ -176,7 +176,7 @@ impl Core {
         Flow::Continue
     }
 
-    fn take_seat(&mut self, pane: u64, with: u64) {
+    pub(super) fn take_seat(&mut self, pane: u64, with: u64) {
         self.detach_pane_keep_pty(with);
         let mut sid = 0;
         if let Some(detached) = self.detached_panes.get(&pane).cloned() {
@@ -212,7 +212,8 @@ impl Core {
         );
         self.reap_pane(pane);
         if let Some(worker) = worker {
-            self.record_worker_member(sid, &worker.name, with, &worker.cwd, None);
+            let id = worker.harness_session_id.as_deref();
+            self.record_worker_member(sid, &worker.name, with, &worker.cwd, id);
         }
         self.push_layout(true);
     }
