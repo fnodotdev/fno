@@ -190,30 +190,29 @@ fn shows_permission_prompt(harness: &str, screen: &str) -> bool {
 }
 
 /// Does "esc to cancel" close the screen: within its last three lines,
-/// wrapped or not, with no composer line among them? An idle agent that
-/// quotes a prompt has its composer below the quote.
+/// wrapped or not, and after the last marker line? An idle agent that
+/// quotes a prompt has its composer below the quote, whatever was typed
+/// into it.
 fn footer_is_last(screen: &str) -> bool {
-    let mut tail: Vec<&str> = screen
+    let lines: Vec<&str> = screen
         .lines()
-        .rev()
         .map(str::trim)
         .filter(|line| !line.is_empty())
-        .take(3)
         .collect();
-    tail.reverse();
-    let composer = tail.iter().any(|line| {
-        line.strip_prefix(|c: char| matches!(c, '\u{276f}' | '\u{203a}' | '\u{2595}'))
-            .is_some_and(|rest| !rest.trim_start().starts_with(|c: char| c.is_ascii_digit()))
-    });
-    let words: Vec<&str> = tail
+    let after_marker = lines
         .iter()
+        .rposition(|line| line.starts_with(&['\u{276f}', '\u{203a}', '\u{2595}'][..]))
+        .map_or(0, |at| at + 1);
+    let from = after_marker.max(lines.len().saturating_sub(3));
+    let words: Vec<&str> = lines
+        .iter()
+        .skip(from)
         .flat_map(|line| line.split_whitespace())
         .collect();
-    !composer
-        && words
-            .join(" ")
-            .to_ascii_lowercase()
-            .contains("esc to cancel")
+    words
+        .join(" ")
+        .to_ascii_lowercase()
+        .contains("esc to cancel")
 }
 
 /// The `operator_submit` journal row: where and when a human pressed Enter.
@@ -1141,7 +1140,7 @@ mod tests {
         show(
             &mut core,
             "Would you like to run the following command?\r\n\u{203a} 1. Yes, proceed (y)\r\n\
-             Press enter to confirm or esc to cancel\r\n\u{203a} half a thought\r\n  100% left\r\n",
+             Press enter to confirm or esc to cancel\r\n\u{203a} 2. half a thought\r\n  100% left\r\n",
         );
         core.input_tail_at(pane, b"x", t0 + Duration::from_secs(30));
         assert_eq!(journal_rows(&dir, "operator_typing").len(), 2);
