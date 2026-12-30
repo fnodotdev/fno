@@ -18,8 +18,6 @@ pub(crate) use fno_agent::release_fetch::{
 
 pub(crate) const BIN_CACHE_TAG: &str = "bin-cache";
 
-/// The curl bound for the release listing read.
-const FETCH_SECS: &str = "45";
 const LOCAL_PROBE_SECS: u64 = 30;
 
 /// The pair every tarball must carry: the `fno-agent` client and the
@@ -64,36 +62,6 @@ pub(crate) fn asset_url(crates_rev: &str, platform: &str) -> String {
     )
 }
 
-/// `fno-bin-<rev>-<platform>.tar.gz` -> Some(rev), else None.
-pub(crate) fn asset_rev(name: &str, platform: &str) -> Option<String> {
-    let rest = name.strip_prefix("fno-bin-")?;
-    let suffix = format!("-{platform}.tar.gz");
-    let rev = rest.strip_suffix(&suffix)?;
-    (!rev.is_empty() && rev.chars().all(|c| c.is_ascii_hexdigit())).then(|| rev.to_string())
-}
-
-/// The crates rev of the newest published tarball for `platform` among a
-/// bin-cache release's assets, or None when none matches. Asset names carry
-/// no order, so the pick reads each asset's upload timestamp.
-pub(crate) fn newest_published_rev(assets: &[serde_json::Value], platform: &str) -> Option<String> {
-    let mut best: Option<(&str, String)> = None;
-    for asset in assets {
-        let (Some(name), Some(created)) = (
-            asset.get("name").and_then(|v| v.as_str()),
-            asset.get("created_at").and_then(|v| v.as_str()),
-        ) else {
-            continue;
-        };
-        let Some(rev) = asset_rev(name, platform) else {
-            continue;
-        };
-        if best.as_ref().map_or(true, |(c, _)| created > *c) {
-            best = Some((created, rev));
-        }
-    }
-    best.map(|(_, rev)| rev)
-}
-
 /// The bin-cache asset naming the newest published rev, one `<rev> <platform>`
 /// line per tarball. main-binaries.yml uploads it after the tarballs, so a
 /// rev it names is downloadable.
@@ -111,10 +79,10 @@ pub(crate) fn manifest_rev(text: &str, platform: &str) -> Option<String> {
     })
 }
 
-/// The latest manifest through the download URL. That URL is not rate
+/// The latest manifest's text through the download URL. That URL is not rate
 /// limited, so machines behind one IP never spend the 60-an-hour REST
 /// allowance on it.
-fn fetch_latest_manifest(platform: &str) -> Result<String, String> {
+fn fetch_latest_manifest() -> Result<String, String> {
     let url = format!(
         "https://github.com/{}/releases/download/{BIN_CACHE_TAG}/{LATEST_MANIFEST}",
         release_repo()
@@ -125,121 +93,22 @@ fn fetch_latest_manifest(platform: &str) -> Result<String, String> {
     let text = std::fs::read_to_string(&dest).unwrap_or_default();
     let _ = std::fs::remove_file(&dest);
     fetched?;
-    manifest_rev(&text, platform)
-        .ok_or_else(|| format!("{LATEST_MANIFEST} names no build for {platform}"))
+    Ok(text)
 }
 
-/// Why a REST listing read failed, from its status code and response
-/// headers. A 403 or 429 with no reads left names the rate limit and when it
-/// resets, so the operator sees the cause instead of a bare curl exit.
-pub(crate) fn listing_refusal(code: &str, headers: &str, authed: bool) -> String {
-    let header = |name: &str| {
-        headers.lines().find_map(|l| {
-            let (k, v) = l.split_once(':')?;
-            k.trim()
-                .eq_ignore_ascii_case(name)
-                .then(|| v.trim().to_string())
-        })
-    };
-    let exhausted = header("x-ratelimit-remaining").as_deref() == Some("0");
-    if (code == "403" || code == "429") && exhausted {
-        let reset = header("x-ratelimit-reset")
-            .and_then(|s| s.parse::<i64>().ok())
-            .and_then(|epoch| chrono::DateTime::from_timestamp(epoch, 0))
-            .map(|t| format!(", resets {}", t.format("%H:%M:%SZ")))
-            .unwrap_or_default();
-        return if authed {
-            format!("HTTP {code}: the token's GitHub API rate limit is spent{reset}")
-        } else {
-            format!("HTTP {code}: the unauthenticated GitHub API limit (60 reads an hour per IP) is spent{reset}; set GH_TOKEN or run `gh auth login`")
-        };
-    }
-    format!("HTTP {code} for the bin-cache release listing")
+/// The newest published tarball rev for `platform`, from the latest manifest
+/// only. The release listing is no substitute: branch builds upload there under
+/// the same names, so its newest asset can be unmerged code.
+pub(crate) fn newest_published(platform: &str) -> Result<String, String> {
+    manifest_answer(fetch_latest_manifest(), platform)
 }
 
-/// The bin-cache release asset list from the GitHub REST API, the fallback
-/// when the latest manifest cannot answer. Sends a token when one exists:
-/// the unauthenticated allowance is per IP, so machines behind one router
-/// spend it together. The token goes through curl's stdin config, never
-/// argv, so `ps` cannot read it.
-pub(crate) fn fetch_release_assets() -> Result<Vec<serde_json::Value>, String> {
-    let url = format!(
-        "https://api.github.com/repos/{}/releases/tags/{}",
-        release_repo(),
-        BIN_CACHE_TAG
-    );
-    let tmp = std::env::temp_dir();
-    let pid = std::process::id();
-    let dest = tmp.join(format!("fno-prebuilt-assets-{pid}.json"));
-    let head = tmp.join(format!("fno-prebuilt-assets-{pid}.headers"));
-    let token = github_token();
-    let args = [
-        "-sSL".to_string(),
-        "--max-time".to_string(),
-        FETCH_SECS.to_string(),
-        "-K".to_string(),
-        "-".to_string(),
-    ];
-    let tail = [
-        "-w".to_string(),
-        "%{http_code}".to_string(),
-        "-D".to_string(),
-        head.display().to_string(),
-        "-o".to_string(),
-        dest.display().to_string(),
-        url.clone(),
-    ];
-    let mut child = crate::process_admission::std_command("curl")
-        .args(&args)
-        .args(&tail)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("curl: {e}"))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        use std::io::Write;
-        let _ = stdin.write_all(curl_auth_config(github_token().as_deref()).as_bytes());
-    }
-    // unbounded wait is safe: curl carries --max-time above
-    let out = child.wait_with_output().map_err(|e| format!("curl: {e}"));
-    let body = std::fs::read_to_string(&dest).unwrap_or_default();
-    let headers = std::fs::read_to_string(&head).unwrap_or_default();
-    let _ = std::fs::remove_file(&dest);
-    let _ = std::fs::remove_file(&head);
-    let out = out?;
-    let code = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if !out.status.success() {
-        return Err(format!(
-            "curl exited {} for {url}: {}",
-            out.status.code().unwrap_or(1),
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
-    }
-    if code != "200" {
-        return Err(listing_refusal(&code, &headers, token.is_some()));
-    }
-    let v: serde_json::Value = serde_json::from_str(&body)
-        .map_err(|e| format!("the bin-cache release listing is not JSON: {e}"))?;
-    let assets = v
-        .get("assets")
-        .and_then(|a| a.as_array())
-        .ok_or("the bin-cache release listing carries no assets array")?;
-    Ok(assets.clone())
-}
-
-/// The newest published tarball rev for `platform`, or None when the
-/// release lists none for it. The latest manifest answers first; the REST
-/// listing answers only when the manifest cannot.
-pub(crate) fn newest_published(platform: &str) -> Result<Option<String>, String> {
-    let manifest_why = match fetch_latest_manifest(platform) {
-        Ok(rev) => return Ok(Some(rev)),
-        Err(why) => why,
-    };
-    match fetch_release_assets() {
-        Ok(assets) => Ok(newest_published_rev(&assets, platform)),
-        Err(why) => Err(format!("{LATEST_MANIFEST}: {manifest_why}; listing: {why}")),
-    }
+/// The rev a manifest read names, or why `fno update` installs nothing by it.
+fn manifest_answer(read: Result<String, String>, platform: &str) -> Result<String, String> {
+    read.and_then(|text| {
+        manifest_rev(&text, platform).ok_or_else(|| format!("it names no build for {platform}"))
+    })
+    .map_err(|why| format!("{LATEST_MANIFEST} cannot be read: {why}; run `fno update` again later"))
 }
 
 /// The curl run can fail before a status exists: spawn or wait. Typed so
@@ -444,6 +313,17 @@ mod tests {
         let hex = "a".repeat(64);
         assert_eq!(parse_sha_line(&format!("{hex}  x.tar.gz\n")), Some(hex));
         assert_eq!(parse_sha_line("not-a-digest  x.tar.gz"), None);
+
+        // Only the manifest names the newest build: an unread or foreign one
+        // yields no rev, and says what to run.
+        let read = |r: Result<&str, &str>| {
+            manifest_answer(r.map(String::from).map_err(String::from), "linux-x64")
+        };
+        assert_eq!(read(Ok("AB12 linux-x64\n")), Ok("ab12".to_string()));
+        for unread in [Err("curl exited 22"), Ok("ab12 macos-arm64\n")] {
+            let why = read(unread).unwrap_err();
+            assert!(why.contains("run `fno update` again"), "{why}");
+        }
     }
 
     #[test]
@@ -544,20 +424,6 @@ mod tests {
         remove_installed_stub(dir.path());
         assert!(bin.exists(), "a real script must stay");
     }
-    #[test]
-    fn listing_refusal_names_the_ip_limit_and_its_reset() {
-        let spent = "HTTP/2 403\r\nX-RateLimit-Remaining: 0\r\nx-ratelimit-reset: 1792620000\r\n";
-        let anon = listing_refusal("403", spent, false);
-        assert!(anon.contains("60 reads an hour per IP"), "{anon}");
-        assert!(anon.contains("resets "), "{anon}");
-        assert!(anon.contains("GH_TOKEN"), "{anon}");
-        let authed = listing_refusal("403", spent, true);
-        assert!(authed.contains("token's GitHub API rate limit"), "{authed}");
-        // A 403 with reads left is some other refusal, never named the limit.
-        let other = listing_refusal("403", "x-ratelimit-remaining: 12\n", false);
-        assert_eq!(other, "HTTP 403 for the bin-cache release listing");
-    }
-
     #[test]
     fn curl_auth_config_carries_the_bearer_only_with_a_token() {
         let anon = curl_auth_config(None);
