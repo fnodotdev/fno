@@ -149,6 +149,35 @@ impl Pending<'_> {
     }
 }
 
+/// Add to `rows` the rows of `form` a release typed without proof, in log
+/// order, so the prompt prints each once. Returns those the transcript's
+/// digest already shows, which only need their ack.
+pub(crate) fn add_parked<'a>(
+    msgs: &'a [Value],
+    session: &str,
+    form: &str,
+    rows: &mut Vec<&'a Value>,
+) -> std::collections::HashSet<String> {
+    let parked = crate::mail_inflight::parked(form);
+    if parked.is_empty() {
+        return Default::default();
+    }
+    for m in crate::bus_read::unread_listing(msgs, form, None) {
+        if parked.contains(crate::bus_read::str_field(m, "id"))
+            && !rows.iter().any(|r| std::ptr::eq(*r, m))
+        {
+            rows.push(m);
+        }
+    }
+    rows.sort_by_key(|row| {
+        let id = crate::bus_read::str_field(row, "id");
+        msgs.iter()
+            .position(|m| crate::bus_read::str_field(m, "id") == id)
+    });
+    let ids: Vec<String> = parked.into_iter().collect();
+    crate::mail_cli::hold::typed_ids(session, &ids)
+}
+
 /// Scan, dedup and render one session's unread ordinary mail. `landed`
 /// names ids this same pass already delivered by another lane. A transcript
 /// read failure dedups nothing: print everything rather than risk a drop.
@@ -188,6 +217,13 @@ pub(crate) fn pending<'a>(
             }
         }
     }
+    let typed = add_parked(msgs, session, &forms[0], &mut collected);
+    for m in &collected {
+        let id = crate::bus_read::str_field(m, "id");
+        form_by_id
+            .entry(id.to_string())
+            .or_insert_with(|| forms[0].clone());
+    }
     if !recovery_ids.is_empty() {
         let mut positions = HashMap::new();
         for (index, row) in msgs.iter().enumerate() {
@@ -220,6 +256,7 @@ pub(crate) fn pending<'a>(
             let id = m.get("id").and_then(Value::as_str).unwrap_or("");
             let seen = (!recovery_ids.contains(id)
                 && present.as_ref().is_some_and(|p| p.contains(id)))
+                || typed.contains(id)
                 || landed.iter().any(|l| l == id);
             (m, !seen)
         })
@@ -314,6 +351,7 @@ pub(crate) fn acknowledge(bus_dir: &Path, msgs: &[Value], pending: &Pending) {
             .get(id)
             .map(String::as_str)
             .unwrap_or(&pending.handle);
+        crate::mail_inflight::unpark(form, id);
         emit_marker(form, m, reason);
     }
 }

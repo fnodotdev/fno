@@ -531,6 +531,37 @@ fn ack_landed(sid: &str, handle: &str, bus: &std::path::Path, msgs: &[Value]) ->
     };
     let ids: Vec<String> = parked.iter().cloned().collect();
     let typed = typed_in_digest(&transcript, &ids);
+    ack_typed(&typed, sid, handle, bus, msgs);
+    (typed.len(), parked.len() - typed.len())
+}
+
+/// Which of `ids` the digest in `sid`'s transcript shows. None when no
+/// transcript can be read: printing twice beats losing a row.
+pub(crate) fn typed_ids(sid: &str, ids: &[String]) -> HashSet<String> {
+    crate::mail_inject::recipient_transcript(sid)
+        .map(|transcript| typed_in_digest(&transcript, ids))
+        .unwrap_or_default()
+}
+
+/// A digest submitted late is this very prompt, not yet in the transcript:
+/// ack the parked rows it names, so they do not print beside it.
+pub(crate) fn ack_submitted(bus: &std::path::Path, sid: &str, prompt: &str) {
+    let ids: Vec<String> = crate::mail_inflight::parked(sid).into_iter().collect();
+    if ids.is_empty() || !prompt.contains(DIGEST_MARK) {
+        return;
+    }
+    let typed = named_in(&[prompt], &ids);
+    ack_typed(&typed, sid, sid, bus, &read_bus(bus));
+}
+
+/// Ack and unpark the `typed` rows.
+fn ack_typed(
+    typed: &HashSet<String>,
+    sid: &str,
+    handle: &str,
+    bus: &std::path::Path,
+    msgs: &[Value],
+) {
     let rows: Vec<Value> = dedupe_keep_order_by_id(
         msgs.iter()
             .filter(|m| typed.contains(&str_field(m, "id", "?")))
@@ -539,11 +570,13 @@ fn ack_landed(sid: &str, handle: &str, bus: &std::path::Path, msgs: &[Value]) ->
             .collect(),
     );
     retire(&rows, &DeliveryState::Injected, sid, handle, bus, msgs);
-    for id in &typed {
+    for id in typed {
         crate::mail_inflight::unpark(sid, id);
     }
-    (typed.len(), parked.len() - typed.len())
 }
+
+/// The words every held digest's first line carries.
+const DIGEST_MARK: &str = " held messages · ";
 
 /// A retry follows its try by minutes, so its digest sits near the end of a
 /// transcript that can be hundreds of MB.
@@ -567,8 +600,13 @@ fn typed_in_digest(transcript: &std::path::Path, ids: &[String]) -> HashSet<Stri
     // nor JSON.stringify escapes it.
     let digests: Vec<&str> = text
         .lines()
-        .filter(|row| row.contains(" held messages · "))
+        .filter(|row| row.contains(DIGEST_MARK))
         .collect();
+    named_in(&digests, ids)
+}
+
+/// Which of `ids` any of `digests` names.
+fn named_in(digests: &[&str], ids: &[String]) -> HashSet<String> {
     let names = |row: &str, token: &str| {
         row.match_indices(token).any(|(at, _)| {
             row.get(at + token.len()..)

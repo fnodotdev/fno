@@ -34,8 +34,8 @@ fn release_counts_only_mail_absent_from_the_transcript() {
         let result: ReleaseCount = serde_json::from_value(release(sid, 0, true).0).unwrap();
         assert_eq!(result.held_count, 1);
 
-        // A try that read not-confirmed types once: no retry and no prompt
-        // drain prints its rows again. A miss that typed nothing retries.
+        // A try that read not-confirmed types once: no retry types its rows
+        // again. A miss that typed nothing retries.
         let new = [rows[1].clone()];
         settle_miss(sid, &new, Some("user-typing"));
         assert!(crate::mail_inflight::parked(sid).is_empty());
@@ -45,12 +45,24 @@ fn release_counts_only_mail_absent_from_the_transcript() {
             assert_eq!(again.held_count, 0);
         }
         let msgs = read_bus(&bus);
-        let prompt = crate::mail_notify_self::pending(&bus, &msgs, sid, &projects, &[], false);
-        assert!(!prompt.lines.join("\n").contains("fmail-111111111111"));
         std::fs::create_dir_all(bus.join("control-pending")).unwrap();
         std::fs::write(bus.join("control-pending").join(format!("{sid}.flag")), "").unwrap();
         assert!(crate::mail_control_drain::drain(&bus, sid)
             .is_none_or(|l| !l.ids.iter().any(|id| id == "fmail-111111111111")));
+
+        // With no digest on record the next prompt prints it, one time.
+        let drain = || crate::mail_notify_self::pending(&bus, &msgs, sid, &projects, &[], false);
+        let first = drain();
+        assert!(first.lines.join("\n").contains("fmail-111111111111"));
+        crate::mail_notify_self::acknowledge(&bus, &msgs, &first);
+        assert!(!drain().lines.join("\n").contains("fmail-111111111111"));
+
+        // A digest submitted late is the prompt itself: ack, print nothing.
+        settle_miss(sid, &new, Some("not-confirmed"));
+        let token = crate::numbers::mail_token_read("fmail-111111111111");
+        let late = format!("Mail: 1 held messages · sent 13:23 · held 3m\n`@lead · {token}`\nhi");
+        ack_submitted(&bus, sid, &late);
+        assert!(crate::mail_inflight::parked(sid).is_empty());
 
         // A digest on record names the rows it carried, whatever the harness:
         // a try that read not-confirmed is never typed twice.

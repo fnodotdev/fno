@@ -63,8 +63,12 @@ pub fn run_drain_self(args: &[String]) -> i32 {
     let mut last_by_form: Vec<(String, String)> = Vec::new();
     let mut form_by_id: HashMap<String, String> = HashMap::new();
     let mut all: Vec<Value> = Vec::new();
+    let mut typed: HashSet<String> = HashSet::new();
     for form in &forms {
         let mut got = unread_messages(&bus, &msgs, form);
+        typed.extend(crate::mail_notify_self::add_parked(
+            &msgs, &sid, form, &mut got,
+        ));
         let cut = crate::mail_inflight::first_marked(&got, &sid);
         got.truncate(cut.unwrap_or(got.len()));
         if !got.is_empty() {
@@ -101,9 +105,9 @@ pub fn run_drain_self(args: &[String]) -> i32 {
     // is not surfaced again. `None` means the transcript could not be read; a
     // read failure is not evidence of absence, so print everything.
     let present = present_mail_ids(&crate::claude_drive::claude_projects_dir(), &sid);
-    let landed = |m: &Value| match &present {
-        Some(ids) => ids.contains(&str_field(m, "id", "")),
-        None => false,
+    let landed = |m: &Value| {
+        let id = str_field(m, "id", "");
+        typed.contains(&id) || present.as_ref().is_some_and(|ids| ids.contains(&id))
     };
     // The filter closure sees `&&Value`; `landed` takes `&Value`, and closure
     // calls do not deref-coerce, so every hand-off goes through `*m`.
@@ -190,6 +194,7 @@ pub fn run_drain_self(args: &[String]) -> i32 {
                 } else {
                     "printed"
                 };
+                crate::mail_inflight::unpark(form, &str_field(*m, "id", "?"));
                 emit_drain_marker(
                     &str_field(*m, "id", "?"),
                     &handle,

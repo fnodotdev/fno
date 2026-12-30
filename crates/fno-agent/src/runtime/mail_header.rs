@@ -144,7 +144,7 @@ pub fn render_held_release_at(
         })
         .unwrap_or(HeaderForm::Mention);
     let mut lines = vec![format!(
-        "{count} held messages · sent {sent_range} · held {minutes}m"
+        "Mail: {count} held messages · sent {sent_range} · held {minutes}m"
     )];
     struct Item {
         bare: String,
@@ -580,6 +580,7 @@ fn held_release_count(line: &str) -> Option<usize> {
         .strip_prefix("held ")
         .is_some_and(|h| !h.is_empty() && h.chars().all(|c| c.is_ascii_digit()));
     let (count, tail) = head.split_once(" held messages")?;
+    let count = count.strip_prefix("Mail: ").unwrap_or(count);
     if !held_ok
         || !sent.starts_with("sent ")
         || !tail.is_empty()

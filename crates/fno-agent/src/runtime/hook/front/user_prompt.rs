@@ -910,6 +910,8 @@ fn mail_notify(_args: &[String]) -> i32 {
     if !super::plain_session(sid) {
         return 0;
     }
+    let prompt = payload.prompt.as_deref().unwrap_or_default();
+    crate::mail_cli::hold::ack_submitted(&bus, sid, prompt);
     let mut out: Vec<u8> = Vec::new();
     crate::mail_notify_self::notify_to(&bus, sid, &mut out);
     super::emit_raw(&String::from_utf8_lossy(&out));

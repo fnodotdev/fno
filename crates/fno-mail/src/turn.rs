@@ -146,9 +146,12 @@ impl TurnText {
     /// The hold-release digest: many headed messages under one `<n> held messages` line, so it has no single header of its own.
     pub fn held_release(digest: &str) -> Result<TurnText, TurnError> {
         let first = digest.lines().next().unwrap_or_default();
-        let counted = first
-            .split_once(" held messages · ")
-            .is_some_and(|(n, _)| n.parse::<usize>().is_ok());
+        let counted = first.split_once(" held messages · ").is_some_and(|(n, _)| {
+            n.strip_prefix("Mail: ")
+                .unwrap_or(n)
+                .parse::<usize>()
+                .is_ok()
+        });
         if !counted {
             return Err(TurnError::Forges {
                 field: "header",
