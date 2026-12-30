@@ -2242,18 +2242,16 @@ impl CodexThreadActor {
     }
 
     /// See [`ThreadCommand::Adopt`]. A turn this actor already drives stays.
-    pub async fn adopt_turn(&self, turn_id: String) -> Result<(), String> {
+    /// A gone actor takes nothing, and the interrupt that follows says so.
+    pub async fn adopt_turn(&self, turn_id: String) {
         let (ack_tx, ack_rx) = oneshot::channel();
-        self.tx
-            .send(ThreadCommand::Adopt {
-                turn_id,
-                ack: ack_tx,
-            })
-            .await
-            .map_err(|_| "codex thread actor is gone".to_string())?;
-        ack_rx
-            .await
-            .map_err(|_| "codex thread actor is gone".to_string())
+        let adopt = ThreadCommand::Adopt {
+            turn_id,
+            ack: ack_tx,
+        };
+        if self.tx.send(adopt).await.is_ok() {
+            ack_rx.await.ok();
+        }
     }
 
     pub async fn review(

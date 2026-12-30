@@ -41,39 +41,40 @@ pub(crate) async fn end_codex_thread_confirmed(
                 format!("thread not hosted here and the re-attach refused: {reason}")
             })?;
     }
-    adopt_running_turn(ctx, entry, read_limit).await?;
+    if let Some(why) = adopt_running_turn(ctx, entry, read_limit).await {
+        return Err(why);
+    }
     end_codex_thread(ctx, &entry.name).await
 }
 
 /// The actor knows only the turns it started, and a re-attach brings back no
 /// turn id. Read the running turn from the server, so the interrupt reaches it.
-/// `Err` keeps the row: a turn runs, or nothing says that none does.
+/// `Some` keeps the row: a turn runs, or nothing says that none does.
 async fn adopt_running_turn(
     ctx: &Ctx,
     entry: &RegistryEntry,
     read_limit: Duration,
-) -> Result<(), String> {
-    let Some(handle) = ctx.codex_threads.lock().await.get(&entry.name).cloned() else {
-        return Ok(());
-    };
+) -> Option<String> {
+    let handle = ctx.codex_threads.lock().await.get(&entry.name).cloned()?;
     // A pending approval names its turn, so the interrupt reaches that one.
     if handle.is_gone()
         || handle.current_turn_id().is_some()
         || crate::codex_approval::is_waiting(&ctx.home, &entry.name)
     {
-        return Ok(());
+        return None;
     }
-    let Some(thread) = entry.harness_session_id.as_deref() else {
-        return Ok(());
-    };
+    let thread = entry.harness_session_id.as_deref()?;
     match crate::codex_inject::thread_turn(thread, read_limit).await {
-        Ok(ThreadTurn::Quiet) => Ok(()),
-        Ok(ThreadTurn::Running(Some(turn))) => handle.adopt_turn(turn).await,
-        Ok(ThreadTurn::Running(None)) => Err(format!(
+        Ok(ThreadTurn::Quiet) => None,
+        Ok(ThreadTurn::Running(Some(turn))) => {
+            handle.adopt_turn(turn).await;
+            None
+        }
+        Ok(ThreadTurn::Running(None)) => Some(format!(
             "a turn runs and fno lost its id; interrupt it with `codex resume {thread}`, \
              or wait for it to end, then stop again"
         )),
-        Err(reason) => Err(format!(
+        Err(reason) => Some(format!(
             "codex thread status unreadable ({reason}); retry when the app-server answers"
         )),
     }
