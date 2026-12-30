@@ -554,6 +554,11 @@ fn every_bounded_argv_lane_carries_the_profile_and_no_older_setting() {
     use crate::pane_spawn::codex::{identity_leaf, refuse_passthrough_collision};
     let typed_effort = ["--effort".to_string(), "low".to_string()];
     assert!(refuse_passthrough_collision(&typed_effort, &identity_leaf(Some("w"))).is_ok());
+    // `-c` repeats: only the same key twice is a clash.
+    let other = ["-c".to_string(), "model_reasoning_effort=low".into()];
+    assert!(refuse_passthrough_collision(&other, &identity_leaf(Some("w"))).is_ok());
+    let same = ["--config=shell_environment_policy.set.FNO_AGENT_SELF=x".to_string()];
+    assert!(refuse_passthrough_collision(&same, &identity_leaf(Some("w"))).is_err());
     // The shared server compares each boolean feature with its own and stops on
     // a question. The `network_proxy` table is not compared.
     let bare = pane(&[]).unwrap();

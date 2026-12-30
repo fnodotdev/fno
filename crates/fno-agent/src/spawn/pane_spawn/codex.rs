@@ -452,38 +452,44 @@ pub fn shell_env_leaf(key: &str, value: &str) -> Option<Vec<String>> {
     ])
 }
 
-/// `refuse_passthrough_collision` (`mux_spawn.py:754-781`): a `--`
-/// passthrough token naming a flag fno itself emitted is a named refusal,
-/// never a silent last-wins. The `--` fence itself and value tokens are not
-/// flags; an `=`-joined flag compares by name. Ported for the row-8 claude
-/// arm and tests: the codex arm's context carries no passthrough tokens, so
-/// nothing calls it yet (a `#[cfg(test)]`-only caller would read dead code).
+/// A `--` passthrough token naming a flag fno itself emitted is a named
+/// refusal, never a silent last-wins. codex takes `-c` many times, so two of
+/// them clash only on the same config key.
 pub fn refuse_passthrough_collision(
     passthrough: &[String],
     emitted: &[String],
 ) -> Result<(), String> {
-    if passthrough.is_empty() {
-        return Ok(());
+    let emitted: std::collections::HashSet<String> = flag_ids(emitted).collect();
+    match flag_ids(passthrough).find(|id| emitted.contains(id)) {
+        Some(id) => Err(format!(
+            "refusing {id} on both sides: fno emitted it from its own flag and the \
+             passthrough carries it too. Two sources for one value is the defect, not \
+             the collision. Drop one."
+        )),
+        None => Ok(()),
     }
-    let emitted_flags: std::collections::HashSet<&str> = emitted
-        .iter()
-        .filter(|tok| tok.starts_with('-') && tok.as_str() != "--")
-        .filter_map(|tok| tok.split('=').next())
-        .collect();
-    for tok in passthrough {
-        if !tok.starts_with('-') {
+}
+
+/// Each flag of `argv` by what it sets: its name, or `-c <key>` for a config
+/// override. The `--` fence and value tokens are not flags.
+fn flag_ids(argv: &[String]) -> impl Iterator<Item = String> + '_ {
+    let mut words = argv.iter();
+    std::iter::from_fn(move || loop {
+        let word = words.next()?;
+        if !word.starts_with('-') || word == "--" {
             continue;
         }
-        let flag = tok.split('=').next().unwrap_or_default();
-        if emitted_flags.contains(flag) {
-            return Err(format!(
-                "refusing {flag} on both sides: fno emitted it from its own flag and the \
-                 passthrough carries it too. Two sources for one value is the defect, not \
-                 the collision. Drop one."
-            ));
+        let (flag, inline) = match word.split_once('=') {
+            Some((flag, value)) => (flag, Some(value)),
+            None => (word.as_str(), None),
+        };
+        if flag != "-c" && flag != "--config" {
+            return Some(flag.to_string());
         }
-    }
-    Ok(())
+        let value = inline.or_else(|| words.next().map(String::as_str))?;
+        let key = value.split('=').next().unwrap_or_default().trim();
+        return Some(format!("-c {key}"));
+    })
 }
 
 /// `strip_remote_add_dirs` (`writable_dirs.py:95-115`): drop `--add-dir`
