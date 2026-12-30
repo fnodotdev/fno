@@ -54,12 +54,16 @@ async fn ask_resume_door(
     asked: Vec<AskedMember>,
 ) -> (HashMap<String, String>, HashMap<String, String>) {
     use agent_actions::ResumeArgvError;
+    let unchecked = |why: &str| format!("{why}, so its hooks were not checked");
     let (mut refused, mut notes) = (HashMap::new(), HashMap::new());
     let mut set = tokio::task::JoinSet::new();
     for (name, harness, session, cwd, crashed) in asked {
+        // What counts until its answer is in.
+        let none = "the resume check did not finish";
         if crashed {
-            // Refused until its answer is in.
-            refused.insert(name.clone(), "the resume check did not finish".to_string());
+            refused.insert(name.clone(), none.to_string());
+        } else {
+            notes.insert(name.clone(), unchecked(none));
         }
         set.spawn(async move {
             let run = agent_actions::run_resume_argv(&harness, &session, &cwd, false);
@@ -78,10 +82,11 @@ async fn ask_resume_door(
                 refused.insert(name, why);
             }
             Err(ResumeArgvError::Unavailable(why)) => {
-                notes.insert(name, format!("{why}, so its hooks were not checked"));
+                notes.insert(name, unchecked(&why));
             }
             Ok((_, note)) => {
                 refused.remove(&name);
+                notes.remove(&name);
                 notes.extend(note.map(|note| (name, note)));
             }
         }
