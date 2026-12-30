@@ -21,8 +21,8 @@
 # crates/fno-agent/Cargo.toml at the repo root (a fork of fno carries it too
 # and needs the same format gate). A folder name or a crates/ folder alone is
 # no mark. In any other repo the hook prints nothing and changes nothing. The
-# rustfmt call sets RUSTUP_AUTO_INSTALL=0: a missing pinned toolchain
-# refuses, rustup never downloads one in the middle of an edit.
+# hook skips rustfmt when rustup does not list the pin, and sets
+# RUSTUP_AUTO_INSTALL=0: rustup never downloads one in the middle of an edit.
 #
 # The one invariant: a formatter must NEVER fail the edit. Every failure path
 # here exits 0 - a missing toolchain, a syntax error the formatter rejects, a
@@ -97,6 +97,11 @@ format_one() {
                 *) return 0 ;;
             esac
             command -v rustfmt >/dev/null 2>&1 || return 0
+            # rustup before 1.28 ignores RUSTUP_AUTO_INSTALL, so a missing
+            # pin must never reach the rustfmt proxy.
+            if command -v rustup >/dev/null 2>&1; then
+                [[ $'\n'"$(RUSTUP_AUTO_INSTALL=0 rustup toolchain list 2>/dev/null)" == *$'\n'"$PINNED_FMT"-* ]] || return 0
+            fi
             local FMT_ERR ERR_FIRST
             # RUSTUP_AUTO_INSTALL=0: rustfmt's +channel refusal stays a
             # refusal; rustup installs nothing for an edit.
