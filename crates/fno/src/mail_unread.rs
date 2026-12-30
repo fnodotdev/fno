@@ -83,14 +83,24 @@ pub fn run(args: &[String]) -> Option<i32> {
     }
 }
 
-fn list(name: &str, json_out: bool) -> i32 {
+/// `name`'s unread bus rows, oldest first: the listing this leaf prints and
+/// the one an in-process caller reads.
+pub fn rows(name: &str) -> Vec<serde_json::Value> {
     let bus = bus_dir(&Settings::load());
     let msgs = read_bus_segments(&bus.join("messages.jsonl"));
     let (cursor, warnings) = read_cursor_file(&bus.join("cursors").join(format!("{name}.json")));
     for warning in &warnings {
         eprintln!("{warning}");
     }
-    let unread = unread_listing(&msgs, name, cursor.as_deref());
+    unread_listing(&msgs, name, cursor.as_deref())
+        .into_iter()
+        .cloned()
+        .collect()
+}
+
+fn list(name: &str, json_out: bool) -> i32 {
+    let owned = rows(name);
+    let unread: Vec<&serde_json::Value> = owned.iter().collect();
 
     if json_out || !std::io::stdout().is_terminal() {
         println!("{}", json_array(&unread));

@@ -138,3 +138,10 @@ fn unreadable_store_is_skipped_for_the_next_candidate() {
         Some(asker)
     );
 }
+
+#[test]
+fn an_in_process_reply_parses_a_dash_leading_body_as_the_body() {
+    let parsed = parse_args(&in_process_args("fmail-abc", "--help")).unwrap();
+    assert_eq!(parsed.to.as_deref(), Some("fmail-abc"));
+    assert_eq!(parsed.body.as_deref(), Some("--help"));
+}

@@ -1,7 +1,8 @@
-//! The HQ composer's mail door: one bounded shell of the `fno` porcelain,
-//! the same verdict shape the web share shows. It lives in the fno crate so
-//! the argv, timeout and error policy stay in one place; the app reaches it
-//! through `fno::app_api`.
+//! The HQ composer's mail door: a send is one bounded shell of the `fno`
+//! porcelain, a reply and an unread read run in process, and all answer in the
+//! verdict shape the web share shows. It lives in the fno crate so the argv,
+//! timeout and error policy stay in one place; the app reaches it through
+//! `fno::app_api`.
 
 use crate::sessions::process_admission::spawn_failure;
 use std::ffi::OsString;
@@ -168,37 +169,36 @@ fn verdict(code: Option<i32>, stdout: &str, stderr: &str, target: &str) -> MailV
     }
 }
 
-/// The reply argv: `fno mail reply --to <id> -- <body>`. The reply
-/// routes by the answered message's lane, so the id is the only address.
-fn reply_argv(id: &str, body: &str) -> Vec<OsString> {
-    ["mail", "reply", "--to", id, "--", body]
-        .iter()
-        .map(OsString::from)
-        .collect()
-}
-
-/// Run one reply through the porcelain, bounded: the same sanitize and
-/// bounds as [`send`], with the msg id instead of a target for the receipt.
+/// Run one reply in process, bounded, with the same sanitize as [`send`]. The
+/// reply routes by the answered message's lane, so the id is the only address.
+/// A reply that outlives the bound keeps running, so its outcome is `Unknown`.
 pub async fn reply(id: &str, body: &str) -> MailVerdict {
     let body = match crate::mux::server::agent_actions::sanitize_mail_text(body) {
         Ok(body) => body,
         Err(why) => return MailVerdict::Refused(why),
     };
-    let mut command = Command::new(fno_bin());
-    command
-        .args(reply_argv(id, &body))
-        .stdin(Stdio::null())
-        .kill_on_drop(true);
-    let run = crate::sessions::process_admission::tokio_output(&mut command);
+    let to = id.to_string();
+    let run = tokio::task::spawn_blocking(move || {
+        fno_agent::mail_cli::reply::reply_in_process(&to, &body)
+    });
     match tokio::time::timeout(MAIL_TIMEOUT, run).await {
-        Err(_) => MailVerdict::Unknown,
-        Ok(Err(e)) => MailVerdict::Refused(format!("reply: {e}")),
-        Ok(Ok(o)) => verdict(
-            o.status.code(),
-            &String::from_utf8_lossy(&o.stdout),
-            &String::from_utf8_lossy(&o.stderr),
-            &format!("reply {id}"),
-        ),
+        Err(_) | Ok(Err(_)) => MailVerdict::Unknown,
+        Ok(Ok(outcome)) => reply_verdict(id, outcome),
+    }
+}
+
+/// The door's verdict from one in-process reply.
+fn reply_verdict(
+    id: &str,
+    outcome: Result<(), fno_agent::mail_cli::reply::ReplyRefusal>,
+) -> MailVerdict {
+    match outcome {
+        Ok(()) => MailVerdict::Sent(format!("replied to {id}")),
+        Err(refusal) if refusal.code == 14 => MailVerdict::Queued("reply queued".into()),
+        Err(refusal) => MailVerdict::Refused(match refusal.why {
+            Some(why) => format!("reply {id}: {why}"),
+            None => format!("reply {id}: refused (exit {})", refusal.code),
+        }),
     }
 }
 
@@ -219,31 +219,15 @@ pub struct UnreadRow {
     pub body: String,
 }
 
-/// The unread argv: `fno mail unread [-n name] --json`.
-fn unread_argv(name: Option<&str>) -> Vec<OsString> {
-    let mut parts = vec!["mail", "unread"];
-    if let Some(name) = name {
-        parts.extend(["-n", name]);
-    }
-    parts.push("--json");
-    parts.into_iter().map(OsString::from).collect()
-}
-
-/// Read one name's unread rows through the porcelain, bounded. A timeout, a
-/// nonzero exit or unparseable stdout is `None`, never empty-as-success: a
-/// name with no mail reads as `Some` of an empty list, a broken read does not.
+/// Read one name's unread rows in process (`None` reads the CLI's default
+/// name). A read that dies or a row of another shape is `None`, never
+/// empty-as-success: a name with no mail reads as `Some` of an empty list.
 pub async fn unread(name: Option<&str>) -> Option<Vec<UnreadRow>> {
-    let mut command = Command::new(fno_bin());
-    command
-        .args(unread_argv(name))
-        .stdin(Stdio::null())
-        .kill_on_drop(true);
-    let run = crate::sessions::process_admission::tokio_output(&mut command);
-    let out = tokio::time::timeout(MAIL_TIMEOUT, run).await.ok()?.ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    serde_json::from_slice(&out.stdout).ok()
+    let name = name.unwrap_or("fno").to_string();
+    let rows = tokio::task::spawn_blocking(move || crate::mail_unread::rows(&name))
+        .await
+        .ok()?;
+    serde_json::from_value(serde_json::Value::Array(rows)).ok()
 }
 
 #[cfg(test)]

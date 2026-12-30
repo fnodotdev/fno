@@ -319,6 +319,37 @@ fn validate_kind(kind: &str) -> Result<String, i32> {
     Err(1)
 }
 
+/// The argv an in-process reply runs under. `--body` carries the text, so a
+/// body that starts with `-` is never read as a flag.
+fn in_process_args(to: &str, body: &str) -> Vec<String> {
+    ["--to", to, "--body", body].map(str::to_string).to_vec()
+}
+
+/// A refused in-process reply: the exit code `fno mail reply` ends with, and
+/// the cause when the body alone explains it. The full refusal is on stderr.
+#[derive(Debug)]
+pub struct ReplyRefusal {
+    pub code: i32,
+    pub why: Option<String>,
+}
+
+/// [`run`] for a caller that cannot read this process's stderr (the desktop
+/// app). A refusal that reads the body alone is named, because the person who
+/// typed the body can fix it.
+pub fn reply_in_process(to: &str, body: &str) -> Result<(), ReplyRefusal> {
+    match run(&in_process_args(to, body)) {
+        0 => Ok(()),
+        code => {
+            let why = if send::body_refused_for_good(body) {
+                Some("the body is too large or carries a mail tag".to_string())
+            } else {
+                crate::mail_arm::style_door_report(body).map(|r| format!("style: {}", r.summary))
+            };
+            Err(ReplyRefusal { code, why })
+        }
+    }
+}
+
 pub fn run(args: &[String]) -> i32 {
     let parsed = match parse_args(args) {
         Ok(parsed) => parsed,
