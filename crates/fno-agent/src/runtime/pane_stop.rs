@@ -560,10 +560,12 @@ pub(crate) fn precheck_pane_stop(e: &RegistryEntry) -> PanePrecheck {
     precheck_pane_stop_with(e, &production_seams())
 }
 
-/// One `lsof -F p` read of one rollout path.
+/// One `lsof -F p` read of one rollout path. `-w` drops the mount warnings a
+/// Linux user always gets (a real error on the path still prints); `-nP` skips
+/// name lookups that outlast the restore budget.
 fn lsof_holders(path: &std::path::Path) -> LsofRead {
     let Ok(output) = std::process::Command::new("lsof")
-        .args(["-F", "p", "--"])
+        .args(["-w", "-nP", "-F", "p", "--"])
         .arg(path)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -571,18 +573,23 @@ fn lsof_holders(path: &std::path::Path) -> LsofRead {
     else {
         return LsofRead::Failed("lsof failed to start".into());
     };
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        if output.status.code() == Some(1) && output.stdout.is_empty() && stderr.trim().is_empty() {
+    lsof_read(output.status.code(), &output.stdout, &output.stderr)
+}
+
+/// The exit-to-answer mapping of [`lsof_holders`].
+fn lsof_read(code: Option<i32>, stdout: &[u8], stderr: &[u8]) -> LsofRead {
+    if code != Some(0) {
+        let stderr = String::from_utf8_lossy(stderr);
+        if code == Some(1) && stdout.is_empty() && stderr.trim().is_empty() {
             return LsofRead::Empty;
         }
         return LsofRead::Failed(format!(
             "lsof exited {}: {}",
-            output.status.code().unwrap_or(-1),
+            code.unwrap_or(-1),
             stderr.trim()
         ));
     }
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = String::from_utf8_lossy(stdout);
     let pids: Vec<u32> = stdout
         .lines()
         .filter_map(|line| line.strip_prefix('p'))
@@ -656,20 +663,23 @@ pub(crate) fn codex_rollout_holder(sid: &str) -> SessionHolder {
     holder_from_lsof(&reads)
 }
 
-/// True when `lsof` lists open files of `pid`. A process it cannot see into
-/// would otherwise read as holding nothing. Neither asks nor signals it.
+/// True when `lsof` lists open files of `pid`. A process with no listing at
+/// all would otherwise read as holding nothing. Neither asks nor signals it.
+/// No `-w` here: without it Linux lsof also lists the rows it cannot read, so
+/// another user's server still reads as listed. A normal other user cannot
+/// write this session's rollout, so that server is no second writer.
 pub(crate) fn open_files_readable(pid: u32) -> bool {
     std::process::Command::new("lsof")
-        .args(["-a", "-p", &pid.to_string(), "-F", "n"])
+        .args(["-nP", "-a", "-p", &pid.to_string(), "-F", "n"])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .output_bounded(LOCAL_SECS)
-        .is_ok_and(|o| {
-            o.status.success()
-                && o.stdout
-                    .split(|b| *b == b'\n')
-                    .any(|l| l.starts_with(b"n/"))
-        })
+        .is_ok_and(|o| o.status.success() && names_a_path(&o.stdout))
+}
+
+/// True when `lsof -F n` output holds a path row, an unreadable one included.
+fn names_a_path(stdout: &[u8]) -> bool {
+    stdout.split(|b| *b == b'\n').any(|l| l.starts_with(b"n/"))
 }
 
 /// Whether a live process still holds the row's harness session, answered

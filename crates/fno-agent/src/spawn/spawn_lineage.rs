@@ -8,12 +8,29 @@ use crate::claims::{
     HARNESS_SESSION_MARKERS, LEGACY_HARNESS_SESSION_MARKERS,
 };
 use crate::state::Lineage;
+use std::sync::OnceLock;
+
+static EXPLICIT_PARENT: OnceLock<(String, Option<String>, Option<String>)> = OnceLock::new();
+
+/// Record the parent a spawn request named (`--spawned-by`). An ssh hop
+/// carries no caller env, so this edge is the only parent the far side has,
+/// and every client-side mint reads it here. It chooses who is asked; it
+/// proves nothing about the caller.
+pub fn set_explicit_parent(session: &str, harness: Option<String>, cwd: Option<String>) {
+    let session = session.trim();
+    if !session.is_empty() {
+        EXPLICIT_PARENT.get_or_init(|| (session.to_string(), harness, cwd));
+    }
+}
 
 /// The ambient parent edge as one Lineage. A capture that resolved no
 /// session carries the ambient disposition as its reason. CLIENT-side only:
 /// the daemon's env is scrubbed, so a daemon mint reads the request instead
 /// (`Lineage::from_request`).
 pub fn ambient_lineage() -> Lineage {
+    if let Some((session, harness, cwd)) = EXPLICIT_PARENT.get() {
+        return Lineage::captured((Some(session.clone()), harness.clone(), cwd.clone()));
+    }
     let mut lineage = Lineage::captured(ambient_parent_edge());
     if lineage.session.is_none() {
         lineage.reason = Some(ambient_lineage_reason());

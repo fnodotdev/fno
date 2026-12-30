@@ -177,7 +177,24 @@ pub(crate) fn pane_process_gone(entry: &crate::state::RegistryEntry) -> bool {
         entry.status,
         crate::AgentStatus::Exited | crate::AgentStatus::PermanentDead
     );
-    let Some(pid) = entry.pid.filter(|_| running_word && entry.mux.is_some()) else {
+    running_word && pane_pid_gone(entry)
+}
+
+/// True when a resume of this row must ask [`live_refusal`] first. The status
+/// word does not settle it: the sweep marks a crashed row `exited` and clears
+/// its pid. Only a stop command's own proven stop does.
+pub(crate) fn resume_needs_holder_check(entry: &crate::state::RegistryEntry) -> bool {
+    let swept = entry.pid.is_none()
+        && entry.mux.is_some()
+        && matches!(
+            entry.status,
+            crate::AgentStatus::Exited | crate::AgentStatus::PermanentDead
+        );
+    !entry.is_stopped_on_purpose() && (swept || pane_pid_gone(entry))
+}
+
+fn pane_pid_gone(entry: &crate::state::RegistryEntry) -> bool {
+    let Some(pid) = entry.pid.filter(|_| entry.mux.is_some()) else {
         return false;
     };
     // The claim probe also counts a zombie as gone, as the mux does.
@@ -194,7 +211,7 @@ pub(crate) fn pane_process_gone(entry: &crate::state::RegistryEntry) -> bool {
         )
 }
 
-/// The resume refusal for a session whose pane row a crash left behind.
+/// The resume refusal for a session whose pane row lost its process.
 /// `None` for every other row, which keeps the answers it had.
 pub(crate) fn crashed_row_refusal(
     home: &crate::paths::AgentsHome,
@@ -204,10 +221,9 @@ pub(crate) fn crashed_row_refusal(
         Ok(registry) => registry,
         Err(e) => return Some(format!("the agent registry cannot be read: {e}")),
     };
-    let entry = registry
-        .entries
-        .iter()
-        .find(|e| e.harness_session_id.as_deref() == Some(session_id) && pane_process_gone(e))?;
+    let entry = registry.entries.iter().find(|e| {
+        e.harness_session_id.as_deref() == Some(session_id) && resume_needs_holder_check(e)
+    })?;
     live_refusal(entry.harness_name(), session_id)
         .map(|why| format!("{} may still be running: {why}", entry.name))
 }

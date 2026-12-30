@@ -317,6 +317,29 @@ pub(crate) fn codex_resume_route(
     if mux.is_some() {
         let verdict =
             crate::lane_heal::heal_dead_pane_binding(home, session_id, false, probe, loaded);
+        // Falling through would start a terminal resume beside a child that
+        // can still run.
+        if verdict.reason == Some("mux-probe-unknown") {
+            let held = mux.as_ref().map(|m| {
+                let what = crate::daemon::orphaned_pane_child(&m.session, m.pane_id).map_or_else(
+                    || "the mux does not answer for it".to_string(),
+                    |(_, held)| held,
+                );
+                format!(
+                    "pane {}:{} is not proven gone: {what}",
+                    m.session, m.pane_id
+                )
+            });
+            eprintln!(
+                "fno agent session resume: {name}: {}. No second writer is started. \
+                 Try again when the mux answers. Then check the process \
+                 (`fno mux pane keeper list`, `ps`). Only after that check: \
+                 `fno agent session rm {name}` ends the worker and clears the row, \
+                 and `--force` drops the row when rm refuses.",
+                held.unwrap_or_default()
+            );
+            return Some(13);
+        }
         if verdict.verdict == "dead-pane-loaded"
             || (verdict.verdict == "dead-pane" && ensure_daemon())
         {

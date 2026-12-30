@@ -85,6 +85,8 @@ fn the_json_contract_keeps_every_key_in_order_and_names_each_root() {
         queued: Vec::new(),
         blockers_with_no_lead: 0,
         board_lag: None,
+        merge_asks_with_no_lead: Vec::new(),
+        rulings_waiting: Vec::new(),
     };
     let expected = concat!(
         r#"{"roots":{"carveouts":{"scope":"project","root":"/r"},"questions":{"scope":"machine","store":"/q"},"#,
@@ -110,10 +112,16 @@ fn a_missing_store_reads_empty_and_an_unreadable_one_is_a_failed_read() {
     // Blockers that wait for a lead reach the user as one count and no row.
     let led = Outstanding {
         blockers_with_no_lead: 2,
+        merge_asks_with_no_lead: vec!["D7".into()],
+        rulings_waiting: Vec::new(),
         ..Default::default()
     };
     let text = render(&led, &ctx());
     assert!(text.contains("2 worker blockers waiting"), "{text}");
+    assert!(
+        text.contains("1 merge question with no live lead: D7"),
+        "{text}"
+    );
 
     std::fs::create_dir_all(&src.questions).unwrap();
     let err = collect(&src, Ok(Vec::new())).unwrap_err();
