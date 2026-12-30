@@ -7,7 +7,10 @@
 //! thread's bounded stop, which rm now runs itself before it re-reads the
 //! roster.
 
+use std::time::Duration;
+
 use super::{off_executor, Ctx, InterruptOutcome, Request, Response};
+use crate::codex_inject::{ThreadTurn, THREAD_READ_LIMIT};
 use crate::codex_thread::stop_settle_bound;
 use crate::state::RegistryEntry;
 use crate::AgentStatus;
@@ -23,6 +26,7 @@ use crate::AgentStatus;
 pub(crate) async fn end_codex_thread_confirmed(
     ctx: &Ctx,
     entry: &RegistryEntry,
+    read_limit: Duration,
 ) -> Result<String, String> {
     let hosted = ctx.codex_threads.lock().await.get(&entry.name).cloned();
     // A dropped connection with an approval pending means codex still runs the
@@ -37,30 +41,39 @@ pub(crate) async fn end_codex_thread_confirmed(
                 format!("thread not hosted here and the re-attach refused: {reason}")
             })?;
     }
-    if let Some(why) = turn_out_of_reach(ctx, entry).await {
-        return Err(why);
-    }
+    adopt_running_turn(ctx, entry, read_limit).await?;
     end_codex_thread(ctx, &entry.name).await
 }
 
-/// A re-attach brings back no turn id, so the interrupt sends nothing to a
-/// turn that already runs. The server's own status decides. A pending approval
-/// names its turn, so the interrupt reaches that one.
-async fn turn_out_of_reach(ctx: &Ctx, entry: &RegistryEntry) -> Option<String> {
-    let handle = ctx.codex_threads.lock().await.get(&entry.name).cloned()?;
+/// The actor knows only the turns it started, and a re-attach brings back no
+/// turn id. Read the running turn from the server, so the interrupt reaches it.
+/// `Err` keeps the row: a turn runs, or nothing says that none does.
+async fn adopt_running_turn(
+    ctx: &Ctx,
+    entry: &RegistryEntry,
+    read_limit: Duration,
+) -> Result<(), String> {
+    let Some(handle) = ctx.codex_threads.lock().await.get(&entry.name).cloned() else {
+        return Ok(());
+    };
+    // A pending approval names its turn, so the interrupt reaches that one.
     if handle.is_gone()
         || handle.current_turn_id().is_some()
         || crate::codex_approval::is_waiting(&ctx.home, &entry.name)
     {
-        return None;
+        return Ok(());
     }
-    let thread = entry.harness_session_id.as_deref()?;
-    match crate::codex_inject::thread_status(thread).await {
-        Ok(status) if status == "active" => {
-            Some("an active turn has no id to interrupt; retry after it ends".to_string())
-        }
-        Ok(_) => None,
-        Err(reason) => Some(format!(
+    let Some(thread) = entry.harness_session_id.as_deref() else {
+        return Ok(());
+    };
+    match crate::codex_inject::thread_turn(thread, read_limit).await {
+        Ok(ThreadTurn::Quiet) => Ok(()),
+        Ok(ThreadTurn::Running(Some(turn))) => handle.adopt_turn(turn).await,
+        Ok(ThreadTurn::Running(None)) => Err(format!(
+            "a turn runs and fno lost its id; interrupt it with `codex resume {thread}`, \
+             or wait for it to end, then stop again"
+        )),
+        Err(reason) => Err(format!(
             "codex thread status unreadable ({reason}); retry when the app-server answers"
         )),
     }
@@ -124,7 +137,7 @@ pub(crate) async fn codex_rm_refusal(
     force: bool,
 ) -> Option<String> {
     let name = entry.name.clone();
-    if let Err(interrupt_report) = end_codex_thread_confirmed(ctx, entry).await {
+    if let Err(interrupt_report) = end_codex_thread_confirmed(ctx, entry, THREAD_READ_LIMIT).await {
         if !force {
             return Some(format!(
                 "agent {name}: the codex thread did not confirm teardown \

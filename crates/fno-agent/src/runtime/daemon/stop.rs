@@ -143,9 +143,13 @@ async fn stop_body(ctx: &Ctx, req: &Request) -> (Response, Option<RegistryEntry>
     // confirmed stop; `Gone` keeps the already-exited answer quiet recovery
     // and the claims release read; `CannotRead` never answers `stopped`.
     let mut exited_live: Option<String> = None;
+    let mut verdict_took = std::time::Duration::ZERO;
     let mut pane_child_runs = false;
     if entry.status == AgentStatus::Exited {
-        match off_executor(|| claude_stop::exited_row_verdict(&ctx.home, &entry)) {
+        let asked = std::time::Instant::now();
+        let verdict = off_executor(|| claude_stop::exited_row_verdict(&ctx.home, &entry));
+        verdict_took = asked.elapsed();
+        match verdict {
             claude_stop::ExitedRowVerdict::Gone => {
                 // An exited agent needs no stop work. (Pre-G4 this also force-cleared a
                 // lingering WebSocket driver; the drive surface was retired at G4.)
@@ -242,7 +246,9 @@ async fn stop_body(ctx: &Ctx, req: &Request) -> (Response, Option<RegistryEntry>
         // The interrupt IS the stop now. There is no child to kill: the
         // shared daemon owns the thread, so a turn that survives the bounded
         // settle keeps running there, and the report below says exactly that.
-        let mut ended = rm_teardown::end_codex_thread_confirmed(ctx, &entry).await;
+        // The verdict's read and this one share one time limit.
+        let read_limit = crate::codex_inject::THREAD_READ_LIMIT.saturating_sub(verdict_took);
+        let mut ended = rm_teardown::end_codex_thread_confirmed(ctx, &entry, read_limit).await;
         // A finished worker can keep its thread loaded after its folder is
         // gone, and no re-attach works then. A stored-exited row still stops
         // when the server says that no turn runs.
@@ -251,8 +257,8 @@ async fn stop_body(ctx: &Ctx, req: &Request) -> (Response, Option<RegistryEntry>
             && !ctx.codex_threads.lock().await.contains_key(&name)
         {
             if let Some(thread) = entry.harness_session_id.as_deref() {
-                let status = crate::codex_inject::thread_status(thread).await;
-                if status.is_ok_and(|status| status != "active") {
+                let turn = crate::codex_inject::thread_turn(thread, read_limit).await;
+                if turn == Ok(crate::codex_inject::ThreadTurn::Quiet) {
                     ended = Ok("no-turn: re-attach refused".to_string());
                 }
             }

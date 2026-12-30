@@ -99,6 +99,9 @@ pub struct Behavior {
     /// The ids `thread/loaded/list` answers with. Empty models an app-server
     /// hosting nothing.
     pub loaded_ids: Vec<String>,
+    /// A turn that another client runs on the thread. `thread/turns/list`
+    /// names it, and `turn/interrupt` ends it.
+    pub outside_turn: Option<String>,
     /// The `status.type` every `thread/read` answer carries. `idle` is the
     /// safe-to-upgrade shape; `active` and `systemError` are the refusal
     /// shapes the upgrade transaction must hold on.
@@ -165,6 +168,7 @@ impl Default for Behavior {
             login: None,
             unacked_turn_start: false,
             silent_turn_start: false,
+            outside_turn: None,
             failed_turns: 0,
             fail_archive: false,
             approvals: Vec::new(),
@@ -263,6 +267,11 @@ impl Behavior {
     }
 
     /// Answer `thread/archive` with an error frame instead of the ack.
+    pub fn with_outside_turn(mut self, turn_id: &str) -> Self {
+        self.outside_turn = Some(turn_id.to_string());
+        self
+    }
+
     pub fn with_archive_fail(mut self) -> Self {
         self.fail_archive = true;
         self
@@ -667,6 +676,30 @@ async fn serve(conn: UnixStream, home: std::path::PathBuf, behavior: Behavior) {
                     }
                     _ => continue,
                 }
+            }
+            Some("thread/turns/list") => {
+                let data = match &behavior.outside_turn {
+                    Some(turn) => json!([{"id": turn, "status": "inProgress", "items": []}]),
+                    None => json!([]),
+                };
+                json!({"id": id, "result": {"data": data, "nextCursor": null}})
+            }
+            Some("turn/interrupt")
+                if behavior.outside_turn.as_deref()
+                    == msg.pointer("/params/turnId").and_then(Value::as_str)
+                    && behavior.outside_turn.is_some() =>
+            {
+                if send(&mut sink, json!({"id": id, "result": {}}))
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                completed(
+                    behavior.outside_turn.as_deref().unwrap_or(""),
+                    "interrupted",
+                    "",
+                )
             }
             Some("turn/interrupt") => match (pending.is_some(), behavior.interrupt) {
                 (true, Interrupt::AckThenComplete(delay)) => {

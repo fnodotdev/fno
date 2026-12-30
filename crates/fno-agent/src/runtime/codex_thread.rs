@@ -2159,6 +2159,12 @@ pub enum ThreadCommand {
     Interrupt {
         ack: oneshot::Sender<InterruptOutcome>,
     },
+    /// Take over a turn that the server runs and this actor did not start, so
+    /// an interrupt can name it.
+    Adopt {
+        turn_id: String,
+        ack: oneshot::Sender<()>,
+    },
     /// Start a review turn; the reply is the review receipt.
     Review {
         target: ReviewTarget,
@@ -2228,6 +2234,21 @@ impl CodexThreadActor {
         let (ack_tx, ack_rx) = oneshot::channel();
         self.tx
             .send(ThreadCommand::Interrupt { ack: ack_tx })
+            .await
+            .map_err(|_| "codex thread actor is gone".to_string())?;
+        ack_rx
+            .await
+            .map_err(|_| "codex thread actor is gone".to_string())
+    }
+
+    /// See [`ThreadCommand::Adopt`]. A turn this actor already drives stays.
+    pub async fn adopt_turn(&self, turn_id: String) -> Result<(), String> {
+        let (ack_tx, ack_rx) = oneshot::channel();
+        self.tx
+            .send(ThreadCommand::Adopt {
+                turn_id,
+                ack: ack_tx,
+            })
             .await
             .map_err(|_| "codex thread actor is gone".to_string())?;
         ack_rx
@@ -2666,6 +2687,19 @@ impl ActorCtx {
             ThreadCommand::Interrupt { ack } => {
                 let outcome = self.handle_interrupt(frames).await;
                 let _ = ack.send(outcome);
+            }
+            ThreadCommand::Adopt { turn_id, ack } => {
+                if self.driving.is_none() {
+                    // A pending retry is over: another turn runs now.
+                    self.fail_waiters("codex turn retry interrupted");
+                    self.driver.note_turn_started(&turn_id);
+                    self.shared.set_turn_id(Some(turn_id.clone()));
+                    self.driving = Some(Driving {
+                        turn_id,
+                        waiters: Vec::new(),
+                    });
+                }
+                let _ = ack.send(());
             }
             ThreadCommand::Review {
                 target,

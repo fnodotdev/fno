@@ -1613,19 +1613,74 @@ fn thread_loaded_inner(thread_id: &str) -> Result<bool, &'static str> {
     })
 }
 
-/// The `status.type` of one thread, under the same time limit. `Err` is a
-/// server that could not answer.
-pub async fn thread_status(thread_id: &str) -> Result<String, &'static str> {
-    let sock = codex_app_server_socket_path();
-    let read = async {
-        let (mut sink, mut stream) = connect_app_server(&sock).await?;
-        let frame = thread_read_request_json(THREAD_READ_ID, thread_id);
-        let raw = round_trip(&mut sink, &mut stream, THREAD_READ_ID, frame).await?;
-        parse_thread_read_status(&raw).ok_or("rpc-error")
-    };
-    tokio::time::timeout(HANDSHAKE_TIMEOUT, read)
+/// The time all the reads of one stop share.
+pub const THREAD_READ_LIMIT: Duration = HANDSHAKE_TIMEOUT;
+
+/// What the server says about the turn of one thread.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ThreadTurn {
+    /// No turn runs.
+    Quiet,
+    /// A turn runs. `None`: the server names no turn in progress.
+    Running(Option<String>),
+}
+
+#[derive(serde::Deserialize)]
+struct TurnsPage {
+    result: TurnsData,
+}
+
+#[derive(serde::Deserialize)]
+struct TurnsData {
+    data: Vec<ListedTurn>,
+}
+
+#[derive(serde::Deserialize)]
+struct ListedTurn {
+    id: String,
+    status: String,
+}
+
+/// Read the thread's status and, when a turn can run, the id of that turn.
+/// `Err` is a server that did not answer inside `limit`, or a status word this
+/// build does not know.
+pub async fn thread_turn(thread_id: &str, limit: Duration) -> Result<ThreadTurn, &'static str> {
+    tokio::time::timeout(limit, read_thread_turn(thread_id))
         .await
         .unwrap_or(Err("io-error"))
+}
+
+async fn read_thread_turn(thread_id: &str) -> Result<ThreadTurn, &'static str> {
+    let sock = codex_app_server_socket_path();
+    let (mut sink, mut stream) = connect_app_server(&sock).await?;
+    let frame = thread_read_request_json(THREAD_READ_ID, thread_id);
+    let raw = round_trip(&mut sink, &mut stream, THREAD_READ_ID, frame).await?;
+    let active = match parse_thread_read_status(&raw).as_deref() {
+        Some("idle" | "notLoaded") => return Ok(ThreadTurn::Quiet),
+        Some("active") => true,
+        Some("systemError") => false,
+        Some(_) => return Err("unknown-status"),
+        None => return Err("rpc-error"),
+    };
+    let frame = serde_json::json!({
+        "id": TURNS_LIST_ID,
+        "method": "thread/turns/list",
+        "params": {
+            "threadId": thread_id,
+            "limit": 1,
+            "sortDirection": "desc",
+            "itemsView": "notLoaded",
+        }
+    })
+    .to_string();
+    let raw = round_trip(&mut sink, &mut stream, TURNS_LIST_ID, frame).await?;
+    let page: TurnsPage = serde_json::from_str(&raw).map_err(|_| "rpc-error")?;
+    let newest = page.result.data.into_iter().next();
+    match newest.filter(|turn| turn.status == "inProgress") {
+        Some(turn) => Ok(ThreadTurn::Running(Some(turn.id))),
+        None if active => Ok(ThreadTurn::Running(None)),
+        None => Ok(ThreadTurn::Quiet),
+    }
 }
 
 /// Sync form of [`discover_loaded_threads`] for the daemon's blocking arms:
@@ -2046,6 +2101,7 @@ const THREAD_READ_ID: u64 = 1;
 const THREAD_RESUME_ID: u64 = 2;
 const TURN_START_ID: u64 = 3;
 const THREAD_NAME_ID: u64 = 4;
+const TURNS_LIST_ID: u64 = 5;
 
 /// One send + wait-for-its-own-id round-trip.
 async fn round_trip(

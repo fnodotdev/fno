@@ -1127,26 +1127,45 @@ async fn forced_codex_stop_preserves_a_recent_typed_turn() {
 }
 
 /// A stored-exited thread row answers by what the shared server says. A thread
-/// it no longer holds is over, a quiet held one stops, and a turn that runs or
-/// a server that cannot answer refuses. Two threads: the loaded read blocks its
+/// it no longer holds is over, a quiet held one stops, a running turn is
+/// interrupted first, and a turn with no id or an unreadable server refuses. Two threads: the loaded read blocks its
 /// caller, and the fake server runs on this runtime.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stored_exited_thread_row_is_proved_by_the_shared_server() {
     let id = "0198thread-t-00000000000000";
-    // (tag, server holds it, status, folder exists, key in the answer)
+    // (tag, server holds it, status, turn in progress, folder exists, key)
     let cases = [
-        ("unloaded", false, "idle", true, Some("already_exited")),
-        ("quiet", true, "idle", true, Some("stopped")),
-        ("foldergone", true, "idle", false, Some("stopped")),
-        ("running", true, "active", true, None),
+        (
+            "unloaded",
+            false,
+            "idle",
+            None,
+            true,
+            Some("already_exited"),
+        ),
+        ("quiet", true, "idle", None, true, Some("stopped")),
+        ("foldergone", true, "idle", None, false, Some("stopped")),
+        (
+            "running",
+            true,
+            "active",
+            Some("turn-out"),
+            true,
+            Some("stopped"),
+        ),
+        ("lostid", true, "active", None, true, None),
+        ("strangeword", true, "paused", None, true, None),
     ];
-    for (tag, held, status, folder, key) in cases {
+    for (tag, held, status, turn, folder, key) in cases {
         let all = [id];
         let loaded: &[&str] = if held { &all } else { &[] };
-        let behavior = crate::codex_fake_daemon::Behavior::quick()
+        let mut behavior = crate::codex_fake_daemon::Behavior::quick()
             .with_thread_id(id)
             .with_thread_status(status)
             .with_loaded_ids(loaded);
+        if let Some(turn) = turn {
+            behavior = behavior.with_outside_turn(turn);
+        }
         with_fake_codex_daemon(behavior, async {
             let home = tmp_home(tag);
             let ctx = test_ctx(home.clone(), PathBuf::from("/nonexistent"));
@@ -1173,6 +1192,13 @@ async fn a_stored_exited_thread_row_is_proved_by_the_shared_server() {
                     );
                     assert!(result.get("claims").is_none(), "{tag}: {result}");
                 }
+            }
+            if turn.is_some() {
+                assert_eq!(
+                    result.get("interrupt"),
+                    Some(&json!("interrupted")),
+                    "{tag}"
+                );
             }
             ctx.codex_threads.lock().await.remove("t");
             std::fs::remove_dir_all(home.root()).ok();
