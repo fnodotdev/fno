@@ -1033,13 +1033,7 @@ fn remind_unanswered_rulings(index: &Path, now: i64, wake: &mut dyn FnMut(&str, 
                  machine, or answer the question there."
             ),
         );
-        let mut fields = serde_json::Map::new();
-        fields.insert("item_id".into(), Value::from(sent.qid.as_str()));
-        fields.insert("superseded".into(), Value::from(true));
-        fields.insert("relay_unanswered".into(), Value::from(true));
-        if let Err(e) = crate::events::EventEmitter::new(index, "daemon")
-            .emit_fields("attention_answer", fields)
-        {
+        if let Err(e) = crate::question_bus::mark_relay(index, &sent.qid, "relay_unanswered") {
             eprintln!("question ladder: the reminder for {shown} was not recorded: {e}");
         }
     }

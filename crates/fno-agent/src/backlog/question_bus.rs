@@ -276,14 +276,22 @@ fn split_key(key: &str) -> (&str, bool) {
 /// the relays before it no longer stand, so a new one can travel.
 const RELAY_REFUSED: &str = "relay_refused";
 
-fn record_refused_relay(index: &Path, item_id: &str) -> Result<(), crate::backlog::api::ApiError> {
+/// A superseded `attention_answer` row that notes `mark` on a relayed copy.
+/// No answer fold reads it. The store requires its `sink` and `authority`.
+pub(crate) fn mark_relay(
+    index: &Path,
+    item_id: &str,
+    mark: &str,
+) -> Result<(), crate::backlog::api::ApiError> {
     let mut fields = serde_json::Map::new();
     fields.insert("item_id".into(), Value::from(item_id));
+    fields.insert("sink".into(), Value::from("terminal"));
+    fields.insert("authority".into(), Value::from("sink"));
     fields.insert("superseded".into(), Value::from(true));
-    fields.insert(RELAY_REFUSED.into(), Value::from(true));
+    fields.insert(mark.into(), Value::from(true));
     crate::events::EventEmitter::new(index, "daemon")
         .emit_fields("attention_answer", fields)
-        .map_err(|e| crate::backlog::api::ApiError(format!("refused relay {item_id}: {e}")))
+        .map_err(|e| crate::backlog::api::ApiError(format!("{mark} {item_id}: {e}")))
 }
 
 /// Drop the withdrawals a refusal ended.
@@ -1197,7 +1205,7 @@ WHERE machine_id = ? AND refused IS NOT NULL AND reported_at IS NULL",
         let withdrawal = relayed && key.starts_with("withdraw:");
         if withdrawal {
             // An agent's act: the session that withdrew hears, never the user.
-            record_refused_relay(&me.index(), copy).map_err(|error| error.0)?;
+            mark_relay(&me.index(), copy, RELAY_REFUSED).map_err(|error| error.0)?;
             tell_withdrawer(remote, me, key, copy, host, why).map_err(|error| error.0)?;
         } else {
             let title = format!("Your answer to {copy} did not apply");
