@@ -563,6 +563,40 @@ pub fn walk_finds_no_harness_ambient() -> bool {
         )
 }
 
+/// Whether an ssh server sits above `start_pid`.
+pub fn ancestry_names_sshd_from_table(
+    table: &BTreeMap<u32, ProcRow>,
+    hidden: &dyn Fn(u32) -> Option<(u32, String)>,
+    start_pid: u32,
+) -> bool {
+    let mut pid = start_pid;
+    for _ in 0..MAX_ANCESTRY_DEPTH {
+        let row = table.get(&pid).map(|r| (r.ppid, r.command.clone()));
+        let Some((ppid, command)) = row.or_else(|| hidden(pid)) else {
+            return false;
+        };
+        let exe = command.split_whitespace().next().unwrap_or("");
+        if exe.rsplit('/').next().unwrap_or("").starts_with("sshd") {
+            return true;
+        }
+        if ppid == 0 || ppid == pid {
+            return false;
+        }
+        pid = ppid;
+    }
+    false
+}
+
+/// An ssh command with no harness anywhere above it. A process that detached
+/// from its session loses the ssh server too, so it reads false.
+pub fn arrived_over_ssh() -> bool {
+    walk_finds_no_harness_ambient()
+        && ancestry_names_sshd_from_table(&ancestry_table(), &proc_table::hidden_process, unsafe {
+            libc::getppid()
+        }
+            as u32)
+}
+
 /// True when COMMAND is Claude Code pool machinery rather than a session:
 /// the daemon's spare pool (`claude bg-spare ...`), its pty host
 /// (`claude bg-pty-host ...`), or the daemon itself (`.../claude daemon
