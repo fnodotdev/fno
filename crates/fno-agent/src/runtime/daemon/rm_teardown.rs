@@ -55,16 +55,28 @@ async fn adopt_running_turn(
     entry: &RegistryEntry,
     read_limit: Duration,
 ) -> Option<String> {
-    let handle = ctx.codex_threads.lock().await.get(&entry.name).cloned()?;
+    let mut handle = ctx.codex_threads.lock().await.get(&entry.name).cloned()?;
     // A pending approval names its turn, so the interrupt reaches that one.
-    if handle.is_gone()
-        || handle.current_turn_id().is_some()
-        || crate::codex_approval::is_waiting(&ctx.home, &entry.name)
+    if crate::codex_approval::is_waiting(&ctx.home, &entry.name)
+        || (!handle.is_gone() && handle.current_turn_id().is_some())
     {
         return None;
     }
     let thread = entry.harness_session_id.as_deref()?;
-    match crate::codex_inject::thread_turn(thread, read_limit).await {
+    let turn = crate::codex_inject::thread_turn(thread, read_limit).await;
+    if handle.is_gone() {
+        // A dead actor interrupts nothing, so a running turn needs a new one.
+        // With no answer, the lost connection reads as before: the server and
+        // its turns are gone.
+        if !matches!(turn, Ok(ThreadTurn::Running(_))) {
+            return None;
+        }
+        handle = match super::codex_thread_resume::ensure_codex_thread_handle(ctx, entry).await {
+            Ok(handle) => handle,
+            Err(reason) => return Some(format!("a turn runs and the re-attach refused: {reason}")),
+        };
+    }
+    match turn {
         Ok(ThreadTurn::Quiet) => None,
         Ok(ThreadTurn::Running(Some(turn))) => {
             handle.adopt_turn(turn).await;

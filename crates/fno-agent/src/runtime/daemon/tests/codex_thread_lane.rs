@@ -1128,8 +1128,9 @@ async fn forced_codex_stop_preserves_a_recent_typed_turn() {
 
 /// A stored-exited thread row answers by what the shared server says. A thread
 /// it no longer holds is over, a quiet held one stops, a running turn is
-/// interrupted first, and a turn with no id or an unreadable server refuses. Two threads: the loaded read blocks its
-/// caller, and the fake server runs on this runtime.
+/// interrupted first, and a turn with no id or an unreadable server refuses.
+/// Two threads: the loaded read blocks its caller, and the fake server runs on
+/// this runtime.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stored_exited_thread_row_is_proved_by_the_shared_server() {
     let id = "0198thread-t-00000000000000";
@@ -1147,6 +1148,14 @@ async fn a_stored_exited_thread_row_is_proved_by_the_shared_server() {
         ("foldergone", true, "idle", None, false, Some("stopped")),
         (
             "running",
+            true,
+            "active",
+            Some("turn-out"),
+            true,
+            Some("stopped"),
+        ),
+        (
+            "deadactor",
             true,
             "active",
             Some("turn-out"),
@@ -1179,6 +1188,12 @@ async fn a_stored_exited_thread_row_is_proved_by_the_shared_server() {
             row.cwd = cwd.to_string_lossy().into_owned();
             state::update_registry(&home.registry_json(), |registry| registry.entries.push(row))
                 .unwrap();
+            if tag == "deadactor" {
+                ctx.codex_threads.lock().await.insert(
+                    "t".into(),
+                    std::sync::Arc::new(crate::codex_thread::CodexThreadActor::with_dead_actor()),
+                );
+            }
             let stop =
                 handle_stop(&ctx, &Request::new(1, "agent.stop", json!({"name": "t"}))).await;
             let result = stop.result().expect(tag);

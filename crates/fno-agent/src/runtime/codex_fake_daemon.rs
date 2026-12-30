@@ -266,12 +266,13 @@ impl Behavior {
         self
     }
 
-    /// Answer `thread/archive` with an error frame instead of the ack.
+    /// Another client runs `turn_id` on the thread.
     pub fn with_outside_turn(mut self, turn_id: &str) -> Self {
         self.outside_turn = Some(turn_id.to_string());
         self
     }
 
+    /// Answer `thread/archive` with an error frame instead of the ack.
     pub fn with_archive_fail(mut self) -> Self {
         self.fail_archive = true;
         self
