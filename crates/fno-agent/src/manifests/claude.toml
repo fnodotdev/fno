@@ -130,7 +130,15 @@ region = "bottom_non_empty_lines(8)"
 # live permission prompt and let the idle box win - the false-ready Open Q #9
 # forbids. Both cases only makes `blocked` fire more readily (the safe direction).
 gate = { all = [
-  { any = [ { contains = "do you want to " }, { contains = "Do you want to " } ] },
+  { any = [
+    { contains = "do you want to proceed?" },
+    { contains = "Do you want to proceed?" },
+    # Any other question needs the selected option line: prose asks too.
+    { all = [
+      { any = [ { contains = "do you want to " }, { contains = "Do you want to " } ] },
+      { line_regex = '^\s*\x{276f}\s*[0-9]\.' },
+    ] },
+  ] },
   { any = [ { contains = "1. Yes" }, { contains = "1. yes" } ] },
 ] }
 

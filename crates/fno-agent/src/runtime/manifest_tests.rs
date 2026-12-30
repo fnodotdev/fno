@@ -267,6 +267,17 @@ fn ac_e6_5_claude_permission_prompt_outranks_idle_box() {
         "permission prompt must beat the idle box"
     );
     assert_eq!(v.rule_id, "permission_prompt");
+    // Another question counts only with a selected option line.
+    let edit = "Do you want to make this edit to a.rs?\n \u{276f} 1. Yes\n   2. No";
+    let v = m.evaluate(&view(edit)).expect("a rule matches");
+    assert_eq!(v.rule_id, "permission_prompt");
+    let rule = "\u{2500}".repeat(20);
+    let prose = format!("Do you want to merge?\n  1. Yes\n  2. No\n{rule}\n\u{276f} \n{rule}");
+    let v = m.evaluate(&view(&prose)).expect("a rule matches");
+    assert_eq!(
+        v.state, "idle",
+        "prose over an empty composer is not a prompt"
+    );
 }
 
 // AC2-ERR: an adaptation that leaves a unknown source key in the TOML
