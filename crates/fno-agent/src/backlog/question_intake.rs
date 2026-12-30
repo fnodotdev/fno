@@ -628,6 +628,18 @@ fn run_append(req: &IntakeRequest) -> IntakeAnswer {
         answer.exit_code = 2;
         return answer;
     };
+    // Only the permission hold door writes a permission ask with no node.
+    let marked = str_field(event, "subject")
+        .is_some_and(|s| s.contains(crate::thread_permission::SUBJECT_MARK));
+    if marked && str_field(event, "node").is_none_or(|n| n.trim().is_empty()) {
+        answer.lines.push(
+            "outstanding: refused: the append door files no permission ask without a node"
+                .to_string(),
+        );
+        answer.refusal = Some("node_pointer".to_string());
+        answer.exit_code = 2;
+        return answer;
+    }
     let qid = qid.to_string();
     // Stamp once, before the serialize: the journal line and the index row
     // must stay identical.
@@ -755,6 +767,17 @@ index write failed: {e}. Run `fno inbox outstanding reindex`."
 }
 
 pub fn run_intake(req: &IntakeRequest, home: &AgentsHome) -> IntakeAnswer {
+    intake(req, home, false)
+}
+
+/// The door a thread's permission hold files through. A worker on no task has
+/// no node to name, so this door alone takes options without one. It is a
+/// function and not a request field: no typed ask and no stdin request reaches it.
+pub(crate) fn run_permission_hold_intake(req: &IntakeRequest, home: &AgentsHome) -> IntakeAnswer {
+    intake(req, home, true)
+}
+
+fn intake(req: &IntakeRequest, home: &AgentsHome, permission_hold: bool) -> IntakeAnswer {
     if req.op.as_deref() == Some("append") {
         return run_append(req);
     }
@@ -892,7 +915,7 @@ words: {}. 'decision' is not a class.",
 
     // Node-pointer rule: a question with choices names its node.
     let node = req.node.as_deref().map(str::trim).filter(|n| !n.is_empty());
-    if has_options && node.is_none() {
+    if has_options && node.is_none() && !permission_hold {
         answer.lines.push(
             "outstanding: refused: a question with options names its node (--node). \
 The ask line stays one line plus the pointer (decision d-59af3235); a question \
@@ -1225,7 +1248,10 @@ the alternative path, and the cost of each side under ## Evidence, ## Options an
         }
     }
     let mut amend: Option<(String, Value)> = None;
-    if let Some(s) = subject.as_deref().filter(|_| node.is_some() || leads_only) {
+    if let Some(s) = subject
+        .as_deref()
+        .filter(|_| node.is_some() || leads_only || permission_hold)
+    {
         let n = node.unwrap_or("none");
         let dup = open.iter().find(|row| {
             row.subject.as_deref().map(str::trim) == Some(s) && row.node.as_deref() == node

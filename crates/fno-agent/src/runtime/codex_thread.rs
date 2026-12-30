@@ -110,6 +110,8 @@ pub enum ThreadTurnPhase {
     Working,
     /// The turn routed `turn/completed`; the thread is at its prompt.
     Done,
+    /// The turn waits on a person's answer to an approval.
+    Blocked,
 }
 
 /// Keepalive cadence for the `working` report: half the reader TTL, the same
@@ -2415,12 +2417,17 @@ async fn actor_task(
             }
             _ = tokio::time::sleep_until(next_keepalive) => {
                 next_keepalive = tokio::time::Instant::now() + thread_turn_refresh();
-                if ctx.driving.is_some() || ctx.retry.is_some() {
+                let waits = ctx.desk.user_waits();
+                if waits || ctx.driving.is_some() || ctx.retry.is_some() {
                     // Rewrite `working` while a turn drives so a turn longer
                     // than the report's ttl never ages to Unmeasured. The
                     // check runs in the actor loop, so a tick landing after
                     // the completion fires nothing.
-                    (ctx.on_turn_phase)(ThreadTurnPhase::Working);
+                    (ctx.on_turn_phase)(if waits {
+                        ThreadTurnPhase::Blocked
+                    } else {
+                        ThreadTurnPhase::Working
+                    });
                 }
             }
             cmd = cmds.recv() => {
@@ -2745,7 +2752,13 @@ impl ActorCtx {
         frames: &mut mpsc::Receiver<Value>,
     ) {
         let (choice, note) = match answer {
-            Answer::HoldForUser { question_id } => return self.desk.hold(id, question_id),
+            Answer::HoldForUser { question_id } => {
+                self.desk.hold(id, question_id);
+                if self.desk.user_waits() {
+                    (self.on_turn_phase)(ThreadTurnPhase::Blocked);
+                }
+                return;
+            }
             Answer::Allow => (Choice::AllowOnce, None),
             Answer::ModelNote(note) => (Choice::Deny, Some(note)),
         };

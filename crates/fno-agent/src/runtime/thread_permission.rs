@@ -318,11 +318,10 @@ fn journal(
     crate::claude_ask::emit_event(events, "thread_permission_answered", &fields);
 }
 
-/// The node the worker runs. A question with options must name one.
+/// The node the worker runs, when it runs one.
 fn worker_node(ask: &ThreadAsk) -> Option<String> {
     let home = crate::paths::AgentsHome::from_env();
-    // An unreadable registry leaves the ask without a node, and the intake
-    // then refuses it by name.
+    // An unreadable registry leaves the ask without a node.
     let registry = crate::state::load_registry(&home.registry_json()).ok()?;
     registry
         .find_name_or_full_session_id(&ask.session_id)
@@ -379,7 +378,7 @@ fn file_hold(ask: &ThreadAsk) -> Result<String, HoldError> {
         job: Vec::new(),
         images: Vec::new(),
     };
-    match crate::outstanding_cmds::file_ask(filing, &ask.cwd) {
+    match crate::outstanding_cmds::file_permission_hold(filing, &ask.cwd) {
         (0, Some(qid)) => Ok(qid),
         (code, _) => Err(HoldError { code }),
     }

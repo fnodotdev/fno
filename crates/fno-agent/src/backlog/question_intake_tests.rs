@@ -1035,3 +1035,42 @@ fn visual_taste_question_requires_screens_but_words_and_names_do_not() {
         }
     }
 }
+
+#[test]
+fn only_the_permission_hold_door_files_a_permission_ask_without_a_node() {
+    let home = tmp_home("hold");
+    let root = tmp_root("hold");
+    let text = crate::outstanding_cmds::question_file_text(crate::outstanding_cmds::QuestionFile {
+        question: "Thread worker w1 (codex) asks to run a command. Allow it once or deny it?",
+        options: &[("allow_once", "it runs once"), ("deny", "it is refused")],
+        blocked_because: "the session holds until a person answers",
+        rationale: "the worker cannot run it before a person allows it",
+        downside: "the session waits",
+        recommend: 1,
+        recommend_why: "the narrowest grant",
+        not_thought_through: "a longer grant",
+        tried: "the worker cannot approve itself",
+        evidence: "codex",
+        reversible: "no",
+        meanwhile: "the worker holds",
+    });
+    let mut ask = req(&text, &root);
+    ask.subject = Some(format!("w1{}7", crate::thread_permission::SUBJECT_MARK));
+
+    // An agent's own ask carrying the mark is refused like any other.
+    let typed = run_intake(&ask, &home);
+    assert_eq!(typed.refusal.as_deref(), Some("node_pointer"));
+
+    // So is a raw envelope through the append door.
+    let mut append = req("", &root);
+    append.op = Some("append".to_string());
+    append.event = Some(serde_json::json!({"type": "operator_question",
+        "data": {"question_id": "q-raw", "subject": ask.subject}}));
+    assert_eq!(
+        run_intake(&append, &home).refusal.as_deref(),
+        Some("node_pointer")
+    );
+
+    let held = run_permission_hold_intake(&ask, &home);
+    assert_eq!(held.exit_code, 0, "{:?}", held.lines);
+}

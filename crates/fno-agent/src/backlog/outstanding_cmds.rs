@@ -524,6 +524,26 @@ pub(crate) fn run_clear_cmd(args: &[String]) -> i32 {
     }
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let home = crate::paths::AgentsHome::from_env();
+    // An answered permission ask goes to its approval, not to a mailbox.
+    let mut unanswered = 0;
+    if let Some(text) = answer_text.as_deref().filter(|_| ground.is_none()) {
+        ids.retain(|id| {
+            let Some(outcome) = super::permission_answer::answer(&home, id, text) else {
+                return true;
+            };
+            match outcome {
+                Ok(receipt) => println!("outstanding: {id}: {receipt}"),
+                Err(refusal) => {
+                    eprintln!("outstanding: {id} stays open: {refusal}");
+                    unanswered = 1;
+                }
+            }
+            false
+        });
+        if ids.is_empty() {
+            return unanswered;
+        }
+    }
     let request = crate::question_clear::ClearRequest {
         ids,
         answer: answer_text.clone(),
@@ -551,7 +571,7 @@ pub(crate) fn run_clear_cmd(args: &[String]) -> i32 {
     for delivery in &result.deliveries {
         eprintln!("{}", deliver(delivery, &raw_answer));
     }
-    result.exit_code
+    result.exit_code.max(unanswered)
 }
 
 /// Mail one close to its asker: the answer, or the notice a close with no
@@ -1717,6 +1737,15 @@ pub(crate) struct AskFiling {
 /// table: the door `fno inbox outstanding ask` and in-process askers share.
 /// Returns the exit code and the question id.
 pub(crate) fn file_ask(filing: AskFiling, cwd: &Path) -> (i32, Option<String>) {
+    file(filing, cwd, false)
+}
+
+/// [`file_ask`] for a thread's permission hold, which may have no node.
+pub(crate) fn file_permission_hold(filing: AskFiling, cwd: &Path) -> (i32, Option<String>) {
+    file(filing, cwd, true)
+}
+
+fn file(filing: AskFiling, cwd: &Path, permission_hold: bool) -> (i32, Option<String>) {
     let AskFiling {
         text,
         template,
@@ -1907,7 +1936,12 @@ pub(crate) fn file_ask(filing: AskFiling, cwd: &Path) -> (i32, Option<String>) {
             .then(|| crate::escalation::questions_dir(&cwd).join("screens")),
         images,
     };
-    let answer = crate::question_intake::run_intake(&request, &home);
+    let intake = if permission_hold {
+        crate::question_intake::run_permission_hold_intake
+    } else {
+        crate::question_intake::run_intake
+    };
+    let answer = intake(&request, &home);
     for line in &answer.lines {
         eprintln!("{line}");
     }

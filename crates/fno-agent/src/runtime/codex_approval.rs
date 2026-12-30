@@ -789,6 +789,14 @@ impl Desk {
         }
     }
 
+    /// A held approval waits on a person: its question is filed, or nothing
+    /// judges it.
+    pub(crate) fn user_waits(&self) -> bool {
+        self.held
+            .iter()
+            .any(|h| h.approval.question_id.is_some() || h.approval.kind == ApprovalKind::Other)
+    }
+
     pub(crate) fn find(&self, id: &Value) -> Option<&Approval> {
         self.held
             .iter()
