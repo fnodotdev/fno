@@ -502,14 +502,30 @@ fn mark_seen(projection: &Value) {
     }
 }
 
+/// The columns the rows are painted in: the host column while a page is
+/// docked beside the bell, else the panel.
+fn painted_width(view: &View) -> usize {
+    use super::persona_overlay::{dock_columns, persona_pane_rect, Home};
+    let beside = view.persona.as_ref().filter(|o| o.home == Home::Bell);
+    beside
+        .and_then(|_| persona_pane_rect(view))
+        .and_then(|(_, _, _, w)| dock_columns(view, w))
+        .map_or_else(|| panel_width(view, view.term.1 as usize), |(host, _)| host)
+}
+
+/// The rows as painted, so a selected index names the row on screen.
 fn rows(view: &View) -> Vec<Row> {
+    rows_at(view, painted_width(view))
+}
+
+fn rows_at(view: &View, width: usize) -> Vec<Row> {
     match view.bell.tab {
-        Tab::Questions => question_rows(view),
+        Tab::Questions => question_rows(view, width),
         Tab::Decisions => decision_rows(view),
         Tab::Personas => persona_rows(&super::persona_overlay::session_project(view)),
-        Tab::Announcements => announcement_rows(view, false),
-        Tab::System => announcement_rows(view, true),
-        Tab::All => all_rows(view),
+        Tab::Announcements => announcement_rows(view, false, width),
+        Tab::System => announcement_rows(view, true, width),
+        Tab::All => all_rows(view, width),
     }
 }
 
@@ -553,19 +569,19 @@ fn persona_rows(project: &str) -> Vec<Row> {
 
 /// The line that says other machines' questions do not arrive here, wrapped
 /// so a narrow panel still shows the machine and the time.
-fn lag_rows(view: &View) -> Vec<Row> {
+fn lag_rows(view: &View, width: usize) -> Vec<Row> {
     let fold = view.questions_fold.as_ref();
     let Some(lag) = fold.and_then(|fold| fold.board_lag.as_deref()) else {
         return Vec::new();
     };
-    let lines = wrap_body(lag, text_width(panel_width(view, view.term.1 as usize)));
+    let lines = wrap_body(lag, text_width(width));
     lines.into_iter().map(Row::Info).collect()
 }
 
 /// The Questions tab: the cached fold, open questions, then answered with
 /// the clear row. A failed read keeps the last good fold and says so; it
 /// never blanks the board to 0.
-fn question_rows(view: &View) -> Vec<Row> {
+fn question_rows(view: &View, width: usize) -> Vec<Row> {
     let mut out = Vec::new();
     let merged = view.questions_merged();
     if view.questions_degraded && view.questions_index.is_none() {
@@ -585,7 +601,7 @@ fn question_rows(view: &View) -> Vec<Row> {
     if view.questions_inflight && view.questions_fold.is_some() {
         out.push(Row::Info("refreshing...".into()));
     }
-    out.extend(lag_rows(view));
+    out.extend(lag_rows(view, width));
     let mut open: Vec<_> = merged
         .as_ref()
         .into_iter()
@@ -618,7 +634,7 @@ fn question_rows(view: &View) -> Vec<Row> {
 /// One row per subject, newest first, expired rows hidden. The subject is
 /// the summary with its digits collapsed, so progress updates of one story
 /// ("busy for 40 minutes", "busy for 71 minutes") hold one row.
-fn announcement_rows(view: &View, system: bool) -> Vec<Row> {
+fn announcement_rows(view: &View, system: bool, width: usize) -> Vec<Row> {
     let mut out = Vec::new();
     let Some(items) = view
         .bell
@@ -649,7 +665,7 @@ fn announcement_rows(view: &View, system: bool) -> Vec<Row> {
         out.push(Row::Info("nothing here".into()));
     }
     for item in rows {
-        push_announcement(view, &mut out, item);
+        push_announcement(&mut out, item, width);
     }
     if let Some(error) = view.bell.error.as_ref() {
         out.push(Row::Info(format!("stale: {error}")));
@@ -659,7 +675,7 @@ fn announcement_rows(view: &View, system: bool) -> Vec<Row> {
 
 /// The All tab: open questions and deduped announcements in one stream,
 /// newest first (the tabs ruling).
-fn all_rows(view: &View) -> Vec<Row> {
+fn all_rows(view: &View, width: usize) -> Vec<Row> {
     let mut out = Vec::new();
     if view.questions_degraded && view.questions_index.is_none() {
         out.push(Row::Info(format!(
@@ -671,7 +687,7 @@ fn all_rows(view: &View) -> Vec<Row> {
     } else if view.questions_merged().is_none() {
         out.push(Row::Info("loading questions...".into()));
     }
-    out.extend(lag_rows(view));
+    out.extend(lag_rows(view, width));
     let audit = view
         .bell
         .projection
@@ -708,7 +724,7 @@ fn all_rows(view: &View) -> Vec<Row> {
         ) {
             let ts = timestamp_of(item).unwrap_or(0);
             let mut group = Vec::new();
-            push_announcement(view, &mut group, item);
+            push_announcement(&mut group, item, width);
             stream.push((ts, group));
         }
     }
@@ -725,7 +741,7 @@ fn all_rows(view: &View) -> Vec<Row> {
     out
 }
 
-fn push_announcement(view: &View, out: &mut Vec<Row>, item: &Value) {
+fn push_announcement(out: &mut Vec<Row>, item: &Value, width: usize) {
     let sender = item.get("from").and_then(Value::as_str).unwrap_or("system");
     let summary = item.get("summary").and_then(Value::as_str).unwrap_or("");
     let badge = if item.get("system").and_then(Value::as_bool) == Some(true) {
@@ -739,11 +755,8 @@ fn push_announcement(view: &View, out: &mut Vec<Row>, item: &Value) {
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
     {
-        let width = panel_width(view, view.term.1 as usize)
-            .saturating_sub(4)
-            .max(1);
         out.extend(
-            wrap_body(body, width)
+            wrap_body(body, width.saturating_sub(4).max(1))
                 .into_iter()
                 .map(|line| Row::Info(format!("  {line}"))),
         );
@@ -946,10 +959,12 @@ fn end_drag(view: &mut View) {
 
 /// The first question row's id, for the snapshot seam's marked-row shot.
 pub(super) fn first_question_id(view: &View) -> Option<String> {
-    question_rows(view).into_iter().find_map(|r| match r {
-        Row::Question(id) => Some(id),
-        _ => None,
-    })
+    question_rows(view, painted_width(view))
+        .into_iter()
+        .find_map(|r| match r {
+            Row::Question(id) => Some(id),
+            _ => None,
+        })
 }
 
 /// The live drag owns every mouse event: Drag(Left) moves the border,
@@ -1167,7 +1182,7 @@ pub(crate) fn keys(view: &mut View, bytes: &[u8]) {
                 }
             }
             b'c' => {
-                let listed: Vec<String> = question_rows(view)
+                let listed: Vec<String> = question_rows(view, painted_width(view))
                     .into_iter()
                     .filter_map(|r| match r {
                         Row::Question(id) => Some(id),
@@ -1227,7 +1242,7 @@ pub(crate) fn draw(view: &View, cells: &mut [Cell], rows_n: usize, cols: usize) 
     }
     let width = panel_width(view, cols);
     let x0 = cols - width;
-    let mut lines = rows(view);
+    let mut lines = rows_at(view, width);
     if lines.is_empty() {
         lines.push(Row::Info("nothing here".into()));
     }
@@ -1413,7 +1428,7 @@ pub(crate) fn paint_column(
         }
     }
     let x0 = left;
-    let mut lines = rows(view);
+    let mut lines = rows_at(view, w);
     if lines.is_empty() {
         lines.push(Row::Info("nothing here".into()));
     }
@@ -1762,7 +1777,21 @@ mod tests {
                 .iter()
                 .all(|want| rows.iter().any(|r| matches!(r, Row::Info(s) if s == want)))
         };
-        assert!(said(question_rows(&v)) && said(all_rows(&v)));
+        let narrow = MIN_W as usize;
+        assert!(said(question_rows(&v, narrow)) && said(all_rows(&v, narrow)));
+        // A page docked beside the bell leaves it a narrower column than the
+        // panel, and the line wraps to that column.
+        v.bell.width = 48;
+        assert!(!said(rows(&v)));
+        v.term = (24, 80);
+        v.persona = Some(crate::client::persona_overlay::open_docked_bell(
+            "fno", "none",
+        ));
+        assert!(said(rows(&v)));
+        let mut cells = vec![Cell::default(); 24 * 80];
+        paint_column(&v, &mut cells, 24, 80, (1, 0, 22, painted_width(&v)));
+        let text: String = cells.iter().map(|cell| cell.c).collect();
+        assert!(text.contains("since 2026-12-26 22:03."), "{text}");
         // Degraded: the fresh index outvotes the stale projection.
         v.questions_degraded = true;
         assert_eq!(question_title(&v, "q-shared"), "from the index");

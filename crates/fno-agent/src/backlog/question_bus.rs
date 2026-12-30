@@ -1375,6 +1375,9 @@ struct Status {
     /// When the last beat that finished did so.
     #[serde(default)]
     ok_at: Option<i64>,
+    /// The first failed beat, while none has finished.
+    #[serde(default)]
+    failed_at: Option<i64>,
     #[serde(default)]
     last_error: Option<String>,
 }
@@ -1391,6 +1394,12 @@ impl Status {
     fn finished_at(&self) -> Option<i64> {
         self.ok_at
             .or_else(|| (self.last_error.is_none() && self.at > 0).then_some(self.at))
+    }
+
+    /// When the failures began, as far back as the file knows. A file from
+    /// before `failed_at` holds only its last beat.
+    fn failing_since(&self) -> Option<i64> {
+        self.failed_at.or((self.at > 0).then_some(self.at))
     }
 }
 
@@ -1420,9 +1429,10 @@ fn lag_at(root: &Path, host: &str, now: i64, limit: i64) -> Option<String> {
     let since = match status.finished_at() {
         Some(at) if now - at <= limit => return None,
         Some(at) => local(at).map(|at| format!("since {at}")),
-        // A file from before `ok_at` that holds a failed beat.
-        None if status.at > 0 => local(status.at).map(|at| format!("since before {at}")),
-        None => None,
+        None => status
+            .failing_since()
+            .and_then(local)
+            .map(|at| format!("since before {at}")),
     };
     let since = since.unwrap_or_else(|| "at all yet".to_string());
     Some(format!(
@@ -1431,7 +1441,7 @@ fn lag_at(root: &Path, host: &str, now: i64, limit: i64) -> Option<String> {
 }
 
 /// `state/question_bus/status.json`: the done probe reads `at` and
-/// `peer_hosts`, and [`lag_line`] reads `ok_at`.
+/// `peer_hosts`, and [`lag_line`] reads `ok_at` and `failed_at`.
 fn write_status(me: &Host, outcome: &Result<Beat, String>) {
     let dir = status_dir(&me.root);
     if std::fs::create_dir_all(&dir).is_err() {
@@ -1448,8 +1458,16 @@ fn write_status(me: &Host, outcome: &Result<Beat, String>) {
             "answers_refused": b.answers_refused, "refusals_reported": b.refusals_reported,
             "last_error": null})
         }
-        Err(e) => json!({"at": at, "ok_at": Status::read(&me.root).finished_at(),
-            "published": 0, "peer_hosts": [], "last_error": e}),
+        Err(e) => {
+            let prior = Status::read(&me.root);
+            let ok_at = prior.finished_at();
+            let failed_at = match ok_at {
+                Some(_) => None,
+                None => prior.failing_since().or(i64::try_from(at).ok()),
+            };
+            json!({"at": at, "ok_at": ok_at, "failed_at": failed_at,
+            "published": 0, "peer_hosts": [], "last_error": e})
+        }
     };
     let tmp = dir.join("status.json.tmp");
     if std::fs::write(&tmp, body.to_string()).is_ok() {

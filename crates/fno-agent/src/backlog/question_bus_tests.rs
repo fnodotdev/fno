@@ -154,6 +154,14 @@ fn a_question_crosses_machines_and_its_close_follows() {
     let file = status_dir(ta.path()).join("status.json");
     std::fs::write(&file, json!({"at": now, "last_error": "down"}).to_string()).unwrap();
     assert!(lag(now).unwrap().contains(" since before 20"));
+    // While no beat finishes, each failed one keeps the first one's time.
+    let first = json!({"at": now - 7200, "last_error": "down"});
+    std::fs::write(&file, first.to_string()).unwrap();
+    let since = lag(now);
+    for _ in 0..2 {
+        write_status(&a, &Err("down".into()));
+        assert_eq!(lag(now), since);
+    }
     std::fs::remove_file(&file).unwrap();
     assert!(lag(now).unwrap().contains(" at all yet."));
 }
