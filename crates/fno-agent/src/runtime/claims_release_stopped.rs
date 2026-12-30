@@ -137,7 +137,8 @@ pub fn session_for_name(registry_path: &Path, name: &str) -> Option<String> {
 /// (through the `release-stopped` op), so no parity guard is needed.
 ///
 /// Selection, the pid guard, and the receipt: a record releases only when it
-/// belongs to the stopped holder AND its pid is provably gone (or absent).
+/// belongs to the stopped holder (or is the dead reservation of a node this
+/// stop freed) AND its pid is provably gone (or absent).
 /// A live pid, an unreadable pid, and another machine all keep the claim
 /// with the reading that kept it.
 pub fn release_for_stopped_session(
@@ -187,28 +188,75 @@ pub fn release_for_stopped_session(
             });
             continue;
         }
-        let mut released_path = None;
-        for dir in dirs {
-            match release_stopped_at(dir, rec, events_dir) {
-                Ok(path) => {
-                    released_path = Some(path);
-                    break;
-                }
-                Err(_) => continue,
-            }
-        }
-        if let Some(path) = released_path {
-            receipt.released.push(StopReleasedClaim {
-                key: rec.key.clone(),
-                holder: rec.holder.clone(),
-                path,
-            });
-        }
-        // No dir still held it: the claim vanished between the scan and the
-        // release (a concurrent holder release), so it appears in neither
-        // list - the same accounting as release()'s GoneAway success.
+        release_into_receipt(&mut receipt, dirs, rec, events_dir);
     }
+    release_dead_reservations(&mut receipt, &records, target, dirs, events_dir);
     Ok(receipt)
+}
+
+fn release_into_receipt(
+    receipt: &mut StopReleaseReceipt,
+    dirs: &[PathBuf],
+    rec: &ClaimRecord,
+    events_dir: Option<&Path>,
+) {
+    let released = dirs
+        .iter()
+        .find_map(|dir| release_stopped_at(dir, rec, events_dir).ok());
+    if let Some(path) = released {
+        receipt.released.push(StopReleasedClaim {
+            key: rec.key.clone(),
+            holder: rec.holder.clone(),
+            path,
+        });
+    }
+    // No dir still held it: the claim vanished between the scan and the
+    // release (a concurrent holder release), so it appears in neither
+    // list - the same accounting as release()'s GoneAway success.
+}
+
+/// The `dispatch:<id>` reservation of a node this stop just freed. Its holder
+/// is the spawning process (`spawn-cli:<pid>`), never the worker, so the
+/// holder match above cannot see it and it blocks the next start until its
+/// TTL. Only a proven-absent pid on this machine releases it: no pid, another
+/// machine or a refused probe is unmeasured and keeps it.
+fn release_dead_reservations(
+    receipt: &mut StopReleaseReceipt,
+    records: &[ClaimRecord],
+    target: &StoppedHolder,
+    dirs: &[PathBuf],
+    events_dir: Option<&Path>,
+) {
+    let freed: Vec<String> = receipt
+        .released
+        .iter()
+        .filter_map(|r| r.key.strip_prefix("node:"))
+        .map(|id| format!("dispatch:{id}"))
+        .collect();
+    for rec in records {
+        if !freed.contains(&rec.key) || record_belongs_to_stopped(rec, target) {
+            continue;
+        }
+        let observed = match rec.pid {
+            None => "no pid to probe".to_string(),
+            Some(_) if !is_same_machine(&rec.host, rec.machine_id.as_deref()) => {
+                format!("off-host {}", rec.host)
+            }
+            Some(pid) => match probe_pid(pid) {
+                PidProbe::Absent => {
+                    release_into_receipt(receipt, dirs, rec, events_dir);
+                    continue;
+                }
+                PidProbe::Refused => format!("pid {pid} access-denied"),
+                PidProbe::Created(_) => format!("pid {pid} present"),
+            },
+        };
+        receipt.kept.push(StopKeptClaim {
+            key: rec.key.clone(),
+            holder: rec.holder.clone(),
+            observed,
+        });
+    }
 }
 
 #[cfg(test)]

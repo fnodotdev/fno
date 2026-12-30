@@ -19,8 +19,105 @@
 //! d-658e6834).
 
 use super::PaneProbe;
-use crate::pane_stop::PanePrecheck;
+use crate::pane_stop::{MuxCallError, PanePrecheck};
 use crate::state::RegistryEntry;
+
+/// One `pane keeper list` row. `pane_key` is the birth pane id in the keeper
+/// socket's name, the id a row stores.
+#[derive(serde::Deserialize)]
+struct ListedKeeper {
+    session: String,
+    #[serde(default)]
+    pane_key: String,
+    #[serde(default)]
+    child_pid: Option<u32>,
+    /// Why the listing could not read this keeper.
+    #[serde(default)]
+    stale: Option<String>,
+}
+
+fn keeper_list() -> Result<Vec<ListedKeeper>, MuxCallError> {
+    let run = crate::pane_stop::run_fno(&["mux", "pane", "keeper", "list", "--json"])?;
+    if !run.ok {
+        return Err(format!("the pane keeper list failed: {}", run.stderr).into());
+    }
+    serde_json::from_slice(&run.stdout)
+        .map_err(|err| format!("the pane keeper list is unreadable: {err}").into())
+}
+
+/// A zombie has ended. A reused pid is told apart only when the row still
+/// records that pid and its start time; no pane listing carries one, so a
+/// reused pid on a swept row reads as running.
+fn child_running(
+    entry: &RegistryEntry,
+    pane: &str,
+    pid: Option<u32>,
+) -> Result<Option<u32>, MuxCallError> {
+    let Some(pid) = pid else {
+        return Err(format!("pane {pane} names no child pid").into());
+    };
+    let ended = super::pid_confirmed_dead(pid)
+        || (entry.pid == Some(pid) && super::pid_recycled(pid, entry.pid_start_time));
+    Ok((!ended).then_some(pid))
+}
+
+/// The pid of the row's pane child while it still runs; `Ok(None)` once the
+/// child has ended or no pane and no keeper holds it. The probe answers
+/// presence only, so a present pane is read again for its child pid. A pane
+/// reads absent when its server is gone too, while the keeper keeps the
+/// child, so absence is checked against the keeper list. `Err` is an
+/// unreadable pane, never proof that the child ended.
+pub(super) fn pane_child_running(
+    entry: &RegistryEntry,
+    session: &str,
+    pane_id: u64,
+) -> Result<Option<u32>, MuxCallError> {
+    let pane = format!("{session}:{pane_id}");
+    // The child of another worker's pane at the stored id.
+    let mut others_child = None;
+    match super::run_mux_pane_probe(session, pane_id) {
+        PaneProbe::Unknown => {
+            return Err(format!("the pane probe for {pane} did not answer").into())
+        }
+        PaneProbe::Present => {
+            let panes = crate::pane_stop::listed_panes(session)?;
+            if let Some(listed) = panes.iter().find(|listed| listed.pane_id == pane_id) {
+                // The mux names a pane by the row's `fno_id`; a restored pane
+                // can carry a raw session id.
+                let ours = listed.fno_id.as_ref().is_none_or(|id| {
+                    [&entry.fno_id, &entry.session_id, &entry.harness_session_id]
+                        .iter()
+                        .any(|own| own.as_ref() == Some(id))
+                });
+                if ours {
+                    return child_running(entry, &pane, listed.child_pid);
+                }
+                others_child = listed.child_pid;
+            }
+        }
+        PaneProbe::Absent => {}
+    }
+    let keepers = keeper_list()?;
+    let key = pane_id.to_string();
+    // That other worker's keeper can carry the same key and proves nothing
+    // about this row.
+    match keepers.iter().find(|keeper| {
+        keeper.session == session
+            && keeper.pane_key == key
+            && keeper.child_pid.is_none_or(|pid| others_child != Some(pid))
+    }) {
+        // A refused connection is not an ended child: the keeper drops its
+        // listener on one accept error while the child runs, and a killed
+        // keeper leaves a child that can ignore the hangup.
+        Some(ListedKeeper {
+            child_pid: None,
+            stale: Some(reason),
+            ..
+        }) => Err(format!("pane {pane} names no child pid, its keeper reads: {reason}").into()),
+        Some(keeper) => child_running(entry, &pane, keeper.child_pid),
+        None => Ok(None),
+    }
+}
 
 /// Probe the row's pane, then run the shared pane-stop precheck when the pane
 /// is already gone. Each read is a blocking subprocess, so each runs through

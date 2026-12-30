@@ -293,6 +293,32 @@ fn missing_receipt(data: &Map<String, Value>, session: &str) -> Option<String> {
     crate::backlog::review_read::emit_refusal(session, &claim)
 }
 
+/// A permission check may have refused a review record on this branch. Then
+/// only the refused session may pass, and only after it read the diff again.
+/// A retraction takes a pass away, so it stays open to every session.
+fn refused_record(data: &Map<String, Value>, session: &str) -> Option<String> {
+    use fno_agent::review_refusal::{emit_refusal, standing, Emit};
+    let text = |key| data.get(key).and_then(Value::as_str).unwrap_or_default();
+    let pass = text("verdict") == "pass";
+    if !pass && !text("retracts_attester").is_empty() {
+        return None;
+    }
+    let (repo, branch) = (repo_identity()?, text("branch"));
+    let journal = crate::config_cli::history::global_journal();
+    let root = crate::config_cli::repo_root();
+    let emit = Emit {
+        session,
+        pass,
+        read_at_ms: crate::backlog::review_read::read_at_ms(text("head_sha"), session),
+    };
+    emit_refusal(
+        standing(&journal, &root, &repo, branch, None),
+        &emit,
+        &repo,
+        branch,
+    )
+}
+
 pub(super) fn run(args: &[OsString], json_mode: bool) -> i32 {
     if args.iter().any(|arg| arg == "--help") {
         print!("{}", include_str!("event_emit_help.txt"));
@@ -371,7 +397,8 @@ pub(super) fn run(args: &[OsString], json_mode: bool) -> i32 {
             eprintln!("error: attester_session_id supplied as '{supplied}' but this process resolves to '{resolved}'. Drop the field; the emitter stamps it. No event emitted.");
             return 1;
         }
-        if let Some(refusal) = missing_receipt(&data, resolved) {
+        let refusal = missing_receipt(&data, resolved).or_else(|| refused_record(&data, resolved));
+        if let Some(refusal) = refusal {
             eprintln!("error: {refusal} No event emitted.");
             return 1;
         }

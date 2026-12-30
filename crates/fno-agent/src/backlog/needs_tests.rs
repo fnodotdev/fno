@@ -662,7 +662,7 @@ fn a_paired_device_answer_grants_retracts_and_supersedes_nothing() {
         for (id, subject, text) in [
             (
                 "d-aaaa1111",
-                "cadence",
+                GRANT,
                 "Cargo release builds run weekly on the shared linux builder with signed artifacts and pinned toolchains",
             ),
             ("d-bbbb2222", "labels", "Every chart names its unit"),
@@ -734,7 +734,13 @@ fn a_paired_device_answer_grants_retracts_and_supersedes_nothing() {
             rows.iter()
                 .any(|row| row.pointer(at).and_then(|v| v.as_str()) == Some(want))
         };
-        assert_eq!(has("/subject", GRANT), board, "{sink}: {rows:?}");
+        // The near law sits at the answer's own subject: an answer
+        // supersedes only a ruling there.
+        let answered = rows.iter().any(|row| {
+            row.pointer("/subject").and_then(|v| v.as_str()) == Some(GRANT)
+                && row.pointer("/decision_id").and_then(|v| v.as_str()) != Some("d-aaaa1111")
+        });
+        assert_eq!(answered, board, "{sink}: {rows:?}");
         assert_eq!(
             has("/target_decision_id", "d-bbbb2222"),
             board,

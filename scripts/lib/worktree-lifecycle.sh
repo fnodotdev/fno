@@ -231,7 +231,13 @@ _wt_app_owned() {
 # change here, not two loop edits 125 lines apart. See
 # docs/state-root-inventory.md for the recorded entry.
 _wt_permanent() {
-    [[ "$(basename "$1")" == "preflight" ]]
+    [[ "$(basename "$1")" == "preflight" ]] || _wt_job_owned "$1"
+}
+
+# A checkout that one of fno's own jobs makes and removes: the folder's name
+# answers (JOB_WORKTREES in crates/fno-agent/src/paths_cli.rs).
+_wt_job_owned() {
+    [[ "$(basename "$(dirname "$1")")" == "fno-short" ]]
 }
 
 # PIDs actually rooted in the worktree (cwd under it) OR whose cmdline
@@ -549,6 +555,7 @@ _cargo_target_inventory() {
     _wt_refresh_cwd_snapshot || true
     while IFS= read -r wt; do
         [[ -d "$wt" ]] || continue
+        _wt_job_owned "$wt" && continue
         protection="-"
         if _wt_live "$wt"; then
             protection="live-session"
@@ -893,12 +900,15 @@ _wt_holder_live() {
     return 2
 }
 
-# Read worktree paths on stdin and print the leftovers of the close-probe
-# checkouts (crates/fno-agent/src/gate/probe_root.rs): a process that died
-# leaves its checkout, or a locked entry with no folder that `git worktree
-# prune` skips. The name must be fno-probe-root-<pid>-<nanoseconds>, the parent
-# the temp folder, the process gone and the age over an hour. Any doubt keeps
-# the entry.
+# Read worktree paths on stdin and print the leftovers of the checkouts that
+# fno's jobs make. A process that died leaves its checkout, or a locked entry
+# with no folder that `git worktree prune` skips. A close probe
+# (crates/fno-agent/src/gate/probe_root.rs) names its own
+# fno-probe-root-<pid>-<nanoseconds>, in the jobs' folder and in older releases
+# in the temp folder: the process must be gone and the age over an hour. The
+# other names carry no process, so an fno-* checkout in the jobs' folder must be
+# a day old: a job takes minutes. The eval gate's ref-* slots stay. Any doubt
+# keeps the entry.
 _wt_probe_leftovers() {
     local tmp now wt name pid
     tmp="$(cd "${TMPDIR:-/tmp}" 2>/dev/null && pwd -P)" || return 0
@@ -907,9 +917,13 @@ _wt_probe_leftovers() {
     ps -p $$ >/dev/null 2>&1 || return 0
     while IFS= read -r wt; do
         name="${wt##*/}"
-        [[ "$name" =~ ^fno-probe-root-([0-9]+)-([0-9]{19})$ ]] || continue
+        if [[ ! "$name" =~ ^fno-probe-root-([0-9]+)-([0-9]{19})$ ]]; then
+            [[ "$name" == fno-* ]] && _wt_job_owned "$wt" || continue
+            [[ -n "$(find "$wt/.git" -prune -type f -mmin +1440 2>/dev/null)" ]] && printf '%s\n' "$wt"
+            continue
+        fi
         pid="${BASH_REMATCH[1]}"
-        [[ "${wt%/*}" == "$tmp" ]] || continue
+        [[ "${wt%/*}" == "$tmp" ]] || _wt_job_owned "$wt" || continue
         [[ $((now - ${BASH_REMATCH[2]:0:10})) -gt 3600 ]] || continue
         ps -p "$pid" >/dev/null 2>&1 && continue
         printf '%s\n' "$wt"
@@ -1270,15 +1284,15 @@ case "${1:-status}" in
             if [[ -n "$LEFTOVERS" ]]; then
                 while IFS= read -r wt; do
                     if [[ -z "$APPLY" || -n "$DRY_RUN" ]]; then
-                        printf '%-18s %-34s %s\n' "would-remove (probe leftover)" "-" "$wt"
+                        printf '%-18s %-34s %s\n' "would-remove (job leftover)" "-" "$wt"
                     # The second --force is for the lock of an add that was
                     # killed. Git refuses a tree with no .git file and takes one
                     # with no folder, so the folder goes before the second try.
                     elif git worktree remove --force --force "$wt" >&2 \
                         || { _srm -rf "$wt"; git worktree remove --force --force "$wt" >&2; }; then
-                        printf '%-18s %-34s %s\n' "removed (probe leftover)" "-" "$wt"
+                        printf '%-18s %-34s %s\n' "removed (job leftover)" "-" "$wt"
                     else
-                        printf '%-18s %-34s %s\n' "failed (probe leftover)" "-" "$wt"
+                        printf '%-18s %-34s %s\n' "failed (job leftover)" "-" "$wt"
                     fi
                 done <<< "$LEFTOVERS"
                 TREES="$(printf '%s\n' "$TREES" | grep -Fxv -- "$LEFTOVERS")"
@@ -1511,7 +1525,7 @@ case "${1:-status}" in
             # moment preflight stops running, which is exactly when this age
             # sweep fires.
             if _wt_permanent "$wt"; then
-                echo "  SKIP: $wt (permanent preflight worktree)"
+                echo "  SKIP: $wt (permanent, or one of fno's own jobs)"
                 continue
             fi
 

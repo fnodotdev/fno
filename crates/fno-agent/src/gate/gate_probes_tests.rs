@@ -12,6 +12,7 @@ fn facts(n: u64) -> PrFacts {
         body: Some(String::new()),
         state: "OPEN".into(),
         armed: false,
+        comments: Some(0),
     }
 }
 
@@ -26,6 +27,7 @@ fn facts_parse_from_the_status_projection() {
         "html_url": "https://github.com/o/r/pull/9",
         "body": "b",
         "auto_merge": Value::Null,
+        "comments": 3,
     });
     let f = facts_from_pulls(&payload, None).unwrap();
     assert_eq!(f.number, 9);
@@ -34,13 +36,14 @@ fn facts_parse_from_the_status_projection() {
     assert_eq!(f.base_ref, "main");
     assert_eq!(f.state, "OPEN");
     assert!(!f.armed);
+    assert_eq!(f.comments, Some(3));
     // A projection older than the url/body fields refuses instead of
     // guessing.
     let old = serde_json::json!({"number": 9, "headRefOid": "h"});
     assert!(facts_from_pulls(&old, None).is_err());
     let rest = |body: Value| {
         let raw = json!({"number": 9, "state": "open", "html_url": "https://github.com/o/r/pull/9",
-            "body": body, "auto_merge": {"merge_method": "squash"},
+            "body": body, "auto_merge": {"merge_method": "squash"}, "comments": 2,
             "head": {"sha": "abc", "ref": "feature/x"}, "base": {"ref": "main"}});
         crate::authorized_merge::facts_from_rest(&raw).unwrap()
     };
@@ -50,6 +53,7 @@ fn facts_parse_from_the_status_projection() {
         (9, "abc", "feature/x")
     );
     assert_eq!((raw.state.as_str(), raw.armed), ("OPEN", true));
+    assert_eq!(raw.comments, Some(2));
     assert_eq!(rest(Value::Null).body.as_deref(), Some(""));
     assert!(crate::authorized_merge::facts_from_rest(&old).is_none());
 }
@@ -619,7 +623,11 @@ fn a_preview_remembers_a_settled_merge_answer_for_the_same_inputs_only() {
 #[test]
 fn a_check_of_one_pr_does_not_stop_the_check_of_the_next() {
     let dir = tempfile::tempdir().unwrap();
+    let ancestry_asked = std::cell::Cell::new(0);
     let run = |args: &[&str], at: &Path| {
+        if args.get(1) == Some(&"merge-base") {
+            ancestry_asked.set(ancestry_asked.get() + 1);
+        }
         let (tool, rest) = args.split_first()?;
         let mut cmd = Command::new(tool);
         cmd.args(rest).current_dir(at);
@@ -671,6 +679,51 @@ fn a_check_of_one_pr_does_not_stop_the_check_of_the_next() {
         let (verdict, reason) = check(n, head);
         assert_eq!(verdict, "ok", "PR {n}: {reason}");
     }
+    ancestry_asked.take();
+    assert_eq!(check(1, &first).0, "ok");
+    assert_eq!(ancestry_asked.take(), 0, "the same two commits");
+    // The next check fetches this commit and must see it, not the old base.
+    git(
+        "origin",
+        &["merge", "-q", "--no-ff", "-m", "land 1", &first],
+    );
+    let (verdict, reason) = check(1, &first);
+    assert_eq!(verdict, "ok", "{reason}");
+    assert_eq!(ancestry_asked.take(), 1, "a moved base is a new question");
+    // A preview looks in its memory before it asks git about the two commits.
+    let cache = dir.path().join("cache");
+    std::fs::create_dir(&cache).unwrap();
+    let _env = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _cache =
+        crate::claims::EnvVarGuard::set("FNO_PR_STATUS_CACHE_DIR", cache.to_str().unwrap());
+    let script = std::fs::read(clone.join("scripts/ci/check-merge-result.sh")).unwrap();
+    let base = git("origin", &["rev-parse", "main"]);
+    let row = MergeMemo {
+        inputs: format!("{base} {second} {}", blake3::hash(&script).to_hex()),
+        verdict: "red".into(),
+        reason: "kept".into(),
+    };
+    let memo = cache.join("merge-result-2.json");
+    std::fs::write(&memo, serde_json::to_vec(&row).unwrap()).unwrap();
+    let preview = || {
+        let mut facts = facts(2);
+        facts.head_sha = second.clone();
+        merge_result_verdict(&clone, &facts, RefReads::Held, &run)
+    };
+    assert_eq!(preview(), ("red".to_string(), "kept".to_string()));
+    assert_eq!(ancestry_asked.take(), 0, "the memory answers first");
+    // The read that decides a merge does not use it.
+    let (verdict, reason) = check(2, &second);
+    assert_eq!(verdict, "ok", "{reason}");
+    assert_eq!(ancestry_asked.take(), 1);
+    std::fs::remove_file(&memo).unwrap();
+    let (verdict, reason) = preview();
+    assert_eq!(verdict, "ok", "{reason}");
+    git("clone", &["pack-refs", "--all"]);
+    let main = git("origin", &["rev-parse", "main"]);
+    assert_eq!(rev(&clone, "origin/main", &|_, _| None), main);
     let (verdict, reason) = check(3, &"a".repeat(40));
     assert_eq!(verdict, "unknown");
     assert!(

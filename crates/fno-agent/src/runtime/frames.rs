@@ -211,11 +211,9 @@ impl FramesProbe for RealFramesProbe {
         if out_dir.exists() {
             return Ok(());
         }
-        let tmp = std::env::temp_dir().join(format!(
-            "fno-frames-{}-{}",
-            &sha[..sha.len().min(12)],
-            std::process::id()
-        ));
+        let short = sha.get(..12).unwrap_or(sha);
+        let name = format!("fno-frames-{short}-{}", std::process::id());
+        let tmp = crate::paths_cli::job_worktrees(repo).join(name);
         let git = |args: &[&str]| -> Result<(), String> {
             let mut cmd = fno_proto::git::git_in(repo);
             cmd.args(args);

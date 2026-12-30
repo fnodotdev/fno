@@ -429,7 +429,7 @@ fn the_wip_commit_runs_no_hook_and_keeps_its_salvage_ref() {
     }
     fs::write(d.join("work.txt"), "in flight").unwrap();
 
-    let rescue = commit_wip_in_place(d, "NoProgress").expect("the work is committed");
+    let rescue = commit_wip_in_place(&Tree::at(d), "NoProgress").expect("the work is committed");
 
     assert_eq!(head_of(d), rescue.sha);
     assert!(!ran.exists(), "a hook ran on a commit nobody started");

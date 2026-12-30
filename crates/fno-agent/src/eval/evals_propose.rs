@@ -786,7 +786,8 @@ fn candidate_ref(
     tag: &str,
     edits: &[(std::path::PathBuf, Vec<u8>)],
 ) -> Result<String, ProposeError> {
-    let dir = std::env::temp_dir().join(format!("fno-propose-ref-{}", tag.replace('/', "-")));
+    let name = format!("fno-propose-ref-{}", tag.replace('/', "-"));
+    let dir = crate::paths_cli::job_worktrees(repo).join(name);
     let dir_s = dir.to_string_lossy().into_owned();
     // A stale tree from a crashed cycle; none is the usual case.
     drop(git_out(repo, &["worktree", "remove", "--force", &dir_s]));
@@ -1697,7 +1698,7 @@ pub(crate) struct Run<'a> {
 pub(crate) fn run_leg(r: &Run) -> i32 {
     let repo = r.leg.repo;
     let lane = crate::evals_gate::config_lane(repo);
-    let exe = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("fno-agent"));
+    let exe = crate::agent_binary::resolve();
     let cmd = evals_cmd(&exe, repo);
     let outcome = origin_main(repo).and_then(|sha| real_cycle(repo, &cmd, &lane, &sha, false));
     release_claim(&std::process::id().to_string(), r.leg.claims_root);
@@ -1733,7 +1734,7 @@ pub fn changes_cli(args: &[String]) -> i32 {
         return 2;
     };
     let lane = crate::evals_gate::config_lane(&repo);
-    let exe = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("fno-agent"));
+    let exe = crate::agent_binary::resolve();
     let cmd = evals_cmd(&exe, &repo);
     let root = crate::claims::global_claims_root();
     let holder = format!("drafts-changes:{}", std::process::id());

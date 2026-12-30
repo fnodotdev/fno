@@ -520,7 +520,7 @@ fn list_trees(root: &Path, warnings: &mut Vec<String>) -> Option<RepoTrees> {
     let main = main_worktree(&rows.first()?.1);
     let mut trees = Vec::new();
     for (branch, path) in rows {
-        if norm(&path) == main {
+        if norm(&path) == main || crate::paths_cli::is_job_worktree(Path::new(&path)) {
             continue;
         }
         if Path::new(&path).is_dir() {
@@ -911,7 +911,7 @@ pub fn publish_report(
     let payload = snapshot_payload(snapshot);
 
     // Mail before the sweep-file write: the change gate compares against the
-    // previous sweep's stamps, and only a settled-ok mail advances them.
+    // previous sweep's stamps, and only a mail that left a copy advances them.
     let (ok, receipt, signature) = unfinished_mail_gate(snapshot, mail_to);
     if !ok {
         note(format!("watchdog mail: {receipt}"));

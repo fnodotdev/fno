@@ -154,7 +154,7 @@ fn flag_present(toks: &[String], flag: &str) -> bool {
         .any(|(_, t)| t == flag || t.starts_with(&format!("{flag}=")))
 }
 
-fn positional_indices(toks: &[String]) -> Vec<usize> {
+pub(crate) fn positional_indices(toks: &[String]) -> Vec<usize> {
     let mut idxs = Vec::new();
     let mut i = 0;
     while i < toks.len() {
@@ -1336,6 +1336,8 @@ pub(crate) fn pick_account_arg(args: &[String], cwd: &Path) -> Vec<String> {
         // A cutover already SELECTED its account; a second pick merges two
         // overlays, the exact mis-bill the --route guard refuses.
         || has_flag(args, "", &["--dispatch-account"])
+        // The pick names a record on this machine, which another host lacks.
+        || crate::spawn_seam::is_for_another_host(args)
     {
         return args.to_vec();
     }
@@ -1363,15 +1365,17 @@ pub(crate) fn pick_account_arg(args: &[String], cwd: &Path) -> Vec<String> {
     );
     // The mint tells an injected pick from a flag the operator typed.
     std::env::set_var(crate::state::LAUNCH_ACCOUNT_SOURCE_ENV_KEY, "config");
-    let boundary = args
-        .iter()
-        .position(|a| a == "--argv" || a == "--")
-        .unwrap_or(args.len());
-    let mut out: Vec<String> = Vec::with_capacity(args.len() + 2);
-    out.extend_from_slice(&args[..boundary]);
-    out.push("--account".to_string());
-    out.push(account);
-    out.extend_from_slice(&args[boundary..]);
+    // A spawn takes its own flags only ahead of the prompt. The other commands
+    // keep the flag behind their positionals.
+    let at = if args.first().is_some_and(|a| a == "spawn") {
+        1
+    } else {
+        args.iter()
+            .position(|a| a == "--argv" || a == "--")
+            .unwrap_or(args.len())
+    };
+    let mut out = args.to_vec();
+    out.splice(at..at, ["--account".to_string(), account]);
     out
 }
 

@@ -271,6 +271,12 @@ fn head_reading(cwd: Option<&str>, now: &str) -> Reading {
     }
 }
 
+/// The repository the session worked in, a linked worktree read as its main
+/// checkout. Read at detect time, because a worktree is often gone a day later.
+fn repo_of(cwd: Option<&str>) -> Option<String> {
+    crate::paths::canonical_repo_root(Path::new(cwd?)).map(|root| root.display().to_string())
+}
+
 // ------------------------------------------------------------------ row build
 
 fn rfc3339(epoch: f64) -> Option<String> {
@@ -403,6 +409,7 @@ fn build_row(
         "node": node_reading.to_json(),
         "pr": pr.to_json(),
         "head_sha": head.to_json(),
+        "repo": repo_of(st.cwd.as_deref()),
         "fno_version": fno_version.to_json(),
         "active_skill": st.active_skill,
         "skills_loaded": st.skills,
@@ -1735,7 +1742,7 @@ pub struct Arm {
 }
 
 /// The fleet tick's entry: a 60 s floor, one pass in flight, off the core loop.
-pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
+pub fn maybe_tick(arm: &Arm, home: AgentsHome, _allowed: crate::own_conversations::Allowed) {
     {
         let mut last = arm.last_tick.lock().unwrap_or_else(|e| e.into_inner());
         if last.is_some_and(|t| t.elapsed() < Duration::from_secs(TICK_INTERVAL_S))

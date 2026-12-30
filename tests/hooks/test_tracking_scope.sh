@@ -17,6 +17,8 @@
 # for `fno backlog idea` call leaves exactly one row.
 
 set -uo pipefail
+# The test drives fno-agent itself, so it stands for the front door.
+export FNO_FRONT_DOOR=1
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$HERE/../.." && pwd)"

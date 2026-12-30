@@ -133,6 +133,9 @@ fn server_command(sock: &Path, shell: &str, env: &[(&str, &str)]) -> Command {
         "FNO_GLOBAL_SETTINGS_PATH",
         iso.join("iso-cfg").join("settings.json"),
     );
+    // The server binds to this test run and exits when it dies; `env` below
+    // still overrides.
+    cmd.envs(common::test_owner::self_owner_env());
     for (key, value) in env {
         cmd.env(key, value);
     }

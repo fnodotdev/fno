@@ -329,7 +329,7 @@ fn own_worktree_in(bases: &[PathBuf], repo_root: &Path, node: &str) -> Option<Pa
 
 /// `<base>/<repo>/<node>` for the base `real` (a canonical cwd) sits under,
 /// with the node's name.
-fn candidate_under(bases: &[PathBuf], real: &Path) -> Option<(PathBuf, String)> {
+pub(crate) fn candidate_under(bases: &[PathBuf], real: &Path) -> Option<(PathBuf, String)> {
     bases.iter().find_map(|base| {
         let base = base.canonicalize().ok()?;
         let rest = real.strip_prefix(&base).ok()?;

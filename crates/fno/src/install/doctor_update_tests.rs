@@ -15,14 +15,9 @@ fn os(args: &[&str]) -> Vec<std::ffi::OsString> {
 }
 
 #[test]
-fn classify_claims_doctor_update_and_root_update() {
-    assert_eq!(
-        classify(&os(&["doctor", "update", "--check"])),
-        Some(os(&["--check"]))
-    );
+fn classify_claims_update_and_no_other_root() {
     assert_eq!(classify(&os(&["update", "-N"])), Some(os(&["-N"])));
     assert_eq!(classify(&os(&["update"])), Some(os(&[])));
-    // Every other `doctor` subcommand still forwards to Python.
     assert_eq!(classify(&os(&["doctor", "bundle"])), None);
     assert_eq!(classify(&os(&["doctor"])), None);
     assert_eq!(classify(&os(&["version"])), None);
@@ -768,6 +763,15 @@ fn a_restart_that_never_finishes_fails_the_closing_verdict_of_a_fresh_daemon() {
 
     let line = verdict_after("exit 0", ample).unwrap();
     assert_eq!(line, "daemon pid 7 runs the build on disk (abc123)");
+
+    // The adopt door's closing line: quiet on success, else the one command.
+    assert_eq!(adopt_restart_note(None, None), "");
+    let held = adopt_restart_note(Some("incident"), None);
+    assert!(held.contains("held (incident)"), "{held}");
+    assert!(held.contains("`fno restart --release`"), "{held}");
+    let old = adopt_restart_note(None, Some("daemon pid 7 still runs an older build"));
+    assert!(old.contains("Run `fno restart`."), "{old}");
+    assert!(old.contains("agents keep running"), "{old}");
 }
 
 /// The update's own cleanup call: the argv the full cleanup limits, and the

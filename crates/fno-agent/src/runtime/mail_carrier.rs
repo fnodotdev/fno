@@ -363,31 +363,28 @@ fn write_stamp(remote: &Remote, me: &Me) -> Result<(), String> {
 /// One beat inside the mail arm's off-loop task, so it shares that arm's
 /// cadence, its one-in-flight gate and its `store.remote_url` check.
 pub fn tick(remote: &Remote) {
-    static SCHEMA: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
+    static SCHEMA: std::sync::OnceLock<()> = std::sync::OnceLock::new();
     static CURSOR: std::sync::LazyLock<std::sync::Mutex<Cursor>> =
         std::sync::LazyLock::new(Default::default);
-    if let Err(e) = SCHEMA.get_or_init(|| ensure_schema(remote)) {
-        eprintln!("mail-carrier: {e}");
+    static LAST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+    let say =
+        |failure: Option<&str>| crate::mail_bus::say_on_change(&LAST, "mail-carrier", failure);
+    if let Err(e) = crate::mail_bus::once_ok(&SCHEMA, || ensure_schema(remote)) {
+        say(Some(e.as_str()));
         return;
     }
     let mut cursor = CURSOR.lock().unwrap_or_else(|e| e.into_inner());
     match beat(remote, &Me::live(), &mut cursor) {
-        Ok(b) if b.published as u64 + b.expired > 0 => {
-            eprintln!(
-                "mail-carrier: published {} expired {}",
-                b.published, b.expired
-            )
-        }
-        Ok(_) => {}
-        // A down primary fails every beat; say each distinct error once.
-        Err(e) => {
-            static LAST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
-            let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-            if *last != e {
-                eprintln!("mail-carrier: {e}");
-                *last = e;
+        Ok(b) => {
+            say(None);
+            if b.published as u64 + b.expired > 0 {
+                eprintln!(
+                    "mail-carrier: published {} expired {}",
+                    b.published, b.expired
+                )
             }
         }
+        Err(e) => say(Some(e.as_str())),
     }
 }
 

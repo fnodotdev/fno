@@ -1,6 +1,7 @@
 //! The SessionStart legs: the using-fno preamble, the context producers'
-//! cached pass, the daemon liveness heal, the claude supervisor bootstrap
-//! check, and the unread auto-memory retire pass.
+//! cached pass and its uncached, per-session sibling, the daemon liveness
+//! heal, the claude supervisor bootstrap check, and the unread auto-memory
+//! retire pass.
 
 use super::{Leg, Payload};
 use crate::hook::emit_line;
@@ -20,6 +21,7 @@ pub(super) fn legs() -> Vec<Leg> {
             using_fno_leg,
         ),
         Leg::new("context-run", 50, context_run_leg),
+        Leg::new("context-run-live", 8, context_run_live_leg),
         Leg::new(
             "daemon-liveness-session-start",
             super::CLAUDE_DEFAULT_SECS,
@@ -482,6 +484,16 @@ fn prime_plugin_root_pointer(root: &Path, home: &Path, codex_home: &Path) {
     if codex_owned(root) && live && !codex_owned(have) {
         return;
     }
+    // The running build's own release tree also stays over a harness cache
+    // copy, which `claude plugin update` deletes under a pi session.
+    let claude_cache = crate::plugin_install::claude_config_dir().join("plugins/cache");
+    if live
+        && (codex_owned(root) || root.starts_with(claude_cache))
+        && have.starts_with(crate::plugin_tree::release_dir(home))
+        && crate::plugin_tree::matches_running_build(home)
+    {
+        return;
+    }
     if std::fs::create_dir_all(home.join("install")).is_err() {
         return;
     }
@@ -492,10 +504,16 @@ fn prime_plugin_root_pointer(root: &Path, home: &Path, codex_home: &Path) {
 // ---------------------------------------------------------------------------
 // context-run: one runner for every fno context producer (the groups live in
 // hooks/context-hooks.json). Law D1839 pins the SessionStart budget near 2 s,
-// but a full pass measures tens of seconds on a loaded machine, so the leg is
-// stale-while-revalidate: it answers at once from the project's cached pass
-// and refreshes that cache in a detached pass for the next session (D1838:
-// background work never sits on the foreground path).
+// but a full pass measures tens of seconds on a loaded machine, so this leg
+// is stale-while-revalidate: it answers at once from the project's cached
+// pass and refreshes that cache in a detached pass for the next session
+// (D1838: background work never sits on the foreground path). That sharing
+// is only safe because the cached group (`claude-session-start`) carries no
+// producer whose answer is bound to one session's identity - those producers
+// (mail drain, whoami, model attestation, the lead/target reinject) live in
+// the sibling `*-session-start-live` group below, which never caches: a
+// cache hit here used to replay a DIFFERENT session's answer verbatim,
+// because the group mixed identity-bearing and shared content under one key.
 // ---------------------------------------------------------------------------
 
 /// The detached refresh. The values travel as environment, never
@@ -578,15 +596,96 @@ fn suffixed(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(s)
 }
 
+/// `[group]`, default `claude-session-start-live`. Every producer of this
+/// group runs synchronously, every single invocation, never cached: each
+/// one answers only for the calling session (mail drain, whoami, model
+/// attestation, spawn-seed, outstanding, operator-capture-nudge, the
+/// lead/target post-compact reinject), so a cached answer would be a stale
+/// session's identity replayed as this one's.
+///
+/// A per-producer bound well under the group deadline, and a group
+/// deadline well under this leg's own timeout, matters beyond speed: on a
+/// straggler, `context-run`'s own aggregate wait would otherwise hold back
+/// every OTHER producer's already-finished answer too - including one with
+/// a real side effect already committed, like a mail drain that already
+/// advanced its own read cursor before this leg's timeout drops the whole
+/// answer. See `context_run.rs::run_core`'s `group_deadline`.
+const LIVE_PRODUCER_BOUND_SECS: &str = "2";
+const LIVE_GROUP_DEADLINE_SECS: &str = "3";
+
+fn context_run_live_leg(args: &[String]) -> i32 {
+    let group = args
+        .first()
+        .map_or("claude-session-start-live", String::as_str);
+    let raw = crate::hook::read_stdin();
+    let Some(bin) = super::fno_agent_bin() else {
+        return 0;
+    };
+    let root = super::plugin_root();
+    let codex_sid = codex_payload_session_id(group, &raw);
+    run_sync_bounded(
+        &bin,
+        group,
+        &root,
+        &raw,
+        codex_sid.as_deref(),
+        &[
+            "--producer-bound-secs",
+            LIVE_PRODUCER_BOUND_SECS,
+            "--group-deadline-secs",
+            LIVE_GROUP_DEADLINE_SECS,
+        ],
+    );
+    0
+}
+
+/// A codex hook's session id arrives only in the payload: codex 0.180.0 sets
+/// no CODEX_THREAD_ID and no CODEX_SESSION_ID on SessionStart or PostCompact,
+/// so every environment reader (drain-self, `fno whoami`,
+/// register-session-start.sh) answers nothing in a plain session - or a
+/// foreign id when a codex started inside another codex and inherited the
+/// parent's. The payload wins over the environment: it is the harness
+/// speaking about this very session. A blank or absent id keeps the
+/// environment as it is, and claude and pi groups are never touched.
+fn codex_payload_session_id(group: &str, raw: &str) -> Option<String> {
+    if !group.starts_with("codex-") {
+        return None;
+    }
+    let sid = Payload::parse(raw).session().trim().to_string();
+    (!sid.is_empty()).then_some(sid)
+}
+
 /// The no-cache pass: the runner's own answer, its producers kept out of
 /// the session's join.
 fn run_sync(bin: &Path, group: &str, root: &Path, raw: &str) {
+    run_sync_bounded(bin, group, root, raw, None, &[]);
+}
+
+/// `run_sync`, with extra CLI args appended (the live leg's tighter
+/// `--producer-bound-secs`/`--group-deadline-secs`; empty for every other
+/// caller, which keeps today's unbounded-wait, 45s-per-producer behavior).
+/// `codex_payload_sid` carries the payload's session id for codex groups: set
+/// as CODEX_THREAD_ID on the child, with CODEX_SESSION_ID removed, so the
+/// same-family resolvers see one codex id and it is this session's own.
+fn run_sync_bounded(
+    bin: &Path,
+    group: &str,
+    root: &Path,
+    raw: &str,
+    codex_payload_sid: Option<&str>,
+    extra_args: &[&str],
+) {
     use std::os::unix::process::ExitStatusExt;
     let mut cmd = Command::new(bin);
     cmd.args(["context-run", "--group", group, "--plugin-root"])
         .arg(root)
+        .args(extra_args)
         .env("FNO_HOOK_CONTEXT", "1")
         .env("FNO_RUN_GROUP", group);
+    if let Some(sid) = codex_payload_sid {
+        cmd.env("CODEX_THREAD_ID", sid);
+        cmd.env_remove("CODEX_SESSION_ID");
+    }
     let Some(out) = super::bounded(cmd, Some(raw), 45) else {
         return;
     };
@@ -635,7 +734,10 @@ fn context_cache_dir(env: &dyn Fn(&str) -> Option<String>) -> PathBuf {
 }
 
 /// The per-project cache key: the first 16 hex of the sha256 of
-/// `pwd -P` and its newline, as the shell pass keyed it.
+/// `pwd -P` and its newline, as the shell pass keyed it. Safe to share
+/// across every session at this cwd only because the group it keys
+/// (`claude-session-start`) carries no identity-bearing producer - see
+/// `context_run_live_leg` for the ones that do.
 fn cwd_key(cwd: &Path) -> String {
     let real = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
     let mut line = real.as_os_str().as_bytes().to_vec();
@@ -656,7 +758,7 @@ fn cwd_key(cwd: &Path) -> String {
 // re-measures the down state before any swap.
 // ---------------------------------------------------------------------------
 
-const DAEMON_HEALED: &str = "[fno] the fno-agent daemon is down: fired fno-agent restart --if-down in the background to start it; it serves within a few seconds. Run that command by hand if it stays down.";
+const DAEMON_HEALED: &str = "[fno] the fno daemon was down. A restart runs in the background and serves within a few seconds. Run `fno restart --if-down` by hand if it stays down.";
 
 fn daemon_liveness_leg(_args: &[String]) -> i32 {
     let Some(bin) = super::fno_agent_bin() else {
@@ -670,6 +772,7 @@ fn daemon_liveness_leg(_args: &[String]) -> i32 {
     // Detached, never waited on: a slow boot finishes in the background.
     let mut cmd = Command::new(bin);
     cmd.args(["restart", "--if-down"]);
+    crate::old_spelling::hand_over(&mut cmd);
     super::detach(cmd);
     super::emit_context("SessionStart", DAEMON_HEALED);
     0
@@ -677,11 +780,13 @@ fn daemon_liveness_leg(_args: &[String]) -> i32 {
 
 /// A missing socket reads down with no connect. A socket that refuses, or
 /// does not accept within 1 s, is one a dead daemon left behind. Anything
-/// that is not a socket says nothing.
+/// that is not a socket says nothing, and neither does one that a sandbox
+/// hides from this process.
 fn daemon_down(sock: &Path) -> bool {
     use std::os::unix::fs::FileTypeExt;
-    let Ok(meta) = std::fs::metadata(sock) else {
-        return true;
+    let meta = match std::fs::metadata(sock) {
+        Ok(meta) => meta,
+        Err(error) => return error.kind() == std::io::ErrorKind::NotFound,
     };
     if !meta.file_type().is_socket() {
         return false;

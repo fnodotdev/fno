@@ -69,13 +69,14 @@ grep -q 'command -v fno' "$HOOK" \
 grep -q '\[\[ -d ".fno" \]\]' "$HOOK" \
     || fail "hook does not graceful-skip when .fno/ is missing"
 # hooks.json validates as JSON and the declaration registers the producer
-# under the claude-session-start group the runner executes.
+# under the claude-session-start-live group the runner executes live
+# (never cached: this producer's answer is bound to one session's identity).
 python3 -c "import json,sys; json.load(open('$HOOKS_JSON'))" \
     || fail "hooks.json failed JSON parse"
-python3 - "${REPO_ROOT}/hooks/context-hooks.json" <<'PYEOF' || fail "context-hooks.json does not register inject-fno-agent-whoami.sh in claude-session-start"
+python3 - "${REPO_ROOT}/hooks/context-hooks.json" <<'PYEOF' || fail "context-hooks.json does not register inject-fno-agent-whoami.sh in claude-session-start-live"
 import json, sys
 data = json.load(open(sys.argv[1]))
-for producer in data["groups"]["claude-session-start"]["producers"]:
+for producer in data["groups"]["claude-session-start-live"]["producers"]:
     if "inject-fno-agent-whoami.sh" in producer["argv"][0]:
         sys.exit(0)
 sys.exit(1)

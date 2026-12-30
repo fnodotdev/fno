@@ -342,15 +342,25 @@ fn build_stage(source_root: &Path, stage_parent: &Path) -> Result<(PathBuf, usiz
     build_stage_as(source_root, stage_parent, Profile::Full)
 }
 
-/// The trees the codex dev stage drops: no codex hook, skill or command
-/// reads them at run time (measured by sweep 2026-11-06), and they are 9,394
-/// of the dev stage's 11,676 entries. codex fingerprints the whole stage
-/// inside each hook's own timeout, so every entry is paid on every hook call.
+/// The trees a codex stage drops, one per line, shared with
+/// `scripts/release/build-plugin-payload.sh` so the dev stage and the
+/// release payload never carry two different lists. No codex hook, skill or
+/// command reads them at run time (measured by sweep 2026-11-06); in the dev
+/// stage they are 9,394 of 11,676 entries. codex fingerprints the whole
+/// stage inside each hook's own timeout, so every entry is paid on every
+/// hook call. `cli/src` is never in this list: opencode setup reads its
+/// bridge from the plugin root.
+const DROPPED_TREES_LIST: &str = include_str!("plugin_dropped_trees.txt");
+
+fn dropped_trees() -> impl Iterator<Item = &'static str> {
+    DROPPED_TREES_LIST
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+}
+
 fn codex_dropped_tree(rel: &str) -> bool {
-    const DROPPED: [&str; 4] = ["crates", "cli", "tests", "evals"];
-    DROPPED
-        .iter()
-        .any(|tree| rel == *tree || rel.starts_with(&format!("{tree}/")))
+    dropped_trees().any(|tree| rel == tree || rel.starts_with(&format!("{tree}/")))
 }
 
 /// `hooks/hooks.json` without its Claude `modules`. Claude Code writes type
@@ -363,11 +373,17 @@ fn without_claude_modules(text: &str) -> serde_json::Result<String> {
     serde_json::to_string_pretty(&doc).map(|s| s + "\n")
 }
 
-/// First `PLUGIN_ROOT/<dropped tree>` read in `text`. The regex crate has no
-/// look-around, so the "not followed by `-` or a word character" boundary is
-/// checked by hand after each match.
+/// First `PLUGIN_ROOT/<dropped tree>` read in `text`, against the same list
+/// `codex_dropped_tree` drops: `cli` alone is legal (only `cli/src` ships),
+/// `cli/scripts` is not. The regex crate has no look-around, so the "not
+/// followed by `-` or a word character" boundary is checked by hand after
+/// each match.
 fn dropped_tree_read(text: &str) -> Option<&str> {
-    let pattern = regex::Regex::new(r#"(CLAUDE_)?PLUGIN_ROOT[}"]*/(cli|crates|tests|evals)"#)
+    let alts = dropped_trees()
+        .map(|t| regex::escape(t))
+        .collect::<Vec<_>>()
+        .join("|");
+    let pattern = regex::Regex::new(&format!(r#"(CLAUDE_)?PLUGIN_ROOT[}}"]*/({alts})"#))
         .expect("valid tree-read pattern");
     let hit = pattern.find_iter(text).find_map(|m| {
         let next = text[m.end()..].chars().next();
@@ -1008,7 +1024,14 @@ fn push_root(
 /// alone, since a registered-but-deleted path is exactly the lie the sweep
 /// must never create.
 fn registry_install_paths(home: &Path) -> Vec<PathBuf> {
-    let text = match std::fs::read_to_string(home.join(".claude/plugins/installed_plugins.json")) {
+    registry_install_paths_in(&home.join(".claude/plugins/installed_plugins.json"))
+}
+
+/// The same read against an explicit registry file, so the fresh-install
+/// reader can honor CLAUDE_CONFIG_DIR the way the session-start writer and
+/// the install door's own resolution do.
+pub(crate) fn registry_install_paths_in(registry: &Path) -> Vec<PathBuf> {
+    let text = match std::fs::read_to_string(registry) {
         Ok(text) => text,
         Err(_) => return Vec::new(),
     };
@@ -1178,7 +1201,7 @@ pub fn pack_status(harness: &str) -> Option<String> {
 }
 
 /// Where claude reads its plugins from: the install door's resolution.
-fn claude_config_dir() -> PathBuf {
+pub(crate) fn claude_config_dir() -> PathBuf {
     match std::env::var_os("CLAUDE_CONFIG_DIR") {
         Some(dir) if !dir.is_empty() => PathBuf::from(dir),
         _ => dirs_home().join(".claude"),
@@ -2511,7 +2534,7 @@ fn parse_plugin_install_args(args: &[String]) -> PluginInstallArgs {
                 parsed.hooks_status = true;
                 i += 1;
             }
-            "--check" | "--restage" => {
+            "--check" | "--restage" | "--refresh-tree" => {
                 if parsed.trust_hooks {
                     parsed.trust_hooks_check = true;
                 } else if parsed.mode.is_none() {
@@ -2613,6 +2636,12 @@ pub fn run_plugin_install(args: &[String]) -> i32 {
                 }
                 worst
             }
+        }
+        // The release's own plugin files follow the running build; `fno
+        // update` calls this after a swap.
+        Some("--refresh-tree") => {
+            crate::plugin_tree::refresh_installed();
+            0
         }
         // Deploy-only rebuild of an existing stage; fno update calls
         // this after a successful install.
@@ -3056,12 +3085,17 @@ fn run_pi_arm(harness: &str, status: bool, json: bool, extension_src: Option<&st
         if let Some(hint) = std::env::var_os("CLAUDE_PLUGIN_ROOT").filter(|h| !h.is_empty()) {
             adopt_plugin_root_hint(Path::new(&hint), &plugin_root_pointer());
         }
+        if crate::provider::plugin_root().is_none() {
+            if let Err(e) = crate::plugin_tree::ensure_for_sibling() {
+                eprintln!("plugin install {harness}: {e}");
+            }
+        }
     }
     let skills = match crate::provider::plugin_root() {
         Some(root) if root.join("skills").is_dir() => format!("{}/skills", root.display()),
         Some(root) => format!("unresolved: {} names no skills dir", root.display()),
-        None => "unresolved: no fno plugin tree yet; install Claude Code, then run \
-                 `fno config setup run --only harness-wiring`"
+        None => "unresolved: the plugin files are not on this machine; run \
+                 `fno config setup auto-wire` with network access"
             .to_string(),
     };
     if status {
@@ -3358,7 +3392,7 @@ fn prime_plugin_root_pointer(stage: &Path) {
     prime_plugin_root_pointer_at(stage, &plugin_root_pointer());
 }
 
-fn plugin_root_pointer() -> PathBuf {
+pub(crate) fn plugin_root_pointer() -> PathBuf {
     let anchor = match std::env::var_os("FNO_HOME") {
         Some(home) if !home.is_empty() => PathBuf::from(home),
         _ => state_root(),
@@ -3963,19 +3997,32 @@ mod tests {
     #[test]
     fn dropped_tree_read_pattern_compiles_and_checks_boundary() {
         assert_eq!(
-            dropped_tree_read("run ${CLAUDE_PLUGIN_ROOT}/cli/x"),
-            Some("CLAUDE_PLUGIN_ROOT}/cli")
+            dropped_tree_read("run ${CLAUDE_PLUGIN_ROOT}/cli/scripts/x"),
+            Some("CLAUDE_PLUGIN_ROOT}/cli/scripts")
         );
         assert_eq!(
-            dropped_tree_read("PLUGIN_ROOT/cli"),
-            Some("PLUGIN_ROOT/cli")
+            dropped_tree_read("PLUGIN_ROOT/cli/scripts"),
+            Some("PLUGIN_ROOT/cli/scripts")
         );
-        assert_eq!(dropped_tree_read("PLUGIN_ROOT/cli-x"), None);
+        // cli alone, and cli/src, ship: only cli/scripts is dropped.
+        assert_eq!(dropped_tree_read("PLUGIN_ROOT/cli"), None);
+        assert_eq!(dropped_tree_read("PLUGIN_ROOT/cli/src"), None);
+        assert_eq!(dropped_tree_read("PLUGIN_ROOT/cli/scripts-x"), None);
         assert_eq!(dropped_tree_read("PLUGIN_ROOT/clix"), None);
         assert_eq!(
-            dropped_tree_read("PLUGIN_ROOT/cli-x PLUGIN_ROOT/tests"),
+            dropped_tree_read("PLUGIN_ROOT/cli/scripts-x PLUGIN_ROOT/tests"),
             Some("PLUGIN_ROOT/tests")
         );
+    }
+
+    #[test]
+    fn codex_dropped_tree_keeps_cli_src_and_drops_cli_scripts() {
+        assert!(codex_dropped_tree("crates/fno-agent/src/lib.rs"));
+        assert!(codex_dropped_tree("cli/scripts/release.py"));
+        assert!(!codex_dropped_tree(
+            "cli/src/fno/setup/assets/pi/footnote.ts"
+        ));
+        assert!(!codex_dropped_tree("clix/not-a-match"));
     }
 
     // zcode install: a malformed config is refused byte-identical.
@@ -4388,7 +4435,10 @@ mod tests {
         );
         let hook = source.join("hooks/runtime.sh");
         fs::create_dir_all(hook.parent().unwrap()).unwrap();
-        fs::write(&hook, "cat ${PLUGIN_ROOT}/cli/path\n").unwrap();
+        // cli/scripts is dropped, cli/src ships: cli alone is no longer a
+        // dropped tree (task 1.1), so the read this guard must catch now
+        // names cli/scripts, not bare cli.
+        fs::write(&hook, "cat ${PLUGIN_ROOT}/cli/scripts/path\n").unwrap();
         assert!(codex_runtime_read_guard(&source).is_err());
         for path in ["cli-extra", "cli_extra", "cli2"] {
             fs::write(&hook, format!("cat ${{PLUGIN_ROOT}}/{path}\n")).unwrap();

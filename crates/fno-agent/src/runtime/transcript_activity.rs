@@ -497,6 +497,13 @@ fn process_line(
     };
     let ts = rfc3339(secs);
     if seen.insert((file.session.clone(), ts.clone())) {
+        // The report needs the time of the turn. The words of a person's own
+        // conversation stay out of the cache.
+        let kept = if crate::own_conversations::may_keep_words(&file.session) {
+            240
+        } else {
+            0
+        };
         activity.slowdowns.push(Slowdown {
             ts,
             session: file.session.clone(),
@@ -505,7 +512,7 @@ fn process_line(
             } else {
                 "claude".to_string()
             },
-            text: cleaned.chars().take(240).collect(),
+            text: cleaned.chars().take(kept).collect(),
         });
     }
 }

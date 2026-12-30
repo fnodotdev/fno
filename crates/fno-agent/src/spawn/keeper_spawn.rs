@@ -619,6 +619,13 @@ fn adopt_self_registered(existing: RegistryEntry, spawned: RegistryEntry) -> Reg
         model: spawned.model.or(existing.model),
         model_basis: spawned.model_basis.or(existing.model_basis),
         effort: spawned.effort.or(existing.effort),
+        // The basis travels with the node it explains: without it a mention
+        // the hook bound reads as assigned work.
+        node_basis: if spawned.node.is_some() {
+            spawned.node_basis
+        } else {
+            existing.node_basis
+        },
         node: spawned.node.or(existing.node),
         account_record_id: spawned.account_record_id.or(existing.account_record_id),
         ..spawned

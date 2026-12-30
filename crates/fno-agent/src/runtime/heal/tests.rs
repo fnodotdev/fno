@@ -36,13 +36,10 @@ fn classify_rows() {
     let f = classify(&ctx("cargo fmt --check (pinned)", &log), false);
     assert_eq!(f.signature, "rustfmt-drift");
     match f.remedy {
-        Remedy::Auto { run, verify } => {
-            assert_eq!(run.len(), 1, "one crate drifted: {run:?}");
-            assert_eq!(run[0].cwd, "crates/fno");
-            assert_eq!(run[0].argv, vec!["cargo", "+1.94.1", "fmt", "--all"]);
-            assert_eq!(verify[0].argv.last().unwrap(), "--check");
+        Remedy::Escalate { repro } => {
+            assert_eq!(repro, "(cd crates/fno && cargo +1.94.1 fmt --all)");
         }
-        other => panic!("expected Auto, got {other:?}"),
+        other => panic!("expected Escalate, got {other:?}"),
     }
 
     let log = strip_timestamps(&format!(
@@ -50,18 +47,25 @@ fn classify_rows() {
     ));
     let f = classify(&ctx("cargo fmt --check (pinned)", &log), false);
     match f.remedy {
-        Remedy::Auto { run, .. } => {
-            let dirs: Vec<&str> = run.iter().map(|c| c.cwd.as_str()).collect();
-            assert_eq!(dirs, vec!["crates/fno", "crates/fno-agent"]);
+        Remedy::Escalate { repro } => {
+            // Each crate runs in its own subshell: chained bare `cd`s would
+            // resolve the second one inside the first crate's directory.
+            assert_eq!(
+                repro,
+                "(cd crates/fno && cargo +1.94.1 fmt --all) && (cd crates/fno-agent && cargo +1.94.1 fmt --all)"
+            );
         }
-        other => panic!("expected Auto, got {other:?}"),
+        other => panic!("expected Escalate, got {other:?}"),
     }
 
     let f = classify(&ctx("cargo fmt --check (pinned)", "log unavailable"), false);
     assert_eq!(f.signature, "rustfmt-drift");
     match f.remedy {
-        Remedy::Auto { run, .. } => assert_eq!(run.len(), 2, "{run:?}"),
-        other => panic!("expected Auto, got {other:?}"),
+        Remedy::Escalate { repro } => {
+            assert!(repro.contains("crates/fno-agent"), "{repro}");
+            assert!(repro.contains("crates/fno"), "{repro}");
+        }
+        other => panic!("expected Escalate, got {other:?}"),
     }
 
     // The Python lint and type gates are gone with `cli/src`: their logs
@@ -172,46 +176,6 @@ touch "$D/fixed"
 exit 0
 "#,
     );
-}
-
-/// A stub `cargo` that always succeeds and never touches the tree. It
-/// stands for a remedy whose red does not reproduce locally.
-fn stub_cargo_noop(dir: &Path) {
-    std::fs::create_dir_all(dir.join("crates/fno-agent")).unwrap();
-    std::fs::create_dir_all(dir.join("crates/fno")).unwrap();
-    write_exec(
-        dir,
-        "cargo",
-        r#"#!/bin/sh
-D="$(dirname "$0")"
-echo "cargo $*" >> "$D/cargo.log"
-exit 0
-"#,
-    );
-}
-
-/// A stub `git` whose `commit` always fails, standing for a rejecting
-/// pre-commit hook or a signing failure.
-fn stub_git_commit_fails(dir: &Path, branch: &str) -> std::path::PathBuf {
-    real_repo(dir);
-    write_exec(
-        dir,
-        "git",
-        &format!(
-            r#"#!/bin/sh
-D="$(dirname "$0")"
-echo "git $*" >> "$D/git.log"
-case "$1 $2" in
-  "rev-parse --abbrev-ref") echo {branch}; exit 0 ;;
-  "status --porcelain") if [ -f "$D/fixed" ]; then echo ' M src/x.rs'; fi; exit 0 ;;
-esac
-case "$1" in
-  commit) echo "pre-commit hook refused" >&2; exit 1 ;;
-esac
-exit 0
-"#
-        ),
-    )
 }
 
 fn log_of(dir: &Path, name: &str) -> String {
@@ -333,74 +297,6 @@ fn remedy_rows() {
     std::fs::write(d.join(".git/index"), "not an index").unwrap();
     assert_eq!(run_heal(&args_for(d, &["--apply"])), EXIT_CWD_REFUSAL);
     assert_eq!(log_of(d, "cargo.log"), "");
-
-    let tmp = tempfile::tempdir().unwrap();
-    let d = tmp.path();
-    stub_gh(d, false);
-    stub_git(d, "feature/x", false);
-    stub_cargo(d);
-    run_heal(&args_for(d, &["--apply"]));
-    let git = log_of(d, "git.log");
-    assert_eq!(git.matches("git commit").count(), 1, "{git}");
-    assert_eq!(git.matches("git push").count(), 1, "{git}");
-
-    let tmp = tempfile::tempdir().unwrap();
-    let d = tmp.path();
-    // The pre-push re-read reports a check still running.
-    stub_gh(d, true);
-    stub_git(d, "feature/x", false);
-    stub_cargo(d);
-    let code = run_heal(&args_for(d, &["--apply"]));
-    assert_eq!(code, EXIT_IN_FLIGHT);
-    let git = log_of(d, "git.log");
-    assert_eq!(git.matches("git commit").count(), 1, "the fix is kept");
-    assert!(!git.contains("git push"), "but never pushed: {git}");
-
-    // `dirty` is a WHOLE-WORKTREE question and the remedies share one
-    // worktree, so an earlier remedy's uncommitted edit made a later
-    // no-op remedy read as dirty and take credit for work it did not do.
-    // Each remedy is measured against its own before/after now.
-    let tmp = tempfile::tempdir().unwrap();
-    let d = tmp.path();
-    stub_gh(d, false);
-    stub_git(d, "feature/x", false);
-    stub_cargo_noop(d);
-
-    let mut findings = vec![classify(
-        &ctx("cargo fmt --check (pinned)", "log unavailable"),
-        false,
-    )];
-    let args = parse_args(&args_for(d, &["--apply"])).unwrap();
-    // The tree is already dirty when the remedy runs, exactly as it would
-    // be after a previous finding's fix.
-    std::fs::write(d.join("fixed"), "").unwrap();
-
-    let healed = apply_auto(&args, &mut findings);
-    assert!(
-        healed.is_empty(),
-        "a no-op remedy is never healed: {healed:?}"
-    );
-    assert!(
-        matches!(&findings[0].remedy, Remedy::Escalate { repro } if repro.contains("changed nothing")),
-        "{:?}",
-        findings[0].remedy
-    );
-
-    // The fix is in the worktree but no commit and no push happened, so
-    // the check is still red on the remote. Exiting 0 there is the false
-    // green the no-op arm was written to close, left open on this path.
-    let tmp = tempfile::tempdir().unwrap();
-    let d = tmp.path();
-    stub_gh(d, false);
-    stub_git_commit_fails(d, "feature/x");
-    stub_cargo(d);
-
-    let code = run_heal(&args_for(d, &["--apply"]));
-    assert_ne!(code, EXIT_CLEAN, "a failed commit is not a clean PR");
-    assert!(
-        !log_of(d, "git.log").contains("git push"),
-        "and nothing is pushed"
-    );
 
     // --dry-run rehearses --all --apply; on the single-PR path it would
     // silently mean "the report you already get without --apply".
@@ -925,4 +821,60 @@ fn a_heal_task_files_against_the_node_the_pr_binds_not_the_branch_name() {
         bound_node(77, "fix/x-bbbb-thing", url, "", &entries).as_deref(),
         Some("x-bbbb")
     );
+}
+
+/// The minimal Args a guard-level test needs; every knob off.
+fn bare_args(cwd: &Path, git_bin: &str) -> Args {
+    Args {
+        pr: None,
+        apply: false,
+        all: false,
+        playbook: false,
+        dry_run: false,
+        detach: false,
+        unattended: false,
+        status: false,
+        armed: false,
+        gh_bin: "gh".to_string(),
+        git_bin: git_bin.to_string(),
+        cwd: cwd.to_path_buf(),
+        roots: vec![cwd.to_path_buf()],
+        deadline: None,
+        read_bound: READ_TIMEOUT,
+        bin_dir: String::new(),
+        claims_root: String::new(),
+        events_file: String::new(),
+    }
+}
+
+#[test]
+fn wrong_worktree_refusal_names_a_failed_read_not_uncommitted_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    // A failed status read is named: an unread tree is never reported as
+    // uncommitted changes.
+    let body = "#!/bin/sh\ncase \"$1 $2\" in\n  \"rev-parse --abbrev-ref\") echo feat; exit 0 ;;\n  \"status --porcelain\") echo 'fatal: bad object HEAD' >&2; exit 128 ;;\nesac\nexit 0\n";
+    let git = write_exec(dir.path(), "git", body);
+    let a = bare_args(dir.path(), git.to_str().unwrap());
+    let refusal = refuse_wrong_worktree(&a, "feat").expect("a refusal");
+    assert!(refusal.contains("the git status read failed"), "{refusal}");
+    assert!(!refusal.contains("uncommitted changes"), "{refusal}");
+
+    // A failed branch read is named too: an unknown branch name is never
+    // reported as the wrong branch.
+    let body = "#!/bin/sh\ncase \"$1 $2\" in\n  \"rev-parse --abbrev-ref\") echo 'fatal: bad object HEAD' >&2; exit 128 ;;\nesac\nexit 0\n";
+    let git = write_exec(dir.path(), "git-branch-fail", body);
+    let a = bare_args(dir.path(), git.to_str().unwrap());
+    let refusal = refuse_wrong_worktree(&a, "feat").expect("a refusal");
+    assert!(refusal.contains("the git branch read failed"), "{refusal}");
+    assert!(!refusal.contains("on branch ,"), "{refusal}");
+
+    // A read that exits 0 and prints no name (ambiguous HEAD) is a failed
+    // read here too, never a phantom "on branch ," line.
+    let body =
+        "#!/bin/sh\nif [ \"$1 $2\" = \"rev-parse --abbrev-ref\" ]; then exit 0; fi\nexit 0\n";
+    let git = write_exec(dir.path(), "git-branch-empty", body);
+    let a = bare_args(dir.path(), git.to_str().unwrap());
+    let refusal = refuse_wrong_worktree(&a, "feat").expect("a refusal");
+    assert!(refusal.contains("the git branch read failed"), "{refusal}");
+    assert!(!refusal.contains("on branch ,"), "{refusal}");
 }

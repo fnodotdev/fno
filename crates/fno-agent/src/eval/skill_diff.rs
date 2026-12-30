@@ -1355,10 +1355,14 @@ fn apply_and_open_pr(args: &OpenArgs) -> Result<(Option<i64>, String), OpenError
     }
 
     let git = |git_args: &[&str]| -> Result<(), OpenError> {
-        let out = fno_proto::git::git_in(repo_root)
-            .args(git_args)
-            .output_bounded(LOCAL_SECS)
-            .map_err(|e| OpenError::Transient(e.to_string()))?;
+        // A step that exited 0 is done even when a helper still holds a pipe
+        // (an ssh master on the push), so the next tick never re-runs it.
+        let out = fno_proto::capture::settled(
+            fno_proto::git::git_in(repo_root)
+                .args(git_args)
+                .output_bounded(LOCAL_SECS),
+        )
+        .map_err(|e| OpenError::Transient(e.to_string()))?;
         if !out.status.success() {
             return Err(OpenError::Transient(format!(
                 "git {} failed: {}",

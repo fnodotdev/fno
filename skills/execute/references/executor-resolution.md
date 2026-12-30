@@ -67,15 +67,7 @@ executor: tdd  # override: this is migration code, not frontend
 Or override at the plan level by adding `executor: tdd` to the plan
 frontmatter to disable inference for the entire plan.
 
-To disable surface inference globally for the project, set in
-`.fno/config.toml`:
-
-```yaml
-config:
-  executors:
-    impeccable:
-      auto_route_frontend: false
-```
+To disable surface inference, set `AUTO_ROUTE_FRONTEND=false` in the environment the plan runs in. `resolve-executor.sh` reads only the environment. No config key turns it off.
 
 When disabled, tasks without an explicit executor default to `tdd` regardless
 of their file paths.

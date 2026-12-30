@@ -139,19 +139,12 @@ impl Root {
                 },
             );
         } else {
-            if mailable {
-                self.chat_mail.insert(
-                    key.clone(),
-                    PendingMail {
-                        state: MailState::Refused(
-                            "no poll thread: pasted instead (fallback)".into(),
-                        ),
-                        text: String::new(),
-                        harness: String::new(),
-                    },
-                );
-            }
-            self.deliver_feedback(
+            // armed names only whether there was a turn to paste, not
+            // whether the pane or the link later took it: deliver_feedback's
+            // own send runs async and drops a link failure in silence
+            // (feedback.rs's `.ok()` on the final Enter). So the line never
+            // claims a confirmed send - "pasted", not "sent".
+            let armed = self.deliver_feedback(
                 pane,
                 identity,
                 link,
@@ -160,6 +153,21 @@ impl Root {
                 key.harness.clone(),
                 cx,
             );
+            if mailable {
+                let state = if armed {
+                    MailState::Pasted("no poll thread — pasted".into())
+                } else {
+                    MailState::Refused(format!("no poll thread — {}", Self::PANE_SEND_REFUSAL))
+                };
+                self.chat_mail.insert(
+                    key.clone(),
+                    PendingMail {
+                        state,
+                        text: String::new(),
+                        harness: String::new(),
+                    },
+                );
+            }
         }
         if !sent.is_empty() {
             self.chat.pending.push(sent);
@@ -191,9 +199,14 @@ impl Root {
             ChatMailOutcome::Unknown => MailState::Refused("Delivery outcome unknown.".into()),
             ChatMailOutcome::Refused(reason) => {
                 match chat::target_pane(self, &to).zip(self.link.clone()) {
+                    // armed only means there was a turn to paste: see the
+                    // same note in submit_chat. Never claim "sent".
                     Some(((pane, identity), link)) => {
-                        self.deliver_feedback(pane, identity, link, text, None, harness, cx);
-                        MailState::Refused(format!("{reason} — pasted instead (fallback)"))
+                        if self.deliver_feedback(pane, identity, link, text, None, harness, cx) {
+                            MailState::Pasted(format!("{reason} — pasted"))
+                        } else {
+                            MailState::Refused(format!("{reason} — {}", Self::PANE_SEND_REFUSAL))
+                        }
                     }
                     None => MailState::Refused(format!("{reason} — {}", Self::PANE_SEND_REFUSAL)),
                 }
@@ -203,6 +216,42 @@ impl Root {
             pending.state = state;
         }
         cx.notify();
+    }
+
+    /// Consumes a pending `--shot-mail` request once `sync_chat` has set a
+    /// chat key: `Root` is built before the world's first layout lands, so
+    /// seeding at construction time finds no key yet.
+    pub(super) fn seed_shot_mail_if_ready(&mut self) {
+        if self.chat.key.is_some() {
+            if let Some(mail) = self.shot_mail.take() {
+                self.seed_shot_mail(mail);
+            }
+        }
+    }
+
+    /// `--shot-mail`: seed the shown chat's send state for a demo frame.
+    /// A no-op with no chat key (nothing shown to key the entry on).
+    pub(super) fn seed_shot_mail(&mut self, mail: crate::MailShot) {
+        let Some(key) = self.chat.key.clone() else {
+            return;
+        };
+        let state = match mail {
+            crate::MailShot::Sending => MailState::Sending,
+            crate::MailShot::Sent => MailState::Sent("mailed the lead".into()),
+            crate::MailShot::Pasted => MailState::Pasted("no lead on this machine — pasted".into()),
+            crate::MailShot::Refused => MailState::Refused(format!(
+                "no lead on this machine — {}",
+                Self::PANE_SEND_REFUSAL
+            )),
+        };
+        self.chat_mail.insert(
+            key,
+            PendingMail {
+                state,
+                text: String::new(),
+                harness: String::new(),
+            },
+        );
     }
 
     pub(super) fn attach_chat_path(&mut self, path: std::path::PathBuf, cx: &mut Context<Self>) {

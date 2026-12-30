@@ -21,6 +21,7 @@ fn number_token_cases() {
 #[test]
 fn summaries_headers_classification_and_ids_hold_the_one_shape() {
     number_token_cases();
+    the_reply_trailer_strips_only_as_the_last_line();
     // Summary: first sentence, 12-word cap, empty, sentenceless, fenced.
     assert_eq!(summary_of("Fix the gate. Then ship."), "Fix the gate.");
     assert_eq!(
@@ -436,7 +437,6 @@ fn held_release_folds_repeats_and_the_validator_counts_through_folds() {
     assert!(is_held_release_turn(&twin_out));
 }
 
-#[test]
 fn the_reply_trailer_strips_only_as_the_last_line() {
     let trailer = reply_trailer("fmail-0badc0de1234");
     assert_eq!(trailer, "reply: fno mail reply --to fmail-0badc0de1234");
@@ -445,4 +445,48 @@ fn the_reply_trailer_strips_only_as_the_last_line() {
     let mid = format!("{trailer}\nmore");
     assert_eq!(strip_reply_trailer(&mid), mid);
     assert_eq!(strip_reply_trailer("hello"), "hello");
+}
+
+/// Stored notices render as one line per sender after the whole mail; a row
+/// with no `routine` key renders whole.
+#[test]
+fn stored_rows_render_one_line_per_sender() {
+    crate::mail_hold::tests::with_hold_env(|home| {
+        let session = "d9daf3e8-1111-2222-3333-444455556666";
+        let row = |id: &str, from: &str, body: &str, routine: bool| {
+            let mut row = serde_json::json!({
+                "id": id, "from": from, "to": session, "kind": "send",
+                "body": body, "ts": "2026-12-29T10:00:00Z",
+            });
+            if routine {
+                if let Some(fields) = row.as_object_mut() {
+                    fields.insert("routine".into(), serde_json::json!(true));
+                }
+            }
+            row
+        };
+        let render = |msgs: &[serde_json::Value]| {
+            crate::mail_notify_self::pending(home, msgs, session, home, &[], false)
+                .lines
+                .join("\n")
+        };
+        let mut msgs = vec![
+            row("fmail-aa", "fno/lead-settle", "stored one", true),
+            row("fmail-bb", "peer", "live mail body", false),
+            row("fmail-cc", "fno/lead-settle", "stored two", true),
+            row("fmail-dd", "fno/lead-settle", "stored three", true),
+            row("fmail-ee", "fno/notice-router", "lone\nstored", true),
+        ];
+        let out = render(&msgs);
+        assert!(out.contains("--- from peer (2026-12-29T10:00:00Z)  id:fmail-bb ---"));
+        assert!(out.contains("live mail body"));
+        assert!(out.contains("`fno/lead-settle x3, newest "));
+        assert!(out.contains("ids fmail-aa,fmail-cc,fmail-dd`"));
+        assert!(out.contains("fno/notice-router: lone stored  id:fmail-ee"));
+        assert!(!out.contains("stored one") && !out.contains("--- from fno/"));
+
+        msgs.remove(1);
+        let only = render(&msgs);
+        assert!(!only.contains("--- from") && !only.contains("to answer one"));
+    });
 }

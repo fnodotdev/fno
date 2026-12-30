@@ -310,6 +310,15 @@
             "command": "PYTHONDONTWRITEBYTECODE=1 FNO_HOOK_CONTEXT=1 env FNO_PLATFORM=codex \"${PLUGIN_ROOT}/hooks/context-run.sh\" codex-whoami || { rc=$?; [ $rc -eq 127 ] || exit $rc; P=\"${PLUGIN_ROOT:-<unset>}/hooks/context-run.sh\"; P=\"${P//\\\\/\\\\\\\\}\"; P=\"${P//\\\"/\\\\\\\"}\"; printf '{\"systemMessage\":\"fno hook context-run.sh codex-whoami exited 127: %s (a file or command is missing; if this path is gone, an update moved or deleted the plugin folder this session uses; start a new session)\"}\\n' \"$P\"; }"
           }
         ]
+      },
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "PYTHONDONTWRITEBYTECODE=1 FNO_HOOK_CONTEXT=1 env FNO_PLATFORM=codex \"${PLUGIN_ROOT}/hooks/context-run.sh\" codex-session-start-live || { rc=$?; [ $rc -eq 127 ] || exit $rc; P=\"${PLUGIN_ROOT:-<unset>}/hooks/context-run.sh\"; P=\"${P//\\\\/\\\\\\\\}\"; P=\"${P//\\\"/\\\\\\\"}\"; printf '{\"systemMessage\":\"fno hook context-run.sh codex-session-start-live exited 127: %s (a file or command is missing; if this path is gone, an update moved or deleted the plugin folder this session uses; start a new session)\"}\\n' \"$P\"; }"
+          }
+        ]
       }
     ]
   }

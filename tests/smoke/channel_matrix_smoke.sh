@@ -1023,6 +1023,7 @@ row_uninstall_reinstall() {
   if [ "$(version_field crates_rev)" = "$stable" ] && [ "$(plugin_version)" = "$plugin" ]; then
     pass "reinstall-versions" "the same CLI and plugin are back"
   else
+    printf '%s\n' "$OUT"
     miss "reinstall-versions" "CLI $(version_field crates_rev), was $stable; plugin '$(plugin_version)', was '$plugin'"
   fi
   read_item "item-kept" "$first" "written by the first install"

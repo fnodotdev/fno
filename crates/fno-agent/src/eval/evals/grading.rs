@@ -342,9 +342,7 @@ fn grade_rubric(
         (Some(rel), _) => std::fs::read_to_string(workdir.join(rel))
             .map_err(|e| format!("cannot read work product {rel}: {e}")),
         (None, true) => match base_ref {
-            Some(base) => std::process::Command::new("/usr/bin/git")
-                .args(["diff", base])
-                .current_dir(workdir)
+            Some(base) => fno_proto::git::tool_in("/usr/bin/git", &["diff", base], workdir)
                 .output_bounded(LOCAL_SECS)
                 .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
                 .map_err(|e| format!("git diff failed: {e}")),

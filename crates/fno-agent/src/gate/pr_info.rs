@@ -605,6 +605,7 @@ fn rest_payload(pr: u64, pulls: &Value) -> Option<Value> {
         "merge_sha": merge_sha,
         "author": pulls.pointer("/user/login").and_then(Value::as_str),
         "auto_merge": pulls.get("auto_merge").cloned().unwrap_or(Value::Null),
+        "comments": pulls.pointer("/comments").cloned().unwrap_or(Value::Null),
     }))
 }
 

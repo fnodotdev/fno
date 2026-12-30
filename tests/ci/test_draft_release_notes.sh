@@ -115,8 +115,8 @@ written() { # written <version> <section body>; prints the script's output
     "$1" "$2" > "$pub/CHANGELOG.md"
   GITHUB_REPOSITORY=test-owner/test-repo bash "$pub/scripts/release/release-notes.sh" 0.0.11 2>&1
 }
-good='\n16 pull requests. Mail is new.\n\n### Mail (about 9 PRs)\n\n- One line (#12, #13). `show` reads it (#14).\n\n### Platforms\n\n- Linux and macOS.\n'
-want="$(printf '## v0.0.11\n\n16 pull requests. Mail is new.\n\n### Mail (about 9 PRs)\n\n- One line (#12, #13). `show` reads it (#14).\n\n### Platforms\n\n- Linux and macOS.\n\n**Full Changelog**: https://github.com/test-owner/test-repo/compare/v0.0.10...v0.0.11')"
+good='\n16 pull requests. Mail is new.\n\n### Mail (about 9 PRs)\n\n- One line (#12, #13). `show` reads it (#14).\n\n### Experimental features\n\n- Pane share: preview a link.\n\n### Platforms\n\n- Linux and macOS.\n'
+want="$(printf '## v0.0.11\n\n16 pull requests. Mail is new.\n\n### Mail (about 9 PRs)\n\n- One line (#12, #13). `show` reads it (#14).\n\n### Experimental features\n\n- Pane share: preview a link.\n\n### Platforms\n\n- Linux and macOS.\n\n**Full Changelog**: https://github.com/test-owner/test-repo/compare/v0.0.10...v0.0.11')"
 [ "$(written 0.0.11 "$good")" = "$want" ]
 check "the section prints as written, with the link from the stable before it" $?
 refused() { # refused <desc> <version> <section body> <text the refusal names>
@@ -132,6 +132,23 @@ refused "notes with no bullets are refused" 0.0.11 '\nOne line.\n\n### Mail\n\nT
 for pasted in '* Add mail by @someone in https://github.com/o/r/pull/12' '- 152b9077e9 Add mail' '- feat(mail)!: add mail (#12)'; do
   refused "a pasted commit is named: $pasted" 0.0.11 "\nOne line.\n\n### Mail\n\n- A note (#1).\n$pasted\n" "$pasted"
 done
+refused "notes with no Experimental features section are refused" 0.0.11 \
+  '\nOne line.\n\n### Mail\n\n- A note (#12).\n' "Experimental features"
+
+# A switch missing from the section names itself in the refusal. This needs
+# a fields.json fixture, since the throwaway repo carries no real config tree.
+mkdir -p "$pub/crates/fno/src/config/config_cli/model"
+cat > "$pub/crates/fno/src/config/config_cli/model/fields.json" <<'EOF'
+{"models":{"SettingsModel":{"fields":[
+  {"name":"experimental","default":{"pane_share":false,"other_machines":false}}
+]}}}
+EOF
+refused "a switch missing from Experimental features is refused" 0.0.11 \
+  '\nOne line.\n\n### Experimental features\n\n- Pane share: preview.\n' "other machines"
+good_switches='\nOne line.\n\n### Experimental features\n\n- Pane share: preview.\n- Other machines: see them.\n'
+want_switches="$(printf '## v0.0.11\n\nOne line.\n\n### Experimental features\n\n- Pane share: preview.\n- Other machines: see them.\n\n**Full Changelog**: https://github.com/test-owner/test-repo/compare/v0.0.10...v0.0.11')"
+[ "$(written 0.0.11 "$good_switches")" = "$want_switches" ]
+check "every switch named passes, with fields.json present" $?
 
 if [ "$fails" -eq 0 ]; then
   echo "test_draft_release_notes: ALL PASS"

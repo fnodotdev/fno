@@ -101,6 +101,7 @@ impl JobPass {
     fn arm(&self) -> &str {
         match self.job.as_str() {
             "retirement_sweep" => "retire",
+            "roster_sweep" => "roster",
             "worktree_sweep" => "reap",
             "attention_arm" => "attention",
             "evals_arm" => "evals",

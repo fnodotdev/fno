@@ -456,6 +456,19 @@ fn queue_rows() {
         ManifestFold::Permit(b) => assert_eq!(b.approved, None),
         other => panic!("legacy manifest permits, got {other:?}"),
     }
+    // The walk's one resolve gives each linked checkout its own space. The
+    // main checkout, another repository's and a plain folder are not its.
+    let spaces = crate::paths::LinkedSpaces::of(&wt).expect("a repository");
+    for linked in [&wt, &wt2] {
+        assert_eq!(
+            spaces.dir(linked),
+            Some(crate::paths::worktree_space_dir(linked))
+        );
+    }
+    let (other, _, foreign) = bound_fixture();
+    for not_linked in [repo.as_path(), foreign.as_path(), other.path()] {
+        assert_eq!(spaces.dir(not_linked), None, "{}", not_linked.display());
+    }
     // A default-off stamp folds as Permit: init's failed config read never
     // refuses, so the receipt+config verdict stands and provenance rides.
     // Rewrites wt2's manifest in place - one less real git spawn under the
@@ -525,7 +538,7 @@ fn bound_manifest_orders_archives_by_stamp_and_names_a_dangling_symlink() {
     let _lock = crate::claims::test_env_lock()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let (base, _repo, wt) = bound_fixture();
+    let (base, repo, wt) = bound_fixture();
     let _home = HomeGuard::at(base.path());
     let live = crate::state_path::resolve("target-state", &wt).expect("target-state resolves");
     let space_dir = live.parent().expect("state dir").to_path_buf();
@@ -555,6 +568,11 @@ fn bound_manifest_orders_archives_by_stamp_and_names_a_dangling_symlink() {
         BoundRead::Read(r) => assert_eq!(r.node_id.as_deref(), Some("ab-new")),
         _ => panic!("the newest archive reads"),
     }
+    let walked = bound_node_posture(&repo, "ab-new").unwrap();
+    assert!(
+        walked.is_some_and(|bound| !bound.live),
+        "the walk reads it too"
+    );
 
     // A dangling symlink at the live path is unreadable, not absent.
     std::os::unix::fs::symlink(base.path().join("gone.md"), &live).unwrap();

@@ -289,6 +289,12 @@ impl super::Core {
         let harness = harness.to_string();
         let session_id = session_id.to_string();
         let grant_cwd = grant_cwd.to_string();
+        // A crashed row never falls back to a bare render: with no answer
+        // nothing says the session stopped.
+        let crashed = self.agents.iter().any(|a| {
+            super::agent_harness_session_id(a) == Some(session_id.as_str())
+                && super::workspace_restore::crashed_pane_row(a)
+        });
         tokio::spawn(async move {
             let outcome = match super::agent_actions::run_resume_argv(
                 &harness,
@@ -298,12 +304,26 @@ impl super::Core {
             )
             .await
             {
-                Ok(argv) => Ok((argv, false)),
+                Ok((argv, peak)) => {
+                    if let Some(until) = peak {
+                        let notice = super::agent_actions::peak_notice(&until);
+                        let _ = core_tx
+                            .send(super::CoreMsg::DispatchResult {
+                                id: client_id,
+                                notice,
+                            })
+                            .await;
+                    }
+                    Ok((argv, false))
+                }
                 // fail-open ONLY on Unavailable - the fallback IS
                 // today's declared-form render, never a second divergent
                 // builder, and the degradation is named to the operator. A
                 // `Refused` (a routed codex row) goes back as the gesture's
                 // refusal notice and spawns nothing.
+                Err(super::agent_actions::ResumeArgvError::Unavailable(reason)) if crashed => {
+                    Err(format!("resume refused: {reason}"))
+                }
                 Err(super::agent_actions::ResumeArgvError::Unavailable(reason)) => {
                     match resume_argv_for(&harness, &session_id) {
                         Ok(argv) => Ok((argv, true)),

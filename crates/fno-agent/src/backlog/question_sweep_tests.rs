@@ -8,6 +8,11 @@ const TEST_LADDER: LadderDoors = LadderDoors {
     },
     wake: |_, _, _, _| {},
     mail: |_| 0,
+    merge: |_, _, _, _, _, _| {
+        crate::question_ladder::MergeRoute::Lead(
+            json!({"level": "lead", "holder_session": "lead-sid", "holder_name": "muriel"}),
+        )
+    },
 };
 
 fn tmp_home(tag: &str) -> AgentsHome {
@@ -36,6 +41,10 @@ fn fixture_read(
     move |_, _| RungFacts {
         statuses: statuses.iter().cloned().collect(),
         merged_prs: Default::default(),
+        merged_repos: Default::default(),
+        pr_repos: Default::default(),
+        node_cwds: Default::default(),
+        repos: Default::default(),
         raw: raw.as_str().into(),
         ..Default::default()
     }
@@ -54,6 +63,10 @@ fn fixture_read_merged(
         RungFacts {
             statuses: statuses.iter().cloned().collect(),
             merged_prs,
+            merged_repos: Default::default(),
+            pr_repos: Default::default(),
+            node_cwds: Default::default(),
+            repos: Default::default(),
             raw: raw.as_str().into(),
             ..Default::default()
         }
@@ -103,6 +116,7 @@ fn failed_index_writes_are_reported_and_retried_without_advancing_the_stamp() {
 
 #[test]
 fn closes_pr_and_machine_questions_leaving_the_user_ask_open() {
+    closes_and_moves_merge_questions();
     // A resolved subject settles what it can: the paint ask closes
     // pr-merged (why_user never blocks that rule), the machine
     // question node-closed. The user-class ask is the filing node's
@@ -290,4 +304,53 @@ fn an_advisory_status_read_shares_one_graph_load_and_a_door_reads_the_store() {
     assert_eq!(whole_reads() - before, 1, "one load serves both reads");
     assert_eq!(statuses_of(&store).statuses.len(), 2);
     assert_eq!(whole_reads() - before, 1, "the door reads its six fields");
+}
+
+/// A merged merge question closes whatever its class, and an open one moves
+/// to a lead.
+fn closes_and_moves_merge_questions() {
+    let home = tmp_home("merge");
+    let row = |qid: &str, pr: u64| {
+        format!(
+            r#"{{"ts":"2026-12-30T02:10:57Z","type":"operator_question","source":"target","data":{{"question_id":"{qid}","question":"Merge PR {pr} at fc6af5d973?","class":"irreversible","why_user":"irreversible","cwd":"/repo","node":"x-{pr}"}}}}"#
+        )
+    };
+    let elsewhere = row("D3", 3).replace(
+        r#""cwd":"/repo""#,
+        r#""cwd":"/repo","origin_machine":"another-machine""#,
+    );
+    let raw = format!("{}\n{}\n{elsewhere}", row("D1", 1), row("D2", 2));
+    let read = move |_: &Path, _: &AgentsHome| {
+        let mut facts = RungFacts {
+            raw: raw.as_str().into(),
+            ..Default::default()
+        };
+        facts.repos.insert("/repo".into(), "github.com/o/r".into());
+        facts
+            .merged_repos
+            .insert("x-1".into(), vec![(1, "github.com/o/r".into())]);
+        facts
+    };
+    let emitter = crate::events::EventEmitter::new(home.events_jsonl(), "daemon");
+    question_sweep_in_at(
+        &home,
+        &emitter,
+        QUESTION_SWEEP_INTERVAL_SECS * 2,
+        Path::new("/repo"),
+        &read,
+        &TEST_LADDER,
+    );
+    let index = crate::provider_cap::questions_path(&home);
+    let (asked, closed) = crate::question_intake::question_rows(&index);
+    assert!(closed.contains("D1"), "the merged one closes");
+    assert!(!closed.contains("D2"));
+    assert!(
+        !asked.contains_key("D3"),
+        "another machine's row stays as it is"
+    );
+    let moved = asked.get("D2").and_then(|row| row.get("data")).unwrap();
+    let text = |path: &str| moved.pointer(path).and_then(serde_json::Value::as_str);
+    assert_eq!(text("/rung/holder_session"), Some("lead-sid"));
+    assert_eq!(text("/class"), Some("gate-override"));
+    assert!(moved.get("why_user").is_none());
 }

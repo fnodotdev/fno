@@ -6,7 +6,7 @@ use super::*;
 /// this process mutate PATH concurrently, so a by-name spawn can lose
 /// the race and die with ENOENT; two CI runs each lost one random
 /// pr_rebase test that way before this resolved up front.
-fn git_exe() -> String {
+pub(crate) fn git_exe() -> String {
     use std::sync::OnceLock;
     static GIT: OnceLock<String> = OnceLock::new();
     GIT.get_or_init(|| {
@@ -23,7 +23,7 @@ fn git_exe() -> String {
 }
 
 /// Run git in `cwd`, asserting success, returning stdout.
-fn git(cwd: &Path, args: &[&str]) -> String {
+pub(crate) fn git(cwd: &Path, args: &[&str]) -> String {
     let out = std::process::Command::new(git_exe())
         .args(args)
         .current_dir(cwd)
@@ -41,7 +41,7 @@ fn git(cwd: &Path, args: &[&str]) -> String {
 
 /// A work repo whose `origin` is a local bare remote with a main branch.
 /// `.fno/` is ignored so a test's project config never dirties the tree.
-fn init_repo_with_origin(tmp: &Path) -> PathBuf {
+pub(crate) fn init_repo_with_origin(tmp: &Path) -> PathBuf {
     let bare = tmp.join("origin.git");
     git(
         tmp,
@@ -80,7 +80,7 @@ fn make_conflict(tmp: &Path, conflict_file: &str) -> PathBuf {
     work
 }
 
-fn str_field(v: &Value, key: &str) -> String {
+pub(crate) fn str_field(v: &Value, key: &str) -> String {
     v.get(key)
         .and_then(|x| x.as_str())
         .unwrap_or("")

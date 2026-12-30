@@ -38,7 +38,7 @@ struct Read {
 /// `None` when the child fails first, so a refresh keeps the rows it has.
 fn start_read(home: &AgentsHome) -> Option<Read> {
     use std::io::BufRead;
-    let exe = std::env::current_exe().ok()?;
+    let exe = crate::agent_binary::resolve();
     let mut child = std::process::Command::new(exe)
         .args(["feed", "--json", "--limit", ALL_ROWS])
         .env(crate::paths::HOME_ENV, home.root())
@@ -51,10 +51,12 @@ fn start_read(home: &AgentsHome) -> Option<Read> {
     if out.fill_buf().map(<[u8]>::is_empty).unwrap_or(true) {
         match child.wait() {
             Ok(status) => eprintln!(
-                "fno-agent feed --serve: the child read printed nothing and exited {status}"
+                "fno agent fleet feed --serve: the child read printed nothing and exited {status}"
             ),
             Err(e) => {
-                eprintln!("fno-agent feed --serve: the child read could not be waited on: {e}")
+                eprintln!(
+                    "fno agent fleet feed --serve: the child read could not be waited on: {e}"
+                )
             }
         }
         return None;
@@ -70,11 +72,11 @@ fn finish_read(read: Read) -> Option<Vec<FeedItem>> {
     match child.wait() {
         Ok(status) if status.success() => rows,
         Ok(status) => {
-            eprintln!("fno-agent feed --serve: the child read exited {status}");
+            eprintln!("fno agent fleet feed --serve: the child read exited {status}");
             None
         }
         Err(e) => {
-            eprintln!("fno-agent feed --serve: the child read could not be waited on: {e}");
+            eprintln!("fno agent fleet feed --serve: the child read could not be waited on: {e}");
             None
         }
     }
@@ -106,7 +108,7 @@ fn swap_in(
     let rows = items.len();
     *slot = Arc::new(Held { items, stamp });
     eprintln!(
-        "fno-agent feed --serve: refresh held the lock {} ms for {rows} rows",
+        "fno agent fleet feed --serve: refresh held the lock {} ms for {rows} rows",
         locked_at.elapsed().as_millis()
     );
     ok

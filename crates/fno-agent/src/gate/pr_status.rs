@@ -722,14 +722,13 @@ pub(crate) fn read_pr<P: GhProbe>(
             cwd,
             &[
                 "api".to_string(),
-                "--jq".to_string(),
-                ".object.sha".to_string(),
                 format!("repos/{slug}/git/refs/pull/{pr}/head"),
             ],
         );
         if let Ok((true, stdout, _)) = read {
-            let ref_sha = stdout.trim().to_string();
-            if !ref_sha.is_empty() && ref_sha != sha {
+            let row: Value = serde_json::from_str(&stdout).unwrap_or(Value::Null);
+            let ref_sha = row.pointer("/object/sha").and_then(Value::as_str);
+            if let Some(ref_sha) = ref_sha.filter(|s| !s.is_empty() && *s != sha) {
                 pull_head_stale = json!({"ref_sha": ref_sha, "head_sha": sha});
             }
         }
@@ -753,6 +752,7 @@ pub(crate) fn read_pr<P: GhProbe>(
         "html_url": pulls_view.html_url.clone().unwrap_or(Value::Null),
         "body": pulls_view.body.clone().unwrap_or(Value::Null),
         "auto_merge": pulls_view.auto_merge.clone().unwrap_or(Value::Null),
+        "comments": pulls.pointer("/comments").cloned().unwrap_or(Value::Null),
         // The raw listing rerun recovery and the workflow mapping share.
         "workflowRuns": scan.listing,
     }))
@@ -808,7 +808,7 @@ fn graphql_pr_read<P: GhProbe>(
     };
     let query = format!(
         "query{{repository(owner:\"{owner}\",name:\"{repo}\"){{pullRequest(number:{pr}){{\
-number state merged mergedAt url body autoMergeRequest isDraft \
+number state merged mergedAt url body autoMergeRequest isDraft comments{{totalCount}} \
 headRefOid headRefName baseRefName mergeable mergeStateStatus \
 statusCheckRollup(first:100){{totalCount nodes{{\
 __typename \
@@ -912,6 +912,7 @@ fn parse_graphql_pr(stdout: &str, pr: u64) -> Result<Value, RestReason> {
         "html_url": pull_view.url.clone().unwrap_or(Value::Null),
         "body": pull_view.body.clone().unwrap_or(Value::Null),
         "auto_merge": pull_view.autoMergeRequest.clone().unwrap_or(Value::Null),
+        "comments": pull.pointer("/comments/totalCount").cloned().unwrap_or(Value::Null),
         // Null = the listing was never read (see the fn doc): the unmeasured
         // fact reads null as no-evidence, never as "no runs".
         "workflowRuns": Value::Null,
@@ -1055,6 +1056,17 @@ pub(crate) fn check_name(check: &Value) -> String {
     "(unnamed check)".to_string()
 }
 
+/// The URL an Actions check names its work by: the details URL, or the
+/// target URL when the check run carries no details.
+fn check_details_url(check: &Value) -> &str {
+    let details = s_str(check, "detailsUrl");
+    if !details.is_empty() {
+        details
+    } else {
+        s_str(check, "targetUrl")
+    }
+}
+
 /// (owner, repo, job_id) from a CheckRun's detailsUrl, else None: a
 /// StatusContext carries a targetUrl no jobs API can serve.
 pub(crate) fn job_ref(check: &Value) -> Option<(String, String, String)> {
@@ -1062,15 +1074,7 @@ pub(crate) fn job_ref(check: &Value) -> Option<(String, String, String)> {
     let re = RE.get_or_init(|| {
         Regex::new(r"^https?://[^/]+/([^/]+)/([^/]+)/actions/runs/\d+/job/(\d+)").unwrap()
     });
-    let url = {
-        let details = s_str(check, "detailsUrl");
-        if !details.is_empty() {
-            details
-        } else {
-            s_str(check, "targetUrl")
-        }
-    };
-    re.captures(url)
+    re.captures(check_details_url(check))
         .map(|c| (c[1].to_string(), c[2].to_string(), c[3].to_string()))
 }
 
@@ -1184,11 +1188,25 @@ pub(crate) fn collect_failures<P: GhProbe>(
                 .unwrap_or_default();
                 entry["detail"] =
                     json!(format!("log unavailable: {}{remedy}", truncate(&why, 160)));
+                // A 404 log is what a job that never started reads: the job
+                // object's steps block is the proof. An empty array means
+                // GitHub started no step, so the park gate may treat the red
+                // as one no commit fixes. An unreadable or missing steps
+                // block writes nothing, and the red stays fixable.
+                if fetch_job_steps(probe, cwd, &owner, &repo, &job_id)
+                    .is_some_and(|rows| rows.is_empty())
+                {
+                    mark_no_steps(&mut entry);
+                }
             }
             Ok(log) if log.is_empty() => {
                 // No log text (an empty log): the job object still names WHICH
                 // step failed beside the consequence the unreached steps spell out.
                 let steps = fetch_job_steps(probe, cwd, &owner, &repo, &job_id);
+                if steps.as_ref().is_some_and(|rows| rows.is_empty()) {
+                    mark_no_steps(&mut entry);
+                }
+                let steps = steps.unwrap_or_default();
                 let unreached = unreached_job_steps(&steps);
                 if !unreached.is_empty() {
                     entry["unreached_steps"] = json!(unreached);
@@ -1216,7 +1234,8 @@ pub(crate) fn collect_failures<P: GhProbe>(
                     None => {
                         // No runner lines: a plain multi-step job, so the
                         // GitHub steps after the failed one are the unreached work.
-                        let steps = fetch_job_steps(probe, cwd, &owner, &repo, &job_id);
+                        let steps =
+                            fetch_job_steps(probe, cwd, &owner, &repo, &job_id).unwrap_or_default();
                         let unreached = unreached_job_steps(&steps);
                         if !unreached.is_empty() {
                             entry["unreached_steps"] = json!(unreached);
@@ -1239,36 +1258,124 @@ pub(crate) fn collect_failures<P: GhProbe>(
         out.push(entry);
     }
     if failing.len() > MAX_DETAILED_FAILURES {
-        out.push(json!({"check": format!(
+        // The real zero-step red fails more checks than the cap details, so
+        // the truncation row must carry the proof too or the park stays
+        // refused exactly where it hurts. One read per run proves the whole
+        // undetailed tail: every undetailed failing check must name an
+        // Actions job whose steps array is present and empty. A non-Actions
+        // check, a job the run's jobs response omits, or a failed read keeps
+        // the red fixable.
+        let mut entry = json!({"check": format!(
             "({} more failing check(s) not detailed)",
             failing.len() - MAX_DETAILED_FAILURES
-        )}));
+        )});
+        if undetailed_jobs_ran_no_steps(probe, cwd, failing) {
+            mark_no_steps(&mut entry);
+        }
+        out.push(entry);
     }
     out
 }
 
+/// The Actions job object's steps, or None when the read failed or the job
+/// carried no steps block: "ran no steps" and "unreadable" are different
+/// facts, and only an empty array proves no step ran.
 fn fetch_job_steps<P: GhProbe>(
     probe: &P,
     cwd: &Path,
     owner: &str,
     repo: &str,
     job_id: &str,
-) -> Vec<Value> {
+) -> Option<Vec<Value>> {
     let args = vec![
         "api".to_string(),
         format!("repos/{owner}/{repo}/actions/jobs/{job_id}"),
     ];
     let Ok((ok, stdout, _)) = probe.run_gh(cwd, &args) else {
-        return Vec::new();
+        return None;
     };
     if !ok {
-        return Vec::new();
+        return None;
     }
     serde_json::from_str::<Value>(&stdout)
         .ok()
         .and_then(|job| parse::<de::StepsTail>(&job).steps)
         .and_then(|s| s.as_array().cloned())
-        .unwrap_or_default()
+}
+
+/// Records the zero-step proof on a failure entry.
+fn mark_no_steps(entry: &mut Value) {
+    if let Some(fields) = entry.as_object_mut() {
+        fields.insert("steps_ran".to_string(), json!(0));
+    }
+}
+
+/// Whether every failing check past the detail cap names an Actions job
+/// whose steps array is present and empty. One red spans several workflow
+/// runs, so the checks group by run and each run is read once. The
+/// truncation row speaks for checks it does not name, so its proof is
+/// never weaker than the detailed rows': any non-Actions check, a job the
+/// run's jobs response omits, or a failed read reads false.
+fn undetailed_jobs_ran_no_steps<P: GhProbe>(probe: &P, cwd: &Path, failing: &[Value]) -> bool {
+    let mut runs: BTreeMap<(String, String, String), Vec<String>> = BTreeMap::new();
+    for check in failing.iter().skip(MAX_DETAILED_FAILURES) {
+        // `job_ref` matched `/actions/runs/<id>/job/<id>`, so the segment
+        // after `runs/` is the run id.
+        let (Some((owner, repo, job_id)), Some(run_id)) = (
+            job_ref(check),
+            check_details_url(check)
+                .split("/actions/runs/")
+                .nth(1)
+                .and_then(|tail| tail.split('/').next()),
+        ) else {
+            return false;
+        };
+        runs.entry((owner, repo, run_id.to_string()))
+            .or_default()
+            .push(job_id);
+    }
+    !runs.is_empty()
+        && runs.into_iter().all(|((owner, repo, run_id), job_ids)| {
+            let Some(jobs) = fetch_run_jobs(probe, cwd, &owner, &repo, &run_id) else {
+                return false;
+            };
+            job_ids.iter().all(|job_id| {
+                jobs.iter().any(|job| {
+                    job.id.is_some_and(|id| id.to_string() == *job_id)
+                        && job
+                            .steps
+                            .as_ref()
+                            .and_then(Value::as_array)
+                            .is_some_and(|rows| rows.is_empty())
+                })
+            })
+        })
+}
+
+/// The run's jobs, or None when the read failed: one read names the run's
+/// jobs, each with its steps block. It reads one page of 100 on purpose: in
+/// a run with more jobs, a failed job past the first page reads as missing,
+/// so the proof refuses and the red stays fixable.
+fn fetch_run_jobs<P: GhProbe>(
+    probe: &P,
+    cwd: &Path,
+    owner: &str,
+    repo: &str,
+    run_id: &str,
+) -> Option<Vec<de::JobRowTail>> {
+    let args = vec![
+        "api".to_string(),
+        format!("repos/{owner}/{repo}/actions/runs/{run_id}/jobs?per_page=100"),
+    ];
+    let Ok((ok, stdout, _)) = probe.run_gh(cwd, &args) else {
+        return None;
+    };
+    if !ok {
+        return None;
+    }
+    serde_json::from_str::<Value>(&stdout)
+        .ok()
+        .and_then(|body| parse::<de::JobsTail>(&body).jobs)
 }
 
 fn truncate(text: &str, cap: usize) -> String {

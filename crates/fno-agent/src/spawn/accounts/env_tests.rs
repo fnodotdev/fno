@@ -15,6 +15,8 @@ impl crate::accounts::binding::SlotProbe for AbsentProbe {
 
 #[test]
 fn a_managed_active_overlay_clears_the_config_dir() {
+    use crate::claims::{test_env_lock, EnvVarGuard};
+    let _lock = test_env_lock().lock().unwrap_or_else(|e| e.into_inner());
     let tmp = std::env::temp_dir().join(format!("xd13b-overlay-{}", std::process::id()));
     let config_dir = tmp.join(".fno");
     std::fs::create_dir_all(&config_dir).unwrap();
@@ -23,6 +25,9 @@ fn a_managed_active_overlay_clears_the_config_dir() {
             "[[accounts.records]]\nid = \"xd13b-makers\"\nname = \"x\"\nharness = \"claude\"\nauth = \"managed\"\n",
         )
         .unwrap();
+    // The record lives in the machine config, the one file that defines one.
+    let machine = config_dir.join("config.toml").display().to_string();
+    let _pin = EnvVarGuard::set("FNO_CONFIG", &machine);
     let providers = tmp.join("providers");
     std::fs::create_dir_all(&providers).unwrap();
     std::fs::write(providers.join(".active-claude"), "xd13b-makers").unwrap();

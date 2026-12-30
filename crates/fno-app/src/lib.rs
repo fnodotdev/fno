@@ -16,6 +16,7 @@ mod goto;
 mod grid;
 mod hosts;
 mod hq;
+mod hq_page;
 mod inbox;
 pub mod keys;
 pub(crate) mod launch;
@@ -130,9 +131,43 @@ pub struct ShotOptions {
     pub settings: Option<SettingsShot>,
     /// The update card the frame paints.
     pub update: Option<UpdateShot>,
+    /// The window's size in points.
+    pub size: (f32, f32),
+    /// The HQ state the frame opens, through the click that opens it.
+    pub hq: Option<HqShot>,
+    /// Paint a sample fleet of this many agents instead of the world's.
+    pub agents: Option<usize>,
     /// Keys typed into the focused pane before the capture, a script
     /// where `\n` is Enter. Needs `own_world`.
     pub keys: Option<String>,
+    /// The chat composer's last-send state the frame seeds, keyed to the
+    /// shown chat. Shot-only.
+    pub mail: Option<MailShot>,
+}
+
+/// The --shot-mail values: the chat composer's mail-send states.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum MailShot {
+    Sending,
+    Sent,
+    /// A delivered paste fallback: mail was refused, but the pane got it.
+    Pasted,
+    Refused,
+}
+
+/// The `--shot-hq` states.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum HqShot {
+    /// The Projects map.
+    Map,
+    /// The map with one agent's detail open.
+    Agent,
+    Machines,
+    Subway,
+    /// The Work page with a plan open, or its list in one pane.
+    Work,
+    /// The Work page with a question open.
+    WorkQuestion,
 }
 
 /// The --shot-update values.
@@ -300,6 +335,8 @@ fn widened_path(path: &str, home: &str) -> String {
     let wanted = [
         format!("{home}/.local/bin"),
         format!("{home}/.fno/install/bin"),
+        format!("{home}/.bun/bin"),
+        format!("{home}/.opencode/bin"),
         "/opt/homebrew/bin".to_string(),
         "/usr/local/bin".to_string(),
     ];
@@ -353,7 +390,11 @@ pub fn run(opts: Options) -> i32 {
             settings: shot.settings,
             hosts: shot.hosts,
             update: shot.update,
+            size: shot.size,
+            hq: shot.hq,
+            agents: shot.agents,
             keys: shot.keys,
+            mail: shot.mail,
         });
     }
     run_window(opts)
@@ -588,7 +629,7 @@ mod path_tests {
         let path = widened_path("/usr/bin:/bin", "/Users/u");
         assert_eq!(
             path,
-            "/usr/bin:/bin:/Users/u/.local/bin:/Users/u/.fno/install/bin:/opt/homebrew/bin:/usr/local/bin"
+            "/usr/bin:/bin:/Users/u/.local/bin:/Users/u/.fno/install/bin:/Users/u/.bun/bin:/Users/u/.opencode/bin:/opt/homebrew/bin:/usr/local/bin"
         );
         assert_eq!(widened_path(&path, "/Users/u"), path);
     }

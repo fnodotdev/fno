@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 const EXTERNAL_SELECTION_TTL: &str = "15m";
-const USAGE: &str = "usage: fno-agent backlog next [--project P] [--all] [--ideas] [--include-deferred] [--roadmap-id R] [--parent ID] [--mission M] [--claim SESSION]";
+const USAGE: &str = "usage: fno backlog next [--project P] [--all] [--ideas] [--include-deferred] [--roadmap-id R] [--parent ID] [--mission M] [--claim SESSION]";
 
 struct Opts {
     roadmap_id: Option<String>,

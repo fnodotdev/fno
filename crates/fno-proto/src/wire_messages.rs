@@ -491,7 +491,7 @@ pub enum ServerMsg {
         name: String,
         lines: Vec<String>,
     },
-    /// (v142) The answer to a [`Command::ChangesDir`]: the directory, or why
+    /// (v143) The answer to a [`Command::ChangesDir`]: the directory, or why
     /// there is none. `seq` and `agent` echo the request. Reliable.
     ChangesDir {
         seq: u64,
