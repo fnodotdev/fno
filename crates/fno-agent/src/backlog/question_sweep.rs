@@ -468,6 +468,8 @@ fn move_merge_questions(
             fields.remove("ts");
             fields.remove("why_user");
             fields.insert("class".into(), json!("gate-override"));
+            fields.insert(crate::merge_ask::STAMP.into(), json!(true));
+            fields.insert(crate::merge_ask::STAMP.into(), json!(true));
             let context = fields.entry("context").or_insert_with(|| json!({}));
             if let Some(context) = context.as_object_mut() {
                 let deadline = crate::provider_cap::epoch_to_rfc3339(now + 86_400);
@@ -664,16 +666,17 @@ fn question_sweep_in_at(
     let index = crate::provider_cap::questions_path(home);
     let (closed, mut errors) = close_questions(&index, &settled, now, "question-sweep");
     let held = crate::needs::questions_for_the_lead(&facts.raw, &facts, &settled);
-    // A merge question takes the merge route, never the open-PR move too.
+    let (mut moved, merge_errors) =
+        move_merge_questions(home, &facts, &settled, &index, now, ladder);
+    errors.extend(merge_errors);
+    // A merge question a lead holds takes no open-PR move on top.
     let held = held
         .into_iter()
-        .filter(|q| crate::merge_ask::merge_ask(&q.data).is_none())
+        .filter(|q| !crate::merge_ask::stamped(&q.data) && !moved.contains(&q.id))
         .collect();
-    let (mut moved, move_errors) = move_held_questions(held, &index, now, ladder);
+    let (held_moved, move_errors) = move_held_questions(held, &index, now, ladder);
+    moved.extend(held_moved);
     errors.extend(move_errors);
-    let (merges, merge_errors) = move_merge_questions(home, &facts, &settled, &index, now, ladder);
-    moved.extend(merges);
-    errors.extend(merge_errors);
     nudge_stale_user_asks(home, emitter, &facts, ladder);
     send_back_not_ready_asks(home, emitter, &facts, ladder);
     if settled.is_empty()

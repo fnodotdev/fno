@@ -1433,6 +1433,7 @@ you, ask with why_user: outside-reach and name the refusal."
     };
     if let Some(rung) = lead_rung {
         data.insert("rung".into(), rung.clone());
+        data.insert(crate::merge_ask::STAMP.into(), json!(true));
         answer.rung = Some(rung.clone());
     } else if let Some(rung) = &req.rung {
         let missing: Vec<&str> = [
@@ -1604,7 +1605,9 @@ you, ask with why_user: outside-reach and name the refusal."
                             data.insert("context".into(), value.clone());
                         }
                     }
-                } else if key != "why_user" || lead_rung.is_none() {
+                } else if key != crate::merge_ask::STAMP
+                    && (key != "why_user" || lead_rung.is_none())
+                {
                     data.entry(key).or_insert(value);
                 }
             }

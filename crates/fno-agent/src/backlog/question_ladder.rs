@@ -223,8 +223,8 @@ fn place_in(
     Some(rung_json(&owner, level, interval))
 }
 
-/// Where a merge question goes. It reaches the user only on a machine with no
-/// lead chain, or when a lead names a user-only reason.
+/// Where a merge question goes. It reaches the user with auto-merge off, on a
+/// machine with no lead chain, or when a lead names a user-only reason.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum MergeRoute {
     /// It sits on this lead rung. A rung with no holder waits for a lead.
@@ -243,7 +243,10 @@ pub(crate) fn merge_route(
     session: Option<&str>,
     why_user: &str,
 ) -> MergeRoute {
-    if !has_lead_chain(home) {
+    // With auto-merge off, or unreadable, the merge is the user's own act. A
+    // removed worktree reads its repo's config from the nearest directory left.
+    let repo = cwd.ancestors().find(|dir| dir.is_dir()).unwrap_or(cwd);
+    if !crate::agents_config::auto_merge_enabled(repo) || !has_lead_chain(home) {
         return MergeRoute::User;
     }
     match world(home, cwd) {
@@ -409,7 +412,7 @@ pub fn on_board(data: &Value, ts: &str, now_secs: i64) -> bool {
     match data.pointer("/rung/level").and_then(Value::as_str) {
         None | Some("user") => true,
         // A merge question below the user rung never shows there, however old.
-        Some(_) if crate::merge_ask::merge_ask(data).is_some() => false,
+        Some(_) if crate::merge_ask::stamped(data) => false,
         Some(_) => crate::event_store::parse_rfc3339_ms(ts)
             .is_none_or(|ms| ms / 1000 + 2 * beat_secs(data) + BEAT_GRACE_SECS <= now_secs),
     }
@@ -474,7 +477,7 @@ pub(crate) fn push_line(qid: &str, payload: &str) -> String {
 /// worker's permission ask holds its call for the user, so it is theirs too.
 /// A machine blocker is a lead's: a hold the user set files as choices.
 fn needs_user(data: &Value, rules: &Rules) -> bool {
-    if machine_blocker(data) || crate::merge_ask::merge_ask(data).is_some() {
+    if machine_blocker(data) || crate::merge_ask::stamped(data) {
         return false;
     }
     if crate::needs::live_request(data) {
@@ -542,9 +545,7 @@ fn step(
         Climb::Stay if user_only => Step::Move(None),
         Climb::Stay => Step::Again,
         // It keeps its rung, and the next live lead takes it.
-        Climb::User if machine_blocker(data) || crate::merge_ask::merge_ask(data).is_some() => {
-            Step::Wait
-        }
+        Climb::User if machine_blocker(data) || crate::merge_ask::stamped(data) => Step::Wait,
         // A handoff leaves a moment with no live lead, so the user hears it
         // only after the whole clock.
         Climb::User if !unanswered(arrived, HolderBeat::Live(None), interval, now) => Step::Wait,
@@ -609,18 +610,12 @@ fn unplaced<'a>(
         .filter(|(qid, row)| {
             let data = &row["data"];
             !closed.contains(*qid)
-                && (machine_blocker(data) || waits_for_a_lead(data))
+                && (machine_blocker(data) || crate::merge_ask::stamped(data))
                 && holder(data).is_none()
                 && data["origin_machine"].as_str().is_none_or(|m| m == here)
         })
         .map(|(qid, row)| (qid.as_str(), row))
         .collect()
-}
-
-/// A merge question placed on a lead rung that nobody held.
-fn waits_for_a_lead(data: &Value) -> bool {
-    !rung_is_user(Some(&data["rung"]).filter(|r| !r.is_null()))
-        && crate::merge_ask::merge_ask(data).is_some()
 }
 
 /// How many worker blockers in the question store wait for a lead to be live.
@@ -630,6 +625,38 @@ pub(crate) fn blockers_with_no_lead(index: &Path) -> usize {
         .iter()
         .filter(|(_, row)| machine_blocker(&row["data"]))
         .count()
+}
+
+/// The open merge questions no live lead holds, by number. They show on no
+/// board, so the outstanding listing counts them.
+pub(crate) fn merge_asks_with_no_lead(index: &Path) -> Vec<String> {
+    let (asked, closed) = crate::question_intake::question_rows(index);
+    let waiting: Vec<(&str, Option<&str>)> = asked
+        .iter()
+        .filter_map(|(qid, row)| {
+            let data = row.pointer("/data")?;
+            (!closed.contains(qid) && crate::merge_ask::stamped(data))
+                .then(|| (qid.as_str(), holder(data)))
+        })
+        .collect();
+    if waiting.is_empty() {
+        return Vec::new();
+    }
+    let live = crate::paths::AgentsHome::from_env_opt()
+        .and_then(|home| crate::territory::live_teams(&home.registry_json()).ok())
+        .unwrap_or_default();
+    let mut out: Vec<String> = waiting
+        .into_iter()
+        .filter(|(_, holder)| {
+            !holder.is_some_and(|sid| {
+                live.iter()
+                    .any(|team| team.holder_session.as_deref() == Some(sid))
+            })
+        })
+        .map(|(qid, _)| crate::numbers::display(qid))
+        .collect();
+    out.sort();
+    out
 }
 
 /// The rows of this machine that are due. A copy another machine asked
@@ -742,7 +769,7 @@ fn climb_unanswered_with(
         let data = &row["data"];
         let cwd = Path::new(data["cwd"].as_str().unwrap_or(""));
         let (node, asker) = (data["node"].as_str(), data["session_id"].as_str());
-        let rung = if crate::merge_ask::merge_ask(data).is_some() {
+        let rung = if crate::merge_ask::stamped(data) {
             match merge_route_in(&w, cwd, node, asker, "") {
                 MergeRoute::Lead(rung) => Some(rung).filter(|r| !r["holder_session"].is_null()),
                 _ => None,
@@ -840,7 +867,7 @@ fn next_by_hand(
              this rung"
                 .to_string(),
         )),
-        Climb::User if crate::merge_ask::merge_ask(data).is_some() => Err(NoClimb(
+        Climb::User if crate::merge_ask::stamped(data) => Err(NoClimb(
             "a merge is the team's and never climbs to the user; merge it when it is green, \
              or a lead asks the user with why_user naming what only they can lift"
                 .to_string(),

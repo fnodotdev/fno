@@ -51,6 +51,15 @@ fn trimmed(field: &Option<String>) -> &str {
     field.as_deref().unwrap_or("").trim()
 }
 
+/// The stamp the door or the sweep puts on a row it sends to a lead. The
+/// ladder reads the stamp and never the text, so a row another path placed
+/// keeps the ordinary rules.
+pub(crate) const STAMP: &str = "team_merge";
+
+pub(crate) fn stamped(data: &Value) -> bool {
+    data.pointer("/team_merge").and_then(Value::as_bool) == Some(true)
+}
+
 /// The PR a question asks to merge, approve or read before the merge, or
 /// `None` when it asks anything else.
 pub(crate) fn merge_ask(data: &Value) -> Option<u64> {

@@ -336,20 +336,47 @@ fn a_merge_question_climbs_the_lead_chain_and_never_reaches_the_user() {
         merge_route_in(&top, cwd, Some("n-1"), Some("s-top"), "outside-reach"),
         MergeRoute::User
     );
-    // Most installs have no lead at all: the question stays with the user.
-    let dir = std::env::temp_dir().join(format!("fno-agent-merge-noleads-{}", std::process::id()));
-    let home = crate::paths::AgentsHome::at(dir.join("agents"));
-    home.ensure_root().unwrap();
-    assert_eq!(
-        merge_route(&home, &dir, Some("x-a"), Some("worker"), ""),
-        MergeRoute::User
-    );
+    merge_route_reads_the_auto_merge_switch_and_the_chain();
     // A held merge row is never due for the user's board.
     let data = with(
         held_by("s-top", "", "gate-override"),
         "question",
         json!("Merge PR 5 at 05ea5bc?"),
     );
+    // Only the stamp changes the rules: the same text unstamped keeps them.
+    assert!(on_board(&data, "2026-01-01T00:00:00Z", i64::MAX / 2));
+    let data = with(data, crate::merge_ask::STAMP, json!(true));
     assert!(!needs_user(&data, &Rules::default()));
     assert!(!on_board(&data, "2026-01-01T00:00:00Z", i64::MAX / 2));
+}
+
+/// The user keeps the merge question with auto-merge off or unreadable, and on
+/// a machine with no lead. Only a lead chain with auto-merge on takes it.
+fn merge_route_reads_the_auto_merge_switch_and_the_chain() {
+    let root = crate::paths::DeclaredRoot::declare("question-merge-switch");
+    let home = crate::paths::AgentsHome::from_env();
+    home.ensure_root().unwrap();
+    let dir = root.path();
+    std::fs::create_dir_all(dir.join(".fno")).unwrap();
+    let route = |config: &str| {
+        std::fs::write(dir.join(".fno/config.toml"), config).unwrap();
+        merge_route(&home, dir, Some("n-1"), Some("s-w"), "")
+    };
+    let on = "[auto_merge]\nenabled = true\n";
+    assert_eq!(route(on), MergeRoute::User, "no lead on this machine");
+    let mut lead = crate::state::RegistryEntry::default();
+    lead.name = "lead-s-1".into();
+    lead.harness_session_id = Some("s-1".into());
+    lead.status = crate::AgentStatus::Live;
+    lead.role_scope = Some("proj-a".into());
+    lead.role_level = Some(1);
+    let mut registry = crate::state::Registry::default();
+    registry.entries.push(lead);
+    crate::registry_store::seed_raw(
+        &home.registry_json(),
+        serde_json::to_vec(&registry).unwrap(),
+    );
+    assert_ne!(route(on), MergeRoute::User);
+    assert_eq!(route("[auto_merge]\nenabled = false\n"), MergeRoute::User);
+    assert_eq!(route("[auto_merge\n"), MergeRoute::User, "unreadable");
 }
