@@ -696,3 +696,46 @@ fn ac5_hp_ticked_option_settles_records_and_moves_to_done() {
     );
     assert_eq!(repeated.recorded, 0, "the new answer records once");
 }
+
+#[test]
+fn a_close_row_takes_its_question_off_the_published_index() {
+    let root = tempfile::tempdir().unwrap();
+    let questions = root.path().join("vault");
+    let attention = crate::state_layout::place(root.path(), "attention");
+    std::fs::create_dir_all(&questions).unwrap();
+    std::fs::create_dir_all(&attention).unwrap();
+    std::fs::write(
+        attention.join("items.json"),
+        json!({"questions_dir": questions}).to_string(),
+    )
+    .unwrap();
+    let entry = |id: &str| IndexEntry {
+        stem: format!("20261101-{id}-t-none"),
+        id: id.to_string(),
+        title: id.to_string(),
+        kind: "question".to_string(),
+        blocks: Vec::new(),
+        lead: "none".to_string(),
+        created: String::new(),
+    };
+    let index = questions.join("questions.md");
+    std::fs::write(
+        &index,
+        render_index(&[entry("q-aaaaaaaa"), entry("q-bbbbbbbb")], &[]),
+    )
+    .unwrap();
+
+    crate::provider_cap::append_questions_row(
+        &root.path().join("questions.jsonl"),
+        &json!({"ts": "2026-11-01T00:00:00Z", "type": "operator_question_closed",
+                "source": "test", "data": {"question_id": "q-aaaaaaaa"}}),
+    )
+    .unwrap();
+
+    let text = std::fs::read_to_string(index).unwrap();
+    let (open, done) = text.split_once("## Done").unwrap();
+    assert!(open.contains("## Open (1)"), "{text}");
+    assert!(!open.contains("q-aaaaaaaa"), "{text}");
+    assert!(open.contains("q-bbbbbbbb"), "{text}");
+    assert!(done.contains("q-aaaaaaaa"), "{text}");
+}

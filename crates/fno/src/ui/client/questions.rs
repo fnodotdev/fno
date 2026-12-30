@@ -19,7 +19,18 @@ fn age_short(created_at: &str, now: u64) -> String {
     }
 }
 
+/// A page opened on a row only the index holds: it shows no question until
+/// the full row lands.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum Stub {
+    /// Waiting for a read that started at or after this instant.
+    Loading(Instant),
+    Failed(String),
+    Answered,
+}
+
 pub(super) struct Detail {
+    pub(super) stub: Option<Stub>,
     /// The opened question; the bell panel tabs are the board, so the old
     /// list pane is gone and a view holds exactly the row it opened on.
     pub(super) item: crate::needs_overlay::QuestionItem,
@@ -104,6 +115,7 @@ impl Detail {
             });
         }
         Some(Detail {
+            stub: None,
             item,
             degraded: None,
             sel: None,
@@ -187,6 +199,16 @@ fn question_page(item: &crate::needs_overlay::QuestionItem, d: &Detail, now: u64
         &item.title
     };
     s.push_str(&format!("# {title}\n\n"));
+    if let Some(stub) = &d.stub {
+        match stub {
+            Stub::Loading(_) => s.push_str("loading this question...\n"),
+            Stub::Failed(reason) => s.push_str(&format!(
+                "could not load this question: {reason}\n\npress r to try again\n"
+            )),
+            Stub::Answered => s.push_str("this question no longer waits on you\n"),
+        }
+        return s;
+    }
     if let Some(reason) = d.degraded.as_deref() {
         s.push_str(&format!(
             "projection unavailable: {reason}; this page shows what the index holds\n\n"
@@ -462,6 +484,10 @@ pub(super) fn draw_detail(
     // "pick an option" nudge reads in the hint's place until the next key.
     let hint = if let Some(n) = &d.notice {
         n.as_str()
+    } else if let Some(Stub::Failed(_)) = d.stub {
+        "r try again \u{b7} Esc close"
+    } else if d.stub.is_some() {
+        "Esc close"
     } else if d.screen.is_some() {
         "\u{2190}/\u{2192} screen \u{b7} Enter view \u{b7} j/k back to options \u{b7} Esc close"
     } else if let Some(_) = &d.free {
@@ -756,7 +782,13 @@ pub(super) fn maybe_kick(
     tx: &tokio::sync::mpsc::UnboundedSender<Result<crate::needs_overlay::QuestionsFold, String>>,
     index_tx: &tokio::sync::mpsc::UnboundedSender<crate::needs_overlay::QuestionsFold>,
 ) {
-    if view.panel_w() == 0 {
+    // A page waiting on its question wants a read that started after it
+    // asked, whatever the cadence says.
+    let waiting = matches!(
+        view.question_detail.as_ref().and_then(|d| d.stub.as_ref()),
+        Some(Stub::Loading(asked)) if view.questions_kick_at.is_none_or(|t| t < *asked)
+    );
+    if view.panel_w() == 0 && !waiting {
         return;
     }
     // The index flies on its own flight and clock: a projection wedged at
@@ -778,9 +810,10 @@ pub(super) fn maybe_kick(
     if view.questions_inflight {
         return;
     }
-    let due = view
-        .questions_kick_at
-        .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(10));
+    let due = waiting
+        || view
+            .questions_kick_at
+            .is_none_or(|t| t.elapsed() >= std::time::Duration::from_secs(10));
     if !due {
         return;
     }
@@ -897,7 +930,9 @@ fn parse_questions_index(text: &str) -> Option<crate::needs_overlay::QuestionsFo
         });
         any = true;
     }
-    if !any {
+    // A generated index with no rows left is an empty list: returning None
+    // would keep the rows of the previous read on screen.
+    if !any && !text.contains("## Open") {
         return None;
     }
     Some(crate::needs_overlay::QuestionsFold {
@@ -1064,6 +1099,14 @@ pub(super) async fn detail_keys(
     // keep `d` alive to the loop's end). Anything else keeps the submit arm.
     let mut persona_open: Option<persona_overlay::PersonaOverlay> = None;
     for &k in &keys {
+        // A page with no loaded question takes no answer: close or retry.
+        if d.stub.is_some() && k != 0x1b {
+            if k == b'r' && matches!(d.stub, Some(Stub::Failed(_))) {
+                d.stub = Some(Stub::Loading(Instant::now()));
+                d.notice = None;
+            }
+            continue;
+        }
         if let Some(buf) = d.free.as_mut() {
             match k {
                 b'\r' | b'\n' => {
@@ -1403,7 +1446,15 @@ impl View {
         let fold = merged.as_ref().unwrap_or(&empty);
         self.question_detail = Detail::open(fold, id);
         let decision = super::bell::decision_for(self, id);
+        let held = self.fold_holds(id);
         if let Some(d) = &mut self.question_detail {
+            if !held {
+                d.stub = Some(if d.item.settled {
+                    Stub::Answered
+                } else {
+                    Stub::Loading(Instant::now())
+                });
+            }
             d.degraded = self.questions_degraded_reason.clone();
             d.decision = decision;
         }
@@ -1418,12 +1469,50 @@ impl View {
         self.open_detail_on(id);
         let free = self.question_detail.as_ref().is_some_and(|d| {
             let q = d.item();
-            q.state == "open" && !q.settled && q.options.is_empty() && q.kind != "pin"
+            d.stub.is_none()
+                && q.state == "open"
+                && !q.settled
+                && q.options.is_empty()
+                && q.kind != "pin"
         });
         if free {
             if let Some(d) = self.question_detail.as_mut() {
                 d.free = Some(String::new());
             }
+        }
+    }
+
+    /// Whether the last good projection read holds `id`, so its row is whole.
+    fn fold_holds(&self, id: &str) -> bool {
+        self.questions_fold
+            .as_ref()
+            .is_some_and(|f| f.items.iter().any(|q| bare_id(&q.id) == bare_id(id)))
+    }
+
+    /// Resolve a page still waiting on its question, after a projection read.
+    fn settle_stub(&mut self) {
+        let Some(id) = self.question_detail.as_ref().map(|d| d.item.id.clone()) else {
+            return;
+        };
+        let held = self.fold_holds(&id);
+        let failed = self.questions_degraded_reason.clone();
+        let read_at = self.questions_kick_at;
+        let Some(d) = &mut self.question_detail else {
+            return;
+        };
+        match d.stub {
+            // A read that started before the page asked answers nothing.
+            Some(Stub::Loading(asked)) if read_at.is_none_or(|t| t < asked) => return,
+            Some(Stub::Loading(_) | Stub::Failed(_)) => {}
+            _ => return,
+        }
+        if let Some(reason) = failed {
+            d.stub = Some(Stub::Failed(reason));
+        } else if !held {
+            // A healthy read drops a closed or moved question.
+            d.stub = Some(Stub::Answered);
+            d.item.state = "answered".into();
+            d.item.settled = true;
         }
     }
 
@@ -1443,9 +1532,22 @@ impl View {
             return;
         };
         let reason = self.questions_degraded_reason.clone();
+        let held = self.fold_holds(&id);
         let Some(d) = &mut self.question_detail else {
             return;
         };
+        if !held {
+            // An index row never replaces what the page shows, unless it
+            // says the question is answered.
+            if fresh.settled {
+                d.stub = Some(Stub::Answered);
+                d.item = fresh.clone();
+            }
+            return;
+        }
+        if d.stub.take().is_some() {
+            d.notice = None;
+        }
         d.degraded = reason;
         if d.item.images == fresh.images {
             d.item = fresh.clone();
@@ -1455,6 +1557,7 @@ impl View {
             return;
         };
         next.degraded = d.degraded.clone();
+        next.decision = d.decision.take();
         next.sel = d.sel;
         next.notes = d.notes.take();
         next.free = d.free.take();
@@ -1564,13 +1667,14 @@ impl View {
             }
         }
         self.refresh_detail();
+        self.settle_stub();
         bell::clamp_selection(self);
     }
 
-    /// The bell's visible question fold: the index seeds the list, the full
-    /// projection enriches it when healthy. A degraded projection yields to
-    /// the index on every id both hold, so a timed-out read never outvotes
-    /// the fresh list; ids only one side holds append.
+    /// The bell's visible question fold: the index seeds the list, and a
+    /// healthy projection alone says which questions are open. A degraded
+    /// projection yields to the index on every id both hold, so a timed-out
+    /// read never outvotes the fresh list; ids only one side holds append.
     pub(super) fn questions_merged(&self) -> Option<crate::needs_overlay::QuestionsFold> {
         let index = self.questions_index.as_ref();
         let fold = self.questions_fold.as_ref();
@@ -1610,6 +1714,11 @@ impl View {
                     .map(|q| bare_id(&q.id).to_string())
                     .collect();
                 for q in &secondary.items {
+                    // A healthy projection that lacks an open index row says
+                    // the question is closed.
+                    if healthy && q.state == "open" && !q.settled {
+                        continue;
+                    }
                     if held.insert(bare_id(&q.id).to_string()) {
                         items.push(q.clone());
                     }
@@ -2363,8 +2472,8 @@ mod tests {
         assert!(done.settled);
         assert_eq!(done.state, "answered");
 
-        // A healthy projection wins shared ids and keeps its richer item;
-        // ids only one side holds survive either way.
+        // A healthy projection wins shared ids and keeps its richer item. It
+        // alone says what is open: an open row only the index holds is closed.
         let mut v = view_with_agents(vec![]);
         v.apply_questions_index(fold);
         let mut rich = item("q-aaaaaaaa", true);
@@ -2380,11 +2489,8 @@ mod tests {
                 .clone()
         };
         assert_eq!(by_id("q-aaaaaaaa").title, "rich", "projection enriches");
-        assert_eq!(
-            by_id("q-bbbbbbbb").title,
-            "other title",
-            "index-only ids survive"
-        );
+        assert!(!merged.items.iter().any(|q| q.id == "q-bbbbbbbb"));
+        assert!(by_id("q-cccccccc").settled, "answered index rows survive");
         assert!(!by_id("q-ffff0000").settled, "projection-only ids survive");
 
         // The same question from two machines holds one row: a copy id against
@@ -2425,5 +2531,35 @@ mod tests {
         let merged = v.questions_merged().unwrap();
         let pin = merged.items.iter().find(|q| q.id == "q-aaaaaaaa").unwrap();
         assert_eq!(pin.title, "pin title", "the index wins when degraded");
+
+        // An open row only the index holds stays listed while degraded, and
+        // opens as no question until a read that started later answers.
+        v.open_detail_to_answer("q-bbbbbbbb");
+        let page = |v: &View| {
+            question_page(
+                v.question_detail.as_ref().unwrap().item(),
+                v.question_detail.as_ref().unwrap(),
+                0,
+            )
+        };
+        assert!(page(&v).contains("loading this question"), "{}", page(&v));
+        assert!(!page(&v).contains("node none"), "{}", page(&v));
+        assert!(v.question_detail.as_ref().unwrap().free.is_none());
+        v.questions_kick_at = Some(Instant::now());
+        v.apply_questions_fold(Err("timed out".into()));
+        assert!(page(&v).contains("could not load this question: timed out"));
+        assert!(page(&v).contains("press r to try again"));
+        v.apply_questions_fold(Ok(fold_with(vec![item("q-ffff0000", true)])));
+        assert!(
+            page(&v).contains("this question no longer waits on you"),
+            "{}",
+            page(&v)
+        );
+        // The same row, still held by the store, fills the page instead.
+        v.questions_degraded = true;
+        v.questions_fold = None;
+        v.open_detail_on("q-bbbbbbbb");
+        v.apply_questions_fold(Ok(fold_with(vec![item("q-bbbbbbbb", true)])));
+        assert!(v.question_detail.as_ref().unwrap().stub.is_none());
     }
 }

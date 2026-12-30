@@ -1592,31 +1592,41 @@ fn question_detail_shot(
     if let Some(index) = runtime.block_on(super::questions::questions_index_now()) {
         view.apply_questions_index(index);
     }
-    let questions = runtime.block_on(crate::needs_overlay::questions_now());
-    view.apply_questions_fold(questions);
     // FNO_SNAPSHOT_QUESTION names the question to open: an id, a bare
     // id or a number like Q3554. Unset, the first open question opens.
     let want = std::env::var("FNO_SNAPSHOT_QUESTION").ok();
-    let id = match want.as_deref() {
-        Some(want) => view
-            .questions_merged()
-            .and_then(|f| {
-                f.items
-                    .into_iter()
-                    .find(|q| {
-                        q.id == want
-                            || q.id.split('@').next() == Some(want)
-                            || q.number.as_deref() == Some(want)
-                    })
-                    .map(|q| q.id)
-            })
-            .ok_or_else(|| format!("question-detail: no question matches {want:?}"))?,
-        None => super::bell::first_question_id(view).ok_or(
-            "question-detail: no open question to show; shoot a root seeded with \
-questions (scripts/ops/mux-demo-snapshot.sh seeds one)",
-        )?,
+    let named = |view: &View, want: &str| {
+        view.questions_merged().and_then(|f| {
+            f.items
+                .into_iter()
+                .find(|q| {
+                    q.id == want
+                        || q.id.split('@').next() == Some(want)
+                        || q.number.as_deref() == Some(want)
+                })
+                .map(|q| q.id)
+        })
     };
-    view.open_detail_on(&id);
+    // A name the index holds opens before the projection lands, as a reader
+    // who is quicker than the read does.
+    let early = want.as_deref().and_then(|w| named(view, w));
+    if let Some(id) = &early {
+        view.open_detail_on(id);
+        view.questions_kick_at = Some(std::time::Instant::now());
+    }
+    let questions = runtime.block_on(crate::needs_overlay::questions_now());
+    view.apply_questions_fold(questions);
+    if early.is_none() {
+        let id = match want.as_deref() {
+            Some(want) => named(view, want)
+                .ok_or_else(|| format!("question-detail: no question matches {want:?}"))?,
+            None => super::bell::first_question_id(view).ok_or(
+                "question-detail: no open question to show; shoot a root seeded with \
+questions (scripts/ops/mux-demo-snapshot.sh seeds one)",
+            )?,
+        };
+        view.open_detail_on(&id);
+    }
     if let Some(d) = &view.question_detail {
         d.wait_decoded(Duration::from_secs(10));
     }
