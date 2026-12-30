@@ -74,7 +74,7 @@ pub enum MuxCmd {
         #[command(subcommand)]
         op: DiagOp,
     },
-    /// `mux notify <title> <message> [--json]` (hidden): one desktop
+    /// `mux notify <title> <message> [--server <n>] [--json]` (hidden): one desktop
     /// notification through every attached client's tty; the receipt's
     /// `clients` count is the delivery verdict (0 = none took it, so the
     /// caller - `fno notify` - falls back to osascript).
@@ -82,6 +82,9 @@ pub enum MuxCmd {
     Notify {
         title: String,
         message: String,
+        /// Server (socket session) this command addresses
+        #[arg(long, value_name = "NAME")]
+        server: Option<String>,
         #[command(flatten)]
         json: JsonOnly,
     },
@@ -388,9 +391,12 @@ impl AppView {
 /// under one group so the mux level-3 menu stays at its seeded size.
 #[derive(Debug, PartialEq, Eq, Subcommand)]
 pub enum DiagOp {
-    /// `mux diag stats [--json]`: the mux counters (hidden, read-only)
+    /// `mux diag stats [--server <n>] [--json]`: the mux counters (hidden, read-only)
     #[command(hide = true)]
     Stats {
+        /// Server (socket session) this command addresses
+        #[arg(long, value_name = "NAME")]
+        server: Option<String>,
         #[command(flatten)]
         json: JsonOnly,
     },
