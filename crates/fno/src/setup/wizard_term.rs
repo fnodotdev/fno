@@ -1153,7 +1153,7 @@ fn wire_found(exe: &std::path::Path, raw: bool, json: bool) -> bool {
     false
 }
 
-const START_PROMPT: &str = "Which agent do you want to start with?";
+const START_PROMPT: &str = "Which harness do you want to start with?";
 
 /// One pick for a person with two or more start CLIs wired and no stored
 /// choice. Enter takes the first. Only a terminal is asked, and a cancel
@@ -1180,7 +1180,7 @@ fn ask_start_agent(raw: bool, json: bool) -> Option<setup_run::Proposal> {
         key: "agents.defaults.provider".into(),
         value: options.get(at)?.to_string(),
         scope: "global",
-        reason: "the agent this person starts with".into(),
+        reason: "the harness this person starts with".into(),
         source: "wizard",
     })
 }
