@@ -208,7 +208,10 @@ struct PaneReceipt {
     text: Option<String>,
 }
 
-fn pane_receipt(session: &str, pane: u64) -> Result<PaneReceipt, String> {
+/// Why a receipt never arrived: the refusal's text.
+struct ReceiptError(String);
+
+fn pane_receipt(session: &str, pane: u64) -> Result<PaneReceipt, ReceiptError> {
     let args: Vec<String> = vec![
         "mux".into(),
         "pane".into(),
@@ -221,25 +224,25 @@ fn pane_receipt(session: &str, pane: u64) -> Result<PaneReceipt, String> {
         "--json".into(),
     ];
     let output = run_mux_captured(&args, MUX_READ_TIMEOUT_S)
-        .map_err(|err| format!("pane {pane} identity receipt unreadable ({err})"))?;
+        .map_err(|err| ReceiptError(format!("pane {pane} identity receipt unreadable ({err})")))?;
     if !output.status.success() {
-        return Err(format!(
+        return Err(ReceiptError(format!(
             "pane {pane} identity receipt failed ({})",
             run_detail(&output)
-        ));
+        )));
     }
     // Python's json.loads error shape, not serde's Display: the detail text is
     // part of the frozen refusal, and the parity normalize translates the
     // "Expecting value: line L column C (char N)" family. char is Python's
     // 0-based offset; a receipt is single-line, so column-1 recovers it.
     let payload: PaneReceipt = serde_json::from_slice(&output.stdout).map_err(|err| {
-        format!(
+        ReceiptError(format!(
             "pane {pane} identity receipt is invalid JSON (Expecting value: \
                  line {} column {} (char {}))",
             err.line(),
             err.column(),
             err.column().saturating_sub(1),
-        )
+        ))
     })?;
     Ok(payload)
 }
@@ -271,7 +274,7 @@ fn identity_receipt_frame(
     expected_name: &str,
     expected_fno_id: &str,
 ) -> Result<String, String> {
-    let payload = pane_receipt(session, pane)?;
+    let payload = pane_receipt(session, pane).map_err(|err| err.0)?;
     if payload.pane_id != Some(pane) {
         return Err(format!("pane {pane} identity receipt names the wrong pane"));
     }
