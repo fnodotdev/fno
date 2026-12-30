@@ -205,7 +205,7 @@ fn question_page(item: &crate::needs_overlay::QuestionItem, d: &Detail, now: u64
             Stub::Failed(reason) => s.push_str(&format!(
                 "could not load this question: {reason}\n\npress r to try again\n"
             )),
-            Stub::Answered => s.push_str("this question is answered\n"),
+            Stub::Answered => s.push_str("this question no longer waits on you\n"),
         }
         return s;
     }
@@ -1509,7 +1509,7 @@ impl View {
         if let Some(reason) = failed {
             d.stub = Some(Stub::Failed(reason));
         } else if !held {
-            // A healthy read drops a closed question.
+            // A healthy read drops a closed or moved question.
             d.stub = Some(Stub::Answered);
             d.item.state = "answered".into();
             d.item.settled = true;
@@ -2551,7 +2551,7 @@ mod tests {
         assert!(page(&v).contains("press r to try again"));
         v.apply_questions_fold(Ok(fold_with(vec![item("q-ffff0000", true)])));
         assert!(
-            page(&v).contains("this question is answered"),
+            page(&v).contains("this question no longer waits on you"),
             "{}",
             page(&v)
         );
