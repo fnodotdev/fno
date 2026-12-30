@@ -1064,36 +1064,6 @@ fn idea_receipt(stdout: &str) -> Option<Map<String, Value>> {
     crate::scratch::last_json_object(stdout).and_then(|v| v.as_object().cloned())
 }
 
-/// The choice_required receipt decision: fold onto this skill's own node,
-/// mint separate, or defer (no usable candidate).
-enum FoldDecision {
-    Fold(String),
-    Separate,
-}
-
-/// A near-duplicate exists and NOTHING was filed by that call: fold onto this
-/// skill's own node via --wave-of; a different node's title gets a separate
-/// mint; no usable candidate defers. Reporting the candidate id as filed
-/// without either would silently lose the finding.
-fn fold_decision(receipt: &Map<String, Value>, skill_id: &str) -> Option<FoldDecision> {
-    let candidate = receipt
-        .get("candidates")
-        .and_then(Value::as_array)
-        .and_then(|c| c.first());
-    let fold_id = candidate
-        .and_then(|c| c.get("id"))
-        .and_then(Value::as_str)
-        .map(str::to_string)?;
-    let title_match = candidate
-        .and_then(|c| c.get("title").and_then(Value::as_str))
-        .is_some_and(|t| t.starts_with(&format!("skill-diff: {skill_id} failure")));
-    Some(if title_match {
-        FoldDecision::Fold(fold_id)
-    } else {
-        FoldDecision::Separate
-    })
-}
-
 /// File a backlog node for an architectural finding, WITH implementation
 /// guidance so it is a real follow-up. Returns the node id, or None on
 /// failure (retried next tick - degrade, don't crash).
@@ -1165,85 +1135,6 @@ fn file_no_diff_node(
             return None;
         }
     };
-    if str_of(&receipt, "outcome") == Some("choice_required") {
-        // A near-duplicate exists and NOTHING was filed by that call. Fold into
-        // the candidate via --wave-of (the non-interactive fold) - but only onto
-        // this skill's own node; a different node gets a separate mint.
-        // Reporting the candidate id as filed without either would silently
-        // lose the finding.
-        match fold_decision(&receipt, skill_id) {
-            Some(FoldDecision::Fold(fold_id)) => {
-                let argv2: Vec<String> = vec![
-                    "fno".into(),
-                    "backlog".into(),
-                    "idea".into(),
-                    title.clone(),
-                    "-d".into(),
-                    details.clone(),
-                    "--wave-of".into(),
-                    fold_id.clone(),
-                    "--difficulty".into(),
-                    "medium".into(),
-                    "--json".into(),
-                ];
-                let out2 = Command::new(&argv2[0])
-                    .args(&argv2[1..])
-                    .current_dir(repo_root)
-                    .output_bounded(LOCAL_SECS);
-                let out2 = match out2 {
-                    Ok(o) if o.status.success() => o,
-                    Ok(o) => {
-                        eprintln!(
-                            "skill-diff: folding no-diff-helps node failed (rc={})",
-                            o.status.code().unwrap_or(1)
-                        );
-                        return None;
-                    }
-                    Err(e) => {
-                        eprintln!("skill-diff: folding no-diff-helps node failed: {e}");
-                        return None;
-                    }
-                };
-                let receipt2 = idea_receipt(&String::from_utf8_lossy(&out2.stdout));
-                let wave_ok = receipt2
-                    .as_ref()
-                    .is_some_and(|r| str_of(r, "outcome") == Some("wave"));
-                if !wave_ok {
-                    eprintln!("skill-diff: unexpected fold receipt");
-                    return None;
-                }
-                return receipt2
-                    .as_ref()
-                    .and_then(|r| str_of(r, "node_id").map(str::to_string))
-                    .or(Some(fold_id));
-            }
-            Some(FoldDecision::Separate) => {
-                let mut separate = argv.clone();
-                separate.push("--separate".to_string());
-                let out2 = Command::new(&separate[0])
-                    .args(&separate[1..])
-                    .current_dir(repo_root)
-                    .output_bounded(LOCAL_SECS);
-                let out2 = match out2 {
-                    Ok(o) if o.status.success() => o,
-                    Ok(o) => {
-                        eprintln!(
-                            "skill-diff: folding no-diff-helps node failed (rc={})",
-                            o.status.code().unwrap_or(1)
-                        );
-                        return None;
-                    }
-                    Err(e) => {
-                        eprintln!("skill-diff: folding no-diff-helps node failed: {e}");
-                        return None;
-                    }
-                };
-                let receipt2 = idea_receipt(&String::from_utf8_lossy(&out2.stdout));
-                return receipt2.and_then(|r| str_of(&r, "id").map(str::to_string));
-            }
-            None => return None,
-        }
-    }
     str_of(&receipt, "id").map(str::to_string)
 }
 
