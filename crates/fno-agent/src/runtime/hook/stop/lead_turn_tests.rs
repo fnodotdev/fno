@@ -329,6 +329,22 @@ fn an_ask_that_names_work_carries_its_open_question_number() {
         "{reason}"
     );
 
+    // Each of two joined PRs needs its own number.
+    for message in [
+        "PR 1990 (D4598) and PR 2004 wait for your approval.",
+        "PRs 1990 and 2004 wait for your approval (D4598).",
+    ] {
+        let reason = blocked(message, &open);
+        assert!(
+            reason.starts_with("This reply says PR 2004 waits on the user")
+                && reason.contains("no question is open for it. File it"),
+            "{reason}"
+        );
+    }
+    // Another PR beside other work is context, so one number is enough.
+    let context = "PR 1990 waits on you (D4598), x-19ab starts after PR 2040.";
+    assert_eq!(unnumbered_ask(context, &quiet, &open), Verdict::Pass);
+
     for message in [
         "PR 1990 waits for your approval (D4598).",
         "The merge of PR 1990 needs your go. It is D4598.",

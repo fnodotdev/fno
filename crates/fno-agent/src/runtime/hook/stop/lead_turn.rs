@@ -250,6 +250,37 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
         .filter(|word| !word.is_empty())
 }
 
+/// What can stand between a joined PR and the next: `(D12)` or `D12`.
+const PR_NOTE: &str = r"(?:[,:]?\s*\([^()]*\)|[,:]?\s+D\d+\b)";
+
+/// The PRs `text` joins, as in `PR 1990 and PR 2004` or `PRs 1990, 2004 or
+/// 2010`, and the text around them. A number below 100 can be a count.
+fn joined_prs(text: &str) -> Option<(Vec<Subject>, String)> {
+    static JOINED: std::sync::OnceLock<(regex::Regex, regex::Regex)> = std::sync::OnceLock::new();
+    let (joined, note) = JOINED.get_or_init(|| {
+        let next = r"(?:\s*,\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+|\s*[/&+]\s*)";
+        let pr = r"(?:\bPR[\s#:/-]*|#)\d+\b";
+        let run = format!(
+            r"(?i)\bPRs\s+#?\d+\b{PR_NOTE}?(?:{next}(?:PR\s*)?#?\d+\b{PR_NOTE}?)+|{pr}{PR_NOTE}?(?:{next}{pr}{PR_NOTE}?)+"
+        );
+        (
+            regex::Regex::new(&run).expect("joined regex is valid"),
+            regex::Regex::new(&format!("(?i){PR_NOTE}")).expect("note regex is valid"),
+        )
+    });
+    let text = text.replace(['*', '`'], "");
+    let run = joined.find(&text)?;
+    let prs: Vec<Subject> = note
+        .replace_all(run.as_str(), " ")
+        .split(|c: char| !c.is_ascii_digit())
+        .filter_map(|digits| digits.parse::<u64>().ok())
+        .filter(|pr| *pr >= 100)
+        .map(Subject::Pr)
+        .collect();
+    let around = format!("{} {}", text.get(..run.start())?, text.get(run.end()..)?);
+    (prs.len() > 1).then_some((prs, around))
+}
+
 /// The question numbers `text` names, each as its stored id.
 fn numbers_in(text: &str) -> Vec<Subject> {
     words(text)
@@ -299,36 +330,66 @@ fn ask_on_work(message: &str, facts: &dyn Facts, held: impl Fn(&str) -> bool) ->
         .map(|waiting| waiting.ask)
 }
 
+/// Work an ask names, and the line its number belongs in.
+struct Owed<'a> {
+    ask: &'a str,
+    subjects: Vec<Subject>,
+    near: &'a str,
+    /// The PRs of a joined ask, each owed on its own.
+    joined: Vec<Subject>,
+}
+
 /// Block when an ask names a PR, a node or a worker and the reply does not
 /// carry the number of its open question. An ask that names none of them, and
-/// one about a merged or closed PR or a done node, passes.
+/// one about a merged or closed PR or a done node, passes. One number clears
+/// all the work of an ask, unless joined PRs are the only work it names: then
+/// each PR needs its own. Another PR beside other work can be context.
 fn unnumbered_ask(message: &str, turn: &Turn, facts: &dyn Facts) -> Verdict {
     let asks = waiting_asks(message);
     if asks.is_empty() {
         return Verdict::Pass;
     }
     let workers = facts.workers();
+    let is_open = |subject: &Subject| {
+        let said = matches!(subject, Subject::Pr(pr) if said_closed(message, *pr));
+        !said && !facts.settled(subject)
+    };
     let open_work = |text: &str| -> Vec<Subject> {
         let mut found = subjects_in(text, &workers, facts);
-        found.retain(|subject| {
-            let said = matches!(subject, Subject::Pr(pr) if said_closed(message, *pr));
-            !said && !facts.settled(subject)
-        });
+        found.retain(is_open);
         found
     };
-    // Each ask with the words its number belongs beside.
-    let mut owed: Vec<(&str, Vec<Subject>, &str)> = Vec::new();
+    // Each ask, the text that names its work, and the line of its number.
+    let mut named: Vec<(&str, &str, &str)> = Vec::new();
     for waiting in &asks {
-        let mut own = open_work(waiting.sentence);
-        if own.is_empty() && waiting.items.is_empty() {
-            own = open_work(waiting.before);
-        }
-        owed.push((waiting.ask.as_str(), own, waiting.line));
-        let listed = waiting.items.iter();
-        owed.extend(listed.map(|item| (item.trim(), open_work(item), *item)));
+        let alone = waiting.items.is_empty() && open_work(waiting.sentence).is_empty();
+        let text = if alone {
+            waiting.before
+        } else {
+            waiting.sentence
+        };
+        named.push((waiting.ask.as_str(), text, waiting.line));
+        named.extend(waiting.items.iter().map(|item| (item.trim(), *item, *item)));
     }
-    owed.retain(|(_, subjects, _)| !subjects.is_empty());
-    let Some((_, first, _)) = owed.first() else {
+    let mut owed: Vec<Owed> = Vec::new();
+    for (ask, text, near) in named {
+        let joined = joined_prs(text).filter(|(_, around)| open_work(around).is_empty());
+        let (joined, _) = joined.unwrap_or_default();
+        let groups = if joined.is_empty() {
+            vec![open_work(text)]
+        } else {
+            let open = joined.iter().filter(|pr| is_open(pr));
+            open.map(|pr| vec![pr.clone()]).collect()
+        };
+        let groups = groups.into_iter().filter(|subjects| !subjects.is_empty());
+        owed.extend(groups.map(|subjects| Owed {
+            ask,
+            subjects,
+            near,
+            joined: joined.clone(),
+        }));
+    }
+    let Some(first) = owed.first() else {
         return Verdict::Pass;
     };
     let board = match facts.board() {
@@ -337,21 +398,29 @@ fn unnumbered_ask(message: &str, turn: &Turn, facts: &dyn Facts) -> Verdict {
             return Verdict::Unchecked(format!(
                 "The question board could not be read ({e}), so this turn ended without the check \
 that {} carries its question number.",
-                join(first)
+                join(&first.subjects)
             ))
         }
     };
     let said = numbers_in(message);
     let mut unchecked = Verdict::Pass;
-    for (ask, subjects, near) in &owed {
+    for Owed {
+        ask,
+        subjects,
+        near,
+        joined,
+    } in &owed
+    {
         let of_work = |q: &&Question| subjects.iter().any(|s| s.covers(q));
         let open: Vec<&Question> = board.questions.iter().filter(of_work).collect();
-        let beside = numbers_in(near);
+        let mut beside = numbers_in(near);
+        // The number of another joined PR is not this one's.
+        let of_other = |q: &Question| joined.iter().any(|pr| pr.covers(q));
         let numbered = open.iter().any(|q| said.iter().any(|n| n.covers(q)))
             || board
                 .questions
                 .iter()
-                .any(|q| beside.iter().any(|n| n.covers(q)));
+                .any(|q| !of_other(q) && beside.iter().any(|n| n.covers(q)));
         if numbered {
             continue;
         }
@@ -369,6 +438,7 @@ that {} carries its question number.",
             ));
             continue;
         }
+        beside.retain(|n| !board.questions.iter().any(|q| n.covers(q)));
         return Verdict::Block(unfiled_reason(ask, &work, &beside));
     }
     unchecked
