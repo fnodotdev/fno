@@ -1186,29 +1186,38 @@ fn apply_one(me: &Host, local: &Fold, answerer: &str, record: &Value) -> Applied
 /// A refusal stands only under this machine's own stamp. Sealing the same
 /// fields gives the same text, so any other stamp is cleared and the row is
 /// taken up again.
-fn retake_refusals(remote: &Remote, me: &Host, key: &MachineKey) -> Result<(), String> {
-    let reply = remote.execute(
-        "SELECT machine_id, question_id FROM fleet_question_answer \
+fn retake_refusals(
+    remote: &Remote,
+    me: &Host,
+    key: &MachineKey,
+) -> Result<(), crate::backlog::api::ApiError> {
+    let failed = crate::backlog::api::ApiError;
+    let reply = remote
+        .execute(
+            "SELECT machine_id, question_id FROM fleet_question_answer \
 WHERE origin_machine = ? AND refused IS NOT NULL AND reported_at IS NULL",
-        &[SqlValue::Text(me.machine.clone())],
-    )?;
+            &[SqlValue::Text(me.machine.clone())],
+        )
+        .map_err(failed)?;
     for row in &reply.rows {
         let text = |i: usize| row.get(i).and_then(SqlValue::text);
         let (Some(answerer), Some(carrier)) = (text(0), text(1)) else {
             continue;
         };
-        let Some(carried) = fetch_carrier(remote, answerer, carrier)? else {
+        let Some(carried) = fetch_carrier(remote, answerer, carrier).map_err(failed)? else {
             continue;
         };
         let fields = carried.stamp_fields(answerer, carrier, &carried.refused);
         if carried.stamp_proof.as_deref() == Some(me.seal(key, "refusal", &fields).as_str()) {
             continue;
         }
-        remote.execute(
-            "UPDATE fleet_question_answer SET refused = NULL, stamp_proof = NULL \
+        remote
+            .execute(
+                "UPDATE fleet_question_answer SET refused = NULL, stamp_proof = NULL \
 WHERE machine_id = ? AND question_id = ?",
-            &[answerer, carrier].map(|text| SqlValue::Text(text.to_string())),
-        )?;
+                &[answerer, carrier].map(|text| SqlValue::Text(text.to_string())),
+            )
+            .map_err(failed)?;
     }
     Ok(())
 }
@@ -1226,7 +1235,7 @@ fn apply_answers(
     held: &mut Vec<Held>,
 ) -> Result<(usize, usize), String> {
     let key = me.key().map_err(|error| error.0)?;
-    retake_refusals(remote, me, &key)?;
+    retake_refusals(remote, me, &key).map_err(|error| error.0)?;
     let reply = remote.execute(
         &format!(
             "SELECT machine_id, question_id, CAST({NOW} - created_at AS TEXT) \
@@ -1723,7 +1732,8 @@ FROM fleet_question WHERE machine_id != ?"
             continue;
         }
         // The list only says a row needs a look.
-        let Some(peer) = verified_row(remote, view, held, local_copy, machine, qid, &id)? else {
+        let verified = verified_row(remote, view, held, local_copy, machine, qid, &id);
+        let Some(peer) = verified.map_err(|error| error.0)? else {
             continue;
         };
         let host = peer.host.as_str();
@@ -1805,8 +1815,9 @@ fn verified_row(
     machine: &str,
     qid: &str,
     id: &str,
-) -> Result<Option<PeerRow>, String> {
-    let Some(peer) = fetch_row(remote, machine, qid)? else {
+) -> Result<Option<PeerRow>, crate::backlog::api::ApiError> {
+    let fetched = fetch_row(remote, machine, qid).map_err(crate::backlog::api::ApiError)?;
+    let Some(peer) = fetched else {
         return Ok(None);
     };
     if copy_id(qid, &peer.host) != id {
