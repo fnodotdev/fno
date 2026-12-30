@@ -1557,6 +1557,7 @@ impl View {
             return;
         };
         next.degraded = d.degraded.clone();
+        next.decision = d.decision.take();
         next.sel = d.sel;
         next.notes = d.notes.take();
         next.free = d.free.take();
