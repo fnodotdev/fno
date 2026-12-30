@@ -142,7 +142,6 @@ use std::time::Duration;
 /// so a hang can't wedge the caller (a full /target run is long, so this is
 /// generous). Caller may override via `timeout`.
 pub(crate) const DEFAULT_ONE_SHOT_TIMEOUT: Duration = Duration::from_secs(600);
-pub(crate) const OPENCODE_DEFAULT_MODEL: &str = "zai-coding-plan/glm-5.3";
 
 /// v2's `--model` parses `provider/model`; a bare name reads as a provider
 /// with an empty model and the turn dies mid-flight inside the server
@@ -599,9 +598,15 @@ pub fn dispatch_opencode_once(
     );
     let full_prompt = expand_command_seed(&opencode_envelope(&effective_message, from_name));
     if let Some(effort) = effort {
-        let selected_model = model
-            .filter(|model| !model.is_empty())
-            .unwrap_or(OPENCODE_DEFAULT_MODEL);
+        let Some(selected_model) = model.filter(|model| !model.is_empty()) else {
+            // Effort rides the model ref (2.x) or the persisted model state
+            // (1.x); both need a concrete model, and a guess is no name.
+            return AskOutcome::err(
+                "opencode needs a model to set effort: pass -m provider/model (e.g. zai-coding-plan/glm-5.3-flash)"
+                    .to_string(),
+                2,
+            );
+        };
         if let Err(error) = apply_opencode_variant(selected_model, effort) {
             return AskOutcome::err(error, 2);
         }

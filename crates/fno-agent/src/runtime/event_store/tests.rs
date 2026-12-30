@@ -458,3 +458,62 @@ fn count_type_suffix_since_counts_windowed_suffix_rows_and_none_without_store() 
         Some(2)
     );
 }
+
+/// The store-less family read runs the query's type filter: only the
+/// requested type answers (plus the typeless lines `of_types` admits), and
+/// no types still reads all. The premise check pins the read to the
+/// no-store arm, so the test cannot pass through a store it did not mean
+/// to exercise.
+#[test]
+fn journal_text_types_filter_the_no_store_family_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let live = dir.path().join("events.jsonl");
+    let now = chrono::Utc::now();
+    let at = |hours: i64| {
+        (now - chrono::Duration::hours(hours)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    };
+    append(
+        &live,
+        &[
+            checkin(&at(3), "x-aaaa", "wanted checkin"),
+            json!({"ts": at(2), "type": "mux_pane_counters",
+                   "source": "mux", "data": {"panes": []}}),
+            json!({"ts": at(1), "source": "loop", "data": {"scope": "x-aaaa"}}),
+        ],
+    );
+    // The last row carries no trailing newline, the way single-row fixture
+    // writes do: the filtered read must still answer it.
+    let mut fh = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&live)
+        .unwrap();
+    write!(
+        fh,
+        "{}",
+        json!({"ts": at(0), "type": "lead_checkin", "source": "loop",
+               "data": {"scope": "x-aaaa", "change": "wanted last line no newline"}})
+    )
+    .unwrap();
+    drop(fh);
+    assert!(!store_path(&live).exists(), "the fixture writes no store");
+    let text = journal_text_checked(&live, &EventQuery::of_types(&["lead_checkin"])).unwrap();
+    assert!(
+        text.contains("wanted checkin"),
+        "the requested type answers: {text}"
+    );
+    assert!(
+        text.contains("wanted last line no newline"),
+        "a final row with no newline still answers: {text}"
+    );
+    assert!(
+        !text.contains("mux_pane_counters"),
+        "another type drops: {text}"
+    );
+    assert_eq!(
+        text.lines().count(),
+        3,
+        "the two wanted rows and the typeless one pass; the other type drops"
+    );
+    let all = journal_text_checked(&live, &EventQuery::default()).unwrap();
+    assert_eq!(all.lines().count(), 4, "no types reads all");
+}

@@ -47,16 +47,44 @@ impl Core {
             && self.detached_pane_for_agent(a).is_none()
     }
 
+    /// A hand-opened agent that quit leaves its pane to the shell. The pane
+    /// is unnamed (a worker's carries its row's name) and still running, so
+    /// the exited row's ref no longer names what the pane shows.
+    fn mux_ref_left_to_shell(&self, a: &RegistryAgent) -> bool {
+        let Some((sess, pane)) = &a.mux else {
+            return false;
+        };
+        a.exited
+            && sess == &self.session_name
+            && self.panes.get(pane).is_some_and(|e| {
+                e.name.is_none() && e.refused_worker.is_none() && e.pty.is_child_alive()
+            })
+    }
+
     /// The one door a registry snapshot enters `self.agents` through: a stale
     /// same-session `mux` ref on a live attachable row is cleared here, so
     /// every reader (row build, reach, thread door) sees a paneless row.
     pub(crate) fn set_agent_rows(&mut self, mut rows: Vec<RegistryAgent>) {
         for a in &mut rows {
-            if self.mux_ref_dead_on_attachable(a) {
+            if self.mux_ref_dead_on_attachable(a) || self.mux_ref_left_to_shell(a) {
                 a.mux = None;
             }
         }
         self.agents = rows;
+    }
+
+    /// Name an attached pane whose lookup missed when it was opened: a cold
+    /// restore reads only the roster, and a registry-only id misses there.
+    fn name_unnamed_attached_panes(&mut self) {
+        for (id, pid) in &self.attached {
+            let row = self
+                .agents
+                .iter()
+                .find(|a| a.attach_id.as_ref() == Some(id));
+            if let (Some(row), Some(entry)) = (row, self.panes.get_mut(pid)) {
+                entry.name.get_or_insert_with(|| row.name.clone());
+            }
+        }
     }
 
     /// The `CoreMsg::AgentRows` arm body: adopt the fresh row set, repaint the
@@ -93,6 +121,7 @@ impl Core {
             }
         }
         self.set_agent_rows(rows);
+        self.name_unnamed_attached_panes();
         self.branch_by_cwd = branches;
         self.tail_by_session = tails;
         self.ctx_by_session = ctx;

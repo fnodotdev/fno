@@ -70,13 +70,15 @@ Plain `spawn` defaults to the thread lane. Each harness seats that lane under it
 
 A codex thread lives on the shared `codex app-server daemon`. It survives mux death and daemon-lane death, and resumes with `fno agent session resume`. The pane lane seats through the codex pane arm. The headless lane runs one-shot `codex --exec`. All three codex doors pass a `--dry-run` probe.
 
+A codex pane receipt that says `seed: unattempted` means the task was not delivered: fno found no Codex session in the pane, so it sent nothing. Read the pane with `fno mux pane read <pane_id>`, close it, and remove the row with `fno agent session rm <name>`. Then spawn again with `--as thread`.
+
 A gemini thread is refused: `the gemini thread lane is not seatable; add --as headless`, exit 2. A gemini pane is refused on a real spawn. The Gemini CLI was deprecated 2026-07-27. Google's successor is Antigravity. Spawn agy instead. Because the dry run exits before lane seating, a gemini `--dry-run` pane probe still answers exit 0. Only the headless one-shot lane runs a gemini job. `--once` lands there too.
 
 ## Place a pane in a mux workspace
 
 A worker in a pane can join an existing mux workspace and tile beside another pane. Name the pane shape with `--as pane`:
 
-If a pane exits before binding, spawn returns nonzero and keeps a failed row. The error includes its exit result and final screen output. Use the receipt's numeric pane id with `fno mux pane read`. Remove the row with `fno agent session rm <name>`.
+If a pane exits before binding, spawn returns nonzero and writes no registry row. The error includes its exit result and final screen output.
 
 ```bash
 fno agent spawn --name helper \

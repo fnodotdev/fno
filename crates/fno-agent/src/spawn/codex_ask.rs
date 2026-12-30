@@ -142,6 +142,9 @@ pub const WORKER_MEMORIES_KEY: &str = "features.memories";
 /// digest, which loads unrelated worktrees' history into every first turn
 /// and is project knowledge living outside the repo. The user's own codex
 /// sessions never pass through fno's launch argv, so they keep memory.
+/// Only `codex exec` takes this pair: a TUI that joins the shared server
+/// compares each command-line feature with the server and stops on a question
+/// when they differ.
 pub fn lean_worker_flags() -> Vec<String> {
     vec!["-c".to_string(), format!("{WORKER_MEMORIES_KEY}=false")]
 }

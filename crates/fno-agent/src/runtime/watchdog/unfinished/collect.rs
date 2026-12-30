@@ -911,7 +911,7 @@ pub fn publish_report(
     let payload = snapshot_payload(snapshot);
 
     // Mail before the sweep-file write: the change gate compares against the
-    // previous sweep's stamps, and only a settled-ok mail advances them.
+    // previous sweep's stamps, and only a mail that left a copy advances them.
     let (ok, receipt, signature) = unfinished_mail_gate(snapshot, mail_to);
     if !ok {
         note(format!("watchdog mail: {receipt}"));

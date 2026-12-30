@@ -4,8 +4,10 @@
 //! empty. This pass hands the oldest open drafts to a bounded one-shot model
 //! call. The daemon, not the model, decides what ships: a reply is kept only
 //! when its YAML loads as a golden bank task and its own grade passes each
-//! good fixture case and fails each bad one. A kept golden stages into
-//! `<dir>/pending` and waits there; the batch PR on `evals/golden-drafts`
+//! good fixture case and fails each bad one. A draft holds a person's words,
+//! so the pass uses only drafts whose session worked in the repository that
+//! takes the PR. A kept golden stages into `<dir>/pending/<repo key>` and
+//! waits there; the batch PR on `evals/golden-drafts`
 //! opens when `BATCH_SIZE` goldens are staged or the oldest has waited
 //! `BATCH_MAX_AGE_DAYS` days, and while that PR is open every new batch
 //! pushes onto it. A person still reviews and merges it.
@@ -122,7 +124,38 @@ fn validate(repo: &Path, reply: &Reply) -> Result<String, String> {
     }
 }
 
-fn open_drafts(dir: &Path) -> Vec<(String, PathBuf)> {
+fn repo_root(path: &Path) -> PathBuf {
+    crate::paths::canonical_repo_root(path).unwrap_or_else(|| path.to_path_buf())
+}
+
+/// True when the draft's session worked in `repo`. A draft that names no
+/// repository answers false, so its quote stays on this machine.
+fn from_repo(draft: &Path, repo: &Path) -> bool {
+    #[derive(Deserialize)]
+    struct Draft {
+        context: Context,
+    }
+    #[derive(Deserialize)]
+    struct Context {
+        repo: Option<PathBuf>,
+    }
+    std::fs::read_to_string(draft)
+        .ok()
+        .and_then(|text| serde_yaml_ng::from_str::<Draft>(&text).ok())
+        .and_then(|draft| draft.context.repo)
+        .is_some_and(|named| repo_root(&named) == repo_root(repo))
+}
+
+/// The staged batch of one repository, so a golden kept for one never ships
+/// in the PR of another.
+fn pending_dir(dir: &Path, repo: &Path) -> PathBuf {
+    let root = repo_root(repo);
+    let key = blake3::hash(root.as_os_str().as_encoded_bytes()).to_hex();
+    dir.join("pending")
+        .join(key.chars().take(12).collect::<String>())
+}
+
+fn open_drafts(dir: &Path, repo: &Path) -> Vec<(String, PathBuf)> {
     let handled = std::fs::read_to_string(dir.join(".drafted")).unwrap_or_default();
     let done: Vec<&str> = handled
         .lines()
@@ -137,7 +170,7 @@ fn open_drafts(dir: &Path) -> Vec<(String, PathBuf)> {
         .filter_map(|p| {
             let hash = p.file_stem()?.to_string_lossy().into_owned();
             let at = std::fs::metadata(&p).and_then(|m| m.modified()).ok()?;
-            (!done.contains(&hash.as_str())).then_some((at, hash, p))
+            (!done.contains(&hash.as_str()) && from_repo(&p, repo)).then_some((at, hash, p))
         })
         .collect();
     // Oldest first: the 30-day expiry takes the oldest drafts.
@@ -164,14 +197,14 @@ pub(crate) fn max_per_day(repo: &Path) -> usize {
 }
 
 /// Stage a kept golden for the next batch: bank bytes under
-/// `<dir>/pending/bank/<id>.yaml`, fixture bytes under
-/// `<dir>/pending/fixtures/<id>.yaml`. Their mtimes are the kept-at
+/// `<pending>/bank/<id>.yaml`, fixture bytes under
+/// `<pending>/fixtures/<id>.yaml`. Their mtimes are the kept-at
 /// timestamps, and `create_new` refuses a duplicate staged id so a second
 /// keep can never silently overwrite the first.
-fn stage(dir: &Path, id: &str, bank: &str, fixture: &str) -> std::io::Result<()> {
+fn stage(pending: &Path, id: &str, bank: &str, fixture: &str) -> std::io::Result<()> {
     use std::io::Write as _;
-    let bank_dir = dir.join("pending").join("bank");
-    let fix_dir = dir.join("pending").join("fixtures");
+    let bank_dir = pending.join("bank");
+    let fix_dir = pending.join("fixtures");
     std::fs::create_dir_all(&bank_dir)?;
     std::fs::create_dir_all(&fix_dir)?;
     let bank_path = bank_dir.join(format!("{id}.yaml"));
@@ -200,8 +233,8 @@ fn stage(dir: &Path, id: &str, bank: &str, fixture: &str) -> std::io::Result<()>
 }
 
 /// The staged batch: (file name, kept-at) pairs, oldest keep first.
-fn pending_files(dir: &Path) -> Vec<(String, std::time::SystemTime)> {
-    let bank = dir.join("pending").join("bank");
+fn pending_files(pending: &Path) -> Vec<(String, std::time::SystemTime)> {
+    let bank = pending.join("bank");
     let mut found: Vec<(std::time::SystemTime, String)> = std::fs::read_dir(&bank)
         .into_iter()
         .flatten()
@@ -229,7 +262,7 @@ fn pending_stale(pending: &[(String, std::time::SystemTime)], now: std::time::Sy
         .unwrap_or(false)
 }
 
-/// One daily pass. Kept goldens stage into `<dir>/pending` and ship in
+/// One daily pass. Kept goldens stage into [`pending_dir`] and ship in
 /// batches through `open` (bank_pr::ship): the batch PR opens at BATCH_SIZE
 /// staged goldens or when the oldest has waited BATCH_MAX_AGE_DAYS days,
 /// and an open batch PR takes every new batch as a push. Returns the counts
@@ -243,8 +276,9 @@ pub(crate) fn fill(
     open: Open,
 ) -> Result<Value, String> {
     let route = crate::reader_route::resolve(repo, "golden-drafter", None, MODEL);
+    let staged = pending_dir(dir, repo);
     let (mut kept, mut dropped) = (Vec::new(), 0u64);
-    for (hash, path) in open_drafts(dir).into_iter().take(max) {
+    for (hash, path) in open_drafts(dir, repo).into_iter().take(max) {
         let draft = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
         let reply = spawn(
             &format!("golden-drafter-{hash}"),
@@ -274,7 +308,7 @@ pub(crate) fn fill(
             continue;
         }
         match validate(repo, &reply) {
-            Ok(id) => match stage(dir, &id, &reply.bank, &reply.fixture) {
+            Ok(id) => match stage(&staged, &id, &reply.bank, &reply.fixture) {
                 Ok(()) => {
                     record(dir, &hash, &format!("kept {id}"), &path);
                     kept.push(id);
@@ -303,14 +337,14 @@ pub(crate) fn fill(
             }
         }
     }
-    let pending = pending_files(dir);
+    let pending = pending_files(&staged);
     if pending.is_empty() {
         return Ok(json!({"kept": kept.len(), "dropped": dropped}));
     }
     let mut edits: Vec<(PathBuf, Vec<u8>)> = Vec::new();
     for (name, _) in &pending {
-        let bank = dir.join("pending").join("bank").join(name);
-        let fix = dir.join("pending").join("fixtures").join(name);
+        let bank = staged.join("bank").join(name);
+        let fix = staged.join("fixtures").join(name);
         let bytes = std::fs::read(&bank).map_err(|e| format!("pending {}: {e}", bank.display()))?;
         let fix_bytes =
             std::fs::read(&fix).map_err(|e| format!("pending {}: {e}", fix.display()))?;
@@ -339,8 +373,12 @@ pub(crate) fn fill(
     // Shipped: clear the stage. A refusal above leaves it intact for the
     // next pass.
     for (name, _) in &pending {
-        let _ = std::fs::remove_file(dir.join("pending").join("bank").join(name));
-        let _ = std::fs::remove_file(dir.join("pending").join("fixtures").join(name));
+        for part in ["bank", "fixtures"] {
+            let path = staged.join(part).join(name);
+            if let Err(e) = std::fs::remove_file(&path) {
+                eprintln!("golden drafts: {} shipped and stays: {e}", path.display());
+            }
+        }
     }
     Ok(json!({"kept": kept.len(), "dropped": dropped, "pr": url}))
 }

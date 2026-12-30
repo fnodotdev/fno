@@ -312,7 +312,7 @@ impl Seams for Live {
             });
         };
         let program = argv.remove(0);
-        let out = clock::run(Call {
+        let out = clock::run_settled(Call {
             program: std::ffi::OsStr::new(&program),
             args: &argv,
             stdin: None,
@@ -444,7 +444,7 @@ impl Seams for Live {
     }
 
     fn merge(&self, pr: i64, cwd: &Path) -> Result<Value, DoorError> {
-        clock::door(
+        clock::door_settled(
             &["authorized-merge"],
             Some(
                 &json!({"op": "merge", "argv": [pr.to_string()], "authority": "durable_grant", "cwd": cwd}),

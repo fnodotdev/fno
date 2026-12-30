@@ -758,6 +758,14 @@ pub fn promote(
         receipt.insert("vacated_scope".into(), json!(vacated_scope));
         receipt.insert("vacated_level".into(), json!(vacated_level));
         receipt.insert("lead_loop_armed".into(), manifest.is_some().into());
+        if manifest.is_none() {
+            // The hq door keeps granting with the loop off; the notice
+            // carries the same remedy the spawn gate refuses with.
+            receipt.insert(
+                "notice".into(),
+                json!("lead loop disabled: enable it with `fno config set lead.enabled true`"),
+            );
+        }
         Ok(reg.entries.clone())
     })
     .map_err(|e| format!("the registry write failed: {e}"))??;

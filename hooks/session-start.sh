@@ -278,7 +278,20 @@ if [[ -f "$hygiene_helper" ]]; then
         loc_branch="$(printf '%s\n' "$loc_out" | sed -n 's/^branch=//p' | head -1)"
         loc_nested="$(printf '%s\n' "$loc_out" | sed -n 's/^nested_count=//p' | head -1)"
         hygiene_notes=""
-        if [[ "$loc_verdict" == "canonical-protected" ]]; then
+        loc_scope=""
+        # The same answer the write guard reads, so an unmanaged repo hears
+        # no footnote rule. No answer keeps the note.
+        if [[ "$loc_verdict" == "canonical-protected" ]] \
+            && source "${SCRIPT_DIR}/lib/guard-scope.sh" 2>/dev/null; then
+            # The cached codex pass is shared across sessions, so it asks
+            # about the repo alone.
+            if [[ "$skip_session_bound" == "1" ]]; then
+                loc_scope="$(unset CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID; fno_guard_scope "" "$PWD" 3)"
+            else
+                loc_scope="$(fno_guard_scope "$(cat "${CONTEXT_HOOK_INPUT:-/dev/null}" 2>/dev/null || true)" "$PWD" 3)"
+            fi
+        fi
+        if [[ "$loc_verdict" == "canonical-protected" && "$loc_scope" != "open" ]]; then
             hygiene_notes="- You are on canonical \`${loc_branch:-main}\` in the shared checkout. Implementation work should run in a worktree (\`fno agent workspace worktree ensure --repo . --name <slug> --harness <yours>\` picks the location your policy resolves to); sibling terminals share \`.fno/\`."
         fi
         if [[ -n "$loc_nested" && "$loc_nested" != "0" ]]; then

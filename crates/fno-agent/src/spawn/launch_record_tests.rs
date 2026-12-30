@@ -21,8 +21,40 @@ fn reads_and_help_are_not_launches() {
         "codex thread list",
         "codex login",
         "codex",
+        "CODEX_HOME=/tmp/h codex plugin list",
+        "codex --enable hooks --remote unix://run.sock plugin list --json",
+        "codex help remote-control",
+        "codex queue 0197abcd hello",
+        "codex agents",
+        "codex e resume abc",
+        "opencode models",
+        "opencode --log-level debug session list",
+        "pi list",
+        "gemini mcp list",
+        "grok models",
+        "agy plugin install /w",
+        "cursor-agent status",
+        "zcode doctor",
+        "muse auth",
+        "muse resume --last",
     ] {
         assert!(parse_command(cmd, "/repo").is_empty(), "{cmd}");
+    }
+    for cmd in [
+        "codex \"plugin list\"",
+        "codex -p work review",
+        "codex fork --last",
+        "codex e go",
+        "opencode run models",
+        "opencode \"list models\"",
+        "gemini -p models",
+        "gemini -i mcp",
+        "grok agent stdio",
+        "muse exec go",
+        "zcode --prompt=go --output-format stream-json",
+        "grok wrap make",
+    ] {
+        assert_eq!(parse_command(cmd, "/repo").len(), 1, "{cmd}");
     }
 }
 

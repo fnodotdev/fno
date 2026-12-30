@@ -113,6 +113,9 @@ pub struct GcRow {
     /// row; `Some` carries the park's `on`. `None` when no live park
     /// names the row's session.
     pub person_park: Option<String>,
+    /// A mux portal shows this row's session, so a person can read it and
+    /// type to it ([`crate::gc_inventory::PortalSeats`]).
+    pub on_screen: bool,
 }
 
 /// The statuses that complete a PLANNING assignment: the plan was written
@@ -253,6 +256,9 @@ pub enum KeepReason {
     /// over (the question closed, the park ended), so the wake that ends
     /// the wait finds its row.
     PersonPark { on: String },
+    /// A portal shows the row: retiring it would leave a half on screen
+    /// that no peer can reach by name.
+    OnScreen,
 }
 
 impl KeepReason {
@@ -270,6 +276,7 @@ impl KeepReason {
                 "open pr unread: the branch PR read answered nothing"
             }
             KeepReason::PersonPark { .. } => "person park",
+            KeepReason::OnScreen => "on screen: a portal shows this agent",
         }
     }
 }
@@ -336,6 +343,16 @@ pub fn gc_decide(row: &GcRow, grace_secs: i64) -> (GcAction, Option<KeepReason>)
         .is_some_and(|age| age >= EXIT_ROW_REAP_SECS)
     {
         return (GcAction::Retire, None);
+    }
+    // A shown row outlives its idle window: a turn-end `done` report is no
+    // sign the person is through with it. Finished node work and a paused
+    // node still retire, so a portal left open never pins a finished worker.
+    if row.on_screen
+        && row.paused.is_none()
+        && !row.eval_finished
+        && !matches!(row.work, WorkState::AllDone { .. })
+    {
+        return (GcAction::Keep, Some(KeepReason::OnScreen));
     }
     // A pending question in the row's own transcript outranks a self-report:
     // `tail_done`/`reported_done` answering "done" is exactly what a live
@@ -1674,6 +1691,12 @@ pub fn maybe_retirement_sweep(
 /// while `retirement_sweep` is slowed.
 pub const ROSTER_SWEEP_INTERVAL: Duration = Duration::from_secs(300);
 
+/// Whether a `claude` binary stands on this process's `PATH`.
+fn claude_on_path() -> bool {
+    std::env::var_os("PATH")
+        .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join("claude").is_file()))
+}
+
 pub fn maybe_roster_sweep(
     last_sweep: &mut Instant,
     in_flight: &Arc<AtomicBool>,
@@ -1741,10 +1764,14 @@ pub fn maybe_roster_sweep(
         let detail = format!("roster={roster_detail}");
         let acted = roster.retired.len();
         let skip_reason = if acted == 0 {
-            Some(if roster.instrument_unread {
+            Some(if !roster.instrument_unread {
+                "no_rows"
+            } else if claude_on_path() {
                 "registry_unreadable"
             } else {
-                "no_rows"
+                // No claude installed means no claude roster to read. The
+                // sweep still removed nothing, and nothing is broken.
+                "claude_absent"
             })
         } else {
             None
@@ -2879,6 +2906,7 @@ mod tests {
             eval_finished: false,
             exited_age_s: None,
             person_park: None,
+            on_screen: false,
         }
     }
 
@@ -3536,6 +3564,37 @@ mod tests {
             );
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_portal_keeps_a_quiet_row_until_its_work_is_done() {
+        let shown = GcRow {
+            tail_done: true,
+            transcript_age_s: Some(1145),
+            on_screen: true,
+            ..hand_started()
+        };
+        assert_eq!(
+            gc_decide(&shown, 900),
+            (GcAction::Keep, Some(KeepReason::OnScreen))
+        );
+        let closed = GcRow {
+            on_screen: false,
+            ..shown.clone()
+        };
+        assert_eq!(gc_decide(&closed, 900).0, GcAction::Retire);
+        let finished = GcRow {
+            work: WorkState::AllDone {
+                nodes: vec!["N1".into()],
+            },
+            ..shown.clone()
+        };
+        assert_eq!(gc_decide(&finished, 900).0, GcAction::Retire);
+        let exited = GcRow {
+            exited_age_s: Some(EXIT_ROW_REAP_SECS),
+            ..shown
+        };
+        assert_eq!(gc_decide(&exited, 900).0, GcAction::Retire);
     }
 
     /// The measured failure (2026-12-27): a spawn row whose newest stop was

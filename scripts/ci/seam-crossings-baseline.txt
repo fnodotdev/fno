@@ -59,22 +59,23 @@ crossing	crates/fno-agent/src/gate/target_start.rs	let mut ensure_cmd = Command:
 crossing	crates/fno-agent/src/runtime/arm_repair.rs	let child = std::process::Command::new(crate::scrape::fno_bin())
 crossing	crates/fno-agent/src/runtime/arm_repair.rs	let mut child = std::process::Command::new(crate::scrape::fno_bin());
 crossing	crates/fno-agent/src/runtime/attach.rs	let output = std::process::Command::new(crate::scrape::fno_bin())
+crossing	crates/fno-agent/src/runtime/board_render_arm.rs	let bin = crate::scrape::fno_bin();
 crossing	crates/fno-agent/src/runtime/claim_cli/reap.rs	let bin = crate::scrape::fno_bin().to_string_lossy().into_owned();
 crossing	crates/fno-agent/src/runtime/claim_cli/reap.rs	let bin = crate::scrape::fno_bin().to_string_lossy().into_owned();
 crossing	crates/fno-agent/src/runtime/claim_cli/reap.rs	let output = std::process::Command::new(crate::scrape::fno_bin())
-crossing	crates/fno-agent/src/runtime/daemon.rs	let Ok(out) = std::process::Command::new(crate::scrape::fno_bin())
 crossing	crates/fno-agent/src/runtime/daemon/fleet_arms.rs	let mut cmd = std::process::Command::new(crate::scrape::fno_bin());
 crossing	crates/fno-agent/src/runtime/daemon/fleet_arms.rs	let fno_bin = crate::scrape::fno_bin().to_string_lossy().into_owned();
 crossing	crates/fno-agent/src/runtime/daemon/fleet_arms.rs	crate::scrape::fno_bin().to_string_lossy().into_owned(),
+crossing	crates/fno-agent/src/runtime/daemon/pane_presence.rs	let Ok(out) = std::process::Command::new(crate::scrape::fno_bin())
 crossing	crates/fno-agent/src/runtime/delivery/pane.rs	let mut cmd = std::process::Command::new(crate::scrape::fno_bin());
 crossing	crates/fno-agent/src/runtime/gc.rs	let out = std::process::Command::new(crate::scrape::fno_bin())
 crossing	crates/fno-agent/src/runtime/gc.rs	let mut cmd = std::process::Command::new(crate::scrape::fno_bin());
-crossing	crates/fno-agent/src/runtime/gc_native.rs	let mut child = std::process::Command::new(crate::scrape::fno_bin())
+crossing	crates/fno-agent/src/runtime/gc_native.rs	std::process::Command::new(crate::scrape::fno_bin())
 crossing	crates/fno-agent/src/runtime/hook/front/common.rs	pub(crate) fn fno_bin() -> Option<PathBuf> {
 crossing	crates/fno-agent/src/runtime/hook/front/user_prompt.rs	if let Some(fno) = super::fno_bin() {
 crossing	crates/fno-agent/src/runtime/hook/join_partition_guard.rs	let mut cmd = std::process::Command::new("fno");
 crossing	crates/fno-agent/src/runtime/lead_checkin.rs	let mut argv = vec![fno_bin()];
-crossing	crates/fno-agent/src/runtime/lead_wake_triggers.rs	let bin = crate::scrape::fno_bin();
+crossing	crates/fno-agent/src/runtime/lead_wake_triggers.rs	let mut cmd = std::process::Command::new(crate::scrape::fno_bin());
 crossing	crates/fno-agent/src/runtime/loop_target.rs	let fno_bin = crate::loopcheck::loopcheck_fno_bin();
 crossing	crates/fno-agent/src/runtime/machine_load.rs	let bin = crate::scrape::fno_bin();
 crossing	crates/fno-agent/src/runtime/machine_mail.rs	let mut command = Command::new(crate::scrape::fno_bin());
@@ -83,7 +84,7 @@ crossing	crates/fno-agent/src/runtime/mail_remote.rs	crate::scrape::fno_bin()
 crossing	crates/fno-agent/src/runtime/notify_dispatch.rs	let bin = crate::scrape::fno_bin();
 crossing	crates/fno-agent/src/runtime/observer/mod.rs	let spawned = std::process::Command::new(crate::scrape::fno_bin())
 crossing	crates/fno-agent/src/runtime/pane_stop.rs	crate::scrape::fno_bin()
-crossing	crates/fno-agent/src/runtime/pane_stop.rs	let mut child = std::process::Command::new(crate::scrape::fno_bin())
+crossing	crates/fno-agent/src/runtime/pane_stop.rs	std::process::Command::new(crate::scrape::fno_bin())
 crossing	crates/fno-agent/src/runtime/recovery_sweep/live.rs	crate::scrape::fno_bin()
 crossing	crates/fno-agent/src/runtime/restart_run.rs	let mut kill = std::process::Command::new(crate::scrape::fno_bin());
 crossing	crates/fno-agent/src/runtime/resume_wake.rs	let out = std::process::Command::new(crate::scrape::fno_bin())
@@ -158,7 +159,6 @@ resolver	crates/fno-agent/src/gate/loopcheck.rs	pub(crate) fn loopcheck_fno_bin(
 resolver	crates/fno-agent/src/gate/merge_architect_tests.rs	fn live_calibration() {
 resolver	crates/fno-agent/src/paths_cli_tests.rs	fn class_homes_answer_the_platform_default_with_no_pins() {
 resolver	crates/fno-agent/src/paths_cli_tests.rs	fn class_home_template_config_answers_the_platform_default() {
-resolver	crates/fno-agent/src/runtime/board_render_arm.rs	fn run_render_pass_within(deadline: Duration) -> Result<(), (i32, String)> {
 resolver	crates/fno-agent/src/runtime/fleet_load_tests.rs	fn pinned_home(dir: &Path) -> AgentsHome {
 resolver	crates/fno-agent/src/runtime/fleet_load_tests.rs	fn build_curve_fixture(tag: &str) -> PathBuf {
 resolver	crates/fno-agent/src/runtime/fleet_load_tests.rs	fn inputs(dir: &Path, home: AgentsHome, budget: Option<u64>) -> Inputs {

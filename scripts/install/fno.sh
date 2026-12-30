@@ -3,7 +3,7 @@
 #
 # Served at https://fno.sh and run as:
 #
-#     curl -fsSL fno.sh | sh
+#     curl -fsSL https://fno.sh | sh
 #
 # The only thing the user must already have is curl (or wget). The script
 # installs the release binaries; no Python and no uv are involved:

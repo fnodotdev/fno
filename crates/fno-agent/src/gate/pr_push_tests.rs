@@ -9,7 +9,7 @@ use std::process::Command;
 #[test]
 fn guarded_push_refuses_a_protected_branch_and_runs_no_push() {
     let dir = tempfile::tempdir().unwrap();
-    let body = "#!/bin/sh\nD=\"$(dirname \"$0\")\"\necho \"git $*\" >> \"$D/git.log\"\ncase \"$1 $2\" in\n  \"rev-parse --abbrev-ref\") echo main; exit 0 ;;\nesac\necho pushed\nexit 0\n";
+    let body = "#!/bin/sh\nD=\"$(dirname \"$0\")\"\necho \"git $*\" >> \"$D/git.log\"\ncase \"$1 $2\" in\n  \"branch --show-current\") echo main; exit 0 ;;\nesac\necho pushed\nexit 0\n";
     let git = write_exec(dir.path(), "git", body);
     let ctx = PushCtx {
         git_bin: git.to_string_lossy().into_owned(),
@@ -41,21 +41,21 @@ fn guarded_push_refuses_a_protected_branch_and_runs_no_push() {
         // no name to check.
         (
             "branch-read-fails",
-            "#!/bin/sh\nD=\"$(dirname \"$0\")\"\necho \"git $*\" >> \"$D/git.log\"\ncase \"$1 $2\" in\n  \"rev-parse --abbrev-ref\") echo 'fatal: bad object HEAD' >&2; exit 128 ;;\nesac\nexit 0\n",
+            "#!/bin/sh\nD=\"$(dirname \"$0\")\"\necho \"git $*\" >> \"$D/git.log\"\ncase \"$1 $2\" in\n  \"branch --show-current\") echo 'fatal: bad object HEAD' >&2; exit 128 ;;\nesac\nexit 0\n",
             false,
         ),
-        // A read that exits 0 and prints no name (ambiguous HEAD) is the
+        // A read that exits 0 and prints no name (a detached HEAD) is the
         // same read error: no name is never a pushable branch.
         (
             "branch-read-empty",
-            "#!/bin/sh\nD=\"$(dirname \"$0\")\"\necho \"git $*\" >> \"$D/git.log\"\nif [ \"$1 $2\" = \"rev-parse --abbrev-ref\" ]; then exit 0; fi\nexit 0\n",
+            "#!/bin/sh\nD=\"$(dirname \"$0\")\"\necho \"git $*\" >> \"$D/git.log\"\nif [ \"$1 $2\" = \"branch --show-current\" ]; then exit 0; fi\nexit 0\n",
             false,
         ),
         // The branch read answers (non-protected); the status read fails,
         // so the tree's state is unknown.
         (
             "status-read-fails",
-            "#!/bin/sh\nD=\"$(dirname \"$0\")\"\necho \"git $*\" >> \"$D/git.log\"\ncase \"$1 $2\" in\n  \"rev-parse --abbrev-ref\") echo feat; exit 0 ;;\n  \"status --porcelain\") echo 'fatal: bad object HEAD' >&2; exit 128 ;;\nesac\nexit 0\n",
+            "#!/bin/sh\nD=\"$(dirname \"$0\")\"\necho \"git $*\" >> \"$D/git.log\"\ncase \"$1 $2\" in\n  \"branch --show-current\") echo feat; exit 0 ;;\n  \"status --porcelain\") echo 'fatal: bad object HEAD' >&2; exit 128 ;;\nesac\nexit 0\n",
             true,
         ),
     ];
@@ -75,7 +75,7 @@ fn guarded_push_refuses_a_protected_branch_and_runs_no_push() {
         assert_eq!(run_push(&argv), 4, "{name}");
         let case_log = std::fs::read_to_string(case_dir.path().join("git.log")).unwrap();
         assert!(
-            case_log.contains("rev-parse --abbrev-ref"),
+            case_log.contains("branch --show-current"),
             "{name}: the guard read the branch: {case_log}"
         );
         assert_eq!(
@@ -109,15 +109,15 @@ fn guarded_push_refuses_a_protected_branch_and_runs_no_push() {
             "git status failed",
         ),
         (
-            "phase-revparse-fails",
-            format!("#!/bin/sh\nREAL=\"{real}\"\nif [ \"$1\" = \"rev-parse\" ]; then echo 'fatal: bad object HEAD' >&2; exit 128; fi\nexec \"$REAL\" \"$@\"\n"),
+            "phase-branchread-fails",
+            format!("#!/bin/sh\nREAL=\"{real}\"\nif [ \"$1\" = \"branch\" ]; then echo 'fatal: bad object HEAD' >&2; exit 128; fi\nexec \"$REAL\" \"$@\"\n"),
             3,
             "refused",
             "git branch read failed",
         ),
         (
-            "phase-revparse-empty",
-            format!("#!/bin/sh\nREAL=\"{real}\"\nif [ \"$1\" = \"rev-parse\" ]; then exit 0; fi\nexec \"$REAL\" \"$@\"\n"),
+            "phase-branchread-empty",
+            format!("#!/bin/sh\nREAL=\"{real}\"\nif [ \"$1\" = \"branch\" ]; then exit 0; fi\nexec \"$REAL\" \"$@\"\n"),
             3,
             "refused",
             "git branch read failed",
@@ -151,13 +151,64 @@ fn guarded_push_refuses_a_protected_branch_and_runs_no_push() {
         let repo = tempfile::tempdir().unwrap();
         renamed_checkout(repo.path(), "feat-old", "feat-new");
         let gh = open_prs_gh(repo.path(), &heads);
-        let got = push_target("git", gh.to_str().unwrap(), repo.path(), "feat-new");
+        let gh = gh.to_str().unwrap();
+        let got = push_target("git", gh, repo.path(), "feat-new", Some("main"));
         match (want, got) {
             (Some(target), Ok(pushed)) => assert_eq!(pushed, target),
             (None, Err((code, _))) => assert_eq!(code, 3),
             (want, got) => panic!("heads {heads:?}: want {want:?}, got {got:?}"),
         }
     }
+}
+
+/// A tag named like a protected branch skews `rev-parse --abbrev-ref`
+/// (git answers `heads/main` to dodge the tag), so both guards read
+/// `branch --show-current`. With the tag planted on a real main checkout,
+/// each guard still refuses, and the refusal quotes `main`.
+#[test]
+fn a_tag_named_main_on_branch_main_still_refuses_push_and_rebase() {
+    let _path = crate::path_test_guard();
+    // Rebase leg: the tag sits on the checked-out main.
+    let tmp = tempfile::tempdir().unwrap();
+    let work = init_repo_with_origin(tmp.path());
+    let real = git_exe();
+    run_git(&work, &["tag", "main"]);
+    let (rc, v) = phase_a("origin/main", &work, &real);
+    assert_eq!(rc, 3);
+    assert_eq!(str_field(&v, "status"), "refused");
+    assert!(
+        str_field(&v, "reason").contains("on protected branch 'main'"),
+        "{}",
+        str_field(&v, "reason")
+    );
+    assert!(
+        !work.join(".git/rebase-merge").exists(),
+        "no rebase started"
+    );
+
+    // Push leg: the same-shaped repo refuses before anything pushes.
+    let dir = tempfile::tempdir().unwrap();
+    let repo = init_repo_with_origin(dir.path());
+    run_git(&repo, &["tag", "main"]);
+    let ctx = PushCtx {
+        git_bin: real,
+        gh_bin: "gh".to_string(),
+        fno_bin: "fno".to_string(),
+        cwd: repo,
+        stamps_dir: dir.path().to_path_buf(),
+        force: true,
+        lease: None,
+        remote_branch: None,
+        source: None,
+        unattended: false,
+    };
+    let failed = match guarded_push(&ctx, "") {
+        PushOutcome::PushFailed(msg) => msg,
+        PushOutcome::Pushed { .. } => panic!("the tagged main pushed"),
+        PushOutcome::InFlight { .. } => panic!("in-flight before the guard"),
+        PushOutcome::Unreadable(msg) => panic!("unreadable: {msg}"),
+    };
+    assert!(failed.contains("protected branch 'main'"), "{failed}");
 }
 
 #[test]
@@ -168,17 +219,17 @@ fn guarded_push_answers_unreadable_when_the_branch_read_fails_or_names_nothing()
     let cases: [(&str, &str, &str); 3] = [
         (
             "branch-read-fails",
-            "#!/bin/sh\nD=\"$(dirname \"$0\")\"\necho \"git $*\" >> \"$D/git.log\"\ncase \"$1 $2\" in\n  \"rev-parse --abbrev-ref\") echo 'fatal: bad object HEAD' >&2; exit 128 ;;\nesac\nexit 0\n",
+            "#!/bin/sh\nD=\"$(dirname \"$0\")\"\necho \"git $*\" >> \"$D/git.log\"\ncase \"$1 $2\" in\n  \"branch --show-current\") echo 'fatal: bad object HEAD' >&2; exit 128 ;;\nesac\nexit 0\n",
             "git branch read failed (fatal: bad object HEAD)",
         ),
         (
             "branch-read-silent-fails",
-            "#!/bin/sh\nD=\"$(dirname \"$0\")\"\necho \"git $*\" >> \"$D/git.log\"\ncase \"$1 $2\" in\n  \"rev-parse --abbrev-ref\") exit 128 ;;\nesac\nexit 0\n",
-            "git branch read failed (git rev-parse exited nonzero)",
+            "#!/bin/sh\nD=\"$(dirname \"$0\")\"\necho \"git $*\" >> \"$D/git.log\"\ncase \"$1 $2\" in\n  \"branch --show-current\") exit 128 ;;\nesac\nexit 0\n",
+            "git branch read failed (git branch exited nonzero)",
         ),
         (
             "branch-read-empty",
-            "#!/bin/sh\nD=\"$(dirname \"$0\")\"\necho \"git $*\" >> \"$D/git.log\"\nif [ \"$1 $2\" = \"rev-parse --abbrev-ref\" ]; then exit 0; fi\nexit 0\n",
+            "#!/bin/sh\nD=\"$(dirname \"$0\")\"\necho \"git $*\" >> \"$D/git.log\"\nif [ \"$1 $2\" = \"branch --show-current\" ]; then exit 0; fi\nexit 0\n",
             "git branch read failed (empty branch name)",
         ),
     ];
@@ -205,7 +256,7 @@ fn guarded_push_answers_unreadable_when_the_branch_read_fails_or_names_nothing()
         };
         assert_eq!(msg, want_msg, "{name}");
         let log = std::fs::read_to_string(dir.path().join("git.log")).unwrap();
-        assert!(log.contains("rev-parse --abbrev-ref"), "{name}: {log}");
+        assert!(log.contains("branch --show-current"), "{name}: {log}");
         assert!(!log.contains(" push"), "{name}: nothing pushed: {log}");
     }
 }
@@ -591,6 +642,220 @@ fn the_shrink_gate_enforces_the_configured_cap_and_an_unset_knob_allows_net_new_
     assert_eq!(run_push(&argv), 0);
 }
 
+/// A work repo off a bare whose default branch is `default`, with no
+/// origin/HEAD anywhere: the clone is a plain init plus remote add, so the
+/// resolver must ask the remote itself. The base commit carries one test;
+/// `feat_body` writes lib.rs on feature/cap so one fixture serves push and
+/// refuse.
+fn default_branch_repo(dir: &std::path::Path, default: &str, feat_body: &str) -> (String, String) {
+    let origin = dir.join("origin.git");
+    let work = dir.join("work");
+    std::fs::create_dir(&origin).unwrap();
+    let o = Command::new("git")
+        .args(["init", "-q", "--bare", "-b", default])
+        .current_dir(&origin)
+        .output()
+        .unwrap();
+    assert!(o.status.success());
+    std::fs::create_dir(&work).unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(["-c", "core.hooksPath="])
+            .args(args)
+            .current_dir(&work)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "-q", "-b", default]);
+    git(&["config", "user.email", "test@example.com"]);
+    git(&["config", "user.name", "test"]);
+    git(&["remote", "add", "origin", origin.to_str().unwrap()]);
+    std::fs::write(work.join("lib.rs"), "#[test]\nfn kept_case() {}\n").unwrap();
+    git(&["add", "lib.rs"]);
+    git(&["commit", "-q", "-m", "base"]);
+    git(&["push", "-q", "origin", default]);
+    git(&["checkout", "-q", "-b", "feature/cap"]);
+    std::fs::write(work.join("lib.rs"), feat_body).unwrap();
+    git(&["add", "lib.rs"]);
+    git(&["commit", "-q", "-m", "feat: off the default branch"]);
+    (
+        origin.to_str().unwrap().to_string(),
+        work.to_str().unwrap().to_string(),
+    )
+}
+
+/// One resolved base serves the whole push. Admit: off a master-default
+/// remote with fno's own untracked files present and no .gitignore, the
+/// push exits 0, which proves every range resolved (an unresolved base
+/// dies at the commit-log read, exit 4) and the exclude pass hid fno's
+/// files. A lying refs/remotes/origin/HEAD sits in the clone the whole
+/// run: the push never consults that ref, the resolver asks the remote.
+/// Withhold: a push of the default branch itself refuses whatever the
+/// name, and an origin with no answer refuses with one line before any
+/// range is diffed.
+#[test]
+fn all_base_branch_contracts_in_one_declaration() {
+    let dir = tempfile::tempdir().unwrap();
+    let (origin, work) = default_branch_repo(
+        dir.path(),
+        "master",
+        "#[test]\nfn kept_case() {}\n\nfn helper() {}\n",
+    );
+    std::fs::create_dir_all(format!("{work}/.fno")).unwrap();
+    std::fs::write(format!("{work}/.fno/state.json"), "{}\n").unwrap();
+    std::fs::create_dir_all(format!("{work}/.claude/worktrees/junk")).unwrap();
+    std::fs::write(format!("{work}/.claude/worktrees/junk/note.txt"), "n\n").unwrap();
+    // Plant a lying origin/HEAD: the trap this work replaces read that ref
+    // and answered "main" when it was unset, so on a master-default repo it
+    // answered wrong before any push. The push never consults it: the
+    // resolver asks the remote, answers master, and the same push exits 0.
+    let lie = Command::new("git")
+        .args([
+            "-c",
+            "core.hooksPath=",
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/heads/main",
+        ])
+        .current_dir(&work)
+        .output()
+        .unwrap();
+    assert!(lie.status.success());
+    let argv = [
+        "--cwd",
+        work.as_str(),
+        "--no-preflight",
+        "--stamps-dir",
+        dir.path().join("stamps").to_str().unwrap(),
+    ]
+    .map(str::to_string);
+    assert_eq!(run_push(&argv), 0);
+    let branches = Command::new("git")
+        .args(["-C", origin.as_str(), "branch"])
+        .output()
+        .unwrap();
+    let remote_out = String::from_utf8_lossy(&branches.stdout).into_owned();
+    assert!(
+        remote_out.contains("feature/cap"),
+        "the push landed on the bare remote: {remote_out}"
+    );
+
+    // Withhold: on a remote whose default is trunk, a direct trunk push is
+    // the default branch itself. PROTECTED holds the four usual names; the
+    // resolved answer holds every other name a remote can pick, with the
+    // same refusal line. A commit sits unpushed on trunk and the exclude
+    // pass hides fno's files, so only the resolved-base refusal can fire.
+    let dir = tempfile::tempdir().unwrap();
+    let feat_body = "#[test]\nfn kept_case() {}\n\nfn helper() {}\n";
+    let (origin, work) = default_branch_repo(dir.path(), "trunk", feat_body);
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(["-c", "core.hooksPath="])
+            .args(args)
+            .current_dir(&work)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["checkout", "-q", "trunk"]);
+    std::fs::write(
+        format!("{work}/lib.rs"),
+        "#[test]\nfn kept_case() {}\n\nfn trunk_edit() {}\n",
+    )
+    .unwrap();
+    git(&["add", "lib.rs"]);
+    git(&["commit", "-q", "-m", "direct on the default branch"]);
+    std::fs::create_dir_all(format!("{work}/.fno")).unwrap();
+    std::fs::write(format!("{work}/.fno/state.json"), "{}\n").unwrap();
+    let argv = [
+        "--cwd",
+        work.as_str(),
+        "--no-preflight",
+        "--stamps-dir",
+        dir.path().join("trunk-stamps").to_str().unwrap(),
+    ]
+    .map(str::to_string);
+    assert_eq!(run_push(&argv), 3);
+
+    // Admit: a feature branch that tracks origin/trunk pushes under its own
+    // name, and trunk on the remote stays where it was.
+    let remote_tip = |name: &str| {
+        let out = Command::new("git")
+            .args(["-C", origin.as_str(), "rev-parse", "--verify", name])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "no remote branch {name}");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let trunk_before = remote_tip("trunk");
+    git(&["checkout", "-q", "-b", "feature/x", "origin/trunk"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "feat: off trunk"]);
+    assert_eq!(run_push(&argv), 0);
+    remote_tip("feature/x");
+    assert_eq!(remote_tip("trunk"), trunk_before);
+
+    // Withhold: an origin with no answer refuses with one line. A repo with
+    // no origin has nothing to ask; an empty remote answers no HEAD.
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let git = |cwd: &std::path::Path, args: &[&str]| {
+        let out = Command::new("git")
+            .args(["-c", "core.hooksPath="])
+            .args(args)
+            .current_dir(cwd)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.email", "test@example.com"]);
+    git(&repo, &["config", "user.name", "test"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "a"]);
+    let err = crate::gate::base_branch::resolve("git", &repo).unwrap_err();
+    let msg = err.to_string();
+    assert!(
+        msg.contains("could not ask origin"),
+        "a repo with no origin refuses with one line: {msg}"
+    );
+    let bare = dir.path().join("empty.git");
+    std::fs::create_dir_all(&bare).unwrap();
+    let o = Command::new("git")
+        .args([
+            "-c",
+            "core.hooksPath=",
+            "init",
+            "-q",
+            "--bare",
+            "-b",
+            "main",
+        ])
+        .current_dir(&bare)
+        .output()
+        .unwrap();
+    assert!(o.status.success());
+    git(&repo, &["remote", "add", "origin", bare.to_str().unwrap()]);
+    let err = crate::gate::base_branch::resolve("git", &repo).unwrap_err();
+    let msg = err.to_string();
+    assert!(
+        msg.contains("advertises no default branch"),
+        "an empty remote refuses with one line: {msg}"
+    );
+}
+
 /// A checkout whose branch `local` was renamed from `upstream`. Git keeps
 /// the upstream config under the old name, so `@{u}` names origin/<upstream>.
 /// The fixture makes that remote-tracking ref exist.
@@ -699,7 +964,8 @@ fn a_doc_gate_past_its_bound_skips_and_a_red_one_still_refuses() {
     write_exec(&ci, "check-no-internal-refs.sh", "#!/bin/sh\nexit 0\n");
     let git = git.to_string_lossy().into_owned();
 
-    let (_, ok, report) = docs_gate_bounded(&git, d, Duration::from_millis(500)).unwrap();
+    let (_, ok, report) =
+        docs_gate_bounded(&git, d, "origin/main", Duration::from_millis(500)).unwrap();
     assert!(ok, "a timeout is no verdict: {report}");
 
     write_exec(
@@ -707,7 +973,8 @@ fn a_doc_gate_past_its_bound_skips_and_a_red_one_still_refuses() {
         "check-skill-decision-ids.sh",
         "#!/bin/sh\necho 'docs/a.md:1:x'\nexit 1\n",
     );
-    let (_, ok, report) = docs_gate_bounded(&git, d, Duration::from_secs(20)).unwrap();
+    let (_, ok, report) =
+        docs_gate_bounded(&git, d, "origin/main", Duration::from_secs(20)).unwrap();
     assert!(!ok && report.contains("docs/a.md:1"), "{report}");
 }
 
@@ -806,7 +1073,7 @@ fn only_an_unattended_push_and_fold_skip_the_hooks() {
                 &format!("#!/bin/sh\ntouch '{}'\n", mark.display()),
             );
         }
-        assert!(integrate_origin_main("git", &repo, unattended).is_ok());
+        assert!(integrate_origin_main("git", &repo, "origin/main", unattended).is_ok());
         let ctx = PushCtx {
             git_bin: "git".to_string(),
             gh_bin: "gh".to_string(),
@@ -837,4 +1104,72 @@ fn effective_push_timeout_honors_remaining_in_both_directions_and_the_floor_with
     let shorter = Duration::from_secs(5);
     assert_eq!(effective_push_timeout(Some(shorter)), shorter);
     assert_eq!(effective_push_timeout(None), PUSH_TIMEOUT);
+}
+
+#[test]
+fn a_spent_deadline_names_its_steps_and_a_cut_fmt_run_is_no_verdict() {
+    use crate::bounded_cmd::{push_deadline_finish, push_deadline_slowest, push_deadline_start};
+    let cwd = std::env::temp_dir();
+    let read = |script: &str| {
+        crate::loopcheck::bounded_read(
+            "sh".as_ref(),
+            &["-c", script],
+            &cwd,
+            "pr-push-fmt",
+            FMT_TIMEOUT,
+        )
+    };
+    push_deadline_start(Duration::from_millis(500));
+    let slow = read("sleep 30");
+    let late = read("exit 0");
+    let slowest = push_deadline_slowest();
+    let _ = push_deadline_finish();
+
+    assert!(slow.is_err_and(|e| !e.never_started()));
+    let (label, took) = slowest.expect("the slow step was timed");
+    assert_eq!(label, "sh -c sleep 30");
+    assert!(took >= Duration::from_millis(400), "{took:?}");
+    let Err(late) = late else {
+        panic!("a read started with no time left");
+    };
+    let line = crate::loopcheck::bounded_read_diagnostic("pr-push-fmt", &late);
+    assert!(line.ends_with(crate::bounded_cmd::NEVER_STARTED), "{line}");
+    assert!(late.timeout_bound().is_none());
+
+    // A cut fmt run gives no verdict; one that runs and fails stays red.
+    let _path = crate::path_test_guard();
+    let t = tempfile::tempdir().unwrap();
+    let d = t.path();
+    std::fs::create_dir_all(d.join("crates/fno")).unwrap();
+    let root = d.display();
+    let git = write_exec(
+        d,
+        "git",
+        &format!(
+            "#!/bin/sh\ncase \"$1\" in diff) echo crates/fno/src/a.rs;; rev-parse) echo {root};; esac\n"
+        ),
+    );
+    write_exec(
+        d,
+        "rustup",
+        "#!/bin/sh\nif [ \"$1\" = toolchain ]; then echo 1.94.1; exit 0; fi\nif [ -f \"$(dirname \"$0\")/hang\" ]; then sleep 30; fi\necho 'Diff in a.rs'; exit 1\n",
+    );
+    let git = git.to_string_lossy().into_owned();
+    let saved = std::env::var_os("PATH").unwrap_or_default();
+    let mut path = d.as_os_str().to_os_string();
+    path.push(":");
+    path.push(&saved);
+    std::env::set_var("PATH", &path);
+
+    let red = fmt_gate(&git, d, "origin/main");
+    std::fs::write(d.join("hang"), "").unwrap();
+    crate::bounded_cmd::push_deadline_start(Duration::from_secs(3));
+    let cut = fmt_gate(&git, d, "origin/main");
+    let _ = crate::bounded_cmd::push_deadline_finish();
+    std::env::set_var("PATH", saved);
+
+    assert!(matches!(&red, Some((PreflightMode::Fmt, false, r)) if r.contains("Diff in a.rs")));
+    assert!(
+        matches!(&cut, Some((PreflightMode::Unfinished, false, r)) if r.contains("cargo fmt --check"))
+    );
 }

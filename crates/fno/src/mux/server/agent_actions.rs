@@ -23,6 +23,11 @@ pub(super) fn mux_command(bin: impl AsRef<std::ffi::OsStr>) -> tokio::process::C
 
 use crate::process_admission::spawn_failure;
 
+/// The one line a start at a provider's peak hours posts; the start runs.
+pub(super) fn peak_notice(until: &str) -> String {
+    format!("provider is at peak hours until {until}; resuming anyway")
+}
+
 /// Why `run_resume_argv` failed. The split is load-bearing: the mux
 /// gesture fail-opens to the declared-form render ONLY on `Unavailable`; a
 /// `Refused` line names the door that restores the route and spawns nothing.
@@ -47,7 +52,7 @@ pub(super) async fn run_resume_argv(
     session_id: &str,
     grant_cwd: &str,
     pin_cd: bool,
-) -> Result<Vec<String>, ResumeArgvError> {
+) -> Result<(Vec<String>, Option<String>), ResumeArgvError> {
     const ARGV_TIMEOUT: Duration = Duration::from_secs(20);
     let refused = |o: &std::process::Output| {
         ResumeArgvError::Refused(first_line_or(
@@ -102,7 +107,7 @@ pub(super) async fn run_resume_argv(
                     "resume argv for {harness}: empty argv"
                 )));
             }
-            Ok(argv)
+            Ok((argv, crate::spawn_journal::peak_until(&v)))
         }
         Ok(Ok(o)) if o.status.code() == Some(REENTRY_REFUSED_EXIT) => Err(refused(&o)),
         Ok(Ok(o)) => Err(ResumeArgvError::Unavailable(first_line_or(
@@ -653,6 +658,9 @@ impl super::Core {
         request: ReentrySpawnRequest,
     ) -> Option<ReentryVerdict> {
         if let Some(verdict) = self.reentry_verdict.take() {
+            if let Some(until) = &verdict.peak_until {
+                self.notice(client_id, peak_notice(until));
+            }
             return Some(verdict);
         }
         self.resolve_reentry(client_id, row_name, "revive", request);
@@ -864,17 +872,15 @@ pub(super) async fn run_pane_rebind(
             // The command's receipt is authoritative (it ran under the registry
             // lock); the notice names the pane and pid it joined.
             let stdout = String::from_utf8_lossy(&o.stdout);
-            let v: serde_json::Value = serde_json::from_str(stdout.trim())
+            let receipt: RebindReceipt = serde_json::from_str(stdout.trim())
                 .map_err(|e| format!("registry row rebind: unparseable receipt: {e}"))?;
-            let name = v
-                .get("rebound")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("");
-            let pane_id = v
-                .get("mux")
-                .and_then(|m| m.get("pane_id"))
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or(pane);
+            let name = receipt.rebound;
+            if receipt.attach_view {
+                return Ok(format!(
+                    "registry row {name} stays on its background job; pane {pane} attaches to it"
+                ));
+            }
+            let pane_id = receipt.mux.and_then(|m| m.pane_id).unwrap_or(pane);
             Ok(format!(
                 "registry row {name} rebound to pane {pane_id} (pid {pid}) live"
             ))
@@ -884,6 +890,21 @@ pub(super) async fn run_pane_rebind(
             "registry row rebind refused",
         )),
     }
+}
+
+/// What `fno-agent pane-rebind` prints on success.
+#[derive(serde::Deserialize)]
+struct RebindReceipt {
+    #[serde(default)]
+    rebound: String,
+    #[serde(default)]
+    attach_view: bool,
+    mux: Option<RebindMux>,
+}
+
+#[derive(serde::Deserialize)]
+struct RebindMux {
+    pane_id: Option<u64>,
 }
 
 /// Shell `fno-agent resume <name>` OFF the core loop, the same bounded,

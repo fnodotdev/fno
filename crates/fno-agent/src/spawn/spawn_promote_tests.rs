@@ -97,6 +97,32 @@ fn granted_census_stage(ppid: u32) -> crate::claims::proof_tests::CensusGuard {
     ])
 }
 
+/// The gate sits at the client seam, before the dry-run branch and every
+/// settle: a planned promotion with the loop off is exit 2 naming the exact
+/// remedy, no promotion at all passes untouched, and the loop on admits the
+/// promotion.
+#[test]
+fn lead_gate_refuses_a_planned_promotion_only_while_the_loop_is_off() {
+    let _guard = PlanEnvGuard::take();
+    let tmp = tempfile::tempdir().unwrap();
+    let off = tmp.path().join("off.toml");
+    std::fs::write(&off, "# no lead section\n").unwrap();
+    let on = tmp.path().join("on.toml");
+    std::fs::write(&on, "[lead]\nenabled = true\n").unwrap();
+    let planned = Some(Promotion {
+        ask: json!({}),
+        scope: "alpha".to_string(),
+        hand_off: false,
+        caller_session: None,
+    });
+    assert_eq!(lead_gate(&None), Ok(()));
+    let _off = crate::claims::EnvVarGuard::set("FNO_CONFIG", off.display().to_string().as_str());
+    assert_eq!(lead_gate(&planned), Err(2));
+    assert!(LEAD_DISABLED_REFUSAL.contains("fno config set lead.enabled true"));
+    let _on = crate::claims::EnvVarGuard::set("FNO_CONFIG", on.display().to_string().as_str());
+    assert_eq!(lead_gate(&planned), Ok(()));
+}
+
 /// The bare command (`spawn --promote <scope> --hand-off`, no `--name`)
 /// draws the successor's name at plan. The seam mints no name for a
 /// hand-off, so the settle draw is the only name source; an empty one

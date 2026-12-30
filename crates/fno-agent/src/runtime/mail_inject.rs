@@ -61,7 +61,9 @@ pub use claude_control::{
 pub use keeper::{deliver_via_keeper_socket, deliver_via_keeper_socket_in};
 #[cfg(test)]
 use pane::unconfirmable_pane_refusal;
-pub(crate) use pane::{deliver_via_pane, deliver_via_pane_state, interrupt_via_pane};
+pub(crate) use pane::{
+    deliver_via_pane, deliver_via_pane_state, interrupt_via_pane, pasted, takes_paste,
+};
 
 /// Default transcript-growth poll budget: 40 * 250ms = 10s. A live blocked
 /// session echoes the injected turn well within this; a miss demotes to durable.
@@ -727,6 +729,7 @@ fn inject_with_submit<T: crate::claude_attach::ControlTransport>(
     text: &str,
     clear_keys: &str,
     settle: Duration,
+    person_typed: impl Fn() -> bool,
 ) -> Result<(), DriveError> {
     if contains_detach_sentinel(text) {
         return Err(DriveError::UnsafeText);
@@ -742,9 +745,29 @@ fn inject_with_submit<T: crate::claude_attach::ControlTransport>(
         .send_line(&line)
         .map_err(|e| DriveError::Io(e.to_string()))?;
     std::thread::sleep(settle);
-    transport
-        .send_line("\r")
-        .map_err(|e| DriveError::Io(e.to_string()))
+    let Err(refused) = transport.send_line("\r") else {
+        return Ok(());
+    };
+    // No submit: take the text back, so that nobody sends it by accident. A
+    // transport refuses these bytes too until its screen takes them.
+    let take_back = "\u{7f}".repeat(line.chars().count() + 2);
+    for _ in 0..SUBMIT_WITHDRAW_TRIES {
+        // Their letters follow ours, so these bytes would eat them.
+        if person_typed() || transport.send_line(&take_back).is_ok() {
+            break;
+        }
+        std::thread::sleep(settle.max(Duration::from_millis(100)));
+    }
+    Err(DriveError::Io(refused.to_string()))
+}
+
+/// How often a refused submit's text is offered back before it stays.
+const SUBMIT_WITHDRAW_TRIES: u32 = 30;
+
+/// True when a person types now, or typed after `since_ms`.
+pub(crate) fn person_typed_since(journal: &Path, session: &str, since_ms: i64) -> bool {
+    let state = crate::operator_witness::typing_state(journal, session, now_ms());
+    state.recent || state.newest_typing_ms.is_some_and(|t| t > since_ms)
 }
 
 /// The C12 confirm: poll the content confirm for half the budget, send ONE
@@ -812,9 +835,7 @@ fn confirm_or_withdraw<T: crate::claude_attach::ControlTransport>(
     // Withdraw only when the operator has not typed since the inject: a
     // typing row newer than `typed_since_ms` means their text is in the
     // composer now, and the DEL write would eat it with our line.
-    let ts = crate::operator_witness::typing_state(journal, session, now_ms());
-    let typed_since_inject = ts.newest_typing_ms.is_some_and(|t| t > typed_since_ms);
-    if ts.recent || typed_since_inject {
+    if person_typed_since(journal, session, typed_since_ms) {
         return DeliveryState::Parked {
             where_: Parked::Composer,
         };
@@ -860,7 +881,14 @@ pub(crate) fn quiet_blocker(
     session: &str,
     now_ms: i64,
 ) -> Option<String> {
-    let ts = crate::operator_witness::typing_state(journal, session, now_ms);
+    // The send of the user's own answer honors an unsent line far longer: it
+    // passes a conversation hold, so this gate is what keeps it off the line.
+    let window = if std::env::var_os(crate::mail_hold::USER_ANSWER_ENV).is_some() {
+        crate::mail_hold::ANSWER_DRAFT_LOOKBACK_MS
+    } else {
+        crate::operator_witness::DRAFT_MAX_MS
+    };
+    let ts = crate::operator_witness::typing_state_within(journal, session, now_ms, window);
     let hold = session_hold(registry_path, projects_base, session, now_ms);
     if !ts.recent && !ts.draft {
         return hold;

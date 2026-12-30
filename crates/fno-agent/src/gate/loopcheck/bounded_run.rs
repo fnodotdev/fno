@@ -49,18 +49,14 @@ pub(super) enum BoundedRun {
     Refused,
 }
 
-/// Run `fno_bin args...` under a native wall-clock bound, killing the
-/// child's whole process group on expiry - the same discipline as
-/// `run_probe` (spawn, poll `try_wait`, `kill_process_group`) - and return
-/// the completed payload (exit status, stdout, capped stderr tail). This is
-/// the single transport boundary for synchronous external work on the stop
-/// path: `Command::output()` alone has no timeout, so it blocks until the
-/// child exits however long that takes, which is exactly how a hang three
-/// calls deep in `fno do plan fidelity` turned into loop-check
-/// itself hanging forever and stranding the session behind it. stdout and
-/// stderr are drained on background threads for the same reason `run_probe`
-/// drains stderr that way: reading a pipe only after the child exits
-/// deadlocks against a child that fills the pipe buffer before exiting.
+/// Run `fno_bin args...` under a native wall-clock bound through
+/// `fno_proto::capture`, killing the child's whole process group on expiry,
+/// and return the completed payload (exit status, stdout, capped stderr
+/// tail). This is the single transport boundary for synchronous external
+/// work on the stop path: `Command::output()` alone has no timeout, so it
+/// blocks until the child exits however long that takes, which is exactly
+/// how a hang three calls deep in `fno do plan fidelity` turned into
+/// loop-check itself hanging forever and stranding the session behind it.
 /// One external stop-gate read: a first attempt that may carry an
 /// installation token, then one attempt with the caller's own auth when the
 /// failure names missing visibility (a stale installation scope). The
@@ -356,10 +352,18 @@ impl GhReadError {
     /// The kill bound when this error is a timeout, so a render site can
     /// classify without parsing the rendered prose.
     pub(crate) fn timeout_bound(&self) -> Option<std::time::Duration> {
+        if self.never_started() {
+            return None;
+        }
         match self.kind {
             ReadErrorKind::TimedOut => self.elapsed,
             _ => None,
         }
+    }
+
+    /// True when the push deadline was gone before this read could start.
+    pub(crate) fn never_started(&self) -> bool {
+        self.stderr_tail == crate::bounded_cmd::NEVER_STARTED
     }
 
     /// True when the fleet request budget refused before the spawn. A
@@ -460,6 +464,12 @@ fn stderr_names_network(stderr: &str) -> bool {
 }
 
 pub(crate) fn bounded_read_diagnostic(context: &str, error: &GhReadError) -> String {
+    if error.never_started() {
+        return format!(
+            "loop-check: {context}: external read '{}' {}",
+            error.read, error.stderr_tail
+        );
+    }
     let elapsed = error
         .elapsed
         .map(|duration| format!("{:.1}", duration.as_secs_f64()))
@@ -505,14 +515,11 @@ pub(crate) fn bounded_read_env(
         timeout,
         args.first().copied().unwrap_or(read_name),
     );
-    if crate::bounded_cmd::push_deadline_active()
-        && timeout <= super::read_bounds::STOPGATE_PRE_DRAIN_SPENT_BOUND
-    {
-        return Err(GhReadError::timed_out(
-            read_name,
-            timeout,
-            "push deadline expired".into(),
-        ));
+    let never_started = |timeout| {
+        GhReadError::timed_out(read_name, timeout, crate::bounded_cmd::NEVER_STARTED.into())
+    };
+    if crate::bounded_cmd::push_deadline_spent() {
+        return Err(never_started(timeout));
     }
     // The fleet request budget admits before the spawn: a refusal leaves no
     // child and carries the ledger's refusal line. gh and the loop-check
@@ -526,6 +533,11 @@ pub(crate) fn bounded_read_env(
         timeout,
         args.first().copied().unwrap_or(read_name),
     );
+    // Admission can wait, so the time can be gone only now.
+    if crate::bounded_cmd::push_deadline_spent() {
+        return Err(never_started(timeout));
+    }
+    let _step = crate::bounded_cmd::push_step(bin, args.iter().map(OsStr::new));
     if let Some(answer) = in_process_helper_read(bin, args, cwd, read_name, timeout) {
         return answer.and_then(|out| finish_bounded_read(read_name, out));
     }

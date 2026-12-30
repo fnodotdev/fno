@@ -31,6 +31,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 pub mod layout;
 pub use layout::{Axis, Dir, Node, PaneId, Rect, ShellActivity, TabId};
 
+/// The slot-policy word lists and the command that corrects a value outside one.
+pub mod config_words;
+
 /// The queue-load parser doctor and the spawn lane walk share.
 pub mod server_load;
 
@@ -494,7 +497,9 @@ fn default_true() -> bool {
 /// v142: `AgentRow.command_code` (serde default), the row's dispatch
 /// command code the sideline renders as a mark instead of parsing the
 /// name; floor stays 58.
-pub const PROTO_VERSION: u32 = 142;
+/// v143: `PaneInfo.host` ([`PaneHost`], serde default), the server's own
+/// keeper fact per pane for the kill-server unkept check; floor stays 58.
+pub const PROTO_VERSION: u32 = 143;
 
 /// The first server that answers a thread placement check and reads a typed
 /// launch placement.
@@ -1187,7 +1192,7 @@ pub struct LayoutTreeChild {
 
 mod pane;
 mod slot;
-pub use pane::PaneInfo;
+pub use pane::{PaneHost, PaneInfo};
 pub use slot::{LayoutBinding, LayoutSlot, PortalSlot};
 
 /// A versioned anchored layout (v44): a typed [`LayoutTreeSpec`] plus
@@ -3740,7 +3745,7 @@ mod tests {
         // re-assert the same literal, which caught nothing a single pin does
         // not and turned every bump into a three-file edit; they now assert
         // only their own wire shapes.
-        assert_eq!(PROTO_VERSION, 142);
+        assert_eq!(PROTO_VERSION, 143);
         // v64 added `PanePlacement.portal` and `AgentRow.portal`.
         // Both are additive `#[serde(default)]` fields, so the floor does NOT
         // move with them - a v63 client still attaches. Pinned beside the

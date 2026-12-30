@@ -154,6 +154,8 @@ fn all_contracts_in_one_declaration() {
     two_cuts_of_one_test_module_collide_whatever_their_subjects();
     a_failed_github_read_is_exit_4_and_a_usage_error_is_exit_2();
     the_scoped_scope_refusal_fires_before_the_pr_opens();
+    a_master_default_resolves_and_the_diff_reads_origin_master();
+    a_repo_with_no_remote_refuses_before_any_gh_call();
 }
 
 fn a_failed_github_read_is_exit_4_and_a_usage_error_is_exit_2() {
@@ -184,7 +186,11 @@ fn a_failed_github_read_is_exit_4_and_a_usage_error_is_exit_2() {
     let mut repo_args = Args {
         title: "fix: the guard subject".into(),
         body_file: "b".into(),
+        // An explicit base skips the remote ask: these fixtures plant
+        // origin/main without a live remote. The resolved path has its
+        // own rows below.
         base: "main".into(),
+        base_given: true,
         not_duplicates: vec![],
         check_only: false,
         cwd: dir.path().to_path_buf(),
@@ -224,6 +230,7 @@ fn a_failed_github_read_is_exit_4_and_a_usage_error_is_exit_2() {
         title: "t".into(),
         body_file: "b".into(),
         base: "main".into(),
+        base_given: true,
         not_duplicates: vec![],
         check_only: false,
         cwd: PathBuf::from("/"),
@@ -297,6 +304,15 @@ fn checks_a_code_pr_that_audits_no_owner_test_file_refuses_and_names_it() {
         "pub fn f() {}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn base_case() {}\n}\n",
     )
     .unwrap();
+    // The repo opted in: the table rides the base commit, so every read
+    // below starts from an opted-in checkout and the removal arm alone
+    // moves the opt-in.
+    std::fs::create_dir_all(dir.path().join("docs/test-audit")).unwrap();
+    std::fs::write(
+        dir.path().join("docs/test-audit/scopes.tsv"),
+        "key\tpath_regex\texclude_regex\tmax_net\nZ\t^zzz/\t-\t-\n",
+    )
+    .unwrap();
     git(&["add", "."]);
     git(&["commit", "-q", "-m", "base"]);
     git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
@@ -314,6 +330,7 @@ fn checks_a_code_pr_that_audits_no_owner_test_file_refuses_and_names_it() {
         title: "feat: extend the owner surface".into(),
         body_file: body.to_string_lossy().into_owned(),
         base: "main".into(),
+        base_given: true,
         not_duplicates: vec![],
         check_only: false,
         cwd: dir.path().to_path_buf(),
@@ -335,6 +352,12 @@ fn checks_a_code_pr_that_audits_no_owner_test_file_refuses_and_names_it() {
     )
     .unwrap();
     a.check_only = true;
+    assert_eq!(run(&a, &gh), 0);
+    // The rule is opt-in: with the table gone the same body with no cut
+    // and no line passes --check-only, because a repo that never opted in
+    // owes no audit.
+    std::fs::write(&body, "## Summary\n\nadds g\n").unwrap();
+    std::fs::remove_file(dir.path().join("docs/test-audit/scopes.tsv")).unwrap();
     assert_eq!(run(&a, &gh), 0);
 }
 
@@ -398,6 +421,7 @@ fn the_scoped_scope_refusal_fires_before_the_pr_opens() {
         title: "feat: the scope subject".into(),
         body_file: String::new(),
         base: "main".into(),
+        base_given: true,
         not_duplicates: vec![],
         check_only: true,
         cwd: dir.path().to_path_buf(),
@@ -416,6 +440,129 @@ fn the_scoped_scope_refusal_fires_before_the_pr_opens() {
     std::fs::remove_file(dir.path().join("docs/test-audit/scopes.tsv")).unwrap();
     assert_eq!(scoped_delta_refusal(&a), None);
     assert_eq!(run(&a, &clean), 0);
+}
+
+fn a_master_default_resolves_and_the_diff_reads_origin_master() {
+    // The remote's own answer is the base: a bare origin on master, no
+    // real origin/HEAD (a lying one naming main is planted). Exit 0 with
+    // gh reached proves the diff range came from the ls-remote ask:
+    // reading origin/HEAD or guessing "main" fails the diff and exits 2.
+    let dir = tempfile::tempdir().unwrap();
+    let git = |wd: &std::path::Path, args: &[&str]| {
+        let ok = Command::new("git")
+            .args(args)
+            .current_dir(wd)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "git {args:?}");
+    };
+    let bare = dir.path().join("origin.git");
+    std::fs::create_dir_all(&bare).unwrap();
+    git(&bare, &["init", "-q", "--bare", "-b", "master"]);
+    git(dir.path(), &["init", "-q", "-b", "master"]);
+    git(dir.path(), &["config", "user.email", "t@example.com"]);
+    git(dir.path(), &["config", "user.name", "t"]);
+    // The slug parser reads github URLs only, so the URL stays github
+    // and insteadOf points the transport at the local bare.
+    git(
+        dir.path(),
+        &[
+            "config",
+            &format!("url.{}.insteadOf", bare.to_string_lossy()),
+            "git@github.com:o/r.git",
+        ],
+    );
+    git(
+        dir.path(),
+        &["remote", "add", "origin", "git@github.com:o/r.git"],
+    );
+    std::fs::write(dir.path().join("lib.rs"), "#[test]\nfn kept_case() {}\n").unwrap();
+    git(dir.path(), &["add", "lib.rs"]);
+    git(dir.path(), &["commit", "-q", "-m", "base"]);
+    git(dir.path(), &["push", "-q", "origin", "master"]);
+    git(dir.path(), &["fetch", "-q", "origin"]);
+    git(
+        dir.path(),
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/heads/main",
+        ],
+    );
+    git(dir.path(), &["checkout", "-q", "-b", "feature/master-case"]);
+    std::fs::write(
+        dir.path().join("lib.rs"),
+        "#[test]\nfn kept_case() {}\n#[test]\nfn fresh_case() {}\n",
+    )
+    .unwrap();
+    git(dir.path(), &["add", "lib.rs"]);
+    git(
+        dir.path(),
+        &["commit", "-q", "-m", "feat: the master subject"],
+    );
+    let a = Args {
+        title: "feat: the master subject".into(),
+        body_file: String::new(),
+        base: "main".into(),
+        base_given: false,
+        not_duplicates: vec![],
+        check_only: true,
+        cwd: dir.path().to_path_buf(),
+        head: "HEAD".into(),
+        bound_branch: None,
+    };
+    let hits = std::sync::atomic::AtomicUsize::new(0);
+    let clean = |path: &str| {
+        assert!(path.contains("/pulls?state=open"));
+        hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok::<String, String>("[]".to_string())
+    };
+    assert_eq!(run(&a, &clean), 0);
+    assert!(hits.load(std::sync::atomic::Ordering::SeqCst) >= 1);
+}
+
+fn a_repo_with_no_remote_refuses_before_any_gh_call() {
+    // No origin: there is nothing to ask, so the run refuses with one
+    // clear line instead of guessing main. Exit 2, and gh is never read.
+    let dir = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let ok = Command::new("git")
+            .args(args)
+            .current_dir(dir.path())
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "git {args:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["config", "user.email", "t@example.com"]);
+    git(&["config", "user.name", "t"]);
+    std::fs::write(dir.path().join("f.txt"), "base\n").unwrap();
+    git(&["add", "f.txt"]);
+    git(&["commit", "-q", "-m", "base"]);
+    git(&["checkout", "-q", "-b", "feature/no-remote"]);
+    std::fs::write(dir.path().join("f.txt"), "changed\n").unwrap();
+    git(&["add", "f.txt"]);
+    git(&["commit", "-q", "-m", "change"]);
+    let a = Args {
+        title: "fix: the no-remote subject".into(),
+        body_file: String::new(),
+        base: "main".into(),
+        base_given: false,
+        not_duplicates: vec![],
+        check_only: true,
+        cwd: dir.path().to_path_buf(),
+        head: "HEAD".into(),
+        bound_branch: None,
+    };
+    let hits = std::sync::atomic::AtomicUsize::new(0);
+    let gh = |_: &str| {
+        hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok::<String, String>("[]".to_string())
+    };
+    assert_eq!(run(&a, &gh), 2);
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
 }
 
 #[test]

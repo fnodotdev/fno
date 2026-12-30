@@ -146,10 +146,15 @@ struct Rulings {
     decisions: Vec<Ruling>,
     #[serde(default)]
     damaged: u64,
+    truncated: Option<bool>,
 }
 
 #[derive(Deserialize)]
 struct Ruling {
+    decision_id: Option<String>,
+    subject: Option<String>,
+    supersedes: Option<String>,
+    superseded_by: Option<String>,
     ts: Option<String>,
     lane: Option<String>,
     lifecycle: Option<String>,
@@ -163,23 +168,63 @@ struct Ruling {
 fn allowed_at(cwd: &Path, subject: &str) -> Result<Option<i64>, Unread> {
     let bytes = crate::pr_admission::decisions_at(cwd, subject)
         .map_err(|e| Unread::Decisions(e.to_string()))?;
-    allowed_in(&bytes)
+    allowed_in(&bytes, subject)
 }
 
-fn allowed_in(payload: &[u8]) -> Result<Option<i64>, Unread> {
+fn allowed_in(payload: &[u8], subject: &str) -> Result<Option<i64>, Unread> {
     let rulings: Rulings =
         serde_json::from_slice(payload).map_err(|e| Unread::Decisions(e.to_string()))?;
     if rulings.damaged > 0 {
         return Err(Unread::Decisions("damaged rows".into()));
     }
-    // The newest answer decides, so a later "keep it refused" ends an allow.
-    let newest = rulings
-        .decisions
+    let on_subject = |r: &&Ruling| {
+        r.subject
+            .as_deref()
+            .is_some_and(|s| s.trim().eq_ignore_ascii_case(subject.trim()))
+    };
+    let here: Vec<&Ruling> = rulings.decisions.iter().filter(on_subject).collect();
+    let same = |a: Option<&str>, b: &str| a.is_some_and(|a| a.trim().eq_ignore_ascii_case(b));
+    // An answer superseded by a ruling on another subject still answers this
+    // one. The proof is a whole read in which no row on this subject is its
+    // superseder or names it in `supersedes`.
+    let replaced_elsewhere = |r: &Ruling| {
+        let (Some(id), Some(by)) = (r.decision_id.as_deref(), r.superseded_by.as_deref()) else {
+            return false;
+        };
+        let (id, by) = (id.trim(), by.trim());
+        rulings.truncated == Some(false)
+            && !id.is_empty()
+            && !by.is_empty()
+            && !here
+                .iter()
+                .any(|o| same(o.decision_id.as_deref(), by) || same(o.supersedes.as_deref(), id))
+    };
+    let answers: Vec<&Ruling> = here
         .iter()
+        .copied()
         .filter(|r| r.lane.as_deref() == Some("user") && r.proven != Some(false))
-        .filter(|r| matches!(r.lifecycle.as_deref(), None | Some("live" | "unscoped")))
+        .collect();
+    // The newest answer on this exact subject decides, so a later "keep it
+    // refused" ends an allow.
+    let newest = answers
+        .iter()
+        .filter(|r| match r.lifecycle.as_deref() {
+            Some("live" | "unscoped") => true,
+            Some("superseded") => replaced_elsewhere(**r),
+            _ => false,
+        })
         .filter_map(|r| Some((ms(r.ts.as_deref()?)?, r.decision.as_deref()?)))
         .max_by_key(|(at, _)| *at);
+    // A newer superseded answer that is not proven replaced elsewhere may be
+    // a "keep it refused" this read cannot rule out, so the refusal stands.
+    let doubt = answers.iter().any(|r| {
+        r.lifecycle.as_deref() == Some("superseded")
+            && !replaced_elsewhere(*r)
+            && newest.is_some_and(|(at, _)| r.ts.as_deref().and_then(ms).is_none_or(|t| t > at))
+    });
+    if doubt {
+        return Ok(None);
+    }
     Ok(newest
         .filter(|(_, answer)| {
             let word = answer.trim_start();

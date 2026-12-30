@@ -75,8 +75,15 @@ pub fn maybe_tick(arm: &Arm) {
     let flag = Arc::clone(&arm.in_flight);
     tokio::task::spawn_blocking(move || {
         let _gate = crate::runtime::arm_pass::Gate::new(flag, "mail_arm", interval);
+        static LAST: Mutex<String> = Mutex::new(String::new());
         match beat(&remote) {
             Ok(outcome) => {
+                let failures = outcome.failures.join("; ");
+                mail_bus::say_on_change(
+                    &LAST,
+                    "mail-arm",
+                    Some(failures.as_str()).filter(|f| !f.is_empty()),
+                );
                 if outcome.delivered + outcome.flushed + outcome.expired as usize > 0 {
                     eprintln!(
                         "mail-arm: delivered {} flushed {} expired {}",
@@ -84,7 +91,10 @@ pub fn maybe_tick(arm: &Arm) {
                     );
                 }
             }
-            Err(error) => eprintln!("mail-arm: {error}"),
+            Err(error) => {
+                let error = format!("store table check: {error}");
+                mail_bus::say_on_change(&LAST, "mail-arm", Some(&error));
+            }
         }
     });
 }
@@ -95,6 +105,8 @@ pub struct PullOutcome {
     pub delivered: usize,
     pub flushed: usize,
     pub expired: u64,
+    /// The legs that failed this beat, each named.
+    pub failures: Vec<String>,
 }
 
 /// One beat: pull, then flush, then expire. The legs are independent: a
@@ -105,26 +117,24 @@ pub fn beat(remote: &Remote) -> Result<PullOutcome, String> {
         delivered: 0,
         flushed: 0,
         expired: 0,
+        failures: Vec::new(),
     };
-    // One DDL per process, not one per beat: the table outlives the daemon,
-    // and a failed create is surfaced, never swallowed.
-    static SCHEMA: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
-    let schema = SCHEMA.get_or_init(|| mail_bus::ensure_schema(remote));
-    if let Err(e) = schema {
-        return Err(e.clone());
-    }
+    // One DDL per process, not one per beat: the table outlives the daemon.
+    // Only success is kept, so a failed check runs again next beat.
+    static SCHEMA: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    mail_bus::once_ok(&SCHEMA, || mail_bus::ensure_schema(remote))?;
     let home = home_root();
     match mail_bus::fetch_pending(remote, &held_hosts(&home, &host)) {
         Ok(rows) => outcome.delivered = pull_rows(remote, rows, &home),
-        Err(e) => eprintln!("mail-arm: pull: {e}"),
+        Err(e) => outcome.failures.push(format!("pull: {e}")),
     }
     match flush(remote) {
         Ok(n) => outcome.flushed = n,
-        Err(e) => eprintln!("mail-arm: flush: {e}"),
+        Err(e) => outcome.failures.push(format!("flush: {e}")),
     }
     match mail_bus::expire_stale(remote) {
         Ok(n) => outcome.expired = n,
-        Err(e) => eprintln!("mail-arm: expire: {e}"),
+        Err(e) => outcome.failures.push(format!("expire: {e}")),
     }
     // Open questions ride the same beat to the other machines of the store.
     crate::question_bus::tick(remote);
@@ -384,6 +394,7 @@ pub(crate) fn send_verdict(
 ) -> SendVerdict {
     match code {
         Some(0) | Some(crate::mail_receipt::NOT_LANDED_EXIT) => SendVerdict::Delivered,
+        Some(crate::mail_receipt::PERMANENT_REFUSAL_EXIT) => SendVerdict::Refused,
         Some(1) if body_refused() => SendVerdict::Refused,
         Some(UNKNOWN_HANDLE_EXIT) if row_age_secs >= UNKNOWN_HANDLE_WINDOW_S => {
             SendVerdict::Refused
@@ -650,27 +661,15 @@ fn rule_summary(violations: &[StyleDoorViolation]) -> String {
         .join("; ")
 }
 
-/// Spawn the door with `argv`, feed it the payload through a writer
-/// thread, and return the output. `None` when the door cannot start or a
-/// read fails - both read clean.
+/// Run the door with `argv` under the local bound, feeding it the payload
+/// on its stdin. `None` when the door cannot start, a read fails, or the
+/// output is cut - all read clean. A cut is the same known fail-open as a
+/// door that cannot run: this door checks style only, and the receiver
+/// checks again.
 fn ask_style_door(argv: &[String], payload: &str) -> Option<std::process::Output> {
     let mut cmd = std::process::Command::new(crate::mail_remote::fno_binary());
     cmd.args(argv);
-    let mut child = cmd
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .ok()?;
-    crate::runtime::arm_pass::note_launch();
-    let payload = payload.to_string();
-    let mut pipe = child.stdin.take();
-    std::thread::spawn(move || {
-        if let Some(stdin) = pipe.as_mut() {
-            let _ = stdin.write_all(payload.as_bytes());
-        }
-    });
-    child.wait_with_output().ok()
+    crate::bounded_cmd::output_with_timeout_stdin(cmd, LOCAL_SECS, payload).ok()
 }
 
 /// True when the row was already delivered by an earlier beat.

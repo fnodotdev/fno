@@ -388,6 +388,12 @@ fn run_pass_with(
             report_skip(dry_run, row, "already_woken");
             continue;
         }
+        // Skipped before delivery, so no episode is journaled and the first
+        // pass after the window wakes it.
+        if crate::spawn::peak::entry_held(Path::new(&row.cwd), row, now / 1000).is_some() {
+            report_skip(dry_run, row, "provider_peak_hours");
+            continue;
+        }
         if dry_run {
             println!(
                 "worker-wake {}: recover node={node} quiet={}s via={} execution={} (dry-run){}",

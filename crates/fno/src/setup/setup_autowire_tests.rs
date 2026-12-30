@@ -14,6 +14,22 @@ fn os(args: &[&str]) -> Vec<OsString> {
 
 #[test]
 fn auto_wire_pure_contracts_hold() {
+    // agy gets the staged entries, never the release tree itself.
+    let calls = std::cell::RefCell::new(Vec::<Vec<String>>::new());
+    let record = |argv: &[&str]| {
+        calls
+            .borrow_mut()
+            .push(argv.iter().map(|a| a.to_string()).collect());
+        Ok(String::new())
+    };
+    let tree = std::path::Path::new("/no/such/release");
+    agy_import(Some(tree), "Stop hook installed".into(), &record);
+    let seen = calls.borrow();
+    assert!(seen
+        .first()
+        .is_some_and(|c| c.contains(&"/no/such/release/skills".to_string())));
+    let import = seen.get(1).map(|c| c.join(" ")).unwrap_or_default();
+    assert!(import.starts_with("agy plugin install ") && import.ends_with("footnote"));
     // classify claims exactly one argv and forwards its neighbors.
     assert_eq!(classify(&os(&["config", "setup", "auto-wire"])), Some(()));
     assert_eq!(classify(&os(&["config", "setup"])), None);
@@ -285,6 +301,13 @@ fn auto_wire_pure_contracts_hold() {
         parse_codex_receipt("not json"),
         Outcome::Failed("unreadable receipt from the codex arm".into())
     );
+    // Setup names the hooks it approved, and claims nothing it did not do.
+    let line = codex_hooks_line(&Outcome::Installed("fno@fno 0.4.0".into())).unwrap();
+    assert!(line.contains("approved its own hooks in Codex"), "{line}");
+    assert!(line.contains("`trusted_hash` lines"), "{line}");
+    let refused = "codex hook trust FAILED: Codex refuses 2 of 42 fno hooks";
+    assert_eq!(codex_hooks_line(&Outcome::Already(refused.into())), None);
+    assert_eq!(codex_hooks_line(&Outcome::Failed("no codex".into())), None);
 
     // The opencode receipt decides by status, note rendered either way.
     assert_eq!(

@@ -33,7 +33,7 @@ A cancelled CI run produced no result. `fno do pr status` reads it as pending, n
 | Mail with a raw command body sent without `--raw` | Text that reads as a command can run as one. |
 | Dispatch hold and the merge approval box | A merge is an irreversible public act. |
 | `pr push` with a dirty tree | The push leaves uncommitted work behind the PR. |
-| `pr create` with no cut and no `Audited owners:` line | The test suite is shrink-only (AGENTS.md). |
+| `pr create` with no cut and no `Audited owners:` line | The test suite is shrink-only (AGENTS.md), opt-in: only a repo carrying `docs/test-audit/scopes.tsv`, so a repo without the table never opted in and the gate is absent there. |
 | Review round cap | The two-round review law. |
 | `fno doctor lint style` and `fno do pr status` exit codes | A check command's job is its exit code. These are contracts, not refusals. |
 

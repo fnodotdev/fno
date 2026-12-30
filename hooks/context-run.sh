@@ -16,7 +16,7 @@ if [[ -z "$(fno_agent_bin "$HOOK_DIR/..")" ]]; then
     if [[ "${1:-}" == "claude-session-start" || "${1:-}" == "codex-session-start" ]]; then
         bash "$HOOK_DIR/frontdoor-nudge-session-start.sh"
     fi
-    echo "fno: fno-agent not found; install footnote: curl -fsSL fno.sh | sh" >&2
+    echo "fno: fno-agent not found; install footnote: curl -fsSL https://fno.sh | sh" >&2
     exit 0
 fi
 case "${1:-}" in

@@ -214,5 +214,5 @@ if [[ -f "$FNO_SH" && -n "$SRC_VERSION" ]]; then
   err "fno.sh could not install fno $SRC_VERSION (exit $fno_sh_rc)."
 fi
 
-err "fno is not installed. Retry once online, or install by hand: curl -fsSL fno.sh | sh"
+err "fno is not installed. Retry once online, or install by hand: curl -fsSL https://fno.sh | sh"
 exit 1
