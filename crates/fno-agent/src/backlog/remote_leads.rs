@@ -7,6 +7,7 @@ use crate::fleet_beacon::Fleet;
 use crate::paths::AgentsHome;
 use crate::territory::Team;
 use serde::Deserialize;
+use std::cell::{OnceCell, RefCell};
 
 /// A machine silent for longer than this publishes no lead worth asking.
 const MACHINE_GONE_SECS: i64 = 24 * 3600;
@@ -69,9 +70,38 @@ pub(crate) fn read(home: &AgentsHome, session: Option<&str>, now: i64) -> Reach 
     }
 }
 
+/// What one read of the map answered.
+type Published = Option<Vec<RemoteLead>>;
+
+thread_local! {
+    static PASS: RefCell<Option<OnceCell<Published>>> = const { RefCell::new(None) };
+}
+
+/// While this lives, the thread reads the map once, when a row first needs it.
+/// A daemon pass places many rows, and each read costs several queries.
+pub(crate) struct Pass;
+
+pub(crate) fn one_pass() -> Pass {
+    PASS.with(|pass| *pass.borrow_mut() = Some(OnceCell::new()));
+    Pass
+}
+
+impl Drop for Pass {
+    fn drop(&mut self) {
+        PASS.with(|pass| *pass.borrow_mut() = None);
+    }
+}
+
 /// The leads the other machines publish, `None` when this machine cannot
 /// reach them.
-pub(crate) fn published(home: &AgentsHome, now: i64) -> Option<Vec<RemoteLead>> {
+pub(crate) fn published(home: &AgentsHome, now: i64) -> Published {
+    PASS.with(|pass| match pass.borrow().as_ref() {
+        Some(cell) => cell.get_or_init(|| read_map(home, now)).clone(),
+        None => read_map(home, now),
+    })
+}
+
+fn read_map(home: &AgentsHome, now: i64) -> Published {
     if !bus_beating(home, now) {
         return None;
     }

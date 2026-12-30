@@ -1267,6 +1267,15 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
                 && req.answer.is_some()
                 && crate::question_bus::peer_origin(question_event).is_some();
             if ruling_on_copy {
+                // A rung names who was asked; the role must still be live.
+                if !caller.teamed {
+                    refused += 1;
+                    answer.lines.push(format!(
+                        "outstanding: refused: {shown} takes a ruling from a live lead, and this \
+                         session holds no live role. Nothing was sent."
+                    ));
+                    continue;
+                }
                 if crate::question_ladder::needs_user_here(&question_event["data"]) {
                     refused += 1;
                     answer.lines.push(format!(

@@ -221,6 +221,10 @@ pub(crate) fn rulings_waiting(index: &Path) -> Vec<SentRuling> {
         let Some(qid) = event.pointer("/data/item_id").and_then(Value::as_str) else {
             continue;
         };
+        if event.pointer("/data/relay_refused").is_some() {
+            out.retain(|sent| sent.qid != qid);
+            continue;
+        }
         if event.pointer("/data/relay_unanswered").is_some() {
             out.iter_mut()
                 .filter(|sent| sent.qid == qid)
@@ -268,14 +272,40 @@ fn split_key(key: &str) -> (&str, bool) {
     }
 }
 
+/// The field of the row that marks a refused withdrawal. It frees the copy:
+/// the relays before it no longer stand, so a new one can travel.
+const RELAY_REFUSED: &str = "relay_refused";
+
+fn record_refused_relay(index: &Path, item_id: &str) -> Result<(), crate::backlog::api::ApiError> {
+    let mut fields = serde_json::Map::new();
+    fields.insert("item_id".into(), Value::from(item_id));
+    fields.insert("superseded".into(), Value::from(true));
+    fields.insert(RELAY_REFUSED.into(), Value::from(true));
+    crate::events::EventEmitter::new(index, "daemon")
+        .emit_fields("attention_answer", fields)
+        .map_err(|e| crate::backlog::api::ApiError(format!("refused relay {item_id}: {e}")))
+}
+
+/// Drop the withdrawals a refusal ended.
+fn drop_withdrawals(relays: &mut Vec<Relay>) {
+    relays.retain(|relay| !matches!(relay, Relay::Withdraw { .. }));
+}
+
 /// The relays this machine recorded for `item_id`, oldest first.
 pub(crate) fn relays(index: &Path, item_id: &str) -> Vec<Relay> {
-    crate::event_store::journal_text(index, &["attention_answer"])
+    let mut out = Vec::new();
+    for v in crate::event_store::journal_text(index, &["attention_answer"])
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .filter(|v| v.pointer("/data/item_id").and_then(Value::as_str) == Some(item_id))
-        .filter_map(|v| Relay::deserialize(v.pointer("/data/relay")?).ok())
-        .collect()
+    {
+        if v.pointer("/data/relay_refused").is_some() {
+            drop_withdrawals(&mut out);
+        } else if let Some(Ok(relay)) = v.pointer("/data/relay").map(Relay::deserialize) {
+            out.push(relay);
+        }
+    }
+    out
 }
 
 /// Whether the machine that asked a question still beats: its fleet beacon
@@ -433,7 +463,9 @@ fn fold(index: &Path) -> Fold {
             let Some(id) = data["item_id"].as_str().map(str::to_string) else {
                 continue;
             };
-            if data["superseded"].as_bool() != Some(true) {
+            if data.get(RELAY_REFUSED).is_some() {
+                drop_withdrawals(out.relays.entry(id).or_default());
+            } else if data["superseded"].as_bool() != Some(true) {
                 out.answers.insert(id, event);
             } else if let Ok(relay) = Relay::deserialize(&data["relay"]) {
                 out.relays.entry(id).or_default().push(relay);
@@ -1162,8 +1194,10 @@ WHERE machine_id = ? AND refused IS NOT NULL AND reported_at IS NULL",
         let (origin_id, host) = copy
             .rsplit_once('@')
             .unwrap_or((copy, "the asking machine"));
-        if relayed && key.starts_with("withdraw:") {
+        let withdrawal = relayed && key.starts_with("withdraw:");
+        if withdrawal {
             // An agent's act: the session that withdrew hears, never the user.
+            record_refused_relay(&me.index(), copy).map_err(|error| error.0)?;
             tell_withdrawer(remote, me, key, copy, host, why).map_err(|error| error.0)?;
         } else {
             let title = format!("Your answer to {copy} did not apply");
@@ -1176,13 +1210,17 @@ WHERE machine_id = ? AND refused IS NOT NULL AND reported_at IS NULL",
                 break;
             }
         }
-        remote.execute(
-            &format!(
+        // A refused withdrawal leaves no carrier row, so the next one's key is
+        // free.
+        let done = if withdrawal {
+            "DELETE FROM fleet_question_answer WHERE machine_id = ? AND question_id = ?".to_string()
+        } else {
+            format!(
                 "UPDATE fleet_question_answer SET reported_at = {NOW} \
 WHERE machine_id = ? AND question_id = ?"
-            ),
-            &[mine.clone(), SqlValue::Text(key.to_string())],
-        )?;
+            )
+        };
+        remote.execute(&done, &[mine.clone(), SqlValue::Text(key.to_string())])?;
         reported += 1;
     }
     Ok(reported)

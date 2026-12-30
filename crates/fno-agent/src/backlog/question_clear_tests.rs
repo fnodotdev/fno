@@ -1420,6 +1420,7 @@ fn a_copy_sends_the_chat_answer_and_the_withdrawal_and_refuses_an_agents_answer(
         ("chat", Some(&chat), true, false, 0, 1, 0),
         ("chat, origin gone", Some(&chat), false, false, 0, 0, 1),
         ("role, old origin", Some(&role), true, false, 3, 0, 0),
+        ("role, no live role", Some(&role), true, true, 3, 0, 0),
         ("role", Some(&role), true, true, 0, 1, 0),
         ("role, origin gone", Some(&role), false, true, 3, 0, 0),
         ("no quote", Some(&unquoted), true, true, 3, 0, 0),
@@ -1451,6 +1452,8 @@ fn a_copy_sends_the_chat_answer_and_the_withdrawal_and_refuses_an_agents_answer(
             copy["data"]["takes_ruling"] = json!(true);
         }
         seed_question(&req, &copy);
+        req.caller.as_mut().unwrap().teamed =
+            name.starts_with("role") && name != "role, no live role";
 
         let result = run_clear(&req);
 

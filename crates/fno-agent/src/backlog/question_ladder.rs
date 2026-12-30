@@ -927,6 +927,7 @@ fn climb_unanswered_with(
 ) {
     let index = crate::provider_cap::questions_path(home);
     let (asked, closed) = crate::question_intake::question_rows(&index);
+    let _pass = crate::remote_leads::one_pass();
     remind_unanswered_rulings(&index, now, wake);
     let due = due_rows(&asked, &closed, home, now);
     let waiting = unplaced(&asked, &closed);

@@ -788,6 +788,7 @@ fn question_sweep_in_at(
     if now.saturating_sub(last) < QUESTION_SWEEP_INTERVAL_SECS {
         return 0;
     }
+    let _pass = crate::remote_leads::one_pass();
     let facts = read(cwd, home);
     let settled = crate::needs::settled_questions(&facts.raw, &facts);
     let task_ids = crate::fleet_task::node_closed_task_ids(&facts.raw, &facts.statuses);

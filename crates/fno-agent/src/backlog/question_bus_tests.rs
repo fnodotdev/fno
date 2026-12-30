@@ -277,6 +277,43 @@ fn a_chat_answer_and_a_withdrawal_travel_to_the_asking_machine() {
     assert!(seen_age(remote, "m-B").unwrap().is_some_and(|age| age < 60));
     assert_eq!(seen_age(remote, "m-gone").unwrap(), None);
 
+    // A refused ruling frees the copy: the lead rules the changed row again.
+    drop(mailed);
+    let ask = |ts: &str, question: &str| {
+        json!({"ts": ts, "type": "operator_question", "source": "test", "data": {
+            "question_id": "q-rule", "question": question, "class": "public-surface",
+            "asker": "s-4", "session_id": "s-4"}})
+    };
+    let ruling = |digest: String| Relay::Withdraw {
+        reason: "ruled by lead: lane two".into(),
+        expired: false,
+        by_session: Some("s-lead".into()),
+        duplicate_of: None,
+        ruling: Some(digest),
+    };
+    let copy = "q-rule@hostb";
+    crate::provider_cap::append_questions_row(&b.index(), &ask("2026-12-01T00:00:00Z", "which?"))
+        .unwrap();
+    beat(remote, &b).unwrap();
+    beat(remote, &a).unwrap();
+    let stale = ruling("read before a change".into());
+    assert!(crate::attention_arm::append_relay_row(&a.home, copy, &stale).unwrap());
+    beat(remote, &a).unwrap();
+    assert_eq!(beat(remote, &b).unwrap().answers_refused, 1);
+    assert_eq!(beat(remote, &a).unwrap().refusals_reported, 1);
+    assert!(relays(&a.index(), copy).is_empty());
+    assert!(rulings_waiting(&a.index()).is_empty());
+
+    let changed = ask("2026-12-02T00:00:00Z", "which lane now?");
+    crate::provider_cap::append_questions_row(&b.index(), &changed).unwrap();
+    beat(remote, &b).unwrap();
+    beat(remote, &a).unwrap();
+    let second = ruling(ruled_digest(&changed["data"]));
+    assert!(crate::attention_arm::append_relay_row(&a.home, copy, &second).unwrap());
+    assert_eq!(beat(remote, &a).unwrap().answers_published, 1);
+    assert_eq!(beat(remote, &b).unwrap().answers_applied, 1);
+    assert!(fold(&b.index()).closed.contains_key("q-rule"));
+
     a_ruling_closes_only_the_row_that_was_read_and_only_for_a_class_a_lead_rules();
 }
 
