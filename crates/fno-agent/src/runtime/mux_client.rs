@@ -1,6 +1,6 @@
-//! In-process mux pane client: one control round trip to the mux server's socket, no `fno mux pane` subprocess. A CLI caller gets the socket dir from the front door, which exports `FNO_MUX_DIR` to every `fno-agent` it execs.
+//! In-process mux pane client: one control round trip to the mux server's socket, no `fno mux pane` subprocess. [`NoReply`] keeps "no server listens" apart from "the question went unanswered", so a caller never reads a silent server as a dead pane. A CLI caller gets the socket dir from the front door, which exports `FNO_MUX_DIR` to every `fno-agent` it execs.
 //!
-//! The socket dir comes from `FNO_MUX_DIR` alone. The `fno` front door owns the full resolution (config state root, legacy fallback) and exports its answer where it launches the daemon. With the variable unset the client answers `None` and says so once through a `mux_dir_unset` event, so a missing export reads as a loud gap and never as a silent skip.
+//! The socket dir comes from `FNO_MUX_DIR` alone. The `fno` front door owns the full resolution (config state root, legacy fallback) and exports its answer where it launches the daemon. With the variable unset the client answers nothing and says so once through a `mux_dir_unset` event, so a missing export reads as a loud gap and never as a silent skip.
 
 use std::io::ErrorKind;
 use std::os::unix::net::UnixStream;
@@ -18,6 +18,15 @@ const LEGACY_SERVER_ENV: &str = "FNO_SESSION";
 const MUX_DIR_ENV: &str = "FNO_MUX_DIR";
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
 const REPLY_DEADLINE: Duration = Duration::from_secs(30);
+
+/// Why a control round trip produced no reply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NoReply {
+    /// No server listens for the session: its socket is missing or refuses the connect.
+    NoServer,
+    /// Nothing is proven: an unset mux dir, a bad session name, or a server that did not answer.
+    Unanswered,
+}
 
 fn nonempty_env(key: &str) -> Option<String> {
     std::env::var(key).ok().filter(|v| !v.is_empty())
@@ -50,7 +59,7 @@ fn warn_mux_dir_unset() {
                 "mux_dir_unset",
                 &serde_json::json!({
                     "env": MUX_DIR_ENV,
-                    "effect": "in-process pane send and read answer nothing until the launcher exports it",
+                    "effect": "in-process pane send, read and listing answer nothing until the launcher exports it",
                 }),
             )
             .ok();
@@ -58,13 +67,23 @@ fn warn_mux_dir_unset() {
 }
 
 /// Write one control command and read exactly one reply. Never re-sends: a read that times out keeps polling until the deadline, because the server may already be acting on the command.
-fn round_trip(session: Option<&str>, command: ControlCommand) -> Option<ServerMsg> {
+pub(crate) fn round_trip(
+    session: Option<&str>,
+    command: ControlCommand,
+) -> Result<ServerMsg, NoReply> {
     let Some(dir) = nonempty_env(MUX_DIR_ENV) else {
         warn_mux_dir_unset();
-        return None;
+        return Err(NoReply::Unanswered);
     };
-    let sock = socket_in(&dir, &resolve_session(session))?;
-    let stream = UnixStream::connect(sock).ok()?;
+    let sock = socket_in(&dir, &resolve_session(session)).ok_or(NoReply::Unanswered)?;
+    let stream = UnixStream::connect(sock).map_err(|e| match e.kind() {
+        ErrorKind::NotFound | ErrorKind::ConnectionRefused => NoReply::NoServer,
+        _ => NoReply::Unanswered,
+    })?;
+    exchange(stream, command).ok_or(NoReply::Unanswered)
+}
+
+fn exchange(stream: UnixStream, command: ControlCommand) -> Option<ServerMsg> {
     let mut writer = stream.try_clone().ok()?;
     write_msg_sync(
         &mut writer,
@@ -104,7 +123,7 @@ pub(crate) fn pane_send(session: Option<&str>, pane: u64, bytes: &[u8]) -> bool 
                 hold_pass: false,
             },
         ),
-        Some(ServerMsg::Ok)
+        Ok(ServerMsg::Ok)
     )
 }
 
@@ -117,7 +136,9 @@ pub(crate) fn pane_read(session: Option<&str>, pane: u64) -> Option<String> {
             lines: None,
             block: None,
         },
-    )? {
+    )
+    .ok()?
+    {
         ServerMsg::PaneText { text, .. } => Some(text),
         _ => None,
     }
@@ -125,7 +146,7 @@ pub(crate) fn pane_read(session: Option<&str>, pane: u64) -> Option<String> {
 
 /// Every pane the session's server hosts, the same read `fno mux pane ls --json` makes. `None` when the dir is unset, the server is down, or the reply is not a pane list.
 pub(crate) fn pane_ls(session: Option<&str>) -> Option<Vec<PaneInfo>> {
-    match round_trip(session, ControlCommand::PaneLs)? {
+    match round_trip(session, ControlCommand::PaneLs).ok()? {
         ServerMsg::PaneList { panes } => Some(panes),
         _ => None,
     }

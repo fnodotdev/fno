@@ -503,9 +503,6 @@ pub use crate::process_probe::process_start_time;
 use crate::pid::Pid;
 
 pub(crate) use crate::gc_inventory::index_tree;
-// the pane kill and its absence vocabulary moved to pane_stop.rs
-// with the stop helper that now shares them.
-pub(crate) use crate::pane_stop::mux_pane_is_absent;
 
 /// Wall-clock bound for one harness removal subprocess (`run_claude_rm`). A
 /// hung removal must never wedge its caller (the operator measured a 300s+
