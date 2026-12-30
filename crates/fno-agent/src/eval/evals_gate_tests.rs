@@ -132,6 +132,7 @@ impl World {
     fn config(repo: &Path, text: &str) {
         std::fs::create_dir_all(repo.join(".fno")).unwrap();
         std::fs::write(repo.join(".fno/config.toml"), text).unwrap();
+        crate::agents_config::read_as_machine_file(&repo.join(".fno/config.toml"));
     }
 
     fn history(&self) -> PathBuf {

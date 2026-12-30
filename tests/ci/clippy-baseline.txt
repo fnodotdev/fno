@@ -1832,7 +1832,7 @@ crates/fno-agent/src/backlog/scorecard_router.rs	clippy::indexing_slicing	inc_ce
 crates/fno-agent/src/backlog/scorecard_router.rs	clippy::indexing_slicing	inc_cells[0],
 crates/fno-agent/src/backlog/scorecard_router_tests.rs	clippy::indexing_slicing	let p = out["proposals"]
 crates/fno-agent/src/backlog/scorecard_router_tests.rs	clippy::indexing_slicing	let props = out["proposals"].as_array().unwrap();
-crates/fno-agent/src/backlog/scorecard_router.rs	clippy::indexing_slicing	p["accept_line"] = match crate::evals_climb::accept_line(stage, &row.name) {
+crates/fno-agent/src/backlog/scorecard_router.rs	clippy::indexing_slicing	p["accept_line"] = json!(crate::evals_climb::accept_line(stage, &row.name));
 crates/fno-agent/src/backlog/scorecard_router.rs	clippy::indexing_slicing	p["climb_cmd"] = json!(climb_cmd(stage, &incumbent, row));
 crates/fno-agent/src/backlog/scorecard_router.rs	clippy::indexing_slicing	p["note"] = note;
 crates/fno-agent/src/backlog/scorecard_router.rs	clippy::indexing_slicing	p["spawn_line"] = json!(spawn_line(row));
@@ -2603,7 +2603,7 @@ crates/fno-agent/src/eval/evals_capability.rs	clippy::let_underscore_must_use	le
 crates/fno-agent/src/eval/evals_climb.rs	clippy::indexing_slicing	let cell = &v[role][side];
 crates/fno-agent/src/eval/evals_climb.rs	clippy::indexing_slicing	let cohort = v["heldout"]["power"]["aa"]["cohort"].as_str();
 crates/fno-agent/src/eval/evals_climb.rs	clippy::indexing_slicing	let mdd = v["heldout"]["power"]["mdd_points"].as_f64();
-crates/fno-agent/src/eval/evals_climb.rs	clippy::indexing_slicing	payload["accept"] = json!(line);
+crates/fno-agent/src/eval/evals_climb.rs	clippy::indexing_slicing	payload["accept"] = json!(accept_line(stage, lane));
 crates/fno-agent/src/eval/evals_climb.rs	clippy::too_many_lines	fn climb_payload(args: &ClimbArgs) -> Result<Value, String> {
 crates/fno-agent/src/eval/evals_climb/tests.rs	clippy::indexing_slicing	assert_eq!(v2["heldout"]["power"]["aa"], Value::Null, "{}", v2);
 crates/fno-agent/src/eval/evals_climb/tests.rs	clippy::indexing_slicing	assert_eq!(v2["noise_source"], "preregistered", "{}", v2);

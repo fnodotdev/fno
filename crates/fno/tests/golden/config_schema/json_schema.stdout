@@ -4956,10 +4956,20 @@
           "title": "Favorite Skills",
           "type": "array"
         },
+        "learn_from_conversations": {
+          "default": false,
+          "title": "Learn From Conversations",
+          "type": "boolean"
+        },
         "name": {
           "default": "",
           "title": "Name",
           "type": "string"
+        },
+        "save_conversations": {
+          "default": false,
+          "title": "Save Conversations",
+          "type": "boolean"
         },
         "timezone": {
           "default": "",

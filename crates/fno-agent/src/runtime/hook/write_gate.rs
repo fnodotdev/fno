@@ -508,7 +508,7 @@ fn idiom_targets(cmd: &str) -> Vec<String> {
 fn is_protected_state_path(t: &str) -> bool {
     static PROTECTED: LazyLock<regex::Regex> = LazyLock::new(|| {
         regex::Regex::new(
-            r"\.fno/(graph\.json|target-state\.md|graph\.db(-wal|-shm)?)$|/spaces/.*target-state\.md$",
+            r"\.fno/((db/)?graph\.json|target-state\.md|(db/)?graph\.db(-wal|-shm)?)$|/spaces/.*target-state\.md$",
         )
         .expect("fixed pattern")
     });
@@ -537,12 +537,12 @@ fn graph_edit_write(p: &Payload, cwd: &Path) -> Sec {
     if under_test_dir(fp) {
         return Sec::Allow;
     }
-    if fp.ends_with(".fno/graph.json") {
+    if fp.ends_with(".fno/graph.json") || fp.ends_with(".fno/db/graph.json") {
         return Sec::Block(GRAPH_REASON.to_string());
     }
     // The tail also names the -wal and -shm siblings; backups/ snapshots never
     // carry the `.fno/graph.db` substring and stay editable.
-    if fp.contains(".fno/graph.db") {
+    if fp.contains(".fno/graph.db") || fp.contains(".fno/db/graph.db") {
         return Sec::Block(DB_REASON.to_string());
     }
     // The manifest moved into the repo's space; both shapes are refused, and
@@ -586,8 +586,8 @@ fn graph_edit_write(p: &Payload, cwd: &Path) -> Sec {
 fn bash_targets_protected(cmd: &str) -> bool {
     bash_writes(
         cmd,
-        r"[^[:space:];|&<>]*\.fno/(graph\.json|target-state\.md|graph\.db(-wal|-shm)?)|[^[:space:];|&<>]*/spaces/[^[:space:];|&<>]*target-state\.md",
-        r"\.fno/(graph\.json|target-state\.md|graph\.db(-wal|-shm)?)|/spaces/[^;|&]*target-state\.md",
+        r"[^[:space:];|&<>]*\.fno/((db/)?graph\.json|target-state\.md|(db/)?graph\.db(-wal|-shm)?)|[^[:space:];|&<>]*/spaces/[^[:space:];|&<>]*target-state\.md",
+        r"\.fno/((db/)?graph\.json|target-state\.md|(db/)?graph\.db(-wal|-shm)?)|/spaces/[^;|&]*target-state\.md",
     )
 }
 

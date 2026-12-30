@@ -569,6 +569,7 @@ fn only_a_bounded_codex_code_spawn_needs_the_grant_and_the_probe() {
     // its sandbox off.
     let config = cwd.join(".fno/config.toml");
     std::fs::create_dir_all(cwd.join(".fno")).unwrap();
+    crate::agents_config::read_as_machine_file(&config);
     for (setting, is_checked) in [("false", true), ("true", false)] {
         std::fs::write(
             &config,

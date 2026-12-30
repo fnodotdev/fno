@@ -10,7 +10,7 @@ How `fno` reaches users. A release holds one program, `fno`, and a link `fno-age
 
 | Artifact | Built by | Installed by | Audience |
 |----------|----------|--------------|----------|
-| Standalone binary tarball (`fno`, and the link `fno-agent`) | `release-binaries.yml` | `curl -fsSL fno.sh \| sh` into `~/.fno/install/bin`, or Homebrew | every user |
+| Standalone binary tarball (`fno`, and the link `fno-agent`) | `release-binaries.yml` | `curl -fsSL https://fno.sh \| sh` into `~/.fno/install/bin`, or Homebrew | every user |
 | `fno-agent` crate | `release.yml` (stable promotion) | `cargo install fno-agent` / `cargo add fno-agent` | other Rust projects |
 
 Target platforms: darwin-arm64, darwin-x64, linux-x64, linux-arm64. Windows is

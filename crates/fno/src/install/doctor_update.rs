@@ -3056,7 +3056,7 @@ pub fn run(rest: &[std::ffi::OsString]) -> i32 {
     if is_release_install(&pin, read_marker(&installed_rev_file()).as_deref()) {
         return match &channel {
             crate::release_install::InstallChannel::Other => {
-                eprintln!("fno update: FAILED: this fno is neither a release install nor a source checkout. Install the release with: curl -fsSL fno.sh | sh");
+                eprintln!("fno update: FAILED: this fno is neither a release install nor a source checkout. Install the release with: curl -fsSL https://fno.sh | sh");
                 1
             }
             _ => crate::release_install::update(&channel, flags.dry_run, flags.force),

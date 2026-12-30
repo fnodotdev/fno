@@ -855,6 +855,8 @@ fn fold_wire_line(line: &str, rep: &mut Report) {
         };
         rep.rows.push(row("needs_human", code, message.clone()));
         rep.needs_human.push(message);
+    } else if t.contains("approved its own hooks") {
+        rep.done.push(format!("harness-wiring: {t}"));
     } else if t.contains(": installed") || t.contains(": already installed") {
         rep.done.push(format!("harness-wiring: {t}"));
         // A fresh install asks for a restart; an "already installed" line
@@ -1087,7 +1089,8 @@ fn step_concurrency_band(exe: &Path, rep: &mut Report) {
 fn step_daemon(rep: &mut Report) {
     let Some(agents) = crate::digest_overlay::fno_agent_bin_auto() else {
         let message: String =
-            "daemon: fno-agent binary is missing; reinstall (`curl -fsSL fno.sh | sh`)".into();
+            "daemon: fno-agent binary is missing; reinstall (`curl -fsSL https://fno.sh | sh`)"
+                .into();
         rep.rows
             .push(row("needs_human", "daemon_start_failed", message.clone()));
         rep.needs_human.push(message);
@@ -2699,7 +2702,7 @@ fn prerequisite_lines() -> Vec<String> {
         ));
     }
     if crate::digest_overlay::fno_agent_bin_auto().is_none() {
-        rows.push("missing: fno-agent - fix: `curl -fsSL fno.sh | sh`".into());
+        rows.push("missing: fno-agent - fix: `curl -fsSL https://fno.sh | sh`".into());
     }
     rows
 }
