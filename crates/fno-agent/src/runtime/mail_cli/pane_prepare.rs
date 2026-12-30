@@ -322,16 +322,16 @@ fn plain_frame(session: &str, pane: u64) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output.stdout).to_string())
 }
 
-/// True when the pane's screen matches a blocked rule, so typed text would
-/// answer it. An unread frame or an unknown harness is not a yes.
-pub(crate) fn takes_keys(session: &str, pane: u64, harness: &str) -> bool {
+/// True when the pane's screen reads as an open composer. An unread frame or an
+/// unknown harness is not a yes, so nothing is typed and the mail is kept.
+pub(crate) fn shows_composer(session: &str, pane: u64, harness: &str) -> bool {
     let Ok(frame) = plain_frame(session, pane) else {
         return false;
     };
     let Some(Ok(manifest)) = crate::manifest::load_manifest(harness, None) else {
         return false;
     };
-    manifest.any_blocked(&crate::readiness::ScreenView {
+    manifest.composer_open(&crate::readiness::ScreenView {
         visible_text: &frame,
         cursor_row: 0,
         cursor_col: 0,
@@ -340,9 +340,10 @@ pub(crate) fn takes_keys(session: &str, pane: u64, harness: &str) -> bool {
     })
 }
 
-/// [`takes_keys`] over each pane the mux shows for claude `session`: a write
-/// down its control socket lands on that same screen. No pane, no screen.
-pub(crate) fn session_takes_keys(session: &str) -> bool {
+/// True when every pane the mux shows for claude `session` reads as an open
+/// composer: a write down its control socket lands on that same screen. No
+/// pane, no screen to protect.
+pub(crate) fn session_panes_take_text(session: &str) -> bool {
     #[derive(serde::Deserialize)]
     struct PaneRef {
         pane_id: u64,
@@ -352,12 +353,12 @@ pub(crate) fn session_takes_keys(session: &str) -> bool {
         .map(|s| s.to_string())
         .collect();
     let Ok(output) = run_mux_captured(&args, MUX_READ_TIMEOUT_S) else {
-        return false;
+        return true;
     };
     serde_json::from_slice::<Vec<PaneRef>>(&output.stdout)
         .unwrap_or_default()
         .iter()
-        .any(|p| takes_keys("", p.pane_id, "claude"))
+        .all(|p| shows_composer("", p.pane_id, "claude"))
 }
 
 /// The pane's manifest verdict as one state word, for callers that gate on

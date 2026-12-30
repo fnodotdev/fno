@@ -1002,6 +1002,10 @@ fn pane_raw_send(row: &Value, turn: &TurnText) -> bool {
     if session.is_empty() || pane < 0 {
         return false;
     }
+    let harness = opt_str_field(row, "harness").unwrap_or_else(|| "claude".to_string());
+    if !crate::mail_cli::pane_prepare::shows_composer(session, pane as u64, &harness) {
+        return false;
+    }
     let front = crate::mail_remote::fno_binary();
     let pane = pane.to_string();
     let argv: Vec<String> = [
@@ -1021,7 +1025,10 @@ fn pane_raw_send(row: &Value, turn: &TurnText) -> bool {
     .iter()
     .map(|s| s.to_string())
     .collect();
-    let typed = turn.render(NewlineRule::NonSubmittingKey);
+    let mut typed = turn.render(NewlineRule::NonSubmittingKey);
+    if crate::mail_inject::takes_paste(&harness) {
+        typed = crate::mail_inject::pasted(&typed);
+    }
     run_captured(&argv, &typed, false, 30.0).status == Some(0)
 }
 

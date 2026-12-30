@@ -280,6 +280,40 @@ fn ac_e6_5_claude_permission_prompt_outranks_idle_box() {
         };
         assert_eq!(bundled(agent).any_blocked(&screen), blocked, "{footer}");
     }
+    // Only an open composer takes text; an unread screen keeps the mail.
+    let rule = "─".repeat(40);
+    for (agent, frame, open) in [
+        (
+            "claude",
+            format!("{rule}\n❯ \n{rule}\n  status\n  ⏵⏵ auto"),
+            true,
+        ),
+        (
+            "codex",
+            format!("{rule}\n› Ask Codex to do anything\n{rule}\n  model\n  ← for agents"),
+            true,
+        ),
+        (
+            "codex",
+            "  Select Model\n› 1. one\n  2. two\n  enter select · esc back".to_string(),
+            false,
+        ),
+        (
+            "claude",
+            "  Settings\n  ❯ Model\n  esc to close".to_string(),
+            false,
+        ),
+        ("claude", String::new(), false),
+    ] {
+        let screen = crate::readiness::ScreenView {
+            visible_text: &frame,
+            cursor_row: 0,
+            cursor_col: 0,
+            osc_title: None,
+            osc_progress: None,
+        };
+        assert_eq!(bundled(agent).composer_open(&screen), open, "{frame}");
+    }
     // A selection menu matches both rules; the menu rule must name it.
     let manifest = bundled("claude");
     let menu = crate::readiness::ScreenView {

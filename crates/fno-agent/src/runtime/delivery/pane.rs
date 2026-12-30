@@ -12,10 +12,30 @@ struct PaneTransport {
     address: String,
     fno_id: Option<String>,
     hold_pass: bool,
+    paste: bool,
+}
+
+/// Harnesses whose composer takes a bracketed paste.
+pub(crate) fn takes_paste(harness: &str) -> bool {
+    matches!(harness, "claude" | "codex")
+}
+
+/// `line` as one bracketed paste, so that no screen reads it as single keys. A
+/// line of control bytes (clear, submit, withdraw) stays as it is.
+pub(crate) fn pasted(line: &str) -> String {
+    if line.chars().all(char::is_control) {
+        return line.to_string();
+    }
+    format!("\x1b[200~{line}\x1b[201~")
 }
 
 impl crate::claude_attach::ControlTransport for PaneTransport {
     fn send_line(&mut self, line: &str) -> io::Result<()> {
+        let framed = if self.paste {
+            pasted(line)
+        } else {
+            line.to_string()
+        };
         let mut cmd = std::process::Command::new(crate::scrape::fno_bin());
         cmd.args([
             "mux",
@@ -42,7 +62,7 @@ impl crate::claude_attach::ControlTransport for PaneTransport {
             .stdin
             .take()
             .expect("piped stdin")
-            .write_all(line.as_bytes())?;
+            .write_all(framed.as_bytes())?;
         let status = child.wait()?;
         if status.success() {
             Ok(())
@@ -136,12 +156,12 @@ pub(crate) fn deliver_via_pane_state(
             return Err(reason);
         }
     }
-    // `option-prompt` is never retried through the raw door.
-    if pane_id
+    // `prompt-unread` is never retried through the raw door.
+    if !pane_id
         .parse::<u64>()
-        .is_ok_and(|pane| crate::mail_cli::pane_prepare::takes_keys(server, pane, &row_hosted))
+        .is_ok_and(|pane| crate::mail_cli::pane_prepare::shows_composer(server, pane, &row_hosted))
     {
-        return Err("option-prompt");
+        return Err("prompt-unread");
     }
     let mut transport = PaneTransport {
         server: server.to_string(),
@@ -155,6 +175,7 @@ pub(crate) fn deliver_via_pane_state(
         hold_pass: crate::mail_hold::gate(session, Some(text), chrono::Utc::now())
             .pass
             .is_some(),
+        paste: takes_paste(&row_hosted),
     };
     let typed_since = now_ms();
     let marker = typed_marker(text);
@@ -223,6 +244,7 @@ pub(crate) fn interrupt_via_pane(session: &str, address: &str) -> Result<(), &'s
         address: pane_id.to_string(),
         fno_id: Some(session.to_string()),
         hold_pass: false,
+        paste: false,
     };
     use crate::claude_attach::ControlTransport as _;
     transport.send_line("\x1b").map_err(|_| "io-error")
