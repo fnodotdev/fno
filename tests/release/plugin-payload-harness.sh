@@ -43,11 +43,18 @@ check() { # check <desc> <cmd...>
   if "$@"; then log "ok: $desc"; else log "FAIL: $desc"; fail=$((fail + 1)); fi
 }
 
+npm_install() { # npm_install <prefix> <package>: quiet, unless it fails
+  npm install --no-save --prefix "$1" "$2" >"$work/npm.log" 2>&1 || { cat "$work/npm.log" >&2; return 1; }
+}
+
 command -v npm >/dev/null 2>&1 || { echo "npm is required" >&2; exit 1; }
 command -v git >/dev/null 2>&1 || { echo "git is required" >&2; exit 1; }
 command -v jq >/dev/null 2>&1 || { echo "jq is required" >&2; exit 1; }
 command -v python3 >/dev/null 2>&1 || { echo "python3 is required" >&2; exit 1; }
 
+# A filtered clone from a shallow stand-in makes git call itself without end.
+[[ "$(git rev-parse --is-shallow-repository)" == false ]] ||
+  { echo "a full checkout is required: git fetch --unshallow" >&2; exit 1; }
 candidate_sha="$(git rev-parse --verify "${CANDIDATE}^{commit}")"
 log "candidate: $candidate_sha"
 
@@ -59,20 +66,18 @@ git clone -q "$origin" "$build"
 git -C "$build" config user.name ci
 git -C "$build" config user.email ci@example.invalid
 
-# stock: today's shape (url/github, whole repo), ref and sha moved to the
-# candidate - no code of this PR runs for this arm, only a pin edit.
-git -C "$build" checkout -q "$candidate_sha"
-git -C "$build" checkout -q -b bench-stock
-jq --arg sha "$candidate_sha" '
-  (.plugins[] | select(.name == "fno") | .source.ref) = "bench-stock" |
-  (.plugins[] | select(.name == "fno") | .source.sha) = $sha
-' "$build/.agents/plugins/marketplace.json" > "$work/t1" && mv "$work/t1" "$build/.agents/plugins/marketplace.json"
-jq --arg sha "$candidate_sha" '
-  (.plugins[] | select(.name == "fno") | .source.ref) = "bench-stock" |
-  (.plugins[] | select(.name == "fno") | .source.sha) = $sha
-' "$build/.claude-plugin/marketplace.json" > "$work/t2" && mv "$work/t2" "$build/.claude-plugin/marketplace.json"
-git -C "$build" commit -qam "bench: stock catalog"
-git -C "$build" push -q origin HEAD:refs/heads/bench-stock
+# stock: the whole repo as the plugin, the shape before the payload. Only the
+# timing compares against it. The whole source object is written: the catalog
+# names plugin-dist/fno now, a folder that only a release tag carries.
+if [[ "$SKIP_TIMING" -eq 0 ]]; then
+  git -C "$build" checkout -q -b bench-stock "$candidate_sha"
+  jq --arg sha "$candidate_sha" '
+    (.plugins[] | select(.name == "fno") | .source) =
+      {source: "url", url: "https://github.com/fnodotdev/fno.git", ref: "bench-stock", sha: $sha}
+  ' "$build/.agents/plugins/marketplace.json" > "$work/t1" && mv "$work/t1" "$build/.agents/plugins/marketplace.json"
+  git -C "$build" commit -qam "bench: stock catalog"
+  git -C "$build" push -q origin HEAD:refs/heads/bench-stock
+fi
 
 # payload: this PR's shape (git-subdir), built with this PR's own builder
 # and pin script, so the harness also proves those two scripts end to end.
@@ -89,7 +94,7 @@ payload_sha="$(git -C "$build" rev-parse HEAD)"
 (cd "$build" && bash scripts/release/move-plugin-pin.sh bench-payload "$payload_sha")
 git -C "$build" commit -qam "bench: catalog"
 git -C "$build" push -q origin HEAD:refs/heads/bench-payload
-log "stock=$candidate_sha payload=$payload_sha, both pushed to $origin"
+log "payload=$payload_sha, pushed to $origin"
 
 insteadof_home() { # insteadof_home <home>: redirect every plausible github
   # URL spelling for this repo to the local stand-in, in that home's own
@@ -109,7 +114,7 @@ cd "$work"
 # ------------------------------------------------------------- Codex install
 codex_prefix="$work/codex-bin"
 log "installing Codex $CODEX_VERSION into a throwaway prefix (never the real install)"
-npm install --no-save --prefix "$codex_prefix" "@openai/codex@${CODEX_VERSION}" >/dev/null 2>&1
+npm_install "$codex_prefix" "@openai/codex@${CODEX_VERSION}"
 CODEX_BIN="$codex_prefix/node_modules/.bin/codex"
 [[ -x "$CODEX_BIN" ]] || CODEX_BIN="$codex_prefix/bin/codex"
 
@@ -124,7 +129,7 @@ rpc() { # rpc <codex-home> <method> <params-json>; one request over a fresh
   ( printf '%s\n' '{"method":"initialize","id":1,"params":{"clientInfo":{"name":"fno-harness","version":"1.0.0"}}}'
     sleep 0.5
     printf '%s\n' "{\"method\":\"$method\",\"id\":2,\"params\":$params}"
-    sleep 2 ) | CODEX_HOME="$chome" HOME="$chome/.." timeout 20 "$CODEX_BIN" app-server --stdio 2>/dev/null | \
+    sleep 2 ) | CODEX_HOME="$chome" HOME="$chome/.." timeout 20 "$CODEX_BIN" app-server --stdio 2>"$work/app-server.log" | \
     python3 -c '
 import json, sys
 for line in sys.stdin:
@@ -137,7 +142,7 @@ for line in sys.stdin:
         continue
     if obj.get("id") == 2 and ("result" in obj or "error" in obj):
         print(json.dumps(obj))
-'
+' || { cat "$work/app-server.log" >&2; return 1; }
 }
 
 hooks_list() { # hooks_list <codex-home> <cwd>
@@ -149,9 +154,10 @@ hooks_list() { # hooks_list <codex-home> <cwd>
 
 trust_all() { # trust_all <codex-home> <cwd>: approve every hook's current hash
   local chome="$1" cwd="$2"
-  local value
+  local value reply
   value="$(hooks_list "$chome" "$cwd" | jq -c '[.[] | {key, current_hash: .currentHash}] | map({(.key): {trusted_hash: .current_hash}}) | add // {}')"
-  rpc "$chome" "config/batchWrite" "$(jq -nc --argjson v "$value" '{edits:[{keyPath:"hooks.state",value:$v,mergeStrategy:"upsert"}],filePath:null,expectedVersion:null,reloadUserConfig:true}')" >/dev/null
+  reply="$(rpc "$chome" "config/batchWrite" "$(jq -nc --argjson v "$value" '{edits:[{keyPath:"hooks.state",value:$v,mergeStrategy:"upsert"}],filePath:null,expectedVersion:null,reloadUserConfig:true}')")"
+  jq -e 'has("result")' >/dev/null <<<"$reply" || { echo "config/batchWrite: ${reply:-no answer}" >&2; return 1; }
 }
 
 install_codex() { # install_codex <branch> <codex-home>
@@ -412,7 +418,7 @@ log "AC5-EDGE version bump and pin-back: see docs/architecture/installed-fno-sta
 # -------------------------------------------------------------- Claude install
 claude_prefix="$work/claude-bin"
 log "installing Claude Code $CLAUDE_VERSION into a throwaway prefix (never the real install)"
-npm install --no-save --prefix "$claude_prefix" "@anthropic-ai/claude-code@${CLAUDE_VERSION}" >/dev/null 2>&1
+npm_install "$claude_prefix" "@anthropic-ai/claude-code@${CLAUDE_VERSION}"
 CLAUDE_BIN="$claude_prefix/node_modules/.bin/claude"
 claude_home="$work/claude-home-payload"
 mkdir -p "$claude_home"
@@ -442,13 +448,13 @@ ms_of() { # ms_of <cmd...>: wall time in milliseconds
   echo $(( (e - s) / 1000000 ))
 }
 
-codex_stock_home="$work/codex-home-stock"
-install_codex bench-stock "$codex_stock_home" >/dev/null 2>&1
-trust_all "$codex_stock_home" "$work" >/dev/null 2>&1
-
 if [[ "$SKIP_TIMING" -eq 1 ]]; then
   log "timing: skipped (--skip-timing)"
 else
+  codex_stock_home="$work/codex-home-stock"
+  install_codex bench-stock "$codex_stock_home"
+  trust_all "$codex_stock_home" "$work"
+
   process_start=()
   for _ in 1 2 3; do process_start+=("$(ms_of bash -c true)"); done
   process_start_ms="$(printf '%s\n' "${process_start[@]}" | median)"
@@ -478,12 +484,12 @@ else
     local chome="$1" n="$2" count_file
     count_file="$work/stub-count-$$-$RANDOM"
     echo 0 > "$count_file"
-    STUB_COUNT_FILE="$count_file" python3 "$stub_dir/server.py" "$stub_port" &
+    STUB_COUNT_FILE="$count_file" TOOL_CALLS="$n" python3 "$stub_dir/server.py" "$stub_port" &
     local server_pid=$!
     sleep 0.3
     local start end
     start=$(date +%s%N)
-    CODEX_HOME="$chome" HOME="$(dirname "$chome")" STUB_API_KEY=x TOOL_CALLS="$n" \
+    CODEX_HOME="$chome" HOME="$(dirname "$chome")" STUB_API_KEY=x \
       timeout 30 "$CODEX_BIN" exec --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox \
       "run $n bounded tool calls" >"$work/exec-$n.log" 2>&1 || true
     end=$(date +%s%N)

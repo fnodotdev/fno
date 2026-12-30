@@ -1,6 +1,56 @@
 # Privacy
 
-Footnote is an open-source workflow plugin. It stores project state, agent transcripts, and configuration on the user's machine. User prompts and selected project context go to the AI provider they invoke under that provider's terms. Footnote runs locally and does not operate a hosted service.
+Footnote is an open-source workflow plugin. It stores project state, text from agent conversations, and configuration on the user's machine. User prompts and selected project context go to the AI provider they invoke under that provider's terms. Footnote runs locally and does not operate a hosted service.
+
+## Your agent conversations
+
+Claude Code, Codex and other agent CLIs keep each conversation as a file on your computer. Footnote reads some of these files. The setting `user.learn_from_conversations` decides how far it goes. It is off by default.
+
+**Your own conversations** are the ones Footnote did not start and where no Footnote command or skill ran. With the setting off, Footnote keeps no words you typed in them. The exceptions are the saved copies and `store.remote_url`, both off by default and described below. These parts still open them, and keep only what the table says:
+
+| What reads | What it opens | What it keeps |
+|---|---|---|
+| Token count in the desktop app | Every Claude Code and Codex conversation, older ones too | Token numbers and file paths, in `~/.fno/agents/intel/token-totals.json` |
+| Codex usage, if you added a Codex account to the config | Recent Codex conversations | Your rate-limit numbers |
+| Session list and team page | Conversations that run now, and background jobs you started with `claude --bg` | Ids, times and the title Claude Code gave the job |
+| A check of work claims | A conversation that a work claim names. A claim that was left behind can name one of your own that ended | Nothing |
+| Hooks in the open session | That conversation | Token use, ids and model names. If the agent writes a Footnote help tag, its reason, up to 500 characters |
+
+**Conversations that use Footnote** are the ones it started, and the ones where you or the agent ran a Footnote command or skill. Footnote reads these in full, with either setting, to show status, find your requests and hand work over. It keeps text from them in these places:
+
+| Folder or file | What it holds |
+|---|---|
+| `~/.fno/db/operator-capture/` | The messages you typed that are not marked as handled yet |
+| `~/.fno/agents/intel/you-threads.json`, `requests-walk.json` | Your messages and the replies, for the You view and the Requests list |
+| `~/.fno/agents/intel/rollups.json` | Up to 400 characters of up to 40 messages you typed in a session, from a report run by hand |
+| `~/.cache/fno/fleet/activity.json` | Up to 240 characters of a message that says the computer is slow, from a report run by hand |
+| `~/.fno/agents/events.db` | For Codex, each file path the sandbox refused, and the name of the conversation file |
+| `~/.fno/state/recovery/` | Recent agent messages and terminal screens, to notice a provider outage |
+| `evals/leads/` beside your plans folder | For lead sessions, the start of messages you typed, and the session's own summaries |
+
+When a task has a short description, Footnote can give its worker up to 12 messages from the conversation that filed the task. They then go to the AI provider of that worker.
+
+**With the setting on**, the You view and the Requests list cover your own conversations too. The background service then reads every conversation file on the computer, also from before you installed Footnote. When it reads a message as you correcting an agent, it keeps up to 280 characters of it. It removes mail addresses and known kinds of secrets first. It keeps these things:
+
+| Folder or file | What it holds |
+|---|---|
+| `~/.fno/db/events.db` | The quotes, with the session and the project folder |
+| `~/.fno/db/evals/golden-drafts/` | One draft test case per quote. A draft goes away after 30 days |
+| `~/.fno/db/evals/traces/` | The quote and the last agent statements and tool names before it |
+| `~/.cache/fno/corrections/cursors.json` | How far each file was read, and commands the agents ran, with their arguments |
+| `~/.fno/agents/events.db` | The refused paths of your own Codex conversations too |
+
+These stay on your computer, with one exception. If you registered a project that has an `evals/bank` folder, as Footnote's own repository does, Footnote sends quotes to an AI model to label them. It also turns quotes from that same repository into test cases and opens a pull request there. A quote from another project never goes into that pull request.
+
+If you set `store.remote_url`, the last prompt and last reply of each listed session go to your own remote database. That includes background jobs you started with `claude --bg`, and `user.learn_from_conversations` does not change it. It is not set by default.
+
+**Saved copies** have a setting of their own, `user.save_conversations`. It is off by default, for every conversation, also the ones that use Footnote. While it is on, Footnote writes a readable copy of each Claude Code or pi session to `~/.fno/db/saved-sessions/`, at compaction and at the end. The copy leaves out tool results. Footnote does not remove secrets from it. Both already keep their own file, so this is a second copy. Its use is that it stays after they clean up their old files. Footnote never deletes a copy.
+
+You or an agent can also run a report by hand. `fno agent internal evals intel` and its `--fleet` form count the turns in every conversation of the project or the computer. With the setting off, they keep numbers and times from your own conversations, and no words. The reports that copy your messages out for evals refuse to run.
+
+To change a setting, run `fno config set user.learn_from_conversations true` or `false`, or the same with `user.save_conversations`. `fno config set` lets only a person at a terminal turn one on. A project's config file cannot. If Footnote cannot read a setting, it counts as off. Turning one off deletes nothing. To delete what was kept, remove the folders above. The file `events.db` also holds the history of your Footnote work, so removing it removes that too. `fno uninstall --purge` removes all of `~/.fno`.
+
+Versions up to 0.0.25 had neither setting. They read and kept all of this, and an update leaves it in place.
 
 ## The daily usage report: you opt in, or nothing goes
 

@@ -3,23 +3,10 @@ use super::*;
 const PARENT: &str = "3feca5b6-585e-479f-a88c-cb83bce0444e";
 const CHILD: &str = "8789fe29-0e28-4d8e-aa00-8171920ce205";
 
-/// A claude bg worker resumed while still held comes back as a fork: the
-/// argv claude 2.1.309 writes names the parent, the fork takes the
-/// parent's row, and the parent never mints a second one.
+/// A `/clear` successor of a stopped session takes the parent's row, and
+/// the parent never mints a second one.
 #[test]
 fn a_forked_native_row_keeps_one_row() {
-    let argv = |line: String| {
-        line.split_whitespace()
-            .map(str::to_string)
-            .collect::<Vec<_>>()
-    };
-    let forked = argv(format!(
-        "/u/claude/versions/2.1.309 --session-id {CHILD} --fork-session --resume {PARENT}"
-    ));
-    assert_eq!(fork_parent_in_argv(&forked, CHILD).as_deref(), Some(PARENT));
-    let plain = argv(format!("claude --resume {PARENT}"));
-    assert_eq!(fork_parent_in_argv(&plain, PARENT), None);
-
     let mut worker =
         RegistryEntry::new(Some(PARENT.to_string()), Lineage::unproven("test fixture"));
     worker.name = "fno-books-eval5".into();

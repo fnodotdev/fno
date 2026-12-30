@@ -210,7 +210,13 @@ fn rollout_fd_session_id(child_pid: i64) -> Option<String> {
     let re = regex::Regex::new(r"rollout-\S*\.jsonl$").expect("valid pattern");
     let mut ids: Vec<String> = Vec::new();
     for pid in descendant_pids(child_pid) {
-        let argv: Vec<String> = vec!["lsof".into(), "-p".into(), pid.to_string()];
+        let argv: Vec<String> = vec![
+            "lsof".into(),
+            "-w".into(),
+            "-nP".into(),
+            "-p".into(),
+            pid.to_string(),
+        ];
         let Some((0, stdout, _)) = bounded_command_for(&argv, 5) else {
             continue;
         };

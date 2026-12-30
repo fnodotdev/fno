@@ -39,6 +39,7 @@ pub(crate) enum Guard {
     JoinPartition,
     SendMessage,
     SubagentWorktree,
+    WorktreeOwner,
 }
 
 /// `Guard::RefusalStreak`'s way out in a project that never chose tracking:
@@ -54,7 +55,7 @@ const OWN_SHELL: &str = "a person runs the same line in their own shell, where n
 
 impl Guard {
     #[cfg(test)]
-    const ALL: [Guard; 19] = [
+    const ALL: [Guard; 20] = [
         Guard::BgProcess,
         Guard::BroadKill,
         Guard::GitIdentity,
@@ -74,6 +75,7 @@ impl Guard {
         Guard::JoinPartition,
         Guard::SendMessage,
         Guard::SubagentWorktree,
+        Guard::WorktreeOwner,
     ];
 
     /// The name inside `[fno <tag>]`.
@@ -98,6 +100,7 @@ impl Guard {
             Guard::JoinPartition => "join-partition guard",
             Guard::SendMessage => "send-message guard",
             Guard::SubagentWorktree => "subagent-worktree guard",
+            Guard::WorktreeOwner => "worktree-owner guard",
         }
     }
 
@@ -129,6 +132,7 @@ impl Guard {
             Guard::JoinPartition => ("edit only the files your band owns; the reason above names the band.", "the join lead widens the band policy under `.fno/join-partition/`."),
             Guard::SendMessage => ("send with `fno mail send <to> \"<message>\"`.", "SendMessage opens again by itself while fno mail is unhealthy."),
             Guard::SubagentWorktree => ("use absolute paths: Read, Edit and Write take them, and git runs as `git -C <path> ...`.", "call EnterWorktree from the top-level session instead of the subagent."),
+            Guard::WorktreeOwner => ("work in your own worktree; the reason above names the session that owns this one and the command that hands it over.", "stop the owning session, then retry; a person can also run the same line in their own shell, where no fno hook runs."),
         }
     }
 }

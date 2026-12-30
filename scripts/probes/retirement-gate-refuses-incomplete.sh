@@ -17,6 +17,8 @@
 set -u
 
 BIN="${1:-${FNO_AGENT_BIN:-fno-agent}}"
+# The probe drives the binary itself, so it stands for the front door.
+export FNO_FRONT_DOOR=1
 if ! command -v "$BIN" >/dev/null 2>&1 && [ ! -x "$BIN" ]; then
     echo "probe: no fno-agent binary at '$BIN' (build one: cargo build -p fno-agent --release)" >&2
     exit 2

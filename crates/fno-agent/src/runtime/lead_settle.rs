@@ -236,7 +236,8 @@ pub(crate) fn evaluate(
             "lead settle",
             &text,
             None,
-            || mail(&scope_for_mail, &text, false),
+            // Blockers are the worker's to clear; the ready token mails live.
+            || mail(&scope_for_mail, &text, !view.ready),
         ) {
             crate::operator_notice::Verdict::Sent => mailed += 1,
             crate::operator_notice::Verdict::SendFailed => notes.push(format!(
@@ -405,11 +406,12 @@ pub fn run(payload: &Value, config_cwd: &Path, now_unix: u64) -> SettleOutcome {
             .map_err(|e| format!("the open-PR listing did not parse: {e}"))
     };
     let mut mail = |scope: &str, text: &str, routine: bool| -> bool {
-        if routine && crate::lead_mail::send_routine(crate::lead_mail::SETTLE_SENDER, scope, text) {
-            true
+        let urgency = if routine {
+            crate::lead_mail::Urgency::Inform
         } else {
-            crate::lead_mail::send(crate::lead_mail::SETTLE_SENDER, scope, text).is_ok()
-        }
+            crate::lead_mail::Urgency::Act
+        };
+        crate::lead_mail::send_to_scope(urgency, crate::lead_mail::SETTLE_SENDER, scope, text)
     };
     evaluate(payload, &store, &graph, &mut list, &mut mail, now_unix)
 }

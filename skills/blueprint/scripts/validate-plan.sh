@@ -367,7 +367,7 @@ _resolve_acked_forms() {
         [[ -n "$id" ]] || continue
         printf '%s\n' "$id"
         if [[ "$id" =~ ^[DdQq]-?[0-9]{1,7}$ ]]; then
-            resolved=$("$bin" backlog decisions "$id" --limit 1 --state all --json 2>/dev/null \
+            resolved=$(FNO_FRONT_DOOR=1 "$bin" backlog decisions "$id" --limit 1 --state all --json 2>/dev/null \
                 | jq -r '.decisions[0].decision_id // empty' 2>/dev/null)
             [[ -n "$resolved" ]] && printf '%s\n' "$resolved"
         fi

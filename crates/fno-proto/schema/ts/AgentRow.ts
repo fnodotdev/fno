@@ -334,6 +334,15 @@ spawned_by_session?: string | null,
  */
 lineage_kind?: string | null, 
 /**
+ * (v134) The row's dispatch command code, the code the name grammar
+ * parses off the row's name (`t`, `bp`, `r`, `th`, `f`), stamped on the
+ * registry row by the liveness sweep. The sideline renders the mark
+ * glyph from this served fact instead of parsing the name string.
+ * `None` on a name the grammar cannot parse (a bare pane, a shell).
+ * Additive: `#[serde(default)]` keeps a v133 reader wire-tolerant.
+ */
+command_code?: string | null, 
+/**
  * (v84) The registry NAME of the row `spawned_by_session` points at,
  * derived once per row set server-side (agents_view::merge_rows).
  * `None` when the edge names no row in the set or the id is claimed
@@ -372,8 +381,11 @@ basis?: string | null,
  * the reachability probe at its last run - the one surface that never
  * lied about a live session. `updated_at` is a registry stamp that
  * reconciliation can refresh with no worker activity behind it; this
- * field is the honest age. `None` = the probe did not answer, and an
- * absent reading sorts youngest (never floats a row to the top).
+ * field is the honest age. It is real time from the served
+ * `last_event_at`, not the daemon's awake clock, so a session silent
+ * across a reboot shows its whole silence. `None` = the probe did not
+ * answer, and an absent reading sorts youngest (never floats a row to
+ * the top).
  * `#[serde(default)]` keeps a v47 reader wire-tolerant.
  */
 last_activity_age_s?: number | null, 

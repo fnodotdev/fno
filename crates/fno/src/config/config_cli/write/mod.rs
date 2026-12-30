@@ -16,6 +16,7 @@
 //! Byte contract: the goldens under `tests/golden/config_set/`, captured from
 //! the Python writer by `tests/config_set_driver.py`.
 
+mod caller;
 pub mod set;
 pub mod unset;
 
@@ -364,6 +365,108 @@ fn parse_structured(value: &str, key: &str) -> Res<Value> {
         .map_err(|e| Refusal::new(format!("invalid JSON/YAML for {key}: {e}"), 2))
 }
 
+/// The closed word list of the string leaf at a dotted `path`, if it has one.
+fn words_at(path: &str) -> Option<Vec<String>> {
+    let (owner, _) = resolve_parent_block(path)?;
+    model::allowed_words(&owner, path.rsplit('.').next()?)
+}
+
+/// Every word-list leaf at or below `path` becomes the plain word it means, so
+/// a quoted word stores unquoted; a value meaning no word refuses the write.
+/// Empty text stays: the reader takes it as the default.
+pub(crate) fn settle_words(path: &str, value: &mut Value) -> Res<()> {
+    if let Value::Object(map) = value {
+        for (name, child) in map {
+            settle_words(&format!("{path}.{name}"), child)?;
+        }
+        return Ok(());
+    }
+    let Value::String(text) = value else {
+        return Ok(());
+    };
+    if text.trim().is_empty() {
+        return Ok(());
+    }
+    let Some(words) = words_at(path) else {
+        return Ok(());
+    };
+    let listed: Vec<&str> = words.iter().map(String::as_str).collect();
+    let Some(word) = fno_proto::config_words::plain_word(text, &listed) else {
+        return Err(Refusal::new(
+            format!(
+                "invalid value for {path}: {} is not one of {}. Nothing was written.",
+                repr(text),
+                listed.join("|")
+            ),
+            2,
+        ));
+    };
+    *text = word.to_string();
+    Ok(())
+}
+
+/// How to correct the word-list key `path` holding `value`; `None`
+/// for a key with no word list. A value that is not text means no word.
+pub(crate) fn correction(path: &str, value: &Value, local: bool) -> Option<String> {
+    let words = words_at(path)?;
+    let listed: Vec<&str> = words.iter().map(String::as_str).collect();
+    let stored = value.as_str().unwrap_or("");
+    Some(fno_proto::config_words::fix_clause(
+        path, stored, &listed, local,
+    ))
+}
+
+/// Each stored value below `path` that its word list does not hold, as its key
+/// and the line doctor prints: the file, key, value and correcting command.
+pub(crate) fn word_problems(
+    file: &str,
+    path: &str,
+    value: &Value,
+    local: bool,
+    out: &mut Vec<(String, String)>,
+) {
+    let Some(words) = words_at(path) else {
+        if let Value::Object(map) = value {
+            for (name, child) in map {
+                let here = if path.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{path}.{name}")
+                };
+                word_problems(file, &here, child, local, out);
+            }
+        }
+        return;
+    };
+    // These readers take the exact word only. The others trim, ignore case
+    // and read empty text as the default.
+    let exact = matches!(
+        path,
+        "worktree.policy" | "agents.confirm" | "review.posture"
+    );
+    let read_as_written = match value {
+        Value::Null => true,
+        Value::String(text) if exact => words.contains(text),
+        Value::String(text) => {
+            let text = text.trim();
+            text.is_empty() || words.iter().any(|w| w.eq_ignore_ascii_case(text))
+        }
+        _ => false,
+    };
+    if read_as_written {
+        return;
+    }
+    let Some(command) = correction(path, value, local) else {
+        return;
+    };
+    let line = format!(
+        "{file}: {path} = {} is not one of {}; {command}",
+        py_repr(value),
+        words.join("|"),
+    );
+    out.push((path.to_string(), line));
+}
+
 /// One key's final stored value. A block leaf validates here, alone; a
 /// scalar or dict leaf names the parent block to validate on the final
 /// state, so a batch setting cross-field-coupled keys is judged whole.
@@ -378,7 +481,8 @@ pub(crate) fn final_value(
     let deferred = Some((block_parts, owner.to_string()));
     match &field.shape {
         Shape::Model(_) | Shape::MapOf(_) | Shape::Dict => {
-            let parsed = parse_structured(raw, key)?;
+            let mut parsed = parse_structured(raw, key)?;
+            settle_words(&parts.join("."), &mut parsed)?;
             if !parsed.is_object() {
                 return Err(Refusal::new(
                     format!(
@@ -400,7 +504,11 @@ pub(crate) fn final_value(
             }
             Ok((parsed, deferred))
         }
-        _ => Ok((coerce(raw, field)?, deferred)),
+        _ => {
+            let mut value = coerce(raw, field)?;
+            settle_words(&parts.join("."), &mut value)?;
+            Ok((value, deferred))
+        }
     }
 }
 

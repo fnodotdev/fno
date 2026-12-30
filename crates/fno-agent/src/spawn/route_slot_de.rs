@@ -70,6 +70,15 @@ pub(crate) struct SlotPayload {
     pub(crate) capacity_refresh_timeout_secs: Option<u64>,
     #[serde(default, deserialize_with = "opt_u64")]
     pub(crate) utc_now_hour: Option<u64>,
+    /// The clock provider peak hours are judged by. No clock, no judgement:
+    /// only a real start (and a test) passes one.
+    #[serde(default, deserialize_with = "opt_u64")]
+    pub(crate) now_epoch: Option<u64>,
+    /// The second pass of a walk that found no other lane judges no peak.
+    #[serde(default, deserialize_with = "opt_bool")]
+    pub(crate) peak_off: Option<bool>,
+    #[serde(default, deserialize_with = "opt_bool")]
+    pub(crate) peak_strict: Option<bool>,
     #[serde(default, deserialize_with = "opt_value_present")]
     pub(crate) account_record_vendors: Option<Value>,
     #[serde(default, deserialize_with = "opt_value_present")]

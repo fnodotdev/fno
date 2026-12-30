@@ -26,6 +26,22 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 /// `fno/` prefix is what marks the row system in the read model.
 const ANNOUNCE_FROM: &str = "fno/prompt-parked";
 
+/// The withdrawal's own sender. Supersede matches on `to`+`subject` alone,
+/// never `from`, so a distinct sender draws from a separate hourly rate
+/// budget (`announce.rs`'s per-`from` limit) instead of competing with
+/// entry sends for the same one.
+const ANNOUNCE_FROM_WITHDRAW: &str = "fno/prompt-parked-clear";
+
+/// The lead's own check-in already carries the live row to the user; a
+/// worker with no part in the prompt never gets paged.
+const ANNOUNCE_SCOPE: &str = "leads";
+
+/// The withdrawal's own TTL, short rather than the entry's default: once an
+/// answered prompt's wait has ended, the withdrawal itself should stop
+/// standing soon after, so a reader past that window sees nothing for the
+/// subject at all instead of a second lingering notice.
+const ANNOUNCE_WITHDRAW_EXPIRES: &str = "5m";
+
 /// One worker parked on a prompt.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ParkedRow {
@@ -140,17 +156,29 @@ pub(crate) fn reading() -> Result<Value, String> {
     let mut value = reading_with(&reg, Some(&home.manifests_dir()))?;
     let now = crate::claims::now_ms();
     let snapshot = crate::claude_roster::read_all_agents_union();
-    // A failed thread read never hides the pane rows already read.
+    // A failed thread read never hides the pane rows already read. Its own
+    // reachability is a SEPARATE flag from the pane mux's: an unknown claude
+    // listing (the roster read itself came back unknown) is as much a
+    // failed read as `observe` returning Err, so either sets it false.
+    let mut thread_reachable = snapshot.is_known();
     match crate::prompt_wait::observe(&home, now, &snapshot) {
         Ok(waiting) => add_thread_rows(&mut value, &waiting, now),
-        Err(e) => eprintln!("prompt_parked: thread prompt read failed: {e}"),
+        Err(e) => {
+            eprintln!("prompt_parked: thread prompt read failed: {e}");
+            thread_reachable = false;
+        }
     }
+    let codex_reachable = crate::codex_approval::pending_reachable(&home);
     add_codex_rows(
         &mut value,
         &reg,
         &home,
         crate::codex_approval::pending(&home),
     );
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert("thread_reachable".into(), json!(thread_reachable));
+        obj.insert("codex_reachable".into(), json!(codex_reachable));
+    }
     Ok(value)
 }
 
@@ -173,9 +201,10 @@ fn add_thread_rows(value: &mut Value, waiting: &[crate::prompt_wait::Waiting], n
         let mut w = w.clone();
         w.read_dialog();
         let (holder, line) = (&w.name, w.line(now));
-        rows.push(
-            json!({"holder": holder, "harness": "claude", "short_id": w.short_id, "line": line}),
-        );
+        rows.push(json!({
+            "holder": holder, "harness": "claude", "short_id": w.short_id, "line": line,
+            "source": "thread",
+        }));
     }
 }
 
@@ -213,6 +242,7 @@ fn add_codex_rows(
                 "harness": "codex",
                 "approval": approval,
                 "line": line,
+                "source": "codex",
             }));
         }
     }
@@ -239,10 +269,16 @@ fn reading_with(
 ) -> Result<Value, String> {
     let by_fno = pane_workers(reg);
     let Some(panes) = crate::scrape::mux_pane_ls(None) else {
-        return Ok(json!({"server_reachable": false, "rows": []}));
+        return Ok(json!({"server_reachable": false, "rows": [], "unread": []}));
     };
     let mut manifests: BTreeMap<String, Option<Manifest>> = BTreeMap::new();
     let mut rows = Vec::new();
+    // A holder whose own pane this beat could not classify - the manifest
+    // failed to load, or the grid text itself could not be read. Distinct
+    // from a holder simply absent: an absence this beat is possibly a real
+    // exit, but an unread pane tells us nothing either way, so the caller
+    // must never read it as "answered".
+    let mut unread: Vec<String> = Vec::new();
     for row in panes {
         let Some(fno_id) = row.fno_id.as_deref() else {
             continue;
@@ -265,9 +301,11 @@ fn reading_with(
             })
             .as_ref();
         let Some(manifest) = manifest else {
+            unread.push((*holder).to_string());
             continue;
         };
         let Some(text) = crate::scrape::mux_pane_read(None, row.pane_id) else {
+            unread.push((*holder).to_string());
             continue;
         };
         if let Some(parked) = classify_pane(holder, harness, row.pane_id, manifest, &text) {
@@ -275,6 +313,8 @@ fn reading_with(
         }
     }
     rows.sort_by(|a, b| a.holder.cmp(&b.holder).then(a.pane_id.cmp(&b.pane_id)));
+    unread.sort();
+    unread.dedup();
     Ok(json!({
         "server_reachable": true,
         "rows": rows.iter().map(|r| json!({
@@ -285,7 +325,9 @@ fn reading_with(
             "prompt_head": r.prompt_head,
             "answer_key": r.answer_key,
             "line": r.line(),
+            "source": "pane",
         })).collect::<Vec<_>>(),
+        "unread": unread,
     }))
 }
 
@@ -328,35 +370,125 @@ fn entered_workers(current: Option<&Value>, previous: Option<&Value>) -> Vec<Str
     entered
 }
 
-/// Announce to the bell every worker that ENTERED a prompt this beat (present
-/// now, absent from the previous beat's rows). Best-effort: a failed announce
-/// prints to stderr and never fails the beat; the check-in lines stay the
-/// live truth either way. Announcements expire on their own, so an answered
-/// prompt needs no clear send.
-pub(super) fn announce_entries(data: &Map<String, Value>, previous_data: Option<&Value>) {
-    let entered = entered_workers(
-        data.get("prompt_parked"),
-        previous_data.and_then(|p| p.get("prompt_parked")),
-    );
-    if entered.is_empty() {
-        return;
-    }
-    let rows = data
-        .get("prompt_parked_rows")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    for row in &rows {
-        let Some(holder) = row.get("holder").and_then(Value::as_str) else {
-            continue;
-        };
-        if !entered.iter().any(|h| h == holder) {
-            continue;
+/// The one typed read of a beat's `prompt_parked` value - `server_reachable`
+/// and `unread` past this point never walk the raw `Value` again
+/// (docs/rust-style.md R1).
+fn parsed(current: Option<&Value>) -> super::de::PromptParkedPayload {
+    current
+        .map(super::de::parse::<super::de::PromptParkedPayload>)
+        .unwrap_or_default()
+}
+
+/// The holders this beat's reading could not classify (manifest unusable,
+/// or the pane's own grid text unreadable). A holder named here is neither
+/// confirmed parked nor confirmed clear.
+fn unread_workers(current: Option<&Value>) -> HashSet<String> {
+    parsed(current)
+        .unread
+        .unwrap_or_default()
+        .into_iter()
+        .collect()
+}
+
+/// Each row's holder to the source that produced it (`pane`, `thread` or
+/// `codex`). A row from before this field existed - the one beat right
+/// after a deploy - reads as `pane`, the only source there was before.
+fn row_sources(value: Option<&Value>) -> HashMap<String, String> {
+    let rows = parsed(value).rows.unwrap_or_default();
+    super::de::parse_vec::<super::de::ParkedRowSource>(&rows)
+        .into_iter()
+        .filter_map(|r| Some((r.holder?, r.source.unwrap_or_else(|| "pane".to_string()))))
+        .collect()
+}
+
+/// The workers parked in the previous beat that are NOT parked now (the
+/// prompt was answered, or the worker left). Pure, symmetric to
+/// [`entered_workers`], so the exit-detection a withdrawal needs is testable
+/// without a bus. Withdraw a wait only when ITS OWN source was read this
+/// beat: a pane holder needs `server_reachable` and not `unread`; a thread
+/// holder needs `thread_reachable` (the claude listing itself, not just
+/// `observe`, must have come back known); a codex holder needs
+/// `codex_reachable`. A failed or unreachable source's empty rows answer
+/// nothing, and reading that as "every parked worker on that source
+/// answered" is exactly the false-clear this reading must never produce -
+/// one source going dark must never clear a worker waiting on a different
+/// one.
+fn exited_workers(current: Option<&Value>, previous: Option<&Value>) -> Vec<String> {
+    let now = parked_workers(current);
+    let unread = unread_workers(current);
+    let payload = parsed(current);
+    let pane_ok = payload.server_reachable.unwrap_or(false);
+    let thread_ok = payload.thread_reachable.unwrap_or(false);
+    let codex_ok = payload.codex_reachable.unwrap_or(false);
+    let mut exited: Vec<String> = row_sources(previous)
+        .into_iter()
+        .filter(|(holder, _)| !now.contains(holder))
+        .filter(|(holder, source)| match source.as_str() {
+            "thread" => thread_ok,
+            "codex" => codex_ok,
+            _ => pane_ok && !unread.contains(holder),
+        })
+        .map(|(holder, _)| holder)
+        .collect();
+    exited.sort();
+    exited
+}
+
+/// Announce to the lead every worker that ENTERED a prompt this beat
+/// (present now, absent from the previous beat's rows), and withdraw the
+/// notice for every worker that EXITED one (the wait ended - answered, or
+/// the worker simply left). Best-effort: a failed announce prints to
+/// stderr and never fails the beat; the check-in lines stay the live truth
+/// either way. The withdrawal is a same-subject, same-scope send:
+/// [`crate::announce::announce_scope`] supersedes the prior standing row
+/// by subject+scope, so a session that reads at the NEXT beat after the
+/// wait ends never sees the stale notice, instead of relying on the
+/// notice's own expiry alone.
+pub(super) fn announce_transitions(data: &Map<String, Value>, previous_data: Option<&Value>) {
+    let current = data.get("prompt_parked");
+    let previous = previous_data.and_then(|p| p.get("prompt_parked"));
+    let entered = entered_workers(current, previous);
+    let exited = exited_workers(current, previous);
+    if !entered.is_empty() {
+        let rows = data
+            .get("prompt_parked_rows")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        for row in &rows {
+            let Some(holder) = row.get("holder").and_then(Value::as_str) else {
+                continue;
+            };
+            if !entered.iter().any(|h| h == holder) {
+                continue;
+            }
+            let line = row.get("line").and_then(Value::as_str).unwrap_or(holder);
+            let subject = format!("waiting on approval: {holder}");
+            if let Err((_, e)) = crate::announce::announce_scope(
+                ANNOUNCE_FROM,
+                ANNOUNCE_SCOPE,
+                &subject,
+                line,
+                crate::announce::DEFAULT_EXPIRES,
+            ) {
+                eprintln!("fno-agent lead-checkin: prompt-parked announce failed: {e}");
+            }
         }
-        let line = row.get("line").and_then(Value::as_str).unwrap_or(holder);
+    }
+    for holder in &exited {
         let subject = format!("waiting on approval: {holder}");
-        if let Err(e) = crate::announce::announce_all(ANNOUNCE_FROM, &subject, line) {
-            eprintln!("fno-agent lead-checkin: prompt-parked announce failed: {e}");
+        // Never claim the worker answered: it may only have left (the pane
+        // closed, the session ended) without anyone touching the prompt.
+        // "wait ended" is true of both.
+        let body = format!("{holder}'s wait ended; the notice above is withdrawn.");
+        if let Err((_, e)) = crate::announce::announce_scope(
+            ANNOUNCE_FROM_WITHDRAW,
+            ANNOUNCE_SCOPE,
+            &subject,
+            &body,
+            ANNOUNCE_WITHDRAW_EXPIRES,
+        ) {
+            eprintln!("fno-agent lead-checkin: prompt-parked withdraw failed: {e}");
         }
     }
 }

@@ -1,13 +1,14 @@
 // Test harness: these children are short local tools or the binary under test; a hung one is the test runner's timeout to catch.
 #![allow(clippy::disallowed_methods)]
 use super::*;
-use std::path::PathBuf;
+use crate::agents_config::parse_config;
 
 fn policy(mode: Mode, allow: &[Action]) -> Policy {
     Policy {
         mode,
         allow: allow.to_vec(),
         source: "test".to_string(),
+        allow_source: "test".to_string(),
     }
 }
 
@@ -123,10 +124,10 @@ fn resolve_for_merge_is_main_checkout_only_from_a_worktree() {
         Disposition::Ask,
         "the worktree's yolo must not override the main checkout's ask"
     );
-    // The ordinary `resolve` stays worktree-first and unchanged by this PR.
+    // Nor does it widen the ordinary resolve: the main checkout's ask holds.
     assert_eq!(
         resolve(&linked).disposition(Action::Merge),
-        Disposition::Auto
+        Disposition::Ask
     );
 }
 

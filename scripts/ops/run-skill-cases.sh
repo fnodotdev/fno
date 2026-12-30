@@ -2,9 +2,9 @@
 # run-skill-cases.sh - run the twelve skill cases on a model on our own network.
 #
 # `fno doctor evals run` with no --lane starts Claude, which costs money, and a
-# lane in the user's config is open to normal work too. So this door writes one
-# lane row into a throwaway folder and starts the run there: no other process
-# reads that row. It asks the spawn's own resolver for the address a worker
+# lane in the user's config is open to normal work too. So this door copies that
+# config into a throwaway folder, adds one lane row and points only this run at
+# the copy: no other process reads that row. It asks the spawn's own resolver for the address a worker
 # gets, and refuses one that is not on our network. It runs one case first and
 # reads which model answered. The rest starts only after that answer counts.
 #
@@ -107,7 +107,7 @@ run_cohort() {
 }
 
 main() {
-  local rev seen cohort code
+  local rev seen cohort code own
   [[ "$REPEAT" =~ ^[1-9][0-9]*$ && "$WORKERS" =~ ^[1-9][0-9]*$ ]] || refuse "--repeat and --workers need a number from 1"
   [[ "$ROUTE" =~ ^[A-Za-z0-9._-]+/[][A-Za-z0-9._:-]+$ ]] ||
     refuse "name the model with --route <provider>/<model>; without one the runner starts Claude"
@@ -117,17 +117,20 @@ main() {
     refuse "evals/fixtures or skills has changes that are not in HEAD; commit them first"
 
   WORK="$(mktemp -d)"
-  mkdir -p "$WORK/.fno" "$WORK/tree"
+  mkdir -p "$WORK/own" "$WORK/tree"
+  own="$(dirname "${FNO_GLOBAL_SETTINGS_PATH:-$HOME/.fno/config.toml}")/config.toml"
+  [[ ! -f "$own" ]] || { cat "$own"; echo; } >"$WORK/own/config.toml"
   printf '[[routing.models]]\nname = "%s"\nharness = "claude"\nroute = "%s"\nmodel = "%s"\n' \
-    "$LANE" "$ROUTE" "${ROUTE#*/}" >"$WORK/.fno/config.toml"
+    "$LANE" "$ROUTE" "${ROUTE#*/}" >>"$WORK/own/config.toml"
+  export FNO_GLOBAL_SETTINGS_PATH="$WORK/own/settings.yaml"
   cd "$WORK"
   export FNO_REPO_ROOT="$REPO"
   seen="$(fno config accounts route inventory --json 2>/dev/null |
     jq -r --arg n "$LANE" '[.models[] | select(.name == $n) | .route] | join(" ")')" || seen=""
   [[ "$seen" == "$ROUTE" ]] || refuse "the private lane reads '$seen', not '$ROUTE'"
 
-  # The spawn starts here, and its worker in a tree of the tested revision. A
-  # config file in that tree can change the route, so both places are read.
+  # The spawn starts here, and its worker in a tree of the tested revision, so
+  # the route is read from both places.
   check_route "$WORK"
   for rev in HEAD ${REF:+"$REF"}; do
     if [[ -n "$(git -C "$REPO" ls-tree "$rev" .fno)" ]]; then
@@ -151,7 +154,7 @@ self_test() {
   cat >"$WORK/fno" <<'STUB'
 #!/usr/bin/env bash
 case "$*" in
-  *"route inventory"*) route="$(sed -n 's/^route = "\(.*\)"/\1/p' .fno/config.toml)"
+  *"route inventory"*) route="$(sed -n 's/^route = "\(.*\)"/\1/p' "$(dirname "$FNO_GLOBAL_SETTINGS_PATH")/config.toml" | tail -1)"
     echo "{\"models\":[{\"name\":\"claude-sonnet\",\"route\":\"\"},{\"name\":\"skill-cases\",\"route\":\"${STUB_ROUTE:-$route}\"}]}" ;;
   *"route env"*) model=nemo url=http://mac:6464
     case "$*" in

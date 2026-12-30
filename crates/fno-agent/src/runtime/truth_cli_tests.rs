@@ -1,11 +1,18 @@
 use super::*;
 use serde_json::json;
 
+/// The `last_event_at` stamp `secs` before now: display lines read the real
+/// age off the stamp, not the awake `last_activity_age_s` beside it.
+fn ago(secs: i64) -> String {
+    (chrono::Utc::now() - chrono::Duration::seconds(secs))
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+}
+
 #[test]
 fn a_falsified_row_reads_exited_only_when_resumable() {
     let mut p = json!({
         "handle": "w", "state": "stalled", "reason": null,
-        "last_activity_age_s": 4000, "last_activity_basis": "last-entry",
+        "last_activity_age_s": 4000, "last_event_at": ago(4000), "last_activity_basis": "last-entry",
         "observed_model": {"kind": "observed", "model": "m", "samples": 1},
         "session_id": "sid", "reachability": "unreachable", "basis": "process-gone",
     });
@@ -31,7 +38,7 @@ fn explain_names_every_reading_for_a_working_and_a_stuck_worker() {
     let payload = |state: &str, age: i64| {
         json!({
             "handle": "w", "state": state, "reason": null,
-            "last_activity_age_s": age, "last_activity_basis": "last-entry",
+            "last_activity_age_s": age, "last_event_at": ago(age), "last_activity_basis": "last-entry",
             "session_id": "sid", "reachability": "reachable", "basis": "process-alive",
         })
     };

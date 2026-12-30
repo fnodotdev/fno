@@ -97,7 +97,7 @@ fn watchdog_armed(cwd: &std::path::Path) -> bool {
     watchdog_gate(
         cfg_lookup(cwd, &["recovery", "watchdog", "enabled"]).map(|v| as_bool(Some(v), false)),
         cfg_lookup(cwd, &["recovery", "enabled"]).map(|v| as_bool(Some(v), true)),
-        cfg_lookup(cwd, &["autonomy", "enabled"]).map(|v| as_bool(Some(v), true)),
+        Some(crate::agents_config::autonomy_enabled(cwd)),
     )
 }
 

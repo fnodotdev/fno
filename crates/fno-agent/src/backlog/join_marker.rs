@@ -43,6 +43,16 @@ pub fn is_joined(root: &Path, harness: &str, session_id: &str) -> bool {
     marker_path(root, harness, session_id).is_some_and(|p| p.exists())
 }
 
+/// [`is_joined`] for a caller that holds a session id and no harness.
+pub(crate) fn is_joined_any(root: &Path, session_id: &str) -> bool {
+    std::fs::read_dir(root.join("sessions"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|harness| harness.file_name().into_string().ok())
+        .any(|harness| is_joined(root, &harness, session_id))
+}
+
 pub(crate) fn write_marker(
     root: &Path,
     harness: &str,
@@ -65,6 +75,24 @@ pub(crate) fn write_marker(
         std::fs::create_dir_all(dir).map_err(|e| format!("marker dir: {e}"))?;
     }
     std::fs::write(&path, trigger).map_err(|e| format!("marker write: {e}"))
+}
+
+/// fno writes this from its own process the moment it learns the session id
+/// of a row it spawned. Only a spawned row marks: a session a person opened
+/// and fno merely adopted stays without the mark. An empty session id (the
+/// thread lane defaults a missing id to one) writes nothing.
+pub(crate) fn mark_spawned_session(
+    root: &Path,
+    origin: Option<&str>,
+    harness: &str,
+    session_id: &str,
+) {
+    if origin != Some("spawn") || session_id.is_empty() {
+        return;
+    }
+    if let Err(err) = write_marker(root, harness, session_id, "spawn") {
+        eprintln!("fno: spawn mark write failed for {harness} session {session_id}: {err}");
+    }
 }
 
 /// The three ranks a marker word can carry, lowest first (`Ord` derives the

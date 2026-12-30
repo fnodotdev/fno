@@ -567,4 +567,17 @@ fn a_resume_report_under_a_kept_job_moves_the_row() {
             );
         }
     }
+
+    // A claude pane row takes its report and no transport key beside `mux`.
+    let (_pane_dir, home) = temp_home("pane-row");
+    seed_registry(
+        &home,
+        json!({"name":"w2", "cwd":"/repo", "created_at":"2026-12-20T00:00:00Z", "harness":"claude", "status":"live", "harness_session_id":new, "mux":{"session":"main", "pane_id":3}}),
+    );
+    let params = report_params("claude", new, json!({}));
+    handle_session_report(&home, &emitter(&home), &req(params));
+    let rows = read_rows(&home);
+    let e = rows.first().unwrap();
+    assert!(e.last_report_at.is_some());
+    assert!(e.short_id.is_empty() && e.mux.is_some());
 }

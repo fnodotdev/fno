@@ -23,7 +23,9 @@
 #      frontmatter quoted inside a doc body never matches - only the leading
 #      `---` block is read.
 #   B. Any created path matching */plans/*.md (the plans-glob half), which
-#      catches a plan whose frontmatter has not been written yet.
+#      catches a plan whose frontmatter has not been written yet. B holds only
+#      where the write guard would (lib/guard-scope.sh: a repo fno manages or a
+#      session it governs), and never in Claude Code's own plan folder.
 #
 # Fails OPEN throughout. An unresolvable plans dir (no `fno`, config error)
 # means the convention cannot be stated, and a guard that cannot name the right
@@ -48,6 +50,8 @@ export PATH
 _HOOK_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/guard-mark.sh
 source "${_HOOK_DIR}/lib/guard-mark.sh" 2>/dev/null || true
+# shellcheck source=lib/guard-scope.sh
+source "${_HOOK_DIR}/lib/guard-scope.sh" 2>/dev/null || true
 # shellcheck source=helpers/plans-dir.sh
 source "${_HOOK_DIR}/helpers/plans-dir.sh" 2>/dev/null || { _guard_mark plan-location-guard allow 2>/dev/null || true; printf '%s\n' '{}'; exit 0; }
 # Sourcing a TRUNCATED helper still exits 0 - bash runs it as it parses - so
@@ -173,6 +177,35 @@ _has_plan_frontmatter() {
     return 1
 }
 
+# _in_claude_plan_dir PATH -> 0 when PATH is in a folder Claude Code's plan
+# mode writes to: <config dir>/plans, or an absolute plansDirectory. Both sides
+# are compared as real paths.
+_in_claude_plan_dir() {
+    local cfg="${CLAUDE_CONFIG_DIR:-${HOME:-}/.claude}" file dir phys
+    local dirs=("$cfg/plans")
+    for file in "$cfg/settings.json" "$CWD/.claude/settings.json" "$CWD/.claude/settings.local.json"; do
+        [[ -f "$file" ]] || continue
+        dir="$(jq -r '.plansDirectory // ""' "$file" 2>/dev/null)" || continue
+        [[ "$dir" == /?* ]] && dirs+=("$dir")
+    done
+    for dir in "${dirs[@]}"; do
+        phys="$(fno_physical_path "$dir")" || continue
+        fno_under_plans_dir "$phys" "$1" && return 0
+    done
+    return 1
+}
+
+# _fno_holds -> 0 unless the write guard's own test answers `open`. As there,
+# no answer keeps the refusal. Asked at most once, and only when B would fire.
+SCOPE="unasked"
+_fno_holds() {
+    if [[ "$SCOPE" == "unasked" ]]; then
+        SCOPE=""
+        declare -F fno_guard_scope >/dev/null 2>&1 && SCOPE="$(fno_guard_scope "$PAYLOAD" "$CWD" 3)"
+    fi
+    [[ "$SCOPE" != "open" ]]
+}
+
 # ── 5. Verdict ────────────────────────────────────────────────────────────────
 # Resolve from the SESSION cwd, exactly as the sibling carve-out does, and
 # accept a save under ANY known plans dir. A blueprint run anchored outside a
@@ -196,10 +229,9 @@ for t in "${TARGETS[@]}"; do
     reason=""
     # B: a plans-glob path outside every known dir. Checked first because it
     # holds even for a plan whose frontmatter is not written yet.
-    case "$t" in
-        */plans/*)
-            reason="plan-location: \`$t\` is a plans path outside every known plans dir." ;;
-    esac
+    if [[ "$t" == */plans/* ]] && ! _in_claude_plan_dir "$abs" && _fno_holds; then
+        reason="plan-location: \`$t\` is a plans path outside every known plans dir."
+    fi
     # A: plan-shaped frontmatter. Only a Write carries content to read.
     if [[ -z "$reason" && "$TOOL" == "Write" && "$t" == "$FILE_PATH" ]] && _has_plan_frontmatter; then
         reason="plan-location: \`$t\` has plan frontmatter (node/slug) but is outside every known plans dir."

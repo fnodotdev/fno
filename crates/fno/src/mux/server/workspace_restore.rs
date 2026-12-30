@@ -27,6 +27,13 @@ pub(super) fn rebind_runtime_ready() -> bool {
     tokio::runtime::Handle::try_current().is_ok()
 }
 
+/// A pane row that reads exited or whose recorded process is gone: the sweep
+/// marks a crashed row `exited` and clears its pid. Resuming one asks
+/// `fno-agent` first whether anything else runs it.
+pub(super) fn crashed_pane_row(a: &crate::agents_view::RegistryAgent) -> bool {
+    a.mux.is_some() && (a.exited || a.liveness == crate::agents_view::Liveness::Dead)
+}
+
 /// What the shelled muse revive answered, so the restore row reads the
 /// truth instead of parsing the door's prose twice.
 #[derive(Debug, Clone, PartialEq)]
@@ -38,6 +45,65 @@ pub(crate) enum MuseRevival {
 }
 
 impl super::Core {
+    /// The seat a resume takes: the placeholder shell a restart left for this
+    /// worker, with its workspace, or a new tab of `sid`.
+    pub(super) fn seat_for(&self, facts: &HeldWorker, sid: u64) -> (Option<u64>, u64) {
+        match self.untouched_seat(facts) {
+            Some((pane, squad)) => (Some(pane), squad),
+            None => (None, sid),
+        }
+    }
+
+    /// The held or refused placeholder of this worker that nothing was run in,
+    /// as (pane, workspace).
+    fn untouched_seat(&self, facts: &HeldWorker) -> Option<(u64, u64)> {
+        let held = self
+            .held_workers
+            .iter()
+            .filter(|(_, h)| {
+                h.harness == facts.harness && h.harness_session_id == facts.harness_session_id
+            })
+            .map(|(pane, _)| *pane);
+        let refused = self
+            .panes
+            .iter()
+            .filter(|(_, e)| e.refused_worker.as_deref() == Some(facts.name.as_str()))
+            .map(|(pane, _)| *pane);
+        // A placeholder an older server spawned says so only in its argv.
+        let marker = format!("FNO_AGENT_SELF={}", facts.name);
+        let readopted = self
+            .keeper_adopted
+            .iter()
+            .filter(
+                |a| matches!(a.argv.as_slice(), [env, held, _] if env == "env" && *held == marker),
+            )
+            .map(|a| a.pane);
+        held.chain(refused)
+            .chain(readopted)
+            .filter(|pane| self.seat_untouched(*pane))
+            .find_map(|pane| self.session.find_pane(pane).map(|(sid, _)| (pane, sid)))
+    }
+
+    /// False once anyone typed or sent a line into the pane: that shell is the
+    /// user's now. A re-adopted pane lost that history, so it must also run no
+    /// child process.
+    pub(super) fn seat_untouched(&self, pane: u64) -> bool {
+        let Some(entry) = self.panes.get(&pane) else {
+            return false;
+        };
+        if self.touch_last_emit.contains_key(&pane) || self.anchors.contains_key(&pane) {
+            return false;
+        }
+        if !self.keeper_adopted.iter().any(|a| a.pane == pane) {
+            return true;
+        }
+        let Some(shell) = entry.pty.child_pid() else {
+            return false;
+        };
+        let (table, _) = crate::proc_table::process_table();
+        table.iter().any(|row| row.pid == shell) && !table.iter().any(|row| row.ppid == shell)
+    }
+
     pub(super) fn handle_workspace_restore(
         &mut self,
         dry_run: bool,
@@ -142,7 +208,12 @@ impl super::Core {
         // Every member re-seats a row that already held a seat, so no spawn
         // gate is asked: with no off-loop resolution owed (claude plans,
         // portal plans, muse revives), the apply runs now.
-        if claude_names.is_empty() && portal_names.is_empty() && muse_names.is_empty() {
+        let crashed = self.crashed_non_claude(harness.as_deref(), member_session.as_deref());
+        if claude_names.is_empty()
+            && portal_names.is_empty()
+            && muse_names.is_empty()
+            && crashed.is_empty()
+        {
             self.workspace_restore_apply(
                 dry_run,
                 harness,
@@ -155,7 +226,18 @@ impl super::Core {
         }
         let core_tx = self.self_tx.clone();
         tokio::spawn(async move {
-            let plans = agent_actions::resolve_restore_plans(claude_names, portal_names).await;
+            let mut plans = agent_actions::resolve_restore_plans(claude_names, portal_names).await;
+            // A crashed non-claude row restores only when the resume door
+            // does not refuse it; no answer refuses too.
+            for (name, harness, session, cwd) in crashed {
+                use agent_actions::ResumeArgvError;
+                match agent_actions::run_resume_argv(&harness, &session, &cwd, false).await {
+                    Ok(_) => {}
+                    Err(ResumeArgvError::Refused(why) | ResumeArgvError::Unavailable(why)) => {
+                        plans.insert(name, Err(why));
+                    }
+                }
+            }
             // The muse revives shell in the same off-loop batch: each shells
             // `fno-agent resume` bounded, and the apply reads the verdicts
             // like the claude plans. A dry run owes no shells.
@@ -184,6 +266,30 @@ impl super::Core {
                 })
                 .await;
         });
+    }
+
+    /// The non-claude candidates whose row a crash left behind, as (member,
+    /// harness, session, cwd).
+    fn crashed_non_claude(
+        &self,
+        harness: Option<&str>,
+        member_session: Option<&str>,
+    ) -> Vec<(String, String, String, String)> {
+        self.targeted_restore_candidates(harness, member_session)
+            .into_iter()
+            .filter_map(|(name, member)| {
+                let harness = member
+                    .harness
+                    .filter(|h| h.as_harness() != Harness::Claude)?;
+                let session = member.harness_session_id?;
+                self.agents
+                    .iter()
+                    .any(|a| {
+                        agent_harness_session_id(a) == Some(session.as_str()) && crashed_pane_row(a)
+                    })
+                    .then(|| (name, harness, session, member.cwd.unwrap_or_default()))
+            })
+            .collect()
     }
 
     /// Registry muse thread rows the restore's muse pass owns: harness
@@ -226,6 +332,14 @@ impl super::Core {
         reply: ControlReply,
     ) {
         use self::portal_reach::RESTORE_CLIENT;
+        // One notice for a restore that starts sessions at peak.
+        let held = plans
+            .values()
+            .filter_map(|plan| plan.as_ref().ok())
+            .find_map(|verdict| verdict.peak_until.clone());
+        if let Some(until) = held.filter(|_| !dry_run) {
+            self.notice_all(agent_actions::peak_notice(&until));
+        }
         let candidates =
             self.targeted_restore_candidates(harness.as_deref(), member_session.as_deref());
         // One rebind job per resumed member whose registry row
@@ -322,6 +436,15 @@ impl super::Core {
                         continue;
                     }
                 }
+            }
+            let claude = harness_name.as_deref().map(Harness::parse) == Some(Harness::Claude);
+            if let (false, false, Some(Err(why))) = (dry_run, claude, plans.get(&name)) {
+                rows.push(restore_route_gate::refused_row(
+                    name,
+                    harness_name,
+                    why.clone(),
+                ));
+                continue;
             }
             let structural = member_structural_refusal(&member);
             // Pre-stage the sync render so the non-claude arm never

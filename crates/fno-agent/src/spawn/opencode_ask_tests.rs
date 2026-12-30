@@ -111,6 +111,83 @@ fn argv_routes_footnote_slash_command_via_command_flag() {
     );
 }
 
+/// Every flag `opencode run` registers, verified against `packages/cli/src/
+/// commands/commands.ts` at tags v2.0.20 and v2.5.1 (both raw files read
+/// live; identical `run` flag set except v2.5.1 added `--archived`).
+/// `--command` is absent from both.
+const OPENCODE_RUN_FLAGS: &[&str] = &[
+    "--continue",
+    "-c",
+    "--session",
+    "-s",
+    "--fork",
+    "--worktree",
+    "-w",
+    "--model",
+    "-m",
+    "--agent",
+    "--format",
+    "--file",
+    "-f",
+    "--title",
+    "--archived",
+    "--thinking",
+    "--auto",
+    "--yolo",
+    "--dangerously-skip-permissions",
+    "--standalone",
+    "--server",
+];
+
+// Exercises the real production pipeline, `expand_command_seed` then
+// `build_opencode_argv` - a raw `/fno:` seed never reaches the argv builder
+// as literal slash text in production, `expand_command_seed` turns it into
+// prose first, so pinning the builder alone would guard a shape that can
+// never occur.
+#[test]
+fn headless_argv_only_uses_flags_opencode_run_accepts() {
+    for message in [
+        "build feature X",
+        "/fno:target --no-merge x-aaaa",
+        "/fno:blueprint my multi word idea",
+        "/fno:ship",
+    ] {
+        let prompt = expand_command_seed(message);
+        let argv = build_opencode_argv(&prompt, Some("zai-coding-plan/glm-5.3-flash"), &[]);
+        for token in argv.iter().skip(3) {
+            if token != "--" && token.starts_with('-') {
+                assert!(
+                    OPENCODE_RUN_FLAGS.contains(&token.as_str()),
+                    "{token:?} is not a flag opencode run v2.0.20/v2.5.1 accepts (argv={argv:?})"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn expand_command_seed_turns_a_fno_seed_into_the_installed_command_prose() {
+    let expanded = expand_command_seed("/fno:target --no-merge x-aaaa");
+    assert_eq!(
+        expanded,
+        crate::opencode_install::command_seed_prose("target", "--no-merge x-aaaa")
+    );
+    assert!(expanded.contains("Load the footnote skill \"target\""));
+    assert!(expanded.contains("--no-merge x-aaaa"));
+    assert!(
+        !expanded.starts_with('/'),
+        "no longer slash-shaped: {expanded}"
+    );
+}
+
+#[test]
+fn expand_command_seed_leaves_prose_and_non_namespaced_slash_unchanged() {
+    assert_eq!(expand_command_seed("build feature X"), "build feature X");
+    // opencode's own native command, or any other non-`/fno:` slash text,
+    // is never expanded - it rides exactly as typed.
+    assert_eq!(expand_command_seed("/undo"), "/undo");
+}
+
 #[test]
 fn effort_variant_persists_arbitrary_provider_value() {
     let dir = tempfile::tempdir().unwrap();

@@ -99,10 +99,8 @@ fn gate_reason(mode: Option<&str>) -> Option<String> {
         Some(false) => return Some("recovery.enabled=false".to_string()),
         None => return Some("watchdog keys unresolved (partial settings)".to_string()),
     }
-    match config_bool(&["autonomy", "enabled"], true) {
-        Some(true) => {}
-        Some(false) => return Some("autonomy.enabled=false".to_string()),
-        None => return Some("watchdog keys unresolved (partial settings)".to_string()),
+    if !crate::agents_config::autonomy_enabled(&cwd()) {
+        return Some("autonomy.enabled=false".to_string());
     }
     None
 }
@@ -706,7 +704,7 @@ pub fn run(args: &[String]) -> i32 {
         _ => None,
     };
     let Some(budget) = budget else {
-        eprintln!("usage: fno-agent census watchdog-tick --budget-s SECONDS");
+        eprintln!("usage: fno agent fleet census watchdog-tick --budget-s SECONDS");
         return 2;
     };
     let clock = Clock {
@@ -730,7 +728,7 @@ pub fn run_tail(args: &[String]) -> i32 {
             "--cwd" => cwd_arg = args[index + 1].clone(),
             "--harness" => harness = Some(args[index + 1].clone()),
             other => {
-                eprintln!("fno-agent census watchdog-tail: unknown flag {other}");
+                eprintln!("fno agent fleet census watchdog-tail: unknown flag {other}");
                 return 2;
             }
         }

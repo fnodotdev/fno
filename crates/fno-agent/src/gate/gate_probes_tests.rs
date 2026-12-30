@@ -12,6 +12,7 @@ fn facts(n: u64) -> PrFacts {
         body: Some(String::new()),
         state: "OPEN".into(),
         armed: false,
+        comments: Some(0),
     }
 }
 
@@ -26,6 +27,7 @@ fn facts_parse_from_the_status_projection() {
         "html_url": "https://github.com/o/r/pull/9",
         "body": "b",
         "auto_merge": Value::Null,
+        "comments": 3,
     });
     let f = facts_from_pulls(&payload, None).unwrap();
     assert_eq!(f.number, 9);
@@ -34,13 +36,14 @@ fn facts_parse_from_the_status_projection() {
     assert_eq!(f.base_ref, "main");
     assert_eq!(f.state, "OPEN");
     assert!(!f.armed);
+    assert_eq!(f.comments, Some(3));
     // A projection older than the url/body fields refuses instead of
     // guessing.
     let old = serde_json::json!({"number": 9, "headRefOid": "h"});
     assert!(facts_from_pulls(&old, None).is_err());
     let rest = |body: Value| {
         let raw = json!({"number": 9, "state": "open", "html_url": "https://github.com/o/r/pull/9",
-            "body": body, "auto_merge": {"merge_method": "squash"},
+            "body": body, "auto_merge": {"merge_method": "squash"}, "comments": 2,
             "head": {"sha": "abc", "ref": "feature/x"}, "base": {"ref": "main"}});
         crate::authorized_merge::facts_from_rest(&raw).unwrap()
     };
@@ -50,6 +53,7 @@ fn facts_parse_from_the_status_projection() {
         (9, "abc", "feature/x")
     );
     assert_eq!((raw.state.as_str(), raw.armed), ("OPEN", true));
+    assert_eq!(raw.comments, Some(2));
     assert_eq!(rest(Value::Null).body.as_deref(), Some(""));
     assert!(crate::authorized_merge::facts_from_rest(&old).is_none());
 }

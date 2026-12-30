@@ -98,3 +98,4 @@ A	crates/fno-agent/src/spawn/spawn_compose_tests.rs	claims	unowned	test fixture 
 A	crates/fno-agent/src/spawn/spawn_gate_command_tests.rs	claims	unowned	test fixture hand-builds claims; moved verbatim from the parent's inline tests by the package-size test motion.
 A	crates/fno-agent/src/spawn/spawn_gate_lanes_tests.rs	claims	unowned	test fixture hand-builds claims; moved verbatim from the parent's inline tests by the package-size test motion.
 A	crates/fno-agent/src/spawn/spawn_gate_tests.rs	claims	unowned	call the resolver STATE_FILES names for this file; site moved verbatim from crates/fno-agent/src/spawn/spawn_gate.rs by the package-size test motion.
+A	crates/fno-agent/src/runtime/hook/worktree_owner_guard_tests.rs	target-state.md	unowned	the fixture writes the legacy in-tree manifest that target_start::worktree_manifest falls back to, in a temp tree no space resolver names.

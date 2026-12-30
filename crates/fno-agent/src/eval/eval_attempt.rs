@@ -133,6 +133,13 @@ fn bool_field(obs: &Map<String, Value>, key: &str) -> Option<bool> {
     obs.get(key).and_then(Value::as_bool)
 }
 
+/// The value-typed read off the obs map itself: classify_obs holds the map,
+/// not the row, so its non-bool fields go through here off the string-key
+/// ratchet (docs/rust-style.md R1).
+fn obs_field<'a>(obs: &'a Map<String, Value>, key: &str) -> &'a Value {
+    obs.get(key).unwrap_or(&Value::Null)
+}
+
 /// Classify one history row from its structured `obs` evidence.
 pub fn classify(row: &Value, expected_rev: Option<&str>) -> Verdict {
     let obs = match row.get("obs").and_then(Value::as_object) {
@@ -155,11 +162,32 @@ pub fn classify(row: &Value, expected_rev: Option<&str>) -> Verdict {
         (Some(want), Some(rev)) => Some(rev == want),
         _ => None,
     };
+    // Older rows carry the zero-model tell only in their top-level lane evidence, so injecting the count here reclassifies every stored row with that tell at read time, without touching the history file. A row that already carries a turn count classifies from its own evidence.
+    if obs_field(obs, "model_turns").is_null() && lane_says_zero_turns(row) {
+        let mut healed = obs.clone();
+        healed.insert("model_turns".into(), json!(0));
+        return Verdict {
+            rev_match,
+            ..classify_obs(&healed)
+        };
+    }
     let verdict = classify_obs(obs);
     Verdict {
         rev_match,
         ..verdict
     }
+}
+
+/// The lane-evidence tell of an attempt no model ever answered: the transcript was read (a session id, the lane read as ok or substituted) yet shows no observed model and no usage. The opencode v2 store and pi report no turn count, so their rows heal from the same tell.
+fn lane_says_zero_turns(row: &Value) -> bool {
+    matches!(
+        j_str(row, "lane_status"),
+        Some("ok") | Some("substituted") | Some("unverified")
+    ) && !j_str(row, "observed_session_id")
+        .unwrap_or_default()
+        .is_empty()
+        && j_field(row, "usage").is_null()
+        && j_field(row, "observed_model").is_null()
 }
 
 fn classify_obs(obs: &Map<String, Value>) -> Verdict {
@@ -181,6 +209,16 @@ fn classify_obs(obs: &Map<String, Value>) -> Verdict {
     }
     // The gate (or any runner-side refusal) stopped the worker before launch.
     if bool_field(obs, "gate_blocked") == Some(true) {
+        return retry("unavailable");
+    }
+    // No model ever answered: a worker that started, ran out its budget,
+    // and shows zero model turns met a server that would not serve. The
+    // grader failing on the empty transcript is the bug that scored an
+    // unreachable server 0 of 3, so this arm outranks the grader verdict.
+    if bool_field(obs, "worker_timed_out") == Some(true)
+        && bool_field(obs, "worker_started") == Some(true)
+        && obs_field(obs, "model_turns").as_u64() == Some(0)
+    {
         return retry("unavailable");
     }
     // A grader verdict outranks a stall: the sealed artifact is what the
@@ -494,6 +532,11 @@ struct Observed {
     session_id: String,
     usage: Option<Value>,
     source: &'static str,
+    /// Answers the question the grader cannot: how many model turns the
+    /// transcript shows. `None` when the reader cannot count reliably (the
+    /// opencode v2 store and pi), `Some(0)` when the transcript exists and
+    /// shows no model response.
+    turns: Option<u64>,
 }
 
 type UsageSum = (u64, u64, u64, u64); // input, output, cache_read, cache_write
@@ -627,11 +670,13 @@ fn observe_opencode(dbs: &[PathBuf], workdir: &str, started: f64, now: f64) -> O
             session_id: v2_id,
             usage: v2_usage.map(usage_json),
             source: "opencode-store-v2",
+            turns: None,
         });
     }
     let (_, session_id) = best?;
     let mut model: Option<String> = None;
     let mut usage: Option<UsageSum> = None;
+    let mut turns = 0u64;
     // The label follows the family that actually answered the usage walk.
     let mut source: &str = "opencode-store";
     for db in dbs {
@@ -661,6 +706,7 @@ fn observe_opencode(dbs: &[PathBuf], workdir: &str, started: f64, now: f64) -> O
             if msg.get("role").and_then(Value::as_str) != Some("assistant") {
                 continue;
             }
+            turns += 1;
             if let Some(m) = msg.get("modelID").and_then(Value::as_str) {
                 // opencode's --model names `provider/model`; the store splits
                 // the two, so a bare modelID never matches the request.
@@ -696,6 +742,7 @@ fn observe_opencode(dbs: &[PathBuf], workdir: &str, started: f64, now: f64) -> O
         session_id,
         usage: usage.map(usage_json),
         source,
+        turns: Some(turns),
     })
 }
 
@@ -837,6 +884,7 @@ fn observe_pi(workdir: &str, started: f64, now: f64) -> Option<Observed> {
         session_id,
         usage: None,
         source: "pi-store",
+        turns: None,
     })
 }
 
@@ -927,6 +975,7 @@ fn observe_records(
     let mut model = None;
     let mut provider = None;
     let mut usage: Option<UsageSum> = None;
+    let mut turns: u64 = 0;
     for r in &records {
         let d = &r["data"];
         match r["type"].as_str() {
@@ -934,6 +983,7 @@ fn observe_records(
                 provider = d["provider_id"].as_str().map(str::to_string).or(provider)
             }
             Some("model_response") => {
+                turns += 1;
                 model = d["reported_model"].as_str().map(str::to_string).or(model)
             }
             Some("usage") => {
@@ -971,6 +1021,7 @@ fn observe_records(
         } else {
             "footnote-transcript"
         },
+        turns: Some(turns),
     })
 }
 
@@ -1005,6 +1056,7 @@ pub fn observe(payload: &Value) -> Value {
         "lane_reason": Value::Null,
         "usage": Value::Null,
         "usage_source": Value::Null,
+        "model_turns": Value::Null,
     });
     let attempted = payload
         .get("attempted")
@@ -1115,6 +1167,15 @@ pub fn observe(payload: &Value) -> Value {
             if let Some(u) = o.usage {
                 fields["usage"] = u;
                 fields["usage_source"] = json!(o.source);
+            }
+            if let Some(f) = fields.as_object_mut() {
+                f.insert(
+                    "model_turns".into(),
+                    match o.turns {
+                        Some(t) => json!(t),
+                        None => Value::Null,
+                    },
+                );
             }
         }
     }

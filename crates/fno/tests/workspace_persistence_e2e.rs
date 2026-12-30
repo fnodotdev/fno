@@ -65,7 +65,9 @@ fn kill_server(
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    client.wait_killed(10, |c| c.byes.iter().any(|r| r.contains("killed")));
+    client.wait_killed(10, |c| {
+        c.byes.iter().any(|r| r.contains("Open it again with: fno"))
+    });
     let pid = incumbent.0.id();
     let deadline = Instant::now() + Duration::from_secs(10);
     let status = loop {
