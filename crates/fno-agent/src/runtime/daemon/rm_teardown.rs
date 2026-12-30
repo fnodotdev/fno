@@ -44,7 +44,21 @@ pub(crate) async fn end_codex_thread_confirmed(
     if let Some(why) = adopt_running_turn(ctx, entry, read_budget).await {
         return Err(why);
     }
-    end_codex_thread(ctx, &entry.name).await
+    let (report, ended) = end_codex_thread(ctx, &entry.name).await?;
+    // An interrupt can take seconds, and a message queued in codex can start
+    // the next turn meanwhile. Read once more before the caller stamps the row.
+    // Only another turn's id refuses: the ended turn can read as running for a
+    // moment, and a failed read takes nothing back.
+    if let Some(thread) = codex_thread_id(entry) {
+        if let Ok(ThreadTurn::Running(Some(turn))) =
+            crate::codex_inject::thread_turn(thread, read_budget).await
+        {
+            if ended.as_deref() != Some(turn.as_str()) {
+                return Err("another turn started while the stop ran; stop again".to_string());
+            }
+        }
+    }
+    Ok(report)
 }
 
 /// The thread a codex row names, the one id every stop read asks about.
@@ -115,19 +129,27 @@ async fn adopt_running_turn(
 /// drop it from the map. Shared by the stop command and rm: the caller that
 /// keeps the row stamps and emits around the answer.
 ///
-/// `Ok(report)` names the settled outcome (`no-turn`, `actor-gone`, an
-/// interrupted-turn receipt status) and leaves a torn-down thread behind:
+/// `Ok` names the settled outcome (`no-turn`, `actor-gone`, an
+/// interrupted-turn receipt status) with the id of the turn that ended, if one
+/// did, and leaves a torn-down thread behind:
 /// the caller may proceed to drop the row. `Err(report)` says the turn is
 /// still running: the handle stays in the map, and the caller keeps the
 /// row non-terminal, or refuses, for rm.
-pub(crate) async fn end_codex_thread(ctx: &Ctx, name: &str) -> Result<String, String> {
+pub(crate) async fn end_codex_thread(
+    ctx: &Ctx,
+    name: &str,
+) -> Result<(String, Option<String>), String> {
+    let mut ended = None;
     let handle = ctx.codex_threads.lock().await.get(name).cloned();
     let mut interrupt_report = "no-turn".to_string();
     let mut settled = true;
     if let Some(handle) = handle.as_ref() {
         let outcome = match tokio::time::timeout(stop_settle_bound(), handle.interrupt()).await {
             Ok(Ok(InterruptOutcome::NoTurnInFlight)) => "no-turn".to_string(),
-            Ok(Ok(InterruptOutcome::Interrupted(receipt))) => receipt.status,
+            Ok(Ok(InterruptOutcome::Interrupted(receipt))) => {
+                ended = Some(receipt.turn_id);
+                receipt.status
+            }
             Ok(Ok(InterruptOutcome::Timeout)) => {
                 settled = false;
                 "timeout-turn-still-running".to_string()
@@ -154,7 +176,7 @@ pub(crate) async fn end_codex_thread(ctx: &Ctx, name: &str) -> Result<String, St
     }
     ctx.codex_threads.lock().await.remove(name);
     crate::codex_approval::abandon(&ctx.home, name);
-    Ok(interrupt_report)
+    Ok((interrupt_report, ended))
 }
 
 /// rm's codex-thread arm: end the thread, then refuse unless `--force` was

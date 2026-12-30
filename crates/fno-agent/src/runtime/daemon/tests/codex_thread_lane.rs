@@ -1163,6 +1163,7 @@ async fn a_stored_exited_thread_row_is_proved_by_the_shared_server() {
             true,
             Some("stopped"),
         ),
+        ("nextturn", true, "active", Some("turn-out"), true, None),
         ("deadunread", true, "paused", None, true, None),
         ("lostid", true, "active", None, true, None),
         ("strangeword", true, "paused", None, true, None),
@@ -1176,6 +1177,9 @@ async fn a_stored_exited_thread_row_is_proved_by_the_shared_server() {
             .with_loaded_ids(loaded);
         if let Some(turn) = turn {
             behavior = behavior.with_outside_turn(turn);
+        }
+        if tag == "nextturn" {
+            behavior = behavior.with_follow_turn("turn-next");
         }
         with_fake_codex_daemon(behavior, async {
             let home = tmp_home(tag);
@@ -1210,7 +1214,7 @@ async fn a_stored_exited_thread_row_is_proved_by_the_shared_server() {
                     assert!(result.get("claims").is_none(), "{tag}: {result}");
                 }
             }
-            if turn.is_some() {
+            if turn.is_some() && key.is_some() {
                 assert_eq!(
                     result.get("interrupt"),
                     Some(&json!("interrupted")),
