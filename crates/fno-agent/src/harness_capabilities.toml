@@ -1256,7 +1256,9 @@ measured_by = { reader = "thread keeper journey", version = "0.84.2", date = "20
 once_refusal = "--once is not supported on the pi thread lane (it is persistent); its one-shot lane is --substrate headless"
 carries = ["model", "effort", "tools", "deny_tools"]
 passthrough = ["*"]
-ready_marker = "(sub)"
+# The context meter (`0.0%/1.0M`) is on every pi status bar. `(sub)` and the
+# cost figure are not: an API-key login paints neither.
+ready_marker = "%/"
 resume_refusal = "is not supported on the pi thread lane yet; the keeper row resumes by name (fno mail ask/resume <name>). Refusing rather than silently spawning a fresh session."
 
 # oh-my-pi (`omp`, npm @oh-my-pi/pi-coding-agent), a fork of earendil pi that

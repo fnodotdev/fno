@@ -1530,8 +1530,8 @@ impl Pane {
     /// prompt/command boundaries the output-span model needs no transition for.
     fn on_marker(&mut self, m: Osc133) {
         self.saw_marker = true;
-        if m == Osc133::AgentStart {
-            self.agent_waiting = true;
+        if matches!(m, Osc133::AgentStart | Osc133::AgentEnd) {
+            self.agent_waiting = m == Osc133::AgentStart;
             return;
         }
         // A turn, a tool call, or the shell's own return ends the wait.
@@ -1584,7 +1584,7 @@ impl Pane {
                     raw: Vec::new(),
                 })
             }
-            Osc133::PromptStart | Osc133::TurnResume | Osc133::AgentStart => {}
+            Osc133::PromptStart | Osc133::TurnResume | Osc133::AgentStart | Osc133::AgentEnd => {}
         }
     }
 
@@ -2220,8 +2220,10 @@ pub enum Osc133 {
     TurnDone,
     /// `C;fno-turn`: a harness tool call, which reopens an ended turn only.
     TurnResume,
-    /// `P;fno-agent`: the shell's preexec launched a claude or codex.
+    /// `P;fno-agent`: the shell launched a claude or codex.
     AgentStart,
+    /// `P;fno-agent-done`: that claude or codex exited.
+    AgentEnd,
 }
 
 /// One unit of scanner output, in stream order: bytes bound for the Term, or a
@@ -2595,7 +2597,11 @@ fn parse_osc133(buf: &[u8]) -> Option<Osc133> {
     match fields.next()? {
         "A" => Some(Osc133::PromptStart),
         "B" => Some(Osc133::CmdStart),
-        "P" if fields.next() == Some("fno-agent") => Some(Osc133::AgentStart),
+        "P" => match fields.next() {
+            Some("fno-agent") => Some(Osc133::AgentStart),
+            Some("fno-agent-done") => Some(Osc133::AgentEnd),
+            _ => None,
+        },
         "C" if fields.next() == Some("fno-turn") => Some(Osc133::TurnResume),
         "C" => Some(Osc133::OutputStart),
         "D" => {
@@ -3605,6 +3611,8 @@ mod tests {
         assert_eq!(agent.shell_activity(), ShellActivity::Running);
         agent.feed(b"\x1b]133;C\x07");
         assert_eq!(agent.row_activity(), ShellActivity::Running, "first job");
+        agent.feed(b"\x1b]133;P;fno-agent\x07\x1b]133;P;fno-agent-done\x07");
+        assert_eq!(agent.row_activity(), ShellActivity::Running, "agent quit");
     }
 
     // -- Turn blocks (hook-emitted markers) -------------------------------------

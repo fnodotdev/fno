@@ -546,16 +546,25 @@ impl FleetArms {
         {
             crate::symptom_recheck::maybe_tick(&self.symptom_recheck, ctx.home.clone());
         }
+        // The arms that learn from a person's conversations. None of them
+        // opens a file while `user.learn_from_conversations` is off.
+        let learn = crate::own_conversations::allowed();
         // Corrections become events: off-loop, byte-budgeted, one in flight.
-        if warm.admit("correction_fold")
-            && crate::runtime::arm_pass::admit_on("correction_fold", &ctx.home)
-        {
-            crate::correction_fold::maybe_tick(&self.correction_fold, ctx.home.clone());
+        if warm.admit("correction_fold") {
+            if let Some(allowed) = learn {
+                if crate::runtime::arm_pass::admit_on("correction_fold", &ctx.home) {
+                    let home = ctx.home.clone();
+                    crate::correction_fold::maybe_tick(&self.correction_fold, home, allowed);
+                }
+            }
         }
-        if warm.admit("evals_drafts")
-            && crate::runtime::arm_pass::admit_on("evals_drafts", &ctx.home)
-        {
-            crate::evals_drafts::maybe_tick(&self.golden_drafts, ctx.home.clone());
+        if warm.admit("evals_drafts") {
+            if let Some(allowed) = learn {
+                if crate::runtime::arm_pass::admit_on("evals_drafts", &ctx.home) {
+                    let home = ctx.home.clone();
+                    crate::evals_drafts::maybe_tick(&self.golden_drafts, home, allowed);
+                }
+            }
         }
         // Refusal pairs become filed nodes: daily, one in flight, off the
         // core loop, the evals arms' own cadence.
@@ -564,15 +573,21 @@ impl FleetArms {
         {
             crate::refusal_fold::maybe_tick(&self.refusal_fold, ctx.home.clone());
         }
-        if warm.admit("evals_traces")
-            && crate::runtime::arm_pass::admit_on("evals_traces", &ctx.home)
-        {
-            crate::evals_traces::maybe_tick(&self.eval_traces, ctx.home.clone());
+        if warm.admit("evals_traces") {
+            if let Some(allowed) = learn {
+                if crate::runtime::arm_pass::admit_on("evals_traces", &ctx.home) {
+                    let home = ctx.home.clone();
+                    crate::evals_traces::maybe_tick(&self.eval_traces, home, allowed);
+                }
+            }
         }
-        if warm.admit("evals_labels")
-            && crate::runtime::arm_pass::admit_on("evals_labels", &ctx.home)
-        {
-            crate::evals_labels::maybe_tick(&self.eval_labels, ctx.home.clone());
+        if warm.admit("evals_labels") {
+            if let Some(allowed) = learn {
+                if crate::runtime::arm_pass::admit_on("evals_labels", &ctx.home) {
+                    let home = ctx.home.clone();
+                    crate::evals_labels::maybe_tick(&self.eval_labels, home, allowed);
+                }
+            }
         }
         // The board render: graph.md plus every configured board target,
         // once per moved version, off every caller's write path.

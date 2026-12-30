@@ -10,10 +10,23 @@ use serde_json::Value;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
-/// Keys that widen what a worker may do without asking. Turning one on needs
-/// a person at a terminal, whichever key path or parent table carries it.
-/// Turning one off is open to any caller.
-const OPERATOR_ONLY: [&str; 1] = ["user.auto_approve_routine"];
+/// Keys only a person turns on, each with the reason its refusal gives.
+/// Turning one on needs a person at a terminal, whichever key path or parent
+/// table carries it. Turning one off is open to any caller.
+const OPERATOR_ONLY: [(&str, &str); 3] = [
+    (
+        "user.auto_approve_routine",
+        "widens what workers do without asking",
+    ),
+    (
+        "user.learn_from_conversations",
+        "lets fno read your agent conversations and keep quotes of your messages",
+    ),
+    (
+        "user.save_conversations",
+        "keeps a second copy of each whole conversation on this computer",
+    ),
+];
 
 const DAILY_USD: &str = "evals.gate.daily_usd";
 const LANE_USD: &str = "evals.gate.lane_usd";
@@ -114,11 +127,11 @@ fn lane_price(value: &Value) -> f64 {
 pub(super) fn needs_person(before: &Value, after: &Value, scope: &str) -> Option<(String, bool)> {
     let off =
         |value: Option<&Value>| matches!(value, None | Some(Value::Null | Value::Bool(false)));
-    if let Some(key) = OPERATOR_ONLY
+    if let Some((key, why)) = OPERATOR_ONLY
         .iter()
-        .find(|key| at(before, key) != at(after, key) && !off(at(after, key)))
+        .find(|(key, _)| at(before, key) != at(after, key) && !off(at(after, key)))
     {
-        return Some((format!("{key} widens what workers do without asking"), true));
+        return Some((format!("{key} {why}"), true));
     }
     let spend = |why: String| Some((why, false));
     let (was, now) = (at(before, DAILY_USD), at(after, DAILY_USD));
@@ -355,6 +368,21 @@ mod tests {
                 json!({"user": {"auto_approve_routine": true}}),
                 json!({}),
                 false,
+            ),
+            (
+                json!({}),
+                json!({"user": {"learn_from_conversations": true}}),
+                true,
+            ),
+            (
+                json!({"user": {"learn_from_conversations": true}}),
+                json!({"user": {"learn_from_conversations": false}}),
+                false,
+            ),
+            (
+                json!({}),
+                json!({"user": {"save_conversations": true}}),
+                true,
             ),
             (json!({}), gate(json!({"daily_usd": 20.0})), true),
             (

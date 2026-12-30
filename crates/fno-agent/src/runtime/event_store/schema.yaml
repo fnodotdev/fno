@@ -9907,6 +9907,9 @@ event_types:
         head_sha:
           type: object
           description: "Transcript cwd's head at detect time, as a served reading."
+        repo:
+          type: [string, "null"]
+          description: "Main checkout of the repository the session worked in, read at detect time. Null when the cwd is gone or in no repository. The golden drafter uses a quote only in this repository."
         active_skill:
           type: [string, "null"]
           description: "The last skill the session invoked before this turn."

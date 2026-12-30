@@ -301,6 +301,13 @@ fn auto_wire_pure_contracts_hold() {
         parse_codex_receipt("not json"),
         Outcome::Failed("unreadable receipt from the codex arm".into())
     );
+    // Setup names the hooks it approved, and claims nothing it did not do.
+    let line = codex_hooks_line(&Outcome::Installed("fno@fno 0.4.0".into())).unwrap();
+    assert!(line.contains("approved its own hooks in Codex"), "{line}");
+    assert!(line.contains("`trusted_hash` lines"), "{line}");
+    let refused = "codex hook trust FAILED: Codex refuses 2 of 42 fno hooks";
+    assert_eq!(codex_hooks_line(&Outcome::Already(refused.into())), None);
+    assert_eq!(codex_hooks_line(&Outcome::Failed("no codex".into())), None);
 
     // The opencode receipt decides by status, note rendered either way.
     assert_eq!(

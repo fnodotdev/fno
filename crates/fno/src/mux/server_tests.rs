@@ -29,6 +29,9 @@ mod lifecycle_tests;
 // The (v72) re-seat test family, same treatment.
 #[path = "server/tests/reseat_tests.rs"]
 mod reseat_tests;
+// The stored worker-member test family, same treatment.
+#[path = "server/tests/worker_member_tests.rs"]
+mod worker_member_tests;
 // The link gate family, same treatment.
 #[path = "server/tests/link_gate_tests.rs"]
 mod link_gate_tests;
@@ -4084,112 +4087,6 @@ fn dismiss_member_removes_a_tombstone_and_refuses_unknown() {
             attach_id: "c19cd2c3".into(),
         },
     );
-}
-#[test]
-fn record_worker_member_keeps_repeated_names_as_distinct_members() {
-    let _s = StoreScratch::new("record-worker-repeated-name");
-    let mut core = empty_core();
-    core.session.add_squad(
-        7,
-        vec!["/repo".into()],
-        Some("workers".into()),
-        leaf_tab(7, 100),
-    );
-    let mut first = bg_row("reused-name", "/repo", None);
-    first.harness = Some("codex".into());
-    first.harness_session_id = Some("session-one".into());
-    let mut second = first.clone();
-    second.harness = Some("claude".into());
-    second.harness_session_id = Some("session-two".into());
-    core.agents = vec![first, second];
-
-    core.record_worker_member(7, "reused-name", 100, "/repo", Some("session-one"));
-    core.record_worker_member(7, "reused-name", 101, "/repo", Some("session-two"));
-
-    let members = &core.squad_members[&7];
-    assert_eq!(members.len(), 2);
-    assert!(members.iter().any(|member| {
-        member.harness.as_deref() == Some("codex")
-            && member.harness_session_id.as_deref() == Some("session-one")
-    }));
-    assert!(members.iter().any(|member| {
-        member.harness.as_deref() == Some("claude")
-            && member.harness_session_id.as_deref() == Some("session-two")
-    }));
-}
-
-#[test]
-fn record_worker_member_does_not_collapse_ambiguous_registry_names() {
-    let _s = StoreScratch::new("record-worker-ambiguous-name");
-    let mut core = empty_core();
-    core.session.add_squad(
-        7,
-        vec!["/repo".into()],
-        Some("workers".into()),
-        leaf_tab(7, 100),
-    );
-    let first = bg_row("reused-name", "/repo", None);
-    let mut second = first.clone();
-    second.harness = Some("claude".into());
-    second.harness_session_id = Some("session-two".into());
-    core.agents = vec![first, second];
-
-    core.record_worker_member(7, "reused-name", 100, "/repo", None);
-    core.record_worker_member(7, "reused-name", 101, "/repo", None);
-
-    assert_eq!(core.squad_members[&7].len(), 2);
-}
-
-#[test]
-fn persist_squad_does_not_copy_one_identity_to_repeated_name_members() {
-    let _s = StoreScratch::new("persist-worker-repeated-name");
-    let mut core = empty_core();
-    core.session.add_squad(
-        7,
-        vec!["/repo".into()],
-        Some("workers".into()),
-        leaf_tab(7, 100),
-    );
-    core.squad_members.insert(
-        7,
-        vec![
-            crate::squad_store::StoredMember {
-                attach_id: String::new(),
-                tombstone: false,
-                tombstone_reason: None,
-                detached: false,
-                tab_name: None,
-                cwd: None,
-                worker: Some("reused-name".into()),
-                harness: None,
-                harness_session_id: None,
-                pane_id: None,
-            },
-            crate::squad_store::StoredMember {
-                attach_id: String::new(),
-                tombstone: false,
-                tombstone_reason: None,
-                detached: false,
-                tab_name: None,
-                cwd: None,
-                worker: Some("reused-name".into()),
-                harness: None,
-                harness_session_id: None,
-                pane_id: None,
-            },
-        ],
-    );
-    let mut row = bg_row("reused-name", "/repo", None);
-    row.harness = Some("codex".into());
-    row.harness_session_id = Some("session-one".into());
-    core.agents = vec![row];
-
-    core.persist_squad(7);
-
-    let members = &crate::squad_store::load().squads[0].members;
-    assert!(members
-        .iter()
-        .all(|member| member.harness.is_none() && member.harness_session_id.is_none()));
 }
 #[test]
 fn resumed_pane_resolves_fno_id_from_its_resume_birthright() {

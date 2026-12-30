@@ -184,6 +184,12 @@ fn a_delivery_without_an_asker_names_the_lead_escalation_lane() {
 }
 
 #[test]
+fn a_send_with_no_landing_proof_is_not_reported_as_unreached() {
+    assert!(send_is_unconfirmed(14) && send_is_unconfirmed(124));
+    assert!(!send_is_unconfirmed(0) && !send_is_unconfirmed(1) && !send_is_unconfirmed(127));
+}
+
+#[test]
 fn a_pane_row_takes_the_pane_lane_and_a_paneless_row_takes_the_steer_line() {
     // --force types only into a pane and refuses a paneless session
     // outright; the asker's own registry row picks the flag, so the

@@ -95,13 +95,13 @@ jobs:
                 expect: pass
                 node: ''
                 live: true
-                readme: ['curl -fsSL fno.sh | sh']
+                readme: ['curl -fsSL https://fno.sh | sh']
               - id: fno-sh-served-macos
                 runs-on: macos-15
                 expect: pass
                 node: ''
                 live: true
-                readme: ['curl -fsSL fno.sh | sh']
+                readme: ['curl -fsSL https://fno.sh | sh']
               # Passes since the source update lost its Python step: run inside
               # the checkout, the released fno updates from source cleanly.
               - id: fno-update-released

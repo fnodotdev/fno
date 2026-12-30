@@ -66,7 +66,7 @@ The guard covers two role *names*. It does not cover the two things a reader rea
 
 ## Config
 
-`config.model_routing` in `~/.fno/config.toml` (global) or `.fno/config.toml` (project-local override):
+Set `config.model_routing` in your own `~/.fno/config.toml`. A project file does not change it.
 
 | Key | Default | Purpose |
 |-----|---------|---------|
