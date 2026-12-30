@@ -333,11 +333,15 @@ pub struct ReplyRefusal {
     pub why: Option<String>,
 }
 
+/// The sender stamp of an app reply, the one the app's chat composer sends
+/// under. Without it a reply from a window with no session reads `unknown`.
+const APP_SENDER: &str = "chat";
+
 /// [`run`] for a caller that cannot read this process's stderr (the desktop
 /// app). A refusal that reads the body alone is named, because the person who
 /// typed the body can fix it.
 pub fn reply_in_process(to: &str, body: &str) -> Result<(), ReplyRefusal> {
-    match run(&in_process_args(to, body)) {
+    match run_stamped(&in_process_args(to, body), Some(APP_SENDER)) {
         0 => Ok(()),
         code => {
             let why = if send::body_refused_for_good(body) {
@@ -351,7 +355,13 @@ pub fn reply_in_process(to: &str, body: &str) -> Result<(), ReplyRefusal> {
 }
 
 pub fn run(args: &[String]) -> i32 {
-    let parsed = match parse_args(args) {
+    run_stamped(args, None)
+}
+
+/// `default_from` names the sender when `--from` does not. It applies after the
+/// cross-host branch, which refuses `--from` and stamps its own sender.
+fn run_stamped(args: &[String], default_from: Option<&str>) -> i32 {
+    let mut parsed = match parse_args(args) {
         Ok(parsed) => parsed,
         Err(code) => return code,
     };
@@ -389,6 +399,10 @@ pub fn run(args: &[String]) -> i32 {
         crate::mail_remote::reply_cross_host(&to_msg, &body_text, kind_given, &extra)
     {
         return code;
+    }
+
+    if parsed.from_project.is_none() {
+        parsed.from_project = default_from.map(str::to_string);
     }
 
     let kind = match validate_kind(&parsed.kind) {

@@ -126,10 +126,9 @@ impl FootnoteMapper {
         match row.record {
             Record::User { text, origin } => vec![ChatBody::UserMessage {
                 id: row.id,
-                origin: if origin == "operator" {
-                    UserOrigin::Typed
-                } else {
-                    UserOrigin::Meta
+                origin: match super::typed_or_mail(&text) {
+                    UserOrigin::Typed if origin != "operator" => UserOrigin::Meta,
+                    read => read,
                 },
                 parts: vec![ContentPart::Text { text }],
             }],
