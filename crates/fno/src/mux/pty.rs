@@ -833,15 +833,36 @@ impl PtyShell {
                 Ok(Some(found)) => found,
                 Ok(None) => {
                     let note = keeper_exit_note(&mut keeper_child, false);
+                    // Exit 2 is a refused command line, and also what a command
+                    // can return. The same flags with no command tell which.
+                    let refused_flags = matches!(
+                        keeper_child.try_wait(),
+                        Ok(Some(status)) if status.code() == Some(2)
+                    ) && keeper_refuses_flags(keeper_command(
+                        keeper_launch,
+                        &sock_path,
+                        session,
+                        pane_id,
+                        rows,
+                        cols,
+                        cwd,
+                        &[],
+                        env,
+                    ));
                     cleanup(keeper_child);
-                    return Err(after_launch(format!(
+                    let detail = format!(
                         "keeper at {} died before answering Identify ({}); its stderr \
                      carries the startup error - a keeper binary from before \
                      the pane lane exits on the unknown flags (check \
                      FNO_AGENT_WORKER_BIN and the binary pairing)",
                         sock_path.display(),
                         note
-                    )));
+                    );
+                    return Err(if refused_flags {
+                        PtyError::Spawn(detail)
+                    } else {
+                        after_launch(detail)
+                    });
                 }
                 Err(e) => {
                     let note = keeper_exit_note(
@@ -1317,6 +1338,17 @@ fn keeper_command(
     #[cfg(test)]
     cmd.envs(crate::test_owner::self_owner_env());
     cmd
+}
+
+/// Whether this keeper image rejects the pane flags themselves. `probe` carries
+/// no command, so nothing can start. An image that accepts the flags answers
+/// that the command is missing; one that predates them names the flag instead.
+fn keeper_refuses_flags(mut probe: std::process::Command) -> bool {
+    probe.stderr(std::process::Stdio::piped());
+    probe.output_bounded(LOCAL_SECS).is_ok_and(|out| {
+        let said = String::from_utf8_lossy(&out.stderr);
+        out.status.code() == Some(2) && said.contains("unknown arg:")
+    })
 }
 
 /// Launch the keeper for one pane: build the command, then spawn under the

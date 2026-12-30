@@ -32,13 +32,13 @@ Frames are `u8 tag | u32 LE length | payload`. The shape is mirrored between `cr
 
 The **subscriber** is the one client whose frames drive the child and whose connection receives Output. It is the mux server, at spawn or adoption. Later connections are answered Identify on their own connection. They can never drive or steal the stream. Example: `fno mux pane keeper list` probes. When the subscriber dies the keeper keeps running. The next connection to arrive takes the seat. That connection is the re-adopting server.
 
-The keeper retains recent output in a bounded ring (default 1 MiB, `--ring-bytes`). It replays the ring at Identify and names any dropped bytes. That replay is the detached window a re-adopting server can restore. Live Output reaches the subscriber only after its replay, so no chunk is sent twice.
+The keeper retains recent output in a bounded ring (default 1 MiB, `--ring-bytes`). It replays the ring at Identify and names any dropped bytes. That replay is the detached window a re-adopting server can restore.
 
 ## A command runs once
 
 A command can end before the server connects. The keeper then stays until a subscriber has had the replay, for at most 10 s, and sends `Exited` last. The pane shows the output and the exit code.
 
-Once the server has launched a keeper with a command, it never starts that command a second time. A handshake that fails reports that the command `may have run`. The one exception is a keeper that failed before it started the command. It writes `<socket>.nostart` with the cause, and the server then runs the pane inline, unkept. A keeper that fails to launch at all takes the same inline road. Login shells opened by the server keep the inline fallback.
+Once the server has launched a keeper with a command, it never starts that command a second time. A handshake that fails reports that the command `may have run`. The exception is a keeper that failed before it started the command. It writes `<socket>.nostart` with the cause, and the server then runs the pane inline, unkept. An older keeper that rejects the pane flags takes that road too. The server proves it by passing the same flags with no command. A keeper that fails to launch at all takes the same inline road. Login shells opened by the server keep the inline fallback.
 
 ## Re-adoption
 

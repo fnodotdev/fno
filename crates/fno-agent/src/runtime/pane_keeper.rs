@@ -395,14 +395,6 @@ pub fn parse_pane_args(args: &[String]) -> Result<KeeperConfig, String> {
     })
 }
 
-/// The subscriber seat. Live output reaches it only once `replayed`: before
-/// that the ring replay will carry the same bytes.
-struct Seat {
-    gen: u64,
-    stream: std::os::unix::net::UnixStream,
-    replayed: bool,
-}
-
 /// How long an exited child's keeper waits for a subscriber to read it. A
 /// server connects within its 3 s handshake bound; this is well past it.
 const EXIT_LINGER: std::time::Duration = std::time::Duration::from_secs(10);
@@ -430,12 +422,12 @@ struct Keeper {
     /// client takes it (the mux server, at spawn or adoption); a later
     /// client (the `keeper list` probe) is served Identify but never steals
     /// the stream. `gen` is that client's accept generation.
-    client: Mutex<Option<Seat>>,
-    /// Set once a subscriber has been answered: the child's output and exit
+    client: Mutex<Option<(u64, std::os::unix::net::UnixStream)>>,
+    /// Set once a subscriber has had the replay: the child's output and exit
     /// have somewhere to go.
     served: AtomicBool,
-    /// Set when the keeper itself is ending the child, so the exit waits for
-    /// nobody.
+    /// Set when the keeper or its subscriber is ending the child, so the exit
+    /// waits for nobody.
     ending: AtomicBool,
     /// Bumped per accept so a departing old client cannot clear a newer
     /// subscriber's slot.
@@ -473,23 +465,9 @@ impl Keeper {
 
     fn send_raw(&self, encoded: &[u8]) {
         let mut guard = self.client.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(seat) = guard.as_mut() {
-            let _ = seat.stream.write_all(encoded);
-            let _ = seat.stream.flush();
-        }
-    }
-
-    /// Stream one output chunk into the ring and to a replayed subscriber.
-    /// The ring lock spans both, so a replay never doubles or drops a chunk.
-    fn output(&self, chunk: &[u8]) {
-        let mut ring = self.ring.lock().unwrap_or_else(|e| e.into_inner());
-        ring.push(chunk);
-        let mut guard = self.client.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(seat) = guard.as_mut().filter(|seat| seat.replayed) {
-            let _ = seat
-                .stream
-                .write_all(&encode(&Frame::Output(chunk.to_vec())));
-            let _ = seat.stream.flush();
+        if let Some((_, stream)) = guard.as_mut() {
+            let _ = stream.write_all(encoded);
+            let _ = stream.flush();
         }
     }
 }
@@ -735,7 +713,13 @@ pub fn run(cfg: KeeperConfig) -> Result<(), String> {
                 match reader.read(&mut buf) {
                     Ok(0) => break,
                     Ok(n) => {
-                        pty_keeper.output(&buf[..n]);
+                        let chunk = buf[..n].to_vec();
+                        pty_keeper
+                            .ring
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .push(&chunk);
+                        pty_keeper.send(&Frame::Output(chunk));
                     }
                     Err(ref e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                     Err(_) => break,
@@ -773,13 +757,7 @@ pub fn run(cfg: KeeperConfig) -> Result<(), String> {
                     let mut is_subscriber = slot.is_none();
                     if is_subscriber {
                         match stream.try_clone() {
-                            Ok(stream) => {
-                                *slot = Some(Seat {
-                                    gen,
-                                    stream,
-                                    replayed: false,
-                                })
-                            }
+                            Ok(clone) => *slot = Some((gen, clone)),
                             // No descriptor to write to, no seat: serve as a
                             // probe instead of losing the accept loop.
                             Err(_) => is_subscriber = false,
@@ -1045,6 +1023,7 @@ fn serve_client(
                             // thread's wait). The pid is the real process:
                             // the child handle stays owned by the waiter.
                             let pid = keeper.child_pid.load(Ordering::SeqCst);
+                            keeper.ending.store(true, Ordering::SeqCst);
                             if pid > 0 {
                                 std::thread::spawn(move || end_child(pid));
                             }
@@ -1054,9 +1033,6 @@ fn serve_client(
                             // the subscriber that write must serialize with
                             // the pty reader's Output writes (shared slot
                             // lock); a probe's stream has a single writer.
-                            // Held across the reply and the replay, so no
-                            // output chunk lands between them.
-                            let mut ring = keeper.ring.lock().unwrap_or_else(|e| e.into_inner());
                             let mut reply_on = |encoded: &[u8]| {
                                 if is_subscriber {
                                     keeper.send_raw(encoded);
@@ -1097,8 +1073,11 @@ fn serve_client(
                             }
                             // Replay the retained window (AC3-HP), with the
                             // drop stated rather than silent.
-                            let (snapshot, dropped) =
-                                (ring.snapshot(), std::mem::take(&mut ring.dropped));
+                            let (snapshot, dropped) = {
+                                let mut ring =
+                                    keeper.ring.lock().unwrap_or_else(|e| e.into_inner());
+                                (ring.snapshot(), std::mem::take(&mut ring.dropped))
+                            };
                             if dropped > 0 {
                                 reply_on(&encode(&Frame::Output(
                                     format!(
@@ -1112,12 +1091,7 @@ fn serve_client(
                                 reply_on(&encode(&Frame::Output(snapshot)));
                             }
                             if is_subscriber {
-                                let mut guard =
-                                    keeper.client.lock().unwrap_or_else(|e| e.into_inner());
-                                if let Some(seat) = guard.as_mut().filter(|s| s.gen == gen) {
-                                    seat.replayed = true;
-                                    keeper.served.store(true, Ordering::SeqCst);
-                                }
+                                keeper.served.store(true, Ordering::SeqCst);
                             }
                         }
                         // Frames only the keeper sends arriving from a
@@ -1135,8 +1109,10 @@ fn serve_client(
     // Only clear OUR seat: a newer subscriber may already hold it.
     if is_subscriber {
         let mut client = keeper.client.lock().unwrap_or_else(|e| e.into_inner());
-        if client.as_ref().is_some_and(|seat| seat.gen == gen) {
-            *client = None;
+        if let Some((seated_gen, _)) = client.as_ref() {
+            if *seated_gen == gen {
+                *client = None;
+            }
         }
     }
 }

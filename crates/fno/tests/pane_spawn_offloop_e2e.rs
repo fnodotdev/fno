@@ -148,6 +148,38 @@ fn line_count(path: &Path) -> usize {
 }
 
 #[test]
+fn a_keeper_that_refuses_the_pane_flags_leaves_the_run_inline() {
+    let scratch = Scratch::new("old-keeper");
+    let stub = scratch.0.join("old-keeper.sh");
+    std::fs::write(
+        &stub,
+        "#!/bin/sh\necho 'runtime worker: unknown arg: --pane-key' >&2\nexit 2\n",
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let sock = scratch.0.join("s.sock");
+    let _server = spawn_server(
+        &sock,
+        &[
+            ("SHELL", "/bin/sh"),
+            ("FNO_AGENT_WORKER_BIN", stub.to_str().unwrap()),
+        ],
+    );
+    let cwd = scratch.0.join("w");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let mut c = FakeClient::attach(&sock, 24, 80, cwd.to_str().unwrap());
+    c.wait_layout(10, "first layout", |l| l.panes.len() == 1);
+
+    let ran = scratch.0.join("ran");
+    let line = format!("echo ran >> '{}'; sleep 5", ran.display());
+    run_pane(&sock, &cwd, &line).expect("the run falls back inline");
+
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(line_count(&ran), 1);
+}
+
+#[test]
 fn a_command_handed_to_a_keeper_runs_once() {
     let scratch = Scratch::new("runs-once");
     let flag = scratch.0.join("silent");
