@@ -220,6 +220,7 @@ impl super::Core {
                 member_session,
                 HashMap::new(),
                 HashMap::new(),
+                HashMap::new(),
                 reply,
             );
             return;
@@ -228,7 +229,9 @@ impl super::Core {
         tokio::spawn(async move {
             let mut plans = agent_actions::resolve_restore_plans(claude_names, portal_names).await;
             // A member restores only when the resume door does not refuse it.
-            // For a crashed row no answer refuses too.
+            // For a crashed row no answer refuses too. What the door says about a
+            // member that goes on lands in `notes`.
+            let mut notes: HashMap<String, String> = HashMap::new();
             for (name, harness, session, cwd, crashed) in asked {
                 use agent_actions::ResumeArgvError;
                 match agent_actions::run_resume_argv(&harness, &session, &cwd, false).await {
@@ -238,7 +241,13 @@ impl super::Core {
                     Err(ResumeArgvError::Unavailable(why)) if crashed => {
                         plans.insert(name, Err(why));
                     }
-                    Ok(_) | Err(ResumeArgvError::Unavailable(_)) => {}
+                    Err(ResumeArgvError::Unavailable(why)) => {
+                        notes.insert(name, format!("{why}, so its hooks were not checked"));
+                    }
+                    Ok((_, Some(note))) => {
+                        notes.insert(name, note);
+                    }
+                    Ok((_, None)) => {}
                 }
             }
             // The muse revives shell in the same off-loop batch: each shells
@@ -264,6 +273,7 @@ impl super::Core {
                     harness,
                     member_session,
                     plans,
+                    notes,
                     muse_results,
                     reply,
                 })
@@ -365,12 +375,14 @@ impl super::Core {
     /// resolver's own reason - never a bare claude resume - and
     /// `reentry_verdict` is cleared around every attempt so one member's
     /// verdict can never leak into the next one's argv.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn workspace_restore_apply(
         &mut self,
         dry_run: bool,
         harness: Option<String>,
         member_session: Option<String>,
         mut plans: HashMap<String, Result<ReentryVerdict, String>>,
+        mut notes: HashMap<String, String>,
         muse_results: HashMap<String, Result<MuseRevival, String>>,
         reply: ControlReply,
     ) {
@@ -512,6 +524,7 @@ impl super::Core {
                 self.resume_one(&name, Some(member), RESTORE_CLIENT, (0, 0), dims, dry_run);
             self.staged_resume_argv = None;
             self.reentry_verdict = None;
+            let note = notes.remove(&name);
             let row = match outcome {
                 ResumeOutcome::Resumed {
                     pane,
@@ -519,17 +532,26 @@ impl super::Core {
                     tab,
                     notice,
                     ..
-                } => RestoreRow {
-                    member: name,
-                    harness: harness_name,
-                    squad,
-                    portal: None,
-                    outcome: "resumed".into(),
-                    pane: Some(pane),
-                    tab: Some(tab),
-                    reason: None,
-                    notice,
-                },
+                } => {
+                    // A restore at startup has no caller that reads the rows.
+                    if let Some(note) = &note {
+                        self.notice_all(format!("workspace restore: {name}: {note}"));
+                    }
+                    RestoreRow {
+                        member: name,
+                        harness: harness_name,
+                        squad,
+                        portal: None,
+                        outcome: "resumed".into(),
+                        pane: Some(pane),
+                        tab: Some(tab),
+                        reason: None,
+                        notice: note
+                            .into_iter()
+                            .chain(notice)
+                            .reduce(|all, line| format!("{all}; {line}")),
+                    }
+                }
                 ResumeOutcome::Focused { pane, squad, tab } => RestoreRow {
                     member: name,
                     harness: harness_name,

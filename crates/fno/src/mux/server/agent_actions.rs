@@ -28,6 +28,21 @@ pub(super) fn peak_notice(until: &str) -> String {
     format!("provider is at peak hours until {until}; resuming anyway")
 }
 
+/// What a resume that goes on tells the person: the peak hours, and each line
+/// the resume door printed, such as hooks it could not check.
+pub(super) fn resume_notice(peak_until: Option<&str>, stderr: &str) -> Option<String> {
+    let said = stderr
+        .lines()
+        .map(|line| line.chars().filter(|c| !c.is_control()).collect::<String>())
+        .map(|line| line.trim().to_string())
+        .filter(|line| !line.is_empty());
+    peak_until
+        .map(peak_notice)
+        .into_iter()
+        .chain(said)
+        .reduce(|all, line| format!("{all}; {line}"))
+}
+
 /// Why `run_resume_argv` failed. The split is load-bearing: the mux
 /// gesture fail-opens to the declared-form render ONLY on `Unavailable`; a
 /// `Refused` line names the door that restores the route and spawns nothing.
@@ -46,7 +61,8 @@ pub(super) enum ResumeArgvError {
 /// server never rebuilds it. Every failure shape (timeout, missing binary,
 /// unparseable JSON) is a typed `Unavailable` the caller fail-opens to the
 /// declared-form render; exit 3 from the command is a `Refused`: the
-/// reason names the restoring door, and nothing spawns.
+/// reason names the restoring door, and nothing spawns. The answer is the argv
+/// and what the person must read about it.
 pub(super) async fn run_resume_argv(
     harness: &str,
     session_id: &str,
@@ -107,7 +123,9 @@ pub(super) async fn run_resume_argv(
                     "resume argv for {harness}: empty argv"
                 )));
             }
-            Ok((argv, crate::spawn_journal::peak_until(&v)))
+            let peak = crate::spawn_journal::peak_until(&v);
+            let stderr = String::from_utf8_lossy(&o.stderr);
+            Ok((argv, resume_notice(peak.as_deref(), &stderr)))
         }
         Ok(Ok(o)) if o.status.code() == Some(REENTRY_REFUSED_EXIT) => Err(refused(&o)),
         Ok(Ok(o)) => Err(ResumeArgvError::Unavailable(first_line_or(

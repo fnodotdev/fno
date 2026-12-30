@@ -1293,6 +1293,7 @@ fn run_workspace_restore_muse(
         harness: harness.map(str::to_string),
         member_session: None,
         plans: HashMap::new(),
+        notes: HashMap::new(),
         muse_results: muse,
         reply: tx,
     });
@@ -1521,6 +1522,7 @@ fn run_workspace_restore(core: &mut Core, dry_run: bool) -> Vec<RestoreRow> {
         harness: None,
         member_session: None,
         plans: HashMap::new(),
+        notes: [("t-codex-one".to_string(), "hooks not checked".to_string())].into(),
         muse_results: HashMap::new(),
         reply: tx,
     });
@@ -1624,6 +1626,11 @@ fn workspace_restore_member_rows() {
     assert_eq!(rows.len(), 1, "exactly the live worker is a candidate");
     assert_eq!(rows[0].member, "t-codex-one");
     assert_eq!(rows[0].outcome, "resumed", "{:?}", rows[0]);
+    // What the resume door said about the member reaches the person.
+    assert_eq!(rows[0].notice.as_deref(), Some("hooks not checked"));
+    let said = agent_actions::resume_notice(None, "hooks not checked\n\n");
+    assert_eq!(said.as_deref(), Some("hooks not checked"));
+    assert_eq!(agent_actions::resume_notice(None, "\n"), None);
     let resumed_pane = rows[0].pane.expect("resumed row names its pane");
     let new_panes: Vec<u64> = core
         .panes
@@ -1656,6 +1663,7 @@ fn workspace_restore_member_rows() {
         harness: None,
         member_session: Some("different-session".into()),
         plans: HashMap::new(),
+        notes: HashMap::new(),
         muse_results: HashMap::new(),
         reply: tx,
     });
@@ -2056,6 +2064,7 @@ fn workspace_restore_portal_rows() {
         dry_run: false,
         harness: None,
         plans,
+        notes: HashMap::new(),
         member_session: None,
         muse_results: HashMap::new(),
         reply: tx,

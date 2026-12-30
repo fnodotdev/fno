@@ -748,9 +748,9 @@ pub(crate) enum CoreMsg {
         harness: Option<String>,
         member_session: Option<String>,
         plans: HashMap<String, Result<ReentryVerdict, String>>,
-        /// The muse pass's off-loop revive verdicts, keyed by row name; the
-        /// start phase ran the shells so the apply always reports outcomes,
-        /// never a planned row from a real run.
+        /// What the resume door says about a member it does not refuse.
+        notes: HashMap<String, String>,
+        /// The muse pass's off-loop revive verdicts, keyed by row name.
         muse_results: HashMap<String, Result<workspace_restore::MuseRevival, String>>,
         reply: ControlReply,
     },
@@ -9994,10 +9994,8 @@ impl Core {
             // A non-claude gesture's resolved argv landed. A refusal
             // is a one-line notice and nothing spawns; a resolution (or its
             // fail-open declared-form fallback, flagged `degraded`) re-runs
-            // the SAME command with the argv staged, so every gate re-runs
-            // against live state before the pane spawns. The degradation
-            // notice fires even when the replay later refuses: the operator
-            // asked for a resume and deserves the grant-loss news regardless.
+            // the SAME command with the argv staged, so every gate re-runs on
+            // live state first. The notice fires even if the replay refuses.
             CoreMsg::ResumeArgvReady { id, argv, replay } => {
                 let parked = self.pending_thread_reply.take().and_then(|p| {
                     if p.client == id {
@@ -10013,9 +10011,9 @@ impl Core {
                         if degraded {
                             self.notice(
                                 id,
-                                "resume: resuming without the writable-roots grant \
-                                 (resume-argv unavailable); a linked-worktree commit \
-                                 may fail",
+                                "resume: resuming without the writable-roots grant and \
+                                 without a hook check (resume-argv unavailable); a \
+                                 linked-worktree commit may fail",
                             );
                         }
                         self.staged_resume_argv = Some(argv);
@@ -10152,6 +10150,7 @@ impl Core {
                 harness,
                 member_session,
                 plans,
+                notes,
                 muse_results,
                 reply,
             } => {
@@ -10160,6 +10159,7 @@ impl Core {
                     harness,
                     member_session,
                     plans,
+                    notes,
                     muse_results,
                     reply,
                 );
