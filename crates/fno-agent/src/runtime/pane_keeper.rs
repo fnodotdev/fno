@@ -37,7 +37,7 @@ use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// The keeper frame protocol version. Bump on any frame-shape change; a
@@ -395,6 +395,27 @@ pub fn parse_pane_args(args: &[String]) -> Result<KeeperConfig, String> {
     })
 }
 
+/// How long an exited child's keeper waits for a subscriber to read it. A
+/// server connects within its 3 s handshake bound; this is above it.
+const EXIT_LINGER: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// How long the exit frame waits for the pty reader to drain. A grandchild
+/// can hold the pty open for good, so the wait is bounded.
+const DRAIN_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// The file a keeper leaves beside its socket when it failed before the
+/// command started: the spawner's proof that running it again is safe. The
+/// mux reads it by the same extension.
+const NEVER_STARTED_EXT: &str = "nostart";
+
+/// Record a startup failure that happened before the command was spawned.
+fn never_started(sock: &std::path::Path, error: String) -> String {
+    match std::fs::write(sock.with_extension(NEVER_STARTED_EXT), &error) {
+        Ok(()) => error,
+        Err(write) => format!("{error}; no never-started marker: {write}"),
+    }
+}
+
 /// The shared keeper state the threads touch.
 struct Keeper {
     ring: Mutex<Ring>,
@@ -404,6 +425,12 @@ struct Keeper {
     /// client (the `keeper list` probe) is served Identify but never steals
     /// the stream. `gen` is that client's accept generation.
     client: Mutex<Option<(u64, std::os::unix::net::UnixStream)>>,
+    /// Set once a subscriber has had the replay: the child's output and exit
+    /// have somewhere to go.
+    served: AtomicBool,
+    /// Set when the keeper or its subscriber is ending the child, so the exit
+    /// waits for nobody.
+    ending: AtomicBool,
     /// Bumped per accept so a departing old client cannot clear a newer
     /// subscriber's slot.
     client_gen: AtomicU64,
@@ -568,11 +595,19 @@ pub fn run(cfg: KeeperConfig) -> Result<(), String> {
     // unlink and rebind.
     let _ = std::fs::remove_file(&cfg.sock);
     if let Some(parent) = cfg.sock.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+        std::fs::create_dir_all(parent).map_err(|e| {
+            never_started(
+                &cfg.sock,
+                format!("cannot create {}: {e}", parent.display()),
+            )
+        })?;
     }
-    let listener = UnixListener::bind(&cfg.sock)
-        .map_err(|e| format!("cannot bind keeper socket {}: {e}", cfg.sock.display()))?;
+    let listener = UnixListener::bind(&cfg.sock).map_err(|e| {
+        never_started(
+            &cfg.sock,
+            format!("cannot bind keeper socket {}: {e}", cfg.sock.display()),
+        )
+    })?;
 
     // Step 2: the pty pair. The keeper is now the master holder.
     let size = PtySize {
@@ -583,11 +618,11 @@ pub fn run(cfg: KeeperConfig) -> Result<(), String> {
     };
     let pair = native_pty_system()
         .openpty(size)
-        .map_err(|e| format!("openpty: {e}"))?;
+        .map_err(|e| never_started(&cfg.sock, format!("openpty: {e}")))?;
     let reader = pair
         .master
         .try_clone_reader()
-        .map_err(|e| format!("pty reader: {e}"))?;
+        .map_err(|e| never_started(&cfg.sock, format!("pty reader: {e}")))?;
 
     // Step 3: the provider argv on the slave. Env mirrors the mux's
     // base_command: stated colors (a pane host IS a terminal), the session
@@ -600,10 +635,10 @@ pub fn run(cfg: KeeperConfig) -> Result<(), String> {
     if cfg.cwd.is_dir() {
         cmd.cwd(&cfg.cwd);
     }
-    let mut child = pair
-        .slave
-        .spawn_command(cmd)
-        .map_err(|e| format!("spawn {}: {e}", cfg.argv[0]))?;
+    let mut child = pair.slave.spawn_command(cmd).map_err(|e| {
+        let program = cfg.argv.first().map(String::as_str).unwrap_or_default();
+        never_started(&cfg.sock, format!("spawn {program}: {e}"))
+    })?;
     drop(pair.slave);
     // Take the single writer NOW: portable-pty allows exactly one
     // `take_writer` per master, and the Input arm reuses it for the pane's
@@ -621,6 +656,8 @@ pub fn run(cfg: KeeperConfig) -> Result<(), String> {
     let keeper = Arc::new(Keeper {
         ring: Mutex::new(Ring::new(cfg.ring_bytes)),
         client: Mutex::new(None),
+        served: AtomicBool::new(false),
+        ending: AtomicBool::new(false),
         client_gen: AtomicU64::new(0),
         identify: OnceLock::new(),
         startup_fp: crate::drift::ExeFingerprint::current(),
@@ -669,7 +706,7 @@ pub fn run(cfg: KeeperConfig) -> Result<(), String> {
     // The pty-reader thread: master -> ring + Output frames. Blocking reads
     // live here and only here; EOF/EIO means the child is gone.
     let pty_keeper = Arc::clone(&keeper);
-    std::thread::Builder::new()
+    let pty_reader = std::thread::Builder::new()
         .name("fno-keeper-pty".into())
         .spawn(move || {
             let mut reader = reader;
@@ -750,6 +787,7 @@ pub fn run(cfg: KeeperConfig) -> Result<(), String> {
     // below then runs the normal Exited, unlink and exit path.
     {
         let set = term_set;
+        let keeper = Arc::clone(&keeper);
         std::thread::Builder::new()
             .name("fno-keeper-term".into())
             .spawn(move || {
@@ -760,6 +798,7 @@ pub fn run(cfg: KeeperConfig) -> Result<(), String> {
                         break;
                     }
                 }
+                keeper.ending.store(true, Ordering::SeqCst);
                 end_child(child_pid);
             })
             .map_err(|e| {
@@ -783,6 +822,7 @@ pub fn run(cfg: KeeperConfig) -> Result<(), String> {
     // an hour of empty seat is unambiguous.
     {
         let keeper = Arc::clone(&keeper);
+        let orphaned = Arc::clone(&keeper);
         let sock = cfg.sock.clone();
         std::thread::Builder::new()
             .name("fno-keeper-orphan".into())
@@ -807,6 +847,7 @@ pub fn run(cfg: KeeperConfig) -> Result<(), String> {
                         // exit directly.
                         std::process::exit(1);
                     }
+                    orphaned.ending.store(true, Ordering::SeqCst);
                     end_child(child_pid);
                 };
                 loop {
@@ -855,6 +896,19 @@ pub fn run(cfg: KeeperConfig) -> Result<(), String> {
     // as a nonzero code on unix. The frame is informational - the pane's own
     // exit path is the authoritative fact.
     let code = status.exit_code() as i32;
+    let drain_deadline = std::time::Instant::now() + DRAIN_WAIT;
+    while !pty_reader.is_finished() && std::time::Instant::now() < drain_deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    // A short command can end before the server connects. Stay until it has
+    // read the output, so it never mistakes this for a keeper that failed.
+    let linger_deadline = std::time::Instant::now() + EXIT_LINGER;
+    while !keeper.served.load(Ordering::SeqCst)
+        && !keeper.ending.load(Ordering::SeqCst)
+        && std::time::Instant::now() < linger_deadline
+    {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
     keeper.send(&Frame::Exited(code));
     let _ = std::fs::remove_file(&cfg.sock);
     std::process::exit(code);
@@ -971,6 +1025,7 @@ fn serve_client(
                             // thread's wait). The pid is the real process:
                             // the child handle stays owned by the waiter.
                             let pid = keeper.child_pid.load(Ordering::SeqCst);
+                            keeper.ending.store(true, Ordering::SeqCst);
                             if pid > 0 {
                                 std::thread::spawn(move || end_child(pid));
                             }
@@ -1036,6 +1091,9 @@ fn serve_client(
                             }
                             if !snapshot.is_empty() {
                                 reply_on(&encode(&Frame::Output(snapshot)));
+                            }
+                            if is_subscriber {
+                                keeper.served.store(true, Ordering::SeqCst);
                             }
                         }
                         // Frames only the keeper sends arriving from a

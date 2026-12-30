@@ -336,9 +336,12 @@ impl SpawnJob {
                 fell_back: None,
                 rc_dir: None,
             }),
-            // A keeper that cannot start (missing binary, failed handshake,
-            // held seat) must not cost the pane: fall back to the inline pty
-            // and say so; the entry is marked `unkept` at registration.
+            // A launched keeper may already have run the command: refuse rather
+            // than run it a second time.
+            Err(e @ crate::pty::PtyError::MayHaveRun(_)) => Err(e.to_string()),
+            // A keeper that provably never started the command must not cost
+            // the pane: fall back to the inline pty and say so; the entry is
+            // marked `unkept` at registration.
             Err(keeper_err) => {
                 let fallback_permit =
                     crate::process_admission::admit_fleet().map_err(|e| e.to_string())?;

@@ -1,7 +1,7 @@
 //! A pane spawn's keeper handshake runs off the core loop: while a `pane run`
 //! waits on a keeper that never answers Identify (bounded at 3 s), keys typed
-//! into a live pane keep echoing. Before the move, the whole server froze for
-//! the handshake.
+//! into a live pane keep echoing. A command handed to a keeper runs once, even
+//! when it ends at once or the keeper never answers.
 
 mod common;
 
@@ -34,7 +34,7 @@ fn stalling_keeper(dir: &Path, stall: &Path, stalled: &Path) -> PathBuf {
     stub
 }
 
-fn run_pane(sock: &Path, cwd: &Path) -> Result<u64, String> {
+fn run_pane(sock: &Path, cwd: &Path, line: &str) -> Result<u64, String> {
     let mut stream = connect_with_retry(sock);
     stream
         .set_read_timeout(Some(Duration::from_secs(20)))
@@ -46,7 +46,7 @@ fn run_pane(sock: &Path, cwd: &Path) -> Result<u64, String> {
             build: BUILD_VERSION.into(),
             command: ControlCommand::PaneRun {
                 cwd: cwd.to_string_lossy().into_owned(),
-                argv: vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()],
+                argv: vec!["/bin/sh".into(), "-c".into(), line.into()],
                 cols: None,
                 rows: None,
                 claim: false,
@@ -90,7 +90,7 @@ fn stalled_keeper_handshake_keeps_keys_echoing() {
     std::fs::write(&stall, "").unwrap();
     let run = {
         let (sock, cwd) = (sock.clone(), cwd.clone());
-        std::thread::spawn(move || run_pane(&sock, &cwd))
+        std::thread::spawn(move || run_pane(&sock, &cwd, "sleep 30"))
     };
     let deadline = Instant::now() + Duration::from_secs(10);
     while !stalled.exists() {
@@ -116,11 +116,105 @@ fn stalled_keeper_handshake_keeps_keys_echoing() {
         "the echoes must be measured while the spawn is still in its handshake"
     );
 
-    // The stalled keeper still costs the spawn nothing: the handshake times
-    // out, the pane falls back inline (unkept), and the run lands.
-    run.join()
+    // The handshake times out. The keeper was launched with the command, so
+    // the server refuses instead of starting it again.
+    let refused = run
+        .join()
         .unwrap()
-        .expect("pane run lands on the inline fallback");
+        .expect_err("a launched keeper is never followed by a second run");
+    assert!(refused.contains("may have run"), "{refused}");
+}
+
+/// A keeper binary that execs the real worker, until `flag` exists: then it
+/// runs the pane's command itself and ends without ever answering.
+fn silent_keeper(dir: &Path, flag: &Path) -> PathBuf {
+    let stub = dir.join("silent-keeper.sh");
+    std::fs::write(
+        &stub,
+        format!(
+            "#!/bin/sh\nif [ -e '{}' ]; then\n  while [ \"$1\" != -- ]; do shift; done\n  shift\n  \"$@\"\n  exit $?\nfi\nexec '{}' \"$@\"\n",
+            flag.display(),
+            worker_bin().display()
+        ),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    stub
+}
+
+fn line_count(path: &Path) -> usize {
+    std::fs::read_to_string(path).map_or(0, |text| text.lines().count())
+}
+
+#[test]
+fn a_keeper_that_refuses_the_pane_flags_leaves_the_run_inline() {
+    let scratch = Scratch::new("old-keeper");
+    let stub = scratch.0.join("old-keeper.sh");
+    std::fs::write(
+        &stub,
+        "#!/bin/sh\necho 'runtime worker: unknown arg: --pane-key' >&2\nexit 2\n",
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let sock = scratch.0.join("s.sock");
+    let _server = spawn_server(
+        &sock,
+        &[
+            ("SHELL", "/bin/sh"),
+            ("FNO_AGENT_WORKER_BIN", stub.to_str().unwrap()),
+        ],
+    );
+    let cwd = scratch.0.join("w");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let mut c = FakeClient::attach(&sock, 24, 80, cwd.to_str().unwrap());
+    c.wait_layout(10, "first layout", |l| l.panes.len() == 1);
+
+    let ran = scratch.0.join("ran");
+    let line = format!("echo ran >> '{}'; sleep 5", ran.display());
+    run_pane(&sock, &cwd, &line).expect("the run falls back inline");
+
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(line_count(&ran), 1);
+}
+
+#[test]
+fn a_command_handed_to_a_keeper_runs_once() {
+    let scratch = Scratch::new("runs-once");
+    let flag = scratch.0.join("silent");
+    let stub = silent_keeper(&scratch.0, &flag);
+    let sock = scratch.0.join("s.sock");
+    let _server = spawn_server(
+        &sock,
+        &[
+            ("SHELL", "/bin/sh"),
+            ("FNO_AGENT_WORKER_BIN", stub.to_str().unwrap()),
+        ],
+    );
+    let cwd = scratch.0.join("w");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let mut c = FakeClient::attach(&sock, 24, 80, cwd.to_str().unwrap());
+    c.wait_layout(10, "first layout", |l| l.panes.len() == 1);
+
+    // Commands that end before the server can connect.
+    let quick = scratch.0.join("quick");
+    let line = format!("echo ran >> '{}'; exit 7", quick.display());
+    for _ in 0..5 {
+        run_pane(&sock, &cwd, &line).expect("a quick command spawns");
+    }
+
+    // A keeper that ran the command and answered nothing.
+    std::fs::write(&flag, "").unwrap();
+    let silent = scratch.0.join("silent-ran");
+    let line = format!("echo ran >> '{}'", silent.display());
+    let refused = run_pane(&sock, &cwd, &line).expect_err("the run is refused");
+    assert!(refused.contains("may have run"), "{refused}");
+
+    // Room for a second run to show before counting.
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(line_count(&quick), 5);
+    assert_eq!(line_count(&silent), 1);
 }
 
 #[test]

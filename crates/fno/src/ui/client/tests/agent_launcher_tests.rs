@@ -183,6 +183,16 @@ fn dock_lifecycle_rows() {
     assert_eq!(l.draft.revision, revision_before);
     assert_eq!(l.draft.harnesses, vec!["claude", "codex"]);
 
+    // Shell mode comes back only with its line.
+    for (line, keeps) in [("", false), ("git push", true)] {
+        let mut v = view_with_launcher();
+        type_message(&mut v, line);
+        v.launcher.as_mut().unwrap().shell = true;
+        close(&mut v);
+        open(&mut v);
+        assert_eq!(v.launcher.as_ref().unwrap().shell, keeps, "{line:?}");
+    }
+
     let mut v = view_with_launcher();
     v.sideline_full = true;
     type_message(&mut v, "keep me");
