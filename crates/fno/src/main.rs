@@ -3167,6 +3167,14 @@ mod tests {
     #[test]
     fn proto_role_bare_tty_is_client() {
         assert_eq!(decide_role(&[], true), Role::Client(None));
+        assert_eq!(decide_role(&os(&["mux"]), true), Role::Client(None));
+        assert_eq!(decide_role(&os(&["mux"]), false), Role::NotTty);
+        for argv in [["mux", "--server", "w"], ["--server", "w", "mux"]] {
+            assert_eq!(
+                decide_role(&os(&argv), true),
+                Role::Client(Some("w".into()))
+            );
+        }
     }
     #[test]
     fn proto_role_mux_json_flag_on_scriptable_commands() {
@@ -3511,7 +3519,6 @@ mod tests {
         // after the cutover the classifier refuses it by name (AC1-ERR), so
         // the classifier-level pin covers the bare/unknown-family shapes.
         for bad in [
-            vec!["mux"],
             vec!["mux", "bogus"],
             vec!["mux", "pane"],
             vec!["mux", "block"],
