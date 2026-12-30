@@ -116,6 +116,32 @@ pub(super) fn unconfirmable_pane_refusal(
     }
 }
 
+/// The turn record a pending-store harness has made for `session`, once it exists.
+fn pending_file(
+    harness: &str,
+    session: &str,
+    pi_store: Option<&crate::pi::PiStore>,
+    cwd: &Path,
+) -> Option<PathBuf> {
+    match harness {
+        "claude" => crate::claude_drive::find_transcript_in(
+            &crate::claude_drive::claude_projects_dir(),
+            session,
+        ),
+        "codex" => crate::codex_store::codex_rollout_path(None, session),
+        "footnote" => crate::footnote_harness::transcript::find_session_dir(
+            &crate::footnote_harness::transcript::sessions_root(),
+            session,
+        )
+        .map(|dir| crate::footnote_harness::transcript::transcript_file(&dir, session)),
+        "pi" => match crate::pi::lookup_sessions_in(pi_store?, cwd, session) {
+            crate::pi::SessionLookup::One { file } => Some(file),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// Deliver `text` to a mux pane (C11, C12, C15, C17): the quiet gate, the
 /// one-line flattening and the confirm-or-withdraw cadence of the typed
 /// lanes, with the pane transport underneath and the HOSTED harness's own
@@ -218,27 +244,7 @@ pub(crate) fn deliver_via_pane_state(
                 landing_after(path, &marker, *baseline, running.as_deref()).unwrap_or(None)
             }
             LaneConfirm::PendingStore { harness } => {
-                let file = match harness.as_str() {
-                    "claude" => crate::claude_drive::find_transcript_in(
-                        &crate::claude_drive::claude_projects_dir(),
-                        session,
-                    ),
-                    "codex" => crate::codex_store::codex_rollout_path(None, session),
-                    "footnote" => crate::footnote_harness::transcript::find_session_dir(
-                        &crate::footnote_harness::transcript::sessions_root(),
-                        session,
-                    )
-                    .map(|dir| crate::footnote_harness::transcript::transcript_file(&dir, session)),
-                    "pi" => {
-                        pi_store.as_ref().and_then(|store| {
-                            match crate::pi::lookup_sessions_in(store, &confirm_cwd, session) {
-                                crate::pi::SessionLookup::One { file } => Some(file),
-                                _ => None,
-                            }
-                        })
-                    }
-                    _ => None,
-                };
+                let file = pending_file(harness, session, pi_store.as_ref(), &confirm_cwd);
                 file.and_then(|f| landing_after(&f, &marker, 0, None).ok().flatten())
             }
             LaneConfirm::Unconfirmable => None,

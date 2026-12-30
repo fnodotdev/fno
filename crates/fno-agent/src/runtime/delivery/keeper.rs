@@ -36,7 +36,7 @@ fn keeper_screen(stream: &std::os::unix::net::UnixStream) -> Option<crate::scree
     while std::time::Instant::now() < deadline {
         match stream.read(&mut chunk) {
             Ok(0) => break,
-            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            Ok(n) => buf.extend_from_slice(chunk.get(..n).unwrap_or_default()),
             // Quiet after the reply: the replay is complete.
             Err(_) if grid.is_some() => break,
             Err(_) => continue,
@@ -59,7 +59,7 @@ fn keeper_screen(stream: &std::os::unix::net::UnixStream) -> Option<crate::scree
             }
         }
     }
-    let _ = stream.set_read_timeout(before);
+    stream.set_read_timeout(before).ok()?;
     grid.map(|g| g.snapshot())
 }
 
