@@ -21,6 +21,8 @@ pub(crate) struct Probe<'a> {
     pub codex_holder: &'a dyn Fn(&str) -> SessionHolder,
     /// Whether that read can see into this process.
     pub files_readable: &'a dyn Fn(u32) -> bool,
+    /// Whether this process has ended.
+    pub process_gone: &'a dyn Fn(u32) -> bool,
 }
 
 /// Why `session_id` may still be running, or `None` when nothing holds it.
@@ -93,9 +95,14 @@ fn codex_refusal<'t>(
     for &pid in hosts.iter().filter(|pid| Some(**pid) != known) {
         let why = match &rollout {
             SessionHolder::Unmeasured(why) => why.as_str(),
-            _ if !(probe.files_readable)(pid) => "its open files cannot be read",
-            _ => continue,
+            _ if (probe.files_readable)(pid) => continue,
+            _ => "its open files cannot be read",
         };
+        // Asked last, because a server can end during the reads: the hook
+        // question of another resume always does. An ended one holds nothing.
+        if (probe.process_gone)(pid) {
+            continue;
+        }
         return Some(format!("codex app-server pid {pid} cannot be asked: {why}"));
     }
     if !hosts.iter().any(|pid| Some(*pid) == known) {
@@ -166,6 +173,7 @@ pub(crate) fn live_refusal(harness: &str, session_id: &str) -> Option<String> {
             codex_loaded: &crate::codex_inject::loaded_thread_ids_blocking,
             codex_holder: &crate::pane_stop::codex_rollout_holder,
             files_readable: &crate::pane_stop::open_files_readable,
+            process_gone: &process_gone,
         },
     )
 }
@@ -193,18 +201,22 @@ pub(crate) fn resume_needs_holder_check(entry: &crate::state::RegistryEntry) -> 
     !entry.is_stopped_on_purpose() && (swept || pane_pid_gone(entry))
 }
 
-fn pane_pid_gone(entry: &crate::state::RegistryEntry) -> bool {
-    let Some(pid) = entry.pid.filter(|_| entry.mux.is_some()) else {
-        return false;
-    };
-    // The claim probe also counts a zombie as gone, as the mux does.
-    let absent = i32::try_from(pid).is_ok_and(|pid| {
+/// True when no process has this pid, or only a zombie. The claim probe counts a
+/// zombie as gone, as the mux does. A pid in use again reads as not gone.
+fn process_gone(pid: u32) -> bool {
+    i32::try_from(pid).is_ok_and(|pid| {
         matches!(
             crate::claims::probe_pid(pid),
             crate::claims::PidProbe::Absent
         )
-    });
-    absent
+    })
+}
+
+fn pane_pid_gone(entry: &crate::state::RegistryEntry) -> bool {
+    let Some(pid) = entry.pid.filter(|_| entry.mux.is_some()) else {
+        return false;
+    };
+    process_gone(pid)
         || matches!(
             (entry.pid_start_time, crate::daemon::process_start_time(pid)),
             (Some(recorded), Some(now)) if recorded != now
