@@ -1628,9 +1628,13 @@ fn workspace_restore_member_rows() {
     assert_eq!(rows[0].outcome, "resumed", "{:?}", rows[0]);
     // What the resume door said about the member reaches the person.
     assert_eq!(rows[0].notice.as_deref(), Some("hooks not checked"));
-    let said = agent_actions::resume_notice(None, "hooks not checked\n\n");
-    assert_eq!(said.as_deref(), Some("hooks not checked"));
-    assert_eq!(agent_actions::resume_notice(None, "\n"), None);
+    // Only the lines for the person do, and no other line takes their place.
+    let internal = "fno-agent: debug log: /x\nschema_version=9 min_writer_version=9\n";
+    assert_eq!(agent_actions::resume_notice(None, internal), None);
+    let said = agent_actions::resume_notice(None, &format!("{internal}hook check: none\n"));
+    assert_eq!(said.as_deref(), Some("hook check: none"));
+    let why = agent_actions::resume_failure(&format!("{internal}resume-argv: a hook\n"), "?");
+    assert_eq!(why, "resume-argv: a hook");
     let resumed_pane = rows[0].pane.expect("resumed row names its pane");
     let new_panes: Vec<u64> = core
         .panes

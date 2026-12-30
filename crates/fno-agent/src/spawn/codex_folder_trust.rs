@@ -40,7 +40,8 @@ impl Checked {
             Checked::Clear => None,
             Checked::Refused(why) => Some(why),
             Checked::Unanswered(line) => {
-                eprintln!("{line}");
+                // The mux shows a person only marked lines, see `person_lines`.
+                eprintln!("hook check: {line}");
                 None
             }
         }

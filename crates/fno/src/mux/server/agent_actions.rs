@@ -28,19 +28,30 @@ pub(super) fn peak_notice(until: &str) -> String {
     format!("provider is at peak hours until {until}; resuming anyway")
 }
 
-/// What a resume that goes on tells the person: the peak hours, and each line
-/// the resume door printed, such as hooks it could not check.
-pub(super) fn resume_notice(peak_until: Option<&str>, stderr: &str) -> Option<String> {
-    let said = stderr
+/// The stderr lines of `fno-agent resume-argv` that are for the person: its
+/// refusals and its hook check. Others, such as the debug log path, are not.
+fn person_lines(stderr: &str) -> impl Iterator<Item = String> + '_ {
+    stderr
         .lines()
-        .map(|line| line.chars().filter(|c| !c.is_control()).collect::<String>())
-        .map(|line| line.trim().to_string())
-        .filter(|line| !line.is_empty());
+        .filter(|line| line.starts_with("resume-argv: ") || line.starts_with("hook check: "))
+        .map(|line| line.chars().filter(|c| !c.is_control()).collect())
+}
+
+/// What a resume that goes on tells the person: the peak hours, and what the
+/// resume door said, such as hooks it could not check.
+pub(super) fn resume_notice(peak_until: Option<&str>, stderr: &str) -> Option<String> {
     peak_until
         .map(peak_notice)
         .into_iter()
-        .chain(said)
+        .chain(person_lines(stderr))
         .reduce(|all, line| format!("{all}; {line}"))
+}
+
+/// Why the resume door did not answer with an argv.
+pub(super) fn resume_failure(stderr: &str, fallback: &str) -> String {
+    person_lines(stderr)
+        .next()
+        .unwrap_or_else(|| first_line_or(stderr, fallback))
 }
 
 /// Why `run_resume_argv` failed. The split is load-bearing: the mux
@@ -71,7 +82,7 @@ pub(super) async fn run_resume_argv(
 ) -> Result<(Vec<String>, Option<String>), ResumeArgvError> {
     const ARGV_TIMEOUT: Duration = Duration::from_secs(20);
     let refused = |o: &std::process::Output| {
-        ResumeArgvError::Refused(first_line_or(
+        ResumeArgvError::Refused(resume_failure(
             &String::from_utf8_lossy(&o.stderr),
             "resume argv: the codex route cannot ride this door; \
              resume it with `fno agent session resume <row>`",
@@ -128,7 +139,7 @@ pub(super) async fn run_resume_argv(
             Ok((argv, resume_notice(peak.as_deref(), &stderr)))
         }
         Ok(Ok(o)) if o.status.code() == Some(REENTRY_REFUSED_EXIT) => Err(refused(&o)),
-        Ok(Ok(o)) => Err(ResumeArgvError::Unavailable(first_line_or(
+        Ok(Ok(o)) => Err(ResumeArgvError::Unavailable(resume_failure(
             &String::from_utf8_lossy(&o.stderr),
             &format!("resume argv for {harness}: refused"),
         ))),
