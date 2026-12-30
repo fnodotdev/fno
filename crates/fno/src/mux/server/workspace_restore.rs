@@ -78,10 +78,12 @@ impl super::Core {
                 |a| matches!(a.argv.as_slice(), [env, held, _] if env == "env" && *held == marker),
             )
             .map(|a| a.pane);
-        held.chain(refused)
+        let seat = held
+            .chain(refused)
             .chain(readopted)
             .filter(|pane| self.seat_untouched(*pane))
-            .find_map(|pane| self.session.find_pane(pane).map(|(sid, _)| (pane, sid)))
+            .find_map(|pane| self.session.find_pane(pane).map(|(sid, _)| (pane, sid)));
+        seat
     }
 
     /// False once anyone typed or sent a line into the pane: that shell is the
