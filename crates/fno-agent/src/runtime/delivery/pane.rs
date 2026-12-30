@@ -136,13 +136,6 @@ pub(crate) fn deliver_via_pane_state(
             return Err(reason);
         }
     }
-    // `option-prompt` is never retried through the raw door.
-    if pane_id
-        .parse::<u64>()
-        .is_ok_and(|pane| crate::mail_cli::pane_prepare::takes_keys(server, pane, &row_hosted))
-    {
-        return Err("option-prompt");
-    }
     // Asked again right before typing: a hold can start during the quiet wait.
     let verdict = crate::mail_hold::gate(session, Some(text), chrono::Utc::now());
     if !verdict.deliver {
