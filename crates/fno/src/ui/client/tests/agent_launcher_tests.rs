@@ -2543,7 +2543,15 @@ fn composer_keys_refusals_help_and_flag_parsing_contract() {
          \x20                    Directories the session may read\n\
          \x20 --dangerously-skip-permissions\n\
          \x20 --model, -m <model>\n\
-         \x20                    Model override\n",
+         \x20                    Model override\n\
+         \x20 -c, --continue     Continue, or pass\n\
+         \x20                    --settings, --agents to it\n\
+         \x20 --session, -s string  Session ID\n\
+         \x20 --allowedTools, --allowed-tools <tools...>\n\
+         \x20     Tools to allow\n\
+         \x20 --long-winded      aaaaaaaaaa bbbbbbbbbb cccccccccc dddddddddd \
+         eeeeeeeeee ffffffffff gggggggggg hhhhhhhhhh\n\
+         \x20 --                 End of options\n",
     );
     assert_eq!(
         rows,
@@ -2553,8 +2561,22 @@ fn composer_keys_refusals_help_and_flag_parsing_contract() {
                 "Directories the session may read".to_string()
             ),
             ("--dangerously-skip-permissions".to_string(), String::new()),
+            (
+                "--continue".to_string(),
+                "Continue, or pass --settings, --agents to it".to_string()
+            ),
+            ("--session <string>".to_string(), "Session ID".to_string()),
+            (
+                "--allowedTools <tools...>".to_string(),
+                "Tools to allow".to_string()
+            ),
+            (
+                "--long-winded".to_string(),
+                "aaaaaaaaaa bbbbbbbbbb cccccccccc dddddddddd eeeeeeeeee ffffffffff gggggggggg hhh\u{2026}"
+                    .to_string()
+            ),
         ],
-        "owned flags never suggest; beside and next-line descriptions both land",
+        "owned flags never suggest; a wrapped dash line stays a description",
     );
 }
 

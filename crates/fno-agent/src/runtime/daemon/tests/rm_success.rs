@@ -60,20 +60,6 @@ async fn rm_closes_the_dead_childs_pane_and_preserves_a_reused_coordinate() {
                 panes.display()
             )
         };
-        let list = if listing_failure {
-            "echo 'pane listing unavailable' >&2; exit 1".to_string()
-        } else if replaced_child {
-            format!(
-                "cat '{}'; printf '%s' '{}' > '{}'; printf '%s' '{}' > '{}'",
-                panes.display(),
-                std::process::id(),
-                current_child.display(),
-                json!([{"pane_id":99,"child_pid":std::process::id()}, successor.clone()]),
-                panes.display()
-            )
-        } else {
-            format!("cat '{}'", panes.display())
-        };
         let retire = if failure {
             format!(
                 "printf '%s' '{}'",
@@ -91,10 +77,40 @@ async fn rm_closes_the_dead_childs_pane_and_preserves_a_reused_coordinate() {
             home.root(),
             "fno",
             &format!(
-                "#!/bin/sh\ncase \"$*\" in\n'mux pane ls --server main --json') {} ;;\n'mux pane kill --server main 99 --expect-child-pid '*) if [ \"$8\" != \"$(cat '{}')\" ]; then echo 'pane child changed' >&2; exit 1; fi; {} ;;\n'mux retire-session main --harness footnote --session-id finished-pane-session --json') {} ;;\n*) echo \"unexpected: $*\" >&2; exit 2 ;;\nesac\n",
-                list, current_child.display(), kill, retire
+                "#!/bin/sh\ncase \"$*\" in\n'mux pane kill --server main 99 --expect-child-pid '*) if [ \"$8\" != \"$(cat '{}')\" ]; then echo 'pane child changed' >&2; exit 1; fi; {} ;;\n'mux retire-session main --harness footnote --session-id finished-pane-session --json') {} ;;\n*) echo \"unexpected: $*\" >&2; exit 2 ;;\nesac\n",
+                current_child.display(), kill, retire
             ),
         );
+        let _mux = crate::claims::EnvVarGuard::set("FNO_MUX_DIR", home.root().to_str().unwrap());
+        let (listed, child) = (panes.clone(), current_child.clone());
+        crate::fake_mux(home.root(), move |command| {
+            use fno_proto::{err_code, ControlCommand, ServerMsg};
+            if !matches!(command, ControlCommand::PaneLs) {
+                return None;
+            }
+            if listing_failure {
+                return Some(ServerMsg::Err {
+                    code: err_code::VERSION_SKEW,
+                    msg: "pane listing unavailable".into(),
+                });
+            }
+            let now: Vec<Value> = serde_json::from_slice(&std::fs::read(&listed).unwrap()).unwrap();
+            let panes = now
+                .iter()
+                .map(|p| {
+                    let n = |k: &str| p[k].as_i64().unwrap();
+                    crate::fake_pane(n("pane_id") as u64, n("child_pid"), None)
+                })
+                .collect();
+            if replaced_child {
+                // The pane changes hands after this listing is taken.
+                let me = std::process::id();
+                std::fs::write(&child, me.to_string()).unwrap();
+                let next = json!([{"pane_id":99,"child_pid":me}, {"pane_id":76,"child_pid":me}]);
+                std::fs::write(&listed, next.to_string()).unwrap();
+            }
+            Some(ServerMsg::PaneList { panes })
+        });
         let _fno = crate::claims::EnvVarGuard::set("FNO_BIN", stub.to_str().unwrap());
         let mut row = ask_row("finished-pane", Some("2020-01-01T00:00:00Z"));
         row.harness = Some("footnote".into());

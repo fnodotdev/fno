@@ -998,7 +998,7 @@ fn plan_json(plan: &ConvertPlan, dry_run: bool) -> Value {
 /// the row's recorded mux session when it has one, and unscoped otherwise:
 /// a reseated row has no mux ref and is still found by child pid.
 fn read_panes(entry: &RegistryEntry) -> Vec<PaneRead> {
-    crate::pane_stop::pane_list_via_fno(entry.mux.as_ref().map(|mux| mux.session.as_str()))
+    crate::pane_stop::pane_list(entry.mux.as_ref().map(|mux| mux.session.as_str()))
         .into_iter()
         .map(|pane| PaneRead {
             session: pane.session,

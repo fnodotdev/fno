@@ -1096,59 +1096,6 @@ fn claim_witness(name: &str) -> Option<String> {
     Some(state.as_str().to_string())
 }
 
-/// Exact pane liveness through the front door's pane wait (exit codes are
-/// the contract), falling back to the authoritative enumeration. `None` =
-/// the mux could not answer.
-fn mux_pane_alive(session: &str, pane_id: u64) -> Option<bool> {
-    let fno = front_door_bin()?;
-    let code = std::process::Command::new(&fno)
-        .args([
-            "mux",
-            "pane",
-            "wait",
-            "--server",
-            session,
-            &pane_id.to_string(),
-            "--timeout",
-            "0",
-        ])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .ok()?
-        .code()
-        .unwrap_or(-1);
-    if code == 12 {
-        // _WAIT_EXITED: the pane is gone.
-        return Some(false);
-    }
-    if code == 0 || code == 11 {
-        return Some(true);
-    }
-    let out = std::process::Command::new(&fno)
-        .args(["mux", "pane", "ls", "--session", session, "--json"])
-        .output_bounded(LOCAL_SECS)
-        .ok()?;
-    let rows: Vec<Value> = serde_json::from_slice(&out.stdout).unwrap_or_default();
-    let present = rows
-        .iter()
-        .any(|r| r.get("pane_id").and_then(Value::as_u64) == Some(pane_id));
-    Some(!present)
-}
-
-fn front_door_bin() -> Option<PathBuf> {
-    std::env::var_os("FNO_FRONT_DOOR")
-        .map(PathBuf::from)
-        .or_else(|| which("fno"))
-}
-
-fn which(name: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|dir| dir.join(name))
-        .find(|c| c.is_file())
-}
-
 /// Positive transcript evidence this pidless row is advancing: the roster's
 /// own ADVANCING verdict, a working/watching reading inside the stale
 /// attention window. An unreadable probe proves nothing.
@@ -1186,7 +1133,7 @@ fn unrouted_row_costs_fleet(row: &Row, deadline: Option<Instant>) -> bool {
         return true;
     }
     if let (Some(session), Some(pane_id)) = (&row.mux_session, row.mux_pane_id) {
-        return mux_pane_alive(session, pane_id).is_none();
+        return crate::spawn_gate_lanes::mux_pane_alive(session, pane_id) != Ok(false);
     }
     match claim_witness(&row.name) {
         Some(word) => !(word == "free" || word == "stale"),

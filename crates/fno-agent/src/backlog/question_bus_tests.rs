@@ -21,9 +21,17 @@ fn machine(id: &str, host: &str, dir: &tempfile::TempDir, notices: &Notices) -> 
             notices.borrow_mut().push(body.to_string());
             true
         }),
+        wake: Box::new(|_, _, _, _| {}),
         deliver: Box::new(|_, _| String::new()),
         asker_live: |session| session == "s-live",
     }
+}
+
+/// Confirm `peer`'s key on `me`, as the user's `key pin` does.
+fn trust(me: &Host, peer: &Host) {
+    me.home.ensure_root().unwrap();
+    let key = peer.key().unwrap().public_key();
+    crate::machine_key::pin(&me.pins(), &peer.host, &key).unwrap();
 }
 
 fn reasons(me: &Host) -> Vec<String> {
@@ -44,6 +52,8 @@ fn a_question_crosses_machines_and_its_close_follows() {
     let notices = Notices::default();
     let a = machine("m-A", "hosta", &ta, &notices);
     let b = machine("m-B", "hostb", &tb, &notices);
+    trust(&a, &b);
+    trust(&b, &a);
 
     // B asks; A's beat copies it once, stamped with B's host, beside
     // A's own question of the same id.
@@ -192,6 +202,8 @@ fn a_chat_answer_and_a_withdrawal_travel_to_the_asking_machine() {
     let notices = Notices::default();
     let mut a = machine("m-A", "hosta", &ta, &notices);
     let mut b = machine("m-B", "hostb", &tb, &notices);
+    trust(&a, &b);
+    trust(&b, &a);
     let mailed = Notices::default();
     for me in [&mut a, &mut b] {
         let mailed = mailed.clone();
@@ -217,6 +229,7 @@ fn a_chat_answer_and_a_withdrawal_travel_to_the_asking_machine() {
         expired,
         by_session: Some("s-lead".into()),
         duplicate_of: (!expired).then(|| "q-chat".to_string()),
+        ruling: None,
     };
     let chat = Relay::Chat {
         answer: "approved".into(),
@@ -236,9 +249,10 @@ fn a_chat_answer_and_a_withdrawal_travel_to_the_asking_machine() {
         "no relay reads as an answer"
     );
     assert_eq!(beat(remote, &a).unwrap().answers_published, 3);
-    let record = fetch_answer_record(remote, "m-A", "chat:q-chat@hostb")
+    let carried = fetch_carrier(remote, "m-A", "chat:q-chat@hostb")
         .unwrap()
         .unwrap();
+    let record: Value = serde_json::from_str(&carried.record).unwrap();
     assert!(matches!(
         apply_one(&b, &fold(&b.index()), "m-A", &record),
         Applied::Refused(_)
@@ -274,4 +288,401 @@ fn a_chat_answer_and_a_withdrawal_travel_to_the_asking_machine() {
 
     assert!(seen_age(remote, "m-B").unwrap().is_some_and(|age| age < 60));
     assert_eq!(seen_age(remote, "m-gone").unwrap(), None);
+
+    // A refused ruling frees the copy: the lead rules the changed row again.
+    drop(mailed);
+    let ask = |ts: &str, question: &str| {
+        json!({"ts": ts, "type": "operator_question", "source": "test", "data": {
+            "question_id": "q-rule", "question": question, "class": "public-surface",
+            "asker": "s-4", "session_id": "s-4"}})
+    };
+    let ruling = |digest: String| Relay::Withdraw {
+        reason: "ruled by lead: lane two".into(),
+        expired: false,
+        by_session: Some("s-lead".into()),
+        duplicate_of: None,
+        ruling: Some(digest),
+    };
+    let copy = "q-rule@hostb";
+    crate::provider_cap::append_questions_row(&b.index(), &ask("2026-12-01T00:00:00Z", "which?"))
+        .unwrap();
+    beat(remote, &b).unwrap();
+    beat(remote, &a).unwrap();
+    let stale = ruling("read before a change".into());
+    assert!(crate::attention_arm::append_relay_row(&a.home, copy, &stale).unwrap());
+    beat(remote, &a).unwrap();
+    assert_eq!(beat(remote, &b).unwrap().answers_refused, 1);
+    assert_eq!(beat(remote, &a).unwrap().refusals_reported, 1);
+    assert!(relays(&a.index(), copy).is_empty());
+    assert!(rulings_waiting(&a.index()).is_empty());
+
+    let changed = ask("2026-12-02T00:00:00Z", "which lane now?");
+    crate::provider_cap::append_questions_row(&b.index(), &changed).unwrap();
+    beat(remote, &b).unwrap();
+    beat(remote, &a).unwrap();
+    let second = ruling(ruled_digest(&changed["data"]));
+    assert!(crate::attention_arm::append_relay_row(&a.home, copy, &second).unwrap());
+    assert_eq!(beat(remote, &a).unwrap().answers_published, 1);
+    assert_eq!(beat(remote, &b).unwrap().answers_applied, 1);
+    assert!(fold(&b.index()).closed.contains_key("q-rule"));
+
+    a_ruling_closes_only_the_row_that_was_read_and_only_for_a_class_a_lead_rules();
+}
+
+/// The asking machine runs the checks again on a ruling, with its own row and
+/// rules; a copied row wakes the lead here that its rung names.
+#[allow(clippy::indexing_slicing)]
+fn a_ruling_closes_only_the_row_that_was_read_and_only_for_a_class_a_lead_rules() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut me = machine("m-B", "hostb", &dir, &Notices::default());
+    let mailed = Notices::default();
+    let sink = mailed.clone();
+    me.deliver = Box::new(move |delivery, _| {
+        sink.borrow_mut()
+            .push(delivery.body.clone().unwrap_or_default());
+        String::new()
+    });
+    let row = |qid: &str, class: &str| {
+        json!({"ts": "2026-12-01T00:00:00Z", "type": "operator_question", "source": "test",
+            "data": {"question_id": qid, "question": "which lane?", "class": class,
+                "asker": "s-w", "session_id": "s-w"}})
+    };
+    for (qid, class, read, done) in [
+        ("q-ok", "public-surface", "public-surface", true),
+        ("q-changed", "public-surface", "gate-override", false),
+        ("q-deny", "irreversible", "irreversible", false),
+    ] {
+        crate::provider_cap::append_questions_row(&me.index(), &row(qid, class)).unwrap();
+        let relay = Relay::Withdraw {
+            reason: "ruled by lead: take lane two".into(),
+            expired: false,
+            by_session: Some("s-lead".into()),
+            duplicate_of: None,
+            ruling: Some(ruled_digest(&row(qid, read)["data"])),
+        };
+        let record = json!({"data": {"relay_of": qid, "host": "hosta", "relay": relay}});
+        let applied = apply_relay(&me, "m-A", &record);
+        assert_eq!(matches!(applied, Applied::Done), done, "{qid}");
+        assert_eq!(fold(&me.index()).closed.contains_key(qid), done, "{qid}");
+    }
+    assert!(
+        mailed.borrow()[0].contains("was ruled by lead: take lane two"),
+        "{:?}",
+        mailed.borrow()
+    );
+
+    let woken = Notices::default();
+    let sink = woken.clone();
+    me.wake = Box::new(move |_, id, _, _| sink.borrow_mut().push(id.to_string()));
+    let copy = |holder: &str, machine: &str| {
+        json!({"data": {"question": "which lane?",
+            "rung": {"level": "lead", "holder_session": holder, "machine": machine}}})
+    };
+    wake_if_ours(&me, "q-1", None, &copy("s-1", "m-B"));
+    wake_if_ours(&me, "q-2", None, &copy("s-1", "m-C"));
+    wake_if_ours(&me, "q-3", Some(&copy("s-1", "m-B")), &copy("s-1", "m-B"));
+    assert_eq!(*woken.borrow(), vec!["q-1".to_string()]);
+}
+
+/// Each refusal of a proof, the admit arm, and what an unsigned row from an
+/// older build does: it waits, one notice names it, and it applies once its
+/// machine seals it again.
+#[test]
+fn a_row_applies_only_with_a_confirmed_proof() {
+    use crate::machine_key::{check, forget, pin, trusted, MachineKey};
+    use crate::question_proof::{open, seal, waiting, Held};
+
+    let dir = tempfile::tempdir().unwrap();
+    let pins = crate::machine_key::pins_path(dir.path());
+    let key = |name: &str| MachineKey::load_or_create(&dir.path().join(name)).unwrap();
+    let (mine, theirs, stranger, mailed) = (key("a"), key("b"), key("x"), key("m"));
+    pin(&pins, "hosta", &mine.public_key()).unwrap();
+    pin(&pins, "hostb", &theirs.public_key()).unwrap();
+    let sent = (mailed.public_key(), mailed.sign(b"mail"));
+    check(&pins, "hostm", Some((&sent.0, &sent.1)), b"mail").unwrap();
+    let before = std::fs::read(&pins).unwrap();
+    let view = trusted(&pins).unwrap();
+
+    let fields = [json!("q-1"), json!("ship it?")];
+    let edited = [json!("q-1"), json!("merge it?")];
+    let sealed = |key: &MachineKey, signer: &str| seal(key, signer, "question", &fields);
+    let unknown = |host: &str, key: Option<&MachineKey>| Held::Unknown {
+        host: host.into(),
+        fingerprint: key.map(|k| crate::machine_key::fingerprint(&k.public_key())),
+    };
+    let good = sealed(&theirs, "hostb");
+    let cases = [
+        ("admit", Some(good.clone()), &fields, "hostb", Ok(())),
+        (
+            "renamed, same key",
+            Some(sealed(&theirs, "newname")),
+            &fields,
+            "hostb",
+            Ok(()),
+        ),
+        (
+            "unsigned, known",
+            None,
+            &fields,
+            "hostb",
+            Err(Held::NoProof {
+                host: "hostb".into(),
+            }),
+        ),
+        (
+            "unsigned, unknown",
+            None,
+            &fields,
+            "hostz",
+            Err(unknown("hostz", None)),
+        ),
+        (
+            "unknown key",
+            Some(sealed(&stranger, "hostz")),
+            &fields,
+            "hostz",
+            Err(unknown("hostz", Some(&stranger))),
+        ),
+        (
+            "pinned by mail only",
+            Some(sealed(&mailed, "hostm")),
+            &fields,
+            "hostm",
+            Err(unknown("hostm", Some(&mailed))),
+        ),
+        (
+            "changed key",
+            Some(sealed(&stranger, "hostb")),
+            &fields,
+            "hostb",
+            Err(Held::ChangedKey {
+                host: "hostb".into(),
+            }),
+        ),
+        (
+            "edited field",
+            Some(good.clone()),
+            &edited,
+            "hostb",
+            Err(Held::BadSignature {
+                host: "hostb".into(),
+            }),
+        ),
+        (
+            "another machine's name",
+            Some(good.clone()),
+            &fields,
+            "hosta",
+            Err(Held::WrongHost {
+                signer: "hostb".into(),
+                host: "hosta".into(),
+            }),
+        ),
+        (
+            "a signer label the key is not pinned to",
+            Some(sealed(&theirs, "newname")),
+            &fields,
+            "newname",
+            Err(unknown("newname", Some(&theirs))),
+        ),
+        (
+            "dotted name of the signer",
+            Some(good.clone()),
+            &fields,
+            "hostb.lan",
+            Ok(()),
+        ),
+        (
+            "dotted name of another machine",
+            Some(sealed(&mine, "hosta")),
+            &fields,
+            "hostb.lan",
+            Err(Held::WrongHost {
+                signer: "hosta".into(),
+                host: "hostb.lan".into(),
+            }),
+        ),
+    ];
+    for (name, proof, fields, host, want) in cases {
+        let got = open(&view, proof.as_deref(), "question", fields, &[host]);
+        assert_eq!(got, want, "{name}");
+    }
+    assert!(open(&view, Some(&good), "answer", &fields, &["hostb"]).is_err());
+    let nowhere = open(&view, Some(&good), "question", &fields, &[]);
+    assert_eq!(nowhere, Err(Held::NoHost));
+    assert_eq!(std::fs::read(&pins).unwrap(), before, "open never pins");
+    forget(&pins, "hostb").unwrap();
+    let view = trusted(&pins).unwrap();
+    let gone = open(&view, Some(&good), "question", &fields, &["hostb"]);
+    assert_eq!(gone, Err(Held::Forgotten));
+
+    let lines =
+        |held: &[Held]| -> Vec<String> { waiting(held).into_iter().map(|w| w.line).collect() };
+    let stranger_print = crate::machine_key::fingerprint(&stranger.public_key());
+    assert_eq!(
+        lines(&[unknown("hostz", Some(&stranger))]),
+        [format!(
+            "1 question row from an unknown machine: hostz (key {stranger_print}). Nothing was \
+             applied. Pin one only if you added that machine: run \"fno-agent mail-remote key \
+             show\" there, then \"fno-agent mail-remote key pin hostz <the key it printed>\" here."
+        )]
+    );
+    assert_eq!(
+        lines(&[unknown("hostz", None), unknown("hosty", None)]),
+        [
+            "2 question rows from unknown machines: hosty (no key), hostz (no key). Nothing was \
+          applied. If that is your Mac, update fno there first. Pin one only if you added that \
+          machine: run \"fno-agent mail-remote key show\" there, then \"fno-agent mail-remote key \
+          pin <host> <the key it printed>\" here."
+        ]
+    );
+    assert_eq!(
+        lines(&[unknown("x; rm -rf ~", None)]),
+        [
+            "1 question row from an unknown machine: a machine with an unreadable name (no key). \
+          Nothing was applied."
+        ]
+    );
+    let host = || "hostb".to_string();
+    assert_eq!(
+        lines(&[
+            Held::NoProof { host: host() },
+            Held::ChangedKey { host: host() },
+            Held::BadSignature { host: host() },
+            Held::WrongHost {
+                signer: host(),
+                host: "hosta".into()
+            },
+        ]),
+        [
+            "hostb sent 1 question row whose signature does not verify. Nothing was applied. Pin \
+             nothing for them. Update fno on that Mac; if they keep coming, check who can write \
+             the shared store.",
+            "hostb sent 1 question row under a key other than the one confirmed here. Nothing \
+             was applied. If you changed that Mac's key, run \"fno-agent mail-remote key show\" \
+             there and pin the key it printed here. If you did not, pin nothing.",
+            "hostb sent 1 question row with no proof. Nothing was applied. If that is your Mac, \
+             update fno there.",
+            "hostb signed 1 question row naming hosta. Nothing was applied. If hosta is that \
+             Mac's earlier name, run \"fno-agent mail-remote key show\" there and pin hosta to \
+             the key it printed here.",
+        ]
+    );
+
+    an_older_builds_rows_wait_and_then_apply();
+}
+
+/// Stored unsigned rows stay unapplied; the sending machine's next beat seals
+/// them from its journal, and then they apply. A sealed answer records as
+/// unproven and grants no merge.
+fn an_older_builds_rows_wait_and_then_apply() {
+    let _root = crate::paths::DeclaredRoot::declare("question-bus-proof");
+    let primary = test_primary::start();
+    let remote = &primary.remote;
+    ensure_schema(remote).unwrap();
+    let strip = |sql: &str| {
+        primary.db.lock().unwrap().execute(sql, []).unwrap();
+    };
+    let (ta, tb) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let notices = Notices::default();
+    let a = machine("m-A", "hosta", &ta, &notices);
+    let b = machine("m-B", "hostb", &tb, &notices);
+    trust(&a, &b);
+    trust(&b, &a);
+    let grant = format!("merge-grant:fno#7@{}", "a1".repeat(20));
+    let shot = tb.path().join("shot.png");
+    std::fs::write(&shot, b"png").unwrap();
+    for (qid, images) in [
+        ("q-old", json!([])),
+        ("q-relay", json!([])),
+        ("q-grant", json!([])),
+        ("../q-path", json!([shot])),
+    ] {
+        let event = json!({"ts": "2026-12-01T00:00:00Z", "type": "operator_question",
+            "source": "test", "data": {"question_id": qid, "question": "merge it?",
+            "asker": "s-1", "session_id": "s-1", "subject": grant, "images": images}});
+        crate::provider_cap::append_questions_row(&b.index(), &event).unwrap();
+    }
+    beat(remote, &b).unwrap();
+    strip("UPDATE fleet_question SET proof = NULL");
+
+    let held = beat(remote, &a).unwrap();
+    assert_eq!(held.copied, 0);
+    assert_eq!(held.waiting.len(), 1, "{:?}", held.waiting);
+    assert_eq!(notices.borrow().len(), 1, "{:?}", notices.borrow());
+    write_status(&a, &Ok(held));
+    assert_eq!(waiting_lines(&a.index()).len(), 1);
+    beat(remote, &a).unwrap();
+    assert_eq!(notices.borrow().len(), 1, "a restart repeats no notice");
+
+    beat(remote, &b).unwrap();
+    assert_eq!(beat(remote, &a).unwrap().copied, 4);
+    let copy = fold(&a.index()).asked.remove("../q-path@hostb").unwrap();
+    assert_eq!(
+        copy.pointer("/data/images/0").and_then(Value::as_str),
+        shot.to_str(),
+        "a shot is written under a plain file name only"
+    );
+
+    // An unsigned withdrawal leaves its question open.
+    let withdraw = Relay::Withdraw {
+        reason: "not needed".into(),
+        expired: false,
+        by_session: Some("s-lead".into()),
+        duplicate_of: None,
+        ruling: None,
+    };
+    assert!(crate::attention_arm::append_relay_row(&a.home, "q-relay@hostb", &withdraw).unwrap());
+    beat(remote, &a).unwrap();
+    strip("UPDATE fleet_question_answer SET proof = NULL");
+    beat(remote, &b).unwrap();
+    assert!(!fold(&b.index()).closed.contains_key("q-relay"));
+    beat(remote, &a).unwrap();
+    beat(remote, &b).unwrap();
+    assert!(fold(&b.index()).closed.contains_key("q-relay"));
+
+    crate::attention_arm::append_answer_row(
+        &a.home,
+        "q-old@hostb",
+        "mux",
+        &crate::attention_file::FileAnswer::Words("yes".into()),
+        "sink",
+        "test",
+        "mux",
+    )
+    .unwrap();
+    beat(remote, &a).unwrap();
+    strip("UPDATE fleet_question_answer SET proof = NULL WHERE question_id = 'q-old@hostb'");
+    let waits = beat(remote, &b).unwrap();
+    assert_eq!((waits.answers_applied, waits.answers_refused), (0, 0));
+    beat(remote, &a).unwrap();
+    assert_eq!(beat(remote, &b).unwrap().answers_applied, 1);
+
+    // A refusal under any other stamp tells nobody, and the answer applies.
+    strip(
+        "UPDATE fleet_question_answer SET refused = 'kept', stamp_proof = 'other', \
+         applied_at = NULL WHERE question_id = 'q-old@hostb'",
+    );
+    assert_eq!(beat(remote, &a).unwrap().refusals_reported, 0);
+    assert_eq!(beat(remote, &b).unwrap().answers_applied, 1);
+    let left = remote
+        .execute(
+            "SELECT refused FROM fleet_question_answer WHERE refused IS NOT NULL",
+            &[],
+        )
+        .unwrap();
+    assert!(left.rows.is_empty());
+
+    let question = fold(&b.index()).asked.remove("q-grant").unwrap();
+    let mut request = peer_request(&b, "q-grant", &question, "peer:hosta");
+    request.answer = Some("yes".into());
+    request.closed_by = None;
+    assert!(!crate::question_clear::run_clear(&request).closed.is_empty());
+    let store = crate::backlog::api::Store::new(&b.graph);
+    let decisions = crate::backlog::api::decisions(&store, None, None).unwrap();
+    assert!(!decisions.is_empty());
+    assert!(decisions.iter().all(crate::decision_index::is_unproven));
+    assert!(decisions
+        .iter()
+        .all(|d| d.pointer("/subject").and_then(Value::as_str) != Some(grant.as_str())));
 }

@@ -489,6 +489,17 @@ pub(crate) fn run_with_scope_workers(
                 .push(judgement(&ident, None, "roster scope off".into(), false));
             continue;
         }
+        // A session at an open permission prompt waits on a person.
+        if crate::prompt_wait::waiting_on_permission(row, roster.carries_pids()) {
+            summary.kept.push(judgement_class(
+                &ident,
+                None,
+                "waiting at a permission prompt".into(),
+                false,
+                "owned",
+            ));
+            continue;
+        }
         // The synthetic identity: the roster row's own fields, shaped like
         // the registry entry the removal cascade and the store index read.
         // Built through the sanctioned constructor and then specialized -

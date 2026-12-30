@@ -14,7 +14,9 @@ use crate::bounded_cmd::{
     output_with_timeout_result, output_with_timeout_stdin, OutputBounded, LOCAL_SECS,
 };
 use crate::pid::{Pid, SignalResult};
+use crate::runtime::mux_client::{round_trip, NoReply};
 use crate::state::RegistryEntry;
+use fno_proto::{ControlCommand, ServerMsg};
 use std::time::Duration;
 
 /// What stopping one pane worker measured: the process is gone and its
@@ -863,7 +865,7 @@ pub(crate) fn run_fno_with(args: &[&str], input: Option<&str>) -> std::io::Resul
 }
 
 /// The converter's best-effort listing; stop callers use the checked read.
-pub(crate) fn pane_list_via_fno(session: Option<&str>) -> Vec<PaneSighting> {
+pub(crate) fn pane_list(session: Option<&str>) -> Vec<PaneSighting> {
     lookup_sessions(session)
         .into_iter()
         .filter_map(|s| pane_list_for_session(&s).ok())
@@ -898,35 +900,31 @@ fn pane_list_for_session(session: &str) -> Result<Vec<PaneSighting>, MuxCallErro
 }
 
 /// One `pane ls` row, as far as a stop reads it.
-#[derive(serde::Deserialize)]
 pub(crate) struct ListedPane {
     pub pane_id: u64,
-    #[serde(default)]
     pub child_pid: Option<u32>,
-    #[serde(default)]
     pub fno_id: Option<String>,
 }
 
+/// One session's panes. A session with no listening server hosts none; a server
+/// that does not answer is an error, never an empty listing.
 pub(crate) fn listed_panes(session: &str) -> Result<Vec<ListedPane>, MuxCallError> {
-    if let Some(panes) = crate::runtime::mux_client::pane_ls(Some(session)) {
-        return Ok(panes
-            .into_iter()
-            .map(|pane| ListedPane {
-                pane_id: pane.pane_id,
-                child_pid: pane.child_pid,
-                fno_id: pane.fno_id,
-            })
-            .collect());
-    }
-    let run = run_fno(&["mux", "pane", "ls", "--server", session, "--json"])?;
-    if !run.ok {
-        if mux_pane_is_absent(&run.stderr) {
-            return Ok(Vec::new());
+    let why = match round_trip(Some(session), ControlCommand::PaneLs) {
+        Ok(ServerMsg::PaneList { panes }) => {
+            return Ok(panes
+                .into_iter()
+                .map(|pane| ListedPane {
+                    pane_id: pane.pane_id,
+                    child_pid: pane.child_pid,
+                    fno_id: pane.fno_id,
+                })
+                .collect())
         }
-        return Err(format!("pane listing for {session} failed: {}", run.stderr).into());
-    }
-    serde_json::from_slice(&run.stdout)
-        .map_err(|err| format!("pane listing for {session} is unreadable: {err}").into())
+        Err(NoReply::NoServer) => return Ok(Vec::new()),
+        Ok(ServerMsg::Err { msg, .. }) => msg,
+        Ok(_) | Err(NoReply::Unanswered) => "the mux server did not answer".to_string(),
+    };
+    Err(format!("pane listing for {session} failed: {why}").into())
 }
 
 /// Session names for the all-sessions listing: the `*.sock` stems of the mux

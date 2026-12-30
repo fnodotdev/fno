@@ -7,7 +7,8 @@
 //! ancestor must not be claude pool machinery
 //! ([`crate::spawn_context::session_identity_from_table`] already refuses
 //! that), its own parent must be a real process (not a detached shared host,
-//! ppid 0 or 1), and no ancestor above that may itself be a harness.
+//! ppid 0 or 1), and no ancestor above that may itself be a harness. A
+//! codex app-server never claims, whatever its parent is.
 
 use crate::census::{descendants, ProcRow};
 use crate::harness::Harness;
@@ -27,6 +28,9 @@ pub struct PaneClaim {
     /// The harness process in the pane, when the proof saw one.
     #[serde(default)]
     pub pid: Option<u32>,
+    /// An Enter just sent to the pane named it.
+    #[serde(default)]
+    pub entered: bool,
 }
 
 /// True when some process strictly above `parent_pid` is itself a harness:
@@ -57,8 +61,8 @@ fn nested_in_another_harness(table: &BTreeMap<u32, ProcRow>, parent_pid: u32) ->
 /// unit-testable): a claim only when `FNO_PANE` trims to digits only;
 /// `FNO_SERVER`, else `FNO_SESSION`, is non-empty (same precedence as the
 /// pane-host pin, `hook/session_state.rs`); the ancestry walk names a
-/// non-pool-machinery harness; collapsing further ancestors that walk also
-/// names as the SAME harness (one launch's own wrapper layers), the topmost
+/// non-pool-machinery harness that is not a codex app-server; collapsing
+/// further ancestors that walk also names as the SAME harness (one launch's own wrapper layers), the topmost
 /// one's parent is a real process; and no process above THAT parent is
 /// itself a harness.
 pub fn from_parts<F: Fn(&str) -> Option<String>>(
@@ -78,6 +82,10 @@ pub fn from_parts<F: Fn(&str) -> Option<String>>(
         .or_else(|| get("FNO_SESSION").filter(|s| !s.trim().is_empty()))?;
 
     let (harness_pid, harness) = spawn_context::session_identity_from_table(table, start_pid)?;
+    // One app-server serves every codex tab, so its env names no pane for this one.
+    if harness == "codex" && is_daemon(&table.get(&harness_pid)?.command, harness) {
+        return None;
+    }
 
     // Collapse consecutive ancestors the walk also names as this SAME
     // harness: a harness's own wrapper layers are one launch, not nesting.
@@ -107,6 +115,7 @@ pub fn from_parts<F: Fn(&str) -> Option<String>>(
         session: session.trim().to_string(),
         pane_id,
         pid: Some(collapsed),
+        entered: false,
     })
 }
 
@@ -193,10 +202,10 @@ fn is_daemon(command: &str, harness: &str) -> bool {
 /// harness that reports from a per-machine daemon (opencode's `serve`,
 /// codex's `app-server`), parented by pid 1. This walks DOWN instead. The
 /// panes whose subtree runs that harness's TUI and whose recorded working
-/// directory holds `report_cwd` are candidates. `claimed` names the panes
-/// other live sessions' rows hold: the one candidate outside it binds, else
-/// the one candidate at all (a new session in a pane whose old row lingers),
-/// else the one just submitted to ([`just_submitted`]).
+/// directory holds `report_cwd` are candidates. The one just submitted to
+/// ([`just_submitted`]) wins. `claimed` names the panes other live sessions'
+/// rows hold: without a clear Enter the one candidate outside it binds, else
+/// the one candidate at all (a new session in a pane whose old row lingers).
 /// Anything else refuses, because a silent guess would point the row at the
 /// wrong pane. A dead `child_pid` (absent from the table) is never a
 /// candidate.
@@ -224,16 +233,21 @@ pub fn from_pane_side(
                 .any(|(session, id)| *session == pane.session && *id == pane.pane_id)
         })
         .collect();
-    let (pane, tui) = match (free.as_slice(), candidates.as_slice()) {
-        ([one], _) => **one,
-        (_, [one]) => *one,
-        ([], all) => just_submitted(all.to_vec())?,
-        (some, _) => just_submitted(some.iter().map(|c| **c).collect())?,
+    let entered = just_submitted(candidates.clone());
+    let (pane, tui) = match entered {
+        Some(hit) => hit,
+        None => match (free.as_slice(), candidates.as_slice()) {
+            ([one], _) => **one,
+            (_, [one]) => *one,
+            ([], all) => just_submitted(all.to_vec())?,
+            (some, _) => just_submitted(some.iter().map(|c| **c).collect())?,
+        },
     };
     Some(PaneClaim {
         session: pane.session.clone(),
         pane_id: pane.pane_id,
         pid: Some(tui),
+        entered: entered.is_some(),
     })
 }
 
@@ -262,19 +276,49 @@ pub(crate) fn join_claim(harness: &str, session_id: &str, cwd: &str) -> Option<P
     })
 }
 
-/// The claim at a turn start, the one moment an Enter names the pane. It is
-/// kept for the doors that run later, when another pane may hold the newest.
-pub(crate) fn turn_start_claim(harness: &str, session_id: &str, cwd: &str) -> Option<PaneClaim> {
+/// The claim at a turn start, kept for the doors that run later. A turn that
+/// mail started had no Enter, so it only keeps the remembered claim.
+pub(crate) fn turn_start_claim(
+    harness: &str,
+    session_id: &str,
+    cwd: &str,
+    by_mail: bool,
+) -> Option<PaneClaim> {
     ambient().or_else(|| {
-        if !daemon_hosted(harness) {
-            return None;
-        }
-        let found = lookup(harness, session_id, cwd, true);
-        if let Some(claim) = &found {
-            remember(session_id, claim);
-        }
-        found.or_else(|| remembered(session_id))
+        daemon_hosted(harness)
+            .then(|| {
+                turn_claim(session_id, by_mail, || {
+                    lookup(harness, session_id, cwd, true)
+                })
+            })
+            .flatten()
     })
+}
+
+/// A clear fresh Enter wins, else the remembered claim, else the pane rules.
+fn turn_claim(
+    session_id: &str,
+    by_mail: bool,
+    find: impl FnOnce() -> Option<PaneClaim>,
+) -> Option<PaneClaim> {
+    if by_mail {
+        return remembered(session_id);
+    }
+    let claim = match find() {
+        Some(found) if found.entered => Some(found),
+        found => remembered(session_id).or(found),
+    };
+    if let Some(claim) = &claim {
+        remember(session_id, claim);
+    }
+    claim
+}
+
+/// True when the prompt opens with the delivered-mail header, or is a held
+/// digest, whose first line counts its messages.
+pub(crate) fn mail_started(prompt: &str) -> bool {
+    let first = prompt.lines().next().unwrap_or_default();
+    first.contains(" held messages \u{b7} ") || fno_mail::turn::TurnText::parse(prompt).is_ok()
 }
 
 fn daemon_hosted(harness: &str) -> bool {

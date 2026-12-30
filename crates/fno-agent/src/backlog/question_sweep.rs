@@ -542,9 +542,78 @@ fn move_merge_questions(
     (moved, errors)
 }
 
+/// Give back each moved merge question whose route now reads the user, such
+/// as on a machine whose last lead is gone for a day.
+fn return_merge_questions(
+    home: &AgentsHome,
+    facts: &RungFacts,
+    settled: &[(String, String)],
+    index: &Path,
+    now: i64,
+    ladder: &LadderDoors,
+) -> (Vec<String>, Vec<String>) {
+    let mut returned = Vec::new();
+    let mut errors = Vec::new();
+    let ts = crate::provider_cap::epoch_to_rfc3339(now);
+    for (qid, mut data) in crate::merge_ask::held_by_a_lead(&facts.raw, settled) {
+        let Some(pr) = crate::merge_ask::merge_ask(&data) else {
+            continue;
+        };
+        let text = |key: &str| {
+            let value = data.get(key).and_then(serde_json::Value::as_str);
+            value.unwrap_or("").to_string()
+        };
+        let cwd = PathBuf::from(text("cwd").trim());
+        if !(ladder.on)(&cwd) || crate::question_ladder::held_far(home, &data, now) {
+            continue;
+        }
+        let some = |v: String| Some(v).filter(|v| !v.is_empty());
+        let (node, session) = (some(text("node")), some(text("session_id")));
+        let route = (ladder.merge)(home, &cwd, node.as_deref(), session.as_deref(), "", pr);
+        if route != crate::question_ladder::MergeRoute::User {
+            continue;
+        }
+        let why = "no lead can take this merge, so it is yours";
+        if let Some(fields) = data.as_object_mut() {
+            fields.remove("ts");
+            fields.remove(crate::merge_ask::STAMP);
+            fields.insert("why_user".into(), json!(why));
+        }
+        let row = crate::question_ladder::climbed(
+            &json!({"type": "operator_question", "source": "daemon", "data": data}),
+            None,
+            why,
+            &ts,
+        );
+        match crate::provider_cap::append_questions_row(index, &row) {
+            Ok(()) => returned.push(qid),
+            Err(error) => errors.push(format!("return {qid}: {error}")),
+        }
+    }
+    (returned, errors)
+}
+
+/// The argv of one scheduler mail, so a pause holds it.
+fn scheduler_mail(to: &str, body: String, style_exception: &str) -> Vec<String> {
+    vec![
+        crate::mail_cli::send_raw::agents_binary(),
+        "mail".to_string(),
+        "send".to_string(),
+        to.to_string(),
+        body,
+        "--style-exception".to_string(),
+        style_exception.to_string(),
+        "--from-name".to_string(),
+        "fno/questions".to_string(),
+        "--origin".to_string(),
+        "scheduler".to_string(),
+    ]
+}
+
 /// Ask the node's lead once whether each stale user-class ask still stands.
 /// The ask stays open on the user's board; `question-nudged.json` under the
 /// home records each id so a later sweep never repeats the message.
+#[allow(clippy::indexing_slicing)]
 fn nudge_stale_user_asks(
     home: &AgentsHome,
     emitter: &crate::events::EventEmitter,
@@ -576,7 +645,19 @@ fn nudge_stale_user_asks(
             "node {node} closed while the user still owes {qid}. Does the ask still stand? \
 Withdraw it with fno inbox outstanding clear {qid}, or leave it. {question}"
         );
-        (ladder.wake)(&rung, &qid, Some(node.as_str()), &text);
+        if crate::question_ladder::rung_elsewhere(&rung) {
+            // No wake reaches another machine. Mail does.
+            let Some(to) = rung["holder_session"].as_str() else {
+                continue;
+            };
+            let why = "generated notice naming the ask a closed node left open";
+            let code = (ladder.mail)(&scheduler_mail(to, text, why));
+            if code != 0 && code != crate::mail_receipt::NOT_LANDED_EXIT {
+                continue;
+            }
+        } else {
+            (ladder.wake)(&rung, &qid, Some(node.as_str()), &text);
+        }
         seen.insert(qid.clone());
         nudged.push(qid);
     }
@@ -642,19 +723,8 @@ It stays open. Re-ask with every field filled: fno inbox outstanding ask.",
             crate::numbers::display(&qid),
             missing.join(", ")
         );
-        let argv = vec![
-            crate::mail_cli::send_raw::agents_binary(),
-            "mail".to_string(),
-            "send".to_string(),
-            token,
-            body,
-            "--style-exception".to_string(),
-            "generated readiness notice naming the missing question fields".to_string(),
-            "--from-name".to_string(),
-            "fno/questions".to_string(),
-            "--origin".to_string(),
-            "scheduler".to_string(),
-        ];
+        let why = "generated readiness notice naming the missing question fields";
+        let argv = scheduler_mail(&token, body, why);
         match (ladder.mail)(&argv) {
             0 | crate::mail_receipt::NOT_LANDED_EXIT => sent.push(qid.clone()),
             crate::mail_arm::UNKNOWN_HANDLE_EXIT => asker_gone.push(qid.clone()),
@@ -678,6 +748,30 @@ It stays open. Re-ask with every field filled: fno inbox outstanding ask.",
     }
 }
 
+/// Close each fleet task whose node closed, and return the ids closed.
+fn close_tasks(index: &Path, ids: &[String], now: i64, errors: &mut Vec<String>) -> Vec<String> {
+    let mut closed = Vec::new();
+    for tid in ids {
+        match crate::provider_cap::append_questions_row(
+            index,
+            &json!({
+                "ts": crate::provider_cap::epoch_to_rfc3339(now),
+                "type": "fleet_task_closed",
+                "source": "daemon",
+                "data": {
+                    "task_id": tid,
+                    "reason": "node-closed",
+                    "closed_by": "question-sweep",
+                },
+            }),
+        ) {
+            Ok(()) => closed.push(tid.clone()),
+            Err(error) => errors.push(format!("task {tid}: {error}")),
+        }
+    }
+    closed
+}
+
 fn question_sweep_in_at(
     home: &AgentsHome,
     emitter: &crate::events::EventEmitter,
@@ -694,11 +788,12 @@ fn question_sweep_in_at(
     if now.saturating_sub(last) < QUESTION_SWEEP_INTERVAL_SECS {
         return 0;
     }
+    let _pass = crate::remote_leads::one_pass();
     let facts = read(cwd, home);
     let settled = crate::needs::settled_questions(&facts.raw, &facts);
     let task_ids = crate::fleet_task::node_closed_task_ids(&facts.raw, &facts.statuses);
     let legacy_ids = crate::fleet_task::legacy_question_ids(&facts.raw);
-    let mut tasks_closed = Vec::new();
+    let mut tasks_closed: Vec<String> = Vec::new();
     let mut legacy_moved = Vec::new();
     // The reasons travel with the pairs: the fold owns which rule closed a
     // question and says so; this writer only records it.
@@ -708,6 +803,9 @@ fn question_sweep_in_at(
     let (mut moved, merge_errors) =
         move_merge_questions(home, &facts, &settled, &index, now, ladder);
     errors.extend(merge_errors);
+    let (returned, return_errors) =
+        return_merge_questions(home, &facts, &settled, &index, now, ladder);
+    errors.extend(return_errors);
     // A merge question a lead holds takes no open-PR move on top.
     let held = held
         .into_iter()
@@ -722,6 +820,7 @@ fn question_sweep_in_at(
         && task_ids.is_empty()
         && legacy_ids.is_empty()
         && moved.is_empty()
+        && returned.is_empty()
         && errors.is_empty()
     {
         let _ = emitter.emit(
@@ -729,24 +828,7 @@ fn question_sweep_in_at(
             &json!({"closed": 0, "tasks_closed": 0, "legacy_moved": 0, "outcome": "none"}),
         );
     } else {
-        for tid in &task_ids {
-            match crate::provider_cap::append_questions_row(
-                &index,
-                &json!({
-                    "ts": crate::provider_cap::epoch_to_rfc3339(now),
-                    "type": "fleet_task_closed",
-                    "source": "daemon",
-                    "data": {
-                        "task_id": tid,
-                        "reason": "node-closed",
-                        "closed_by": "question-sweep",
-                    },
-                }),
-            ) {
-                Ok(()) => tasks_closed.push(tid.clone()),
-                Err(error) => errors.push(format!("task {tid}: {error}")),
-            }
-        }
+        tasks_closed = close_tasks(&index, &task_ids, now, &mut errors);
         for qid in &legacy_ids {
             match crate::provider_cap::append_questions_row(
                 &index,
@@ -775,6 +857,7 @@ fn question_sweep_in_at(
                 "tasks_closed": tasks_closed.len(),
                 "legacy_moved": legacy_moved.len(),
                 "moved_to_lead": moved,
+                "returned_to_user": returned,
                 "outcome": if errors.is_empty() { "closed" } else { "partial" },
                 "ids": closed,
                 "task_ids": tasks_closed,
@@ -786,7 +869,8 @@ fn question_sweep_in_at(
     if errors.is_empty() {
         let _ = std::fs::write(&stamp, now.to_string());
     }
-    if closed.is_empty() && tasks_closed.is_empty() && legacy_moved.is_empty() && moved.is_empty() {
+    let idle = closed.is_empty() && tasks_closed.is_empty() && legacy_moved.is_empty();
+    if idle && moved.is_empty() && returned.is_empty() {
         0
     } else {
         1

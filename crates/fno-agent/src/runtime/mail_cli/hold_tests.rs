@@ -136,6 +136,7 @@ fn a_joined_hand_session_takes_its_pane_from_the_one_before_it() {
             session: "main".into(),
             pane_id: 7,
             pid: None,
+            entered: false,
         };
         register_session_row("claude", "sid-first", false, Some(&claim)).unwrap();
         register_session_row("codex", "sid-next", false, None).unwrap();

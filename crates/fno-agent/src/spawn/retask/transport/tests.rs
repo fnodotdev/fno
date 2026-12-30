@@ -95,6 +95,7 @@ fn seams_with(
         renamed: None,
         worker: row,
         run: Box::new(run),
+        composer_open: |_, _, _| true,
     }
 }
 

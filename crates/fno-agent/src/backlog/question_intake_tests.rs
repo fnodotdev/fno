@@ -883,11 +883,24 @@ fn an_ask_whose_subject_pr_merged_refuses_with_the_merge() {
         "title": "the paint",
         "merge_status": "merged",
         "pr_number": 3377,
+        "pr_url": "https://github.com/o/r/pull/3377",
         "additional_prs": []
     }));
+    // The merge counts only in the asker's own repo.
+    for argv in [
+        vec!["init", "-q"],
+        vec!["remote", "add", "origin", "https://github.com/o/r"],
+    ] {
+        let status = std::process::Command::new("git")
+            .args(&argv)
+            .current_dir(&root)
+            .status();
+        assert!(status.is_ok_and(|s| s.success()), "git {argv:?}");
+    }
     let index = root.join("questions.jsonl");
     let journal = root.join("journal").join("events.jsonl");
     let mut r = req(&pin("should we repaint the header?"), &root);
+    r.cwd = Some(root.display().to_string());
     r.subject = Some("paint re-ask PR 3377".to_string());
     r.node = Some("x-bbbb".to_string());
     r.ask = Some("finish the paint".to_string());

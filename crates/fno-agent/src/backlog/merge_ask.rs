@@ -258,7 +258,8 @@ pub(crate) fn repos_of(
     let (asked, closed) = crate::needs::open_question_rows(raw);
     let mut cwds = std::collections::BTreeSet::new();
     for (qid, data) in &asked {
-        if closed.contains(qid) || merge_ask(data).is_none() {
+        let names_pr = || !crate::needs::question_prs(data).is_empty();
+        if closed.contains(qid) || (merge_ask(data).is_none() && !names_pr()) {
             continue;
         }
         cwds.insert(crate::needs::row_cwd(data).to_string());
@@ -316,6 +317,29 @@ pub(crate) fn on_the_users_board(raw: &str, settled: &[(String, String)]) -> Vec
                 )
                 && merge_ask(data).is_some()
                 && !names_a_refusal(data)
+        })
+        .collect();
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+/// The open merge questions of this machine that the sweep moved and a lead
+/// rung still holds.
+#[allow(clippy::indexing_slicing)]
+pub(crate) fn held_by_a_lead(raw: &str, settled: &[(String, String)]) -> Vec<(String, Value)> {
+    let (asked, closed) = crate::needs::open_question_rows(raw);
+    let here = crate::claims::machine_id();
+    let mut out: Vec<(String, Value)> = asked
+        .into_iter()
+        .filter(|(qid, data)| {
+            let elsewhere = data["origin_machine"].as_str().is_some_and(|m| m != here);
+            !closed.contains(qid)
+                && !elsewhere
+                && !settled.iter().any(|(id, _)| id == qid)
+                && stamped(data)
+                && !crate::question_ladder::rung_is_user(
+                    Some(&data["rung"]).filter(|r| !r.is_null()),
+                )
         })
         .collect();
     out.sort_by(|a, b| a.0.cmp(&b.0));

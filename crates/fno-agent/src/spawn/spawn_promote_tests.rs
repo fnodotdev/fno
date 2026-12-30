@@ -1053,3 +1053,14 @@ fn an_operator_driven_hand_off_derives_from_the_vacating_holder() {
     assert_eq!(params.get("portal_new"), Some(&json!(true)));
     assert_eq!(params.get("hand_off_placement"), Some(&json!(true)));
 }
+
+/// A `--spawned-by` word never outranks the captured caller as grantor.
+#[test]
+fn a_named_parent_grants_only_when_no_caller_was_captured() {
+    assert_eq!(
+        grantor(Some("s-caller"), Some("s-named-higher")),
+        "s-caller"
+    );
+    assert_eq!(grantor(None, Some("s-named")), "s-named");
+    assert_eq!(grantor(None, None), "human");
+}

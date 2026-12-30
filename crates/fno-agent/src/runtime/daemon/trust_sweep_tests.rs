@@ -49,14 +49,7 @@ fn the_daemon_answers_a_parked_codex_trust_modal_and_journals_it() {
     std::fs::create_dir_all(&mux_dir).unwrap();
     let _mux = crate::claims::EnvVarGuard::set("FNO_MUX_DIR", mux_dir.to_str().unwrap());
     let _server_name = crate::claims::EnvVarGuard::set("FNO_SERVER", "main");
-    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let sock = mux_dir.join("main.sock");
-    let server = crate::scrape::tests::serve_fake_mux(
-        &sock,
-        ls_path.clone(),
-        read_path.clone(),
-        stop.clone(),
-    );
+    crate::scrape::tests::serve_fake_mux(&mux_dir, ls_path.clone(), read_path.clone());
 
     let sent = std::sync::Mutex::new(None);
     let home = AgentsHome::from_env();
@@ -122,7 +115,4 @@ fn the_daemon_answers_a_parked_codex_trust_modal_and_journals_it() {
         Some(v) => std::env::set_var("FNO_AGENT_HOME", v),
         None => std::env::remove_var("FNO_AGENT_HOME"),
     }
-    stop.store(true, std::sync::atomic::Ordering::SeqCst);
-    let _ = std::os::unix::net::UnixStream::connect(&sock);
-    server.join().unwrap();
 }

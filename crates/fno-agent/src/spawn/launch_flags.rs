@@ -39,7 +39,9 @@ pub struct Snapshot {
 
 /// A section header is an unindented line that ends in a colon (commander,
 /// clap) or is all capitals (opencode). Every other unindented line, such as
-/// `Usage: claude [options]`, closes the section and opens none.
+/// `Usage: claude [options]`, closes the section and opens none. A colon
+/// header naming no kind still holds flags (muse's `Safety (...):`): only
+/// dash entries join it, and an empty section is dropped.
 fn section_of(line: &str) -> Option<(SectionKind, String)> {
     let all_caps = line.chars().all(|c| c.is_ascii_uppercase() || c == ' ');
     if !line.ends_with(':') && !all_caps {
@@ -51,6 +53,8 @@ fn section_of(line: &str) -> Option<(SectionKind, String)> {
         Some((SectionKind::Flags, title))
     } else if lower.contains("command") {
         Some((SectionKind::Commands, title))
+    } else if !all_caps {
+        Some((SectionKind::Flags, title))
     } else {
         None
     }

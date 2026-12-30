@@ -16,7 +16,7 @@
 
 use crate::backlog::row_facts::RowFacts;
 use crate::harness::{AsHarness, Harness};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 
 use crate::paths::AgentsHome;
@@ -391,16 +391,56 @@ pub(crate) fn read_mux_members() -> Result<Vec<(String, String)>, String> {
     Ok(out)
 }
 
-/// The portals the mux persisted: each names the session it shows.
+/// The row's own hook or screen report says a prompt is open. The stored
+/// report counts at any age: a prompt stays until answered, and a slept
+/// machine ages every ttl. A turn that ended on a chat question reports
+/// `blocked` too; the transcript's capped waiting keep owns that one.
+pub(crate) fn open_prompt(row: &crate::state::RegistryEntry) -> bool {
+    let hook = row.inside_leg.as_ref().is_some_and(|leg| {
+        leg.state == crate::state::InsideLegState::Blocked
+            && !leg.reason.as_deref().is_some_and(|reason| {
+                reason.starts_with(crate::hook::session_state::WAITING_ON_USER)
+            })
+    });
+    hook || row
+        .screen_state
+        .as_ref()
+        .is_some_and(|screen| screen.state == "blocked")
+}
+
+/// The squad store file of one mux server, as the mux names it
+/// (`crates/fno/src/mux/squad_store.rs` `squads_file_name`).
+fn squads_file_of(session: &str) -> String {
+    if session.is_empty() || session == crate::runtime::mux_client::DEFAULT_SESSION {
+        return "squads.json".to_string();
+    }
+    let slug: String = session
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("squads.{slug}.json")
+}
+
+/// What the mux persisted as shown: the session each portal names, and the
+/// panes of each open tab, keyed by the store file of their server.
 #[derive(Default)]
-pub(crate) struct PortalSeats(Vec<fno_proto::PortalSlot>);
+pub(crate) struct PortalSeats {
+    portals: Vec<fno_proto::PortalSlot>,
+    tab_panes: HashSet<(String, u64)>,
+}
 
 impl PortalSeats {
     /// Read every squad store that can name a row of `home`: the default
     /// server's `squads.json` and each named server's `squads.<name>.json`,
     /// under the state root's mux folder and, for a `FNO_AGENT_HOME` mux,
-    /// beside the registry. A missing or unreadable store reads as no portal:
-    /// a row keeps only on a positive fact.
+    /// beside the registry. A missing or unreadable store reads as nothing
+    /// shown: a row keeps only on a positive fact.
     pub(crate) fn read(home: &crate::paths::AgentsHome) -> Self {
         let mut dirs = vec![home.root().to_path_buf()];
         if let Some(root) = home.root().parent() {
@@ -411,20 +451,27 @@ impl PortalSeats {
             .iter()
             .filter_map(|dir| std::fs::read_dir(dir).ok())
             .flat_map(|files| files.flatten())
-            .filter(|file| {
-                let name = file.file_name();
-                let name = name.to_string_lossy();
-                name.starts_with("squads.") && name.ends_with(".json")
+            .filter_map(|file| {
+                let name = file.file_name().to_string_lossy().into_owned();
+                (name.starts_with("squads.") && name.ends_with(".json"))
+                    .then(|| (name, file.path()))
             });
-        Self(
-            stores
-                .filter_map(|file| std::fs::read_to_string(file.path()).ok())
-                .flat_map(|raw| Self::parse(&raw))
-                .collect(),
-        )
+        let mut seats = Self::default();
+        for (name, path) in stores {
+            let Ok(raw) = std::fs::read_to_string(path) else {
+                continue;
+            };
+            for slot in Self::parse(&raw) {
+                seats.portals.extend(slot.portal);
+                if let Some(pane) = slot.pane_id {
+                    seats.tab_panes.insert((name.clone(), pane));
+                }
+            }
+        }
+        seats
     }
 
-    fn parse(raw: &str) -> Vec<fno_proto::PortalSlot> {
+    fn parse(raw: &str) -> Vec<Slot> {
         #[derive(Default, serde::Deserialize)]
         struct Store {
             #[serde(default)]
@@ -440,34 +487,46 @@ impl PortalSeats {
             #[serde(default)]
             slots: Vec<Slot>,
         }
-        #[derive(serde::Deserialize)]
-        struct Slot {
-            #[serde(default)]
-            portal: Option<fno_proto::PortalSlot>,
-        }
         let store: Store = serde_json::from_str(raw).unwrap_or_default();
         store
             .squads
             .into_iter()
             .flat_map(|squad| squad.tab_trees)
             .flat_map(|tree| tree.slots)
-            .filter_map(|slot| slot.portal)
             .collect()
     }
 
-    /// Does a portal show this row? The captured session id decides. A seat
+    /// Does an open tab or a portal show this row? A tab shows the row whose
+    /// pane it holds. For a portal the captured session id decides; a seat
     /// captured before its row resolved carries none, so its row key does.
     pub(crate) fn shows(&self, row: &crate::state::RegistryEntry) -> bool {
+        let in_tab = row.mux.as_ref().is_some_and(|mux| {
+            self.tab_panes
+                .contains(&(squads_file_of(&mux.session), mux.pane_id))
+        });
         let sid = row.harness_session_id.as_deref().filter(|s| !s.is_empty());
-        self.0.iter().any(|seat| match seat.session_id.as_deref() {
-            Some(shown) => sid == Some(shown),
-            None => {
-                sid == Some(seat.row.as_str())
-                    || seat.row == row.name
-                    || (!row.short_id.is_empty() && seat.row == row.short_id)
-            }
-        })
+        in_tab
+            || self
+                .portals
+                .iter()
+                .any(|seat| match seat.session_id.as_deref() {
+                    Some(shown) => sid == Some(shown),
+                    None => {
+                        sid == Some(seat.row.as_str())
+                            || seat.row == row.name
+                            || (!row.short_id.is_empty() && seat.row == row.short_id)
+                    }
+                })
     }
+}
+
+/// One persisted tab leaf: the pane it held, and its portal if it is one.
+#[derive(serde::Deserialize)]
+struct Slot {
+    #[serde(default)]
+    pane_id: Option<u64>,
+    #[serde(default)]
+    portal: Option<fno_proto::PortalSlot>,
 }
 
 /// The mux squad store, under `mux/` in the state root once the server

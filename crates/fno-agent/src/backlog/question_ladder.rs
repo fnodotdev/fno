@@ -3,8 +3,10 @@
 //! into who decides it. Defaults live here, so an unset table means them.
 
 use crate::owner_ladder::{
-    climb, unanswered, world, Climb, Held, HolderBeat, Owner, World, BEAT_GRACE_SECS,
+    climb, owning_team, unanswered, world, Climb, Held, HolderBeat, Owner, World, BEAT_GRACE_SECS,
 };
+use crate::remote_leads::Reach;
+use crate::territory::Team;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -182,8 +184,10 @@ pub(crate) fn place_class(
     session: Option<&str>,
     class: Option<&str>,
 ) -> Result<Option<Value>, WorldUnread> {
-    let w = world(&crate::paths::AgentsHome::from_env(), cwd).map_err(WorldUnread)?;
-    Ok(place_in(&w, cwd, node, session, class))
+    let home = crate::paths::AgentsHome::from_env();
+    let w = world(&home, cwd).map_err(WorldUnread)?;
+    let reach = crate::remote_leads::read(&home, session, w.now);
+    Ok(place_in(&w, cwd, node, session, class, &reach))
 }
 
 /// [`place_class`] over a world the caller already read.
@@ -193,6 +197,7 @@ fn place_in(
     node: Option<&str>,
     session: Option<&str>,
     class: Option<&str>,
+    reach: &Reach,
 ) -> Option<Value> {
     use crate::owner_ladder::{resolve, Ask, Rung};
     let interval = crate::lead_verdict_inputs::checkin_interval_secs(cwd);
@@ -203,6 +208,9 @@ fn place_in(
     }) {
         let rules = rules_for(cwd).unwrap_or_default();
         return place_leads_ask(node, asker, class, &rules, w, interval);
+    }
+    if let Some(rung) = reach_rung(w, reach, node, session, interval) {
+        return Some(rung);
     }
     let owner = resolve(
         &Ask {
@@ -221,6 +229,61 @@ fn place_in(
         _ => "least_loaded",
     };
     Some(rung_json(&owner, level, interval))
+}
+
+/// The first rung the local teams do not name: the lead who started the
+/// asker, on any machine, else the node's lead on another machine. `None`
+/// leaves the local ladder to place the row.
+fn reach_rung(
+    w: &World,
+    reach: &Reach,
+    node: Option<&str>,
+    session: Option<&str>,
+    interval: i64,
+) -> Option<Value> {
+    if let Some((team, machine)) = reach.parent_lead(&w.teams, session) {
+        return Some(team_rung(team, machine, interval));
+    }
+    let node = node?;
+    // Local first, so a scope held both here and there stays here.
+    let teams: Vec<Team> = w
+        .teams
+        .iter()
+        .cloned()
+        .chain(reach.remote.iter().map(|r| r.team.clone()))
+        .collect();
+    let (owners, _) = crate::territory::node_owners(&teams, &w.entries, &w.projects);
+    let team = owning_team(node, &teams, &owners)?;
+    let remote = reach
+        .remote
+        .iter()
+        .find(|r| r.team.holder_session == team.holder_session)?;
+    (team.holder_session.as_deref() != session)
+        .then(|| team_rung(team, Some(&remote.machine), interval))
+}
+
+/// A lead rung on `team`, with the machine when it sits on another one.
+fn team_rung(team: &Team, machine: Option<&str>, interval: i64) -> Value {
+    let owner = Owner {
+        rung: crate::owner_ladder::Rung::NodeLead,
+        scope: Some(team.scope.clone()),
+        holder: Some(team.holder.clone()),
+        session: team.holder_session.clone(),
+    };
+    let mut rung = rung_json(&owner, "lead", interval);
+    if let (Some(fields), Some(machine)) = (rung.as_object_mut(), machine) {
+        fields.insert("machine".into(), json!(machine));
+    }
+    rung
+}
+
+/// Whether the rung sits on another machine, where this one can neither
+/// wake it nor read its beat.
+#[allow(clippy::indexing_slicing)]
+pub(crate) fn rung_elsewhere(rung: &Value) -> bool {
+    rung["machine"]
+        .as_str()
+        .is_some_and(|m| m != crate::claims::machine_id())
 }
 
 /// Where a merge question goes. It reaches the user with the ladder or
@@ -250,17 +313,22 @@ pub(crate) fn merge_route(
     let repo = cwd.ancestors().find(|dir| dir.is_dir()).unwrap_or(cwd);
     if !ladder_on(repo)
         || !crate::agents_config::auto_merge_enabled(repo)
-        || !has_lead_chain(home)
         || users_hold(repo, node, pr, &crate::graph_get::default_graph_path())
     {
         return MergeRoute::User;
     }
+    let now = chrono::Utc::now().timestamp();
+    let chain = has_lead_chain(home) && !lead_gone_for_a_day(home, now);
     match world(home, cwd) {
-        Ok(w) => merge_route_in(&w, cwd, node, session, why_user),
-        Err(e) => {
+        Ok(w) => {
+            let reach = crate::remote_leads::read(home, session, w.now);
+            merge_route_in(&w, cwd, node, session, why_user, &reach, chain)
+        }
+        Err(e) if chain => {
             eprintln!("question ladder: the merge question waits for a lead: {e}");
             MergeRoute::Lead(waiting_rung(cwd))
         }
+        Err(_) => MergeRoute::User,
     }
 }
 
@@ -286,13 +354,81 @@ pub(crate) fn has_lead_chain(home: &crate::paths::AgentsHome) -> bool {
     })
 }
 
-/// [`merge_route`] over a world the caller read, on a machine with a lead chain.
+/// How long every lead of this machine must be gone before its merge
+/// questions go back to the user.
+const LEAD_GONE_SECS: i64 = 24 * 3600;
+
+/// Whether this machine names leads, none is live, and the newest sign of
+/// any of them is over a day old. A registry that does not read answers no.
+pub(crate) fn lead_gone_for_a_day(home: &crate::paths::AgentsHome, now: i64) -> bool {
+    let path = home.registry_json();
+    let Ok(registry) = crate::state::load_registry(&path) else {
+        return false;
+    };
+    if crate::territory::live_teams(&path).map_or(true, |teams| !teams.is_empty()) {
+        return false;
+    }
+    let journals = crate::tick_ledger::journals(home);
+    let parsed = |ts: &str| crate::event_store::parse_rfc3339_ms(ts).map(|ms| ms / 1000);
+    let newest = registry
+        .entries
+        .iter()
+        .filter_map(|row| {
+            let scope = row.role_scope.as_deref().filter(|s| !s.trim().is_empty())?;
+            let beat = crate::lead_history::previous_beat(
+                &journals,
+                &crate::territory::canonical_scope(scope),
+                row.harness_session_id.as_deref(),
+                true,
+            )
+            .ok()
+            .flatten()
+            .and_then(|r| r.pointer("/ts").and_then(Value::as_str).and_then(parsed));
+            [
+                beat,
+                row.last_message_at.as_deref().and_then(parsed),
+                parsed(&row.created_at),
+            ]
+            .into_iter()
+            .flatten()
+            .max()
+        })
+        .max();
+    newest.is_some_and(|seen| now - seen > LEAD_GONE_SECS)
+}
+
+/// Whether a row on another machine's rung stays there: its holder is still
+/// published, or the map does not read and the row moved within the last day.
+/// One missed bus pass moves nothing.
+#[allow(clippy::indexing_slicing)]
+pub(crate) fn held_far(home: &crate::paths::AgentsHome, data: &Value, now: i64) -> bool {
+    if !rung_elsewhere(&data["rung"]) {
+        return false;
+    }
+    match crate::remote_leads::published(home, now) {
+        Some(leads) => holder(data).is_some_and(|session| {
+            leads
+                .iter()
+                .any(|l| l.team.holder_session.as_deref() == Some(session))
+        }),
+        None => data["ts"]
+            .as_str()
+            .and_then(crate::event_store::parse_rfc3339_ms)
+            .is_some_and(|ms| now - ms / 1000 <= LEAD_GONE_SECS),
+    }
+}
+
+/// [`merge_route`] over a world the caller read. `chain` is whether this
+/// machine has a lead that was live in the last day; a lead on another
+/// machine takes the row either way.
 pub(crate) fn merge_route_in(
     w: &World,
     cwd: &Path,
     node: Option<&str>,
     session: Option<&str>,
     why_user: &str,
+    reach: &Reach,
+    chain: bool,
 ) -> MergeRoute {
     use crate::owner_ladder::{resolve, Ask, Rung};
     let interval = crate::lead_verdict_inputs::checkin_interval_secs(cwd);
@@ -311,6 +447,12 @@ pub(crate) fn merge_route_in(
             Some(rung) => MergeRoute::Lead(rung),
             None => MergeRoute::Own,
         };
+    }
+    if let Some(rung) = reach_rung(w, reach, node, session, interval) {
+        return MergeRoute::Lead(rung);
+    }
+    if !chain {
+        return MergeRoute::User;
     }
     let owner = resolve(
         &Ask {
@@ -403,6 +545,10 @@ pub fn wake_holder(rung: &Value, qid: &str, node: Option<&str>, question: &str) 
     let Some(sid) = rung.get("holder_session").and_then(Value::as_str) else {
         return;
     };
+    // The holder's own machine wakes it when the copy lands there.
+    if rung_elsewhere(rung) {
+        return;
+    }
     wake_session(sid, &holder_note(qid, node, question));
 }
 
@@ -492,7 +638,7 @@ pub(crate) fn push_line(qid: &str, payload: &str) -> String {
 /// prose, and a gate override about a hold the user set is the user's. A
 /// worker's permission ask holds its call for the user, so it is theirs too.
 /// A machine blocker is a lead's: a hold the user set files as choices.
-fn needs_user(data: &Value, rules: &Rules) -> bool {
+pub(crate) fn needs_user(data: &Value, rules: &Rules) -> bool {
     if machine_blocker(data) || crate::merge_ask::stamped(data) {
         return false;
     }
@@ -516,6 +662,13 @@ fn needs_user(data: &Value, rules: &Rules) -> bool {
                     &crate::graph_get::default_graph_path(),
                 )
             }))
+}
+
+/// [`needs_user`] under the rules of the row's own directory.
+#[allow(clippy::indexing_slicing)]
+pub(crate) fn needs_user_here(data: &Value) -> bool {
+    let cwd = Path::new(data["cwd"].as_str().unwrap_or(""));
+    needs_user(data, &rules_for(cwd).unwrap_or_default())
 }
 
 /// What happens to a row its holder did not answer.
@@ -645,6 +798,7 @@ pub(crate) fn blockers_with_no_lead(index: &Path) -> usize {
 
 /// The open merge questions no live lead holds, by number. They show on no
 /// board, so the outstanding listing counts them.
+#[allow(clippy::indexing_slicing)]
 pub(crate) fn merge_asks_with_no_lead(index: &Path) -> Vec<String> {
     let (asked, closed) = crate::question_intake::question_rows(index);
     let here = crate::claims::machine_id();
@@ -657,7 +811,8 @@ pub(crate) fn merge_asks_with_no_lead(index: &Path) -> Vec<String> {
             let elsewhere = data["origin_machine"].as_str().is_some_and(|m| m != here);
             (!closed.contains(qid)
                 && crate::merge_ask::stamped(data)
-                && !(elsewhere && holder(data).is_some()))
+                && !(elsewhere && holder(data).is_some())
+                && !(holder(data).is_some() && rung_elsewhere(&data["rung"])))
             .then(|| (qid.as_str(), holder(data)))
         })
         .collect();
@@ -683,6 +838,7 @@ pub(crate) fn merge_asks_with_no_lead(index: &Path) -> Vec<String> {
 
 /// The rows of this machine that are due. A copy another machine asked
 /// climbs on that machine.
+#[allow(clippy::indexing_slicing)]
 fn due_rows<'a>(
     asked: &'a serde_json::Map<String, Value>,
     closed: &std::collections::HashSet<String>,
@@ -715,11 +871,27 @@ fn due_rows<'a>(
     };
     let journals = crate::tick_ledger::journals(home);
     let mut beats: BTreeMap<&str, HolderBeat> = BTreeMap::new();
+    let mut published = None;
     held.into_iter()
         .filter_map(|(qid, row, session, arrived)| {
-            let beat = *beats
-                .entry(session)
-                .or_insert_with(|| holder_beat(&teams, session, &journals));
+            let beat = *beats.entry(session).or_insert_with(|| {
+                if !rung_elsewhere(&row["data"]["rung"]) {
+                    return holder_beat(&teams, session, &journals);
+                }
+                // Gone only when the map is read and no longer names it.
+                let leads =
+                    published.get_or_insert_with(|| crate::remote_leads::published(home, now));
+                match leads {
+                    Some(leads)
+                        if !leads
+                            .iter()
+                            .any(|l| l.team.holder_session.as_deref() == Some(session)) =>
+                    {
+                        HolderBeat::Gone
+                    }
+                    _ => HolderBeat::Live(None),
+                }
+            });
             unanswered(arrived, beat, beat_secs(&row["data"]), now).then_some(Due {
                 qid,
                 row,
@@ -746,6 +918,7 @@ pub(crate) fn climb_unanswered(home: &crate::paths::AgentsHome, config_cwd: &Pat
 
 /// The world and `wake` are injected so a test stages the leads and records
 /// the wakes instead of sending them.
+#[allow(clippy::indexing_slicing)]
 fn climb_unanswered_with(
     home: &crate::paths::AgentsHome,
     now: i64,
@@ -754,6 +927,8 @@ fn climb_unanswered_with(
 ) {
     let index = crate::provider_cap::questions_path(home);
     let (asked, closed) = crate::question_intake::question_rows(&index);
+    let _pass = crate::remote_leads::one_pass();
+    remind_unanswered_rulings(&index, now, wake);
     let due = due_rows(&asked, &closed, home, now);
     let waiting = unplaced(&asked, &closed);
     if due.is_empty() && waiting.is_empty() {
@@ -792,12 +967,15 @@ fn climb_unanswered_with(
         let cwd = Path::new(data["cwd"].as_str().unwrap_or(""));
         let (node, asker) = (data["node"].as_str(), data["session_id"].as_str());
         let rung = if crate::merge_ask::stamped(data) {
-            match merge_route_in(&w, cwd, node, asker, "") {
+            let reach = crate::remote_leads::read(home, asker, now);
+            let chain = has_lead_chain(home) && !lead_gone_for_a_day(home, now);
+            match merge_route_in(&w, cwd, node, asker, "", &reach, chain) {
                 MergeRoute::Lead(rung) => Some(rung).filter(|r| !r["holder_session"].is_null()),
                 _ => None,
             }
         } else {
-            place_in(&w, cwd, node, asker, data["class"].as_str())
+            let reach = crate::remote_leads::read(home, asker, now);
+            place_in(&w, cwd, node, asker, data["class"].as_str(), &reach)
         };
         if let Some(rung) = rung {
             let moved = climbed(row, Some(rung), "it had no lead, and one is live now", &ts);
@@ -831,6 +1009,36 @@ fn climb_unanswered_with(
     }
     for (session, notes) in notes {
         wake(&session, &notes.join("\n\n---\n\n"));
+    }
+}
+
+/// Tell a lead once that the asking machine has not closed the row its
+/// ruling went to. This reads local rows only, so a silent bus shows too.
+fn remind_unanswered_rulings(index: &Path, now: i64, wake: &mut dyn FnMut(&str, &str)) {
+    for sent in crate::question_bus::rulings_waiting(index) {
+        let cwd = std::env::current_dir().unwrap_or_default();
+        let limit = crate::lead_verdict_inputs::checkin_interval_secs(&cwd);
+        let Some(session) = sent
+            .by_session
+            .as_deref()
+            .filter(|_| !sent.reminded && now - sent.sent_at > limit)
+        else {
+            continue;
+        };
+        let shown = crate::numbers::display(&sent.qid);
+        wake(
+            session,
+            &format!(
+                "your ruling on {shown} has not closed it on the asking machine. Read that \
+                 machine, or answer the question there."
+            ),
+        );
+        if let Err(e) = crate::question_bus::mark_relay(index, &sent.qid, "relay_unanswered") {
+            eprintln!(
+                "question ladder: the reminder for {shown} was not recorded: {}",
+                e.0
+            );
+        }
     }
 }
 
@@ -949,6 +1157,14 @@ pub fn run_climb(args: &[String]) -> i32 {
     };
     let data = &row["data"];
     let shown = crate::numbers::display(&qid);
+    if crate::question_bus::peer_origin(row).is_some() {
+        return refuse(format!(
+            "{shown} was asked on another machine and climbs there. Answer it with `fno inbox \
+             outstanding clear {shown} --answer \"<ruling>\" --authority role`, or ask the user a \
+             question of your own on the same node and close this one with `fno inbox outstanding \
+             clear {shown} --duplicate-of <that number>`"
+        ));
+    }
     let Some(holder) = holder(data) else {
         return refuse(format!("{shown} is already on the user's board"));
     };

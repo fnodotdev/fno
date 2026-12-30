@@ -4306,6 +4306,16 @@ fn finish_spawn_request(
             params.insert("spawned_by_cwd".into(), Value::String(c));
         }
     }
+    if params.contains_key("spawned_by_explicit") {
+        let text = |key: &str| params.get(key).and_then(Value::as_str).map(String::from);
+        if let Some(session) = text("spawned_by_session") {
+            fno_agent::spawn_lineage::set_explicit_parent(
+                &session,
+                text("spawned_by_harness"),
+                text("spawned_by_cwd"),
+            );
+        }
+    }
     // With --name the whole positional tail is the message; without it the
     // first positional is still the name (a direct `fno-agent spawn`
     // bypasses the seam normalizer that would have minted one). A bare

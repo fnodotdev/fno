@@ -629,7 +629,7 @@ mod tests {
         }
     }
 
-    const IDLE_FRAME: &str = "Churned for 4s · done (0 files changed)";
+    const IDLE_FRAME: &str = "Churned for 4s · done (0 files changed)\n❯ ";
     const ASK_FRAME: &str = "model reply\n allow Bash ls?  [y] yes  [n] no";
     const BUSY_FRAME: &str = "Churning… 12s  (esc to interrupt)";
     const CHECK_PROMPT: &str = "check CI";
