@@ -336,6 +336,14 @@ fn a_merge_question_climbs_the_lead_chain_and_never_reaches_the_user() {
         merge_route_in(&top, cwd, Some("n-1"), Some("s-top"), "outside-reach"),
         MergeRoute::User
     );
+    // Most installs have no lead at all: the question stays with the user.
+    let dir = std::env::temp_dir().join(format!("fno-agent-merge-noleads-{}", std::process::id()));
+    let home = crate::paths::AgentsHome::at(dir.join("agents"));
+    home.ensure_root().unwrap();
+    assert_eq!(
+        merge_route(&home, &dir, Some("x-a"), Some("worker"), ""),
+        MergeRoute::User
+    );
     // A held merge row is never due for the user's board.
     let data = with(
         held_by("s-top", "", "gate-override"),

@@ -15,8 +15,16 @@ fn row(question: &str, class: &str, why_user: &str) -> Value {
     })
 }
 
+/// One contract: which rows are a merge question, and when that merge is
+/// already done. The user still owes every row in the second table.
 #[test]
-fn a_merge_question_names_its_one_pr() {
+fn a_merge_question_names_one_pr_and_settles_in_its_own_repo() {
+    names_its_one_pr();
+    leaves_what_the_user_owes();
+    settles_only_in_its_repo();
+}
+
+fn names_its_one_pr() {
     for (question, class, why_user, pr) in [
         ("Has the update test passed for PR 2042 at 2c945613b8, so that I release hold D4667 and merge?", "gate-override", "", 2042),
         ("Merge PR 2043 at fc6af5d973?", "irreversible", "irreversible merge; the lead is unreachable", 2043),
@@ -33,8 +41,7 @@ fn a_merge_question_names_its_one_pr() {
     }
 }
 
-#[test]
-fn a_question_the_user_still_owes_is_no_merge_question() {
+fn leaves_what_the_user_owes() {
     for (why, data) in [
         (
             "look question",
@@ -104,8 +111,7 @@ fn a_question_the_user_still_owes_is_no_merge_question() {
     }
 }
 
-#[test]
-fn a_merge_settles_only_in_the_repo_the_row_was_asked_from() {
+fn settles_only_in_its_repo() {
     let data = row("Merge PR 1281?", "irreversible", "irreversible");
     let nodes = vec!["x-a".to_string()];
     let mut facts = RungFacts::default();
@@ -127,41 +133,5 @@ fn a_merge_settles_only_in_the_repo_the_row_was_asked_from() {
     assert!(
         settled(1281, &data, &nodes, &read),
         "read closed through cwd"
-    );
-}
-
-#[test]
-fn the_sweep_closes_a_merged_merge_question_whatever_its_class() {
-    let raw = r#"{"ts":"2026-12-30T02:10:57Z","type":"operator_question","source":"target","data":{"question_id":"D4671","question":"Merge PR 2043 at fc6af5d973?","class":"irreversible","why_user":"irreversible merge","cwd":"/repo","node":"x-a"}}"#;
-    let mut facts = RungFacts {
-        raw: raw.into(),
-        ..Default::default()
-    };
-    facts.repos.insert("/repo".into(), "github.com/o/r".into());
-    assert!(crate::needs::settled_questions(raw, &facts).is_empty());
-    facts
-        .merged_repos
-        .insert("x-a".into(), vec![(2043, "github.com/o/r".into())]);
-    let settled = crate::needs::settled_questions(raw, &facts);
-    assert_eq!(
-        settled,
-        vec![(
-            "D4671".to_string(),
-            "pr-merged: PR 2043 merged or closed".to_string()
-        )]
-    );
-}
-
-#[test]
-fn a_merge_question_leaves_the_user_only_where_a_lead_chain_exists() {
-    use crate::question_ladder::{has_lead_chain, merge_route, MergeRoute};
-    let dir = std::env::temp_dir().join(format!("fno-agent-merge-noleads-{}", std::process::id()));
-    let home = crate::paths::AgentsHome::at(dir.join("agents"));
-    home.ensure_root().unwrap();
-    // Most installs have no lead at all: the question stays with the user.
-    assert!(!has_lead_chain(&home));
-    assert_eq!(
-        merge_route(&home, &dir, Some("x-a"), Some("worker"), ""),
-        MergeRoute::User
     );
 }

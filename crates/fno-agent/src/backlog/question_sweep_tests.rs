@@ -112,6 +112,7 @@ fn failed_index_writes_are_reported_and_retried_without_advancing_the_stamp() {
 
 #[test]
 fn closes_pr_and_machine_questions_leaving_the_user_ask_open() {
+    closes_and_moves_merge_questions();
     // A resolved subject settles what it can: the paint ask closes
     // pr-merged (why_user never blocks that rule), the machine
     // question node-closed. The user-class ask is the filing node's
@@ -301,8 +302,9 @@ fn an_advisory_status_read_shares_one_graph_load_and_a_door_reads_the_store() {
     assert_eq!(whole_reads() - before, 1, "the door reads its six fields");
 }
 
-#[test]
-fn the_sweep_closes_a_merged_merge_question_and_moves_an_open_one_to_a_lead() {
+/// A merged merge question closes whatever its class, and an open one moves
+/// to a lead.
+fn closes_and_moves_merge_questions() {
     let home = tmp_home("merge");
     let row = |qid: &str, pr: u64| {
         format!(
