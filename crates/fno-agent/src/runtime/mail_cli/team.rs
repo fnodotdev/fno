@@ -4,7 +4,7 @@
 //! cap, style), stamp the sender from the owned identity, then re-exec this
 //! same binary as `announce send` and relay its streams verbatim. Three
 //! sanctioned divergences, all quieter than the oracle: the announce writer is
-//! `current_exe()` (the oracle PATH-looked-up `fno-agent` and refused when
+//! `agent_binary::resolve()` (the oracle PATH-looked-up `fno-agent` and refused when
 //! absent), the style word cap is the built-in mail cap (the Rust leg reads no
 //! `style.word_cap.mail` config), and an unresolvable self falls back to the
 //! operator sender through the same never-exit path the oracle used. The
@@ -22,7 +22,7 @@ use std::process::{Command, Stdio};
 /// `announce send` flags that take a value.
 const WRITER_VALUE_FLAGS: [&str; 2] = ["--subject", "--expires"];
 
-const USAGE: &str = "usage: fno agent mail team --scope <all|leads|<role>|project:<p>> <message>";
+const USAGE: &str = "usage: fno mail admin team --scope <all|leads|<role>|project:<p>> <message>";
 
 /// `team`: vet, stamp, and relay one broadcast through `announce send`.
 pub fn run_team(args: &[String]) -> i32 {
@@ -174,13 +174,7 @@ pub fn run_team(args: &[String]) -> i32 {
 
     let (sender_kind, sender) = sender_stamp(from_name.as_deref());
 
-    let exe = match std::env::current_exe() {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("error: mail team cannot resolve its own binary: {e}");
-            return 1;
-        }
-    };
+    let exe = crate::agent_binary::resolve();
     let mut argv: Vec<String> = vec![
         "announce".into(),
         "send".into(),
@@ -240,7 +234,7 @@ fn push_positional(message: &mut Option<String>, passthrough: &mut Vec<String>, 
 
 /// The team arm of the mail help, in the `mail` front's terse `println!` idiom.
 fn print_help() {
-    println!("fno-agent mail team - announce one body to a fleet scope as ONE bus line");
+    println!("fno mail admin team - announce one body to a fleet scope as ONE bus line");
     println!("  {USAGE}");
     println!("  --scope <all|leads|<role>|project:<p>>  fleet scope for the broadcast");
     println!("  --from-name <name>                      envelope identity (see send)");

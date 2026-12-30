@@ -138,7 +138,7 @@ enum Claim {
 fn resume_argv(sid: &str, text: &str) -> Vec<String> {
     [
         "fno",
-        "agents",
+        "agent",
         "session",
         "resume",
         sid,
@@ -199,17 +199,19 @@ fn run_pass_with(
         {
             continue;
         }
-        let mut disabled: Vec<String> = [
-            ["recovery", "enabled"].as_slice(),
-            ["autonomy", "enabled"].as_slice(),
-        ]
-        .iter()
-        .filter(|keys| {
-            crate::agents_config::config_lookup(Path::new(&row.cwd), keys).and_then(|v| v.as_bool())
-                == Some(false)
-        })
-        .map(|keys| keys.join("."))
-        .collect();
+        if row.is_stopped_on_purpose() {
+            report_skip(dry_run, row, "stopped");
+            continue;
+        }
+        let recovery =
+            crate::agents_config::config_lookup(Path::new(&row.cwd), &["recovery", "enabled"]);
+        let mut disabled: Vec<String> = Vec::new();
+        if recovery.and_then(|v| v.as_bool()) == Some(false) {
+            disabled.push("recovery.enabled".to_string());
+        }
+        if !crate::agents_config::autonomy_enabled(Path::new(&row.cwd)) {
+            disabled.push("autonomy.enabled".to_string());
+        }
         if !crate::autonomy_policy::restart_allowed(Path::new(&row.cwd)) {
             disabled.push("autonomy.mode".to_string());
         }
@@ -384,6 +386,12 @@ fn run_pass_with(
             })
         {
             report_skip(dry_run, row, "already_woken");
+            continue;
+        }
+        // Skipped before delivery, so no episode is journaled and the first
+        // pass after the window wakes it.
+        if crate::spawn::peak::entry_held(Path::new(&row.cwd), row, now / 1000).is_some() {
+            report_skip(dry_run, row, "provider_peak_hours");
             continue;
         }
         if dry_run {
@@ -568,8 +576,11 @@ fn run_pass(home: &AgentsHome, dry_run: bool) -> Result<u64, String> {
             .1
         },
         &|sid, drive, text| match drive {
-            Drive::TurnStart => match crate::codex_inject::deliver_via_codex_daemon_sync(sid, text)
-            {
+            Drive::TurnStart => match crate::codex_inject::deliver_via_codex_daemon_sync(
+                sid,
+                "fno/worker-wake",
+                text,
+            ) {
                 Ok(_)
                 | Err(crate::codex_inject::ReviewStartError::Reason("turn-start-unacked")) => {
                     Ok(())
@@ -589,7 +600,6 @@ fn run_pass(home: &AgentsHome, dry_run: bool) -> Result<u64, String> {
         &|sid, text| {
             let argv = [
                 "fno",
-                "agents",
                 "mail",
                 "send",
                 "--from-name",

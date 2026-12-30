@@ -1,7 +1,7 @@
 //! What work is stuck: a command process running far past its own deadline, and
 //! a single-flight lock whose holder pid is gone. One module answers "is any
 //! work stuck on this machine" for the three readers that page or print it
-//! (`fno agent status`, arm_watch, the lead check-in), so a hung `backlog
+//! (`fno agent session status`, arm_watch, the lead check-in), so a hung `backlog
 //! advance` can never again run 3h29m with the only signal a banner nobody
 //! sees.
 //!
@@ -479,7 +479,7 @@ fn unix_now() -> u64 {
         .unwrap_or(0)
 }
 
-/// The `fno agent status` JSON shape: the two finding lists, or one error.
+/// The `fno agent session status` JSON shape: the two finding lists, or one error.
 pub fn status_value(cwd: &Path) -> Value {
     match collect(cwd) {
         Ok(findings) => {
@@ -509,7 +509,7 @@ pub fn status_value(cwd: &Path) -> Value {
     }
 }
 
-/// The `fno agent status` stuck-work object, read once into typed fields.
+/// The `fno agent session status` stuck-work object, read once into typed fields.
 #[derive(serde::Deserialize, Default)]
 struct StuckStatus {
     error: Option<String>,

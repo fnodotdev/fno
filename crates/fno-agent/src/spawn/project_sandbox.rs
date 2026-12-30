@@ -304,7 +304,6 @@ fn first_fleet_steps() -> Vec<Vec<String>> {
         ]),
         step(&[
             "fno",
-            "agent",
             "mail",
             "send",
             "worker",
@@ -343,10 +342,9 @@ fn run_first_fleet(manifest: &Manifest) -> i32 {
         let Some((program, rest)) = words.split_first() else {
             continue;
         };
-        let mut cmd = Command::new(program);
-        cmd.args(rest).current_dir(&demo);
+        let mut cmd = fno_proto::git::tool_in(program, rest, &demo);
         apply_env(&mut cmd, manifest);
-        if !step_succeeds(&mut cmd, words.get(2).is_some_and(|w| w == "mail")) {
+        if !step_succeeds(&mut cmd, words.get(1).is_some_and(|w| w == "mail")) {
             eprintln!(
                 "recipe {RECIPE_FIRST_FLEET}: step failed: {}",
                 words.join(" ")
@@ -359,7 +357,7 @@ fn run_first_fleet(manifest: &Manifest) -> i32 {
         "  read in the sandbox: fno config project sandbox shell {}",
         manifest.name
     );
-    println!("    mail        fno agent mail unread worker");
+    println!("    mail        fno mail unread worker");
     println!("    board       fno backlog list");
     println!("    provenance  fno agent session list");
     println!(

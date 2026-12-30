@@ -12,7 +12,7 @@ use crate::mail_control_drain::read_cursor_file;
 use fno_mail::log::read_bus_segments;
 
 const HELP: &str = "\
-usage: fno-agent mail unread [--name NAME] [-n NAME] [--mine] [--json] [-J] [--help]
+usage: fno mail unread [--name NAME] [-n NAME] [--mine] [--json] [-J] [--help]
 
 Show unread bus messages addressed to NAME (cursor-filtered): the bus log
 scanned oldest-first, rows addressed to NAME after its ack cursor. With
@@ -97,7 +97,7 @@ pub fn run(args: &[String]) -> i32 {
         );
     }
     println!();
-    println!("to answer one: fno agent mail reply --to <id> --body \"...\"");
+    println!("to answer one: fno mail reply --to <id> --body \"...\"");
     0
 }
 

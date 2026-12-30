@@ -1,6 +1,7 @@
 //! The daemon's 300-second machine sample arm.
 
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
+use crate::footprint_cause::program_label;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -719,7 +720,7 @@ fn notice_body(reason: &str, sample: &MachineSample) -> String {
     let top: Vec<String> = sample
         .top_cpu
         .iter()
-        .map(|row| format!("{} ({:.1}%)", row.command, row.cpu_pct))
+        .map(|row| format!("{} ({:.1}%)", program_label(&row.command), row.cpu_pct))
         .collect();
     if !top.is_empty() {
         body.push_str(" top: ");
@@ -1037,10 +1038,16 @@ pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
             outcome
         };
         sample.verdict = Some(outcome.verdict.clone());
-        let _ = journal.append(
-            "machine_sample",
-            sample.to_data(&outcome.verdict, busy_band, LOAD_PER_CORE_BAND),
-        );
+        let mut data = sample.to_data(&outcome.verdict, busy_band, LOAD_PER_CORE_BAND);
+        if let Some(fields) = data.as_object_mut() {
+            fields.insert(
+                "daemon_cpu_alarm".into(),
+                serde_json::json!(crate::runtime::cpu_alarm::reading()),
+            );
+        }
+        if let Err(error) = journal.append("machine_sample", data) {
+            tracing::warn!(%error, "machine sample write failed");
+        }
         // The capacity loop reads the same sample the arm just took: one
         // machine, one reader, the AIMD state the gate and the gauges share.
         let now_epoch = chrono::Utc::now().timestamp();

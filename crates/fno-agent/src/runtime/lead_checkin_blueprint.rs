@@ -329,13 +329,14 @@ fn startable_now(row: &Value) -> bool {
         .unwrap_or_default()
         .pr_number
         .is_some_and(|v| !v.is_null());
-    matches!(s_str(row, "status"), Some("ready" | "next"))
-        && s_str(row, "type") != Some("epic")
+    s_str(row, "type") != Some("epic")
         && !worked
         && matches!(
             crate::backlog_ready::dispatch_hold(row),
             crate::backlog_ready::HoldState::Absent
         )
+        // Asked last: it can open the plan file.
+        && matches!(crate::graph_store::live_status(row), Some("ready" | "next"))
 }
 
 /// The node and then its ancestors, nearest first. A parent cycle ends the walk.
@@ -664,7 +665,16 @@ pub(crate) fn r_blueprint(
         })
         .cloned()
         .collect();
-    for row in idea_rows.iter().chain(roots.iter()) {
+    let answered =
+        |command: &str, id: &str| outside.answered.contains(&start_command(command, id, true));
+    // The line cap cuts answered rows first. A cut row that waits for its first
+    // answer is scope work, and the drained read below does not see it.
+    let mut ideas: Vec<&Value> = idea_rows.iter().chain(roots.iter()).collect();
+    ideas.sort_by_key(|row| {
+        crate::lead_checkin::s_str(row, "id")
+            .is_some_and(|id| answered("/blueprint", id) || answered("/target", id))
+    });
+    for row in ideas {
         let Some(id) = crate::lead_checkin::s_str(row, "id") else {
             continue;
         };
@@ -725,8 +735,6 @@ pub(crate) fn r_blueprint(
     let is_seat_row = |id: &str| seat_pairs.iter().any(|(r, _)| r == id);
     candidates.retain(|id| !is_seat_row(id));
     target_ready.retain(|id| !is_seat_row(id));
-    let answered =
-        |command: &str, id: &str| outside.answered.contains(&start_command(command, id, true));
     // An answered row keeps its line but never takes a start slot from a row
     // the lead has not answered yet.
     candidates.sort_by_key(|id| answered("/blueprint", id));
@@ -755,7 +763,8 @@ pub(crate) fn r_blueprint(
     } else {
         "two per lead".to_string()
     };
-    let undispatched = crate::lead_checkin::board_queue(board, "undispatched").ok();
+    let undispatched_read = crate::lead_checkin::board_queue(board, "undispatched");
+    let undispatched = undispatched_read.as_ref().ok().copied();
     let plans_ready =
         undispatched.and_then(|q| q.get("count").and_then(Value::as_u64).map(|c| c as usize));
     // Planned, unclaimed rows: the plan is done, so the next move is a build
@@ -862,7 +871,7 @@ pub(crate) fn r_blueprint(
     }
     // A drained scope names adjacent work instead of a bare no-change beat:
     // nothing to start, route or build here that the lead has not answered.
-    let drained = candidates.iter().all(|id| answered("/blueprint", id))
+    let all_answered = candidates.iter().all(|id| answered("/blueprint", id))
         && target_ready
             .iter()
             .chain(&plan_ready)
@@ -870,6 +879,11 @@ pub(crate) fn r_blueprint(
         && seat_leads
             .iter()
             .all(|s| outside.answered.contains(&seat_command(&s.scope)));
+    // An unread queue can hold planned work, so it is never a drained scope.
+    if let (true, Err(error)) = (all_answered, &undispatched_read) {
+        skips.push(json!({"id": null, "reason": format!("no outside offer: {error}")}));
+    }
+    let drained = all_answered && undispatched_read.is_ok();
     let offers = if drained {
         let room = ceiling.saturating_sub(running);
         adjacent_offers(scope, entries, outside, &queued, floor, OFFER_LINES, room)

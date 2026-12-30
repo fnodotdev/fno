@@ -237,10 +237,8 @@ fn stale_lock_notice(command: &str, ctx: &Ctx) -> Option<String> {
     }
     let lock = ctx.probes.stale_index_lock()?;
     Some(format!(
-        "[fno stale index.lock] notice: {} is 0 bytes and no git process runs, so `git {sub}` \
-         fails with 'Unable to create index.lock'. A killed git left it. `rm '{}'` clears it; \
-         the command proceeds.",
-        lock.display(),
+        "[fno stale index.lock] notice: {} is empty, at least 10 minutes old, and lsof found no holder. \
+         `git {sub}` may fail until the daemon checks it again and removes it; the command proceeds.",
         lock.display()
     ))
 }

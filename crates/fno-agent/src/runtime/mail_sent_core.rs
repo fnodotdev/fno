@@ -65,10 +65,13 @@ pub fn landed_envelope(id: &str, now_iso: &str, m: &Value) -> Value {
 }
 
 const SENT_HELP: &str = "\
-usage: fno agent mail sent [--unclaimed] [-u] [--from-name NAME] [--json] [-J] [--help]
+usage: fno mail admin sent [--unclaimed] [-u] [--from-name NAME] [--json] [-J] [--help]
 
 List mail this session sent, with the claim state the recipient's cursor
 implies.
+
+A row still queued past the drain window may read refused on the shared
+store, with its reason: fno mail admin sent-remote shows that view.
 
 options:
   -u, --unclaimed    only mail still unclaimed past the nag window
@@ -171,9 +174,9 @@ pub fn run_sent(
     }
     println!(
         "\nunclaimed means the recipient never read it. Wake it first - \
-         fno agent peek <recipient> to check, fno agent resume <recipient> \
+         fno agent session peek <recipient> to check, fno agent session resume <recipient> \
          to wake (the wake lane delivers); withdraw one only when stale: \
-         fno agent mail withdraw <id>"
+         fno mail admin withdraw <id>"
     );
     0
 }

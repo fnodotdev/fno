@@ -124,3 +124,55 @@ fn refusals_quote_the_line_they_read_and_the_shape_they_want() {
     assert!(joined.contains("'What happens next:'"), "{joined}");
     assert!(answer.qid.is_none(), "a refusal mints no id");
 }
+
+/// The command path, not the intake alone: the ask reads the live laws
+/// itself, and the template word prints the template.
+#[test]
+#[allow(clippy::disallowed_methods)] // the binary under test; the runner's timeout bounds it
+fn the_ask_command_reads_live_laws_and_prints_its_template() {
+    let home = tmp_root("cmd");
+    std::fs::create_dir_all(home.join(".fno")).unwrap();
+    let law = serde_json::json!({
+        "type": "operator_decision",
+        "ts": chrono::Utc::now().to_rfc3339(),
+        "source": "backlog",
+        "data": {"decision_id": "d-0000abcd", "subject": "net-zero-python-repair",
+                 "decision": "a net zero repair needs no grant",
+                 "authority_source": "operator"},
+    });
+    std::fs::write(home.join(".fno/decisions.jsonl"), format!("{law}\n")).unwrap();
+    let ask = |words: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_fno-agent"))
+            .args(["compaction", "outstanding", "ask"])
+            .args(words)
+            .current_dir(&home)
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", &home)
+            .env("FNO_AGENT_HOME", home.join(".fno/agents"))
+            .output()
+            .expect("the fno-agent binary runs")
+    };
+
+    let refused = ask(&[
+        "Is a net zero python repair legal with no grant?",
+        "--audience",
+        "internal",
+        "--why",
+        "test",
+    ]);
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert_eq!(refused.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("a live decision already rules on 'net-zero-python-repair'"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("lookup failed"), "{stderr}");
+
+    let template = ask(&["--question-file", "template"]);
+    assert_eq!(template.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&template.stdout),
+        fno_agent::question_intake::QUESTION_TEMPLATE
+    );
+}

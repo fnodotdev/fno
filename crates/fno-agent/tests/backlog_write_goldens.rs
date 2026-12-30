@@ -820,13 +820,23 @@ fn run_case(case: &Case) {
     println!("PASS {}", case.name);
 }
 
+/// Run every case before failing, so one run prints every mismatch.
+fn run_cases(cases: &[Case]) {
+    let failed: Vec<&str> = cases
+        .iter()
+        .filter(|case| {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_case(case))).is_err()
+        })
+        .map(|case| case.name.as_str())
+        .collect();
+    assert!(failed.is_empty(), "failed cases: {failed:?}");
+}
+
 #[test]
 fn replay_backlog_update_goldens() {
     let cases = load_cases("tests/golden/backlog_update/cases.jsonl");
     assert!(!cases.is_empty(), "no update goldens");
-    for case in &cases {
-        run_case(case);
-    }
+    run_cases(&cases);
     if regen_enabled() {
         regen_write("tests/golden/backlog_update/cases.jsonl");
     }
@@ -836,9 +846,7 @@ fn replay_backlog_update_goldens() {
 fn replay_backlog_rank_goldens() {
     let cases = load_cases("tests/golden/backlog_rank/cases.jsonl");
     assert!(!cases.is_empty(), "no rank goldens");
-    for case in &cases {
-        run_case(case);
-    }
+    run_cases(&cases);
     if regen_enabled() {
         regen_write("tests/golden/backlog_rank/cases.jsonl");
     }
@@ -848,9 +856,7 @@ fn replay_backlog_rank_goldens() {
 fn replay_backlog_add_goldens() {
     let cases = load_cases("tests/golden/backlog_add/cases.jsonl");
     assert!(!cases.is_empty(), "no add goldens");
-    for case in &cases {
-        run_case(case);
-    }
+    run_cases(&cases);
     if regen_enabled() {
         regen_write("tests/golden/backlog_add/cases.jsonl");
     }
@@ -860,9 +866,7 @@ fn replay_backlog_add_goldens() {
 fn replay_backlog_idea_goldens() {
     let cases = load_cases("tests/golden/backlog_idea/cases.jsonl");
     assert!(!cases.is_empty(), "no idea goldens");
-    for case in &cases {
-        run_case(case);
-    }
+    run_cases(&cases);
     if regen_enabled() {
         regen_write("tests/golden/backlog_idea/cases.jsonl");
     }

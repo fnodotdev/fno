@@ -778,7 +778,7 @@ pub(crate) fn held_from_pages(
     rows.into_iter().map(|(_, v)| v).collect()
 }
 
-/// The workers payload, the `fno agent top --json --subagents` answer read
+/// The workers payload, the `fno agent fleet top --json --subagents` answer read
 /// in process, shared by the workers and quiet readings.
 pub(crate) fn fetch_workers_payload() -> Result<Value, String> {
     Ok(crate::agents_top::payload(true, false))
@@ -999,7 +999,7 @@ pub(crate) fn held_lines(readings: &[crate::lead_checkin::Reading]) -> Vec<Strin
             .filter(|n| !n.is_empty() && *n != "none");
         match node {
             Some(n) => lines.push(format!(
-                "  {n} on question {shown}; answer with: fno backlog decide {n} \"<ruling>\" --question-id {shown}{suffix}"
+                "  {n} on question {shown}; answer with: fno inbox decide {n} \"<ruling>\" --question-id {shown}{suffix}"
             )),
             None => lines.push(format!(
                 "  question {shown}: {} If this team asked it: fno inbox outstanding clear {shown} --answer \"<answer>\" --authority role{suffix}",

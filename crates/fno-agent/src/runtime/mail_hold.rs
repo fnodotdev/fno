@@ -17,7 +17,8 @@
 //! The delivery gate (C15, C16) lives here too: it answers whether mail to a
 //! session delivers live now. Own sends pass every hold, and `control:` mail
 //! passes a hold the user set; a live conversation hold keeps both, so a
-//! live chat is never broken into. The receipt names when it ends.
+//! live chat is never broken into. Only the user's own answer to a question
+//! passes a conversation hold. The receipt names when it ends.
 
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use crate::pid::Pid;
@@ -383,10 +384,7 @@ pub(crate) fn clock_description(hold: &Hold) -> String {
 /// production leaves it unset and the tests point it at an argv-logging stub.
 pub(crate) fn spawn_release_timer(session_id: &str) {
     let seam = std::env::var_os("FNO_AGENT_TIMER_EXE").map(std::path::PathBuf::from);
-    let Some(exe) = seam.or_else(|| std::env::current_exe().ok()) else {
-        eprintln!("mail-hold: release timer did not start: cannot resolve the running binary");
-        return;
-    };
+    let exe = seam.unwrap_or_else(crate::agent_binary::resolve);
     let mut cmd = Command::new(exe);
     cmd.args(["mail", "hold-release", "--handle", session_id])
         .stdin(Stdio::null())
@@ -397,6 +395,7 @@ pub(crate) fn spawn_release_timer(session_id: &str) {
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
+    crate::old_spelling::hand_over(&mut cmd);
     match cmd.spawn() {
         // The timer child runs unwaited; the daemon drain reaps it by pid.
         Ok(child) => crate::orphan_reap::release_child(child.id()),
@@ -567,7 +566,8 @@ pub struct GateVerdict {
     /// True when the mail may deliver live now.
     pub deliver: bool,
     /// Why a held send delivered anyway: the caller IS the recipient
-    /// (`own`), or the body opens with a `control:` directive line
+    /// (`own`), the send is the user's answer to the recipient's question
+    /// (`answer`), or the body opens with a `control:` directive line
     /// (`control`).
     pub pass: Option<&'static str>,
     /// The C16 receipt naming when the hold ends. `None` for a mail-only
@@ -685,6 +685,133 @@ fn hold_receipt(hold: &Hold, name: &str, now: chrono::DateTime<chrono::Utc>) -> 
 /// that hold its lock. Pub for the door contracts (tests/hold_arm_door.rs);
 /// the send lanes are the production callers.
 pub fn gate(token: &str, body: Option<&str>, now: chrono::DateTime<chrono::Utc>) -> GateVerdict {
+    let answer_to = std::env::var(USER_ANSWER_ENV).ok();
+    gate_with(token, body, now, answer_to.as_deref())
+}
+
+/// Set by the question close on the one `mail send` that carries the user's
+/// own answer, naming the question. It is inherited by the send's own
+/// children, so every gate along the send answers the same way. The value is
+/// only a name: the pass rests on the stored rows ([`user_answer_passes`]).
+pub(crate) const USER_ANSWER_ENV: &str = "FNO_ANSWER_QUESTION";
+
+/// How long after the user's answer is recorded its pass stays good. The send
+/// follows the close at once; an older answer is never replayed into a chat.
+const ANSWER_PASS_S: i64 = 600;
+
+#[derive(serde::Deserialize)]
+struct AskLine {
+    #[serde(rename = "type")]
+    kind: String,
+    data: AskData,
+}
+
+#[derive(serde::Deserialize)]
+struct AskData {
+    #[serde(default)]
+    question_id: String,
+    #[serde(default)]
+    item_id: String,
+    #[serde(default)]
+    session_id: String,
+    #[serde(default)]
+    asker: String,
+}
+
+fn spent_path(qid: &str) -> PathBuf {
+    crate::state_layout::place_in(&state_root(), "mail-hold", &format!("spent/{qid}"))
+}
+
+/// Mark the answer to `qid` as sent: its pass is good once.
+pub fn spend_answer_pass(qid: &str) {
+    let path = spent_path(qid);
+    let written = path
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(&path, ""));
+    if let Err(e) = written {
+        let shown = crate::numbers::display(qid);
+        eprintln!("mail-hold: the answer pass for {shown} is not marked spent: {e}");
+    }
+}
+
+/// Whether the stored rows say a send to `session_id` carries the user's own
+/// answer to `qid`: the live decision is the user's proven word and recent,
+/// the session asked the question, and nothing delivered or spent it yet. A
+/// read that fails passes nothing.
+fn user_answer_passes(qid: &str, session_id: &str, now: chrono::DateTime<chrono::Utc>) -> bool {
+    if qid.is_empty() || !qid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return false;
+    }
+    if spent_path(qid).exists() {
+        return false;
+    }
+    let Ok(connection) = crate::backlog::open(&crate::graph_get::default_graph_path()) else {
+        return false;
+    };
+    let Ok(Some((decided_at, _, data))) = crate::backlog::decisions::live_answer(&connection, qid)
+    else {
+        return false;
+    };
+    let recent = chrono::DateTime::parse_from_rfc3339(&decided_at)
+        .is_ok_and(|at| (now - at.with_timezone(&chrono::Utc)).num_seconds() <= ANSWER_PASS_S);
+    let from_user = serde_json::from_str::<serde_json::Value>(&data)
+        .is_ok_and(|row| crate::question_clear::is_from_user(&row));
+    if !recent || !from_user {
+        return false;
+    }
+    let path = crate::provider_cap::questions_path(&AgentsHome::from_env());
+    let Ok(raw) = crate::event_store::journal_text_checked(
+        &path,
+        &crate::event_store::EventQuery::of_types(&["operator_question", "attention_delivery"]),
+    ) else {
+        return false;
+    };
+    let mut asked = false;
+    for line in crate::event_store::activity_text(&raw).lines() {
+        let Ok(row) = serde_json::from_str::<AskLine>(line) else {
+            continue;
+        };
+        if row.kind == "attention_delivery" && row.data.item_id == qid {
+            return false;
+        }
+        if row.kind == "operator_question" && row.data.question_id == qid {
+            let session = identity_key(session_id);
+            asked = if row.data.session_id.is_empty() {
+                row.data.asker.len() >= 8 && session.starts_with(&identity_key(&row.data.asker))
+            } else {
+                identity_key(&row.data.session_id) == session
+            };
+        }
+    }
+    asked
+}
+
+/// How far back an unsent line still stops the user's answer from passing a
+/// conversation hold.
+pub(crate) const ANSWER_DRAFT_LOOKBACK_MS: i64 = 24 * 3600 * 1000;
+
+/// Whether the user's prompt line at `session_id` holds text they have not
+/// sent.
+pub(crate) fn holds_unsent_text(session_id: &str, now: chrono::DateTime<chrono::Utc>) -> bool {
+    let journal = AgentsHome::from_env().events_jsonl();
+    crate::operator_witness::typing_state_within(
+        &journal,
+        session_id,
+        now.timestamp_millis(),
+        ANSWER_DRAFT_LOOKBACK_MS,
+    )
+    .draft
+}
+
+/// [`gate`] with the answered question as a value: `answer_to` names it, and
+/// the stored rows decide whether this send is the user's answer to it.
+pub fn gate_with(
+    token: &str,
+    body: Option<&str>,
+    now: chrono::DateTime<chrono::Utc>,
+    answer_to: Option<&str>,
+) -> GateVerdict {
     let deliver = |pass| GateVerdict {
         deliver: true,
         pass,
@@ -704,6 +831,17 @@ pub fn gate(token: &str, body: Option<&str>, now: chrono::DateTime<chrono::Utc>)
     };
     if caller_is_recipient(&sid) {
         return deliver(Some("own"));
+    }
+    // A conversation hold keeps others out of the user's chat. The user's own
+    // answer comes from the holder of that chat, so it passes, unless their
+    // prompt line holds unsent text. A hold the user set keeps it.
+    if hold
+        .as_ref()
+        .is_some_and(|h| h.set_by() == SetBy::Conversation)
+        && answer_to.is_some_and(|qid| user_answer_passes(qid, &sid, now))
+        && !holds_unsent_text(&sid, now)
+    {
+        return deliver(Some("answer"));
     }
     // The control pass splits by hold kind. A hold the user set lets a
     // `control:` directive through: that lane is how a peer or daemon
@@ -863,9 +1001,7 @@ fn runner_bin() -> std::ffi::OsString {
     if let Some(pin) = std::env::var_os("FNO_AGENT_RUNNER_BIN").filter(|v| !v.is_empty()) {
         return pin;
     }
-    std::env::current_exe()
-        .map(|exe| exe.into_os_string())
-        .unwrap_or_else(|_| std::ffi::OsString::from("fno-agent"))
+    crate::agent_binary::resolve().into_os_string()
 }
 
 /// What one poll of the parked store did.
@@ -929,7 +1065,7 @@ fn drain_parked_once(session_id: &str) -> DrainPoll {
             return DrainPoll::Stalled;
         };
         let mut cmd = Command::new(crate::scrape::fno_bin());
-        cmd.args(["agents", "mail", "send", session_id, &payload, "--raw"]);
+        cmd.args(["mail", "send", session_id, &payload, "--raw"]);
         match cmd.status() {
             Ok(status) if status.success() => {
                 let _ = std::fs::remove_file(&file);

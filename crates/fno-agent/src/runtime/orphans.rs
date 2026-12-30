@@ -599,7 +599,7 @@ fn seen_key(f: &Finding) -> String {
 pub fn seen_path() -> PathBuf {
     let out = crate::bounded_cmd::output_with_timeout_result(
         {
-            let mut c = std::process::Command::new("git");
+            let mut c = fno_proto::git::git_in(".");
             c.args(["rev-parse", "--show-toplevel"]);
             c
         },
@@ -683,7 +683,7 @@ fn round_to(value: f64, places: u32) -> f64 {
 }
 
 /// The `fno-agent census --orphans` door. Hidden, like the command it serves:
-/// `fno agent orphans [--reap] [--quiet-unless-new] [--json]` routes here.
+/// `fno agent fleet orphans [--reap] [--quiet-unless-new] [--json]` routes here.
 /// Exit 2 on a broken scan, WITHOUT an orphan count: a clean machine and a
 /// half-blind instrument must never print the same line.
 pub fn run(args: &[String]) -> i32 {
@@ -696,7 +696,7 @@ pub fn run(args: &[String]) -> i32 {
             "--quiet-unless-new" => quiet = true,
             "--json" | "-J" => as_json = true,
             other => {
-                eprintln!("fno agent orphans: unknown flag {other}");
+                eprintln!("fno agent fleet orphans: unknown flag {other}");
                 return 2;
             }
         }
@@ -751,7 +751,7 @@ fn repo_roots() -> Vec<String> {
         }
     }
     let cmd = {
-        let mut c = std::process::Command::new("git");
+        let mut c = fno_proto::git::git_in(".");
         c.args(["worktree", "list", "--porcelain"]);
         c
     };

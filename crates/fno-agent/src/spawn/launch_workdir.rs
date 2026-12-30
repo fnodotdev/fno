@@ -97,7 +97,7 @@ fn decide(payload: &Value) -> (Value, Option<String>) {
 
     let mut cmd = vec![crate::scrape::fno_bin().to_string_lossy().into_owned()];
     cmd.extend([
-        "agents".to_string(),
+        "agent".to_string(),
         "workspace".to_string(),
         "worktree".to_string(),
         "ensure".to_string(),
@@ -301,6 +301,48 @@ pub(crate) fn ensure_node_workdir(
         }),
         _ => Err("launch-workdir answered neither a workdir nor a hold".to_string()),
     }
+}
+
+/// Why a target worker has no folder to start in.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum TargetWorkdirError {
+    #[error("node {node}: {reason}")]
+    Held { node: String, reason: String },
+    #[error("node {node}: target worktree disappeared before the worker started: {}", .path.display())]
+    Gone { node: String, path: PathBuf },
+}
+
+/// The one folder a target worker is born in. A node-backed target whose
+/// requested folder is the repository's canonical checkout moves to the node's
+/// worktree. Every other shape keeps the requested path: a seed that is no
+/// target, no node, a folder that is already a worktree, and a worktree policy
+/// of `never`, where the ensure answers the canonical path itself.
+pub(crate) fn target_workdir(
+    cwd: &Path,
+    node: Option<&str>,
+    seed: &str,
+    harness: &str,
+) -> Result<PathBuf, TargetWorkdirError> {
+    let is_target = seed
+        .split_whitespace()
+        .next()
+        .and_then(crate::provider::parse_command_token)
+        .is_some_and(|(command, _)| command == "target");
+    let node = match node.filter(|node| !node.is_empty()) {
+        Some(node) if is_target && crate::canonical_check::is_canonical_checkout(cwd) => node,
+        _ => return Ok(cwd.to_path_buf()),
+    };
+    let ensured = ensure_node_workdir(cwd, node, harness).map_err(|reason| {
+        let node = node.to_string();
+        TargetWorkdirError::Held { node, reason }
+    })?;
+    if !ensured.path.is_dir() {
+        return Err(TargetWorkdirError::Gone {
+            node: node.to_string(),
+            path: ensured.path,
+        });
+    }
+    Ok(ensured.path)
 }
 
 #[cfg(test)]

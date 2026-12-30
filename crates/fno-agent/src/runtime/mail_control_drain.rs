@@ -634,6 +634,11 @@ pub(crate) fn tool_boundary(
     if let Some(p) = &pending {
         notify::acknowledge(bus_dir, &msgs, p);
     }
+    // A row still in flight leaves the stamp alone: the next call retries,
+    // because a failed send unmarks without touching the bus.
+    if pending.as_ref().is_some_and(|p| p.blocked) {
+        return;
+    }
     let until = if live {
         seen
     } else {
@@ -663,6 +668,20 @@ pub fn drain(bus_dir: &Path, session: &str) -> Option<Landed> {
     let msgs = crate::mail_notify_self::read_bus(bus_dir);
     let retracted = withdrawn_ids(&msgs);
     let present = present_mail_ids(&crate::claude_drive::claude_projects_dir(), session);
+
+    // Controls after a row still in flight wait with it. A row the cursor or
+    // its hosted twin retired keeps its mark until expiry but holds nothing.
+    let unread: Vec<&Value> = forms
+        .iter()
+        .flat_map(|f| unread_messages(bus_dir, &msgs, f))
+        .collect();
+    let rows: Vec<&Value> = msgs
+        .iter()
+        .filter(|m| unread.iter().any(|u| std::ptr::eq(*u, *m)))
+        .collect();
+    let cut = crate::mail_inflight::first_marked(&rows, session)
+        .and_then(|i| rows.get(i))
+        .and_then(|row| msgs.iter().position(|m| std::ptr::eq(m, *row)));
 
     let mut rendered: Vec<String> = Vec::new();
     let mut ids: Vec<String> = Vec::new();
@@ -700,6 +719,9 @@ pub fn drain(bus_dir: &Path, session: &str) -> Option<Landed> {
                 });
             }
         }
+        if let Some(cut) = cut {
+            controls.retain(|m| msgs.iter().take(cut).any(|x| std::ptr::eq(x, *m)));
+        }
         if controls.is_empty() {
             continue;
         }
@@ -712,8 +734,7 @@ pub fn drain(bus_dir: &Path, session: &str) -> Option<Landed> {
             let ts = m.get("ts").and_then(Value::as_str).unwrap_or("");
             let body = m.get("body").and_then(Value::as_str).unwrap_or("");
             rendered.push(format!(
-                "\n--- from {from} ({ts})  id:{} ---\n{}",
-                crate::numbers::mail_token(id),
+                "\n--- from {from} ({ts})  id:{id} ---\n{}",
                 body.trim_end_matches('\n')
             ));
             ids.push(id.to_string());
@@ -728,8 +749,11 @@ pub fn drain(bus_dir: &Path, session: &str) -> Option<Landed> {
             write_cursor(bus_dir, form, &last_id);
         }
     }
-    for form in &forms {
-        let _ = std::fs::remove_file(flag_path(bus_dir, form));
+    // A cut pass keeps the flags, so the waiting controls are read again.
+    if cut.is_none() {
+        for form in &forms {
+            let _ = std::fs::remove_file(flag_path(bus_dir, form));
+        }
     }
     if ids.is_empty() {
         return None;
@@ -737,7 +761,7 @@ pub fn drain(bus_dir: &Path, session: &str) -> Option<Landed> {
     let joined = rendered.join("\n");
     let defanged = defang(&joined);
     let context = format!(
-        "<system-reminder>\n[fno agent mail] CONTROL delivery (tool boundary):{defanged}\n</system-reminder>"
+        "<system-reminder>\n[fno mail] CONTROL delivery (tool boundary):{defanged}\n</system-reminder>"
     );
     Some(Landed { context, ids })
 }

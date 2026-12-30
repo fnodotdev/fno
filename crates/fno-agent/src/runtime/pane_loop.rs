@@ -167,7 +167,7 @@ pub fn run_arm(args: &[String]) -> i32 {
             0
         }
         Err(message) => {
-            eprintln!("fno-agent loops arm: {message}");
+            eprintln!("fno agent loop control arm: {message}");
             2
         }
     }
@@ -242,7 +242,7 @@ pub fn run_disarm(args: &[String]) -> i32 {
             0
         }
         Err(message) => {
-            eprintln!("fno-agent loops disarm: {message}");
+            eprintln!("fno agent loop control disarm: {message}");
             2
         }
     }
@@ -629,7 +629,7 @@ mod tests {
         }
     }
 
-    const IDLE_FRAME: &str = "Churned for 4s · done (0 files changed)";
+    const IDLE_FRAME: &str = "Churned for 4s · done (0 files changed)\n❯ ";
     const ASK_FRAME: &str = "model reply\n allow Bash ls?  [y] yes  [n] no";
     const BUSY_FRAME: &str = "Churning… 12s  (esc to interrupt)";
     const CHECK_PROMPT: &str = "check CI";

@@ -392,6 +392,7 @@ pub fn run(session: &str) -> i32 {
 fn run_inner(session: &str) -> Result<i32, String> {
     // An interactive client drops an inherited worker identity: no composer child reads as agent-origin.
     std::env::remove_var("FNO_AGENT_SELF");
+    crate::trusted_config::set_note_sink(|note| crate::mux_log::client("warn", note));
     // Resolve + record the config warning BEFORE any early exit below (the
     // nested-session guard, an invalid session name): a pinned config whose
     // dir diverged must say so on every path, not only the happy attach. The
@@ -1052,7 +1053,7 @@ pub(crate) struct View {
     /// mutation runs under `ConnectionsView::acting`.
     #[allow(clippy::type_complexity)]
     conn_action: Option<(Vec<String>, Vec<(String, String)>, bool)>,
-    /// The last `fno doctor update --check` probe's outcome, or
+    /// The last `fno update --check` probe's outcome, or
     /// `None` before the first one lands. `build_sideline_menu` reads this
     /// directly rather than waiting on a fresh probe, so the menu always
     /// opens instantly (Locked Decision 4).
@@ -1342,7 +1343,7 @@ pub(crate) use overlay_lines::nav_overlay_lines;
 use overlay_lines::squad_peek_lines;
 pub(crate) use overlay_lines::{humanize_age, humanize_ago, nav_agent_tokens, peek_overlay_lines};
 mod decisions_view;
-mod messages_view;
+pub(crate) mod messages_view;
 mod org_board;
 pub(crate) mod org_pages;
 pub(crate) mod org_seats;
@@ -3996,7 +3997,7 @@ async fn attach_and_run(
                 }
                 Ok(ServerMsg::Bye { reason }) => break Ok(exit_with_notice(reason)),
                 Err(ProtoError::Closed) => {
-                    break Ok(exit_with_notice("session ended (server closed)".into()));
+                    break Ok(exit_with_notice(crate::proto::reopen_line(&view.session)));
                 }
                 // A decode failure mid-session is not a clean IO drop. It is
                 // either a corrupt/truncated frame on the socket, or a newer

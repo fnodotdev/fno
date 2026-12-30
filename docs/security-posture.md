@@ -17,6 +17,27 @@ You must run the loop only against plans you have read or trust the author of. S
 - **Plans from the footnote repository's `examples/` folder:** reviewed and safe.
 - **Plans from random contributors, bug reports, gists, or untrusted sources:** read them carefully before running. The loop will execute them with your credentials.
 
+## What a project file can change
+
+For the keys in the table below, a repository's `.fno/config.toml` never gives fno more authority than your machine config. The machine config is `~/.fno/config.toml`, or the absolute `.toml` file `FNO_CONFIG` names.
+
+| Key | What a project value can do |
+|---|---|
+| `event_rules`, `dispatch.command_registry`, `dispatch.command` | nothing: machine config only |
+| `model_routing.providers`, `model_routing.extra_env` | nothing: machine config only |
+| `accounts.records`, `accounts.combos`, `accounts.failover` | nothing: machine config only |
+| `review.bot_identity`, `review.bot_token_env`, `review.peer_identity`, `review.peer_token_env` | nothing: machine config only |
+| `state_dir` | nothing for the approvals store |
+| `guards.preset` | pick a stricter preset: strict, then standard, then off |
+| `autonomy.mode` | pick a stricter mode: ask, then balanced, then yolo |
+| `autonomy.enabled`, `accounts.auto_switch` | switch it off |
+| `autonomy.allow`, `dispatch.allowed_commands`, `approvals.authorized_principals` | drop entries the machine grants |
+| `accounts.active`, `accounts.active_combo` | name a machine record or combo |
+
+Project config does not change how an agent starts. A project file sets only the launch keys on an allow list, `PROJECT_LAUNCH_KEYS` in `crates/fno-agent/src/trusted_config.rs`. The list holds `effort`, pane grouping, the worker name, and the timers and limits of `agents`, `dispatch`, `think_spawn` and `provider_cap`. It holds the strict side of a few switches, so a project file can withhold `auto_merge.grant` and never give it. It also holds the keys in the table above under their own rules. A limit sets how many agents run, not what an agent can do. Every other launch key comes from the machine config. fno prints one line that names each project key it leaves out. `fno config set --local` refuses a key that is not on the list.
+
+The reader ignores a wider project value and prints one line naming the key and the file. An unknown word reads as the strictest one. An unreadable machine file grants nothing. `fno config set --local` and the account writers refuse a machine-only key and write nothing. A spawn that names a provider or account only a project file defines refuses. It never runs on another model.
+
 ## What a sandboxed worker cannot do
 
 `[sandbox] provider` runs each headless worker in a container with no mount and no network ([sandbox host](architecture/sandbox-host.md)). The attacker in that model is the sandboxed process: it controls its container and forges every byte it sends. The host user, the daemon, the fno binary and the engine are trusted.
@@ -45,7 +66,7 @@ What remains:
 
 Claude Code treats a message from another agent as data. A script prompt in a workflow is not a user request for the auto-mode classifier. A teammate's message is never consent. Only the person answers a permission prompt.
 
-footnote labels sandbox mail by origin and records decisions as `chat_attested` only. One gap remains. `fno agent mail ask <id> --answer allow_once` answers a Muse approval for whoever runs it, so a session that can run that command can answer another session's prompt. Treat it as an operator door, and never run it for another session.
+footnote labels sandbox mail by origin and records decisions as `chat_attested` only. One gap remains. `fno mail ask <id> --answer allow_once` answers a Muse approval for whoever runs it, so a session that can run that command can answer another session's prompt. Treat it as an operator door, and never run it for another session.
 
 The review lane's workflow path adds no new consent door. If the settings already grant `Workflow(fno:panel)`, it launches `/fno:panel`. Otherwise it runs inline. It never writes a settings file.
 

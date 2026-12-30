@@ -16,7 +16,9 @@ mode = "ask"
 allow = ["restart"]
 ```
 
-`fno agent admit autonomy status` prints the resolved mode. `--json` prints the `policy` block.
+`fno agent admit autonomy status` prints the resolved mode. `--json` prints the `policy` block, with `source` and `allow_source` naming the file each leaf came from.
+
+The machine config sets the ceiling. A project file can pick a stricter mode, a shorter `allow` list, or switch `autonomy.enabled` off. A wider value is ignored with one line naming the key. An unreadable config file reads as `ask`. See [security posture](../security-posture.md#what-a-project-file-can-change).
 
 ## The matrix
 

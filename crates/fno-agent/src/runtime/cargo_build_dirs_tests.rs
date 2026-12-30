@@ -376,7 +376,7 @@ fn occupied_trees_fails_closed_for_roster_and_respects_nested_tree() {
     )
     .is_err());
 
-    let partial = crate::claude_roster::ClaudeAgentsSnapshot::Known {
+    let partial = crate::claude_roster::ClaudeAgentsSnapshot::Unknown {
         rows: Vec::new(),
         warnings: vec!["partial".to_string()],
     };
@@ -510,10 +510,141 @@ fn an_expired_budget_disables_the_orphan_lane_and_skips_bytes() {
     let env = setup("budget", "never-broken");
     plant(&env.fb_base, "00", "cafefe12", seven_h(), true);
     let dead = crate::disk_report::WalkBudget::start(std::time::Duration::ZERO);
-    let rep = sweep_roots_bounded(&[env.root.clone()], false, SystemTime::now(), Some(&dead));
+    let pass = Pass {
+        apply: false,
+        now: SystemTime::now(),
+        budget: Some(&dead),
+        cut_limit: None,
+    };
+    let rep = sweep_roots_bounded(&[env.root.clone()], &pass);
     let lane = rep.orphan_lane.as_deref();
     assert_eq!(lane, Some("walk budget hit"), "{lane:?}");
-    assert!(rep.bytes_incomplete, "bytes must read incomplete");
+    assert_eq!(rep.before_bytes, None);
+    let summary = rep.lines.last().unwrap();
+    assert!(summary.contains("before_bytes=unread"), "{summary}");
+    assert!(summary.contains("cap_held=unread:1"), "{summary}");
+}
+
+/// Two folders over a cap of half a folder. The older one's tree is in use.
+#[test]
+fn the_cap_leaves_a_tree_in_use_and_a_cut_over_the_limit_waits() {
+    let _env_guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let env = setup("capheld", "never-broken");
+    let held = plant(&env.fno_base, "00", "aaaa11", 2 * 3600, false);
+    let other = plant(&env.fno_base, "00", "other01", 3600, false);
+    let unit = crate::reclaim::tree_bytes(&held);
+    std::env::set_var("FNO_CARGO_FREE_BYTES", unit.to_string());
+    // A readable live set with no cargo in this tree.
+    std::env::set_var("FNO_TEST_LIVE_CARGO_CWDS", &env.fb_parent);
+    let pass = |cut_limit| Pass {
+        apply: true,
+        now: SystemTime::now(),
+        budget: None,
+        cut_limit,
+    };
+    let session = |status| Holding {
+        registry: Some(Ok(sj_registry(vec![sj_entry(
+            "w", &env.root, None, status,
+        )]))),
+        claimed: |_| false,
+    };
+    let roots = [env.root.clone()];
+    let store = env.fb_parent.join("owners.json");
+
+    let rep = sweep_roots_with(
+        &roots,
+        &pass(Some(unit / 2)),
+        Some(store.clone()),
+        &session(crate::AgentStatus::Live),
+    );
+    assert!(held.exists() && other.exists(), "nobody has seen this cut");
+    assert_eq!((rep.reaped, rep.waiting_bytes), (0, unit));
+    assert!(rep.lines.last().unwrap().contains("mode=waiting"));
+
+    // A person reads the list first. That must not end the wait.
+    let waiting = std::fs::read_to_string(&store).unwrap();
+    assert!(waiting.contains(&format!("\"waiting_bytes\":{unit}")));
+    let dry = Pass {
+        apply: false,
+        now: SystemTime::now() + Duration::from_secs(60),
+        ..pass(None)
+    };
+    let live = session(crate::AgentStatus::Live);
+    sweep_roots_with(&roots, &dry, Some(store.clone()), &live);
+    assert_eq!(std::fs::read_to_string(&store).unwrap(), waiting);
+
+    let rep = sweep_roots_with(
+        &roots,
+        &pass(None),
+        None,
+        &session(crate::AgentStatus::Live),
+    );
+    assert!(held.exists() && !other.exists(), "{rep:?}");
+    let summary = rep.lines.last().unwrap();
+    assert!(summary.contains("cap_held=session:1"), "{summary}");
+    let over = format!("over_cap_bytes={}", unit - unit / 2);
+    assert!(summary.contains(&over), "{summary}");
+
+    // An ended session frees the tree. A claim or an unread registry does not.
+    let mut holding = session(crate::AgentStatus::Exited);
+    holding.claimed = |_| true;
+    sweep_roots_with(&roots, &pass(None), None, &holding);
+    assert!(held.exists(), "claimed");
+    holding.claimed = |_| false;
+    holding.registry = Some(Err(()));
+    sweep_roots_with(&roots, &pass(None), None, &holding);
+    assert!(held.exists(), "registry unread");
+    let ended = session(crate::AgentStatus::Exited);
+    sweep_roots_with(&roots, &pass(None), None, &ended);
+    assert!(!held.exists());
+}
+
+/// An update and an install run the full cleanup, and nobody read a list: a
+/// cut over the limit waits. The same command by name is a person's, and goes.
+#[test]
+fn an_update_leaves_a_cut_over_the_limit_to_a_person() {
+    use crate::reclaim::tests::{install_fake_uv, ReclaimTestEnv};
+    let _env_guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let env = setup("update-limit", "never-broken");
+    init_git_repo(&env.root);
+    let _restore = ReclaimTestEnv::new();
+    let state = env.fb_parent.join("state");
+    let temp = env.fb_parent.join("temp");
+    std::fs::create_dir_all(&temp).unwrap();
+    install_fake_uv(&env.fb_parent);
+    std::env::set_var("HOME", env.fb_parent.join("home"));
+    std::env::set_var("CODEX_HOME", state.join("codex"));
+    std::env::set_var("FNO_RECLAIM_STATE_ROOT", &state);
+    std::env::set_var("FNO_RECLAIM_TEMP_ROOT", &temp);
+    std::env::set_var("FNO_TEST_LIVE_CARGO_CWDS", &env.fb_parent);
+    std::env::set_current_dir(&env.root).unwrap();
+    let orphan = plant(&env.fb_base, "00", "cafefe12", seven_h(), true);
+    // Sparse: over the limit in length, nothing on the disk.
+    std::fs::File::options()
+        .write(true)
+        .open(orphan.join("debug/deps/payload"))
+        .and_then(|file| file.set_len(CAP_CEILING_BYTES + (1 << 30)))
+        .unwrap();
+    age_every(&orphan, seven_h());
+    let home = crate::paths::AgentsHome::at(state.join("agents"));
+    let run = |args: &[&str]| {
+        let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+        crate::reclaim::run_reclaim(&args, &home)
+    };
+
+    assert_eq!(run(&crate::reclaim::AFTER_INSTALL), 0);
+    assert!(orphan.exists(), "nobody has seen this cut");
+    let receipt = std::fs::read_to_string(state.join("state/reclaim/last-run.json")).unwrap();
+    for part in [
+        "mode=waiting",
+        "25.0 GB of cargo build folders, over the 24 GB",
+        "fno agent internal fleet reclaim cargo-build-dirs --apply",
+    ] {
+        assert!(receipt.contains(part), "{part}: {receipt}");
+    }
+
+    assert_eq!(run(&["cargo-build-dirs", "--apply"]), 0);
+    assert!(!orphan.exists(), "a person asked for this lane by name");
 }
 
 /// AC2-EDGE: quiet 2h is fresh; no fingerprint under the fallback base is
@@ -558,6 +689,45 @@ fn fresh_foreign_and_locked_rows_are_kept() {
     drop(lock);
 }
 
+/// The layout of cargo 1.100: `<profile>/build/<package>/<hash>`, and
+/// `.cargo-build-lock` for a build that runs.
+#[test]
+fn the_cargo_1_100_layout_proves_membership_use_and_a_live_build() {
+    let _env_guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let env = setup("newlayout", "never-broken");
+    let plant_new = |hash: &str, package: &str| {
+        let dir = plant(&env.fb_base, "00", hash, 0, false);
+        let unit = dir.join("debug/build").join(package).join("beef");
+        std::fs::create_dir_all(unit.join("fingerprint")).unwrap();
+        std::fs::create_dir_all(unit.join("out")).unwrap();
+        std::fs::write(dir.join("debug/.cargo-build-lock"), b"").unwrap();
+        age_every(&dir, seven_h());
+        dir
+    };
+    let ours = plant_new("aa01", "fakepkg");
+    let foreign = plant_new("aa02", "otherpkg");
+    let locked = plant_new("aa03", "fakepkg");
+    let busy = plant_new("aa04", "fakepkg");
+    std::fs::write(busy.join("debug/build/fakepkg/beef/out/a.o"), b"").unwrap();
+    let lock = std::fs::File::open(locked.join("debug/.cargo-build-lock")).unwrap();
+    unsafe { libc::flock(std::os::unix::io::AsRawFd::as_raw_fd(&lock), libc::LOCK_EX) };
+
+    let rep = sweep(&env.root, true, SystemTime::now());
+
+    assert!(!ours.exists(), "{:?}", rep.lines);
+    for (dir, lane) in [
+        (foreign, "lane=foreign"),
+        (locked, "lane=build-in-progress"),
+        (busy, "lane=fresh"),
+    ] {
+        assert!(dir.exists(), "{lane}: {:?}", rep.lines);
+        let path = dir.display().to_string();
+        let kept = |l: &String| l.contains(lane) && l.ends_with(&path);
+        assert!(rep.lines.iter().any(kept), "{lane}: {:?}", rep.lines);
+    }
+    drop(lock);
+}
+
 /// AC3-ERR: one tree whose cargo metadata exits non-zero disables the
 /// orphan lane for the run and names the manifest in the summary.
 #[test]
@@ -571,11 +741,14 @@ fn a_failing_manifest_disables_the_orphan_lane_and_names_itself() {
     )
     .unwrap();
     let orphan = plant(&env.fb_base, "00", "cafefe99", seven_h(), true);
+    // Past the age limit, and it can be the folder of the tree that failed.
+    let aged = plant(&env.fno_base, "00", "a9ed01", 2 * AGE_SECS, true);
 
     let rep = sweep(&env.root, true, SystemTime::now());
 
     assert_eq!(rep.orphans, 0);
     assert_eq!(rep.reaped, 0);
+    assert!(aged.exists(), "{:?}", rep.lines);
     assert!(
         orphan.exists(),
         "a blind orphan sweep is the one mistake this lane cannot undo"
@@ -696,10 +869,11 @@ fn an_unread_join_prints_unread_never_none() {
     std::fs::create_dir_all(&dir).unwrap();
     let row = Row {
         path: dir.join("base/00/cafe0001"),
-        bytes: 1,
+        bytes: Some(1),
         quiet: Duration::from_secs(7 * 3600),
         under_fno: false,
         owner: None,
+        held: None,
         membership: false,
     };
 

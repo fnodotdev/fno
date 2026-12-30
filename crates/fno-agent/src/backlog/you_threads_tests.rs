@@ -231,6 +231,40 @@ fn advance_resumes_trailing_item_and_appends() {
     let _ = std::fs::remove_file(&file);
 }
 
+/// A transcript whose size and mtime still match its entry is served
+/// without opening it, a run that changed nothing writes no store, and the
+/// store keeps the transcript store's modes.
+#[test]
+fn unchanged_transcript_is_not_reopened_and_the_store_not_rewritten() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let file = dir.path().join("unchanged.jsonl");
+    std::fs::write(
+        &file,
+        format!("{}\n", row("user", "keep me", "2026-10-27T00:00:00Z")),
+    )
+    .expect("write");
+    let cache = dir.path().join("intel").join("store.json");
+    let mut store = YouStore::open(cache.clone(), true);
+    let first = store.advance(&file, "s9", &BusIndex::empty());
+    store.save();
+    let mode = |p: &Path| std::fs::metadata(p).expect("stat").permissions().mode() & 0o777;
+    assert_eq!(mode(&cache), 0o600);
+    assert_eq!(mode(cache.parent().expect("parent")), 0o700);
+
+    let mut store = YouStore::open(cache.clone(), true);
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+    let again = store.advance(&file, "s9", &BusIndex::empty());
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+    assert_eq!(
+        again, first,
+        "an unreadable unchanged file serves its cache"
+    );
+    std::fs::remove_file(&cache).expect("rm store");
+    store.save();
+    assert!(!cache.exists(), "an unchanged run rewrites nothing");
+}
+
 /// A shrunken or rewritten transcript fails the alive check and the
 /// entry rebuilds from a full walk.
 #[test]
@@ -592,6 +626,13 @@ fn a_suffix_after_a_closed_item_lands_its_gap_on_the_cached_item() {
     let _ = std::fs::remove_file(&file);
 }
 
+/// The sessions fno has a part in; every other session is a person's own.
+fn join(home: &Path, sids: &[&str]) {
+    for sid in sids {
+        crate::join_marker::write_marker(home, "claude", sid, "spawn").unwrap();
+    }
+}
+
 /// AC5: asks_rows flattens two fixture sessions, pending rows first
 /// even when the answered row is newer, newest first within each half.
 #[test]
@@ -621,9 +662,16 @@ fn ac5_asks_rows_flatten_two_sessions_pending_first() {
         row("user", "status on the gate?", "2026-11-06T09:00:00Z") + "\n",
     )
     .unwrap();
+    // Session own: a person's own conversation. With the switch off neither
+    // reach opens it, so none of its words land in a row or a cache.
+    let own = dir.join("own.jsonl");
+    let own_row = row("user", "my own private ask", "2026-11-06T11:00:00Z") + "\n";
+    std::fs::write(&own, &own_row).unwrap();
+    join(&dir.join("home"), &["sess-a", "sess-b", "sess-c", "sess-d"]);
     for (sid, path) in [
         ("sess-a", ta.display().to_string()),
         ("sess-b", tb.display().to_string()),
+        ("sess-own", own.display().to_string()),
     ] {
         std::fs::write(
             capture.join(format!("{sid}.scan.json")),
@@ -666,6 +714,7 @@ fn ac5_asks_rows_flatten_two_sessions_pending_first() {
             + "\n",
     )
     .unwrap();
+    std::fs::write(proj.join("sess-own.jsonl"), &own_row).unwrap();
     std::fs::write(
         fixture.join("sess-d.jsonl"),
         row("user", "scripted eval turn", "2026-08-20T10:00:00Z") + "\n",
@@ -687,6 +736,10 @@ fn ac5_asks_rows_flatten_two_sessions_pending_first() {
         since.first().and_then(|r| r["project"].as_str()),
         Some("-Users-me-repo")
     );
+    for cache in ["you-cache.json", "reach.json"] {
+        let kept = std::fs::read_to_string(dir.join(cache)).unwrap();
+        assert!(!kept.contains("my own private ask"), "{cache}: {kept}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -726,6 +779,7 @@ fn the_reach_cache_rereads_only_a_grown_transcript_and_drops_an_old_version() {
         cache_path: dir.join("you-cache.json"),
         capture_dir: dir.join("capture"),
     };
+    join(&dir.join("home"), &["s-a", "s-b"]);
     let codex = dir.join("codex");
     let texts =
         |turns: &[AskTurn]| -> Vec<String> { turns.iter().map(|t| t.typed_text.clone()).collect() };

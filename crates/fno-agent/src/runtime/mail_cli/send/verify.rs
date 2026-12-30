@@ -43,7 +43,7 @@ pub(super) fn live_miss_age_suffix(recipient: &str) -> String {
     let Some(probe) = crate::truth_probe::family1_truth_probe(recipient) else {
         return ", transcript age unknown".to_string();
     };
-    match probe.last_activity_age_s {
+    match probe.real_age_now() {
         Some(age) => format!(", transcript quiet {}", fmt_age(age)),
         None => ", transcript age unknown".to_string(),
     }
@@ -55,9 +55,7 @@ pub(super) fn live_miss_age_suffix(recipient: &str) -> String {
 pub(super) fn deferred_liveness_head(target: &str) -> Option<String> {
     const TAIL: &str = " queued durably as recovery only - the recipient must drain its inbox to read this, and may never do so\n";
     let probe = crate::truth_probe::family1_truth_probe(target)?;
-    let age_text = humanize_age_fixed(probe.last_activity_age_s)
-        .trim()
-        .to_string();
+    let age_text = humanize_age_fixed(probe.real_age_now()).trim().to_string();
     if probe.state == "unknown" {
         return Some(format!(
             "mail: liveness of {target} could not be established;{TAIL}"
@@ -141,8 +139,8 @@ pub(super) fn escalate_to_human(
         "question"
     };
     let displayed = crate::operator_notice::notify_operator(
-        &format!("fno agent mail: {label} from {sender}"),
-        &format!("{one_line} - run `fno agent mail drain-self`"),
+        &format!("fno mail: {label} from {sender}"),
+        &format!("{one_line} - run `fno mail admin drain-self`"),
         None,
     );
     if displayed {
@@ -382,15 +380,18 @@ pub(super) fn report_landing(
     false
 }
 
-/// The refusals that can never land. A send fails on these names alone;
-/// every other reason (an unconfirmed inject, a busy recipient's
-/// `not-injectable`, anything unknown) holds for the turn boundary.
-const TERMINAL_REFUSAL_REASONS: [&str; 5] = [
+/// The refusals that typed nothing and that no turn boundary fixes. A send
+/// fails on these names alone; every other reason (an unconfirmed inject, a
+/// busy recipient's `not-injectable`, anything unknown) holds for the turn
+/// boundary.
+const TERMINAL_REFUSAL_REASONS: [&str; 7] = [
     "no-pane-ref",
     "no-lane",
     "no-recipient",
     "stage-failed",
     "turn-parse-failed",
+    "io-error",
+    "permission-denied",
 ];
 
 /// The live-drain verdict gate: a send fails only on a named refusal from

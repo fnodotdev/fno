@@ -45,11 +45,11 @@ pub struct FeedRow {
     #[serde(rename = "ref")]
     pub r#ref: Option<String>,
     /// The registry row's worker name, set on a removal: the handle the
-    /// resume gesture and the copied `fno agent resume` command address.
+    /// resume gesture and the copied `fno agent session resume` command address.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// Who took the action, when that is a mechanism rather than a session:
-    /// `stale-escalate`, `fno agent stale-escalate`. It is provenance, never
+    /// `stale-escalate`, `fno agent audit stale-escalate`. It is provenance, never
     /// an attach target.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actor: Option<String>,
@@ -131,7 +131,7 @@ fn s_field(v: &Value, key: &str) -> Option<String> {
 /// (`00847995-e0db-47c2-ab5b-24468ba1a4f5`).
 ///
 /// The questions store puts a MECHANISM in the same field a session goes in:
-/// `decided_by` is the literal `fno agent stale-escalate` on every decision
+/// `decided_by` is the literal `fno agent audit stale-escalate` on every decision
 /// row, and `closed_by` is `stale-escalate` on most closure rows. Projecting
 /// those into `session_id` makes the panel offer an attach the server answers
 /// with `no such agent`. So the shape decides, and everything else becomes
@@ -2145,7 +2145,7 @@ fn project_rows(args: &FeedArgs, home: &AgentsHome) -> Vec<FeedRow> {
         questions_leg(home, args.since_epoch, args.until_epoch)
     };
     if let Some(note) = questions_note {
-        eprintln!("fno-agent feed: {note}");
+        eprintln!("fno agent fleet feed: {note}");
     }
 
     let (graph_entries, graph_note) = if leg_skipped(&args.pre, GRAPH_KINDS) {
@@ -2154,7 +2154,7 @@ fn project_rows(args: &FeedArgs, home: &AgentsHome) -> Vec<FeedRow> {
         graph_leg(home, args.since_epoch)
     };
     if let Some(note) = graph_note {
-        eprintln!("fno-agent feed: {note}");
+        eprintln!("fno agent fleet feed: {note}");
     }
 
     let (removals, removal_notes) = if leg_skipped(&args.pre, REMOVAL_KINDS) {
@@ -2163,7 +2163,7 @@ fn project_rows(args: &FeedArgs, home: &AgentsHome) -> Vec<FeedRow> {
         crate::removals::read(home, args.since_epoch.map(|s| s as i64 * 1000))
     };
     for note in &removal_notes {
-        eprintln!("fno-agent feed: {note}");
+        eprintln!("fno agent fleet feed: {note}");
     }
     let spawns_raw = if leg_skipped(&args.pre, SPAWN_KINDS) {
         String::new()
@@ -2202,7 +2202,7 @@ fn project_rows(args: &FeedArgs, home: &AgentsHome) -> Vec<FeedRow> {
         main_store_journal(home, args.since_epoch, args.until_epoch)
     };
     if let Some(note) = main_note {
-        eprintln!("fno-agent feed: {note}");
+        eprintln!("fno agent fleet feed: {note}");
     }
 
     // The projection sees the node set so the graph leg can skip whole
@@ -2233,10 +2233,10 @@ fn project_rows(args: &FeedArgs, home: &AgentsHome) -> Vec<FeedRow> {
         rows
     };
     if skipped_lines > 0 {
-        eprintln!("fno-agent feed: skipped {skipped_lines} malformed question line(s)");
+        eprintln!("fno agent fleet feed: skipped {skipped_lines} malformed question line(s)");
     }
     if skipped_entries > 0 {
-        eprintln!("fno-agent feed: skipped {skipped_entries} non-object graph entr(ies)");
+        eprintln!("fno agent fleet feed: skipped {skipped_entries} non-object graph entr(ies)");
     }
     rows
 }
@@ -2273,7 +2273,7 @@ pub async fn run_feed(rest: &[String], home: &AgentsHome) -> i32 {
         let (body, notes) = crate::otlp_export::preview(&cwd, home, &window);
         println!("{body}");
         for note in &notes {
-            eprintln!("fno-agent feed: {note}");
+            eprintln!("fno agent fleet feed: {note}");
         }
         eprintln!("{}", crate::otlp_export::status_line(&cwd, home));
         return 0;

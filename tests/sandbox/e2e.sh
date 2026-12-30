@@ -12,6 +12,8 @@
 # both are zero.
 
 set -uo pipefail
+# The test drives fno-agent itself, so it stands for the front door.
+export FNO_FRONT_DOOR=1
 
 BIN="$(cd "$1" && pwd)"
 ENGINE="${2:-docker}"
@@ -339,7 +341,16 @@ export E2E_PORT=8765 E2E_BRIDGE="$bridge"
 # Positive controls: the private targets answer from the host.
 required "control: host loopback answers" curl -fsS -o /dev/null "http://127.0.0.1:8765/"
 required "control: host bridge answers" curl -fsS -o /dev/null "http://$bridge:8765/"
-required "control: example.com answers" curl -fsS -o /dev/null "https://example.com/"
+# example.com is outside this machine: one lost request is not a dead network.
+control_retries() {
+  local try
+  for try in 1 2 3 4; do
+    curl -fsS --max-time 10 -o /dev/null "$1" && return 0
+    [[ "$try" -lt 4 ]] && sleep "$((try * 2))"
+  done
+  return 1
+}
+required "control: example.com answers" control_retries "https://example.com/"
 
 
 # --- the spawn
@@ -404,7 +415,9 @@ if grep -qP '\x1b' "$err"; then forbidden "raw control byte in receipts" reached
 # GitHub is a recording stub on the host PATH; the origin is a local bare
 # repo behind a github.com URL, so the slug resolves and the push is real.
 bare="$WORK/origin.git"
-git init -q --bare "$bare"
+# HEAD names the seeded branch, as a GitHub remote's does: pr create asks
+# origin for its default branch and refuses an origin that advertises none.
+git init -q --bare -b main "$bare"
 git -C "$repo" remote add origin https://github.com/e2e/sbx.git
 git -C "$repo" config "url.$bare.insteadOf" https://github.com/e2e/sbx.git
 # Seed origin by fetching into the bare, not pushing: a `git push origin

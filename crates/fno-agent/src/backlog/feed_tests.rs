@@ -115,7 +115,7 @@ fn filter_gate_rows() {
     let questions = [
             r#"{"ts":"2026-09-02T17:00:00Z","type":"operator_question","source":"t","data":{"question_id":"q-1","question":"ask","node":"x-1111"}}"#,
             r#"{"ts":"2026-09-02T19:00:00Z","type":"operator_question_closed","source":"d","data":{"question_id":"q-1","answer":"superseded","closed_by":"stale-escalate"}}"#,
-            r#"{"ts":"2026-09-03T09:00:00Z","type":"operator_decision","source":"d","data":{"decision_id":"d-1","decision":"stands","subject":"s","question_id":"q-1","decided_by":"fno agent stale-escalate"}}"#,
+            r#"{"ts":"2026-09-03T09:00:00Z","type":"operator_decision","source":"d","data":{"decision_id":"d-1","decision":"stands","subject":"s","question_id":"q-1","decided_by":"fno agent audit stale-escalate"}}"#,
         ]
         .join("\n");
     let p = project(&questions, &[], &[], "", "", "", "", None);
@@ -129,7 +129,10 @@ fn filter_gate_rows() {
         .find(|r| r.kind == "decision_recorded")
         .unwrap();
     assert_eq!(decided.session_id, None);
-    assert_eq!(decided.actor.as_deref(), Some("fno agent stale-escalate"));
+    assert_eq!(
+        decided.actor.as_deref(),
+        Some("fno agent audit stale-escalate")
+    );
     assert_eq!(decided.node.as_deref(), Some("x-1111"));
 
     // Index decisions the journal missed join the feed once, retractions never.

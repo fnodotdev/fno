@@ -196,12 +196,18 @@ pub fn resume_interrupted(home: &AgentsHome) -> (Vec<String>, Vec<(String, &'sta
             crate::mail_inject::DEFAULT_INTERVAL_MS,
             crate::mail_inject::enter_delay_for_harness(harness),
         );
+        let Ok(turn) =
+            crate::burn_watch::HeadedTurn::new(&row.session, "fno/fleet-incident", RESUME_TEXT)
+        else {
+            missed.push((row.session, "turn-refused"));
+            continue;
+        };
         let sent = match &row.pane {
             Some(address) => crate::mail_inject::deliver_via_pane(
                 &row.session,
                 address,
                 Some(harness),
-                RESUME_TEXT,
+                turn.text(),
                 attempts,
                 interval,
                 delay,
@@ -211,7 +217,7 @@ pub fn resume_interrupted(home: &AgentsHome) -> (Vec<String>, Vec<(String, &'sta
                     &dir,
                     &projects,
                     &row.session,
-                    RESUME_TEXT,
+                    turn.text(),
                     attempts,
                     interval,
                     delay,
@@ -219,7 +225,10 @@ pub fn resume_interrupted(home: &AgentsHome) -> (Vec<String>, Vec<(String, &'sta
             }),
         };
         match sent {
-            Ok(()) => resumed.push(row.session),
+            Ok(()) => {
+                turn.landed();
+                resumed.push(row.session);
+            }
             Err(reason) => missed.push((row.session, reason)),
         }
     }

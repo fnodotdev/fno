@@ -14,6 +14,7 @@ fn temp_cache_dir(tag: &str) -> PathBuf {
 /// guards refuse a row that predates the stamp.
 fn seed_row(dir: &Path, name: &str, head: &str) {
     let mut row = json!({
+        "checkout_repo": git_slug(dir).unwrap_or_default(),
         "ts": now_secs(),
         "exit": 0,
         "architect": {"repo":"canonical/repo", "material": crate::merge_architect::cache_material(dir, "canonical/repo", 42, head)},
@@ -26,30 +27,6 @@ fn seed_row(dir: &Path, name: &str, head: &str) {
         json!(crate::pr_status_facts::freeze_store_word()),
     );
     write_row(dir, name, &row);
-}
-
-#[test]
-fn a_row_for_head_a_never_serves_a_wait_on_head_b() {
-    let _lock = crate::claims::test_env_lock()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let dir = temp_cache_dir("mismatch");
-    seed_row(&dir, "Owner--Repo-42-aaaaaaaa1111", "aaaaaaaa1111");
-    assert!(
-        fresh_serve(
-            &CaseProbe::zero_call("zero-network serve"),
-            &dir,
-            &dir,
-            "Owner/Repo",
-            "Owner--Repo",
-            "42",
-            now_secs(),
-            Some("bbbbbb2222"),
-        )
-        .is_none(),
-        "a row minted for head A must not answer a wait on head B"
-    );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A miss lock held elsewhere answers a wait, never a panic: with no row
@@ -76,7 +53,14 @@ fn a_held_miss_lock_answers_unsettled_instead_of_panicking() {
         "a refresh caller proceeds to its own live read without the lock"
     );
 
+    assert_eq!(busy_tries(&dir, "Owner--Repo", 42, false), None);
     seed_row(&dir, key, "aaaaaaaa1111");
+    assert_eq!(
+        busy_tries(&dir, "Owner--Repo", 42, false),
+        Some(1),
+        "a cached row answers a busy lock at once"
+    );
+    assert_eq!(busy_tries(&dir, "Owner--Repo", 42, true), None);
     let (code, stdout, stderr) = miss_lock(&dir, key, "Owner--Repo", 42, false, Some(1))
         .expect_err("a held lock answers instead of locking");
     assert_eq!(code, 3);
@@ -200,6 +184,7 @@ fn a_young_row_minted_for_the_head_serves_fresh_tick() {
     // head waited on GitHub, and the merge gate blocked on the fake
     // unknown.
     let outage_row = json!({
+        "checkout_repo": "",
         "ts": now_secs(),
         "exit": 0,
         "output": {"verdict": "green", "green": true, "settled": true},
@@ -213,6 +198,124 @@ fn a_young_row_minted_for_the_head_serves_fresh_tick() {
         "--refresh must fall through to the live read, never the stale row"
     );
     assert!(outage_serve(false, None).is_none(), "no row, no serve");
+    // The failed-freeze arms: a row whose freeze read failed is stamped at
+    // write and answers only a caller whose own freeze read fails the same
+    // way. Old code served it to everyone: only freeze_store_ok gated a
+    // fresh serve, and the stamp carries the current word.
+    let _ = std::fs::remove_file(dir.join("Owner--Repo-42-aaaaaaaa1111.json"));
+    let agent_home = dir.join("agent-home");
+    std::fs::create_dir_all(&agent_home).unwrap();
+    let _home = crate::claims::EnvVarGuard::set("FNO_AGENT_HOME", agent_home.to_str().unwrap());
+    let held_out = json!({"head": "bbbbbbbb2222", "verdict": "green", "settled": true,
+        "evals_gate": {"state":"FAILURE", "description":"old gate evidence"},
+        "merge_decision": {"outcome":"blocked",
+            "blockers":[{"code":"merge_freeze","class":"held",
+                "detail":"merge_freeze: a merge freeze holds"}]}});
+    assert!(
+        !payload_freeze_read_failed(&held_out),
+        "a declared freeze is the store's truth and stamps no failure"
+    );
+    let unreadable_out = json!({"head": "bbbbbbbb2222", "verdict": "green", "settled": true,
+        "evals_gate": {"state":"FAILURE", "description":"old gate evidence"},
+        "merge_decision": {"outcome":"blocked",
+            "blockers":[{"code":"merge_freeze_unreadable","class":"unknown",
+                "detail":"merge_freeze: the freeze is unreadable (read the merge_freeze row on the store: no route); the merge fails closed"}]}});
+    assert!(
+        payload_freeze_read_failed(&unreadable_out),
+        "the unreadable blocker stamps the row"
+    );
+    let mut marked = json!({
+        "checkout_repo": git_slug(&dir).unwrap_or_default(),
+        "ts": now_secs(),
+        "exit": 0,
+        "architect": {"repo":"canonical/repo", "material": crate::merge_architect::cache_material(&dir, "canonical/repo", 42, "bbbbbbbb2222")},
+        "output": unreadable_out,
+    });
+    let obj = marked.as_object_mut().unwrap();
+    obj.insert(
+        "freeze_store".into(),
+        json!(crate::pr_status_facts::freeze_store_word()),
+    );
+    obj.insert("freeze_read_failed".into(), json!(true));
+    write_row(&dir, "Owner--Repo-42-bbbbbbbb2222", &marked);
+    assert!(
+        fresh_serve(
+            &CaseProbe::zero_call("marked row refused to a working store"),
+            &dir,
+            &dir,
+            "Owner/Repo",
+            "Owner--Repo",
+            "42",
+            now_secs(),
+            Some("bbbbbbbb2222"),
+        )
+        .is_none(),
+        "a failed-freeze row does not answer a caller whose own freeze read answers"
+    );
+    std::fs::write(agent_home.join("merge-freeze.json"), "{corrupt").unwrap();
+    let (code, stdout, _) = fresh_serve(
+        &CaseProbe::zero_call("marked row serves a failing store"),
+        &dir,
+        &dir,
+        "Owner/Repo",
+        "Owner--Repo",
+        "42",
+        now_secs(),
+        Some("bbbbbbbb2222"),
+    )
+    .expect("the caller's own freeze read fails the same way, so the row answers");
+    assert_eq!(code, 0);
+    assert!(stdout.contains("\"cached\":true"), "{stdout}");
+    assert!(stdout.contains("merge_freeze_unreadable"), "{stdout}");
+    assert!(stdout.contains("the freeze is unreadable"), "{stdout}");
+    // The second unavailable cause: the record reads and the decision
+    // store does not answer. The gate asks the same verdict the merge
+    // owner's probe asks, so this caller serves the marked row too. The
+    // old gate asked only the record read, which answers here, so the row
+    // refused and every status read went live to GitHub until the store
+    // returned. A fresh state root fails the store read: neither of its
+    // legs exists, and a store with neither leg is unreadable.
+    let broken_state = dir.join("broken-state");
+    std::fs::create_dir_all(&broken_state).unwrap();
+    let _broken = [
+        crate::claims::EnvVarGuard::set("FNO_STATE_DIR", broken_state.to_str().unwrap()),
+        crate::claims::EnvVarGuard::set("FNO_HOME", broken_state.to_str().unwrap()),
+    ];
+    std::fs::write(
+        agent_home.join("merge-freeze.json"),
+        r#"{"version":1,"subject":"old","set_by":"t","allow":[]}"#,
+    )
+    .unwrap();
+    let mut marked2 = marked.clone();
+    let obj2 = marked2.as_object_mut().unwrap();
+    let arch = obj2
+        .get_mut("architect")
+        .and_then(|v| v.as_object_mut())
+        .unwrap();
+    arch.insert(
+        "material".into(),
+        json!(crate::merge_architect::cache_material(
+            &dir,
+            "canonical/repo",
+            42,
+            "bbbbbbbb2222"
+        )),
+    );
+    write_row(&dir, "Owner--Repo-42-bbbbbbbb2222", &marked2);
+    let (code2, stdout2, _) = fresh_serve(
+        &CaseProbe::zero_call("marked row serves an unreadable decision store"),
+        &dir,
+        &dir,
+        "Owner/Repo",
+        "Owner--Repo",
+        "42",
+        now_secs(),
+        Some("bbbbbbbb2222"),
+    )
+    .expect("the caller's own fold is unavailable the same way, so the row answers");
+    assert_eq!(code2, 0);
+    assert!(stdout2.contains("\"cached\":true"), "{stdout2}");
+    assert!(stdout2.contains("merge_freeze_unreadable"), "{stdout2}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -317,7 +420,7 @@ fn settled_row_json(head: &str, fingerprint: &Value) -> Value {
             .unwrap()
             .insert("runs_fingerprint".into(), fingerprint.clone());
     }
-    let mut row = json!({"ts": now_secs(), "exit": 0, "output": output});
+    let mut row = json!({"checkout_repo": "", "ts": now_secs(), "exit": 0, "output": output});
     row.as_object_mut().unwrap().insert(
         "freeze_store".into(),
         json!(crate::pr_status_facts::freeze_store_word()),
@@ -329,6 +432,7 @@ fn settled_row_json(head: &str, fingerprint: &Value) -> Value {
 /// plateau guard never fires for this shape. Stamped like the writer mints.
 fn pending_row_json(head: &str, fingerprint: &Value) -> Value {
     let mut row = json!({
+        "checkout_repo": "",
         "ts": now_secs(),
         "exit": 3,
         "output": {
@@ -674,6 +778,7 @@ fn the_freeze_store_word_keys_and_guards_the_cache() {
     // --- serve arm: the pre-key serve guards on the row's stamp ---
     let dir = temp_cache_dir("freeze-word");
     let base_row = json!({
+        "checkout_repo": "",
         "ts": now_secs(),
         "exit": 0,
         "output": {"head": "aaaaaaaa1111", "verdict": "pending"},
@@ -766,4 +871,156 @@ fn an_aged_serve_answers_inside_its_window_and_falls_through_past_it() {
         "a pushed head misses the old row"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_row_minted_in_another_repo_never_serves_the_home_checkout() {
+    {
+        let _lock = crate::claims::test_env_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = temp_cache_dir("mismatch");
+        seed_row(&dir, "Owner--Repo-42-aaaaaaaa1111", "aaaaaaaa1111");
+        assert!(
+            fresh_serve(
+                &CaseProbe::zero_call("zero-network serve"),
+                &dir,
+                &dir,
+                "Owner/Repo",
+                "Owner--Repo",
+                "42",
+                now_secs(),
+                Some("bbbbbb2222"),
+            )
+            .is_none(),
+            "a row minted for head A must not answer a wait on head B"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    let dir = temp_cache_dir("repo-scope");
+    seed_row(&dir, "Docs--Repo-42-head", "head");
+    let mut row = newest_row(&dir, "Docs--Repo", "42").unwrap();
+    row.as_object_mut()
+        .unwrap()
+        .insert("checkout_repo".into(), json!("Code/Repo"));
+    write_row(&dir, "Docs--Repo-42-head", &row);
+    assert!(fresh_serve(
+        &CaseProbe::zero_call("foreign checkout"),
+        &dir,
+        &dir,
+        "Docs/Repo",
+        "Docs--Repo",
+        "42",
+        now_secs(),
+        None
+    )
+    .is_none());
+    row.as_object_mut()
+        .unwrap()
+        .insert("checkout_repo".into(), json!("Docs/Repo"));
+    write_row(&dir, "Docs--Repo-42-head", &row);
+    assert!(fresh_serve(
+        &CaseProbe::zero_call("home checkout"),
+        &dir,
+        &dir,
+        "Docs/Repo",
+        "Docs--Repo",
+        "42",
+        now_secs(),
+        None
+    )
+    .is_some());
+    row.as_object_mut().unwrap().remove("checkout_repo");
+    write_row(&dir, "Docs--Repo-42-head", &row);
+    assert!(newest_row(&dir, "Docs--Repo", "42").is_none());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_hold_only_or_outside_hold_or_zero_step_red_is_not_one_the_session_can_fix() {
+    let red = |failures: Value, hold: Option<&str>| {
+        fixable_red(&json!({"verdict": "red", "failures": failures, "ci_hold": hold}))
+    };
+    assert!(!red(json!([{"check": "ci-required"}]), Some("pr_hold")));
+    assert!(red(
+        json!([{"check": "build"}, {"check": "ci-required"}]),
+        None
+    ));
+    assert!(!red(json!([{"check": "fno-sh-fresh"}]), None));
+    // Every failed job proves no step ran (GitHub started no jobs, a failed
+    // billing setup is the common one): no commit fixes it, so the park may
+    // hold.
+    assert!(!red(
+        json!([
+            {"check": "fno-sh", "job_id": "1", "steps_ran": 0},
+            {"check": "docs-drift", "job_id": "2", "steps_ran": 0},
+        ]),
+        None
+    ));
+    // One entry that names a real failed step is work the session can do, so
+    // the mixed red stays fixable and the park refuses.
+    assert!(red(
+        json!([
+            {"check": "fno-sh", "job_id": "1", "steps_ran": 0},
+            {"check": "build", "step": "cargo test"},
+        ]),
+        None
+    ));
+    // A missing proof (an unreadable or absent step count) keeps the red.
+    assert!(red(json!([{"check": "fno-sh"}]), None));
+    // Six failures, every row proved: five detailed zero-step rows plus a
+    // truncation row carrying its own proof (the run-jobs read proved the
+    // undetailed tail). No commit fixes any of them, so the park may hold.
+    assert!(!red(
+        json!([
+            {"check": "fno-sh", "job_id": "1", "steps_ran": 0},
+            {"check": "docs-drift", "job_id": "2", "steps_ran": 0},
+            {"check": "build", "job_id": "3", "steps_ran": 0},
+            {"check": "smoke", "job_id": "4", "steps_ran": 0},
+            {"check": "pytest", "job_id": "5", "steps_ran": 0},
+            {"check": "(1 more failing check(s) not detailed)", "steps_ran": 0},
+        ]),
+        None
+    ));
+    // The truncation row speaks for checks it does not name: without its own
+    // proof (the undetailed tail ran a real step, or the run-jobs read
+    // failed), the red stays fixable and the park refuses.
+    assert!(red(
+        json!([
+            {"check": "fno-sh", "job_id": "1", "steps_ran": 0},
+            {"check": "docs-drift", "job_id": "2", "steps_ran": 0},
+            {"check": "build", "job_id": "3", "steps_ran": 0},
+            {"check": "smoke", "job_id": "4", "steps_ran": 0},
+            {"check": "pytest", "job_id": "5", "steps_ran": 0},
+            {"check": "(1 more failing check(s) not detailed)"},
+        ]),
+        None
+    ));
+}
+
+#[test]
+fn the_warmer_names_the_repo_it_warms() {
+    let dir = temp_cache_dir("warmer-repo");
+    let capture = dir.join("argv");
+    let exe = crate::write_exec_stub(
+        &dir,
+        "agent",
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" \"marker=$FNO_FRONT_DOOR\" > '{}'\n",
+            capture.display()
+        ),
+    );
+    assert!(warmer_command(exe, &dir, "Docs/Repo", 469)
+        .status()
+        .unwrap()
+        .success());
+    let args = std::fs::read_to_string(capture).unwrap();
+    assert!(args.lines().any(|arg| arg == "Docs/Repo#469"), "{args}");
+    assert!(!args.lines().any(|arg| arg == "469"));
+    assert!(
+        args.contains("marker=1"),
+        "an orphan must not read as typed"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
 }

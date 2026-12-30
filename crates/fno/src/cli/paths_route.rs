@@ -14,7 +14,7 @@ use std::process::Command;
 pub const NATIVE_PATHS_COMMANDS: &[&str] = &["emit-shell", "shell-stub", "verify", "handoff"];
 
 /// Classify the paths command for the front door: `fno config doctor --paths <v> ...`
-/// and its deprecated top-level spelling `fno paths <v> ...` both route
+/// and its deprecated top-level spelling `fno config doctor --paths <v> ...` both route
 /// here when the command is served natively.
 pub fn classify(args: &[OsString]) -> Option<Vec<OsString>> {
     if !(args.get(0).is_some_and(|a| a == "config")

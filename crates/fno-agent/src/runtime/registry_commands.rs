@@ -1,4 +1,4 @@
-//! `fno agent whoami` and `fno agent registry-repair`: two registry-backed
+//! `fno agent registry whoami` and `fno agent internal registry repair`: two registry-backed
 //! commands, native since their Python fronts were retired. Both are read leaves
 //! over the registry the daemon reads; neither starts or asks the daemon.
 //! The router rewrites each into an argument of the `status` action
@@ -168,7 +168,7 @@ pub fn run_whoami(args: &[String], home: &AgentsHome) -> i32 {
         match a.as_str() {
             "--json" | "-J" => json_out = true,
             "-h" | "--help" => {
-                println!("usage: fno agent whoami [--json]");
+                println!("usage: fno agent registry whoami [--json]");
                 return 0;
             }
             other => {
@@ -557,7 +557,9 @@ pub fn run_registry_repair(args: &[String]) -> i32 {
             },
             "--apply" => apply = true,
             "-h" | "--help" => {
-                println!("usage: fno agent registry-repair --to N [--path FILE] [--apply]");
+                println!(
+                    "usage: fno agent internal registry repair --to N [--path FILE] [--apply]"
+                );
                 return 0;
             }
             other => {

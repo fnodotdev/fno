@@ -203,9 +203,7 @@ pub fn repo_root(override_dir: Option<&str>) -> Result<PathBuf, String> {
 /// One git call from `dir`, stdout on success, None on any failure. None means
 /// the instrument never ran, never "it found nothing".
 pub fn git_capture(dir: &Path, args: &[&str]) -> Option<String> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(dir)
+    let out = fno_proto::git::git_at(dir)
         .args(args)
         .output_bounded(LOCAL_SECS)
         .ok()?;

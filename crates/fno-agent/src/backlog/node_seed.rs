@@ -77,15 +77,10 @@ fn trim_sentence_punct(s: &str) -> &str {
     s.trim_end_matches(['.', ',', ';', ':', '!', '?'])
 }
 
-/// Insert `flag value` into the argv before the `--` fence when one is
-/// present, else append: a client-side flag must never land inside the
-/// harness's own tokens.
+/// Insert `flag value` right after the command word. A relayed argv is parsed
+/// again on the far host, which refuses a spawn-owned flag after the prompt.
 fn with_flag_inserted(mut argv: Vec<String>, flag: &str, value: &str) -> Vec<String> {
-    let at = argv
-        .iter()
-        .position(|tok| tok == "--")
-        .filter(|&i| i > 0)
-        .unwrap_or(argv.len());
+    let at = usize::from(argv.first().is_some_and(|tok| tok == "spawn"));
     argv.insert(at, flag.to_string());
     argv.insert(at + 1, value.to_string());
     argv

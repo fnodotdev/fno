@@ -3,29 +3,31 @@
 # missing from this table counts 2 seconds, the measured mean of the steps
 # left out, so a new slow step lands blind until it is listed here.
 #
-# Measured 2026-10-22 from the four smoke-rest legs of main run 39863857342:
-# the time from one ::group:: line to the next in each leg's job log. Steps
-# under 15 seconds are left out. Refresh from a fresh main run when a leg's
+# Measured 2026-12-25: the median of the runner's own `pass <n>s <step>` lines
+# in the smoke-rest legs of eight pull requests. Steps under 10 seconds are
+# left out. The stress harness has a job of its own in CI; its row serves a
+# local --shard run. Refresh from a fresh main run when a leg's
 # smoke-duration line nears its cap.
 #
 # seconds<TAB>step name
-482	scripts/tests/stress-rust-e2e-concurrency.sh
-211	scripts/tests/check-no-internal-refs-selftest.sh
-203	tests/test-validate-plan.sh
-154	tests/mux-workspace-standalone.sh
-139	Menu-cap guard (cap 13 at a root, 12 below, hidden counts)
-101	Target self-handoff harness
-85	tests/test-context-nudge.sh
-75	scripts/tests/check-plan-rung-authority-selftest.sh
-45	tests/test-dev-build-suites.sh
-40	worktree lifecycle: remove-hook contract + cwd-anchored liveness + ttyless archive + job reap
+742	scripts/tests/stress-rust-e2e-concurrency.sh
+346	Menu-cap guard (cap 13 at a root, 12 below, hidden counts)
+174	scripts/tests/check-plan-rung-authority-selftest.sh
+44	Target self-handoff harness
+41	worktree lifecycle: remove-hook contract + cwd-anchored liveness + ttyless archive + job reap
 38	preflight orchestration self-test
-37	tests/hooks/test_size_profile.sh
-36	Smoke tests
-27	loop-check journey tests (e2e + emission-schema + backstop-subprocess)
-23	tests/mux-restart-survival-matrix.sh
-22	loop-check shim + immutable manifest harness
+30	tests/test-validate-plan.sh
+28	tests/mux-restart-survival-matrix.sh
+25	loop-check shim + immutable manifest harness
+24	tests/hooks/test_tracking_scope.sh
+21	demo-snapshot teardown + stale-reap harness
+20	tests/mux-workspace-standalone.sh
 19	tests/hooks/test_groom_self_heal.sh
-19	tests/test-context-nudge-team-shape.sh
-16	scripts/tests/test-spec-suite.sh
-15	agent skill harness
+18	loop-check journey tests (e2e + emission-schema + backstop-subprocess)
+18	tests/hooks/test_with_timeout.sh
+15	tests/mux-portal-restore-server-kill.sh
+14	agent skill harness
+14	tests/test-worktree-salvage-ref.sh
+11	tests/lib/test_cargo_rustc_wrapper.sh
+11	tests/test-context-nudge.sh
+10	tests/lib/test_loadgen.sh

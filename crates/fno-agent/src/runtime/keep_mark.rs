@@ -1,14 +1,14 @@
 //! The user's keep mark: one marker file per harness session id, read by
 //! every row-removing reaper.
 //!
-//! `fno agent reap --keep <row>` writes `keep/<session id>.json`; the
+//! `fno agent registry reap --keep <row>` writes `keep/<session id>.json`; the
 //! registry sweep, the roster sweep and the merge reaper answer the mark
 //! ahead of their policy gates, and the dry run names it
 //! (`kept {id} (keep mark: ...)`). The mark is keyed by session id, not by
 //! row, so it outlives the row it was set on and follows a `spawn --resume`
 //! fork through `predecessor_session_ids` / `forked_from_session_id`.
 //! Nothing sweeps a mark on its own: a mark that outlives its row is the
-//! design, and `fno agent reap --kept` is how the user sees - and clears -
+//! design, and `fno agent registry reap --kept` is how the user sees - and clears -
 //! a stale one.
 //!
 //! Shape copied from `terminal_stop.rs` (session-keyed marker folder,
@@ -221,7 +221,7 @@ fn locate(handle: &str, local_host: &str) -> Where {
     }
 }
 
-/// The `--keep` / `--unkeep` / `--kept` arms of `fno agent reap`, parsed
+/// The `--keep` / `--unkeep` / `--kept` arms of `fno agent registry reap`, parsed
 /// beside the sweep the way [`crate::reap_release::from_args`] parses
 /// `--release`. Prints and returns the exit code; `None` when no keep flag
 /// is present, so the caller falls through to the plain sweep.
@@ -246,7 +246,7 @@ pub fn from_args(rest: &[String]) -> Option<i32> {
     // The same spelling for this machine drops its host and runs here.
     let handle = match locate(handle, &crate::name_ledger::local_bus_host()) {
         Where::Remote { host, name } => {
-            let words = ["agents", "reap", flag, name.as_str()].map(String::from);
+            let words = ["agent", "registry", "reap", flag, name.as_str()].map(String::from);
             return Some(crate::mail_remote::relay(&host, &words));
         }
         Where::Here(name) => name,
@@ -309,7 +309,7 @@ fn keep_set(home: &AgentsHome, handle: &str) -> i32 {
         return 2;
     }
     let why = for_session(home, &sid).unwrap_or_default();
-    println!("kept {name} ({why}); clear with: fno agent reap --unkeep {name}");
+    println!("kept {name} ({why}); clear with: fno agent registry reap --unkeep {name}");
     0
 }
 
@@ -369,11 +369,11 @@ fn kept_list(home: &AgentsHome) -> i32 {
                     Some(e) => {
                         let label = crate::gc::row_label(e);
                         println!(
-                            "{stem} ({name}) set {set_at} by {set_by}; row {label}; clear with: fno agent reap --unkeep {label}"
+                            "{stem} ({name}) set {set_at} by {set_by}; row {label}; clear with: fno agent registry reap --unkeep {label}"
                         );
                     }
                     None => println!(
-                        "{stem} ({name}) set {set_at} by {set_by}; no registry row; clear with: fno agent reap --unkeep {stem}"
+                        "{stem} ({name}) set {set_at} by {set_by}; no registry row; clear with: fno agent registry reap --unkeep {stem}"
                     ),
                 }
             }

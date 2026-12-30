@@ -43,6 +43,8 @@ const ASK: &[&str] = &[
     "please run",
     "please confirm",
     "can you ",
+    "parked on your",
+    "your decisions are still",
 ];
 const WAITING: &[&str] = &[
     "waiting on you",
@@ -60,7 +62,23 @@ const WAITING: &[&str] = &[
     "need you",
     "needs your",
     "need your",
+    "parked on your",
+    "your decisions are still",
 ];
+/// After "nothing" or "none", these say the user is free: "nothing here needs
+/// you". "Nothing merges without your approval" holds none, so it is an ask.
+const NEEDS: &[&str] = &[
+    "waiting on you",
+    "waiting on your",
+    "waits on you",
+    "waits on your",
+    "waits for your",
+    "waiting for your",
+    "needs you",
+    "needs your",
+];
+/// A line that is only one of these heads a list of open asks.
+const ASK_TITLES: &[&str] = &["your decisions", "your calls"];
 const START: &[&str] = &[
     "answer ", "approve ", "confirm ", "pick ", "choose ", "reply ",
 ];
@@ -187,11 +205,40 @@ pub(crate) fn waiting_asks_in(reply: &str) -> Vec<String> {
         .map(normalize)
         .filter(|ask| {
             !NOT_ASK.iter().any(|marker| ask.contains(marker))
-                && WAITING
-                    .iter()
-                    .any(|marker| format!("{ask} ").contains(marker))
+                && (is_ask_title(ask) || clause_regex().split(ask).any(clause_waits_on_user))
         })
         .collect()
+}
+
+/// Whether one clause puts the user on the hook. "If another mac needs your
+/// approval" describes a case, but "if you give your go" asks for one.
+fn clause_waits_on_user(clause: &str) -> bool {
+    let clause = clause.trim();
+    let hypothetical = clause.starts_with("if ") && !clause.starts_with("if you ");
+    let negated = ["nothing ", "none "].iter().any(|word| {
+        clause
+            .split_once(*word)
+            .is_some_and(|(_, rest)| carries(rest, NEEDS))
+    });
+    !hypothetical && !negated && carries(clause, WAITING)
+}
+
+/// Whether `text` holds one of `markers` as whole words, so "your go" never
+/// matches "your goals". A marker that ends in a space carries its own bound.
+fn carries(text: &str, markers: &[&str]) -> bool {
+    let padded = format!("{text} ");
+    markers.iter().any(|marker| {
+        padded.match_indices(*marker).any(|(at, found)| {
+            marker.ends_with(' ') || !padded[at + found.len()..].starts_with(char::is_alphanumeric)
+        })
+    })
+}
+
+fn is_ask_title(ask: &str) -> bool {
+    ASK_TITLES.iter().any(|title| {
+        ask.strip_prefix(*title)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(" ("))
+    })
 }
 
 pub(crate) fn asks_in(reply: &str) -> Vec<String> {
@@ -209,9 +256,8 @@ pub(crate) fn asks_in(reply: &str) -> Vec<String> {
         }
         if normalized.ends_with('?')
             || START.iter().any(|marker| normalized.starts_with(marker))
-            || ASK
-                .iter()
-                .any(|marker| format!("{normalized} ").contains(marker))
+            || is_ask_title(&normalized)
+            || carries(&normalized, ASK)
         {
             asks.push(normalized);
         }
@@ -286,6 +332,18 @@ fn strip_list_marker(text: &str) -> &str {
 fn clock_regex() -> &'static Regex {
     static CLOCK: OnceLock<Regex> = OnceLock::new();
     CLOCK.get_or_init(|| Regex::new(r"\b\d{1,2}:\d{2}z?\b").expect("clock regex is valid"))
+}
+
+/// Where one clause of a normalized sentence ends and the next begins.
+/// Splitting too often is the safe side: it keeps an ask, never drops one.
+fn clause_regex() -> &'static Regex {
+    static CLAUSE: OnceLock<Regex> = OnceLock::new();
+    CLAUSE.get_or_init(|| {
+        Regex::new(
+            r"[,;:()–—]| - | (?:and|but|so|except|until|unless|before|while|because|since|as|when|if) ",
+        )
+        .expect("clause regex is valid")
+    })
 }
 
 /// The ask's word set. The pattern reads lowercase only, so a caller with

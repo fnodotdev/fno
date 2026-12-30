@@ -109,6 +109,7 @@ pub(super) fn graph_read(
         closed_planning: std::collections::HashMap::new(),
         plan_written: std::collections::HashMap::new(),
         statuses,
+        parents: std::collections::HashMap::new(),
         projects: std::collections::HashMap::new(),
         pr_state,
         pr_number: std::collections::HashMap::default(),
@@ -116,6 +117,10 @@ pub(super) fn graph_read(
         delivery_merged_refs: std::collections::HashMap::default(),
         do_nodes: std::collections::HashMap::default(),
         pr_reads: std::collections::HashMap::default(),
+        branch_prs: std::collections::HashMap::default(),
+        open_extras: std::collections::HashMap::default(),
+        extra_reads: std::collections::HashMap::default(),
+        staged_rulings: None,
     })
 }
 
@@ -1194,6 +1199,7 @@ fn a_graph_obligation_opened_after_the_decision_holds_before_the_effects() {
             &|_| None,
         )
     };
+    let reads = gc_sweep::graph_snapshot::whole_reads();
     let dry = run_once(
         true,
         std::rc::Rc::clone(&stop_calls),
@@ -1203,6 +1209,11 @@ fn a_graph_obligation_opened_after_the_decision_holds_before_the_effects() {
         false,
         std::rc::Rc::clone(&stop_calls),
         std::rc::Rc::clone(&surface_calls),
+    );
+    assert_eq!(
+        gc_sweep::graph_snapshot::whole_reads(),
+        reads,
+        "the re-check reads one session, never the whole graph"
     );
     for (mode, summary) in [("dry", dry), ("apply", acting)] {
         assert!(summary.retired.is_empty(), "{mode}: {:?}", summary.retired);

@@ -236,6 +236,7 @@ logs	logs	keep	daemon
 mux	mux	keep	daemon
 spaces	spaces	keep	daemon
 state	state	keep	daemon
+trust	trust	keep	daemon
 # keep - the named root exceptions (docs/state-root-inventory.md): the
 # config contract, operator files, macOS markers,
 # the retired journal anchors and the claims cutover guard for old binaries.

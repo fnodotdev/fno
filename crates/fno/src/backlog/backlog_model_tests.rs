@@ -681,6 +681,35 @@ fn project_and_priority_filters_narrow_cards_and_totals() {
 }
 
 #[test]
+fn indexed_node_views_preserve_serialized_bytes() {
+    let inp = fixture(vec![
+        json!({"id":"root", "slug":"root-slug", "title":"Root", "status":"ready",
+            "blocked_by":["blocker", "missing"], "related":["child-slug", "missing"],
+            "details":"Full details", "progress_notes":[{"text":"A note", "ts":"2026-01-01"}]}),
+        json!({"id":"child", "slug":"child-slug", "title":"Child", "parent":"root",
+            "contained_in":"root", "blocked_by":["root", "root"], "status":"done"}),
+        json!({"id":"blocker", "title":"Blocker", "status":"ready", "parent":"missing"}),
+        json!({"title":"No id", "parent":"root"}),
+        json!({"id":"root", "title":"Duplicate id", "status":"done"}),
+    ]);
+    let index = NodeIndex::new(&inp);
+    for id in [
+        "root",
+        "root-slug",
+        "child",
+        "child-slug",
+        "blocker",
+        "missing",
+    ] {
+        assert_eq!(
+            serde_json::to_vec(&index.node(id)).unwrap(),
+            serde_json::to_vec(&node(&inp, id)).unwrap(),
+            "indexed detail bytes differ for {id}"
+        );
+    }
+}
+
+#[test]
 fn node_lists_children_blockers_and_live_sessions() {
     // AC7-HP.
     let mut rows = vec![
@@ -986,8 +1015,7 @@ fn a_board_facts_failure_degrades_to_created_at_order() {
     let mut inp = fixture(rows);
     inp.order = Vec::new();
     inp.errors.push(
-        "board order unavailable: the store keeper predates the board mode; run fno doctor update"
-            .into(),
+        "board order unavailable: the store keeper predates the board mode; run fno update".into(),
     );
     let b = board(&inp, &Query::default());
     assert!(b

@@ -3,7 +3,7 @@
 //! own append paths, and only then drops the row.
 
 use super::{answer_key_at, authority, reserve, MintError};
-use crate::numbers::{open_read_at, open_write_at, retired};
+use crate::numbers::{canonical, open_read_at, open_write_at, retired};
 use crate::store_remote::Remote;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -40,6 +40,8 @@ pub(crate) enum Queued {
     },
     Decision {
         event: Value,
+        /// Where the follow-up question close lands; the ruling itself goes
+        /// to the machine journal beside `index`.
         journal: PathBuf,
         index: PathBuf,
         graph: PathBuf,
@@ -204,6 +206,28 @@ pub(crate) fn queued_questions(db: &Path) -> Vec<Waiting> {
         .collect()
 }
 
+/// Whether an answer to `question` is queued for its number.
+pub(crate) fn answer_waits(graph: &Path, question: &str) -> bool {
+    let Some(conn) = open_read_at(&crate::backlog::database_path(graph)) else {
+        return false;
+    };
+    let rows = match rows_of(&conn) {
+        Ok(rows) => rows,
+        Err(error) => {
+            // Waiting is the safe reading: the caller tries again.
+            eprintln!("numbers outbox: cannot list the queued answers ({error})");
+            return true;
+        }
+    };
+    rows.iter().any(|(_, record)| {
+        serde_json::from_str::<Queued>(record)
+            .ok()
+            .filter(|queued| matches!(queued, Queued::Decision { .. }))
+            .and_then(|queued| queued.envelope().ok()?.data.question_id)
+            .is_some_and(|id| canonical(&id) == canonical(question))
+    })
+}
+
 fn rows_of(conn: &Connection) -> Result<Vec<(i64, String)>, MintError> {
     let table: bool = conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM sqlite_master \
@@ -325,7 +349,6 @@ fn write(conn: &Connection, queued: &mut Queued, label: &str) -> Result<(), File
         }
         Queued::Decision {
             event,
-            journal,
             index,
             graph,
             sign,
@@ -340,7 +363,7 @@ fn write(conn: &Connection, queued: &mut Queued, label: &str) -> Result<(), File
                 }
             }
             let line = event.to_string();
-            for path in [&*journal, &*index] {
+            for path in [&crate::law_match::ruling_journal(index), &*index] {
                 crate::event_store::append_envelope(path, &line, None)
                     .map_err(|e| FileError::Write(e.to_string()))?;
             }

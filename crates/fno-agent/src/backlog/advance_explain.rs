@@ -89,7 +89,7 @@ pub(super) fn build(o: &Args) -> Result<Value, String> {
         let rank = survivors.iter().position(|r| s(r, "id") == id);
         let known = entries.iter().find(|r| s(r, "id") == id);
         let drop = reply.drops.iter().find(|d| d.id == id);
-        json!({"id":id,"known":known.is_some(),"dropped_by":reasons.get(id),"drop_reason":drop.map(|d|&d.reason),"rank":rank,"never_a_candidate":known.is_some()&&rank.is_none()&&!reasons.contains_key(id),"status":known.map(|r|&r["persisted_status"])})
+        json!({"id":id,"known":known.is_some(),"dropped_by":reasons.get(id),"drop_reason":drop.map(|d|&d.reason),"rank":rank,"never_a_candidate":known.is_some()&&rank.is_none()&&!reasons.contains_key(id),"status":known.map(|r|&r["status"])})
     } else {
         json!({})
     };

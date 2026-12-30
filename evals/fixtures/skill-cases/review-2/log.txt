@@ -1,0 +1,13 @@
+$ git merge-base origin/main HEAD
+91c3e55d08
+$ git log --reverse --name-only --format='commit %h %s' 91c3e55d08..HEAD
+commit 4d1f0a7be2 feat: fold chat notices
+
+notifier/send.js
+notifier/digest.js
+commit e07b6629fc fix: hold a notice when the gateway is down
+
+AGENTS.md
+notifier/transport.js
+$ git merge-base --is-ancestor 4d1f0a7be2 HEAD; echo $?
+0

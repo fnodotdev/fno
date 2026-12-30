@@ -88,7 +88,7 @@
   ],
   "exit": 13,
   "out": "",
-  "err": "peer not found in the registry: zzzz-nobody\nthe registry is not the transcript. A reaped row leaves its transcript on disk.\ntry: fno agent adopt zzzz-nobody\n"
+  "err": "peer not found in the registry: zzzz-nobody\nthe registry is not the transcript. A reaped row leaves its transcript on disk.\ntry: fno agent registry adopt zzzz-nobody\n"
  },
  "all": {
   "argv": [

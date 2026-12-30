@@ -2,7 +2,9 @@
 //! under the `saved-sessions` state folder, as
 //! `{session}-{YYYYmmdd-HHMMSS}-{trigger}.md`. Model, cost and context come
 //! from Claude Code's statusline sidecar (`~/.claude/.session-context.json`)
-//! when it is fresh. Always exits 0: a hook that saves nothing never blocks.
+//! when it is fresh. Off by default: it writes a copy only while
+//! `user.save_conversations` is on, whoever started the session. Always exits
+//! 0: a hook that saves nothing never blocks.
 
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -21,6 +23,9 @@ const SIDECAR_FRESH_SECS: u64 = 300;
 const DEDUP_SECS: u64 = 60;
 
 pub fn run(_args: &[String]) -> i32 {
+    if !crate::own_conversations::may_save_copy() {
+        return 0;
+    }
     let input: Value = match serde_json::from_str(super::read_stdin().trim()) {
         Ok(v) => v,
         Err(e) => {
@@ -192,9 +197,8 @@ fn first_model(transcript: &str) -> String {
 }
 
 fn git_branch(cwd: &str) -> String {
-    let mut cmd = std::process::Command::new("git");
-    cmd.args(["rev-parse", "--abbrev-ref", "HEAD"])
-        .current_dir(cwd);
+    let mut cmd = fno_proto::git::git_in(cwd);
+    cmd.args(["rev-parse", "--abbrev-ref", "HEAD"]);
     crate::bounded_cmd::output_with_timeout(cmd, 5)
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())

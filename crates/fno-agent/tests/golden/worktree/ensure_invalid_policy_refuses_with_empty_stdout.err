@@ -1,1 +1,1 @@
-worktree ensure: worktree policy 'wat' is invalid; valid: never | harness-native | external
+worktree ensure: worktree policy 'wat' is invalid; valid: never | harness-native | external; correct it with: unset FNO_WORKTREE_POLICY

@@ -27,9 +27,9 @@ FOUND="$(mktemp)"
 BASE="$(mktemp)"
 trap 'rm -f "$FOUND" "$BASE"' EXIT
 
-# Python: a spawn-shaped call site builds an `"agents", "spawn"` argv, often
+# Python: a spawn-shaped call site builds an `"agent", "spawn"` argv, often
 # spread one item per line, so the match is a windowed "spawn" within a few
-# lines of "agents" rather than a single-line regex. Resolved to its
+# lines of "agent" or "agents" rather than a single-line regex. Resolved to its
 # outermost enclosing function.
 python3 - "$REPO_ROOT" <<'PY' | sort -u > "$FOUND"
 import re
@@ -60,7 +60,7 @@ for path in sorted((root / "cli" / "src").rglob("*.py")):
         m = re.match(r"^([ \t]*)def ([A-Za-z_]\w*)\b", line)
         if m and (fn_indent is None or len(m.group(1)) <= fn_indent):
             fn, fn_indent = m.group(2), len(m.group(1))
-        if re.search(r'["\']agents["\']', line):
+        if re.search(r'["\']agents?["\']', line):
             window = "\n".join(lines[i:i + 4])
             if re.search(r'["\']spawn["\']', window):
                 out.append(f"{rel}::{fn}")
@@ -92,7 +92,7 @@ for d in dirs:
             text = path.read_text(encoding="utf-8")
         except FileNotFoundError:
             continue
-        if "fno agent spawn" in text:
+        if "fno agent spawn" in text or "fno agents spawn" in text:
             out.append(f"{rel}::")
 print("\n".join(out))
 PY

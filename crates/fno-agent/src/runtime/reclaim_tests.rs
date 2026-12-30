@@ -51,7 +51,7 @@ fn temp_lane_root(tag: &str) -> PathBuf {
     dir
 }
 
-fn install_fake_uv(root: &Path) {
+pub(crate) fn install_fake_uv(root: &Path) {
     let bin = root.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     crate::write_exec_stub(
@@ -66,13 +66,13 @@ fn install_fake_uv(root: &Path) {
     std::env::set_var("PATH", std::env::join_paths(paths).unwrap());
 }
 
-struct ReclaimTestEnv {
+pub(crate) struct ReclaimTestEnv {
     cwd: PathBuf,
     vars: Vec<(&'static str, Option<std::ffi::OsString>)>,
 }
 
 impl ReclaimTestEnv {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         const VARS: &[&str] = &[
             "PATH",
             "HOME",

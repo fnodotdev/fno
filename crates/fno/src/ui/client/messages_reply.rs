@@ -79,7 +79,7 @@ fn compose_popup(body: &str) -> Popup {
 /// A carrier row came from another machine, so no pane here can take the
 /// reply; the notice names the command that reaches the sender.
 fn carrier_notice(from_key: &str) -> String {
-    format!("this mail is on another machine; reply with: fno agent mail send {from_key}")
+    format!("this mail is on another machine; reply with: fno mail send {from_key}")
 }
 
 /// Open the two-person choice for one projected message row.
@@ -329,7 +329,6 @@ fn queue_on_bus(view: &mut View, to: &str, session: &str, message: &str, body: &
         let output =
             tokio::process::Command::new(crate::digest_overlay::paired_bin("FNO_BIN", "fno"))
                 .args([
-                    "agents",
                     "mail",
                     "send",
                     &session,

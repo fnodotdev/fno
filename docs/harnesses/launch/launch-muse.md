@@ -16,12 +16,12 @@ Write the task as plain text. A message that starts with `/<skill>` goes to Muse
 
 ## The sandbox
 
-The default Muse sandbox refuses writes outside the workspace, `~/.fno` included. A worker that must run `fno backlog` or send `fno agent mail` needs `-- --yolo` after the fence. On the thread lane fno maps `--yolo` to `muse serve --disable-sandbox --trust-workspace` and approval mode `allowAll`.
+The default Muse sandbox refuses writes outside the workspace, `~/.fno` included. A worker that must run `fno backlog` or send `fno mail` needs `-- --yolo` after the fence. On the thread lane fno maps `--yolo` to `muse serve --disable-sandbox --trust-workspace` and approval mode `allowAll`.
 
 ## Get the result back
 
-- `fno agent mail ask <name> "<text>"` submits a turn and prints the delivery state.
-- `fno agent mail ask <name> --answer allow_once|deny` decides a pending approval.
+- `fno mail ask <name> "<text>"` submits a turn and prints the delivery state.
+- `fno mail ask <name> --answer allow_once|deny` decides a pending approval.
 - `fno agent session stop <name>` interrupts the turn and leaves the session.
 - `muse resume <session-id>`, run from the session's own cwd, opens it in the TUI once no host holds it.
 

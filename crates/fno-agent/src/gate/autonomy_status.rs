@@ -1,4 +1,4 @@
-//! `fno agent autonomy status`: one table listing every path that can start
+//! `fno agent admit autonomy status`: one table listing every path that can start
 //! a session without an operator asking - its trigger, its gate key, its
 //! resolved value, and the precedence rank that supplied it. The Rust owner,
 //! ported from the deleted `cli/src/fno/autonomy_cli.py`.

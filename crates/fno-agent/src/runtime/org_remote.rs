@@ -44,7 +44,7 @@ pub fn plan_handoff(
     let scope = scope.trim().to_string();
     if holder.1.is_none() {
         return Err(
-            "the predecessor row carries no harness_session_id, so the retro join has no key; re-register the row (`fno agent register`), or move the lead with the remote machine's own `fno agent hq promote` and file the retro by hand (`fno-agent intel --write`)"
+            "the predecessor row carries no harness_session_id, so the retro join has no key; re-register the row (`fno agent registry register`), or move the lead with the remote machine's own `fno agent hq promote` and file the retro by hand (`fno-agent intel --write`)"
                 .into(),
         );
     }
@@ -56,7 +56,9 @@ pub fn plan_handoff(
         ts: ts.to_string(),
     };
     let ssh_words: Vec<String> = vec![
-        "agents".into(),
+        "agent".into(),
+        "internal".into(),
+        "fleet".into(),
         "org-remote".into(),
         "record-succession".into(),
         "--scope".into(),
@@ -147,7 +149,7 @@ fn cmd_record_succession(args: &mut dyn Iterator<Item = String>) -> i32 {
         return 2;
     };
     let grant_argv = [
-        "agents".to_string(),
+        "agent".to_string(),
         "hq".to_string(),
         "promote".to_string(),
         successor.clone(),

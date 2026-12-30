@@ -29,10 +29,10 @@ fn loop_level(settings: &Value, name: &str) -> String {
 }
 
 /// Best-effort: the most recent `loop_tick` event timestamp for `name`.
-/// A read/parse failure degrades to None rather than raising (ls is a
-/// read-only status view, never a gate).
+/// A failed read says so on stderr and answers None rather than raising (ls
+/// is a read-only status view, never a gate).
 fn last_tick(events_path: &std::path::Path, name: &str) -> Option<String> {
-    let text = std::fs::read_to_string(events_path).ok()?;
+    let text = crate::event_store::journal_text(events_path, &["loop_tick"]);
     let mut last: Option<String> = None;
     for line in text.lines() {
         let Ok(event) = serde_json::from_str::<Value>(line) else {
@@ -98,7 +98,7 @@ pub fn run(args: &[String]) -> i32 {
 /// stdout, so a bare `assisted` would raise and fall back to "report".
 pub fn run_level(args: &[String]) -> i32 {
     let Some(name) = args.first() else {
-        eprintln!("usage: fno-agent loops level <name>");
+        eprintln!("usage: fno agent loop control level <name>");
         return 2;
     };
     let settings = load_merged(None);

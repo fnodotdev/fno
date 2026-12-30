@@ -61,7 +61,7 @@ ALLOW_MERGE=""
 YES=0              # 1 = -y/--yes: skip the confirm (consumed by the SKILL policy)
 MODE="exec"        # exec | interactive  (-i routes codex/gemini -> spawn --as pane)
 SUBSTRATE=""       # ""|pane|thread|headless. The retired `bg` spelling
-                   # refuses. Empty = the default `pane` (owned-PTY).
+                   # refuses. Empty = the default `thread` (settle_substrate).
 YOLO=0             # 1 = full-auto (codex/gemini bypass); sandboxed default
 HANDOFF_MODE=0     # 1 = `handoff` command: payload is a doc path -> continuation seed
 PROJECT=""         # cross-project target: a registry project name/short_name to
@@ -384,7 +384,7 @@ set +f
 # normalize loud, never reads as `other`: a family message misread as prose
 # would seed verbatim instead of dispatching, and a skipped no-merge append
 # would let a fire-and-forget worker merge (Locked Decision 6: never grant on
-# a failed read). Remedy for a stale install: `fno doctor update`.
+# a failed read). Remedy for a stale install: `fno update`.
 _normalize_is_family() {
   local _answer
   # stdin is cut (</dev/null) so a STALE deployed fno that prompts for a
@@ -398,7 +398,7 @@ _normalize_is_family() {
   case "$_answer" in
     family) return 0 ;;
     other)  return 1 ;;
-    *) emit_error "cannot classify the message against the /target-family vocabulary (the 'fno agent internal target family' ask failed; is the installed fno stale? run 'fno doctor update', or set FAMILY_RESOLVER in tests)" ;;
+    *) emit_error "cannot classify the message against the /target-family vocabulary (the 'fno agent internal target family' ask failed; is the installed fno stale? run 'fno update', or set FAMILY_RESOLVER in tests)" ;;
   esac
 }
 
@@ -509,7 +509,7 @@ resolve_project() {
     return 0
   fi
   canon="$(printf '%s' "$out" | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
-  path="$("$bin" backlog project-root "$canon" 2>/dev/null)" || path=""
+  path="$(FNO_FRONT_DOOR=1 "$bin" backlog project-root "$canon" 2>/dev/null)" || path=""
   path="${path#"${path%%[![:space:]]*}"}"
   path="${path%"${path##*[![:space:]]}"}"
   [[ -n "$path" ]] || { printf "error\tproject '%s' resolved to no path in settings\n" "$canon"; return 0; }
@@ -726,7 +726,7 @@ fi
 
 # --yolo is the full-auto / no-gates bypass. codex/gemini have a literal --yolo
 # (codex --dangerously-bypass-approvals-and-sandbox / gemini --yolo inside `fno
-# agents spawn`), so YOLO stays 1 for them. claude has NO --yolo flag; its
+# agent spawn`), so YOLO stays 1 for them. claude has NO --yolo flag; its
 # "full auto, no gates" equivalent is --permission-mode bypassPermissions (:
 # default|acceptEdits|plan|bypassPermissions). Map it there rather than dropping
 # it, so a yolo'd claude thread worker actually runs gate-free instead of stalling on

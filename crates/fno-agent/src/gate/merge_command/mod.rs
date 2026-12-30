@@ -25,7 +25,7 @@ const CLOSE_LEG_TIMEOUT: Duration = Duration::from_secs(120);
 const MERGE_LOCK_WAIT_S: u64 = 120;
 const MERGE_LOCK_POLL_S: u64 = 5;
 const BIN_MISSING: &str =
-    "the fno-agent binary was not found; reinstall fno, run `fno doctor update --rust`, or set FNO_AGENT_BIN";
+    "the fno-agent binary was not found; reinstall fno, run `fno update --rust`, or set FNO_AGENT_BIN";
 
 /// The merge-path fno-child wall bound: `bounds.merge_gh_read_secs` (the
 /// one key the pr-worktree resolve and every merge consult shares), so a
@@ -416,21 +416,33 @@ fn docs_hold(pr: i64, cwd: &Path) -> Option<String> {
 /// `disarm` is true only for the operator door: a status or cache-key read
 /// refuses a held PR but never writes to GitHub's queue.
 pub(crate) fn hold_check_flow(pr: i64, cwd: &Path, disarm: bool) -> FlowResult {
+    hold_check_flow_on(pr, cwd, disarm, None)
+}
+
+/// [`hold_check_flow`] over the caller's own read of the PR, when it has one.
+pub(crate) fn hold_check_flow_on(
+    pr: i64,
+    cwd: &Path,
+    disarm: bool,
+    held: Option<crate::authorized_merge::PrFacts>,
+) -> FlowResult {
     let mut flow = FlowResult::new();
-    let Some(number) = u64::try_from(pr).ok().filter(|number| *number > 0) else {
+    if pr <= 0 {
         flow.push((true, "hold-check: PR number must be positive\n".into()));
         flow.exit_code = 1;
         return flow;
-    };
+    }
     if crate::tracker::backend_name(None) != "graph" {
         hold_clear(&mut flow, pr);
         return flow;
     }
-    let verdict = crate::gate_probes::dispatch_hold_with(
-        cwd,
-        || crate::merge_gates::ScopedReads::for_checkout(cwd).info(cwd, Some(number)),
-        disarm,
-    );
+    let facts = || match held {
+        Some(facts) => Ok(facts),
+        None => {
+            crate::merge_gates::ScopedReads::for_checkout(cwd).info(cwd, u64::try_from(pr).ok())
+        }
+    };
+    let verdict = crate::gate_probes::dispatch_hold_with(cwd, facts, disarm);
     match verdict {
         crate::authorized_merge::ProbeOutcome::Clear => hold_clear(&mut flow, pr),
         crate::authorized_merge::ProbeOutcome::Refused(reason) => {
@@ -1361,7 +1373,7 @@ fn is_repo_slug(raw: &str) -> bool {
 
 /// `https://github.com/owner/repo/pull/N[/...]` or `owner/repo#N`: the repo
 /// slug and the PR number text.
-fn qualified_operand(arg: &str) -> Option<(String, String)> {
+pub(crate) fn qualified_operand(arg: &str) -> Option<(String, String)> {
     let (slug, number) = match arg
         .strip_prefix("https://github.com/")
         .or_else(|| arg.strip_prefix("http://github.com/"))
@@ -1407,7 +1419,7 @@ fn repo_mismatch(named: Option<&str>, origin: Option<&str>, pr: i64) -> Option<S
     })
 }
 
-fn is_pr_number(raw: &str) -> bool {
+pub(crate) fn is_pr_number(raw: &str) -> bool {
     let mut chars = raw.chars();
     matches!(chars.next(), Some(c) if c.is_ascii_digit() && c != '0')
         && chars.all(|c| c.is_ascii_digit())

@@ -199,6 +199,25 @@ fn wrong_repo_refuses_and_never_shells() {
 }
 
 #[test]
+fn unset_sync_command_names_the_config_key() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_cfg(tmp.path(), "[post_merge]\nsync_command = ''\n");
+    let (shell, ran) = spy_shell(0);
+    let deps = sync_deps(
+        view_row("MERGED", SHA, &["cli/x.py"], PR_URL),
+        shell,
+        Rc::new(|_| json!({})),
+    );
+    let (exit, stdout, _) = run_sync_with_shell(&deps, tmp.path(), 5, &deps.shell);
+    assert_eq!(exit, 0);
+    assert!(!*ran.borrow());
+    assert!(
+        stdout.join("\n").contains("post_merge.sync_command"),
+        "{stdout:?}"
+    );
+}
+
+#[test]
 fn held_lease_skips_without_shelling() {
     let tmp = tempfile::tempdir().unwrap();
     write_cfg(tmp.path(), CFG_BODY);

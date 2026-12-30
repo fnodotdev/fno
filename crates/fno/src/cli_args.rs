@@ -74,7 +74,7 @@ pub enum MuxCmd {
         #[command(subcommand)]
         op: DiagOp,
     },
-    /// `mux notify <title> <message> [--json]` (hidden): one desktop
+    /// `mux notify <title> <message> [--server <n>] [--json]` (hidden): one desktop
     /// notification through every attached client's tty; the receipt's
     /// `clients` count is the delivery verdict (0 = none took it, so the
     /// caller - `fno notify` - falls back to osascript).
@@ -82,6 +82,9 @@ pub enum MuxCmd {
     Notify {
         title: String,
         message: String,
+        /// Server (socket session) this command addresses
+        #[arg(long, value_name = "NAME")]
+        server: Option<String>,
         #[command(flatten)]
         json: JsonOnly,
     },
@@ -188,7 +191,7 @@ pub enum MuxCmd {
         #[command(subcommand)]
         op: WorkspaceOp,
     },
-    /// `mux app open|show|focus|answer|shot|state|close ...`: drive the fno-app
+    /// `mux app open|show|focus|answer|approve|shot|state|close ...`: drive the fno-app
     /// desktop app from scripts and agents. A bare `mux app` refuses with
     /// usage; the full guide prints at `fno whoami guide app`.
     App {
@@ -388,9 +391,12 @@ impl AppView {
 /// under one group so the mux level-3 menu stays at its seeded size.
 #[derive(Debug, PartialEq, Eq, Subcommand)]
 pub enum DiagOp {
-    /// `mux diag stats [--json]`: the mux counters (hidden, read-only)
+    /// `mux diag stats [--server <n>] [--json]`: the mux counters (hidden, read-only)
     #[command(hide = true)]
     Stats {
+        /// Server (socket session) this command addresses
+        #[arg(long, value_name = "NAME")]
+        server: Option<String>,
         #[command(flatten)]
         json: JsonOnly,
     },
@@ -489,20 +495,34 @@ pub struct AppShotArgs {
     /// folds to one caret line
     #[arg(long)]
     pub notice: bool,
-    /// Show a seeded pi or oh-my-pi session in the chat instead of the
+    /// Show a seeded pi, oh-my-pi or footnote session instead of the
     /// claude one
-    #[arg(long, value_parser = ["pi", "omp"])]
+    #[arg(long, value_parser = ["pi", "omp", "footnote"])]
     pub chat_harness: Option<String>,
     /// Open one overlay through its real code path before the capture:
     /// the row menu (`row-menu-node` gives the agent a node first), the
     /// in-tab rename field, the scrolled-back pill, or the demo row's
     /// read-only PR sheet
-    #[arg(long, value_parser = ["row-menu", "row-menu-node", "tab-rename", "scrolled", "pr-sheet"])]
+    #[arg(long, value_parser = ["row-menu", "row-menu-node", "tab-rename", "scrolled", "pr-sheet", "remote-hosts", "remote-code", "remote-chat", "remote-terminal", "remote-old-server", "remote-reconnect"])]
     pub ui: Option<String>,
     /// Settings sheet the frame opens before the capture: its panel,
     /// filter, page, machines list, the add flow, or the refused add row
     #[arg(long, value_parser = ["panel", "filter", "page", "machines", "add", "add-refused"])]
     pub settings: Option<String>,
+    /// The window's size in points
+    #[arg(long, value_parser = ["1360x840", "760x840"], default_value = "1360x840")]
+    pub size: String,
+    /// HQ state the frame opens, as a click opens it: the map, one agent's
+    /// detail, the other two map views, or the Work page
+    #[arg(long, value_parser = ["map", "agent", "machines", "subway", "work", "work-question"])]
+    pub hq: Option<String>,
+    /// Paint a sample fleet of this many agents instead of the seeded world
+    #[arg(long, value_parser = ["0", "2", "10", "40"])]
+    pub agents: Option<String>,
+    /// Seed the chat composer's last-send state: `sending`, `sent`,
+    /// `pasted` (a delivered paste fallback), or `refused`
+    #[arg(long, value_parser = ["sending", "sent", "pasted", "refused"])]
+    pub mail: Option<String>,
     /// fno-app binary to shoot with (default: `$FNO_APP_BIN`, then the
     /// front door's sibling, then PATH)
     #[arg(long, value_name = "PATH")]
@@ -697,7 +717,7 @@ pub struct FnoRoot {
 /// The root subcommand set.
 #[derive(Subcommand, Debug)]
 pub enum RootCmd {
-    /// The native terminal multiplexer surface
+    /// The native terminal multiplexer surface; `fno mux` alone opens the same screen as `fno`
     Mux(MuxRoot),
     /// Print the mux binary's baked-in build rev
     Version {
@@ -705,7 +725,7 @@ pub enum RootCmd {
         #[arg(long)]
         json: bool,
     },
-    /// Remove the fno plugins, binaries, launchd agents and harness hooks
+    /// Remove the fno config plugin, binaries, launchd agents and harness hooks
     #[command(disable_help_flag = true)]
     Uninstall(crate::uninstall::Opts),
     /// Unclaimed argv: the forwarded Python surface, byte-verbatim.
@@ -753,7 +773,7 @@ pub enum PaneOp {
     /// Wait until a pane is idle, matches a pattern, or times out
     #[command(disable_help_flag = true)]
     Wait(MuxTail),
-    /// Kill a pane (use --expect-child-pid <pid> to guard against replacement)
+    /// Kill a pane (use --expect-child-pid <pid> to guard against replacement, and --seat-to <pane> to give its place to another pane)
     #[command(disable_help_flag = true)]
     Kill(MuxTail),
     /// Claim a pane's writer lock
@@ -768,7 +788,7 @@ pub enum PaneOp {
     /// Break a pane out into its own named tab
     #[command(disable_help_flag = true)]
     Break(MuxTail),
-    /// Focus a pane, a registry selector, a node token (id, bare hex, or slug fragment), or --fzf for the picker
+    /// Focus a pane, a registry selector, a node token (id, bare hex, or slug fragment), or --fzf [<node-token>] for the picker
     #[command(disable_help_flag = true)]
     Focus(MuxTail),
     /// Keeper-survival reads (direct socket scan, no server)
@@ -846,6 +866,9 @@ fn root_flag_help(args: &[OsString]) -> Option<bool> {
 }
 
 pub fn classify(args: &[OsString]) -> FrontDoor {
+    if let Some(rest) = bare_mux(args) {
+        return classify(&rest);
+    }
     match args.first().and_then(|a| a.to_str()) {
         Some("--help" | "-h") => {
             return FrontDoor::RootHelp {
@@ -918,6 +941,31 @@ pub fn classify(args: &[OsString]) -> FrontDoor {
     }
 }
 
+/// `mux` with nothing but the attach flags is bare `fno`: the argv without the
+/// word, so both spellings take one start path.
+fn bare_mux(args: &[OsString]) -> Option<Vec<OsString>> {
+    let mut rest = Vec::new();
+    let mut seen = false;
+    let mut value_next = false;
+    for a in args {
+        if value_next {
+            value_next = false;
+        } else {
+            match a.to_str() {
+                Some("mux") if !seen => {
+                    seen = true;
+                    continue;
+                }
+                Some("--server" | "--session") => value_next = true,
+                Some(s) if s.starts_with("--server=") || s.starts_with("--session=") => {}
+                _ => return None,
+            }
+        }
+        rest.push(a.clone());
+    }
+    seen.then_some(rest)
+}
+
 /// The refusal for an argv no classifier claims: name the words and the help
 /// that lists what does answer.
 fn unclaimed(args: &[OsString]) -> FrontDoor {
@@ -968,12 +1016,14 @@ pub fn pane_group_help() -> String {
         "{}; commands: {}
 {}
 {}
+{}
 {}",
         crate::mux_cli::PANE_REFERENCE_USAGE,
         PANE_COMMANDS_LIST,
         crate::mux_cli::PANE_SEND_RAW_HELP,
         crate::mux_cli::PANE_RUN_WORKER_HELP,
-        crate::mux_cli::PANE_LS_IDENTITY_HELP
+        crate::mux_cli::PANE_LS_IDENTITY_HELP,
+        crate::mux_cli::PANE_WAIT_EXIT_HELP
     )
 }
 
@@ -987,7 +1037,7 @@ The addressing door onto a live thread row. An explicit placement flag creates a
 
   fno mux thread w2
   fno mux thread w2 --portal new --split right --from portal 0
-  fno agent whoami prints both values: `name` for either harness, the full `session` id for Codex, and the `short_id` job id for Claude - a full Claude transcript UUID is not accepted here.
+  fno agent registry whoami prints both values: `name` for either harness, the full `session` id for Codex, and the `short_id` job id for Claude - a full Claude transcript UUID is not accepted here.
 
 Move a live pane-hosted worker into a portal, keeping its terminal:
   fno mux thread reseat <name> --portal N"
@@ -1491,7 +1541,7 @@ mod tests {
         assert!(help.contains("explicit placement flag creates"), "{help}");
         assert!(help.contains("No flag tunes"), "{help}");
         assert!(help.contains("halves the caller's own pane"), "{help}");
-        assert!(help.contains("fno agent whoami"), "{help}");
+        assert!(help.contains("fno agent registry whoami"), "{help}");
         assert!(help.contains("exact"), "{help}");
         assert!(help.contains("refuse and spawn no worker"), "{help}");
         assert!(help.contains("short_id"), "{help}");
@@ -1516,6 +1566,38 @@ mod tests {
                 cmd: MuxCmd::App { op },
             }) => assert!(matches!(op, AppOp::Shot(_))),
             other => panic!("typed app shot expected, got {other:?}"),
+        }
+        for harness in ["footnote"] {
+            let r = classify(&os(&[
+                "mux",
+                "app",
+                "shot",
+                "--out",
+                "x.png",
+                "--chat-harness",
+                harness,
+            ]));
+            match r {
+                FrontDoor::Mux(MuxParsed {
+                    cmd:
+                        MuxCmd::App {
+                            op: AppOp::Shot(args),
+                        },
+                }) => assert_eq!(args.chat_harness.as_deref(), Some(harness)),
+                other => panic!("typed harness shot expected, got {other:?}"),
+            }
+        }
+        // A size or a fleet the shots do not have refuses, and names the
+        // ones they do.
+        for (flag, value, allowed) in [
+            ("--agents", "7", "0, 2, 10, 40"),
+            ("--size", "10x10", "1360x840, 760x840"),
+        ] {
+            let r = classify(&os(&["mux", "app", "shot", "--out", "x.png", flag, value]));
+            match r {
+                FrontDoor::Usage { message } => assert!(message.contains(allowed), "{message}"),
+                other => panic!("{flag} {value} must refuse, got {other:?}"),
+            }
         }
         // The approve command parses with its positional PR and --repo; it
         // is the satisfier of config.review.human = ui.
@@ -1932,5 +2014,11 @@ pub fn refusal_line(cmd: &str, err: &clap::Error) -> String {
         .trim()
         .trim_start_matches("error: ")
         .trim();
-    format!("{cmd}: {first}")
+    // A value outside a closed set gets that set beside it.
+    let allowed = rendered
+        .lines()
+        .map(str::trim)
+        .find(|l| l.starts_with("[possible values:"))
+        .map_or_else(String::new, |l| format!(" {l}"));
+    format!("{cmd}: {first}{allowed}")
 }

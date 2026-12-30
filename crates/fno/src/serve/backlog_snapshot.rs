@@ -11,11 +11,12 @@
 
 use crate::backlog_model::{self, Query};
 use crate::backlog_view;
-use crate::node_row::{NodeRow, Status};
+use crate::node_row::{KanbanColumn, NodeRow, Status};
+use serde::ser::{Error as _, SerializeMap, Serializer};
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
-use std::io::Read;
+use std::collections::{BTreeMap, HashMap};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -284,30 +285,33 @@ fn render_request_within_locks(
         written: Vec::new(),
         failed: Vec::new(),
     };
+    let source = PageSource {
+        inputs: &inputs,
+        node_index: backlog_model::NodeIndex::new(&inputs),
+        by_ref: backlog_model::board_refs(&inputs),
+        vault: request.vault.as_deref(),
+        leads_at,
+        public,
+        requests: requests.as_ref(),
+    };
     for target in &request.targets {
         let scope = target
             .scope
             .as_deref()
             .filter(|s| !s.is_empty() && *s != "all");
-        match render_one(
-            &inputs,
-            scope,
-            request.vault.as_deref(),
-            leads_at,
-            public,
-            requests.as_ref(),
-        ) {
-            Ok((page, cards)) => match atomic_write(Path::new(&target.path), &page) {
-                Ok(()) => receipt
-                    .written
-                    .push(json!({ "path": target.path, "cards": cards })),
-                Err(e) => receipt
-                    .failed
-                    .push(json!({ "path": target.path, "error": e })),
-            },
+        // A refused scope answers here, before a file is staged.
+        let written = source.board(scope).and_then(|board| {
+            atomic_write(Path::new(&target.path), |out| {
+                source.write_page(&board, out)
+            })
+        });
+        match written {
+            Ok(cards) => receipt
+                .written
+                .push(json!({ "path": target.path, "cards": cards })),
             Err(e) => receipt
                 .failed
-                .push(json!({ "path": target.path, "error": e })),
+                .push(json!({ "path": target.path, "error": e.to_string() })),
         }
     }
     receipt
@@ -331,144 +335,199 @@ fn inputs_from_rows(rows: Vec<NodeRow>) -> backlog_model::Inputs {
 /// which dominated its size.
 const SNAPSHOT_SESSION_CAP: usize = 5;
 
-fn capped_view(node: backlog_model::NodeView) -> serde_json::Result<Value> {
-    let mut view = serde_json::to_value(node)?;
-    cap_sessions(&mut view);
-    Ok(view)
+fn cap_sessions<T>(sessions: &mut Vec<T>) {
+    let drop = sessions.len().saturating_sub(SNAPSHOT_SESSION_CAP);
+    sessions.drain(..drop);
 }
 
-fn cap_sessions(view: &mut Value) {
-    if let Some(Value::Array(sessions)) = view.get_mut("sessions") {
-        let drop = sessions.len().saturating_sub(SNAPSHOT_SESSION_CAP);
-        sessions.drain(..drop);
-    }
-}
-
-/// Render one target's page from the gathered inputs. A failed source read
-/// refuses the target (the caller leaves the last good page byte-unchanged,
-/// the Python renderer's rule).
-fn render_one(
-    inputs: &backlog_model::Inputs,
-    scope: Option<&str>,
-    vault: Option<&str>,
+/// One gathered read, ready to write a page per scope. A page is written as
+/// it is built, one node view and one search map at a time, because the
+/// largest page alone is over 50 MB.
+struct PageSource<'a> {
+    inputs: &'a backlog_model::Inputs,
+    node_index: backlog_model::NodeIndex<'a>,
+    by_ref: HashMap<&'a str, &'a NodeRow>,
+    vault: Option<&'a str>,
     leads_at: Option<u64>,
     public: bool,
-    requests: Option<&PublicRequests>,
-) -> Result<(String, usize), String> {
-    if let Some(err) = &inputs.rows_error {
-        return Err(err.clone());
-    }
-    let mut pairs: Vec<(String, String)> = vec![
-        ("view".to_string(), "list".to_string()),
-        ("all".to_string(), "1".to_string()),
-    ];
-    if let Some(scope) = scope {
-        pairs.push(("project".to_string(), scope.to_string()));
-    }
-    let query = Query::from_pairs(&pairs)?;
-    let board = backlog_model::board(inputs, &query);
-    let mut flat: Vec<&backlog_model::Card> = Vec::new();
-    for lane in &board.lanes {
-        for cell in &lane.cells {
-            flat.extend(cell.cards.iter());
+    requests: Option<&'a PublicRequests>,
+}
+
+impl PageSource<'_> {
+    /// The scope's whole board. A failed source read refuses the target (the
+    /// caller leaves the last good page byte-unchanged, the Python renderer's
+    /// rule).
+    fn board(&self, scope: Option<&str>) -> io::Result<backlog_model::Board> {
+        if let Some(err) = &self.inputs.rows_error {
+            return Err(io::Error::other(err.clone()));
         }
-    }
-    // The off-board cards ride the snapshot too: the page's reveal lists
-    // them by their sentinel column, and their node views embed like any
-    // card's. The board partitions them out of the lanes, so this is the
-    // one place a lanes-only walk would silently drop them.
-    flat.extend(board.offboard.iter());
-    // Zero matching rows under a named scope is the typo'd-project
-    // signature: leave the operator's last good page byte-unchanged rather
-    // than replace it with an empty board.
-    if let Some(scope) = scope {
-        if flat.is_empty() {
-            return Err(format!(
+        let mut pairs: Vec<(String, String)> = vec![
+            ("view".to_string(), "list".to_string()),
+            ("all".to_string(), "1".to_string()),
+        ];
+        if let Some(scope) = scope {
+            pairs.push(("project".to_string(), scope.to_string()));
+        }
+        let query = Query::from_pairs(&pairs).map_err(io::Error::other)?;
+        let board = backlog_model::board(self.inputs, &query);
+        // Zero matching rows under a named scope is the typo'd-project
+        // signature: leave the operator's last good page byte-unchanged rather
+        // than replace it with an empty board.
+        match scope {
+            Some(scope) if page_cards(&board).next().is_none() => Err(io::Error::other(format!(
                 "no graph rows carry project {scope:?}; target left unchanged"
-            ));
+            ))),
+            _ => Ok(board),
         }
     }
-    // Every card's detail view, keyed by id, plus the Obsidian deep link the
-    // writer computes from the row's plan_path.
-    let ids: Vec<String> = flat.iter().map(|c| c.id.clone()).collect();
-    // A BTreeMap, not a HashMap: serde walks a HashMap in its randomized
-    // order, so two renders of the same graph would embed the node views in
-    // different orders and the publish command's unchanged check would never
-    // fire. Sorted by id, unchanged rows give byte-identical pages.
-    let mut nodes: BTreeMap<String, Value> = BTreeMap::new();
-    for id in &ids {
-        if nodes.contains_key(id) {
-            continue;
+
+    /// Write one board's page to `out` and return its card count.
+    fn write_page(&self, board: &backlog_model::Board, out: &mut impl Write) -> io::Result<usize> {
+        let cards: Vec<&backlog_model::Card> = page_cards(board).collect();
+        // Sorted by id, not hashed: a HashMap serializes in its randomized
+        // order, so two renders of the same graph would differ and the publish
+        // command's unchanged check would never fire. Sorted, unchanged rows
+        // give byte-identical pages.
+        let by_id: BTreeMap<&str, &backlog_model::Card> =
+            cards.iter().map(|card| (card.id.as_str(), *card)).collect();
+        let id_mode = crate::backlog::id_mode::facts();
+        let payload = Payload {
+            schema: 1,
+            public: self.public,
+            generated_at: now_secs(),
+            vault: self.vault,
+            backend: &board.backend,
+            scope: &board.scope,
+            flow: &board.stats.flow,
+            facets: &board.facets,
+            columns: board.stats.totals.iter().map(|t| t.column).collect(),
+            hidden: &board.hidden,
+            cards: &cards,
+            nodes: NodeViews {
+                source: self,
+                by_id: &by_id,
+            },
+            search: SearchMaps {
+                source: self,
+                by_id: &by_id,
+            },
+            search_keys: crate::search_query::keys_json(),
+            search_as_of: self.inputs.read_at,
+            id_sequential: id_mode.sequential,
+            id_prefix: &id_mode.prefix,
+            search_names: !self
+                .inputs
+                .errors
+                .iter()
+                .any(|e| e.contains("names unavailable")),
+            leads_at: self.leads_at,
+            requests: self.requests,
+        };
+        let page = crate::web_core::house(crate::web_core::BACKLOG_PAGE);
+        if self.public {
+            let payload = to_public_payload(serde_json::to_value(&payload)?);
+            snapshot_page(&page, &payload, out)?;
+        } else {
+            snapshot_page(&page, &payload, out)?;
         }
-        let node =
-            backlog_model::node(inputs, id).ok_or_else(|| format!("node read failed for {id}"))?;
-        let plan_path = node.plan_path.clone();
-        let mut view = capped_view(node).map_err(|e| format!("node serialization failed: {e}"))?;
-        if let (Some(vault), Some(plan)) = (vault, plan_path.as_deref()) {
-            let cfg = crate::digest_overlay::ObsidianCfg {
-                enabled: true,
-                vault: Some(vault.to_string()),
-            };
-            if let crate::link::PlanLink::Obsidian { uri } =
-                crate::link::plan_link(Some(Path::new(plan)), &cfg)
-            {
-                view["obsidian"] = Value::String(uri);
-            }
+        Ok(cards.len())
+    }
+}
+
+/// Every card a page embeds. The off-board cards ride the snapshot too: the
+/// page's reveal lists them by their sentinel column, and their node views
+/// embed like any card's. The board partitions them out of the lanes, so this
+/// is the one place a lanes-only walk would silently drop them.
+fn page_cards(board: &backlog_model::Board) -> impl Iterator<Item = &backlog_model::Card> {
+    let on_board = board.lanes.iter().flat_map(|lane| &lane.cells);
+    on_board.flat_map(|cell| &cell.cards).chain(&board.offboard)
+}
+
+/// The embedded payload, in the page's field order.
+#[derive(Serialize)]
+struct Payload<'a> {
+    schema: u8,
+    public: bool,
+    generated_at: u64,
+    vault: Option<&'a str>,
+    backend: &'a str,
+    scope: &'a str,
+    flow: &'a Value,
+    facets: &'a backlog_model::Facets,
+    columns: Vec<KanbanColumn>,
+    hidden: &'a backlog_model::Hidden,
+    cards: &'a [&'a backlog_model::Card],
+    nodes: NodeViews<'a>,
+    search: SearchMaps<'a>,
+    search_keys: Value,
+    search_as_of: i64,
+    id_sequential: bool,
+    id_prefix: &'a str,
+    search_names: bool,
+    leads_at: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    requests: Option<&'a PublicRequests>,
+}
+
+/// Every card's detail view keyed by id, each built as it is written.
+struct NodeViews<'a> {
+    source: &'a PageSource<'a>,
+    by_id: &'a BTreeMap<&'a str, &'a backlog_model::Card>,
+}
+
+impl Serialize for NodeViews<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(self.by_id.len()))?;
+        for id in self.by_id.keys() {
+            let mut view = self
+                .source
+                .node_index
+                .node(id)
+                .ok_or_else(|| S::Error::custom(format!("node read failed for {id}")))?;
+            cap_sessions(&mut view.sessions);
+            let obsidian = obsidian_link(self.source.vault, view.plan_path.as_deref());
+            map.serialize_entry(id, &EmbeddedNode { view, obsidian })?;
         }
-        nodes.insert(id.clone(), view);
+        map.end()
     }
-    let count = ids.len();
-    // Every card's search field map: one builder (the board's), embedded
-    // so the page's grammar filters with no bridge.
-    let by_ref = backlog_model::board_refs(inputs);
-    let mut search = std::collections::HashMap::with_capacity(ids.len());
-    for card in &flat {
-        let row = by_ref.get(card.id.as_str()).copied();
-        search.insert(
-            card.id.clone(),
-            backlog_model::search_fields(inputs, &by_ref, card, row),
-        );
+}
+
+/// A node view plus the Obsidian deep link the writer computes from the
+/// row's `plan_path`.
+#[derive(Serialize)]
+struct EmbeddedNode {
+    #[serde(flatten)]
+    view: backlog_model::NodeView,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    obsidian: Option<String>,
+}
+
+fn obsidian_link(vault: Option<&str>, plan_path: Option<&str>) -> Option<String> {
+    let cfg = crate::digest_overlay::ObsidianCfg {
+        enabled: true,
+        vault: Some(vault?.to_string()),
+    };
+    match crate::link::plan_link(Some(Path::new(plan_path?)), &cfg) {
+        crate::link::PlanLink::Obsidian { uri } => Some(uri),
+        _ => None,
     }
-    let mut payload = json!({
-        "schema": 1,
-        "public": public,
-        "generated_at": now_secs(),
-        "vault": vault,
-        "backend": board.backend,
-        "scope": board.scope,
-        "flow": board.stats.flow,
-        "facets": board.facets,
-        "columns": board.stats.totals.iter().map(|t| t.column).collect::<Vec<_>>(),
-        "hidden": &board.hidden,
-        "cards": &flat,
-        "nodes": nodes,
-        "search": search,
-        "search_keys": crate::search_query::keys_json(),
-        "search_as_of": inputs.read_at,
-        "id_sequential": crate::backlog::id_mode::facts().sequential,
-        "id_prefix": crate::backlog::id_mode::facts().prefix.clone(),
-        "search_names": !inputs
-            .errors
-            .iter()
-            .any(|e| e.contains("names unavailable")),
-        "leads_at": leads_at,
-    });
-    if let Some(reqs) = requests {
-        payload["requests"] = json!({
-            "repo": reqs.repo,
-            "label": reqs.label,
-        });
+}
+
+/// Every card's search field map: one builder (the board's), embedded so the
+/// page's grammar filters with no bridge.
+struct SearchMaps<'a> {
+    source: &'a PageSource<'a>,
+    by_id: &'a BTreeMap<&'a str, &'a backlog_model::Card>,
+}
+
+impl Serialize for SearchMaps<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let PageSource { inputs, by_ref, .. } = self.source;
+        serializer.collect_map(self.by_id.iter().map(|(id, card)| {
+            let row = by_ref.get(id).copied();
+            (id, backlog_model::search_fields(inputs, by_ref, card, row))
+        }))
     }
-    if public {
-        payload = to_public_payload(payload);
-    }
-    Ok((
-        snapshot_page(
-            &crate::web_core::house(crate::web_core::BACKLOG_PAGE),
-            &payload,
-        )?,
-        count,
-    ))
 }
 
 /// The registry rows the snapshot's roster needs: live promoted agents only.
@@ -736,49 +795,69 @@ fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
-/// Inject the payload into the page: the body gains `data-snapshot` and one
-/// JSON script tag ahead of the page's own script, so the page script reads
-/// it on first run. Every `<` in the JSON escapes to `<`, which JSON
-/// parses identically and which can never close the tag early.
-fn snapshot_page(page: &str, payload: &Value) -> Result<String, String> {
-    let raw = serde_json::to_string(payload).map_err(|e| format!("payload failed: {e}"))?;
-    let safe = raw.replace('<', "\\u003c");
-    let anchor = match page.find(BODY_ANCHOR) {
-        Some(idx) => idx,
-        None => return Err("the vendored page lost its <body> anchor".into()),
-    };
-    let after = anchor + BODY_ANCHOR.len();
-    Ok(format!(
-        "{}{}<script type=\"application/json\" id=\"fno-snapshot\">{}</script>{}",
-        &page[..anchor],
-        "<body data-snapshot=\"true\">",
-        safe,
-        &page[after..]
-    ))
+/// Write the page with the payload injected: the body gains `data-snapshot`
+/// and one JSON script tag ahead of the page's own script, so the page script
+/// reads it on first run.
+fn snapshot_page(page: &str, payload: &impl Serialize, out: &mut impl Write) -> io::Result<()> {
+    let (head, tail) = page
+        .split_once(BODY_ANCHOR)
+        .ok_or_else(|| io::Error::other("the vendored page lost its <body> anchor"))?;
+    out.write_all(head.as_bytes())?;
+    out.write_all(b"<body data-snapshot=\"true\">")?;
+    out.write_all(b"<script type=\"application/json\" id=\"fno-snapshot\">")?;
+    serde_json::to_writer(EscapeTags(&mut *out), payload)?;
+    out.write_all(b"</script>")?;
+    out.write_all(tail.as_bytes())
 }
 
 /// The injection anchor. The page test pins the same anchor.
 const BODY_ANCHOR: &str = "<body>";
 
-/// Stage-then-rename write, so a reader never sees a half page.
-fn atomic_write(out: &Path, body: &str) -> Result<(), String> {
+/// JSON on its way into a script tag. Every `<` escapes to `\u003c`, which
+/// JSON parses identically and which can never close the tag early.
+struct EscapeTags<W>(W);
+
+impl<W: Write> Write for EscapeTags<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        for (i, part) in buf.split(|byte| *byte == b'<').enumerate() {
+            if i > 0 {
+                self.0.write_all(b"\\u003c")?;
+            }
+            self.0.write_all(part)?;
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+/// Stage-then-rename write, so a reader never sees a half page. `body` writes
+/// the staged file; when it fails the file goes and `out` stays as it was.
+fn atomic_write<T>(
+    out: &Path,
+    body: impl FnOnce(&mut io::BufWriter<std::fs::File>) -> io::Result<T>,
+) -> io::Result<T> {
+    let step = |name: &str, e: io::Error| io::Error::other(format!("{name}: {e}"));
     let parent = out.parent().unwrap_or_else(|| Path::new("."));
-    std::fs::create_dir_all(parent).map_err(|e| format!("mkdir: {e}"))?;
+    std::fs::create_dir_all(parent).map_err(|e| step("mkdir", e))?;
     let name = out
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "board".into());
     let tmp = parent.join(format!(".{name}.tmp{}", std::process::id()));
-    let write = std::fs::write(&tmp, body);
-    if let Err(e) = write {
+    let staged = std::fs::File::create(&tmp).and_then(|file| {
+        let mut file = io::BufWriter::with_capacity(64 * 1024, file);
+        let value = body(&mut file)?;
+        file.flush()?;
+        std::fs::rename(&tmp, out).map_err(|e| step("rename", e))?;
+        Ok(value)
+    });
+    if staged.is_err() {
         let _ = std::fs::remove_file(&tmp);
-        return Err(format!("write {}: {e}", out.display()));
     }
-    if let Err(e) = std::fs::rename(&tmp, out) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(format!("rename {}: {e}", out.display()));
-    }
-    Ok(())
+    staged
 }
 
 /// `fno backlog publish --local-snapshot` claims lexically, before the
@@ -804,6 +883,32 @@ mod tests {
     use std::sync::Mutex;
 
     static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    fn source(inputs: &backlog_model::Inputs) -> PageSource<'_> {
+        PageSource {
+            inputs,
+            node_index: backlog_model::NodeIndex::new(inputs),
+            by_ref: backlog_model::board_refs(inputs),
+            vault: None,
+            leads_at: None,
+            public: false,
+            requests: None,
+        }
+    }
+
+    /// The unscoped page and its card count.
+    fn page_of(source: &PageSource<'_>) -> (String, usize) {
+        let board = source.board(None).unwrap();
+        let mut out = Vec::new();
+        let count = source.write_page(&board, &mut out).unwrap();
+        (String::from_utf8(out).unwrap(), count)
+    }
+
+    fn injected(page: &str, payload: &Value) -> String {
+        let mut out = Vec::new();
+        snapshot_page(page, payload, &mut out).unwrap();
+        String::from_utf8(out).unwrap()
+    }
 
     /// The gather deadline arms wedged runs and rides healthy ones: a
     /// never-answering store read fails every target inside the caller's
@@ -849,14 +954,11 @@ mod tests {
         drop(listener);
         // The healthy half: an instant worker stub answers the gather (the
         // refused socket routes to the exec lane) and every target writes.
-        let stub = dir.join("worker-instant");
-        std::fs::write(
-            &stub,
+        let stub = crate::write_exec_stub(
+            &dir,
+            "worker-instant",
             "#!/bin/sh\ncat >/dev/null\nprintf '{\"ok\":true,\"result\":{\"rows\":[]}}\\n'\n",
-        )
-        .unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         std::env::set_var("FNO_AGENT_WORKER", &stub);
         let receipt = render_request_within(&request, Duration::from_secs(10));
         assert!(receipt.failed.is_empty(), "{:?}", receipt.failed);
@@ -936,7 +1038,7 @@ mod tests {
     #[test]
     fn the_payload_rides_ahead_of_the_page_script() {
         let page = "<html><body>\n<script>main();</script></body></html>";
-        let out = snapshot_page(page, &json!({"cards": []})).unwrap();
+        let out = injected(page, &json!({"cards": []}));
         assert!(out.contains("<body data-snapshot=\"true\">"), "{out}");
         let json_start = out.find("id=\"fno-snapshot\">").unwrap();
         let page_script = out.find("<script>main();").unwrap();
@@ -947,10 +1049,11 @@ mod tests {
         assert!(out.ends_with("</script></body></html>"));
         // The render embeds every card's search field map, the grammar's
         // key table, and the as-of stamp.
-        let rows = vec![
-            json!({"id": "x-s1", "slug": "s1", "title": "One", "status": "ready", "priority": "p2"}),
+        let mut rows = vec![
+            json!({"id": "x-s1", "slug": "s1", "title": "One <b>", "status": "ready", "priority": "p2"}),
             json!({"id": "x-s2", "slug": "s2", "title": "Two", "status": "idea", "priority": "p2"}),
         ];
+        rows.extend((3..10).map(|n| json!({"id": format!("x-s{n}"), "status": "idea"})));
         let inputs = backlog_model::Inputs {
             backend: "graph".into(),
             rows: crate::node_row::rows_from_values(rows),
@@ -959,14 +1062,43 @@ mod tests {
             read_at: 1790856000,
             ..Default::default()
         };
-        let (page, count) = render_one(&inputs, None, None, None, false, None).unwrap();
-        assert_eq!(count, 2);
+        let (page, count) = page_of(&source(&inputs));
+        assert_eq!(count, 9);
         let marker = "id=\"fno-snapshot\">";
         let start = page.find(marker).unwrap() + marker.len();
         let end = page[start..].find("</script>").unwrap() + start;
         let payload: Value = serde_json::from_str(&page[start..end]).unwrap();
+        let mut legacy_payload = payload.clone();
+        for row in &inputs.rows {
+            let id = row.id().unwrap();
+            legacy_payload
+                .as_object_mut()
+                .unwrap()
+                .get_mut("nodes")
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .insert(
+                    id.to_owned(),
+                    serde_json::to_value(backlog_model::node(&inputs, id).unwrap()).unwrap(),
+                );
+        }
+        assert_eq!(
+            page.as_bytes(),
+            injected(
+                &crate::web_core::house(crate::web_core::BACKLOG_PAGE),
+                &legacy_payload
+            )
+            .as_bytes(),
+            "the indexed views must leave the complete page byte-identical"
+        );
         let search = payload.get("search").expect("the search maps ride");
-        assert!(search.get("x-s1").is_some() && search.get("x-s2").is_some());
+        let ids: Vec<&String> = search.as_object().unwrap().keys().collect();
+        assert_eq!(ids.len(), 9, "every card's map rides");
+        assert!(
+            ids.is_sorted(),
+            "one order, so an unchanged page stays unchanged"
+        );
         assert_eq!(
             payload["search_keys"]["keys"]
                 .as_array()
@@ -985,14 +1117,14 @@ mod tests {
     fn a_script_closer_in_the_data_cannot_break_the_tag() {
         let page = "<html><body><script>var p;</script></body></html>";
         let payload = json!({"nodes": {"x-1": {"title": "</script><script>alert(1)</script>"}}});
-        let out = snapshot_page(page, &payload).unwrap();
+        let out = injected(page, &payload);
         let marker = "id=\"fno-snapshot\">";
         let start = out.find(marker).unwrap() + marker.len();
         let end = out[start..].find("</script>").unwrap() + start;
         let back: Value = serde_json::from_str(&out[start..end]).unwrap();
         assert_eq!(back, payload);
         // A lone `<` escapes by the same one rule.
-        let out = snapshot_page("<body>x", &json!({"q": "a<b"})).unwrap();
+        let out = injected("<body>x", &json!({"q": "a<b"}));
         assert!(out.contains("a\\u003cb"), "{out}");
     }
 
@@ -1074,12 +1206,15 @@ mod tests {
         assert_eq!(ids, vec!["x-1", "x-ext-pub"]);
 
         let inputs = inputs_from_rows(selected);
-        let (private, _) = render_one(&inputs, None, None, None, false, None).unwrap();
+        let (private, _) = page_of(&source(&inputs));
         assert!(
             private.contains("fno agent registry adopt 9b1c2d3e-0000-4000-8000-00000000leak"),
             "the private page carries the recovery command"
         );
-        let (page, count) = render_one(&inputs, None, None, None, true, None).unwrap();
+        let (page, count) = page_of(&PageSource {
+            public: true,
+            ..source(&inputs)
+        });
         assert_eq!(count, 2, "the published external row renders beside x-1");
         assert!(page.contains("Public thing"), "{page}");
         for secret in [
@@ -1137,18 +1272,15 @@ mod tests {
             payload.get("requests").is_none(),
             "no --requests, no requests block"
         );
-        let (page_with_requests, _) = render_one(
-            &inputs,
-            None,
-            None,
-            None,
-            true,
-            Some(&PublicRequests {
-                repo: "o/r".to_string(),
-                label: "fno-request".to_string(),
-            }),
-        )
-        .unwrap();
+        let requests = PublicRequests {
+            repo: "o/r".to_string(),
+            label: "fno-request".to_string(),
+        };
+        let (page_with_requests, _) = page_of(&PageSource {
+            public: true,
+            requests: Some(&requests),
+            ..source(&inputs)
+        });
         assert!(
             page_with_requests.contains(r#""requests":{"repo":"o/r""#),
             "the asked-for block lands in the payload: {}",
@@ -1164,16 +1296,8 @@ mod tests {
 
     #[test]
     fn snapshot_node_view_keeps_only_the_newest_sessions() {
-        let mut view =
-            json!({"sessions": (0..9).map(|i| json!({"session_id": i})).collect::<Vec<_>>()});
-        cap_sessions(&mut view);
-        let kept: Vec<i64> = view
-            .pointer("/sessions")
-            .and_then(Value::as_array)
-            .unwrap()
-            .iter()
-            .filter_map(|s| s.pointer("/session_id").and_then(Value::as_i64))
-            .collect();
-        assert_eq!(kept, vec![4, 5, 6, 7, 8]);
+        let mut sessions: Vec<i64> = (0..9).collect();
+        cap_sessions(&mut sessions);
+        assert_eq!(sessions, vec![4, 5, 6, 7, 8]);
     }
 }

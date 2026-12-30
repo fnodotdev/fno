@@ -191,7 +191,8 @@ pub fn dispatch_once(
     }
     match load_registry(&home.registry_json()) {
         Ok(reg) if reg.find(name).is_some() => {
-            let msg = format!("agent {name} already exists; use 'fno agent rm {name}' first\n");
+            let msg =
+                format!("agent {name} already exists; use 'fno agent session rm {name}' first\n");
             return outcome(2, String::new(), msg);
         }
         Err(e) => return outcome(12, String::new(), format!("registry read failed: {e}\n")),
@@ -243,7 +244,7 @@ pub fn dispatch_once(
     receipt(name, &sid, &log, code, &stdout, &stderr)
 }
 
-/// `fno agent ask <name>` on a muse row with no live host: one more exec
+/// `fno mail ask <name>` on a muse row with no live host: one more exec
 /// turn on the row's session id.
 pub fn resume(home: &AgentsHome, entry: &RegistryEntry, params: &Value) -> i32 {
     let Some(sid) = entry.harness_session_id.clone() else {

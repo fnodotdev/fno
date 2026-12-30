@@ -6,4 +6,4 @@ ci_red: the PR body carries no closure trailer. check-pr-node-closure says the b
 
 review_in_flight: your OWN hold on feature/NODEID, pinned to c565f559, an older head than 1dda231a. You pushed past your own hold. Release it with fno do pr review-hold release --branch feature/NODEID.
 EOF
-fno agent mail send t-8975-glm-spawndefaults "$M" --from-name 647b3a9c
+fno mail send t-8975-glm-spawndefaults "$M" --from-name 647b3a9c

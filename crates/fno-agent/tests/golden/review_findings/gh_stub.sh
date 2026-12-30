@@ -66,6 +66,12 @@ case "$path" in
     cat "$FAKE_GH_CASE/comments_p1.json"
     exit 0
     ;;
+  "repos/o/r")
+    if [ -f "$FAKE_GH_CASE/repo.json" ]; then
+      cat "$FAKE_GH_CASE/repo.json"
+      exit 0
+    fi
+    ;;
   *"pulls/"*)
     if [ -f "$FAKE_GH_CASE/pr_info_fail" ]; then echo boom >&2; exit 1; fi
     cat "$FAKE_GH_CASE/pr_info.json"

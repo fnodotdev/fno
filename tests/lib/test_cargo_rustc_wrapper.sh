@@ -345,7 +345,7 @@ STUB
   grep -q "compiling" "$out_file" || { fail "T12: the compile did not run"; rm -rf "$stub_dir"; return; }
   grep -q "has no build-admit" "$err_file" \
     || { fail "T12: stderr does not name the missing command: $(cat "$err_file")"; rm -rf "$stub_dir"; return; }
-  grep -q "fno doctor update" "$err_file" \
+  grep -q "fno update" "$err_file" \
     || { fail "T12: stderr does not name the remedy: $(cat "$err_file")"; rm -rf "$stub_dir"; return; }
   found=0
   for _ in 1 2 3 4 5 6 7 8 9 10; do

@@ -138,7 +138,7 @@ fn a_real_send_crosses_both_binaries_in_at_most_two_hops() {
     // A plain name and a name@self each take the relay once and re-enter the
     // front once (two hops), then reach the local command exactly once.
     for target in ["quinlan", at_self.as_str()] {
-        let c = send(&root, &["agents", "mail", "send", target, "hello"], false);
+        let c = send(&root, &["mail", "send", target, "hello"], false);
         let why = format!(
             "{target}: exit {} log {:?} stderr {}",
             c.exit, c.log, c.stderr
@@ -156,7 +156,6 @@ fn a_real_send_crosses_both_binaries_in_at_most_two_hops() {
     let c = send(
         &root,
         &[
-            "agents",
             "mail",
             "send",
             "--from-name",
@@ -175,7 +174,7 @@ fn a_real_send_crosses_both_binaries_in_at_most_two_hops() {
 
     // A route that loses the re-entry marker loops; the hop counter stops it
     // at depth 3 with a named error, and the local command never runs.
-    let c = send(&root, &["agents", "mail", "send", "quinlan", "hello"], true);
+    let c = send(&root, &["mail", "send", "quinlan", "hello"], true);
     let why = format!(
         "looped: exit {} log {:?} stderr {}",
         c.exit, c.log, c.stderr

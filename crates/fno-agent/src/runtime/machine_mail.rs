@@ -105,7 +105,7 @@ fn sender_name(arm: MailArm, session_id: Option<&str>) -> Option<String> {
 }
 
 fn mail_argv(arm: MailArm, session_id: Option<&str>, recipient: &str, body: &str) -> Vec<String> {
-    let mut argv = vec!["agents".into(), "mail".into(), "send".into()];
+    let mut argv = vec!["mail".into(), "send".into()];
     if let Some(from_name) = sender_name(arm, session_id) {
         argv.extend(["--from-name".into(), from_name]);
     }

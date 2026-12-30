@@ -26,7 +26,7 @@ A refused fire retries every 5 minutes inside the row's grace (60 minutes for a 
 
 ## Restart and reboot
 
-The store is the shared graph database, so a row survives a daemon restart. After a reboot the PR-watcher launchd tick restarts a down daemon inside one 600s interval while a row is pending. The ensure rides its own idempotent `restart --if-down`, and a pinned lane never forks a daemon. A pending row holds the daemon's idle exit and never the drift retirement: drift outranks it, so a weekly row never pins an old binary for a week.
+The store is the shared graph database, so a row survives a daemon restart. After a reboot the PR-watcher launchd tick restarts a down daemon inside one 600s interval while a row is pending. The ensure rides its own idempotent `restart --if-down`, and a pinned lane never forks a daemon. The tick starts it detached and does not wait. If another restart already runs, it does nothing. If it fails, `fno agent status` and `fno doctor` print the cause until a restart succeeds. A pending row holds the daemon's idle exit and never the drift retirement: drift outranks it, so a weekly row never pins an old binary for a week.
 
 ## The autonomy row and the switch
 

@@ -204,29 +204,9 @@ pub(crate) fn run_render_pass() -> Result<(), (i32, String)> {
 /// [`run_render_pass`] with the per-command deadline as a parameter, so a
 /// test can arm a short one.
 fn run_render_pass_within(deadline: Duration) -> Result<(), (i32, String)> {
-    let bin = match std::env::var_os("FNO_BIN") {
-        Some(v) => std::path::PathBuf::from(v),
-        None => {
-            // A lib unit test declared no fno: refuse before the PATH walk,
-            // the same declared-only rule scrape::fno_bin applies.
-            if cfg!(test) {
-                return Err((-1, "no fno declared under a unit test".into()));
-            }
-            let path = match std::env::var_os("PATH") {
-                Some(p) => p,
-                None => return Err((-1, "PATH is unset; the view pass cannot run".into())),
-            };
-            match std::env::split_paths(&path)
-                .map(|dir| dir.join("fno"))
-                .find(|candidate| candidate.is_file())
-            {
-                Some(p) => p,
-                None => {
-                    return Err((-1, "no fno CLI on PATH; the view pass cannot run".into()));
-                }
-            }
-        }
-    };
+    // The daemon's PATH is the one its spawner had, which on a new install
+    // does not name fno yet, so resolve beside the running binary first.
+    let bin = crate::scrape::fno_bin();
     // One command since the native port: `render-views` renders graph.md
     // AND the configured board targets (through `fno board-render`), so
     // the pass fails when that one command fails.

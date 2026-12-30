@@ -810,7 +810,7 @@ pub fn run_requests_beat(
     }
 }
 
-/// What the next beat would post, for `fno agent feed --otlp`:
+/// What the next beat would post, for `fno agent fleet feed --otlp`:
 /// the same resolve, state and selection as run_beat, minus the post and the
 /// state write. An off or refused posture still previews, with content attrs
 /// off, so an operator sees the shape before opting in.
@@ -832,7 +832,7 @@ pub(crate) fn preview(
     (payload, detail)
 }
 
-/// The one-line posture `fno agent feed --otlp` prints to stderr.
+/// The one-line posture `fno agent fleet feed --otlp` prints to stderr.
 pub(crate) fn status_line(cwd: &Path, home: &crate::paths::AgentsHome) -> String {
     match resolve(cwd) {
         Resolved::Off {

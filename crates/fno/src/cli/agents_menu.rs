@@ -1,13 +1,12 @@
 //! The `fno agent` menu: twelve entries, each holding at most twelve commands,
-//! and nothing hidden except a retired spelling: it still answers with its
-//! replacement notice, but no help list shows it. A nested spelling is
-//! rewritten lexically to the argv
-//! that answers today, so no command's behavior, flags or output change. An old
-//! flat spelling still answers for one release: it prints one stderr line
-//! naming the nested form, then runs as before (stderr, because callers
-//! parse stdout). `fno doctor lint menu-caps` counts this table as the
-//! `agents` group.
+//! and nothing hidden except a retired spelling: it names its replacement, but
+//! no help list shows it. A nested spelling is rewritten lexically to the argv
+//! that answers today, so no command's behavior, flags or output change.
+//! [`route`] names the nested form an old flat spelling is now, and the front
+//! door refuses a typed one. An unknown word refuses.
+//! `fno doctor lint menu-caps` counts this table as the `agents` group.
 
+use fno_agent::old_spelling::Moved;
 use std::ffi::OsString;
 
 /// One entry, group or command, of the agents menu.
@@ -18,8 +17,8 @@ pub struct Node {
     /// The words after `agents` this node forwards to. Empty for a group
     /// only this table defines.
     pub legacy: &'static [&'static str],
-    /// Older spellings (words after `agents`) that still answer, with the
-    /// notice, for one release.
+    /// Older spellings (words after `agents`). A typed one refuses and names
+    /// this node; a program's call still runs.
     pub old: &'static [&'static [&'static str]],
     pub children: &'static [Node],
     /// A group whose bare or flag-led spelling forwards its legacy argv.
@@ -117,6 +116,7 @@ const MAIL_ADMIN: &[Node] = &[
     command("pane-prepare", &["mail", "pane-prepare"], "The pane-send renderer in the fno-agent binary."),
     command("seed-provenance", &["mail", "seed-provenance"], "The seed-provenance command in the fno-agent binary."),
     command("sent", &["mail", "sent"], "List mail this session sent, with claim state."),
+    command("sent-remote", &["mail", "sent-remote"], "The shared store's status and refusal reasons for rows this host sent (the fno-agent status read)."),
     command("team", &["mail", "team"], "Announce one body to a fleet scope as one bus line."),
     command("withdraw", &["mail", "withdraw"], "Retract a message the recipient has not picked up."),
     command("backfill", &["mail", "backfill"], "Import past cross-session mail from transcripts into the bus log; dry run by default, --apply writes."),
@@ -229,7 +229,7 @@ const AUDIT: &[Node] = &[
     command("friction-escalate", &["friction-escalate"], "Reconcile one watchdog-friction question to the fleet."),
     moved("incident", &["incident"], &[&["fleet-incident"]], "The durable fleet incident breaker."),
     command("test-run", &["test-run"], "The native test-suite process-group owner."),
-    moved("restart", &["restart"], &[&["session", "restart"]], "Restart running fno processes onto fresh binaries."),
+    moved("restart", &["restart"], &[&["session", "restart"]], "The fno restart command: running fno processes onto fresh binaries."),
     command("harness", &["harness"], "Instruments over the harness capability table."),
     command(
         "claude-fallback",
@@ -514,7 +514,7 @@ const INTERNAL_FLEET: &[Node] = &[
 const ENTRIES: &[Node] = &[
     command("spawn", &["spawn"], "Spawn a new agent; `mail ask` is the follow-up lane."),
     group("admit", "Spawn admission: gate, guard, overlays, axes, slot.", ADMIT),
-    kept("mail", &["mail"], "Durable polled mailbox: send, reply, unread, ack, drain.", MAIL),
+    kept("mail", &["mail"], "The fno mail group: send, reply, unread, ack, drain.", MAIL),
     Node {
         bare: true,
         strict: true,
@@ -537,14 +537,11 @@ const ENTRIES: &[Node] = &[
 ];
 
 /// The whole `agents` group as one node.
-pub static ROOT: Node = Node {
-    strict: false,
-    ..group(
-        "agents",
-        "sessions, mail, roles and the loop that drives them",
-        ENTRIES,
-    )
-};
+pub static ROOT: Node = group(
+    "agents",
+    "sessions, mail, roles and the loop that drives them",
+    ENTRIES,
+);
 
 /// What the front door does with an invocation this module claims.
 #[derive(Debug, PartialEq, Eq)]
@@ -648,7 +645,7 @@ pub fn note_only_help(path: &[&str]) -> Option<String> {
         return None;
     }
     let (_, node) = walk(&ROOT).into_iter().find(|(p, _)| p == path)?;
-    Some(format!("usage: fno agent {joined} - {}\n", node.about))
+    Some(format!("usage: {} - {}\n", spelled(path), node.about))
 }
 
 /// [`note_only_help`] for a whole `agents <path> --help` argv.
@@ -688,24 +685,46 @@ fn old_hit(words: &[&str]) -> Option<(Vec<&'static str>, &'static Node, usize)> 
     best
 }
 
-fn spelled(words: &[&str]) -> String {
-    if words.is_empty() {
-        "fno agent".to_string()
-    } else {
-        format!("fno agent {}", words.join(" "))
+/// The one spelling of a menu path. The mailbox and the daemon restart are
+/// root commands; every other path sits under `fno agent`.
+pub fn spelled(words: &[&str]) -> String {
+    match words {
+        [] => "fno agent".to_string(),
+        ["mail", ..] => format!("fno {}", words.join(" ")),
+        ["audit", "restart", rest @ ..] => ["fno restart"]
+            .iter()
+            .chain(rest)
+            .copied()
+            .collect::<Vec<_>>()
+            .join(" "),
+        _ => format!("fno agent {}", words.join(" ")),
     }
 }
 
-/// The menu of one group: every live child, one line each. A retired
-/// spelling answers but no list shows it, so the footer says so when one
-/// sits in this group.
+/// The children a group's lists show: neither a retired spelling nor a
+/// command whose one spelling sits outside the group (`fno mail`).
+fn listed<'a>(path: &[&str], node: &'a Node) -> Vec<&'a Node> {
+    let group = spelled(path);
+    let inside = |child: &Node| {
+        let mut words = path.to_vec();
+        words.push(child.name);
+        spelled(&words).starts_with(&group)
+    };
+    node.children
+        .iter()
+        .filter(|c| !c.retired && inside(c))
+        .collect()
+}
+
+/// The menu of one group: every listed child, one line each. An unlisted
+/// spelling names its replacement, and the footer says so when the group holds one.
 pub fn menu(path: &[&str], node: &Node) -> String {
-    let shown: Vec<&Node> = node.children.iter().filter(|c| !c.retired).collect();
+    let shown = listed(path, node);
     let width = shown.iter().map(|c| c.name.len()).max().unwrap_or(0);
     let footer = if shown.len() == node.children.len() {
         "Nothing is hidden: this list is the whole group."
     } else {
-        "Retired spellings still answer for one release; they are not listed."
+        "A retired spelling names its replacement; it is not listed."
     };
     let mut text = format!(
         "Usage: {} <command> [args]\n\n{} - {}\n\nCommands:\n",
@@ -729,12 +748,7 @@ pub fn menu(path: &[&str], node: &Node) -> String {
 }
 
 fn unknown(path: &[&str], node: &Node, word: &str) -> String {
-    let names: Vec<&str> = node
-        .children
-        .iter()
-        .filter(|c| !c.retired)
-        .map(|c| c.name)
-        .collect();
+    let names: Vec<&str> = listed(path, node).iter().map(|c| c.name).collect();
     format!(
         "{} {word}: unknown command. Commands: {}. `{} --help` shows them.",
         spelled(path),
@@ -743,9 +757,9 @@ fn unknown(path: &[&str], node: &Node, word: &str) -> String {
     )
 }
 
-/// Resolve the words after `agents`, returning the outcome and the one
-/// stderr notice an old spelling prints. None hands the argv on unchanged.
-fn resolve(args: &[OsString]) -> Option<(Agents, Option<String>)> {
+/// Resolve the words after `agents`, returning the outcome and the move an
+/// old spelling owes. None hands the argv on unchanged.
+fn resolve(args: &[OsString]) -> Option<(Agents, Option<Moved>)> {
     let words: Vec<&str> = args.iter().map(|a| a.to_str()).collect::<Option<_>>()?;
     let mut node: &'static Node = &ROOT;
     let mut depth = 0usize;
@@ -774,11 +788,7 @@ fn resolve(args: &[OsString]) -> Option<(Agents, Option<String>)> {
                     continue;
                 }
                 if let Some((new_path, hit, len)) = old_hit(&words) {
-                    let notice = format!(
-                        "{} is now {}; the old spelling goes after one release.",
-                        spelled(&words[..len]),
-                        spelled(&new_path)
-                    );
+                    let moved = Moved::new(spelled(words.get(..len)?), spelled(&new_path));
                     // The rewritten prefix is the node's own path, so the
                     // tail re-walks the table exactly as the new spelling
                     // would: an old GROUP spelling composes with every
@@ -787,10 +797,10 @@ fn resolve(args: &[OsString]) -> Option<(Agents, Option<String>)> {
                     let mut rewritten: Vec<OsString> = new_path.iter().map(|w| os(w)).collect();
                     rewritten.extend(args.iter().skip(len).cloned());
                     match resolve(&rewritten) {
-                        Some((outcome, _)) => return Some((outcome, Some(notice))),
+                        Some((outcome, _)) => return Some((outcome, Some(moved))),
                         None => {
                             let argv = forward(hit, &args[len..], rundown_out_arg());
-                            return Some((Agents::Run(argv), Some(notice)));
+                            return Some((Agents::Run(argv), Some(moved)));
                         }
                     }
                 }
@@ -871,9 +881,34 @@ fn retired_remote(words: &[OsString]) -> Option<String> {
     ))
 }
 
+/// Rewrite one `fno` command line to the words the doors match, and name the
+/// move an old spelling owes.
+pub fn route(args: &mut Vec<OsString>) -> Option<Moved> {
+    let moved = crate::command_names::rewrite_old(args);
+    crate::command_names::route_agent_root(args);
+    // `fno mail ...` is the agents mail group at the root: rewrite it to the
+    // nested spelling so every door sees the argv it owns.
+    let at = crate::command_names::command_at(args);
+    if args.get(at).is_some_and(|word| word == "mail") {
+        args.insert(at, OsString::from("agents"));
+    }
+    match (moved, moved_from(args.get(at..).unwrap_or_default())) {
+        (Some(first), Some(next)) => Some(first.then(next)),
+        (first, next) => first.or(next),
+    }
+}
+
+/// The old spelling an `agents ...` argv holds, and the nested form it is now.
+fn moved_from(args: &[OsString]) -> Option<Moved> {
+    let (root, rest) = args.split_first()?;
+    if root != "agents" {
+        return None;
+    }
+    resolve(rest)?.1
+}
+
 /// The lexical claim on `fno agent ...` and `fno help agents ...`. Some
-/// whenever this module decides the invocation; the notice an old spelling
-/// owes is printed here, on stderr.
+/// whenever this module decides the invocation.
 pub fn classify(args: &[OsString]) -> Option<Agents> {
     match (
         args.first().and_then(|a| a.to_str()),
@@ -898,10 +933,7 @@ pub fn classify(args: &[OsString]) -> Option<Agents> {
             ));
         }
     }
-    let (outcome, notice) = resolve(&args[1..])?;
-    if let Some(notice) = notice {
-        eprintln!("{notice}");
-    }
+    let (outcome, _) = resolve(args.get(1..)?)?;
     Some(outcome)
 }
 
@@ -950,8 +982,9 @@ mod tests {
     }
 
     fn run(texts: &[&str]) -> Option<(Agents, Option<String>)> {
-        resolve(&osv(texts))
+        resolve(&osv(texts)).map(|(outcome, moved)| (outcome, moved.map(|m| m.line())))
     }
+
     #[test]
     fn agents_menu_nested_spellings_rewrite_and_old_ones_notice() {
         // A nested command forwards the argv that answers today, tail intact.
@@ -974,6 +1007,18 @@ mod tests {
             run(&["spawn", "--json"]),
             Some((Agents::Run(osv(&["agents", "spawn", "--json"])), None))
         );
+        // The words `fno-agent` names an `fno` command for spell it as here.
+        for (word, new) in fno_agent::old_spelling::DIRECT {
+            let home = walk(&ROOT)
+                .into_iter()
+                .find(|(path, node)| path.as_slice() == [*word] || node.legacy == [*word])
+                .map(|(path, _)| spelled(&path));
+            let root = match *word {
+                "pr" => "fno do pr".to_string(),
+                word => format!("fno {word}"),
+            };
+            assert_eq!(home.unwrap_or(root), *new, "fno-agent {word}");
+        }
         // An old flat spelling still answers, with one notice naming the
         // nested form; a nested old spelling rewrites to its forward.
         for (old, argv, new) in [
@@ -985,7 +1030,7 @@ mod tests {
             (
                 &["mail", "hold"][..],
                 &["agents", "mail", "hold"][..],
-                "fno agent mail admin hold",
+                "fno mail admin hold",
             ),
             (
                 &["lead", "checkin"][..],
@@ -1012,7 +1057,7 @@ mod tests {
                 Some((Agents::Run(got), Some(notice))) => {
                     assert_eq!(got, osv(argv), "{old:?}");
                     assert!(notice.contains(new), "{notice}");
-                    assert!(notice.contains("one release"), "{notice}");
+                    assert!(notice.contains("Nothing ran"), "{notice}");
                 }
                 other => panic!("{old:?}: expected a noticed Run, got {other:?}"),
             }
@@ -1099,7 +1144,12 @@ mod tests {
             other => panic!("expected Refuse, got {other:?}"),
         }
         assert_eq!(run(&["mail", "read", "fmail-x"]), None);
-        assert_eq!(run(&["no-such-command"]), None);
+        match run(&["no-such-command"]) {
+            Some((Agents::Refuse(line), None)) => {
+                assert!(line.starts_with("fno agent no-such-command: unknown command"));
+            }
+            other => panic!("expected Refuse, got {other:?}"),
+        }
         // Menus are native and list every child.
         match run(&["--help"]) {
             Some((Agents::Help(text), None)) => {
@@ -1123,6 +1173,13 @@ mod tests {
             Some(Agents::Help(text)) => assert!(text.contains("hq - The HQ chart"), "{text}"),
             other => panic!("help org: expected the hq menu, got {other:?}"),
         }
+        // One command line crosses both tables and names one move.
+        let mut argv = osv(&["-J", "agents", "list", "--all"]);
+        let moved = route(&mut argv).expect("two old spellings");
+        assert_eq!(
+            (moved.old.as_str(), moved.new.as_str()),
+            ("fno agents list", "fno agent session list")
+        );
         assert_eq!(classify(&osv(&["mux", "ls"])), None);
         assert!(matches!(
             classify(&osv(&["agents", "promote", "x"])),
@@ -1235,7 +1292,7 @@ mod tests {
             assert!(!mail.contains(&format!("  {word} ")), "{mail}");
         }
         assert!(
-            mail.contains("Retired spellings still answer for one release"),
+            mail.contains("A retired spelling names its replacement"),
             "{mail}"
         );
         let fleet = menu(&["fleet"], node(&["fleet"]));

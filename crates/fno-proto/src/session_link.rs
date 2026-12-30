@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncWrite};
 
 /// Version of the gateway hello, apart from the mux wire's `PROTO_VERSION`.
-pub const GATEWAY_PROTO: u32 = 2;
+pub const GATEWAY_PROTO: u32 = 3;
 /// The oldest gateway hello this build answers.
 pub const GATEWAY_MIN_PROTO: u32 = 1;
 
@@ -52,7 +52,23 @@ pub struct ActRequest {
 
 /// The existing door the device asks to run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub enum GatewayAct {
+    Launch(RemoteLaunch),
+    Stop {
+        harness: String,
+        session: String,
+    },
+    Approve {
+        item: String,
+        option: u32,
+    },
+    PaneAnswer {
+        session: String,
+        pane: u64,
+        fingerprint: [u8; 32],
+        option: u32,
+    },
     Message {
         harness: String,
         session: String,
@@ -62,6 +78,18 @@ pub enum GatewayAct {
         item: String,
         option: u32,
     },
+}
+
+/// The remote launch vocabulary excludes local override and routing flags.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RemoteLaunch {
+    pub folder: String,
+    pub harness: String,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub message: String,
+    pub worktree: bool,
 }
 
 /// The durable outcome of a write.
@@ -75,6 +103,8 @@ pub enum ActReply {
 /// A door's receipt, preserving queued mail as a distinct result.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ActReceipt {
+    Launched(String),
+    Stopped(String),
     Delivered(String),
     Queued(String),
     Answered(String),
@@ -172,6 +202,14 @@ mod tests {
                 option: 2
             }
         );
+        let launch = r#"{"id":"r2","act":{"Launch":{"folder":"/tmp","harness":"codex","model":null,"effort":null,"message":"hello","worktree":false}}}"#;
+        assert!(serde_json::from_str::<ActRequest>(launch).is_ok());
+        for forbidden in ["force", "extra_flags", "permission_mode", "host"] {
+            let body = format!(
+                r#"{{"id":"r2","act":{{"Launch":{{"folder":"/tmp","harness":"codex","model":null,"effort":null,"message":"hello","worktree":false,"{forbidden}":null}}}}}}"#
+            );
+            assert!(serde_json::from_str::<ActRequest>(&body).is_err());
+        }
         assert_eq!(
             serde_json::to_string(&ActReply::Unknown).unwrap(),
             r#""Unknown""#

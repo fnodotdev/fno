@@ -16,7 +16,7 @@ A node-driven spawn mints `t-<node-id>-<slug>-<model>`. The prefix `t` marks tar
 - `<slug>`: given `--slug`, use it. Else use the node's graph slug. Else omit it.
 - `<model>`: `--model`/`-m`, or the model half of `--route <vendor>,<model>`. Lowercase it and strip every non-alphanumeric: `glm-5.2` becomes `glm52`. When no model is visible on argv, omit the tag.
 
-The mint routes through `agent_name` in `cli/src/fno/agents/naming.py`. That function is the single owner of the 64-character daemon budget, and only the slug gives way. Any mint failure (graph read, budget, contract) falls back to the adjective-noun mint. A spawn never dies on a naming lookup. A caller-supplied `--name` always wins and no mint fires.
+The mint routes through `agent_name` in `crates/fno-agent/src/spawn/naming.rs`. That function is the single owner of the 64-character daemon budget, and only the slug gives way. Any mint failure (graph read, budget, contract) falls back to the adjective-noun mint. A spawn never dies on a naming lookup. A caller-supplied `--name` always wins and no mint fires.
 
 ## The resolution tiers
 
@@ -39,7 +39,7 @@ One resolver, three callers. A resolver wired into only one door leaves the othe
 | Door | Behavior |
 |------|----------|
 | `fno mux view <selector>` | Resolve, then focus the hosting session's pane. `--url` prints the web-bridge URL for that pane instead. `--fzf` opens the interactive picker. |
-| `fno mux pane focus <target>` | All digits: the legacy pane-id door, unchanged. Anything else: the same resolution as `view`. `--fzf` (no argument) opens the picker. |
+| `fno mux pane focus <target>` | All digits: the legacy pane-id door, unchanged. Anything else: the same resolution as `view`. `--fzf` opens the picker. `--fzf <node-token>` seeds it with the live pane-hosted rows the node tier joins for every node the token matches, so a token that matches several nodes lists their workers instead of refusing. |
 | `fno mux where <fno_id>` | The same tiers. It reports the location rather than focusing. A row answers to its own minted `fno_id` or its harness session id; either resolves. |
 
 A row that resolves but hosts no pane (`mux == None`) never attaches. Attaching creates a pane, and the server's inherited fd limit makes that a wave-wedging side effect. The doors print the follow command (`fno agent session peek <name> --follow`) and exit `17` (`EXIT_NOT_PANE_HOSTED`).
@@ -52,7 +52,7 @@ Pane placement belongs to the mux pane commands. Worker start belongs to `fno ag
 
 Scripts that already placed a pane must use `fno agent spawn --pane <id>`. Spawn resolves that pane, requires the mux's positive `pristine_idle_shell` marker, refuses an occupied or unresolvable target, and starts the worker in place. The receipt keeps the pane id supplied by the script. This keeps future placement features in `fno mux pane` instead of duplicating them as more spawn flags.
 
-The older claim that spawn has no `--tab` is incorrect. `--tab` is declared in `cli/src/fno/agents/cli.py` and accepts a visible number, `id:<n>`, `name:<s>`, `ordinal:<n>`, `active`, `new`, or a pane-group name. The bare-number-versus-`id:` selector complaint belongs to `fno mux tab join --src`, not to spawn's `--tab`. The focus-race observation is a reason to target an explicit pane with `--pane`, not evidence that `--tab` is absent.
+The older claim that spawn has no `--tab` is incorrect. `--tab` is parsed in `crates/fno-agent/src/bin/client.rs` and accepts a visible number, `id:<n>`, `name:<s>`, `ordinal:<n>`, `active`, `new`, or a pane-group name. The bare-number-versus-`id:` selector complaint belongs to `fno mux tab join --src`, not to spawn's `--tab`. The focus-race observation is a reason to target an explicit pane with `--pane`, not evidence that `--tab` is absent.
 
 ## The web-bridge state file
 

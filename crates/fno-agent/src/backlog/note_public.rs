@@ -9,7 +9,7 @@ use std::path::Path;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use super::node_ref::resolve_tiers;
+use super::node_ref::{resolve_node_token, Residency, ResolveMiss};
 use super::settings;
 use super::workflows::text_at;
 use crate::graph_store;
@@ -19,14 +19,14 @@ const POINTER_WORDS: usize = 20;
 const SEND_TIMEOUT_SECONDS: u64 = 30;
 const GRAPH_FIELDS: [&str; 3] = ["locked_by_harness_session", "session_id", "locked_by"];
 const QUIET_HINT: &str =
-    "Write it anyway with --quiet, or find a reader with fno agent team and mail them by name.";
+    "Write it anyway with --quiet, or find a reader with fno agent hq and mail them by name.";
 const LONG_NOTE_FACTOR: usize = 4;
 
 pub(super) const NOTE_HELP: &str = "Usage: fno backlog note <id> [TEXT] [OPTIONS]
 
 Append a note to the node's thread (one feed, oldest first). A note is a
 comment row stamped with this session's identity. It never replaces
-current_state. Read the feed: fno backlog note comment <id> --list
+current_state. Read the feed: fno backlog comment <id> --list
 
 Options:
       --body-file PATH  Read the text from a file ('-' = stdin).
@@ -414,10 +414,7 @@ fn pointer(node_id: &str, text: &str) -> String {
 /// One wall-clock-bounded send. A live inject waits on the recipient's flock,
 /// so a slow one answers UNCONFIRMED: it may still land.
 fn send_pointer(address: &str, why: &str, body: &str) -> String {
-    let exe = match std::env::current_exe() {
-        Ok(exe) => exe,
-        Err(e) => return format!("notify FAILED {address} ({why}): {e}"),
-    };
+    let exe = crate::agent_binary::resolve();
     let mut cmd = std::process::Command::new(exe);
     cmd.args(["machine-mail-send", "--arm", "note-pointer"]);
     cmd.args(["--timeout-secs", &SEND_TIMEOUT_SECONDS.to_string()]);
@@ -490,34 +487,37 @@ fn deliver(readers: &NoteReaders, text: &str, json_out: bool) -> i32 {
     4
 }
 
-/// Resolve resident rows before consulting the separate archive stores.
-fn live_entry(graph: &Path, query: &str) -> Result<Option<Value>, graph_store::StoreError> {
-    if let Some(row) = graph_store::read_one(graph, query)? {
-        return Ok(Some(row));
-    }
-    let rows = graph_store::read_rows(graph)?;
-    Ok(resolve_tiers(&rows, query).cloned())
-}
-
+/// One ladder for reads and writes: the shared resolver answers the spelling
+/// and the residency, and the store path rides on it. Store rows (live or
+/// archived-stamped) serve from the graph, loaded by the canonical id one
+/// keyed read after the resolver names the row: the reader walk reads the
+/// bindings (`contained_in`, `parent`, `project`) the light row drops. Rows
+/// only the archive files carry serve from the file they were found in, and
+/// their resolver row is already the file's full row.
 fn note_entry(
     graph: &Path,
     query: &str,
 ) -> Result<Option<(std::path::PathBuf, Value)>, graph_store::StoreError> {
-    if let Some(row) = live_entry(graph, query)? {
-        return Ok(Some((graph.to_path_buf(), row)));
-    }
-    if let Some(state_dir) = settings::state_dir() {
-        for name in ["graph-archive.db", "graph-archive.json"] {
-            let rows = graph_store::archive_rows_from(&state_dir, name);
-            if let Some(row) = resolve_tiers(&rows, query) {
-                return Ok(Some((
-                    graph_store::archive_file_path(&state_dir, name),
-                    row.clone(),
-                )));
-            }
+    match resolve_node_token(graph, query) {
+        Ok(resolved) => {
+            let (path, row) = match resolved.residency {
+                Residency::Live | Residency::Archived => {
+                    match graph_store::read_one(graph, &resolved.id)? {
+                        Some(row) => (graph.to_path_buf(), row),
+                        // The index answered and the keyed read missed: the
+                        // row vanished between the two reads, so the caller
+                        // gets the same miss it prints for a dead token,
+                        // never a half row.
+                        None => return Ok(None),
+                    }
+                }
+                Residency::ArchiveFile(file) => (file, resolved.row),
+            };
+            Ok(Some((path, row)))
         }
+        Err(ResolveMiss::Unreadable { error }) => Err(error),
+        Err(_) => Ok(None),
     }
-    Ok(None)
 }
 
 fn own_session() -> Option<String> {
@@ -602,7 +602,7 @@ pub fn run(tail: &[String]) -> i32 {
     if args.replace {
         eprintln!(
             "--replace is retired: a note appends to the thread and cannot clobber anything. \
-             Read the feed: fno backlog note comment {task_id} --list"
+             Read the feed: fno backlog comment {task_id} --list"
         );
         return 3;
     }

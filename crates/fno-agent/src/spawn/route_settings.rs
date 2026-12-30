@@ -348,6 +348,43 @@ pub fn publish_session_entry(recorded: &Path, session_id: &str) -> std::io::Resu
     Ok(dest)
 }
 
+/// The keys [`with_env`] adds for one worker: its name, its claim holder and
+/// its git author. A file that carries one belongs to that worker.
+pub(crate) fn is_identity_key(key: &str) -> bool {
+    matches!(key, "FNO_WORKER_NAME" | "FNO_NODE_CLAIM_HOLDER")
+        || key.starts_with("GIT_")
+        || key.starts_with("FNO_GIT_")
+}
+
+/// The file a re-route launches `session_id` on: the bytes of `recorded` plus
+/// the session's own `identity`, under a name of its own
+/// (`session-<id>-<digest>.json`). The route file the session runs on now
+/// stays as it is, so a refused re-route changes nothing and a failed one has
+/// a file to go back to. Returns the path and whether this call created it.
+pub(crate) fn publish_route_entry(
+    recorded: &Path,
+    session_id: &str,
+    identity: &Map<String, Value>,
+) -> std::io::Result<(PathBuf, bool)> {
+    if !valid_session(session_id) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("session id {session_id:?} is not a session handle"),
+        ));
+    }
+    let mut doc: Map<String, Value> = serde_json::from_slice(&std::fs::read(recorded)?)?;
+    if let Some(Value::Object(env)) = doc.get_mut("env") {
+        env.retain(|key, _| !is_identity_key(key));
+        env.extend(identity.clone());
+    }
+    let payload = serde_json::to_vec(&doc)?;
+    let dest =
+        recorded.with_file_name(format!("session-{session_id}-{}.json", digest_of(&payload)));
+    let created = !dest.exists();
+    write_atomic_0600(&dest, &payload, false).map_err(std::io::Error::other)?;
+    Ok((dest, created))
+}
+
 /// The late-uuid join for a row the mint recorded before its session id
 /// resolved: publish the twin when `recorded` is a route-writer file, and
 /// return the path the row should now record. A caller's own `--settings`

@@ -320,7 +320,7 @@ fn waves_declared_stamps_on_bind_backfills_live_rows_and_drops_on_unbind() {
     entries[1]["plan_path"] = json!(flat);
     entries[4].as_object_mut().unwrap().remove("plan_path");
     entries[5]["status"] = json!("ready");
-    stamp_waves_declared(&raw, &mut entries);
+    stamp_waves_declared(&raw, &mut entries, None);
     let stamped: Vec<&serde_json::Value> = entries.iter().map(|e| &e["waves_declared"]).collect();
     // A fresh bind and a rebind parse at once; a flat plan stamps 0 so it is
     // never parsed again; a live row missing the field backfills; a done row

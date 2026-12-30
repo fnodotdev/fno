@@ -109,7 +109,7 @@ _plan_rung() {
     fi
     set -o pipefail
     if [[ -z "$_out" ]]; then
-        printf "!no fno CLI could answer 'plan rung' (installed fno may predate it; run 'fno doctor update' or 'fno doctor --fix')"
+        printf "!no fno CLI could answer 'plan rung' (installed fno may predate it; run 'fno update' or 'fno doctor --fix')"
         return 0
     fi
     printf '%s' "$_out"
@@ -367,7 +367,7 @@ _resolve_acked_forms() {
         [[ -n "$id" ]] || continue
         printf '%s\n' "$id"
         if [[ "$id" =~ ^[DdQq]-?[0-9]{1,7}$ ]]; then
-            resolved=$("$bin" backlog decisions "$id" --limit 1 --state all --json 2>/dev/null \
+            resolved=$(FNO_FRONT_DOOR=1 "$bin" backlog decisions "$id" --limit 1 --state all --json 2>/dev/null \
                 | jq -r '.decisions[0].decision_id // empty' 2>/dev/null)
             [[ -n "$resolved" ]] && printf '%s\n' "$resolved"
         fi
@@ -1196,7 +1196,7 @@ check_consolidation_file() {
         else
             local stage_out
             stage_out=$(printf '{"mode":"stage","hook":{"hook_event_name":"PreToolUse","tool_name":"Skill","tool_input":{"skill":"fno:blueprint","args":"%s"}}}' "$stage_node" \
-                | "$stage_bin" inbox law stage 2>/dev/null) || stage_out=""
+                | "$stage_bin" inbox decisions stage 2>/dev/null) || stage_out=""
             if [[ -z "$stage_out" ]]; then
                 warn "$label: stage-law check NOT CHECKED (fno inbox decisions stage returned nothing) - not a pass"
             else

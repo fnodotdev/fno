@@ -1,4 +1,4 @@
-Usage: fno agent roles resolve [OPTIONS] ROLE
+Usage: fno agent hq roles resolve [OPTIONS] ROLE
 
   Resolve exactly one immutable role or one typed blocked result.
 

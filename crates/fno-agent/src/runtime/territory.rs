@@ -933,7 +933,7 @@ pub(crate) fn graph_entries(config_cwd: &Path) -> Result<Vec<Value>, TerritoryUn
     type Projection = (Weak<Vec<Value>>, Arc<Vec<Value>>);
     static PROJECTED: Mutex<Option<Projection>> = Mutex::new(None);
     let path = graph_json_path(config_cwd);
-    if crate::runtime::arm_pass::current_lane().is_none() {
+    if !crate::gc_sweep::graph_snapshot::background() {
         return CLI.get_or_read(crate::gc_sweep::graph_snapshot::token(&path, &[]), || {
             read_territory_rows(&path)
         });

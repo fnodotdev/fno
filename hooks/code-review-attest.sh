@@ -338,7 +338,7 @@ cwd="$(printf '%s' "$input" | jq -r '.cwd // empty' 2>/dev/null || true)"
 session="$(printf '%s' "$input" | jq -r '.session_id // empty' 2>/dev/null || true)"
 held_claim=""
 if [[ -n "$session" ]]; then
-  if ! claims_json="$("${FNO:-fno}" agents claim list --prefix review:branch: --json 2>/dev/null)"; then
+  if ! claims_json="$("${FNO:-fno}" agent claim list --prefix review:branch: --json 2>/dev/null)"; then
     echo "code-review-attest: review target claim could not be read; refusing attestation; retry from the PR's worktree" >&2
     exit 2
   fi

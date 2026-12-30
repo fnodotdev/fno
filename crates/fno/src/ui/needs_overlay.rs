@@ -151,6 +151,8 @@ pub struct QuestionHop {
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct QuestionItem {
     #[serde(default)]
+    pub subject: Option<String>,
+    #[serde(default)]
     pub id: String,
     #[serde(default)]
     pub kind: String,
@@ -960,6 +962,27 @@ pub(crate) async fn answer_remote(
         device.into(),
     ];
     match run_door_coded(args).await {
+        Ok(receipt) => ActReply::Done {
+            receipt: ActReceipt::Answered(receipt),
+        },
+        Err(error) if error.unknown() => ActReply::Unknown,
+        Err(error) => ActReply::Refused {
+            reason: error.into_parts().1,
+        },
+    }
+}
+
+#[cfg(feature = "web")]
+pub(crate) async fn deny_remote(row: &str) -> crate::proto::session_link::ActReply {
+    use crate::proto::session_link::{ActReceipt, ActReply};
+    match run_door_coded(vec![
+        "ask".into(),
+        row.into(),
+        "--answer".into(),
+        "deny".into(),
+    ])
+    .await
+    {
         Ok(receipt) => ActReply::Done {
             receipt: ActReceipt::Answered(receipt),
         },

@@ -27,7 +27,7 @@ pub(crate) fn watcher_is_down(word: &str) -> bool {
 /// streak cannot. Every other word names the verdict's own fix.
 fn warning_line(v: &Verdict) -> String {
     let (word, detail) = (&v.word, &v.detail);
-    let fix = v.fix.as_deref().unwrap_or("fno agent status");
+    let fix = v.fix.as_deref().unwrap_or("fno agent session status");
     let claim = "a PR this worker opens can settle green with no settle mail and no merge";
     match word.as_str() {
         "dead" => format!(

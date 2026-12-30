@@ -92,7 +92,7 @@ Keep the report to one screen. Run `fno agent hq --json` and check `roles` for t
 If exactly one holder has `status` set to `live` for that scope, send the report once.
 
 ```bash
-fno agent mail send --to-lead fno --body-file <report> --subject "groom <YYYY-MM-DD>"
+fno mail send --to-lead fno --body-file <report> --subject "groom <YYYY-MM-DD>"
 ```
 
 If the lookup or send fails, print the report as your final message and include the error. A lead can step down between the lookup and the send.

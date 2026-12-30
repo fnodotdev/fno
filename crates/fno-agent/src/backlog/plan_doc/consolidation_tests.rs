@@ -67,3 +67,43 @@ fn shape_defects_and_the_live_number_ack_read_in_channel_words() {
         "an unacknowledged ruling read acknowledged: {lines:?}"
     );
 }
+
+#[test]
+fn every_written_expiry_passes_the_check_and_a_malformed_one_fails() {
+    use serde_json::json;
+    let refused = |expiry: Value| {
+        let row = json!({
+            "decision_id": "d-abc12345", "lane": "agent", "lifecycle": "superseded",
+            "expiry_ref": expiry
+        });
+        let answer = json!({"decisions": [row], "damaged": 0});
+        let lines = check(
+            &fm("consolidation:\n  outcome: proceed_alone"),
+            Some("x-1234abcd"),
+            &|_: &str| Ok(answer.clone()),
+        );
+        lines.iter().any(|l| l.contains("invalid expiry_ref shape"))
+    };
+    for spec in [
+        "never",
+        "date:2030-01-01T00:00:00Z",
+        "node",
+        "node:x-1234abcd",
+        "pr",
+        "pr:owner/repo#7",
+    ] {
+        let written = crate::decision_index::parse_expiry(spec, "owner/repo#3").unwrap();
+        assert!(!refused(written.clone()), "{spec}: {written}");
+    }
+    for bad in [
+        json!(null),
+        json!({"kind": "sometime"}),
+        json!({"kind": "date"}),
+        json!({"kind": "date", "at": "tomorrow"}),
+        json!({"kind": "node", "node_id": " "}),
+        json!({"kind": "pr", "repository": "owner/repo", "number": 0}),
+        json!({"kind": "pr", "repository": "owner/repo", "number": 1.5}),
+    ] {
+        assert!(refused(bad.clone()), "{bad} passed");
+    }
+}

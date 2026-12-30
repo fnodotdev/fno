@@ -2783,7 +2783,7 @@ fn fanout_spawn_think(child: &Value, why_digest: &str, lane: &'static str) -> Fa
     };
     let node_cwd = text_at(child, "cwd").filter(|c| !c.trim().is_empty());
     let mut cmd = std::process::Command::new(crate::scrape::fno_bin());
-    cmd.args(["agents", "spawn"]);
+    cmd.args(["agent", "spawn"]);
     match node_cwd {
         Some(c) => {
             cmd.args(["--cwd", c]);

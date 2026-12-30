@@ -20,7 +20,8 @@ const HTTPS_PORT: u16 = 443;
 #[derive(clap::Args)]
 pub struct PairArgs {
     /// What the device may do; repeat or separate with commas. Observe,
-    /// message and answer are supported by the gateway.
+    /// message, answer, launch, terminal and approve are supported by the gateway.
+    /// Terminal permits arbitrary typing. Approve never grants a thread permission ask.
     #[arg(long = "grant", value_delimiter = ',', default_value = "observe")]
     capabilities: Vec<Capability>,
     /// Where: *, project:<id or repo root>, folder:<path> or

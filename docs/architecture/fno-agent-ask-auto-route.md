@@ -1,4 +1,4 @@
-# `fno agent mail ask`: auto-routing to the Rust client
+# `fno mail ask`: auto-routing to the Rust client
 
 > **Superseded by the unconditional flip.** This document describes the *provider-conditional* state shipped earlier (claude/codex routed to Rust, gemini stayed on Python via the `RUST_CLIENT_ASK_PROVIDERS` / `_resolve_ask_provider` special case). That special case is now **removed**: gemini is ported and `ask` auto-routes for every provider. `PYTHON_AGENT_COMMANDS` is empty and `AUTO_ROUTE_COMMANDS == RUST_CLIENT_COMMANDS` is the whole contract. See [`fno-agent-gemini-ask-rust.md`](./fno-agent-gemini-ask-rust.md) for the current state. The sections below are retained as the design history of the intermediate provider-conditional step.
 
@@ -20,7 +20,7 @@ The fno daemon's `handle_ask` returns the whole rendered `TerminalGrid` screen o
 
 ## The provider-conditional flip
 
-`ask` deliberately **stays** in `PYTHON_AGENT_COMMANDS` (`cli/src/fno/agents/rust_runtime.py`). Removing it would route gemini `ask` to the wrong backend. Instead, a new branch in `make_context` handles `ask` as a special case:
+`ask` deliberately **stays** in `PYTHON_AGENT_COMMANDS` (`cli/src/fno/agents/rust_runtime.py`). Removing it would route gemini `ask` to the wrong backend. Instead, a new branch in `make_context` handles `ask` as a special case: <!-- doc-claims-ok: deleted with the Python runtime, kept as the design record -->
 
 ```python
 RUST_CLIENT_ASK_PROVIDERS = frozenset({"claude", "codex"})
@@ -92,11 +92,11 @@ Reasons covered: `paths import failed`, `agents_registry_path() raised`, `regist
 
 | Surface | What it pins |
 |---|---|
-| `cli/tests/agents/test_ask_e2e_dispatch.py` | CLI-level ask contract: unknown-agent exit propagation and the registry-seeded follow-up path (the Python `dispatch_ask` differential it once ran was retired with that leg) |
+| `cli/tests/agents/test_ask_e2e_dispatch.py` | CLI-level ask contract: unknown-agent exit propagation and the registry-seeded follow-up path (the Python `dispatch_ask` differential it once ran was retired with that leg) | <!-- doc-claims-ok: deleted with the Python runtime, kept as the design record -->
 | `crates/fno-agent/tests/codex_ask_unit.rs` (B1) | Pure-function core: argv build, JSONL parse, error enum, exit-code map |
 | `crates/fno-agent/tests/codex_ask_dispatch.rs` (B2) | Subprocess driver + dispatch orchestrator against the fake codex |
-| `crates/fno-agent/tests/codex_ask_parity.rs` (B3) | Characterization for the retired Python `resume` leg: the frozen golden stands in for `harnesses/codex.py`; the surviving `create`/spawn cases stay live differential |
-| `crates/fno-agent/tests/claude_ask_parity.rs` (parent) | Characterization for the retired Python envelope leg, goldens under `tests/golden/claude_ask/` |
+| `crates/fno-agent/tests/codex_ask_parity.rs` (B3) | Characterization for the retired Python `resume` leg: the frozen golden stands in for `harnesses/codex.py`; the surviving `create`/spawn cases stay live differential | <!-- doc-claims-ok: deleted with the Python runtime, kept as the design record -->
+| `crates/fno-agent/tests/claude_ask_parity.rs` (parent) | Characterization for the retired Python envelope leg, goldens under `tests/golden/claude_ask/` | <!-- doc-claims-ok: deleted with the Python runtime, kept as the design record -->
 
 ## Scope boundary
 

@@ -11,59 +11,61 @@ fn row(name: &str, session: &str, cwd: &str) -> crate::runtime::state::RegistryE
 
 fn journal(asker: &str, qid: &str, close: bool) -> String {
     let mut out = format!(
-        r#"{{"ts":"2027-01-15T08:00:00Z","type":"operator_question","data":{{"question_id":"{qid}","question":"t","asker":"{asker}","session_id":"{asker}"}}}}"#
+        r#"{{"ts":"2027-01-15T08:00:00Z","type":"operator_question","source":"test","data":{{"question_id":"{qid}","question":"t","asker":"{asker}","session_id":"{asker}"}}}}"#
     );
     if close {
         out.push_str(&format!(
-                "\n{{\"ts\":\"2027-01-15T08:01:00Z\",\"type\":\"operator_question_closed\",\"data\":{{\"question_id\":\"{qid}\"}}}}"
+                "\n{{\"ts\":\"2027-01-15T08:01:00Z\",\"type\":\"operator_question_closed\",\"source\":\"test\",\"data\":{{\"question_id\":\"{qid}\"}}}}"
             ));
     }
     out
+}
+
+fn askers(text: &str) -> Rc<BTreeSet<String>> {
+    Rc::new(open_askers(text, 1))
 }
 
 #[test]
 fn an_open_question_stamps_and_a_close_drops_the_rung() {
     let rows = vec![row("demo", "uuid-1", "/w")];
     let mut journals = std::collections::HashMap::new();
-    journals.insert("/w".to_string(), journal("uuid-1", "q-1", false));
+    journals.insert("/w".to_string(), askers(&journal("uuid-1", "q-1", false)));
     let mut last = None;
     // One home across the whole arc: the close step must see the rung
     // the first pass wrote, or there is nothing for it to drop.
     let home = stamp_home(&rows);
-    assert!(apply_stamps(&home, &rows, &journals, 1, &mut last));
+    assert!(apply_stamps(&home, &rows, &journals, &mut last));
     // Second identical pass: no write.
-    assert!(!apply_stamps(&home, &rows, &journals, 2, &mut last));
+    assert!(!apply_stamps(&home, &rows, &journals, &mut last));
     // The question closes: the set drops, the write lands.
-    journals.insert("/w".to_string(), journal("uuid-1", "q-1", true));
-    assert!(apply_stamps(&home, &rows, &journals, 3, &mut last));
+    journals.insert("/w".to_string(), askers(&journal("uuid-1", "q-1", true)));
+    assert!(apply_stamps(&home, &rows, &journals, &mut last));
 }
 
 #[test]
 fn an_asker_mismatch_never_stamps() {
     let rows = vec![row("demo", "uuid-1", "/w")];
     let mut journals = std::collections::HashMap::new();
-    journals.insert("/w".to_string(), journal("uuid-9", "q-1", false));
+    journals.insert("/w".to_string(), askers(&journal("uuid-9", "q-1", false)));
     let mut last = None;
     assert!(!apply_stamps(
         &stamp_home(&rows),
         &rows,
         &journals,
-        1,
         &mut last
     ));
     // Empty desired set: no registry write ever fires.
-    journals.insert("/w".to_string(), String::new());
+    journals.insert("/w".to_string(), askers(""));
     assert!(!apply_stamps(
         &stamp_home(&rows),
         &rows,
         &journals,
-        2,
         &mut last
     ));
 }
 
 #[test]
-fn a_worktree_row_resolves_to_its_project_space_journal() {
+fn a_worktree_row_follows_its_project_store_without_a_restart() {
     // Gus's proof ask: a worktree worker's question files into the
     // PROJECT's space journal (one repo, one space), so a row whose cwd
     // is the worktree path must stamp from a journal filed at the space
@@ -114,22 +116,26 @@ fn a_worktree_row_resolves_to_its_project_space_journal() {
     let via_row = crate::paths::space_dir(wt.as_path());
     let via_root = crate::paths::space_dir(root.as_path());
     assert_eq!(via_row, via_root, "one repo, one space dir");
-    let events = via_row.join("events.jsonl");
-    std::fs::create_dir_all(&via_row).unwrap();
-    std::fs::write(&events, journal("uuid-1", "q-1", false)).unwrap();
     let rows = vec![row("wt-worker", "uuid-1", wt.to_str().unwrap())];
-    let mut journals = std::collections::HashMap::new();
-    let text = crate::event_store::journal_text_checked(
-        &events,
-        &crate::event_store::EventQuery::of_types(crate::needs::QUESTION_TYPES),
-    )
-    .unwrap();
-    journals.insert(wt.to_str().unwrap().to_string(), text);
-    let stamps = desired_stamps(&rows, &journals, 1);
-    assert!(
-        stamps.iter().any(|k| k.contains("uuid-1")),
-        "worktree row stamps: {stamps:?}"
-    );
+    let fno_dir = dir.path().join("state");
+    std::fs::create_dir_all(&fno_dir).unwrap();
+    std::fs::create_dir_all(&via_row).unwrap();
+    let events = via_row.join("events.jsonl");
+    let stamps = || desired_stamps(&rows, &open_by_cwd(&fno_dir, &rows, 1));
+    // Commit one row the way every writer does: no raw journal file appears,
+    // so only the store can show the change.
+    let commit = |line: &str| {
+        crate::event_store::append_envelope(&events, line, None).unwrap();
+        assert!(!events.exists(), "the space holds only its store");
+    };
+    commit(&journal("uuid-9", "q-0", false));
+    assert!(stamps().is_empty());
+    // Each later pass in the same process sees the new ask, then its close.
+    commit(&journal("uuid-1", "q-1", false));
+    assert!(stamps().iter().any(|k| k.contains("uuid-1")));
+    let closed = journal("uuid-1", "q-1", true);
+    commit(closed.lines().last().unwrap());
+    assert!(stamps().is_empty());
     std::env::remove_var("FNO_SPACES_DIR");
 }
 

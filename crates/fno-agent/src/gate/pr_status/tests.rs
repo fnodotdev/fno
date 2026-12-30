@@ -13,6 +13,35 @@ fn load_fixture(name: &str) -> Value {
     serde_json::from_str(&text).unwrap()
 }
 
+/// A failure entry's job and zero-step proof.
+#[derive(serde::Deserialize)]
+struct ProofRow {
+    job_id: Option<String>,
+    steps_ran: Option<u64>,
+}
+
+fn proof_row(entry: &Value) -> ProofRow {
+    serde_json::from_value(entry.clone()).unwrap()
+}
+
+/// A fixture's REST check run, written back out in the rollup spelling.
+#[derive(serde::Deserialize, serde::Serialize)]
+struct RestRun {
+    name: Value,
+    status: Value,
+    conclusion: Value,
+    #[serde(rename(deserialize = "started_at", serialize = "startedAt"))]
+    started_at: Value,
+    #[serde(rename(deserialize = "details_url", serialize = "detailsUrl"))]
+    details_url: Value,
+}
+
+/// The run_jobs raw: a run's jobs response, keyed by run id.
+#[derive(serde::Deserialize, Default)]
+struct RunJobsRaw {
+    run_jobs: Option<BTreeMap<String, Value>>,
+}
+
 /// Serves the fixture's raw gh responses off the same URL shapes the fake
 /// runner matched on the Python side.
 struct FakeGh {
@@ -53,6 +82,21 @@ impl FakeGh {
         let fixture = load_fixture(name);
         FakeGh {
             raw: fixture["inputs"]["raw"].clone(),
+            log_reads: AtomicUsize::new(0),
+            log_args: std::sync::Mutex::new(Vec::new()),
+            pulls_fail: None,
+            graphql_answer: None,
+            graphql_fail: None,
+            calls: std::sync::Mutex::new(Vec::new()),
+            rate_limit: None,
+        }
+    }
+
+    /// A hand-built raw serving the same URL shapes a fixture's inputs.raw
+    /// does; the truncation-proof cases build one per case.
+    fn from_raw(raw: Value) -> Self {
+        FakeGh {
+            raw,
             log_reads: AtomicUsize::new(0),
             log_args: std::sync::Mutex::new(Vec::new()),
             pulls_fail: None,
@@ -141,6 +185,14 @@ impl GhProbe for FakeGh {
                 .split('/')
                 .next()
                 .unwrap_or("");
+            // A fixture carrying run_jobs answers by run id; a run it does
+            // not name is a failed read.
+            if let Some(by_run) = crate::lenient_de::parse::<RunJobsRaw>(&self.raw).run_jobs {
+                return Ok(match by_run.get(run_id) {
+                    Some(body) => serve(body),
+                    None => (false, String::new(), "gh: Not Found".into()),
+                });
+            }
             let zero = self.raw["zero_rows"]
                 .as_array()
                 .map(|rows| {
@@ -292,6 +344,36 @@ fn composer_replays_the_goldens() {
         assert_eq!((verdict.as_str(), code), expected, "failed status verdict");
     }
 
+    // A run GitHub listed before its first job: the finished rows alone read
+    // green, so the run still going holds the verdict pending.
+    {
+        let mut fake = FakeGh::from_fixture("green_settled");
+        if let Some(raw) = fake.raw.as_object_mut() {
+            raw.insert(
+                "runs_listing".into(),
+                json!({"workflow_runs": [{
+                    "id": 9001, "name": "ci-required",
+                    "path": ".github/workflows/ci-required.yml",
+                    "status": "in_progress", "conclusion": null,
+                    "created_at": "2026-12-22T14:41:25Z",
+                    "html_url": "https://github.com/Owner/Repo/actions/runs/9001",
+                }]}),
+            );
+        }
+        let pr_json = read_pr(&fake, Path::new("/tmp"), "Owner/Repo", 42, None).unwrap();
+        let rollup = pr_json
+            .pointer("/statusCheckRollup")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let (verdict, code, _counts) = verdict_for(&generic_ci_rollup(&rollup));
+        assert_eq!(
+            (verdict.as_str(), code),
+            ("pending", 2),
+            "run with no job yet"
+        );
+    }
+
     {
         for (name, expected) in [
             ("green_settled", "green"),
@@ -311,6 +393,168 @@ fn composer_replays_the_goldens() {
         }
         let probe = FakeGh::refusing(r#"{"resources":{}}"#);
         assert!(merge_checks_payload(&probe, Path::new("/tmp"), "Owner/Repo", 42).is_err());
+    }
+}
+
+/// The red fixture's collection, replayed directly: the zero-step proof
+/// lands only on entries whose job object proves an empty steps array, and
+/// the truncation row carries it only when every undetailed job proves one
+/// too. The composer feeds detail in resolved; this is the collection pin
+/// its doc comment names.
+#[test]
+fn the_red_fixture_collection_carries_the_zero_step_proof_only_where_proved() {
+    // collect_failures reads the rollup shape (detailsUrl, startedAt), the
+    // rows production selects failing from, so the fixture's REST rows are
+    // lifted the way the composer lifts them.
+    let to_rollup = |cr: &Value| {
+        let run: RestRun = serde_json::from_value(cr.clone()).unwrap();
+        serde_json::to_value(run).unwrap()
+    };
+    let failing: Vec<Value> = load_fixture("red_detailed_capped")
+        .pointer("/inputs/raw/check_runs_pages/0/check_runs")
+        .and_then(Value::as_array)
+        .unwrap()
+        .iter()
+        .map(to_rollup)
+        .filter(|c| classify_check(c) == "fail" && has_settled_marker(c))
+        .collect();
+    assert_eq!(failing.len(), 6, "the red fixture's failing checks");
+    let fake = FakeGh::from_fixture("red_detailed_capped");
+    let out = collect_failures(
+        &fake,
+        Path::new("/tmp"),
+        "Owner--Repo",
+        &failing,
+        &BTreeMap::new(),
+    );
+    assert_eq!(out.len(), 6, "five details plus the N-more row");
+    // Entries with a runner log name the failed work and carry no proof; the
+    // two logless routes (an unavailable log, an empty one) read the job
+    // object and carry it, because its steps block is empty. The fake serves
+    // no run jobs, so the truncation row stays proof-free and the red stays
+    // fixable.
+    assert_eq!(
+        out.first(),
+        Some(&json!({"check": "smoke", "job_id": "2001"})),
+        "a runner-log entry carries no proof"
+    );
+    assert_eq!(
+        out.get(1),
+        Some(&json!({"check": "pytest", "job_id": "2002"})),
+        "a runner-log entry carries no proof"
+    );
+    let proved = |id: &str| {
+        out.iter()
+            .map(proof_row)
+            .any(|row| row.job_id.as_deref() == Some(id) && row.steps_ran == Some(0))
+    };
+    assert!(
+        proved("2003"),
+        "the log-unavailable route carries the proof"
+    );
+    assert!(proved("2004"), "the empty-log route carries the proof");
+    assert!(proved("2005"), "the empty-log route carries the proof");
+    assert!(
+        out.last().is_some_and(|e| proof_row(e).steps_ran.is_none()),
+        "no run jobs served, so the truncation row stays proof-free"
+    );
+
+    // The truncation row speaks for checks it does not name, so its proof
+    // needs the undetailed tail proved as well: each run it spans read once,
+    // every undetailed job proving an empty steps array. A job that ran a
+    // real step, a job the response omits, or a non-Actions check keeps the
+    // row proof-free, and with it the whole red.
+    let check = |run: u64, job: u64| {
+        json!({
+            "conclusion": "failure",
+            "detailsUrl": format!("https://github.com/Owner/Repo/actions/runs/{run}/job/{job}"),
+            "name": format!("job-{job}"),
+            "startedAt": "2026-09-25T00:00:00Z",
+            "status": "completed",
+        })
+    };
+    let raw = |run_jobs: Value| {
+        json!({
+            "failed_job_logs": {
+                "3001": "gh: exit 4, secondary rate limit",
+                "3002": "gh: exit 4, secondary rate limit",
+                "3003": "gh: exit 4, secondary rate limit",
+                "3004": "gh: exit 4, secondary rate limit",
+                "3005": "gh: exit 4, secondary rate limit",
+            },
+            "job_steps": {},
+            "run_jobs": run_jobs,
+        })
+    };
+    let empty = |id: u64| json!({"id": id, "steps": []});
+    let real = |id: u64| json!({"id": id, "steps": [{"conclusion": "failure", "name": "build", "number": 1}]});
+    let jobs = |rows: Vec<Value>| json!({"total_count": rows.len(), "jobs": rows});
+    let commit_status = json!({
+        "context": "deploy",
+        "state": "FAILURE",
+    });
+    let cases: [(&str, Vec<Value>, Value, bool); 6] = [
+        (
+            "every undetailed job proves an empty steps array",
+            vec![check(1, 3006)],
+            json!({"1": jobs(vec![empty(3006)])}),
+            true,
+        ),
+        (
+            "the undetailed job ran a real step",
+            vec![check(1, 3006)],
+            json!({"1": jobs(vec![real(3006)])}),
+            false,
+        ),
+        (
+            "the undetailed job is missing from the run's jobs",
+            vec![check(1, 3006)],
+            json!({"1": jobs(vec![empty(3005)])}),
+            false,
+        ),
+        (
+            "a non-Actions check cannot prove zero steps",
+            vec![commit_status],
+            json!({"1": jobs(vec![empty(3006)])}),
+            false,
+        ),
+        (
+            "two runs, every job with zero steps",
+            vec![check(1, 3006), check(2, 3007)],
+            json!({"1": jobs(vec![empty(3006)]), "2": jobs(vec![empty(3007)])}),
+            true,
+        ),
+        (
+            "two runs, the second with a real step",
+            vec![check(1, 3006), check(2, 3007)],
+            json!({"1": jobs(vec![empty(3006)]), "2": jobs(vec![real(3007)])}),
+            false,
+        ),
+    ];
+    for (why, undetailed, run_jobs, row_proved) in cases {
+        let mut failing: Vec<Value> = (3001..=3005).map(|job| check(1, job)).collect();
+        failing.extend(undetailed);
+        let fake = FakeGh::from_raw(raw(run_jobs));
+        let out = collect_failures(
+            &fake,
+            Path::new("/tmp"),
+            "Owner--Repo",
+            &failing,
+            &BTreeMap::new(),
+        );
+        assert_eq!(out.len(), 6, "{why}");
+        for entry in out.iter().take(5) {
+            assert_eq!(
+                proof_row(entry).steps_ran,
+                Some(0),
+                "a detailed log-unavailable row carries the proof: {why}"
+            );
+        }
+        assert_eq!(
+            proof_row(out.last().unwrap()).steps_ran.is_some(),
+            row_proved,
+            "the truncation row's proof: {why}"
+        );
     }
 }
 
@@ -483,6 +727,148 @@ fn an_in_flight_rerun_reads_ready_false_even_before_the_merge_state_arrives() {
     assert_eq!(payload["ready"].as_bool(), Some(false));
     assert_eq!(payload["ready_blockers"], json!(["ci_pending"]));
     assert_eq!(payload["verdict"].as_str(), Some("pending"));
+}
+
+/// A green, settled PR composer input: the one fixture both new next_action
+/// tests share, so each only has to vary the receipt.
+fn green_pr_inputs(receipt: Value) -> crate::pr_status::compose::ComposeInputs {
+    let pr_json = json!({
+        "number": 42,
+        "state": "OPEN",
+        "headRefOid": "deadbeefcafe0123456789abcdef012345678",
+        "statusCheckRollup": [
+            {"name": "ci-required", "workflow": "ci", "status": "COMPLETED", "conclusion": "SUCCESS"},
+        ],
+    });
+    crate::pr_status::compose::ComposeInputs {
+        pr: "42".to_string(),
+        pr_json,
+        rerun_recovery: Value::Null,
+        branch_history: Value::Null,
+        optional_reviews: json!({
+            "optional_reviews": [],
+            "optional_reviews_unresolved": 0,
+            "optional_reviews_resolved_unchanged": 0,
+        }),
+        coverage_row: Value::Null,
+        hold_reason: Value::Null,
+        review_activity: Value::Null,
+        receipt,
+        github_merge_blockers: Value::Null,
+        merge_authority: Value::Null,
+        merge_execution: Value::Null,
+        failures: Value::Null,
+        review_lane: false,
+        platform_incident: Value::Null,
+        ci_tier_keeper: Value::Null,
+        ci_unmeasured: Value::Null,
+        runs_fingerprint: Value::Null,
+    }
+}
+
+/// Every blocker code the gate can raise, paired with the class
+/// authorized_merge.rs gives it today, and the word next_action must print.
+/// The word follows who clears the code: the PR's own author (fix), or a
+/// person, a freeze, or time itself (held). A few held-class codes are
+/// author-clearable despite the class - a missing Docs line, a red merge
+/// result, every shape of red CI, and a missing or uncovered review - and
+/// this table is what proves it, one row per code, so a future code lands
+/// in the table before it ships.
+///
+/// A missing or uncovered review is the author's own work, not a wait:
+/// `review_coverage_uncovered`'s detail already names the command to run
+/// (`/fno:review --comment`, or the approve command for a person-gated
+/// read), and `review_not_posted` self-clears on the next
+/// `fno do pr publish-review` a push already triggers. `review_in_flight`
+/// stays held - the author's part is done, and only the review already
+/// running finishes it.
+const BLOCKER_WORD_TABLE: &[(&str, &str, &str)] = &[
+    // Author-clearable: the PR's own next push, edit, rebase, or command
+    // clears it.
+    ("docs_line_missing", "held", "fix"),
+    ("red_merge_result", "held", "fix"),
+    ("ci_red", "held", "fix"),
+    ("ci_red", "refused", "fix"),
+    ("ci_cancelled_retrigger", "held", "fix"),
+    ("commit_status_red", "held", "fix"),
+    ("ci_pending", "held", "held"),
+    ("stacked_base", "refused", "fix"),
+    ("auto_merge_disabled", "refused", "fix"),
+    ("per_run_no_merge", "refused", "fix"),
+    ("node_unbound", "refused", "fix"),
+    ("outside_pr", "refused", "fix"),
+    ("main_red", "refused", "fix"),
+    ("plan_fidelity_refused", "refused", "fix"),
+    ("review_coverage_uncovered", "held", "fix"),
+    ("review_not_posted", "held", "fix"),
+    // Held: only a person, a freeze, a review already running, or GitHub
+    // itself clears it.
+    ("pr_hold", "held", "held"),
+    ("review_refused", "held", "held"),
+    ("blocked_by", "held", "held"),
+    ("merge_freeze", "held", "held"),
+    ("rule", "held", "held"),
+    ("dispatch_hold", "held", "held"),
+    ("review_in_flight", "held", "held"),
+    ("visual_approval", "held", "held"),
+    ("visual_look_pending", "held", "held"),
+    ("visual_declined", "held", "held"),
+    ("stub_manifest_unreconciled", "held", "held"),
+    ("base_overlap", "held", "held"),
+    ("github_blocked", "held", "held"),
+];
+
+/// One declaration, every shape next_action can take: each table row (a
+/// blocker code and class), plus the four shapes a code/class row cannot
+/// express - unknown (names the reference, never a guessed fix), ready
+/// (the merge command itself), and terminal (its own state, overriding
+/// any blocker still on the receipt).
+#[test]
+fn next_action_covers_every_shape() {
+    for (code, class, word) in BLOCKER_WORD_TABLE {
+        let inputs = green_pr_inputs(json!({
+            "outcome": "held",
+            "blockers": [{"code": code, "class": class, "detail": "detail"}],
+        }));
+        let (_, payload, _) = crate::pr_status::compose::compose_payload(&inputs);
+        let next_action = payload["next_action"].as_str().unwrap_or("");
+        let prefix = format!("{word}: ");
+        assert!(
+            next_action.starts_with(&prefix),
+            "{code} ({class}): next_action {next_action:?} does not start with {prefix:?}"
+        );
+    }
+
+    let inputs = green_pr_inputs(json!({
+        "outcome": "held",
+        "blockers": [{
+            "code": "review_coverage_unknown",
+            "class": "unknown",
+            "detail": "the coverage read panicked",
+        }],
+    }));
+    let (_, payload, _) = crate::pr_status::compose::compose_payload(&inputs);
+    assert_eq!(payload["ready"].as_bool(), Some(false));
+    assert_eq!(
+        payload["next_action"].as_str(),
+        Some("open skills/ship/references/check.md: the coverage read panicked")
+    );
+
+    let inputs = green_pr_inputs(json!({"outcome": "authorized", "blockers": []}));
+    let (_, payload, _) = crate::pr_status::compose::compose_payload(&inputs);
+    assert_eq!(payload["ready"].as_bool(), Some(true));
+    assert_eq!(payload["next_action"].as_str(), Some("fno do pr merge 42"));
+
+    let mut inputs = green_pr_inputs(json!({
+        "outcome": "held",
+        "blockers": [{"code": "pr_terminal", "class": "held", "detail": "PR 42 is already merged; nothing to merge"}],
+    }));
+    inputs.pr_json["state"] = json!("MERGED");
+    let (_, payload, _) = crate::pr_status::compose::compose_payload(&inputs);
+    assert_eq!(
+        payload["next_action"].as_str(),
+        Some("none: PR 42 is already MERGED")
+    );
 }
 
 /// The refused read composes the error payload: exit 4, the reason field,
@@ -830,4 +1216,84 @@ fn rerun_recovery_reads_each_earlier_attempt_by_number() {
             "repos/o/r/actions/runs/7/attempts/1/jobs?per_page=100"
         ]
     );
+}
+
+#[test]
+fn a_foreign_checkout_read_carries_no_local_gates() {
+    let dir = tempfile::tempdir().unwrap();
+    for args in [
+        vec!["init"],
+        vec![
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/Code/Repo.git",
+        ],
+    ] {
+        assert!(std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir.path())
+            .status()
+            .unwrap()
+            .success());
+    }
+    let probe = FakeGh::from_fixture("green_settled");
+    let (_, payload, _) = status_payload(&probe, dir.path(), 42, None, "Owner/Repo", None, None);
+    assert_eq!(payload.pointer("/verdict"), Some(&json!("green")));
+    assert_eq!(payload.pointer("/ready"), Some(&json!(false)));
+    assert_eq!(
+        payload.pointer("/ready_blockers"),
+        Some(&json!(["foreign_checkout"]))
+    );
+    assert!(payload
+        .pointer("/merge_authority")
+        .is_none_or(Value::is_null));
+    assert!(payload
+        .pointer("/merge_execution")
+        .is_none_or(Value::is_null));
+    assert_eq!(
+        payload.pointer("/review_coverage/coverage"),
+        Some(&json!("not_asked"))
+    );
+}
+
+/// A PR that no optional reviewer reviewed has no thread of theirs, so the
+/// GraphQL thread read never starts. One review by such a reviewer starts it.
+#[test]
+fn threads_are_read_only_when_an_optional_reviewer_reviewed() {
+    let _env = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _bin = crate::distress::fno_bin_env_test_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let threads = json!({"data": {"repository": {"pullRequest": {"reviewThreads": {
+        "pageInfo": {"hasNextPage": false, "endCursor": null},
+        "nodes": [{"isResolved": false, "isOutdated": false, "comments": {"nodes": [
+            {"author": {"login": "chatgpt-codex-connector"}}
+        ]}}],
+    }}}}});
+    let stub = crate::write_exec_stub(
+        dir.path(),
+        "fno",
+        &format!(
+            "#!/bin/sh\necho read >> {}/reads\necho '{threads}'\n",
+            dir.path().display()
+        ),
+    );
+    let _fno = crate::claims::EnvVarGuard::set("FNO_BIN", stub.to_str().unwrap());
+    let ask = |login: &str| {
+        let mut gh = FakeGh::from_fixture("green_settled");
+        gh.raw = json!({"review_pages": [[{"user": {"login": login}, "state": "COMMENTED"}]]});
+        reviews::optional_reviews(&gh, dir.path(), 9, "o/r")
+    };
+    let out = ask("a-person");
+    assert_eq!(out.pointer("/optional_reviews"), Some(&json!([])));
+    assert_eq!(out.pointer("/optional_reviews_unresolved"), Some(&json!(0)));
+    assert!(!dir.path().join("reads").exists(), "no thread to read");
+    let out = ask("chatgpt-codex-connector[bot]");
+    assert_eq!(out.pointer("/optional_reviews_unresolved"), Some(&json!(1)));
+    let reads = std::fs::read_to_string(dir.path().join("reads")).unwrap();
+    assert_eq!(reads.lines().count(), 1);
 }

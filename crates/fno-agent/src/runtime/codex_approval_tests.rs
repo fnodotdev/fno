@@ -34,6 +34,7 @@ fn behavior() -> Behavior {
     Behavior {
         approvals: vec![command_params()],
         turn_duration: Duration::from_secs(60),
+        thread_sandbox: Some(json!({"type": "readOnly"})),
         ..Behavior::quick()
     }
 }

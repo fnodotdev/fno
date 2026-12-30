@@ -7,6 +7,8 @@
   launch.py resume <arm>    rerun a job's RuntimeError trials (Docker down)
   launch.py spend           list-price USD of every job
 
+footnote-think is the thinking-on footnote arm (Amendment 19). It takes smoke and full.
+
 Orchestrator-effect arms (Amendment 17): claude-code-bare, claude-code-fno,
 opencode-bare, opencode-fno.
 
@@ -36,7 +38,7 @@ CLAUDE_VERSION = "2.1.286"  # Amendment 11: the Run 1 pin, in the Run 0 containe
 ZAI_ANTHROPIC = "https://api.z.ai/api/anthropic"
 ZAI_OPENAI = "https://api.z.ai/api/coding/paas/v4"
 OE_ARMS = ["claude-code-bare", "claude-code-fno", "opencode-bare", "opencode-fno"]
-ARMS = ["claude-code", "opencode", "pi", "terminus-2", "zcode", "footnote", *OE_ARMS]
+ARMS = ["claude-code", "opencode", "pi", "terminus-2", "zcode", "footnote", "footnote-think", *OE_ARMS]
 OE_PASSES = 3
 FNO_ENV = ["FNO_HOME=/tmp/fno-home"]
 PROJECTION_FACTOR = 3
@@ -89,7 +91,7 @@ def agent(arm: str, key: str) -> tuple[dict, list[str]]:
     if arm == "zcode":
         # The adapter stays out of the repo; copy zcode_agent.py and zcode-home into the workspace.
         return ({"import_path": "zcode_agent:ZCode", "model_name": MODEL}, [])
-    if arm == "footnote":
+    if arm in ("footnote", "footnote-think"):
         # setup-imac.sh copies footnote_agent.py and the linux/amd64 binary into the workspace.
         return ({"import_path": "footnote_agent:Footnote", "model_name": MODEL}, [])
     raise SystemExit(f"unknown arm {arm!r}; arms: {ARMS}")
@@ -107,6 +109,11 @@ def host_env(key: str, arm: str) -> dict:
     if arm == "footnote":
         # The adapter stamps the pinned fnh sha into agent_info.version.
         env["FOOTNOTE_FNH_SHA"] = json.loads(MANIFEST.read_text()).get("amendment_14", {}).get("fnh_sha", "unknown")
+    if arm == "footnote-think":
+        a19 = json.loads(MANIFEST.read_text())["amendment_19"]
+        env["FOOTNOTE_FNH_SHA"] = a19["fnh_sha"]
+        env["FOOTNOTE_THINKING_ARM"] = a19["thinking"]
+        env["FOOTNOTE_LINUX_BIN"] = str(WS / "bin" / f"linux-amd64-{a19['fnh_sha'][:7]}" / "footnote")
     return env
 
 
@@ -211,6 +218,17 @@ def run(mode: str, arm: str, k: int = 1) -> int:
         print(f"ceiling check: spent {spent:.2f} + projection {projection:.2f} vs ceiling {ceiling:.2f}")
         if spent + projection >= ceiling:
             print(f"STOP: ceiling {ceiling} would be passed; {arm} not started")
+            return 3
+    if mode == "full" and arm == "footnote-think":
+        limit = manifest["amendment_19"]["ceiling_usd"]
+        smoke = RUNS / f"harness-fit-smoke2-{arm}" / "result.json"
+        if not smoke.exists():
+            print(f"STOP: no smoke result; run smoke {arm} first")
+            return 3
+        projected = job_cost(smoke, prices) * TASKS
+        print(f"run ceiling check: smoke cost times {TASKS} is {projected:.2f} vs {limit:.2f}")
+        if projected >= limit:
+            print(f"STOP: {arm} not started")
             return 3
     cfg = job_config(mode, arm, key, k)
     job = cfg["job_name"]

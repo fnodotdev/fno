@@ -164,7 +164,7 @@ impl LeadQueue {
         let content = fs::read_to_string(&manifest_path).map_err(|_| {
             LoopError::Queue(format!(
                 "no lead manifest at {} - grant the scope first (`fno agent spawn --team \
-                 <scope>` or `fno agent team` arms it); the walk respawns a lead, it \
+                 <scope>` or `fno agent hq` arms it); the walk respawns a lead, it \
                  cannot mint one",
                 manifest_path.display()
             ))
@@ -202,8 +202,8 @@ impl LeadQueue {
                 return Err(LoopError::Queue(format!(
                     "a live lead ({}) already leads over {scope:?}: the walk \
                      respawns an orphaned scope, it never doubles a live one. Wake or \
-                     reconcile the leading lead instead (`fno agent top`, \
-                     `fno agent watchdog`)",
+                     reconcile the leading lead instead (`fno agent fleet top`, \
+                     `fno agent fleet watchdog`)",
                     live_holder.name
                 )));
             }
@@ -743,7 +743,7 @@ pub(crate) fn escalate_stalled(
     // `retry_etxtbsy` wrapper provided. The terminal contract is unchanged:
     // a failed escalation is named and moves on, never blocks.
     let bound = crate::loopcheck::stopgate_pr_meta_timeout();
-    let mut args: Vec<&str> = vec!["agents", "hq", "escalate"];
+    let mut args: Vec<&str> = vec!["agent", "hq", "escalate"];
     for id in ids {
         args.extend(["--stalled", id.as_str()]);
     }

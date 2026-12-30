@@ -11,7 +11,7 @@
 //! slash command rides `POST /session/{id}/command`, which expands the
 //! template in the serve and answers only when the turn ends, so it runs on
 //! its own thread beside the answer loop. A held ask waits on the serve
-//! itself: `fno agent ask <name> --answer` replies to it over HTTP, and the
+//! itself: `fno mail ask <name> --answer` replies to it over HTTP, and the
 //! loop sends `reject` when `agents.thread_permission.hold_minutes` (default
 //! 30) lapses. An unanswered V1 ask never times out on its own (measured:
 //! still pending after 742s).

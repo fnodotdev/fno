@@ -5,7 +5,6 @@ use super::Leg;
 use serde::Deserialize;
 use serde_json::Value;
 use std::fs;
-use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -424,7 +423,7 @@ struct OfferData {
     offer_line: Option<Value>,
 }
 
-/// What one slice of the journal offers: the newest offered node, its
+/// What one read of the journal offers: the newest offered node, its
 /// recorded offer line, and the older ids that ride along (capped at five).
 #[derive(Debug, Default, PartialEq)]
 struct Scan {
@@ -645,126 +644,58 @@ fn stdout_text(out: &Output) -> String {
         .to_string()
 }
 
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct GcPending {
-    device: Option<Value>,
-    inode: Option<Value>,
-    cursor: Option<Value>,
+/// The offers the journal's store committed after `cursor`, oldest first. A
+/// cursor past the last row came from another store or from the days when it
+/// counted bytes, so the read starts over.
+fn offers_after(events: &Path, cursor: i64) -> Option<Vec<crate::event_store::EventRow>> {
+    let last = crate::event_store::max_seq(events).ok()?;
+    let query = crate::event_store::EventQuery {
+        types: vec![crate::backlog::birth::EVENT_OFFERED.to_string()],
+        after_seq: Some(if cursor > last { 0 } else { cursor }),
+        ..Default::default()
+    };
+    crate::event_store::query_events(events, &query).ok()
 }
 
-/// A GC rewrite publishes an inode-pinned cursor mapping before it replaces
-/// the journal. Finish that mapping when an old GC died in between. `None`
-/// stops the leg without touching the cursor.
-fn recover_gc_cursor(cursor: &Path, events: &Path) -> Option<()> {
-    let mut pending_path = cursor.as_os_str().to_owned();
-    pending_path.push(".gc-pending");
-    let pending_path = PathBuf::from(pending_path);
-    if !pending_path.is_file() {
-        return Some(());
-    }
-    let pending: GcPending = fs::read_to_string(&pending_path)
+/// The `seq` of the last offer read, or 0 for a missing or foreign file. It is
+/// an offer's own row, never the store's top one: a pruned top row gives its
+/// number to the next row, and offers are not pruned.
+fn read_cursor(path: &Path) -> i64 {
+    fs::read_to_string(path)
         .ok()
-        .and_then(|t| serde_json::from_str::<Value>(t.trim()).ok())
-        .filter(Value::is_object)
-        .and_then(|v| serde_json::from_value(v).ok())?;
-    let at = pending.cursor.as_ref().and_then(Value::as_f64)?;
-    if at < 0.0 || at.fract() != 0.0 {
-        return None;
-    }
-    let field = |v: &Option<Value>| v.as_ref().map(to_text).unwrap_or_else(|| "null".into());
-    let meta = fs::metadata(events).ok()?;
-    if format!("{} {}", meta.dev(), meta.ino())
-        != format!("{} {}", field(&pending.device), field(&pending.inode))
-    {
-        return Some(());
-    }
-    let mut recover = cursor.as_os_str().to_owned();
-    recover.push(format!(".recover.{}", std::process::id()));
-    let recover = PathBuf::from(recover);
-    let written = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&recover)
-        .and_then(|mut f| std::io::Write::write_all(&mut f, format!("{}", at as u64).as_bytes()));
-    if written.is_err() || fs::rename(&recover, cursor).is_err() {
-        // Best effort, as the script's rm -f was.
-        fs::remove_file(&recover).ok();
-        return None;
-    }
-    fs::remove_file(&pending_path).ok()
-}
-
-/// Exactly the `len` bytes of `path` at `offset`, or `None` on a short read.
-fn read_slice(path: &Path, offset: u64, len: u64) -> Option<Vec<u8>> {
-    let mut f = fs::File::open(path).ok()?;
-    f.seek(SeekFrom::Start(offset)).ok()?;
-    let mut buf = Vec::with_capacity(len as usize);
-    f.take(len).read_to_end(&mut buf).ok()?;
-    (buf.len() as u64 == len).then_some(buf)
-}
-
-/// The journal dir of the repo's space: the checkout's MOVED-TO pointer,
-/// else the checkout's own `.fno` when it holds a journal.
-fn events_dir(repo: &Path) -> Option<PathBuf> {
-    let moved = fs::read_to_string(repo.join(".fno/MOVED-TO"))
-        .ok()
-        .and_then(|t| t.lines().next().map(str::to_string))
-        .filter(|l| !l.is_empty());
-    if let Some(dir) = moved {
-        return Some(PathBuf::from(dir));
-    }
-    repo.join(".fno/events.jsonl")
-        .is_file()
-        .then(|| repo.join(".fno"))
+        .and_then(|text| text.trim().parse::<i64>().ok())
+        .filter(|seq| *seq >= 0)
+        .unwrap_or(0)
 }
 
 /// Re-surface an unconsumed born-with-why offer once, as a reminder the
-/// harness owns. One project-local byte cursor: an offer surfaces once in
-/// total across sessions. Never blocks; every miss answers nothing.
-/// Scan the journal past the cursor and advance it, under the cursor lock.
+/// harness owns. One cursor per project: an offer surfaces once in total
+/// across sessions. Never blocks; every miss answers nothing.
+/// Read the offers past the cursor and advance it, under the cursor lock.
 /// The lock comes back with the scan, so it holds for the whole offer.
-fn scan_past_cursor(dir: &Path, events: &Path) -> Option<(CursorLock, Scan)> {
-    let mut cursor = dir.join(".think-offer-cursor");
+fn scan_past_cursor(events: &Path) -> Option<(CursorLock, Scan)> {
+    let store = crate::event_store::try_store_path(events).ok()?;
+    if !store.is_file() {
+        return None;
+    }
+    let mut cursor = events.with_file_name(".think-offer-cursor");
     if fs::symlink_metadata(&cursor).is_ok_and(|m| m.file_type().is_symlink()) {
-        match resolve_symlink(&cursor) {
-            Some(p) => cursor = p,
-            None => return None,
-        }
+        cursor = resolve_symlink(&cursor)?;
+    }
+    // Nearly every prompt ends here: nothing new, so no lock and no write.
+    if offers_after(events, read_cursor(&cursor))?.is_empty() {
+        return None;
     }
     let mut lock_dir = cursor.as_os_str().to_owned();
     lock_dir.push(".lock.d");
-    let Some(lock) = CursorLock::acquire(PathBuf::from(lock_dir)) else {
-        return None;
-    };
-    if recover_gc_cursor(&cursor, events).is_none() {
-        return None;
-    }
-    let Ok(size) = fs::metadata(events).map(|m| m.len()) else {
-        return None;
-    };
-    let mut offset = fs::read_to_string(&cursor)
-        .ok()
-        .map(|t| t.replace([' ', '\n'], ""))
-        .filter(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()))
-        .and_then(|t| t.parse::<u64>().ok())
-        .unwrap_or(0);
-    // A shrunk or rotated journal resets to the start.
-    if offset > size {
-        offset = 0;
-    }
-    if offset >= size {
-        return None;
-    }
-    // Only the slice measured above: an append racing this scan belongs to
-    // the next run. A short read leaves the cursor put, so the next turn
-    // re-scans instead of burning a live offer.
-    let Some(slice) = read_slice(events, offset, size - offset) else {
-        return None;
-    };
-    let scan = scan_offers(&String::from_utf8_lossy(&slice));
+    let lock = CursorLock::acquire(PathBuf::from(lock_dir))?;
+    // Read again under the lock: another session can have taken them.
+    let offers = offers_after(events, read_cursor(&cursor))?;
+    let newest = offers.last()?.seq;
+    let lines: Vec<&str> = offers.iter().map(|row| row.line.as_str()).collect();
+    let scan = scan_offers(&lines.join("\n"));
     // Best effort, as the script's write was.
-    fs::write(&cursor, size.to_string()).ok();
+    fs::write(&cursor, newest.to_string()).ok();
     Some((lock, scan))
 }
 
@@ -806,14 +737,7 @@ fn born_with_why_offer(_args: &[String]) -> i32 {
     {
         return 0;
     }
-    let Some(dir) = events_dir(&repo) else {
-        return 0;
-    };
-    let events = dir.join("events.jsonl");
-    if !events.is_file() {
-        return 0;
-    }
-    let Some((_lock, scan)) = scan_past_cursor(&dir, &events) else {
+    let Some((_lock, scan)) = scan_past_cursor(&crate::paths::project_journal(&repo)) else {
         return 0;
     };
     if scan.nid.is_empty() {
@@ -1113,7 +1037,8 @@ fn wake_word(prompt: &str) -> bool {
 /// protocol; `wake_context` owns the decision.
 fn wake_resume(_args: &[String]) -> i32 {
     let (raw, payload) = super::payload();
-    if raw.is_empty() || !wake_word(payload.prompt.as_deref().unwrap_or("")) {
+    let prompt = payload.prompt.as_deref().unwrap_or("");
+    if raw.is_empty() || !wake_word(&crate::gate::wake_context::under_arm_header(prompt)) {
         return 0;
     }
     if !super::plain_session(payload.session()) {

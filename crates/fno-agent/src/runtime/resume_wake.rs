@@ -78,7 +78,7 @@ pub(crate) fn acquire_named_session_claim(
         AcquireOutcome::HeldByOther { holder, pid, host } => Err((
             11,
             format!(
-                "fno agent resume: session {label} is held live by another writer \
+                "fno agent session resume: session {label} is held live by another writer \
                  ({holder}, pid={}, host={host}); not opening a second writer on one transcript.",
                 // The Python twins print the bare pid / `None`, never `Some(n)`.
                 pid.map(|p| p.to_string())
@@ -87,24 +87,70 @@ pub(crate) fn acquire_named_session_claim(
         )),
         AcquireOutcome::Error(e) => Err((
             12,
-            format!("fno agent resume: could not claim session {label}: {e}"),
+            format!("fno agent session resume: could not claim session {label}: {e}"),
         )),
     }
 }
 
 /// Default injected text when a live or parked resume has no `--message`.
-const RESUME_WAKE_MESSAGE: &str = "continue";
+pub(crate) const RESUME_WAKE_MESSAGE: &str = "continue";
+
+thread_local! {
+    /// The row of the message this thread's resume headed, until its exit.
+    static HEADED: std::cell::RefCell<Option<crate::burn_watch::HeadedTurn>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The message a resume delivers. One that names its sender (`--from-name`)
+/// gets the mail header here, before any route types it, so no daemon arm
+/// lands bare text that reads as the user's words. A message already queued
+/// has its header on the queued copy.
+pub(crate) fn headed_message(
+    session_id: &str,
+    message: Option<String>,
+    already_queued: bool,
+    from_name: Option<&str>,
+) -> Result<Option<String>, i32> {
+    use crate::mail_header::{classify, Framing};
+    let Some(text) = message else {
+        return Ok(None);
+    };
+    let Some(sender) = from_name.filter(|_| !already_queued && classify(&text) != Framing::Header)
+    else {
+        return Ok(Some(text));
+    };
+    match crate::burn_watch::HeadedTurn::new(session_id, sender, &text) {
+        Ok(headed) => {
+            let turn = headed.text().to_string();
+            HEADED.set(Some(headed));
+            Ok(Some(turn))
+        }
+        Err(why) => {
+            eprintln!("fno agent session resume: the message was NOT delivered: {why}");
+            Err(2)
+        }
+    }
+}
+
+/// Mark the headed message delivered when the resume exits 0.
+pub fn settle_headed(code: i32) {
+    if let Some(headed) = HEADED.take().filter(|_| code == 0) {
+        headed.landed();
+    }
+}
 
 /// Deliver a resume wake to a codex thread row over the app-server daemon
 ///. Exit 0 is a positive receipt: the daemon accepted the turn. An
 /// `Err` maps to exit 16 carrying the reason token (`no-daemon`, `io-error`),
-/// never an exec that may have done nothing under a captured stdin.
+/// never an exec that may have done nothing under a captured stdin. A turn that
+/// went out with no answer is possibly running, so it counts as accepted.
 pub(crate) fn run_codex_thread_delivery(
     name: &str,
     session_id: &str,
     message: Option<&str>,
     cwd: &str,
     home: &AgentsHome,
+    by_person: bool,
 ) -> i32 {
     let text = message.unwrap_or(RESUME_WAKE_MESSAGE).to_string();
     let runtime = match tokio::runtime::Builder::new_current_thread()
@@ -113,7 +159,7 @@ pub(crate) fn run_codex_thread_delivery(
     {
         Ok(rt) => rt,
         Err(e) => {
-            eprintln!("fno agent resume: codex daemon delivery failed: {e}");
+            eprintln!("fno agent session resume: codex daemon delivery failed: {e}");
             return 16;
         }
     };
@@ -121,8 +167,24 @@ pub(crate) fn run_codex_thread_delivery(
     let result = runtime.block_on(async {
         crate::codex_inject::deliver_via_codex_daemon(&session_id, &text).await
     });
+    use crate::codex_inject::{ReviewStartError, TURN_UNACKED};
+    let outcome = match &result {
+        Ok(()) => format!("delivered to {name} over the codex daemon"),
+        Err(_) => format!("the turn went to {name}, and codex did not answer. Do not resend it"),
+    };
     match result {
-        Ok(()) => {
+        Ok(()) | Err(ReviewStartError::Reason(TURN_UNACKED)) => {
+            let opened = crate::state::update_registry(&home.registry_json(), |registry| {
+                match registry.find_by_session_mut("codex", &session_id) {
+                    // Someone stopped the worker while this wake was on its way.
+                    Some(row) if row.is_stopped_on_purpose() && !by_person => {}
+                    Some(row) => row.mark_opened(),
+                    None => {}
+                }
+            });
+            if let Err(error) = opened {
+                eprintln!("fno agent session resume: the row still reads stopped: {error}");
+            }
             append_agents_event(
                 &trace_events_path(home),
                 "agent_resumed",
@@ -133,11 +195,17 @@ pub(crate) fn run_codex_thread_delivery(
                     ("cwd", Value::String(cwd.to_string())),
                 ],
             );
-            eprintln!("delivered to {name} over the codex daemon");
+            eprintln!("{outcome}");
             0
         }
         Err(reason) => {
-            eprintln!("fno agent resume: not delivered: {reason}");
+            eprintln!("fno agent session resume: not delivered: {reason}");
+            if matches!(
+                reason,
+                crate::codex_inject::ReviewStartError::Reason(crate::codex_inject::NO_PROFILE)
+            ) {
+                eprintln!("The sandbox setting of the thread was changed. `fno mail ask {name} \"...\"` opens it again with its recorded limits.");
+            }
             if matches!(
                 reason,
                 crate::codex_inject::ReviewStartError::Reason("permission-denied")
@@ -218,6 +286,7 @@ pub(crate) fn codex_resume_route(
     loaded: &dyn Fn() -> Result<Vec<String>, &'static str>,
     io: &dyn ViewportIo,
     ensure_daemon: &dyn Fn() -> bool,
+    by_person: bool,
 ) -> Option<i32> {
     if entry
         .get("harness")
@@ -232,9 +301,9 @@ pub(crate) fn codex_resume_route(
     // reboot the daemon is down too, so a failed delivery gets one ensure +
     // retry before the caller's failure stands.
     if entry.get("substrate").and_then(Value::as_str) == Some("thread") {
-        let mut code = run_codex_thread_delivery(name, session_id, message, cwd, home);
+        let mut code = run_codex_thread_delivery(name, session_id, message, cwd, home, by_person);
         if code != 0 && ensure_daemon() {
-            code = run_codex_thread_delivery(name, session_id, message, cwd, home);
+            code = run_codex_thread_delivery(name, session_id, message, cwd, home, by_person);
         }
         return Some(code);
     }
@@ -248,6 +317,29 @@ pub(crate) fn codex_resume_route(
     if mux.is_some() {
         let verdict =
             crate::lane_heal::heal_dead_pane_binding(home, session_id, false, probe, loaded);
+        // Falling through would start a terminal resume beside a child that
+        // can still run.
+        if verdict.reason == Some("mux-probe-unknown") {
+            let held = mux.as_ref().map(|m| {
+                let what = crate::daemon::orphaned_pane_child(&m.session, m.pane_id).map_or_else(
+                    || "the mux does not answer for it".to_string(),
+                    |(_, held)| held,
+                );
+                format!(
+                    "pane {}:{} is not proven gone: {what}",
+                    m.session, m.pane_id
+                )
+            });
+            eprintln!(
+                "fno agent session resume: {name}: {}. No second writer is started. \
+                 Try again when the mux answers. Then check the process \
+                 (`fno mux pane keeper list`, `ps`). Only after that check: \
+                 `fno agent session rm {name}` ends the worker and clears the row, \
+                 and `--force` drops the row when rm refuses.",
+                held.unwrap_or_default()
+            );
+            return Some(13);
+        }
         if verdict.verdict == "dead-pane-loaded"
             || (verdict.verdict == "dead-pane" && ensure_daemon())
         {
@@ -269,6 +361,7 @@ pub(crate) fn codex_resume_route(
                 io,
                 probe,
                 loaded,
+                by_person,
             ));
         }
     }
@@ -294,8 +387,9 @@ fn wake_loaded_thread(
     io: &dyn ViewportIo,
     probe: &dyn Fn(&str, u64) -> PaneProbe,
     loaded: &dyn Fn() -> Result<Vec<String>, &'static str>,
+    by_person: bool,
 ) -> i32 {
-    let code = run_codex_thread_delivery(name, session_id, message, cwd, home);
+    let code = run_codex_thread_delivery(name, session_id, message, cwd, home, by_person);
     if code != 0 {
         return code;
     }
@@ -308,7 +402,7 @@ fn wake_loaded_thread(
         Ok(argv) => argv,
         Err(err) => {
             eprintln!(
-                "fno agent resume: {name}: delivered over the codex daemon, \
+                "fno agent session resume: {name}: delivered over the codex daemon, \
                      but the viewport attach form is unavailable ({err}); the row \
                      stays bound to the thread lane"
             );
@@ -321,7 +415,7 @@ fn wake_loaded_thread(
         Ok(out) => out,
         Err(err) => {
             eprintln!(
-                "fno agent resume: {name}: delivered over the codex daemon, but \
+                "fno agent session resume: {name}: delivered over the codex daemon, but \
                  the viewport pane launch failed ({err}); the row rebinds to the \
                  thread lane so sends still land"
             );
@@ -330,7 +424,7 @@ fn wake_loaded_thread(
     };
     if pane.parse::<u64>().is_err() {
         eprintln!(
-            "fno agent resume: {name}: delivered over the codex daemon, but the \
+            "fno agent session resume: {name}: delivered over the codex daemon, but the \
              viewport launch printed {pane:?}, not a pane id; the row rebinds to \
              the thread lane so sends still land"
         );
@@ -344,7 +438,7 @@ fn wake_loaded_thread(
             .contains("open in another app")
         {
             println!(
-                "fno agent resume: {name}: the message was delivered, but codex \
+                "fno agent session resume: {name}: the message was delivered, but codex \
                  says the viewport is locked by another app (pane {pane}); the \
                  row rebinds to the thread lane so sends still land"
             );
@@ -377,7 +471,7 @@ fn wake_loaded_thread(
         });
     if !rebound {
         eprintln!(
-            "fno agent resume: {name}: delivered over the codex daemon, but the \
+            "fno agent session resume: {name}: delivered over the codex daemon, but the \
              row changed under this resume; it rebinds to the thread lane"
         );
         return finish_on_the_thread_lane(home, session_id, probe, loaded);
@@ -393,7 +487,7 @@ fn wake_loaded_thread(
         ],
     );
     println!(
-        "fno agent resume: {name} delivered over the codex daemon; viewport \
+        "fno agent session resume: {name} delivered over the codex daemon; viewport \
          pane {pane} attached with --remote unix://"
     );
     0
@@ -402,6 +496,7 @@ fn wake_loaded_thread(
 /// The production wake route: the real pane probe, the real loaded-thread
 /// read, the real mux shell-out. The seams in [`codex_resume_route`] stay for
 /// tests.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn codex_resume_wake_route(
     name: &str,
     entry: &Value,
@@ -411,6 +506,7 @@ pub(crate) fn codex_resume_wake_route(
     row_name: &str,
     identity: &[String],
     home: &AgentsHome,
+    by_person: bool,
 ) -> Option<i32> {
     let loaded = || {
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -442,6 +538,7 @@ pub(crate) fn codex_resume_wake_route(
         &loaded,
         &ShellViewportIo,
         &ensure_daemon,
+        by_person,
     )
 }
 
@@ -456,7 +553,7 @@ fn finish_on_the_thread_lane(
     let verdict = crate::lane_heal::heal_dead_pane_binding(home, session_id, true, probe, loaded);
     if verdict.verdict != "rebound-thread" {
         eprintln!(
-            "fno agent resume: thread-lane rebind read {} ({:?}); the row is \
+            "fno agent session resume: thread-lane rebind read {} ({:?}); the row is \
              left as it stands",
             verdict.verdict, verdict.reason
         );
@@ -469,7 +566,7 @@ fn finish_on_the_thread_lane(
 /// `claude respawn` exits as soon as the job is relaunched, so this command must
 /// NOT exec it (the exec convention the other arms use): the operator's shell
 /// would come back with nothing to show. And exit 0 is not proof - the
-/// receipt-can-lie shape `fno agent rm` already shipped once. The
+/// receipt-can-lie shape `fno agent session rm` already shipped once. The
 /// confirmation is the positive marker: `jobs/<short>/state.json` re-read
 /// after the respawn with an `updated_at` newer than the pre-respawn read.
 /// The state WORD is not evidence - the wake lane's confirm primitive exists
@@ -517,13 +614,37 @@ pub(crate) fn respawn_and_deliver(
     from_name: Option<&str>,
     home: &AgentsHome,
 ) -> i32 {
+    deliver_after(plan, name, message, from_name, home, |plan, name| {
+        run_and_confirm_respawn(plan, name, "resume", "agent_resumed", home)
+    })
+}
+
+/// Deliver `message` to a session its caller just relaunched and confirmed.
+pub(crate) fn deliver_to_relaunched(
+    plan: &crate::reentry::ReentryPlan,
+    name: &str,
+    message: &str,
+    from_name: Option<&str>,
+    home: &AgentsHome,
+) -> i32 {
+    deliver_after(plan, name, Some(message), from_name, home, |_, _| 0)
+}
+
+fn deliver_after(
+    plan: &crate::reentry::ReentryPlan,
+    name: &str,
+    message: Option<&str>,
+    from_name: Option<&str>,
+    home: &AgentsHome,
+    respawn: impl Fn(&crate::reentry::ReentryPlan, &str) -> i32,
+) -> i32 {
     respawn_and_deliver_with(
         plan,
         name,
         message,
         from_name,
         home,
-        |plan, name| run_and_confirm_respawn(plan, name, "resume", "agent_resumed", home),
+        respawn,
         |uuid, wrapped| {
             crate::mail_inject::deliver_via_control_sock(
                 uuid,
@@ -575,7 +696,7 @@ where
     let wrapped = match framed {
         Ok(w) => w,
         Err(reason) => {
-            eprintln!("fno agent resume: {reason}");
+            eprintln!("fno agent session resume: {reason}");
             return 2;
         }
     };
@@ -600,11 +721,31 @@ where
         }
         Err(DeliveryRefusal::Inject { reason }) => {
             eprintln!(
-                "fno agent resume: respawned {name}, but the message was NOT delivered ({reason})."
+                "fno agent session resume: respawned {name}, but the message was NOT delivered ({reason})."
             );
             16
         }
     }
+}
+
+/// Flip the row a revive just brought back to Live, matching on name AND
+/// session id. Returns whether a row matched.
+fn mark_revived_live(
+    home: &AgentsHome,
+    row_name: &str,
+    session_id: &str,
+) -> Result<bool, crate::state::StateError> {
+    crate::state::update_registry(&home.registry_json(), |reg| {
+        let mut flipped = false;
+        for entry in reg.entries.iter_mut() {
+            if entry.name == row_name && entry.harness_session_id.as_deref() == Some(session_id) {
+                entry.status = crate::AgentStatus::Live;
+                entry.exited_at = None;
+                flipped = true;
+            }
+        }
+        flipped
+    })
 }
 
 pub(crate) fn run_and_confirm_respawn_with_truth<F, S>(
@@ -661,7 +802,11 @@ where
         return crate::claude_supervisor::BIRTH_REFUSED_EXIT;
     }
     if bg_resume {
-        let out = match command.output_bounded(LOCAL_SECS) {
+        // The background session may keep the pipes: they get one second
+        // after the exit, and the exit status still decides.
+        let out = match fno_proto::capture::settled(
+            command.output_bounded_after(LOCAL_SECS, std::time::Duration::from_secs(1)),
+        ) {
             Ok(o) => o,
             Err(e) => {
                 eprintln!(
@@ -712,7 +857,7 @@ where
             eprintln!(
                 "fno agent {command_name}: refused: session {} is already running, so the \
                  relaunch started a COPY instead of continuing it and the copy was \
-                 stopped and removed. Reach the live original with `fno agent attach {name}`.",
+                 stopped and removed. Reach the live original with `fno agent session attach {name}`.",
                 plan.session_id
             );
             return crate::reentry::REENTRY_REFUSED_EXIT;
@@ -820,19 +965,7 @@ where
     // live again. Flip it under the registry lock, matching on name AND
     // session id; the binding fields stay untouched so mail and attach keep
     // resolving the same session.
-    let flip = crate::state::update_registry(&home.registry_json(), |reg| {
-        let mut flipped = false;
-        for entry in reg.entries.iter_mut() {
-            if entry.name == plan.name
-                && entry.harness_session_id.as_deref() == Some(plan.session_id.as_str())
-            {
-                entry.status = crate::AgentStatus::Live;
-                entry.exited_at = None;
-                flipped = true;
-            }
-        }
-        flipped
-    });
+    let flip = mark_revived_live(home, &plan.name, &plan.session_id);
     match flip {
         Ok(true) => {}
         Ok(false) => {
@@ -863,7 +996,7 @@ where
         "{name} is live again under {} (same session id).",
         plan.session_id
     );
-    eprintln!("`fno agent attach {name}` to drop in.");
+    eprintln!("`fno agent session attach {name}` to drop in.");
     0
 }
 
@@ -1015,17 +1148,18 @@ fn revive_parked_claude_session(
         crate::reentry::ReentryTransition::Resume,
         None,
         Some(cwd),
+        Some(home),
     ) {
         Ok(plan) => plan,
         Err(reason) => {
-            eprintln!("fno agent resume: refused: {reason}");
+            eprintln!("fno agent session resume: refused: {reason}");
             return Err((crate::reentry::REENTRY_REFUSED_EXIT, "reentry".to_string()));
         }
     };
     if !mechanism_can_revive(&plan.mechanism) {
         eprintln!(
-            "fno agent resume: {name} ({short}) comes back on a foreground pane \
-             ({mechanism}), so the message was NOT delivered. Run fno agent resume {name} \
+            "fno agent session resume: {name} ({short}) comes back on a foreground pane \
+             ({mechanism}), so the message was NOT delivered. Run fno agent session resume {name} \
              without -m first, then send it again.",
             short = short_id,
             mechanism = plan.mechanism
@@ -1039,20 +1173,20 @@ fn revive_parked_claude_session(
     ) {
         Ok(Ok(status)) => status,
         Ok(Err(e)) => {
-            eprintln!("fno agent resume: failed to plan argv run: {e}");
+            eprintln!("fno agent session resume: failed to plan argv run: {e}");
             return Err((16, "launch-failed".to_string()));
         }
         Err(e) => {
             if e.0 == crate::claude_supervisor::BIRTH_REFUSED_EXIT {
                 return Err(e);
             }
-            eprintln!("fno agent resume: failed to plan argv run: {e:?}");
+            eprintln!("fno agent session resume: failed to plan argv run: {e:?}");
             return Err((16, "launch-failed".to_string()));
         }
     };
     if !status.success() {
         eprintln!(
-            "fno agent resume: {} for {name} exited {}; the message was NOT delivered.",
+            "fno agent session resume: {} for {name} exited {}; the message was NOT delivered.",
             plan.argv.join(" "),
             status
                 .code()
@@ -1070,7 +1204,7 @@ fn revive_parked_claude_session(
         }
     }
     eprintln!(
-        "fno agent resume: respawned {name}, but it did not come back on the claude daemon \
+        "fno agent session resume: respawned {name}, but it did not come back on the claude daemon \
          roster within 15s. The message was NOT delivered."
     );
     Err((16, "no-roster-worker".to_string()))
@@ -1102,12 +1236,8 @@ pub(crate) fn parked_claude_route(
     if short_id.is_empty() {
         return None;
     }
-    let session_uuid = entry
-        .get("claude_session_uuid")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim();
-    if !is_uuid_shaped(session_uuid) {
+    let session_uuid = full_session_id(entry);
+    if session_uuid.is_empty() {
         return None;
     }
     // `_with`'s own roster-state gate (1): a row the snapshot does not list,
@@ -1170,7 +1300,10 @@ fn deliver_working_mail(
     from_name: Option<&str>,
     mut run_mail: impl FnMut(&[String]) -> (i32, String, String),
 ) -> i32 {
-    let mut argv: Vec<String> = ["fno", "agents", "mail", "send", name, "--body", message]
+    // The send door heads the body and writes the row itself.
+    drop(HEADED.take());
+    let body = crate::mail_header::display_body(message);
+    let mut argv: Vec<String> = ["fno", "mail", "send", name, "--body", &body]
         .iter()
         .map(|part| part.to_string())
         .collect();
@@ -1186,11 +1319,11 @@ fn deliver_working_mail(
     }
     let receipt = crate::mail_inject::mail_send_receipt(&stdout);
     if crate::mail_inject::mail_send_accepted(code, &stdout) {
-        println!("fno agent resume: '{name}' ({short_id}) is 'Working'; delivered live: {receipt}");
+        println!("fno agent session resume: '{name}' ({short_id}) is 'Working'; delivered live: {receipt}");
         0
     } else {
         eprintln!(
-            "fno agent resume: '{name}' ({short_id}) is 'Working'; the message was NOT delivered live. {receipt}. It lands at the session's next turn boundary. Do not resend it."
+            "fno agent session resume: '{name}' ({short_id}) is 'Working'; the message was NOT delivered live. {receipt}. It lands at the session's next turn boundary. Do not resend it."
         );
         16
     }
@@ -1208,6 +1341,18 @@ fn claude_live_mail_runner(argv: &[String]) -> (i32, String, String) {
         ),
         Err(error) => (1, String::new(), error.to_string()),
     }
+}
+
+/// The full session id a claude row records, "" when it records none.
+/// `claude_session_uuid` never serializes, so a typed row carries only
+/// `harness_session_id`; the short id is never an answer here.
+pub(crate) fn full_session_id(entry: &Value) -> &str {
+    ["claude_session_uuid", "harness_session_id"]
+        .into_iter()
+        .filter_map(|key| entry.get(key).and_then(Value::as_str))
+        .map(str::trim)
+        .find(|id| is_uuid_shaped(id))
+        .unwrap_or("")
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1275,16 +1420,12 @@ where
 {
     let short_id = entry.get("short_id").and_then(Value::as_str).unwrap_or("");
     if short_id.is_empty() {
-        eprintln!("fno agent resume: claude row {name} has no short id");
+        eprintln!("fno agent session resume: claude row {name} has no short id");
         return 16;
     }
-    let session_uuid = entry
-        .get("claude_session_uuid")
-        .and_then(Value::as_str)
-        .filter(|value| is_uuid_shaped(value))
-        .unwrap_or_else(|| crate::client_commands::resume_session_id(entry, "claude"));
-    if !is_uuid_shaped(session_uuid) {
-        eprintln!("fno agent resume: no valid claude session id for {name} ({short_id})");
+    let session_uuid = full_session_id(entry);
+    if session_uuid.is_empty() {
+        eprintln!("fno agent session resume: no valid claude session id for {name} ({short_id})");
         return 16;
     }
     let config_dir = reentry_plan
@@ -1293,23 +1434,12 @@ where
     let pins = plan_pins(reentry_plan);
     let pins = (pins.0.as_deref(), pins.1.as_deref());
     let snapshot = read_roster(config_dir);
-    if !snapshot.is_known() {
-        return live_claude_missing_row(
-            name,
-            short_id,
-            session_uuid,
-            cwd,
-            "the claude roster could not be read",
-            pins,
-        );
-    }
     let Some(row) = snapshot.find(short_id) else {
-        // A full, warning-free roster that lacks the row is affirmative death
-        // no process answered: the live-wake route got here on a stale fno
-        // truth view. Run the relaunch the refusal used to print;
-        // a partial listing keeps the refusal, since absence there proves
-        // nothing.
-        if snapshot.warning_text().is_empty() {
+        // A known roster that lacks the row is affirmative death no process
+        // answered: the live-wake route got here on a stale fno truth view.
+        // Run the relaunch the refusal used to print. A failed or partial
+        // read keeps the refusal, since absence there proves nothing.
+        if snapshot.is_known() {
             let wake = if message_already_queued {
                 None
             } else {
@@ -1323,7 +1453,6 @@ where
                 session_uuid,
                 cwd,
                 wake,
-                pins,
                 entry,
             );
         }
@@ -1332,7 +1461,7 @@ where
             short_id,
             session_uuid,
             cwd,
-            "the claude roster listing was partial, so a missing row proves nothing",
+            "the claude roster could not be read in full, so a missing row proves nothing",
             pins,
         );
     };
@@ -1350,7 +1479,7 @@ where
     if matches!(state_lower.as_str(), "working" | "busy") {
         if message_already_queued {
             eprintln!(
-                "fno agent resume: '{name}' ({short_id}) is 'Working'; \
+                "fno agent session resume: '{name}' ({short_id}) is 'Working'; \
                  the message is already queued and will not be resent."
             );
             return 16;
@@ -1374,7 +1503,7 @@ where
     if state_lower == "done" {
         if let Some(message) = message {
             eprintln!(
-                "fno agent resume: '{name}' ({short_id}) is '{state_lower}'; it was not woken and the message '{message}' was NOT delivered. Re-run without --message for a bare no-op resume, or `fno agent attach {name}` to deliver it yourself."
+                "fno agent session resume: '{name}' ({short_id}) is '{state_lower}'; it was not woken and the message '{message}' was NOT delivered. Re-run without --message for a bare no-op resume, or `fno agent session attach {name}` to deliver it yourself."
             );
             return 16;
         }
@@ -1406,7 +1535,7 @@ where
             format!("on provider {provider:?}")
         };
         eprintln!(
-            "fno agent resume: agent '{row_name}' is {shape} and records no launch account; waking it would guess a namespace and bill the wrong account. Restamp the row or re-spawn the worker."
+            "fno agent session resume: agent '{row_name}' is {shape} and records no launch account; waking it would guess a namespace and bill the wrong account. Restamp the row or re-spawn the worker."
         );
         return 3;
     }
@@ -1421,7 +1550,7 @@ where
     let wrapped = match framed {
         Ok(wrapped) => wrapped,
         Err(reason) => {
-            eprintln!("fno agent resume: {reason}");
+            eprintln!("fno agent session resume: {reason}");
             return 2;
         }
     };
@@ -1453,7 +1582,7 @@ where
         }
         Err(DeliveryRefusal::Inject { reason }) => {
             eprintln!(
-                "fno agent resume: '{name}' ({short_id}) is '{state_lower}'; the message was NOT delivered ({reason})."
+                "fno agent session resume: '{name}' ({short_id}) is '{state_lower}'; the message was NOT delivered ({reason})."
             );
             16
         }
@@ -1525,7 +1654,6 @@ fn transcript_exists(claude_home: &ClaudeHome, uuid: &str) -> bool {
 /// The newest `custom-title` the user set on this transcript (what claude
 /// shows as the session name), or `None` when it has none.
 fn transcript_custom_title(claude_home: &ClaudeHome, uuid: &str) -> Option<String> {
-    use std::io::BufRead;
     let file = claude_home.project_dirs().iter().find_map(|projects| {
         std::fs::read_dir(projects)
             .ok()?
@@ -1535,22 +1663,7 @@ fn transcript_custom_title(claude_home: &ClaudeHome, uuid: &str) -> Option<Strin
                 path.is_file().then_some(path)
             })
     })?;
-    let reader = std::io::BufReader::new(std::fs::File::open(file).ok()?);
-    let mut title = None;
-    for line in reader.lines().map_while(Result::ok) {
-        if !line.contains("\"custom-title\"") {
-            continue;
-        }
-        let Ok(record) = serde_json::from_str::<Value>(&line) else {
-            continue;
-        };
-        if record["type"] == "custom-title" {
-            if let Some(text) = record["customTitle"].as_str().filter(|t| !t.is_empty()) {
-                title = Some(text.to_string());
-            }
-        }
-    }
-    title
+    crate::claude_drive::newest_custom_title(&file)
 }
 
 /// The row name a relaunch gives the session. A row that carries a real name
@@ -1583,6 +1696,11 @@ fn relaunch_name(
 /// transcript, and let its exit answer; the resumed session adopts its own
 /// fleet row at SessionStart. Refuse only when no transcript exists to seed
 /// from. A wake message seeds the fork as its opening prompt.
+///
+/// The launch is the row's own re-entry plan, so the recorded route and
+/// account ride it. A plan that cannot be built refuses: a bare
+/// `claude --bg --resume` comes back on the account default model while the
+/// row still names its route.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn relaunch_exited_claude(
     home: &AgentsHome,
@@ -1592,12 +1710,40 @@ pub(crate) fn relaunch_exited_claude(
     session_uuid: &str,
     cwd: &str,
     message: Option<&str>,
-    pins: (Option<&str>, Option<&str>),
     entry: &Value,
 ) -> i32 {
     let rulings = crate::decision_index::default_store_live()
         .map(|index| index.rows)
         .unwrap_or_default();
+    // The caller just read a full roster without this row, so the plan does
+    // not ask again: a listed job is not what it relaunches.
+    let unlisted = ClaudeHome::from_env()
+        .with_listing(crate::claude_roster::ClaudeAgentsSnapshot::known(Vec::new()));
+    let plan = crate::state::load_registry(&home.registry_json())
+        .map_err(|e| e.to_string())
+        .and_then(|registry| {
+            let plan = crate::reentry::resolve_reentry_with(
+                &registry,
+                row_name,
+                crate::reentry::ReentryTransition::Resume,
+                None,
+                &crate::reentry::account_binding,
+                &unlisted,
+                Some(cwd),
+            );
+            if let Some(row) = registry.entries.iter().find(|row| row.name == row_name) {
+                let seen = plan.as_ref().map_err(String::as_str);
+                crate::claude_access::after_plan(home, row, seen);
+            }
+            plan
+        });
+    let plan = match plan {
+        Ok(plan) => plan,
+        Err(reason) => {
+            eprintln!("fno agent session resume: refused: {reason}");
+            return crate::reentry::REENTRY_REFUSED_EXIT;
+        }
+    };
     relaunch_exited_claude_with(
         home,
         name,
@@ -1606,7 +1752,7 @@ pub(crate) fn relaunch_exited_claude(
         session_uuid,
         cwd,
         message,
-        pins,
+        &plan,
         entry,
         &rulings,
         &ClaudeHome::from_env(),
@@ -1623,11 +1769,12 @@ pub(crate) fn relaunch_exited_claude_with(
     session_uuid: &str,
     cwd: &str,
     message: Option<&str>,
-    pins: (Option<&str>, Option<&str>),
+    plan: &crate::reentry::ReentryPlan,
     entry: &Value,
     rulings: &[Value],
     claude_home: &ClaudeHome,
 ) -> i32 {
+    let pins = plan_pins(Some(plan));
     let uuid = match exited_relaunch_transcript(claude_home, short_id, session_uuid) {
         Some(uuid) if transcript_exists(claude_home, &uuid) => uuid,
         _ => {
@@ -1637,14 +1784,14 @@ pub(crate) fn relaunch_exited_claude_with(
                 session_uuid,
                 cwd,
                 "no transcript exists to relaunch from",
-                pins,
+                (pins.0.as_deref(), pins.1.as_deref()),
             );
         }
     };
     // A stale pid proves nothing: `--bg --resume` on a held session copies it.
     if claude_home.session_held(&uuid) {
         eprintln!(
-            "fno agent resume: a live claude process still holds {uuid}, so a relaunch \
+            "fno agent session resume: a live claude process still holds {uuid}, so a relaunch \
              would start a copy of it; attach it with `claude attach {short_id}` or stop it first"
         );
         return crate::reentry::REENTRY_REFUSED_EXIT;
@@ -1668,34 +1815,39 @@ pub(crate) fn relaunch_exited_claude_with(
         return code;
     }
     eprintln!(
-        "fno agent resume: no process answered for {name} ({short}); relaunching \
+        "fno agent session resume: no process answered for {name} ({short}); relaunching \
          the transcript on a thread",
         short = short_id
     );
-    let mut argv: Vec<String> = vec![
-        "--bg".to_string(),
-        "--name".to_string(),
-        spawn_name.clone(),
-        "--resume".to_string(),
-        uuid.clone(),
-    ];
-    // The row's launch model/effort ride every relaunch: claude resumes on the
-    // account default without them (resume_pin's discipline).
-    crate::resume_pin::append_axes(&mut argv, pins.0, pins.1);
+    // The plan's own route, model, effort and permission mode, under the
+    // name and the id this relaunch chose.
+    let launch: Vec<String> = ["claude", "--bg", "--name", &spawn_name, "--resume", &uuid]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    let planned = plan.argv.get(1..).unwrap_or_default();
+    let argv = crate::relaunch_flags::with_saved_flags(launch, planned, true);
     let mut command = std::process::Command::new("claude");
-    command.args(argv);
+    command.args(argv.iter().skip(1));
     if !cwd.is_empty() {
         command.current_dir(cwd);
     }
     crate::claims::stamp_command_env(&mut command, Some(&spawn_name), "claude", Some(&uuid));
     crate::spawn::git_identity::stamp(&mut command);
+    command.envs(&plan.env);
+    crate::claude_supervisor::strip_route_carriers(&mut command);
+    if let crate::claude_supervisor::BirthVerdict::Refuse(_) =
+        crate::claude_supervisor::guard_birth_for_plan(&plan.env)
+    {
+        return crate::claude_supervisor::BIRTH_REFUSED_EXIT;
+    }
     if let Some(message) = message {
         command.arg(message);
     }
     match command.status() {
         Ok(status) => status.code().unwrap_or(1),
         Err(e) => {
-            eprintln!("fno agent resume: relaunch failed to run claude: {e}");
+            eprintln!("fno agent session resume: relaunch failed to run claude: {e}");
             1
         }
     }
@@ -1721,7 +1873,7 @@ fn live_claude_missing_row(
     };
     let pin_args = pin_suffix(pins);
     eprintln!(
-        "fno agent resume: {name} ({short_id}) has no live process, and fno could not relaunch it by itself: {cause}.\nRelaunch it by hand: {cd}claude --bg --name {name} --resume {session_id}{pin_args}"
+        "fno agent session resume: {name} ({short_id}) has no live process, and fno could not relaunch it by itself: {cause}.\nRelaunch it by hand: {cd}claude --bg --name {name} --resume {session_id}{pin_args}"
     );
     16
 }
@@ -1821,7 +1973,7 @@ where
                 println!("{name} ({short}): {state} -> delivered", short = short_id);
             } else {
                 eprintln!(
-                    "fno agent resume: {}delivered the message to {name} ({short}); the transcript shows it.",
+                    "fno agent session resume: {}delivered the message to {name} ({short}); the transcript shows it.",
                     if revived { "revived and " } else { "" },
                     short = short_id
                 );
@@ -1891,7 +2043,7 @@ where
     let wrapped = match framed {
         Ok(w) => w,
         Err(reason) => {
-            eprintln!("fno agent resume: {reason}");
+            eprintln!("fno agent session resume: {reason}");
             return Some(2);
         }
     };
@@ -1913,6 +2065,17 @@ where
         }
         if let Err((code, _)) = revive(short_id, session_uuid) {
             return Some(code);
+        }
+        // The registry must read what the revive just made true.
+        let row_name = entry["name"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(name);
+        if !matches!(mark_revived_live(home, row_name, session_uuid), Ok(true)) {
+            eprintln!(
+                "fno agent session resume: revived {name}, but no registry row carries \
+                 session {session_uuid}; the row still reads its old status."
+            );
         }
         revived = true;
     }
@@ -1939,7 +2102,7 @@ where
         }
         Err(DeliveryRefusal::Inject { reason }) => {
             eprintln!(
-                "fno agent resume: {name} ({short}) is {state}; the message was NOT delivered ({reason}).",
+                "fno agent session resume: {name} ({short}) is {state}; the message was NOT delivered ({reason}).",
                 short = short_id
             );
             Some(16)

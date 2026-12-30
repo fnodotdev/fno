@@ -1,4 +1,4 @@
-//! `fno agent mail unread` answers in process: with no `fno-agent` binary on
+//! `fno mail unread` answers in process: with no `fno-agent` binary on
 //! the path, the front door still prints the listing fno-agent's own leaf
 //! froze in `tests/golden/mail_unread`, byte for byte.
 
@@ -32,7 +32,7 @@ fn front_door_lists_unread_after_the_cursor_without_fno_agent() {
     .expect("cursor");
 
     let out = Command::new(env!("CARGO_BIN_EXE_fno"))
-        .args(["agent", "mail", "unread", "--name", "worker"])
+        .args(["mail", "unread", "--name", "worker"])
         .env("HOME", &root)
         .env("FNO_STATE_DIR", &root)
         .env("FNO_BUS_DIR", &bus)
@@ -44,7 +44,7 @@ fn front_door_lists_unread_after_the_cursor_without_fno_agent() {
         .stderr(Stdio::piped())
         .spawn()
         .and_then(|child| child.wait_with_output())
-        .expect("fno agent mail unread runs");
+        .expect("fno mail unread runs");
     let _ = std::fs::remove_dir_all(&root);
 
     let golden = std::fs::read_to_string(

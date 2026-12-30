@@ -222,5 +222,5 @@ fn recipe_flag_refuses_unknown_and_spawns_through_the_launcher() {
     assert_eq!(spawns, 2, "one lead and one worker spawn");
     assert!(steps
         .iter()
-        .any(|s| s.starts_with("fno agent mail send worker ") && s.contains("--from-name lead")));
+        .any(|s| s.starts_with("fno mail send worker ") && s.contains("--from-name lead")));
 }

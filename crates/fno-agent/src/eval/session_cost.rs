@@ -156,7 +156,7 @@ pub fn attribute(
             "top_command": owned[index]
                 .iter()
                 .max_by(|a, b| a.cpu_pct.partial_cmp(&b.cpu_pct).unwrap_or(std::cmp::Ordering::Equal))
-                .map(|process| process.command.clone()),
+                .map(|process| crate::footprint_cause::program_label(&process.command)),
             "footprint_mb": footprint,
             "footprint_unread": footprint_unread,
         });
@@ -232,7 +232,7 @@ pub fn top_by_rss(table: &[ProcRow], owners: &HashMap<u32, String>, limit: usize
         .take(limit)
         .map(|row| {
             json!({
-                "name": basename(&row.command),
+                "name": crate::footprint_cause::program_name(&row.command),
                 "pid": row.pid,
                 "rss_mb": row.rss_kb as f64 / 1024.0,
                 "cpu_pct": row.cpu_pct,

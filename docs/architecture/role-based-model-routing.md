@@ -66,7 +66,7 @@ The guard covers two role *names*. It does not cover the two things a reader rea
 
 ## Config
 
-`config.model_routing` in `~/.fno/config.toml` (global) or `.fno/config.toml` (project-local override):
+Set `config.model_routing` in your own `~/.fno/config.toml`. A project file does not change it.
 
 | Key | Default | Purpose |
 |-----|---------|---------|
@@ -87,6 +87,8 @@ config:
 ```
 
 Undeclared tiers keep the spawn model. `tier_models.haiku` beats the provider's `haiku_model`. An `extra_env` pin beats both. The pin does not survive a resume, where declared tiers re-resolve against today's registry. A composed route whose five model keys hold one distinct value says so at spawn and names this key. There is no check that the provider serves the named model. A wrong id fails at the endpoint. A bare tier alias (`sonnet`) routed to a non-Anthropic endpoint is refused at compose time.
+
+In a routed claude worker, a subagent tier ask resolves through the worker's own env. The route writes its model into all five Claude tier keys (`ANTHROPIC_MODEL` and the four `ANTHROPIC_DEFAULT_*_MODEL` keys). A subagent that asks for `model: opus` there runs the route model, unless `tier_models` declares `opus`. To get a review from another model, use a session or peer that is not on that route. The [cross-model review](cross-model-review.md) page names the peer paths.
 
 A worked example:
 
@@ -199,6 +201,8 @@ A bounded codex worker gets a working posture on every lane. Every bounded works
 
 When every lane skipped, `on_exhausted` declares the terminal. `refuse` (the default) stops the spawn rather than billing an unintended lane. `degrade` lets the profile scalars and `agents.defaults` answer. The lanes play no part, and the receipt names the degrade. `queue` exits 78 with a typed capacity refusal that a dispatcher reads as capacity, not config. The refusal carries `reason: slot_exhausted` and one entry per lane. An out-of-enum value refuses by name. It never silently coerces to a terminal nobody named. Two escapes narrow any refusal, and neither weakens the skip. A command line can name its own lane with `--harness`, `-P` or `--route`. `FNO_SPAWN_GATE=0`, the admission bypass, never blocks a spawn. Both degrade instead of refusing, whatever `on_exhausted` says. A declared [model floor](#the-model-floor) is the exception. It refuses a command-line lane that bands below the floor. A lane string naming no declared row refuses at the spawn seam with the declared row names.
 
+`on_exhausted` takes `queue`, `degrade` or `refuse`. `on_low` takes `allow`, `prefer_healthy` or `skip`. `on_unknown` takes `allow` or `skip`. `fno config set` stores a quoted word as the plain word and refuses any other value. `fno config doctor` and the spawn refusal print the command that corrects a stored value.
+
 A lane is opaque about behavior and transparent about economics. fno ranks on what it declares: harness, optional band, cost, account. Everything else is passthrough to the harness's own bundle. That covers permission mode, sandbox, system prompt, skills, MCP and subagent roles. codex forwards them with `--profile`, claude with `--settings`. fno cannot win the flag-enumeration race against harnesses that grow launch flags every release, so it forwards and does not remodel. Substrate and `permission_mode` ride an inline lane as declared passthrough, and `pane_group` places the pane. Three personas the shape survives. A research-only installation fills one slot and leaves the rest empty. Empty means the harness default, never route nowhere. A single-frontier installation points every slot at one lane. A mixed installation orders cheap lanes first and lets the walk find the one that is up. `fno config accounts route inventory` prints each command's slot with live lane capacity. An armed router and an absent one are no longer the same silence.
 
 The Claude model picker offers both `claude-opus-5-5` and `claude-opus-5-6`. To pin Opus 5.6 for one spawn, use `--route anthropic/claude-opus-5-6`. If Claude Code reports `unrecognized_model`, run `claude update` and retry.
@@ -275,6 +279,34 @@ The walk's answer carries `refusal_terminal {class, text}` beside the verbatim c
 
 Config is a leaf: the schema validates types only, and the spawn seam and the resolver validate meaning. No value validation lives in the config blocks.
 
+## Provider peak hours
+
+A provider record can name its costly quota hours. The shipped z.ai record names Monday to Friday, 14:00 to 18:00 Singapore time.
+
+```toml
+[[model_routing.providers.zai.peak]]
+tz = "Asia/Singapore"
+days = ["mon", "tue", "wed", "thu", "fri"]
+hours = "14-18"
+```
+
+Your list replaces the built-in windows. `peak = []` removes them. `hours` is local time, with the start held and the end free. A window that wraps midnight belongs to the day it starts. `billed_by` lists harness tags that spend the same quota, and the z.ai record lists `zcode`.
+
+If another configured lane can take the work, a held provider is skipped or refused. With no other lane, the start runs and prints one warning.
+
+| Start | Inside a window |
+|---|---|
+| Lane walk and grid | skips the held lane and prints when it frees |
+| A person naming the provider (terminal or mux click) | starts, one warning |
+| Any other caller naming it | refused while another lane is free |
+| A node model or route pin | starts, one warning |
+| A role route | the primary model while another lane is free |
+| `session resume`, `session recover`, `watchdog --apply`, a re-route | runs, one warning |
+| Watchdog restart, PR nudge, quiet recovery, worker wake | wait for the window to end, and spend no attempt |
+| Daemon boot revival and mux restore | run, one warning or notice |
+
+Holidays are not modeled. A running worker is never touched.
+
 ## Two keys, two axes
 
 `[[routing.models]]` is the band inventory the difficulty grid reads (`fno agent admit slot`). `model_routing.roles` is the per-role provider map spawn-env applies. They are different axes and neither seeds the other.
@@ -333,7 +365,7 @@ The code side of the same defense: `incoherent_model_env` (`crates/fno-agent/src
 
 A routed codex worker reaches its endpoint through three inline `-c` config tokens built by `codex_route.rs` in fno-agent. The API key rides the spawn env under the name the provider declares. The spawn records only the route IDENTITY on the registry row (`route_provider_id`, `model_name`). It never records an endpoint or a key. A relaunch re-resolves the route from today's config through the same Rust builder. The spawn and every relaunch door cannot disagree. An edited `base_url` applies on the next relaunch.
 
-`fno agent session resume` and the headless followup (`fno agent mail ask`) restore the route. They own the child env. The mux ResumeAgent gesture and `fno mux workspace restore` refuse a routed codex row. They name `fno agent session resume <row>`, because a pane spawn has one env channel: an argv prefix visible in `ps`. A refusal names the row and the provider. Nothing launches. A loaded codex thread still wakes over the app-server first. That door needs no route.
+`fno agent session resume` and the headless followup (`fno mail ask`) restore the route. They own the child env. The mux ResumeAgent gesture and `fno mux workspace restore` refuse a routed codex row. They name `fno agent session resume <row>`, because a pane spawn has one env channel: an argv prefix visible in `ps`. A refusal names the row and the provider. Nothing launches. A loaded codex thread still wakes over the app-server first. That door needs no route.
 
 A provider named `openai` is refused at resolve time. It is the sentinel every unrouted codex row already stamps. A relaunch cannot tell a restored route from a default-endpoint launch. If the provider is deleted from config, every relaunch door refuses by name. The same refusal applies to a protocol that is not `openai` and to a key that no longer resolves. The doors never relaunch on codex's default provider. A default-provider relaunch reads as success and bills the wrong account.
 

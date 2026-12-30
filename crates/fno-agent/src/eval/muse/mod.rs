@@ -73,7 +73,7 @@ pub fn dispatch(
     }
 }
 
-/// `fno agent ask <name>` on a muse row: the live host when one answers,
+/// `fno mail ask <name>` on a muse row: the live host when one answers,
 /// else one exec turn on the row's session. None for any other harness.
 pub fn maybe_run_ask(home: &AgentsHome, params: &Value, name: &str) -> Option<i32> {
     let reg = load_registry(&home.registry_json()).ok()?;

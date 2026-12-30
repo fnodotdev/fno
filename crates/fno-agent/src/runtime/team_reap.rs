@@ -1,7 +1,7 @@
 //! The dead-team sweep: a manifest-only team whose holder session is
 //! proven dead leaves its territory. The org (`org_vacancies`) DETECTS
 //! these teams; this module is the REMEDY, run by the daemon retire arm and
-//! the manual `fno agent reap` command. A vacate hands territory back, so it
+//! the manual `fno agent registry reap` command. A vacate hands territory back, so it
 //! refuses over guessing: holder death and territory emptiness are both
 //! re-checked under the manifest flock and the registry lock before anything
 //! is removed.
@@ -72,21 +72,8 @@ pub(crate) fn holder_verdict(
         return HolderVerdict::Live(format!("roster {word}"));
     }
     if !crate::daemon::roster_death::claude_row_provably_absent(Some(snapshot), row_id.as_deref()) {
-        // Either the row IS listed (non-terminal state, live pid) or the
-        // read cannot prove absence. Name which.
-        if !snapshot.is_known() {
-            return HolderVerdict::Unknown("roster unreadable".to_string());
-        }
-        let warnings = snapshot.warning_text();
-        if !warnings.is_empty() {
-            return HolderVerdict::Unknown(format!("roster partial: {warnings}"));
-        }
-        let word = row_id
-            .as_deref()
-            .and_then(|id| snapshot.find(id))
-            .and_then(|row| row.state.clone())
-            .unwrap_or_else(|| "listed".to_string());
-        return HolderVerdict::Live(format!("roster {word}"));
+        // The row is not listed, and the read cannot prove absence.
+        return HolderVerdict::Unknown(format!("roster unreadable: {}", snapshot.warning_text()));
     }
     let Some(age) = transcript_age_s(session) else {
         return HolderVerdict::Unknown("transcript not found".to_string());
@@ -530,7 +517,7 @@ pub fn production_sweep(home: &crate::paths::AgentsHome, cwd: &Path, apply: bool
         Err(e) => eprintln!("team-reap: succession revert: {e}"),
     }
     // The name prune reads the same live-team truth the sweep judged with:
-    // a record whose scope has no live team (a stale `fno agent team` or
+    // a record whose scope has no live team (a stale `fno agent hq` or
     // `reclaim_team` grant, a reaped lead) is the machine sweep's to drop
     // (laws d-b97b70eb, d-3e73d257), not a hand edit.
     let pruned = if apply {

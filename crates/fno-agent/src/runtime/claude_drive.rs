@@ -145,6 +145,36 @@ pub fn find_transcript_in(base: &Path, session_uuid: &str) -> Option<PathBuf> {
     None
 }
 
+#[derive(serde::Deserialize)]
+struct TitleRow {
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(rename = "customTitle")]
+    custom_title: Option<String>,
+}
+
+/// The newest `custom-title` on a transcript, which is what claude shows as
+/// the session name, or `None` when it has none or is unreadable.
+pub(crate) fn newest_custom_title(path: &Path) -> Option<String> {
+    use std::io::BufRead;
+    let reader = std::io::BufReader::new(std::fs::File::open(path).ok()?);
+    let mut title = None;
+    for line in reader.lines().map_while(Result::ok) {
+        if !line.contains("\"custom-title\"") {
+            continue;
+        }
+        let Ok(row) = serde_json::from_str::<TitleRow>(&line) else {
+            continue;
+        };
+        if row.kind == "custom-title" {
+            if let Some(text) = row.custom_title.filter(|t| !t.is_empty()) {
+                title = Some(text);
+            }
+        }
+    }
+    title
+}
+
 /// True if `text` contains any detach sentinel.
 pub fn contains_detach_sentinel(text: &str) -> bool {
     DETACH_SENTINELS.iter().any(|s| text.contains(s))

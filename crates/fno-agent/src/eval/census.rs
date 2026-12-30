@@ -118,7 +118,7 @@ pub fn live_argv_contains(needle: &str) -> bool {
 /// True when a live claude process holds `session_id`: its argv names the
 /// session as the value of `--resume`, `-r` or `--session-id`. Narrower than
 /// [`live_argv_contains`], which also matches an fno command that only
-/// mentions the id (`fno agent resume <id>`) and holds nothing.
+/// mentions the id (`fno agent session resume <id>`) and holds nothing.
 pub fn live_claude_holds_session(session_id: &str) -> bool {
     !session_id.is_empty() && any_live_argv(|argv| claude_argv_holds(argv, session_id))
 }
@@ -612,18 +612,11 @@ fn mux_rows(table: &[ProcRow]) -> Vec<Value> {
                 .args(["mux", "pane", "keeper", "list", "--json"])
                 .output_bounded(LOCAL_SECS)
             {
-                let keeper_rows: Vec<Value> =
+                let keeper_rows: Vec<KeeperRow> =
                     serde_json::from_slice(&keeper_out.stdout).unwrap_or_default();
-                let live_keepers: Vec<u64> = keeper_rows
-                    .iter()
-                    .filter(|k| k.get("session").and_then(Value::as_str) == Some(session))
-                    .filter(|k| k.get("stale").is_none())
-                    .filter_map(|k| k.get("child_pid").and_then(Value::as_u64))
-                    .collect();
-                if let Ok(pane_rows) = serde_json::from_slice::<Vec<Value>>(&pane_out.stdout) {
+                if let Ok(pane_rows) = serde_json::from_slice::<Vec<PaneRow>>(&pane_out.stdout) {
                     for pane in &pane_rows {
-                        let child = pane.get("child_pid").and_then(Value::as_u64);
-                        if child.is_some_and(|c| live_keepers.contains(&c)) {
+                        if keeper_rows.iter().any(|k| k.holds(session, pane)) {
                             kept += 1;
                         } else {
                             unkept += 1;
@@ -646,6 +639,50 @@ fn mux_rows(table: &[ProcRow]) -> Vec<Value> {
         out.push(row);
     }
     out
+}
+
+/// One `fno mux pane keeper list --json` row.
+#[derive(serde::Deserialize)]
+struct KeeperRow {
+    session: Option<String>,
+    pane_key: Option<String>,
+    socket: Option<String>,
+    child_pid: Option<u64>,
+    stale: Option<String>,
+    #[serde(default)]
+    silent: bool,
+}
+
+/// One `fno mux pane ls --json` row.
+#[derive(serde::Deserialize)]
+struct PaneRow {
+    pane_id: u64,
+    child_pid: Option<u64>,
+    /// Absent from an older server.
+    #[serde(default)]
+    host: Option<fno_proto::PaneHost>,
+}
+
+impl KeeperRow {
+    /// The pane row's `host` wins. Without one, a silent keeper reports no
+    /// child pid, so it is matched by pane key.
+    fn holds(&self, session: &str, pane: &PaneRow) -> bool {
+        if self.session.as_deref() != Some(session) {
+            return false;
+        }
+        match &pane.host {
+            Some(fno_proto::PaneHost::Inline) => return false,
+            Some(fno_proto::PaneHost::Keeper { sock }) => {
+                return self.socket.as_deref() == Some(sock)
+                    && (self.silent || self.stale.is_none());
+            }
+            None => {}
+        }
+        if self.silent {
+            return self.pane_key.as_deref() == Some(pane.pane_id.to_string().as_str());
+        }
+        self.stale.is_none() && self.child_pid.is_some() && self.child_pid == pane.child_pid
+    }
 }
 
 fn resolve_fno() -> Option<PathBuf> {
@@ -689,7 +726,7 @@ pub async fn run_command(args: &[String]) -> i32 {
     if let Some(code) = crate::census_reads::dispatch(args) {
         return code;
     }
-    // `fno agent orphans`: the sweep rides the census action as an argument
+    // `fno agent fleet orphans`: the sweep rides the census action as an argument
     // (law d-fe66560a allows no new client action); the sweep body lives in
     // orphans.rs.
     if args.iter().any(|arg| arg == "--orphans") {
@@ -735,7 +772,7 @@ pub async fn run_command(args: &[String]) -> i32 {
             .map(PathBuf::from);
         return crate::disk_writes::disk_writes_command(json_flag, secs, vault.as_deref());
     }
-    // `fno agent top`: the worker table, the census of live runs.
+    // `fno agent fleet top`: the worker table, the census of live runs.
     if args.first().map(String::as_str) == Some("--workers") {
         return crate::agents_top::run(&args[1..]);
     }
@@ -889,3 +926,31 @@ fn shutdown_reply(sock: &Path) -> Option<Value> {
 #[cfg(test)]
 #[path = "process_table_tests.rs"]
 mod process_table_tests;
+
+#[cfg(test)]
+mod keeper_join_tests {
+    use super::*;
+
+    #[test]
+    fn a_pane_is_kept_only_by_the_socket_its_server_names() {
+        // A keeper born as pane 3, adopted at pane 7 and not answering.
+        let keeper: KeeperRow = serde_json::from_value(serde_json::json!({
+            "session": "s", "pane_key": "3", "socket": "/k/s-3.sock",
+            "silent": true, "stale": "no identify answer"
+        }))
+        .unwrap();
+        let holds = |id: u64, host: Value| {
+            let pane = serde_json::from_value(serde_json::json!({
+                "pane_id": id, "child_pid": null, "host": host
+            }))
+            .unwrap();
+            keeper.holds("s", &pane)
+        };
+        assert!(holds(
+            7,
+            serde_json::json!({"Keeper": {"sock": "/k/s-3.sock"}})
+        ));
+        assert!(!holds(3, serde_json::json!("Inline")));
+        assert!(holds(3, Value::Null), "an older server joins by key");
+    }
+}
