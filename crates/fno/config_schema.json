@@ -6949,7 +6949,21 @@
    "question": "",
    "default_source": "",
    "doc": "off skips the gate. advisory (default) reports an owed frontier review as a merge warning. hold is not available yet and reads as advisory with a warning.",
-   "edit": "cycle"
+   "edit": "cycle",
+   "choices": [
+    {
+     "value": "off",
+     "doc": ""
+    },
+    {
+     "value": "advisory",
+     "doc": "the default"
+    },
+    {
+     "value": "hold",
+     "doc": ""
+    }
+   ]
   },
   {
    "path": "review.frontier.min_band",
@@ -6960,7 +6974,25 @@
    "question": "",
    "default_source": "",
    "doc": "The lowest routing model band that counts as frontier (default high).",
-   "edit": "cycle"
+   "edit": "cycle",
+   "choices": [
+    {
+     "value": "low",
+     "doc": ""
+    },
+    {
+     "value": "medium",
+     "doc": ""
+    },
+    {
+     "value": "high",
+     "doc": "the default"
+    },
+    {
+     "value": "max",
+     "doc": ""
+    }
+   ]
   },
   {
    "path": "review.frontier.seat",
