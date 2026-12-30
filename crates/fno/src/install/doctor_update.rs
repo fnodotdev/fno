@@ -1798,27 +1798,26 @@ fn chained_restart_if_drifted(binary: &Path, dry_run: bool) {
 pub(crate) fn restart_after_adopt(agent: &Path) -> String {
     let home = fno_agent::paths::AgentsHome::from_env();
     if let Some(hold) = fno_agent::hold_marker::read_hold(&home) {
-        return adopt_restart_note(Some(&hold.reason), None, Ok(String::new()));
+        return adopt_restart_note(Some(&hold.reason), None);
     }
     chained_restart_if_drifted(agent, false);
     let failure = RESTART_FAILURE.get();
-    adopt_restart_note(None, failure, daemon_verdict(agent, failure))
+    let problem = match daemon_verdict(agent, failure) {
+        Ok(line) => failure.map(|_| line),
+        Err(line) => Some(line),
+    };
+    adopt_restart_note(None, problem.as_deref())
 }
 
-/// Empty when the new daemon serves, or none runs.
-pub(crate) fn adopt_restart_note(
-    hold: Option<&str>,
-    failure: Option<&RestartFailure>,
-    verdict: Result<String, String>,
-) -> String {
+/// Empty when there is no hold and no problem to report.
+pub(crate) fn adopt_restart_note(hold: Option<&str>, problem: Option<&str>) -> String {
     if let Some(reason) = hold {
         return format!(
             " The daemon restart is held ({reason}). `fno restart --release` lifts the hold and starts the new daemon. Your agents keep running."
         );
     }
-    let line = match verdict {
-        Ok(_) if failure.is_none() => return String::new(),
-        Ok(line) | Err(line) => line,
+    let Some(line) = problem else {
+        return String::new();
     };
     let run = if line.contains("run `fno restart`") {
         ""
