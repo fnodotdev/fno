@@ -203,6 +203,8 @@ The body holds the title and the question body. `## Options` carries one `- [ ] 
 
 `questions.md` is the index: one `[[<file stem>|<title>]]` wikilink per open page under `## Open (N)`, newest ask first, and the 20 most recent closed pages under `## Done`. `questions.base` filters `file.hasProperty("question_id")` and carries four views: Needs you, Open by lead, Open by node, and Board (cards grouped by status). Every view sorts newest ask first. Both files are generated. They carry a generated marker and are never written over a hand-authored file. The tick detail names it instead.
 
+A close moves its row from `## Open` to `## Done` at once. The next beat rebuilds the whole index. The mux lists an open index row only while its own projection read is degraded or missing, and opens it with no question until a read returns the row.
+
 ## The arm
 
 The `attention` arm beats every 30 s, reads the projection, routes each item to its role, writes pages, settles, records and closes. The settle state lives at `~/.fno/state/attention/questions.json`. The projection cache at `~/.fno/state/attention/items.json` gains `questions_dir`, which the lead check-in reads. `attention.enabled = false` is the kill switch: it stops every page write and answer read, checked on every beat. The arm computes routing once at page-write time and never refreshes it: a role titled later never sees older pages in its check-in. When the graph is unreadable the beat delivers nothing (`skip_reason: routing_unreadable`) and the next beat retries.

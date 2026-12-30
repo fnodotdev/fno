@@ -7,6 +7,7 @@
 #       [--hold] [--group <axis>] [--remote-pane] [--flat-pins] [--sort <col:dir>] [--layout list] [--lead-nesting] [--holds]
 #       [--install-card data|code] [--mod-pane review-ledger|review-desk] [--app [--app-theme <theme>]]
 #       [--app-mode chat|terminal] [--board-family] [--worktree-thread]
+#       [--stale-index]
 #
 # Builds a throwaway server in a temp state root: its own config, graph,
 # agent registry, view prefs and socket dir. It seeds invented backlog nodes,
@@ -153,6 +154,9 @@ for a in "$@"; do
     FNO_DEMO_HOLDS=1
   elif [ "$a" = "--dnd" ]; then
     FNO_DEMO_DND=1
+  elif [ "$a" = "--stale-index" ]; then
+    # A question index that still lists a closed question as open.
+    STALE_INDEX=1
   elif [ "$a" = "--hold" ]; then
     HOLD=1
   elif [ "$a" = "--remote-pane" ]; then
@@ -1698,6 +1702,18 @@ for i in "${!BOARD_SIDS[@]}"; do
   cp "${BOARD_FILES[$i]}" "$FNO_CLAUDE_PROJECTS_DIR/$BOARD_SLUG/${BOARD_SIDS[$i]}.jsonl"
   printf '{"transcript": "%s"}\n' "${BOARD_FILES[$i]}" > "$CAPTURE/${BOARD_SIDS[$i]}.scan.json"
 done
+
+if [ -n "${STALE_INDEX:-}" ]; then
+  QDIR="$(cd "$ROOT/code/checkout" && "${FNO_AGENT_BIN:-fno-agent}" state path questions)"
+  mkdir -p "$QDIR"
+  printf '%s\n' \
+    '{"ts":"2026-11-06T08:00:00Z","type":"operator_question","source":"target","data":{"question_id":"q-d36220aa","question":"Which colour should the demo banner use?","audience":"internal","why":"demo","options":[{"n":1,"text":"Teal"},{"n":2,"text":"Amber"}]}}' \
+    '{"ts":"2026-11-06T08:30:00Z","type":"operator_question_closed","source":"target","data":{"question_id":"q-d36220aa","answer":"Teal"}}' \
+    >> "$ROOT/.fno/questions.jsonl"
+  # No GENERATED marker, so no daemon beat rewrites the stale row.
+  printf '## Open (1)\n\n- [[20261106-q-d36220aa-which-colour-none|Q90: Which colour should the demo banner use?]] \xc2\xb7 question \xc2\xb7 rowan\n\n## Done\n' > "$QDIR/questions.md"
+  export FNO_SNAPSHOT_QUESTION=q-d36220aa
+fi
 
 sleep 6
 
