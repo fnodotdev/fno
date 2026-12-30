@@ -669,7 +669,7 @@ fn resolve_reentry_inner(
             argv.push(short_id.clone());
         }
         ReentryTransition::Resume | ReentryTransition::Recover | ReentryTransition::Revive => {
-            if crashed {
+            if crate::session_holder::resume_needs_holder_check(entry) {
                 if let Some(why) = crate::session_holder::live_refusal("claude", &session_id) {
                     return Err(format!("row {name:?} may still be running: {why}"));
                 }
