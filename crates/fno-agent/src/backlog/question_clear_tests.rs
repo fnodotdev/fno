@@ -1456,8 +1456,9 @@ fn a_copy_sends_the_chat_answer_and_the_withdrawal_and_refuses_an_agents_answer(
             copy["data"]["rung"] = json!({"level": "lead", "holder_session": "test-agent"});
         }
         seed_question(&req, &copy);
-        req.caller.as_mut().unwrap().teamed =
-            name == "chat, rung holder" || name.starts_with("role") && name != "role, no live role";
+        if name == "role, no live role" {
+            req.caller.as_mut().unwrap().teamed = false;
+        }
 
         let result = run_clear(&req);
 
