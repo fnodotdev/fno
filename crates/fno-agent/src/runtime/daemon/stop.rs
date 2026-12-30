@@ -242,7 +242,22 @@ async fn stop_body(ctx: &Ctx, req: &Request) -> (Response, Option<RegistryEntry>
         // The interrupt IS the stop now. There is no child to kill: the
         // shared daemon owns the thread, so a turn that survives the bounded
         // settle keeps running there, and the report below says exactly that.
-        let interrupt_report = match rm_teardown::end_codex_thread_confirmed(ctx, &entry).await {
+        let mut ended = rm_teardown::end_codex_thread_confirmed(ctx, &entry).await;
+        // A finished worker can keep its thread loaded after its folder is
+        // gone, and no re-attach works then. A stored-exited row still stops
+        // when the server says that no turn runs.
+        if ended.is_err()
+            && exited_live.is_some()
+            && !ctx.codex_threads.lock().await.contains_key(&name)
+        {
+            if let Some(thread) = entry.harness_session_id.as_deref() {
+                let status = crate::codex_inject::thread_status(thread).await;
+                if status.is_ok_and(|status| status != "active") {
+                    ended = Ok("no-turn: re-attach refused".to_string());
+                }
+            }
+        }
+        let interrupt_report = match ended {
             Ok(report) => report,
             // Keep the handle and leave the row non-terminal. The actor still
             // holds the interrupt handle for the live turn, so a retry can

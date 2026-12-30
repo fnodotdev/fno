@@ -455,6 +455,14 @@ async fn a_stored_exited_pane_row_is_proved_by_its_pane_child() {
             keeper(pid),
             Some(words.as_str()),
         ),
+        (
+            "stalesock",
+            down,
+            none.clone(),
+            r#"echo '[{"session":"main","pane_key":"7","stale":"no listener: refused"}]'"#
+                .to_string(),
+            Some("its keeper reads: no listener: refused"),
+        ),
         ("downblind", down, none.clone(), broken.to_string(), unread),
         ("ended", up, pane(GONE_PID), none.clone(), None),
         ("taken", up, other, keeper(pid), None),

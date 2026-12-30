@@ -1125,3 +1125,69 @@ async fn forced_codex_stop_preserves_a_recent_typed_turn() {
     );
     std::fs::remove_dir_all(home.root()).ok();
 }
+
+/// A stored-exited thread row answers by what the shared server says. A thread
+/// it no longer holds is over, a quiet held one stops, and a turn that runs or
+/// a server that cannot answer refuses. Two threads: the loaded read blocks its
+/// caller, and the fake server runs on this runtime.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stored_exited_thread_row_is_proved_by_the_shared_server() {
+    let id = "0198thread-t-00000000000000";
+    // (tag, server holds it, status, folder exists, key in the answer)
+    let cases = [
+        ("unloaded", false, "idle", true, Some("already_exited")),
+        ("quiet", true, "idle", true, Some("stopped")),
+        ("foldergone", true, "idle", false, Some("stopped")),
+        ("running", true, "active", true, None),
+    ];
+    for (tag, held, status, folder, key) in cases {
+        let all = [id];
+        let loaded: &[&str] = if held { &all } else { &[] };
+        let behavior = crate::codex_fake_daemon::Behavior::quick()
+            .with_thread_id(id)
+            .with_thread_status(status)
+            .with_loaded_ids(loaded);
+        with_fake_codex_daemon(behavior, async {
+            let home = tmp_home(tag);
+            let ctx = test_ctx(home.clone(), PathBuf::from("/nonexistent"));
+            let mut row = thread_entry("t", AgentStatus::Exited, None);
+            row.harness_session_id = Some(id.into());
+            let cwd = if folder {
+                home.root().to_path_buf()
+            } else {
+                home.root().join("gone")
+            };
+            row.cwd = cwd.to_string_lossy().into_owned();
+            state::update_registry(&home.registry_json(), |registry| registry.entries.push(row))
+                .unwrap();
+            let stop =
+                handle_stop(&ctx, &Request::new(1, "agent.stop", json!({"name": "t"}))).await;
+            let result = stop.result().expect(tag);
+            match key {
+                Some(key) => assert_eq!(result.get(key), Some(&json!(true)), "{tag}: {result}"),
+                None => {
+                    assert_eq!(
+                        result.get("stopped"),
+                        Some(&json!(false)),
+                        "{tag}: {result}"
+                    );
+                    assert!(result.get("claims").is_none(), "{tag}: {result}");
+                }
+            }
+            ctx.codex_threads.lock().await.remove("t");
+            std::fs::remove_dir_all(home.root()).ok();
+        })
+        .await;
+    }
+    // No server listens: the reading fails, so nothing is stopped or released.
+    let _guard = crate::path_test_guard();
+    let home = tmp_home("noserver");
+    let _codex = crate::claims::EnvVarGuard::set("CODEX_HOME", home.root().to_str().unwrap());
+    let ctx = test_ctx(home.clone(), PathBuf::from("/nonexistent"));
+    let row = thread_entry("t", AgentStatus::Exited, None);
+    state::update_registry(&home.registry_json(), |registry| registry.entries.push(row)).unwrap();
+    let stop = handle_stop(&ctx, &Request::new(1, "agent.stop", json!({"name": "t"}))).await;
+    let message = &stop.error().expect("an unreadable server refuses").message;
+    assert!(message.contains("no claim was released"), "{message}");
+    std::fs::remove_dir_all(home.root()).ok();
+}

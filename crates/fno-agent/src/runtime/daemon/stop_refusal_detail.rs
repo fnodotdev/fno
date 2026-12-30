@@ -31,6 +31,9 @@ struct ListedKeeper {
     pane_key: String,
     #[serde(default)]
     child_pid: Option<u32>,
+    /// Why the listing could not read this keeper.
+    #[serde(default)]
+    stale: Option<String>,
 }
 
 fn keeper_list() -> Result<Vec<ListedKeeper>, MuxCallError> {
@@ -103,6 +106,14 @@ pub(super) fn pane_child_running(
             && keeper.pane_key == key
             && keeper.child_pid.is_none_or(|pid| others_child != Some(pid))
     }) {
+        // A refused connection is not an ended child: the keeper drops its
+        // listener on one accept error while the child runs, and a killed
+        // keeper leaves a child that can ignore the hangup.
+        Some(ListedKeeper {
+            child_pid: None,
+            stale: Some(reason),
+            ..
+        }) => Err(format!("pane {pane} names no child pid, its keeper reads: {reason}").into()),
         Some(keeper) => child_running(entry, &pane, keeper.child_pid),
         None => Ok(None),
     }

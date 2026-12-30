@@ -37,7 +37,33 @@ pub(crate) async fn end_codex_thread_confirmed(
                 format!("thread not hosted here and the re-attach refused: {reason}")
             })?;
     }
+    if let Some(why) = turn_out_of_reach(ctx, entry).await {
+        return Err(why);
+    }
     end_codex_thread(ctx, &entry.name).await
+}
+
+/// A re-attach brings back no turn id, so the interrupt sends nothing to a
+/// turn that already runs. The server's own status decides. A pending approval
+/// names its turn, so the interrupt reaches that one.
+async fn turn_out_of_reach(ctx: &Ctx, entry: &RegistryEntry) -> Option<String> {
+    let handle = ctx.codex_threads.lock().await.get(&entry.name).cloned()?;
+    if handle.is_gone()
+        || handle.current_turn_id().is_some()
+        || crate::codex_approval::is_waiting(&ctx.home, &entry.name)
+    {
+        return None;
+    }
+    let thread = entry.harness_session_id.as_deref()?;
+    match crate::codex_inject::thread_status(thread).await {
+        Ok(status) if status == "active" => {
+            Some("turn-still-running: no turn id to interrupt".to_string())
+        }
+        Ok(_) => None,
+        Err(reason) => Some(format!(
+            "turn-still-running unknown: codex thread status unreadable ({reason})"
+        )),
+    }
 }
 
 /// Interrupt the codex thread's in-flight turn, shut the actor down, and

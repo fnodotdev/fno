@@ -1613,6 +1613,21 @@ fn thread_loaded_inner(thread_id: &str) -> Result<bool, &'static str> {
     })
 }
 
+/// The `status.type` of one thread, under the same time limit. `Err` is a
+/// server that could not answer.
+pub async fn thread_status(thread_id: &str) -> Result<String, &'static str> {
+    let sock = codex_app_server_socket_path();
+    let read = async {
+        let (mut sink, mut stream) = connect_app_server(&sock).await?;
+        let frame = thread_read_request_json(THREAD_READ_ID, thread_id);
+        let raw = round_trip(&mut sink, &mut stream, THREAD_READ_ID, frame).await?;
+        parse_thread_read_status(&raw).ok_or("rpc-error")
+    };
+    tokio::time::timeout(HANDSHAKE_TIMEOUT, read)
+        .await
+        .unwrap_or(Err("io-error"))
+}
+
 /// Sync form of [`discover_loaded_threads`] for the daemon's blocking arms:
 /// the full loaded-roster set in one socket read. Same try-current guard as
 /// [`thread_loaded`].
