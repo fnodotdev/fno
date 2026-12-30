@@ -443,7 +443,9 @@ async fn a_stored_exited_pane_row_is_proved_by_its_pane_child() {
         None,
     );
     let unread = Some("no claim was released");
-    let held = format!("keeper child pid {pid} still runs");
+    let held = format!(
+        "keeper child pid {pid} still runs. Check it with `ps -p {pid}`, end it with `kill {pid}`"
+    );
     // A socket file made before this boot: a reboot left it.
     let rebooted = short_home("oldboot");
     let oldsock = old_socket(&rebooted);
@@ -470,6 +472,22 @@ async fn a_stored_exited_pane_row_is_proved_by_its_pane_child() {
             none.clone(),
             keeper(pid),
             Some(held.as_str()),
+        ),
+        // No pid was read, so no `kill` is named.
+        (
+            "livesilent",
+            down,
+            none.clone(),
+            r#"echo '[{"session":"main","pane_key":"7","stale":"no listener: refused"}]'"#
+                .to_string(),
+            Some("its keeper does not answer. Try again. If it stays, look for the worker"),
+        ),
+        (
+            "liveblind",
+            down,
+            none.clone(),
+            broken.to_string(),
+            Some("boom. Try again. If it stays, look for the worker"),
         ),
         (
             "stalesock",
@@ -661,6 +679,15 @@ async fn a_keeper_child_that_outlives_its_keeper_keeps_the_row_and_its_claims() 
         .unwrap()
         .is_some());
 
+    // A keeper that still answers: `--force` would not clear this row.
+    std::fs::create_dir_all(sock.parent().unwrap()).unwrap();
+    let keeper = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+    let message = refused(&handle_stop(&ctx, &stop).await);
+    assert!(message.contains("its keeper still answers"), "{message}");
+    assert!(!message.contains("--force"), "{message}");
+    drop(keeper);
+    std::fs::remove_file(&sock).unwrap();
+
     state::update_registry(&home.registry_json(), |registry| {
         if let Some(entry) = registry.find_mut("w") {
             entry.status = AgentStatus::Exited;
@@ -670,6 +697,15 @@ async fn a_keeper_child_that_outlives_its_keeper_keeps_the_row_and_its_claims() 
     let rm = |force: bool| Request::new(2, "agent.rm", json!({"name": "w", "force": force}));
     let message = refused(&crate::daemon::rm::handle_rm(&ctx, &rm(false)).await);
     assert!(message.contains("--force"), "{message}");
+    // A live row whose keeper is gone: only `--force` passes over the child.
+    state::update_registry(&home.registry_json(), |registry| {
+        if let Some(entry) = registry.find_mut("w") {
+            entry.status = AgentStatus::Live;
+        }
+    })
+    .unwrap();
+    let message = refused(&crate::daemon::rm::handle_rm(&ctx, &rm(false)).await);
+    assert!(message.contains("or pass --force"), "{message}");
     let forced = crate::daemon::rm::handle_rm(&ctx, &rm(true)).await;
     assert!(forced.result().is_some(), "{:?}", forced.error());
 

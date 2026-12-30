@@ -321,8 +321,10 @@ pub(crate) fn codex_resume_route(
         // can still run.
         if verdict.reason == Some("mux-probe-unknown") {
             let held = mux.as_ref().map(|m| {
-                let what = crate::daemon::orphaned_pane_child(&m.session, m.pane_id)
-                    .unwrap_or_else(|| "the mux does not answer for it".to_string());
+                let what = crate::daemon::orphaned_pane_child(&m.session, m.pane_id).map_or_else(
+                    || "the mux does not answer for it".to_string(),
+                    |(_, held)| held,
+                );
                 format!(
                     "pane {}:{} is not proven gone: {what}",
                     m.session, m.pane_id

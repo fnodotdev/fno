@@ -58,9 +58,9 @@ pub(crate) fn run_mux_pane_probe(session: &str, pane_id: u64) -> PaneProbe {
     }
 }
 
-/// What a keeper still holds for a pane the mux does not have, worded for a
-/// refusal.
-pub(crate) fn orphaned_pane_child(session: &str, pane_id: u64) -> Option<String> {
+/// What a keeper still holds for a pane the mux does not have: the running
+/// child's pid when one was read, and the words for a refusal.
+pub(crate) fn orphaned_pane_child(session: &str, pane_id: u64) -> Option<(Option<u32>, String)> {
     if read_mux_pane(session, pane_id) != PaneProbe::Absent {
         return None;
     }
@@ -69,10 +69,10 @@ pub(crate) fn orphaned_pane_child(session: &str, pane_id: u64) -> Option<String>
 
 /// An unreadable keeper list may hold anything. Another worker's keeper under
 /// this id reads as a hold too: it proves nothing about the asking row.
-fn keeper_hold(session: &str, pane_id: u64) -> Option<String> {
+fn keeper_hold(session: &str, pane_id: u64) -> Option<(Option<u32>, String)> {
     let keepers = match keeper_list() {
         Ok(keepers) => keepers,
-        Err(reason) => return Some(reason.to_string()),
+        Err(reason) => return Some((None, reason.to_string())),
     };
     let key = pane_id.to_string();
     keepers
@@ -80,8 +80,8 @@ fn keeper_hold(session: &str, pane_id: u64) -> Option<String> {
         .filter(|k| k.session == session && k.pane_key == key && !k.left_by_an_earlier_boot())
         .find_map(|k| match k.child_pid {
             Some(pid) if pid > 0 => (!super::pid_confirmed_dead(pid))
-                .then(|| format!("keeper child pid {pid} still runs")),
-            _ => Some("its keeper does not answer".to_string()),
+                .then(|| (Some(pid), format!("keeper child pid {pid} still runs"))),
+            _ => Some((None, "its keeper does not answer".to_string())),
         })
 }
 

@@ -101,12 +101,20 @@ pub(super) fn pane_child_running(
 /// The refusal when the mux has no such pane and a keeper still holds its
 /// child: `pane kill` needs the server, so it is not the command to name.
 pub(super) fn orphaned_pane_refusal(name: &str, session: &str, pane_id: u64) -> Option<String> {
-    let held = super::orphaned_pane_child(session, pane_id)?;
+    let (pid, held) = super::orphaned_pane_child(session, pane_id)?;
+    let next = match pid {
+        Some(pid) => format!(
+            "Check it with `ps -p {pid}`, end it with `kill {pid}`, then clear the row with \
+             `fno agent session rm {name}`."
+        ),
+        None => format!(
+            "Try again. If it stays, look for the worker with `ps`, and only then run \
+             `fno agent session rm {name} --force`."
+        ),
+    };
     Some(format!(
         "agent {name} is a pane worker; `stop` reaches no pane. The mux has no pane \
-         {session}:{pane_id}, but {held}. Read the child pid with `fno mux pane keeper list`, \
-         check it with `ps`, end it with `kill <pid>`, then clear the row with \
-         `fno agent session rm {name}`."
+         {session}:{pane_id}, but {held}. {next}"
     ))
 }
 

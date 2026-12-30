@@ -405,7 +405,7 @@ pub(super) fn unended_child(entry: &RegistryEntry) -> Option<String> {
     if ended_by_pid || entry.substrate.as_deref() == Some("thread") {
         return None;
     }
-    let held = super::orphaned_pane_child(&mux.session, mux.pane_id)?;
+    let (_, held) = super::orphaned_pane_child(&mux.session, mux.pane_id)?;
     Some(format!(
         "the mux has no pane {}:{}, but {held}",
         mux.session, mux.pane_id
