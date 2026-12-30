@@ -874,6 +874,13 @@ fn successor_row(
     }
 }
 
+/// Who grants a promoted spawn's role. The captured caller wins: the row's
+/// parent can be a `--spawned-by` word, which may only stand in when no
+/// caller was captured (then the grantor would be `human`, the widest).
+fn grantor<'a>(caller_session: Option<&'a str>, row_parent: Option<&'a str>) -> &'a str {
+    caller_session.or(row_parent).unwrap_or("human")
+}
+
 /// Settle a launched promoted spawn with the `spawn-team` settle op, against
 /// the row the lane wrote. A failed launch settles nothing. A failure after
 /// launch prints the remedy and keeps the exit: the worker runs.
@@ -928,7 +935,10 @@ fn settle_within(
         .unwrap_or("");
         ask["session_id"] = json!(session);
         ask["cwd"] = json!(row.cwd);
-        ask["grantor"] = json!(row.spawned_by_session.as_deref().unwrap_or("human"));
+        ask["grantor"] = json!(grantor(
+            promotion.caller_session.as_deref(),
+            row.spawned_by_session.as_deref()
+        ));
     }
     let notices = match row.map(|_| crate::team_spawn::resolve(&ask)) {
         Some(Ok(answer)) => answer["notices"].as_array().cloned().unwrap_or_default(),

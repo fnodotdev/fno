@@ -99,6 +99,7 @@ pub mod reid_cli;
 pub mod relatedness;
 pub mod relations;
 pub mod release_hold;
+pub(crate) mod remote_leads;
 pub mod render;
 pub mod requests;
 pub mod row_facts;

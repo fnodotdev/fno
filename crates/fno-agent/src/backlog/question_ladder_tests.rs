@@ -319,21 +319,53 @@ fn a_merge_question_climbs_the_lead_chain_and_never_reaches_the_user() {
     };
     // No beat anywhere and no lead on the node: the top lead holds it.
     let w = three_levels(&[("proj-b", 2, "s-b"), ("", 0, "s-top")]);
-    let route = merge_route_in(&w, cwd, Some("n-1"), Some("s-w"), "irreversible");
+    let route = merge_route_in(
+        &w,
+        cwd,
+        Some("n-1"),
+        Some("s-w"),
+        "irreversible",
+        &Reach::default(),
+        true,
+    );
     assert_eq!(holder(&route).as_deref(), Some("s-top"));
     // A chain with nobody live waits.
     let empty = three_levels(&[]);
-    let route = merge_route_in(&empty, cwd, Some("n-1"), Some("s-w"), "");
+    let route = merge_route_in(
+        &empty,
+        cwd,
+        Some("n-1"),
+        Some("s-w"),
+        "",
+        &Reach::default(),
+        true,
+    );
     assert!(matches!(route, MergeRoute::Lead(_)));
     assert_eq!(holder(&route), None);
     // The top lead runs its own merge, and asks the user only for a refusal.
     let top = three_levels(&[("", 0, "s-top")]);
     assert_eq!(
-        merge_route_in(&top, cwd, Some("n-1"), Some("s-top"), "irreversible"),
+        merge_route_in(
+            &top,
+            cwd,
+            Some("n-1"),
+            Some("s-top"),
+            "irreversible",
+            &Reach::default(),
+            true
+        ),
         MergeRoute::Own
     );
     assert_eq!(
-        merge_route_in(&top, cwd, Some("n-1"), Some("s-top"), "outside-reach"),
+        merge_route_in(
+            &top,
+            cwd,
+            Some("n-1"),
+            Some("s-top"),
+            "outside-reach",
+            &Reach::default(),
+            true
+        ),
         MergeRoute::User
     );
     merge_route_reads_the_auto_merge_switch_and_the_chain();
@@ -408,4 +440,146 @@ fn merge_route_reads_the_auto_merge_switch_and_the_chain() {
         merge_asks_with_no_lead(&index),
         vec![crate::numbers::display("q-unheld")]
     );
+}
+
+fn far(scope: &str, level: u8, session: &str) -> crate::remote_leads::RemoteLead {
+    crate::remote_leads::RemoteLead {
+        team: Team {
+            scope: scope.to_string(),
+            level,
+            holder: format!("lead-{session}"),
+            holder_session: Some(session.to_string()),
+        },
+        machine: "another-machine".to_string(),
+    }
+}
+
+/// The lead who started the asker is asked first, on any machine; then the
+/// node's lead on any machine; then the ladder as before.
+#[test]
+fn the_first_rung_is_the_parent_lead_then_the_node_lead_on_any_machine() {
+    let cwd = Path::new("/a");
+    let w = three_levels(&[("x-epic", 2, "s-local"), ("proj-b", 2, "s-b")]);
+    let empty = three_levels(&[]);
+    let reach = |parent: Option<&str>, remote| Reach {
+        parent: parent.map(str::to_string),
+        remote,
+    };
+    let placed = |w: &World, r: &Reach| {
+        let rung = place_in(w, cwd, Some("n-1"), Some("s-w"), None, r)?;
+        Some((
+            rung.get("holder_session")?.as_str()?.to_string(),
+            rung.get("machine")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+        ))
+    };
+    let here = |s: &str| Some((s.to_string(), None));
+    let there = |s: &str| Some((s.to_string(), Some("another-machine".to_string())));
+    let cases = [
+        (
+            "a local parent before the node lead",
+            &w,
+            reach(Some("s-b"), vec![]),
+            here("s-b"),
+        ),
+        (
+            "a remote parent",
+            &w,
+            reach(Some("s-far"), vec![far("proj-z", 2, "s-far")]),
+            there("s-far"),
+        ),
+        (
+            "a parent with no role anywhere",
+            &w,
+            reach(Some("s-gone"), vec![]),
+            here("s-local"),
+        ),
+        (
+            "no parent, a deeper remote node lead",
+            &w,
+            reach(None, vec![far("n-1", 3, "s-far")]),
+            there("s-far"),
+        ),
+        (
+            "no parent, no remote node lead",
+            &w,
+            reach(None, vec![far("proj-b", 2, "s-far")]),
+            here("s-local"),
+        ),
+        (
+            "no local lead, a remote parent",
+            &empty,
+            reach(Some("s-far"), vec![far("proj-z", 2, "s-far")]),
+            there("s-far"),
+        ),
+    ];
+    for (name, world, r, want) in cases {
+        assert_eq!(placed(world, &r), want, "{name}");
+    }
+    // A merge question takes the remote parent with no lead chain here, and
+    // stays the user's when nothing is reachable.
+    let r = reach(Some("s-far"), vec![far("proj-z", 2, "s-far")]);
+    let route = merge_route_in(&empty, cwd, Some("n-1"), Some("s-w"), "", &r, false);
+    assert!(matches!(route, MergeRoute::Lead(rung) if rung_elsewhere(&rung)));
+    let route = merge_route_in(
+        &empty,
+        cwd,
+        Some("n-1"),
+        Some("s-w"),
+        "",
+        &Reach::default(),
+        false,
+    );
+    assert_eq!(route, MergeRoute::User);
+}
+
+/// A machine gives its merge questions back to the user only a whole day
+/// after the last sign of its last lead.
+#[test]
+fn a_lead_chain_is_gone_only_after_a_day_of_silence() {
+    let _root = crate::paths::DeclaredRoot::declare("question-lead-gone");
+    let home = crate::paths::AgentsHome::from_env();
+    home.ensure_root().unwrap();
+    let now = chrono::Utc::now().timestamp();
+    for (hours, gone) in [(23, false), (25, true)] {
+        let mut lead = crate::state::RegistryEntry::default();
+        lead.name = "lead-s-1".into();
+        lead.harness_session_id = Some("s-1".into());
+        lead.status = crate::AgentStatus::Exited;
+        lead.role_scope = Some("proj-a".into());
+        lead.created_at = crate::provider_cap::epoch_to_rfc3339(now - hours * 3600);
+        let mut registry = crate::state::Registry::default();
+        registry.entries.push(lead);
+        crate::registry_store::seed_raw(
+            &home.registry_json(),
+            serde_json::to_vec(&registry).unwrap(),
+        );
+        assert_eq!(lead_gone_for_a_day(&home, now), gone, "{hours} h");
+    }
+}
+
+/// A ruling the asking machine has not closed within a check-in reaches its
+/// lead once.
+#[test]
+fn an_unanswered_ruling_is_told_once() {
+    let _root = crate::paths::DeclaredRoot::declare("question-ruling-reminder");
+    let home = crate::paths::AgentsHome::from_env();
+    home.ensure_root().unwrap();
+    let relay = crate::question_bus::Relay::Withdraw {
+        reason: "ruled by lead: yes".into(),
+        expired: false,
+        by_session: Some("s-lead".into()),
+        duplicate_of: None,
+        ruling: Some("digest".into()),
+    };
+    assert!(crate::attention_arm::append_relay_row(&home, "q-9@hostb", &relay).unwrap());
+    let now = chrono::Utc::now().timestamp();
+    let mut told: Vec<String> = Vec::new();
+    for at in [now, now + 86_400, now + 90_000] {
+        climb_unanswered_with(&home, at, &|| None, &mut |sid, _| {
+            told.push(sid.to_string())
+        });
+    }
+    assert_eq!(told, vec!["s-lead".to_string()]);
 }

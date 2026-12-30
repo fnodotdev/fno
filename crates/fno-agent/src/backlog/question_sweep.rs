@@ -542,6 +542,57 @@ fn move_merge_questions(
     (moved, errors)
 }
 
+/// Give back each moved merge question whose route now reads the user, such
+/// as on a machine whose last lead is gone for a day.
+fn return_merge_questions(
+    home: &AgentsHome,
+    facts: &RungFacts,
+    settled: &[(String, String)],
+    index: &Path,
+    now: i64,
+    ladder: &LadderDoors,
+) -> (Vec<String>, Vec<String>) {
+    let mut returned = Vec::new();
+    let mut errors = Vec::new();
+    let ts = crate::provider_cap::epoch_to_rfc3339(now);
+    for (qid, mut data) in crate::merge_ask::held_by_a_lead(&facts.raw, settled) {
+        let Some(pr) = crate::merge_ask::merge_ask(&data) else {
+            continue;
+        };
+        let text = |key: &str| {
+            let value = data.get(key).and_then(serde_json::Value::as_str);
+            value.unwrap_or("").to_string()
+        };
+        let cwd = PathBuf::from(text("cwd").trim());
+        if !(ladder.on)(&cwd) {
+            continue;
+        }
+        let some = |v: String| Some(v).filter(|v| !v.is_empty());
+        let (node, session) = (some(text("node")), some(text("session_id")));
+        let route = (ladder.merge)(home, &cwd, node.as_deref(), session.as_deref(), "", pr);
+        if route != crate::question_ladder::MergeRoute::User {
+            continue;
+        }
+        let why = "no lead can take this merge, so it is yours";
+        if let Some(fields) = data.as_object_mut() {
+            fields.remove("ts");
+            fields.remove(crate::merge_ask::STAMP);
+            fields.insert("why_user".into(), json!(why));
+        }
+        let row = crate::question_ladder::climbed(
+            &json!({"type": "operator_question", "source": "daemon", "data": data}),
+            None,
+            why,
+            &ts,
+        );
+        match crate::provider_cap::append_questions_row(index, &row) {
+            Ok(()) => returned.push(qid),
+            Err(error) => errors.push(format!("return {qid}: {error}")),
+        }
+    }
+    (returned, errors)
+}
+
 /// Ask the node's lead once whether each stale user-class ask still stands.
 /// The ask stays open on the user's board; `question-nudged.json` under the
 /// home records each id so a later sweep never repeats the message.
@@ -708,6 +759,9 @@ fn question_sweep_in_at(
     let (mut moved, merge_errors) =
         move_merge_questions(home, &facts, &settled, &index, now, ladder);
     errors.extend(merge_errors);
+    let (returned, return_errors) =
+        return_merge_questions(home, &facts, &settled, &index, now, ladder);
+    errors.extend(return_errors);
     // A merge question a lead holds takes no open-PR move on top.
     let held = held
         .into_iter()
@@ -722,6 +776,7 @@ fn question_sweep_in_at(
         && task_ids.is_empty()
         && legacy_ids.is_empty()
         && moved.is_empty()
+        && returned.is_empty()
         && errors.is_empty()
     {
         let _ = emitter.emit(
@@ -775,6 +830,7 @@ fn question_sweep_in_at(
                 "tasks_closed": tasks_closed.len(),
                 "legacy_moved": legacy_moved.len(),
                 "moved_to_lead": moved,
+                "returned_to_user": returned,
                 "outcome": if errors.is_empty() { "closed" } else { "partial" },
                 "ids": closed,
                 "task_ids": tasks_closed,
@@ -786,7 +842,8 @@ fn question_sweep_in_at(
     if errors.is_empty() {
         let _ = std::fs::write(&stamp, now.to_string());
     }
-    if closed.is_empty() && tasks_closed.is_empty() && legacy_moved.is_empty() && moved.is_empty() {
+    let idle = closed.is_empty() && tasks_closed.is_empty() && legacy_moved.is_empty();
+    if idle && moved.is_empty() && returned.is_empty() {
         0
     } else {
         1

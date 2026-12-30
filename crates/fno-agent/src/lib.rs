@@ -113,6 +113,7 @@ pub use spawn::self_identity;
 
 pub(crate) use backlog::merge_ask;
 pub(crate) use backlog::owner_ladder;
+pub(crate) use backlog::remote_leads;
 pub use backlog::{
     active_backlog, additional_prs, announce, ask_surface, backlog_ready, backlog_share,
     check_supersession, day, decide_door, decision_index, decision_log, decision_trace, digest,

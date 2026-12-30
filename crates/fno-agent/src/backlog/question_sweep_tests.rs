@@ -353,4 +353,32 @@ fn closes_and_moves_merge_questions() {
     assert_eq!(text("/rung/holder_session"), Some("lead-sid"));
     assert_eq!(text("/class"), Some("gate-override"));
     assert!(moved.get("why_user").is_none());
+
+    // With no lead left to take it, the moved question returns to the user.
+    let stored: std::sync::Arc<str> =
+        crate::event_store::journal_text(&index, &["operator_question"]).into();
+    let read = move |_: &Path, _: &AgentsHome| RungFacts {
+        raw: stored.clone(),
+        ..Default::default()
+    };
+    let ladder = LadderDoors {
+        merge: |_, _, _, _, _, _| crate::question_ladder::MergeRoute::User,
+        ..TEST_LADDER
+    };
+    question_sweep_in_at(
+        &home,
+        &emitter,
+        QUESTION_SWEEP_INTERVAL_SECS * 4,
+        Path::new("/repo"),
+        &read,
+        &ladder,
+    );
+    let (asked, _) = crate::question_intake::question_rows(&index);
+    let back = asked.get("D2").and_then(|row| row.get("data")).unwrap();
+    assert_eq!(
+        back.pointer("/rung/level").and_then(|v| v.as_str()),
+        Some("user")
+    );
+    assert!(back.get(crate::merge_ask::STAMP).is_none());
+    assert!(back.get("why_user").is_some());
 }
