@@ -135,31 +135,6 @@ fn bounded(mut door: Command, proven: bool) -> Result<String, DoorRefusal> {
     }
 }
 
-fn route(
-    waiting: Result<Option<(String, String)>, AnswerError>,
-    choice: Option<&str>,
-    door: &dyn Fn(&[String]) -> Result<String, DoorRefusal>,
-) -> Option<Result<String, AnswerError>> {
-    match waiting {
-        Ok(None) => None,
-        Ok(Some((worker, token))) => Some(send(&worker, &token, choice, door)),
-        Err(e) => Some(Err(e)),
-    }
-}
-
-fn run_door(argv: &[String]) -> Result<String, DoorRefusal> {
-    let out = std::process::Command::new(crate::mail_cli::send_raw::agents_binary())
-        .args(argv)
-        .output()
-        .map_err(|e| DoorRefusal(e.to_string()))?;
-    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).trim().to_string();
-    if out.status.success() {
-        Ok(text(&out.stdout))
-    } else {
-        Err(DoorRefusal(text(&out.stderr)))
-    }
-}
-
 fn send(
     worker: &str,
     token: &str,
