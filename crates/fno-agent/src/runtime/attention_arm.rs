@@ -773,6 +773,39 @@ pub(crate) fn close_open_page(
     Ok(false)
 }
 
+/// Take a just-closed question off the index the last beat wrote, so no
+/// reader lists it as open until the next beat. `questions_index` is the
+/// `questions.jsonl` the close landed in. Best effort: the next beat rebuilds
+/// the index from the stores.
+pub(crate) fn drop_from_index(questions_index: &Path, qid: &str) {
+    #[derive(serde::Deserialize)]
+    struct Published {
+        questions_dir: PathBuf,
+    }
+    let Some(fno_dir) = questions_index.parent() else {
+        return;
+    };
+    let items = crate::state_layout::place(fno_dir, "attention").join("items.json");
+    let Some(published) = std::fs::read_to_string(items)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Published>(&raw).ok())
+    else {
+        return;
+    };
+    let mut io = RealIo::new(&published.questions_dir);
+    let path = published.questions_dir.join("questions.md");
+    let id = crate::numbers::canonical(qid);
+    let Ok(text) = io.read(&path) else {
+        return;
+    };
+    let Some(next) = attention_file::index_closing(&text, &|stem| stem_names_id(stem, id)) else {
+        return;
+    };
+    if let Err(error) = io.write_atomic(&path, &next) {
+        eprintln!("fno-agent attention: index not updated: {error}");
+    }
+}
+
 /// Read `done/`: the closed ids and their parsed pages, so the delivery
 /// dedup and the index agree on what a closed page is. A lost close lists
 /// as a page but not as a closed id, so a question that reads open again

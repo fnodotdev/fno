@@ -1054,9 +1054,13 @@ pub fn provider_quota_states(
 
 /// Append one row through the store shared by Rust and Python readers.
 pub fn append_questions_row(path: &std::path::Path, row: &Value) -> Result<(), String> {
-    crate::event_store::append_envelope(path, &row.to_string(), None)
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+    crate::event_store::append_envelope(path, &row.to_string(), None).map_err(|e| e.to_string())?;
+    if row["type"] == "operator_question_closed" {
+        if let Some(qid) = row["data"]["question_id"].as_str() {
+            crate::attention_arm::drop_from_index(path, qid);
+        }
+    }
+    Ok(())
 }
 
 /// `questions.jsonl` lives beside the agents home (`~/.fno`).
