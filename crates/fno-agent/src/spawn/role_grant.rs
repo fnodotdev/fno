@@ -118,14 +118,7 @@ fn run_role_as(args: &[String], relayed: bool) -> i32 {
         eprintln!("role: HANDLE and at least one --scope are required");
         return 2;
     }
-    let mut calling = calling_row(&home);
-    if relayed
-        && matches!(calling, Calling::Unproven(_))
-        && crate::spawn_context::arrived_over_ssh()
-    {
-        calling = Calling::Human;
-    }
-    match promote_as(calling, &home, &handle, &scopes, hand_off_from.as_deref()) {
+    match promote(&home, &handle, &scopes, hand_off_from.as_deref(), relayed) {
         Ok(receipt) => {
             let fields: Vec<(&str, Value)> = vec![
                 ("name", receipt["promoted"].clone()),
@@ -481,16 +474,7 @@ pub fn promote(
     handle: &str,
     scopes: &[String],
     hand_off_from: Option<&str>,
-) -> Result<Value, String> {
-    promote_as(calling_row(home), home, handle, scopes, hand_off_from)
-}
-
-fn promote_as(
-    calling: Calling,
-    home: &AgentsHome,
-    handle: &str,
-    scopes: &[String],
-    hand_off_from: Option<&str>,
+    relayed: bool,
 ) -> Result<Value, String> {
     let projects = projects();
     let entries = graph_entries();
@@ -503,6 +487,13 @@ fn promote_as(
     let level = resolved["level"].as_u64().unwrap_or(0) as u32;
     let scope = resolved["scope"].as_str().unwrap_or("").to_string();
 
+    let mut calling = calling_row(home);
+    if relayed
+        && matches!(calling, Calling::Unproven(_))
+        && crate::spawn_context::arrived_over_ssh()
+    {
+        calling = Calling::Human;
+    }
     let resolved_target = resolve_target(home, handle)
         .map_err(|e| format!("{e}. `fno agent session list` shows every handle you can role."))?;
     let resolved_holder = match hand_off_from {
