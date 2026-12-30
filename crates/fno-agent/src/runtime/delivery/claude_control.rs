@@ -279,6 +279,7 @@ pub fn deliver_via_control_sock_state(
         &typed_text,
         &composer_clear_keys_for("claude", session),
         Duration::from_millis(enter_delay_ms),
+        || person_typed_since(&AgentsHome::from_env().events_jsonl(), session, typed_since),
     )
     .map_err(|e| match e {
         DriveError::UnsafeText => "unsafe-text",

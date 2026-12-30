@@ -196,6 +196,7 @@ pub(crate) fn deliver_via_pane_state(
         text,
         &composer_clear_keys_for(&row_hosted, session),
         Duration::from_millis(enter_delay_ms),
+        || person_typed_since(&AgentsHome::from_env().events_jsonl(), session, typed_since),
     )
     .map_err(|e| match e {
         DriveError::UnsafeText => "unsafe-text",

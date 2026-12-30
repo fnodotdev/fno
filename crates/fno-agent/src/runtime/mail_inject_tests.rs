@@ -45,9 +45,13 @@ use std::path::PathBuf;
 /// Records every raw byte-write, so a test can assert the paste + CR sequence.
 struct Fake {
     sent: Vec<String>,
+    refuse_submit: bool,
 }
 impl ControlTransport for Fake {
     fn send_line(&mut self, line: &str) -> io::Result<()> {
+        if self.refuse_submit && line == "\r" {
+            return Err(io::Error::other("refused"));
+        }
         self.sent.push(line.to_string());
         Ok(())
     }
@@ -152,19 +156,30 @@ fn raw_inject_audit_records_unwrapped_and_skips_envelope() {
 
 #[test]
 fn inject_with_submit_refuses_unsafe_envelope_and_writes_nothing() {
-    let mut t = Fake { sent: Vec::new() };
-    let err = inject_with_submit(&mut t, DETACH_SENTINELS[0], "\u{1}", Duration::ZERO);
+    let mut t = Fake {
+        sent: Vec::new(),
+        refuse_submit: false,
+    };
+    let err = inject_with_submit(&mut t, DETACH_SENTINELS[0], "\u{1}", Duration::ZERO, || {
+        false
+    });
     assert!(matches!(err, Err(DriveError::UnsafeText)));
     assert!(t.sent.is_empty(), "unsafe envelope must not paste or CR");
 }
 
 #[test]
 fn inject_with_submit_clears_the_composer_first_only_when_keys_are_declared() {
-    let mut t = Fake { sent: Vec::new() };
-    inject_with_submit(&mut t, "hi", "\u{1}\u{b}", Duration::ZERO).unwrap();
+    let mut t = Fake {
+        sent: Vec::new(),
+        refuse_submit: false,
+    };
+    inject_with_submit(&mut t, "hi", "\u{1}\u{b}", Duration::ZERO, || false).unwrap();
     assert_eq!(t.sent, vec!["\u{1}\u{b}", "hi", "\r"]);
-    let mut t = Fake { sent: Vec::new() };
-    inject_with_submit(&mut t, "hi", "", Duration::ZERO).unwrap();
+    let mut t = Fake {
+        sent: Vec::new(),
+        refuse_submit: false,
+    };
+    inject_with_submit(&mut t, "hi", "", Duration::ZERO, || false).unwrap();
     assert_eq!(t.sent, vec!["hi", "\r"]);
     assert_eq!(composer_clear_keys("codex"), "\u{1}\u{b}");
     // Ctrl-C arms claude's exit even when it clears text, and one write of
@@ -172,6 +187,20 @@ fn inject_with_submit_clears_the_composer_first_only_when_keys_are_declared() {
     let claude = composer_clear_keys("claude");
     assert!(!claude.is_empty() && claude.len() < 64, "{claude:?}");
     assert!(claude.chars().all(|c| c == '\u{15}'), "{claude:?}");
+}
+
+#[test]
+fn a_refused_submit_takes_the_text_back_unless_the_person_typed() {
+    let take_back = "\u{7f}".repeat(4);
+    for (typed, want) in [(false, vec!["hi", take_back.as_str()]), (true, vec!["hi"])] {
+        let mut t = Fake {
+            sent: Vec::new(),
+            refuse_submit: true,
+        };
+        let outcome = inject_with_submit(&mut t, "hi", "", Duration::ZERO, || typed);
+        assert!(matches!(outcome, Err(DriveError::Io(_))), "{typed}");
+        assert_eq!(t.sent, want, "{typed}");
+    }
 }
 
 #[test]
@@ -352,7 +381,13 @@ fn empty_journal(tag: &str) -> PathBuf {
 }
 
 fn confirm_fixture() -> (Fake, PathBuf) {
-    (Fake { sent: Vec::new() }, empty_journal("c"))
+    (
+        Fake {
+            sent: Vec::new(),
+            refuse_submit: false,
+        },
+        empty_journal("c"),
+    )
 }
 
 #[test]
@@ -883,7 +918,10 @@ fn drive_clear_confirm(
     flip: &mut Option<Box<dyn FnMut() -> crate::claude_sessions::PidSession>>,
     journal: &Path,
 ) -> (DeliveryState, Fake) {
-    let mut transport = Fake { sent: Vec::new() };
+    let mut transport = Fake {
+        sent: Vec::new(),
+        refuse_submit: false,
+    };
     let mut queued_seen = false;
     let state = confirm_or_withdraw(
         &mut transport,
