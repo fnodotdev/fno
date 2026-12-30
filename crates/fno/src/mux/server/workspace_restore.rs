@@ -44,6 +44,51 @@ pub(crate) enum MuseRevival {
     AlreadyLive,
 }
 
+/// A member to ask the resume door about, see `Core::members_to_ask`.
+type AskedMember = (String, String, String, String, bool);
+
+/// The members the resume door refuses, and what it says about those that go
+/// on. For a crashed row no answer refuses too. All are asked at once: one
+/// silent codex takes most of the time the command waits for a reply.
+async fn ask_resume_door(
+    asked: Vec<AskedMember>,
+) -> (HashMap<String, String>, HashMap<String, String>) {
+    use agent_actions::ResumeArgvError;
+    let (mut refused, mut notes) = (HashMap::new(), HashMap::new());
+    let mut set = tokio::task::JoinSet::new();
+    for (name, harness, session, cwd, crashed) in asked {
+        if crashed {
+            // Refused until its answer is in.
+            refused.insert(name.clone(), "the resume check did not finish".to_string());
+        }
+        set.spawn(async move {
+            let run = agent_actions::run_resume_argv(&harness, &session, &cwd, false);
+            (name, crashed, run.await)
+        });
+    }
+    while let Some(joined) = set.join_next().await {
+        let Ok((name, crashed, answer)) = joined else {
+            continue;
+        };
+        match answer {
+            Err(ResumeArgvError::Refused(why)) => {
+                refused.insert(name, why);
+            }
+            Err(ResumeArgvError::Unavailable(why)) if crashed => {
+                refused.insert(name, why);
+            }
+            Err(ResumeArgvError::Unavailable(why)) => {
+                notes.insert(name, format!("{why}, so its hooks were not checked"));
+            }
+            Ok((_, note)) => {
+                refused.remove(&name);
+                notes.extend(note.map(|note| (name, note)));
+            }
+        }
+    }
+    (refused, notes)
+}
+
 impl super::Core {
     /// The seat a resume takes: the placeholder shell a restart left for this
     /// worker, with its workspace, or a new tab of `sid`.
@@ -228,28 +273,8 @@ impl super::Core {
         let core_tx = self.self_tx.clone();
         tokio::spawn(async move {
             let mut plans = agent_actions::resolve_restore_plans(claude_names, portal_names).await;
-            // A member restores only when the resume door does not refuse it.
-            // For a crashed row no answer refuses too. What the door says about a
-            // member that goes on lands in `notes`.
-            let mut notes: HashMap<String, String> = HashMap::new();
-            for (name, harness, session, cwd, crashed) in asked {
-                use agent_actions::ResumeArgvError;
-                match agent_actions::run_resume_argv(&harness, &session, &cwd, false).await {
-                    Err(ResumeArgvError::Refused(why)) => {
-                        plans.insert(name, Err(why));
-                    }
-                    Err(ResumeArgvError::Unavailable(why)) if crashed => {
-                        plans.insert(name, Err(why));
-                    }
-                    Err(ResumeArgvError::Unavailable(why)) => {
-                        notes.insert(name, format!("{why}, so its hooks were not checked"));
-                    }
-                    Ok((_, Some(note))) => {
-                        notes.insert(name, note);
-                    }
-                    Ok((_, None)) => {}
-                }
-            }
+            let (refused, notes) = ask_resume_door(asked).await;
+            plans.extend(refused.into_iter().map(|(name, why)| (name, Err(why))));
             // The muse revives shell in the same off-loop batch: each shells
             // `fno-agent resume` bounded, and the apply reads the verdicts
             // like the claude plans. A dry run owes no shells.
@@ -290,7 +315,7 @@ impl super::Core {
         dry_run: bool,
         harness: Option<&str>,
         member_session: Option<&str>,
-    ) -> Vec<(String, String, String, String, bool)> {
+    ) -> Vec<AskedMember> {
         let receipts = crate::spawn_journal::scan_spawn_journal().receipts;
         self.targeted_restore_candidates(harness, member_session)
             .into_iter()
