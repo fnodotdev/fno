@@ -454,7 +454,7 @@ pub(crate) fn build_update_modal(probe: Option<&UpdateProbe>) -> AuxPopup {
             floor,
         }) => {
             rows.push(PopupRow::Header(format!(
-                "release: unsupported - fno {installed} is below the supported floor {floor} ({})",
+                "release: unsupported - F[no] {installed} is below the supported floor {floor} ({})",
                 channel.name()
             )));
             rows.push(PopupRow::Entry {

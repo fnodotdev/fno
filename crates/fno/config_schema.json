@@ -5945,7 +5945,7 @@
   },
   {
    "path": "allow_rules.default",
-   "label": "Ride fno's allow rules with each spawn",
+   "label": "Ride F[no]'s allow rules with each spawn",
    "type": "bool",
    "default": true,
    "wizard": "never",
@@ -7903,7 +7903,7 @@
   },
   {
    "path": "process_admission.max_processes",
-   "label": "Max fno processes",
+   "label": "Max F[no] processes",
    "type": "int",
    "default": 400,
    "wizard": "advanced",
