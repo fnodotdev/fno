@@ -38,6 +38,7 @@ fn release_counts_only_mail_absent_from_the_transcript() {
         // again. A miss that typed nothing retries.
         let new = [rows[1].clone()];
         settle_miss(sid, &new, Some("user-typing"));
+        settle_miss(sid, &new, Some("session-store-unreadable"));
         assert!(crate::mail_inflight::parked(sid).is_empty());
 
         // Only a record or the harness's queue retires a row. Bytes with
@@ -97,7 +98,7 @@ fn release_counts_only_mail_absent_from_the_transcript() {
         // A digest on record names the rows it carried, whatever the harness:
         // a try that read not-confirmed is never typed twice.
         let rollout = home.join("rollout.jsonl");
-        let digest = "2 held messages · sent 13:23 · held 3m\n`@lead · fmail-7`\nhi\n`w x2, newest 1m, ids fmail-8,fmail-9`";
+        let digest = "2 held messages · sent 13:23 · held 3m\n`@lead · fmail-7`\ndid you get fmail-99?\n`w x2, newest 1m, ids fmail-8,fmail-9`";
         let seen = json!({"type":"user", "message":"`@lead · fmail-5`\nread elsewhere"});
         let typed = json!({"type":"response_item", "text": digest});
         std::fs::write(&rollout, format!("{seen}\n{typed}\n")).unwrap();
@@ -105,6 +106,9 @@ fn release_counts_only_mail_absent_from_the_transcript() {
         let mut found: Vec<String> = typed_in_digest(&rollout, &ids).into_iter().collect();
         found.sort();
         assert_eq!(found, ["fmail-7", "fmail-8", "fmail-9"]);
+        // The same digest steered onto one line names the same mail.
+        let flat = digest.replace('\n', " ");
+        assert_eq!(named_in(&[&flat], &ids).len(), 3);
     });
 }
 

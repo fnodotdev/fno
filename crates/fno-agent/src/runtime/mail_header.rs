@@ -559,7 +559,7 @@ pub enum Framing {
     Bare,
 }
 
-/// The held-mail release turn's framing line: `3 held messages · sent 17:24
+/// The held-mail release turn's framing line: `Mail: 3 held messages · sent 17:24
 /// to 18:23 · held 9m` - no `@`, no backticks, never a header itself. Each
 /// whole-rendered held message follows under its own header line, oldest
 /// first by sent time (the locked held-mail ruling); repeats collapse to

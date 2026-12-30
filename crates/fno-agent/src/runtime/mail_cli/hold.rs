@@ -513,10 +513,10 @@ fn retire(
 /// are parked for good. They stay unread, and the state row keeps a sender's
 /// retry off them.
 fn settle_miss(sid: &str, rows: &[Value], reason: Option<&str>) {
+    // Whole tokens: `session-store-unreadable` refuses before any byte.
     let may_be_in = reason.is_some_and(|r| {
-        ["not-confirmed", "probe-unavailable", "unreadable"]
-            .iter()
-            .any(|word| r.contains(word))
+        r.split(';')
+            .any(|token| ["not-confirmed", "probe-unavailable", "unreadable"].contains(&token))
     });
     if !may_be_in {
         return;
@@ -607,30 +607,52 @@ fn tail_of(path: &std::path::Path, bytes: u64) -> std::io::Result<String> {
 /// count, so an id the session merely read elsewhere is still typed.
 fn typed_in_digest(transcript: &std::path::Path, ids: &[String]) -> HashSet<String> {
     let text = tail_of(transcript, DIGEST_TAIL_BYTES).unwrap_or_default();
-    // Claude, codex and pi all write the middle dot raw: neither serde_json
-    // nor JSON.stringify escapes it.
-    let digests: Vec<&str> = text
-        .lines()
-        .filter(|row| row.contains(DIGEST_MARK))
-        .collect();
+    let mut digests = Vec::new();
+    for row in text.lines() {
+        // The tail can open mid-row: a row that does not parse holds nothing.
+        if let Ok(value) = serde_json::from_str::<Value>(row) {
+            digests_in(&value, &mut digests);
+        }
+    }
+    let digests: Vec<&str> = digests.iter().map(String::as_str).collect();
     named_in(&digests, ids)
 }
 
-/// Which of `ids` any of `digests` names.
+/// Every string of one transcript row that carries a held digest.
+fn digests_in(value: &Value, out: &mut Vec<String>) {
+    match value {
+        Value::String(s) if s.contains(DIGEST_MARK) => out.push(s.clone()),
+        Value::Array(items) => items.iter().for_each(|v| digests_in(v, out)),
+        Value::Object(map) => map.values().for_each(|v| digests_in(v, out)),
+        _ => {}
+    }
+}
+
+/// Which of `ids` the header and fold lines of `digests` name. An id a body
+/// cites proves nothing.
 fn named_in(digests: &[&str], ids: &[String]) -> HashSet<String> {
-    let names = |row: &str, token: &str| {
-        row.match_indices(token).any(|(at, _)| {
-            row.get(at + token.len()..)
-                .and_then(|rest| rest.chars().next())
-                .is_some_and(|next| !next.is_ascii_alphanumeric())
-        })
-    };
+    let mut named = HashSet::new();
+    for digest in digests {
+        // A steered digest is one line, so a header can open anywhere in it.
+        let flat = !digest.trim().contains('\n');
+        for line in digest.lines().map(str::trim) {
+            let ticks: Vec<usize> = if flat {
+                line.match_indices('`').map(|(at, _)| at).collect()
+            } else {
+                vec![0]
+            };
+            for (n, &at) in ticks.iter().enumerate() {
+                named.extend(crate::mail_header::delivered_msg_id(&line[at..]));
+                let span = match ticks.get(n + 1) {
+                    Some(&close) if flat => &line[at..=close],
+                    _ => line,
+                };
+                named.extend(crate::mail_header::held_release_fold_ids(span));
+            }
+        }
+    }
     ids.iter()
-        .filter(|id| {
-            // The digest shows the numbered token, not the bus row's id.
-            let token = crate::numbers::mail_token_read(id);
-            digests.iter().any(|row| names(row, &token))
-        })
+        .filter(|id| named.contains(*id))
         .cloned()
         .collect()
 }
