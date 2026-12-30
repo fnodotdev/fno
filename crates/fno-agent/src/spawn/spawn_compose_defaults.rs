@@ -284,14 +284,37 @@ fn effort_stage(stage: &Stage, seam: &mut Seam, harness: &str, substrate: &str) 
     let Some((effort, rung)) = value(stage, "effort") else {
         return;
     };
-    let why = match crate::effort_surface::effort_tokens(harness, &effort) {
+    // A codex pane and thread read `--effort` itself, as when it is typed.
+    let spelled = if harness == "codex" && substrate != "headless" {
+        Ok(vec!["--effort".to_string(), effort.clone()])
+    } else {
+        crate::effort_surface::effort_tokens(harness, &effort)
+    };
+    let why = match spelled {
         Ok(tokens) if tokens.is_empty() => Some(format!("harness {harness} takes no effort flag")),
         Ok(tokens) => fence(stage, seam, (harness, substrate), tokens),
         Err(why) => Some(why),
     };
     match why {
-        None => seam.applied.push(json!(["effort", effort, rung])),
+        None => {
+            note_project_source(seam, &rung, "effort", &effort);
+            seam.applied.push(json!(["effort", effort, rung]));
+        }
         Some(why) => skip(seam, &rung, "effort", &effort, &why),
+    }
+}
+
+/// A project file may set effort, so a launch that takes one from there says
+/// which file.
+fn note_project_source(seam: &mut Seam, rung: &str, key: &str, value: &str) {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let mut keys: Vec<&str> = rung.split('.').collect();
+    keys.push(key);
+    if let Some(file) = crate::agents_config::project_file_setting(&cwd, &keys) {
+        seam.note(format!(
+            "fno agent spawn: {key} {value:?} comes from project file {}",
+            file.display()
+        ));
     }
 }
 

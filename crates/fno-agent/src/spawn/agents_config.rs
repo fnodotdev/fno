@@ -301,6 +301,21 @@ pub(crate) fn config_lookup(cwd: &Path, keys: &[&str]) -> Option<toml::Value> {
     })
 }
 
+/// The project file whose value [`config_value_deep`] answers for `keys`.
+/// `None` when the person's own config wins the key, or none sets it.
+pub(crate) fn project_file_setting(cwd: &Path, keys: &[&str]) -> Option<PathBuf> {
+    let (first, rest) = keys.split_first()?;
+    let file = config_candidates(cwd).into_iter().find(|path| {
+        parsed_config(path).is_some_and(|table| {
+            rest.iter()
+                .try_fold(table.get(*first), |at, key| at.map(|v| v.get(*key)))
+                .flatten()
+                .is_some()
+        })
+    })?;
+    (!is_machine_file(&file)).then_some(file)
+}
+
 /// Read one key path from the global config only, when an action requires a
 /// global-scope value rather than the normal project-to-global fallback.
 pub(crate) fn config_lookup_global(keys: &[&str]) -> Option<toml::Value> {

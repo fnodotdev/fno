@@ -989,7 +989,7 @@ fn configured_launch_defaults_reach_the_argv() {
     let b = run(codex, &["--name", "w", "go"]);
     assert_eq!(
         line(&b),
-        "spawn --harness codex --as pane --name w go -- -c model_reasoning_effort=low",
+        "spawn --harness codex --as pane --name w go -- --effort low",
         "{:?}",
         b.stderr
     );

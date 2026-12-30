@@ -297,8 +297,30 @@ pub(crate) fn posture_tokens(ctx: &PaneContext) -> Result<(Vec<String>, Vec<Stri
     } else {
         format!("{}:{}", sandbox.as_scalar(), approval.as_str())
     };
-    let tokens = permission_pane_tokens("codex", &mode).map_err(refuse)?;
-    Ok((tokens, typed.rest))
+    let mut tokens = permission_pane_tokens("codex", &mode).map_err(refuse)?;
+    let (effort, rest) = lift_effort(typed.rest);
+    if let Some(effort) = effort {
+        tokens.extend(crate::effort_surface::effort_tokens("codex", &effort).map_err(refuse)?);
+    }
+    Ok((tokens, rest))
+}
+
+/// The `--effort` value and the passthrough without it. codex has no such
+/// flag and takes the value as a config key, which fno places itself.
+fn lift_effort(passthrough: Vec<String>) -> (Option<String>, Vec<String>) {
+    let mut effort = None;
+    let mut rest = Vec::new();
+    let mut words = passthrough.into_iter();
+    while let Some(word) = words.next() {
+        if word == "--effort" {
+            effort = Some(words.next().unwrap_or_default());
+        } else if let Some(value) = word.strip_prefix("--effort=") {
+            effort = Some(value.to_string());
+        } else {
+            rest.push(word);
+        }
+    }
+    (effort, rest)
 }
 
 /// The wrapped provider argv and its held seed, byte-parity-checked against
