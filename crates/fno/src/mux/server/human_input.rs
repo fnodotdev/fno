@@ -1140,7 +1140,7 @@ mod tests {
         show(
             &mut core,
             "Would you like to run the following command?\r\n\u{203a} 1. Yes, proceed (y)\r\n\
-             Press enter to confirm or esc to cancel\r\n\u{203a} 2. half a thought\r\n  100% left\r\n",
+             Press enter to confirm or esc to cancel\r\n\u{203a} 1. buy milk\r\n  100% left\r\n",
         );
         core.input_tail_at(pane, b"x", t0 + Duration::from_secs(30));
         assert_eq!(journal_rows(&dir, "operator_typing").len(), 2);
