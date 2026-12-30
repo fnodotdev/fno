@@ -243,5 +243,8 @@ fn a_daemon_hosted_codex_binds_the_one_free_tui_pane() {
     assert!(super::mail_started(
         "3 held messages \u{b7} sent 17:24 \u{b7} held 9m\nbody"
     ));
+    assert!(super::mail_started(
+        "Mail: 2 held messages \u{b7} sent 17:24 \u{b7} held 9m"
+    ));
     assert!(!super::mail_started("fix the build"));
 }
