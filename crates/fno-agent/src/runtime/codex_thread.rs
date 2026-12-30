@@ -250,7 +250,8 @@ pub fn thread_unarchive_request_json(id: u64, thread_id: &str) -> String {
 }
 
 /// Resume one exact thread for provider control without changing its model,
-/// sandbox, approval policy, or thread config.
+/// sandbox, approval policy, or thread config. `saved` is what the server
+/// forgot with a thread that it dropped.
 pub(crate) fn thread_resume_control_request_json(
     id: u64,
     thread_id: &str,

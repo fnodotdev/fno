@@ -1778,6 +1778,27 @@ fn workspace_restore_member_rows() {
         1,
         "the dry run spawned nothing beyond the seed shell"
     );
+    // The whole command asks no resume door either, even for a crashed row: a
+    // question needs a runtime, and this test has none.
+    let _registry = RestoreRegistryRowsGuard;
+    let mut crashed = core.agents.clone();
+    for row in &mut crashed {
+        row.mux = Some(("main".into(), 900));
+    }
+    set_restore_registry_rows(crashed);
+    core.restored = true;
+    let (tx, rx) = tokio::sync::oneshot::channel::<ServerMsg>();
+    core.handle(CoreMsg::WorkspaceRestore {
+        dry_run: true,
+        harness: None,
+        member_session: None,
+        reply: tx,
+    });
+    let ServerMsg::WorkspaceRestored { rows } = rx.blocking_recv().unwrap() else {
+        panic!("restore receipt")
+    };
+    let outcomes: Vec<&str> = rows.iter().map(|row| row.outcome.as_str()).collect();
+    assert_eq!(outcomes, ["planned"], "{rows:?}");
     core.reap_pane(shell);
     let _ = std::fs::remove_dir_all(&cwd);
 

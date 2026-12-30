@@ -1316,6 +1316,47 @@ async fn a_dropped_worker_thread_loads_with_its_fno_hooks_and_the_users_own_does
     assert!(load.get("config").is_none(), "{load}");
 }
 
+/// A provider action that loads a dropped worker thread carries the hook choice
+/// typed at its start, once the access is on record, and nothing else.
+#[tokio::test]
+async fn a_provider_action_loads_a_worker_thread_with_its_typed_hook_choice() {
+    let _env = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _guard = crate::path_test_guard();
+    let home = tempfile::tempdir().unwrap();
+    let at = home.path().to_str().unwrap();
+    let _agents_home = crate::claims::EnvVarGuard::set("FNO_AGENT_HOME", at);
+    let _state = crate::claims::EnvVarGuard::set("FNO_STATE_DIR", at);
+    let row = crate::state::RegistryEntry {
+        name: "t-worker".to_string(),
+        cwd: "/repo".to_string(),
+        harness: Some("codex".to_string()),
+        harness_session_id: Some("thread-worker".to_string()),
+        origin: Some("spawn".to_string()),
+        harness_args: vec!["-c".to_string(), "bypass_hook_trust=true".to_string()],
+        ..Default::default()
+    };
+    let access = crate::launch_access::Access::of(&row);
+    let registry = crate::paths::AgentsHome::at(home.path()).registry_json();
+    crate::state::update_registry(&registry, |registry| registry.entries.push(row)).unwrap();
+    for wanted in [None, Some(json!({"bypass_hook_trust": true}))] {
+        if wanted.is_some() {
+            access.record("thread-worker", "test").unwrap();
+        }
+        let daemon =
+            crate::codex_fake_daemon::FakeDaemon::start(crate::codex_fake_daemon::Behavior {
+                thread_id: "thread-worker".to_string(),
+                cold_thread: true,
+                ..crate::codex_fake_daemon::Behavior::quick()
+            });
+        let opened = crate::codex_thread::CodexThread::resume_for_control("/repo", "thread-worker");
+        opened.await.expect("the action opens the thread");
+        let load = daemon.first_params("thread/resume").expect("a load");
+        assert_eq!(load.get("config"), wanted.as_ref(), "{load}");
+    }
+}
+
 /// A newest `turn_context` whose policy is unreadable stops the rollout
 /// read: the lane falls back to the probe instead of echoing an older
 /// turn's policy, so the older policy's own roots never ride.

@@ -315,12 +315,16 @@ impl super::Core {
     /// opens, as (member, harness, session, cwd, crashed): each row a crash left
     /// behind, and each codex member that gets a new pane, because its screen can
     /// stop for a person. The cwd is the one [`super::Core::resume_one`] opens in.
+    /// A dry run asks about none: the door can start codex.
     fn members_to_ask(
         &self,
         dry_run: bool,
         harness: Option<&str>,
         member_session: Option<&str>,
     ) -> Vec<AskedMember> {
+        if dry_run {
+            return Vec::new();
+        }
         let receipts = crate::spawn_journal::scan_spawn_journal().receipts;
         self.targeted_restore_candidates(harness, member_session)
             .into_iter()
@@ -333,8 +337,7 @@ impl super::Core {
                 let crashed = self.agents.iter().any(|a| {
                     agent_harness_session_id(a) == Some(session.as_str()) && crashed_pane_row(a)
                 });
-                let codex = !dry_run
-                    && harness.as_harness() == Harness::Codex
+                let codex = harness.as_harness() == Harness::Codex
                     && rebind_runtime_ready()
                     && !self.member_has_pane(&name, &member);
                 if !crashed && !codex {
