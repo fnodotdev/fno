@@ -38,7 +38,7 @@ The keeper retains recent output in a bounded ring (default 1 MiB, `--ring-bytes
 
 At startup, before serving, the server scans `<state-root>/mux/panes/*.sock`. See [state-root-inventory](../state-root-inventory.md) for the owner + lifetime row.
 
-- A socket whose keeper answers Identify is adopted. The handshake drains the ring and learns the child pid, argv, cwd, and size. The pane is registered under a fresh pane id, its identity rebuilt from argv.
+- A socket whose keeper answers Identify is adopted. The handshake drains the ring and learns the child pid, argv, cwd, and size. The pane is registered at the id its socket stem carries, or at a fresh id when that one is key 0 or taken, its identity rebuilt from argv. `pane ls` rows carry `host`, the socket the server holds for the pane, and `kill-server` probes that socket, not the stem key.
 - Worker-name and session-target joins rebind the adopted pane to its workspace member. A restore then focuses it instead of spawning a second one.
 - A socket with no live listener is unlinked and named in the server log. That is the stale-socket contract.
 - `fno mux pane keeper list` also reports leftover sockets whose child is gone (`stale: true`). It answers with the server dead, so a done-probe can grep `keeper_pid` from its JSON.

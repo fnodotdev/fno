@@ -2530,6 +2530,12 @@ impl Core {
                     // (v90) The seat's portal index, under the same one-row
                     // rule the sideline marker wears.
                     portal: self.portal_marker(Some(pid)),
+                    host: Some(match entry.pty.keeper_socket_path() {
+                        Some(sock) => crate::proto::PaneHost::Keeper {
+                            sock: sock.to_string_lossy().into_owned(),
+                        },
+                        None => crate::proto::PaneHost::Inline,
+                    }),
                 }
             })
             .collect();

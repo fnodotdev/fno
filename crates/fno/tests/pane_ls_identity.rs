@@ -30,6 +30,7 @@ fn pane(fno_id: Option<&str>, name: Option<&str>) -> PaneInfo {
         forked_from_session_id: None,
         name: name.map(str::to_string),
         portal: None,
+        host: None,
     }
 }
 
