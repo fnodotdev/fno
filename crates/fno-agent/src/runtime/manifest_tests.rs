@@ -278,7 +278,7 @@ fn ac_e6_5_claude_permission_prompt_outranks_idle_box() {
         v.state, "idle",
         "prose over an empty composer is not a prompt"
     );
-    // Menus read as such whatever their footer's verb; a permission box
+    // Menus read as such whatever their footer says; a permission box
     // with the same "esc to cancel" keeps its own id.
     for (screen, id) in [
         ("\u{276f} 1. Postgres\n  2. SQLite\n  enter to select \u{b7} esc to cancel", "live_blocked_form"),
