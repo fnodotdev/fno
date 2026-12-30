@@ -351,7 +351,6 @@ pub(crate) struct Launcher {
     pub phase: Phase,
     /// The request id this sheet's launch armed, if a launch is owned.
     pub armed: Option<u64>,
-    pub next_request_id: u64,
     /// Shell mode: a leading `!` on an empty input turned the composer
     /// into a one-line shell prompt (`bang`); Backspace on an empty line
     /// leaves it again. Not a draft field: shell mode never rides a
@@ -1025,7 +1024,6 @@ pub(crate) fn open_in(view: &mut View, squad: u64) {
             focus: Focus::Message,
             phase: Phase::Editing,
             armed: None,
-            next_request_id: 1,
             shell: false,
             show_detail: false,
             run: None,
@@ -1527,8 +1525,8 @@ async fn submit(
     if matches!(l.phase, Phase::Submitting { .. } | Phase::Unknown { .. }) || l.armed.is_some() {
         return Ok(());
     }
-    let request_id = l.next_request_id;
-    l.next_request_id += 1;
+    let request_id = view.next_request_id;
+    view.next_request_id += 1;
     let selected = l.draft.harness();
     let request = match prepare(view, request_id) {
         Ok(request) => request,

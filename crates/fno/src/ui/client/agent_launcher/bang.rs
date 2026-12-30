@@ -169,8 +169,8 @@ pub(super) async fn run_with(
     let line = l.draft.message.trim().to_string();
     let session = view.session.clone();
     let cwd = l.draft.cwd();
-    let request_id = l.next_request_id;
-    l.next_request_id += 1;
+    let request_id = view.next_request_id;
+    view.next_request_id += 1;
     let refuse = |reason: String| {
         let row = refused_row(&session, &cwd, &line, &reason, "refused");
         emit(events, &row);
