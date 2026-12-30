@@ -1830,6 +1830,10 @@ pub(crate) struct RestartFailure {
 
 /// Set for the whole run by `--no-restart`.
 static NO_RESTART: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+/// Whether this run was started with `--no-restart`.
+pub(crate) fn no_restart() -> bool {
+    NO_RESTART.get().is_some()
+}
 static RESTART_FAILURE: std::sync::OnceLock<RestartFailure> = std::sync::OnceLock::new();
 
 pub(crate) fn restart_failure(

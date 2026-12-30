@@ -337,9 +337,10 @@ fn adopt_unpacked(
     crate::doctor_update::retire_installed_rev_marker();
     // Auxiliary: a failed refresh costs its FAILED line, never the move -
     // stranding the uv tool over it would undo the swap's progress.
+    let caller = refresh_caller(crate::doctor_update::no_restart());
     let mut refresh_cmd = crate::process_admission::std_command(bin.join("fno-agent"));
     refresh_cmd
-        .args(["pr-watch", "refresh", "--caller", "update", "--fno-binary"])
+        .args(["pr-watch", "refresh", "--caller", caller, "--fno-binary"])
         .arg(bin.join(FRONT_DOOR));
     let refresh = crate::process_admission::output_bounded(&mut refresh_cmd, TOOL_SECS);
     if let Ok(o) = &refresh {
@@ -359,6 +360,16 @@ fn adopt_unpacked(
         }
     }
     Ok(tool_root)
+}
+
+/// `pr-watch refresh` restarts a drifted daemon for the `update` caller only,
+/// so `--no-restart` passes another word.
+fn refresh_caller(no_restart: bool) -> &'static str {
+    if no_restart {
+        "update-no-restart"
+    } else {
+        "update"
+    }
 }
 
 /// The first release whose front door forwards nothing to the Python CLI.
@@ -1050,6 +1061,8 @@ mod tests {
         assert!(last.contains("Run `fno restart` to"), "{last}");
         assert!(last.contains("agents keep running"), "{last}");
         assert!(!last.contains("--mux"), "{last}");
+        assert_eq!(refresh_caller(false), "update");
+        assert_ne!(refresh_caller(true), "update");
     }
 
     /// A tiny two-commit git repo with one tag: the ordering-probe harness.
