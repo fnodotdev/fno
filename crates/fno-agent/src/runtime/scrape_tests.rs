@@ -309,45 +309,27 @@ fn decide_no_match_holds_engine_never_guesses() {
 
 // -- sweep end-to-end over a stand-in mux server ------------------------
 
-/// A stand-in mux server on `sock`: each connection carries one control
-/// command, and `PaneLs` / `PaneRead` answer from files the test rewrites
-/// between sweeps. The thread ends when `stop` is set and one more
-/// connection wakes the accept.
+/// A stand-in mux server in `dir` whose `PaneLs` / `PaneRead` answer from
+/// files the test rewrites between sweeps.
 pub(crate) fn serve_fake_mux(
-    sock: &std::path::Path,
+    dir: &std::path::Path,
     ls: std::path::PathBuf,
     read: std::path::PathBuf,
-    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
-) -> std::thread::JoinHandle<()> {
-    use fno_proto::{ClientMsg, ControlCommand, ServerMsg};
-    let listener = std::os::unix::net::UnixListener::bind(sock).unwrap();
-    std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            if stop.load(std::sync::atomic::Ordering::SeqCst) {
-                return;
-            }
-            let mut stream = stream.unwrap();
-            let Ok(ClientMsg::Control { command, .. }) =
-                fno_proto::read_msg_sync::<_, ClientMsg>(&mut stream)
-            else {
-                continue;
-            };
-            let reply = match command {
-                ControlCommand::PaneLs => ServerMsg::PaneList {
-                    panes: serde_json::from_slice(&std::fs::read(&ls).unwrap()).unwrap(),
-                },
-                ControlCommand::PaneRead { pane, .. } => ServerMsg::PaneText {
-                    pane_id: pane,
-                    text: std::fs::read_to_string(&read).unwrap(),
-                    block: None,
-                    pane_name: None,
-                    registry_fno_id: None,
-                },
-                _ => continue,
-            };
-            fno_proto::write_msg_sync(&mut stream, &reply).unwrap();
-        }
-    })
+) {
+    use fno_proto::{ControlCommand, ServerMsg};
+    crate::fake_mux(dir, move |command| match command {
+        ControlCommand::PaneLs => Some(ServerMsg::PaneList {
+            panes: serde_json::from_slice(&std::fs::read(&ls).unwrap()).unwrap(),
+        }),
+        ControlCommand::PaneRead { pane, .. } => Some(ServerMsg::PaneText {
+            pane_id: pane,
+            text: std::fs::read_to_string(&read).unwrap(),
+            block: None,
+            pane_name: None,
+            registry_fno_id: None,
+        }),
+        _ => None,
+    });
 }
 
 /// Full sweep pass against a live stand-in mux server: first sweep writes
@@ -386,9 +368,7 @@ fn scrape_sweep_reads_the_mux_in_process_and_starts_no_fno_child() {
     std::fs::create_dir_all(&mux_dir).unwrap();
     let _bin = crate::claims::EnvVarGuard::set("FNO_BIN", stub.to_str().unwrap());
     let _mux = crate::claims::EnvVarGuard::set("FNO_MUX_DIR", mux_dir.to_str().unwrap());
-    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let sock = mux_dir.join("main.sock");
-    let server = serve_fake_mux(&sock, ls_path.clone(), read_path.clone(), stop.clone());
+    serve_fake_mux(&mux_dir, ls_path.clone(), read_path.clone());
 
     let live_pane =
         r#"[{"pane_id":7,"squad_id":1,"tab_id":1,"cwd":"/w","child_pid":42,"title":null}]"#;
@@ -423,11 +403,6 @@ fn scrape_sweep_reads_the_mux_in_process_and_starts_no_fno_child() {
     let reg = state::load_registry(&home.registry_json()).unwrap();
     assert_eq!(reg.entries[0].screen_state, None);
 
-    stop.store(true, std::sync::atomic::Ordering::SeqCst);
-    // Only wakes the accept loop; a failed connect leaves the join to hang,
-    // which the test runner's timeout reports.
-    let _ = std::os::unix::net::UnixStream::connect(&sock);
-    server.join().unwrap();
     assert!(
         !launched.exists(),
         "the sweep started an fno child: {:?}",

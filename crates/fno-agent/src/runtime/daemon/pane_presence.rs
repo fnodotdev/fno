@@ -6,8 +6,10 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
-use super::{mux_pane_is_absent, CASCADE_TIMEOUT};
+use fno_proto::{err_code, ControlCommand, ServerMsg};
+
 use crate::pane_stop::MuxCallError;
+use crate::runtime::mux_client::{round_trip, NoReply};
 use crate::state::RegistryEntry;
 
 /// What a read-only look at the pane referent proved. `Unknown` is the
@@ -20,29 +22,20 @@ pub enum PaneProbe {
 }
 
 /// What the mux alone says about the pane, without touching it: a one-line
-/// `pane read` against that session. `Absent` here also covers a server that
-/// cannot be reached, so only a caller that reads the keeper list next may
-/// use this.
+/// pane read against that session. `Absent` here also covers a session with no
+/// listening server, so only a caller that reads the keeper list next may use
+/// this.
 pub(super) fn read_mux_pane(session: &str, pane_id: u64) -> PaneProbe {
-    use crate::bounded_cmd::OutputBounded;
-    let pane = pane_id.to_string();
-    let Ok(out) = std::process::Command::new(crate::scrape::fno_bin())
-        .args([
-            "mux", "pane", "read", "--server", session, "--lines", "1", &pane,
-        ])
-        .output_bounded(CASCADE_TIMEOUT.as_secs())
-    else {
-        return PaneProbe::Unknown;
+    let read = ControlCommand::PaneRead {
+        pane: pane_id,
+        lines: Some(1),
+        block: None,
     };
-    if out.status.success() {
-        return PaneProbe::Present;
-    }
-    let mut detail = String::from_utf8_lossy(&out.stderr).to_ascii_lowercase();
-    detail.push_str(&String::from_utf8_lossy(&out.stdout).to_ascii_lowercase());
-    if mux_pane_is_absent(&detail) {
-        PaneProbe::Absent
-    } else {
-        PaneProbe::Unknown
+    match round_trip(Some(session), read) {
+        Ok(ServerMsg::PaneText { .. }) => PaneProbe::Present,
+        Ok(ServerMsg::Err { code, .. }) if code == err_code::DEAD_PANE => PaneProbe::Absent,
+        Err(NoReply::NoServer) => PaneProbe::Absent,
+        Ok(_) | Err(NoReply::Unanswered) => PaneProbe::Unknown,
     }
 }
 

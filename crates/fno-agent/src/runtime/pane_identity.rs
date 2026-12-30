@@ -315,32 +315,18 @@ pub fn run_pane_identity(args: &[String]) -> i32 {
     };
     let session = crate::pane_spawn::resolve_mux_session(explicit.as_deref());
 
-    let listing =
-        match crate::pane_stop::run_fno(&["mux", "pane", "ls", "--server", &session, "--json"]) {
-            Ok(run) => run,
-            Err(e) => {
-                eprintln!("pane-identity: mux listing unavailable: {e}");
-                return 2;
-            }
-        };
-    let stdout = String::from_utf8_lossy(&listing.stdout);
-    if !listing.ok || stdout.trim().is_empty() {
-        let detail = if listing.stderr.is_empty() {
-            "pane ls returned non-zero".to_string()
-        } else {
-            listing.stderr.clone()
-        };
-        eprintln!("pane-identity: mux listing unavailable: {detail}");
+    let Some(listed) = crate::runtime::mux_client::pane_ls(Some(&session)) else {
+        eprintln!("pane-identity: mux listing unavailable: session {session} did not answer");
         return 2;
-    }
-    let panes = match serde_json::from_str::<Value>(&stdout) {
-        Ok(Value::Array(panes)) => panes,
-        Ok(_) => {
-            eprintln!("pane-identity: pane ls JSON was not a list");
-            return 2;
-        }
+    };
+    let panes = match listed
+        .iter()
+        .map(serde_json::to_value)
+        .collect::<Result<Vec<Value>, _>>()
+    {
+        Ok(panes) => panes,
         Err(e) => {
-            eprintln!("pane-identity: unparseable pane ls JSON: {e}");
+            eprintln!("pane-identity: unreadable pane listing: {e}");
             return 2;
         }
     };

@@ -422,19 +422,16 @@ async fn a_stored_exited_pane_row_is_proved_by_its_pane_child() {
         .unwrap_or_else(|e| e.into_inner());
     let sleep = OwnedSleep::spawn();
     let pid = i64::from(sleep.0.id());
-    let pane = |pid: i64| {
-        format!("printf '%s' '[{{\"pane_id\":7,\"child_pid\":{pid},\"fno_id\":\"w-own\"}}]'")
-    };
+    let pane = |pid: i64| Some(vec![crate::fake_pane(7, pid, Some("w-own"))]);
     let keeper = |pid: i64| {
         format!("printf '%s' '[{{\"session\":\"main\",\"pane_key\":\"7\",\"child_pid\":{pid}}}]'")
     };
     // Pane 7 now hosts another worker.
-    let other = format!("printf '%s' '[{{\"pane_id\":7,\"child_pid\":{pid},\"fno_id\":\"o\"}}]'");
+    let other = Some(vec![crate::fake_pane(7, pid, Some("o"))]);
     let none = "printf '%s' '[]'".to_string();
+    let empty = Some(Vec::new());
     let broken = "echo boom >&2; exit 1";
-    let up = "exit 0";
-    let gone = "echo 'no such pane: 7' >&2; exit 1";
-    let down = "echo 'cannot reach session main: connection refused' >&2; exit 1";
+    let (up, gone, down) = (Mux::Up, Mux::Gone, Mux::Down);
     let words = crate::daemon::stop_refusal_detail::pane_row_refusal(
         "w",
         "main",
@@ -453,15 +450,15 @@ async fn a_stored_exited_pane_row_is_proved_by_its_pane_child() {
         "printf '%s' '[{{\"session\":\"main\",\"pane_key\":\"7\",\"stale\":\"no listener\",\"socket\":\"{}\"}}]'",
         oldsock.display()
     );
-    // (tag, `pane read`, `pane ls`, `keeper list`, refusal)
+    // (tag, the server, `pane ls` (`None` errors), `keeper list`, refusal)
     let cases = [
         ("running", up, pane(pid), none.clone(), Some(words.as_str())),
-        ("noprobe", broken, pane(pid), none.clone(), unread),
-        ("nolist", up, broken.to_string(), none.clone(), unread),
+        ("noprobe", Mux::Broken, pane(pid), none.clone(), unread),
+        ("nolist", up, None, none.clone(), unread),
         (
             "downrun",
             down,
-            none.clone(),
+            empty.clone(),
             keeper(pid),
             Some(held.as_str()),
         ),
@@ -469,7 +466,7 @@ async fn a_stored_exited_pane_row_is_proved_by_its_pane_child() {
         (
             "livedown",
             down,
-            none.clone(),
+            empty.clone(),
             keeper(pid),
             Some(held.as_str()),
         ),
@@ -477,7 +474,7 @@ async fn a_stored_exited_pane_row_is_proved_by_its_pane_child() {
         (
             "livesilent",
             down,
-            none.clone(),
+            empty.clone(),
             r#"echo '[{"session":"main","pane_key":"7","stale":"no listener: refused"}]'"#
                 .to_string(),
             Some("its keeper does not answer. Try again. If it stays, look for the worker with `ps`, check with `ps -p <pid>` that it is this worker"),
@@ -485,23 +482,23 @@ async fn a_stored_exited_pane_row_is_proved_by_its_pane_child() {
         (
             "liveblind",
             down,
-            none.clone(),
+            empty.clone(),
             broken.to_string(),
             Some("boom. Try again. If it stays, look for the worker with `ps`, check with `ps -p <pid>` that it is this worker"),
         ),
         (
             "stalesock",
             down,
-            none.clone(),
+            empty.clone(),
             r#"echo '[{"session":"main","pane_key":"7","stale":"no listener: refused"}]'"#
                 .to_string(),
             Some("its keeper reads: no listener: refused"),
         ),
-        ("downblind", down, none.clone(), broken.to_string(), unread),
+        ("downblind", down, empty.clone(), broken.to_string(), unread),
         ("ended", up, pane(GONE_PID), none.clone(), None),
         ("taken", up, other, keeper(pid), None),
-        ("absent", gone, none.clone(), none.clone(), None),
-        ("rebooted", down, none.clone(), stale_old, None),
+        ("absent", gone, empty.clone(), none.clone(), None),
+        ("rebooted", down, empty.clone(), stale_old, None),
     ];
     for (tag, read, list, keepers, refusal) in cases {
         let home = short_home(tag);
@@ -509,13 +506,13 @@ async fn a_stored_exited_pane_row_is_proved_by_its_pane_child() {
             home.root(),
             "fno",
             &format!(
-                "#!/bin/sh\ncase \"$*\" in\n'mux pane read --server main --lines 1 7') {read} ;;\n'mux pane ls --server main --json') {list} ;;\n'mux pane keeper list --json') {keepers} ;;\n*) echo \"unexpected: $*\" >&2; exit 2 ;;\nesac\n"
+                "#!/bin/sh\ncase \"$*\" in\n'mux pane keeper list --json') {keepers} ;;\n*) echo \"unexpected: $*\" >&2; exit 2 ;;\nesac\n"
             ),
         );
+        read.serve(home.root(), list);
         let claims_root = home.root().join("claims-root");
         let spaces = home.root().join("spaces");
         let _fno = crate::claims::EnvVarGuard::set("FNO_BIN", stub.to_str().unwrap());
-        // No mux socket lives here, so the listing goes through the stub.
         let _mux = crate::claims::EnvVarGuard::set("FNO_MUX_DIR", home.root().to_str().unwrap());
         let _claims =
             crate::claims::EnvVarGuard::set("FNO_CLAIMS_ROOT", claims_root.to_str().unwrap());
@@ -569,6 +566,48 @@ async fn a_stored_exited_pane_row_is_proved_by_its_pane_child() {
     assert_the_shared_probe_reads_the_keeper();
 }
 
+/// What the mux server for a case does.
+#[derive(Clone, Copy)]
+enum Mux {
+    Up,
+    /// Answers the pane read with an error that names no absence.
+    Broken,
+    Gone,
+    /// No server listens.
+    Down,
+}
+
+impl Mux {
+    fn serve(self, dir: &std::path::Path, list: Option<Vec<fno_proto::PaneInfo>>) {
+        use fno_proto::{err_code, ControlCommand, ServerMsg};
+        let refuse = |code, msg: &str| ServerMsg::Err {
+            code,
+            msg: msg.to_string(),
+        };
+        if matches!(self, Mux::Down) {
+            return;
+        }
+        crate::fake_mux(dir, move |command| match command {
+            ControlCommand::PaneRead { pane, .. } => Some(match self {
+                Mux::Gone => refuse(err_code::DEAD_PANE, "no such pane: 7"),
+                Mux::Broken => refuse(err_code::VERSION_SKEW, "boom"),
+                _ => ServerMsg::PaneText {
+                    pane_id: pane,
+                    text: String::new(),
+                    block: None,
+                    pane_name: None,
+                    registry_fno_id: None,
+                },
+            }),
+            ControlCommand::PaneLs => Some(match list.clone() {
+                Some(panes) => ServerMsg::PaneList { panes },
+                None => refuse(err_code::VERSION_SKEW, "boom"),
+            }),
+            _ => None,
+        });
+    }
+}
+
 /// A file standing in for a keeper socket made before this boot.
 fn old_socket(home: &AgentsHome) -> std::path::PathBuf {
     let path = home.root().join("main-7.sock");
@@ -604,8 +643,7 @@ fn assert_the_shared_probe_reads_the_keeper() {
         new_socket.display()
     );
     let none = "printf '%s' '[]'";
-    let gone = "echo 'no such pane: 7' >&2; exit 1";
-    let down = "echo 'cannot reach session main: connection refused' >&2; exit 1";
+    let (gone, down) = (Mux::Gone, Mux::Down);
     let cases = [
         ("down-held", down, held.as_str(), PaneProbe::Unknown),
         ("lost-held", gone, held.as_str(), PaneProbe::Unknown),
@@ -622,10 +660,12 @@ fn assert_the_shared_probe_reads_the_keeper() {
             home.root(),
             "fno",
             &format!(
-                "#!/bin/sh\ncase \"$*\" in\n'mux pane read --server main --lines 1 7') {read} ;;\n'mux pane keeper list --json') {keepers} ;;\n*) echo \"unexpected: $*\" >&2; exit 2 ;;\nesac\n"
+                "#!/bin/sh\ncase \"$*\" in\n'mux pane keeper list --json') {keepers} ;;\n*) echo \"unexpected: $*\" >&2; exit 2 ;;\nesac\n"
             ),
         );
         let _fno = crate::claims::EnvVarGuard::set("FNO_BIN", stub.to_str().unwrap());
+        let _mux = crate::claims::EnvVarGuard::set("FNO_MUX_DIR", home.root().to_str().unwrap());
+        read.serve(home.root(), None);
         assert_eq!(crate::daemon::run_mux_pane_probe("main", 7), want, "{tag}");
         std::fs::remove_dir_all(home.root()).ok();
     }
@@ -719,10 +759,12 @@ async fn a_keeper_child_that_outlives_its_keeper_keeps_the_row_and_its_claims() 
         home.root(),
         "fno",
         &format!(
-            "#!/bin/sh\ncase \"$*\" in\n'mux pane read --server main --lines 1 7') echo 'cannot reach session main: connection refused' >&2; exit 1 ;;\n'mux pane keeper list --json') {held} ;;\n*) echo \"unexpected: $*\" >&2; exit 2 ;;\nesac\n"
+            "#!/bin/sh\ncase \"$*\" in\n'mux pane keeper list --json') {held} ;;\n*) echo \"unexpected: $*\" >&2; exit 2 ;;\nesac\n"
         ),
     );
     let _fno = crate::claims::EnvVarGuard::set("FNO_BIN", stub.to_str().unwrap());
+    // No server listens here.
+    let _mux = crate::claims::EnvVarGuard::set("FNO_MUX_DIR", home.root().to_str().unwrap());
     let mut pane = ask_row("p", Some("2020-01-01T00:00:00Z"));
     pane.status = AgentStatus::Exited;
     pane.harness = Some("codex".into());

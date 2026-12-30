@@ -499,3 +499,25 @@ fn no_output_carries_an_argument_of_any_row_kind() {
     assert_eq!(program_label("claude hello there"), "claude");
     assert_eq!(program_label("cargo test -p fno"), "cargo");
 }
+
+#[test]
+fn an_unrouted_pane_row_costs_the_fleet_unless_its_pane_is_proven_gone() {
+    let _env = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let _mux = crate::claims::EnvVarGuard::set("FNO_MUX_DIR", dir.path().to_str().unwrap());
+    let pane_row = |pane: u64| {
+        Row::from_value(&json!({"status": "live", "mux": {"session": "main", "pane_id": pane}}))
+            .unwrap()
+    };
+    // No server yet: the question is unanswered, so the row still costs.
+    assert!(unrouted_row_costs_fleet(&pane_row(7), None));
+    crate::fake_mux(dir.path(), |_| {
+        Some(fno_proto::ServerMsg::PaneList {
+            panes: vec![crate::fake_pane(7, 1, None)],
+        })
+    });
+    assert!(unrouted_row_costs_fleet(&pane_row(7), None));
+    assert!(!unrouted_row_costs_fleet(&pane_row(8), None));
+}

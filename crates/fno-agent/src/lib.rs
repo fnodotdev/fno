@@ -647,6 +647,37 @@ pub(crate) fn write_exec_stub(dir: &std::path::Path, name: &str, body: &str) -> 
     path
 }
 
+/// A mux server for session `main` on `dir/main.sock`: each control command gets `answer`'s reply, or a hang-up for `None`. Point `FNO_MUX_DIR` at `dir`.
+#[cfg(test)]
+pub(crate) fn fake_mux(
+    dir: &std::path::Path,
+    answer: impl Fn(fno_proto::ControlCommand) -> Option<fno_proto::ServerMsg> + Send + 'static,
+) {
+    let listener = std::os::unix::net::UnixListener::bind(dir.join("main.sock")).unwrap();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let Ok(fno_proto::ClientMsg::Control { command, .. }) =
+                fno_proto::read_msg_sync(&mut stream)
+            else {
+                continue;
+            };
+            if let Some(reply) = answer(command) {
+                fno_proto::write_msg_sync(&mut stream, &reply).ok();
+            }
+        }
+    });
+}
+
+/// One listed pane, built from the wire fields a reader cannot default.
+#[cfg(test)]
+pub(crate) fn fake_pane(pane_id: u64, child_pid: i64, fno_id: Option<&str>) -> fno_proto::PaneInfo {
+    serde_json::from_value(serde_json::json!({
+        "pane_id": pane_id, "squad_id": 1, "tab_id": 1, "cwd": "/",
+        "child_pid": child_pid, "title": null, "fno_id": fno_id,
+    }))
+    .unwrap()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
