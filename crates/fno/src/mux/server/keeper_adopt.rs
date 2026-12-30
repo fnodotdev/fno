@@ -22,6 +22,9 @@ pub(super) struct AdoptedKeeper {
     pub(super) argv: Vec<String>,
     pub(super) cwd: String,
     pub(super) placed: bool,
+    /// Session ids of the registry rows that name this pane. The argv keeps
+    /// the id the child launched with; a row follows a mid-session change.
+    pub(super) row_sessions: Vec<String>,
 }
 
 impl Core {
@@ -189,6 +192,27 @@ impl Core {
                 }
             }
         }
+        let rows = agents_view::registry_text()
+            .ok()
+            .and_then(|raw| agents_view::derive_rows(&raw, 0));
+        self.note_row_sessions(&rows.unwrap_or_default());
+    }
+
+    /// Stamp each adopted keeper with the session ids of the rows that name
+    /// its pane on this mux server.
+    pub(super) fn note_row_sessions(&mut self, rows: &[RegistryAgent]) {
+        for a in &mut self.keeper_adopted {
+            a.row_sessions = rows
+                .iter()
+                .filter(|r| {
+                    r.mux
+                        .as_ref()
+                        .is_some_and(|(s, p)| *s == self.session_name && *p == a.pane)
+                })
+                .filter_map(agent_harness_session_id)
+                .map(str::to_string)
+                .collect();
+        }
     }
 
     /// Wire one adopted keeper into this server: register its pane at `id`,
@@ -303,6 +327,7 @@ impl Core {
             argv,
             cwd,
             placed: false,
+            row_sessions: Vec::new(),
         });
         self.notice_all(format!(
             "keeper readopt: re-adopted pane {id} (child pid {}) from {}",
@@ -316,7 +341,8 @@ impl Core {
 
     /// Bind one stored worker member to its re-adopted pane, once. The join
     /// is the member's own identity read back out of the pane's argv: the
-    /// resumed session id, else the registered worker name (FNO_AGENT_SELF).
+    /// resumed session id, then a registry row with the member's session id
+    /// naming the pane, else the registered worker name (FNO_AGENT_SELF).
     /// The name decides only when one side carries no session id.
     /// Returns the pane and registers the `worker_pane` mapping restore's
     /// reconcile-first resume relies on, so a later resume FOCUSES the
@@ -336,6 +362,13 @@ impl Core {
         let by_session = open().find(|(_, a)| {
             session_id.is_some() && resume_target_from_argv(&a.argv).as_deref() == session_id
         });
+        let by_row = || {
+            open().find(|(_, a)| {
+                a.row_sessions
+                    .iter()
+                    .any(|s| Some(s.as_str()) == session_id)
+            })
+        };
         let by_name = || {
             open().find(|(_, a)| {
                 worker.is_some()
@@ -343,7 +376,7 @@ impl Core {
                     && (session_id.is_none() || resume_target_from_argv(&a.argv).is_none())
             })
         };
-        let index = by_session.or_else(by_name)?.0;
+        let index = by_session.or_else(by_row).or_else(by_name)?.0;
         let a = self.keeper_adopted.get_mut(index)?;
         a.placed = true;
         Some(a.pane)
