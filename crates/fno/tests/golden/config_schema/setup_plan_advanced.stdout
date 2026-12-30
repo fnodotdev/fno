@@ -766,6 +766,42 @@
       "doc": "Enable cross-model (codex/gemini) second-opinion review."
     },
     {
+      "path": "review.frontier.mode",
+      "type": "typing.Literal['off', 'advisory', 'hold']",
+      "default": "advisory",
+      "tier": "advanced",
+      "question": "",
+      "default_source": "",
+      "doc": "off skips the gate. advisory (default) reports an owed frontier review as a merge warning. hold is not available yet and reads as advisory with a warning."
+    },
+    {
+      "path": "review.frontier.min_band",
+      "type": "typing.Literal['low', 'medium', 'high', 'max']",
+      "default": "high",
+      "tier": "advanced",
+      "question": "",
+      "default_source": "",
+      "doc": "The lowest routing model band that counts as frontier (default high)."
+    },
+    {
+      "path": "review.frontier.seat",
+      "type": "str",
+      "default": "review-seat",
+      "tier": "advanced",
+      "question": "",
+      "default_source": "",
+      "doc": "The session name that receives owed frontier reviews (default review-seat)."
+    },
+    {
+      "path": "review.frontier.max_wait_minutes",
+      "type": "int",
+      "default": 120,
+      "tier": "advanced",
+      "question": "",
+      "default_source": "",
+      "doc": "Minutes after the head commit before an owed frontier review lapses (default 120)."
+    },
+    {
       "path": "style.word_cap.mail",
       "type": "int",
       "default": 80,
