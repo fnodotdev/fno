@@ -256,13 +256,16 @@ fn keeper_readopt_adopts_at_a_fresh_unreconciled_id_when_the_birth_id_is_taken()
         .map(|p| (p.pane_id, p.host))
         .collect();
     assert_eq!(
-        hosts[&pane],
+        hosts.get(&pane).cloned().flatten(),
         Some(crate::proto::PaneHost::Keeper {
             sock: sock.to_string_lossy().into_owned()
         }),
         "the listing names the socket the keeper was born on"
     );
-    assert_eq!(hosts[&squatter], Some(crate::proto::PaneHost::Inline));
+    assert_eq!(
+        hosts.get(&squatter).cloned().flatten(),
+        Some(crate::proto::PaneHost::Inline)
+    );
     let notices = drain_notices(&mut rx).join("\n");
     assert!(
         notices.contains("ku-3.sock") && notices.contains("as unreconciled"),
