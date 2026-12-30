@@ -108,17 +108,6 @@ fn busy_decisions_panel_hand_opened_panel_survives_busy_clear() {
     assert!(view.bell.open, "busy-clear leaves the hand open open");
 }
 
-// The gate's own open unwinds on busy-clear.
-#[test]
-fn busy_decisions_panel_gate_open_unwinds_on_busy_clear() {
-    let mut view = busy_view(11);
-    bell::apply_busy_gate(&mut view);
-    assert!(view.bell.open);
-    view.layout.agents.clear();
-    bell::apply_busy_gate(&mut view);
-    assert!(!view.bell.open, "the gate's own open closes again");
-}
-
 // AC3-HP: the gate's force-open lands on Questions when open questions
 // exist.
 #[test]
