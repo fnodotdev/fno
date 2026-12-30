@@ -370,10 +370,7 @@ fn unconfirmable_lane_keeps_draining_keeper_output() {
 
 #[test]
 fn a_screen_that_takes_keys_or_cannot_be_read_keeps_the_mail() {
-    for (tag, screen) in [
-        ("footer", "  enter select · esc back"),
-        ("unread", ""),
-    ] {
+    for (tag, screen) in [("footer", "  enter select · esc back"), ("unread", "")] {
         let rig = rig(tag);
         row_for(&rig, "pi", "sess-keep");
         let script = Script {
