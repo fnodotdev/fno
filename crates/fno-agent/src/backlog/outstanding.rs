@@ -1243,7 +1243,8 @@ fn render_questions(o: &Outstanding, ctx: &RenderCtx, lines: &mut Vec<String>) {
     }
     if has_stale {
         lines.push(
-            "  Answering a stale question records the decision but reaches nobody.".to_string(),
+            "  Answering a stale question records the decision but reaches nobody. A permission answer still reaches its waiting agent."
+                .to_string(),
         );
     }
     if has_unknown {
