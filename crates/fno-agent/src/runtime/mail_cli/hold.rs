@@ -643,10 +643,13 @@ fn named_in(digests: &[&str], ids: &[String]) -> HashSet<String> {
             };
             for (n, &at) in ticks.iter().enumerate() {
                 named.extend(crate::mail_header::delivered_msg_id(&line[at..]));
-                let span = match ticks.get(n + 1) {
-                    Some(&close) if flat => &line[at..=close],
-                    _ => line,
+                // A word typed right behind the digest lands on its last line.
+                let close = if flat {
+                    ticks.get(n + 1).copied()
+                } else {
+                    line.match_indices('`').nth(1).map(|(end, _)| end)
                 };
+                let span = close.map_or(line, |end| &line[at..=end]);
                 named.extend(crate::mail_header::held_release_fold_ids(span));
             }
         }

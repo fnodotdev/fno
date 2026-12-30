@@ -109,6 +109,8 @@ fn release_counts_only_mail_absent_from_the_transcript() {
         // The same digest steered onto one line names the same mail.
         let flat = digest.replace('\n', " ");
         assert_eq!(named_in(&[&flat], &ids).len(), 3);
+        // A person's word sent right behind the closing fold line changes nothing.
+        assert_eq!(named_in(&[&format!("{digest}ok")], &ids).len(), 3);
     });
 }
 
