@@ -190,3 +190,15 @@ fn a_portal_new_spawn_parses_the_wire_key() {
     let err = build_request("spawn", &rest).unwrap_err();
     assert_eq!(err, "--portal takes an index 0-255 or new");
 }
+
+#[test]
+fn an_ask_still_running_names_the_command_that_reads_its_answer() {
+    let result = serde_json::json!({"reply": null, "status": "in_flight", "turn_id": "t1"});
+    assert_eq!(
+        ask_line("kite", &result).as_deref(),
+        Some(
+            "kite is still working. Read the answer when it is done: \
+             fno agent session peek kite -n 1\n"
+        )
+    );
+}
