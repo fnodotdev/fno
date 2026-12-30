@@ -78,7 +78,7 @@ A lead answers a copy with `fno inbox outstanding clear <qid> --authority role`,
 
 ## Rows from another machine
 
-A question, answer or withdrawal from another machine applies when that machine's pinned key signed it. The question bus accepts a key the user confirmed: `fno-agent mail-remote key pin <host> <key>` confirms one, and `key forget <host>` removes it. The first read after an upgrade confirms the pins that stand then, and one notice names them. A first use by mail pins a key and does not confirm it. A row that does not apply waits, the question stays open, and `fno inbox outstanding` says which machine it came from and what to do. A signed answer shows the machine that sent it, never the user, so it grants no merge. The confirmed keys are in `machine_pins_confirmed.json` in the agents home, beside the pins.
+When a machine's pinned key signed a question, answer or withdrawal, another machine applies it. The question bus accepts a key the user confirmed: `fno-agent mail-remote key pin <host> <key>` confirms one, and `key forget <host>` removes it. The first read after an upgrade confirms the pins that stand then, and one notice names them. A first use by mail pins a key and does not confirm it. A row that does not apply waits, the question stays open, and `fno inbox outstanding` says which machine it came from and what to do. A signed answer shows the machine that sent it, never the user, so it grants no merge. The confirmed keys are in `machine_pins_confirmed.json` in the agents home, beside the pins.
 
 ## Asking with context
 
