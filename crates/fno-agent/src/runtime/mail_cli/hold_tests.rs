@@ -19,7 +19,8 @@ fn release_counts_only_mail_absent_from_the_transcript() {
         .unwrap();
         let rows = [
             json!({"id":"fmail-0123456789ab", "to":sid, "from":"lead", "kind":"send", "body":"seen"}),
-            json!({"id":"fmail-111111111111", "to":sid, "from":"lead", "kind":"send", "body":"new"}),
+            // Sent to the worker's name: the writer stores the session id in `to`.
+            json!({"id":"fmail-111111111111", "to":sid, "to_kind":"name", "from":"lead", "kind":"send", "body":"control: new"}),
         ];
         std::fs::write(
             bus.join("messages.jsonl"),
@@ -46,6 +47,10 @@ fn release_counts_only_mail_absent_from_the_transcript() {
         let msgs = read_bus(&bus);
         let prompt = crate::mail_notify_self::pending(&bus, &msgs, sid, &projects, &[], false);
         assert!(!prompt.lines.join("\n").contains("fmail-111111111111"));
+        std::fs::create_dir_all(bus.join("control-pending")).unwrap();
+        std::fs::write(bus.join("control-pending").join(format!("{sid}.flag")), "").unwrap();
+        assert!(crate::mail_control_drain::drain(&bus, sid)
+            .is_none_or(|l| !l.ids.iter().any(|id| id == "fmail-111111111111")));
 
         // A digest on record names the rows it carried, whatever the harness:
         // a try that read not-confirmed is never typed twice.
