@@ -52,6 +52,15 @@ const RAISE_POLL: Duration = Duration::from_millis(16);
 /// color precision re-arms on a present.
 const RAISE_SETTLE: Duration = Duration::from_millis(50);
 
+/// The overlay the shot opens. A front older than `--ui mail` cannot name that
+/// state, so a file name that starts with `mail` picks it too.
+fn picked_ui(named: Option<crate::UiShot>, out: &std::path::Path) -> Option<crate::UiShot> {
+    let mail = out
+        .file_stem()
+        .is_some_and(|stem| stem.to_string_lossy().starts_with("mail"));
+    named.or(mail.then_some(crate::UiShot::Mail))
+}
+
 pub fn run(opts: ShotOptions) -> i32 {
     let hold = opts.hold;
     SHOT_SIZE.get_or_init(|| opts.size);
@@ -83,12 +92,7 @@ pub fn run(opts: ShotOptions) -> i32 {
     let cmd = opts.cmd;
     let tap = opts.tap;
     let keys = opts.keys.clone();
-    // A front older than `--ui mail` cannot name that state, so a file
-    // name that starts with `mail` picks it too.
-    let named_mail = out
-        .file_stem()
-        .is_some_and(|stem| stem.to_string_lossy().starts_with("mail"));
-    let ui = opts.ui.or(named_mail.then_some(crate::UiShot::Mail));
+    let ui = picked_ui(opts.ui, &out);
     let sheet = opts.sheet;
     let draft = opts.draft.clone();
     let harness = opts.harness.clone();
