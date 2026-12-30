@@ -4460,7 +4460,7 @@ fn format_success(
     discover: bool,
 ) -> Option<String> {
     match command {
-        "ask" => ask_line(result),
+        "ask" => ask_line(name, result),
         "stop" => stop_line(name, result),
         "rm" => fno_agent::rm_receipt::receipt(name, result),
         "rename" => fno_agent::rename::receipt(name, result),
@@ -4479,7 +4479,7 @@ fn format_success(
 
 /// The `ask` line: a created agent's short id, an in-flight turn's receipt,
 /// or the reply verbatim.
-fn ask_line(result: &Value) -> Option<String> {
+fn ask_line(name: &str, result: &Value) -> Option<String> {
     // Create path (first contact): daemon returns {created: true, short_id: "..."}.
     // Python prints exactly `<short_id>\n` (no banner).
     if result
@@ -4502,13 +4502,11 @@ fn ask_line(result: &Value) -> Option<String> {
         if result.get("reply").is_none_or(Value::is_null)
             && result.get("status").and_then(|v| v.as_str()) == Some("in_flight")
         {
-            let turn_id = result
-                .get("turn_id")
-                .and_then(|v| v.as_str())
-                .unwrap_or("?");
+            // The newline is ours: a follow-up ask prints with `print!`, and
+            // the command must stay clear of the next shell prompt.
             return Some(format!(
-                "in flight: turn {turn_id} is still driving; the reply surfaces via \
-                         agent_ask_done"
+                "{name} is still working. Read the answer when it is done: \
+                 fno agent session peek {name} -n 1\n"
             ));
         }
         let reply = result.get("reply").and_then(|v| v.as_str()).unwrap_or("");
