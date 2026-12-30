@@ -283,6 +283,24 @@ fn plain_frame(session: &str, pane: u64) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output.stdout).to_string())
 }
 
+/// True when the pane's screen matches a blocked rule, so typed text would
+/// answer it. An unread frame or an unknown harness is not a yes.
+pub(crate) fn takes_keys(session: &str, pane: u64, harness: &str) -> bool {
+    let Ok(frame) = plain_frame(session, pane) else {
+        return false;
+    };
+    let Some(Ok(manifest)) = crate::manifest::load_manifest(harness, None) else {
+        return false;
+    };
+    manifest.any_blocked(&crate::readiness::ScreenView {
+        visible_text: &frame,
+        cursor_row: 0,
+        cursor_col: 0,
+        osc_title: None,
+        osc_progress: None,
+    })
+}
+
 /// The pane's manifest verdict as one state word, for callers that gate on
 /// busy or blocked and act otherwise: `working`/`blocked` when a rule
 /// matched, `unknown` when the frame matched no rule, `Err` when the pane
