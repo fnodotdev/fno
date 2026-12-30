@@ -299,16 +299,18 @@ fn identity_receipt_frame(
 /// identity: an unattributed pane is not proof the pane is idle, so an
 /// unreadable frame still refuses.
 fn plain_frame(session: &str, pane: u64) -> Result<String, String> {
-    let args: Vec<String> = vec![
+    let mut args: Vec<String> = vec![
         "mux".into(),
         "pane".into(),
         "read".into(),
-        "--server".into(),
-        session.to_string(),
         pane.to_string(),
         "--lines".into(),
         GATE_FRAME_LINES.into(),
     ];
+    // Empty names the default server.
+    if !session.is_empty() {
+        args.extend(["--server".into(), session.to_string()]);
+    }
     let output = run_mux_captured(&args, MUX_READ_TIMEOUT_S)
         .map_err(|err| format!("pane {pane} frame unreadable ({err}); refusing to type blind"))?;
     if !output.status.success() {
@@ -318,6 +320,70 @@ fn plain_frame(session: &str, pane: u64) -> Result<String, String> {
         ));
     }
     Ok(String::from_utf8_lossy(&output.stdout).to_string())
+}
+
+/// True when the pane's screen reads as an open composer. An unread frame or an
+/// unknown harness is not a yes, so nothing is typed and the mail is kept.
+pub(crate) fn shows_composer(session: &str, pane: u64, harness: &str) -> bool {
+    let Ok(frame) = plain_frame(session, pane) else {
+        return false;
+    };
+    let Some(Ok(manifest)) = crate::manifest::load_manifest(harness, None) else {
+        return false;
+    };
+    manifest.composer_open(&crate::readiness::ScreenView {
+        visible_text: &frame,
+        cursor_row: 0,
+        cursor_col: 0,
+        osc_title: None,
+        osc_progress: None,
+    })
+}
+
+/// True when the pane may still take the submit: a readable screen that no
+/// blocked rule matches. The composer holds the text now, so no idle rule is
+/// asked for.
+pub(crate) fn takes_submit(session: &str, pane: u64, harness: &str) -> bool {
+    let Ok(frame) = plain_frame(session, pane) else {
+        return false;
+    };
+    let Some(Ok(manifest)) = crate::manifest::load_manifest(harness, None) else {
+        return false;
+    };
+    !manifest.any_blocked(&crate::readiness::ScreenView {
+        visible_text: &frame,
+        cursor_row: 0,
+        cursor_col: 0,
+        osc_title: None,
+        osc_progress: None,
+    })
+}
+
+/// True when every pane the mux shows for claude `session` reads as an open
+/// composer: a write down its control socket lands on that same screen. No
+/// pane, no screen to protect.
+pub(crate) fn session_panes_take_text(session: &str) -> bool {
+    session_panes_all(session, |pane| shows_composer("", pane, "claude"))
+}
+
+/// `check` over each of `session's` panes. An unreadable answer from the mux
+/// fails; no mux binary means no pane.
+pub(crate) fn session_panes_all(session: &str, check: impl Fn(u64) -> bool) -> bool {
+    #[derive(serde::Deserialize)]
+    struct PaneRef {
+        pane_id: u64,
+    }
+    let args: Vec<String> = ["mux", "pane", "ls", "--json", "--fno-id", session]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let output = match run_mux_captured(&args, MUX_READ_TIMEOUT_S) {
+        Ok(output) => output,
+        Err(err) => return err.contains("was not found on PATH"),
+    };
+    output.status.success()
+        && serde_json::from_slice::<Vec<PaneRef>>(&output.stdout)
+            .is_ok_and(|panes| panes.iter().all(|p| check(p.pane_id)))
 }
 
 /// The pane's manifest verdict as one state word, for callers that gate on
