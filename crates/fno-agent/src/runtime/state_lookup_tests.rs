@@ -162,6 +162,9 @@ fn holds_session_id_reads_any_identity_field_and_never_a_related_row() {
     row.related_session_id = None;
     row.harness_session_id = Some(TURN.into());
     assert!(row.holds_session_id(TURN));
+    // A pi or opencode row has only this field, and its state reports match
+    // through the daemon's lookup.
+    assert!(crate::daemon::entry_holds_session(&row, TURN));
     row.harness_session_id = None;
     row.codex_session_id = Some(TURN.into());
     assert!(row.holds_session_id(TURN));

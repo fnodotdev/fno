@@ -670,13 +670,13 @@ function toolCalls(dir, tool, args) {
 // hooks.json runner: /bin/sh with the claude-shaped payload on stdin and
 // CLAUDE_PLUGIN_ROOT pointed at the resolved root.
 function makeProcRunner(dir, root) {
-  return async (command, payload, timeoutMs) => {
+  return async (command, payload, timeoutMs, extraEnv = {}) => {
     const proc = Bun.spawn(["/bin/sh", "-c", command], {
       cwd: dir,
       stdin: "pipe",
       stdout: "pipe",
       stderr: "pipe",
-      env: { ...HOOK_ENV(), CLAUDE_PLUGIN_ROOT: root ?? "" },
+      env: { ...HOOK_ENV(), CLAUDE_PLUGIN_ROOT: root ?? "", ...extraEnv },
     })
     proc.stdin.write(payload)
     proc.stdin.end()
@@ -691,7 +691,11 @@ function makeProcRunner(dir, root) {
 async function runSessionStart(root, dir, runProc, queue, sid) {
   if (!root || !sid) return false
   const payload = { hook_event_name: "SessionStart", cwd: dir, session_id: sid }
-  const stdouts = await runHooksJson(root, "SessionStart", payload, runProc)
+  // Names the harness, so the claude-shaped session report stands down: the
+  // plugin reports this session itself, as opencode.
+  const stdouts = await runHooksJson(root, "SessionStart", payload, (command, body, timeoutMs) =>
+    runProc(command, body, timeoutMs, { FNO_HOOK_HARNESS: "opencode" }),
+  )
   const texts = stdouts.map(hookContextText).filter(Boolean)
   if (texts.length) {
     const q = queue.get(sid) || []
@@ -953,10 +957,12 @@ function makeV2Io(ctx) {
     sendSynthetic: (sid, text) => ctx.session.synthetic({ sessionID: sid, text }),
     run: (argv, cwd) =>
       new Promise((resolve, reject) => {
-        execFile(argv[0], argv.slice(1), { cwd, timeout: SUBPROC_TIMEOUT_MS, env: HOOK_ENV() }, (err, stdout) => {
+        const child = execFile(argv[0], argv.slice(1), { cwd, timeout: SUBPROC_TIMEOUT_MS, env: HOOK_ENV() }, (err, stdout) => {
           if (err) reject(err)
           else resolve(String(stdout ?? ""))
         })
+        // The session report reads stdin to EOF: an open pipe hangs it.
+        child.stdin?.end()
       }),
   }
 }

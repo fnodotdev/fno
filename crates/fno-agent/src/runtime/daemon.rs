@@ -1642,7 +1642,7 @@ use codex_thread_resume::{
     ensure_codex_thread_handle, handle_reopen_thread, schedule_codex_thread_recovery,
 };
 pub(crate) use report::{find_uuid_backfill_row, UuidBackfill};
-use report::{flush_buffered_inside_leg, handle_report};
+use report::{flush_after_session_report, flush_buffered_inside_leg, handle_report};
 pub(crate) use thread_row_status::notify_transition;
 use thread_row_status::{
     codex_thread_on_done, codex_thread_on_status, gate_inside_leg_onto_row, notify_badge,
@@ -1808,7 +1808,10 @@ pub(super) async fn dispatch_agent(ctx: &Arc<Ctx>, req: &Request) -> Response {
         // SessionStart report: a per-harness hook posts the raw payload.
         Some(crate::session_report::SESSION_REPORT_COMMAND) => {
             run_blocking(ctx, req, |ctx: &Ctx, req: &Request| {
-                crate::session_report::handle_session_report(&ctx.home, &ctx.emitter, req)
+                let response =
+                    crate::session_report::handle_session_report(&ctx.home, &ctx.emitter, req);
+                flush_after_session_report(ctx, req);
+                response
             })
             .await
         }
@@ -1849,17 +1852,12 @@ fn derive_short_id(name: &str, registry: &state::Registry) -> String {
     format!("{base}-{}", now_compact())
 }
 
-/// Whether `e` records `uuid` as its resume target (any provider id field).
+/// Whether `e` records `uuid` as its own session id (any id field).
 /// `pub` so `subscribe` can resolve a hook report's `session_id` back to a row
 /// name using the daemon's own matching, never a forked lookup.
 pub fn entry_holds_session(e: &RegistryEntry, uuid: &str) -> bool {
-    e.codex_session_id.as_deref() == Some(uuid)
-        || e.gemini_session_id.as_deref() == Some(uuid)
-        || e.session_id.as_deref() == Some(uuid)
-        // Interactive claude (E1) records its pinned session in claude_session_uuid;
-        // the locked one-host re-check matches it here so a second writer on one
-        // session id is refused even when the file claim is unavailable.
-        || e.claude_session_uuid.as_deref() == Some(uuid)
+    // A pi, omp or opencode row carries its id in `harness_session_id` alone.
+    e.holds_session_id(uuid)
 }
 
 async fn handle_spawn(ctx: &Ctx, req: &Request) -> Response {

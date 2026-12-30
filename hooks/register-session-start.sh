@@ -59,6 +59,10 @@ elif [[ -n "${CODEX_PLUGIN_ROOT:-}" ]]; then
         SESSION_ID="${CODEX_THREAD_ID:-${CODEX_SESSION_ID:-}}"
     fi
 elif [[ -n "${CLAUDE_PLUGIN_ROOT:-}" ]]; then
+    # The opencode plugin runs these claude hooks and reports its session
+    # itself; a report here as claude mints a duplicate row. A real claude
+    # hook carries its session id, so a leaked stamp never silences one.
+    [[ "${FNO_HOOK_HARNESS:-}" == "opencode" && -z "${CLAUDE_CODE_SESSION_ID:-}" ]] && exit 0
     HARNESS="claude"; SESSION_ID="${CLAUDE_CODE_SESSION_ID:-}"
 else
     exit 0  # generic/unknown harness: nothing addressable to report
