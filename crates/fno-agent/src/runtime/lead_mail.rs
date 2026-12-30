@@ -220,6 +220,36 @@ pub fn send_routine(sender: &str, scope: &str, text: &str) -> bool {
     }
 }
 
+/// Whether the lead must act on a daemon notice. A kind nobody classified is
+/// `Act`: a stored notice waits for the next prompt, so a decision would wait.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Urgency {
+    Act,
+    Inform,
+}
+
+/// The notice door for a scope. `Inform` is stored for the holder's next
+/// prompt; `Act`, and an `Inform` that could not be stored, go live.
+pub(crate) fn send_to_scope(urgency: Urgency, sender: &str, scope: &str, text: &str) -> bool {
+    (urgency == Urgency::Inform && send_routine(sender, scope, text))
+        || send(sender, scope, text).is_ok()
+}
+
+/// The notice door for a session or row name. A stored `Inform` reads as
+/// reached on the durable lane; everything else takes the live wake.
+pub(crate) fn notify_session(
+    urgency: Urgency,
+    to: &str,
+    sender: &str,
+    text: &str,
+    runner: crate::burn_watch::Runner<'_>,
+) -> (bool, &'static str) {
+    if urgency == Urgency::Inform && store_routine(sender, to, text) {
+        return (false, "durable");
+    }
+    crate::burn_watch::wake_with_text(to, false, text, sender, runner)
+}
+
 #[cfg(test)]
 #[path = "lead_mail_tests.rs"]
 mod tests;

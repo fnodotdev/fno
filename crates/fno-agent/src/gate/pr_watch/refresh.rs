@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 
 use crate::pr_watch::status::{label as status_label, PLIST_FILENAME};
 
+// The 0.0.25 updater kills this leaf at 120s, and the bounce needs the rest.
+const UPDATE_RESTART_SECS: u64 = 90;
 const BOUNCE_SIDECAR: &str = "pr-watch-bounce.json";
 // A wedged job's `launchctl kickstart` was observed to HANG indefinitely; every
 // launchctl call in the bounce is timeout-guarded so a hung fix command can't be
@@ -549,6 +551,22 @@ pub(crate) fn refresh_watcher(
     )
 }
 
+/// An updater without its own restart step runs only this leaf on the new
+/// build, so the leaf swaps a drifted daemon. A hold is respected by the gate,
+/// and no outcome fails the refresh.
+fn restart_after_update(fno_binary: &str) {
+    use crate::bounded_cmd::OutputBounded as _;
+    let agent = Path::new(fno_binary).with_file_name("fno-agent");
+    if !agent.is_file() {
+        return;
+    }
+    let mut cmd = std::process::Command::new(agent);
+    cmd.args(["restart", "--if-drifted", "--no-codex-swap"]);
+    if let Err(error) = cmd.output_bounded(UPDATE_RESTART_SECS) {
+        eprintln!("pr-watch refresh: the daemon restart did not finish: {error}");
+    }
+}
+
 /// The leaf contract the Python `fno do pr watch refresh` command forwards
 /// to: the disabled skip line, else the refresh message plus the one `Heal:`
 /// readout line. The leaf never fails loud, so the exit code only names a
@@ -578,6 +596,12 @@ pub(crate) fn leaf_output(args: &[String]) -> (String, i32) {
             }
         }
         i += 1;
+    }
+    // Before the watcher's consent gate: the daemon swap does not depend on it.
+    if caller == "update" {
+        if let Some(bin) = fno_binary.as_deref() {
+            restart_after_update(bin);
+        }
     }
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     // Consent for a HOME-global launchd bootstrap reads the HOME-global

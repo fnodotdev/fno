@@ -316,6 +316,33 @@ fn a_promoted_resume_wakes_over_the_daemon_whether_loaded_or_not() {
     let absent = |_s: &str, _p: u64| PaneProbe::Absent;
     let entry = codex_pane_entry_json();
 
+    // A pane that cannot be proven gone gets no second writer.
+    {
+        let _env = crate::claims::test_env_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _fno = crate::claims::EnvVarGuard::set("FNO_BIN", "/nonexistent/fno");
+        let unknown = |_s: &str, _p: u64| PaneProbe::Unknown;
+        let held = tmp_home("wake-held");
+        push_codex_pane_row(&held, "w0", "sess-0");
+        let refused = codex_resume_route(
+            "w0",
+            &entry,
+            "sess-0",
+            Some("continue"),
+            "/tmp/x",
+            "w0",
+            &[],
+            &held,
+            &unknown,
+            &|| Ok(Vec::new()),
+            &ScriptedViewport::new("idle codex tui"),
+            &|| false,
+            true,
+        );
+        assert_eq!(refused, Some(13));
+    }
+
     // Arm A: the thread is loaded - the original wake + viewport + rebind.
     let home = tmp_home("wake-hp");
     push_codex_pane_row(&home, "w1", "sess-1");
@@ -763,6 +790,59 @@ fn parked_route_skips_the_revive_when_the_ruling_parks() {
     assert_eq!(code, Some(0));
     assert_eq!(revives.get(), 1);
     assert_eq!(injects.borrow().len(), 1);
+}
+
+#[test]
+fn a_parked_revive_lifts_the_exited_row_live() {
+    let uuid = "0a1b2c3d-4e5f-6071-8293-a4b5c6d7e8f9";
+    let (_temp, home) = parked_home("parked-flip");
+    seed_exited_row(&home, "parked-w", uuid);
+    let revives = std::cell::Cell::new(0u32);
+    let injects = std::cell::RefCell::new(Vec::new());
+    let code = run_parked_route(
+        &home,
+        Some("blocked"),
+        false,
+        Ok(()),
+        vec![Ok(())],
+        Some("go"),
+        &[],
+        &revives,
+        &injects,
+    );
+    assert_eq!(code, Some(0));
+    assert_eq!(revives.get(), 1);
+    let row = crate::state::load_registry(&home.registry_json())
+        .unwrap()
+        .entries
+        .remove(0);
+    assert_eq!(row.status, crate::AgentStatus::Live);
+    assert!(row.exited_at.is_none());
+    assert_eq!(row.fno_id.as_deref(), Some("fid-keep"));
+
+    // A worker still on the roster delivers without a revive: the row stays.
+    let (_temp2, home2) = parked_home("parked-noflip");
+    seed_exited_row(&home2, "parked-w", uuid);
+    let revives = std::cell::Cell::new(0u32);
+    let code = run_parked_route(
+        &home2,
+        Some("blocked"),
+        true,
+        Ok(()),
+        vec![Ok(())],
+        Some("go"),
+        &[],
+        &revives,
+        &injects,
+    );
+    assert_eq!(code, Some(0));
+    assert_eq!(revives.get(), 0);
+    let row = crate::state::load_registry(&home2.registry_json())
+        .unwrap()
+        .entries
+        .remove(0);
+    assert_eq!(row.status, crate::AgentStatus::Exited);
+    assert!(row.exited_at.is_some());
 }
 
 #[test]

@@ -255,6 +255,9 @@ fn the_report_shape_and_wire_fold_hold() {
     fold_wire_line("  full failure output: /x/auto-wire-failures.log", &mut rep);
     fold_wire_line("  Claude Code: installed", &mut rep);
     fold_wire_line("  Codex CLI: already installed", &mut rep);
+    let approved = crate::setup_autowire::Outcome::Already(String::new());
+    let approved = crate::setup_autowire::codex_hooks_line(&approved).unwrap();
+    fold_wire_line(&approved, &mut rep);
     fold_wire_line(
         "  pi: needs a manual finish - locate the extension",
         &mut rep,
@@ -264,7 +267,7 @@ fn the_report_shape_and_wire_fold_hold() {
         "  no agent CLIs detected on PATH - nothing to wire.",
         &mut rep,
     );
-    assert_eq!(rep.done.len(), 2);
+    assert_eq!(rep.done.len(), 3);
     assert_eq!(rep.needs_human.len(), 2);
     assert_eq!(rep.skipped.len(), 1);
     assert!(rep.restart_needed, "a fresh install must ask for a restart");

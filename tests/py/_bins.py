@@ -62,7 +62,8 @@ def _script_door_json(*args: str, stdin: Optional[str] = None) -> Any:
     if binary is None:
         raise RuntimeError("no fno-agent binary (cargo build -p fno-agent)")
     proc = subprocess.run([str(binary), "backlog", "script-door", *args],
-                          input=stdin, capture_output=True, text=True, timeout=120)
+                          input=stdin, capture_output=True, text=True, timeout=120,
+                          env={**os.environ, "FNO_FRONT_DOOR": "1"})
     if proc.returncode != 0:
         raise RuntimeError(proc.stderr.strip() or f"script-door {args[0]} exited {proc.returncode}")
     return json.loads(proc.stdout)

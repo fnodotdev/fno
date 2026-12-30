@@ -32,7 +32,7 @@ fn fleet_doors_exec_fno_agent_with_their_action_words() {
     stub(&worker, "#!/bin/sh\necho 'pass a lane' >&2\nexit 2\n");
 
     let cases: [(&[&str], &str); 2] = [
-        (&["do", "loops", "status"], "loops status"),
+        (&["agent", "loop", "control", "status"], "loops status"),
         (
             &["agent", "admit", "autonomy", "status"],
             "spawn-overlay autonomy status",

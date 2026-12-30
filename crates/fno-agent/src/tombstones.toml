@@ -13,9 +13,9 @@
 # behind the front door (`fno worktree <leaf>`, `fno agent workspace ...`).
 "runtime" = "`fno agent workspace` - worktree lifecycle and worker registration (`register-worker` moved there with it)"
 
-# Four top-level groups whose every leaf scored zero in `command-callers.py
-# --dead`: no skill, doc, script, hook, or cli/src argv named any of them.
-# Confirmed by a second whole-repo walk sharing no code with that tool.
+# Four top-level groups whose every leaf scored zero in a whole-repo caller
+# sweep: no skill, doc, script, hook, or cli/src argv named any of them.
+# Confirmed by a second whole-repo walk sharing no code with that sweep.
 # The implementation packages left with the residue port (the contract
 # lives in crates/fno-agent/src/eval/delivery_eval.rs and plan_schema.rs);
 # what was already gone is the invocable surface. The wake signal reader
@@ -30,7 +30,7 @@
 "backlog inbox" = "`fno backlog capture` - the same command. `inbox` was a second registration of the identical Typer app, so every one of its nine subcommands was a duplicate of a `capture` subcommand"
 
 # --- Leaves with zero callers anywhere a contributor reads, confirmed by a
-# second whole-repo walk sharing no code with `command-callers.py --dead`. A
+# second whole-repo walk sharing no code with the first sweep. A
 # zero is a candidate, not a ruling: `loops resume-all` also scored zero and
 # STAYS, because it is the only release for the `pause-all` kill switch and
 # deleting it would strand a paused fleet.
@@ -56,7 +56,7 @@
 "claim lane-count" = "`fno agent claim list` - it shows the live claims this counted"
 "resume receipt version" = "nothing - the schema version had no reader; `fno do resume receipt validate` fails on a version it cannot read"
 "runtime probe" = "`fno doctor` - the live environment-health check"
-"runtime reap-dead-workers" = "`fno agent reap` - the live dead-row GC, and the same sweep the daemon runs on its idle tick"
+"runtime reap-dead-workers" = "`fno agent registry reap` - the live dead-row GC, and the same sweep the daemon runs on its idle tick"
 "state list-fields" = "nothing - the field list had no reader; the schema is `cli/src/fno/schemas`"
 "state path" = "nothing - it resolved only `ledger`, and nothing called it. The ledger file it named is gone"
 "state validate" = "nothing - `fno do state set` validates on write, which is where an invalid field is actually stopped"

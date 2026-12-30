@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# The test drives fno-agent itself, so it stands for the front door.
+export FNO_FRONT_DOOR=1
 
 # This probe covers the mux-side identity claim. Thread PTY survival is already
 # exercised by the daemon client tests in crates/fno-agent/src/client.rs.

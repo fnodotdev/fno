@@ -1,4 +1,5 @@
-//! `fno-agent` client entrypoint. Parses a command + flags into a JSON-RPC
+//! `fno-agent` client entrypoint, a library module that `bin/fno-agent.rs` and
+//! an `fno` started under that name both run. Parses a command + flags into a JSON-RPC
 //! request, lazy-starts the daemon, forwards the request, prints the result,
 //! and maps the daemon's error code to a process exit code. Power users can
 //! call it directly.
@@ -13,7 +14,7 @@ use fno_agent::paths::AgentsHome;
 use fno_agent::protocol::{ErrorCode, Request, ResponsePayload};
 use fno_agent::provider::{known_providers_csv, KNOWN_PROVIDERS};
 use fno_agent::spawn::pane_origin::{apply_pane_origin_default, seatable_caller_pane};
-use fno_agent::usage::{command_help, command_usage, CLIENT_COMMAND_USAGE};
+use fno_agent::usage::{help_text, CLIENT_COMMAND_USAGE};
 use serde_json::{json, Map, Value};
 use std::io::IsTerminal;
 
@@ -134,7 +135,16 @@ const ALL_CLIENT_ACTIONS: &[&str] = &[
     "wait",
 ];
 
-fn main() {
+/// Runs one `fno-agent` command and leaves the process with its code.
+pub fn main() {
+    // Raise this process's own open-file soft limit once, here, before the
+    // daemon or any one-shot command spawns a thread or a child: every
+    // later fork of this process inherits the raised value for free
+    // (crates/fno-agent/src/spawn/subprocess_ask.rs).
+    // `fno`'s own entry point (crates/fno/src/main.rs) carries the same
+    // call: the real daemon runs in process there, through
+    // `fno agent internal runtime daemon`, and never reaches this bin.
+    fno_agent::spawn::subprocess_ask::raise_nofile_cap_for_children();
     // git replace refs show other content than a commit holds. Every git this
     // process starts ignores them.
     std::env::set_var("GIT_NO_REPLACE_OBJECTS", "1");
@@ -144,7 +154,9 @@ fn main() {
     let handed_over = fno_agent::old_spelling::take_front_door();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(moved) = fno_agent::old_spelling::direct(&args).filter(|_| !handed_over) {
-        moved.tell();
+        if moved.refuse() {
+            fno_agent::usage_events::exit_cli(2);
+        }
     }
     // Debug breadcrumbs: with `debug = true` in the global config the
     // invocation names the log and records itself before any door can exit
@@ -478,18 +490,8 @@ fn command_help_exit(command: &str, args: &[String]) -> Option<i32> {
                 .any(|(name, _)| op.as_str() == *name)
         });
     if !status_leaf && !nested_overlay_op && is_help_request(args.get(1..).unwrap_or_default()) {
-        // A command with a full help body owns its --help; the one-line table
-        // entry stays for the top-level list.
-        if let Some(body) = command_help(command) {
-            if body.starts_with("fno agent ") || body.starts_with("fno mail ") {
-                println!("Usage: fno-agent {command} [args]\n\n{body}");
-            } else {
-                println!("{body}");
-            }
-            return Some(0);
-        }
-        if let Some(usage) = command_usage(command) {
-            println!("usage: fno-agent {usage}");
+        if let Some(text) = help_text(command) {
+            println!("{text}");
             return Some(0);
         }
     }
@@ -953,6 +955,23 @@ fn run_client_spawn(
         return Some(code);
     }
     // A relay checked for the host it picked. Every other lane is born here.
+    // A Codex worker born here on an unapproved plugin copy, with no bypass,
+    // runs with no fno hooks. A relayed or cloud worker reads another copy.
+    if substrate != "cloud" && params.pointer("/provider").and_then(Value::as_str) == Some("codex")
+    {
+        let harness_args: Vec<String> = params
+            .pointer("/harness_args")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect();
+        if let Some(refusal) = fno_agent::codex_hook_trust::spawn_refusal(&harness_args) {
+            eprintln!("fno agent spawn: {refusal}");
+            return Some(2);
+        }
+    }
     if substrate == "bg" {
         if let Err(refusal) = fno_agent::spawn_portal::check_before_birth(params, agent_name, None)
         {
@@ -1094,6 +1113,11 @@ fn admit_client_spawn(
         return Err(2);
     }
     lease.promotion = fno_agent::spawn_promote::plan(params, agent_name, &substrate)?;
+    // A local promote with the lead loop off launches and records nothing:
+    // the gate refuses before every settle. A relay skips it: that host owns lead.enabled.
+    if !relays_elsewhere {
+        fno_agent::spawn_promote::lead_gate(&lease.promotion)?;
+    }
     if params["dry_run"] == true {
         println!(
             "{}",
@@ -1351,6 +1375,9 @@ fn hold_daemon_spawn_gate(
                 flags: daemon_gate_flags,
                 seed: daemon_gate_seed.clone(),
                 route_provider: daemon_gate_route_provider.clone(),
+                // The params key "provider" holds the harness value (the axis
+                // rename); nothing writes "harness" into request params.
+                harness: fno_agent::spawn_gate_command::payload_str(params, "provider"),
                 node: fno_agent::spawn_gate::gate_node_from_params(params),
                 ..fno_agent::spawn_promote::gate_input(lease.promotion.as_ref())
             },
@@ -1668,7 +1695,7 @@ fn client_spawn(
     )?;
     if seed.sandboxed {
         if let Err((code, reason)) = fno_agent::sandbox_launch::arm(home, &seed.cwd) {
-            eprintln!("fno-agent spawn: [sandbox] refused: {reason}");
+            eprintln!("fno agent spawn: [sandbox] refused: {reason}");
             if let Some(g) = gate_guard.as_mut() {
                 g.release();
             }
@@ -1738,7 +1765,7 @@ fn spawn_lane<'p>(home: &AgentsHome, params: &'p Value, name: &str) -> Result<Sp
     // A payload command the node does not derive runs as named, with a notice.
     let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     if let Some(notice) = fno_agent::node_seed::spawn_payload_command_notice(params, &cwd) {
-        eprintln!("fno-agent spawn: notice: {notice}");
+        eprintln!("fno agent spawn: notice: {notice}");
     }
 
     let provider_param = params.get("provider").and_then(|v| v.as_str());
@@ -1939,7 +1966,7 @@ fn spawn_seed(params: &Value, lane: &SpawnLane<'_>) -> Result<SpawnSeed, i32> {
         match fno_agent::sandbox_launch::check(&cwd, lane.provider, lane.public_substrate) {
             Ok(sandboxed) => sandboxed,
             Err((code, reason)) => {
-                eprintln!("fno-agent spawn: {reason}");
+                eprintln!("fno agent spawn: {reason}");
                 return Err(code);
             }
         };
@@ -1963,7 +1990,7 @@ fn spawn_seed(params: &Value, lane: &SpawnLane<'_>) -> Result<SpawnSeed, i32> {
         // The receipt names the laws the seed carries: stderr keeps
         // stdout/JSON clean for the line-by-line receipt consumers.
         eprintln!(
-            "fno-agent spawn: seed carries {} active fleet decision(s): {}",
+            "fno agent spawn: seed carries {} active fleet decision(s): {}",
             fleet_laws.len(),
             fleet_laws.join("; ")
         );
@@ -2080,6 +2107,9 @@ fn run_spawn_gate(
                 flags,
                 seed: fno_agent::spawn_phase::params_seed(&params),
                 route_provider: fno_agent::claude_adopt::gate_route_provider(&params),
+                // The params key "provider" holds the harness value (the axis
+                // rename); nothing writes "harness" into request params.
+                harness: fno_agent::spawn_gate_command::payload_str(params, "provider"),
                 node: fno_agent::spawn_gate::gate_node_from_params(&params),
                 account: params
                     .get("account")
@@ -4274,6 +4304,16 @@ fn finish_spawn_request(
         }
         if let Some(c) = cwd {
             params.insert("spawned_by_cwd".into(), Value::String(c));
+        }
+    }
+    if params.contains_key("spawned_by_explicit") {
+        let text = |key: &str| params.get(key).and_then(Value::as_str).map(String::from);
+        if let Some(session) = text("spawned_by_session") {
+            fno_agent::spawn_lineage::set_explicit_parent(
+                &session,
+                text("spawned_by_harness"),
+                text("spawned_by_cwd"),
+            );
         }
     }
     // With --name the whole positional tail is the message; without it the

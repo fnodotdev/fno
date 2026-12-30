@@ -15,7 +15,7 @@ fno is an orchestration loop that ships software. It plans, builds, reviews, and
 Start with the CLI:
 
 ```
-curl -fsSL fno.sh | sh
+curl -fsSL https://fno.sh | sh
 ```
 
 When `uv` is missing the script installs it first. The install lands the `fno` CLI with its bundled binaries and adds the tool bin to your PATH. It then wires the plugin into every agent CLI it detects: `claude`, `codex`, `opencode`, `pi`, `agy`, `gemini`. Each harness prints one summary line. Then it runs the one-time setup with its defaults. Set `FNO_NO_WIRE=1` to skip both steps. The plugin install routes do the same work. `fno config setup run --check` names anything the machine still lacks, each with its fix. The per-harness commands below wire a harness by hand.

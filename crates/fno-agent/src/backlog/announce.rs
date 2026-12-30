@@ -494,7 +494,7 @@ fn parse_send_args(args: &[String]) -> Result<SendArgs, String> {
 
 /// Usage line printed on arg or authority refusal.
 fn send_usage() -> &'static str {
-    "usage: fno-agent announce send --scope <all|leads|<team>|project:<p>> \
+    "usage: fno mail announce send --scope <all|leads|<team>|project:<p>> \
      [--subject S] [--expires 24h] [--urgent] --from <sender> \
      --sender-kind <operator|agent> [--from-session <id>] [--json|-J]  (body on stdin)"
 }
@@ -990,7 +990,7 @@ fn render_block(m: &Value) -> String {
     let header = crate::mail_header::render_header(
         crate::mail_header::HeaderForm::Mention,
         sender,
-        &crate::numbers::mail_token(id),
+        id,
         third.as_deref(),
     );
     format!("{header}\n{body}")
@@ -1354,7 +1354,7 @@ pub(crate) fn run_announce_status(args: &[String], paths: &AnnouncePaths) -> i32
         }
     }
     if id.is_empty() {
-        eprintln!("usage: fno-agent announce status <id> [--json|-J]");
+        eprintln!("usage: fno mail announce status <id> [--json|-J]");
         return 2;
     }
 
@@ -1397,7 +1397,7 @@ pub(crate) fn run_announce_status(args: &[String], paths: &AnnouncePaths) -> i32
 pub fn run_announce(args: &[String]) -> i32 {
     let Some(sub) = args.first() else {
         eprintln!(
-            "usage: fno-agent announce <send|read|status> ...  (one announcement, one bus line)"
+            "usage: fno mail announce <send|read|status> ...  (one announcement, one bus line)"
         );
         return 2;
     };

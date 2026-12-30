@@ -320,7 +320,7 @@ fn report(
         };
         report.rows.push(BandRow {
             pid,
-            command: row.command.chars().take(80).collect(),
+            command: crate::footprint_cause::program_label(&row.command),
             kind: kind.clone(),
             cause: cause(pid, band, &parents, changes, &birth),
             remedy,

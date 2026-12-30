@@ -22,7 +22,6 @@
 
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use std::collections::{HashMap, HashSet};
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
@@ -439,20 +438,14 @@ pub fn blob_hashes(repo_root: &Path, paths: &[&Path]) -> HashMap<PathBuf, String
     if paths.is_empty() {
         return map;
     }
-    let Ok(mut child) = fno_proto::git::git_in(repo_root)
-        .args(["hash-object", "--stdin-paths"])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
+    let mut cmd = fno_proto::git::git_in(repo_root);
+    cmd.args(["hash-object", "--stdin-paths"]);
+    let input: String = paths.iter().map(|p| format!("{}\n", p.display())).collect();
+    // The paths go in on a writer thread, so git's output past the pipe
+    // buffer cannot deadlock the feed.
+    let Ok(out) =
+        crate::bounded_cmd::output_with_timeout_stdin(cmd, crate::bounded_cmd::LOCAL_SECS, &input)
     else {
-        return map;
-    };
-    if let Some(stdin) = child.stdin.as_mut() {
-        for p in paths {
-            let _ = writeln!(stdin, "{}", p.display());
-        }
-    }
-    let Ok(out) = child.wait_with_output() else {
         return map;
     };
     if !out.status.success() {

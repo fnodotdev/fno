@@ -102,7 +102,7 @@ fno backlog update <id> tags+=<tag>            # add one tag, e.g. area:mail (se
 The operator form (`field=value`, `field+=value`, `field-=value`) covers every field. `fno backlog update --help` lists them by kind.
 
 
-`<id>` resolves by canonical id (`ab-1a2b3c4d`), title-derived slug (`dashless-spawn`), or bare hex (`1a2b3c4d`). A display number (`x-15`) resolves through the number table. With `backlog.id_mode` set to `sequential`, `x-15` is the id itself, and the shell id checks accept that shape. A number no store holds refuses with both forms named, so a typed token never acts on a different node.
+`<id>` resolves by canonical id (`ab-1a2b3c4d`), title-derived slug (`dashless-spawn`), or bare hex (`1a2b3c4d`). A display number (`x-15`) resolves through the number table. Every write door resolves the same set: slugs, bare hex, and display numbers, so a write lands on the record a read named. With `backlog.id_mode` set to `sequential`, `x-15` is the id itself, and the shell id checks accept that shape. A number no store holds refuses with both forms named, so a typed token never acts on a different node.
 
 When a PR opens outside the Footnote PR path, acquire the owner claim with `fno agent claim acquire node:<id> --holder <worker>`, then record the primary PR with `fno backlog update <id> pr_number=<n>`. The claim lockfile is the owner source, and the update receipt reports its owner, PR, and status. `--add-pr` records only an additional PR and can leave a ready node offered for dispatch. Without a claim lockfile, the owner reads as `unknown`.
 
@@ -151,6 +151,7 @@ audience and the why file the node, and `--done-means` (the acceptance a merge
 check can read) plus a customer node's `customer:<persona>` become required
 when the node is scoped - the move to ready, a blueprint, or target start all
 refuse until both are set (`fno backlog update <id> done_means=...`).
+A project with no persona file owes no persona: there `customers` is enough to start.
 At filing an agent has seen a symptom, not who it hurts, so nothing forces a
 guessed persona or acceptance onto the board score. A `--parent` create carries the
 parent's scope and the receipt says so. Unsure? Pass `--audience ask`: the row

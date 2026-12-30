@@ -40,7 +40,7 @@ pub enum OpenPrVerdict {
 
 /// The candidate conjuncts are exactly the three the open-PR keep has
 /// always used: the node carries `pr_number`, its recorded `merge_status`
-/// is not `merged`, and this session has a `do` row on it. The attribution
+/// is not `merged`, and this session has an execute or ship row on it. The attribution
 /// gate is unchanged, so a session that never drove the PR pays no read.
 /// `quiet_past_grace` is the read gate: a row inside the grace window is
 /// kept by `Active` anyway and a row with no age by `TranscriptUnresolved`
@@ -92,6 +92,60 @@ pub fn open_pr_verdict(
             pr,
         },
     }
+}
+
+/// The additional-PR read: `(url, cwd)`, with the three answers of
+/// [`PrStateRead`].
+pub type ExtraPrStateRead<'a> = &'a mut dyn FnMut(&str, &str) -> Option<bool>;
+
+/// The open-PR question over every node the session executed or shipped,
+/// ended rows included, for a row quiet past the grace: each node's
+/// primary through [`open_pr_verdict`], then each additional PR no settle
+/// rule closes. The current node asks first, so a keep names it. The
+/// first open or unread answer holds; `Settled` names the first PR that
+/// read settled when every candidate did; `None` when no candidate exists.
+pub fn session_open_pr(
+    graph: &GraphRead,
+    sid: &str,
+    current: Option<&str>,
+    cwd: &str,
+    pr_read: PrStateRead,
+    extra_read: ExtraPrStateRead,
+) -> OpenPrVerdict {
+    let Some(driven) = graph.do_nodes.get(&sid.to_ascii_lowercase()) else {
+        return OpenPrVerdict::None;
+    };
+    let mut nodes: Vec<&str> = driven.iter().map(String::as_str).collect();
+    nodes.sort_unstable();
+    if let Some(at) = current.and_then(|cur| nodes.iter().position(|n| *n == cur)) {
+        let cur = nodes.remove(at);
+        nodes.insert(0, cur);
+    }
+    let mut settled = OpenPrVerdict::None;
+    for node in nodes {
+        match open_pr_verdict(graph, sid, node, cwd, true, Some(&mut *pr_read)) {
+            OpenPrVerdict::None => {}
+            found @ OpenPrVerdict::Settled { .. } => {
+                if matches!(settled, OpenPrVerdict::None) {
+                    settled = found;
+                }
+            }
+            held => return held,
+        }
+        for (pr, url) in graph.open_extras.get(node).into_iter().flatten() {
+            let (node, pr) = (node.to_string(), *pr);
+            match extra_read(url.as_str(), cwd) {
+                Some(true) => return OpenPrVerdict::Holds { node, pr },
+                None => return OpenPrVerdict::Unread { node, pr },
+                Some(false) => {
+                    if matches!(settled, OpenPrVerdict::None) {
+                        settled = OpenPrVerdict::Settled { node, pr };
+                    }
+                }
+            }
+        }
+    }
+    settled
 }
 
 /// The open PR on the branch checked out at `cwd`, for a worker whose node

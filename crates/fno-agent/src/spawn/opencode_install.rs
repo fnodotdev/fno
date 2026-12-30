@@ -114,7 +114,7 @@ fn debug_paths_config_row(bin: &str) -> Option<String> {
     None
 }
 
-fn is_footnote_tree(root: &Path) -> bool {
+pub(crate) fn is_footnote_tree(root: &Path) -> bool {
     root.join(".claude-plugin").join("plugin.json").is_file()
         && root
             .join("cli/src/fno/setup/assets/opencode/footnote.js")
@@ -152,46 +152,6 @@ fn resolve_source(cwd: &Path) -> Result<PathBuf, String> {
          run `fno config setup` first, or point FNO_REPO_ROOT at a footnote checkout",
         tried.join(", ")
     ))
-}
-
-const SOURCE_REPO_URL: &str = "https://github.com/fnodotdev/fno";
-
-/// A package install ships binaries only, so a clean machine has no footnote
-/// tree. Install-time only (the read-only status callers never touch the
-/// network): shallow-clone the release tag matching this build, else the
-/// default branch, into `install/opencode-src`, replaced wholesale each run so
-/// it never goes stale.
-fn fetch_source() -> std::io::Result<PathBuf> {
-    let dest = crate::plugin_install::state_root()
-        .join("install")
-        .join("opencode-src");
-    let url = std::env::var("FNO_SOURCE_REPO_URL")
-        .ok()
-        .filter(|u| !u.is_empty())
-        .unwrap_or_else(|| SOURCE_REPO_URL.to_string());
-    let tag = format!("v{}", env!("CARGO_PKG_VERSION"));
-    let mut last = String::new();
-    for branch in [Some(tag.as_str()), None] {
-        std::fs::remove_dir_all(&dest).ok();
-        if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let mut cmd = fno_proto::git::git_in(".");
-        cmd.args(["clone", "--depth", "1", "--quiet"]);
-        if let Some(b) = branch {
-            cmd.args(["--branch", b]);
-        }
-        cmd.arg(&url).arg(&dest);
-        match cmd.output_bounded(crate::bounded_cmd::NET_SECS) {
-            Ok(out) if out.status.success() && is_footnote_tree(&dest) => return Ok(dest),
-            Ok(out) => last = String::from_utf8_lossy(&out.stderr).trim().to_string(),
-            Err(e) => last = e.to_string(),
-        }
-    }
-    Err(std::io::Error::other(format!(
-        "fetching {url} into {} failed: {last}",
-        dest.display()
-    )))
 }
 
 fn plugin_version(root: &Path) -> String {
@@ -637,7 +597,13 @@ fn write_manifest(conf: &Path, manifest: &Manifest) -> Result<(), String> {
 pub fn install(cwd: &Path) -> Result<InstallReceipt, String> {
     let root = match resolve_source(cwd) {
         Ok(root) => root,
-        Err(missing) => fetch_source().map_err(|fetch| format!("{missing}; {fetch}"))?,
+        // A machine with no tree gets this release's own, then OpenCode
+        // reads it like any other source.
+        Err(missing) => match crate::plugin_tree::ensure_for_sibling() {
+            Ok(Some(root)) => root,
+            Ok(None) => return Err(missing),
+            Err(fetch) => return Err(format!("{missing}; {fetch}")),
+        },
     };
     let version = plugin_version(&root);
     let bin = opencode_bin();
@@ -649,7 +615,6 @@ pub fn install(cwd: &Path) -> Result<InstallReceipt, String> {
     manifest.opencode_contract = contract.label().to_string();
     let mut written = 0;
     let mut skipped = 0;
-    let mut removed = 0;
     let mut kept: Vec<String> = Vec::new();
     let mut replaced_legacy: Vec<LegacyReplacement> = Vec::new();
     for (rel, bytes) in &entries {
@@ -696,33 +661,7 @@ pub fn install(cwd: &Path) -> Result<InstallReceipt, String> {
         manifest.files.insert(rel.clone(), hash);
         written += 1;
     }
-    // Upgrade: entries the new tree no longer ships come off disk, but only
-    // when their bytes still match the manifest hash - a file the user edited
-    // since the install is theirs, kept and named (same rule as uninstall).
-    let lost: Vec<String> = manifest
-        .files
-        .keys()
-        .filter(|rel| !entries.contains_key(*rel))
-        .cloned()
-        .collect();
-    for rel in &lost {
-        let dest = conf.join(rel);
-        let recorded = manifest.files.get(rel).cloned();
-        let is_ours = recorded
-            .map(|h| {
-                std::fs::read(&dest)
-                    .ok()
-                    .map(|b| blake3::hash(&b).to_hex().as_str() == h.as_str())
-                    .unwrap_or(false)
-            })
-            .unwrap_or(false);
-        if is_ours && std::fs::remove_file(&dest).is_ok() {
-            removed += 1;
-        } else if dest.is_file() {
-            kept.push(rel.clone());
-        }
-        manifest.files.remove(rel);
-    }
+    let removed = drop_unshipped(&conf, &mut manifest, &entries, &mut kept);
     write_manifest(&conf, &manifest)?;
     Ok(InstallReceipt {
         action: "install",
@@ -744,6 +683,38 @@ pub fn install(cwd: &Path) -> Result<InstallReceipt, String> {
         config_dir_source: conf_source,
         replaced_legacy,
     })
+}
+
+/// Upgrade: entries the new tree no longer ships come off disk, but only
+/// when their bytes still match the manifest hash - a file the user edited
+/// since the install is theirs, kept and named (same rule as uninstall).
+/// Returns how many came off.
+fn drop_unshipped(
+    conf: &Path,
+    manifest: &mut Manifest,
+    entries: &BTreeMap<String, Vec<u8>>,
+    kept: &mut Vec<String>,
+) -> usize {
+    let lost: Vec<String> = manifest
+        .files
+        .keys()
+        .filter(|rel| !entries.contains_key(*rel))
+        .cloned()
+        .collect();
+    let mut removed = 0;
+    for rel in &lost {
+        let dest = conf.join(rel);
+        let is_ours = manifest.files.get(rel).is_some_and(|h| {
+            std::fs::read(&dest).is_ok_and(|b| blake3::hash(&b).to_hex().as_str() == h.as_str())
+        });
+        if is_ours && std::fs::remove_file(&dest).is_ok() {
+            removed += 1;
+        } else if dest.is_file() {
+            kept.push(rel.clone());
+        }
+        manifest.files.remove(rel);
+    }
+    removed
 }
 
 #[derive(Serialize, Debug)]

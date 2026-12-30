@@ -2379,7 +2379,18 @@ pub fn render_row(row: &ArmStatus) -> String {
     let scheduler = row
         .scheduler
         .as_deref()
-        .map(|s| format!(" via={s}"))
+        .map(|s| {
+            // The static spec table names a launchd scheduler for several
+            // arms (SCHED_LAUNCHD) even on a machine that has never run
+            // one: there is no Linux fallback scheduler for them to name
+            // instead (unlike `groom`'s cron line), so off macOS this
+            // names the platform, never a scheduler that cannot run here.
+            if s == SCHED_LAUNCHD && !cfg!(target_os = "macos") {
+                " via=macOS only".to_string()
+            } else {
+                format!(" via={s}")
+            }
+        })
         .unwrap_or_default();
     let detail = row
         .detail

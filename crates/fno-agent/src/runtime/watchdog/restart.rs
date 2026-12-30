@@ -267,6 +267,23 @@ pub(crate) fn lead_of(session: &str) -> Option<String> {
     row.current_owner_session().map(str::to_string)
 }
 
+/// A restart waits for off-peak on the vendor it would land on: the re-route's,
+/// else the row's. The skip records no failed restart.
+fn peak_hold(row: &RegistryEntry, route: Option<&str>, now_s: f64) -> Option<String> {
+    let cwd = Path::new(&row.cwd);
+    let now = now_s as i64;
+    let held = match route {
+        Some(route) => {
+            crate::spawn::peak::held(cwd, &crate::spawn_route::route_vendor(route, cwd)?, now)
+        }
+        None => crate::spawn::peak::entry_held(cwd, row, now),
+    }?;
+    Some(format!(
+        "provider {} is at peak hours until {}",
+        held.vendor, held.off_peak
+    ))
+}
+
 /// Read again at the moment of the start: the list this session came from is
 /// seconds old. A source that cannot be read holds.
 fn hold(home: &AgentsHome, want: &Want, now_s: f64) -> Option<String> {
@@ -280,6 +297,9 @@ fn hold(home: &AgentsHome, want: &Want, now_s: f64) -> Option<String> {
     let Some(row) = registry_row(home, &want.session) else {
         return Some("no registry row".into());
     };
+    if let Some(line) = peak_hold(&row, want.route.as_deref(), now_s) {
+        return Some(line);
+    }
     if let Some(age) = crate::attended::typed_within(home, &row, TYPED_WINDOW_S) {
         return Some(format!("a person typed {age}s ago"));
     }

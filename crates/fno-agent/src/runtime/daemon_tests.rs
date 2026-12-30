@@ -65,6 +65,11 @@ async fn bind_supervisor_socket_concurrent_only_one_survives() {
     }
     assert_eq!(ok_count, 1, "exactly one bind must survive the race");
     assert_eq!(already_running, 7);
+    // On Linux the known name leads into the folder that a sandbox hides.
+    let known = home.supervisor_sock();
+    let is_link = std::fs::read_link(&known).is_ok();
+    assert_eq!(is_link, cfg!(target_os = "linux"));
+    assert!(std::os::unix::net::UnixStream::connect(&known).is_ok());
     drop(results);
     std::fs::remove_dir_all(home.root()).ok();
 }
@@ -759,6 +764,106 @@ fn late_bind_assigns_the_bound_thread_to_its_project_once() {
     std::fs::remove_dir_all(home.root()).ok();
 }
 
+/// The late bind is the first moment fno holds a pane row's session id once
+/// the spawn window has closed, so it is where the spawn join mark lands:
+/// origin spawn marks, an adopted pane stays unmarked, and a succession
+/// rebind is a rebirth, not a birth.
+#[test]
+fn late_bind_marks_a_spawned_row_at_its_first_bind_and_nothing_else() {
+    let me = std::process::id();
+    let Some(my_start) = process_start_time(me) else {
+        return;
+    };
+
+    // Admit: a spawned pane row bound past its window carries the spawn word.
+    let home = tmp_home("late-bind-mark-spawn");
+    let emitter = EventEmitter::new(home.events_jsonl(), "daemon");
+    state::update_registry(&home.registry_json(), |r| {
+        let mut entry = codex_pane_row("pane-a");
+        entry.origin = Some("spawn".into());
+        entry.pid = Some(me);
+        entry.pid_start_time = Some(my_start);
+        r.entries.push(entry);
+    })
+    .unwrap();
+    late_bind_codex_sessions_with_transition(
+        &home,
+        &emitter,
+        &|_| Some("sid-late-spawn".to_string()),
+        &|_| None,
+        &|_, _| {},
+    )
+    .unwrap();
+    let marker = crate::join_marker::marker_path(home.root(), "codex", "sid-late-spawn")
+        .expect("a well-formed session id builds a marker path");
+    assert_eq!(std::fs::read_to_string(&marker).unwrap().trim(), "spawn");
+    std::fs::remove_dir_all(home.root()).ok();
+
+    // Withhold: the same bind on an adopted pane joins nothing.
+    let home = tmp_home("late-bind-mark-adopted");
+    let emitter = EventEmitter::new(home.events_jsonl(), "daemon");
+    state::update_registry(&home.registry_json(), |r| {
+        let mut entry = codex_pane_row("pane-b");
+        entry.origin = Some("adopted".into());
+        entry.pid = Some(me);
+        entry.pid_start_time = Some(my_start);
+        r.entries.push(entry);
+    })
+    .unwrap();
+    late_bind_codex_sessions_with_transition(
+        &home,
+        &emitter,
+        &|_| Some("sid-late-adopted".to_string()),
+        &|_| None,
+        &|_, _| {},
+    )
+    .unwrap();
+    let reg = state::load_registry(&home.registry_json()).unwrap();
+    assert_eq!(
+        reg.find("pane-b").unwrap().harness_session_id.as_deref(),
+        Some("sid-late-adopted"),
+        "the bind itself is unchanged; only the mark is withheld"
+    );
+    assert!(
+        !crate::join_marker::is_joined(home.root(), "codex", "sid-late-adopted"),
+        "an adopted pane must not gain the spawn mark"
+    );
+    std::fs::remove_dir_all(home.root()).ok();
+
+    // First bind only: a succession rebind of a bound row marks the new id
+    // nothing.
+    let home = tmp_home("late-bind-mark-succession");
+    let emitter = EventEmitter::new(home.events_jsonl(), "daemon");
+    state::update_registry(&home.registry_json(), |r| {
+        let mut entry = codex_pane_row("pane-c");
+        entry.origin = Some("spawn".into());
+        entry.harness_session_id = Some("sid-old".into());
+        entry.pid = Some(me);
+        entry.pid_start_time = Some(my_start);
+        r.entries.push(entry);
+    })
+    .unwrap();
+    late_bind_codex_sessions_with_transition(
+        &home,
+        &emitter,
+        &|_| Some("sid-new".to_string()),
+        &|session| (session == "sid-old").then_some(false),
+        &|_, _| {},
+    )
+    .unwrap();
+    let reg = state::load_registry(&home.registry_json()).unwrap();
+    assert_eq!(
+        reg.find("pane-c").unwrap().harness_session_id.as_deref(),
+        Some("sid-new"),
+        "the succession itself still lands"
+    );
+    assert!(
+        !crate::join_marker::is_joined(home.root(), "codex", "sid-new"),
+        "a rebirth is not a birth: the new id takes no spawn mark"
+    );
+    std::fs::remove_dir_all(home.root()).ok();
+}
+
 /// A stub family-1 probe answer for the tests that only pin the state.
 /// `observed_model` null here stands for "this probe did not answer it",
 /// which the row renders as `no-transcript` rather than inventing a model.
@@ -953,7 +1058,11 @@ pub(super) fn probe_with_verdict(
         basis: Some("transcript".into()),
         last_activity_age_s: Some(12.0),
         last_activity_basis: None,
-        last_event_at: Some("2026-08-15T17:00:00+00:00".into()),
+        // Twelve seconds old on the real clock too, matching the awake age.
+        last_event_at: Some(
+            (chrono::Utc::now() - chrono::Duration::seconds(12))
+                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        ),
         last_message: Some("Still growing (101 lines, 26 percent through the pytest run)".into()),
         observed_model: Value::Null,
         provider_refusal: None,
@@ -1217,6 +1326,7 @@ fn list_row_key_set_matches_shared_contract() {
         // (x-7955) AC9-HP: the recorded lane rides verbatim, so a reader
         // can tell a paneless pane row from a thread row.
         e.substrate = Some("thread".into());
+        e.command_code = Some("t".into());
     })
     .unwrap();
     let ctx = test_ctx(home.clone(), PathBuf::from("fno"));

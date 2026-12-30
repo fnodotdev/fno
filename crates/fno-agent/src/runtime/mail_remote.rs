@@ -108,7 +108,6 @@ fn cmd_send_bare(target: &str, rest: &[String]) -> i32 {
 /// ladder, holds, and refusal voice stay the only path.
 fn local_send_pass_argv(target: &str, rest: &[String]) -> Vec<OsString> {
     let mut argv = vec![fno_binary()];
-    argv.push(OsString::from("agents"));
     argv.push(OsString::from("mail"));
     argv.push(OsString::from("send"));
     argv.push(OsString::from(target));
@@ -349,7 +348,6 @@ pub fn local_send_argv(
     in_reply_to: &str,
 ) -> Vec<OsString> {
     let mut argv = vec![fno_binary()];
-    argv.push(OsString::from("agents"));
     argv.push(OsString::from("mail"));
     argv.push(OsString::from("send"));
     argv.push(OsString::from(name));
@@ -483,7 +481,6 @@ fn cmd_send(args: &[String]) -> i32 {
         // stripped argv to the local command, every flag the caller passed
         // intact.
         let mut argv = vec![fno_binary()];
-        argv.push(OsString::from("agents"));
         argv.push(OsString::from("mail"));
         argv.push(OsString::from("send"));
         argv.push(OsString::from(name));
@@ -1211,6 +1208,8 @@ pub fn exec_forward(argv: &[OsString], label: &str, mail_env: bool) -> i32 {
         let depth = hop_depth(std::env::var(HOP_ENV).ok().as_deref());
         cmd.env(HOP_ENV, depth.to_string());
     }
+    // The exec keeps the caller's shell as the parent, so the marker says who calls.
+    crate::old_spelling::hand_over(&mut cmd);
     let error = cmd.exec();
     eprintln!("{label}: local forward failed: {error}");
     1

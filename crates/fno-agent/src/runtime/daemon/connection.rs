@@ -58,6 +58,45 @@ pub(super) const SANDBOXED: [&str; 5] = [
     crate::trust_broker::METHOD,
 ];
 
+/// Bind the main socket. On Linux it is in [`AgentsHome::main_dir`] with a link
+/// at its known name. Where that fails, for example because the path gets too
+/// long, it is at the known name itself.
+pub(super) fn bind_main(home: &AgentsHome) -> std::io::Result<UnixListener> {
+    let sock = home.supervisor_sock();
+    if cfg!(target_os = "linux") {
+        let real = main_socket(home);
+        let bound = std::fs::create_dir_all(home.main_dir())
+            .and_then(|()| paths::set_dir_mode_0700(&home.main_dir()))
+            .and_then(|()| {
+                std::fs::remove_file(&real).ok();
+                let listener = UnixListener::bind(&real)?;
+                std::os::unix::fs::symlink("main/supervisor.sock", &sock)?;
+                Ok(listener)
+            });
+        match bound {
+            Ok(listener) => return Ok(listener),
+            Err(e) => eprintln!("daemon: no socket in {}: {e}", home.main_dir().display()),
+        }
+        std::fs::remove_file(&real).ok();
+    }
+    UnixListener::bind(&sock)
+}
+
+fn main_socket(home: &AgentsHome) -> PathBuf {
+    home.main_dir().join("supervisor.sock")
+}
+
+/// Remove the daemon's sockets when it ends.
+pub(super) fn remove_sockets(home: &AgentsHome) {
+    for path in [
+        home.supervisor_sock(),
+        main_socket(home),
+        home.sandboxed_sock(),
+    ] {
+        std::fs::remove_file(path).ok();
+    }
+}
+
 /// The sockets that the daemon listens on.
 pub(super) struct Doors {
     main: UnixListener,

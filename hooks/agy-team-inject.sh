@@ -26,6 +26,7 @@
 # is missing: no jq, no fno-agent, no registry row, no team. A session with
 # no team still gets announcements; a session with neither injects nothing.
 set -uo pipefail
+export FNO_HOOK_CONTEXT=1
 
 HOOK_INPUT=$(cat)
 command -v jq >/dev/null 2>&1 || { echo '{}'; exit 0; }

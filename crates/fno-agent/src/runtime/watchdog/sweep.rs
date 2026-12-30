@@ -580,14 +580,18 @@ pub(crate) fn send_machine_report(to: &str, body: &str) -> (bool, String) {
             let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
             let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
             let receipt = if stdout.is_empty() { stderr } else { stdout };
-            (out.status.success(), receipt)
+            // A not-landed send left a queued copy, so a second send would
+            // be a second copy.
+            let sent = out.status.success()
+                || out.status.code() == Some(crate::mail_receipt::NOT_LANDED_EXIT);
+            (sent, receipt)
         }
     }
 }
 
 /// `(ok, receipt, signature_to_stamp)`: a caller cannot stamp a digest it never
-/// delivered. The stamp is the current signature only after a settled-ok mail; a
-/// failed send keeps the previous one so the next sweep retries.
+/// delivered. The stamp is the current signature only after a mail that left a
+/// copy; a failed send keeps the previous one so the next sweep retries.
 pub(crate) fn mail_gate(payload: &Value, to: &str) -> (bool, String, String) {
     if to.is_empty() {
         return (true, "no recipient".to_string(), last_signature());

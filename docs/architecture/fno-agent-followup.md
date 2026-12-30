@@ -82,6 +82,6 @@ The registry schema version supports both the pre-follow-up shape (`load_registr
 ## Out of scope for this path
 
 - Suspended-session wake (`messagingSocketPath: null` → daemon-backend respawn).
-- codex / gemini follow-up — separate substrate; see [fno-agent-codex-provider.md](fno-agent-codex-provider.md) and [fno-agent-gemini-commands.md](fno-agent-gemini-commands.md).
+- codex follow-up runs on its own app-server substrate. See [fno-agent-codex-provider.md](fno-agent-codex-provider.md). Gemini has no follow-up lane. Its thread and pane doors refuse. A one-shot headless job is the only gemini spawn. A send to a gemini row goes to the durable queue. A Gemini session with the fno hooks reads it at its next start.
 - Streaming output (`--stream` flag tailing timeline.jsonl).
 - The MCP channel server, the sanctioned long-term replacement for the reverse-engineered messaging socket — see [fno-agent-mcp-channel.md](fno-agent-mcp-channel.md).

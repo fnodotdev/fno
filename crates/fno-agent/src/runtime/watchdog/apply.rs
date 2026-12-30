@@ -3,6 +3,7 @@
 use super::tail::{tail_facts, CONFIRM_RECORDS, TAIL_RECORDS};
 use super::{branch_commit_count, sandbox_denial_text, Verdict, SANDBOX_BLOCKED, STRANDED, WAKE};
 use crate::harness::{AsHarness, Harness};
+use crate::paths::AgentsHome;
 use std::path::Path;
 use std::process::{Command, Output};
 use std::time::Duration;
@@ -45,10 +46,17 @@ pub(super) fn fno_command(args: &[&str], cwd: &str) -> Command {
     command
 }
 
+/// A watchdog write under a bound. A resumed session may keep the pipes:
+/// they get one second after the exit, and the exit status decides, so a
+/// write that exited 0 is never run again.
 fn run_fno(args: &[&str], cwd: &str) -> std::io::Result<Output> {
-    let child = fno_command(args, cwd).spawn()?;
-    crate::runtime::arm_pass::note_launch();
-    child.wait_with_output()
+    use crate::bounded_cmd::OutputBounded;
+    // A resume chains a relaunch, a roster read and truth polls, and runs
+    // past 30 s; a cut there kills a wake halfway and the next tick repeats it.
+    fno_proto::capture::settled(fno_command(args, cwd).output_bounded_after(
+        crate::burn_watch::RESUME_RUN_TIMEOUT.as_secs(),
+        Duration::from_secs(1),
+    ))
 }
 
 /// The same seam under a wall clock, for lanes that cannot spend the tick on
@@ -97,6 +105,24 @@ pub(crate) fn apply_verdict(
         return apply_stranded(v, cwd, agent);
     }
     apply_wake(v, cwd, agent, None)
+}
+
+/// The peak hold over the vendor a wake would land on. Only a person or a lead
+/// wakes through this door, so the wake runs and prints the warning.
+fn wake_held(
+    home: &AgentsHome,
+    session_id: &str,
+    cwd: &str,
+    route: Option<&str>,
+    now: i64,
+) -> Option<crate::spawn::peak::Held> {
+    let dir = std::path::Path::new(cwd);
+    match route {
+        Some(route) => {
+            crate::spawn::peak::held(dir, &crate::spawn_route::route_vendor(route, dir)?, now)
+        }
+        None => crate::spawn::peak::session_held(home, session_id, now),
+    }
 }
 
 /// Move a stranded row off the capped provider, by hand. The tick starts the
@@ -196,6 +222,14 @@ fn apply_sandbox_blocked(v: &Verdict, cwd: &str, node: Option<&str>) -> (String,
 }
 
 fn apply_wake(v: &Verdict, cwd: &str, agent: &str, route: Option<&str>) -> (String, String) {
+    // The child resume prints it too, but this call captures the child's stderr.
+    crate::spawn::peak::warn_resume(wake_held(
+        &AgentsHome::from_env(),
+        &v.row_id,
+        cwd,
+        route,
+        crate::spawn::peak::now_epoch(),
+    ));
     let before = tail_facts(&v.row_id, cwd, agent, TAIL_RECORDS);
     let before_epoch = before.and_then(|f| f.last_event_epoch);
     let mut args = vec![

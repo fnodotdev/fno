@@ -27,6 +27,11 @@ pub(super) fn read(
                     "parent",
                     "project",
                     "type",
+                    "pr_number",
+                    "cwd",
+                    "plan_path",
+                    "dispatch_hold",
+                    "contained_in",
                 ]
                 .map(str::to_string)
                 .to_vec(),

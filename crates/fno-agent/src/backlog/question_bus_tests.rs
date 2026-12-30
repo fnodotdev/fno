@@ -21,6 +21,7 @@ fn machine(id: &str, host: &str, dir: &tempfile::TempDir, notices: &Notices) -> 
             notices.borrow_mut().push(body.to_string());
             true
         }),
+        wake: Box::new(|_, _, _, _| {}),
         deliver: Box::new(|_, _| String::new()),
         asker_live: |session| session == "s-live",
     }
@@ -217,6 +218,7 @@ fn a_chat_answer_and_a_withdrawal_travel_to_the_asking_machine() {
         expired,
         by_session: Some("s-lead".into()),
         duplicate_of: (!expired).then(|| "q-chat".to_string()),
+        ruling: None,
     };
     let chat = Relay::Chat {
         answer: "approved".into(),
@@ -274,4 +276,98 @@ fn a_chat_answer_and_a_withdrawal_travel_to_the_asking_machine() {
 
     assert!(seen_age(remote, "m-B").unwrap().is_some_and(|age| age < 60));
     assert_eq!(seen_age(remote, "m-gone").unwrap(), None);
+
+    // A refused ruling frees the copy: the lead rules the changed row again.
+    drop(mailed);
+    let ask = |ts: &str, question: &str| {
+        json!({"ts": ts, "type": "operator_question", "source": "test", "data": {
+            "question_id": "q-rule", "question": question, "class": "public-surface",
+            "asker": "s-4", "session_id": "s-4"}})
+    };
+    let ruling = |digest: String| Relay::Withdraw {
+        reason: "ruled by lead: lane two".into(),
+        expired: false,
+        by_session: Some("s-lead".into()),
+        duplicate_of: None,
+        ruling: Some(digest),
+    };
+    let copy = "q-rule@hostb";
+    crate::provider_cap::append_questions_row(&b.index(), &ask("2026-12-01T00:00:00Z", "which?"))
+        .unwrap();
+    beat(remote, &b).unwrap();
+    beat(remote, &a).unwrap();
+    let stale = ruling("read before a change".into());
+    assert!(crate::attention_arm::append_relay_row(&a.home, copy, &stale).unwrap());
+    beat(remote, &a).unwrap();
+    assert_eq!(beat(remote, &b).unwrap().answers_refused, 1);
+    assert_eq!(beat(remote, &a).unwrap().refusals_reported, 1);
+    assert!(relays(&a.index(), copy).is_empty());
+    assert!(rulings_waiting(&a.index()).is_empty());
+
+    let changed = ask("2026-12-02T00:00:00Z", "which lane now?");
+    crate::provider_cap::append_questions_row(&b.index(), &changed).unwrap();
+    beat(remote, &b).unwrap();
+    beat(remote, &a).unwrap();
+    let second = ruling(ruled_digest(&changed["data"]));
+    assert!(crate::attention_arm::append_relay_row(&a.home, copy, &second).unwrap());
+    assert_eq!(beat(remote, &a).unwrap().answers_published, 1);
+    assert_eq!(beat(remote, &b).unwrap().answers_applied, 1);
+    assert!(fold(&b.index()).closed.contains_key("q-rule"));
+
+    a_ruling_closes_only_the_row_that_was_read_and_only_for_a_class_a_lead_rules();
+}
+
+/// The asking machine runs the checks again on a ruling, with its own row and
+/// rules; a copied row wakes the lead here that its rung names.
+#[allow(clippy::indexing_slicing)]
+fn a_ruling_closes_only_the_row_that_was_read_and_only_for_a_class_a_lead_rules() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut me = machine("m-B", "hostb", &dir, &Notices::default());
+    let mailed = Notices::default();
+    let sink = mailed.clone();
+    me.deliver = Box::new(move |delivery, _| {
+        sink.borrow_mut()
+            .push(delivery.body.clone().unwrap_or_default());
+        String::new()
+    });
+    let row = |qid: &str, class: &str| {
+        json!({"ts": "2026-12-01T00:00:00Z", "type": "operator_question", "source": "test",
+            "data": {"question_id": qid, "question": "which lane?", "class": class,
+                "asker": "s-w", "session_id": "s-w"}})
+    };
+    for (qid, class, read, done) in [
+        ("q-ok", "public-surface", "public-surface", true),
+        ("q-changed", "public-surface", "gate-override", false),
+        ("q-deny", "irreversible", "irreversible", false),
+    ] {
+        crate::provider_cap::append_questions_row(&me.index(), &row(qid, class)).unwrap();
+        let relay = Relay::Withdraw {
+            reason: "ruled by lead: take lane two".into(),
+            expired: false,
+            by_session: Some("s-lead".into()),
+            duplicate_of: None,
+            ruling: Some(ruled_digest(&row(qid, read)["data"])),
+        };
+        let record = json!({"data": {"relay_of": qid, "host": "hosta", "relay": relay}});
+        let applied = apply_relay(&me, "m-A", &record);
+        assert_eq!(matches!(applied, Applied::Done), done, "{qid}");
+        assert_eq!(fold(&me.index()).closed.contains_key(qid), done, "{qid}");
+    }
+    assert!(
+        mailed.borrow()[0].contains("was ruled by lead: take lane two"),
+        "{:?}",
+        mailed.borrow()
+    );
+
+    let woken = Notices::default();
+    let sink = woken.clone();
+    me.wake = Box::new(move |_, id, _, _| sink.borrow_mut().push(id.to_string()));
+    let copy = |holder: &str, machine: &str| {
+        json!({"data": {"question": "which lane?",
+            "rung": {"level": "lead", "holder_session": holder, "machine": machine}}})
+    };
+    wake_if_ours(&me, "q-1", None, &copy("s-1", "m-B"));
+    wake_if_ours(&me, "q-2", None, &copy("s-1", "m-C"));
+    wake_if_ours(&me, "q-3", Some(&copy("s-1", "m-B")), &copy("s-1", "m-B"));
+    assert_eq!(*woken.borrow(), vec!["q-1".to_string()]);
 }

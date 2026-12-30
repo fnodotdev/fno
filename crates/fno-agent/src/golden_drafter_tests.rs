@@ -20,10 +20,16 @@ fn repo_with_catalog() -> tempfile::TempDir {
     repo
 }
 
-/// Stage `id` into the drafts dir's pending batch without a model call.
-fn stage_fake(dir: &Path, id: &str) {
-    let bank = dir.join("pending").join("bank");
-    let fix = dir.join("pending").join("fixtures");
+/// A draft whose session worked in `repo`.
+fn draft_from(dir: &Path, hash: &str, repo: &Path) {
+    let body = format!("id: x\ncontext:\n  repo: {}\n", repo.display());
+    std::fs::write(dir.join(format!("{hash}.yaml")), body).unwrap();
+}
+
+/// Stage `id` into the repo's pending batch without a model call.
+fn stage_fake(dir: &Path, repo: &Path, id: &str) {
+    let bank = pending_dir(dir, repo).join("bank");
+    let fix = pending_dir(dir, repo).join("fixtures");
     std::fs::create_dir_all(&bank).unwrap();
     std::fs::create_dir_all(&fix).unwrap();
     std::fs::write(bank.join(format!("{id}.yaml")), "bank-yaml").unwrap();
@@ -35,8 +41,16 @@ fn kept_waits_below_threshold_and_stages() {
     let repo = repo_with_catalog();
     let dir = tempfile::tempdir().unwrap();
     for h in ["aaa", "bbb", "ccc"] {
-        std::fs::write(dir.path().join(format!("{h}.yaml")), "id: x\n").unwrap();
+        draft_from(dir.path(), h, repo.path());
         std::thread::sleep(std::time::Duration::from_millis(15));
+    }
+    // A quote from another repository, or from none, reaches no model and
+    // stays where it is. A golden kept for another repository stays too.
+    let other = tempfile::tempdir().unwrap();
+    draft_from(dir.path(), "other", other.path());
+    std::fs::write(dir.path().join("unnamed.yaml"), "id: x\ncontext: {}\n").unwrap();
+    for i in 1..=BATCH_SIZE {
+        stage_fake(dir.path(), other.path(), &format!("golden-other{i}"));
     }
     let calls = RefCell::new(0);
     let spawn = |name: &str, _: &str, _: &Path, _: u64, _: &ReaderRoute| {
@@ -82,15 +96,16 @@ fn kept_waits_below_threshold_and_stages() {
     );
     assert_eq!(*opens.borrow(), 0, "below threshold opens nothing");
     assert_eq!(*calls.borrow(), 3);
+    assert!(prompt("d").contains("newer id in square brackets"));
     let handled = std::fs::read_to_string(dir.path().join(".drafted")).unwrap();
     assert_eq!(handled.lines().count(), 3, "{handled}");
     assert!(handled.contains("aaa\tkept golden-demo"), "{handled}");
     assert!(handled.contains("bbb\tno_case"), "{handled}");
     assert!(handled.contains("ccc\tgrade_unproved"), "{handled}");
-    assert!(open_drafts(dir.path()).is_empty());
-    assert!(dir
-        .path()
-        .join("pending")
+    assert!(open_drafts(dir.path(), repo.path()).is_empty());
+    assert!(dir.path().join("other.yaml").exists());
+    assert!(dir.path().join("unnamed.yaml").exists());
+    assert!(pending_dir(dir.path(), repo.path())
         .join("bank")
         .join("golden-demo.yaml")
         .exists());
@@ -101,9 +116,9 @@ fn batch_opens_at_threshold() {
     let repo = repo_with_catalog();
     let dir = tempfile::tempdir().unwrap();
     for i in 1..=9 {
-        stage_fake(dir.path(), &format!("golden-f{i}"));
+        stage_fake(dir.path(), repo.path(), &format!("golden-f{i}"));
     }
-    std::fs::write(dir.path().join("aaa.yaml"), "id: x\n").unwrap();
+    draft_from(dir.path(), "aaa", repo.path());
     let spawn = |_: &str, _: &str, _: &Path, _: u64, _: &ReaderRoute| {
         let reply = json!({"verdict": "case", "bank": BANK, "fixture": fixture(false)});
         Ok((0, format!("sure: {reply}"), String::new()))
@@ -154,9 +169,9 @@ fn batch_opens_at_threshold() {
         .find(|(p, _)| p.display().to_string() == "evals/bank/golden-demo.yaml")
         .unwrap();
     assert_eq!(demo.1, BANK.as_bytes());
-    assert!(pending_files(dir.path()).is_empty());
+    assert!(pending_files(&pending_dir(dir.path(), repo.path())).is_empty());
     assert_eq!(
-        std::fs::read_dir(dir.path().join("pending").join("fixtures"))
+        std::fs::read_dir(pending_dir(dir.path(), repo.path()).join("fixtures"))
             .unwrap()
             .count(),
         0
@@ -167,8 +182,8 @@ fn batch_opens_at_threshold() {
 fn waits_below_threshold_with_staged_goldens() {
     let repo = repo_with_catalog();
     let dir = tempfile::tempdir().unwrap();
-    stage_fake(dir.path(), "golden-f1");
-    stage_fake(dir.path(), "golden-f2");
+    stage_fake(dir.path(), repo.path(), "golden-f1");
+    stage_fake(dir.path(), repo.path(), "golden-f2");
     let spawn = |_: &str, _: &str, _: &Path, _: u64, _: &ReaderRoute| panic!("no drafts queued");
     let opens = RefCell::new(0);
     let open = |_: &str, _: &str, _: &str, _: &[(PathBuf, Vec<u8>)]| {
@@ -199,7 +214,10 @@ fn waits_below_threshold_with_staged_goldens() {
         "{out}"
     );
     assert_eq!(*opens.borrow(), 0);
-    assert_eq!(pending_files(dir.path()).len(), 2);
+    assert_eq!(
+        pending_files(&pending_dir(dir.path(), repo.path())).len(),
+        2
+    );
 }
 
 #[test]
@@ -207,12 +225,10 @@ fn batch_opens_when_oldest_is_14_days_old() {
     let repo = repo_with_catalog();
     let dir = tempfile::tempdir().unwrap();
     for id in ["golden-f1", "golden-f2", "golden-f3"] {
-        stage_fake(dir.path(), id);
+        stage_fake(dir.path(), repo.path(), id);
     }
     let old = std::time::SystemTime::now() - std::time::Duration::from_secs(15 * 24 * 60 * 60);
-    let staged = dir
-        .path()
-        .join("pending")
+    let staged = pending_dir(dir.path(), repo.path())
         .join("bank")
         .join("golden-f1.yaml");
     let f = std::fs::OpenOptions::new()
@@ -254,9 +270,9 @@ fn batch_opens_when_oldest_is_14_days_old() {
             "{id}: {paths:?}"
         );
     }
-    assert!(pending_files(dir.path()).is_empty());
+    assert!(pending_files(&pending_dir(dir.path(), repo.path())).is_empty());
     assert_eq!(
-        std::fs::read_dir(dir.path().join("pending").join("fixtures"))
+        std::fs::read_dir(pending_dir(dir.path(), repo.path()).join("fixtures"))
             .unwrap()
             .count(),
         0
@@ -268,9 +284,9 @@ fn failed_ship_leaves_pending_for_retry() {
     let repo = repo_with_catalog();
     let dir = tempfile::tempdir().unwrap();
     for i in 1..=10 {
-        stage_fake(dir.path(), &format!("golden-f{i}"));
+        stage_fake(dir.path(), repo.path(), &format!("golden-f{i}"));
     }
-    std::fs::write(dir.path().join("aaa.yaml"), "id: x\n").unwrap();
+    draft_from(dir.path(), "aaa", repo.path());
     let spawn = |_: &str, _: &str, _: &Path, _: u64, _: &ReaderRoute| {
         let reply = json!({"verdict": "case", "bank": BANK, "fixture": fixture(false)});
         Ok((0, format!("sure: {reply}"), String::new()))
@@ -285,9 +301,12 @@ fn failed_ship_leaves_pending_for_retry() {
         &fail,
     );
     assert!(out.is_err(), "{out:?}");
-    assert_eq!(pending_files(dir.path()).len(), 11);
     assert_eq!(
-        std::fs::read_dir(dir.path().join("pending").join("fixtures"))
+        pending_files(&pending_dir(dir.path(), repo.path())).len(),
+        11
+    );
+    assert_eq!(
+        std::fs::read_dir(pending_dir(dir.path(), repo.path()).join("fixtures"))
             .unwrap()
             .count(),
         11
@@ -311,5 +330,5 @@ fn failed_ship_leaves_pending_for_retry() {
         Some("https://example/pr/5"),
         "{out}"
     );
-    assert!(pending_files(dir.path()).is_empty());
+    assert!(pending_files(&pending_dir(dir.path(), repo.path())).is_empty());
 }

@@ -301,7 +301,7 @@ fn print_human(record: &Value) {
 /// Whether any effect class names at least one principal: policy.py's
 /// `is_configured`. Unconfigured means nobody may decide.
 fn authority_configured(cwd: &Path) -> bool {
-    crate::agents_config::config_table_merged(cwd, &["approvals", "authorized_principals"])
+    effect_gate::principals(cwd)
         .map(|t| {
             t.values()
                 .any(|v| v.as_array().is_some_and(|list| !list.is_empty()))
