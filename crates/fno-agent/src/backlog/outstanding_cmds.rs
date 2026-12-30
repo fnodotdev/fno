@@ -701,14 +701,13 @@ fn deliver_answer(
     } else {
         "--steer"
     };
-    // The user's answer is never typed over unsent text, and nothing sends it
-    // later: say so, and record it as not delivered.
-    if from_user && crate::mail_hold::holds_unsent_text(&full_id, chrono::Utc::now()) {
-        return not_sent_over_unsent_text(qid, &shown, &did, asker, session_id);
-    }
     // The pass names the question, and the gate re-reads its stored answer.
     let answer_to = from_user.then_some(qid);
     let kept = keep_reason(&full_id, asker, answer_to);
+    // The user's answer is sent live or not at all: nothing drains a kept one.
+    if from_user && kept.is_some() {
+        return not_sent(qid, &shown, &did, asker, session_id, &full_id);
+    }
     let mut body = format!("Answer to your question {shown} \"{question}\": {answer}.");
     if let Some(caveat) = caveat {
         body.push(' ');
@@ -746,10 +745,6 @@ fn deliver_answer(
     }
     if let Some(why) = kept {
         crate::attention_reply::mark_endpoint_delivery(qid, "held", &why, session_id);
-        tell_user(
-            from_user,
-            &format!("Your answer to {shown} is kept and delivers later. {why}"),
-        );
         return format!("outstanding: {shown} answered and kept: {why}. (decision {did})");
     }
     // The send is accepted by some lane, so the answer reaches the asker
@@ -836,17 +831,26 @@ fn asker_session(
     Asker::At(full_id)
 }
 
-/// The user's answer that unsent text kept off the asker's prompt line: the
+/// The user's answer that unsent text or a hold kept from the asker: the
 /// delivery row reads failed, and the user is told how to hand it over.
-fn not_sent_over_unsent_text(
+fn not_sent(
     qid: &str,
     shown: &str,
     did: &str,
     asker: &str,
     session_id: Option<&str>,
+    full_id: &str,
 ) -> String {
-    let why =
-        "its prompt line holds unsent text. Send that line, then type the answer in that window";
+    let now = chrono::Utc::now();
+    let why = if crate::mail_hold::holds_unsent_text(full_id, now) {
+        "its prompt line holds unsent text. Send that line, then type the answer in that window"
+    } else if crate::mail_hold::live_hold(full_id, now)
+        .is_some_and(|hold| hold.set_by() == fno_mail::hold::SetBy::User)
+    {
+        "do-not-disturb is on for it. Type the answer in that window after do-not-disturb ends"
+    } else {
+        "a hold is on it. Type the answer in that window after the hold ends"
+    };
     crate::attention_reply::mark_endpoint_delivery(qid, "failed", why, session_id);
     tell_user(true, &did_not_arrive(shown, asker, why));
     format!(
