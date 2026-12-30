@@ -65,7 +65,9 @@ pub fn run(args: &[String]) -> i32 {
         return 2;
     }
 
-    let bus = crate::mail_paths::bus_dir_of(&state_root());
+    // The config-aware ladder, as the front door reads it.
+    let bus = crate::mail_paths::state_bus_dir_opt()
+        .unwrap_or_else(|| crate::mail_paths::bus_dir_of(&state_root()));
     let msgs = read_bus_segments(&bus.join("messages.jsonl"));
     let (cursor, warnings) = read_cursor_file(&bus.join("cursors").join(format!("{name}.json")));
     for warning in &warnings {

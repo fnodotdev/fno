@@ -64,6 +64,19 @@ fn release_counts_only_mail_absent_from_the_transcript() {
         ack_submitted(&bus, sid, &late);
         assert!(crate::mail_inflight::parked(sid).is_empty());
 
+        // A hold the person set keeps a parked row; one the conversation
+        // armed, as any typed line does, still prints it.
+        let prompt_under = |set_by| {
+            settle_miss(sid, &new, Some("not-confirmed"));
+            let length = chrono::Duration::minutes(10);
+            put_hold(sid, length, true, set_by, "test").unwrap();
+            let mut out = Vec::new();
+            crate::mail_notify_self::notify_to(&bus, sid, &mut out);
+            String::from_utf8(out).unwrap()
+        };
+        assert_eq!(prompt_under(SetBy::User), "");
+        assert!(prompt_under(SetBy::Conversation).contains("fmail-111111111111"));
+
         // A digest on record names the rows it carried, whatever the harness:
         // a try that read not-confirmed is never typed twice.
         let rollout = home.join("rollout.jsonl");

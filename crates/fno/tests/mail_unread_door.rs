@@ -45,6 +45,20 @@ fn front_door_lists_unread_after_the_cursor_without_fno_agent() {
         .spawn()
         .and_then(|child| child.wait_with_output())
         .expect("fno mail unread runs");
+    // A session's inbox goes to the sibling, which lists its parked rows.
+    let stub = root.join("stub-agent");
+    std::fs::write(&stub, "#!/bin/sh\necho sibling\n").expect("stub");
+    std::fs::set_permissions(&stub, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+        .expect("chmod");
+    let deferred = Command::new(env!("CARGO_BIN_EXE_fno"))
+        .args(["mail", "unread", "--name"])
+        .arg("ffffabcd-1111-2222-3333-444455556666")
+        .env("HOME", &root)
+        .env("FNO_AGENT_BIN", &stub)
+        .current_dir(&root)
+        .output()
+        .expect("fno mail unread runs");
+    assert_eq!(String::from_utf8_lossy(&deferred.stdout), "sibling\n");
     let _ = std::fs::remove_dir_all(&root);
 
     let golden = std::fs::read_to_string(
