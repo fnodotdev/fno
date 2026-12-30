@@ -77,8 +77,13 @@ pub(crate) fn prove_it_verdict_rows() -> VerdictRows {
     let graph_path = default_graph_path();
     let mut entries = graph_store::read_rows(&graph_path).map_err(|e| e.to_string())?;
     graph_store::apply_readiness_overlay(&mut entries);
+    Ok(verdict_rows_of(&graph_path, &entries))
+}
+
+/// The same rows over a graph read the caller already holds.
+pub(crate) fn verdict_rows_of(graph_path: &Path, entries: &[Value]) -> Vec<Value> {
     let journal_bodies: HashMap<String, Vec<String>> =
-        match crate::backlog::note_history::read(&graph_path, None, 0, usize::MAX) {
+        match crate::backlog::note_history::read(graph_path, None, 0, usize::MAX) {
             Ok((records, _)) => {
                 let mut map: HashMap<String, Vec<String>> = HashMap::new();
                 for rec in records {
@@ -98,12 +103,7 @@ pub(crate) fn prove_it_verdict_rows() -> VerdictRows {
         };
     let mut unreadable: Vec<Value> = Vec::new();
     let rulings = load_rulings();
-    Ok(build_rows(
-        &entries,
-        &mut unreadable,
-        &rulings,
-        &journal_bodies,
-    ))
+    build_rows(entries, &mut unreadable, &rulings, &journal_bodies)
 }
 
 pub fn run_prove_it_verdicts(args: &[String]) -> i32 {

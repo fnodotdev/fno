@@ -88,7 +88,8 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 # Fresh HOME, pristine SHELL (uv's profile edit refuses without one), no
 # inherited XDG/FNO state. Runner tool locations are captured while the full
 # PATH is still live; rows re-add only their own prerequisites.
-BASE="$(mktemp -d)"
+# Under /tmp: the macOS default temp path is too long for a unix socket.
+BASE="$(mktemp -d /tmp/row.XXXXXX)"
 BASE="$(cd "$BASE" && pwd -P)"
 trap 'rm -rf "$BASE"' EXIT
 mkdir -p "$BASE/home" "$BASE/work"
@@ -812,6 +813,248 @@ if not hit:
   fi
 }
 
+# --- uninstall and reinstall -------------------------------------------------
+# With UNINSTALL_SMOKE_TARBALL set, that build stands in for the stable one.
+install_stable() {
+  if [ -n "${UNINSTALL_SMOKE_TARBALL:-}" ]; then
+    run_capture env FNO_INSTALL_TARBALL="$UNINSTALL_SMOKE_TARBALL" sh "$REPO_ROOT/scripts/install/fno.sh"
+  else
+    run_capture sh -c 'curl -fsSL -H x-fno-probe:1 https://fno.sh | sh'
+  fi
+  if [ "$RC" -ne 0 ]; then
+    miss "$1" "curl | sh rc=$RC: $(printf '%s' "$OUT" | tail -2 | tr '\n' ' ')"
+    return 1
+  fi
+  pass "$1" "fno $(version_field package) at crates $(version_field crates_rev)"
+}
+
+version_field() {
+  fno version --json 2>/dev/null | jq -r --arg k "$1" '.[$k] // empty'
+}
+
+plugin_version() {
+  claude plugin list --json 2>/dev/null | jq -r '.[] | select(.id == "fno@fno") | .version'
+}
+
+# add_item <check> <title>: mint one backlog node; its id lands in ITEM.
+add_item() {
+  run_capture fno backlog idea "$2" --audience internal --why "uninstall probe" --done-means "$2 reads back" --no-epic "An isolated probe item" --difficulty low --separate --json
+  ITEM="$(printf '%s\n' "$OUT" | sed -n -E 's/.*"id"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' | head -n 1)"
+  if [ "$RC" -eq 0 ] && [ -n "$ITEM" ]; then
+    pass "$1" "added $ITEM"
+  else
+    miss "$1" "rc=$RC out: $(printf '%s' "$OUT" | tail -3 | tr '\n' ' ')"
+    return 1
+  fi
+}
+
+# read_item <check> <id> <title>
+read_item() {
+  run_capture fno backlog get "$2"
+  if [ "$RC" -eq 0 ] && printf '%s' "$OUT" | grep -qF "$3"; then
+    pass "$1" "$2 reads back"
+  else
+    miss "$1" "$2 rc=$RC out: $(printf '%s' "$OUT" | tail -3 | tr '\n' ' ')"
+  fi
+}
+
+wait_until() {
+  local tries=30
+  while [ "$tries" -gt 0 ]; do
+    tries=$((tries - 1))
+    "$@" >/dev/null 2>&1 && return 0
+    sleep 1
+  done
+  return 1
+}
+mux_up() { [ -S "$HOME/.fno/mux/smoke.sock" ]; }
+daemon_up() { pgrep -f "agent internal runtime daemon --home $HOME/"; }
+
+# Every file outside the state folder with its checksum, plus the binaries.
+# Homebrew fills its own cache when uninstall asks it about a formula.
+home_listing() {
+  (cd "$HOME" && find . \( -path ./.fno -o -path ./Library/Caches/Homebrew \) -prune -o -type f -exec cksum {} + && find .fno/install/bin | sort)
+}
+
+# The published 0.0.22 leaves three things behind: claude's copy of the
+# plugin, the cache folder and the law-upkeep agent. Those three alone are
+# excused, for that one release. KNOWN_FAULTS is set only while it is the
+# build under test, so a later release and every other check stay strict.
+KNOWN_FAULTS=""
+known_or_miss() {
+  if [ -n "$KNOWN_FAULTS" ]; then
+    printf 'KNOWN[%s] in 0.0.22: %s\n' "$1" "$2"
+  else
+    miss "$1" "$2"
+  fi
+}
+
+# uninstall_and_check <check prefix>: uninstall, then look for leftovers with
+# no help from fno's own report.
+uninstall_and_check() {
+  local left procs loaded
+  run_capture fno uninstall --yes
+  printf '%s\n' "$OUT"
+  left="$(printf '%s\n' "$OUT" | sed -n '/still present/,$p' | grep '^  - ' | grep -v "plugin cache remains: $HOME/.claude/plugins/cache/fno$")"
+  if [ "$RC" -eq 0 ]; then
+    pass "$1-exit" "uninstall reports nothing left"
+  elif [ "$RC" -eq 1 ] && [ -z "$left" ] && ! printf '%s' "$OUT" | grep -q 'FAILED'; then
+    known_or_miss "$1-exit" "rc=1 for the plugin copy alone"
+  else
+    miss "$1-exit" "rc=$RC"
+  fi
+  hash -r
+  if [ ! -e "$HOME/.claude/plugins/cache/fno" ]; then
+    pass "$1-plugin-files" "claude's copy of the plugin is gone"
+  else
+    known_or_miss "$1-plugin-files" "$HOME/.claude/plugins/cache/fno is left"
+  fi
+  if [ ! -e "$HOME/.cache/fno" ] && [ ! -e "$HOME/Library/Caches/fno" ]; then
+    pass "$1-cache" "the cache folder is gone"
+  else
+    known_or_miss "$1-cache" "left: $(find "$HOME/.cache/fno" "$HOME/Library/Caches/fno" -maxdepth 1 2>/dev/null | tr '\n' ' ')"
+  fi
+  loaded="$([ "$(uname -s)" != Darwin ] || launchctl list | grep 'sh\.fno')"
+  if [ -z "$loaded" ]; then
+    pass "$1-launchd" "no launchd agent is loaded"
+  elif [ -z "$(printf '%s\n' "$loaded" | grep -v 'sh\.fno\.law-upkeep\.')" ]; then
+    known_or_miss "$1-launchd" "loaded: $loaded"
+  else
+    miss "$1-launchd" "loaded: $(printf '%s' "$loaded" | tr '\n' ' ')"
+  fi
+  # The logs folder is state: uninstall names it as kept.
+  left="$(find "$HOME" \( -path "$HOME/.fno" -o -path "$HOME/.local/state/fno" -o -path "$HOME/.claude/plugins/cache" -o -path "$HOME/.cache/fno" -o -path "$HOME/Library/Caches/fno" \) -prune -o \( -iname '*fno*' -o -iname '*footnote*' \) -print -prune
+    find "$HOME/.fno/install/bin" -type f 2>/dev/null
+    command -v fno fno-agent
+    grep -liE 'fno|footnote' "$HOME"/.claude/settings.json "$HOME"/.claude/plugins/installed_plugins.json \
+      "$HOME"/.claude/plugins/known_marketplaces.json 2>/dev/null)"
+  if [ -z "$left" ]; then
+    pass "$1-files" "nothing else named fno outside the state folder"
+  else
+    miss "$1-files" "left behind: $(printf '%s' "$left" | tr '\n' ' ')"
+  fi
+  procs="$(pgrep -fl "$HOME/.fno/|fno mux server|agent internal runtime daemon")"
+  if [ -z "$procs" ]; then
+    pass "$1-processes" "no fno process is running"
+  else
+    miss "$1-processes" "still running: $(printf '%s' "$procs" | tr '\n' ' ')"
+  fi
+  if [ -d "$HOME/.fno/db" ]; then
+    pass "$1-state" "the state folder stayed"
+  else
+    miss "$1-state" "$HOME/.fno/db is gone"
+  fi
+}
+
+# The newest stable goes on, comes off and goes on again: the backlog and the
+# plugin version survive, and nothing else named fno stays behind. Then a
+# newer main build writes to the same backlog and the stable reads it.
+row_uninstall_reinstall() {
+  assert_clean_machine
+  install_cli_via_npm @anthropic-ai/claude-code || return 0
+  git config --global url."https://github.com/".insteadOf "git@github.com:"
+  export PATH="$HOME/.local/bin:$PATH"
+  cd "$BASE/work" || return 0
+  git init -q
+
+  local stable plugin first second before
+  install_stable "install" || return 0
+  stable="$(version_field crates_rev)"
+  if [ -z "${UNINSTALL_SMOKE_TARBALL:-}" ] && [ "$(version_field package)" = 0.0.22 ]; then
+    KNOWN_FAULTS=1
+  fi
+  plugin="$(plugin_version)"
+  # An unreleased build has no plugin release of its own to match.
+  if [ -n "$plugin" ] && { [ -n "${UNINSTALL_SMOKE_TARBALL:-}" ] || [ "$plugin" = "$(version_field package)" ]; }; then
+    pass "plugin" "fno@fno $plugin, CLI $(version_field package)"
+  else
+    miss "plugin" "fno@fno '$plugin', CLI '$(version_field package)'"
+  fi
+  add_item "item" "written by the first install" || return 0
+  first="$ITEM"
+
+  before="$(home_listing)"
+  run_capture fno uninstall --dry-run
+  printf '%s\n' "$OUT"
+  if [ "$RC" -eq 0 ] && [ "$before" = "$(home_listing)" ]; then
+    pass "dry-run" "the dry run changed nothing"
+  else
+    miss "dry-run" "rc=$RC: $(diff <(printf '%s\n' "$before") <(home_listing) | head -5 | tr '\n' ' ')"
+  fi
+
+  # Give uninstall something to stop, and on macOS a launchd agent to unload.
+  fno mux server --server smoke >"$BASE/mux.log" 2>&1 &
+  fno agent internal runtime daemon --home "$HOME/.fno/agents" >"$BASE/daemon.log" 2>&1 &
+  if wait_until mux_up; then pass "mux-up" "a mux server is live"; else miss "mux-up" "$(tail -3 "$BASE/mux.log" | tr '\n' ' ')"; fi
+  if wait_until daemon_up; then pass "daemon-up" "the daemon is live"; else miss "daemon-up" "$(tail -3 "$BASE/daemon.log" | tr '\n' ' ')"; fi
+  if [ "$(uname -s)" = Darwin ]; then
+    fno backlog groom --install-agent >"$BASE/groom.log" 2>&1
+    fno inbox decisions upkeep install >"$BASE/upkeep.log" 2>&1
+    if launchctl list | grep -q 'sh\.fno\.groom' && launchctl list | grep -q 'sh\.fno\.law-upkeep'; then
+      pass "launchd-up" "two launchd agents are loaded"
+    else
+      miss "launchd-up" "$(tail -2 "$BASE/groom.log" "$BASE/upkeep.log" | tr '\n' ' ')"
+    fi
+    if [ -n "${UNINSTALL_SMOKE_TARBALL:-}" ]; then
+      # Builds up to 0.0.22 put this plist under the agents home.
+      mkdir -p "$HOME/.fno/agents/Library/LaunchAgents"
+      if mv "$HOME/Library/LaunchAgents/sh.fno.law-upkeep.plist" "$HOME/.fno/agents/Library/LaunchAgents/"; then
+        pass "launchd-place" "the plist was in the user's LaunchAgents"
+      else
+        miss "launchd-place" "the plist is not in the user's LaunchAgents"
+      fi
+    fi
+    run_capture fno uninstall --dry-run
+    if printf '%s' "$OUT" | grep -q 'launchd agent sh.fno.groom'; then
+      pass "groom-listed" "the dry run lists the groom agent"
+    else
+      miss "groom-listed" "the dry run does not list the groom agent"
+    fi
+    if printf '%s' "$OUT" | grep -q 'launchd agent sh.fno.law-upkeep'; then
+      pass "upkeep-listed" "the dry run lists the law-upkeep agent"
+    else
+      known_or_miss "upkeep-listed" "the dry run does not list the law-upkeep agent"
+    fi
+  fi
+
+  uninstall_and_check "uninstall"
+  KNOWN_FAULTS=""
+  install_stable "reinstall" || return 0
+  if [ "$(version_field crates_rev)" = "$stable" ] && [ "$(plugin_version)" = "$plugin" ]; then
+    pass "reinstall-versions" "the same CLI and plugin are back"
+  else
+    printf '%s\n' "$OUT"
+    miss "reinstall-versions" "CLI $(version_field crates_rev), was $stable; plugin '$(plugin_version)', was '$plugin'"
+  fi
+  read_item "item-kept" "$first" "written by the first install"
+  [ -z "${UNINSTALL_SMOKE_TARBALL:-}" ] || return 0
+
+  local plat rev base_url="https://github.com/fnodotdev/fno/releases/download/bin-cache"
+  plat="$(bash -c "source '$REPO_ROOT/scripts/release/plugin-version.sh' && plugin_tarball_platform \"\$(uname -s)\" \"\$(uname -m)\"")"
+  rev="$(curl -fsSL "$base_url/fno-bin-latest.txt" | awk -v p="$plat" '$2 == p { print $1 }')"
+  if [ -z "$rev" ]; then
+    miss "main-build" "no newest main build named for '$plat'"
+    return 0
+  fi
+  # The installer checks the sha256 file beside the tarball.
+  run_capture sh -c "curl -fsSL -H x-fno-probe:1 https://fno.sh | FNO_INSTALL_TARBALL='$base_url/fno-bin-$rev-$plat.tar.gz' sh"
+  if [ "$RC" -eq 0 ] && [ "$(version_field crates_rev)" = "$rev" ] && [ "$rev" != "$stable" ]; then
+    pass "main-build" "main build $rev is installed"
+  else
+    miss "main-build" "rc=$RC, wanted $rev, got $(version_field crates_rev): $(printf '%s' "$OUT" | tail -2 | tr '\n' ' ')"
+    return 0
+  fi
+  add_item "main-item" "written by the newer build" || return 0
+  second="$ITEM"
+
+  uninstall_and_check "main-uninstall"
+  install_stable "stable-again" || return 0
+  read_item "older-reads-first" "$first" "written by the first install"
+  read_item "older-reads-newer" "$second" "written by the newer build"
+  add_item "older-writes" "written after the return to stable" || return 0
+  read_item "older-writes-back" "$ITEM" "written after the return to stable"
+}
+
 row_readme_commands() {
   run_capture bash "$REPO_ROOT/scripts/ci/check-readme-install-commands.sh"
   if [ "$RC" -eq 0 ]; then
@@ -837,6 +1080,7 @@ run_row() {
     skills-sh)             row_skills_sh ;;
     clone-setup)           row_clone_setup ;;
     setup-scratch-home)    row_setup_scratch_home ;;
+    uninstall-reinstall)   row_uninstall_reinstall ;;
     readme-commands)       row_readme_commands ;;
     *)
       printf 'FAIL[row] unknown row id: %s\n' "$ROW"

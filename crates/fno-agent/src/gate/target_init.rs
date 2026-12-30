@@ -248,14 +248,8 @@ fn run_inner(args: &Args) -> Result<i32, Fail> {
     let script_path = resolve_init_script();
     if !script_path.is_file() {
         return Err(refuse(format!(
-            "fno do target init: needs the footnote plugin (skills + hooks), which \
-             a bare `pip install fno` does not ship - the bundled CLI has no \
-             pipeline to bootstrap.\n\
-             Install the plugin and run from its checkout:\n\
-             \x20 clone the footnote repo, then run `claude --plugin-dir \
-             /path/to/footnote`\n\
-             Or set CLAUDE_PLUGIN_ROOT / FNO_REPO_ROOT to an existing plugin \
-             checkout. (resolved, not on disk: {})",
+            "fno do target init: needs the footnote plugin (skills + hooks): \
+             {NO_PLUGIN_FILES} (resolved, not on disk: {})",
             script_path.display(),
         )));
     }
@@ -456,6 +450,11 @@ fn run_inner(args: &Args) -> Result<i32, Fail> {
     Ok(code)
 }
 
+/// What a machine with no plugin tree can do about it.
+pub(crate) const NO_PLUGIN_FILES: &str = "the plugin files are not on this machine. \
+     Start one Claude Code or Codex session, or run `fno config setup auto-wire` \
+     with network access. A plugin checkout named by CLAUDE_PLUGIN_ROOT also works.";
+
 /// The env-hint order `resolve_plugin_script` documents: CLAUDE_PLUGIN_ROOT,
 /// FNO_REPO_ROOT, the persisted plugin-root pointer, then the running repo.
 /// Both hints are authoritative: when set, the script is expected there and
@@ -509,9 +508,8 @@ pub(crate) fn plugin_rel_path(rel: &str, cwd: &Path) -> PathBuf {
     let hint = |key: &str| -> Option<String> { std::env::var(key).ok().filter(|v| !v.is_empty()) };
     let plugin_hint = hint("CLAUDE_PLUGIN_ROOT").or_else(|| hint("CODEX_PLUGIN_ROOT"));
     let toplevel = || -> Option<String> {
-        let out = std::process::Command::new("git")
+        let out = fno_proto::git::git_in(cwd)
             .args(["rev-parse", "--show-toplevel"])
-            .current_dir(cwd)
             .output_bounded(LOCAL_SECS)
             .ok()?;
         if !out.status.success() {
@@ -529,13 +527,13 @@ pub(crate) fn plugin_rel_path(rel: &str, cwd: &Path) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(rel))
 }
 
-fn resolve_init_script() -> PathBuf {
+pub(crate) fn resolve_init_script() -> PathBuf {
     let toplevel = || -> Option<String> {
-        let out = std::process::Command::new("git")
-            .args(["rev-parse", "--show-toplevel"])
-            .current_dir(std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
-            .output_bounded(LOCAL_SECS)
-            .ok()?;
+        let out =
+            fno_proto::git::git_in(std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
+                .args(["rev-parse", "--show-toplevel"])
+                .output_bounded(LOCAL_SECS)
+                .ok()?;
         if !out.status.success() {
             return None;
         }
@@ -691,9 +689,8 @@ fn substrate_marks_unattended() -> bool {
 /// git cannot answer, which degrades the path normalization to its logical
 /// fallback instead of failing the run.
 pub(crate) fn git_toplevel(cwd: &Path) -> Option<PathBuf> {
-    let out = std::process::Command::new("git")
+    let out = fno_proto::git::git_in(cwd)
         .args(["rev-parse", "--show-toplevel"])
-        .current_dir(cwd)
         .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {
@@ -712,7 +709,10 @@ pub(crate) fn git_toplevel(cwd: &Path) -> Option<PathBuf> {
 /// non-fatal, exactly like the Python twin it replaces.
 fn print_orientation_report(cwd: &Path) {
     let root = repo_root_of(cwd).unwrap_or_else(|| cwd.to_path_buf());
-    println!("{}", crate::target_orient::report(&root));
+    println!(
+        "{}",
+        crate::target_orient::report(&root, crate::target_orient::Entry::Own)
+    );
 }
 
 /// The started-row journal: one ledger row per successful init, so a
@@ -1077,9 +1077,8 @@ fn plan_entry_point(resolved: &Path) -> Option<PathBuf> {
 
 /// The repo root of `cwd` (git), or None.
 fn repo_root_of(cwd: &Path) -> Option<PathBuf> {
-    let out = Command::new("git")
+    let out = fno_proto::git::git_in(cwd)
         .args(["rev-parse", "--show-toplevel"])
-        .current_dir(cwd)
         .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {

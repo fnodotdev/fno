@@ -19,7 +19,7 @@ use tokio_tungstenite::tungstenite::Message;
 const LANE: &str = "fno/codex-login";
 const KEY: &str = "codex server outside the desktop login";
 /// The command that repairs it, from a terminal on the desktop.
-const REPAIR: &str = "fno agent restart";
+const REPAIR: &str = "fno restart";
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 const GH_TIMEOUT_MS: u64 = 10_000;

@@ -55,8 +55,28 @@ fn plist_renders_the_nightly_apply_command() {
     );
     assert!(rendered.contains("<integer>3</integer>"), "{rendered}");
     assert!(rendered.contains("<string>--apply</string>"), "{rendered}");
-    assert!(rendered.contains("law</string>"), "{rendered}");
     assert!(rendered.contains("/repo"), "{rendered}");
+    // An update re-renders an agent an older build installed: the new command,
+    // on the hour and in the directory the old plist holds. It installs none.
+    let dir = tempfile::tempdir().unwrap();
+    let plist = dir.path().join("law-upkeep.plist");
+    assert_eq!(installed(&plist), None);
+    let old = rendered.replace("<string>decisions</string>", "<string>law</string>");
+    assert_ne!(old, rendered);
+    std::fs::write(&plist, old).unwrap();
+    let (hour, workdir) = installed(&plist).unwrap();
+    assert_eq!(
+        render_plist(
+            "/usr/local/bin/fno",
+            "/usr/local/bin",
+            hour,
+            workdir.as_deref()
+        ),
+        rendered
+    );
+    // launchd reads the user's own LaunchAgents folder at login, no other.
+    let user_home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    assert_eq!(launch_agents_dir(), user_home.join("Library/LaunchAgents"));
 }
 
 #[test]

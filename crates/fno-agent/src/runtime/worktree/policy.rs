@@ -5,10 +5,10 @@
 
 use super::{expanduser, resolve_lenient, sorted_json, state_root};
 use crate::backlog::settings::PrefixError;
+use fno_proto::config_words::{fix_clause, WORKTREE_POLICIES};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 
-pub const VALID_POLICIES: [&str; 3] = ["never", "harness-native", "external"];
 const NATIVE_WORKTREE_HARNESSES: [&str; 1] = ["claude"];
 
 /// `UNDECLARED_REPO_RECEIPT`, byte-identical.
@@ -23,6 +23,44 @@ pub struct Resolved {
     pub requested_policy: String,
     pub degraded: bool,
     pub note: String,
+}
+
+impl Resolved {
+    /// The folder a worktree of the checkout at `top` is made in.
+    pub(crate) fn place(&self, top: &Path, harness: Option<&str>) -> PathBuf {
+        let native = harness.is_some_and(|h| NATIVE_WORKTREE_HARNESSES.contains(&h));
+        if self.policy == "harness-native" && native {
+            native_base(top)
+        } else {
+            self.base.join(top.file_name().unwrap_or_default())
+        }
+    }
+}
+
+/// Where a harness that makes its own worktrees puts them.
+pub(crate) fn native_base(top: &Path) -> PathBuf {
+    top.join(".claude").join("worktrees")
+}
+
+/// Every base that [`resolve`] and [`Resolved::place`] pick from for the
+/// checkout at `top`, whatever the policy and harness, and the default base of
+/// older releases.
+pub(crate) fn every_base(top: &Path) -> Vec<PathBuf> {
+    let merged = merged_config(&resolve_lenient(top)).unwrap_or_default();
+    let mut bases = vec![
+        state_dir_worktrees(&merged),
+        resolve_lenient(&crate::paths_cli::legacy_worktrees_base(&config_state_dir(
+            &merged,
+        ))),
+        conductor_base(),
+        resolve_lenient(&native_base(top)),
+        resolve_lenient(&crate::paths_cli::worktrees_base(top)),
+    ];
+    bases.extend(explicit_worktrees_base(&merged));
+    bases.extend(
+        crate::paths_cli::legacy_worktrees_base_for(top).map(|base| resolve_lenient(&base)),
+    );
+    bases
 }
 
 // --- config reading (config_io's _load_raw / _unwrap_config_dict / merge) ---
@@ -262,15 +300,19 @@ fn expandvars(raw: &str) -> String {
     out
 }
 
-fn state_dir_worktrees(merged: &Map<String, Value>) -> PathBuf {
+fn config_state_dir(merged: &Map<String, Value>) -> PathBuf {
     let state = merged
         .get("state_dir")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .unwrap_or("~/.fno/");
-    resolve_lenient(&crate::paths_cli::default_worktrees_base(&expanduser(
-        &expandvars(state),
-    )))
+    expanduser(&expandvars(state))
+}
+
+fn state_dir_worktrees(merged: &Map<String, Value>) -> PathBuf {
+    resolve_lenient(&crate::paths_cli::default_worktrees_base(
+        &config_state_dir(merged),
+    ))
 }
 
 fn conductor_base() -> PathBuf {
@@ -340,6 +382,31 @@ fn match_project_entry(
     Ok(None)
 }
 
+/// What corrects the refused policy that came from `source`. Only the
+/// top-level key takes a `config` command, with `--local` when the repo file
+/// holds it.
+fn correction(repo_root: &Path, source: &str, stored: &str) -> String {
+    match source {
+        "env" => "correct it with: unset FNO_WORKTREE_POLICY".to_string(),
+        "per-project" => {
+            "correct it with: edit the worktree value of this repo's work.workspaces projects entry"
+                .to_string()
+        }
+        _ => {
+            let local = std::env::var_os("FNO_CONFIG").is_none()
+                && repo_config_path(repo_root).is_some_and(|path| {
+                    path.parent() != global_config_path().parent()
+                        && load_flat(&path).is_ok_and(|doc| {
+                            Value::Object(unwrap_config(doc))
+                                .pointer("/worktree/policy")
+                                .is_some()
+                        })
+                });
+            fix_clause("worktree.policy", stored, &WORKTREE_POLICIES, local)
+        }
+    }
+}
+
 pub fn resolve(repo_root: &Path, harness: Option<&str>) -> Result<Resolved, String> {
     let repo_root = resolve_lenient(repo_root);
     let merged = merged_config(&repo_root)?;
@@ -372,15 +439,19 @@ pub fn resolve(repo_root: &Path, harness: Option<&str>) -> Result<Resolved, Stri
         source = "env";
     }
 
-    let Some(raw_str) = requested.as_str().map(str::to_string) else {
-        return Err(format!(
-            "worktree policy {requested} is invalid; valid: never | harness-native | external"
-        ));
+    // A value that is not text means no word, so its correction unsets it.
+    let refusal = |shown: String, stored: &str| {
+        format!(
+            "worktree policy {shown} is invalid; valid: {}; {}",
+            WORKTREE_POLICIES.join(" | "),
+            correction(&repo_root, source, stored)
+        )
     };
-    if !VALID_POLICIES.contains(&raw_str.as_str()) {
-        return Err(format!(
-            "worktree policy '{raw_str}' is invalid; valid: never | harness-native | external"
-        ));
+    let Some(raw_str) = requested.as_str().map(str::to_string) else {
+        return Err(refusal(requested.to_string(), ""));
+    };
+    if !WORKTREE_POLICIES.contains(&raw_str.as_str()) {
+        return Err(refusal(format!("'{raw_str}'"), &raw_str));
     }
 
     let mut policy = raw_str.clone();

@@ -773,7 +773,7 @@ pub fn run_done(args: &[String]) -> i32 {
                         &format!(
                             "lead: refusing to expire {}: it is one member of {}'s role over {}. \
                              Expire the whole role with --scope {held}, or narrow it with fno \
-                             agents hq promote {} --scope <the remaining epics>.",
+                             agent hq promote {} --scope <the remaining epics>.",
                             py_repr(&scope),
                             row.name,
                             py_repr(held),
@@ -833,7 +833,7 @@ pub fn run_done(args: &[String]) -> i32 {
                         2,
                         &format!(
                             "lead: refusing to expire {}: this session's role is {}, and an \
-                             agent expires only its own role. Call `fno agent lead done` with \
+                             agent expires only its own role. Call `fno agent hq done` with \
                              no --scope, or ask the lead over that territory.",
                             py_repr(&scope),
                             own.as_deref().map_or("None".to_string(), py_repr)
@@ -907,7 +907,7 @@ pub fn run_done(args: &[String]) -> i32 {
             &format!(
                 "lead: refusing to expire {}: this row no longer holds it (the role moved or was \
                  already vacated), so the manifest on disk may belong to a successor. Re-read \
-                 with `fno agent team` before expiring anything.",
+                 with `fno agent hq` before expiring anything.",
                 py_repr(&scope)
             ),
         );
@@ -932,7 +932,7 @@ pub fn run_done(args: &[String]) -> i32 {
             &format!(
                 "lead: row vacated, but the manifest for {} could not be removed: the file no \
                  longer names the session this expiry snapshotted, so a successor promoted \
-                 mid-expiry likely owns it now. Re-read with `fno agent team` before touching \
+                 mid-expiry likely owns it now. Re-read with `fno agent hq` before touching \
                  anything.",
                 py_repr(&scope)
             ),
@@ -995,7 +995,7 @@ fn escalating_session(here: &Path) -> Option<String> {
 /// `(summary, scope)` of the term verdict; a failed read still records,
 /// as `unreadable ...`, so escalation never goes silent.
 fn verdict_read(here: &Path, scope: &str) -> (String, Option<String>) {
-    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("fno-agent"));
+    let exe = crate::agent_binary::resolve();
     let mut cmd = std::process::Command::new(exe);
     cmd.args(["lead-history", "--verdict", "--cwd"]).arg(here);
     if !scope.is_empty() {

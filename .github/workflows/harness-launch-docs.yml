@@ -84,15 +84,10 @@ jobs:
           capture opencode-run opencode run
           capture pi pi
       - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/cache@v5
+      - name: Restore compiled dependencies
+        uses: ./.github/actions/cargo-deps
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            crates/fno-agent/target
-          key: ${{ runner.os }}-launch-docs-${{ hashFiles('crates/fno-agent/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-launch-docs-
+          name: debug
       - name: Render the launch pages
         run: |
           cargo build --manifest-path crates/fno-agent/Cargo.toml --bin fno-agent

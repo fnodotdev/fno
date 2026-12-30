@@ -98,3 +98,6 @@ pub fn run(args: &[OsString]) -> i32 {
         Cmd::Sinks { rest } => crate::config_cli::leaves::run_status_sinks(&rest),
     }
 }
+
+#[cfg(feature = "web")]
+pub(crate) mod phone_link;

@@ -81,7 +81,7 @@ where
                 req.id,
                 ErrorCode::InvalidStatus,
                 format!(
-                    "invalid --status '{st}' (status is served activity: writing | quiet | parked | orphaned | refused | unknown | signed_out | harness_error; process liveness is the liveness field on fno agent list --json)"
+                    "invalid --status '{st}' (status is served activity: writing | quiet | parked | orphaned | refused | unknown | signed_out | harness_error; process liveness is the liveness field on fno agent session list --json)"
                 ),
             );
         }
@@ -182,6 +182,10 @@ where
     // one store walk per page, not per row.
     let tail_listing = crate::watchdog::tail::sweep_listing();
     let live_holds = live_hold_marks();
+    // The words and the order are what a person reads, so they judge by the
+    // real time since the last turn. The served age stays the awake clock.
+    let now_s = crate::truth_probe::now_epoch_s();
+    let clock = crate::truth_probe::AgeClock::Real { now_s };
     let classified: Vec<_> = filtered
         .into_iter()
         .map(|e| {
@@ -189,7 +193,7 @@ where
             // did on the per-row path: every reader below already treats an
             // unanswered row that way.
             let truth = truths.get(&registry_truth_handle(e)).cloned();
-            let rendered_status = rendered_status_from_truth(truth.as_ref());
+            let rendered_status = rendered_status_from_truth(truth.as_ref(), clock);
             // The synthetic-tail backstop: when the LAST assistant record is
             // the harness-authored placeholder, the model never ran that turn
             // and the activity word would read writing/quiet while the
@@ -240,6 +244,7 @@ where
             // reachability value.
             let (progress, progress_basis) = progress_from_truth(
                 truth.as_ref(),
+                clock,
                 batch_outcome,
                 e.harness_name(),
                 e.route_settings_path.as_deref(),
@@ -446,7 +451,7 @@ where
                         .unwrap_or_else(|| e.harness_title.clone()),
                     "status": rendered_status,
                     // The reachability triple, from the same probe the rendered
-                    // word above came from. `fno agent list` is where `peek` and
+                    // word above came from. `fno agent session list` is where `peek` and
                     // the census helpers below send a reader for this evidence, and
                     // the default `list` is THIS projection whenever an installed
                     // binary is present -- so emitting it Python-side only left the
@@ -518,10 +523,13 @@ where
                     "spawned_by_session": e.spawned_by_session,
                     // The served CHILD/PEER word; null before the first stamp.
                     "lineage_kind": e.lineage_kind,
+                    // The dispatch code the sideline paints as a glyph; null on a
+                    // name the grammar cannot parse.
+                    "command_code": e.command_code,
                     // How this session came to exist: "operator" for one a human
                     // started by hand, "spawn" for a footnote-created worker, null
                     // for a row nothing stamped. Emitted on BOTH serializers because
-                    // `fno agent list` auto-routes to this projection whenever an
+                    // `fno agent session list` auto-routes to this projection whenever an
                     // installed binary is present, so a Python-only key would be
                     // missing from the path nearly every reader takes.
                     "origin": e.origin,
@@ -542,7 +550,7 @@ where
                     // stale-spawning rule cannot match it. Injecting the input
                     // would be a guard that never fires, reading as coverage.
                     // The rule's one live carrier is Python's
-                    // `spawn_gate.census` (`fno agent top`), which measures
+                    // `spawn_gate.census` (`fno agent fleet top`), which measures
                     // liveness itself and renders the stored token.
                     apply_row_contradiction(object, e.exited_at.as_deref(), chrono::Utc::now());
                     object.remove("pid_start_time");
@@ -558,7 +566,8 @@ where
     // reads `live` for a worker dead under two hours, so it is barred from
     // the key. The needs-me fold rank does not ride this surface (it is a
     // mux-client concept); rows sort on their evidence alone.
-    entries.sort_by(|a, b| attention_sort_key(a).cmp(&attention_sort_key(b)));
+    // One clock reading for the whole sort, so every key ages from one now.
+    entries.sort_by_cached_key(|row| attention_sort_key(row, now_s));
     // Echo the filters the daemon applied so `list --json` self-describes its
     // query, matching Python `read.list_agents`'s `filters_applied` (sigma-review:
     // the client previously always fell back to an all-null block because the
@@ -691,19 +700,20 @@ pub(super) fn retired_rows(home: &AgentsHome) -> Vec<Value> {
 
 /// One row's list-lane attention key: evidence tier, then longest-silent
 /// first, then name so consecutive lists never shuffle equal rows. Only
-/// fields that carry their evidence with them (`basis`,
-/// `last_activity_age_s`) - never `status`, never a bare verdict. A row with
-/// no probe answer (all three null) lands in the neutral tier with age 0:
-/// absence of a reading is not urgency.
+/// fields that carry their evidence with them (`basis`, `last_event_at`) -
+/// never `status`, never a bare verdict. The age is real time since the last
+/// turn, so a session silent since before a reboot sorts by its whole
+/// silence, not the awake time the served age counts. A row with no probe
+/// answer (all three null) lands in the neutral tier with age 0: absence of a
+/// reading is not urgency.
 /// `to_bits` is order-preserving for non-negative f64 (and an age is a
 /// duration, always non-negative), which is what lets a float age ride an
 /// `Ord` tuple key.
-pub(super) fn attention_sort_key(row: &Value) -> (u8, std::cmp::Reverse<u64>, String) {
+pub(super) fn attention_sort_key(row: &Value, now_s: f64) -> (u8, std::cmp::Reverse<u64>, String) {
     let basis = row.get("basis").and_then(|v| v.as_str());
-    let age = row
-        .get("last_activity_age_s")
-        .and_then(|v| v.as_f64())
-        .unwrap_or(0.0);
+    let age =
+        crate::truth_probe::real_age_from(row.get("last_event_at").and_then(|v| v.as_str()), now_s)
+            .unwrap_or(0.0);
     let tier = if matches!(basis, Some("process-gone") | Some("pane-gone"))
         || row.get("reachability").and_then(|v| v.as_str()) == Some("unreachable")
     {
@@ -739,8 +749,11 @@ pub(super) fn attention_sort_key(row: &Value) -> (u8, std::cmp::Reverse<u64>, St
 /// NOT lift an unanswered age to `quiet`: the word is activity, and a process
 /// being up says nothing about when it last wrote - the same row must render
 /// the same word through the Python list lane, which has no pid census.
+/// `clock` names the age the word judges by: the roster reads real time, and
+/// session_zombie, which reaps on the word, reads the awake clock.
 pub(crate) fn rendered_status_from_truth(
     probe: Option<&crate::truth_probe::TruthProbe>,
+    clock: crate::truth_probe::AgeClock,
 ) -> &'static str {
     if probe.and_then(|p| p.reachability.as_deref()) == Some("unreachable") {
         return "orphaned";
@@ -750,7 +763,7 @@ pub(crate) fn rendered_status_from_truth(
     }
     match probe.map(|p| p.state.as_str()) {
         Some("done") => "parked",
-        Some(_) => match probe.and_then(|p| p.last_activity_age_s) {
+        Some(_) => match probe.and_then(|p| p.age_on(clock)) {
             Some(age) if age < STALE_ATTENTION_S => "writing",
             Some(_) => "quiet",
             None => "unknown",
@@ -822,6 +835,7 @@ fn is_refused(observed_model: &Value, harness: &str, route_settings_path: Option
 /// state is not progress evidence when its transcript stopped advancing.
 pub(crate) fn progress_from_truth(
     probe: Option<&crate::truth_probe::TruthProbe>,
+    clock: crate::truth_probe::AgeClock,
     batch: crate::truth_probe::BatchOutcome,
     harness: &str,
     route_settings_path: Option<&str>,
@@ -854,7 +868,7 @@ pub(crate) fn progress_from_truth(
         return ("refused", "provider-refused");
     }
     match probe.map(|p| p.state.as_str()) {
-        Some("working" | "watching") => match probe.and_then(|p| p.last_activity_age_s) {
+        Some("working" | "watching") => match probe.and_then(|p| p.age_on(clock)) {
             None => ("unknown", "no-evidence"),
             Some(age) if age >= STALE_ATTENTION_S => ("unknown", "silent"),
             Some(_) => ("advancing", "transcript-turn"),

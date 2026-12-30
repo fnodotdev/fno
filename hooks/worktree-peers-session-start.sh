@@ -63,7 +63,7 @@ if command -v fno >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
   raw=""
   raw_rc=0
   if command -v with_timeout >/dev/null 2>&1; then
-    raw="$(printf '%s' "$obs" | with_timeout 30 fno agent workspace worktree overlap-record --stdin --since 28 2>/dev/null)"; raw_rc=$?
+    raw="$(printf '%s' "$obs" 2>/dev/null | with_timeout 30 fno agent workspace worktree overlap-record --stdin --since 28 2>/dev/null)"; raw_rc=$?
   else
     # No wall-clock bound available: never make an unbounded call that could
     # block SessionStart. Surface unrecorded; the advisory still prints.
@@ -103,8 +103,8 @@ case "$record_status" in
 esac
 fi
 
-# Stranded-worktree residual report. Recovery is automatic - the
-# pr-watch tick leg pushes and files every STRANDED row unattended - so this
+# Stranded-worktree residual report. The pr-watch tick leg keeps every
+# STRANDED head under a local ref and pushes nothing, unattended, so this
 # prints only what automation refused to touch on its own: UNKNOWN rows
 # (fail-open, never acted on) and ABANDONED rows (deletion is the one
 # destructive act and stays with a human; `fno agent workspace worktree cleanup --merged`
@@ -273,7 +273,7 @@ if [[ -n "$top" ]] \
   # so it keeps its FIXED bound from before the load-aware budget: a 1s
   # budget measured a fork miss on a loaded runner that turned a real
   # verdict into a 124.
-  answer="$(jq -n --arg c "$top" '{canonical:$c}' | with_timeout 5 fno-agent canonical-check)"
+  answer="$(jq -n --arg c "$top" '{canonical:$c}' 2>/dev/null | with_timeout 5 fno-agent canonical-check)"
   checkout_rc=$?
   if (( checkout_rc == 124 )); then
     checkout_lines+=('- checkout staleness probe timed out. [fno-checkout-behind-unknown]')

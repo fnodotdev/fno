@@ -73,7 +73,7 @@ fn routed_row_refuses_naming_the_resume_door() {
     reg.entries[0].route_settings_path = Some("/tmp/x20ac-route.json".into());
     let err = stream_child_argv("uuid-routed-1", &reg).unwrap_err();
     assert!(err.contains("recorded route"), "{err}");
-    assert!(err.contains("fno agent resume first"), "{err}");
+    assert!(err.contains("fno agent session resume first"), "{err}");
 }
 
 #[test]

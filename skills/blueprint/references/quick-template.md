@@ -19,6 +19,13 @@ difficulty: <low | medium | high> # Required for plans created after 2026-08-26.
 #                                 # time, edge cases, unknowns, and what a
 #                                 # senior tech lead makes of the problem. Not
 #                                 # a model or capacity hint.
+audience: <internal | customer:<persona>> # Who the node serves. `fno backlog intake`
+#                                 # copies these three keys to the node. It
+#                                 # refuses a plan that mints a node and lacks
+#                                 # one. A claimed node keeps its own values,
+#                                 # and the plan fills only what it lacks.
+why: "<the goal behind the ask>"  # Quote it: a colon in bare text breaks YAML.
+done_means: "<acceptance a merge check can read>"
 # claims: ab-XXXXXXXX             # Only when the input was an ab-id. When set,
 #                                 # `fno backlog intake` updates that node in
 #                                 # place, in any state, instead of creating a

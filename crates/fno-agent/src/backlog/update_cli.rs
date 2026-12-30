@@ -33,6 +33,7 @@ enum ParsedUpdate {
     Refusal { message: String, exit: i32 },
 }
 
+#[derive(Clone)]
 struct UpdateArgs {
     task_id: String,
     help: bool,
@@ -686,15 +687,21 @@ fn run_native(args: &UpdateArgs) -> Result<(), Refusal> {
     // Validation order follows cmd_update's, so multi-flag calls refuse on
     // the same first offense.
     let (details, details_from_file) = read_details(args)?;
-    if !node_ref::has_node_id_prefix(&args.task_id) {
-        return Err(refused(
-            format!(
-                "Error: task_id must be a <prefix>-<4..8 hex> node id, got '{}'",
-                args.task_id
-            ),
-            1,
-        ));
-    }
+    // The write resolves every spelling get resolves, before any other
+    // validation: the token never wakes the row or moves its status (the
+    // resolver only names it).
+    let target = match node_ref::resolve_for_write(&settings::graph_path(), &args.task_id) {
+        Ok(resolved) => resolved,
+        Err(miss) => return Err(refused(format!("Error: {}", miss.refusal_body()), 1)),
+    };
+    // The canonical id flows from here on: every later reader sees the copy
+    // with the resolved id, so a slug or display number the write accepted
+    // still finds its row (find_node has no slug tier of its own).
+    let resolved_args = UpdateArgs {
+        task_id: target.id,
+        ..args.clone()
+    };
+    let args = &resolved_args;
     if let Some(priority) = &args.priority {
         if !["p0", "p1", "p2", "p3"].contains(&priority.as_str()) {
             return Err(refused(
@@ -1379,6 +1386,9 @@ fn plan_mutation(
 ) -> Result<MutationPlan, Refusal> {
     // The lookup runs over the RAW snapshot, archived residents included: an
     // archived node takes the write and the read-back confirms it there.
+    // args.task_id is the canonical id the run_native gate resolved, so a
+    // slug or display number the write accepted still finds its row here
+    // (find_node has no slug tier of its own).
     let node = match node_ref::find_node(&rows, &args.task_id) {
         Some(node) => node.clone(),
         None => {
@@ -1809,24 +1819,8 @@ fn apply_mutators(
                 .get_mut(idx)
                 .and_then(Value::as_object_mut)
                 .expect("row is an object");
-            let now = crate::claims::now_ms();
-            let at = chrono::DateTime::from_timestamp(now / 1000, 0)
-                .map(|dt| dt.to_rfc3339())
-                .unwrap_or_default();
-            let entry = json!({
-                "from": old,
-                "to": v,
-                "at": at,
-                "by": crate::outstanding::session_id(&std::env::current_dir().unwrap_or_default())
-                    .unwrap_or_else(|| "unknown".into()),
-                "why": args.why.clone().unwrap_or_default(),
-            });
-            let history = obj
-                .entry("audience_history".to_string())
-                .or_insert_with(|| Value::Array(Vec::new()));
-            if let Some(arr) = history.as_array_mut() {
-                arr.push(entry);
-            }
+            let why = args.why.as_deref().unwrap_or_default();
+            crate::backlog::audience::record_audience_change(obj, &old, v, why);
             obj.insert("audience".into(), json!(v));
         }
     }
@@ -2627,10 +2621,7 @@ fn verify_lock_stamp(graph: &Path, node_id: &str, locked_by: &str) -> Result<(),
     // A release: the earned-success rule. A lock clear that left the node
     // in_progress on its own open do rows did not return it to the queue.
     let row = stored.unwrap_or(&Value::Null);
-    let stored_status = row
-        .get("persisted_status")
-        .and_then(Value::as_str)
-        .or_else(|| row.get("status").and_then(Value::as_str));
+    let stored_status = row.get("status").and_then(Value::as_str);
     if stored_status == Some("in_progress") {
         let open_do = row
             .get("sessions")

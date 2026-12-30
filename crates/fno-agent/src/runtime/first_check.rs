@@ -196,6 +196,15 @@ pub fn run_record(args: &[String]) -> i32 {
 }
 
 fn transfer_birth_claim(row: &RegistryEntry, born_at: i64) -> Result<(), String> {
+    // A row whose node came only from its parent launch never takes the
+    // parent's claim at birth: a side session of a worker is not the worker.
+    // A launch that names the node itself (--node or the seed) keeps the
+    // transfer, and take_parent_claim is untouched: there the child asks for
+    // the node itself.
+    // A child that only mentions the node is not its worker either.
+    if row.node_basis.as_deref() == Some("parent") || crate::node_bind::only_mentions_node(row) {
+        return Ok(());
+    }
     let (Some(node), Some(parent)) = (&row.node, &row.spawned_by_session) else {
         return Ok(());
     };
@@ -450,7 +459,7 @@ pub(crate) fn run_pass(
             if progress {
                 check.finished = true;
             } else {
-                let text = format!("worker {}: no progress {}m after spawn. Evidence: {evidence}. First-check notice {} of 2. Inspect fno agent peek {}.", check.name, (now - check.born_at) / 60_000, check.notices + 1, check.name);
+                let text = format!("worker {}: no progress {}m after spawn. Evidence: {evidence}. First-check notice {} of 2. Inspect fno agent session peek {}.", check.name, (now - check.born_at) / 60_000, check.notices + 1, check.name);
                 send_notice(&mut *runner, "fno-first-check", &check.parent, &text)?;
                 notice_event(home, row, check.notices + 1);
                 if let Some((to, line)) = row.and_then(consult_worker_line) {
@@ -611,7 +620,6 @@ pub(crate) fn send_mail(
 ) -> Result<(), SendFailure> {
     let argv: Vec<String> = [
         "fno",
-        "agents",
         "mail",
         "send",
         "--from-name",

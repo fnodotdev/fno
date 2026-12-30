@@ -403,6 +403,11 @@ pub(crate) fn leg_bind(payload: &serde_json::Value) -> (i32, String, String) {
     }
     let url = payload.get("url").and_then(|v| v.as_str()).unwrap_or("");
     let node = payload.get("node").and_then(|v| v.as_str());
+    // The caller asks the daemon to record the trusted link itself.
+    let brokered = payload
+        .pointer("/brokered")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
     let trimmed = node.map(str::trim).filter(|s| !s.is_empty());
     // The CLI door advertises --repo; an empty or absent key keeps the
     // process cwd (the historical behavior every existing caller relies on).
@@ -444,7 +449,9 @@ pub(crate) fn leg_bind(payload: &serde_json::Value) -> (i32, String, String) {
     if bound.outcome == "bound" {
         for id in bound.bound_ids() {
             stamp_ship_on_link(&path, &id);
-            crate::trust_store::record_pr_link(&id, url);
+            if !brokered {
+                crate::trust_store::record_pr_link(&id, url);
+            }
         }
     }
     bind_envelope(&bound, &matched)

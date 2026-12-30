@@ -101,6 +101,7 @@ pub fn run(args: &[String]) -> i32 {
     let mut review_request = false;
     let mut style_exception: Option<String> = None;
     let mut origin: Option<String> = None;
+    let mut ack_command_risk: Option<String> = None;
     let mut positionals: Vec<&String> = Vec::new();
     let mut index = 0;
     while index < args.len() {
@@ -117,7 +118,7 @@ pub fn run(args: &[String]) -> i32 {
                 match args.get(index) {
                     Some(value) => style_exception = Some(value.to_string()),
                     None => {
-                        eprintln!("fno-agent mail send: --style-exception needs a value");
+                        eprintln!("fno mail send: --style-exception needs a value");
                         return 2;
                     }
                 }
@@ -127,13 +128,23 @@ pub fn run(args: &[String]) -> i32 {
                 match args.get(index) {
                     Some(value) => origin = Some(value.to_string()),
                     None => {
-                        eprintln!("fno-agent mail send: --origin needs a value");
+                        eprintln!("fno mail send: --origin needs a value");
+                        return 2;
+                    }
+                }
+            }
+            "--ack-command-risk" | "--ack-verb-risk" => {
+                index += 1;
+                match args.get(index) {
+                    Some(value) => ack_command_risk = Some(value.to_string()),
+                    None => {
+                        eprintln!("fno mail send: --ack-command-risk needs a command");
                         return 2;
                     }
                 }
             }
             other if other.starts_with('-') => {
-                eprintln!("fno-agent mail send: unknown argument {other:?}");
+                eprintln!("fno mail send: unknown argument {other:?}");
                 return 2;
             }
             _ => positionals.push(arg),
@@ -141,7 +152,7 @@ pub fn run(args: &[String]) -> i32 {
         index += 1;
     }
     if positionals.len() != 2 {
-        eprintln!("usage: fno-agent mail send [--check] [--self-ok] [--review-request] [--style-exception <reason>] [--origin <origin>] <name> <payload>");
+        eprintln!("usage: fno mail send [--check] [--self-ok] [--review-request] [--style-exception <reason>] [--origin <origin>] [--ack-command-risk <command>] <name> <payload>");
         return 2;
     }
     let name = positionals[0].as_str();
@@ -153,6 +164,7 @@ pub fn run(args: &[String]) -> i32 {
         check,
         style_exception.as_deref(),
         origin.as_deref(),
+        ack_command_risk.as_deref(),
         review_request,
     )
 }
@@ -164,6 +176,7 @@ fn raw_send(
     check: bool,
     style_exception: Option<&str>,
     origin: Option<&str>,
+    ack_command_risk: Option<&str>,
     // Python threaded this into two str-receipt tail arms that are dead on
     // the bool-only Rust transports; parsed and carried, never read.
     _review_request: bool,
@@ -253,7 +266,7 @@ fn raw_send(
             check,
             false,
             &format!(
-                "{} resolves to a registry row with no harness_session_id, so the self-send check cannot be decided; re-register the row (`fno agent register`), or if this IS your session address it with --to-self instead of a positional id",
+                "{} resolves to a registry row with no harness_session_id, so the self-send check cannot be decided; re-register the row (`fno agent registry register`), or if this IS your session address it with --to-self instead of a positional id",
                 py_repr(name)
             ),
         );
@@ -263,7 +276,7 @@ fn raw_send(
         return refused(
             check,
             false,
-            "you addressed this session. For a plain self-note the envelope is fine:\n    fno agent mail send <own-id> \"text\"\nTo fire a command at your own prompt line (no envelope, so the slash parses):\n    fno agent mail send '<payload>' --to-self --raw",
+            "you addressed this session. For a plain self-note the envelope is fine:\n    fno mail send <own-id> \"text\"\nTo fire a command at your own prompt line (no envelope, so the slash parses):\n    fno mail send '<payload>' --to-self --raw",
         );
     }
 
@@ -532,7 +545,7 @@ fn raw_send(
         }
         if session_id.is_empty() {
             println!(
-                "not-injectable: the registry row for {} carries no harness_session_id, so the control.sock lane has no session to address; re-register it with `fno agent register`",
+                "not-injectable: the registry row for {} carries no harness_session_id, so the control.sock lane has no session to address; re-register it with `fno agent registry register`",
                 py_repr(name)
             );
             return 1;
@@ -563,6 +576,7 @@ fn raw_send(
             origin,
             self_ok,
             delay_harness,
+            ack_command_risk,
             Some(&mut failure_reasons),
         )
     } else {
@@ -573,6 +587,7 @@ fn raw_send(
             origin,
             self_ok,
             delay_harness,
+            ack_command_risk,
             None,
         )
     };
@@ -719,7 +734,7 @@ fn raw_send_heal_action(
             (
                 "refused".to_string(),
                 format!(
-                    "{} mux pane {label} is gone and the thread is not loaded anywhere fno can reach ({shown_reason}); run fno agent resume {name}",
+                    "{} mux pane {label} is gone and the thread is not loaded anywhere fno can reach ({shown_reason}); run fno agent session resume {name}",
                     py_repr(name)
                 ),
             )
@@ -1124,9 +1139,9 @@ pub(crate) fn agents_binary() -> String {
             return value;
         }
     }
-    std::env::current_exe()
-        .map(|path| path.to_string_lossy().into_owned())
-        .unwrap_or_else(|_| "fno-agent".to_string())
+    crate::agent_binary::resolve()
+        .to_string_lossy()
+        .into_owned()
 }
 
 pub(crate) struct Captured {
@@ -1146,8 +1161,7 @@ pub(crate) fn run_captured(
     inherit_stderr: bool,
     timeout_secs: f64,
 ) -> Captured {
-    let mut command = std::process::Command::new(&argv[0]);
-    command.args(&argv[1..]);
+    let mut command = fno_proto::git::argv_in(argv, ".");
     command.stdin(Stdio::piped());
     command.stdout(Stdio::piped());
     command.stderr(if inherit_stderr {
@@ -1239,6 +1253,7 @@ fn mail_inject_raw(
     origin: Option<&str>,
     self_send: bool,
     delay_harness: &str,
+    ack_command_risk: Option<&str>,
     reasons: Option<&mut Vec<String>>,
 ) -> bool {
     let enter_delay_ms = crate::mail_inject::enter_delay_for_harness(delay_harness);
@@ -1260,6 +1275,10 @@ fn mail_inject_raw(
     }
     if self_send {
         argv.push("--self-send".to_string());
+    }
+    if let Some(command) = ack_command_risk.filter(|c| !c.is_empty()) {
+        argv.push("--ack-command-risk".to_string());
+        argv.push(command.to_string());
     }
     let captured = run_captured(&argv, text, true, 60.0);
     if captured.spawn_failed {
@@ -1519,7 +1538,7 @@ fn codex_review_subject_nonempty(cwd: &str, base_ref: &str) -> (bool, String) {
     if cwd.is_empty() {
         return (
             false,
-            "the recipient session's cwd is unknown, so the review subject cannot be measured; re-register the row (`fno agent register`) or fire from the PR worktree session".to_string(),
+            "the recipient session's cwd is unknown, so the review subject cannot be measured; re-register the row (`fno agent registry register`) or fire from the PR worktree session".to_string(),
         );
     }
     let Some(head) = git_out(cwd, &["rev-parse", "HEAD"]).filter(|head| !head.is_empty()) else {

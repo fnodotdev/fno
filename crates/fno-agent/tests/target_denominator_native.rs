@@ -20,10 +20,6 @@ fn event(ts: &str, denominator: &str, count: Option<i64>) -> String {
     )
 }
 
-fn fmt(t: chrono::NaiveDateTime) -> String {
-    t.format("%Y-%m-%dT%H:%M:%S%.3f").to_string()
-}
-
 /// The hermetic pins both sides resolve identically: the test process writes
 /// the events file through `space_dir` and the child reads it through the
 /// same resolution, so the FNO_SPACES_DIR/HOME/FNO_REPO_ROOT pins must match.
@@ -51,7 +47,11 @@ fn write_events(root: &Path, spaces: &Path, lines: &[String]) {
     std::env::remove_var("FNO_TEST_HERMETIC");
     drop(guard);
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("events.jsonl"), lines.join("\n") + "\n").unwrap();
+    let journal = dir.join("events.jsonl");
+    for line in lines {
+        fno_agent::event_store::append_envelope(&journal, line, None).unwrap();
+    }
+    assert!(!journal.exists(), "the store is the only file");
 }
 
 fn run_ratio(root: &Path, spaces: &Path, extra: &[&str]) -> (i32, String) {
@@ -80,19 +80,18 @@ fn run_ratio(root: &Path, spaces: &Path, extra: &[&str]) -> (i32, String) {
 fn deliverables_1_dominance_flags_the_bypass() {
     let root = tempfile::tempdir().unwrap();
     let spaces = tempfile::tempdir().unwrap();
-    let now = chrono::Local::now().naive_local();
-    let lines = [
-        event(&fmt(now), "plan", None),
-        event(&fmt(now), "plan", None),
-        event(&fmt(now), "deliverables", Some(1)),
-        event(&fmt(now), "deliverables", Some(1)),
-        event(&fmt(now), "deliverables", Some(1)),
-        event(&fmt(now), "deliverables", Some(1)),
-        event(&fmt(now), "deliverables", Some(1)),
-        event(&fmt(now), "deliverables", Some(1)),
-        event(&fmt(now), "deliverables", Some(1)),
-        event(&fmt(now), "deliverables", Some(1)),
-    ];
+    // The store keeps one copy of a line, so each row has its own time.
+    let now = chrono::Utc::now();
+    let lines: Vec<String> = (0..10)
+        .map(|n| {
+            let ts = (now - chrono::Duration::seconds(n)).to_rfc3339();
+            if n < 2 {
+                event(&ts, "plan", None)
+            } else {
+                event(&ts, "deliverables", Some(1))
+            }
+        })
+        .collect();
     write_events(root.path(), spaces.path(), &lines);
     let (code, out) = run_ratio(root.path(), spaces.path(), &[]);
     assert_eq!(code, 0, "{out}");
@@ -107,11 +106,11 @@ fn deliverables_1_dominance_flags_the_bypass() {
 fn stale_events_fall_outside_the_window() {
     let root = tempfile::tempdir().unwrap();
     let spaces = tempfile::tempdir().unwrap();
-    let now = chrono::Local::now().naive_local();
+    let now = chrono::Utc::now();
     let stale = now - chrono::Duration::days(40);
     let lines = [
-        event(&fmt(stale), "deliverables", Some(1)),
-        event(&fmt(now), "plan", None),
+        event(&stale.to_rfc3339(), "deliverables", Some(1)),
+        event(&now.to_rfc3339(), "plan", None),
     ];
     write_events(root.path(), spaces.path(), &lines);
     let (code, out) = run_ratio(root.path(), spaces.path(), &["--since-days", "28"]);

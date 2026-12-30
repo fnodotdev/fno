@@ -156,17 +156,21 @@ struct Options {
 /// The guide file inside a plugin root. The session-start hook injects only
 /// the stub SKILL.md; this file carries the full guide, and reading it from
 /// the installed plugin keeps the guide matched to the deployed fno.
-const GUIDE_REL: &str = "skills/using-fno/GUIDE.md";
+pub(crate) const GUIDE_REL: &str = "skills/using-fno/GUIDE.md";
 
 fn guide_render(topic: Option<&str>) -> i32 {
     let env = plugin_root_from_env();
-    let pointer = plugin_root_from_pointer();
     let stage = plugin_root_from_stage();
-    let Some(root) = guide_root_from(&[env.as_deref(), pointer.as_deref(), stage.as_deref()])
-    else {
+    let mut slots: Vec<Option<&Path>> = vec![env.as_deref()];
+    let installed = fno_anchor()
+        .map(|a| crate::spawn::plugin_root::plugin_root_candidates(&a))
+        .unwrap_or_default();
+    slots.extend(installed.iter().map(|r| Some(r.as_path())));
+    slots.push(stage.as_deref());
+    let Some(root) = guide_root_from(&slots) else {
         eprintln!("whoami guide: no installed plugin carries {GUIDE_REL}");
         eprintln!(
-            "tried, in order: CLAUDE_PLUGIN_ROOT / CODEX_PLUGIN_ROOT, the install plugin-root pointer, the install plugin stage"
+            "tried, in order: CLAUDE_PLUGIN_ROOT / CODEX_PLUGIN_ROOT, the install plugin-root pointer, the plugin registry Claude records, the codex plugin cache, the install plugin stage"
         );
         return 2;
     };
@@ -212,10 +216,11 @@ fn guide_render(topic: Option<&str>) -> i32 {
 }
 
 /// The plugin roots to try, first match wins: the env root a hook-injected
-/// session already carries, the machine plugin-root pointer, then the
-/// state-root install stage. The chain mirrors the injection hook's own
-/// resolution, so the guide and the injected stub always come from the same
-/// tree.
+/// session already carries, then the install candidates the agent program
+/// contributes (pointer legs, the Claude registry root, the codex cache),
+/// then the state-root install stage. The chain mirrors the injection
+/// hook's own resolution, so the guide and the injected stub always come
+/// from the same tree, and a fresh install resolves with no pointer.
 fn guide_root_from(candidates: &[Option<&Path>]) -> Option<PathBuf> {
     candidates
         .iter()
@@ -284,7 +289,9 @@ fn slug_of(heading: &str) -> String {
 
 /// One section: the heading line plus its body, up to the next `## ` or EOF.
 /// Content before the first heading (the file preamble) belongs to no topic.
-fn guide_section(text: &str, want: &str) -> Option<String> {
+/// Shared with the session-start hook, which injects one section by its slug
+/// the same way `fno whoami guide <topic>` prints one.
+pub(crate) fn guide_section(text: &str, want: &str) -> Option<String> {
     let mut out = String::new();
     let mut collecting = false;
     for line in text.lines() {
@@ -385,8 +392,8 @@ fn load_agent_context(
 /// same one the Python leg paid, so a wedged git cannot hang orientation.
 fn detect_project_root(warnings: &mut Vec<String>) -> PathBuf {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let mut cmd = std::process::Command::new("git");
-    cmd.args(["rev-parse", "--show-toplevel"]).current_dir(&cwd);
+    let mut cmd = fno_proto::git::git_in(&cwd);
+    cmd.args(["rev-parse", "--show-toplevel"]);
     if let Some(out) = crate::bounded_cmd::output_with_timeout(cmd, 2) {
         if out.status.success() {
             let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
@@ -1357,7 +1364,13 @@ fn context_reading(ident: &crate::spawn_context::OwnedIdentity) -> Option<(u64, 
     let harness = ident.harness.as_deref()?;
     let path = own_transcript(sid, harness)?;
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let payload = crate::context_run::transcript_reading(&path, &session, &cwd).ok()?;
+    let payload = crate::context_run::transcript_reading(
+        &path,
+        &session,
+        &cwd,
+        crate::context_window::env_max_context_tokens(),
+    )
+    .ok()?;
     let used = payload.get("used_tokens")?.as_u64()?;
     let window = payload.get("window_tokens")?.as_u64()?;
     let pct = payload.get("used_pct")?.as_u64()?;
@@ -1508,7 +1521,7 @@ fn row_harness(row: &Value) -> String {
 
 /// The registry row matching this session id, scoped to its harness; the
 /// claude short-id prefix is the second pass. The same match `fno agent
-/// whoami` makes, so "who am I" has one answer.
+/// registry whoami` makes, so "who am I" has one answer.
 pub(crate) fn find_by_session<'a>(
     rows: &'a [Value],
     session_uuid: &str,

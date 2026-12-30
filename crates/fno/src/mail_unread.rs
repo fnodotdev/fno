@@ -1,4 +1,4 @@
-//! `fno agent mail unread`, answered in process: the cursor-bounded unread
+//! `fno mail unread`, answered in process: the cursor-bounded unread
 //! listing over the bus log. The listing rules are `bus_read`, the copy of the
 //! module fno-agent's own leaf and drain share, so the two cannot disagree.
 //! `--mine` reads the session transcript and the You-thread store, which only
@@ -12,7 +12,7 @@ use crate::config_doctor::{bus_dir, Settings};
 use fno_mail::log::read_bus_segments;
 
 const HELP: &str = "\
-usage: fno-agent mail unread [--name NAME] [-n NAME] [--mine] [--json] [-J] [--help]
+usage: fno mail unread [--name NAME] [-n NAME] [--mine] [--json] [-J] [--help]
 
 Show unread bus messages addressed to NAME (cursor-filtered): the bus log
 scanned oldest-first, rows addressed to NAME after its ack cursor. With
@@ -116,6 +116,6 @@ fn list(name: &str, json_out: bool) -> i32 {
         );
     }
     println!();
-    println!("to answer one: fno agent mail reply --to <id> --body \"...\"");
+    println!("to answer one: fno mail reply --to <id> --body \"...\"");
     0
 }

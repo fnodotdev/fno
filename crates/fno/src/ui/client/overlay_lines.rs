@@ -108,7 +108,7 @@ pub(crate) fn humanize_ago(secs: u64) -> String {
 /// right-justified to a fixed width of 4 so the column never reflows when a
 /// value rolls from `59m` to `1h`. An absent reading renders EMPTY, like the
 /// tail cell - the table never fabricates a placeholder value, and `0s` would
-/// be a fabricated one. (`fno agent list` prints `?` for the same absence;
+/// be a fabricated one. (`fno agent session list` prints `?` for the same absence;
 /// that lane's rows are one line each, where a blank reads as a bug.)
 pub(crate) fn humanize_age(secs: Option<u64>) -> String {
     let body = match secs {

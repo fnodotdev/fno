@@ -229,3 +229,50 @@ fn an_unstamped_single_codex_record_with_a_fresh_reading_reads_ok() {
     assert_eq!(account_of(&cap, "codex"), "ok");
     assert_eq!(codex.get("window"), Some(&json!("identity:codex-main")));
 }
+
+/// AC4/AC5: a refresh scoped to one account moves that account's reading and
+/// leaves every other account's reading as the state file holds it.
+#[test]
+fn scoped_refresh_leaves_other_accounts_untouched() {
+    let row = |age: f64, used: f64| {
+        format!(
+            r#"{{"probed_at": {:.0}, "partial": false, "windows": [{{"label": "daily", "used_pct": {used}, "resets_at": null}}]}}"#,
+            now() - age
+        )
+    };
+    let state = format!(
+        r#"{{"usage": {{"a": {}, "b": {}, "c": {}}}}}"#,
+        row(600.0, 5.0),
+        row(10.0, 30.0),
+        row(20.0, 40.0)
+    );
+    let env = Env::new(
+        &state,
+        &[
+            "[[accounts.records]]\nid = \"a\"\nharness = \"claude\"\n",
+            "[[accounts.records]]\nid = \"b\"\nharness = \"claude\"\n",
+            "[[accounts.records]]\nid = \"c\"\nharness = \"claude\"\n",
+        ],
+    );
+    let before = capacity(&inv(json!([])), env.dir.path(), now(), None);
+    assert_eq!(
+        before.pointer("/claude/accounts/a"),
+        Some(&json!("unknown"))
+    );
+    let scoped: Map<String, Value> = serde_json::from_value(json!({
+        "a": {"source": "probe", "probed_at": now(), "partial": false,
+              "windows": [{"label": "daily", "used_pct": 1.0, "resets_at": null}]},
+    }))
+    .unwrap();
+    let after = capacity(&inv(json!([])), env.dir.path(), now(), Some(&scoped));
+    assert_eq!(after.pointer("/claude/accounts/a"), Some(&json!("ok")));
+    for key in ["accounts", "sources", "observed_at", "resets"] {
+        for other in ["b", "c"] {
+            assert_eq!(
+                after.pointer(&format!("/claude/{key}/{other}")),
+                before.pointer(&format!("/claude/{key}/{other}")),
+                "{key}.{other} moved under a refresh scoped to a"
+            );
+        }
+    }
+}

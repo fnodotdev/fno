@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 
 use crate::graph_get::default_graph_path;
 
+use super::node_ref::resolve_for_write;
+
 /// The note-kind feed vocabulary. These are thread rows, not asks:
 /// no open state, no reply threading.
 const NOTE_KINDS: [&str; 4] = ["progress", "finding", "ruling", "collision"];
@@ -473,7 +475,7 @@ pub(crate) fn notice_holder(node_id: &str, pointer: &str) -> Option<String> {
     if crate::claims::ambient_session_candidates().contains(&sid) {
         return Some(format!("holder {} is this session", record.holder));
     }
-    let mut command = std::process::Command::new(std::env::current_exe().ok()?);
+    let mut command = std::process::Command::new(crate::agent_binary::resolve());
     command.args(["mail", "send", "--from-name", "note", "--", &sid, pointer]);
     Some(deliver_pointer(command, &record.holder, NOTICE_BOUND))
 }
@@ -617,6 +619,16 @@ pub fn run_comment(args: &[String]) -> i32 {
         eprintln!("fno-agent backlog-note comment: a node id (or --open) is required");
         return 2;
     };
+    // The shared resolver answers the positional first: every spelling get
+    // reads, this door writes. `--list` and the create below both key on
+    // the canonical id.
+    let node_id = match resolve_for_write(&graph, &node_id) {
+        Ok(target) => target.id,
+        Err(miss) => {
+            eprintln!("Error: {}", miss.refusal_body());
+            return 1;
+        }
+    };
 
     // `<id> --list`: the thread, oldest first.
     if list {
@@ -718,7 +730,7 @@ pub fn run_comment(args: &[String]) -> i32 {
                 (None, Some(cid)) => notice_holder(
                     &node_id,
                     &format!(
-                        "comment {cid} on {node_id}: {}\nReply: fno backlog note comment {node_id} --reply {cid} --state accepted|done|declined",
+                        "comment {cid} on {node_id}: {}\nReply: fno backlog comment {node_id} --reply {cid} --state accepted|done|declined",
                         first_line(&text)
                     ),
                 ),
@@ -909,7 +921,7 @@ written by session {}. Nothing was cleared. Pass --if-revision {} to clear it de
     if parsed.replace {
         eprintln!(
             "fno-agent backlog-note: --replace is retired: a note appends to the \
-thread and cannot clobber anything. Read the feed: fno backlog note comment {node_id} --list"
+thread and cannot clobber anything. Read the feed: fno backlog comment {node_id} --list"
         );
         return 3;
     }
@@ -960,7 +972,7 @@ appends to the thread and cannot conflict"
         Ok(payload) if payload.success => {
             let line = format!(
                 "noted {node_id}: {kind} appended to the thread; \
-read the feed: fno backlog note comment {node_id} --list"
+read the feed: fno backlog comment {node_id} --list"
             );
             emit_human(
                 parsed.json_out,

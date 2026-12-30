@@ -1,8 +1,8 @@
 //! Read the git common dir without trusting `--path-format=absolute`.
 //!
-//! Twin of `fno_agent::git_paths`, which holds the full rationale (fno-agent
-//! links this crate as a dev-dependency only); `fno-agent/tests/git_paths_twin.rs`
-//! pins the two to the same answers.
+//! Twin of `fno_agent::git_paths`, which holds the full rationale. The
+//! dependency runs one way (this crate links fno-agent), and
+//! `tests/git_paths_twin.rs` pins the two to the same answers.
 
 use std::path::{Path, PathBuf};
 
@@ -32,11 +32,7 @@ where
 pub fn common_dir(cwd: &Path) -> Option<PathBuf> {
     common_dir_with(cwd, |args| {
         let out = crate::process_admission::output_bounded(
-            std::process::Command::new("git")
-                .arg("-C")
-                .arg(cwd)
-                .arg("rev-parse")
-                .args(args),
+            fno_proto::git::git_at(cwd).arg("rev-parse").args(args),
             10,
         )
         .ok()?;

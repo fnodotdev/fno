@@ -21,8 +21,7 @@
 
 # Use CONFIG_FILE from paths.sh if available; fall back to hardcoded default.
 if [[ -z "${CONFIG_FILE:-}" ]] && command -v fno >/dev/null 2>&1; then
-    # retired-ok: fallback supports the preceding binary release
-    _PATHS_SH="$(fno config doctor --paths shell-stub 2>/dev/null || fno config paths shell-stub 2>/dev/null || true)"
+    _PATHS_SH="$(fno config doctor --paths shell-stub 2>/dev/null || true)"
     [[ -f "$_PATHS_SH" ]] && source "$_PATHS_SH" 2>/dev/null || true
     unset _PATHS_SH
 fi
@@ -115,7 +114,7 @@ _get_from_settings() {
             # presence probe separates "config said false" from "never
             # set"), so a default read refuses, same as the yq path.
             case "$raw" in *"source: default"*) return 1 ;; esac
-            value=$(printf '%s\n' "$raw" | grep -v '^source:' | tr '[:upper:]' '[:lower:]')
+            value=$(printf '%s\n' "$raw" | grep -vE '^(source|fno|fno config):' | tr '[:upper:]' '[:lower:]')
             if [[ -n "$value" ]]; then
                 echo "$value"
                 return 0

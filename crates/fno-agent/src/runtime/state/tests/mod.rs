@@ -520,7 +520,7 @@ fn update_registry_respects_writer_floor_and_preserves_unknown_fields() {
         }
         other => panic!("expected WriterTooOld, got {other:?}"),
     }
-    assert!(error.to_string().contains("fno doctor update"));
+    assert!(error.to_string().contains("fno update"));
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&crate::registry_store::read_raw(&path)).unwrap(),
         serde_json::from_str::<serde_json::Value>(&breaking).unwrap()
@@ -802,6 +802,7 @@ fn registry_schema_fields() {
         spawned_by_harness: Some("value".into()),
         spawned_by_cwd: Some("value".into()),
         lineage_kind: Some("value".into()),
+        command_code: Some("value".into()),
         lineage_reason: Some("value".into()),
         adopted_by_session: Some("value".into()),
         resolved_sandbox: Some("value".into()),

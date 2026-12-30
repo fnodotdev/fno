@@ -134,8 +134,8 @@ pub struct Unattributed {
     pub rows: Vec<String>,
 }
 
-/// One program in the expanded panel's `top` block: name, process count,
-/// summed ps `%cpu`, and the worktree the most of its rows run from.
+/// One program in the expanded panel's `top` block: name, process count and
+/// summed ps `%cpu`.
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct TopConsumer {
     pub name: String,
@@ -143,10 +143,6 @@ pub struct TopConsumer {
     pub procs: u32,
     #[serde(default)]
     pub cpu_pct: f64,
-    #[serde(default)]
-    pub worktree: Option<String>,
-    #[serde(default)]
-    pub worktree_procs: u32,
 }
 
 /// The activity census, bucketed from the transcript-derived age the daemon
@@ -880,17 +876,6 @@ impl Panel {
                         .collect::<Vec<_>>()
                         .join(" · ");
                     lines.push(format!("  {label:<8} {items}", label = "top"));
-                    for c in consumers
-                        .iter()
-                        .filter(|c| c.worktree_procs >= 2 && c.worktree.is_some())
-                    {
-                        lines.push(format!(
-                            "            {} of {} in {}",
-                            c.worktree_procs,
-                            c.name,
-                            c.worktree.as_deref().unwrap_or_default()
-                        ));
-                    }
                 }
                 None => lines.push(format!(
                     "  {label:<8} unavailable - the fleet footprint reading is dark",
@@ -1195,10 +1180,8 @@ mod tests {
                  "share": {"leads": 4, "share": 7, "held": 2,
                            "unattributed": {"count": 2, "rows": ["ghost-a", "ghost-b"]}},
                  "top_consumers": [
-                   {"name": "fno-agent", "procs": 23, "cpu_pct": 41.2,
-                    "worktree": ".fno/worktrees/x-aaaa", "worktree_procs": 22},
-                   {"name": "fno", "procs": 18, "cpu_pct": 27.9,
-                    "worktree": ".fno/worktrees/x-aaaa", "worktree_procs": 18}
+                   {"name": "fno-agent", "procs": 23, "cpu_pct": 41.2},
+                   {"name": "fno", "procs": 18, "cpu_pct": 27.9}
                  ]},
       "arms": [
         {"name": "cpu admission", "state": "measured",
@@ -1354,7 +1337,6 @@ mod tests {
         assert_eq!(top.len(), 2);
         let first = top.first().expect("a first consumer");
         assert_eq!(first.name, "fno-agent");
-        assert_eq!(first.worktree.as_deref(), Some(".fno/worktrees/x-aaaa"));
 
         // A binary newer than the fno on PATH: the census defaults to all
         // unknown rather than failing the whole fold.
@@ -1464,14 +1446,6 @@ mod tests {
             .join("\n");
 
         assert!(text.contains("fno-agent 23 procs 41%"), "{text}");
-        assert!(
-            text.contains("22 of fno-agent in .fno/worktrees/x-aaaa"),
-            "{text}"
-        );
-        assert!(
-            text.contains("18 of fno in .fno/worktrees/x-aaaa"),
-            "{text}"
-        );
 
         let mut org = live();
         org.census.top_consumers = None;

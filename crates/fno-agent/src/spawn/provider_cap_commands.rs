@@ -476,7 +476,7 @@ fn real_deps() -> crate::provider_cap::LeaveDeps {
             let name = format!("pc-cap-{short}");
             let mut cmd = Command::new(&fno);
             cmd.current_dir(std::path::Path::new(&cwd));
-            cmd.args(["agents", "spawn", "--name", &name]);
+            cmd.args(["agent", "spawn", "--name", &name]);
             cmd.args(flags.iter().map(|s| s.as_str()));
             cmd.arg(&prompt);
             let out = cmd
@@ -504,7 +504,7 @@ fn real_deps() -> crate::provider_cap::LeaveDeps {
                 .clone()
                 .unwrap_or_else(|| member.name.clone());
             if run_fno(
-                &["agents", "stop", &who],
+                &["agent", "session", "stop", &who],
                 None,
                 std::time::Duration::from_secs(60),
             ) {
@@ -521,7 +521,14 @@ fn real_deps() -> crate::provider_cap::LeaveDeps {
                 .map(String::from)
                 .unwrap_or_else(|| member.name.clone());
             if run_fno(
-                &["agents", "resume", &who, "--from-name", "fno/provider-cap"],
+                &[
+                    "agent",
+                    "session",
+                    "resume",
+                    &who,
+                    "--from-name",
+                    "fno/provider-cap",
+                ],
                 None,
                 std::time::Duration::from_secs(180),
             ) {
@@ -532,7 +539,7 @@ fn real_deps() -> crate::provider_cap::LeaveDeps {
         }),
         announce: Box::new(|body| {
             if run_fno(
-                &["agents", "mail", "team", "--scope", "all", body],
+                &["mail", "admin", "team", "--scope", "all", body],
                 None,
                 std::time::Duration::from_secs(60),
             ) {
@@ -602,7 +609,6 @@ fn alert_leads(lane: &crate::provider_cap::CapLane, body: &str) -> bool {
     for scope in &scopes {
         sent |= run_fno(
             &[
-                "agents",
                 "mail",
                 "send",
                 "--from-name",

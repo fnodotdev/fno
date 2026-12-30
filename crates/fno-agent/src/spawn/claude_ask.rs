@@ -328,7 +328,7 @@ impl JobListing {
     ) -> Self {
         if let Some(row) = snapshot.find(short_id) {
             Self::Listed(row.state.clone())
-        } else if snapshot.is_known() && snapshot.warning_text().is_empty() {
+        } else if snapshot.is_known() {
             Self::Unlisted
         } else {
             Self::Unread
@@ -501,6 +501,13 @@ impl ClaudeHome {
     pub fn project_dirs(&self) -> Vec<PathBuf> {
         let mut out = vec![self.projects_dir()];
         out.extend(self.extra_roots.iter().map(|r| r.join("projects")));
+        out
+    }
+
+    /// Every root's `jobs` dir, `<home>/.claude` first.
+    pub(crate) fn jobs_roots(&self) -> Vec<PathBuf> {
+        let mut out = vec![self.home.join(".claude").join("jobs")];
+        out.extend(self.extra_roots.iter().map(|r| r.join("jobs")));
         out
     }
 
@@ -900,6 +907,18 @@ pub fn passthrough_value<'t>(
     found.filter(|v| !v.is_empty())
 }
 
+/// `--disallowedTools` for a claude thread, bg or headless worker: nobody is
+/// there to answer an `AskUserQuestion` prompt, so every such spawn denies
+/// the tool, beside any tool the caller already named with `--deny-tools`.
+/// An attended pane never calls this - it is routed before the client-side
+/// spawn this feeds, so it keeps the tool.
+pub fn deny_ask_user_question(harness_args: &[String]) -> String {
+    match passthrough_value(harness_args, "--deny-tools", None) {
+        Some(existing) => format!("{existing},AskUserQuestion"),
+        None => "AskUserQuestion".to_string(),
+    }
+}
+
 /// The mode a claude row records for its resume to replay: the spawn's resolved
 /// mode (`--yolo` already folded to bypassPermissions), else the fenced flag.
 pub(crate) fn recorded_permission_mode(
@@ -1039,10 +1058,13 @@ pub fn build_argv(
 }
 
 /// The claude session's own plugin root when it names a real plugin, else the
-/// machine pointer, else the install stage. `CODEX_PLUGIN_ROOT` is never read:
-/// its stage drops trees a claude hook reads. Codex exports
-/// `CLAUDE_PLUGIN_ROOT` to its hooks and its session start can prime the
-/// pointer, so either can name Codex's cached bundle, which is refused.
+/// machine pointer, else the install stage, else Claude Code's own registered
+/// fno copy. `CODEX_PLUGIN_ROOT` is never read: its stage drops trees a claude
+/// hook reads. Codex exports `CLAUDE_PLUGIN_ROOT` to its hooks and its session
+/// start can prime the pointer, so either can name Codex's cached bundle,
+/// which is refused. The registry leg is the one a Codex-first install needs:
+/// no pointer and no stage exist, but Claude Code's own install ledger names
+/// the real tree. The cache refusal applies to every candidate.
 pub(crate) fn claude_plugin_root() -> Option<PathBuf> {
     use crate::runtime::whoami;
     claude_root_from(
@@ -1052,13 +1074,28 @@ pub(crate) fn claude_plugin_root() -> Option<PathBuf> {
                 .map(PathBuf::from),
             whoami::plugin_root_from_pointer(),
             whoami::plugin_root_from_stage(),
+            super::plugin_root::claude_installed_root(),
         ],
         &crate::codex_converge::codex_home(),
     )
 }
 
+/// The spawn lanes' `claude_plugin_root`: the same candidates, but a miss
+/// names it on stderr instead of silently launching a claude worker with no
+/// fno plugin. Every caller runs in the fno client process, so the line
+/// reaches the reader who launched the worker.
+pub(crate) fn claude_plugin_root_noted() -> Option<PathBuf> {
+    let root = claude_plugin_root();
+    if root.is_none() {
+        eprintln!(
+            "fno: no claude plugin root found; the worker starts without the fno plugin (no skills, hooks or guards)"
+        );
+    }
+    root
+}
+
 /// The first candidate that is a real plugin outside Codex's plugin cache.
-fn claude_root_from(candidates: [Option<PathBuf>; 3], codex_home: &Path) -> Option<PathBuf> {
+fn claude_root_from(candidates: [Option<PathBuf>; 4], codex_home: &Path) -> Option<PathBuf> {
     candidates.into_iter().flatten().find(|root| {
         root.join(".claude-plugin").join("plugin.json").is_file()
             && !crate::codex_converge::in_plugin_cache(root, codex_home)
@@ -1937,7 +1974,7 @@ pub fn bg_create(
         effort,
         flags,
     );
-    let mut blank = blank_slate_tokens(&argv, claude_plugin_root().as_deref());
+    let mut blank = blank_slate_tokens(&argv, claude_plugin_root_noted().as_deref());
     widen_sources_for_bg_bypass(&mut blank, &argv);
     blank.extend(mcp_config_tokens(&argv, cwd));
     blank.extend(merge_authority_tokens(&argv));
@@ -2466,7 +2503,7 @@ const DEFAULT_SPAWN_TIMEOUT: Duration = Duration::from_secs(120);
 /// How recent an inside-leg report must be for a worker to count as "provably
 /// live" when a follow-up fails to route. A bg `/target` worker reports
 /// at least per turn, but a long turn can leave a multi-minute gap, so the
-/// window is generous; `fno agent reconcile` (the `claude logs` probe) is the
+/// window is generous; `fno agent registry reconcile` (the `claude logs` probe) is the
 /// eventual authority that orphans a genuinely dead worker. ponytail: a fixed
 /// ceiling, not config -- reconcile is the backstop.
 const PROVABLY_LIVE_WINDOW_SECS: u64 = 3600;
@@ -2476,7 +2513,7 @@ const PROVABLY_LIVE_WINDOW_SECS: u64 = 3600;
 /// against the CURRENT row under the registry lock at stamp time -- not a
 /// pre-ask snapshot -- so a report that landed during a long ask is not missed
 /// (codex P2). A live row must NOT be stamped orphaned; that would mislead
-/// `fno agent list`. reconcile's `claude logs` probe orphans a truly dead one.
+/// `fno agent session list`. reconcile's `claude logs` probe orphans a truly dead one.
 fn is_provably_live_report(
     inside_leg: Option<&crate::state::InsideLegReport>,
     now_secs: u64,
@@ -2699,7 +2736,7 @@ pub fn validate_spawn_inputs(name: &str, from_name: &str) -> Result<(), String> 
 use crate::agent_lock::{holder_note, AgentLock};
 use crate::spawn_gate_admission::AnswerCaller;
 
-/// Stable fno-side log path for `fno agent logs <name>`, keyed on the
+/// Stable fno-side log path for `fno agent session logs <name>`, keyed on the
 /// session id so a reused name never inherits an earlier agent's log. The
 /// row's `log_path` field is what readers follow.
 fn derive_log_path(home: &AgentsHome, session_id: &str) -> PathBuf {
@@ -3435,7 +3472,7 @@ pub fn dispatch_claude_headless(
     flags.push_onto(&mut argv);
     let sandboxed = crate::sandbox_launch::armed();
     if !sandboxed {
-        let mut blank = blank_slate_tokens(&argv, claude_plugin_root().as_deref());
+        let mut blank = blank_slate_tokens(&argv, claude_plugin_root_noted().as_deref());
         blank.extend(mcp_config_tokens(&argv, cwd));
         argv.splice(2..2, blank);
     }
@@ -3445,6 +3482,12 @@ pub fn dispatch_claude_headless(
         argv.push("--".to_string());
         argv.push(effective.to_string());
     }
+    // A pre-minted session id rides `--session-id`, so the row below is born
+    // holding the sid and no adopt door mints a second row. A resume or
+    // continue run binds none: claude refuses a fresh id beside one.
+    // Idempotent with the sandbox arm, which runs this same helper on the
+    // sandboxed command.
+    let (argv, sid) = crate::sandbox_launch::bind_session("claude", argv);
     // QoS: a headless one-shot is an fno-spawned child — exec-wrap it
     // at background priority (worker_qos=utility) so it never starves the
     // foreground. Identity when worker_qos=off.
@@ -3517,6 +3560,7 @@ pub fn dispatch_claude_headless(
         &cwd.to_string_lossy(),
         child.id(),
         watch_row,
+        sid.as_deref(),
     );
     // If this lane dies before the wait returns, the daemon speaks for it.
     let child_pid = child.id();
@@ -3674,7 +3718,7 @@ fn followup(
             return AskOutcome::err(
                 format!(
                     "registry entry {} has no short id on file; cannot follow up. Recover the \
-                     short id from the harness if it can still name the session; 'fno agent rm {}' \
+                     short id from the harness if it can still name the session; 'fno agent session rm {}' \
                      drops the row and its route bindings, so run it to recreate, not to clear this \
                      refusal.",
                     py_repr(name), name
@@ -3818,23 +3862,23 @@ fn followup(
             );
             let hint = match reason {
                 OrphanReason::SocketNull => format!(
-                    ". Run 'claude attach {}' to wake the session, or 'fno agent rm {}' to remove",
+                    ". Run 'claude attach {}' to wake the session, or 'fno agent session rm {}' to remove",
                     short_id, name
                 ),
-                OrphanReason::NotFound => format!(". Run 'fno agent rm {}' to clear the stale entry", name),
+                OrphanReason::NotFound => format!(". Run 'fno agent session rm {}' to clear the stale entry", name),
                 OrphanReason::LivenessFailed => format!(
-                    ". Socket exists but is unresponsive; try 'claude attach {}' or 'fno agent rm {}'",
+                    ". Socket exists but is unresponsive; try 'claude attach {}' or 'fno agent session rm {}'",
                     short_id, name
                 ),
                 // Unreachable here: RosterLiveInjectFailed always routes to the
                 // no-stamp routing-gap branch above. Kept for exhaustiveness with
                 // the same defensive inspect hint Python's dispatch.py `else` uses.
                 OrphanReason::RosterLiveInjectFailed => format!(
-                    ". Inspect with 'fno agent logs {}' or remove via 'fno agent rm {}'",
+                    ". Inspect with 'fno agent session logs {}' or remove via 'fno agent session rm {}'",
                     name, name
                 ),
                 OrphanReason::TruthLiveInjectFailed => format!(
-                    ". Inspect with 'fno agent logs {}' before removing",
+                    ". Inspect with 'fno agent session logs {}' before removing",
                     name
                 ),
             };
@@ -3883,7 +3927,7 @@ fn followup(
             );
             AskOutcome::err(
                 format!(
-                    "message sent but no reply within {}s. Try 'fno agent logs {}' to read the transcript.",
+                    "message sent but no reply within {}s. Try 'fno agent session logs {}' to read the transcript.",
                     elapsed_sec as u64, name
                 ),
                 15,
@@ -4251,7 +4295,7 @@ fn create(
             return AskOutcome {
                 stdout: String::new(),
                 stderr: format!(
-                    "{}agent {} already exists (registered concurrently); supervisor session {} is orphaned (registry not updated). Adopt it with `fno agent adopt {}`, then `fno agent rm` if you want it gone.\n",
+                    "{}agent {} already exists (registered concurrently); supervisor session {} is orphaned (registry not updated). Adopt it with `fno agent registry adopt {}`, then `fno agent session rm` if you want it gone.\n",
                     pre_stderr,
                     py_repr(name),
                     short_id,
@@ -4274,7 +4318,7 @@ fn create(
             return AskOutcome {
                 stdout: String::new(),
                 stderr: format!(
-                    "{}registry write failed. supervisor session {} is orphaned (registry not updated). Adopt it with `fno agent adopt {}`, then `fno agent rm` if you want it gone.\n",
+                    "{}registry write failed. supervisor session {} is orphaned (registry not updated). Adopt it with `fno agent registry adopt {}`, then `fno agent session rm` if you want it gone.\n",
                     pre_stderr, short_id, short_id
                 ),
                 exit_code: 12,

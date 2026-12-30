@@ -361,7 +361,7 @@ fn replay_a_resumed_host_wakes_its_session_once_by_the_harness_id() {
 
     let mut mails: Vec<(String, String)> = Vec::new();
     let runner: crate::burn_watch::Runner = &mut |argv: &[String], _: &str| {
-        mails.push((argv[8].clone(), argv[9].clone()));
+        mails.push((argv[7].clone(), argv[8].clone()));
         (0, "msg-1 accepted-new-turn".to_string(), String::new())
     };
     run_pass_with(&home, runner).unwrap();

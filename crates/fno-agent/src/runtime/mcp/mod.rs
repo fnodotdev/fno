@@ -18,7 +18,7 @@ sub-ops:
                               run the per-session stdio channel server
   sidecar                     run the per-user sidecar daemon
 
-Callers build this argv; the human spelling is `fno agent mcp send`.";
+Callers build this argv; the human spelling is `fno mail admin mcp send`.";
 
 /// The `--mcp-exec` door: dispatch one sub-op. Returns the process exit
 /// code. `args` is the full worker argv (the `--mcp-exec` flag included).
@@ -65,7 +65,7 @@ fn run_send(rest: &[String]) -> i32 {
     client::send_from_bytes(&session_id, &bytes)
 }
 
-const SEND_HELP: &str = "Usage: fno agent mcp send [OPTIONS]
+const SEND_HELP: &str = "Usage: fno mail admin mcp send [OPTIONS]
 
   Route a JSON envelope (read from stdin) to the channel under SESSION.
 
@@ -77,7 +77,7 @@ Options:
                       [required]
   --help              Show this message and exit.";
 
-const SEND_USAGE: &str = "Usage: fno agent mcp send [OPTIONS]";
+const SEND_USAGE: &str = "Usage: fno mail admin mcp send [OPTIONS]";
 
 /// `status`: the sidecar status JSON on stdout, exit 0; an unreachable
 /// sidecar notes the reason on stderr, exit 1. The reachability probe's

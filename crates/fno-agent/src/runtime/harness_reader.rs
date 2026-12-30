@@ -21,7 +21,7 @@
 use crate::bounded_cmd::output_with_timeout_result;
 use crate::harness_capabilities::{HarnessContract, ProbeDecl};
 use chrono::Utc;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -34,8 +34,9 @@ const LIVE_SPAWN_TIMEOUT_S: u64 = 75;
 /// The env pins a live journey strips from every child it spawns, beside the
 /// two it SETS (`FNO_HOME`, `HOME`): the harness config roots and the fno
 /// state pins that would otherwise reach the real fleet from inside a proof.
-const AMBIENT_PINS: [&str; 18] = [
+const AMBIENT_PINS: [&str; 19] = [
     "FNO_CONFIG",
+    "FNO_GLOBAL_SETTINGS_PATH",
     "FNO_AGENT_HOME",
     "FNO_REPO_ROOT",
     "FNO_SPACES_DIR",
@@ -417,7 +418,7 @@ fn measurement_record(harness: &str, tier: &'static str, reader: &str) -> Measur
 /// One rubric line's verdict. A pass or fail REQUIRES a positive marker at
 /// construction: a silent success is a skip, and a fail without the marker
 /// it looked for is a guess.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LineVerdict {
     pub line: String,
     pub status: String,
@@ -626,7 +627,7 @@ fn probe_fno_bin() -> PathBuf {
 /// argv, then read `marker` in the reply or the logs. A marker the logs held
 /// before the turn is not this turn's answer, and a `prior` marker must
 /// already be in the logs. A `fno-agent <command>` form runs as
-/// `fno agent <command>`, so the turn uses the FNO_PROBE_FNO build.
+/// `fno mail <command>`, so the turn uses the FNO_PROBE_FNO build.
 #[allow(clippy::too_many_arguments)]
 fn headless_turn(
     root: &IsolatedRoot,
@@ -647,9 +648,9 @@ fn headless_turn(
             "no session id to render the declared headless_resume form".to_string(),
         );
     };
-    let (_, logs_before) = root.fno(&["agents", "logs", name]);
+    let (_, logs_before) = root.fno(&["agent", "session", "logs", name]);
     let (code, reply) = if argv[0] == "fno-agent" {
-        let mut ask: Vec<&str> = vec!["agents"];
+        let mut ask: Vec<&str> = vec!["mail"];
         ask.extend(argv[1..].iter().map(String::as_str));
         ask.push(message);
         root.fno_bounded(&ask, LIVE_SPAWN_TIMEOUT_S)
@@ -663,7 +664,7 @@ fn headless_turn(
         line,
         label,
         || {
-            let (_, logs_after) = root.fno(&["agents", "logs", name]);
+            let (_, logs_after) = root.fno(&["agent", "session", "logs", name]);
             if code == Some(0)
                 && prior.is_none_or(|prior| logs_before.contains(prior))
                 && !logs_before.contains(marker)
@@ -684,7 +685,7 @@ impl Drop for IsolatedRoot {
 }
 
 fn registry_row_name_in(root: &IsolatedRoot, name: &str) -> bool {
-    let (code, output) = root.fno(&["agents", "list", "--json"]);
+    let (code, output) = root.fno(&["agent", "session", "list", "--json"]);
     if code != Some(0) {
         return false;
     }
@@ -859,6 +860,66 @@ pub fn probe_route_args(provider: Option<&str>, model: Option<&str>) -> Vec<Stri
     }
 }
 
+/// The ISOLATION verdict: the planted nonce reads back from inside the root,
+/// and a nonce found in the real state root is a leak that fails the run.
+pub fn isolation_line(positive_read: bool, real_root_absent: Option<bool>) -> LineVerdict {
+    let (status, detail) = match (positive_read, real_root_absent) {
+        (false, _) => (
+            "fail",
+            "the isolated root did not read back the planted nonce",
+        ),
+        (true, Some(false)) => ("fail", "the run nonce leaked into the real state root"),
+        (true, Some(true)) => (
+            "pass",
+            "nonce read back inside the isolated root and absent from the real state root",
+        ),
+        (true, None) => (
+            "pass",
+            "nonce read back inside the isolated root; real-root absence unknown (real root unreadable)",
+        ),
+    };
+    LineVerdict::new(
+        "ISOLATION",
+        status,
+        "run nonce inside the isolated root",
+        1,
+        detail.to_string(),
+    )
+}
+
+/// The parts of a rubric report that decide its exit code.
+#[derive(Deserialize)]
+struct RubricOutcome {
+    refused: Option<String>,
+    #[serde(default)]
+    live: bool,
+    #[serde(default)]
+    lines: Vec<LineVerdict>,
+}
+
+/// Why a rubric report must exit nonzero, or `None` for a clean one. A dry
+/// run skips every line by design, so only a live run is held to that.
+pub fn rubric_failure(report: &serde_json::Value) -> Option<String> {
+    let report = match RubricOutcome::deserialize(report) {
+        Ok(report) => report,
+        Err(e) => return Some(format!("unreadable rubric report: {e}")),
+    };
+    if let Some(refusal) = report.refused {
+        return Some(format!("refused: {refusal}"));
+    }
+    let failed: Vec<String> = report
+        .lines
+        .iter()
+        .filter(|line| line.status == "fail")
+        .map(|line| format!("{}: {}", line.line, line.detail))
+        .collect();
+    if !failed.is_empty() {
+        return Some(failed.join("; "));
+    }
+    (report.live && report.lines.iter().all(|line| line.status == "skip"))
+        .then(|| "every line was skipped, so nothing was measured".to_string())
+}
+
 /// The live rubric against one harness, inside `root`. Every subprocess runs
 /// with the isolated env; nothing the run mints can reach the real fleet.
 fn run_live_rubric(harness: &str, root: &IsolatedRoot) -> (Vec<LineVerdict>, IsolationFacts) {
@@ -891,7 +952,7 @@ fn run_live_rubric(harness: &str, root: &IsolatedRoot) -> (Vec<LineVerdict>, Iso
     let route_args = probe_route_args(provider.as_deref(), model.as_deref());
     let spawn_cwd = std::env::temp_dir().to_string_lossy().into_owned();
     let mut spawn_argv: Vec<&str> = vec![
-        "agents",
+        "agent",
         "spawn",
         seed.as_str(),
         "--name",
@@ -935,38 +996,10 @@ fn run_live_rubric(harness: &str, root: &IsolatedRoot) -> (Vec<LineVerdict>, Iso
         positive_read: root.positive_read(),
         real_root_absent: root.real_root_absent(),
     };
-    lines.push(
-        match (isolation.positive_read, isolation.real_root_absent) {
-            (true, Some(true)) => LineVerdict::new(
-                "ISOLATION",
-                "pass",
-                "run nonce inside the isolated root",
-                1,
-                "nonce read back inside the isolated root and absent from the real state root"
-                    .to_string(),
-            ),
-            (true, other) => LineVerdict::new(
-                "ISOLATION",
-                "pass",
-                "run nonce inside the isolated root",
-                1,
-                format!(
-                    "nonce read back inside the isolated root; real-root absence {}",
-                    match other {
-                        Some(false) => "REFUTED: nonce found in the real root",
-                        _ => "unknown (real root unreadable)",
-                    }
-                ),
-            ),
-            (false, _) => LineVerdict::new(
-                "ISOLATION",
-                "fail",
-                "run nonce inside the isolated root",
-                1,
-                "the isolated root did not read back the planted nonce".to_string(),
-            ),
-        },
-    );
+    lines.push(isolation_line(
+        isolation.positive_read,
+        isolation.real_root_absent,
+    ));
 
     let row_found = spawn_read.status == "pass";
     let attempts = spawn_read.attempts;
@@ -1005,16 +1038,15 @@ fn run_live_rubric(harness: &str, root: &IsolatedRoot) -> (Vec<LineVerdict>, Iso
         "row read back".to_string(),
     ));
 
-    let list_output = root.fno(&["agents", "list", "--json"]).1;
+    let list_output = root.fno(&["agent", "session", "list", "--json"]).1;
     let session_id = row_field(&list_output, &name, "harness_session_id");
     let mux_session = row_field(&list_output, &name, "mux_session");
     let mux_pane = row_field(&list_output, &name, "mux_pane_id");
 
     // IDENTITY: the session id appears in the worker's own logs, or a second
     // process recalls the planted nonce.
-    let (resume_code, _) = root.fno(&["agents", "resume", &name]);
+    let (resume_code, _) = root.fno(&["agent", "session", "resume", &name]);
     let (recall_code, _) = root.fno(&[
-        "agents",
         "mail",
         "send",
         &name,
@@ -1025,7 +1057,7 @@ fn run_live_rubric(harness: &str, root: &IsolatedRoot) -> (Vec<LineVerdict>, Iso
         "IDENTITY",
         "local store artifact or cross-process recall nonce",
         || {
-            let (code, logs_after) = root.fno(&["agents", "logs", &name]);
+            let (code, logs_after) = root.fno(&["agent", "session", "logs", &name]);
             if !session_id.is_empty() && code == Some(0) && logs_after.contains(&session_id) {
                 return "local store artifact".to_string();
             }
@@ -1056,7 +1088,7 @@ fn run_live_rubric(harness: &str, root: &IsolatedRoot) -> (Vec<LineVerdict>, Iso
         "CLAIM",
         "live claim holder",
         || {
-            let (code, output) = root.fno(&["agents", "claim", "status", &claim_key, "--json"]);
+            let (code, output) = root.fno(&["agent", "claim", "status", &claim_key, "--json"]);
             if code != Some(0) {
                 return String::new();
             }
@@ -1101,13 +1133,13 @@ fn run_live_rubric(harness: &str, root: &IsolatedRoot) -> (Vec<LineVerdict>, Iso
             None,
         )
     } else {
-        let (_mail_code, _) = root.fno(&["agents", "mail", "send", &name, &mail_message]);
-        let (_, logs_before_mail) = root.fno(&["agents", "logs", &name]);
+        let (_mail_code, _) = root.fno(&["mail", "send", &name, &mail_message]);
+        let (_, logs_before_mail) = root.fno(&["agent", "session", "logs", &name]);
         retry_marker(
             "MAIL BOTH WAYS",
             "worker response to sent message",
             || {
-                let (_, logs_after) = root.fno(&["agents", "logs", &name]);
+                let (_, logs_after) = root.fno(&["agent", "session", "logs", &name]);
                 if logs_after.contains(&reply_marker) && !logs_before_mail.contains(&reply_marker) {
                     return reply_marker.clone();
                 }
@@ -1169,9 +1201,8 @@ fn run_live_rubric(harness: &str, root: &IsolatedRoot) -> (Vec<LineVerdict>, Iso
     } else if !mux_session.is_empty() && !mux_pane.is_empty() {
         let (kill_code, _) =
             root.fno(&["mux", "pane", "kill", "--server", &mux_session, &mux_pane]);
-        let (survive_resume_code, _) = root.fno(&["agents", "resume", &name]);
+        let (survive_resume_code, _) = root.fno(&["agent", "session", "resume", &name]);
         let (survive_code, _) = root.fno(&[
-            "agents",
             "mail",
             "send",
             &name,
@@ -1179,12 +1210,12 @@ fn run_live_rubric(harness: &str, root: &IsolatedRoot) -> (Vec<LineVerdict>, Iso
         ]);
         let seed_marker = format!("PROBE_SEED={nonce}");
         let survive_marker = format!("PROBE_SURVIVE={nonce}");
-        let (_, logs_at_start) = root.fno(&["agents", "logs", &name]);
+        let (_, logs_at_start) = root.fno(&["agent", "session", "logs", &name]);
         let survive = retry_marker(
             "SURVIVE",
             "prior turn after process stop",
             || {
-                let (_, logs_after) = root.fno(&["agents", "logs", &name]);
+                let (_, logs_after) = root.fno(&["agent", "session", "logs", &name]);
                 if kill_code == Some(0)
                     && survive_resume_code == Some(0)
                     && survive_code == Some(0)
@@ -1311,7 +1342,7 @@ impl MarkerOf for LineVerdict {
 /// everywhere it must be.
 fn row_matches_line(harness: &str) -> LineVerdict {
     let root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let sweep_bin = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("fno-agent"));
+    let sweep_bin = crate::agent_binary::resolve();
     let mut sweep = Command::new(sweep_bin);
     sweep.args([
         "honesty-sweep",
@@ -1321,14 +1352,13 @@ fn row_matches_line(harness: &str) -> LineVerdict {
     ]);
     sweep.current_dir(&root);
     let sweep_result = output_with_timeout_result(sweep, INSTRUMENT_TIMEOUT_S);
-    let mut fresh = Command::new("git");
+    let mut fresh = fno_proto::git::git_in(&root);
     fresh.args([
         "diff",
         "--exit-code",
         "--",
         "crates/fno/src/harness_capabilities.toml",
     ]);
-    fresh.current_dir(&root);
     let fresh_result = output_with_timeout_result(fresh, INSTRUMENT_TIMEOUT_S);
     let (sweep_clean, sweep_detail) = match sweep_result {
         Ok(out) if out.status.success() => (
@@ -1455,7 +1485,7 @@ fn manifest_pinned_line(
 
 fn readiness_marker_from_fixture(harness: &str, fixture: &Path) -> Option<String> {
     let screen = std::fs::read_to_string(fixture).ok()?;
-    let binary = std::env::current_exe().ok()?;
+    let binary = crate::agent_binary::resolve();
     let mut cmd = Command::new(binary);
     cmd.args(["manifest-eval", "--harness", harness]);
     cmd.stdin(std::process::Stdio::piped());
@@ -1483,7 +1513,7 @@ fn readiness_marker_from_fixture(harness: &str, fixture: &Path) -> Option<String
 /// recorded. A row that survives FAILS the journey rather than appearing as
 /// a note.
 fn cleanup_line(root: &IsolatedRoot, name: &str) -> LineVerdict {
-    let _ = root.fno(&["agents", "rm", name]);
+    let _ = root.fno(&["agent", "session", "rm", name]);
     if registry_row_name_in(root, name) {
         LineVerdict::new(
             "CLEANUP",
@@ -1547,15 +1577,10 @@ fn rubric_report(harness: &str, live: bool) -> serde_json::Value {
             });
         }
     };
-    let (code, _) = root.fno(&["--version"]);
-    if code.is_none() {
-        let mut lines = vec![LineVerdict::new(
-            "SPAWN",
-            "fail",
-            "harness binary",
-            1,
-            format!("{harness} binary is not on PATH"),
-        )];
+    let record = measurement_record(harness, "live", "live rubric");
+    if record.version_status == "unreadable" {
+        let why = format!("{harness} --version printed no version line");
+        let mut lines = vec![LineVerdict::new("SPAWN", "fail", "harness binary", 1, why)];
         append_blocked(&mut lines, "the missing harness binary");
         lines.push(LineVerdict::new(
             "ROW MATCHES",
@@ -1578,20 +1603,14 @@ fn rubric_report(harness: &str, live: bool) -> serde_json::Value {
             1,
             "blocked".to_string(),
         ));
-        return serde_json::json!({ "harness": harness, "live": true, "lines": lines });
+        return serde_json::json!({
+            "harness": harness,
+            "live": true,
+            "lines": lines,
+            "record": record,
+        });
     }
     let (lines, isolation) = run_live_rubric(harness, &root);
-    let record = MeasurementRecord {
-        harness: harness.to_string(),
-        version: String::new(),
-        version_status: "unreadable",
-        tier: "live",
-        reader: "live rubric".to_string(),
-        account: String::new(),
-        model: String::new(),
-        requested_account: String::new(),
-        requested_model: String::new(),
-    };
     serde_json::json!({
         "harness": harness,
         "live": true,
@@ -1657,15 +1676,13 @@ pub fn run_client(args: &[String]) -> i32 {
                     .any(|f| f.get("verdict").and_then(|v| v.as_str()) == Some("DISAGREES"))
             })
             .unwrap_or(false),
-        _ => report
-            .get("lines")
-            .and_then(|l| l.as_array())
-            .map(|lines| {
-                lines
-                    .iter()
-                    .any(|l| l.get("status").and_then(|s| s.as_str()) == Some("fail"))
-            })
-            .unwrap_or(false),
+        _ => match rubric_failure(&report) {
+            Some(why) => {
+                eprintln!("fno doctor harness {harness}: {why}");
+                true
+            }
+            None => false,
+        },
     };
     if failing {
         1

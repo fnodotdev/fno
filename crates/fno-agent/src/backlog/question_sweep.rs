@@ -67,17 +67,31 @@ pub fn question_sweep(home: &AgentsHome, emitter: &crate::events::EventEmitter, 
     closed
 }
 
-/// The ladder doors the sweep uses, so a test never wakes a live lead.
+/// The doors the sweep uses, so a test never wakes a live lead or mails an
+/// asker. `mail` answers with the send's exit code.
 pub(crate) struct LadderDoors {
     pub on: fn(&Path) -> bool,
     pub place: fn(&Path, Option<&str>, Option<&str>) -> Option<serde_json::Value>,
     pub wake: fn(&serde_json::Value, &str, Option<&str>, &str),
+    pub mail: fn(&[String]) -> i32,
+    pub merge: MergeRouteDoor,
 }
+
+pub(crate) type MergeRouteDoor = fn(
+    &AgentsHome,
+    &Path,
+    Option<&str>,
+    Option<&str>,
+    &str,
+    u64,
+) -> crate::question_ladder::MergeRoute;
 
 const LIVE_LADDER: LadderDoors = LadderDoors {
     on: crate::question_ladder::ladder_on,
     place: crate::question_ladder::place,
     wake: crate::question_ladder::wake_holder,
+    mail: |argv| crate::outstanding_cmds::mail_send_captured(argv).0 as i32,
+    merge: crate::question_ladder::merge_route,
 };
 
 /// A head-scoped subject names one commit: its last token, split at the
@@ -119,6 +133,15 @@ pub(crate) struct RungFacts {
     /// node id -> every merged PR number, primary and additional_prs alike,
     /// only when its merge_status reads merged.
     pub merged_prs: std::collections::BTreeMap<String, Vec<u64>>,
+    /// node id -> (merged PR, `host/owner/repo` of its URL), so a merge
+    /// question matches the repo as well as the number.
+    pub merged_repos: std::collections::BTreeMap<String, Vec<(u64, String)>>,
+    /// node id -> the repo of every PR URL it carries, merged or not.
+    pub pr_repos: std::collections::BTreeMap<String, Vec<String>>,
+    /// node id -> its project checkout.
+    pub node_cwds: std::collections::BTreeMap<String, String>,
+    /// cwd -> `host/owner/repo`, for the open merge questions.
+    pub repos: std::collections::BTreeMap<String, String>,
     /// (asker cwd, PR) -> open, for the PRs a closing door read. The hot
     /// attention read leaves this empty: an unread PR only keeps a row open.
     pub pr_open: std::collections::BTreeMap<(String, u64), bool>,
@@ -129,7 +152,7 @@ pub(crate) struct RungFacts {
     /// question id, or `subject:<subject>` for a subject that is no node id
     /// -> the live decision that answers it.
     pub decided: std::collections::BTreeMap<String, (String, String)>,
-    pub raw: String,
+    pub raw: std::sync::Arc<str>,
 }
 
 impl RungFacts {
@@ -138,6 +161,9 @@ impl RungFacts {
         self.statuses == other.statuses
             && self.titles == other.titles
             && self.merged_prs == other.merged_prs
+            && self.merged_repos == other.merged_repos
+            && self.pr_repos == other.pr_repos
+            && self.node_cwds == other.node_cwds
     }
 }
 
@@ -197,12 +223,17 @@ pub(crate) fn read_closed_rung_facts(cwd: &Path, home: &AgentsHome) -> RungFacts
 }
 
 /// Join the raw journals, the probe readings and the live decisions.
-pub(crate) fn with_answers(mut facts: RungFacts, raw: String, home: &AgentsHome) -> RungFacts {
+pub(crate) fn with_answers(
+    mut facts: RungFacts,
+    raw: std::sync::Arc<str>,
+    home: &AgentsHome,
+) -> RungFacts {
     facts.raw = raw;
     facts.probes = crate::question_probe::cache_path_for(home)
         .map(|path| crate::question_probe::load_cache(&path))
         .unwrap_or_default();
     facts.decided = decided_keys();
+    facts.repos = crate::merge_ask::repos_of(&facts.raw, &facts.node_cwds);
     facts
 }
 
@@ -233,6 +264,8 @@ fn status_rows(graph: &Path, ids: Option<Vec<String>>) -> Option<Vec<serde_json:
                     "status",
                     "title",
                     "pr_number",
+                    "pr_url",
+                    "cwd",
                     "merge_status",
                     "additional_prs",
                 ]
@@ -263,47 +296,80 @@ pub(crate) fn statuses_among(cwd: &Path, nodes: &[String]) -> RungFacts {
     rung_facts(status_rows(&graph, Some(nodes.to_vec())).map(std::sync::Arc::new))
 }
 
+/// The fields `rung_facts` reads off one graph row.
+#[derive(serde::Deserialize)]
+struct RungRow {
+    id: String,
+    status: String,
+    title: Option<String>,
+    merge_status: Option<String>,
+    pr_number: Option<u64>,
+    pr_url: Option<String>,
+    cwd: Option<String>,
+    additional_prs: Option<Vec<LaterPr>>,
+}
+
+#[derive(serde::Deserialize)]
+struct LaterPr {
+    number: Option<u64>,
+    url: Option<String>,
+    merge_status: Option<String>,
+}
+
 fn rung_facts(rows: Option<std::sync::Arc<Vec<serde_json::Value>>>) -> RungFacts {
     let mut facts = RungFacts::default();
     if let Some(rows) = rows {
         for row in rows.iter() {
-            let (Some(id), Some(status)) = (
-                row.get("id").and_then(serde_json::Value::as_str),
-                row.get("status").and_then(serde_json::Value::as_str),
-            ) else {
+            let Ok(row) = <RungRow as serde::Deserialize>::deserialize(row) else {
                 continue;
             };
-            facts.statuses.insert(id.to_string(), status.to_string());
-            if let Some(title) = row.get("title").and_then(serde_json::Value::as_str) {
-                facts.titles.insert(id.to_string(), title.to_string());
+            let id = row.id.as_str();
+            facts.statuses.insert(id.to_string(), row.status);
+            if let Some(title) = row.title {
+                facts.titles.insert(id.to_string(), title);
             }
             // The stamp is not a rung by itself (a multi-ship node can carry
             // one while work remains); it only feeds the pr-merged rule,
             // which also demands the question name the PR. Later ships ride
             // additional_prs and feed the same rule.
-            let mut merged: Vec<u64> = Vec::new();
-            if row.get("merge_status").and_then(serde_json::Value::as_str) == Some("merged") {
-                if let Some(pr) = row.get("pr_number").and_then(serde_json::Value::as_u64) {
-                    merged.push(pr);
+            let repo =
+                |url: Option<&str>| url.and_then(crate::merge_grant::qualified_repo_from_pr_url);
+            let stamped: Vec<String> = row
+                .additional_prs
+                .iter()
+                .flatten()
+                .map(|item| item.url.as_deref())
+                .chain([row.pr_url.as_deref()])
+                .filter_map(repo)
+                .collect();
+            facts.pr_repos.insert(id.to_string(), stamped);
+            if let Some(cwd) = row.cwd {
+                facts.node_cwds.insert(id.to_string(), cwd);
+            }
+            let mut merged: Vec<(u64, Option<String>)> = Vec::new();
+            if row.merge_status.as_deref() == Some("merged") {
+                if let Some(pr) = row.pr_number {
+                    merged.push((pr, repo(row.pr_url.as_deref())));
                 }
             }
-            if let Some(serde_json::Value::Array(items)) = row.get("additional_prs") {
-                for item in items {
-                    if item.get("merge_status").and_then(serde_json::Value::as_str)
-                        == Some("merged")
-                    {
-                        if let Some(pr) = item
-                            .get("number")
-                            .and_then(serde_json::Value::as_i64)
-                            .and_then(|p| u64::try_from(p).ok())
-                        {
-                            merged.push(pr);
-                        }
+            for item in row.additional_prs.into_iter().flatten() {
+                if item.merge_status.as_deref() == Some("merged") {
+                    if let Some(pr) = item.number {
+                        merged.push((pr, repo(item.url.as_deref())));
                     }
                 }
             }
             if !merged.is_empty() {
-                facts.merged_prs.insert(id.to_string(), merged);
+                facts
+                    .merged_prs
+                    .insert(id.to_string(), merged.iter().map(|(pr, _)| *pr).collect());
+                facts.merged_repos.insert(
+                    id.to_string(),
+                    merged
+                        .into_iter()
+                        .filter_map(|(pr, repo)| Some((pr, repo?)))
+                        .collect(),
+                );
             }
         }
     }
@@ -351,7 +417,7 @@ fn fno_dir_of(home: &AgentsHome) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(".fno"))
 }
 
-pub(crate) fn journals_raw(fno_dir: &Path, cwd: &Path) -> String {
+pub(crate) fn journals_raw(fno_dir: &Path, cwd: &Path) -> std::sync::Arc<str> {
     crate::needs::question_journals_raw(&crate::needs::question_journals(fno_dir, cwd))
 }
 /// Move each held question to its node's lead and wake that lead. A row whose
@@ -392,6 +458,85 @@ fn move_held_questions(
                 moved.push(q.id);
             }
             Err(error) => errors.push(format!("move {}: {error}", q.id)),
+        }
+    }
+    (moved, errors)
+}
+
+/// Move each merge question off the user's board to a lead. The row takes
+/// class `gate-override`, so its holder may rule it.
+fn move_merge_questions(
+    home: &AgentsHome,
+    facts: &RungFacts,
+    settled: &[(String, String)],
+    index: &Path,
+    now: i64,
+    ladder: &LadderDoors,
+) -> (Vec<String>, Vec<String>) {
+    let mut moved = Vec::new();
+    let mut errors = Vec::new();
+    let ts = crate::provider_cap::epoch_to_rfc3339(now);
+    for (qid, mut data) in crate::merge_ask::on_the_users_board(&facts.raw, settled) {
+        let Some(pr) = crate::merge_ask::merge_ask(&data) else {
+            continue;
+        };
+        let text = |key: &str| {
+            let value = data.get(key).and_then(serde_json::Value::as_str);
+            value.unwrap_or("").to_string()
+        };
+        let cwd = PathBuf::from(text("cwd").trim());
+        if !(ladder.on)(&cwd) {
+            continue;
+        }
+        let (node, session, why_user) = (text("node"), text("session_id"), text("why_user"));
+        let some = |v: &str| Some(v.to_string()).filter(|v| !v.is_empty());
+        let (node, session) = (some(&node), some(&session));
+        let crate::question_ladder::MergeRoute::Lead(rung) = (ladder.merge)(
+            home,
+            &cwd,
+            node.as_deref(),
+            session.as_deref(),
+            &why_user,
+            pr,
+        ) else {
+            continue;
+        };
+        if let Some(fields) = data.as_object_mut() {
+            fields.remove("ts");
+            fields.remove("why_user");
+            fields.insert("class".into(), json!("gate-override"));
+            fields.insert(crate::merge_ask::STAMP.into(), json!(true));
+            let context = fields.entry("context").or_insert_with(|| json!({}));
+            if let Some(context) = context.as_object_mut() {
+                let deadline = crate::provider_cap::epoch_to_rfc3339(now + 86_400);
+                for (key, value) in [
+                    ("tried", "the sweep moved this merge question to a lead"),
+                    ("on_silence", "wait"),
+                    ("deadline", deadline.as_str()),
+                ] {
+                    context.entry(key).or_insert_with(|| json!(value));
+                }
+            }
+        }
+        let mut row = crate::question_ladder::climbed(
+            &json!({"type": "operator_question", "source": "daemon", "data": data}),
+            Some(rung.clone()),
+            "a merge is the team's, not the user's",
+            &ts,
+        );
+        let via = row
+            .pointer_mut("/data/via")
+            .and_then(serde_json::Value::as_array_mut);
+        if let Some(hop) = via.and_then(|v| v.last_mut()) {
+            hop["action"] = json!(crate::merge_ask::MERGE_HOP);
+        }
+        match crate::provider_cap::append_questions_row(index, &row) {
+            Ok(()) => {
+                let question = row["data"]["question"].as_str().unwrap_or("");
+                (ladder.wake)(&rung, &qid, node.as_deref(), question);
+                moved.push(qid);
+            }
+            Err(error) => errors.push(format!("move {qid}: {error}")),
         }
     }
     (moved, errors)
@@ -470,13 +615,15 @@ pub(crate) fn not_ready_asks(raw: &str) -> Vec<(String, String, String, Vec<Stri
 }
 
 /// Mail the asker of each not-ready ask once with the fields it lacks. The
-/// ask stays open; `question-sent-back.json` records each id that a send
-/// reached, so a later sweep never repeats the message and an unreachable
-/// asker is tried again.
+/// ask stays open; `question-sent-back.json` records each id a send reached or
+/// whose asker is gone, so a later sweep never repeats the message. NOT LANDED
+/// counts as sent: that exit means the copy is saved in the asker's mailbox. A
+/// send that saved nothing, or timed out, is tried on the next sweep.
 fn send_back_not_ready_asks(
     home: &AgentsHome,
     emitter: &crate::events::EventEmitter,
     facts: &RungFacts,
+    ladder: &LadderDoors,
 ) {
     let path = home.root().join("question-sent-back.json");
     let mut seen: std::collections::BTreeSet<String> = std::fs::read_to_string(&path)
@@ -484,6 +631,7 @@ fn send_back_not_ready_asks(
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or_default();
     let mut sent = Vec::new();
+    let mut asker_gone = Vec::new();
     for (qid, token, title, missing) in not_ready_asks(&facts.raw) {
         if seen.contains(&qid) {
             continue;
@@ -504,13 +652,17 @@ It stays open. Re-ask with every field filled: fno inbox outstanding ask.",
             "generated readiness notice naming the missing question fields".to_string(),
             "--from-name".to_string(),
             "fno/questions".to_string(),
+            "--origin".to_string(),
+            "scheduler".to_string(),
         ];
-        if crate::outstanding_cmds::mail_send_captured(&argv).0 == 0 {
-            seen.insert(qid.clone());
-            sent.push(qid);
+        match (ladder.mail)(&argv) {
+            0 | crate::mail_receipt::NOT_LANDED_EXIT => sent.push(qid.clone()),
+            crate::mail_arm::UNKNOWN_HANDLE_EXIT => asker_gone.push(qid.clone()),
+            _ => continue,
         }
+        seen.insert(qid);
     }
-    if sent.is_empty() {
+    if sent.is_empty() && asker_gone.is_empty() {
         return;
     }
     if let Ok(text) = serde_json::to_string(&seen) {
@@ -518,7 +670,10 @@ It stays open. Re-ask with every field filled: fno inbox outstanding ask.",
             eprintln!("question sweep: {} not written ({e})", path.display());
         }
     }
-    if let Err(e) = emitter.emit("question_sweep_sent_back", &json!({"ids": sent})) {
+    if let Err(e) = emitter.emit(
+        "question_sweep_sent_back",
+        &json!({"ids": sent, "asker_gone": asker_gone}),
+    ) {
         eprintln!("question sweep: sent-back event not recorded ({e})");
     }
 }
@@ -550,10 +705,19 @@ fn question_sweep_in_at(
     let index = crate::provider_cap::questions_path(home);
     let (closed, mut errors) = close_questions(&index, &settled, now, "question-sweep");
     let held = crate::needs::questions_for_the_lead(&facts.raw, &facts, &settled);
-    let (moved, move_errors) = move_held_questions(held, &index, now, ladder);
+    let (mut moved, merge_errors) =
+        move_merge_questions(home, &facts, &settled, &index, now, ladder);
+    errors.extend(merge_errors);
+    // A merge question a lead holds takes no open-PR move on top.
+    let held = held
+        .into_iter()
+        .filter(|q| !crate::merge_ask::stamped(&q.data) && !moved.contains(&q.id))
+        .collect();
+    let (held_moved, move_errors) = move_held_questions(held, &index, now, ladder);
+    moved.extend(held_moved);
     errors.extend(move_errors);
     nudge_stale_user_asks(home, emitter, &facts, ladder);
-    send_back_not_ready_asks(home, emitter, &facts);
+    send_back_not_ready_asks(home, emitter, &facts, ladder);
     if settled.is_empty()
         && task_ids.is_empty()
         && legacy_ids.is_empty()

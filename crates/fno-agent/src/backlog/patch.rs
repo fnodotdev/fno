@@ -12,6 +12,7 @@
 //! (: `Undeferred` printed while the node stayed superseded)
 //! unconstructible here.
 
+use super::node_ref::{resolve_for_write, ResolveMiss};
 use super::write_scope;
 use crate::backlog::model::Priority;
 use crate::backlog::row_facts::RowFacts;
@@ -53,7 +54,7 @@ pub fn classify_deferred_reason(reason: &str) -> Option<&'static str> {
 }
 
 /// One parsed invocation of the patch door.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct PatchRequest {
     pub node: String,
     pub status: Option<String>,
@@ -519,46 +520,14 @@ struct Planned {
     working: Vec<Value>,
 }
 
-/// Match one token against `id` first, then `slug` (the read resolver's
-/// contract), refusing ambiguity by name.
+/// The door resolved the token to a canonical id before the retry loop; this
+/// scan indexes that id in the snapshot the plan reads. A miss is the race
+/// between the resolution and this snapshot, and the store-seam commit
+/// guards answer it.
 fn resolve_index(rows: &[Value], token: &str) -> Result<usize, PatchRefusal> {
-    let id_hits: Vec<usize> = rows
-        .iter()
-        .enumerate()
-        .filter(|(_, e)| field_eq(e, "id", token))
-        .map(|(i, _)| i)
-        .collect();
-    if id_hits.len() == 1 {
-        return Ok(id_hits[0]);
-    }
-    if id_hits.len() > 1 {
-        return Err(PatchRefusal::refused(format!(
-            "refused: {token} matches {n} nodes by id; name one",
-            n = id_hits.len()
-        )));
-    }
-    let slug_hits: Vec<usize> = rows
-        .iter()
-        .enumerate()
-        .filter(|(_, e)| field_eq(e, "slug", token))
-        .map(|(i, _)| i)
-        .collect();
-    match slug_hits.len() {
-        1 => Ok(slug_hits[0]),
-        0 => Err(PatchRefusal::refused(format!(
-            "refused: no node resolves to '{token}'"
-        ))),
-        n => {
-            let names: Vec<String> = slug_hits
-                .iter()
-                .filter_map(|&i| rows.get(i).and_then(RowFacts::id_of).map(str::to_string))
-                .collect();
-            Err(PatchRefusal::refused(format!(
-                "refused: {token} matches {n} nodes by slug ({}). Name one by id",
-                names.join(", ")
-            )))
-        }
-    }
+    rows.iter()
+        .position(|e| field_eq(e, "id", token))
+        .ok_or_else(|| PatchRefusal::refused(format!("refused: no node resolves to '{token}'")))
 }
 
 /// Record one key write, skipping no-ops (old == new). An absent key reads as
@@ -661,9 +630,19 @@ fn apply_sets(
         } else {
             field
         };
-        if field == "done_means" {
+        let bare_field = match field {
+            "done_means" | "audience" | "why" => Some(field),
+            "context" => Some("details"),
+            _ => None,
+        };
+        if let Some(bare_field) = bare_field {
+            let reason = if field == "audience" {
+                " 'why=<reason for the audience change>'"
+            } else {
+                ""
+            };
             return Err(PatchRefusal::refused(format!(
-                "refused: done_means uses a bare field. Omit --set and run\nfno backlog update {id} 'done_means=<text>'"
+                "refused: {field} uses a bare field. Omit --set and run\nfno backlog update {id} '{bare_field}=<text>'{reason}"
             )));
         }
         let policy = policy_for(field).ok_or_else(|| {
@@ -1067,6 +1046,25 @@ pub fn apply_with_timeout(
     lock_timeout: Duration,
 ) -> Result<PatchReceipt, PatchRefusal> {
     const ATTEMPTS: usize = 3;
+    // The door resolves the token once, before the retry loop: every spelling
+    // get reads, the patch door writes, and the canonical id flows into the
+    // scope ask and every plan below. Re-resolving per attempt would re-read
+    // the store each retry; the snapshot scan below only indexes the id.
+    let req = match resolve_for_write(graph, &req.node) {
+        Ok(resolved) => PatchRequest {
+            node: resolved.id,
+            ..req.clone()
+        },
+        Err(ResolveMiss::Unreadable { error }) => {
+            return Err(PatchRefusal::error(format!("graph read failed: {error}")))
+        }
+        Err(miss) => {
+            return Err(PatchRefusal::refused(format!(
+                "refused: {}",
+                miss.refusal_body()
+            )))
+        }
+    };
     let ask = write_scope::ScopeAsk {
         node: &req.node,
         ..Default::default()
@@ -1077,7 +1075,7 @@ pub fn apply_with_timeout(
         let (version, snapshot, planned) = write_scope::plan_over(
             graph,
             &ask,
-            |rows, within| plan(rows, within, req),
+            |rows, within| plan(rows, within, &req),
             |e| PatchRefusal::error(format!("graph read failed: {e}")),
         )?;
         if planned.changes.is_empty() {
@@ -1374,7 +1372,7 @@ pub fn run_update(args: &[String]) -> i32 {
     let (req, graph, json_out) = match parse_args(args) {
         Ok(parsed) => parsed,
         Err((code, message)) => {
-            eprintln!("fno-agent backlog update: {message}");
+            eprintln!("fno backlog update: {message}");
             return code;
         }
     };

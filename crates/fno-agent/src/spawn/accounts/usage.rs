@@ -326,9 +326,23 @@ fn lane_records(cwd: &Path, configured: &[Record]) -> Vec<Record> {
 
 /// The live report for `cwd`: the configured records, the lane rows and every row.
 pub fn report(cwd: &Path, refresh: bool, now: f64) -> Result<(Vec<Record>, Vec<Row>, f64), String> {
-    let mut accounts = records::load(Some(cwd), cwd).map_err(|e| e.to_string())?;
+    report_scoped(cwd, refresh, now, None).map_err(|e| e.to_string())
+}
+
+/// [`report`] over the records named in `scope` only: an out-of-scope account
+/// is neither probed nor written, so its cached reading stands as it was.
+fn report_scoped(
+    cwd: &Path,
+    refresh: bool,
+    now: f64,
+    scope: Option<&[String]>,
+) -> Result<(Vec<Record>, Vec<Row>, f64), records::LoadError> {
+    let mut accounts = records::load(Some(cwd), cwd)?;
     let lanes = lane_records(cwd, &accounts.records);
     accounts.records.extend(lanes);
+    if let Some(ids) = scope {
+        accounts.records.retain(|r| ids.contains(&r.id));
+    }
     let quota = crate::backlog::quota_route::load_quota_config(cwd.to_str());
     let rows = with_live(
         cwd,
@@ -353,6 +367,13 @@ pub fn refresh_one(cwd: &Path, records: &[Record], record: &Record, ttl: f64, no
 /// capacity refresh read. `None` when the account config is unreadable.
 pub fn refreshed(cwd: &Path) -> Option<Map<String, Value>> {
     let (records, rows, _) = report(cwd, true, state::wall_now()).ok()?;
+    Some(to_map(&records, &rows))
+}
+
+/// [`refreshed`] for the named record ids only: the walk's one refresh probes
+/// the accounts and vendors its lanes read, so it fits the 60s bound.
+pub fn refreshed_for(cwd: &Path, ids: &[String]) -> Option<Map<String, Value>> {
+    let (records, rows, _) = report_scoped(cwd, true, state::wall_now(), Some(ids)).ok()?;
     Some(to_map(&records, &rows))
 }
 

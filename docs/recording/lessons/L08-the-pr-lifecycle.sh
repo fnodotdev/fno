@@ -28,7 +28,7 @@ demo_note "This cast runs against a throwaway demo world: its own graph, no GitH
 demo_beat "fno backlog get $NODE"
 
 # 2. The lane it sits in.
-demo_beat "fno backlog board summary"
+demo_beat "fno backlog board"
 
 # 3. The door that reads GitHub's side. Without GitHub, the refusal
 # names the read - the contract, not a failure.

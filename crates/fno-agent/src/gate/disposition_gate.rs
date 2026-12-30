@@ -21,7 +21,7 @@ use std::collections::HashSet;
 /// (`review_findings::DEFAULT_NONBLOCKING_CATEGORIES`) and the gate still
 /// never reads the config key: a configured extension widens the producer,
 /// not the gate.
-fn gate_finding_blocks(primitive: &Value) -> bool {
+pub(crate) fn gate_finding_blocks(primitive: &Value) -> bool {
     // serde reads the primitive's own fields, so the carried booleans are
     // trusted without re-derivation and no string-key read is added.
     let Ok(fields) =
@@ -34,6 +34,7 @@ fn gate_finding_blocks(primitive: &Value) -> bool {
         fields.verdict,
         fields.category,
         fields.pre_existing,
+        fields.repeat,
     );
     record.blocking(&shipped_allow())
 }

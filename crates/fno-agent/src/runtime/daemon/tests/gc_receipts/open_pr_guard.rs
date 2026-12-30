@@ -197,7 +197,7 @@ fn gc_sweep_keeps_the_open_pr_driver_without_a_termination_and_alerts_a_terminat
         .find(|t| t.lane == "reap-keep" && t.node == "x-2b1c")
         .expect("reap-keep task filed");
     assert!(keep_task.text.contains("PR 4242"), "{}", keep_task.text);
-    assert_eq!(keep_task.run, "fno agent resume keep-harness-uuid");
+    assert_eq!(keep_task.run, "fno agent session resume keep-harness-uuid");
     let reaps = read_events(&home);
     assert!(
         reaps.iter().any(|e| e["type"] == "worker_reap_refused"
@@ -316,4 +316,341 @@ fn gc_sweep_keeps_a_rebound_worker_on_its_current_node_open_pr() {
         "the keep names the current node: {summary:#?}"
     );
     std::fs::remove_dir_all(home.root()).ok();
+}
+
+/// A session keeps while any PR on any node it executed reads open, closed
+/// execute rows included; one whose PRs all read settled still retires.
+/// Both reaped specimens, each an exited row past its exit stamp: the
+/// first node's primary merged while its wave-2 additional PR stays open;
+/// the second session's ended execute row sits on a node whose primary is
+/// open, beside a later node that is done and merged. On a three-wave node
+/// only the last wave's worker holds the open PR.
+#[test]
+fn gc_sweep_keeps_a_session_while_any_pr_on_any_executed_node_is_open() {
+    let sandbox = tmp_home("gc-every-executed-pr");
+    let home = AgentsHome::at(sandbox.root().join("agents"));
+    home.ensure_root().unwrap();
+    let emitter = EventEmitter::new(home.events_jsonl(), "daemon");
+    let extra_open = "https://github.com/owner/repo/pull/1776";
+    let extra_merged = "https://github.com/owner/repo/pull/4401";
+    let docs_pr = "https://github.com/owner/docs/pull/510";
+    let wave_pr = "https://github.com/owner/repo/pull/4501";
+    stage_graph(
+        sandbox.root(),
+        json!([
+            {
+                "id": "x-98f8", "status": "in_review", "pr_number": 539,
+                "merge_status": "merged",
+                "additional_prs": [{"number": 1776, "url": extra_open, "note": "wave 2"}],
+                "sessions": [{"session_id": "extra-uuid", "phase": "execute",
+                    "harness": "claude", "started_at": "2026-12-25T00:06:01Z"}],
+            },
+            {
+                "id": "x-f5ae", "status": "done", "pr_number": 1807,
+                "merge_status": null,
+                "additional_prs": [{"number": 510, "url": docs_pr, "note": "docs"}],
+                "sessions": [{"session_id": "ended-uuid", "phase": "execute",
+                    "harness": "claude", "started_at": "2026-12-25T09:25:46Z",
+                    "ended_at": "2026-12-25T12:56:44Z"}],
+            },
+            {
+                "id": "x-a986", "status": "done", "pr_number": 1816,
+                "merge_status": "merged",
+                "sessions": [{"session_id": "ended-uuid", "phase": "execute",
+                    "harness": "claude", "started_at": "2026-12-25T12:57:00Z",
+                    "ended_at": "2026-12-25T14:00:23Z"}],
+            },
+            {
+                "id": "x-w4v3", "status": "in_review", "pr_number": 4500,
+                "merge_status": "merged",
+                "additional_prs": [{"number": 4501, "url": wave_pr}],
+                "sessions": [
+                    {"session_id": "wave1-uuid", "phase": "execute", "harness": "claude",
+                        "started_at": "2026-11-20T01:00:00Z", "ended_at": "2026-11-20T02:00:00Z"},
+                    {"session_id": "wave2-uuid", "phase": "execute", "harness": "claude",
+                        "started_at": "2026-11-21T01:00:00Z", "ended_at": "2026-11-21T02:00:00Z"},
+                    {"session_id": "wave3-uuid", "phase": "execute", "harness": "claude",
+                        "started_at": "2026-11-22T01:00:00Z"},
+                ],
+            },
+            {
+                "id": "x-f1n1", "status": "done", "pr_number": 4400,
+                "merge_status": "merged",
+                "additional_prs": [{"number": 4401, "url": extra_merged}],
+                "sessions": [{"session_id": "finished-uuid", "phase": "execute",
+                    "harness": "claude", "started_at": "2026-12-25T01:00:00Z",
+                    "ended_at": "2026-12-25T02:00:00Z"}],
+            },
+        ]),
+    );
+    let mut ended_cwd = String::new();
+    for (name, short, sid) in [
+        ("t-images-show-inline", "extr0001", "extra-uuid"),
+        ("t-mux-hq-view", "endd0002", "ended-uuid"),
+        ("t-finished-work", "fini0003", "finished-uuid"),
+        ("t-wave-one", "wave0001", "wave1-uuid"),
+        ("t-wave-two", "wave0002", "wave2-uuid"),
+        ("t-wave-three", "wave0003", "wave3-uuid"),
+    ] {
+        let repo = home.root().join(short);
+        std::fs::create_dir_all(repo.join(".fno")).unwrap();
+        assert!(crate::git_test_helpers::git_init(&repo));
+        let mut row = bg_claude_row(name, short);
+        row.status = AgentStatus::Exited;
+        row.exited_at = Some("2020-01-01T00:00:00Z".into());
+        row.cwd = repo.to_string_lossy().into_owned();
+        row.log_path = Some(stale_log(&repo));
+        row.harness_session_id = Some(sid.into());
+        if sid == "ended-uuid" {
+            ended_cwd = row.cwd.clone();
+        }
+        state::update_registry(&home.registry_json(), |r| r.entries.push(row)).unwrap();
+    }
+
+    let mut graph = gc_sweep::read_graph_entries(&home).expect("staged graph reads");
+    graph.pr_reads.insert((ended_cwd, 1807), Some(true));
+    graph.extra_reads.insert(extra_open.to_string(), Some(true));
+    graph.extra_reads.insert(docs_pr.to_string(), Some(false));
+    graph.extra_reads.insert(wave_pr.to_string(), Some(true));
+    graph
+        .extra_reads
+        .insert(extra_merged.to_string(), Some(false));
+    let summary = staged_sweep(
+        &home,
+        &emitter,
+        0,
+        Some(graph),
+        &|e| {
+            e.log_path
+                .as_deref()
+                .map(|p| vec![std::path::PathBuf::from(p)])
+        },
+        &|_| (None, None),
+    );
+
+    let kept = |id: &str, node: &str| {
+        summary
+            .kept_open_pr
+            .iter()
+            .any(|(kid, knode)| kid == id && knode == node)
+    };
+    assert!(
+        kept("extr0001", "x-98f8"),
+        "an open additional PR holds after the primary merged: {summary:#?}"
+    );
+    assert!(
+        kept("endd0002", "x-f5ae"),
+        "a done second node does not release the first node's open PR: {summary:#?}"
+    );
+    assert!(
+        summary.kept_open_pr.iter().all(|(id, _)| id != "fini0003"),
+        "a session whose PRs all read settled is not held: {summary:#?}"
+    );
+    assert!(
+        summary.retired.iter().any(|(id, _)| id == "fini0003"),
+        "the finished session still retires: {summary:#?}"
+    );
+    assert!(
+        kept("wave0003", "x-w4v3"),
+        "the last wave's worker holds its open PR: {summary:#?}"
+    );
+    for earlier in ["wave0001", "wave0002"] {
+        assert!(
+            summary.retired.iter().any(|(id, _)| id == earlier),
+            "a finished earlier wave is not held for a later wave's PR: {summary:#?}"
+        );
+    }
+    std::fs::remove_dir_all(home.root()).ok();
+}
+
+/// The 27 Dec 02:03Z shape: a finished worker adopted back by its lead,
+/// node in review with a null merge_status, one ended execute row, and
+/// additional_prs naming the primary again plus a docs PR in another repo.
+/// The lead parked the node to wait on the user's answer. A park never
+/// lifts the open-PR keep or the unread keep; a parked worker whose PRs
+/// all settled still leaves.
+#[test]
+fn gc_sweep_keeps_a_parked_worker_while_its_pr_reads_open_or_unread() {
+    let sandbox = tmp_home("gc-parked-open-pr");
+    let home = AgentsHome::at(sandbox.root().join("agents"));
+    home.ensure_root().unwrap();
+    let emitter = EventEmitter::new(home.events_jsonl(), "daemon");
+    let cases = [
+        ("x-ea9d", 1801, "park0001", "open-uuid", Some(true)),
+        ("x-157f", 1800, "park0002", "unread-uuid", None),
+        ("x-m3rg", 1790, "park0003", "merged-uuid", Some(false)),
+    ];
+    let docs = |pr: u64| format!("https://github.com/owner/docs/pull/{pr}");
+    let primary = |pr: u64| format!("https://github.com/owner/repo/pull/{pr}");
+    let nodes: Vec<Value> = cases
+        .iter()
+        .map(|(node, pr, _, sid, _)| {
+            json!({
+                "id": node, "status": "in_review", "pr_number": pr, "merge_status": null,
+                "additional_prs": [
+                    {"number": 508, "url": docs(*pr), "note": "docs"},
+                    {"number": pr, "url": primary(*pr)},
+                ],
+                "sessions": [{"session_id": sid, "phase": "execute", "harness": "claude",
+                    "started_at": "2026-12-25T09:06:12Z", "ended_at": "2026-12-25T12:04:06Z"}],
+            })
+        })
+        .collect();
+    stage_graph(sandbox.root(), Value::Array(nodes));
+    let mut cwds = Vec::new();
+    for (node, _, short, sid, _) in cases {
+        let repo = home.root().join(short);
+        std::fs::create_dir_all(repo.join(".fno")).unwrap();
+        assert!(crate::git_test_helpers::git_init(&repo));
+        let mut row = bg_claude_row(&format!("app-{node}"), short);
+        row.created_at = "2026-12-27T01:53:30Z".into();
+        row.cwd = repo.to_string_lossy().into_owned();
+        row.log_path = Some(stale_log(&repo));
+        row.harness_session_id = Some(sid.into());
+        cwds.push(row.cwd.clone());
+        state::update_registry(&home.registry_json(), |r| r.entries.push(row)).unwrap();
+    }
+
+    let mut graph = gc_sweep::read_graph_entries(&home).expect("staged graph reads");
+    let mut rulings = Vec::new();
+    for ((node, pr, _, _, read), cwd) in cases.iter().zip(cwds) {
+        graph.pr_reads.insert((cwd, *pr), *read);
+        graph.extra_reads.insert(docs(*pr), Some(false));
+        graph.extra_reads.insert(primary(*pr), *read);
+        rulings.push(json!({
+            "subject": node, "ts": "2026-12-25T17:33:58Z", "decision_id": format!("D-{node}"),
+            "decision": "Park: the work is finished and the worker waits for the user's answer",
+        }));
+    }
+    graph.staged_rulings = Some(rulings);
+    let summary = staged_sweep(
+        &home,
+        &emitter,
+        0,
+        Some(graph),
+        &|e| {
+            e.log_path
+                .as_deref()
+                .map(|p| vec![std::path::PathBuf::from(p)])
+        },
+        &|_| (None, None),
+    );
+
+    let kept = |id: &str, node: &str| {
+        summary
+            .kept_open_pr
+            .iter()
+            .any(|(kid, knode)| kid == id && knode == node)
+    };
+    assert!(
+        kept("park0001", "x-ea9d"),
+        "a park keeps an open PR's worker: {summary:#?}"
+    );
+    assert!(
+        kept("park0002", "x-157f"),
+        "a park keeps an unread PR's worker: {summary:#?}"
+    );
+    assert!(
+        summary.retired.iter().any(|(id, _)| id == "park0003"),
+        "a parked worker whose PRs all settled still leaves: {summary:#?}"
+    );
+    std::fs::remove_dir_all(home.root()).ok();
+}
+
+/// The 27 Dec 05:26Z specimen, rows as the graph held them: the worker
+/// executed and shipped the first node (primary merged, extra open), then
+/// shipped a follow-up node filed mid-work whose primary is that extra. It
+/// holds while the follow-up PR reads open or unread, and leaves once every
+/// PR reads merged or closed. A lead's later ship row on the first node
+/// never counts as a later wave.
+#[test]
+fn gc_sweep_keeps_a_worker_whose_open_pr_sits_on_a_node_it_only_shipped() {
+    let (dir, home) = super::staged_graph_home();
+    let node = |id: &str, pr: u64, merge: Value, extras: Value, sessions: Value| {
+        json!({
+            "id": id, "title": id, "slug": id, "type": "feature",
+            "status": "in_review", "priority": "p1",
+            "created_at": "2026-12-19T10:25:26+00:00",
+            "pr_number": pr,
+            "pr_url": format!("https://github.com/fnodotdev/fno/pull/{pr}"),
+            "merge_status": merge, "additional_prs": extras, "sessions": sessions,
+        })
+    };
+    let row = |phase: &str, started: &str, ended: Value| {
+        json!({"phase": phase, "harness": "claude", "session_id": "df2cb0c4",
+               "started_at": started, "ended_at": ended})
+    };
+    let extra_url = "https://github.com/fnodotdev/fno/pull/1876";
+    super::stage_graph(
+        dir.path(),
+        json!([
+            node(
+                "x-a402",
+                1874,
+                json!("merged"),
+                json!([{"number": 1876, "url": extra_url}]),
+                json!([
+                    row(
+                        "execute",
+                        "2026-12-27T01:04:30Z",
+                        json!("2026-12-27T01:36:04Z")
+                    ),
+                    row(
+                        "ship",
+                        "2026-12-27T01:10:40Z",
+                        json!("2026-12-27T01:47:31Z")
+                    ),
+                    // A lead that links the PR later stamps a ship row: no hand-on.
+                    json!({"phase": "ship", "harness": "claude", "session_id": "lead0001",
+                           "started_at": "2026-12-27T04:00:00Z", "ended_at": null})
+                ])
+            ),
+            node(
+                "x-a5c0",
+                1876,
+                Value::Null,
+                json!([]),
+                json!([row("ship", "2026-12-27T01:42:29Z", Value::Null)])
+            ),
+        ]),
+    );
+    let graph = gc_sweep::read_graph_entries(&home).expect("staged graph reads");
+    assert!(
+        graph
+            .do_nodes
+            .get("df2cb0c4")
+            .is_some_and(|nodes| nodes.contains("x-a5c0") && nodes.contains("x-a402")),
+        "a ship row alone attributes, and a later ship row never hands on: {:?}",
+        graph.do_nodes
+    );
+    assert!(
+        graph
+            .open_extras
+            .get("x-a402")
+            .is_some_and(|e| e.iter().any(|(n, _)| *n == 1876)),
+        "another node's open primary still counts as an open extra: {:?}",
+        graph.open_extras
+    );
+    let verdict = |follow_up: Option<bool>| {
+        gc_sweep::session_open_pr(
+            &graph,
+            "df2cb0c4",
+            None,
+            "/repo",
+            &mut |pr, _| if pr == 1876 { follow_up } else { Some(false) },
+            &mut |_, _| follow_up,
+        )
+    };
+    assert!(matches!(
+        verdict(Some(true)),
+        gc_sweep::OpenPrVerdict::Holds { pr: 1876, .. }
+    ));
+    assert!(matches!(
+        verdict(None),
+        gc_sweep::OpenPrVerdict::Unread { pr: 1876, .. }
+    ));
+    assert!(matches!(
+        verdict(Some(false)),
+        gc_sweep::OpenPrVerdict::Settled { .. }
+    ));
 }

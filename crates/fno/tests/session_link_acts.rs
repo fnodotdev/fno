@@ -177,7 +177,6 @@ async fn message_allowed() {
     assert_eq!(
         calls.lines().collect::<Vec<_>>(),
         [
-            "agents",
             "mail",
             "send",
             "--from-name",

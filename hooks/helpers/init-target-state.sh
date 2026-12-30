@@ -367,6 +367,11 @@ if [[ -f "$_CONFIG_SH" ]]; then
   # shellcheck source=/dev/null
   source "$_CONFIG_SH"
 fi
+_OWN_GIT_SH="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/scripts/lib/own-git.sh"
+if [[ -f "$_OWN_GIT_SH" ]]; then
+  # shellcheck source=/dev/null
+  source "$_OWN_GIT_SH"
+fi
 # config.sh sources the `fno config doctor --paths` shell-stub, which exports STATE_DIR as the
 # GLOBAL fno home ($HOME/.fno) - a name collision with this
 # script's project-local STATE_DIR. Re-derive ours or every sentinel/manifest
@@ -514,7 +519,7 @@ _resolve_plan_node() {
   local -a match_ids=() unit_ids=()
   [[ "$raw_target" == /* ]] || raw_target="$repo_root/$raw_target"
   target="$(realpath "$raw_target" 2>/dev/null || printf '%s' "$raw_target")"
-  rows="$("${FNO_AGENT_FRONT:-fno}" backlog script-door rows 2>/dev/null)" || return 0
+  rows="$(FNO_FRONT_DOOR=1 "${FNO_AGENT_FRONT:-fno}" backlog script-door rows 2>/dev/null)" || return 0
   while IFS=$'\t' read -r id plan contained; do
     [[ -n "$plan" ]] || continue
     [[ "$plan" == /* ]] && abs="$plan" || abs="$repo_root/$plan"
@@ -1079,7 +1084,7 @@ if [[ ! -f "$STATE_FILE" ]]; then
         # PR still refuses, so a lagging binary never opens the guard.
         _BIND_PR="$(fno backlog get --strict "$_GUARD_NODE" --field pr_number 2>/dev/null | tr -d '[:space:]' || true)"
         if [[ "$_BIND_PR" =~ ^[0-9]+$ ]]; then
-          echo "[init-target-state] REFUSED: node $_GUARD_NODE has PR #$_BIND_PR and fno backlog target-binding gave no verdict (exit $_bind_rc). Run: fno doctor update" >&2
+          echo "[init-target-state] REFUSED: node $_GUARD_NODE has PR #$_BIND_PR and fno backlog target-binding gave no verdict (exit $_bind_rc). Run: fno update" >&2
           exit 1
         fi
         echo "target: WARNING: fno backlog target-binding answered exit $_bind_rc (verdict '${_BIND_VERDICT:-none}'); the in_review binding guard is not running for $_GUARD_NODE" >&2 ;;
@@ -1216,7 +1221,7 @@ if [[ ! -f "$STATE_FILE" ]]; then
   else
     local_session_id="$(fno-agent state mint-id 2>/dev/null || true)"
     if [[ -z "$local_session_id" ]]; then
-      echo "init-target-state: fno-agent state mint-id answered nothing, so no run id was minted. The installed fno-agent is missing or predates this command. Run: fno doctor update" >&2
+      echo "init-target-state: fno-agent state mint-id answered nothing, so no run id was minted. The installed fno-agent is missing or predates this command. Run: fno update" >&2
       exit 1
     fi
   fi
@@ -1826,7 +1831,7 @@ EOF
               | sed -n 's/.*"holder"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' || true)"
             _SELF_NAME="${FNO_WORKER_NAME:-}"
             if [[ -z "$_SELF_NAME" ]]; then
-              _SELF_NAME="$(fno agent whoami 2>/dev/null \
+              _SELF_NAME="$(fno agent registry whoami 2>/dev/null \
                 | sed -n 's/.*"name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' || true)"
             fi
             _OTHER_SESSION="$(printf '%s' "${_SELF_CLAIM_JSON:-}" \

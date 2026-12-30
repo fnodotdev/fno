@@ -96,8 +96,13 @@ Every worker can write `db/`, so a merge grant, a PR link or a user ruling found
 - A sandboxed worker's user ruling is refused, and nothing is recorded. The worker mails its lead the user's exact words.
 - The store keeper and the drain of queued rulings never write the trust store. Both read rows that a worker can write.
 - A review attestation, its read receipt and a finding resolve land in the `reviews` table. Each row has columns for its repo, node, branch, head and session. A reader matches on the columns and takes the verdict from the envelope. So the store refuses an envelope that names another subject than its columns.
+- A sandboxed codex worker asks the daemon to record its own review, finding resolve and PR link (`crates/fno-agent/src/gate/trust_broker.rs`). Such a row reads `recorded_by = broker`. It rests on rows already in the store, on GitHub's answer and on what the daemon computes. The rest of the request is a claim, and a claim can only make the daemon refuse.
+- The daemon serves the review diff itself and records the receipt. It reads the worker's git objects through its own bare store and checks each one against its name. No config, hook or attribute of the checkout loads. It judges the findings again. A worker's `pass` over a blocking finding is recorded as a fail.
+- A broker row is self-review. The session id in it stays a claim, because codex threads share one process. It proves that the diff was served and does not prove that it was read.
+- The daemon refuses a session that no spawner bound to the node. It has no request for a grant, a ruling, a waiver, a coverage row or a retraction. When it refuses or is down, the command warns and exits 0. The warning names how the lead records the row.
+- The codex hooks repeat a worker's own words and can run outside its sandbox. Their review rows and PR links go through the daemon too.
 - The lane that records an answer decides whether it counts as the user's. [Which answers prove the user](#which-answers-prove-the-user) lists the lanes.
-- `fno doctor update` copies the older rows once and prints each one. A grant with no launch record is left out. If the journal and the graph hold different words, the ruling is left out. `fno do state trust-copy --again` repeats the copy.
+- `fno update` copies the older rows once and prints each one. A grant with no launch record is left out. If the journal and the graph hold different words, the ruling is left out. `fno do state trust-copy --again` repeats the copy.
 
 No gate reads the store yet.
 
@@ -146,16 +151,16 @@ The PR URL supplies the subject's `owner/repo`. The PR number and head SHA compl
 An operator records one in their own terminal, attended:
 
 ```
-fno backlog decide 'merge-grant:owner/repo#2131@abc...' 'merge authorized for this head' --authority operator
+fno inbox decide 'merge-grant:owner/repo#2131@abc...' 'merge authorized for this head' --authority operator
 ```
 
-A harness session records the other: the user's own chat approval, through the decision door, with the user's exact words as the rationale:
+A harness session records the other: the user's own chat approval, through the decision door, with the user's exact words as the quote:
 
 ```
-fno inbox decisions set 'merge-grant:owner/repo#2131@abc...' 'merge authorized for this head' --rationale 'user in chat: <the exact words the user wrote>'
+fno inbox decisions set 'merge-grant:owner/repo#2131@abc...' 'merge authorized for this head' --scope internal --quote '<the exact words the user wrote>' --why 'the user granted this PR's head in chat'
 ```
 
-The reader lives in `merge_grant.rs` (`head_grant_status`). When `decision_index::is_user_ruling` holds, the row counts: an `operator` row, or a `chat_attested` row carrying the user's words (a `quote`, or a rationale that starts `user in chat:`). A harness session cannot mint an operator row, because `fno backlog decide` refuses `--authority operator` from any agent session. A bare `chat_attested` row mints no words, so it proves nothing and stays invisible. The decision must equal `merge authorized for this head` exactly: row existence carries no polarity, identical duplicates read granted once, and disagreeing rows read conflicting.
+The reader lives in `merge_grant.rs` (`head_grant_status`). When `decision_index::is_user_ruling` holds, the row counts: an `operator` row, or a `chat_attested` row carrying the user's words (a `quote`, or a rationale that starts `user in chat:`). A harness session cannot mint an operator row, because `fno inbox decide` refuses `--authority operator` from any agent session. A bare `chat_attested` row mints no words, so it proves nothing and stays invisible. The decision must equal `merge authorized for this head` exactly: row existence carries no polarity, identical duplicates read granted once, and disagreeing rows read conflicting.
 
 Head invalidation is structural. A push changes the head, the subject no longer matches, and the new subject has no rows: the refusal stands until the user grants again. No manifest is rewritten.
 
@@ -172,18 +177,18 @@ The decision reads the two gates in the order above: `outside_pr` refused (and `
 The per-PR hold is a decision row at `pr-hold:<owner/repo>#<n>` whose decision text starts with `do not merge this pull request`. A rationale can follow after a colon. The specimen rows D3376 and D3379 carry one. The hold is not head-scoped, so it survives pushes. It applies to every PR, the owner's own included. Any lane and any authority holds. The specimens are coord-lane role rows, the subject is the identity, and the release is the supersede door. A row the store cannot prove closed still holds: `unscoped`, or `unknown` after a failed graph read. A row whose PR merged (`expired`) does not. Neither does one superseded, retracted or retired. Hold:
 
 ```
-fno backlog decide 'pr-hold:<owner/repo>#<n>' 'do not merge this pull request' --authority operator
+fno inbox decide 'pr-hold:<owner/repo>#<n>' 'do not merge this pull request' --authority operator
 ```
 
 Release by superseding it:
 
 ```
-fno backlog decide 'pr-hold:<owner/repo>#<n>' 'release' --authority operator --supersedes <decision id>
+fno inbox decide 'pr-hold:<owner/repo>#<n>' 'release' --authority operator --supersedes <decision id>
 ```
 
-Recording a hold acts at once, at any authority, through either `fno backlog decide` or `fno inbox decide`. A lead holds a PR with this row, never with a mail hold. Mail reaches one worker. This row stops the merge door, auto-merge and the queue. The decide door disables an armed auto-merge queue with `gh pr merge <n> --repo <owner/repo> --disable-auto`. It converts the PR to draft with `gh pr ready <n> --undo`. If the repo lacks the `pr-hold` label, it creates the label, then labels the PR. A worker who marks the PR ready again does not lift the hold: the row decides, not the draft state. Every call is best-effort: a failed call never fails the record, and stderr names the manual command. The draft stops the UI and GraphQL merge paths server-side the moment the hold lands, even for a merge typed outside fno. The label makes the `ci-required` aggregate fail at the head (scripts/ci/ci-required.sh). Once D3383 requires that context in main's ruleset, every merge endpoint, a direct REST call included, is gated by the hold. A `release` row marks the PR ready again and drops the label. It reruns a failed `ci-required` run at the head, so the check re-reads the dropped label instead of waiting for the next push. The release acts from an operator or role row. If its `--supersedes` names this PR's own hold row, an agent release acts too. The door already refused any supersession the agent cannot make. The merge gate then reads the hold released, and a stale label keeps `ci-required` red on a PR nothing holds. Any other agent release records the ruling and touches nothing on GitHub. The release rerun covers `ci-required` only. A red `ci-required` verdict can leave sibling runs cancelled at the head. Those stay cancelled until a hand rerun. Rerun a cancelled run whole: `gh run rerun <run id>`. The `--failed` form reruns failed jobs only.
+Recording a hold acts at once, at any authority, through `fno inbox decide`. A lead holds a PR with this row, never with a mail hold. Mail reaches one worker. This row stops the merge door, auto-merge and the queue. The decide door disables an armed auto-merge queue with `gh pr merge <n> --repo <owner/repo> --disable-auto`. It converts the PR to draft with `gh pr ready <n> --undo`. If the repo lacks the `pr-hold` label, it creates the label, then labels the PR. A worker who marks the PR ready again does not lift the hold: the row decides, not the draft state. Every call is best-effort: a failed call never fails the record, and stderr names the manual command. The draft stops the UI and GraphQL merge paths server-side the moment the hold lands, even for a merge typed outside fno. The label makes the `ci-required` aggregate fail at the head (scripts/ci/ci-required.sh). Once D3383 requires that context in main's ruleset, every merge endpoint, a direct REST call included, is gated by the hold. A `release` row marks the PR ready again and drops the label. It reruns a failed `ci-required` run at the head, so the check re-reads the dropped label instead of waiting for the next push. The release acts from an operator or role row. If its `--supersedes` names this PR's own hold row, an agent release acts too. The door already refused any supersession the agent cannot make. The merge gate then reads the hold released, and a stale label keeps `ci-required` red on a PR nothing holds. Any other agent release records the ruling and touches nothing on GitHub. The release rerun covers `ci-required` only. A red `ci-required` verdict can leave sibling runs cancelled at the head. Those stay cancelled until a hand rerun. Rerun a cancelled run whole: `gh run rerun <run id>`. The `--failed` form reruns failed jobs only.
 
-The any-authority promise above needs the installed binary to carry the 2026-11-15 read fix and the 2026-11-16 record fix. An older binary still records the row and still runs the read. Its read demands the law lane, an operator row and the exact bare phrase. Its record fires hold effects only on an operator or role row. An agent-recorded inbox hold is invisible to that binary, and it fires nothing there. `fno doctor` reports the installed lag. `fno doctor update --rust` is the remedy. The specimen is D3472 (2026-11-18). An agent recorded it as an inbox hold at `pr-hold:fnodotdev/fno#357`. The deployed probe of the day did not read it. The lead re-set the hold from their own terminal. The release then needed a hand rerun of the cancelled sibling runs.
+The any-authority promise above needs the installed binary to carry the 2026-11-15 read fix and the 2026-11-16 record fix. An older binary still records the row and still runs the read. Its read demands the law lane, an operator row and the exact bare phrase. Its record fires hold effects only on an operator or role row. An agent-recorded inbox hold is invisible to that binary, and it fires nothing there. `fno doctor` reports the installed lag. `fno update --rust` is the remedy. The specimen is D3472 (2026-11-18). An agent recorded it as an inbox hold at `pr-hold:fnodotdev/fno#357`. The deployed probe of the day did not read it. The lead re-set the hold from their own terminal. The release then needed a hand rerun of the cancelled sibling runs.
 
 The origin facts never change for a PR: head repo, base repo, author association, login. The outside probe caches them per PR at `cache/pr-origin` inside the state root. One GitHub call per PR, ever. No TTL. Deleting the file forces a fresh read. That is also the remedy for an author whose association changed after the first read.
 
@@ -195,7 +200,7 @@ Uncovered cases, kept on purpose: a hand bind of a fork PR with `fno backlog upd
 
 ### The PR steward
 
-Heal's apply pass ends with one steward walk over the same open-PR pages it already read. The walk is `run_pass` in `pr_steward.rs`, called from `heal.rs` before the tick event. The gate is an operator decision row under the `outside-contributions` subject with a `global` scope, read through `fno backlog decisions outside-contributions --lane law --state live --json`. Any read or parse failure turns the steward off (`steward_off_no_law`), never on. A GitHub budget backoff also turns it off.
+Heal's apply pass ends with one steward walk over the same open-PR pages it already read. The walk is `run_pass` in `pr_steward.rs`, called from `heal.rs` before the tick event. The gate is an operator decision row under the `outside-contributions` subject with a `global` scope, read through `fno inbox decisions outside-contributions --lane law --state live --json`. Any read or parse failure turns the steward off (`steward_off_no_law`), never on. A GitHub budget backoff also turns it off.
 
 Per outside, non-bot PR the steward takes one action per pass, tracked in stage files at `cache/pr-steward/<owner>/<repo>--<pr>.json` inside the state root. With no stage: it reads the PR comments once. When no earlier steward marker is there, it posts the issue-first comment asking the contributor to open an issue and link it with `Closes #<n>`. It then reads the PR body for the issue link: a URL, an `owner/repo#<n>` shorthand, or a bare `#<n>` that is not a self-reference. It files the issue as an intake node with `fno backlog idea --source-kind from_observation`. The origin evidence is the issue URL, and the details carry a `Co-authored-by` credit trailer. Later passes hand the pull request diff, the linked issue, the contributor identity and a capped backlog-find view to a tool-less reader model. The view arrives as `UNTRUSTED` nonce-fenced blocks. The reader returns one verdict: `pursue`, `decline`, or `needs_clarity` with a sanitized question. The note lands on the intake node and, for `needs_clarity`, the question is posted to the PR. Every comment carries an HTML marker, so a rebuilt or wiped stage file costs at most one comments read and never a duplicate comment.
 
@@ -207,10 +212,10 @@ Each pass also checks every outside pull request that has a node. When the node 
 
 A merge freeze holds a release window. The team sets it, and only the user lifts it. The code is `merge_freeze.rs`. With `store.remote_url` set, the record lives in the primary's `merge_freeze` table, so a freeze set on one machine holds a merge made from any other. Without it, the record lives in `merge-freeze.json` in the agents home, beside the fleet breaker. If the primary holds no record, a machine with a primary still reads its local file, so a freeze an older build wrote keeps holding. An unreachable primary holds the merge. The lift is a ruling, so it reaches another machine only through the shared backlog (`store.share_backlog`).
 
-The record names a subject, a `set_by`, a reason, a repo and a pin. The pin is a candidate sha, a list of PR numbers, or both. A set with no pin refuses, because a total stop belongs to the fleet breaker. The team sets it through the `authorized-merge` command:
+The record names a subject, a `set_by`, a reason, a repo, a pin and the time of the set. The pin is a candidate sha, a list of PR numbers, or both. A set with no pin refuses, because a total stop belongs to the fleet breaker. The team sets it through the `authorized-merge` command:
 
 ```
-fno agent internal pr authorized-merge '{"op": "freeze-set", "subject": "rc 0.4", "set_by": "lead", "repo": "owner/repo", "sha": "<40 hex>", "prs": [3170]}'
+fno agent internal pr authorized-merge '{"op": "freeze-set", "subject": "merge-freeze:0.4-rc", "set_by": "lead", "repo": "owner/repo", "sha": "<40 hex>", "prs": [3170]}'
 ```
 
 The pin key is `sha:<first 12 hex>` and `prs:<n>+<n>` in ascending order, joined by a comma. A PR on the pin's PR list merges. A PR of another repo merges. Every other PR of the frozen repo holds. Version 1 records (an `allow` list with no repo) still read, as a PR pin over every repo.
@@ -223,17 +228,30 @@ Only a live `operator` ruling at the lift subject lifts the freeze:
 fno inbox decide 'merge-freeze:<owner/repo>@<pin key>' 'lift' --authority operator
 ```
 
-The user records that row at a terminal (an `operator` row), or says lift in chat and a session records their words. The chat row is a `chat_attested` decision row whose rationale starts `user in chat:` or that stores a `quote` (`decision_index::is_user_ruling`). A bare `chat_attested` row does not lift it. Any process a harness session started can mint one, so only the user's words show the user ruled. The merge grant keeps the operator-only shape. A team or agent row at the subject does not lift it either. A row at another pin's subject does not lift it. A retracted lift row freezes the window again. An unreadable record or decision store holds the merge.
+The user records that row at a terminal (an `operator` row), or says lift in chat and a session records their words. The chat row is a `chat_attested` decision row whose rationale starts `user in chat:` or that stores a `quote` (`decision_index::is_user_ruling`). A bare `chat_attested` row does not lift it. Any process a harness session started can mint one, so only the user's words show the user ruled. An answer from a paired device does not lift it. The merge grant keeps the operator-only shape. A team or agent row at the subject does not lift it either. A row at another pin's subject does not lift it. A retracted lift row freezes the window again. An unreadable record or decision store holds the merge.
+
+The user can also withdraw the freeze itself. Give the record the same subject as the ruling that asked for the freeze, such as `merge-freeze:0.4-rc`. When the user withdraws that ruling, a session retracts it with their words:
+
+```
+fno inbox decisions retract '<decision id>' --reason '<why>' --quote '<their words>'
+```
+
+The retraction must meet four conditions to end the freeze:
+
+- It passes `is_user_ruling`, the test a lift passes. An agent's retraction, or one with no words of the user, does not count. An answer from a paired device does not count.
+- It is newer than the set. A record from an older build holds no set time, so only a lift ends it.
+- No live ruling stands at the subject. A new ruling there means the freeze was asked for again. A store with a damaged row cannot prove this, so the freeze holds.
+- The record's subject starts with `merge-freeze:` and is not a lift subject.
 
 The `freeze-clear` op only tidies the record. It removes the primary row and the local file. Its `evidence` must be the decision id of a live `operator` ruling at the current lift subject. Free text refuses, and the refusal names the user's terminal door.
 
 A new pin re-arms the freeze. While the current pin is unlifted, a set refuses. After the user lifts it, a set with the same pin refuses, and a set with a new pin writes the record. The new pin has its own lift subject and no ruling there, so it holds again.
 
-A `release-pin` on the release record moves the sha of a live freeze on the same repo to the new pin. Only the sha changes: the sha admits no PR, so the move never widens the freeze. The new sha gives a new lift subject, so a lifted freeze re-arms. The record is in [distribution](../distribution.md#the-release-record).
+A `release-pin` on the release record moves the sha of a live freeze on the same repo to the new pin. Only the sha changes: the sha admits no PR, so the move never widens the freeze. The new sha gives a new lift subject, so a lifted freeze re-arms. A withdrawn freeze stays ended, because the set time does not change. The record is in [distribution](../distribution.md#the-release-record).
 
 The pr-nudge ladder pauses on a frozen PR, so its owner gets no merge retry while the freeze holds.
 
-The freeze does not cover a merge through the GitHub web page or a bare `gh pr merge` outside fno. The fleet breaker's total stop (`fno agent incident stop --hold merges`) stays separate.
+The freeze does not cover a merge through the GitHub web page or a bare `gh pr merge` outside fno. The fleet breaker's total stop (`fno agent audit incident stop --hold merges`) stays separate.
 
 ## Red main and the revert lane
 
@@ -313,7 +331,7 @@ The recovery and the cleanup failure ride separate fields. A recovery that worke
 
 Python reaches it through `fno.rust_binary.command_call("authorized-merge", payload)`, the single door. An unreachable binary answers `unknown`, never a clear merge. A merge whose authorization nobody read is not an authorized merge.
 
-That includes a binary too OLD to know the command. A deployed `fno-agent` from before this landed answers `unknown`, so `fno do pr merge` holds at exit 2 rather than merging unauthorized. The remedy is `fno doctor update --rust`, and `fno doctor` reports the lag. Hold, never break, was the point of routing the door through one named refusal.
+That includes a binary too OLD to know the command. A deployed `fno-agent` from before this landed answers `unknown`, so `fno do pr merge` holds at exit 2 rather than merging unauthorized. The remedy is `fno update --rust`, and `fno doctor` reports the lag. Hold, never break, was the point of routing the door through one named refusal.
 
 ## After a queue-armed merge
 

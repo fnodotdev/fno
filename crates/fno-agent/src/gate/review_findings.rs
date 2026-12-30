@@ -186,6 +186,8 @@ pub(crate) struct PrimitiveFields {
     pub(crate) category: Option<String>,
     #[serde(default)]
     pub(crate) pre_existing: Option<bool>,
+    #[serde(default)]
+    pub(crate) repeat: Option<bool>,
 }
 
 #[derive(Debug, Clone)]
@@ -203,6 +205,11 @@ pub(crate) struct FindingRecord {
     /// an absent or unparseable field reads None, and the blocking path is
     /// unchanged (fail closed).
     pre_existing: Option<bool>,
+    /// Set by `build_record` from the caller's `repeat_keys`, never from the
+    /// item itself: this finding's `key()` already appears on an earlier
+    /// head of this branch. Same tier as `pre_existing` - marked, not
+    /// counted again.
+    repeat: bool,
     /// A non-object element, or an object carrying none of the vocabulary:
     /// the fail-closed answer is BLOCKING, never zero findings.
     unmappable: bool,
@@ -220,6 +227,7 @@ impl FindingRecord {
         verdict: Option<String>,
         category: Option<String>,
         pre_existing: Option<bool>,
+        repeat: Option<bool>,
     ) -> Self {
         let (file, summary, failure_scenario) = if has_required_fields {
             (
@@ -240,6 +248,7 @@ impl FindingRecord {
             autofix_class: None,
             owner: None,
             pre_existing,
+            repeat: repeat == Some(true),
             unmappable: false,
         }
     }
@@ -256,6 +265,7 @@ impl FindingRecord {
                 autofix_class: None,
                 owner: None,
                 pre_existing: None,
+                repeat: false,
                 unmappable: true,
             };
         }
@@ -291,6 +301,7 @@ impl FindingRecord {
             autofix_class,
             owner,
             pre_existing,
+            repeat: false,
             unmappable: false,
         };
         if record.category.is_none()
@@ -312,13 +323,18 @@ impl FindingRecord {
     /// BLOCKING or not, by one rule evaluated in order: unmappable or
     /// missing a required field blocks; a positively-proven pre-existing
     /// finding is nonblocking (its node is filed; it costs the author no
-    /// round); a CONFIRMED verdict blocks whatever the category says; a
-    /// category in the allowlist is nonblocking; everything else blocks.
+    /// round); a finding whose key already raised on an earlier head is
+    /// nonblocking the same way (marked, not counted again); a CONFIRMED
+    /// verdict blocks whatever the category says; a category in the
+    /// allowlist is nonblocking; everything else blocks.
     pub(crate) fn blocking(&self, allow: &[String]) -> bool {
         if self.unmappable || !self.has_required_fields() {
             return true;
         }
         if self.pre_existing == Some(true) {
+            return false;
+        }
+        if self.repeat {
             return false;
         }
         if let Some(verdict) = &self.verdict {
@@ -365,6 +381,11 @@ struct Primitive {
     /// the publish step see the tag without re-deriving it. None only on a
     /// security finding nobody tagged: the publish step holds that one back.
     pre_existing: Option<bool>,
+    /// This finding's key already raised on an earlier head of this branch.
+    /// `false` for every existing golden case (none ever sets it), so
+    /// `record_json` omits the key entirely rather than print it - the
+    /// parity fixtures never gain a byte.
+    repeat: bool,
 }
 
 impl Primitive {
@@ -407,10 +428,14 @@ impl Record {
             .findings
             .iter()
             .map(|p| {
-                format!(
+                // "repeat" is appended only when true, never printed as a
+                // key otherwise: every existing golden case never sets it,
+                // so its output stays byte-identical to before this field
+                // existed.
+                let mut prim = format!(
                     "{{\"category\": {}, \"verdict\": {}, \"blocking\": {}, \
                      \"has_required_fields\": {}, \"finding_key\": {}, \"summary\": {}, \
-                     \"autofix_class\": {}, \"owner\": {}, \"pre_existing\": {}}}",
+                     \"autofix_class\": {}, \"owner\": {}, \"pre_existing\": {}",
                     opt(&p.category),
                     opt(&p.verdict),
                     p.blocking,
@@ -421,7 +446,12 @@ impl Record {
                     opt(&p.owner),
                     p.pre_existing
                         .map_or_else(|| "null".to_string(), |old| old.to_string()),
-                )
+                );
+                if p.repeat {
+                    prim.push_str(", \"repeat\": true");
+                }
+                prim.push('}');
+                prim
             })
             .collect();
         let mut out = format!(
@@ -520,9 +550,27 @@ fn extend_categories(mut out: Vec<String>, configured: Option<&toml::Value>) -> 
 
 // --- The record builder ----------------------------------------------------
 
+/// Mark every record whose `key()` already appears in `repeat_keys`: the
+/// one place `build_record` sets `repeat`, so an earlier head's finding
+/// never needs its own second trip through the blocking rule.
+fn mark_repeats(records: &mut [FindingRecord], repeat_keys: &HashSet<String>) {
+    for record in records {
+        if repeat_keys.contains(&record.key()) {
+            record.repeat = true;
+        }
+    }
+}
+
 /// One findings payload into the bounded record. Refusals carry the exact
-/// Python sentence: a refusal, never an empty record.
-fn build_record(payload: &Value, allow: &[String]) -> Result<Record, String> {
+/// Python sentence: a refusal, never an empty record. `repeat_keys` is the
+/// set of `finding_key`s an earlier head of this branch already raised
+/// (empty when the caller has none to check, which is every call but the
+/// classify leaf's).
+fn build_record(
+    payload: &Value,
+    allow: &[String],
+    repeat_keys: &HashSet<String>,
+) -> Result<Record, String> {
     let mut dispositions: Vec<Disposition> = Vec::new();
     let mut review_round: Option<i64> = None;
     let items: Vec<Value> = match payload {
@@ -618,6 +666,7 @@ fn build_record(payload: &Value, allow: &[String]) -> Result<Record, String> {
         }
         records.push(record);
     }
+    mark_repeats(&mut records, repeat_keys);
     let blocking = records.iter().filter(|r| r.blocking(allow)).count();
     let nonblocking = records.len() - blocking;
     let findings: Vec<Primitive> = records
@@ -648,6 +697,7 @@ fn build_record(payload: &Value, allow: &[String]) -> Result<Record, String> {
                 pre_existing: r.pre_existing.or_else(|| {
                     (!held_findings::is_security(r.category.as_deref())).then_some(false)
                 }),
+                repeat: r.repeat,
             }
         })
         .collect();
@@ -943,7 +993,7 @@ fn run_record(args: &[String]) -> i32 {
     };
     let allow =
         resolved_categories(&std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-    match build_record(&payload, &allow) {
+    match build_record(&payload, &allow, &HashSet::new()) {
         Ok(record) => {
             println!("{}", record.record_json());
             0
@@ -974,6 +1024,10 @@ struct ClassifyArgs {
     /// checked the round AFTER the record built, so an unreadable file must
     /// refuse before the round does.
     review_round: Option<Result<i64, ()>>,
+    /// One `finding_key` per line: the set an earlier head of this branch
+    /// already raised. Read best-effort in `run_classify` - a missing or
+    /// unreadable file reads as "no known repeat", never a refusal.
+    repeat_keys_file: Option<String>,
 }
 
 /// Why `parse_classify_args` refuses: a flag-surface refusal prints its own
@@ -1013,6 +1067,23 @@ fn parse_classify_args(args: &[String]) -> Result<ClassifyArgs, ClassifyReject> 
                     }
                 };
                 out.findings_file = Some(value.to_string());
+            }
+            "--repeat-keys-file" => {
+                let value = match inline {
+                    Some(v) => v,
+                    None => {
+                        i += 1;
+                        match args.get(i) {
+                            Some(v) => v.as_str(),
+                            None => {
+                                return Err(ClassifyReject::Usage(
+                                    "--repeat-keys-file needs a value".to_string(),
+                                ))
+                            }
+                        }
+                    }
+                };
+                out.repeat_keys_file = Some(value.to_string());
             }
             "--emit-record" => {
                 if inline.is_some() {
@@ -1087,7 +1158,19 @@ fn run_classify(args: &[String]) -> i32 {
     };
     let allow =
         resolved_categories(&std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-    let mut record = match build_record(&payload, &allow) {
+    // Best-effort: a missing or unreadable history is "no known repeat",
+    // never a reason to refuse classification the caller otherwise asked for.
+    let repeat_keys: HashSet<String> = parsed
+        .repeat_keys_file
+        .as_deref()
+        .map(|p| std::fs::read_to_string(p).unwrap_or_default())
+        .unwrap_or_default()
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_string)
+        .collect();
+    let mut record = match build_record(&payload, &allow, &repeat_keys) {
         Ok(r) => r,
         Err(reason) => {
             eprintln!("classify: {}: {reason}", path.display());
@@ -1168,7 +1251,7 @@ fn run_post(args: &[String]) -> i32 {
     };
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let allow = resolved_categories(&cwd);
-    let record = match build_record(&payload, &allow) {
+    let record = match build_record(&payload, &allow, &HashSet::new()) {
         Ok(r) => r,
         Err(reason) => {
             eprintln!(

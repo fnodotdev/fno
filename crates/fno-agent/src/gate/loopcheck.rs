@@ -22,7 +22,6 @@ use crate::{
 // facade's `disposition_blockers`, and a private import made it unnameable
 // through the facade it is published under.
 use crate::acceptance_evidence::{evaluate_done_probes, ProbeGate, PROBE_TIMEOUT};
-use crate::bounded_spawn::{kill_process_group, killpg};
 pub use crate::disposition_gate::{blockers_withhold, DispositionBlocker};
 use crate::lead_termination::{bound_breached, lead_output, lead_quiet_body};
 use chrono::{DateTime, Utc};
@@ -73,7 +72,7 @@ mod coverage_receipt;
 mod held_refusal;
 mod holds;
 mod person_park;
-pub(crate) use person_park::{park_visitor, PARK_LEASE_MS};
+pub(crate) use person_park::{digest8, park_visitor, PARK_LEASE_MS};
 pub(crate) mod lead_deadline;
 mod lead_decide;
 mod range_tiling;
@@ -111,7 +110,7 @@ pub(crate) mod gh_read;
 pub(crate) mod intent;
 mod local_attestation;
 pub(crate) mod plan_fidelity;
-mod posture;
+pub(crate) mod posture;
 pub(crate) mod pr_read;
 mod review_coverage_command;
 mod review_findings;
@@ -124,7 +123,7 @@ use async_wait::{arm_watch_hint, async_wait_class, conflicting_reason, merge_slo
 use authorship::carry_author_session_forward;
 pub use authorship::AttestationOrigin;
 use authorship::{classify_attestation_origin, default_attestation_origin};
-pub(crate) use awaiting_merge::main_head_failing_checks;
+pub(crate) use awaiting_merge::{is_pre_existing_main_red, main_head_failing_checks};
 use block_reason::{build_block_reason, sized_self_review_hint};
 pub(crate) use bot_nudge::bot_profile_logins;
 use bot_nudge::{
@@ -209,7 +208,7 @@ use pr_read::{read_pr_info, PrInfo, PrState};
 pub use review_coverage_command::{run_review_coverage, run_review_coverage_capture};
 use review_findings::{
     build_findings_block_reason, demote_unmeasured_coverage, open_findings_from_store,
-    review_journal_text,
+    pr_review_journal_text, review_journal_text,
 };
 pub(crate) use review_findings::{event_lines, event_lines_of};
 pub use review_findings::{unattested_reviewers_scan, UnattestedReviewer};
@@ -888,7 +887,7 @@ pub(crate) fn decide_with_payload(
             // first lets a remote-less repo take the advisory terminal below
             // instead of burning fires on a read that cannot succeed.
             let remoteless = origin_remote_url(&local_output).is_none();
-            let deferred = matches!(node_terminal, DoneNodeTerminal::Deferred);
+            let deferred = matches!(node_terminal, DoneNodeTerminal::Parked);
             let unshipped_or_dirty = if deferred {
                 local_output(&["status", "--porcelain"]).is_none_or(|s| !s.is_empty())
                     || (!remoteless
@@ -947,8 +946,11 @@ pub(crate) fn decide_with_payload(
                             ),
                         }
                     }
-                    DoneNodeTerminal::Deferred => (
-                        format!("node {} deferred by another session with no open or merged PR; retiring the fire", node_id.as_deref().unwrap_or("")),
+                    DoneNodeTerminal::Parked => (
+                        format!(
+                            "node {} parked (deferred or superseded) with no open or merged PR; retiring the fire",
+                            node_id.as_deref().unwrap_or(""),
+                        ),
                         TerminationReason::DoneAdvisory,
                         "DoneAdvisory",
                     ),
@@ -1416,7 +1418,7 @@ pub(crate) fn decide_with_payload(
     };
 
     if deferred_local_hold {
-        let message = "node deferred; commit and push this work, open no PR";
+        let message = "node parked (deferred or superseded); commit and push this work, open no PR";
         if backstop_tripped {
             term_row("NoProgress", message);
             fire_row(
@@ -3166,7 +3168,8 @@ pub(crate) use read_bounds::stopgate_pre_drain_spent;
 pub(crate) use read_bounds::{
     drain_reserve_half_spent, stopgate_drain_timeout, stopgate_fire_remaining_ms,
     stopgate_harness_margin_remaining_ms, stopgate_hold_drain_reserve, stopgate_pr_meta_timeout,
-    stopgate_read_timeout, stopgate_stamp_fire, STOPGATE_DRAIN_FLOOR, STOPGATE_FIRE_BUDGET,
+    stopgate_read_timeout, stopgate_stamp_fire, stopgate_store_deadline, STOPGATE_DRAIN_FLOOR,
+    STOPGATE_FIRE_BUDGET,
 };
 
 // ── lead driver arm ───────────────────────────────────────────────────────────

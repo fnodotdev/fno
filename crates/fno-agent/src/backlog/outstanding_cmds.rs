@@ -567,6 +567,7 @@ pub(crate) fn deliver(delivery: &crate::question_clear::Delivery, answer: &str) 
             &delivery.decision_id,
             answer,
             delivery.caveat,
+            delivery.from_user,
         ),
     }
 }
@@ -598,6 +599,9 @@ fn deliver_notice(delivery: &crate::question_clear::Delivery, body: &str) -> Str
         DELIVERY_SENDER.to_string(),
     ];
     let (code, detail) = mail_send_captured(&argv);
+    if send_is_unconfirmed(code) {
+        return format!("outstanding: {shown}: sent to {asker}, not confirmed");
+    }
     if code != 0 {
         return format!("outstanding: {shown}: the mail to {asker} failed ({detail})");
     }
@@ -667,6 +671,7 @@ fn deliver_answer(
     decision_id: &str,
     answer: &str,
     caveat: Option<Caveat>,
+    from_user: bool,
 ) -> String {
     // Every message names the question and its decision by their sequential
     // numbers; the hashes stay input forms.
@@ -676,41 +681,16 @@ fn deliver_answer(
     } else {
         crate::numbers::display(decision_id)
     };
-    let recovery = format!("Decision {did}; recover it via: fno backlog decisions");
+    let recovery = format!("Decision {did}; recover it via: fno inbox decisions");
     if asker.is_empty() {
         return format!(
             "outstanding: {shown} answered; no asker on record (lead escalation), nobody to wake. {recovery}"
         );
     }
-    // Resolve by the full session id first, falling back to the eight-digit
-    // handle: the full id was in hand at ask time and is unique by
-    // construction.
-    let token = session_id.filter(|s| !s.is_empty()).unwrap_or(asker);
-    let reach = crate::mail_cli::send::resolve::resolve_reachable(token);
-    if !reach.ambiguous.is_empty() {
-        return format!(
-            "outstanding: {shown} answered; asker {asker} is ambiguous across {} stored sessions, not delivered (never guess). Decision {did}",
-            reach.ambiguous.len()
-        );
-    }
-    let Some(session) = reach.hit else {
-        return format!(
-            "outstanding: {shown} answered; asker {asker} has no stored session, nobody to wake. {recovery}"
-        );
+    let full_id = match asker_session(&shown, &did, asker, session_id, from_user) {
+        Asker::At(full_id) => full_id,
+        Asker::Nobody(posture) => return posture,
     };
-    let full_id = if session.session_id.is_empty() {
-        token.to_string()
-    } else {
-        session.session_id.clone()
-    };
-    if crate::mail_cli::send::resolve::resolve_reachable(&full_id)
-        .hit
-        .is_none()
-    {
-        return format!(
-            "outstanding: {shown} answered; asker {asker} is not live, so nobody was woken. {recovery}"
-        );
-    }
     // One copy, mid-turn: a pane asker takes the pane lane, whose typed
     // form a mid-turn claude absorbs with newlines kept; a paneless asker
     // takes the control.sock lane as one true line (the user's ruling for
@@ -721,6 +701,13 @@ fn deliver_answer(
     } else {
         "--steer"
     };
+    // The pass names the question, and the gate re-reads its stored answer.
+    let answer_to = from_user.then_some(qid);
+    let kept = keep_reason(&full_id, asker, answer_to);
+    // The user's answer is sent live or not at all: nothing drains a kept one.
+    if from_user && kept.is_some() {
+        return not_sent(qid, &shown, &did, asker, session_id, &full_id);
+    }
     let mut body = format!("Answer to your question {shown} \"{question}\": {answer}.");
     if let Some(caveat) = caveat {
         body.push(' ');
@@ -736,23 +723,36 @@ fn deliver_answer(
         STYLE_EXCEPTION.to_string(),
         "--from-name".to_string(),
         DELIVERY_SENDER.to_string(),
-        transport.to_string(),
     ];
+    if kept.is_none() {
+        argv.push(transport.to_string());
+    }
     // The operator origin tells the asker the user spoke.
     if caveat != Some(Caveat::Unproven) {
         argv.extend(["--origin".to_string(), "operator".to_string()]);
     }
-    let (code, detail) = mail_send_captured(&argv);
-    if code != 0 {
+    let (code, detail) = mail_send_answer(&argv, answer_to);
+    // One send per answer: the pass is spent whatever the send did.
+    if let Some(qid) = answer_to {
+        crate::mail_hold::spend_answer_pass(qid);
+    }
+    let unconfirmed = send_is_unconfirmed(code);
+    if code != 0 && !unconfirmed {
+        tell_user(from_user, &did_not_arrive(&shown, asker, &detail));
         return format!(
-            "outstanding: {shown} answered; delivery failed ({detail}). Retry: fno agent mail send {full_id} \"<the answer>\" --style-exception \"operator answer verbatim\""
+            "outstanding: {shown} answered, but the answer did NOT reach asker {asker}: delivery failed ({detail}). Type the answer in that agent's own window, or retry: fno mail send {full_id} \"<the answer>\" --style-exception \"operator answer verbatim\""
         );
+    }
+    if let Some(why) = kept {
+        crate::attention_reply::mark_endpoint_delivery(qid, "held", &why, session_id);
+        return format!("outstanding: {shown} answered and kept: {why}. (decision {did})");
     }
     // The send is accepted by some lane, so the answer reaches the asker
     // exactly once through it: the terminal delivery row keeps the
     // attention ladder from adding its resume copy on top.
     crate::attention_reply::mark_endpoint_delivery(
         qid,
+        "landed",
         &format!(
             "the answer endpoint's own send accepted ({})",
             detail
@@ -763,12 +763,135 @@ fn deliver_answer(
         ),
         session_id,
     );
+    if unconfirmed {
+        return format!(
+            "outstanding: {shown} answered; sent, not confirmed: look in the window first, before you type it again. Asker {asker} (decision {did})"
+        );
+    }
     let evidence = if detail.is_empty() {
         String::new()
     } else {
         format!(": {detail}")
     };
     format!("outstanding: {shown} answered; mail to {asker}{evidence} (decision {did})")
+}
+
+/// The session an answer goes to, or the posture line that says why nobody
+/// gets it.
+enum Asker {
+    At(String),
+    Nobody(String),
+}
+
+fn asker_session(
+    shown: &str,
+    did: &str,
+    asker: &str,
+    session_id: Option<&str>,
+    from_user: bool,
+) -> Asker {
+    let recovery = format!("Decision {did}; recover it via: fno inbox decisions");
+    // Resolve by the full session id first, falling back to the eight-digit
+    // handle: the full id was in hand at ask time and is unique by
+    // construction.
+    let token = session_id.filter(|s| !s.is_empty()).unwrap_or(asker);
+    let reach = crate::mail_cli::send::resolve::resolve_reachable(token);
+    if !reach.ambiguous.is_empty() {
+        tell_user(
+            from_user,
+            &did_not_arrive(shown, asker, "the asker name is ambiguous"),
+        );
+        return Asker::Nobody(format!(
+            "outstanding: {shown} answered; asker {asker} is ambiguous across {} stored sessions, not delivered (never guess). Decision {did}",
+            reach.ambiguous.len()
+        ));
+    }
+    let Some(session) = reach.hit else {
+        tell_user(
+            from_user,
+            &did_not_arrive(shown, asker, "it has no stored session"),
+        );
+        return Asker::Nobody(format!(
+            "outstanding: {shown} answered, but the answer did NOT reach asker {asker}: it has no stored session. Type the answer in that agent's own window. {recovery}"
+        ));
+    };
+    let full_id = if session.session_id.is_empty() {
+        token.to_string()
+    } else {
+        session.session_id.clone()
+    };
+    if crate::mail_cli::send::resolve::resolve_reachable(&full_id)
+        .hit
+        .is_none()
+    {
+        return Asker::Nobody(format!(
+            "outstanding: {shown} answered; asker {asker} is not live, so nobody was woken. {recovery}"
+        ));
+    }
+    Asker::At(full_id)
+}
+
+/// The user's answer that unsent text or a hold kept from the asker: the
+/// delivery row reads failed, and the user is told how to hand it over.
+fn not_sent(
+    qid: &str,
+    shown: &str,
+    did: &str,
+    asker: &str,
+    session_id: Option<&str>,
+    full_id: &str,
+) -> String {
+    let now = chrono::Utc::now();
+    let why = if crate::mail_hold::holds_unsent_text(full_id, now) {
+        "its prompt line holds unsent text. Send that line, then type the answer in that window"
+    } else if crate::mail_hold::live_hold(full_id, now)
+        .is_some_and(|hold| hold.set_by() == fno_mail::hold::SetBy::User)
+    {
+        "do-not-disturb is on for it. Type the answer in that window after do-not-disturb ends"
+    } else {
+        "a hold is on it. Type the answer in that window after the hold ends"
+    };
+    crate::attention_reply::mark_endpoint_delivery(qid, "failed", why, session_id);
+    tell_user(true, &did_not_arrive(shown, asker, why));
+    format!(
+        "outstanding: {shown} answered, but the answer did NOT go in to asker {asker}: {why}. (decision {did})"
+    )
+}
+
+/// Why the answer waits, or None to send it live. A hold, or unsent text in
+/// the asker's prompt line, keeps it: the plain send queues it on the bus and
+/// the hold's release drains it.
+fn keep_reason(full_id: &str, asker: &str, answer_to: Option<&str>) -> Option<String> {
+    let now = chrono::Utc::now();
+    if crate::mail_hold::holds_unsent_text(full_id, now) {
+        return Some(format!(
+            "not delivered: {asker}'s prompt line holds unsent text, the answer is queued on the bus"
+        ));
+    }
+    // Only a hold with an end keeps an answer. A bus-only row has none, and
+    // the ladder's resume is still what reaches it.
+    let verdict = crate::mail_hold::gate_with(full_id, None, now, answer_to);
+    verdict.until.and(verdict.receipt)
+}
+
+/// The words for an answer that was not sent.
+fn did_not_arrive(shown: &str, asker: &str, why: &str) -> String {
+    format!("Your answer to {shown} did not arrive at {asker}: {why}")
+}
+
+/// Put one line in front of the user (the mux window when one is attached).
+/// The fno window has already said "recorded, delivering", so a send that
+/// failed or was held must say so here. An agent's clear tells no one.
+fn tell_user(from_user: bool, body: &str) {
+    if from_user {
+        crate::operator_notice::notify_operator_confirmed("fno answer", body, None);
+    }
+}
+
+/// Exits that leave the answer possibly with the asker: the send's durable or
+/// typed copy with no landing proof, and a send killed at its time bound.
+fn send_is_unconfirmed(code: u32) -> bool {
+    code == crate::mail_receipt::NOT_LANDED_EXIT as u32 || code == 124
 }
 
 /// The registry rows behind the shared home, empty when the store cannot be
@@ -795,10 +918,21 @@ fn registry_row_names_pane(session_id: &str, rows: &[Value]) -> bool {
 /// line is the evidence the delivered posture leads with. Returns
 /// `(code, detail)` with Python's failure codes: 124 timed out, 127 spawn.
 pub(crate) fn mail_send_captured(argv: &[String]) -> (u32, String) {
+    mail_send_answer(argv, None)
+}
+
+/// [`mail_send_captured`] for a send that may carry the user's own answer:
+/// `answer_to` names the question whose stored answer passes the asker's
+/// conversation hold.
+fn mail_send_answer(argv: &[String], answer_to: Option<&str>) -> (u32, String) {
     use std::io::Read;
     use std::process::{Command, Stdio};
     let mut command = Command::new(&argv[0]);
     command.args(&argv[1..]);
+    command.env_remove(crate::mail_hold::USER_ANSWER_ENV);
+    if let Some(to) = answer_to {
+        command.env(crate::mail_hold::USER_ANSWER_ENV, to);
+    }
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1274,116 +1408,20 @@ fn mine_list_at(path: &std::path::Path, as_json: bool) -> i32 {
 // ---------------------------------------------------------------------------
 
 /// The laws the intake's law gate matches against (d-0fa92eb9: no agent asks
-/// a question the operator already settled): the live law-lane rows, read
-/// through the same decisions door the decide flow shells. A failed read is
-/// fail-open by design - the question is recorded anyway, with the failure
-/// named on stderr.
+/// a question the operator already settled): the live user-lane rows, read in
+/// process from their owner. A failed read is fail-open by design - the
+/// question is recorded anyway, with the failure named on stderr.
 fn live_law_rows() -> Vec<crate::law_match::LawRow> {
-    let argv = vec![
-        crate::mail_cli::send_raw::agents_binary(),
-        "backlog".to_string(),
-        "decisions".to_string(),
-        "--lane".to_string(),
-        "law".to_string(),
-        "--state".to_string(),
-        "live".to_string(),
-        "--limit".to_string(),
-        "0".to_string(),
-        "--json".to_string(),
-    ];
-    let (_, stdout) = match captured_stdout(&argv, 30.0) {
-        Ok(pair) => pair,
+    let rows = match crate::backlog::decisions_cli::live_user_rows() {
+        Ok(rows) => rows,
         Err(e) => {
             eprintln!("outstanding: live-decision lookup failed ({e}); recording anyway");
             return Vec::new();
         }
     };
-    let parsed: Value = match serde_json::from_str(stdout.trim()) {
-        Ok(v) => v,
-        Err(e) => {
-            eprintln!("outstanding: live-decision lookup failed ({e}); recording anyway");
-            return Vec::new();
-        }
-    };
-    let rows = parsed
-        .get("decisions")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    rows.iter()
-        .filter_map(|row| serde_json::from_value::<crate::law_match::LawRow>(row.clone()).ok())
+    rows.into_iter()
+        .filter_map(|row| serde_json::from_value::<crate::law_match::LawRow>(row).ok())
         .collect()
-}
-
-/// One bounded self-exec reading stdout: `(code, stdout)` on a completed
-/// child, `Err` naming the failure on spawn error or timeout.
-fn captured_stdout(argv: &[String], timeout_secs: f64) -> Result<(i32, String), String> {
-    use std::io::Read;
-    use std::process::{Command, Stdio};
-    let mut command = Command::new(&argv[0]);
-    command.args(&argv[1..]);
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = command.spawn().map_err(|e| format!("{e}"))?;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs_f64(timeout_secs);
-    let stdout_handle = child.stdout.take().map(|mut out| {
-        std::thread::spawn(move || {
-            let mut buf = String::new();
-            let _ = out.read_to_string(&mut buf);
-            buf
-        })
-    });
-    let stderr_handle = child.stderr.take().map(|mut err| {
-        std::thread::spawn(move || {
-            let mut buf = String::new();
-            let _ = err.read_to_string(&mut buf);
-            buf
-        })
-    });
-    let mut code = 0;
-    let mut timed_out = false;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                code = status.code().unwrap_or(1);
-                break;
-            }
-            Ok(None) => {
-                if std::time::Instant::now() >= deadline {
-                    timed_out = true;
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-            Err(_) => {
-                code = 127;
-                break;
-            }
-        }
-    }
-    let stdout = stdout_handle
-        .and_then(|h| h.join().ok())
-        .unwrap_or_default();
-    let stderr = stderr_handle
-        .and_then(|h| h.join().ok())
-        .unwrap_or_default();
-    if timed_out {
-        return Err("timed out".to_string());
-    }
-    if code != 0 {
-        let detail = stderr
-            .lines()
-            .chain(stdout.lines())
-            .find(|l| !l.trim().is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| format!("exit {code}"));
-        return Err(detail);
-    }
-    Ok((code, stdout))
 }
 
 /// The ask arm: every fact the deleted shim resolved Python-side - identity,
@@ -1714,8 +1752,14 @@ pub(crate) fn file_ask(filing: AskFiling, cwd: &Path) -> (i32, Option<String>) {
         (Some(s), Some(_)) => Some(crate::identity::canonical_handle(s)),
         _ => Some(crate::identity::person_token()),
     };
-    // Nothing is recorded on a template request, so no law row can refuse it.
-    let laws = if template {
+    // A permission ask holds a worker's call for the user.
+    let permission_ask = subject
+        .as_deref()
+        .is_some_and(|s| s.contains(crate::thread_permission::SUBJECT_MARK));
+    // No law rows for a template, which records nothing, or a permission ask:
+    // its shown command can name a law, which the intake would read as a
+    // retraction and stamp over the permission subject.
+    let laws = if template || permission_ask {
         Vec::new()
     } else {
         live_law_rows()
@@ -1723,13 +1767,18 @@ pub(crate) fn file_ask(filing: AskFiling, cwd: &Path) -> (i32, Option<String>) {
     let who = crate::backlog::birth::display_name(&crate::paths::worktree_repo_root(&cwd));
     // Under the ladder the row sits with the asker's lead first; no lead with
     // a session to wake is the user rung, today's behavior. A permission ask
-    // holds a worker's call for the user, so no lead's beat delays it.
-    let permission_ask = subject
-        .as_deref()
-        .is_some_and(|s| s.contains(crate::thread_permission::SUBJECT_MARK));
+    // skips the ladder, so no lead's beat delays it.
+    let parsed = crate::escalation::parse(&text);
+    // Nobody is told of a blocker with no live lead: the daemon hands it to
+    // the next one.
+    let leads_only = crate::question_ladder::is_machine_blocker(
+        subject.as_deref(),
+        parsed.class.trim(),
+        !options.is_empty() || !parsed.options.is_empty(),
+    );
     let laddered = !template && !permission_ask && crate::question_ladder::ladder_on(&cwd);
     let placed = laddered.then(|| {
-        let class = crate::question_ladder::class_word(&crate::escalation::parse(&text).class);
+        let class = crate::question_ladder::class_word(&parsed.class);
         let session = ident.session_id.as_deref();
         crate::question_ladder::place_class(&cwd, node.as_deref(), session, class)
     });
@@ -1780,6 +1829,9 @@ pub(crate) fn file_ask(filing: AskFiling, cwd: &Path) -> (i32, Option<String>) {
             images,
         };
         let answer = crate::question_intake::run_intake(&request, &home);
+        for line in &answer.lines {
+            print!("{line}");
+        }
         return (answer.exit_code, None);
     }
     let node_scope = audience.clone().or_else(|| {
@@ -1829,7 +1881,7 @@ pub(crate) fn file_ask(filing: AskFiling, cwd: &Path) -> (i32, Option<String>) {
     }
     let request = crate::question_intake::IntakeRequest {
         question: text,
-        template,
+        template: false,
         ask,
         options,
         blocks,
@@ -1857,21 +1909,15 @@ pub(crate) fn file_ask(filing: AskFiling, cwd: &Path) -> (i32, Option<String>) {
     };
     let answer = crate::question_intake::run_intake(&request, &home);
     for line in &answer.lines {
-        if template {
-            print!("{line}");
-        } else {
-            eprintln!("{line}");
-        }
+        eprintln!("{line}");
     }
     if answer.exit_code != 0 {
         return (answer.exit_code, None);
     }
     if let Some(qid) = &answer.qid {
-        if !template {
-            // The door answers with the sequential number; every door
-            // resolves that number back to the row.
-            println!("{}", crate::numbers::display(qid));
-        }
+        // The door answers with the sequential number; every door
+        // resolves that number back to the row.
+        println!("{}", crate::numbers::display(qid));
         if let Some(rung) = &answer.rung {
             crate::question_ladder::wake_holder(rung, qid, wake_node.as_deref(), &wake_question);
         }
@@ -1879,7 +1925,7 @@ pub(crate) fn file_ask(filing: AskFiling, cwd: &Path) -> (i32, Option<String>) {
         // board: raise it through the notify table (mux clients first, then
         // the OS toast). A lead-rung ask woke its holder above, and stays
         // off the user's board unless the climb brings it there.
-        if crate::question_ladder::rung_is_user(answer.rung.as_ref()) {
+        if !leads_only && crate::question_ladder::rung_is_user(answer.rung.as_ref()) {
             let mut title = format!("Question {}", crate::numbers::display(qid));
             if let Some(s) = request.subject.as_deref().filter(|s| !s.is_empty()) {
                 title.push_str(": ");
@@ -1913,7 +1959,7 @@ pub(crate) fn file_ask(filing: AskFiling, cwd: &Path) -> (i32, Option<String>) {
             );
             println!("{}", crate::question_ladder::push_line(qid, &payload));
         }
-    } else if !template {
+    } else {
         // A queued ask has no id to wake or notify with; stdout says so in
         // the number's place.
         println!("{}", crate::numbers::mint::QUEUED);

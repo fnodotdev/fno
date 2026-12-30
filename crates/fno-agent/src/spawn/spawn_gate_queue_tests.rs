@@ -22,7 +22,7 @@ fn slot_refusal_line_names_the_probe_and_marks_waiting_rows() {
         "{line}"
     );
     assert!(!line.contains("--status quiet"), "{line}");
-    assert!(!line.contains("fno agent top"), "{line}");
+    assert!(!line.contains("fno agent fleet top"), "{line}");
 
     let line = slot_refusal_line(3, &no_state(), 3, &[], 0, "refusing (--no-wait).");
     assert!(!line.contains("wait on an operator question"), "{line}");

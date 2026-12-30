@@ -126,10 +126,7 @@ fn lead_turn_rows() {
     assert!(reason.contains("fno backlog defer x-bare"), "{reason}");
     // A level 1 lead's org is epic leads: it routes, never dispatches.
     let routed = undispatched_reason(&nodes, Some(1));
-    assert!(
-        routed.contains("fno agent mail send <epic-lead>"),
-        "{routed}"
-    );
+    assert!(routed.contains("fno mail send <epic-lead>"), "{routed}");
     assert!(routed.contains("--promote <epic>"), "{routed}");
     assert!(!routed.contains("/fno:target"), "{routed}");
     assert_eq!(undispatched_reason(&nodes, None), reason);

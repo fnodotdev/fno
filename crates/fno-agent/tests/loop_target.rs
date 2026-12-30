@@ -401,7 +401,7 @@ fn write_stub_fno_board(dir: &Path, actionable: u64) {
         dir,
         "fno",
         &format!(
-            "if [ \"$1\" = \"agents\" ] && [ \"$2\" = \"hq\" ] && [ \"$4\" = \"drain\" ]; then \
+            "if [ \"$1\" = \"agent\" ] && [ \"$2\" = \"hq\" ] && [ \"$4\" = \"drain\" ]; then \
              echo '{{\"scope\":\"epic-x\",\"undelivered\": {actionable}}}'; exit 0; fi\n\
              if [ \"$1\" = \"inbox\" ]; then echo '{{\"actionable\": {actionable}, \"unreadable\": 0, \"queues\": []}}'; exit 0; fi\nexit 1"
         ),
@@ -550,7 +550,7 @@ fn lead_wake_mode_dispatches_past_a_spent_ceiling_without_billing_it() {
     );
     let env_dump = fs::read_to_string(&dump).unwrap();
     assert!(
-        env_dump.contains("fno agent mail unread"),
+        env_dump.contains("fno mail unread"),
         "a mail wake must tell the session to drain the mail first: {env_dump}"
     );
     assert!(

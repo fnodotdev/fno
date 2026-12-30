@@ -287,10 +287,14 @@ pub fn problems(item: &AttentionItem) -> Vec<String> {
             Some(a) if a.handle.trim().is_empty() => out.push("missing asker".to_string()),
             Some(_) => {}
         }
-        match &item.node {
-            None => out.push("missing node".to_string()),
-            Some(n) if n.trim().is_empty() => out.push("missing node".to_string()),
-            Some(_) => {}
+        // Only a lead sees a worker's blocker, and its raiser can hold no node.
+        let leads_only = crate::question_ladder::is_machine_blocker(
+            item.subject.as_deref(),
+            item.class.as_deref().unwrap_or(""),
+            !item.options.is_empty(),
+        );
+        if !leads_only && item.node.as_ref().is_none_or(|n| n.trim().is_empty()) {
+            out.push("missing node".to_string());
         }
         if item
             .blocked_because
@@ -1054,7 +1058,7 @@ pub fn project(
 }
 
 /// Join each question item's asker to the agents registry: a row whose
-/// liveness reads alive yields `fno agent attach <name>`. A miss or an
+/// liveness reads alive yields `fno agent session attach <name>`. A miss or an
 /// unmeasured row leaves `reach` None (unmeasured, never false).
 pub fn attach_reach(items: &mut [AttentionItem], registry: &crate::state::Registry) {
     for item in items {
@@ -1069,7 +1073,7 @@ pub fn attach_reach(items: &mut [AttentionItem], registry: &crate::state::Regist
         };
         if row.liveness.as_deref() == Some("alive") {
             asker.live = Some(true);
-            asker.reach = Some(format!("fno agent attach {}", row.name));
+            asker.reach = Some(format!("fno agent session attach {}", row.name));
         }
     }
 }

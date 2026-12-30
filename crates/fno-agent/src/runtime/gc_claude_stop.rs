@@ -116,7 +116,7 @@ pub(crate) fn stop_claude_confirmed(e: &state::RegistryEntry) -> bool {
                 eprintln!(
                     "gc: claude session {short} survived the stop ask and claude still \
                      reports its pid; the row stays. The override for a session \
-                     claude's supervisor respawns is `fno agent rm`."
+                     claude's supervisor respawns is `fno agent session rm`."
                 );
             }
         }

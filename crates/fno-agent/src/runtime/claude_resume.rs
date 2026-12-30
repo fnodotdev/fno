@@ -1,4 +1,4 @@
-//! How `fno agent resume` picks the argv for a claude row: attach a live
+//! How `fno agent session resume` picks the argv for a claude row: attach a live
 //! supervisor, relaunch an exited one, or refuse naming the cause. Also the
 //! attach-side dead-row revival pointer for the same rows.
 
@@ -118,7 +118,7 @@ where
     };
     if job_state_present && signed_out.is_some() && has_uuid {
         eprintln!(
-            "fno agent resume: {name} is signed out (its transcript's last turn is the \
+            "fno agent session resume: {name} is signed out (its transcript's last turn is the \
              harness-authored Not-logged-in reply) - re-seating it (claude respawn, \
              same session id)"
         );
@@ -132,7 +132,7 @@ where
     }
     if job_state_present && !socket_live && has_uuid {
         eprintln!(
-            "fno agent resume: {name} is a thread worker whose job socket is down - \
+            "fno agent session resume: {name} is a thread worker whose job socket is down - \
              re-seating it on the thread substrate (claude respawn, same session id)"
         );
         let argv = crate::harness_capabilities::render_session_argv(
@@ -147,7 +147,7 @@ where
     if live && signed_out.is_none() && !short_id.is_empty() {
         // The caller decides whether to print the command, deliver through
         // control.sock, or use a mux pane; downstream output names the action.
-        eprintln!("fno agent resume: {name} is live");
+        eprintln!("fno agent session resume: {name} is live");
         let argv = crate::harness_capabilities::render_session_argv_with_ids(
             "claude",
             "interactive_attach",
@@ -197,23 +197,25 @@ where
                     _ => "records no route",
                 };
                 eprintln!(
-                    "fno agent resume: {name} was launched on the route recorded at \
+                    "fno agent session resume: {name} was launched on the route recorded at \
                      {path}, and it {why}; refusing to relaunch it on the default \
                      account. Re-spawn with an explicit --route/-P to choose one."
                 );
                 return Err(13);
             }
-            eprintln!("fno agent resume: restoring recorded route from {path}");
+            eprintln!("fno agent session resume: restoring recorded route from {path}");
             argv.splice(1..1, ["--settings".into(), path.into()]);
         }
-        eprintln!("fno agent resume: {name} has exited - resuming in your terminal");
+        eprintln!("fno agent session resume: {name} has exited - resuming in your terminal");
         Ok((argv, Some(uuid.to_string())))
     } else if !has_uuid {
         // No resumable uuid and no live socket to attach through: name the cause.
         // AC2: an id-less row is a definite "nothing to resume", never the
         // "liveness is inconclusive" that printed an unrunnable empty-id hint and
         // hid the real bug.
-        eprintln!("fno agent resume: {name} has no session id recorded; nothing to resume.");
+        eprintln!(
+            "fno agent session resume: {name} has no session id recorded; nothing to resume."
+        );
         Err(13)
     } else if signed_out.is_some() {
         // A signed-out session with no respawn target (a pane worker, or a
@@ -221,7 +223,7 @@ where
         // the plain live/inconclusive words would both misread it. Name the
         // evidence and the two remedies instead.
         eprintln!(
-            "fno agent resume: {name} is signed out (its transcript's last turn is the \
+            "fno agent session resume: {name} is signed out (its transcript's last turn is the \
              harness-authored Not-logged-in reply); run /login in the session, or \
              re-spawn the worker"
         );
@@ -234,7 +236,7 @@ where
         // probe just answered live, and the old hint sent the operator to re-run
         // a probe whose answer contradicts the message.
         eprintln!(
-            "fno agent resume: {name} is live but has no attach short_id \
+            "fno agent session resume: {name} is live but has no attach short_id \
              (a pane worker); it is already running - drive it via its mux session, \
              or re-spawn with `fno agent spawn`."
         );
@@ -245,7 +247,7 @@ where
         // Name the uuid the operator can probe, not the empty short_id the old
         // hint interpolated.
         eprintln!(
-            "fno agent resume: {name} liveness is inconclusive; refusing to open a second writer. Run 'fno agent truth {uuid}'."
+            "fno agent session resume: {name} liveness is inconclusive; refusing to open a second writer. Run 'fno agent fleet truth {uuid}'."
         );
         Err(13)
     }
@@ -304,7 +306,7 @@ where
         return None;
     }
     Some(format!(
-        "{name} has exited - fno agent resume {name} (continue it in your terminal)\n\
+        "{name} has exited - fno agent session resume {name} (continue it in your terminal)\n\
          or: claude --bg --name {name} --resume {uuid} (detached worker)"
     ))
 }

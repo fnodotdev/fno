@@ -121,7 +121,7 @@ every required field, scoped to this work order:
 Then resolve, passing the shared revision explicitly:
 
 ```bash
-fno agent roles resolve <role> --work-order <slug> --attempt <attempt> --snapshot "$REV" \
+fno agent hq roles resolve <role> --work-order <slug> --attempt <attempt> --snapshot "$REV" \
   --capabilities .fno/campaigns/<slug>/<role>-capabilities.json \
   --context .fno/campaigns/<slug>/catalog.json --json
 ```

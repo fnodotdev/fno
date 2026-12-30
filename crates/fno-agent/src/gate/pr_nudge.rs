@@ -334,11 +334,39 @@ fn ladder_run(argv: &[String], cwd: &str) -> (i32, String, String) {
     production_run(argv, cwd)
 }
 
+/// The nudge stage's per-part cpu: the first read (graph rows, live
+/// decisions, lead-stopped sessions) and the row loop. These two names,
+/// rendered by [`LadderParts::row`], are the one home of the nudge
+/// stage's part list.
+#[derive(Debug, Clone, Copy)]
+pub struct LadderParts {
+    pub first_read_cpu_ms: u64,
+    pub row_loop_cpu_ms: u64,
+}
+
+impl LadderParts {
+    /// The stage row's `parts`: each named part beside its cpu_ms.
+    pub(crate) fn row(&self) -> serde_json::Value {
+        serde_json::json!([
+            { "part": "first_read", "cpu_ms": self.first_read_cpu_ms },
+            { "part": "row_loop", "cpu_ms": self.row_loop_cpu_ms },
+        ])
+    }
+}
+
 /// The daemon arm: run the ladder over every open-PR row this sweep kept,
 /// then drop the state files of sessions that no longer carry one.
-pub fn run_ladder(home: &AgentsHome, emitter: &EventEmitter, rows: &[OpenPrRow], grace_secs: i64) {
+pub fn run_ladder(
+    home: &AgentsHome,
+    emitter: &EventEmitter,
+    rows: &[OpenPrRow],
+    grace_secs: i64,
+) -> LadderParts {
     let now = crate::daemon::now_epoch_secs();
+    let read_t = crate::runtime::arm_pass::stage_cpu_ns();
     let reads = SweepReads::read(home);
+    let first_read_cpu_ms = crate::runtime::arm_pass::cpu_ms_since(read_t);
+    let loop_t = crate::runtime::arm_pass::stage_cpu_ns();
     for row in rows {
         let held = merge_hold_in(home, row, &reads);
         let state = load_state(home, &row.session_id);
@@ -353,7 +381,12 @@ pub fn run_ladder(home: &AgentsHome, emitter: &EventEmitter, rows: &[OpenPrRow],
             &mut ladder_run,
         );
     }
+    let row_loop_cpu_ms = crate::runtime::arm_pass::cpu_ms_since(loop_t);
     cleanup_state_files(home, rows);
+    LadderParts {
+        first_read_cpu_ms,
+        row_loop_cpu_ms,
+    }
 }
 
 /// What every row of one sweep reads: the live decision index and the graph
@@ -563,7 +596,7 @@ pub fn apply(
                 &key,
                 &row.cwd,
                 &text,
-                Some(&format!("fno agent resume {}", row.session_id)),
+                Some(&format!("fno agent session resume {}", row.session_id)),
                 Some(&row.node),
             ) {
                 eprintln!("pr-nudge: task refused: {e}");
@@ -605,7 +638,8 @@ pub fn apply(
             };
             let mut resume_argv = vec![
                 "fno".to_string(),
-                "agents".to_string(),
+                "agent".to_string(),
+                "session".to_string(),
                 "resume".to_string(),
                 row.session_id.clone(),
                 "--message".to_string(),
@@ -613,6 +647,9 @@ pub fn apply(
                 "--from-name".to_string(),
                 NUDGE_SENDER.to_string(),
             ];
+            // At the row's peak hours the daemon's resume waits: a pause, never
+            // an attempt. Mail to a live session still sends.
+            let waits = crate::spawn::peak::session_held(home, &row.session_id, now).is_some();
             // The resume's exit code and stderr, when the resume actually
             // ran: the Mail rung only falls back to it, the Resume rung is
             // one.
@@ -621,7 +658,6 @@ pub fn apply(
             let (code, stdout, landed, fallback) = if action == NudgeAction::Mail {
                 let argv = vec![
                     "fno".to_string(),
-                    "agents".to_string(),
                     "mail".to_string(),
                     "send".to_string(),
                     "--from-name".to_string(),
@@ -659,7 +695,15 @@ pub fn apply(
                                 resume_argv.insert(4, "--message-already-queued".to_string());
                             }
                         }
-                        let (resume_code, _, rstderr) = runner(&resume_argv, "");
+                        let (resume_code, _, rstderr) = if waits {
+                            (
+                                crate::resume_gate::RESUME_PAUSED_EXIT,
+                                String::new(),
+                                String::new(),
+                            )
+                        } else {
+                            runner(&resume_argv, "")
+                        };
                         resumed_exit = Some(resume_code);
                         resume_stderr = rstderr;
                         landed = resume_code == 0;
@@ -668,7 +712,15 @@ pub fn apply(
                 }
                 (code, stdout, landed, fallback)
             } else {
-                let (code, stdout, rstderr) = runner(&resume_argv, "");
+                let (code, stdout, rstderr) = if waits {
+                    (
+                        crate::resume_gate::RESUME_PAUSED_EXIT,
+                        String::new(),
+                        String::new(),
+                    )
+                } else {
+                    runner(&resume_argv, "")
+                };
                 resumed_exit = Some(code);
                 resume_stderr = rstderr;
                 (code, stdout, code == 0, false)
@@ -786,7 +838,7 @@ fn authority_escalation_text(marker: &str, row: &OpenPrRow) -> String {
         "{marker}, session {sid}: PR #{pr} is green and settled, and the merge \
          authority refuses it (no merge grant on this session). Nudges cannot \
          clear that, so none will be sent. To let it merge, rule on the head: \
-         `fno backlog decide 'merge-grant:<repo>#{pr}@<head>' <ruling>`.",
+         `fno inbox decide 'merge-grant:<repo>#{pr}@<head>' <ruling>`.",
         sid = row.session_id,
     )
 }
@@ -853,7 +905,7 @@ fn escalation_text(marker: &str, sid: &str, undelivered: u32) -> String {
     };
     format!(
         "{marker}, session {sid}: {MAX_ATTEMPTS} nudges drew no activity{note}. \
-         The row is kept. Resume it with `fno agent resume {sid}`, \
+         The row is kept. Resume it with `fno agent session resume {sid}`, \
          or record a merge order."
     )
 }
@@ -1749,6 +1801,38 @@ mod tests {
     }
 
     #[test]
+    fn a_resume_at_peak_waits_and_spends_no_attempt() {
+        // Monday 2026-12-28T08:00:00Z, inside the shipped z.ai window.
+        const PEAK: i64 = 1_798_444_800;
+        let r = dead_row();
+        let root = tempfile::tempdir().unwrap();
+        let home = AgentsHome::at(root.path().to_path_buf());
+        std::fs::write(
+            home.registry_json(),
+            format!(
+                r#"{{"schema_version":{},"entries":[{{"name":"w","harness":"claude","provider":"zai","cwd":"/tmp","status":"live","created_at":"2026-01-01T00:00:00Z","harness_session_id":"{}"}}]}}"#,
+                crate::state::REGISTRY_SCHEMA_VERSION,
+                r.session_id
+            ),
+        )
+        .unwrap();
+        let emitter = EventEmitter::new(home.events_jsonl(), "daemon");
+        let mut calls = 0;
+        let mut runner = |_argv: &[String], _cwd: &str| -> (i32, String, String) {
+            calls += 1;
+            (0, String::new(), String::new())
+        };
+        let fresh = LadderState::default();
+        apply(&home, &emitter, &r, &fresh, false, 900, PEAK, &mut runner);
+        assert_eq!(load_state(&home, &r.session_id).attempts, 0);
+        // The first pass after the window wakes it.
+        let after = PEAK + 2 * 3_600;
+        apply(&home, &emitter, &r, &fresh, false, 900, after, &mut runner);
+        assert_eq!(load_state(&home, &r.session_id).attempts, 1);
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
     fn ladder_rows() {
         // AC2-HP: a hosted receipt lands; no fallback runs.
         let mut text_runner_calls: Vec<Vec<String>> = Vec::new();
@@ -1782,10 +1866,10 @@ mod tests {
         assert_eq!(text_runner_calls.len(), 2);
         assert!(text_runner_calls[0].contains(&"do".to_string()));
         let mail = &text_runner_calls[1];
-        assert_eq!(mail[1], "agents");
-        assert_eq!(mail[3], "send");
+        assert_eq!(mail[1], "mail");
+        assert_eq!(mail[2], "send");
         assert_eq!(
-            mail.get(4..8).unwrap_or(&[]),
+            mail.get(3..7).unwrap_or(&[]),
             &[
                 "--from-name".to_string(),
                 "fno/pr-nudge".to_string(),
@@ -1793,7 +1877,7 @@ mod tests {
                 "scheduler".to_string(),
             ][..]
         );
-        let mail_text = mail.get(9).map(String::as_str).unwrap_or("");
+        let mail_text = mail.get(8).map(String::as_str).unwrap_or("");
         assert!(mail_text.starts_with("Automatic retry from the fno daemon pr-nudge arm"));
         assert!(mail_text.contains("PR #1943"));
         assert!(mail_text.contains("green settled @ 0123456789ab"));
@@ -1833,13 +1917,13 @@ mod tests {
             &mut runner,
         );
         let resume = resume_argv.expect("settled status should resume a stopped row");
-        assert!(resume[5].starts_with("Automatic retry from the fno daemon pr-nudge arm"));
-        assert!(!resume[5].contains("<fno_mail"));
+        assert!(resume[6].starts_with("Automatic retry from the fno daemon pr-nudge arm"));
+        assert!(!resume[6].contains("<fno_mail"));
         assert_eq!(&resume[resume.len() - 2..], &["--from-name", NUDGE_SENDER]);
         let _ = std::fs::remove_dir_all(std::env::temp_dir().join("fno-pn-resume"));
 
         // AC3-HP: a pr: None row due for a nudge runs exactly one
-        // `fno agent resume <sid> --message continue: node ...` and
+        // `fno agent session resume <sid> --message continue: node ...` and
         // never runs `fno do pr status`. The event carries pr: null.
         let mut calls: Vec<Vec<String>> = Vec::new();
         let mut runner = |argv: &[String], _cwd: &str| -> (i32, String, String) {
@@ -1861,12 +1945,11 @@ mod tests {
             &mut runner,
         );
         assert_eq!(calls.len(), 1, "one resume, no status read: {calls:?}");
-        assert_eq!(calls[0][1], "agents");
-        assert_eq!(calls[0][2], "resume");
-        assert_eq!(calls[0][3], r.session_id);
-        assert_eq!(calls[0][4], "--message");
-        assert_eq!(&calls[0][6..8], &["--from-name", NUDGE_SENDER]);
-        let text = &calls[0][5];
+        assert_eq!(&calls[0][1..4], &["agent", "session", "resume"]);
+        assert_eq!(calls[0][4], r.session_id);
+        assert_eq!(calls[0][5], "--message");
+        assert_eq!(&calls[0][7..9], &["--from-name", NUDGE_SENDER]);
+        let text = &calls[0][6];
         assert!(text.contains("node x-node is in_progress"));
         // /tmp/wt is not a git checkout, so the canonical read takes the
         // safe side: the nudge must commit nothing there and route the
@@ -2129,7 +2212,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(home.root().to_path_buf());
 
         let r = row(false);
-        let stderr_line = "fno agent resume: t-x (9a879b3b) is 'Working'; \
+        let stderr_line = "fno agent session resume: t-x (9a879b3b) is 'Working'; \
                            it was not woken and the message was NOT delivered.";
         let mut runner = |argv: &[String], _cwd: &str| -> (i32, String, String) {
             if argv.contains(&"do".to_string()) {
@@ -2180,7 +2263,7 @@ mod tests {
                 (
                     16,
                     String::new(),
-                    "fno agent resume: refused: the second-writer gate holds\n".into(),
+                    "fno agent session resume: refused: the second-writer gate holds\n".into(),
                 )
             } else {
                 (0, String::new(), String::new())
@@ -2204,7 +2287,7 @@ mod tests {
         assert_eq!(ev["data"]["resume_exit"], serde_json::json!(16));
         assert_eq!(
             ev["data"]["resume_reason"],
-            "fno agent resume: refused: the second-writer gate holds"
+            "fno agent session resume: refused: the second-writer gate holds"
         );
         let _ = std::fs::remove_dir_all(home.root().to_path_buf());
 

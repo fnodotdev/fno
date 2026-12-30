@@ -623,6 +623,17 @@ use startup_guard::{claim_startup, StartupClaim};
 pub use startup_guard::{remove_startup_guard, startup_sidecar_path};
 
 pub const DEFAULT_SESSION: &str = "main";
+
+/// The line a client prints when its server ends, naming the command that
+/// opens fno again: `fno` for the default server, `fno --server <name>` else.
+pub fn reopen_line(session: &str) -> String {
+    let cmd = if session == DEFAULT_SESSION {
+        "fno".to_string()
+    } else {
+        format!("fno --server {session}")
+    };
+    format!("the server stopped. Open it again with: {cmd}")
+}
 use crate::pid::{Pid, SignalResult};
 
 /// Outcome of [`bind_or_probe`].
@@ -721,7 +732,7 @@ const PROBE_ALIVE_CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
 /// Connect to an AF_UNIX SOCK_STREAM path with a bounded timeout. std's
 /// `UnixStream::connect` has no connect-timeout knob, so a live-but-wedged
 /// listener (dead accept loop, full backlog) blocks it indefinitely - the
-/// `fno agent restart --mux` hang. Nonblocking connect + `poll` for writability,
+/// `fno restart --mux` hang. Nonblocking connect + `poll` for writability,
 /// then blocking mode restored so the caller's read/write timeouts apply.
 ///
 /// The `ErrorKind::TimedOut` this returns means "wedged server" and callers

@@ -210,6 +210,7 @@ pub(super) async fn handle_status(ctx: &Ctx, req: &Request) -> Response {
                 "consecutive_failures_max_seen": 0,
             },
             "channels": { "registered": channels_registered },
+            "arm_passes": crate::runtime::arm_pass::served::passes(),
     });
     // The arms fold rides the status payload, cached: a fresh fold costs the
     // daemon one ~2 s blocking scan per tick interval; every other status

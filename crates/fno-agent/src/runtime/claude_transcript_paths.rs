@@ -2,7 +2,7 @@
 //!
 //! One native answer for every non-codex row: each id (a full uuid or the
 //! 8-hex short id the registry row carries) resolves against the claude
-//! projects store the way `fno agent peek` resolves. This used to be a
+//! projects store the way `fno agent session peek` resolves. This used to be a
 //! hidden Python command (`fno agent transcript-paths`) the sweep shelled
 //! out to; the resolver lives here now and the Python command is gone.
 

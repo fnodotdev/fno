@@ -99,7 +99,11 @@ fn a_failing_arm_past_threshold_sends_one_notice() {
     assert_eq!(sends[0].0, "control plane: needs attention");
     assert!(sends[0].1.contains("lead_wake"), "{}", sends[0].1);
     assert!(sends[0].1.contains("2000s"), "{}", sends[0].1);
-    assert!(sends[0].1.contains("fno agent status"), "{}", sends[0].1);
+    assert!(
+        sends[0].1.contains("fno agent session status"),
+        "{}",
+        sends[0].1
+    );
     std::fs::remove_file(&store).ok();
 }
 
@@ -294,6 +298,33 @@ fn an_unobserved_arm_with_an_interval_past_the_window_pages_nothing() {
     assert_eq!(fno_agent::arm_watch::overdue_arms(&rows, 1800).len(), 1);
 }
 
+/// A never-seen arm is held for one threshold from daemon start, and past it
+/// only an arm that a clock runs and config leaves on owes a receipt. An arm
+/// with a receipt is judged at once.
+#[test]
+fn a_never_seen_arm_waits_out_the_threshold_from_daemon_start() {
+    use fno_agent::arm_watch::{hold_never_seen, overdue_arms};
+    let unseen = |scheduler: &str| {
+        let mut r = row("heal");
+        r.producer_evidence = fno_agent::tick_ledger::ProducerEvidence::Unobserved;
+        r.scheduler = Some(scheduler.to_string());
+        r
+    };
+    let seen_failing = failing(row("reap"), "error", 3600);
+    let mut young = vec![unseen("daemon"), seen_failing];
+    hold_never_seen(&mut young, 88, 1800);
+    assert_eq!(overdue_arms(&young, 1800).len(), 1);
+    let mut old = vec![unseen("daemon")];
+    hold_never_seen(&mut old, 1800, 1800);
+    assert_eq!(overdue_arms(&old, 1800).len(), 1);
+    let mut unarmed = unseen("daemon");
+    unarmed.arm_key = Some("auto_heal.enabled".to_string());
+    unarmed.arm_value = Some("false".to_string());
+    let mut runner_off = unseen("launchd:sh.fno.pr-watcher");
+    runner_off.cause = Some("runner_off".to_string());
+    assert!(overdue_arms(&[unseen("session"), unarmed, runner_off], 1800).is_empty());
+}
+
 /// AC5-HP: a stuck-work finding alone pages, dedupes on the same finding,
 /// and folds its key into the token.
 #[test]
@@ -385,7 +416,7 @@ fn a_cut_notice_says_how_many_lines_it_cut() {
     });
     let last = bodies[0].lines().last().unwrap();
     assert!(
-        last.starts_with('+') && last.ends_with("more: fno agent status"),
+        last.starts_with('+') && last.ends_with("more: fno agent session status"),
         "{last}"
     );
     assert!(bodies[0].len() <= 600, "{}", bodies[0].len());

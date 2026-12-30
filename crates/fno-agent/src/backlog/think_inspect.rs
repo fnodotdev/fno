@@ -236,8 +236,7 @@ fn real_command(argv: &[&str], repo: &Path) -> Outcome {
     let Some((program, rest)) = argv.split_first() else {
         return (None, Some("empty command".to_string()));
     };
-    let mut cmd = std::process::Command::new(*program);
-    cmd.args(rest).current_dir(repo);
+    let cmd = fno_proto::git::tool_in(program, rest, repo);
     let started = std::time::Instant::now();
     let out = match crate::bounded_cmd::output_with_timeout_result(cmd, COMMAND_TIMEOUT_S) {
         Ok(out) => out,
@@ -922,25 +921,15 @@ pub fn plan_rulings_section(node_id: Option<&str>, plans_dir: Option<&Path>) -> 
 // live sources
 // ---------------------------------------------------------------------------
 
-/// The whole-graph read, archived residents hidden and the persisted status
-/// shown, the way the keeper's wire rows read. An error keeps "graph
-/// unreadable" apart from "node absent".
+/// The whole-graph read, archived residents hidden, rows served as the
+/// keeper stores them. An error keeps "graph unreadable" apart from "node
+/// absent".
 fn load_graph(path: &Path) -> Result<Vec<Value>, String> {
     let rows =
         crate::backlog::api::rows(&crate::backlog::api::Store::new(path)).map_err(|e| e.0)?;
     Ok(rows
         .into_iter()
         .filter(|row| !truthy(row.get("archived_at")))
-        .map(|mut row| {
-            let persisted = row
-                .get("persisted_status")
-                .filter(|v| truthy(Some(*v)))
-                .cloned();
-            if let (Some(status), Some(obj)) = (persisted, row.as_object_mut()) {
-                obj.insert("status".to_string(), status);
-            }
-            row
-        })
         .collect())
 }
 
@@ -1238,7 +1227,7 @@ fn default_repo_root() -> PathBuf {
     if let Some(pin) = std::env::var_os("FNO_REPO_ROOT").filter(|v| !v.is_empty()) {
         return absolute(PathBuf::from(pin));
     }
-    let toplevel = std::process::Command::new("git")
+    let toplevel = fno_proto::git::git_in(".")
         .args(["rev-parse", "--show-toplevel"])
         .output_bounded(LOCAL_SECS)
         .ok()

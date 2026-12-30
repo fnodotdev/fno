@@ -523,14 +523,13 @@ pub fn settle_draw(payload: &Value, answer: &mut Value, store: &std::path::Path)
     if payload.get("plan").is_some() {
         return;
     }
-    if payload
-        .get("slot_probe")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
+    if ["slot_probe", "dry_run"]
+        .iter()
+        .any(|k| payload.get(*k).and_then(Value::as_bool).unwrap_or(false))
     {
-        // A gate occupancy probe: it asks whether a succession would
-        // replace the caller, never for a name. Drawing here would burn a
-        // name on every gate retry.
+        // A gate occupancy probe asks whether a succession would replace
+        // the caller, never for a name, and a dry run writes nothing.
+        // Drawing here would burn a name on every gate retry or rehearsal.
         return;
     }
     let succession = payload

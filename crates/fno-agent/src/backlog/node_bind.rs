@@ -136,6 +136,13 @@ pub(crate) fn adoption_node(
     one(cwd).map(|node| (node, "worktree"))
 }
 
+/// True when the row's node was only read off the session's text or folder and
+/// its seed opens no target start on it: a mention, never an assignment.
+pub(crate) fn only_mentions_node(row: &crate::state::RegistryEntry) -> bool {
+    matches!(row.node_basis.as_deref(), Some("first-turn" | "worktree"))
+        && crate::naming::target_seed_node(row.spawn_payload.as_deref().unwrap_or("")) != row.node
+}
+
 /// Bind a freshly minted row that names no node. Only a claude row with a
 /// session id is read; every other row, and a row that already holds a node,
 /// is left alone.

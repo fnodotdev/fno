@@ -9,7 +9,6 @@ fn events_push_uses_named_fallback_and_scheduler_origin_without_a_session() {
     assert_eq!(
         mail_argv(MailArm::EventsPush, None, "parent", "body"),
         strings(&[
-            "agents",
             "mail",
             "send",
             "--from-name",

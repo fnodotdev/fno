@@ -131,7 +131,7 @@ if [[ "$ERROR" == "authentication_failed" && -n "$SESSION_ID" ]]; then
             # a hook. A refused door (a pane worker with no respawn target)
             # is the honest answer; the watchdog backstop and the operator
             # page stand behind it.
-            ( with_timeout 150 "$FNO_BIN" agent resume "$SESSION_ID" >/dev/null 2>&1 & ) 2>/dev/null
+            ( with_timeout 150 "$FNO_BIN" agent session resume "$SESSION_ID" >/dev/null 2>&1 & ) 2>/dev/null
         fi
     fi
 fi

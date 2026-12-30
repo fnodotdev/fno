@@ -7,6 +7,12 @@ const TEST_LADDER: LadderDoors = LadderDoors {
         Some(json!({"level": "lead", "holder_session": "lead-sid", "holder_name": "muriel"}))
     },
     wake: |_, _, _, _| {},
+    mail: |_| 0,
+    merge: |_, _, _, _, _, _| {
+        crate::question_ladder::MergeRoute::Lead(
+            json!({"level": "lead", "holder_session": "lead-sid", "holder_name": "muriel"}),
+        )
+    },
 };
 
 fn tmp_home(tag: &str) -> AgentsHome {
@@ -35,7 +41,11 @@ fn fixture_read(
     move |_, _| RungFacts {
         statuses: statuses.iter().cloned().collect(),
         merged_prs: Default::default(),
-        raw: raw.clone(),
+        merged_repos: Default::default(),
+        pr_repos: Default::default(),
+        node_cwds: Default::default(),
+        repos: Default::default(),
+        raw: raw.as_str().into(),
         ..Default::default()
     }
 }
@@ -53,7 +63,11 @@ fn fixture_read_merged(
         RungFacts {
             statuses: statuses.iter().cloned().collect(),
             merged_prs,
-            raw: raw.clone(),
+            merged_repos: Default::default(),
+            pr_repos: Default::default(),
+            node_cwds: Default::default(),
+            repos: Default::default(),
+            raw: raw.as_str().into(),
             ..Default::default()
         }
     }
@@ -102,6 +116,7 @@ fn failed_index_writes_are_reported_and_retried_without_advancing_the_stamp() {
 
 #[test]
 fn closes_pr_and_machine_questions_leaving_the_user_ask_open() {
+    closes_and_moves_merge_questions();
     // A resolved subject settles what it can: the paint ask closes
     // pr-merged (why_user never blocks that rule), the machine
     // question node-closed. The user-class ask is the filing node's
@@ -162,7 +177,7 @@ fn a_done_node_with_a_live_pr_moves_its_question_to_the_lead_and_keeps_it_open()
     let raw = r#"{"ts":"2026-10-18T21:33:38Z","type":"operator_question","source":"target","data":{"question_id":"q-land","question":"Close PR 3212 (x-gone)?","cwd":"/repo","node":"x-gone"}}"#;
     let read = |_: &Path, _: &AgentsHome| {
         let mut facts = RungFacts {
-            raw: raw.to_string(),
+            raw: raw.into(),
             ..Default::default()
         };
         facts.statuses.insert("x-gone".into(), "done".into());
@@ -187,6 +202,88 @@ fn a_done_node_with_a_live_pr_moves_its_question_to_the_lead_and_keeps_it_open()
     );
 }
 
+/// A gone asker never answers, so its ask is mailed once, and so is one whose
+/// copy was saved but not landed. A send that timed out or saved nothing is
+/// mailed again. The mailed ask stays open and still moves to a live lead.
+#[test]
+fn an_asker_is_mailed_once_and_the_ask_still_moves_to_a_live_lead() {
+    static MAILED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    static WOKEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let ladder = LadderDoors {
+        mail: |argv| {
+            let automatic = argv.windows(2).any(|w| w == ["--origin", "scheduler"]);
+            assert!(automatic, "a pause must hold it: {argv:?}");
+            let to = argv.get(3).cloned().unwrap_or_default();
+            let code = match to.as_str() {
+                "gone" => crate::mail_arm::UNKNOWN_HANDLE_EXIT,
+                "saved" => crate::mail_receipt::NOT_LANDED_EXIT,
+                "slow" => 124,
+                "unsaved" => 12,
+                _ => 0,
+            };
+            MAILED.lock().unwrap().push(to);
+            code
+        },
+        wake: |rung, qid, _, _| {
+            let lead = rung.get("holder_session").and_then(|v| v.as_str());
+            WOKEN
+                .lock()
+                .unwrap()
+                .push(format!("{qid} -> {}", lead.unwrap_or("")));
+        },
+        ..TEST_LADDER
+    };
+    let home = tmp_home("asker-gone");
+    let emitter = crate::events::EventEmitter::new(home.events_jsonl(), "daemon");
+    let ask = |who: &str| {
+        json!({"ts": "2026-09-17T10:00:00Z", "type": "operator_question", "source": "target",
+               "data": {"question_id": format!("q-{who}"), "question": format!("Close PR 7, {who}?"),
+                        "asker": who, "cwd": "/repo", "node": format!("x-{who}")}})
+        .to_string()
+    };
+    let raw = ["gone", "live", "saved", "slow", "unsaved"]
+        .map(ask)
+        .join("\n");
+    let cwd = home.root().parent().unwrap().to_path_buf();
+    // The node closes with its PR open only after the first sweep mailed.
+    for (now, status) in [
+        (1_000_000, "ready"),
+        (1_000_000 + QUESTION_SWEEP_INTERVAL_SECS, "done"),
+    ] {
+        let read = |_: &Path, _: &AgentsHome| {
+            let mut facts = RungFacts {
+                raw: raw.as_str().into(),
+                ..Default::default()
+            };
+            facts.statuses.insert("x-saved".into(), status.into());
+            facts.pr_open.insert(("/repo".into(), 7), true);
+            facts
+        };
+        question_sweep_in_at(&home, &emitter, now, &cwd, &read, &ladder);
+    }
+    assert_eq!(
+        *MAILED.lock().unwrap(),
+        ["gone", "live", "saved", "slow", "unsaved", "slow", "unsaved"]
+    );
+    assert_eq!(*WOKEN.lock().unwrap(), ["q-saved -> lead-sid"]);
+    let index = crate::provider_cap::questions_path(&home);
+    let closed = crate::event_store::journal_text(&index, &["operator_question_closed"]);
+    assert!(!closed.contains("q-saved"), "{closed}");
+    let events = crate::events::committed_journal_text(&home.events_jsonl());
+    let sent_back: Vec<&str> = events
+        .lines()
+        .filter(|line| line.contains("question_sweep_sent_back"))
+        .collect();
+    assert_eq!(sent_back.len(), 1, "{sent_back:?}");
+    assert!(
+        sent_back
+            .iter()
+            .all(|line| line.contains(r#""ids":["q-live","q-saved"]"#)
+                && line.contains(r#""asker_gone":["q-gone"]"#)),
+        "{sent_back:?}"
+    );
+}
+
 /// The display read borrows the shared rows across a store write; a closing
 /// door sees that write at once.
 #[test]
@@ -207,4 +304,53 @@ fn an_advisory_status_read_shares_one_graph_load_and_a_door_reads_the_store() {
     assert_eq!(whole_reads() - before, 1, "one load serves both reads");
     assert_eq!(statuses_of(&store).statuses.len(), 2);
     assert_eq!(whole_reads() - before, 1, "the door reads its six fields");
+}
+
+/// A merged merge question closes whatever its class, and an open one moves
+/// to a lead.
+fn closes_and_moves_merge_questions() {
+    let home = tmp_home("merge");
+    let row = |qid: &str, pr: u64| {
+        format!(
+            r#"{{"ts":"2026-12-30T02:10:57Z","type":"operator_question","source":"target","data":{{"question_id":"{qid}","question":"Merge PR {pr} at fc6af5d973?","class":"irreversible","why_user":"irreversible","cwd":"/repo","node":"x-{pr}"}}}}"#
+        )
+    };
+    let elsewhere = row("D3", 3).replace(
+        r#""cwd":"/repo""#,
+        r#""cwd":"/repo","origin_machine":"another-machine""#,
+    );
+    let raw = format!("{}\n{}\n{elsewhere}", row("D1", 1), row("D2", 2));
+    let read = move |_: &Path, _: &AgentsHome| {
+        let mut facts = RungFacts {
+            raw: raw.as_str().into(),
+            ..Default::default()
+        };
+        facts.repos.insert("/repo".into(), "github.com/o/r".into());
+        facts
+            .merged_repos
+            .insert("x-1".into(), vec![(1, "github.com/o/r".into())]);
+        facts
+    };
+    let emitter = crate::events::EventEmitter::new(home.events_jsonl(), "daemon");
+    question_sweep_in_at(
+        &home,
+        &emitter,
+        QUESTION_SWEEP_INTERVAL_SECS * 2,
+        Path::new("/repo"),
+        &read,
+        &TEST_LADDER,
+    );
+    let index = crate::provider_cap::questions_path(&home);
+    let (asked, closed) = crate::question_intake::question_rows(&index);
+    assert!(closed.contains("D1"), "the merged one closes");
+    assert!(!closed.contains("D2"));
+    assert!(
+        !asked.contains_key("D3"),
+        "another machine's row stays as it is"
+    );
+    let moved = asked.get("D2").and_then(|row| row.get("data")).unwrap();
+    let text = |path: &str| moved.pointer(path).and_then(serde_json::Value::as_str);
+    assert_eq!(text("/rung/holder_session"), Some("lead-sid"));
+    assert_eq!(text("/class"), Some("gate-override"));
+    assert!(moved.get("why_user").is_none());
 }

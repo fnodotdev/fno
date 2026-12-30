@@ -83,11 +83,12 @@ is that contested or ambiguous liveness degrades to **skip**, never to
 **steal** and never to a stalled lane:
 
 - **acquire** treats `suspect` exactly like `live` and refuses (never reclaims
-  it). Only TTL expiry (`suspect` -> `stale`) makes a claim reclaimable; pid
-  death alone never frees one.
+  it). Pid death alone never frees one. TTL expiry does,
+  and on a `node:` or `task:` key so does a session the witness reads gone.
 - **dispatch** (`fno agent admit guard`, `dispatch-node.sh`, `backlog next`
   selection) skips a `suspect`-claimed node with a `skipped-contested` outcome
   and advances to the next unblocked ready node - it does not park the lane.
+- **every take asks the witness.** `claims::acquire` asks on a `node:` or `task:` key another holder owns. All doors then answer as `claim status` does. A registry row can still name an unreachable session. That session can be resumed, so the claim stays held. A worker parked on a person has no process and is such a case. The claim holds to its lease plus the unresolved grace. A crash-death proof or a terminal roster row still frees it early.
 - **lease renewal** rides `fno agent loop check`. On every stop, a matching manifest holder extends `expires_at` by the claim TTL. With a shared primary, the daemon heartbeat also renews live local holders between stops. A shared-host node or task claim stops receiving heartbeat renewal after one awake day without turn activity. Bookkeeping rows do not count. An open tool call counts through its declared timeout. Missing activity evidence keeps renewal. The session witness answers unresolved for idle holders. An explicit park or watch lease still holds until expiry and the unresolved grace. Renewal is best-effort. A missed renewal only shortens the lease, never blocks the loop.
 - **`fno do target init`** may archive-and-reclaim a prior manifest only when the
   lockfile is `free`/`stale`/`corrupted` AND the worktree shows no fresh activity
@@ -98,6 +99,8 @@ is that contested or ambiguous liveness degrades to **skip**, never to
   is legitimately cwd'd in the worktree, so a "process cwd'd here" check would
   false-positive every run.) A `suspect` claim, or fresh activity, makes init
   refuse as `contested` (`RESULT: BLOCKED`) rather than steal.
+
+A claim fences acquire. The `worktree-owner-guard` fences writes. A session that acquired nothing still cannot edit, commit or push in a tree another live session owns. See [session-liveness](session-liveness.md).
 
 The live lockfile holder is the only ownership truth: the `target_claim_*`
 manifest fields are an init-time snapshot and graph `status: claimed` names no
@@ -329,7 +332,7 @@ The store also failed in the opposite direction. When nobody was building, it sa
 |---|---|---|---|
 | `node:<id>` | a session | yes, the daemon respawns it | same-machine pid dead and session witness absent, or node settlement proves abandonment |
 | `node:<id>` | a planner, `blueprint-session:<sid>` | no, the lease is the whole life | the 2h lease expiry; the clock decides, never a pid |
-| `dispatch:<id>` | `spawn-cli:<pid>` | no, but its TTL is the boot window | expiry in a sweep, dead pid at the guard about to launch |
+| `dispatch:<id>` | `spawn-cli:<pid>` | no, but its TTL is the boot window | expiry in a sweep, dead pid at the guard about to launch, or a stop that frees the same node with the pid absent |
 | any, expired TTL | any | n/a | expiry and grace, unless a live pid or session witness keeps it live |
 
 An **expired TTL** is a wall-clock fact and needs no same-machine proof. Requiring one is what made the store fill forever. This machine wrote `us-MBP`, `us-MacBook-Pro.local` and a tailnet name within one hour. Rows predating the `machine_id` field carry only that moving name, so nothing satisfies their same-machine proof.
@@ -381,7 +384,7 @@ A pid, a transcript age or a note is evidence, never liveness. A dead pid inside
 
 After a node reads Uncovered for 30 minutes, the arm files one `node-liveness` fleet task for it. The task names the command that clears it. The default restart posture is balanced auto. On that first filing, the arm also resumes the node's own registry worker in place. It uses the door that boot revival uses. Uncommitted work in the worktree survives. The arm never restarts a worker for a claim from another machine. It never resumes a row that a stop through fno still holds down. The task closes on the first sweep where the node reads Live or Waiting, or reaches a terminal rung.
 
-`fno agent status --liveness --nodes [--json]` reads the verdict the arm serves at `<agents home>/node-liveness.json` and probes nothing. If every node is covered, it exits 0. If a node is Uncovered past the grace window with no young recovery task, it exits 1. If the verdict is missing or older than 15 minutes, it exits 2.
+`fno agent session status --liveness --nodes [--json]` reads the verdict the arm serves at `<agents home>/node-liveness.json` and probes nothing. If every node is covered, it exits 0. If a node is Uncovered past the grace window with no young recovery task, it exits 1. If the verdict is missing or older than 15 minutes, it exits 2.
 
 ## Operator runbook
 
@@ -446,7 +449,7 @@ The seam publishes the computed set on `FNO_WORKER_ADD_DIRS`, which `os.execv` c
 The grant names folders, never the state root (`~/.fno`). The root holds `config.toml`, the installed hooks and the device keys, and a worker that writes those can change its own gates. `WORKER_STATE_DIRS` and `WORKER_AGENTS_DIRS` in `crates/fno-agent/src/spawn/spawn_seam.rs` hold the list. A new state-root folder stays refused until someone adds it there. The spawn creates a missing folder first, because a sandbox cannot grant a path that does not exist.
 
 - `PROTECTED_STATE` and `PROTECTED_AGENTS` name what no grant reaches. A named folder that is a symlink into one of them is dropped, with one line on stderr.
-- The agents event store (`~/.fno/agents/events.db`) sits beside protected files, so the Codex lanes grant the store and its side files by name.
+- The agents event store (`~/.fno/agents/events.db`) sits beside protected files. On macOS the Codex lanes grant the store and its side files by name. On Linux no file is granted: codex mounts each writable path as a folder there. One file among them fails every command of the worker. So on Linux a bounded codex worker's rows for that store are lost, with one line on stderr.
 - A thread that still carries the old whole-root grant is cut to the list on its next turn.
 - A bounded worker cannot run `fno config set`. Its lead runs it.
 
@@ -489,7 +492,7 @@ not folklore, and records why the limb cannot be made fully addressable.
 ### The two primitives
 
 A **citizen** is what `fno agent spawn` produces: a row in the fno agent
-registry, discoverable by `fno agent session peek`, addressable by `fno agent mail`,
+registry, discoverable by `fno agent session peek`, addressable by `fno mail`,
 holding its own `node:` claim, surviving its spawner's death, and
 handoff-able to a successor lead.
 Its transcript sits beside its peers at the project root as
@@ -529,7 +532,7 @@ orphans anything that must outlive its parent.
 
 The honest ceiling for a limb is **read-only visibility**, not
 addressability.
-A subagent has no input stream of its own: `fno agent mail send` injects as
+A subagent has no input stream of its own: `fno mail send` injects as
 user-shaped text into a session's input, and a limb has no input to inject
 into.
 Inventing a second delivery path for subagent mail would be exactly the

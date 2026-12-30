@@ -102,10 +102,8 @@ pub fn bind_origin(id: &str, cwd: &std::path::Path, dirty: bool) -> Res<&'static
         )));
     }
     let refname = format!("refs/sandbox/{id}/head");
-    let mut c = std::process::Command::new("git");
-    c.arg("-C")
-        .arg(cwd)
-        .args(["rev-parse", "--verify", "-q", &refname]);
+    let mut c = fno_proto::git::git_at(cwd);
+    c.args(["rev-parse", "--verify", "-q", &refname]);
     let head = crate::bounded_cmd::output_with_timeout_result(c, 60)
         .ok()
         .filter(|o| o.status.success())

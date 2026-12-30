@@ -11,7 +11,7 @@ use super::compose::{serve_notes, verdict_line};
 use super::runs_fingerprint::RunsFingerprint;
 use super::RestReason;
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
-use crate::pr_status_facts::GhProbe;
+use crate::pr_status_facts::{GhProbe, GhReply};
 use serde_json::{json, Value};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -28,6 +28,11 @@ impl<P: GhProbe> GhProbe for CountingProbe<P> {
     fn run_gh(&self, cwd: &Path, args: &[String]) -> Result<(bool, String, String), String> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.inner.run_gh(cwd, args)
+    }
+
+    fn run_gh_batch(&self, cwd: &Path, calls: &[Vec<String>]) -> Vec<GhReply> {
+        self.calls.fetch_add(calls.len(), Ordering::SeqCst);
+        self.inner.run_gh_batch(cwd, calls)
     }
 }
 
@@ -442,6 +447,7 @@ fn warmer_command(exe: PathBuf, cwd: &Path, slug: &str, pr: u64) -> std::process
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
+    crate::old_spelling::hand_over(&mut command);
     command
 }
 
@@ -603,6 +609,7 @@ pub(crate) fn cached_status_in(
     if !refresh {
         if let Some(row) = read_row(&dir, &key) {
             if now - num(&row, "ts") < row_ttl(&row, true)
+                && failed_freeze_serves(&row, &pr.to_string(), &slug)
                 && !(plateau_serve(&row, true) && !settled_row_current(&probe, cwd, &slug, &row))
             {
                 if let Some(answer) = serve(&row, false) {
@@ -613,7 +620,8 @@ pub(crate) fn cached_status_in(
     }
     // Miss: the ONE live read under the per-key lock; queued pollers re-read
     // the fresh row after.
-    let _lock = match miss_lock(&dir, &key, &slug_key, pr, refresh, None) {
+    let tries = busy_tries(&dir, &slug_key, pr, refresh);
+    let _lock = match miss_lock(&dir, &key, &slug_key, pr, refresh, tries) {
         Ok(MissLock::Acquired(lock)) => Some(lock),
         Ok(MissLock::RefreshUnlocked) => None,
         Ok(MissLock::Unavailable) => {
@@ -628,6 +636,7 @@ pub(crate) fn cached_status_in(
         if let Some(row) = read_row(&dir, &key) {
             if checkout_scope_ok(cwd, &slug, &row)
                 && now_secs() - num(&row, "ts") < row_ttl(&row, true)
+                && failed_freeze_serves(&row, &pr.to_string(), &slug)
                 && !(plateau_serve(&row, true) && !settled_row_current(&probe, cwd, &slug, &row))
             {
                 if let Some(answer) = serve(&row, false) {
@@ -657,6 +666,12 @@ enum MissLock {
     Acquired(crate::gh_budget::FileLock),
     RefreshUnlocked,
     Unavailable,
+}
+
+/// One try when a cached row can answer in place of the wait. With no row the
+/// wait can still end in the holder's answer, and `refresh` never takes a row.
+fn busy_tries(dir: &Path, slug_key: &str, pr: u64, refresh: bool) -> Option<u32> {
+    (!refresh && newest_row(dir, slug_key, &pr.to_string()).is_some()).then_some(1)
 }
 
 fn miss_lock(
@@ -748,7 +763,11 @@ fn follower_serve<P: GhProbe>(
     }
     // The share rides this host's resolved store (`primary` resolves the
     // same configured store the row was published through), so the rebuilt
-    // row carries this host's word and the peer's freeze verdict transfers.
+    // row carries this host's word. An unmarked peer row's freeze verdict
+    // transfers; a marked one carries no verdict at all, because
+    // `without_publisher_gates` took the merge decision out, so the mark
+    // goes with it: storing it would gate this host's callers on a claim
+    // the stored payload cannot back.
     let Some(obj) = row.as_object_mut() else {
         return None;
     };
@@ -756,6 +775,7 @@ fn follower_serve<P: GhProbe>(
         "freeze_store".into(),
         json!(crate::pr_status_facts::freeze_store_word()),
     );
+    obj.remove("freeze_read_failed");
     let answer = serve(&row, false)?;
     write_row(dir, &key, &row);
     prune_rows(dir, slug_key, &pr.to_string(), &key);
@@ -846,9 +866,8 @@ pub(crate) fn checks_running(cwd: &Path, slug: &str, head: &str) -> Option<bool>
 
 pub(crate) fn git_slug(cwd: &Path) -> Option<String> {
     let asked = || {
-        std::process::Command::new("git")
+        fno_proto::git::git_in(cwd)
             .args(["remote", "get-url", "origin"])
-            .current_dir(cwd)
             .output_bounded(LOCAL_SECS)
             .ok()
             .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
@@ -860,10 +879,38 @@ pub(crate) fn git_slug(cwd: &Path) -> Option<String> {
 /// What the newest stored answer says about a PR, with no network read.
 pub(crate) struct CachedFacts {
     pub head: String,
-    /// A red this PR can fix: a red made only of outside holds is not one.
+    /// A red this PR can fix: a red made only of outside holds, the pr-hold
+    /// aggregate or zero-step CI failures that no commit heals is not one.
     pub red: bool,
+    /// Every check on the head has answered.
+    pub settled: bool,
     /// The facts two stops are compared on.
     pub world: String,
+}
+
+fn fixable_red(out: &Value) -> bool {
+    let failed: Vec<String> = out["failures"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|check| check["check"].as_str().map(str::to_string))
+        .collect();
+    out["verdict"].as_str() == Some("red")
+        && !crate::outside_holds::all_outside_holds(&failed)
+        && crate::lenient_de::parse::<super::de::CiHoldTail>(out)
+            .ci_hold
+            .is_none()
+        && !no_steps_red(out)
+}
+
+/// A red whose every failure row, the truncation row included, proves no job
+/// step ran: GitHub started no jobs (a failed billing setup is the common
+/// one), so no commit heals it and a finished worker may park. An absent or empty `failures` array, or
+/// any entry without the `steps_ran: 0` proof, keeps the red fixable.
+fn no_steps_red(out: &Value) -> bool {
+    out["failures"].as_array().is_some_and(|rows| {
+        !rows.is_empty() && rows.iter().all(|row| row["steps_ran"].as_u64() == Some(0))
+    })
 }
 
 pub(crate) fn cached_facts(cwd: &Path, pr: u64, repo: Option<&str>) -> Option<CachedFacts> {
@@ -874,16 +921,10 @@ pub(crate) fn cached_facts(cwd: &Path, pr: u64, repo: Option<&str>) -> Option<Ca
     }
     let out = row.pointer("/output")?;
     let fact = |path: &str| out.pointer(path).cloned().unwrap_or_default();
-    let failed: Vec<String> = out["failures"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|check| check["check"].as_str().map(str::to_string))
-        .collect();
     let head = out["head"].as_str().unwrap_or_default().to_string();
     Some(CachedFacts {
-        red: out["verdict"].as_str() == Some("red")
-            && !crate::outside_holds::all_outside_holds(&failed),
+        red: fixable_red(out),
+        settled: out["settled"].as_bool() == Some(true),
         world: format!(
             "{head}|{}|{}|{}",
             fact("/pr_state"),
@@ -902,6 +943,16 @@ pub(crate) fn newest_row(dir: &Path, slug_key: &str, pr: &str) -> Option<Value> 
             row.pointer("/checkout_repo").and_then(Value::as_str)?;
             Some(row)
         })
+}
+
+/// The PR's head branch, from a row young enough to serve.
+pub(crate) fn fresh_branch(cwd: &Path, pr: u64) -> Option<String> {
+    let slug =
+        crate::gate::loopcheck::pr_read::session_node_pr_repo(cwd, pr).or_else(|| git_slug(cwd))?;
+    let row = newest_row(&cache_dir(cwd)?, &slug.replace('/', "--"), &pr.to_string())?;
+    let branch = row.pointer("/branch").and_then(Value::as_str)?;
+    (now_secs() - num(&row, "ts") < row_ttl(&row, false) && !branch.is_empty())
+        .then(|| branch.to_string())
 }
 
 /// A row's head, from the payload it was written from.
@@ -939,6 +990,35 @@ fn checkout_scope_ok(cwd: &Path, slug: &str, row: &Value) -> bool {
 fn freeze_store_ok(row: &Value) -> bool {
     row.pointer("/freeze_store").and_then(Value::as_str)
         == Some(crate::pr_status_facts::freeze_store_word().as_str())
+}
+
+/// Whether the composed answer holds an unreadable-freeze blocker: the row's
+/// freeze verdict came from a failed read, so the row must not answer a
+/// caller whose own read succeeds.
+fn payload_freeze_read_failed(out: &Value) -> bool {
+    out.pointer("/merge_decision/blockers")
+        .and_then(Value::as_array)
+        .is_some_and(|blockers| {
+            blockers.iter().any(|b| {
+                b.pointer("/code").and_then(Value::as_str)
+                    == Some(crate::merge_freeze::MERGE_FREEZE_UNREADABLE)
+            })
+        })
+}
+
+/// Whether a row may answer this caller. A row whose freeze read failed
+/// (`freeze_read_failed`, stamped at write) answers only a caller whose own
+/// freeze verdict is the same unavailable answer the row carries: the walk
+/// refused on an unreadable record or an unreadable decision store, and the
+/// caller's own fold must refuse the same way. Unmarked rows pass as before.
+fn failed_freeze_serves(row: &Value, pr: &str, slug: &str) -> bool {
+    if row.pointer("/freeze_read_failed").and_then(Value::as_bool) != Some(true) {
+        return true;
+    }
+    let Ok(pr) = pr.parse::<u64>() else {
+        return false;
+    };
+    crate::merge_freeze::self_verdict_unavailable(pr, Some(slug))
 }
 
 fn canonical_repo(pulls: Option<&Value>, fallback: &str) -> String {
@@ -1049,6 +1129,9 @@ fn fresh_serve<P: GhProbe>(
     if !freeze_store_ok(&row) || !checkout_scope_ok(cwd, slug, &row) {
         return None;
     }
+    if !failed_freeze_serves(&row, pr, slug) {
+        return None;
+    }
     if !architecture_fresh(cwd, pr, &row) {
         return None;
     }
@@ -1087,11 +1170,13 @@ fn aged_serve(
     head: &str,
 ) -> Option<(i32, String, String)> {
     let row = newest_row(dir, slug_key, pr)?;
+    let slug = slug_key.replace("--", "/");
     if now - num(&row, "ts") >= max_age_s as f64
         || !serve_head_ok(&row, Some(head))
         || !architecture_fresh(cwd, pr, &row)
         || !freeze_store_ok(&row)
-        || !checkout_scope_ok(cwd, &slug_key.replace("--", "/"), &row)
+        || !failed_freeze_serves(&row, pr, &slug)
+        || !checkout_scope_ok(cwd, &slug, &row)
     {
         return None;
     }
@@ -1270,7 +1355,23 @@ fn live_through(
         .unwrap_or("");
     let before = crate::merge_architect::cache_material(cwd, &repo, pr, head);
     let probe = fresh_probe();
-    let (code, out, lines) = super::status_payload(&probe, cwd, pr, prior, slug, pulls, hold_state);
+    // The merge decision comes last and its git reads are the longest wait, so
+    // they start now. An unasked hold means a closed PR or another repo's: the
+    // merge decision asks git nothing there.
+    let facts = pulls
+        .filter(|_| hold_state.is_some())
+        .and_then(crate::authorized_merge::facts_from_rest);
+    let (code, out, lines) = std::thread::scope(|scope| {
+        let warm = facts.as_ref().map(|facts| {
+            scope.spawn(crate::runtime::arm_pass::inherit_work(move || {
+                crate::authorized_merge::warm_walk(cwd, facts)
+            }))
+        });
+        let answer = super::status_payload(&probe, cwd, pr, prior, slug, pulls, hold_state);
+        // Joined by hand, so a warm-up that panics costs the read nothing.
+        warm.and_then(|warm| warm.join().ok());
+        answer
+    });
     let calls = probe.calls.load(Ordering::SeqCst);
     if code == 4 && out.get("rate_limit_class").and_then(Value::as_str) == Some("secondary") {
         // The guard above already named the class. The channel is
@@ -1295,13 +1396,16 @@ fn live_through(
         {
             return (code, out, lines, calls);
         }
+        let freeze_read_failed = payload_freeze_read_failed(&out);
         let row = json!({
             "ts": now_secs(),
             "exit": code,
             "output": out,
             "checkout_repo": git_slug(cwd).unwrap_or_default(),
             "freeze_store": crate::pr_status_facts::freeze_store_word(),
+            "freeze_read_failed": freeze_read_failed,
             "architect": {"repo": repo, "material": material},
+            "branch": pulls.and_then(|p| p.pointer("/head/ref")),
         });
         write_row(dir, key, &row);
         let slug_key = slug.replace('/', "--");

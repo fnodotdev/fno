@@ -37,9 +37,9 @@ fn eval_dir(root: &Path) -> PathBuf {
 
 fn spawn_with(
     reply: &'static str,
-) -> impl Fn(&str, &Path, u64, &ReaderRoute) -> Result<(i32, String, String), String> + Sync {
+) -> impl Fn(&str, &Path, u64, &ReaderRoute, &str) -> Result<(i32, String, String), String> + Sync {
     let calls = Mutex::new(0usize);
-    move |prompt: &str, _cwd: &Path, _t: u64, _route: &ReaderRoute| {
+    move |prompt: &str, _cwd: &Path, _t: u64, _route: &ReaderRoute, _who: &str| {
         *calls.lock().unwrap() += 1;
         let out = if prompt.starts_with("Retro grader") {
             reply.to_string()
@@ -93,6 +93,17 @@ fn grade_writes_graded_parts_and_never_clobbers_a_graded_one() {
         std::fs::read_to_string(dir.join("part3-failures.md")).unwrap(),
         hand
     );
+}
+
+#[test]
+fn two_readers_started_at_once_get_different_call_names() {
+    // Same pid and counter value: what two readers minted in the same
+    // microsecond under the old clock-only name.
+    let a = call_name("reader A", 4242, 7);
+    let b = call_name("reader B", 4242, 7);
+    assert_ne!(a, b, "{a}");
+    assert_ne!(a, call_name("reader A", 4243, 7), "{a}");
+    assert_eq!(a, "lead-eval-grader-readera-4242-7");
 }
 
 #[test]

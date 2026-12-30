@@ -32,3 +32,14 @@ fn a_start_after_a_start_with_no_exit_reads_as_a_recent_crash() {
     log("daemon_started", 60);
     assert!(crashed_lately(&home, now));
 }
+
+#[test]
+fn a_hold_skips_the_install_and_the_tick_names_it() {
+    assert!(held(Reading::Clear).is_none());
+    let line = "install hold D1 until x-0001 closes".to_string();
+    let skip = held(Reading::Held(line.clone())).expect("held");
+    assert_eq!((skip.skip, skip.detail), (Some("install_hold"), Some(line)));
+    let skip = held(Reading::Unreadable("locked".to_string())).expect("held");
+    assert_eq!(skip.skip, Some("install_hold_unreadable"));
+    assert!(skip.self_restart.is_none() && skip.acted == 0);
+}

@@ -219,10 +219,10 @@ fn a_clear_that_wrote_nothing_resumes_once_never_lands() {
     let state_dir = tempfile::tempdir().unwrap();
     let resumes = std::rc::Rc::new(std::cell::Cell::new(0u32));
     let count = resumes.clone();
-    // The resume argv is ["fno", "agents", "resume", <sid>, ...]: the
-    // word "resume" sits at index 2.
+    // The resume argv is ["fno", "agent", "session", "resume", <sid>, ...]: the
+    // word "resume" sits at index 3.
     let runner = move |argv: &[String]| {
-        if argv.get(2).map(String::as_str) == Some("resume") {
+        if argv.get(3).map(String::as_str) == Some("resume") {
             count.set(count.get() + 1);
         }
         (0, String::new(), String::new())
@@ -254,12 +254,13 @@ fn an_endpoint_delivery_row_never_reenters_the_ladder() {
     record_answer("q-row");
     mark_endpoint_delivery(
         "q-row",
+        "held",
         "the answer endpoint's own send accepted (typed (pane 3))",
         Some("s1"),
     );
     sync_questions();
-    assert!(delivered_row_exists("q-row"));
-    assert!(!delivered_row_exists("q-absent"));
+    assert_eq!(delivered_outcome("q-row").as_deref(), Some("held"));
+    assert_eq!(delivered_outcome("q-absent"), None);
     let mut io = FakeIo {
         posture: String::new(),
         clears: 0,
@@ -268,11 +269,11 @@ fn an_endpoint_delivery_row_never_reenters_the_ladder() {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     let resumes = std::rc::Rc::new(std::cell::Cell::new(0u32));
     let count = resumes.clone();
-    // The resume argv is ["fno", "agents", "resume", <sid>, ...]: the
+    // The resume argv is ["fno", "agent", "session", "resume", <sid>, ...]: the
     // word "resume" sits at index 2, so the counter actually guards the
     // rung.
     let runner = move |argv: &[String]| {
-        if argv.get(2).map(String::as_str) == Some("resume") {
+        if argv.get(3).map(String::as_str) == Some("resume") {
             count.set(count.get() + 1);
         }
         (0, String::new(), String::new())
@@ -316,7 +317,7 @@ fn ac2_edge_a_durable_receipt_resumes_and_confirms_by_transcript() {
     let resumed = std::sync::atomic::AtomicUsize::new(0);
     let resumed_ref = &resumed;
     let staged = move |argv: &[String]| -> (i32, String, String) {
-        if argv.get(2).map(String::as_str) == Some("resume") {
+        if argv.get(3).map(String::as_str) == Some("resume") {
             resumed_ref.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             assert_eq!(
                 &argv[argv.len() - 2..],
@@ -445,7 +446,7 @@ fn a_composer_park_confirms_then_redelivers_then_alerts() {
     let resumed = std::sync::atomic::AtomicUsize::new(0);
     let r = &resumed;
     let runner = move |argv: &[String]| -> (i32, String, String) {
-        if argv.get(2).map(String::as_str) == Some("resume") {
+        if argv.get(3).map(String::as_str) == Some("resume") {
             r.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
         (0, String::new(), String::new())
@@ -519,7 +520,7 @@ fn a_parked_receipt_confirms_when_the_answer_shows_in_the_transcript() {
     let resumed = std::sync::atomic::AtomicUsize::new(0);
     let r = &resumed;
     let runner = move |argv: &[String]| -> (i32, String, String) {
-        if argv.get(2).map(String::as_str) == Some("resume") {
+        if argv.get(3).map(String::as_str) == Some("resume") {
             r.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
         (0, String::new(), String::new())

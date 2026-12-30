@@ -67,7 +67,18 @@ fn the_fire_argv_reenters_with_force_and_scheduler() {
     assert!(argv.contains(&"t-sched".to_string()));
     assert!(argv
         .windows(2)
-        .any(|w| w == ["agents".to_string(), "spawn".to_string()]));
+        .any(|w| w == ["agent".to_string(), "spawn".to_string()]));
+    // The spawn door reads the line again and must take it as it stands.
+    let words = argv
+        .iter()
+        .position(|t| t == "spawn")
+        .and_then(|at| argv.get(at + 1..))
+        .unwrap_or_default();
+    let read = crate::spawn_bare::boundary_rewrite(words);
+    assert!(
+        matches!(read, crate::spawn_bare::Boundary::Keep),
+        "{argv:?}"
+    );
 }
 
 #[test]

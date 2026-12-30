@@ -69,13 +69,7 @@ fn team_mentioned_in_spawn_prompt_does_not_prove_teaming() {
             "fno agent spawn worker --prompt 'mention --team in your answer'",
             "",
         ),
-        entry(
-            1,
-            "tool_use",
-            Some("Bash"),
-            "fno agent mail send ruling",
-            "",
-        ),
+        entry(1, "tool_use", Some("Bash"), "fno mail send ruling", ""),
     ];
     assert_eq!(
         check3_team_before_ruling(&entries).status,
@@ -90,13 +84,7 @@ fn team_mentioned_in_spawn_prompt_does_not_prove_teaming() {
             "fno agent spawn worker # --team\n",
             "",
         ),
-        entry(
-            1,
-            "tool_use",
-            Some("Bash"),
-            "fno agent mail send ruling",
-            "",
-        ),
+        entry(1, "tool_use", Some("Bash"), "fno mail send ruling", ""),
     ];
     assert_eq!(
         check3_team_before_ruling(&commented).status,
@@ -111,13 +99,7 @@ fn team_mentioned_in_spawn_prompt_does_not_prove_teaming() {
             "fno agent spawn worker --team x-root",
             "",
         ),
-        entry(
-            1,
-            "tool_use",
-            Some("Bash"),
-            "fno agent mail send ruling",
-            "",
-        ),
+        entry(1, "tool_use", Some("Bash"), "fno mail send ruling", ""),
     ];
     assert_eq!(check3_team_before_ruling(&teamed).status, "clean");
     let continued = vec![
@@ -129,13 +111,7 @@ fn team_mentioned_in_spawn_prompt_does_not_prove_teaming() {
 --team x-root",
             "",
         ),
-        entry(
-            1,
-            "tool_use",
-            Some("Bash"),
-            "fno agent mail send ruling",
-            "",
-        ),
+        entry(1, "tool_use", Some("Bash"), "fno mail send ruling", ""),
     ];
     assert_eq!(check3_team_before_ruling(&continued).status, "clean");
 }

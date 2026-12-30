@@ -193,7 +193,7 @@ fn the_pr_hold_row_reads_held_and_disarms_on_record() {
     assert_eq!(
         hold_read_args("o/r", 7),
         vec![
-            "backlog".to_string(),
+            "inbox".to_string(),
             "decisions".to_string(),
             "pr-hold:o/r#7".to_string(),
             "--json".to_string(),
@@ -246,7 +246,7 @@ fn the_pr_hold_row_reads_held_and_disarms_on_record() {
     assert_eq!(
         held(Some(&specimen(
             "do not merge this pull request: merging the 0.1.0 bump before a \
-                 0.1.0 release lets fno doctor update build 0.1.0 from main"
+                 0.1.0 release lets fno update build 0.1.0 from main"
         ))),
         Ok(Some("d-aa7a5d91".to_string()))
     );
@@ -288,6 +288,41 @@ fn the_pr_hold_row_reads_held_and_disarms_on_record() {
         ))),
         Ok(Some("d-aa7a5d91".to_string()))
     );
+
+    // The setter decides who a wait on the hold is for.
+    let set = |lane: &str, lifecycle: &str| {
+        live_hold_of(
+            serde_json::json!({"decisions": [{
+                "decision": HOLD_DECISION, "lifecycle": lifecycle, "decision_id": "d-1",
+                "lane": lane, "decided_by": "c94993f1",
+                "session_provenance": {"session_id": "s-lead", "harness": "claude"}}]})
+            .to_string()
+            .as_bytes(),
+        )
+    };
+    let hold = |setter| {
+        Some(LiveHold {
+            id: "d-1".into(),
+            setter,
+        })
+    };
+    assert_eq!(
+        set("agent", "live"),
+        hold(HoldSetter::Agent("s-lead".into()))
+    );
+    assert_eq!(set("user", "live"), hold(HoldSetter::User));
+    assert_eq!(set("agent", "retracted"), None);
+    // The card about a hold lives as long as the hold that it names.
+    let stands = |lifecycle: &str, damaged: u64, id: &str| {
+        let payload = serde_json::json!({"damaged": damaged, "decisions": [{
+            "decision": HOLD_DECISION, "lifecycle": lifecycle, "decision_id": "d-1"}]});
+        hold_stands_in(payload.to_string().as_bytes(), id)
+    };
+    assert_eq!(stands("live", 0, "d-1"), Some(true));
+    assert_eq!(stands("superseded", 0, "d-1"), Some(false));
+    assert_eq!(stands("live", 0, "d-2"), Some(false), "a new hold");
+    assert_eq!(stands("superseded", 1, "d-1"), None, "a damaged store");
+    assert_eq!(hold_stands_in(b"not json", "d-1"), None);
 
     // Recording a hold row at any authority disarms, drafts and
     // labels: five gh calls (the autoMergeRequest read, then the

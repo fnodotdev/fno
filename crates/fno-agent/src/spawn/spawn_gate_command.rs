@@ -264,6 +264,9 @@ fn gate_answer(payload: &Value) -> Value {
         substrate: str_of(payload, "substrate"),
         flags,
         route_provider: opt_str_of(payload, "route_provider"),
+        // The harness rides "provider" in request params (the axis rename);
+        // the vendor rides "route_provider", so "provider" is unambiguous.
+        harness: opt_str_of(payload, "provider"),
         node: opt_str_of(payload, "node"),
         account: opt_str_of(payload, "account"),
         caller_session: opt_str_of(payload, "caller_session"),
@@ -342,6 +345,11 @@ pub(crate) fn opt_str_of(payload: &Value, key: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Bin-reachable twin of [`opt_str_of`], which is `pub(crate)`.
+pub fn payload_str(payload: &Value, key: &str) -> Option<String> {
+    opt_str_of(payload, key)
+}
+
 pub(crate) fn probe_answer(_payload: &Value) -> Value {
     probe::answer(None, _payload)
 }
@@ -385,7 +393,7 @@ mod probe {
         {
             let receipt = refusal.receipt.unwrap_or(Value::Null);
             let message = format!(
-                "registry schema {} ahead of schema {} this fno understands; run fno doctor update",
+                "registry schema {} ahead of schema {} this fno understands; run fno update",
                 receipt
                     .get("on_disk")
                     .map(|v| v.to_string())

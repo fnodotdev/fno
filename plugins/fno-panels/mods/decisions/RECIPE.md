@@ -8,7 +8,7 @@ One table of decisions, newest first. A law is a standing rule that steers your 
 
 ## What it runs
 
-Nothing of its own. It is a native mod: the mux paints this view itself. A feed mod draws a read-only table, and this view takes keys that run the law door, so it stays native. Open it from the mux Decisions tab, or read the same rows with `fno backlog decisions --json`.
+Nothing of its own. It is a native mod: the mux paints this view itself. A feed mod draws a read-only table, and this view takes keys that run the law door, so it stays native. Open it from the mux Decisions tab, or read the same rows with `fno inbox decisions --json`.
 
 Native views ship with fno, so they cannot be switched off.
 

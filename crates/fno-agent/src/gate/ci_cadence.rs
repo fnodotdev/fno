@@ -254,6 +254,21 @@ pub(crate) fn body_hold_wake_text(pr: u64, sha: &str, offset_s: i64, failing: &[
     )
 }
 
+/// The main-carried variant of `wake_text`: every failing check also fails
+/// on main, so no run was cancelled and a push to this branch cannot heal
+/// the red.
+pub(crate) fn main_carried_wake_text(
+    pr: u64,
+    sha: &str,
+    offset_s: i64,
+    failing: &[&str],
+) -> String {
+    format!(
+        "{} Nothing was cancelled: main fails the same checks, so the runs still testing the head keep running. Fix main or wait for it, and read the log with `fno do pr logs {pr}` for any failure that is the PR's own.",
+        wake_frame(pr, sha, offset_s, failing)
+    )
+}
+
 /// The slot-pause variant of `wake_text`: `note` is `ci_tier::slot_pause`'s
 /// line, so the wake and `fno do pr wait` say the same thing.
 pub(crate) fn slot_pause_wake_text(
@@ -578,7 +593,14 @@ fn check_one(
                 crate::agents_config::config_lookup(cwd, &["pr", "cancel_red_run"])
                     .and_then(|v| v.as_bool())
                     .unwrap_or(true);
-            let text = wake_text(pr, &push.sha, offset_s, &names, cancel_enabled);
+            let text = if cancelled
+                .iter()
+                .any(|line| line.ends_with(crate::pr_status::wait::MAIN_CARRIED_NOTE))
+            {
+                main_carried_wake_text(pr, &push.sha, offset_s, &names)
+            } else {
+                wake_text(pr, &push.sha, offset_s, &names, cancel_enabled)
+            };
             let (delivered, via) =
                 crate::burn_watch::wake_with_text(sid, false, &text, "ci-cadence", runner);
             fields.insert("session_id".into(), json!(sid));

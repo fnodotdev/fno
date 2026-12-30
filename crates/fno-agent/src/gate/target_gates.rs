@@ -80,20 +80,15 @@ pub(crate) fn self_exe() -> PathBuf {
 /// value back on stdout. `None` names a door that failed or answered
 /// non-JSON - the caller fails closed on it.
 fn door_json(op: &str, args: &[&str], payload: &serde_json::Value) -> Option<serde_json::Value> {
-    use std::io::Write;
-    let mut child = Command::new(self_exe())
-        .arg(op)
-        .args(args)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .ok()?;
-    {
-        let stdin = child.stdin.as_mut()?;
-        let _ = stdin.write_all(payload.to_string().as_bytes());
-    }
-    let out = child.wait_with_output().ok()?;
+    // Some doors read GitHub, so the door gets the network budget.
+    let mut cmd = Command::new(self_exe());
+    cmd.arg(op).args(args);
+    let out = crate::bounded_cmd::output_with_timeout_stdin(
+        cmd,
+        crate::bounded_cmd::NET_SECS,
+        &payload.to_string(),
+    )
+    .ok()?;
     if !out.status.success() {
         return None;
     }
@@ -113,8 +108,17 @@ fn door_json(op: &str, args: &[&str], payload: &serde_json::Value) -> Option<ser
 /// fail-open the Python command kept.
 fn load_review_config() -> toml::Value {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let review = crate::agents_config::config_value_deep(&cwd, &["review"])
-        .unwrap_or(toml::Value::Table(Default::default()));
+    let mut review = match crate::agents_config::config_value_deep(&cwd, &["review"]) {
+        Some(toml::Value::Table(table)) => table,
+        _ => toml::Table::new(),
+    };
+    // The peer identity comes from the machine config alone.
+    review.remove("peer_identity");
+    let key = crate::trusted_config::TrustedKey::ReviewPeerIdentity;
+    if let Some(identity) = crate::agents_config::authority(&cwd, key, None) {
+        review.insert("peer_identity".to_string(), identity);
+    }
+    let review = toml::Value::Table(review);
     let mut root = toml::map::Map::new();
     root.insert("review".to_string(), review);
     toml::Value::Table(root)
@@ -708,9 +712,15 @@ fn resolve_model_run(args: &[String]) -> i32 {
 // denominator-ratio
 // ─────────────────────────────────────────────────────────────────────────────
 
-fn parse_naive_ts(raw: &str) -> Option<chrono::NaiveDateTime> {
-    let cleaned = raw.trim().trim_end_matches('Z');
-    chrono::NaiveDateTime::parse_from_str(cleaned, "%Y-%m-%dT%H:%M:%S%.f").ok()
+#[derive(serde::Deserialize)]
+struct DenominatorLine {
+    data: DenominatorData,
+}
+
+#[derive(serde::Deserialize)]
+struct DenominatorData {
+    denominator: String,
+    count: Option<i64>,
 }
 
 fn denominator_ratio_run(args: &[String]) -> i32 {
@@ -731,37 +741,36 @@ fn denominator_ratio_run(args: &[String]) -> i32 {
     }
     let root = resolve_repo_root();
     let events_path = crate::paths::events_path(&root);
-    let cutoff = chrono::Local::now().naive_local() - chrono::Duration::days(since_days);
+    let since = chrono::Utc::now() - chrono::Duration::days(since_days);
+    let query = crate::event_store::EventQuery {
+        types: vec!["target_denominator".to_string()],
+        since_ms: Some(since.timestamp_millis()),
+        ..Default::default()
+    };
+    // A store that cannot be read is a refusal: an empty count would print as
+    // "no declared-denominator inits".
+    let text = match crate::event_store::journal_text_checked(&events_path, &query) {
+        Ok(text) => text,
+        Err(e) => {
+            eprintln!("fno do target denominator-ratio: {e}");
+            return REFUSED;
+        }
+    };
     let mut counts: BTreeMap<&str, i64> = ["plan", "deliverables", "derived", "none"]
         .into_iter()
         .map(|k| (k, 0))
         .collect();
     let mut ones: i64 = 0;
-    if let Ok(text) = std::fs::read_to_string(&events_path) {
-        for line in text.lines() {
-            let Ok(row) = serde_json::from_str::<serde_json::Value>(line) else {
-                continue;
-            };
-            let ts = row
-                .get("ts")
-                .and_then(|v| v.as_str())
-                .and_then(parse_naive_ts);
-            let Some(ts) = ts else { continue };
-            if ts < cutoff {
-                continue;
-            }
-            let data = row.get("data").cloned().unwrap_or(serde_json::json!({}));
-            let denominator = data.get("denominator").and_then(|v| v.as_str());
-            if let Some(d) = denominator {
-                if let Some(count) = counts.get_mut(d.to_ascii_lowercase().as_str()) {
-                    *count += 1;
-                }
-                if d.eq_ignore_ascii_case("deliverables")
-                    && data.get("count").and_then(|v| v.as_i64()) == Some(1)
-                {
-                    ones += 1;
-                }
-            }
+    for line in text.lines() {
+        let Ok(DenominatorLine { data }) = serde_json::from_str(line) else {
+            continue;
+        };
+        let kind = data.denominator.to_ascii_lowercase();
+        if let Some(count) = counts.get_mut(kind.as_str()) {
+            *count += 1;
+        }
+        if kind == "deliverables" && data.count == Some(1) {
+            ones += 1;
         }
     }
     let declared = counts["plan"] + counts["deliverables"];
@@ -1008,9 +1017,8 @@ fn bytes_hex(bytes: &[u8]) -> String {
 // ─────────────────────────────────────────────────────────────────────────────
 
 fn git_out(cwd: &Path, args: &[&str]) -> Option<String> {
-    let out = Command::new("git")
+    let out = fno_proto::git::git_in(cwd)
         .args(args)
-        .current_dir(cwd)
         .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {
@@ -1329,7 +1337,7 @@ fn request_self_review_send(harness: &str, session_id: &str, payload: &str) -> s
             return serde_json::json!({
                 "outcome": "refused",
                 "transport": harness,
-                "reason": "the fno-agent binary was not found; reinstall fno or run `fno doctor update --rust`, or set FNO_AGENT_BIN to its path",
+                "reason": "the fno-agent binary was not found; reinstall fno or run `fno update --rust`, or set FNO_AGENT_BIN to its path",
             });
         }
     };

@@ -962,6 +962,10 @@ pub(crate) fn read_items(home: &AgentsHome, cwd: &Path) -> ItemsRead {
             statuses: facts.statuses,
             titles: facts.titles,
             merged_prs: facts.merged_prs,
+            merged_repos: facts.merged_repos,
+            pr_repos: facts.pr_repos,
+            node_cwds: facts.node_cwds,
+            repos: facts.repos,
             ..Default::default()
         }),
     }
@@ -1322,9 +1326,9 @@ pub(crate) fn held_map(fno_dir: &Path, cwd: &Path) -> std::collections::BTreeMap
 
 /// One shared answer for the held-node read and the question sweep.
 struct QuestionSnapshot {
-    raw: String,
+    raw: std::sync::Arc<str>,
     /// The asks no close names, in the same line shape as `raw`.
-    open: String,
+    open: std::sync::Arc<str>,
     held: Vec<HeldRow>,
 }
 
@@ -1341,7 +1345,11 @@ struct QuestionJournal {
 struct QuestionCache {
     revisions: Vec<u64>,
     answer: Option<std::sync::Arc<QuestionSnapshot>>,
+    read_at: Option<std::time::Instant>,
 }
+
+/// How long an answer set stays cached with no read asking for it.
+const ANSWER_IDLE: std::time::Duration = std::time::Duration::from_secs(600);
 
 #[derive(Default)]
 struct QuestionCaches {
@@ -1361,9 +1369,30 @@ fn question_snapshot(journals: &[PathBuf]) -> std::sync::Arc<QuestionSnapshot> {
     };
     // A background rebuild never makes a foreground reader wait for it.
     let caches = shared.as_deref_mut().unwrap_or(&mut local);
+    question_snapshot_in(caches, journals, std::time::Instant::now())
+}
+
+fn question_snapshot_in(
+    caches: &mut QuestionCaches,
+    journals: &[PathBuf],
+    now: std::time::Instant,
+) -> std::sync::Arc<QuestionSnapshot> {
     // A daemon visits many checkout paths over its lifetime.
     if caches.answers.len() >= 32 && !caches.answers.contains_key(journals) {
         *caches = QuestionCaches::default();
+    }
+    // A set no read asked for lately drops out, with every journal only it named.
+    let sets = caches.answers.len();
+    caches.answers.retain(|set, cache| {
+        set.as_slice() == journals
+            || cache
+                .read_at
+                .is_some_and(|at| now.duration_since(at) < ANSWER_IDLE)
+    });
+    if caches.answers.len() < sets {
+        let named: std::collections::BTreeSet<&PathBuf> =
+            caches.answers.keys().flatten().chain(journals).collect();
+        caches.journals.retain(|path, _| named.contains(path));
     }
     let mut readable = true;
     for path in journals {
@@ -1382,6 +1411,7 @@ fn question_snapshot(journals: &[PathBuf]) -> std::sync::Arc<QuestionSnapshot> {
         })
         .collect();
     let cache = caches.answers.entry(journals.to_vec()).or_default();
+    cache.read_at = Some(now);
     let changed = cache.answer.is_none() || cache.revisions != revisions;
     if changed {
         let mut fold = HeldFold::default();
@@ -1414,8 +1444,8 @@ fn question_snapshot(journals: &[PathBuf]) -> std::sync::Arc<QuestionSnapshot> {
             (fold.question_text(), fold.open_text())
         };
         let answer = std::sync::Arc::new(QuestionSnapshot {
-            raw,
-            open,
+            raw: raw.into(),
+            open: open.into(),
             held: fold.finish(),
         });
         if !readable {
@@ -1517,13 +1547,13 @@ impl QuestionJournal {
     }
 }
 
-pub(crate) fn question_journals_raw(journals: &[PathBuf]) -> String {
-    question_snapshot(journals).raw.clone()
+pub(crate) fn question_journals_raw(journals: &[PathBuf]) -> std::sync::Arc<str> {
+    std::sync::Arc::clone(&question_snapshot(journals).raw)
 }
 
 /// The open asks alone, for a reader that has no use for the closed history.
-pub(crate) fn open_questions_raw(journals: &[PathBuf]) -> String {
-    question_snapshot(journals).open.clone()
+pub(crate) fn open_questions_raw(journals: &[PathBuf]) -> std::sync::Arc<str> {
+    std::sync::Arc::clone(&question_snapshot(journals).open)
 }
 
 fn held_rows(journals: &[PathBuf]) -> Vec<HeldRow> {
@@ -1668,6 +1698,18 @@ impl HeldFold {
     }
 }
 
+/// A question that asks for one PR's merge is moot once that PR merged or
+/// closed in the asker's repo, whatever class it holds.
+fn merge_ask_reason(
+    data: &Value,
+    nodes: &[String],
+    facts: &crate::question_sweep::RungFacts,
+) -> Option<String> {
+    let pr = crate::merge_ask::merge_ask(data)
+        .filter(|pr| crate::merge_ask::settled(*pr, data, nodes, facts))?;
+    Some(format!("pr-merged: PR {pr} merged or closed"))
+}
+
 /// Rule 5 of the fold: a live decision names this ask by question id, or
 /// by its exact subject (no node id) when the decision is newer than the ask.
 /// A user-class ask waits for the user, so a decision someone else filed
@@ -1701,6 +1743,8 @@ fn decided_reason(
 ///    P and the subject names P (`PR P` or `#P` in the text, so a
 ///    head-scoped subject about another PR never closes). Ignores
 ///    `why_user`.
+///    A question that asks for one PR's merge (`merge_ask`) also closes
+///    under `pr-merged` once that PR merged or closed in the asker's repo.
 /// 2. `superseded` - the subject is head-scoped and another open question
 ///    with the same `node` field and family re-asked at a different head
 ///    later (ties break on the larger id). Ignores `why_user`.
@@ -1780,6 +1824,7 @@ pub(crate) fn settled_questions(
                 break;
             }
         }
+        reason = reason.or_else(|| merge_ask_reason(data, &nodes, facts));
         // 2. superseded: a newer open ask in this head family on this
         // node. The map holds the family's newest, so any other id it
         // holds is newer than this row.
@@ -1881,13 +1926,21 @@ pub(crate) fn prs_to_read(
     let mut reads = std::collections::BTreeSet::new();
     for (qid, data) in &asked {
         let nodes = question_nodes(data);
-        // A user-class ask never reaches the node-closed rule, so the
-        // sweep reads no PR on its behalf.
-        if closed.contains(qid) || user_owed(data) || closed_node(&nodes, facts).is_none() {
+        if closed.contains(qid) {
             continue;
         }
         let cwd = row_cwd(data);
         if cwd.is_empty() {
+            continue;
+        }
+        if let Some(pr) = crate::merge_ask::merge_ask(data) {
+            if !crate::merge_ask::settled(pr, data, &nodes, facts) {
+                reads.insert((cwd.to_string(), pr));
+            }
+        }
+        // A user-class ask never reaches the node-closed rule, so the
+        // sweep reads no PR on its behalf.
+        if user_owed(data) || closed_node(&nodes, facts).is_none() {
             continue;
         }
         for pr in question_prs(data) {
@@ -1971,7 +2024,7 @@ pub(crate) fn stale_user_asks(
 }
 
 /// A question's node set: the `node` field plus every `blocks` entry.
-fn question_nodes(data: &Value) -> Vec<String> {
+pub(crate) fn question_nodes(data: &Value) -> Vec<String> {
     let mut nodes: Vec<String> = data
         .get("node")
         .and_then(Value::as_str)
@@ -2050,7 +2103,7 @@ fn user_only(data: &Value) -> bool {
     )
 }
 
-fn row_cwd(data: &Value) -> &str {
+pub(crate) fn row_cwd(data: &Value) -> &str {
     data.get("cwd").and_then(Value::as_str).unwrap_or("").trim()
 }
 
@@ -2113,7 +2166,7 @@ fn pr_settled(
 
 /// Every PR number `text` names: `PR P` with any page separator, and `#P`
 /// when `bare_hash` allows it.
-fn named_prs(text: &str, bare_hash: bool) -> Vec<u64> {
+pub(crate) fn named_prs(text: &str, bare_hash: bool) -> Vec<u64> {
     let bytes = text.as_bytes();
     let mut prs = Vec::new();
     for i in 0..bytes.len() {
@@ -2363,10 +2416,10 @@ pub fn stale_claim_item(claims: &[ClaimAge], now_ms: i64) -> Option<NeedItem> {
 /// Reads the live registry directly (IO layer, like [`carveout_age_item`] /
 /// [`stale_claim_item`]), never from `events.jsonl`: a refusal is a current
 /// FACT about a row, not an event that happened once. ONE batched truth probe
-/// for the whole registry -- the same probe `fno agent list` already pays for
+/// for the whole registry -- the same probe `fno agent session list` already pays for
 /// `status` -- so this leg costs one subprocess no matter how large the roster.
 /// Best-effort: an unreadable registry or a probe failure degrades to no
-/// items, never a crash of `fno agent needs`.
+/// items, never a crash of `fno agent fleet needs`.
 fn refused_worker_items(home: &AgentsHome) -> Vec<NeedItem> {
     refused_worker_items_with(home, crate::truth_probe::family1_truth_probe_many)
 }
@@ -2401,6 +2454,7 @@ fn refused_worker_items_with(
         let probe = truths.get(&crate::daemon::registry_truth_handle(e));
         let (progress, _basis) = crate::daemon::progress_from_truth(
             probe,
+            crate::truth_probe::AgeClock::Awake,
             crate::truth_probe::BatchOutcome::Measured,
             e.harness_name(),
             e.route_settings_path.as_deref(),

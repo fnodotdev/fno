@@ -526,7 +526,7 @@ fn a_law_named_at_a_command_or_door_fires_at_the_action() {
         "subject": "registry-identity",
         "decision": "Mail resolves by session id; a name is an alias",
         "scope": "global",
-        "at_command": ["fno agent mail send *"],
+        "at_command": ["fno mail send *"],
         "at_door": {"door": "send", "subjects": ["by-name:*"]},
     });
     let laws = decision_index::Index {
@@ -562,10 +562,10 @@ fn a_law_named_at_a_command_or_door_fires_at_the_action() {
         ..Default::default()
     };
     assert_eq!(
-        fired(&bash("fno agent mail send nova \"x\"")),
+        fired(&bash("fno mail send nova \"x\"")),
         ["law-d-0000a7a7-at"]
     );
-    assert!(fired(&bash("fno agent mail unread")).is_empty());
+    assert!(fired(&bash("fno mail unread")).is_empty());
     let send = |subjects: &[&str]| crate::rules::Event {
         kind: "door:send".into(),
         subjects: subjects.iter().map(|s| s.to_string()).collect(),
@@ -661,4 +661,56 @@ fn held_laws_are_rechecked_past_the_floor_and_rebuilt_on_a_ruling_or_by_age() {
 
     backdate(Duration::ZERO, LAW_MAX_AGE);
     assert!(!Arc::ptr_eq(&second, &laws()), "the age bound rebuilds");
+}
+
+/// A held set lends one copy, and a set past its age leaves the cache on the
+/// next build, so it pins neither its rules nor its law read.
+#[test]
+fn a_rule_set_past_its_age_leaves_the_cache_and_a_hit_lends_it() {
+    let _lock = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let td = tempfile::TempDir::new().unwrap();
+    let root = td.path().to_str().unwrap();
+    let _fno = crate::claims::EnvVarGuard::set("FNO_HOME", root);
+    let _agents = crate::claims::EnvVarGuard::set(crate::paths::HOME_ENV, root);
+    let graph = td.path().join("graph.json");
+    let store = crate::backlog::api::Store::new(&graph);
+    let event = json!({"type": "operator_decision", "ts": "2026-10-30T00:00:00Z",
+                       "source": "backlog",
+                       "data": {"decision_id": "d-00000001", "subject": "s", "decision": "Ruling.",
+                                "authority_source": "operator"}});
+    crate::backlog::api::decision_record(&store, event).unwrap();
+    let (old, new) = (td.path().join("old"), td.path().join("new"));
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::create_dir_all(&new).unwrap();
+    let held = |cwd: &Path| {
+        CACHE
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap()
+            .contains_key(&(graph.clone(), cwd.to_path_buf()))
+    };
+
+    let first = cached_rules(&graph, &old);
+    assert!(
+        Arc::ptr_eq(&first, &cached_rules(&graph, &old)),
+        "a hit lends"
+    );
+    if let Some(hit) = CACHE
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap()
+        .get_mut(&(graph.clone(), old.clone()))
+    {
+        hit.built -= CACHE_MAX_AGE;
+    }
+    cached_rules(&graph, &new);
+    assert!(held(&new));
+    assert!(!held(&old), "an aged set leaves on the next build");
+    let rebuilt = cached_rules(&graph, &old);
+    assert_eq!(
+        serde_json::to_value(&*rebuilt).unwrap(),
+        serde_json::to_value(&*first).unwrap()
+    );
 }

@@ -19,7 +19,7 @@ Options:
   --difficulty TEXT       Intrinsic work difficulty: low|medium|high.
   --wave-of TEXT          Append this finding to an existing live node without
                           minting a new id. It stays open until disposed: fno
-                          backlog list wave-notes.
+                          backlog wave-notes.
   --separate              Force a separate node when a pre-mint fold offer or a
                           duplicate refusal is shown.
   --peer TEXT             File even though an existing node reads as the same

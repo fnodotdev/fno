@@ -123,12 +123,12 @@ pub(crate) fn render_upgrade(
     match outcome {
         UpgradeOutcome::Absent => (
             Vec::new(),
-            vec!["fno agent restart: no codex CLI on this machine; the shared-daemon upgrade leg is skipped.".to_string()],
+            vec!["fno restart: no codex CLI on this machine; the shared-daemon upgrade leg is skipped.".to_string()],
             false,
         ),
         UpgradeOutcome::ReusedCurrent { installed, live } => {
             let say = format!(
-                "fno agent restart: codex app-server reused (installed {}, live {}).",
+                "fno restart: codex app-server reused (installed {}, live {}).",
                 installed.as_deref().unwrap_or("unreadable"),
                 live.as_deref().unwrap_or("unreadable"),
             );
@@ -142,7 +142,7 @@ pub(crate) fn render_upgrade(
             pid,
         } => {
             let say = format!(
-                "fno agent restart: codex app-server held ({reason}; installed {}, live {}, pid {}).",
+                "fno restart: codex app-server held ({reason}; installed {}, live {}, pid {}).",
                 installed.as_deref().unwrap_or("unreadable"),
                 live.as_deref().unwrap_or("unreadable"),
                 pid.map(|p| p.to_string()).unwrap_or_else(|| "?".to_string()),
@@ -151,7 +151,7 @@ pub(crate) fn render_upgrade(
         }
         UpgradeOutcome::Refused { reason, threads } => {
             let say = format!(
-                "fno agent restart: codex upgrade refused before mutation ({reason}); {} thread(s) hold the daemon as-is.",
+                "fno restart: codex upgrade refused before mutation ({reason}); {} thread(s) hold the daemon as-is.",
                 threads.len()
             );
             (Vec::new(), vec![say], false)
@@ -162,7 +162,7 @@ pub(crate) fn render_upgrade(
             missing_ids,
         } => {
             let say = format!(
-                "fno agent restart: codex upgrade FAILED ({reason}); snapshot {} thread(s), missing after restart: [{}]. NO success is claimed.",
+                "fno restart: codex upgrade FAILED ({reason}); snapshot {} thread(s), missing after restart: [{}]. NO success is claimed.",
                 threads.len(),
                 missing_ids.join(", "),
             );
@@ -177,7 +177,7 @@ pub(crate) fn render_upgrade(
             model_context_window_after,
         } => {
             let say = format!(
-                "fno agent restart: codex app-server upgraded ({} -> {}, {} thread(s) re-read; config {}; model_context_window {:?} -> {:?}).",
+                "fno restart: codex app-server upgraded ({} -> {}, {} thread(s) re-read; config {}; model_context_window {:?} -> {:?}).",
                 before.get("live").and_then(|v| v.as_str()).unwrap_or("?"),
                 after.get("live").and_then(|v| v.as_str()).unwrap_or("?"),
                 threads.len(),
@@ -267,11 +267,11 @@ pub fn render_restart(
 pub async fn run_hold(reason: &str, json: bool) -> i32 {
     let home = AgentsHome::from_env();
     if reason.trim().is_empty() {
-        eprintln!("fno-agent restart: --hold needs a reason, so the refused caller can read why");
+        eprintln!("fno restart: --hold needs a reason, so the refused caller can read why");
         return 2;
     }
     if let Err(e) = crate::hold_marker::place_hold(&home, reason) {
-        eprintln!("fno-agent restart: cannot write the hold marker: {e}");
+        eprintln!("fno restart: cannot write the hold marker: {e}");
         return 1;
     }
     use crate::client::DaemonStop;
@@ -279,7 +279,7 @@ pub async fn run_hold(reason: &str, json: bool) -> i32 {
         Ok(DaemonStop::Exited { pid } | DaemonStop::Escalated { pid }) => (Some(pid), 0),
         Ok(DaemonStop::WasDown) => (None, 0),
         Err(e) => {
-            eprintln!("fno-agent restart: hold placed, but the stop failed: {e}");
+            eprintln!("fno restart: hold placed, but the stop failed: {e}");
             (None, 1)
         }
     };
@@ -306,14 +306,14 @@ pub async fn run_release(json: bool) -> i32 {
     let lifted = match crate::hold_marker::release_hold(&home) {
         Ok(prior) => prior,
         Err(e) => {
-            eprintln!("fno-agent restart: cannot remove the hold marker: {e}");
+            eprintln!("fno restart: cannot remove the hold marker: {e}");
             return 1;
         }
     };
     let started = match daemon_lane() {
         Some(lane) => crate::client::ensure_daemon(&home, &lane).await,
         None => {
-            eprintln!("fno-agent restart: {}", RestartError::LaneMissing);
+            eprintln!("fno restart: {}", RestartError::LaneMissing);
             return 1;
         }
     };
@@ -349,6 +349,7 @@ pub async fn run_restart(
     if_drifted: bool,
     if_down: bool,
     mux: bool,
+    no_codex_swap: bool,
 ) -> i32 {
     let home = AgentsHome::from_env();
     // The chain-only gates run from hooks: a held daemon is the operator's
@@ -356,16 +357,84 @@ pub async fn run_restart(
     if (if_drifted || if_down) && crate::hold_marker::read_hold(&home).is_some() {
         return 0;
     }
+    // Taken before the drift read: a read made while another restart runs can
+    // say down about a daemon that restart is about to start.
+    let running = lock_restart(&home);
+    if if_down && matches!(running, Ok(None)) {
+        return 0;
+    }
     if gated_restart_declines(&home, if_drifted, if_down).await {
         return 0;
     }
+    // Hooks and the reboot backstop run `--if-down` with nobody reading its
+    // output. The note goes down first, so a killed run leaves it too.
+    let began = chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ");
+    if if_down {
+        write_note(
+            &home,
+            &format!("the daemon restart that began at {began} has not finished"),
+        );
+    }
+    let (code, failure) = restart_legs(&home, force, json, mux, no_codex_swap).await;
+    match failure {
+        None => {
+            std::fs::remove_file(home.restart_note()).ok();
+        }
+        Some(cause) if if_down => write_note(
+            &home,
+            &format!("the daemon restart that began at {began} failed: {cause}"),
+        ),
+        Some(_) => {}
+    }
+    drop(running);
+    code
+}
+
+/// The one-restart-at-a-time lock. `Ok(None)` means another restart holds it.
+fn lock_restart(home: &AgentsHome) -> std::io::Result<Option<crate::chokepoint::Held>> {
+    crate::chokepoint::try_take(
+        &crate::chokepoint::HARNESS_DAEMON,
+        &home.restart_lock(),
+        "daemon-restart",
+    )
+}
+
+fn write_note(home: &AgentsHome, line: &str) {
+    if let Err(error) = std::fs::write(home.restart_note(), line) {
+        eprintln!("fno restart: cannot write its note: {error}");
+    }
+}
+
+/// What `fno agent session status` and `fno doctor` print while the newest unattended
+/// restart has not succeeded. It names no repair while a restart runs: a plain
+/// one does not wait, so the advice would start a second beside it.
+pub fn unfinished_restart(home: &AgentsHome) -> Option<String> {
+    let line = std::fs::read_to_string(home.restart_note()).ok()?;
+    let line = line.trim();
+    if line.is_empty() {
+        return None;
+    }
+    if matches!(lock_restart(home), Ok(None)) {
+        return Some(line.to_string());
+    }
+    Some(format!("{line}; run `fno restart`"))
+}
+
+/// Every leg of one restart: the exit code, and the cause when it failed.
+async fn restart_legs(
+    home: &AgentsHome,
+    force: bool,
+    json: bool,
+    mux: bool,
+    no_codex_swap: bool,
+) -> (i32, Option<String>) {
     let lane = daemon_lane();
     // The thread snapshot: taken BEFORE the swap, compared after by FULL
     // session id - a row that comes back under the same name with a
     // different id is lost, and the receipt says so.
-    let before = read_thread_rows(&home);
+    let before = read_thread_rows(home);
     let outcome = match &lane {
-        Some(lane) => restart_daemon(&home, lane, force).await,
+        Some(lane) => restart_daemon(home, lane, force).await,
         None => Err(RestartError::LaneMissing),
     };
     let old_pid = outcome.as_ref().ok().and_then(|o| o.old_pid);
@@ -393,26 +462,26 @@ pub async fn run_restart(
             .unwrap_or("no cause captured");
         eprintln!("{}", failed_summary_line(&build_rev(), cause.trim()));
         eprintln!("{}", skipped_legs_line(mux));
-        return code;
+        return (code, Some(cause.trim().to_string()));
     }
     // The preserved/lost read: after the fresh daemon answers, re-read the
     // registry and compare by full session id. Every before-row that is
     // still present with the same id prints as preserved; one that is gone
     // or changed prints as lost with what the row now carries.
-    let after = read_thread_rows(&home);
+    let after = read_thread_rows(home);
     for row in &before {
         let kept = after.iter().find(|candidate| {
             candidate.session_id.is_some() && candidate.session_id == row.session_id
         });
         match kept {
             Some(_) => say(&format!(
-                "fno agent restart: thread {} ({}) preserved with session {}.",
+                "fno restart: thread {} ({}) preserved with session {}.",
                 row.name,
                 row.harness.as_deref().unwrap_or("unknown"),
                 row.session_id.clone().unwrap_or_default(),
             )),
             None => say(&format!(
-                "fno agent restart: thread {} ({}) LOST across the restart (session {:?}).",
+                "fno restart: thread {} ({}) LOST across the restart (session {:?}).",
                 row.name,
                 row.harness.as_deref().unwrap_or("unknown"),
                 row.session_id,
@@ -430,8 +499,17 @@ pub async fn run_restart(
     // transaction, riding the SAME restart receipt as every other
     // component. Reused-current, held, refused, upgraded, or failed - and
     // ONLY a post-restart verification failure fails the command.
-    let upgrade_outcome = crate::codex_daemon_upgrade::codex_daemon_upgrade_transaction().await;
-    let (up_out, up_err, upgrade_failed) = render_upgrade(&upgrade_outcome);
+    // A swap killed partway is worse than a late one, so a short-limit caller
+    // skips it and the next plain restart runs it.
+    let upgrade_outcome = if no_codex_swap {
+        None
+    } else {
+        Some(crate::codex_daemon_upgrade::codex_daemon_upgrade_transaction().await)
+    };
+    let (up_out, up_err, upgrade_failed) = upgrade_outcome
+        .as_ref()
+        .map(render_upgrade)
+        .unwrap_or_default();
     for line in &up_out {
         say(line);
     }
@@ -439,8 +517,8 @@ pub async fn run_restart(
         eprintln!("{line}");
     }
     // The pr-watch LaunchAgent embeds an absolute binary path that a daemon
-    // swap never re-renders (`fno agent restart` reaches no launchd job);
-    // re-render and bounce it, the same tail `fno doctor update` appends.
+    // swap never re-renders (`fno restart` reaches no launchd job);
+    // re-render and bounce it, the same tail `fno update` appends.
     // The command self-gates on pr_watch.enabled and prints its own skip line
     // then, so this is not behind --force, matching the keeper cycle above.
     // Receipt lands BEFORE the summary, which stays the last stdout line.
@@ -448,13 +526,13 @@ pub async fn run_restart(
     let said = said.trim();
     if rc == 0 {
         if said.is_empty() {
-            say("fno agent restart: pr-watch refreshed.");
+            say("fno restart: pr-watch refreshed.");
         } else {
-            say(&format!("fno agent restart: {said}"));
+            say(&format!("fno restart: {said}"));
         }
     } else {
         eprintln!(
-            "fno agent restart: pr-watch refresh failed (rc={rc}); run `fno do pr watch refresh` by hand."
+            "fno restart: pr-watch refresh failed (rc={rc}); run `fno do pr watch refresh` by hand."
         );
     }
     // The mux leg: pane-less stale-wire servers heal automatically; --mux
@@ -480,12 +558,20 @@ pub async fn run_restart(
         Ok(out) => serde_json::from_slice(&out.stdout).ok().or(None),
         Err(_) => None,
     };
+    let mux_kill: Option<MuxKill> = mux_summary
+        .as_ref()
+        .and_then(|v| serde_json::from_value(v.clone()).ok());
     let mux_failed = match &mux_out {
         Ok(out) => !out.status.success(),
         Err(_) => true,
     };
+    if let Some(kill) = &mux_kill {
+        for line in mux_server_lines(kill) {
+            say(&line);
+        }
+    }
     if mux_failed {
-        eprintln!("fno agent restart: the mux leg failed; its refusal is above.");
+        eprintln!("{}", mux_failed_line(mux_kill.as_ref()));
     }
 
     // The post-mux keeper refresh. The pre-kill cycle above cannot
@@ -494,7 +580,7 @@ pub async fn run_restart(
     // a PROVEN kill, run the stale-keeper cycle again on this binary; a
     // keeper still busy is reported spared and fails the command, never a
     // force-kill.
-    let post_mux = post_mux_kill(&mux_summary);
+    let post_mux = post_mux_kill(&mux_kill);
     let (post_mux_keepers, post_mux_unproven) = if post_mux {
         let (cycled2, _stale2) = crate::census::cycle_stale_store_keepers().await;
         // The stale-pane-keeper note belongs to the pre-kill pass only (pane
@@ -540,29 +626,23 @@ pub async fn run_restart(
             }));
         }
     }
-    if let Some(mux) = &mux_summary {
-        if let Some(sessions) = mux.get("sessions").and_then(serde_json::Value::as_array) {
-            for session in sessions {
-                let name = session
-                    .get("session")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or("?");
-                if session.get("killed").and_then(serde_json::Value::as_bool) == Some(true) {
-                    components.push(json!({
-                        "kind": "mux-server",
-                        "name": name,
-                        "old_pid": serde_json::Value::Null,
-                        "new_pid": "unchanged",
-                    }));
-                }
-                if let Some(rows) = session
-                    .get("preserved")
-                    .and_then(serde_json::Value::as_array)
-                {
-                    preserved.extend(rows.iter().cloned());
-                }
-            }
+    for session in mux_kill.iter().flat_map(|m| &m.sessions) {
+        if session.killed {
+            components.push(json!({
+                "kind": "mux-server",
+                "name": session.session,
+                "old_pid": serde_json::Value::Null,
+                "new_pid": "unchanged",
+            }));
+        } else {
+            components.push(json!({
+                "kind": "mux-server",
+                "name": session.session,
+                "result": if session.failed { "failed" } else { "skipped" },
+                "unkept": session.unkept,
+            }));
         }
+        preserved.extend(session.preserved.iter().cloned());
     }
     let summary = json!({
         "daemon": if code == 0 { "restarted" } else { "failed" },
@@ -584,14 +664,14 @@ pub async fn run_restart(
         "ok": verdict(code, mux_failed, cycled.iter().any(|c| c.result != "cycled") || post_mux_unproven, upgrade_failed).0,
         "verdict": verdict(code, mux_failed, cycled.iter().any(|c| c.result != "cycled") || post_mux_unproven, upgrade_failed).1,
     });
-    println!("fno agent restart: keepers {summary}");
+    println!("fno restart: keepers {summary}");
     let legs_failed = cycled.iter().any(|c| c.result != "cycled")
         || post_mux_unproven
         || mux_failed
         || upgrade_failed;
     // The closing line names whether the daemon now runs the build on disk;
     // a restart that leaves it on an older build fails the command.
-    let daemon = match check_daemon_drift(&home).await {
+    let daemon = match check_daemon_drift(home).await {
         DriftState::Fresh => Ok(format!(
             "daemon pid {} runs the new build {}",
             new_pid.map_or("?".to_string(), |p| p.to_string()),
@@ -602,16 +682,21 @@ pub async fn run_restart(
         DriftState::Unknown => Err("could not confirm which build the daemon runs".to_string()),
     };
     match (&daemon, legs_failed) {
-        (Ok(line), false) => say(&format!("fno agent restart: done; {line}.")),
+        (Ok(line), false) => say(&format!("fno restart: done; {line}.")),
         (Ok(line), true) => {
-            eprintln!("fno agent restart: FAILED: a fleet leg did not heal (see above); {line}.")
+            eprintln!("fno restart: FAILED: a fleet leg did not heal (see above); {line}.")
         }
         (Err(line), _) => eprintln!(
-            "fno agent restart: FAILED: {line}; build on disk {}.",
+            "fno restart: FAILED: {line}; build on disk {}.",
             build_rev()
         ),
     }
-    i32::from(legs_failed || daemon.is_err())
+    let failure = match daemon {
+        Err(line) => Some(line),
+        Ok(_) if legs_failed => Some("the daemon runs, but another leg did not heal".to_string()),
+        Ok(_) => None,
+    };
+    (i32::from(failure.is_some()), failure)
 }
 
 /// The first 12 characters of the build this binary carries.
@@ -623,7 +708,7 @@ fn build_rev() -> String {
 /// THIS build fine (its status read answered an error), so the line reports
 /// the incompleteness and the cause; it never verdicts which build runs.
 fn failed_summary_line(build: &str, cause: &str) -> String {
-    format!("fno agent restart: FAILED: restart did not complete (build on disk {build}): {cause}")
+    format!("fno restart: FAILED: restart did not complete (build on disk {build}): {cause}")
 }
 
 /// The legs a failed daemon swap never reached, named so the operator does
@@ -643,7 +728,7 @@ fn skipped_legs_line(mux: bool) -> String {
         "the post-mux keeper refresh",
     ];
     format!(
-        "fno agent restart: the daemon leg failed first, so {} did not run.",
+        "fno restart: the daemon leg failed first, so {} did not run.",
         legs.join(", ")
     )
 }
@@ -653,16 +738,85 @@ fn skipped_legs_line(mux: bool) -> String {
 /// killed session. Report-only rows, a failed mux leg, and a lost summary all
 /// read as "not proven", so the pass never launches without a kill that could
 /// have orphaned a keeper.
-fn post_mux_kill(mux_summary: &Option<serde_json::Value>) -> bool {
-    mux_summary
+fn post_mux_kill(mux_kill: &Option<MuxKill>) -> bool {
+    mux_kill
         .as_ref()
-        .and_then(|m| m.get("sessions"))
-        .and_then(serde_json::Value::as_array)
-        .is_some_and(|sessions| {
-            sessions
-                .iter()
-                .any(|s| s.get("killed").and_then(serde_json::Value::as_bool) == Some(true))
+        .is_some_and(|m| m.sessions.iter().any(|s| s.killed))
+}
+
+/// The `fno mux kill-server --json` object, read once. Only the per-session
+/// rows matter here; the raw object still rides the summary whole.
+#[derive(Debug, serde::Deserialize)]
+struct MuxKill {
+    #[serde(default)]
+    sessions: Vec<MuxKillSession>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct MuxKillSession {
+    session: String,
+    killed: bool,
+    #[serde(default)]
+    preserved: Vec<serde_json::Value>,
+    /// Set on a refused row; an older `fno` omits it.
+    #[serde(default)]
+    unkept: Option<usize>,
+    /// The kill itself failed and the server still runs.
+    #[serde(default)]
+    failed: bool,
+}
+
+/// One line per mux server the kill reached: restarted with its kept panes,
+/// or skipped with its unkept count, so a refusal on one server never reads
+/// as the whole leg failing.
+fn mux_server_lines(kill: &MuxKill) -> Vec<String> {
+    kill.sessions
+        .iter()
+        .map(|s| {
+            if s.killed {
+                format!(
+                    "fno restart: mux server {}: restarted ({} kept pane(s) preserved).",
+                    s.session,
+                    s.preserved.len()
+                )
+            } else if s.failed {
+                format!(
+                    "fno restart: mux server {}: the kill failed; it still runs the old build.",
+                    s.session
+                )
+            } else {
+                match s.unkept {
+                    Some(n) => format!(
+                        "fno restart: mux server {}: skipped, {n} unkept pane(s).",
+                        s.session
+                    ),
+                    None => format!(
+                        "fno restart: mux server {}: skipped, unkept pane(s).",
+                        s.session
+                    ),
+                }
+            }
         })
+        .collect()
+}
+
+/// The mux-leg failure line: the servers left on the old build by name,
+/// else the generic line (a lost summary, a wedged server).
+fn mux_failed_line(kill: Option<&MuxKill>) -> String {
+    let left: Vec<&str> = kill
+        .iter()
+        .flat_map(|m| &m.sessions)
+        .filter(|s| !s.killed)
+        .map(|s| s.session.as_str())
+        .collect();
+    if left.is_empty() {
+        "fno restart: the mux leg failed; its refusal is above.".to_string()
+    } else {
+        format!(
+            "fno restart: mux server(s) {} were not restarted (see above); the others were.",
+            left.join(", ")
+        )
+    }
 }
 
 /// The keeper-cycle receipts (shared by the full restart and the
@@ -678,13 +832,13 @@ fn say_keeper_cycle(
     for c in cycled {
         if c.result == "cycled" {
             say(&format!(
-                "fno agent restart: store keeper {} pid {:?} shut down (stale build; respawns on next read).",
+                "fno restart: store keeper {} pid {:?} shut down (stale build; respawns on next read).",
                 c.graph.as_deref().unwrap_or("unknown graph"),
                 c.old_pid
             ));
         } else {
             eprintln!(
-                "fno agent restart: store keeper {} {}; it was NOT refreshed.",
+                "fno restart: store keeper {} {}; it was NOT refreshed.",
                 c.graph.as_deref().unwrap_or("unknown graph"),
                 c.result
             );
@@ -692,7 +846,7 @@ fn say_keeper_cycle(
     }
     if stale_panes > 0 {
         say(&format!(
-            "fno agent restart: {stale_panes} pane keeper(s) run an older build; kept with their panes, current when each pane ends."
+            "fno restart: {stale_panes} pane keeper(s) run an older build; kept with their panes, current when each pane ends."
         ));
     }
 }
@@ -702,7 +856,7 @@ fn say_keeper_cycle(
 /// restarts the daemon, touches mux servers, upgrades codex, or refreshes
 /// pr-watch. Exit 0 only when every keeper found is proven cycled; a busy or
 /// unresponsive keeper is reported spared and fails the command (never an
-/// unproven kill). `fno agent restart --mux` drives this after each mux
+/// unproven kill). `fno restart --mux` drives this after each mux
 /// kill, closing the gap where a keeper spawned by the OLD server outlived
 /// the restart.
 pub async fn run_keepers_only(json: bool) -> i32 {
@@ -724,7 +878,7 @@ pub async fn run_keepers_only(json: bool) -> i32 {
         "ok": ok,
         "verdict": label,
     });
-    println!("fno agent restart: keepers {summary}");
+    println!("fno restart: keepers {summary}");
     i32::from(spared)
 }
 

@@ -56,7 +56,7 @@ A pack that declares no mods or layouts keeps the digest it had before these fie
 | `fno config plugin activate <dir>` | Install a local pack. |
 | `fno config plugin install <git-url>` | Install a mods-and-layouts pack from a URL, behind consent. |
 | `fno config plugin enable\|disable <pack>[/<id>]` | Switch one component, or every component of a pack. |
-| `fno config plugin ls --json` | Each pack with its `mods`, `layouts` (preview and recipe as absolute paths, `enabled`, `runs_code`, `kind`) and `source`. |
+| `fno config plugin ls --json` | Each pack with its `mods`, `layouts` (preview and recipe as absolute paths, `enabled`, `runs_code`, `kind`, and, per layout, `tree` and `slots`) and `source`. A top-level `shipped` array names a pack this Mac has not installed yet: its `dir`, and its own `mods`/`layouts` rows, every one `enabled: false`. |
 | `fno config plugin open <pack>/<mod>` | Show one mod in this terminal. |
 | `fno config plugin gallery [--json]` | Published packs from GitHub topics. Installs nothing. |
 
@@ -91,6 +91,14 @@ The spec carries a target and no command. The server runs one fixed argv for it:
 The server reads the switches with `fno config plugin -J ls` before it builds the layout. An enabled mod gets a pane, and its receipt reads outcome `mod`. A switched-off mod fills its slot with a shell. The receipt reads outcome `shell` with reason `mod off`. A mod that is not installed, or a read that fails, also fills a shell, and the reason says which. No other slot changes. The `open` command checks the switch and the digest again at launch.
 
 A mux restart does not reopen a mod pane. A mod pane returns only when its keeper re-adopts it. A lost keeper leaves a shell. Whole-window `layout apply` has no mod slot yet.
+
+### Apply a layout by name
+
+A pack's own layout grafts by `<pack>/<id>` alone: `fno mux layout graft --at <pane> --layout fno-panels/review-desk`. `--layout` cannot combine with `--template`, `--slot` or `--spec`. The command reads the layout's `tree` and `slots` fresh from `ls --json`. It binds each `Binding::Mod` slot to `<pack>/<mod>` on the wire. That is the same target a hand-built `--slot mod:` graft names. A layout that is off refuses with the command that turns it on. An unknown `pack/id` refuses by name. No code runs to resolve it: the read is the same `ls --json` every host already trusts.
+
+On the Mods page, a layout row that is on shows two buttons. "Add beside this pane" grafts at the focused pane. "Open in a new tab" makes a fresh tab first with `fno mux tab create --json`, and grafts at its pane. If the graft is refused, that tab closes again. Both run the same `--layout` command the CLI does, off the UI thread, and the app shows the terminal on success.
+
+A fresh Mac has no packs. The Mods page still lists the plugin's own shipped packs under Available. That list is `ls --json`'s `shipped` array, read from the plugin tree `plugin_install.rs` builds. It only names a pack whose manifest declares a mod or a layout. It reaches no agent: no skill, role, workflow, or bundled subagent. It runs no code. A row there is one press away from on. It runs `fno config plugin activate <dir>`, the same door a local-path pack always installs through. The page reads the list again once that lands.
 
 Native mods list and preview, and their views open from the mux as before.
 

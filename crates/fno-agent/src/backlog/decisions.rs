@@ -296,6 +296,15 @@ pub fn read_rows(connection: &Connection) -> Result<(Vec<Value>, usize), String>
     Ok((output, damaged))
 }
 
+/// Whether the stored text of any decision row holds `text`.
+pub(crate) fn any_names(connection: &Connection, text: &str) -> rusqlite::Result<bool> {
+    connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM decisions WHERE instr(data, ?1) > 0)",
+        params![text],
+        |row| row.get(0),
+    )
+}
+
 pub fn node_decisions(connection: &Connection, node_id: &str) -> Result<Vec<Value>, String> {
     let mut statement = connection
         .prepare(
@@ -457,7 +466,7 @@ fn attach_subject(connection: &Connection, event: &Value, event_id: &str) -> Res
     };
     // Exact id first, then the resolver's next tiers (slug, then the
     // casefolded id): the deleted Python projection attached a ruling to the
-    // node its subject RESOLVED to, so `fno backlog decide closed-one ...`
+    // node its subject RESOLVED to, so `fno inbox decide closed-one ...`
     // lands on the node view the same way an exact id does. Exact-only
     // would print a node receipt the node view does not carry.
     let resolved: Option<String> = connection

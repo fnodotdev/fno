@@ -51,7 +51,7 @@ classify() {
   jq -nr --slurpfile runs "$runs" --slurpfile checks "$checks" \
     --slurpfile labels "$labels" \
     --arg self "$SELF_NAME" --arg holdlabel "pr-hold" \
-    --arg holdmsg "pr-hold: a live pr-hold decision holds this pull request; release: fno backlog decide 'pr-hold:<owner/repo>#<n>' 'release' --authority operator --supersedes <decision id>" '
+    --arg holdmsg "pr-hold: a live pr-hold decision holds this pull request; release: fno inbox decide 'pr-hold:<owner/repo>#<n>' 'release' --authority operator --supersedes <decision id>" '
     def bad: . == "failure" or . == "timed_out" or . == "action_required" or . == "startup_failure";
     ($labels[0] // []) as $names
     | if ($names | index($holdlabel)) then "fail", ("  " + $holdmsg)

@@ -85,6 +85,11 @@ pub struct Behavior {
     pub fail_thread_resume: bool,
     /// Cold threads reject turns until resumed; history exceeds the frame cap.
     pub cold_thread: bool,
+    /// Another client takes the bounded profile off the thread during each turn.
+    pub loses_profile: bool,
+    /// The thread has had no turn, so a resume fails until the thread gets a
+    /// name. The reply then names this profile.
+    pub unsaved: Option<&'static str>,
     pub resume_history_bytes: usize,
     /// The version `initialize` reports in `serverInfo` and
     /// `thread/loaded/list` implies exists. Models the LIVE daemon's version;
@@ -94,6 +99,12 @@ pub struct Behavior {
     /// The ids `thread/loaded/list` answers with. Empty models an app-server
     /// hosting nothing.
     pub loaded_ids: Vec<String>,
+    /// A turn that another client runs on the thread. `thread/turns/list`
+    /// names it, and `turn/interrupt` ends it.
+    pub outside_turn: Option<String>,
+    /// A turn that starts while `outside_turn` is interrupted: once that
+    /// interrupt has arrived, `thread/turns/list` names this one.
+    pub follow_turn: Option<String>,
     /// The `status.type` every `thread/read` answer carries. `idle` is the
     /// safe-to-upgrade shape; `active` and `systemError` are the refusal
     /// shapes the upgrade transaction must hold on.
@@ -111,6 +122,8 @@ pub struct Behavior {
     /// Close the connection on `turn/start` without answering: the ack-loss
     /// shape the seed lane must read as in-flight, never as a failed delivery.
     pub unacked_turn_start: bool,
+    /// Take `turn/start` and never answer it, on a connection that stays open.
+    pub silent_turn_start: bool,
     pub failed_turns: u32,
     /// Answer `thread/archive` with an error frame: the archive-refused
     /// shape a refusal arm must read as a thread that stays active.
@@ -148,6 +161,8 @@ impl Default for Behavior {
             thread_sandbox: None,
             fail_thread_resume: false,
             cold_thread: false,
+            loses_profile: false,
+            unsaved: None,
             resume_history_bytes: 0,
             server_version: "0.149.1-fake".to_string(),
             loaded_ids: vec!["thread-t".to_string()],
@@ -155,6 +170,9 @@ impl Default for Behavior {
             upgrade_marker: None,
             login: None,
             unacked_turn_start: false,
+            silent_turn_start: false,
+            outside_turn: None,
+            follow_turn: None,
             failed_turns: 0,
             fail_archive: false,
             approvals: Vec::new(),
@@ -249,6 +267,18 @@ impl Behavior {
     /// Close the connection on `turn/start` without answering.
     pub fn with_unacked_turn_start(mut self) -> Self {
         self.unacked_turn_start = true;
+        self
+    }
+
+    /// Another client runs `turn_id` on the thread.
+    pub fn with_outside_turn(mut self, turn_id: &str) -> Self {
+        self.outside_turn = Some(turn_id.to_string());
+        self
+    }
+
+    /// `turn_id` starts while the outside turn is interrupted.
+    pub fn with_follow_turn(mut self, turn_id: &str) -> Self {
+        self.follow_turn = Some(turn_id.to_string());
         self
     }
 
@@ -381,6 +411,7 @@ async fn serve(conn: UnixStream, home: std::path::PathBuf, behavior: Behavior) {
     let mut steered = false;
     let mut loaded = !behavior.cold_thread;
     let mut archived = false;
+    let mut saved = behavior.unsaved.is_none();
     loop {
         let due = match (pending.as_ref(), stray) {
             (Some((_, turn_at)), Some(stray_at)) => Some(stray_at.min(*turn_at)),
@@ -478,9 +509,10 @@ async fn serve(conn: UnixStream, home: std::path::PathBuf, behavior: Behavior) {
                     }
                     _ => behavior.server_version.clone(),
                 };
-                json!({"id": id, "result": {"serverInfo": {
-                    "name": "codex", "version": version
-                }}})
+                json!({"id": id, "result": {
+                    "serverInfo": {"name": "codex", "version": version},
+                    "userAgent": format!("fake/{version} (fake)"),
+                }})
             }
             Some("initialized") => continue,
             Some("command/exec") => {
@@ -520,10 +552,17 @@ async fn serve(conn: UnixStream, home: std::path::PathBuf, behavior: Behavior) {
                 "data": loaded_ids_now(&behavior.loaded_ids, &behavior.thread_id, archived),
                 "nextCursor": null
             }}),
-            Some("thread/read") => json!({"id": id, "result": {"thread": {
-                "id": behavior.thread_id, "cwd": behavior.thread_cwd,
-                "status": {"type": behavior.thread_status}
-            }}}),
+            Some("thread/read") => {
+                let status = if loaded {
+                    behavior.thread_status.as_str()
+                } else {
+                    "notLoaded"
+                };
+                json!({"id": id, "result": {"thread": {
+                    "id": behavior.thread_id, "cwd": behavior.thread_cwd,
+                    "status": {"type": status}
+                }}})
+            }
             Some("thread/archive") => {
                 if behavior.fail_archive {
                     json!({"id": id, "error": {"message": "thread/archive refused"}})
@@ -532,11 +571,25 @@ async fn serve(conn: UnixStream, home: std::path::PathBuf, behavior: Behavior) {
                     json!({"id": id, "result": {}})
                 }
             }
+            Some("thread/name/set") => {
+                saved = true;
+                json!({"id": id, "result": {}})
+            }
+            Some("thread/resume") if !saved => json!({"id": id, "error": {
+                "message": format!("no rollout found for thread id {}", behavior.thread_id)
+            }}),
             Some("thread/start") | Some("thread/resume") => {
                 if behavior.fail_thread_resume
                     && msg.get("method").and_then(Value::as_str) == Some("thread/resume")
                 {
                     json!({"id": id, "error": {"message": "thread/resume refused"}})
+                } else if msg.pointer("/params/config/permissions").is_some()
+                    && msg.pointer("/params/config/default_permissions").is_none()
+                {
+                    // The real server takes this frame. It then fails each turn
+                    // after a change of its config file.
+                    json!({"id": id, "error": {"message":
+                        "the config has a profile table but no default_permissions"}})
                 } else {
                     loaded = true;
                     let mut result = json!({
@@ -547,6 +600,14 @@ async fn serve(conn: UnixStream, home: std::path::PathBuf, behavior: Behavior) {
                     {
                         result["thread"]["turns"] =
                             json!([{"text": "x".repeat(behavior.resume_history_bytes)}]);
+                    }
+                    let held = behavior.unsaved.map(|profile| json!(profile));
+                    let profile = msg
+                        .pointer("/params/permissions")
+                        .or(msg.pointer("/params/config/default_permissions"))
+                        .or(held.as_ref());
+                    if let (Some(profile), Some(reply)) = (profile, result.as_object_mut()) {
+                        reply.insert("activePermissionProfile".into(), json!({"id": profile}));
                     }
                     if let Some(sandbox) = &behavior.thread_sandbox {
                         result["sandbox"] = sandbox.clone();
@@ -570,6 +631,9 @@ async fn serve(conn: UnixStream, home: std::path::PathBuf, behavior: Behavior) {
                 if behavior.unacked_turn_start {
                     return;
                 }
+                if behavior.silent_turn_start {
+                    continue;
+                }
                 turn_n += 1;
                 steered = false;
                 let turn_id = format!("turn-{turn_n}");
@@ -583,6 +647,13 @@ async fn serve(conn: UnixStream, home: std::path::PathBuf, behavior: Behavior) {
                 .await
                 .is_err()
                 {
+                    return;
+                }
+                let changed = json!({"method": "thread/settings/updated", "params": {
+                    "threadId": behavior.thread_id,
+                    "threadSettings": {"activePermissionProfile": null},
+                }});
+                if behavior.loses_profile && send(&mut sink, changed).await.is_err() {
                     return;
                 }
                 for seq in 0..behavior.event_frames {
@@ -616,6 +687,39 @@ async fn serve(conn: UnixStream, home: std::path::PathBuf, behavior: Behavior) {
                     }
                     _ => continue,
                 }
+            }
+            Some("thread/turns/list") => {
+                let interrupted = behavior.received.lock().is_ok_and(|frames| {
+                    frames.iter().any(|frame| {
+                        frame.pointer("/method").and_then(Value::as_str) == Some("turn/interrupt")
+                    })
+                });
+                let running = match &behavior.follow_turn {
+                    Some(next) if interrupted => Some(next),
+                    _ => behavior.outside_turn.as_ref(),
+                };
+                let data = match running {
+                    Some(turn) => json!([{"id": turn, "status": "inProgress", "items": []}]),
+                    None => json!([]),
+                };
+                json!({"id": id, "result": {"data": data, "nextCursor": null}})
+            }
+            Some("turn/interrupt")
+                if behavior.outside_turn.as_deref()
+                    == msg.pointer("/params/turnId").and_then(Value::as_str)
+                    && behavior.outside_turn.is_some() =>
+            {
+                if send(&mut sink, json!({"id": id, "result": {}}))
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                completed(
+                    behavior.outside_turn.as_deref().unwrap_or(""),
+                    "interrupted",
+                    "",
+                )
             }
             Some("turn/interrupt") => match (pending.is_some(), behavior.interrupt) {
                 (true, Interrupt::AckThenComplete(delay)) => {

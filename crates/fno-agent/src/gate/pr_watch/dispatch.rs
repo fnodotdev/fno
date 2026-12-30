@@ -1356,7 +1356,7 @@ pub(crate) fn fire_argv(cand: &Candidate, repo: &Path) -> Option<Vec<String>> {
     .ok()?;
     Some(vec![
         crate::scrape::fno_bin().to_string_lossy().into_owned(),
-        "agents".into(),
+        "agent".into(),
         "spawn".into(),
         "--once".into(),
         "--harness".into(),

@@ -122,23 +122,25 @@ pub fn delete(connection: &Connection, node_id: &str) -> Result<(), String> {
 /// One node's pull requests in list order (seq). Schema 3: the extras
 /// column round-trips the item keys the typed model keeps as `extras`; an
 /// unparsable value reads as empty.
-fn record_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PullRequest> {
+fn record_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<(i64, PullRequest)> {
     let extras_raw: String = row.get(4)?;
     let extras: serde_json::Map<String, Value> =
         serde_json::from_str(&extras_raw).unwrap_or_default();
-    Ok(PullRequest {
+    let record = PullRequest {
         number: row.get(0)?,
         url: row.get(1)?,
         merge_status: row.get(2)?,
         note: row.get(3)?,
         extras,
-    })
+    };
+    Ok((row.get(5)?, record))
 }
 
-pub fn load(connection: &Connection, node_id: &str) -> Result<Vec<PullRequest>, String> {
+/// One node's pull requests with the seq each one sits at, in seq order.
+pub fn load(connection: &Connection, node_id: &str) -> Result<Vec<(i64, PullRequest)>, String> {
     let mut statement = connection
         .prepare(
-            "SELECT number, url, merge_status, note, extras
+            "SELECT number, url, merge_status, note, extras, seq
              FROM pull_requests WHERE node_id = ?1 ORDER BY seq",
         )
         .map_err(|error| error.to_string())?;
@@ -157,22 +159,22 @@ pub fn load(connection: &Connection, node_id: &str) -> Result<Vec<PullRequest>, 
 pub fn load_many(
     connection: &Connection,
     node_ids: &[String],
-) -> Result<HashMap<String, Vec<PullRequest>>, String> {
+) -> Result<HashMap<String, Vec<(i64, PullRequest)>>, String> {
     const SQLITE_BIND_BATCH: usize = 900;
-    let mut out: HashMap<String, Vec<PullRequest>> = HashMap::new();
+    let mut out: HashMap<String, Vec<(i64, PullRequest)>> = HashMap::new();
     for batch in node_ids.chunks(SQLITE_BIND_BATCH) {
         let placeholders = std::iter::repeat_n("?", batch.len())
             .collect::<Vec<_>>()
             .join(",");
         let mut statement = connection
             .prepare(&format!(
-                "SELECT number, url, merge_status, note, extras, node_id
+                "SELECT number, url, merge_status, note, extras, seq, node_id
              FROM pull_requests WHERE node_id IN ({placeholders}) ORDER BY node_id, seq",
             ))
             .map_err(|error| error.to_string())?;
         let rows = statement
             .query_map(rusqlite::params_from_iter(batch.iter()), |row| {
-                Ok((record_from_row(row)?, row.get::<_, String>(5)?))
+                Ok((record_from_row(row)?, row.get::<_, String>(6)?))
             })
             .map_err(|error| error.to_string())?;
         for row in rows {

@@ -1,5 +1,5 @@
 //! PermissionRequest hook: hand a claude permission prompt the holder's own
-//! answer, given on an fno surface (`fno agent ask --answer` or a mux row).
+//! answer, given on an fno surface (`fno mail ask --answer` or a mux row).
 //!
 //! Claude draws its dialog at once while this hook runs, so the wait costs
 //! the person at the pane nothing: they can still answer there. The hook

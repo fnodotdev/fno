@@ -1,4 +1,4 @@
-//! `fno agent incident cutover save|restore`: move the fleet's durable state
+//! `fno agent audit incident cutover save|restore`: move the fleet's durable state
 //! to another machine without losing the backlog, event provenance or
 //! history.
 //!
@@ -23,7 +23,7 @@
 //! here (a symlink). The receipt prints the one rsync line that carries them.
 //!
 //! Reached as an argument of `fleet-incident` (law d-fe66560a allows no new
-//! client action): `fno agent incident cutover save|restore`.
+//! client action): `fno agent audit incident cutover save|restore`.
 
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
@@ -83,7 +83,7 @@ impl StoreEntry {
 
 fn usage() {
     println!(
-        "usage: fno agent incident cutover save [--out <dir>] [--idle-timeout <secs>] [--ignore <agent>]... | restore <bundle>"
+        "usage: fno agent audit incident cutover save [--out <dir>] [--idle-timeout <secs>] [--ignore <agent>]... | restore <bundle>"
     );
 }
 
@@ -197,7 +197,7 @@ async fn save(args: &[String]) -> i32 {
         Err(why) => {
             eprintln!("cutover refused: {why}");
             eprintln!(
-                "the incident stays armed; rerun save, or `fno agent incident clear` to resume"
+                "the incident stays armed; rerun save, or `fno agent audit incident clear` to resume"
             );
             return 1;
         }
@@ -421,9 +421,12 @@ fn print_save_receipt(root: &Path, out: &Path, manifest: &Manifest) {
         "  rsync -a --exclude '/cargo-build/' --exclude '/cache/cargo-build/' {}/ <target>:<target state root>/",
         root.display()
     );
-    println!("  fno agent incident cutover restore {}", out.display());
-    println!("  fno agent restart");
-    println!("  fno agent incident clear --reason 'cutover complete'");
+    println!(
+        "  fno agent audit incident cutover restore {}",
+        out.display()
+    );
+    println!("  fno restart");
+    println!("  fno agent audit incident clear --reason 'cutover complete'");
     println!("  fno mux workspace restore");
 }
 
@@ -436,7 +439,7 @@ fn restore(args: &[String]) -> i32 {
     let root = crate::scratch::fno_state_root();
     let home = AgentsHome::from_env();
     if !crate::client::daemon_lock_is_free(&home) {
-        eprintln!("cutover restore refused: a daemon is running here; stop it first (`fno agent restart` starts one after the restore)");
+        eprintln!("cutover restore refused: a daemon is running here; stop it first (`fno restart` starts one after the restore)");
         return 1;
     }
     let target_home = std::env::var("HOME").unwrap_or_default();
@@ -456,7 +459,7 @@ fn restore(args: &[String]) -> i32 {
             for (rel, count) in &done.stores {
                 println!("  {rel}: {count} rows verified");
             }
-            println!("Next: `fno agent restart`, then `fno agent incident clear --reason 'cutover complete'`, then `fno mux workspace restore`.");
+            println!("Next: `fno restart`, then `fno agent audit incident clear --reason 'cutover complete'`, then `fno mux workspace restore`.");
             0
         }
         Err(e) => {

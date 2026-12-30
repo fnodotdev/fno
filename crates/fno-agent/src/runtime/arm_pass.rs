@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+pub(crate) mod served;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Lane {
     Wake,
@@ -14,11 +16,13 @@ pub(crate) enum Lane {
 
 pub(crate) fn lane(name: &str) -> Lane {
     match name {
-        "mail_arm" | "worker_wake" | "lead_wake" | "codex_watch" | "ci_cadence"
-        | "watch_expiry" | "help_router" | "notice_route" | "first_check" | "spawn_watch"
-        | "prompt_wait" | "headless_exit" | "schedule_fire" | "pane_loop" | "backlog_share"
-        | "lease_heartbeat" | "battery_save" | "trust_sweep" | "terminal_stop" | "scrape"
-        | "tool_activity" | "liveness_sweep" | "build_marks" => Lane::Wake,
+        "mail_arm" | "mail_handover" | "worker_wake" | "lead_wake" | "codex_watch"
+        | "ci_cadence" | "watch_expiry" | "help_router" | "notice_route" | "first_check"
+        | "spawn_watch" | "prompt_wait" | "headless_exit" | "schedule_fire" | "pane_loop"
+        | "backlog_share" | "lease_heartbeat" | "battery_save" | "trust_sweep"
+        | "terminal_stop" | "scrape" | "tool_activity" | "liveness_sweep" | "build_marks" => {
+            Lane::Wake
+        }
         "board_render_arm" | "usage_report" | "usage_events" | "eval_events" | "otlp_export"
         | "evals_labels" | "evals_traces" | "lead_eval" => Lane::Background,
         // Unknown arms retain exact reads until their effects have been reviewed.
@@ -137,6 +141,8 @@ pub(crate) struct Arm {
     pub total_launches: u64,
     pub cost_ns: u64,
     pub ended: Instant,
+    /// When the newest pass finished, whatever it cost. `ended` skips the cheap ones.
+    pub last_pass: Instant,
 }
 
 fn ledger() -> &'static Mutex<BTreeMap<&'static str, Arm>> {
@@ -158,11 +164,14 @@ pub(crate) fn admit_on(name: &'static str, home: &crate::paths::AgentsHome) -> b
         return true;
     }
     static SKIPS: OnceLock<Mutex<BTreeMap<&'static str, Instant>>> = OnceLock::new();
-    let interval = rows()
-        .iter()
-        .find(|row| row.name == name)
-        .map(|row| row.interval)
-        .unwrap_or(Duration::from_secs(60));
+    let row = rows().into_iter().find(|row| row.name == name);
+    // A wake job asked before its interval has passed is early, not held.
+    if row.as_ref().is_some_and(|row| {
+        lane(name) == Lane::Wake && wake_gap(name, row.interval, row.cost_ns) <= row.interval
+    }) {
+        return false;
+    }
+    let interval = row.map_or(Duration::from_secs(60), |row| row.interval);
     let mut skips = SKIPS
         .get_or_init(|| Mutex::new(BTreeMap::new()))
         .lock()
@@ -266,17 +275,39 @@ fn ceiling(name: &str, interval: Duration) -> Option<Duration> {
         // These carry questions and answers to and from the user.
         "attention_arm" | "question_stamp" | "question_probe" | "question_judge"
         | "question_sweep" => MINUTE,
-        // The idle alarm fires at two hours, and finished sessions hold their
-        // memory until they retire.
-        "pr_idle" | "retirement_sweep" => 120 * MINUTE,
+        // The idle alarm fires at two hours.
+        "pr_idle" => 120 * MINUTE,
+        // A finished session's row waits here. The gc stage's own launch
+        // count is cut (prefetch_open_pr_reads batches by repo identity,
+        // not by the raw cwd every worktree already differs on), so a
+        // pass every 600s fits the 0.40-core target.
+        "retirement_sweep" | "roster_sweep" => 10 * MINUTE,
+        // The low-disk check and the hourly build cap run in this pass.
+        "worktree_sweep" => 120 * MINUTE,
+        "park_sweep" => 30 * MINUTE,
+        // A runaway, a full account, a lost worker or a red main waits here.
+        "machine_watch" => 15 * MINUTE,
+        // Other machines call this one offline after 5 minutes without a beat.
+        "fleet_touch" => 4 * MINUTE,
+        "provider_cap_commands" | "node_liveness" | "slot_cutover" | "main_revert" => 10 * MINUTE,
         _ if lane(name) == Lane::Wake => MINUTE,
         _ => return None,
     };
     Some(longest.max(interval))
 }
 
+/// The shortest wait of a job nobody waits on. It keeps its share of the
+/// budget and leaves it unspent, which pays for the ceilings. A longer
+/// interval would not: [`shares`] would hand the difference to other jobs.
+fn rest(name: &str) -> Duration {
+    match name {
+        "lead_eval" => Duration::from_secs(2 * 3_600),
+        _ => Duration::ZERO,
+    }
+}
+
 fn gap_for(name: &str, interval: Duration, cost_ns: u64, rate: f64) -> Duration {
-    let gap = Duration::from_secs_f64(cost_ns as f64 / 1e9 / rate);
+    let gap = Duration::from_secs_f64(cost_ns as f64 / 1e9 / rate).max(rest(name));
     ceiling(name, interval).map_or(gap, |longest| gap.min(longest))
 }
 
@@ -308,12 +339,7 @@ pub(crate) async fn measured<F: std::future::Future>(
     future: F,
 ) -> F::Output {
     let mut future = Box::pin(future);
-    let context = Context(std::sync::Arc::new(PassCost {
-        name,
-        interval,
-        launches: std::sync::atomic::AtomicU64::new(0),
-        cpu: std::sync::atomic::AtomicU64::new(0),
-    }));
+    let context = Context(std::sync::Arc::new(PassCost::start(name, interval)));
     std::future::poll_fn(|cx| {
         let _pass = Pass::inherit(context.clone());
         future.as_mut().poll(cx)
@@ -418,6 +444,31 @@ pub(crate) fn thread_cpu_ns() -> Option<u64> {
     }
 }
 
+/// The calling thread's cpu plus the cpu its pass has inherited from
+/// workers so far. `Pass::inherit` workers add their thread time to the
+/// pass counter when their thread ends, so a stage that joins workers
+/// sees their time in this total. A caller without a cpu clock starts
+/// from `None`, and [`cpu_ms_since`] reads a missing clock as 0.
+pub(crate) fn stage_cpu_ns() -> Option<u64> {
+    let own = thread_cpu_ns()?;
+    let inherited = CURRENT.with(|current| {
+        current
+            .borrow()
+            .as_ref()
+            .map(|context| context.0.cpu.load(std::sync::atomic::Ordering::Relaxed))
+    });
+    Some(own.saturating_add(inherited.unwrap_or(0)))
+}
+
+/// Milliseconds of cpu since `start`, for a stage or part clock. A missing
+/// clock on either side reads 0: the row then carries the wall ms alone.
+pub(crate) fn cpu_ms_since(start: Option<u64>) -> u64 {
+    start
+        .zip(stage_cpu_ns())
+        .map(|(start, end)| end.saturating_sub(start) / 1_000_000)
+        .unwrap_or(0)
+}
+
 pub(crate) struct Pass {
     context: Context,
     started: Option<u64>,
@@ -438,12 +489,9 @@ impl Pass {
     }
 
     pub(crate) fn enter(name: &'static str, interval: Duration) -> Self {
-        Self::inherit(Context(std::sync::Arc::new(PassCost {
-            name,
-            interval,
-            launches: std::sync::atomic::AtomicU64::new(0),
-            cpu: std::sync::atomic::AtomicU64::new(0),
-        })))
+        Self::inherit(Context(std::sync::Arc::new(PassCost::start(
+            name, interval,
+        ))))
     }
 }
 
@@ -463,6 +511,19 @@ impl Drop for Pass {
     }
 }
 
+impl PassCost {
+    fn start(name: &'static str, interval: Duration) -> Self {
+        let pass = Self {
+            name,
+            interval,
+            launches: std::sync::atomic::AtomicU64::new(0),
+            cpu: std::sync::atomic::AtomicU64::new(0),
+        };
+        served::started(&pass);
+        pass
+    }
+}
+
 impl Drop for PassCost {
     fn drop(&mut self) {
         let cpu = *self.cpu.get_mut();
@@ -475,7 +536,9 @@ impl Drop for PassCost {
             total_launches: 0,
             cost_ns: 0,
             ended: Instant::now(),
+            last_pass: Instant::now(),
         });
+        row.last_pass = Instant::now();
         row.launches = *self.launches.get_mut();
         row.total_launches = row.total_launches.saturating_add(row.launches);
         row.cpu_ns = row.cpu_ns.saturating_add(cpu);
@@ -485,6 +548,8 @@ impl Drop for PassCost {
             row.ended = Instant::now();
         }
         row.interval = self.interval;
+        // Last, so a reader sees the pass as open or as finished, never as neither.
+        served::finished(self.name);
     }
 }
 
@@ -580,9 +645,18 @@ mod tests {
             ("question_stamp", 1, 60),
             ("question_judge", 3_600, 3_600),
             ("pr_idle", 900, 7_200),
-            ("retirement_sweep", 300, 7_200),
+            ("retirement_sweep", 300, 600),
+            ("roster_sweep", 300, 600),
+            ("worktree_sweep", 600, 7_200),
+            ("park_sweep", 600, 1_800),
+            ("machine_watch", 300, 900),
+            ("fleet_touch", 240, 240),
+            ("provider_cap_commands", 120, 600),
+            ("node_liveness", 300, 600),
+            ("slot_cutover", 120, 600),
+            ("main_revert", 60, 600),
             // Nobody waits on this one, so its share alone sets the gap.
-            ("worktree_sweep", 600, 500_000),
+            ("symptom_recheck", 600, 500_000),
         ] {
             assert_eq!(
                 gap_for(name, Duration::from_secs(interval), 500_000_000_000, 0.001),
@@ -600,22 +674,41 @@ mod tests {
     }
 
     #[test]
+    fn a_job_nobody_waits_on_rests_even_when_its_pass_is_cheap() {
+        let interval = Duration::from_secs(600);
+        assert_eq!(
+            gap_for("lead_eval", interval, 10_000_000, 0.1),
+            Duration::from_secs(7_200)
+        );
+        // A share that asks for more than the rest still gets it.
+        assert_eq!(
+            gap_for("lead_eval", interval, 500_000_000_000, 0.001),
+            Duration::from_secs(500_000)
+        );
+    }
+
+    #[test]
     fn helper_cpu_is_committed_once_and_idle_checks_preserve_cost() {
         let name = "ledger_helper_contract";
-        let context = Context(std::sync::Arc::new(PassCost {
+        let served = || {
+            let passes = served::passes();
+            let pass = passes.iter().find(|pass| pass.job == name).unwrap();
+            (pass.running_s.is_some(), pass.finished_s.is_some())
+        };
+        let context = Context(std::sync::Arc::new(PassCost::start(
             name,
-            interval: Duration::from_secs(60),
-            launches: std::sync::atomic::AtomicU64::new(0),
-            cpu: std::sync::atomic::AtomicU64::new(12_000_000),
-        }));
+            Duration::from_secs(60),
+        )));
         let helper = context.clone();
         helper
             .0
             .cpu
-            .fetch_add(20_000_000, std::sync::atomic::Ordering::Relaxed);
+            .fetch_add(32_000_000, std::sync::atomic::Ordering::Relaxed);
         drop(context);
+        assert_eq!(served(), (true, false), "a first pass that runs is named");
         assert!(!rows().iter().any(|row| row.name == name));
         drop(helper);
+        assert_eq!(served(), (false, true));
         let row = rows().into_iter().find(|row| row.name == name).unwrap();
         assert_eq!((row.cpu_ns, row.cost_ns), (32_000_000, 32_000_000));
         let ended = row.ended;
@@ -628,6 +721,7 @@ mod tests {
         let row = rows().into_iter().find(|row| row.name == name).unwrap();
         assert_eq!((row.cpu_ns, row.cost_ns), (33_000_000, 32_000_000));
         assert_eq!(row.ended, ended);
+        assert!(row.last_pass > ended, "a cheap pass is still a pass");
     }
 }
 

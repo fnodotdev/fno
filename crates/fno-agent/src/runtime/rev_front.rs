@@ -7,7 +7,7 @@
 
 use std::io::Write;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 const HELP_ROWS: &[(&str, &str)] = &[
     (
@@ -55,9 +55,8 @@ fn split_spec(spec: &str) -> Option<(&str, &str)> {
 // Unbounded on purpose: git stderr is inherited so the user sees it, and the bounded helper captures stderr.
 #[allow(clippy::disallowed_methods)]
 fn git_passthrough(cwd: &Path, args: &[&str], label: &str, out: &mut dyn Write) -> i32 {
-    let result = Command::new("git")
+    let result = fno_proto::git::git_in(cwd)
         .args(args)
-        .current_dir(cwd)
         .stdin(Stdio::null())
         .stderr(Stdio::inherit())
         .output();

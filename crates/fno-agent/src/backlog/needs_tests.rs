@@ -150,7 +150,7 @@ fn refused_probe(model: &str) -> crate::truth_probe::TruthProbe {
 #[test]
 fn refused_leg_pays_exactly_one_batch_call_regardless_of_roster_size() {
     // this leg used to spawn one Python interpreter per registry
-    // row on every `fno agent needs`. One batch, one process, 24 rows.
+    // row on every `fno agent fleet needs`. One batch, one process, 24 rows.
     let home = refused_home("batchonce", 24);
     let calls = std::cell::RefCell::new(Vec::new());
 
@@ -231,7 +231,6 @@ fn fold_facts(
             .map(|(n, s)| (n.to_string(), s.to_string()))
             .collect(),
         merged_prs,
-        raw: String::new(),
         ..Default::default()
     }
 }
@@ -663,7 +662,7 @@ fn a_paired_device_answer_grants_retracts_and_supersedes_nothing() {
         for (id, subject, text) in [
             (
                 "d-aaaa1111",
-                "cadence",
+                GRANT,
                 "Cargo release builds run weekly on the shared linux builder with signed artifacts and pinned toolchains",
             ),
             ("d-bbbb2222", "labels", "Every chart names its unit"),
@@ -735,7 +734,13 @@ fn a_paired_device_answer_grants_retracts_and_supersedes_nothing() {
             rows.iter()
                 .any(|row| row.pointer(at).and_then(|v| v.as_str()) == Some(want))
         };
-        assert_eq!(has("/subject", GRANT), board, "{sink}: {rows:?}");
+        // The near law sits at the answer's own subject: an answer
+        // supersedes only a ruling there.
+        let answered = rows.iter().any(|row| {
+            row.pointer("/subject").and_then(|v| v.as_str()) == Some(GRANT)
+                && row.pointer("/decision_id").and_then(|v| v.as_str()) != Some("d-aaaa1111")
+        });
+        assert_eq!(answered, board, "{sink}: {rows:?}");
         assert_eq!(
             has("/target_decision_id", "d-bbbb2222"),
             board,
@@ -1046,4 +1051,41 @@ fn shared_questions_match_cold_folds_after_append_close_and_replacement() {
     .unwrap();
     std::fs::write(first, ask("q-tail", "tail-node") + "\n{torn").unwrap();
     check();
+}
+
+#[test]
+fn an_idle_answer_set_drops_out_and_rebuilds_byte_equal() {
+    let _root = crate::paths::DeclaredRoot::declare("idle_answer_set");
+    let tmp = tempfile::tempdir().unwrap();
+    let [shared, mine, other] =
+        ["shared", "mine", "other"].map(|n| tmp.path().join(format!("{n}.jsonl")));
+    for (journal, qid) in [
+        (&shared, "q-shared"),
+        (&mine, "q-mine"),
+        (&other, "q-other"),
+    ] {
+        let ask = json!({"type":"operator_question", "source":"test", "ts":"2026-07-03T02:00:00Z", "data":{"question_id":qid,"blocks":["node"],"question":"choose","subject":"node"}});
+        crate::event_store::append_envelope(journal, &ask.to_string(), None).unwrap();
+    }
+    let set = [shared.clone(), mine.clone()];
+    let next = [shared.clone(), other];
+    let mut caches = QuestionCaches::default();
+    let start = std::time::Instant::now();
+    let first = question_snapshot_in(&mut caches, &set, start);
+    // A second read at the same revisions lends the same text.
+    let lent = question_snapshot_in(&mut caches, &set, start);
+    assert!(std::sync::Arc::ptr_eq(&first.raw, &lent.raw));
+    question_snapshot_in(&mut caches, &next, start + ANSWER_IDLE / 2);
+    assert!(
+        caches.answers.contains_key(set.as_slice()),
+        "inside the window"
+    );
+    // Past the window the unread set drops out, with the journal only it named.
+    question_snapshot_in(&mut caches, &next, start + ANSWER_IDLE);
+    assert!(!caches.answers.contains_key(set.as_slice()));
+    assert!(!caches.journals.contains_key(&mine));
+    assert!(caches.journals.contains_key(&shared));
+    let again = question_snapshot_in(&mut caches, &set, start + ANSWER_IDLE);
+    assert_eq!((&*again.raw, &*again.open), (&*first.raw, &*first.open));
+    assert!(first.raw.contains("q-mine") && first.open.contains("q-shared"));
 }

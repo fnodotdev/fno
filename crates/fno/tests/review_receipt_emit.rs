@@ -213,6 +213,23 @@ fn the_emit_door_needs_a_receipt_for_this_head_and_branch() {
         [row("review_attestation"), row("review_receipt")],
         "both rows land in the trust store, and no refused emit does"
     );
+
+    // A sandboxed worker may not write that store, and no daemon runs here.
+    use std::os::unix::fs::PermissionsExt;
+    let lock = rig.root.join("state/trust/write.lock");
+    std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o400)).unwrap();
+    if std::fs::OpenOptions::new().append(true).open(&lock).is_ok() {
+        return; // root ignores the mode
+    }
+    let read = rig.fno(&["do", "review", "read"]);
+    assert!(read.status.success(), "read failed: {}", stderr(&read));
+    assert!(String::from_utf8_lossy(&read.stdout).contains("+three"));
+    let hint = "Your lead can record it";
+    assert!(stderr(&read).contains(hint), "{}", stderr(&read));
+    let emit = rig.emit(&second, "feature/x");
+    assert!(emit.status.success(), "emit failed: {}", stderr(&emit));
+    assert_eq!(rig.rows(), 2);
+    assert_eq!(rig.trusted().len(), 2, "nothing reached the store");
 }
 
 #[test]
@@ -303,6 +320,31 @@ fn a_stale_origin_head_never_sets_the_review_base() {
     let refused = rig.fno(&["do", "review", "read"]);
     assert!(!refused.status.success());
     assert!(stderr(&refused).contains("GitHub did not answer"));
+}
+
+/// A replace ref makes git print other content than the commit holds.
+#[test]
+fn a_replaced_object_never_reaches_the_review_diff() {
+    let rig = rig();
+    let head = rig.commit("b.txt", "what the commit holds\n");
+    let real = rig.git(&["rev-parse", "HEAD:b.txt"]);
+    std::fs::write(rig.repo.join("b.txt"), "what the author shows\n").unwrap();
+    let shown = rig.git(&["hash-object", "-w", "b.txt"]);
+    rig.git(&["checkout", "b.txt"]);
+    rig.git(&["replace", &real, &shown]);
+    assert!(rig.git(&["show", &head]).contains("+what the author shows"));
+    std::fs::write(
+        rig.root.join("pr-info"),
+        r#"{"pr":null,"error":"no pull request exists for the current branch"}"#,
+    )
+    .unwrap();
+    let read = rig.fno(&["do", "review", "read"]);
+    let diff = String::from_utf8_lossy(&read.stdout);
+    assert!(
+        diff.contains("+what the commit holds"),
+        "{diff}{}",
+        stderr(&read)
+    );
 }
 
 /// A clone can hold a base that is not the PR's. GitHub's own file list for

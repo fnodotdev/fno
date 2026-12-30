@@ -126,7 +126,7 @@ pub fn open_db(path: &Path) -> Result<Connection, String> {
 /// Python store forwards one, else the state-layout resolver's
 /// `approvals.db` (legacy root file until the migration moves it).
 pub fn default_db_path(cwd: &Path) -> Result<PathBuf, String> {
-    crate::agents_config::state_dir(cwd)
+    crate::agents_config::trusted_state_dir(cwd)
         .map(|root| crate::state_layout::place(&root, "approvals.db"))
         .ok_or_else(|| "no resolvable state root (set FNO_STATE_DIR or HOME)".to_string())
 }
@@ -332,16 +332,21 @@ pub fn verdict(
     Ok(authorized(cwd, &principal, &effect_class))
 }
 
+/// `approvals.authorized_principals` as the gate reads it.
+pub(crate) fn principals(cwd: &Path) -> Option<toml::Table> {
+    crate::agents_config::authority_table(
+        cwd,
+        crate::trusted_config::TrustedKey::ApprovalPrincipals,
+    )
+}
+
 /// Whether `principal` may approve `effect_class` under
 /// `config.approvals.authorized_principals` (the `*` wildcard class
 /// included). Unconfigured means unauthorized: policy.py's fail-closed rule.
 pub fn authorized(cwd: &Path, principal: &str, effect_class: &str) -> bool {
-    // Merged across config tiers, the way Python's ConfigAuthority reads
-    // them: a principal list split between the project and global config is
-    // one policy, not two candidates where only the first counts.
-    let Some(entries) =
-        crate::agents_config::config_table_merged(cwd, &["approvals", "authorized_principals"])
-    else {
+    // The machine config names who may approve; a project file can only
+    // drop principals from a class, never add one.
+    let Some(entries) = principals(cwd) else {
         return false;
     };
     let named = |class: &str| {
@@ -362,9 +367,7 @@ pub fn authorized(cwd: &Path, principal: &str, effect_class: &str) -> bool {
 /// non-empty list for the class or the `*` wildcard. Unconfigured or empty,
 /// the decide door refuses every decision, so the hook refusal says so.
 fn policy_configured(cwd: &Path, effect_class: &str) -> bool {
-    let Some(entries) =
-        crate::agents_config::config_table_merged(cwd, &["approvals", "authorized_principals"])
-    else {
+    let Some(entries) = principals(cwd) else {
         return false;
     };
     let named = |class: &str| {

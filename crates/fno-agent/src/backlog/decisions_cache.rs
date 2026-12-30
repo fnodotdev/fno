@@ -1,5 +1,5 @@
 //! One cached decisions read per process, answering the merge gate's
-//! repeated `fno backlog decisions` argv in process.
+//! repeated `fno inbox decisions` argv in process.
 //!
 //! Every spawned CLI re-read the whole decision store and, for a subject
 //! that is no wellformed node id (`pr-hold:`, `merge-grant:`, waiver
@@ -10,7 +10,7 @@
 //! This module reads the store once per decision written (keyed on the
 //! rows' own version, so a ruling that lands rebuilds on the next query and
 //! another graph write does not) and renders the payload shape the CLI
-//! stdout carries. The fields no gate parser reads (`plan_rulings`, the standing-law block) stay
+//! stdout carries. The fields no gate parser reads (`plan_rulings`, `near_misses`, the standing-law block) stay
 //! unset: `operator_law_rows`, `user_ruling_rows` and `held()` consume
 //! the `decisions` array alone.
 
@@ -36,7 +36,7 @@ struct Query<'a> {
 
 fn parse_query(args: &[String]) -> Option<Query<'_>> {
     if args.len() < 2
-        || args.first().map(String::as_str) != Some("backlog")
+        || args.first().map(String::as_str) != Some("inbox")
         || args.get(1).map(String::as_str) != Some("decisions")
     {
         return None;
@@ -215,6 +215,39 @@ fn live_at(graph: &Path, jsonl: &Path) -> Result<crate::decision_index::Index, C
         }
         StoreRead::Unreadable(reason) => Err(CoreError::Read(reason)),
     }
+}
+
+/// The store at a few subjects, over the machine's default paths.
+pub(crate) fn at_subjects(
+    subjects: &[&str],
+) -> Result<crate::decision_index::SubjectRows, CoreError> {
+    at_subjects_in(
+        &crate::graph_get::default_graph_path(),
+        &crate::decision_index::default_state_path("decisions.jsonl"),
+        subjects,
+    )
+}
+
+/// The default reads skip archived rows, and the archive takes retractions
+/// too. A retraction must keep counting, so a store with an archive is read
+/// whole.
+pub(crate) fn at_subjects_in(
+    graph: &Path,
+    jsonl: &Path,
+    subjects: &[&str],
+) -> Result<crate::decision_index::SubjectRows, CoreError> {
+    let (rows, damaged) = if crate::decision_index::graph_archive(graph).exists() {
+        crate::decision_index::read_store_rows_everything(graph, jsonl)
+            .map_err(|error| CoreError::Read(error.0))?
+    } else {
+        match store_rows_at(graph, jsonl) {
+            StoreRead::Rows(rows, damaged) => (rows.as_ref().clone(), damaged),
+            StoreRead::Unreadable(reason) => return Err(CoreError::Read(reason)),
+        }
+    };
+    let mut found = crate::decision_index::rows_at(rows, damaged, subjects);
+    crate::decision_index::drop_expired(&mut found.live, graph);
+    Ok(found)
 }
 
 /// The machine graph rows for expiry and resolution: the shared snapshot,
@@ -403,13 +436,6 @@ fn render_rows(rows: &[Value], damaged: usize, query: &Query) -> Answer {
         decisions.truncate(query.limit as usize);
     }
     let truncated = decisions.len() < uncapped;
-    // The near-miss scan reads the cached rows, never a second store
-    // read: the rows are the same set the CLI's second read would
-    // return within one process lifetime.
-    let near = query
-        .subject
-        .map(|subject| super::decisions_cli::near_miss_subjects(subject, rows, ent.graph))
-        .unwrap_or_default();
     let payload = json!({
         "subject": listing.label,
         "decisions": decisions,
@@ -417,10 +443,6 @@ fn render_rows(rows: &[Value], damaged: usize, query: &Query) -> Answer {
         "truncated": truncated,
         "damaged": listing.damaged,
         "matched_by": Value::Null,
-        "near_misses": near
-            .iter()
-            .map(|(subject, count)| json!({"subject": subject, "count": count}))
-            .collect::<Vec<Value>>(),
     });
     match serde_json::to_vec(&payload) {
         Ok(bytes) => Answer::Bytes(bytes),

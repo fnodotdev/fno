@@ -22,6 +22,11 @@ fn run(bin: &str, args: &[&str]) -> std::process::Output {
         .env("FNO_STATE_DIR", state.path().join("state"))
         .env("FNO_MUX_DIR", state.path().join("mux"))
         .env("GH_CONFIG_DIR", state.path().join("gh"))
+        // The guide reads its text from the plugin: this checkout.
+        .env(
+            "CLAUDE_PLUGIN_ROOT",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../.."),
+        )
         .env_remove("GH_TOKEN")
         .env_remove("GITHUB_TOKEN")
         .env_remove("FNO_AGENT_SELF")
@@ -64,10 +69,18 @@ fn run(bin: &str, args: &[&str]) -> std::process::Output {
         .take(16 * 1024 * 1024)
         .read_to_end(&mut err)
         .expect("read stderr");
+    // Each run has its own folder, and some answers name it. One name for it
+    // lets two runs compare.
+    let folder = state.path().display().to_string();
+    let named = |text: Vec<u8>| {
+        String::from_utf8_lossy(&text)
+            .replace(&folder, "STATE")
+            .into_bytes()
+    };
     std::process::Output {
         status,
-        stdout: out,
-        stderr: err,
+        stdout: named(out),
+        stderr: named(err),
     }
 }
 
@@ -139,17 +152,16 @@ fn fno_agents_table_leaves_answer_help() {
         if node.retired {
             continue;
         }
-        let mut args: Vec<&str> = std::iter::once("agent")
-            .chain(path.iter().copied())
-            .collect();
+        let typed = fno::cli::agents_menu::spelled(&path);
+        let mut args: Vec<&str> = typed.split_whitespace().skip(1).collect();
         args.push("--help");
         let out = run(bin, &args);
         let stdout = String::from_utf8_lossy(&out.stdout);
         let usages = usage_lines(&stdout);
         if out.status.code() != Some(0) || usages.len() != 1 {
             failures.push(format!(
-                "fno agent {} --help exited {:?}; stdout: {}; stderr: {}",
-                path.join(" "),
+                "fno {} exited {:?}; stdout: {}; stderr: {}",
+                args.join(" "),
                 out.status.code(),
                 stdout.lines().next().unwrap_or(""),
                 String::from_utf8_lossy(&out.stderr)
@@ -167,7 +179,7 @@ fn fno_agents_table_leaves_answer_help() {
     let nested = run(bin, &["config", "accounts", "show", "--help"]);
     assert_eq!(nested.status.code(), Some(0));
     assert!(String::from_utf8_lossy(&nested.stdout).contains("fno config accounts show"));
-    let plugins = run(bin, &["config", "plugins", "-h"]);
+    let plugins = run(bin, &["config", "plugin", "-h"]);
     assert_eq!(plugins.status.code(), Some(0));
     assert!(String::from_utf8_lossy(&plugins.stdout).contains("Commands:"));
 }
@@ -242,6 +254,11 @@ fn fno_tsv_rows_answer_help() {
         let out = run(bin, &args);
         assert_eq!(out.status.code(), Some(0), "fno {} --help", group.join(" "));
         let menu = String::from_utf8(out.stdout).expect("group help is UTF-8");
+        // These topics list commands that are typed without the topic word.
+        let mut typed = group.clone();
+        if let ["backlog", "admin" | "link" | "move"] = args.get(..2).unwrap_or_default() {
+            typed.truncate(1);
+        }
         let rows = menu
             .split_once("Commands:")
             .map_or(menu.as_str(), |(_, rows)| rows);
@@ -257,14 +274,14 @@ fn fno_tsv_rows_answer_help() {
             }
             let expected = format!(
                 "fno {}",
-                group
+                typed
                     .iter()
                     .map(String::as_str)
                     .chain([name])
                     .collect::<Vec<_>>()
                     .join(" ")
             );
-            let mut args: Vec<&str> = group.iter().map(String::as_str).collect();
+            let mut args: Vec<&str> = typed.iter().map(String::as_str).collect();
             args.extend([name, "--help"]);
             let out = run(bin, &args);
             let stdout = String::from_utf8_lossy(&out.stdout);
@@ -278,7 +295,7 @@ fn fno_tsv_rows_answer_help() {
                 ));
             }
             if name != "help" && out.status.code() == Some(0) && stdout.contains("\nCommands:\n") {
-                let mut child = group.clone();
+                let mut child = typed.clone();
                 child.push(name.into());
                 if child.len() > 8 {
                     failures.push(format!("group nesting exceeded eight levels: {expected}"));
@@ -340,18 +357,12 @@ fn fno_tsv_rows_answer_help() {
     for (old, new) in fno::command_names::moved_rows() {
         let mut old_args: Vec<&str> = old.split_whitespace().collect();
         old_args.push("--help");
-        let mut new_args: Vec<&str> = new.split_whitespace().collect();
-        new_args.push("--help");
-        let before = run(bin, &old_args);
-        let after = run(bin, &new_args);
-        assert_eq!(before.status.code(), after.status.code(), "{old} -> {new}");
-        assert_eq!(before.stdout, after.stdout, "{old} -> {new}");
-        let notice =
-            format!("fno {old} is now fno {new}; the old spelling goes after one release.\n");
+        let out = run(bin, &old_args);
+        assert_eq!(out.status.code(), Some(2), "{old} -> {new}");
+        assert!(out.stdout.is_empty(), "{old} ran");
         assert_eq!(
-            String::from_utf8_lossy(&before.stderr),
-            format!("{notice}{}", String::from_utf8_lossy(&after.stderr)),
-            "{old}"
+            String::from_utf8_lossy(&out.stderr),
+            format!("fno {old} is now fno {new}. Nothing ran. If a script typed this, run fno update.\n"),
         );
     }
     let bad = run(bin, &["config", "paths", "bogus"]);
@@ -387,4 +398,89 @@ fn fno_transcript_door_answers_help_at_leaf_and_subleaves() {
             args.join(" ")
         );
     }
+}
+
+/// Bare `fno mux app` teaches itself: it names every operation word and a
+/// guide, and that guide answers. The word list comes from the tree, so a new
+/// word fails here until both texts name it.
+#[test]
+fn the_bare_app_refusal_names_every_word_and_a_guide_that_answers() {
+    let bin = env!("CARGO_BIN_EXE_fno");
+    let bare = run(bin, &["mux", "app"]);
+    let refusal = String::from_utf8_lossy(&bare.stderr);
+    assert_eq!(bare.status.code(), Some(2), "{refusal}");
+    assert!(bare.stdout.is_empty());
+    assert!(refusal.contains("`fno whoami guide app`"), "{refusal}");
+
+    let guide = run(bin, &["whoami", "guide", "app"]);
+    let text = String::from_utf8_lossy(&guide.stdout);
+    assert_eq!(
+        guide.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&guide.stderr)
+    );
+    assert!(text.starts_with("## App\n"), "{text}");
+
+    let inventory = fno::cli_args::render_inventory();
+    let words: Vec<&str> = inventory
+        .lines()
+        .filter_map(|row| row.split('\t').next()?.strip_prefix("mux app "))
+        .collect();
+    assert!(words.len() >= 8, "{words:?}");
+    for word in words {
+        assert!(refusal.contains(word), "the refusal lacks {word}");
+        assert!(text.contains(word), "the guide lacks {word}");
+    }
+}
+
+/// Every session start names these four. The words after `whoami` must reach
+/// its render through the front door, which runs itself again on the way.
+#[test]
+fn whoami_guide_status_and_json_reach_their_render() {
+    let bin = env!("CARGO_BIN_EXE_fno");
+    let out = |args: &[&str]| {
+        let out = run(bin, args);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "fno {}: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    // The whole guide, its topic index, and no turn receipt after them.
+    let guide = out(&["whoami", "guide"]);
+    let (body, index) = guide
+        .split_once("\nTopics: fno whoami guide <topic>\n")
+        .expect("the topic index");
+    let topics: Vec<&str> = index
+        .lines()
+        .filter_map(|line| line.split_whitespace().next())
+        .collect();
+    assert_eq!(topics.len(), body.matches("\n## ").count(), "{index}");
+    assert!(topics.contains(&"mail"), "{index}");
+    // One topic is one section of it.
+    let mail = out(&["whoami", "guide", "mail"]);
+    assert!(mail.starts_with("## Mail\n"), "{mail}");
+    assert_eq!(mail.matches("\n## ").count(), 0);
+    assert!(body.contains(mail.trim_end()));
+
+    // Only status carries the events tail, with the flag on either side.
+    for (args, is_status) in [
+        (&["whoami", "--json"][..], false),
+        (&["-J", "whoami"][..], false),
+        (&["whoami", "status", "--json"][..], true),
+        (&["-J", "whoami", "status"][..], true),
+    ] {
+        let json: serde_json::Value = serde_json::from_str(&out(args)).expect("a JSON object");
+        assert!(json.pointer("/project_root").is_some(), "{args:?}");
+        assert_eq!(
+            json.pointer("/events_tail").is_some(),
+            is_status,
+            "{args:?}"
+        );
+    }
+    assert!(out(&["whoami", "status", "--help"]).starts_with("Usage: fno whoami status"));
 }

@@ -201,7 +201,7 @@ fn only_an_identical_wait_on_the_last_stop_counts_as_a_repeat() {
 
 #[allow(clippy::indexing_slicing)]
 fn a_repeated_review_wait_asks_the_lead_and_never_ends_the_fire() {
-    use super::super::person_park::{raise_repeat, settle_repeats, Fire};
+    use super::super::person_park::{raise_held, raise_repeat, settle_repeats, Fire, HeldBy};
     use super::super::Intent;
     let root = crate::paths::DeclaredRoot::declare("repeat-raise");
     let fire = Fire {
@@ -233,6 +233,58 @@ fn a_repeated_review_wait_asks_the_lead_and_never_ends_the_fire() {
         note.contains("failed") && note.contains("no door"),
         "{note}"
     );
+
+    // A live lead's own hold asks nobody. The user's hold asks the user, with
+    // both choices and what each does, once for every worker and every head.
+    let index = crate::provider_cap::questions_path(&crate::paths::AgentsHome::from_env());
+    let store = |kind: &str, data: serde_json::Value| {
+        let row = serde_json::json!({"ts": "2026-12-18T22:00:00Z", "type": kind,
+            "source": "target", "data": data});
+        crate::provider_cap::append_questions_row(&index, &row).unwrap();
+    };
+    let mut cards: Vec<String> = Vec::new();
+    let mut card = |argv: &[String], _: &str| {
+        let after = |flag: &str| &argv[argv.iter().position(|arg| arg == flag).unwrap() + 1];
+        cards.push(std::fs::read_to_string(after("--question-file")).unwrap());
+        let id = format!("q-bb{:02}", cards.len());
+        store(
+            "operator_question",
+            serde_json::json!({"question_id": id, "session_id": "run",
+                "question": "Lift it?", "node": after("--node"),
+                "subject": after("--subject"), "blocks": []}),
+        );
+        (0, id, String::new())
+    };
+    let next = Fire {
+        session_id: "run-2",
+        node_id: "x-2",
+        head_sha: "def",
+        ..fire
+    };
+    let user = |id: &str| HeldBy::User(format!("hold-o/r#7-{id}"));
+    let mut held =
+        |by, fire: &Fire<'_>| raise_held(by, "outside_hold", Some(7), "22:00", fire, &mut card);
+    assert_eq!(held(HeldBy::LiveLead, &fire), None);
+    let note = held(user("d-1"), &fire).unwrap();
+    assert!(note.contains("asks the user"), "{note}");
+    // The open card answers for the next commit and the next worker.
+    assert!(held(user("d-1"), &next).is_some());
+    let close = |id: &str, field: &str, words: &str| {
+        store(
+            "operator_question_closed",
+            serde_json::json!({"question_id": id, field: words}),
+        );
+    };
+    close("q-bb01", "reason", "node-closed: x-1 done");
+    let again = held(user("d-1"), &next);
+    assert!(again.is_some(), "one node's close is no answer");
+    close("q-bb02", "answer", "Keep it");
+    assert_eq!(held(user("d-1"), &fire), None, "an answer settles the hold");
+    assert!(held(user("d-2"), &next).is_some(), "a new hold asks again");
+    assert_eq!(cards.len(), 3, "{cards:?}");
+    let options = crate::escalation::parse(&cards[0]).options;
+    assert_eq!(options.len(), 2, "{}", cards[0]);
+    assert!(options.iter().all(|option| !option.next.trim().is_empty()));
 
     // The row it opened closes once a stop no longer carries that wait.
     let subject = asks[0]

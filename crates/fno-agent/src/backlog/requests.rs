@@ -1,4 +1,4 @@
-//! `fno backlog add requests`: the owner-run import from the public board.
+//! `fno backlog import-requests`: the owner-run import from the public board.
 //!
 //! Reads open GitHub issues carrying both the request label and the
 //! maintainer-applied approval label through the tracker's `list_labeled`,
@@ -313,7 +313,7 @@ fn help_text() -> String {
     "Import approved board requests from GitHub issues.\n\
      \n\
      USAGE:\n\
-     \x20   fno backlog add requests [--project <slug>] [--repo <owner/repo>]\n\
+     \x20   fno backlog import-requests [--project <slug>] [--repo <owner/repo>]\n\
      \x20       [--label <name>] [--approved-label <name>] [--limit <n>]\n\
      \x20       [--max-new <n>] [--max-open <n>] [--max-per-author <n>]\n\
      \x20       [--epic <n>] [--apply] [--json]\n\
@@ -353,9 +353,8 @@ fn positive_usize(raw: &str) -> Option<usize> {
 /// `owner/repo` out of the project root's origin remote, through the
 /// publish command's parser.
 fn origin_repo(root: &Path) -> Option<String> {
-    let out = std::process::Command::new("git")
+    let out = fno_proto::git::git_in(root)
         .args(["remote", "get-url", "origin"])
-        .current_dir(root)
         .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {

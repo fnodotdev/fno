@@ -132,8 +132,8 @@ fn birth_hands_over_only_the_parent_claim_and_checks_twice_across_restarts() {
     assert_eq!(armed.notices, 0);
     let mut notices = Vec::new();
     let mut deliver = |argv: &[String], _: &str| {
-        assert_eq!(argv[8], parent);
-        notices.push(argv[9].clone());
+        assert_eq!(argv[7], parent);
+        notices.push(argv[8].clone());
         (0, "accepted-new-turn".into(), String::new())
     };
     run_pass(&home, armed.deadline - 1, &mut deliver).unwrap();
@@ -201,6 +201,144 @@ fn birth_hands_over_only_the_parent_claim_and_checks_twice_across_restarts() {
     state::update_registry(&home.registry_json(), |r| r.entries[0].tool_calls = Some(1)).unwrap();
     run_pass(&home, rearmed, &mut failed).unwrap();
     assert!(read_check().finished, "observed tools suppress the notice");
+}
+
+/// A birth whose node came only from its parent launch never takes the
+/// parent's claim: a side session of a worker is not the worker. A row that
+/// names the node itself still transfers, so both arms run in one fixture.
+#[test]
+fn a_parent_basis_birth_leaves_the_node_claim_with_its_holder() {
+    let _lock = claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    struct Restore(Vec<(&'static str, Option<std::ffi::OsString>)>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            for (key, value) in &self.0 {
+                match value {
+                    Some(value) => std::env::set_var(key, value),
+                    None => std::env::remove_var(key),
+                }
+            }
+        }
+    }
+    let _restore = Restore(
+        ["FNO_AGENT_HOME", "FNO_CLAIMS_ROOT", "FNO_CONFIG"]
+            .into_iter()
+            .map(|key| (key, std::env::var_os(key)))
+            .collect(),
+    );
+    let temp = tempfile::tempdir().unwrap();
+    let home = AgentsHome::at(temp.path().join("agents"));
+    let cwd = temp.path().join("repo");
+    std::fs::create_dir_all(&cwd).unwrap();
+    std::env::set_var("FNO_AGENT_HOME", home.root());
+    std::env::set_var("FNO_CLAIMS_ROOT", temp.path());
+    let config = temp.path().join("config.toml");
+    std::fs::write(&config, "[agents]\nfirst_check_minutes = 5\n").unwrap();
+    std::env::set_var("FNO_CONFIG", &config);
+    let parent = "0f0e7865-86b8-4a9e-8d99-6bd94b0ea9c9";
+    let cwd_s = cwd.to_string_lossy().into_owned();
+    let emitter = EventEmitter::new(home.events_jsonl(), "daemon");
+    let birth = |name: &str, child: &str, cwd: &str| {
+        emitter
+            .emit(
+                "agent_spawned",
+                &json!({"name": name, "spawned_by_session": parent, "harness_session_id": child, "cwd": cwd}),
+            )
+            .unwrap();
+    };
+    // The refuse arm: the row's node came only from its parent launch
+    // (node_basis "parent"), so the birth leaves the claim with its holder.
+    let side_child = "30a22982-fbc8-4e64-b848-4b82c68a17b3";
+    let side_node = "x-parent-basis-node";
+    let mut row = RegistryEntry::new(
+        Some(side_child.into()),
+        Lineage::captured((
+            Some(parent.into()),
+            Some("claude".into()),
+            Some(cwd_s.clone()),
+        )),
+    );
+    row.name = "side-session".into();
+    row.harness = Some("codex".into());
+    row.origin = Some("spawn".into());
+    row.status = crate::AgentStatus::Busy;
+    row.node = Some(side_node.into());
+    row.node_basis = Some("parent".into());
+    row.cwd = cwd_s.clone();
+    row.created_at = crate::daemon::now_rfc3339_like();
+    state::update_registry(&home.registry_json(), |r| r.entries.push(row.clone())).unwrap();
+    let opts = AcquireOpts {
+        pid: Some(std::process::id()),
+        ttl_ms: Some(7_200_000),
+        identity: Some((parent.into(), "claude".into())),
+        events_dir: Some(temp.path().join("events")),
+        ..Default::default()
+    };
+    assert!(matches!(
+        claims::acquire(
+            &format!("node:{side_node}"),
+            &format!("target-session:{parent}"),
+            opts.clone()
+        ),
+        claims::AcquireOutcome::Acquired(_)
+    ));
+    birth("side-session", side_child, &row.cwd);
+    let (_, side_claim) = claims::status(&format!("node:{side_node}"), None);
+    assert_eq!(
+        side_claim.unwrap().holder,
+        format!("target-session:{parent}"),
+        "a parent-basis birth never moves the claim"
+    );
+    // Nor does a child whose first message only mentioned the node.
+    state::update_registry(&home.registry_json(), |r| {
+        for e in r.entries.iter_mut().filter(|e| e.name == "side-session") {
+            e.node_basis = Some("first-turn".into());
+        }
+    })
+    .unwrap();
+    birth("side-session", side_child, &row.cwd);
+    let (_, side_claim) = claims::status(&format!("node:{side_node}"), None);
+    assert_eq!(
+        side_claim.unwrap().holder,
+        format!("target-session:{parent}"),
+        "a mention-bound birth never moves the claim"
+    );
+    // The admit arm: the row names the node itself, so the transfer runs.
+    let named_child = "41b33a93-acd9-5f75-c959-5c93d79f28c4";
+    let named_node = "x-explicit-node";
+    let mut named = RegistryEntry::new(
+        Some(named_child.into()),
+        Lineage::captured((
+            Some(parent.into()),
+            Some("claude".into()),
+            Some(cwd_s.clone()),
+        )),
+    );
+    named.name = "named-worker".into();
+    named.harness = Some("codex".into());
+    named.origin = Some("spawn".into());
+    named.status = crate::AgentStatus::Busy;
+    named.node = Some(named_node.into());
+    named.cwd = cwd_s;
+    named.created_at = crate::daemon::now_rfc3339_like();
+    state::update_registry(&home.registry_json(), |r| r.entries.push(named.clone())).unwrap();
+    assert!(matches!(
+        claims::acquire(
+            &format!("node:{named_node}"),
+            &format!("target-session:{parent}"),
+            opts
+        ),
+        claims::AcquireOutcome::Acquired(_)
+    ));
+    birth("named-worker", named_child, &named.cwd);
+    let (_, named_claim) = claims::status(&format!("node:{named_node}"), None);
+    assert_eq!(
+        named_claim.unwrap().holder,
+        format!("target-session:{named_child}"),
+        "an explicit-node birth still transfers"
+    );
 }
 
 /// The demanded collision test: two back-to-back same-slug spawns mint
@@ -376,6 +514,7 @@ fn consult_worker_line_answers_an_allowed_lane_and_none_off_it() {
             "[agents.consult]\nlanes = [\"zai-flash\"]\n\n[[routing.models]]\nname = \"zai-flash\"\nharness = \"claude\"\nmodel = \"glm-5.3-flash[1m]\"\n",
         )
         .unwrap();
+    crate::agents_config::read_as_machine_file(&root.join(".fno/config.toml"));
     let mut row = RegistryEntry::default();
     row.harness = Some("claude".into());
     row.model = Some("glm-5.3-flash[1m]".into());
@@ -447,7 +586,7 @@ fn an_idle_spare_settles_the_check_and_a_claimed_spare_still_mails() {
     state::write_json_atomic(&path, &check).unwrap();
     let mut mails: Vec<String> = Vec::new();
     let mut deliver = |argv: &[String], _: &str| {
-        mails.push(argv.get(9).cloned().unwrap_or_default());
+        mails.push(argv.get(8).cloned().unwrap_or_default());
         (0, "accepted-new-turn".into(), String::new())
     };
     run_pass(&home, claims::now_ms(), &mut deliver).unwrap();
@@ -506,7 +645,7 @@ fn a_claimed_spare_still_evaluates_progress_normally() {
     state::write_json_atomic(&path, &check).unwrap();
     let mut mails: Vec<String> = Vec::new();
     let mut deliver = |argv: &[String], _: &str| {
-        mails.push(argv.get(9).cloned().unwrap_or_default());
+        mails.push(argv.get(8).cloned().unwrap_or_default());
         (0, "accepted-new-turn".into(), String::new())
     };
     run_pass(&home, claims::now_ms(), &mut deliver).unwrap();

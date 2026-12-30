@@ -1,6 +1,7 @@
 //! The daemon's 300-second machine sample arm.
 
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
+use crate::footprint_cause::program_label;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -719,7 +720,7 @@ fn notice_body(reason: &str, sample: &MachineSample) -> String {
     let top: Vec<String> = sample
         .top_cpu
         .iter()
-        .map(|row| format!("{} ({:.1}%)", row.command, row.cpu_pct))
+        .map(|row| format!("{} ({:.1}%)", program_label(&row.command), row.cpu_pct))
         .collect();
     if !top.is_empty() {
         body.push_str(" top: ");

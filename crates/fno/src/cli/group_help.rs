@@ -72,7 +72,6 @@ const DOCTOR: &[(&str, &str)] = &[
     ("stalls", "stalled sessions"),
     ("telemetry", "the opt-in daily usage report"),
     ("test", "run tests with the worktree's paths"),
-    ("update", "update fno"),
 ];
 
 /// The `do target` group's commands.

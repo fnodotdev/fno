@@ -6,7 +6,7 @@
 //! implementation. This test pins the two copies byte-for-byte, the way
 //! `codex_shared_daemon_attach.rs` already does for codex, so a change to
 //! either fails here rather than drifting into a viewport that opens a
-//! different session from the one `fno agent attach` opens.
+//! different session from the one `fno agent session attach` opens.
 
 use fno_agent::pi::{duplicate_resume_refusal, encode_cwd, pi_attach_argv, SessionLookup};
 use std::path::{Path, PathBuf};

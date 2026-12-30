@@ -21,7 +21,7 @@ The fleet map carries less than the layout, so a remote row joins its band by th
 | harness | its harness |
 | none | its machine band, with no band below it |
 
-The Created and Modified sorts read a remote row's start and last-message times, so recency orders remote rows too. A pin is a keep mark on the machine that runs the session. The fleet map carries it, so a pinned remote row sorts first like a local one. `ctrl+t` on a remote row runs `fno agent reap --keep` on that machine over ssh. The new pin shows at the next beat, up to 75 seconds later. A machine whose beat is stale raises no needs-input alert, because you cannot act on it from here.
+The Created and Modified sorts read a remote row's start and last-message times, so recency orders remote rows too. A pin is a keep mark on the machine that runs the session. The fleet map carries it, so a pinned remote row sorts first like a local one. `ctrl+t` on a remote row runs `fno agent registry reap --keep` on that machine over ssh. The new pin shows at the next beat, up to 75 seconds later. A machine whose beat is stale raises no needs-input alert, because you cannot act on it from here.
 
 A remote row is named `name@host`. Peek and mail already route that address. It paints the same three lines as a local row: the name, then the model, cost and times, then the context, compaction and token counts with the last line the session wrote. Under a machine band the row says no `remote` and no machine name, because the band already says it. A count its own machine has no reading for stays hidden. A card never shows a zero it did not read. The activity ramp stays blank on a remote row, because it needs a reading every five seconds and the beat comes every 60 seconds. A stale machine reads `offline` on its band. A list that shows a remote row away from its band, such as the portal picker, names the machine in the `name@host` address.
 
@@ -53,7 +53,7 @@ Keys carry no author on the wire. Both ends are the same person, so the far door
 | Exit | Meaning | The pane does |
 |---|---|---|
 | 0 | You left | Closes |
-| 2 | Usage, or a host build with no `--link` | Stops and names `fno doctor update` |
+| 2 | Usage, or a host build with no `--link` | Stops and names `fno update` |
 | 3 | The session is gone | Stops and says so |
 | 4, or ssh 255, or a signal | A lost path | Keeps the last screen and redials |
 
@@ -71,4 +71,4 @@ Between drives the pane keeps the host's tile. A drive from this terminal takes 
 
 ## Test it by hand
 
-A terminal that never answers the image query leaves the client's query thread blocked on stdin. That thread eats the next input and restores cooked mode, so a mouse report waits in the line buffer until a newline arrives. A real terminal answers. A pty harness must answer the query or set `FNO_MUX_IMAGE_PROTOCOL=halfblocks`, or every click reads as a dead row.
+A terminal that never answers the image query makes the client wait 2 s at start, then use half-blocks. A pty harness can set `FNO_MUX_IMAGE_PROTOCOL=halfblocks` to skip the wait.

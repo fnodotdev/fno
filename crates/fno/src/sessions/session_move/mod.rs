@@ -12,6 +12,7 @@ mod all;
 mod carry;
 mod code;
 mod cutover;
+mod guard;
 
 use crate::harness::{AsHarness, Harness};
 use crate::transcript_transfer;
@@ -145,7 +146,8 @@ pub struct Facts {
     pub worktree: PathBuf,
     pub branch: String,
     pub head: String,
-    pub dirty: bool,
+    /// `None` when git did not say whether the tree holds unsaved work.
+    pub dirty: Option<bool>,
     pub transcript: Option<Transcript>,
     pub canon_doc: Option<PathBuf>,
     /// The repo's absolute common dir, the push target on the far side.
@@ -154,6 +156,8 @@ pub struct Facts {
     pub sidecar: Option<PathBuf>,
     /// The `<session-id>.fno.json` origin record beside it, when it exists.
     pub origin_record: Option<PathBuf>,
+    /// The row to carry, `None` only when the row has no session id.
+    pub record: Option<guard::Record>,
 }
 
 /// One move, fully described and ordered.
@@ -172,6 +176,9 @@ pub struct MovePlan {
     pub common_dir: PathBuf,
     pub sidecar: Option<PathBuf>,
     pub origin_record: Option<PathBuf>,
+    pub row_json: String,
+    pub route_settings: Option<PathBuf>,
+    pub account: Option<String>,
     pub claims: Vec<String>,
     pub host: String,
     pub from_host: String,
@@ -193,6 +200,7 @@ pub enum Refusal {
         name: String,
         detail: String,
     },
+    UnreadTree(PathBuf),
     TargetUnreachable {
         host: String,
         detail: String,
@@ -213,6 +221,14 @@ pub enum Refusal {
         source: u64,
         target: u64,
     },
+    /// A proof the guard module owns: the worktree, the target's work, the row.
+    Guard(guard::Blocked),
+}
+
+impl From<guard::Blocked> for Refusal {
+    fn from(blocked: guard::Blocked) -> Self {
+        Refusal::Guard(blocked)
+    }
 }
 
 impl fmt::Display for Refusal {
@@ -229,6 +245,11 @@ impl fmt::Display for Refusal {
             Refusal::NoTranscript { name, detail } => {
                 write!(f, "no transcript to move for {name}: {detail}")
             }
+            Refusal::UnreadTree(p) => write!(
+                f,
+                "git did not say whether {} holds unsaved work; run git status there, then retry",
+                p.display()
+            ),
             Refusal::TargetUnreachable { host, detail } => {
                 write!(f, "cannot reach {host} over ssh with fno installed: {detail}")
             }
@@ -251,6 +272,7 @@ impl fmt::Display for Refusal {
                 "{host}:{} is newer than the source copy (target mtime {target}, source mtime {source}); the move stops before it overwrites newer work",
                 path.display()
             ),
+            Refusal::Guard(blocked) => fmt::Display::fmt(blocked, f),
         }
     }
 }
@@ -379,8 +401,20 @@ pub fn build_plan(
         name: row.name.clone(),
         detail: "none found under the claude projects dir".into(),
     })?;
+    let dirty = facts
+        .dirty
+        .ok_or_else(|| Refusal::UnreadTree(facts.worktree.clone()))?;
+    let record = facts.record.ok_or_else(|| {
+        Refusal::Guard(guard::Blocked::NoRowRecord {
+            name: row.name.clone(),
+            detail: "no record was read".into(),
+        })
+    })?;
     let cwd = PathBuf::from(row.cwd.clone().unwrap_or_default());
     Ok(MovePlan {
+        row_json: record.row_json,
+        route_settings: record.route_settings,
+        account: record.account,
         name: row.name.clone(),
         session_id,
         harness: row.harness.clone(),
@@ -388,7 +422,7 @@ pub fn build_plan(
         worktree: facts.worktree,
         branch: facts.branch,
         head: facts.head,
-        dirty: facts.dirty,
+        dirty,
         transcript,
         canon_doc: facts.canon_doc,
         common_dir: facts.common_dir,
@@ -397,7 +431,7 @@ pub fn build_plan(
         from_host: from_host.to_string(),
         claims: row.node.iter().map(|n| format!("node:{n}")).collect(),
         host: host.to_string(),
-        steps: steps_for(facts.dirty),
+        steps: steps_for(dirty),
     })
 }
 
@@ -424,14 +458,20 @@ pub struct Output {
 /// and a dry run can prove it ran no ssh.
 pub trait Shell {
     fn run(&self, program: &str, args: &[String]) -> Result<Output, Fault>;
+
+    /// The repositories checked out inside the tree at `dir`, `None` when git
+    /// gives no answer.
+    fn nested_repos(&self, dir: &Path) -> Option<Vec<PathBuf>> {
+        fno_proto::git::nested_repos(dir, None)
+    }
 }
 
 pub struct RealShell;
 
 impl Shell for RealShell {
     fn run(&self, program: &str, args: &[String]) -> Result<Output, Fault> {
-        let mut command = std::process::Command::new(program);
-        command.args(args).stdin(std::process::Stdio::null());
+        let mut command = fno_proto::git::tool_in(program, args, ".");
+        command.stdin(std::process::Stdio::null());
         let out = crate::process_admission::std_output(&mut command)
             .map_err(|e| Fault(format!("{program}: {e}")))?;
         Ok(Output {
@@ -623,7 +663,7 @@ pub fn parse_rows(stdout: &str) -> Result<Vec<Row>, Fault> {
         })
 }
 
-const LIST_ARGS: [&str; 5] = ["agents", "session", "list", "--all", "--json"];
+const LIST_ARGS: [&str; 5] = ["agent", "session", "list", "--all", "--json"];
 
 /// The rows of this host's registry, from `fno agent session list`.
 pub fn read_rows(shell: &dyn Shell) -> Result<Vec<Row>, Fault> {
@@ -668,14 +708,29 @@ fn real_locate(sid: &str) -> Option<Transcript> {
 }
 
 /// Read the source-side facts for one row.
-fn gather_facts(shell: &dyn Shell, row: &Row, locate: Locate<'_>) -> Facts {
-    let cwd = row.cwd.clone().unwrap_or_default();
-    let worktree = git_line(shell, &cwd, &["rev-parse", "--show-toplevel"]).unwrap_or(cwd.clone());
+fn gather_facts(shell: &dyn Shell, row: &Row, locate: Locate<'_>) -> Result<Facts, Refusal> {
+    let transcript = row.harness_session_id.as_deref().and_then(locate);
+    let sid = row.harness_session_id.as_deref().filter(|s| !s.is_empty());
+    let record = sid
+        .map(|sid| guard::read_record(shell, &row.name, sid))
+        .transpose()?;
+    let found = guard::find_worktree(
+        shell,
+        row,
+        sid.unwrap_or_default(),
+        record.as_ref().and_then(|r| r.manifest_cwd.as_deref()),
+        transcript.as_ref().map(|t| t.path.as_path()),
+    )?;
+    let worktree = found.display().to_string();
     let branch =
         git_line(shell, &worktree, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_default();
-    let dirty =
-        git_line(shell, &worktree, &["status", "--porcelain"]).is_some_and(|s| !s.is_empty());
-    let transcript = row.harness_session_id.as_deref().and_then(locate);
+    // `git status` does not say whether a nested repository holds work, and the
+    // sync takes the whole tree. A read that fails is no answer to either.
+    let nested = shell.nested_repos(Path::new(&worktree));
+    let status = git_line(shell, &worktree, &["status", "--porcelain"]);
+    let dirty = nested
+        .zip(status)
+        .map(|(nested, status)| !nested.is_empty() || !status.is_empty());
     let canon_doc = row.role_scope.as_deref().and_then(|scope| {
         let out = shell
             .run(
@@ -698,7 +753,8 @@ fn gather_facts(shell: &dyn Shell, row: &Row, locate: Locate<'_>) -> Facts {
         .map(|t| beside_transcript(&t.path, row.harness_session_id.as_deref().unwrap_or("")))
         .unwrap_or((None, None));
     let head = git_line(shell, &worktree, &["rev-parse", "HEAD"]).unwrap_or_default();
-    Facts {
+    Ok(Facts {
+        record,
         worktree: PathBuf::from(worktree),
         branch,
         head,
@@ -708,7 +764,7 @@ fn gather_facts(shell: &dyn Shell, row: &Row, locate: Locate<'_>) -> Facts {
         common_dir,
         sidecar,
         origin_record,
-    }
+    })
 }
 
 /// The `<sid>/` sidecar dir and the `<sid>.fno.json` origin record that sit
@@ -722,47 +778,26 @@ fn beside_transcript(transcript: &Path, sid: &str) -> (Option<PathBuf>, Option<P
     )
 }
 
-/// Refuse a target whose paths the move cannot trust: a path with an
-/// unsafe character, a worktree path holding another branch, or a copy
-/// newer than the source's. Runs before any step touches either machine.
+/// Refuse a target the move cannot trust: a path with an unsafe character, a
+/// row it cannot take, a worktree holding other work, or a copy newer than
+/// the source's. Runs before any step touches either machine.
 pub fn preflight_paths(shell: &dyn Shell, plan: &MovePlan) -> Result<(), Refusal> {
     let mut paths = vec![&plan.worktree, &plan.common_dir, &plan.transcript.path];
     paths.extend(
         plan.sidecar
             .iter()
             .chain(&plan.origin_record)
-            .chain(&plan.canon_doc),
+            .chain(&plan.canon_doc)
+            .chain(&plan.route_settings),
     );
     if let Some(bad) = paths.into_iter().find(|p| !path_is_plain(p)) {
         return Err(Refusal::UnsafePath(bad.clone()));
     }
-    let probe = format!(
-        "git -C {0} rev-parse --abbrev-ref HEAD && git -C {0} rev-parse HEAD",
-        plan.worktree.display()
-    );
-    let held = shell
-        .run("ssh", &ssh_argv(&plan.host, &login(&probe)))
-        .ok()
-        .filter(|o| o.code == 0)
-        .map(|o| o.stdout)
-        .unwrap_or_default();
-    let mut lines = held.lines();
-    let held_branch = lines.next().unwrap_or("").trim();
-    let held_head = lines.next().unwrap_or("").trim();
-    // The same branch at another commit would run stale code, and a push
-    // cannot move a checked-out branch, so the move refuses instead.
-    let stale = held_branch == plan.branch && held_head != plan.head;
-    if !held_branch.is_empty() && (held_branch != plan.branch || stale) {
-        return Err(Refusal::TargetHoldsOther {
-            host: plan.host.clone(),
-            path: plan.worktree.clone(),
-            branch: if stale {
-                format!("{held_branch} at {held_head}")
-            } else {
-                held_branch.to_string()
-            },
-        });
+    if let Some(route) = plan.route_settings.as_deref().filter(|p| !p.is_file()) {
+        return Err(guard::Blocked::MissingRoute(route.to_path_buf()).into());
     }
+    guard::check_target_row(shell, plan)?;
+    guard::check_target(shell, plan)?;
     for path in std::iter::once(&plan.transcript.path).chain(&plan.canon_doc) {
         let (Some(source), Some(target)) =
             (local_mtime(path), remote_mtime(shell, &plan.host, path))
@@ -820,7 +855,9 @@ pub fn move_one(opts: &Options, shell: &dyn Shell, local_host: &str, locate: Loc
         Ok(row) => row,
         Err(r) => return refuse(r),
     };
-    let plan = match build_plan(row, gather_facts(shell, row, locate), to, local_host) {
+    let plan =
+        gather_facts(shell, row, locate).and_then(|facts| build_plan(row, facts, to, local_host));
+    let plan = match plan {
         Ok(plan) => plan,
         Err(r) => return refuse(r),
     };
@@ -835,7 +872,12 @@ pub fn move_one(opts: &Options, shell: &dyn Shell, local_host: &str, locate: Loc
     for step in plan.steps.iter().copied().filter(|s| *s != Step::Preflight) {
         if let Err(e) = dispatch(&plan, step, shell) {
             eprintln!("fno agent session move: {e}");
-            if stopped {
+            if let Some(left) = guard::left_behind(&plan, step) {
+                eprintln!("on {}: {left}; run the move again to finish it", plan.host);
+            }
+            if !stopped && step != Step::StopSource {
+                eprintln!("the source was not stopped; it runs on as before");
+            } else {
                 eprintln!(
                     "the source is stopped and its row stays; resume it here with: fno agent session resume {}",
                     plan.name
@@ -846,6 +888,12 @@ pub fn move_one(opts: &Options, shell: &dyn Shell, local_host: &str, locate: Loc
         stopped |= step == Step::StopSource;
     }
     println!("moved: {} {} -> {}", plan.name, plan.session_id, plan.host);
+    if let Some(scope) = row.role_scope.as_deref().filter(|s| !s.is_empty()) {
+        println!(
+            "{} moved without its role (scope {scope}); a lead on {} grants it",
+            plan.name, plan.host
+        );
+    }
     0
 }
 

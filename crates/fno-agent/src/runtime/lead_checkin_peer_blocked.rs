@@ -43,7 +43,7 @@ impl BlockedPeer {
     pub(crate) fn line(&self) -> String {
         format!(
             "PEER BLOCKED: {} ({}) looping on Stop-hook refusals since {} ({} trailing blocked rows); \
-             fno agent resume {} restores the promoted sandbox and objective",
+             fno agent session resume {} restores the promoted sandbox and objective",
             self.holder, self.harness, self.since, self.rows, self.holder
         )
     }

@@ -49,27 +49,38 @@ fn streak_parks_the_third_identical_failure_and_clears_on_success() {
     let key = "shape";
     // One refusal parks nothing.
     record_at(&path, 1_000, key, true, "d1", "cmd");
-    assert!(park_reason(&path, 1_001, key).is_none());
+    assert!(park_reason(&path, 1_001, key, true).is_none());
     // The second identical refusal parks the third attempt.
     record_at(&path, 1_002, key, true, "d1", "cmd");
-    let parked = park_reason(&path, 1_003, key).unwrap();
+    let parked = park_reason(&path, 1_003, key, true).unwrap();
     assert!(parked.contains("parked"), "{parked}");
     assert!(parked.contains("fno backlog idea"), "{parked}");
+    // An untracked project's text drops the `fno backlog idea` naming.
+    let parked_untracked = park_reason(&path, 1_003, key, false).unwrap();
+    assert!(parked_untracked.contains("parked"), "{parked_untracked}");
+    assert!(
+        !parked_untracked.contains("fno backlog idea"),
+        "{parked_untracked}"
+    );
+    assert!(
+        parked_untracked.contains("mail your lead"),
+        "{parked_untracked}"
+    );
     // A changed answer restarts the streak at one.
     record_at(&path, 1_004, key, true, "d2", "cmd");
-    assert!(park_reason(&path, 1_005, key).is_none());
+    assert!(park_reason(&path, 1_005, key, true).is_none());
     // Identical twice again reaches the threshold from the restart.
     record_at(&path, 1_006, key, true, "d2", "cmd");
     record_at(&path, 1_007, key, true, "d2", "cmd");
-    assert!(park_reason(&path, 1_008, key).is_some());
+    assert!(park_reason(&path, 1_008, key, true).is_some());
     // A success clears the shape entirely.
     record_at(&path, 1_009, key, false, "", "cmd");
-    assert!(park_reason(&path, 1_010, key).is_none());
+    assert!(park_reason(&path, 1_010, key, true).is_none());
     // The TTL reads a stale streak as fresh.
     record_at(&path, 2_000, key, true, "d3", "cmd");
     record_at(&path, 2_001, key, true, "d3", "cmd");
-    assert!(park_reason(&path, 2_002, key).is_some());
-    assert!(park_reason(&path, 2_000 + ENTRY_TTL_SECS + 1, key).is_none());
+    assert!(park_reason(&path, 2_002, key, true).is_some());
+    assert!(park_reason(&path, 2_000 + ENTRY_TTL_SECS + 1, key, true).is_none());
     // Whitespace runs collapse inside one shape; a different command
     // is a different shape.
     let cwd = Path::new("/repo");
@@ -124,8 +135,8 @@ fn streak_parks_the_third_identical_failure_and_clears_on_success() {
         &output_digest(&payload_failed),
         "fno lead escalate",
     );
-    assert!(park_reason(&target, 3_002, &key2).is_some());
+    assert!(park_reason(&target, 3_002, &key2, true).is_some());
     // A success payload's digest reads empty and the clear path runs.
     record_at(&target, 3_003, &key2, false, "", "fno lead escalate");
-    assert!(park_reason(&target, 3_004, &key2).is_none());
+    assert!(park_reason(&target, 3_004, &key2, true).is_none());
 }

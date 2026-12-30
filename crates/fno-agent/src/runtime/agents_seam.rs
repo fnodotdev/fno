@@ -250,7 +250,7 @@ fn resume_handle_notice(name: &str, harness: &str, handle: &str) -> String {
         "WARN: removing the {harness} session record for {name} ({handle}).\n\
          \x20     The transcript stays on disk.\n\
          {recovery_line}\
-         \x20     Reverse it with: fno agent adopt {handle}\n"
+         \x20     Reverse it with: fno agent registry adopt {handle}\n"
     )
 }
 

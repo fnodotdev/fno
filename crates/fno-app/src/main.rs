@@ -9,6 +9,9 @@ struct Args {
     /// The mux session to attach to (default: FNO_SERVER, then `default`).
     #[arg(long)]
     session: Option<String>,
+    /// Watch a paired remote host.
+    #[arg(long)]
+    remote: Option<String>,
     /// The terminal font family. Overrides `app.font` in the global
     /// config, which the Settings page writes.
     #[arg(long)]
@@ -24,7 +27,8 @@ struct Args {
     #[arg(long, value_enum)]
     mode: Option<fno_app::MainView>,
     /// Show this session's chat instead of the focused agent's:
-    /// `<harness>:<id|newest>` (claude, codex or opencode), a bare session id
+    /// `<harness>:<id|newest>` (claude, codex, opencode, pi, omp or
+    /// footnote; fnh is an alias), a bare session id
     /// (the transcript carrying it names the harness), or `newest` (claude:
     /// the newest transcript in the current project, ranked by session
     /// start; codex: the newest in its sessions tree). With --probe, print
@@ -115,6 +119,20 @@ struct Args {
     /// Needs --shot-own-world.
     #[arg(long = "shot-keys", hide = true, requires = "shot_own_world")]
     shot_keys: Option<String>,
+    /// The shot window's size in points. Shot-only.
+    #[arg(long = "shot-size", value_name = "WxH", value_parser = parse_size, default_value = "1360x840", hide = true)]
+    shot_size: (f32, f32),
+    /// HQ state --shot opens. Shot-only.
+    #[arg(long = "shot-hq", value_enum, hide = true)]
+    shot_hq: Option<fno_app::HqShot>,
+    /// Paint a sample fleet of this many agents. Shot-only.
+    #[arg(long = "shot-agents", hide = true)]
+    shot_agents: Option<usize>,
+    /// The chat composer's last-send state the frame seeds: `sending`,
+    /// `sent`, `pasted` (a delivered paste fallback), or `refused`.
+    /// Shot-only.
+    #[arg(long = "shot-mail", value_enum, hide = true)]
+    shot_mail: Option<ShotMail>,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -189,6 +207,25 @@ enum ShotUpdate {
     Notes,
 }
 
+/// The --shot-mail values: the four chat-composer send states.
+#[derive(clap::ValueEnum, Clone)]
+enum ShotMail {
+    Sending,
+    Sent,
+    /// A delivered paste fallback: mail was refused, but the pane got it.
+    Pasted,
+    Refused,
+}
+
+fn into_mail_shot(m: ShotMail) -> fno_app::MailShot {
+    match m {
+        ShotMail::Sending => fno_app::MailShot::Sending,
+        ShotMail::Sent => fno_app::MailShot::Sent,
+        ShotMail::Pasted => fno_app::MailShot::Pasted,
+        ShotMail::Refused => fno_app::MailShot::Refused,
+    }
+}
+
 /// The --shot-find values.
 #[derive(clap::ValueEnum, Clone)]
 enum ShotFind {
@@ -204,9 +241,21 @@ fn parse_point(s: &str) -> Option<(f64, f64)> {
     Some((x.trim().parse().ok()?, y.trim().parse().ok()?))
 }
 
+/// Parse the --shot-size WxH pair.
+fn parse_size(s: &str) -> Result<(f32, f32), std::num::ParseFloatError> {
+    let (w, h) = s.split_once('x').unwrap_or((s, ""));
+    Ok((w.parse()?, h.parse()?))
+}
+
 /// The --shot-ui values.
 #[derive(clap::ValueEnum, Clone)]
 enum ShotUi {
+    RemoteHosts,
+    RemoteCode,
+    RemoteChat,
+    RemoteTerminal,
+    RemoteOldServer,
+    RemoteReconnect,
     /// The first agent's row menu, opened as a right-click opens it.
     RowMenu,
     /// The same menu for an agent that carries a node.
@@ -239,28 +288,33 @@ enum ShotSettings {
     Updates,
 }
 
+/// `fno-app version`: the crate version and the revision it was built from.
+fn print_version(json: bool) {
+    #[derive(serde::Deserialize)]
+    struct Stamp {
+        crates_rev: String,
+        dirty: bool,
+    }
+    let v = version_json();
+    if json {
+        println!("{v}");
+        return;
+    }
+    let line = match serde_json::from_value::<Stamp>(v) {
+        Ok(s) => {
+            let dirty = if s.dirty { "-dirty" } else { "" };
+            let rev = s.crates_rev.get(..12).unwrap_or(&s.crates_rev);
+            format!("{rev}{dirty}")
+        }
+        Err(_) => "unknown".to_string(),
+    };
+    println!("fno-app {} ({line})", env!("CARGO_PKG_VERSION"));
+}
+
 fn main() {
     let args = Args::parse();
     if let Some(Command::Version { json }) = &args.command {
-        let v = version_json();
-        if *json {
-            println!("{v}");
-        } else {
-            #[derive(serde::Deserialize)]
-            struct Stamp {
-                crates_rev: String,
-                dirty: bool,
-            }
-            let line = match serde_json::from_value::<Stamp>(v) {
-                Ok(s) => {
-                    let dirty = if s.dirty { "-dirty" } else { "" };
-                    let rev = s.crates_rev.get(..12).unwrap_or(&s.crates_rev);
-                    format!("{rev}{dirty}")
-                }
-                Err(_) => "unknown".to_string(),
-            };
-            println!("fno-app {} ({line})", env!("CARGO_PKG_VERSION"));
-        }
+        print_version(*json);
         return;
     }
     if args.shot_host_icon_computer {
@@ -288,6 +342,12 @@ fn main() {
             }),
             tap: args.shot_tap.as_deref().and_then(parse_point),
             ui: args.shot_ui.map(|u| match u {
+                ShotUi::RemoteHosts => fno_app::UiShot::RemoteHosts,
+                ShotUi::RemoteCode => fno_app::UiShot::RemoteCode,
+                ShotUi::RemoteChat => fno_app::UiShot::RemoteChat,
+                ShotUi::RemoteTerminal => fno_app::UiShot::RemoteTerminal,
+                ShotUi::RemoteOldServer => fno_app::UiShot::RemoteOldServer,
+                ShotUi::RemoteReconnect => fno_app::UiShot::RemoteReconnect,
                 ShotUi::RowMenu => fno_app::UiShot::RowMenu,
                 ShotUi::RowMenuNode => fno_app::UiShot::RowMenuNode,
                 ShotUi::TabRename => fno_app::UiShot::TabRename,
@@ -315,6 +375,10 @@ fn main() {
             draft: args.shot_draft,
             harness: args.shot_harness,
             keys: args.shot_keys,
+            size: args.shot_size,
+            hq: args.shot_hq,
+            agents: args.shot_agents,
+            mail: args.shot_mail.map(into_mail_shot),
             first_run: args.shot_first_run.map(|f| match f {
                 ShotFirstRun::KeyCard => fno_app::FirstRunShot::KeyCard,
                 ShotFirstRun::NoServer => fno_app::FirstRunShot::NoServer,
@@ -326,6 +390,7 @@ fn main() {
     };
     std::process::exit(fno_app::run(fno_app::Options {
         session: args.session,
+        remote: args.remote,
         font: args.font,
         font_size: args.font_size,
         probe: args.probe,
