@@ -187,10 +187,7 @@ fn inject_with_submit_clears_the_composer_first_only_when_keys_are_declared() {
     let claude = composer_clear_keys("claude");
     assert!(!claude.is_empty() && claude.len() < 64, "{claude:?}");
     assert!(claude.chars().all(|c| c == '\u{15}'), "{claude:?}");
-}
-
-#[test]
-fn a_refused_submit_takes_the_text_back_unless_the_person_typed() {
+    // A refused submit takes the text back, unless the person typed since.
     let take_back = "\u{7f}".repeat(4);
     for (typed, want) in [(false, vec!["hi", take_back.as_str()]), (true, vec!["hi"])] {
         let mut t = Fake {
