@@ -90,6 +90,23 @@ fn nested_harness_refuses() {
     ]);
     let get = env(&[("FNO_PANE", "7"), ("FNO_SERVER", "main")]);
     assert_eq!(from_parts(get, &table, 40), None);
+
+    // A shared daemon keeps its first tab's env and a real parent, and it
+    // serves later tabs too, so it claims no pane.
+    for daemon in [
+        "/h/.codex/bin/codex app-server --listen unix:// --managed-daemon",
+        "opencode serve --service",
+    ] {
+        let table = tbl(&[
+            (1, 0, "/sbin/launchd"),
+            (10, 1, "/usr/lib/systemd/systemd --user"),
+            (20, 10, daemon),
+            (30, 20, "bash /some/hook.sh"),
+            (40, 30, "fno-agent report --kind session"),
+        ]);
+        let get = env(&[("FNO_PANE", "7"), ("FNO_SERVER", "main")]);
+        assert_eq!(from_parts(get, &table, 40), None, "{daemon}");
+    }
 }
 
 /// A daemon-hosted codex reports from no pane, so its TUI names one: the

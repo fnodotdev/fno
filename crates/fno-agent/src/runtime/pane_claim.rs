@@ -7,7 +7,8 @@
 //! ancestor must not be claude pool machinery
 //! ([`crate::spawn_context::session_identity_from_table`] already refuses
 //! that), its own parent must be a real process (not a detached shared host,
-//! ppid 0 or 1), and no ancestor above that may itself be a harness.
+//! ppid 0 or 1), and no ancestor above that may itself be a harness. A
+//! harness's shared daemon never claims, whatever its parent is.
 
 use crate::census::{descendants, ProcRow};
 use crate::harness::Harness;
@@ -57,7 +58,7 @@ fn nested_in_another_harness(table: &BTreeMap<u32, ProcRow>, parent_pid: u32) ->
 /// unit-testable): a claim only when `FNO_PANE` trims to digits only;
 /// `FNO_SERVER`, else `FNO_SESSION`, is non-empty (same precedence as the
 /// pane-host pin, `hook/session_state.rs`); the ancestry walk names a
-/// non-pool-machinery harness; collapsing further ancestors that walk also
+/// non-pool-machinery harness that is not a shared daemon; collapsing further ancestors that walk also
 /// names as the SAME harness (one launch's own wrapper layers), the topmost
 /// one's parent is a real process; and no process above THAT parent is
 /// itself a harness.
@@ -78,6 +79,10 @@ pub fn from_parts<F: Fn(&str) -> Option<String>>(
         .or_else(|| get("FNO_SESSION").filter(|s| !s.trim().is_empty()))?;
 
     let (harness_pid, harness) = spawn_context::session_identity_from_table(table, start_pid)?;
+    // A shared daemon serves every tab, so its env names no pane for this one.
+    if daemon_hosted(harness) && is_daemon(&table.get(&harness_pid)?.command, harness) {
+        return None;
+    }
 
     // Collapse consecutive ancestors the walk also names as this SAME
     // harness: a harness's own wrapper layers are one launch, not nesting.
