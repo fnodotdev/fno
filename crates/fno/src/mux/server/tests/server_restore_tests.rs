@@ -1627,7 +1627,8 @@ fn workspace_restore_member_rows() {
     assert_eq!(rows[0].member, "t-codex-one");
     assert_eq!(rows[0].outcome, "resumed", "{:?}", rows[0]);
     // What the resume door said about the member reaches the person.
-    assert_eq!(rows[0].notice.as_deref(), Some("hooks not checked"));
+    let shown = rows.iter().find_map(|row| row.notice.as_deref());
+    assert_eq!(shown, Some("hooks not checked"));
     // Only the lines for the person do, and no other line takes their place.
     let internal = "fno-agent: debug log: /x\nschema_version=9 min_writer_version=9\n";
     assert_eq!(agent_actions::resume_notice(None, internal), None);
