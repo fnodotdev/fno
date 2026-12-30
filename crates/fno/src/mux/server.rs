@@ -5429,14 +5429,12 @@ impl Core {
         };
         self.bind_worker_pane(&detached, pid);
         let members = self.squad_members.entry(sid).or_default();
-        let exact_identity = facts
-            .as_ref()
-            .map(|facts| (facts.harness.as_str(), facts.harness_session_id.as_str()));
-        let existing = exact_identity
-            .and_then(|(harness, session_id)| {
+        let exact_id = facts.as_ref().map(|f| f.harness_session_id.as_str());
+        let existing = persisted_session_id
+            .or(exact_id)
+            .and_then(|session_id| {
                 members.iter().position(|member| {
                     member.worker.as_deref() == Some(name)
-                        && member.harness.as_deref() == Some(harness)
                         && member.harness_session_id.as_deref() == Some(session_id)
                 })
             })
@@ -5455,7 +5453,7 @@ impl Core {
                     return None;
                 };
                 let member = &members[*index];
-                if exact_identity.is_some()
+                if exact_id.is_some()
                     && (member.harness.is_some() || member.harness_session_id.is_some())
                 {
                     return None;
