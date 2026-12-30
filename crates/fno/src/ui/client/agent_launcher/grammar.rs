@@ -78,10 +78,11 @@ fn row_key(field: Focus, label: &str) -> String {
 }
 
 /// The word a typed query is matched against: lowercase, no leading dashes,
-/// no `<value>` slot.
+/// no `<value>` or `[value]` slot.
 fn core(label: &str) -> String {
     let lower = label.to_lowercase();
     let head = lower.split(" <").next().unwrap_or("");
+    let head = head.split(" [").next().unwrap_or("");
     head.trim_start_matches('-').to_string()
 }
 
