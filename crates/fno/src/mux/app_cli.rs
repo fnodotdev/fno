@@ -664,6 +664,25 @@ fn seat_register_marker() -> String {
     "CLAUDE_CODE_SESSION_ID".to_string()
 }
 
+/// The adopt door writes a row only for a session that joined fno, so the
+/// demo chat session gets the join mark in the world's own agents home.
+fn mark_demo_join(root: &Path) -> bool {
+    let home = root.join(".fno/agents");
+    let Some(path) = fno_agent::join_marker::marker_path(&home, "claude", DEMO_CHAT_SESSION) else {
+        eprintln!("fno mux app shot: the join mark seed has no path");
+        return false;
+    };
+    let written = path
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(&path, "fno-me"));
+    if let Err(e) = written {
+        eprintln!("fno mux app shot: the join mark seed failed: {e}");
+        return false;
+    }
+    true
+}
+
 /// Claim the first seeded node, adopt the chat session, and seat the
 /// demo agents, so the board's Agents panel carries real rows. A seat
 /// paints only when its registry row carries a live liveness oracle: a
@@ -685,6 +704,7 @@ fn seed_fleet(root: &Path, front: &Path, node_id: &str) -> bool {
         ],
         &[],
     );
+    let marked = mark_demo_join(root);
     let adopt = world_step(
         root,
         front,
@@ -731,7 +751,7 @@ fn seed_fleet(root: &Path, front: &Path, node_id: &str) -> bool {
                 &[],
             )
     });
-    claim && adopt && seats
+    claim && marked && adopt && seats
 }
 
 /// One seat's claude transcript in the world's projects dir. The status
@@ -1310,7 +1330,15 @@ mod tests {
             .join(slug)
             .join(format!("{DEMO_CHAT_SESSION}.jsonl"));
         let body = std::fs::read_to_string(&file).unwrap();
+        // The adopt seed needs a join mark the adoption gate reads as a cause.
+        assert!(mark_demo_join(&root));
+        let trigger = fno_agent::join_marker::adoption_trigger(
+            &root.join(".fno/agents"),
+            "claude",
+            DEMO_CHAT_SESSION,
+        );
         std::fs::remove_dir_all(&root).ok();
+        assert_eq!(trigger.as_deref(), Some("fno-me"));
         let last: serde_json::Value = serde_json::from_str(body.lines().last().unwrap()).unwrap();
         assert_eq!(last.pointer("/type").and_then(|v| v.as_str()), Some("user"));
         let text = last
