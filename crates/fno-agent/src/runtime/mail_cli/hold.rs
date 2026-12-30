@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use fno_mail::hold::SetBy;
 use fno_mail::session::SessionId;
-use fno_mail::state::DeliveryState;
+use fno_mail::state::{DeliveryState, Parked};
 use fno_mail::turn::TurnText;
 
 /// The identity refusal shared by both commands: hold writes a record for one
@@ -469,13 +469,24 @@ fn deliver_batch(
     for id in &ids {
         crate::mail_inflight::unmark(sid, id);
     }
-    if !state.reached() {
-        let reason = state.reason().map(|r| truncate_160(r.to_string()));
+    if let Err(reason) = proof_of(&state) {
         settle_miss(sid, merged, reason.as_deref());
         return Err(reason);
     }
     retire(merged, &state, sid, handle, bus, msgs);
     Ok(())
+}
+
+/// Ok when the recipient holds the digest: a turn record, or the harness's
+/// own queue. Bytes that reached it with neither read as not confirmed.
+fn proof_of(state: &DeliveryState) -> Result<(), Option<String>> {
+    if state.is_accepted() || state.parked_where() == Some(Parked::HarnessQueue) {
+        return Ok(());
+    }
+    if state.reached() {
+        return Err(Some("not-confirmed".to_string()));
+    }
+    Err(state.reason().map(|r| truncate_160(r.to_string())))
 }
 
 /// Ack `rows` as delivered to `sid`.

@@ -143,7 +143,7 @@ impl TurnText {
         }
     }
 
-    /// The hold-release digest: many headed messages under one `<n> held messages` line, so it has no single header of its own.
+    /// The hold-release digest: many headed messages under one `Mail: <n> held messages` line, so it has no single header of its own.
     pub fn held_release(digest: &str) -> Result<TurnText, TurnError> {
         let first = digest.lines().next().unwrap_or_default();
         let counted = first.split_once(" held messages · ").is_some_and(|(n, _)| {

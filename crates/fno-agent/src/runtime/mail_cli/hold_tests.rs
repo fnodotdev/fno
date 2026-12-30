@@ -39,6 +39,23 @@ fn release_counts_only_mail_absent_from_the_transcript() {
         let new = [rows[1].clone()];
         settle_miss(sid, &new, Some("user-typing"));
         assert!(crate::mail_inflight::parked(sid).is_empty());
+
+        // Only a record or the harness's queue retires a row. Bytes with
+        // neither, sent or left in the composer, are not confirmed.
+        let queued = DeliveryState::Parked {
+            where_: Parked::HarnessQueue,
+        };
+        assert_eq!(proof_of(&queued), Ok(()));
+        for unproven in [
+            DeliveryState::Injected,
+            DeliveryState::Parked {
+                where_: Parked::Composer,
+            },
+        ] {
+            let not_confirmed = Err(Some("not-confirmed".to_string()));
+            assert_eq!(proof_of(&unproven), not_confirmed);
+        }
+
         settle_miss(sid, &new, Some("not-confirmed"));
         for _ in 0..3 {
             let again: ReleaseCount = serde_json::from_value(release(sid, 0, false).0).unwrap();
