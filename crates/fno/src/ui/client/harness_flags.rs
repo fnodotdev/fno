@@ -8,6 +8,12 @@ use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::time::Duration;
 
+use fno_agent::launch_flags::{self, SectionKind};
+
+/// Part of the cache file's name: bump it when [`parse_help`] changes what a
+/// row holds, so rows an older parser wrote are never read back.
+const PARSER_VERSION: u32 = 2;
+
 /// One picker row: the entry spelling (`--flag <value>`) and the `--help`
 /// description beside it.
 pub(crate) type FlagRow = (String, String);
@@ -50,7 +56,7 @@ const OWNED: &[&str] = &[
 pub(crate) async fn capture(harness: &str) -> Option<Vec<FlagRow>> {
     let version = run_capture(harness, &["--version"]).await?;
     let cache = cache_path(harness, &version);
-    if let Some(rows) = read_cache(&cache).or_else(|| read_cache(&pre_move(&cache)?)) {
+    if let Some(rows) = read_cache(&cache) {
         return Some(rows);
     }
     let text = run_capture(harness, &["--help"]).await?;
@@ -125,6 +131,7 @@ async fn run_capture(bin: &str, args: &[&str]) -> Option<String> {
 /// output standing in for the version.
 fn cache_path(harness: &str, version: &str) -> PathBuf {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    PARSER_VERSION.hash(&mut hasher);
     harness.hash(&mut hasher);
     version.hash(&mut hasher);
     base_dir().join(format!("{harness}-{:016x}.json", hasher.finish()))
@@ -144,13 +151,6 @@ fn base_dir() -> PathBuf {
     crate::state_layout::home_of(&default, "cache/harness-flags")
 }
 
-/// The same file under the default root, where it sat before the move.
-fn pre_move(cache: &std::path::Path) -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").map(PathBuf::from)?;
-    let dir = home.join(".fno").join("cache").join("harness-flags");
-    Some(dir.join(cache.file_name()?))
-}
-
 fn read_cache(path: &PathBuf) -> Option<Vec<FlagRow>> {
     let raw = std::fs::read_to_string(path).ok()?;
     let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
@@ -168,50 +168,58 @@ fn read_cache(path: &PathBuf) -> Option<Vec<FlagRow>> {
     )
 }
 
-/// One flag row per long option the help declares, its description from the
-/// same line or the first following indented line (claude's commander style
-/// puts the description on the next line; codex keeps it beside). A flag
-/// with no description yet still becomes a row, so a two-column help is not
-/// required.
+/// A description longer than this is clipped, so one wrapped paragraph does
+/// not widen the picker.
+const DESC_MAX_CHARS: usize = 80;
+
+/// One flag row per long option the help's flag sections declare. The shared
+/// launch-page parser reads the sections, so wrapped description lines that
+/// start with a dash stay descriptions.
 pub(super) fn parse_help(text: &str) -> Vec<FlagRow> {
-    let mut rows: Vec<FlagRow> = Vec::new();
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let mut pending: Option<String> = None;
-    for line in text.lines() {
-        let t = line.trim();
-        let is_flag = t.starts_with("--")
-            || (t.starts_with('-') && t.len() > 1 && t.as_bytes()[1].is_ascii_alphanumeric());
-        if is_flag {
-            if let Some(entry) = pending.take() {
-                rows.push((entry, String::new()));
-            }
-            let spell_end = t.find("  ").unwrap_or(t.len());
-            let spell = t[..spell_end].trim_end();
-            let name = spell
-                .split_whitespace()
-                .next()
-                .unwrap_or("")
-                .trim_end_matches(',');
-            if !name.starts_with("--") || OWNED.contains(&name) || !seen.insert(name.to_string()) {
-                continue;
-            }
-            let desc = t[spell_end..].trim();
-            if desc.is_empty() {
-                pending = Some(spell.to_string());
-            } else {
-                rows.push((spell.to_string(), desc.to_string()));
-            }
-        } else if !t.is_empty() {
-            if let Some(entry) = pending.take() {
-                rows.push((entry, t.to_string()));
-            }
+    launch_flags::parse_help(text)
+        .into_iter()
+        .filter(|s| s.kind == SectionKind::Flags)
+        .flat_map(|s| s.entries)
+        .filter_map(|(spec, desc)| {
+            let (name, entry) = flag_entry(&spec)?;
+            let owned = OWNED.contains(&name.as_str());
+            (!owned && seen.insert(name)).then(|| (entry, clip(&desc)))
+        })
+        .take(64)
+        .collect()
+}
+
+/// `-c, --continue`, `--print, -p` or `--worktree, -w [=name]` as the long
+/// name and the row's `--flag <value>` spelling. A short-only flag has no row.
+fn flag_entry(spec: &str) -> Option<(String, String)> {
+    let mut name = None;
+    let mut value = "";
+    for part in spec.split(',').map(str::trim) {
+        let end = part.find([' ', '[', '=']).unwrap_or(part.len());
+        let (flag, rest) = part.split_at(end);
+        if name.is_none() && flag.len() > 2 && flag.starts_with("--") {
+            name = Some(flag.to_string());
         }
-        if rows.len() >= 64 {
-            break;
+        if value.is_empty() {
+            value = rest.trim_start_matches('=').trim();
         }
     }
-    if let Some(entry) = pending.take() {
-        rows.push((entry, String::new()));
+    let name = name?;
+    let entry = if value.is_empty() {
+        name.clone()
+    } else if value.starts_with(['<', '[']) {
+        format!("{name} {value}")
+    } else {
+        // opencode names a value by a bare word: `--session, -s string`.
+        format!("{name} <{value}>")
+    };
+    Some((name, entry))
+}
+
+fn clip(desc: &str) -> String {
+    match desc.char_indices().nth(DESC_MAX_CHARS) {
+        Some((end, _)) => format!("{}\u{2026}", desc[..end].trim_end()),
+        None => desc.to_string(),
     }
-    rows
 }
