@@ -344,7 +344,7 @@ impl Core {
             })
         };
         let index = by_session.or_else(by_name)?.0;
-        let a = &mut self.keeper_adopted[index];
+        let a = self.keeper_adopted.get_mut(index)?;
         a.placed = true;
         Some(a.pane)
     }
