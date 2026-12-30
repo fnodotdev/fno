@@ -58,6 +58,13 @@ command -v python3 >/dev/null 2>&1 || { echo "python3 is required" >&2; exit 1; 
 candidate_sha="$(git rev-parse --verify "${CANDIDATE}^{commit}")"
 log "candidate: $candidate_sha"
 
+# Counted from the tested commit, not the work folder: --candidate can name
+# another one. A count of 0 must stop here, or 0 would equal 0 below.
+hook_count="$(git show "$candidate_sha:hooks/codex-hooks.json" | jq '[.hooks[][]?.hooks[]?] | length')" &&
+  [[ "$hook_count" -gt 0 ]] ||
+  { echo "cannot count the Codex hooks in hooks/codex-hooks.json at $candidate_sha" >&2; exit 1; }
+log "expecting $hook_count Codex hooks"
+
 # -------------------------------------------------------- the GitHub stand-in
 origin="$work/origin.git"
 git clone --bare -q . "$origin"
@@ -316,10 +323,10 @@ codex_payload_home="$work/codex-home-payload"
 install_codex bench-payload "$codex_payload_home"
 trust_all "$codex_payload_home" "$work"
 hooks0="$(hooks_list "$codex_payload_home" "$work")"
-check "AC5 baseline: the payload install lists 42 Codex hooks" \
-  [ "$(jq 'length' <<<"$hooks0")" = 42 ]
+check "AC5 baseline: the payload install lists $hook_count Codex hooks" \
+  [ "$(jq 'length' <<<"$hooks0")" = "$hook_count" ]
 check "AC5 baseline: every hook trusted after approval" \
-  [ "$(jq '[.[] | select(.trustStatus == "trusted")] | length' <<<"$hooks0")" = 42 ]
+  [ "$(jq '[.[] | select(.trustStatus == "trusted")] | length' <<<"$hooks0")" = "$hook_count" ]
 
 # AC5-HP: an unrelated commit outside the payload must not untrust
 # anything. The pin still moves to a new sha (an unmoved pin could never
@@ -334,8 +341,8 @@ unrelated_sha="$(git -C "$build" rev-parse HEAD)"
 repin_from "$unrelated_sha" "bench: plugin payload (unrelated change)"
 upgrade_codex "$codex_payload_home"
 hooks1="$(hooks_list "$codex_payload_home" "$work")"
-check "AC5-HP: all 42 hooks stay trusted after an unrelated upstream commit" \
-  [ "$(jq '[.[] | select(.trustStatus == "trusted")] | length' <<<"$hooks1")" = 42 ]
+check "AC5-HP: all $hook_count hooks stay trusted after an unrelated upstream commit" \
+  [ "$(jq '[.[] | select(.trustStatus == "trusted")] | length' <<<"$hooks1")" = "$hook_count" ]
 
 # AC5-ERR: a changed handler must read modified, approved by nobody.
 git -C "$build" checkout -q "$candidate_sha"
@@ -347,7 +354,7 @@ repin_from "$handler_sha" "bench: plugin payload (handler changed)"
 upgrade_codex "$codex_payload_home"
 hooks2="$(hooks_list "$codex_payload_home" "$work")"
 check "AC5-ERR: every hook reads modified after one handler changed ($one_hook)" \
-  [ "$(jq '[.[] | select(.trustStatus == "modified")] | length' <<<"$hooks2")" = 42 ]
+  [ "$(jq '[.[] | select(.trustStatus == "modified")] | length' <<<"$hooks2")" = "$hook_count" ]
 check "AC5-ERR: nothing stayed trusted on its own" \
   [ "$(jq '[.[] | select(.trustStatus == "trusted")] | length' <<<"$hooks2")" = 0 ]
 
@@ -384,7 +391,7 @@ dead_rc=$?
 hooks_during_dead="$(hooks_list "$codex_payload_home" "$work")"
 set -e
 check "AC5-EDGE: a dead origin does not fail the hooks/list read" \
-  [ "$(jq 'length' <<<"$hooks_during_dead")" = 42 ]
+  [ "$(jq 'length' <<<"$hooks_during_dead")" = "$hook_count" ]
 mv "$origin.hidden" "$origin"
 hooks3="$(hooks_list "$codex_payload_home" "$work")"
 check "AC5-EDGE: the copy keeps the same trust after a dead origin" \
@@ -405,8 +412,8 @@ set +e
 upgrade_codex "$codex_payload_home"
 set -e
 hooks4="$(hooks_list "$codex_payload_home" "$work")"
-check "AC5-EDGE: a pin naming a missing sha keeps the old copy, 42 of 42 trusted-or-modified" \
-  [ "$(jq 'length' <<<"$hooks4")" = 42 ]
+check "AC5-EDGE: a pin naming a missing sha keeps the old copy, $hook_count of $hook_count trusted-or-modified" \
+  [ "$(jq 'length' <<<"$hooks4")" = "$hook_count" ]
 jq --arg sha "$good_sha" '(.plugins[] | select(.name == "fno") | .source.sha) = $sha' \
   "$build/.agents/plugins/marketplace.json" > "$work/t4" && mv "$work/t4" "$build/.agents/plugins/marketplace.json"
 git -C "$build" commit -qam "bench: restore a real sha"
