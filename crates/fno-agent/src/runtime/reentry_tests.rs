@@ -836,6 +836,20 @@ fn a_tap_attaches_by_the_listed_job_after_a_session_change() {
         Err(why) => assert!(why.contains("may still be running"), "{why}"),
     }
 
+    // The sweep marks a crashed row exited, and it still owes the holder
+    // check. A stop command's own stop does not.
+    let mut swept = row("t-swept");
+    swept.mux = serde_json::from_value(serde_json::json!({"session": "main", "pane_id": 1})).ok();
+    swept.pid = Some(i32::MAX as u32);
+    swept.status = crate::AgentStatus::Exited;
+    assert!(crate::session_holder::resume_needs_holder_check(&swept));
+    swept.stop = Some(crate::state::StopRecord {
+        by: "stop-command".into(),
+        at: "t".into(),
+        reason: None,
+    });
+    assert!(!crate::session_holder::resume_needs_holder_check(&swept));
+
     // AC1: a gone registry pid is stale after a resume, so a live argv
     // naming the session attaches it - even when the listing is unread.
     let live = vec!["9a1b2c3d-eeee-ffff-0000-111122223333".to_string()];

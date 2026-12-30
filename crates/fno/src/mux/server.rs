@@ -4846,22 +4846,15 @@ impl Core {
             }
             plan = None;
         }
-        let (pid, tid, fallback_notice) = match self.resume_worker_into(
-            &facts,
-            sid,
-            None,
-            dims.0,
-            dims.1,
-            plan.as_ref(),
-            staged_argv.as_deref(),
-        ) {
-            Ok(result) => result,
-            Err(error) => {
-                return ResumeOutcome::Refused {
-                    reason: format!("resume failed: {error}"),
-                };
-            }
-        };
+        let (sid, pid, tid, fallback_notice) =
+            match self.resume_into_seat(&facts, sid, dims, plan.as_ref(), staged_argv.as_deref()) {
+                Ok(result) => result,
+                Err(error) => {
+                    return ResumeOutcome::Refused {
+                        reason: format!("resume failed: {error}"),
+                    };
+                }
+            };
         ResumeOutcome::Resumed {
             pane: pid,
             squad: sid,

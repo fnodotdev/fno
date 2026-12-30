@@ -27,10 +27,11 @@ pub(super) fn rebind_runtime_ready() -> bool {
     tokio::runtime::Handle::try_current().is_ok()
 }
 
-/// A pane row that still reads running while its recorded process is gone.
-/// Resuming one asks `fno-agent` first whether anything else runs it.
+/// A pane row whose recorded process is gone, whatever its status word says:
+/// the sweep marks a crashed row `exited`. Resuming one asks `fno-agent` first
+/// whether anything else runs it.
 pub(super) fn crashed_pane_row(a: &crate::agents_view::RegistryAgent) -> bool {
-    !a.exited && a.mux.is_some() && a.liveness == crate::agents_view::Liveness::Dead
+    a.mux.is_some() && a.liveness == crate::agents_view::Liveness::Dead
 }
 
 /// What the shelled muse revive answered, so the restore row reads the
@@ -44,6 +45,76 @@ pub(crate) enum MuseRevival {
 }
 
 impl super::Core {
+    /// Resume a worker into the placeholder shell a restart left for it, or
+    /// into a new tab of `sid` when there is no untouched one. Returns the
+    /// workspace the worker landed in.
+    pub(super) fn resume_into_seat(
+        &mut self,
+        facts: &HeldWorker,
+        sid: u64,
+        (rows, cols): (u16, u16),
+        plan: Option<&ReentryVerdict>,
+        staged_argv: Option<&[String]>,
+    ) -> Result<(u64, u64, TabId, Option<String>), String> {
+        let (seat, sid) = match self.untouched_seat(facts) {
+            Some((pane, squad)) => (Some(pane), squad),
+            None => (None, sid),
+        };
+        let (pane, tab, notice) =
+            self.resume_worker_into(facts, sid, seat, rows, cols, plan, staged_argv)?;
+        Ok((sid, pane, tab, notice))
+    }
+
+    /// The held or refused placeholder of this worker that nothing was run in,
+    /// as (pane, workspace).
+    fn untouched_seat(&self, facts: &HeldWorker) -> Option<(u64, u64)> {
+        let held = self
+            .held_workers
+            .iter()
+            .filter(|(_, h)| {
+                h.harness == facts.harness && h.harness_session_id == facts.harness_session_id
+            })
+            .map(|(pane, _)| *pane);
+        let refused = self
+            .panes
+            .iter()
+            .filter(|(_, e)| e.refused_worker.as_deref() == Some(facts.name.as_str()))
+            .map(|(pane, _)| *pane);
+        // A placeholder an older server spawned says so only in its argv.
+        let marker = format!("FNO_AGENT_SELF={}", facts.name);
+        let readopted = self
+            .keeper_adopted
+            .iter()
+            .filter(
+                |a| matches!(a.argv.as_slice(), [env, held, _] if env == "env" && *held == marker),
+            )
+            .map(|a| a.pane);
+        held.chain(refused)
+            .chain(readopted)
+            .filter(|pane| self.seat_untouched(*pane))
+            .find_map(|pane| self.session.find_pane(pane).map(|(sid, _)| (pane, sid)))
+    }
+
+    /// False once anyone typed or sent a line into the pane: that shell is the
+    /// user's now. A re-adopted pane lost that history, so it must also run no
+    /// child process.
+    pub(super) fn seat_untouched(&self, pane: u64) -> bool {
+        let Some(entry) = self.panes.get(&pane) else {
+            return false;
+        };
+        if self.touch_last_emit.contains_key(&pane) || self.anchors.contains_key(&pane) {
+            return false;
+        }
+        if !self.keeper_adopted.iter().any(|a| a.pane == pane) {
+            return true;
+        }
+        let Some(shell) = entry.pty.child_pid() else {
+            return false;
+        };
+        let (table, _) = crate::proc_table::process_table();
+        table.iter().any(|row| row.pid == shell) && !table.iter().any(|row| row.ppid == shell)
+    }
+
     pub(super) fn handle_workspace_restore(
         &mut self,
         dry_run: bool,
