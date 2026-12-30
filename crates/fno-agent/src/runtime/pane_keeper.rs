@@ -396,7 +396,7 @@ pub fn parse_pane_args(args: &[String]) -> Result<KeeperConfig, String> {
 }
 
 /// How long an exited child's keeper waits for a subscriber to read it. A
-/// server connects within its 3 s handshake bound; this is well past it.
+/// server connects within its 3 s handshake bound; this is above it.
 const EXIT_LINGER: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// How long the exit frame waits for the pty reader to drain. A grandchild
