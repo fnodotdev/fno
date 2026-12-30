@@ -90,6 +90,16 @@ gate = { all = [
   { not = { line_regex = '^\x{203a}\s*[0-9]+\.' } },
 ] }
 
+# The same composer with no border: a status line that wraps pushes the
+# placeholder above idle_prompt's three lines. Only the placeholder counts
+# here, since a sent message in the history starts with the same glyph.
+[[rule]]
+id = "placeholder_composer"
+state = "idle"
+priority = 80
+region = "bottom_non_empty_lines(10)"
+gate = { line_regex = '^\s*\x{203a}\s+Ask Codex to do anything\s*$' }
+
 # Answerable command/edit approvals. Codex 0.144.1 renders a borderless
 # numbered menu and commits the choice on a bare digit. The menu/footer stay in
 # the small fingerprinted answer region while the question is detected anywhere

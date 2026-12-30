@@ -300,6 +300,18 @@ fn ac_e6_5_claude_permission_prompt_outranks_idle_box() {
             format!("{rule}\n› Ask Codex to do anything\n{rule}\n  model · dir\n  · main\n  · Context 100% left\n  · limit 90%\n  ← for agents"),
             true,
         ),
+        // No border line, and a status line that wraps.
+        (
+            "codex",
+            "› Ask Codex to do anything\n  model · ~/work/my-online-shop\n  -with-stock\n  · main\n  ← for agents".to_string(),
+            true,
+        ),
+        // A sent message in the history is not the composer.
+        (
+            "codex",
+            "› fix the build\n  one\n  two\n  three\n  four".to_string(),
+            false,
+        ),
         (
             "codex",
             "  Select Model\n› 1. one\n  2. two\n  enter select · esc back".to_string(),
