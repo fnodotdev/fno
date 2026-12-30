@@ -53,6 +53,7 @@ fn happy_path_binds_to_pane() {
             session: "main".into(),
             pane_id: 7,
             pid: Some(20),
+            entered: false,
         }
     );
 
@@ -197,17 +198,47 @@ fn a_daemon_hosted_codex_binds_the_one_free_tui_pane() {
         "the one TUI pane takes the next session in it"
     );
 
-    // A turn with no Enter keeps the living claim, whatever a lookup names.
-    let session_id = format!("kept-{}", std::process::id());
-    let turn = |pane_id: u64| {
-        let claim = PaneClaim {
-            session: "main".into(),
-            pane_id,
-            pid: Some(std::process::id()),
-        };
-        super::kept_else_found(&session_id, || Some(claim)).map(|c| c.pane_id)
+    // /new in tab 1 leaves its old row holding the pane: the Enter still
+    // names tab 1, not the free tab 2.
+    let entered: Vec<PaneRow> = [(1, 10, Some(200)), (2, 20, None)]
+        .into_iter()
+        .map(
+            |(pane_id, child_pid, ms): (u64, u32, Option<u64>)| PaneRow {
+                session: "main".into(),
+                pane_id,
+                child_pid,
+                cwd: "/w/shop".into(),
+                alt_cwd: String::new(),
+                submit_age: ms.map(std::time::Duration::from_millis),
+            },
+        )
+        .collect();
+    assert_eq!(
+        from_pane_side(&entered, &table, "/w/shop", "codex", &[held(1)])
+            .map(|c| (c.pane_id, c.entered)),
+        Some((1, true))
+    );
+
+    let session_id = format!("turn-{}", std::process::id());
+    let claim = |pane_id: u64, entered: bool| PaneClaim {
+        session: "main".into(),
+        pane_id,
+        pid: Some(std::process::id()),
+        entered,
     };
-    assert_eq!(turn(11), Some(11));
-    assert_eq!(turn(13), Some(11));
+    let turn = |by_mail: bool, found: Option<PaneClaim>| {
+        super::turn_claim(&session_id, by_mail, || found).map(|c| c.pane_id)
+    };
+    assert_eq!(
+        turn(true, Some(claim(13, true))),
+        None,
+        "mail, nothing kept"
+    );
+    assert_eq!(turn(false, Some(claim(11, false))), Some(11), "pane rules");
+    assert_eq!(turn(true, Some(claim(13, true))), Some(11), "mail keeps it");
+    assert_eq!(turn(false, Some(claim(13, false))), Some(11), "no Enter");
+    assert_eq!(turn(false, Some(claim(13, true))), Some(13), "Enter wins");
     std::fs::remove_file(super::claim_path(&session_id).expect("claim path")).ok();
+    assert!(super::mail_started("`@harper \u{b7} fmail-1`\nhello"));
+    assert!(!super::mail_started("fix the build"));
 }

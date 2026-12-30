@@ -201,6 +201,7 @@ fn marker_sink(
     event: &str,
     resume: bool,
     paneless: bool,
+    by_mail: bool,
 ) -> Option<std::path::PathBuf> {
     let in_pane =
         std::env::var_os("FNO_PANE").is_some_and(|v| !v.is_empty()) && is_pane_host(session_id);
@@ -242,11 +243,13 @@ fn marker_sink(
         return None;
     }
     let cwd = std::env::current_dir().ok()?;
-    let claim_at = match event {
-        "UserPromptSubmit" => crate::pane_claim::turn_start_claim,
-        _ => crate::pane_claim::join_claim,
-    };
-    let claim = claim_at(harness, session_id, cwd.to_str()?)?;
+    let cwd = cwd.to_str()?;
+    let claim = match event {
+        "UserPromptSubmit" => {
+            crate::pane_claim::turn_start_claim(harness, session_id, cwd, by_mail)
+        }
+        _ => crate::pane_claim::join_claim(harness, session_id, cwd),
+    }?;
     let tty = tty_of(claim.pid?)?;
     if let Some(cache) = cache {
         // A failed write only costs the next tool call its resume marker.
@@ -810,7 +813,19 @@ fn mark_turn(harness: &str, ev: &HookEvent, decision: &Decision, payload: &serde
     if !markers.is_empty() {
         let resume = markers == [MARKER_RESUME];
         let paneless = !resume && is_paneless_codex(payload);
-        if let Some(sink) = marker_sink(harness, &ev.session_id, &ev.event, resume, paneless) {
+        let by_mail = payload
+            .get("prompt")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(crate::pane_claim::mail_started);
+        let sink = marker_sink(
+            harness,
+            &ev.session_id,
+            &ev.event,
+            resume,
+            paneless,
+            by_mail,
+        );
+        if let Some(sink) = sink {
             emit_markers(&markers, sink);
         }
     }

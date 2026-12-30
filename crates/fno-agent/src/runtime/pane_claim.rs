@@ -28,6 +28,9 @@ pub struct PaneClaim {
     /// The harness process in the pane, when the proof saw one.
     #[serde(default)]
     pub pid: Option<u32>,
+    /// An Enter just sent to the pane named it.
+    #[serde(default)]
+    pub entered: bool,
 }
 
 /// True when some process strictly above `parent_pid` is itself a harness:
@@ -112,6 +115,7 @@ pub fn from_parts<F: Fn(&str) -> Option<String>>(
         session: session.trim().to_string(),
         pane_id,
         pid: Some(collapsed),
+        entered: false,
     })
 }
 
@@ -198,10 +202,10 @@ fn is_daemon(command: &str, harness: &str) -> bool {
 /// harness that reports from a per-machine daemon (opencode's `serve`,
 /// codex's `app-server`), parented by pid 1. This walks DOWN instead. The
 /// panes whose subtree runs that harness's TUI and whose recorded working
-/// directory holds `report_cwd` are candidates. `claimed` names the panes
-/// other live sessions' rows hold: the one candidate outside it binds, else
-/// the one candidate at all (a new session in a pane whose old row lingers),
-/// else the one just submitted to ([`just_submitted`]).
+/// directory holds `report_cwd` are candidates. The one just submitted to
+/// ([`just_submitted`]) wins. `claimed` names the panes other live sessions'
+/// rows hold: without a clear Enter the one candidate outside it binds, else
+/// the one candidate at all (a new session in a pane whose old row lingers).
 /// Anything else refuses, because a silent guess would point the row at the
 /// wrong pane. A dead `child_pid` (absent from the table) is never a
 /// candidate.
@@ -229,16 +233,21 @@ pub fn from_pane_side(
                 .any(|(session, id)| *session == pane.session && *id == pane.pane_id)
         })
         .collect();
-    let (pane, tui) = match (free.as_slice(), candidates.as_slice()) {
-        ([one], _) => **one,
-        (_, [one]) => *one,
-        ([], all) => just_submitted(all.to_vec())?,
-        (some, _) => just_submitted(some.iter().map(|c| **c).collect())?,
+    let entered = just_submitted(candidates.clone());
+    let (pane, tui) = match entered {
+        Some(hit) => hit,
+        None => match (free.as_slice(), candidates.as_slice()) {
+            ([one], _) => **one,
+            (_, [one]) => *one,
+            ([], all) => just_submitted(all.to_vec())?,
+            (some, _) => just_submitted(some.iter().map(|c| **c).collect())?,
+        },
     };
     Some(PaneClaim {
         session: pane.session.clone(),
         pane_id: pane.pane_id,
         pid: Some(tui),
+        entered: entered.is_some(),
     })
 }
 
@@ -267,26 +276,47 @@ pub(crate) fn join_claim(harness: &str, session_id: &str, cwd: &str) -> Option<P
     })
 }
 
-/// The claim at a turn start. A living remembered claim is kept: mail starts a
-/// turn with no Enter, so another tab's Enter must not move it. Without one, the
-/// Enter just sent names the pane, which is kept for the doors that run later.
-pub(crate) fn turn_start_claim(harness: &str, session_id: &str, cwd: &str) -> Option<PaneClaim> {
+/// The claim at a turn start, kept for the doors that run later. A turn that
+/// mail started had no Enter, so it only keeps the remembered claim.
+pub(crate) fn turn_start_claim(
+    harness: &str,
+    session_id: &str,
+    cwd: &str,
+    by_mail: bool,
+) -> Option<PaneClaim> {
     ambient().or_else(|| {
         daemon_hosted(harness)
-            .then(|| kept_else_found(session_id, || lookup(harness, session_id, cwd, true)))
+            .then(|| {
+                turn_claim(session_id, by_mail, || {
+                    lookup(harness, session_id, cwd, true)
+                })
+            })
             .flatten()
     })
 }
 
-fn kept_else_found(
+/// A clear fresh Enter wins, else the remembered claim, else the pane rules.
+fn turn_claim(
     session_id: &str,
+    by_mail: bool,
     find: impl FnOnce() -> Option<PaneClaim>,
 ) -> Option<PaneClaim> {
-    remembered(session_id).or_else(|| {
-        let found = find()?;
-        remember(session_id, &found);
-        Some(found)
-    })
+    if by_mail {
+        return remembered(session_id);
+    }
+    let claim = match find() {
+        Some(found) if found.entered => Some(found),
+        found => remembered(session_id).or(found),
+    };
+    if let Some(claim) = &claim {
+        remember(session_id, claim);
+    }
+    claim
+}
+
+/// True when the prompt opens with the delivered-mail header.
+pub(crate) fn mail_started(prompt: &str) -> bool {
+    fno_mail::turn::TurnText::parse(prompt).is_ok()
 }
 
 fn daemon_hosted(harness: &str) -> bool {
