@@ -900,6 +900,7 @@ fn an_ask_whose_subject_pr_merged_refuses_with_the_merge() {
     let index = root.join("questions.jsonl");
     let journal = root.join("journal").join("events.jsonl");
     let mut r = req(&pin("should we repaint the header?"), &root);
+    r.cwd = Some(root.display().to_string());
     r.subject = Some("paint re-ask PR 3377".to_string());
     r.node = Some("x-bbbb".to_string());
     r.ask = Some("finish the paint".to_string());
