@@ -71,6 +71,7 @@ fn stage_row_with(dir: &Path, exit: &str) {
             ),
         )
         .unwrap();
+    crate::agents_config::read_as_machine_file(&dir.join(".fno/config.toml"));
 }
 
 /// The door's full path: the record lands pending (with the provider, so

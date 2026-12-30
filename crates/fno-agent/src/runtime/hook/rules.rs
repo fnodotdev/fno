@@ -112,22 +112,17 @@ fn event_of(kind: &str, hook: &Value, cwd: &Path) -> Option<Event> {
             .get("session_id")
             .and_then(Value::as_str)
             .map(str::to_owned),
-        harness: Some(
-            if std::env::var_os("CODEX_THREAD_ID").is_some() {
-                "codex"
-            } else {
-                "claude"
-            }
-            .to_string(),
-        ),
         ..Event::default()
     };
+    ev.harness = Some(caller_harness(ev.session.as_deref(), |key| {
+        std::env::var(key).ok().filter(|v| !v.is_empty())
+    }));
     match kind {
         "prompt" => {
             let prompt = hook.get("prompt").and_then(Value::as_str)?;
             let head = prompt.split_whitespace().next().unwrap_or("");
             if let Some(skill) = head.strip_prefix('/').or_else(|| head.strip_prefix('$')) {
-                ev.skill = Some(skill.to_string());
+                ev.skill = Some(footnote_skill(skill, hook_plugin_root().as_deref()));
             }
             ev.text = Some(prompt.to_string());
         }
@@ -159,6 +154,41 @@ fn event_of(kind: &str, hook: &Value, cwd: &Path) -> Option<Event> {
     ev.project =
         crate::law_match::resolve_project(Some(cwd), &crate::law_match::settings_sources()).ok();
     Some(ev)
+}
+
+/// The harness that fired the hook. A hosted wire names itself. Else the
+/// session id's shape names it (claude, codex and opencode mint different
+/// ones), as in the delegation guard.
+fn caller_harness(session: Option<&str>, env: impl Fn(&str) -> Option<String>) -> String {
+    env("FNO_HOOK_HARNESS")
+        .or_else(|| env("FNO_PLATFORM").filter(|p| p == "codex" || p == "gemini"))
+        .or_else(|| {
+            session
+                .and_then(crate::identity::harness_of_session_id)
+                .map(str::to_string)
+        })
+        .or_else(|| env("CODEX_THREAD_ID").map(|_| "codex".to_string()))
+        .unwrap_or_else(|| "claude".to_string())
+}
+
+fn hook_plugin_root() -> Option<PathBuf> {
+    std::env::var_os("FNO_HOOK_PLUGIN_ROOT").map(PathBuf::from)
+}
+
+/// pi spells a skill `skill:<name>`. A name the plugin ships reads as
+/// `fno:<name>`; any other skill is a person's own and keeps its spelling.
+fn footnote_skill(skill: &str, plugin_root: Option<&Path>) -> String {
+    let shipped = skill.strip_prefix("skill:").filter(|name| {
+        !name.is_empty()
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+            && plugin_root.is_some_and(|r| r.join("skills").join(name).join("SKILL.md").is_file())
+    });
+    match shipped {
+        Some(name) => format!("fno:{name}"),
+        None => skill.to_string(),
+    }
 }
 
 /// A rule's path globs are repo-relative; an absolute target under the cwd's

@@ -70,7 +70,7 @@ export FNO_CLAUDE_PROJECTS_DIR="$tmp/projects"
 export FNO_CODEX_SESSIONS_DIR="$tmp/codex"
 export PATH="$tmp/bin:$PATH"
 export FNO_AGENT_BIN="$BIN"
-# The test stands for the front door, so no old-spelling line prints.
+# The test stands for the front door, so a direct call is not refused.
 export FNO_FRONT_DOOR=1
 REGISTRY="$tmp/home/.fno/agents/registry.json"
 

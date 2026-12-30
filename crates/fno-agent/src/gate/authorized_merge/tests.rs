@@ -25,6 +25,7 @@ struct Fake {
     dispatch_hold: Option<ProbeOutcome>,
     outside_pr: Option<ProbeOutcome>,
     pr_hold: Option<ProbeOutcome>,
+    review_refused: Option<ProbeOutcome>,
     merge_freeze: Option<ProbeOutcome>,
     rules: Option<ProbeOutcome>,
     /// Per-PR rules answer, so a test can hold one PR and clear the next.
@@ -115,6 +116,7 @@ fn open_facts() -> PrFacts {
         body: Some("Backlog-Closure: x-aaaa\n".to_string()),
         state: "OPEN".to_string(),
         armed: false,
+        comments: Some(0),
     }
 }
 
@@ -175,6 +177,7 @@ fn review_posted_gate_covers_its_five_cases() {
             body: None,
             state: "OPEN".to_string(),
             armed: false,
+            comments: Some(0),
         };
         let gate = |outcome: ProbeOutcome| {
             crate::merge_gates::review_posted_gate(
@@ -308,6 +311,9 @@ impl Probes for Fake {
             .filter(|_| self.architect_finished.get())
             .or_else(|| self.pr_hold.clone())
             .unwrap_or(ProbeOutcome::Clear)
+    }
+    fn review_refused(&self, _cwd: &Path, _facts: &PrFacts) -> ProbeOutcome {
+        self.review_refused.clone().unwrap_or(ProbeOutcome::Clear)
     }
     fn merge_freeze(&self, _cwd: &Path, _facts: &PrFacts) -> ProbeOutcome {
         self.merge_freeze.clone().unwrap_or(ProbeOutcome::Clear)
@@ -1519,6 +1525,15 @@ fn merge_and_preview_name_the_same_first_blocker_for_every_gate() {
             },
         ),
         (
+            "review_refused",
+            Fake {
+                review_refused: Some(ProbeOutcome::Refused(
+                    "review_refused: a permission check refused a review record".to_string(),
+                )),
+                ..base()
+            },
+        ),
+        (
             "merge_freeze",
             Fake {
                 merge_freeze: Some(ProbeOutcome::Refused(
@@ -1623,11 +1638,20 @@ fn merge_and_preview_name_the_same_first_blocker_for_every_gate() {
         )),
         ..base()
     };
+    // A refused merge holds the arm like the merge: the end-of-turn arm
+    // passes through the same decide.
+    let refused = Fake {
+        review_refused: Some(ProbeOutcome::Refused(
+            "review_refused: a permission check refused a merge on feature/x".to_string(),
+        )),
+        ..base()
+    };
     for (code, fake, word) in [
         ("outside_pr", outside, "refused"),
         ("pr_hold", held, "held"),
         ("merge_freeze", frozen, "held"),
         ("merge_freeze_unreadable", unreadable, "held"),
+        ("review_refused", refused, "held"),
     ] {
         for effect in [Effect::Arm, Effect::Merge] {
             let req = Request {
@@ -3073,5 +3097,26 @@ fn the_merge_path_keeps_its_total_deadline() {
             .is_err());
             assert!(!blocked.architect_finished.get());
         }
+    }
+}
+
+#[test]
+fn release_bot_repair_branch_matches_only_the_release_workflow_shapes() {
+    for head_ref in ["plugin-pin/v0.0.23", "version-sync/v0.0.23"] {
+        assert!(
+            release_bot_repair_branch(head_ref),
+            "{head_ref} should match"
+        );
+    }
+    for head_ref in [
+        "feature/plugin-pin-lookalike",
+        "version-syncer/v1",
+        "my-plugin-pin/v1",
+        "",
+    ] {
+        assert!(
+            !release_bot_repair_branch(head_ref),
+            "{head_ref} should not match"
+        );
     }
 }

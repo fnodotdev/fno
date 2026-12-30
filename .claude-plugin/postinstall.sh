@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Post-install hook for the fno Claude Code plugin.
 #
-# Lands a complete `fno` (the front door plus the three fno-agent binaries)
+# Lands a complete `fno` (the front door, and the link fno-agent to it)
 # on PATH, routed by the plugin channel this tree came from (the version in
 # plugin.json, which release.yml keeps distinct per channel):
 #
@@ -183,6 +183,7 @@ if [[ "$(cat "${FNO_STATE_DIR:-$HOME/.fno}/install/channel" 2>/dev/null)" == "bi
     shim_sweep || exit 1
     wire_and_setup "$FNO_BINARY_DIR/fno"
     finish_success
+    next_steps
     exit 0
   fi
 fi
@@ -213,5 +214,5 @@ if [[ -f "$FNO_SH" && -n "$SRC_VERSION" ]]; then
   err "fno.sh could not install fno $SRC_VERSION (exit $fno_sh_rc)."
 fi
 
-err "fno is not installed. Retry once online, or install by hand: curl -fsSL fno.sh | sh"
+err "fno is not installed. Retry once online, or install by hand: curl -fsSL https://fno.sh | sh"
 exit 1

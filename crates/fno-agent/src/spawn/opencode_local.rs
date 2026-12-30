@@ -85,7 +85,8 @@ fn user_configured(cwd: &Path, provider: &str) -> bool {
 
 /// Resolve an opencode `provider/model` against the declared servers.
 /// `Ok(None)`: opencode's own provider, nothing to add. `Ok(Some)`: a
-/// declared server. `Err`: a provider that is neither.
+/// declared server. `Err`: a provider that is neither, or one only a project
+/// file defines.
 pub fn resolve(
     cwd: &Path,
     model: &str,
@@ -95,6 +96,14 @@ pub fn resolve(
     let Some((provider, model_id)) = model.trim().split_once('/') else {
         return Ok(None);
     };
+    let ignored = crate::agents_config::ignored_entry(
+        cwd,
+        crate::trusted_config::TrustedKey::RoutingProviders,
+        provider,
+    );
+    if let Some(note) = ignored {
+        return Err(UndeclaredProvider(note));
+    }
     let record = provider_record(cwd, provider);
     let Some(endpoint) = record.as_ref().and_then(|r| r.endpoint_for("openai")) else {
         let known = native.is_none_or(|ids| ids.contains(provider))

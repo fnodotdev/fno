@@ -334,11 +334,39 @@ fn ladder_run(argv: &[String], cwd: &str) -> (i32, String, String) {
     production_run(argv, cwd)
 }
 
+/// The nudge stage's per-part cpu: the first read (graph rows, live
+/// decisions, lead-stopped sessions) and the row loop. These two names,
+/// rendered by [`LadderParts::row`], are the one home of the nudge
+/// stage's part list.
+#[derive(Debug, Clone, Copy)]
+pub struct LadderParts {
+    pub first_read_cpu_ms: u64,
+    pub row_loop_cpu_ms: u64,
+}
+
+impl LadderParts {
+    /// The stage row's `parts`: each named part beside its cpu_ms.
+    pub(crate) fn row(&self) -> serde_json::Value {
+        serde_json::json!([
+            { "part": "first_read", "cpu_ms": self.first_read_cpu_ms },
+            { "part": "row_loop", "cpu_ms": self.row_loop_cpu_ms },
+        ])
+    }
+}
+
 /// The daemon arm: run the ladder over every open-PR row this sweep kept,
 /// then drop the state files of sessions that no longer carry one.
-pub fn run_ladder(home: &AgentsHome, emitter: &EventEmitter, rows: &[OpenPrRow], grace_secs: i64) {
+pub fn run_ladder(
+    home: &AgentsHome,
+    emitter: &EventEmitter,
+    rows: &[OpenPrRow],
+    grace_secs: i64,
+) -> LadderParts {
     let now = crate::daemon::now_epoch_secs();
+    let read_t = crate::runtime::arm_pass::stage_cpu_ns();
     let reads = SweepReads::read(home);
+    let first_read_cpu_ms = crate::runtime::arm_pass::cpu_ms_since(read_t);
+    let loop_t = crate::runtime::arm_pass::stage_cpu_ns();
     for row in rows {
         let held = merge_hold_in(home, row, &reads);
         let state = load_state(home, &row.session_id);
@@ -353,7 +381,12 @@ pub fn run_ladder(home: &AgentsHome, emitter: &EventEmitter, rows: &[OpenPrRow],
             &mut ladder_run,
         );
     }
+    let row_loop_cpu_ms = crate::runtime::arm_pass::cpu_ms_since(loop_t);
     cleanup_state_files(home, rows);
+    LadderParts {
+        first_read_cpu_ms,
+        row_loop_cpu_ms,
+    }
 }
 
 /// What every row of one sweep reads: the live decision index and the graph
@@ -614,6 +647,9 @@ pub fn apply(
                 "--from-name".to_string(),
                 NUDGE_SENDER.to_string(),
             ];
+            // At the row's peak hours the daemon's resume waits: a pause, never
+            // an attempt. Mail to a live session still sends.
+            let waits = crate::spawn::peak::session_held(home, &row.session_id, now).is_some();
             // The resume's exit code and stderr, when the resume actually
             // ran: the Mail rung only falls back to it, the Resume rung is
             // one.
@@ -659,7 +695,15 @@ pub fn apply(
                                 resume_argv.insert(4, "--message-already-queued".to_string());
                             }
                         }
-                        let (resume_code, _, rstderr) = runner(&resume_argv, "");
+                        let (resume_code, _, rstderr) = if waits {
+                            (
+                                crate::resume_gate::RESUME_PAUSED_EXIT,
+                                String::new(),
+                                String::new(),
+                            )
+                        } else {
+                            runner(&resume_argv, "")
+                        };
                         resumed_exit = Some(resume_code);
                         resume_stderr = rstderr;
                         landed = resume_code == 0;
@@ -668,7 +712,15 @@ pub fn apply(
                 }
                 (code, stdout, landed, fallback)
             } else {
-                let (code, stdout, rstderr) = runner(&resume_argv, "");
+                let (code, stdout, rstderr) = if waits {
+                    (
+                        crate::resume_gate::RESUME_PAUSED_EXIT,
+                        String::new(),
+                        String::new(),
+                    )
+                } else {
+                    runner(&resume_argv, "")
+                };
                 resumed_exit = Some(code);
                 resume_stderr = rstderr;
                 (code, stdout, code == 0, false)
@@ -1746,6 +1798,38 @@ mod tests {
             .filter(|v| v.get("type").and_then(Value::as_str) == Some(kind))
             .last()
             .unwrap()
+    }
+
+    #[test]
+    fn a_resume_at_peak_waits_and_spends_no_attempt() {
+        // Monday 2026-12-28T08:00:00Z, inside the shipped z.ai window.
+        const PEAK: i64 = 1_798_444_800;
+        let r = dead_row();
+        let root = tempfile::tempdir().unwrap();
+        let home = AgentsHome::at(root.path().to_path_buf());
+        std::fs::write(
+            home.registry_json(),
+            format!(
+                r#"{{"schema_version":{},"entries":[{{"name":"w","harness":"claude","provider":"zai","cwd":"/tmp","status":"live","created_at":"2026-01-01T00:00:00Z","harness_session_id":"{}"}}]}}"#,
+                crate::state::REGISTRY_SCHEMA_VERSION,
+                r.session_id
+            ),
+        )
+        .unwrap();
+        let emitter = EventEmitter::new(home.events_jsonl(), "daemon");
+        let mut calls = 0;
+        let mut runner = |_argv: &[String], _cwd: &str| -> (i32, String, String) {
+            calls += 1;
+            (0, String::new(), String::new())
+        };
+        let fresh = LadderState::default();
+        apply(&home, &emitter, &r, &fresh, false, 900, PEAK, &mut runner);
+        assert_eq!(load_state(&home, &r.session_id).attempts, 0);
+        // The first pass after the window wakes it.
+        let after = PEAK + 2 * 3_600;
+        apply(&home, &emitter, &r, &fresh, false, 900, after, &mut runner);
+        assert_eq!(load_state(&home, &r.session_id).attempts, 1);
+        assert_eq!(calls, 1);
     }
 
     #[test]

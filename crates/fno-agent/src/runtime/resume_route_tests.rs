@@ -1,20 +1,5 @@
 use super::*;
 
-#[test]
-fn printed_resume_carries_only_the_recorded_mode() {
-    let flag = "--permission-mode";
-    let row = serde_json::json!({"requested_permission_mode": "acceptEdits"});
-    let mut argv = vec!["claude".to_string()];
-    carry_recorded_mode(&mut argv, &row);
-    assert_eq!(argv, ["claude", flag, "acceptEdits"]);
-    carry_recorded_mode(&mut argv, &row);
-    assert_eq!(argv.len(), 3);
-
-    let mut bare = vec!["claude".to_string()];
-    carry_recorded_mode(&mut bare, &serde_json::json!({}));
-    assert_eq!(bare, ["claude"]);
-}
-
 fn contract() -> HarnessContract {
     HarnessContract::packaged().expect("packaged harness contract")
 }

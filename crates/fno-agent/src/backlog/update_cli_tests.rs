@@ -311,3 +311,72 @@ fn a_scoped_update_stores_the_same_rows_as_the_whole_graph_recompute() {
         assert_eq!(stored(&scoped), stored(&whole), "{case:?}");
     }
 }
+
+/// The write door itself, not a bypass: the resolver gate accepts a slug for
+/// an archived superseded row, the mutator finds the row by the canonical id
+/// the gate returned, and the write lands without waking the node or moving
+/// its status. A token naming no node has nothing to touch: the gate refuses
+/// before any write (pinned in node_ref_tests, the resolver's own file).
+#[test]
+fn update_superseded_archived_slug() {
+    let _lock = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let _state = crate::claims::EnvVarGuard::set("FNO_STATE_DIR", dir.path().to_str().unwrap());
+    // The door reads exactly this path, so the store seeds there. The
+    // nodes table CHECKs archived_at as a timestamp, so the marker word
+    // would route the row to nodes_raw and miss the index column; a real
+    // timestamp at run time keeps the row in nodes and the date out of the
+    // file.
+    let now = crate::graph_store::now_isoformat();
+    let graph = settings::graph_path();
+    crate::graph_store::seed_rows(
+        &graph,
+        &[
+            serde_json::json!({
+                "id": "x-bbbb2222", "slug": "old-slug", "title": "Old Slug",
+                "type": "feature", "priority": "p2", "project": "fno",
+                "status": "superseded", "superseded_by": "x-cccc3333",
+                "archived_at": now.as_str(), "tags": []
+            }),
+            serde_json::json!({
+                "id": "x-cccc3333", "slug": "charlie-three", "title": "Charlie Three",
+                "type": "feature", "priority": "p2", "status": "done"
+            }),
+        ],
+    )
+    .unwrap();
+    let argv: Vec<String> = ["old-slug", "tags+=fleet"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let args = match UpdateArgs::parse(&argv) {
+        ParsedUpdate::Args(args) => args,
+        ParsedUpdate::Refusal { message, .. } => panic!("parse refused: {message}"),
+    };
+    run_native(&args).unwrap_or_else(|e| panic!("archived slug must apply: {}", e.message));
+    let rows = graph_store::read_rows(&graph).unwrap();
+    let row = rows
+        .iter()
+        .find(|r| r.get("id").and_then(Value::as_str) == Some("x-bbbb2222"))
+        .expect("the seeded row");
+    assert_eq!(
+        row.get("status").and_then(Value::as_str),
+        Some("superseded"),
+        "a write never moves the status"
+    );
+    assert_eq!(
+        row.get("archived_at").and_then(Value::as_str),
+        Some(now.as_str()),
+        "a write never wakes the node"
+    );
+    let tags = row
+        .get("tags")
+        .and_then(Value::as_array)
+        .expect("tags stayed an array");
+    assert!(
+        tags.iter().any(|t| t.as_str() == Some("fleet")),
+        "the write landed: tags now hold fleet"
+    );
+}

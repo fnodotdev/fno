@@ -48,6 +48,12 @@ fn config_toml_hand_writes_warn_and_proceeds() {
     // A flagged hand edit lands with the note, never a deny.
     let edit = call("Edit", "/Users/x/.fno/config.toml", "");
     assert!(matches!(graph_section(&edit, Path::new("/")), Sec::Warn(_)));
+    // The live store sits under db/.
+    let store = call("Write", "/Users/x/.fno/db/graph.db", "");
+    assert!(matches!(
+        graph_edit_write(&store, Path::new("/")),
+        Sec::Block(_)
+    ));
     // A line that also writes a protected state file still refuses.
     let mut both = call(
         "Bash",
@@ -598,6 +604,8 @@ fn a_copy_never_pairs_with_a_protected_path_in_another_clause() {
     }
     for cmd in [
         "cp plan.md ~/.fno/graph.db",
+        "cp plan.md ~/.fno/db/graph.db-wal",
+        "echo x > $HOME/.fno/db/graph.json",
         "cp -f a \\\n ~/.fno/graph.db",
         "echo hi; cp plan.md ~/.fno/graph.db",
     ] {

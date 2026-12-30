@@ -264,6 +264,9 @@ fn gate_answer(payload: &Value) -> Value {
         substrate: str_of(payload, "substrate"),
         flags,
         route_provider: opt_str_of(payload, "route_provider"),
+        // The harness rides "provider" in request params (the axis rename);
+        // the vendor rides "route_provider", so "provider" is unambiguous.
+        harness: opt_str_of(payload, "provider"),
         node: opt_str_of(payload, "node"),
         account: opt_str_of(payload, "account"),
         caller_session: opt_str_of(payload, "caller_session"),
@@ -340,6 +343,11 @@ pub(crate) fn opt_str_of(payload: &Value, key: &str) -> Option<String> {
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
+}
+
+/// Bin-reachable twin of [`opt_str_of`], which is `pub(crate)`.
+pub fn payload_str(payload: &Value, key: &str) -> Option<String> {
+    opt_str_of(payload, key)
 }
 
 pub(crate) fn probe_answer(_payload: &Value) -> Value {

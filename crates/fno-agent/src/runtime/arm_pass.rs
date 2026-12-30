@@ -16,11 +16,13 @@ pub(crate) enum Lane {
 
 pub(crate) fn lane(name: &str) -> Lane {
     match name {
-        "mail_arm" | "worker_wake" | "lead_wake" | "codex_watch" | "ci_cadence"
-        | "watch_expiry" | "help_router" | "notice_route" | "first_check" | "spawn_watch"
-        | "prompt_wait" | "headless_exit" | "schedule_fire" | "pane_loop" | "backlog_share"
-        | "lease_heartbeat" | "battery_save" | "trust_sweep" | "terminal_stop" | "scrape"
-        | "tool_activity" | "liveness_sweep" | "build_marks" => Lane::Wake,
+        "mail_arm" | "mail_handover" | "worker_wake" | "lead_wake" | "codex_watch"
+        | "ci_cadence" | "watch_expiry" | "help_router" | "notice_route" | "first_check"
+        | "spawn_watch" | "prompt_wait" | "headless_exit" | "schedule_fire" | "pane_loop"
+        | "backlog_share" | "lease_heartbeat" | "battery_save" | "trust_sweep"
+        | "terminal_stop" | "scrape" | "tool_activity" | "liveness_sweep" | "build_marks" => {
+            Lane::Wake
+        }
         "board_render_arm" | "usage_report" | "usage_events" | "eval_events" | "otlp_export"
         | "evals_labels" | "evals_traces" | "lead_eval" => Lane::Background,
         // Unknown arms retain exact reads until their effects have been reviewed.
@@ -440,6 +442,31 @@ pub(crate) fn thread_cpu_ns() -> Option<u64> {
     {
         None
     }
+}
+
+/// The calling thread's cpu plus the cpu its pass has inherited from
+/// workers so far. `Pass::inherit` workers add their thread time to the
+/// pass counter when their thread ends, so a stage that joins workers
+/// sees their time in this total. A caller without a cpu clock starts
+/// from `None`, and [`cpu_ms_since`] reads a missing clock as 0.
+pub(crate) fn stage_cpu_ns() -> Option<u64> {
+    let own = thread_cpu_ns()?;
+    let inherited = CURRENT.with(|current| {
+        current
+            .borrow()
+            .as_ref()
+            .map(|context| context.0.cpu.load(std::sync::atomic::Ordering::Relaxed))
+    });
+    Some(own.saturating_add(inherited.unwrap_or(0)))
+}
+
+/// Milliseconds of cpu since `start`, for a stage or part clock. A missing
+/// clock on either side reads 0: the row then carries the wall ms alone.
+pub(crate) fn cpu_ms_since(start: Option<u64>) -> u64 {
+    start
+        .zip(stage_cpu_ns())
+        .map(|(start, end)| end.saturating_sub(start) / 1_000_000)
+        .unwrap_or(0)
 }
 
 pub(crate) struct Pass {

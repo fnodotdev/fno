@@ -12,6 +12,7 @@
 //! can convert the row first. The second answer is the one that acts.
 
 use super::*;
+use crate::bounded_cmd::OutputBounded;
 use crate::convert::{ConvertPlan, ConvertRefusal, KeeperSighting, PaneRead};
 use std::time::Duration;
 
@@ -682,49 +683,31 @@ fn launch_background_claude(
     config_dir: Option<&std::path::Path>,
 ) -> Result<(), String> {
     let mut command = std::process::Command::new("claude");
-    command
-        .args(argv)
-        .current_dir(cwd)
-        // The daemon's stdin is not this launch's stdin. Inheriting it lets
-        // a prompt block forever while the agent lock is held and the pane
-        // child is already dead.
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
+    // The bounded read gives the launch a null stdin: inheriting the
+    // daemon's lets a prompt block while the agent lock is held.
+    command.args(argv).current_dir(cwd);
     if let Some(dir) = config_dir {
         command.env("CLAUDE_CONFIG_DIR", dir);
     }
-    let mut child = command
-        .spawn()
-        .map_err(|error| format!("claude --bg failed to start: {error}"))?;
-    // Bounded like every other wait on this path. `--bg` returns as soon as
-    // it has forked, so this deadline is slack, not a race.
-    let deadline = std::time::Instant::now() + LAUNCH_TIMEOUT;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) if status.success() => return Ok(()),
-            Ok(Some(status)) => {
-                let stderr = child
-                    .wait_with_output()
-                    .ok()
-                    .map(|output| String::from_utf8_lossy(&output.stderr).trim().to_string())
-                    .unwrap_or_default();
-                return Err(format!("claude --bg exited {status}: {stderr}"));
-            }
-            Ok(None) if std::time::Instant::now() < deadline => {
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!(
-                    "claude --bg did not return within {}s and was stopped",
-                    LAUNCH_TIMEOUT.as_secs()
-                ));
-            }
-            Err(error) => return Err(format!("claude --bg could not be waited on: {error}")),
-        }
+    // `--bg` returns as soon as it has forked, so the deadline is slack. The
+    // forked session may keep the pipes, so they get one second after the
+    // exit, and the exit status still says whether the launch worked.
+    let started = std::time::Instant::now();
+    let output = fno_proto::capture::settled(
+        command.output_bounded_after(LAUNCH_TIMEOUT.as_secs(), Duration::from_secs(1)),
+    )
+    .map_err(|error| format!("claude --bg failed to start: {error}"))?;
+    if output.status.success() {
+        return Ok(());
     }
+    if started.elapsed() >= LAUNCH_TIMEOUT {
+        return Err(format!(
+            "claude --bg did not return within {}s and was stopped",
+            LAUNCH_TIMEOUT.as_secs()
+        ));
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    Err(format!("claude --bg exited {}: {stderr}", output.status))
 }
 
 /// Stop the background session a rollback is undoing, through the ONE

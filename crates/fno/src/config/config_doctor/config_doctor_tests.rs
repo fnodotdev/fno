@@ -29,11 +29,6 @@ fn malformed_caps_and_policy_name_the_value_in_python_spelling() {
         checks::wip_cap_problems(&json!({"kanban": {"wip_caps": [1]}})),
         vec!["config.kanban.wip_caps is list, not a mapping; all columns left uncapped"]
     );
-    assert_eq!(
-        checks::worktree_policy_problems(&json!({"worktree": {"policy": "sometimes"}})),
-        vec!["config.worktree.policy = 'sometimes' is not one of never | harness-native | external; worktree creation will refuse"]
-    );
-    assert!(checks::worktree_policy_problems(&json!({"worktree": {"policy": "never"}})).is_empty());
 }
 
 #[test]
@@ -164,4 +159,65 @@ fn a_failed_or_short_grid_probe_degrades_and_a_picked_row_is_never_named_unreach
         reporters::grid_readout(&commands, &placed, &["zai-flash".to_string()]).expect("answered");
     assert!(out.contains("target low->zai-flash medium->none high->none"));
     assert!(!out.contains("unreachable"));
+}
+
+#[test]
+fn a_word_list_key_stores_the_plain_word_and_doctor_names_a_wrong_one() {
+    use crate::config_cli::write::{settle_words, word_problems};
+    let mut block = json!({"on_low": "'Skip'"});
+    settle_words("agents.profiles.target", &mut block).unwrap();
+    assert_eq!(block, json!({"on_low": "skip"}));
+    let refusal = settle_words("agents.profiles.target.on_low", &mut json!("maybe")).unwrap_err();
+    assert!(refusal.message.contains("allow|prefer_healthy|skip"));
+    let stored = json!({"agents": {"profiles": {"target": {"on_exhausted": "\"refuse\""}}}});
+    let mut found = Vec::new();
+    word_problems("/cfg/config.toml", "", &stored, false, &mut found);
+    assert_eq!(
+        found.first().unwrap().1,
+        "/cfg/config.toml: agents.profiles.target.on_exhausted = '\"refuse\"' is not one of queue|degrade|refuse; correct it with: fno config set agents.profiles.target.on_exhausted refuse"
+    );
+
+    // The worktree reader is exact, null is legal, and a schema enum value the
+    // word line names is not described a second time.
+    let mut found = Vec::new();
+    let stored = json!({"worktree": {"policy": "Never"}, "mux": {"viewer": "x"}});
+    word_problems("/cfg/config.toml", "", &stored, false, &mut found);
+    let keys: Vec<&str> = found.iter().map(|(key, _)| key.as_str()).collect();
+    assert_eq!(keys, vec!["worktree.policy", "mux.viewer"]);
+    let mut none = Vec::new();
+    word_problems(
+        "/cfg/config.toml",
+        "",
+        &json!({"worktree": {"policy": null}}),
+        false,
+        &mut none,
+    );
+    assert!(none.is_empty());
+    word_problems(
+        "/cfg/config.toml",
+        "",
+        &json!({"worktree": {"policy": 5}}),
+        false,
+        &mut none,
+    );
+    assert!(none
+        .first()
+        .unwrap()
+        .1
+        .ends_with("fno config unset worktree.policy"));
+    // A safety key holding no listed word offers no command.
+    let mut safety = Vec::new();
+    let stored = json!({"sandbox": {"provider": "boxy"}, "review": {"posture": "boxy"}});
+    word_problems("/cfg/config.toml", "", &stored, false, &mut safety);
+    assert_eq!(safety.len(), 2);
+    for (_, line) in &safety {
+        assert!(line.contains("the user picks one of"), "{line}");
+        assert!(!line.contains("fno config"), "{line}");
+    }
+    let table = crate::config_schema::schema_table();
+    let stored = json!({"mux": {"viewer": "x"}, "worktree": {"policy": "Never"}});
+    let mut refused = schema_walk::refusals(table.pointer("/json_schema").unwrap(), &stored);
+    assert!(!refused.is_empty());
+    checks::drop_refusals_of(&mut refused, &keys);
+    assert!(refused.is_empty());
 }

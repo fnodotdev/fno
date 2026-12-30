@@ -2869,7 +2869,6 @@ pub(crate) fn reap_settlement_state(entry: &Value) -> (bool, bool, usize) {
     let higher = ["completed_at", "superseded_by", "deferred_at", "pr_number"]
         .iter()
         .any(|f| entry.get(*f).map(|v| !v.is_null()).unwrap_or(false))
-        || entry.get("persisted_status").and_then(Value::as_str) == Some("blocked")
         || entry.get("status").and_then(Value::as_str) == Some("blocked");
     let locked = entry
         .get("locked_by")

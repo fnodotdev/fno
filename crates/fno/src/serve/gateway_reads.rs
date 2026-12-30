@@ -87,18 +87,18 @@ async fn refresh(cache: Arc<HqCache>) {
     // No layout reaches the gateway, so it has no live roster: a question
     // card carries no pane link.
     let graph = crate::backlog_view::graph_path();
-    let (mut inputs, fleet, questions, mine) = tokio::join!(
+    let (mut inputs, fleet, questions, mine, requests) = tokio::join!(
         crate::backlog_model::gather(&graph, Vec::new()),
         crate::client::org_seats::read_fleet(),
         crate::needs_overlay::questions_now(),
-        crate::needs_overlay::mine_now()
+        crate::needs_overlay::mine_now(),
+        crate::requests_model::gather()
     );
     if inputs.rows_error.is_none() {
         crate::backlog_model::read_search_sources(&mut inputs, false);
     }
     let measured_at = chrono::Utc::now().timestamp().max(0) as u64;
-    cache
-        .board()
-        .await
-        .record(fleet, questions, mine, &inputs, measured_at, &[]);
+    let mut board = cache.board().await;
+    board.record(fleet, questions, mine, &inputs, measured_at, &[]);
+    board.record_requests(requests);
 }

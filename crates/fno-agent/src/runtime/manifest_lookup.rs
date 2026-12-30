@@ -137,6 +137,15 @@ pub(crate) fn find_manifest_for_session(
     session_id: &str,
 ) -> Result<Option<ManifestIdentity>, ManifestLookupError> {
     let cwd = std::env::current_dir().map_err(|_| ManifestLookupError::CurrentDirectory)?;
+    find_manifest_for_session_at(session_id, &cwd)
+}
+
+/// [`find_manifest_for_session`] over the repository holding `cwd`.
+pub(crate) fn find_manifest_for_session_at(
+    session_id: &str,
+    cwd: &Path,
+) -> Result<Option<ManifestIdentity>, ManifestLookupError> {
+    let cwd = cwd.to_path_buf();
     let mut candidates = git_worktree_paths(&cwd)?;
     let space = crate::paths::space_dir_opt(&cwd);
     // The slice rule of `paths::worktree_space_dir`, applied from one space

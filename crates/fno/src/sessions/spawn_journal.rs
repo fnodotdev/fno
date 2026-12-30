@@ -135,6 +135,19 @@ pub(crate) struct ReentryVerdict {
     /// How long the resolver subprocess took; 0 for a verdict built without
     /// one. Read by the portal open's timing row.
     pub(crate) plan_ms: u64,
+    /// When the resumed provider's peak hours end, for a start inside them.
+    pub(crate) peak_until: Option<String>,
+}
+
+/// The `peak_until` a resume answer carries for a start at peak hours.
+pub(crate) fn peak_until(answer: &serde_json::Value) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Answer {
+        peak_until: Option<String>,
+    }
+    <Answer as serde::Deserialize>::deserialize(answer)
+        .ok()
+        .and_then(|a| a.peak_until)
 }
 
 impl ReentryVerdict {
@@ -184,6 +197,7 @@ impl ReentryVerdict {
             env,
             config_dir,
             plan_ms: 0,
+            peak_until: peak_until(&value),
         })
     }
 

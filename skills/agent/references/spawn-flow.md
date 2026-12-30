@@ -135,7 +135,7 @@ the harness and `-P` the vendor); z.ai is a model route selected via
 **Payload modes** (chosen deterministically by normalize;):
 
 - **seed** (default for free text): sent VERBATIM as the session opening seed on
-  the default pane - no `/target` wrap, no `no-merge`, no build inference. This is
+  the default thread - no `/target` wrap, no `no-merge`, no build inference. This is
   what `spawn "fix the login bug"` produces (it seeds a session; it does NOT
   build). To build free text, pass an explicit `/target <text>` (passthrough) or a
   node id.

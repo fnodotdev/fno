@@ -3,6 +3,3 @@ contact_links:
   - name: Security vulnerability
     url: https://github.com/fnodotdev/fno/security/advisories/new
     about: Please report security issues privately via a GitHub security advisory, not a public issue. See SECURITY.md.
-  - name: Question or discussion
-    url: https://github.com/fnodotdev/fno/discussions
-    about: For usage questions and open-ended discussion, please use Discussions.

@@ -7,7 +7,7 @@
 It works across harnesses and machines. Lead agents hand out ready work. Messages are durable, so a message waits for an agent that is not running. Questions only you can answer wait in one list. A ruling reaches later agents as context, and a hold stops the merge.
 
 ```
-curl -fsSL fno.sh | sh
+curl -fsSL https://fno.sh | sh
 ```
 
 Then open a session in a git repo you can push to, and run `/fno:target "your feature"`. Next: the [quickstart](docs/quickstart.md). Site: [fno.dev](https://fno.dev).

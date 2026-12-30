@@ -242,63 +242,28 @@ fn verdict_event(verdict: &str) -> Option<&'static str> {
     }
 }
 
-/// The two `[review]` keys, parsed from one config.toml's text. Absent keys
-/// read None so the caller can layer project over global per key.
-fn review_keys_from(text: &str) -> (Option<String>, Option<String>) {
-    let parsed: Value = match toml::from_str(text) {
-        Ok(v) => v,
-        Err(_) => return (None, None),
-    };
-    let review = parsed.get("review");
-    let read = |key: &str| {
-        review
-            .and_then(|r| r.get(key))
-            .and_then(Value::as_str)
-            .map(str::trim)
+/// `bot_identity` and `bot_token_env`, from the machine config `env` names:
+/// they choose which environment secret posts a review and as whom, so a
+/// project file never sets them.
+fn review_config(
+    cwd: &Path,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> (Option<String>, Option<String>) {
+    use crate::trusted_config::{TrustedFile, TrustedKey};
+    let trusted = TrustedFile::resolve(&|name| env(name).map(std::ffi::OsString::from));
+    let projects = crate::agents_config::config_candidates(cwd);
+    let read = |key| {
+        let resolved = trusted.authority(key, &projects, None);
+        crate::agents_config::print_notes_once(&resolved.notes);
+        resolved
+            .value
+            .and_then(|v| v.as_str().map(str::trim).map(str::to_string))
             .filter(|s| !s.is_empty())
-            .map(str::to_string)
     };
-    (read("bot_identity"), read("bot_token_env"))
-}
-
-fn home_config() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME")
-        .filter(|v| !v.is_empty())
-        .or_else(|| std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()))?;
-    Some(Path::new(&home).join(".fno").join("config.toml"))
-}
-
-/// `bot_identity` and `bot_token_env`, resolved through the same worktree ->
-/// canonical -> global candidate chain the config layer uses. A publish that
-/// runs inside a linked feature worktree must find keys that live only in the
-/// canonical checkout's project config, or the lane reports unconfigured and
-/// silently never posts from exactly the checkouts all the work happens in.
-fn review_config(cwd: &Path) -> (Option<String>, Option<String>) {
-    let mut roots: Vec<PathBuf> = vec![crate::paths::worktree_repo_root(cwd)];
-    if let Some(canonical) = crate::paths::canonical_repo_root(cwd) {
-        roots.push(canonical);
-    }
-    let mut candidates: Vec<Option<PathBuf>> = roots
-        .into_iter()
-        .map(|root| Some(root.join(".fno").join("config.toml")))
-        .collect();
-    candidates.push(home_config());
-    let mut merged = (None, None);
-    for path in candidates {
-        let Some(path) = path else { continue };
-        let text = match std::fs::read_to_string(&path) {
-            Ok(t) => t,
-            Err(_) => continue,
-        };
-        let (identity, token_env) = review_keys_from(&text);
-        if merged.0.is_none() {
-            merged.0 = identity;
-        }
-        if merged.1.is_none() {
-            merged.1 = token_env;
-        }
-    }
-    merged
+    (
+        read(TrustedKey::ReviewBotIdentity),
+        read(TrustedKey::ReviewBotTokenEnv),
+    )
 }
 
 /// The newest `review_attestation` whose head_sha equals `head`, last-wins on
@@ -1022,7 +987,7 @@ pub fn publish(payload: &Value, gh: &dyn Gh, env: &dyn Fn(&str) -> Option<String
     //    receipt line, and the config check sits BEFORE any gh call.
     // An unreadable or absent config layer reads as unconfigured (skipped),
     // never an error: a garbage config.toml must not fail the emit.
-    let (identity, token_env) = review_config(cwd);
+    let (identity, token_env) = review_config(cwd, env);
     let Some(identity) = identity else {
         return Answer::done("skipped", "review.bot_identity unset");
     };

@@ -32,6 +32,32 @@ fn pid_confirmed_alive(pid: u64) -> bool {
     pid.exists() && !crate::proto::pid_is_zombie(pid.as_raw())
 }
 
+/// The process a row recorded as its own.
+#[derive(serde::Deserialize, Default)]
+pub(super) struct RecordedProcess {
+    #[serde(default)]
+    pub(super) pid: Option<u64>,
+    #[serde(default)]
+    pub(super) pid_start_time: Option<u64>,
+}
+
+/// The recorded process is positively gone: no such pid, a zombie, or a pid
+/// that now belongs to a process started at another time. An unreadable start
+/// on either side proves nothing.
+pub(super) fn pane_process_gone(pid: Option<u64>, recorded_start: Option<u64>) -> bool {
+    let Some(pid) = pid
+        .and_then(|pid| Pid::try_from(pid).ok())
+        .filter(|pid| !pid.is_init())
+    else {
+        return false;
+    };
+    crate::proto::pid_confirmed_dead(pid.as_raw())
+        || matches!(
+            (recorded_start, pid.start_time()),
+            (Some(recorded), Some(now)) if recorded != now
+        )
+}
+
 /// Derive [`Liveness`] for one row. `status` is the raw registry string;
 /// `pid`/`short_id` are read the same tolerant way `derive_rows` reads every
 /// other field. Pure and syscall-free except the `kill(pid, 0)` probe, gated
@@ -69,6 +95,15 @@ mod tests {
 
     #[test]
     fn derive_liveness_pure_function_covers_the_three_states() {
+        // A pane row's recorded process: gone or reused is proven, the same
+        // start is not, and nothing recorded proves nothing.
+        let own = std::process::id() as u64;
+        let start = Pid::try_from(own).ok().and_then(Pid::start_time);
+        assert!(!pane_process_gone(Some(own), start));
+        assert!(!pane_process_gone(Some(own), None));
+        assert!(!pane_process_gone(None, start));
+        assert!(pane_process_gone(Some(own), start.map(|s| s + 1)));
+        assert!(pane_process_gone(Some(0x7fff_fff0), None));
         // Non-terminal status: Alive regardless of pid/short_id.
         assert_eq!(derive_liveness("live", None, ""), Liveness::Alive);
         assert_eq!(derive_liveness("busy", Some(999_999), ""), Liveness::Alive);

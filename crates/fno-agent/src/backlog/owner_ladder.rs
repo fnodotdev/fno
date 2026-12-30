@@ -204,8 +204,17 @@ fn beat_in_window(now: i64, beat: i64) -> bool {
 /// The node's lead: the deepest live team whose compiled territory holds it.
 fn node_lead<'a>(node: &str, w: &'a World) -> Option<&'a Team> {
     let (owners, _) = crate::territory::node_owners(&w.teams, &w.entries, &w.projects);
+    owning_team(node, &w.teams, &owners)
+}
+
+/// The team that `node_owners` names for the node.
+pub(crate) fn owning_team<'a>(
+    node: &str,
+    teams: &'a [Team],
+    owners: &HashMap<String, String>,
+) -> Option<&'a Team> {
     let scope = owners.get(node)?;
-    w.teams.iter().find(|t| t.scope == *scope)
+    teams.iter().find(|t| t.scope == *scope)
 }
 
 /// The rung-up rule, moved out of `lead_wake::plan_wakes`: the live teams

@@ -62,6 +62,18 @@
         ]
       }
     ],
+    "PermissionDenied": [
+      {
+        "matcher": "Bash|Skill",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "PYTHONDONTWRITEBYTECODE=1 FNO_HOOK_CONTEXT=1 bash \"${CLAUDE_PLUGIN_ROOT}/hooks/review-refused.sh\"",
+            "timeout": 120
+          }
+        ]
+      }
+    ],
     "PermissionRequest": [
       {
         "matcher": "EnterWorktree",

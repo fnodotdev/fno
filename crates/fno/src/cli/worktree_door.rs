@@ -70,10 +70,11 @@ impl Launch {
 }
 
 /// `scripts/lib/worktree-lifecycle.sh` under the plugin root: the env roots
-/// first, then the install pointer file in the layout's marker order
-/// (`install/plugin-root`, then the legacy spelling), and only a root
-/// carrying the script answers - a stale pointer falls through rather than
-/// naming a dead path.
+/// first, then the install candidates the agent program contributes (the
+/// pointer legs, the Claude registry root, the codex cache), and only a
+/// root carrying the script answers - a stale pointer falls through rather
+/// than naming a dead path, and a fresh install resolves through the
+/// registry leg with no pointer at all.
 fn lifecycle_script() -> Option<PathBuf> {
     for name in ["CLAUDE_PLUGIN_ROOT", "CODEX_PLUGIN_ROOT", "FNO_REPO_ROOT"] {
         if let Ok(root) = std::env::var(name) {
@@ -86,19 +87,8 @@ fn lifecycle_script() -> Option<PathBuf> {
         Some(home) if !home.is_empty() => PathBuf::from(home),
         _ => home_dir().join(".fno"),
     };
-    pointer_script(&root)
-}
-
-/// The pointer files hold the plugin root's path as text, the way the
-/// session-start hook writes them.
-fn pointer_script(fno_home: &Path) -> Option<PathBuf> {
-    let folded = fno_home.join("install").join("plugin-root");
-    let legacy = fno_home.join("plugin-root");
-    for pointer in [folded, legacy] {
-        let Ok(text) = std::fs::read_to_string(&pointer) else {
-            continue;
-        };
-        if let Some(script) = probe_root(Path::new(text.trim())) {
+    for candidate in fno_agent::plugin_root::plugin_root_candidates(&root) {
+        if let Some(script) = probe_root(&candidate) {
             return Some(script);
         }
     }
@@ -151,7 +141,7 @@ fn worktree_leaf(tail: &[String]) -> Option<Launch> {
         Some("reapable") => agents_launch("worktree-reapable", &tail[1..]),
         Some("overlap-record") => agents_launch("worktree-overlap-record", &tail[1..]),
         Some("overlaps") => agents_launch("worktree-overlaps", &tail[1..]),
-        Some("status") => Some(Launch::Lifecycle(tail.to_vec())),
+        Some("status") => Some(status_launch(tail.get(1..).unwrap_or_default())),
         Some("cleanup") => Some(Launch::Lifecycle(tail.to_vec())),
         Some("archive") => Some(Launch::Lifecycle(tail.to_vec())),
         _ => Some(Launch::Refuse(
@@ -189,6 +179,23 @@ fn agents_launch(op: &str, rest: &[String]) -> Option<Launch> {
     Some(Launch::Agents(argv))
 }
 
+/// `worktree status`'s own op, native: the lifecycle script's `status)` arm
+/// (scripts/lib/worktree-lifecycle.sh) does nothing but shell straight to
+/// `fno-agent worktree-status --repo "$(pwd)" "$@"`, so this door calls
+/// that native op directly instead of routing through the bash script - a
+/// release install carries no `scripts/lib/worktree-lifecycle.sh` and the
+/// script path answers `status` for free this way, with no plugin root
+/// needed at all.
+fn status_launch(rest: &[String]) -> Launch {
+    let mut argv = vec![
+        "worktree-status".to_string(),
+        "--repo".to_string(),
+        repo_root().to_string_lossy().into_owned(),
+    ];
+    argv.extend(rest.iter().cloned());
+    Launch::Agents(argv)
+}
+
 /// The git root of the cwd, so the lifecycle script's relative paths (the
 /// `.claude/worktrees/<name>` arm) resolve from a subdirectory too.
 fn repo_root() -> PathBuf {
@@ -218,6 +225,34 @@ mod tests {
         match launch {
             Launch::Agents(argv) => {
                 assert_eq!(argv, vec!["reap", "--state-files-only", "--json"])
+            }
+            other => panic!("expected an agents launch, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn worktree_status_runs_natively_with_no_plugin_root_needed() {
+        // status never shells to scripts/lib/worktree-lifecycle.sh: a
+        // release install carries no such script, and worktree-status is
+        // already a native fno-agent op (status.rs), so the door calls it
+        // directly and never hits lifecycle_script()'s "no usable plugin
+        // root" refusal.
+        let launch = classify(&args(&[
+            "agents",
+            "workspace",
+            "worktree",
+            "status",
+            "--json",
+        ]))
+        .unwrap();
+        match launch {
+            Launch::Agents(argv) => {
+                let [op, flag, _repo, json_flag] = argv.as_slice() else {
+                    panic!("expected op, --repo, <repo>, --json, got {argv:?}");
+                };
+                assert_eq!(op, "worktree-status");
+                assert_eq!(flag, "--repo");
+                assert_eq!(json_flag, "--json");
             }
             other => panic!("expected an agents launch, got {other:?}"),
         }

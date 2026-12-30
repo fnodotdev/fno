@@ -61,7 +61,7 @@ ALLOW_MERGE=""
 YES=0              # 1 = -y/--yes: skip the confirm (consumed by the SKILL policy)
 MODE="exec"        # exec | interactive  (-i routes codex/gemini -> spawn --as pane)
 SUBSTRATE=""       # ""|pane|thread|headless. The retired `bg` spelling
-                   # refuses. Empty = the default `pane` (owned-PTY).
+                   # refuses. Empty = the default `thread` (settle_substrate).
 YOLO=0             # 1 = full-auto (codex/gemini bypass); sandboxed default
 HANDOFF_MODE=0     # 1 = `handoff` command: payload is a doc path -> continuation seed
 PROJECT=""         # cross-project target: a registry project name/short_name to
@@ -509,7 +509,7 @@ resolve_project() {
     return 0
   fi
   canon="$(printf '%s' "$out" | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
-  path="$("$bin" backlog project-root "$canon" 2>/dev/null)" || path=""
+  path="$(FNO_FRONT_DOOR=1 "$bin" backlog project-root "$canon" 2>/dev/null)" || path=""
   path="${path#"${path%%[![:space:]]*}"}"
   path="${path%"${path##*[![:space:]]}"}"
   [[ -n "$path" ]] || { printf "error\tproject '%s' resolved to no path in settings\n" "$canon"; return 0; }

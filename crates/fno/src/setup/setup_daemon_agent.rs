@@ -70,7 +70,7 @@ pub(crate) fn install_into(
     if daemon_bin.is_empty() {
         return DaemonAgentReceipt {
             status: "failed".to_string(),
-            detail: "no fno image found; reinstall (`curl -fsSL fno.sh | sh`)".to_string(),
+            detail: "no fno image found; reinstall (`curl -fsSL https://fno.sh | sh`)".to_string(),
             plist: None,
             label: None,
         };

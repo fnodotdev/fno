@@ -162,6 +162,99 @@ impl Drop for SigintForwarder {
 }
 
 // ===========================================================================
+// Open-file soft limit
+// ===========================================================================
+//
+// A login shell's default open-file limit is low (1024 on many Linux distros,
+// 256 from launchd on macOS), and a forked child inherits its parent's soft
+// RLIMIT_NOFILE, so that low number reaches every thread and every worker of
+// the process that inherited it. Two entry points call
+// [`raise_nofile_cap_for_children`], each once, before anything else runs:
+// `crates/fno-agent/src/bin/client.rs`'s `main` (the fno-agent bin, used by
+// nothing that passes through `fno` itself) and `crates/fno/src/main.rs`'s
+// `main` (the real daemon runs in THAT process, dispatched in process by
+// `run_runtime_lane` through `agent internal runtime daemon`, and never
+// reaches the fno-agent bin at all). Either call covers every thread its own
+// process ever starts and every child any of them ever forks - never only
+// the ask call that happens to fire first. The mux server raises its own
+// process further, to the platform ceiling (`fno::mux::pty::raise_fd_limit`).
+
+/// The soft `RLIMIT_NOFILE` cap this raises toward, bounded below the hard
+/// limit: a sane ceiling even when the hard limit itself is unlimited.
+const NOFILE_CAP: libc::rlim_t = 65536;
+
+/// The soft limit to install, or `None` when the current soft limit already
+/// stands at the installable ceiling. Pure so the arithmetic is testable
+/// without a real `getrlimit`/`setrlimit` round trip.
+fn target_nofile_soft(soft: libc::rlim_t, hard: libc::rlim_t) -> Option<libc::rlim_t> {
+    let target = if hard == libc::RLIM_INFINITY {
+        NOFILE_CAP
+    } else {
+        hard.min(NOFILE_CAP)
+    };
+    (target > soft).then_some(target)
+}
+
+/// The kernel's own per-process ceiling, on a platform that has one apart from
+/// the hard limit. macOS reports an infinite hard limit but refuses a soft
+/// limit above `kern.maxfilesperproc`, so read that number directly.
+#[cfg(target_vendor = "apple")]
+pub fn kernel_nofile_cap() -> Option<libc::rlim_t> {
+    let mut mib = [libc::CTL_KERN, libc::KERN_MAXFILESPERPROC];
+    let mut cap: libc::c_int = 0;
+    let mut cap_len = std::mem::size_of_val(&cap);
+    // SAFETY: `mib` names one integer sysctl and the output buffer is a live
+    // `c_int` whose exact size is supplied through `cap_len`.
+    let rc = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            mib.len() as libc::c_uint,
+            &mut cap as *mut _ as *mut libc::c_void,
+            &mut cap_len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    (rc == 0 && cap > 0).then_some(cap as libc::rlim_t)
+}
+
+/// See the Apple arm: no separate ceiling here.
+#[cfg(not(target_vendor = "apple"))]
+pub fn kernel_nofile_cap() -> Option<libc::rlim_t> {
+    None
+}
+
+/// Raise this process's own open-file soft limit toward its hard limit,
+/// capped at [`NOFILE_CAP`] and the kernel's ceiling. Called once, at process
+/// start, from each of fno's two entry points (`crates/fno-agent/src/bin/client.rs::main` and
+/// `crates/fno/src/main.rs::main`), never per spawn: rlimits are
+/// process-wide, so every thread and every later-forked child already sees
+/// the raised value with no further call needed.
+pub fn raise_nofile_cap_for_children() {
+    let mut limits = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: plain rlimit read into a caller-owned struct.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limits) } != 0 {
+        return;
+    }
+    let ceiling = kernel_nofile_cap().map_or(limits.rlim_max, |cap| limits.rlim_max.min(cap));
+    let Some(target) = target_nofile_soft(limits.rlim_cur, ceiling) else {
+        return;
+    };
+    let raised = libc::rlimit {
+        rlim_cur: target,
+        rlim_max: limits.rlim_max,
+    };
+    // SAFETY: preserves the hard limit; only raises the soft limit, bounded
+    // by both the hard limit and NOFILE_CAP.
+    unsafe {
+        libc::setrlimit(libc::RLIMIT_NOFILE, &raised);
+    }
+}
+
+// ===========================================================================
 // Process-group kill + grace reap
 // ===========================================================================
 

@@ -139,14 +139,19 @@ jobs:
             platform="${f#fno-bin-${REV}-}"
             printf '%s %s\n' "$REV" "${platform%.tar.gz}"
           done > fno-bin-latest.txt
-          # Builds overlap, so a slower older build can finish last. Keep
-          # the manifest on the newer rev when GitHub says this one is behind.
+          # Only main moves the manifest: `fno update` installs the rev it
+          # names, and a branch rev is unmerged code. Builds overlap, so a
+          # slower older build can finish last. Keep the manifest on the newer
+          # rev when GitHub says this one is behind. A `diverged` main rev
+          # still writes, or a branch rev left there stays forever.
           old="$(gh release download bin-cache -R "$REPO" -p fno-bin-latest.txt -O - 2>/dev/null | awk 'NR==1{print $1}' || true)"
           rel=""
           if [ -n "$old" ] && [ "$old" != "$REV" ]; then
             rel="$(gh api "repos/$REPO/compare/$old...$REV" --jq .status 2>/dev/null || true)"
           fi
-          if [ "$rel" = "behind" ]; then
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "$GITHUB_REF is not main; latest manifest stays"
+          elif [ "$rel" = "behind" ]; then
             echo "rev $REV is behind published $old; latest manifest stays"
           else
             gh release upload bin-cache -R "$REPO" --clobber fno-bin-latest.txt

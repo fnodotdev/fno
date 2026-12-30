@@ -406,10 +406,13 @@ fn coerce_profiles(_ctx: &mut Ctx, v: Value) -> Result<Value, Fail> {
     ))
 }
 
+pub(super) const CONFIRM_WORDS: [&str; 3] = ["always", "auto", "never"];
+
 fn confirm_is_known(_ctx: &mut Ctx, v: Value) -> Result<Value, Fail> {
-    if !matches!(v.as_str(), Some("always" | "auto" | "never")) {
+    if !v.as_str().is_some_and(|s| CONFIRM_WORDS.contains(&s)) {
         return Err(Fail::Value(format!(
-            "config.agents.confirm must be one of always|auto|never; got {}",
+            "config.agents.confirm must be one of {}; got {}",
+            CONFIRM_WORDS.join("|"),
             py_repr(&v)
         )));
     }

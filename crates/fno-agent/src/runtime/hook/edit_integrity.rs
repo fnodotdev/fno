@@ -301,9 +301,10 @@ fn repo_root(dir: &Path) -> Option<PathBuf> {
 /// outside `fixtures/` and `testdata/` (deliberately invalid fixtures
 /// never fire).
 fn parse_finding(text: &str, ext: &str, abs: &Path, baseline: Option<&Baseline>) -> Option<String> {
-    let failure = first_parse_failure(text, ext, Some(abs))?;
+    let failure = first_parse_failure(text, ext, Some(abs)).ok()??;
+    // A baseline the parser could not read is not a clean baseline.
     let allowed = match baseline {
-        Some(b) => first_parse_failure(&b.text, ext, None).is_none(),
+        Some(b) => matches!(first_parse_failure(&b.text, ext, None), Ok(None)),
         None => !under_fixture_dir(abs),
     };
     allowed.then_some(failure)
@@ -311,8 +312,13 @@ fn parse_finding(text: &str, ext: &str, abs: &Path, baseline: Option<&Baseline>)
 
 /// Run the one parser for `ext` over `text` and answer the first error
 /// line. `path` is handed to the subprocess parsers that read a file; the
-/// baseline parse reuses the stdin forms, so None is legal there.
-fn first_parse_failure(text: &str, ext: &str, path: Option<&Path>) -> Option<String> {
+/// baseline parse reuses the stdin forms, so None is legal there. `Err` is a
+/// parser that gave no answer inside its bound.
+fn first_parse_failure(
+    text: &str,
+    ext: &str,
+    path: Option<&Path>,
+) -> std::io::Result<Option<String>> {
     match ext {
         "py" => {
             let source = if path.is_some() {
@@ -332,48 +338,42 @@ except Exception as e:
             };
             let mut cmd = Command::new("python3");
             cmd.arg("-c").arg(source);
-            if let Some(path) = path {
-                cmd.arg(path);
-            } else {
-                cmd.stdin(std::process::Stdio::piped());
-            }
-            let mut child = cmd.stderr(std::process::Stdio::piped()).spawn().ok()?;
-            if path.is_none() {
-                if let Some(mut stdin) = child.stdin.take() {
-                    let _ = stdin.write_all(text.as_bytes());
-                }
-            }
-            let out = child.wait_with_output().ok()?;
-            (!out.status.success()).then(|| first_line(&String::from_utf8_lossy(&out.stderr)))
+            parser_error(cmd, text, path)
         }
-        "json" => serde_json::from_str::<serde_json::Value>(text)
+        "json" => Ok(serde_json::from_str::<serde_json::Value>(text)
             .err()
-            .map(|e| first_line(&e.to_string())),
-        "toml" => toml::from_str::<toml::Value>(text)
+            .map(|e| first_line(&e.to_string()))),
+        "toml" => Ok(toml::from_str::<toml::Value>(text)
             .err()
-            .map(|e| first_line(&e.to_string())),
-        "yaml" | "yml" => serde_yaml_ng::from_str::<serde_yaml_ng::Value>(text)
+            .map(|e| first_line(&e.to_string()))),
+        "yaml" | "yml" => Ok(serde_yaml_ng::from_str::<serde_yaml_ng::Value>(text)
             .err()
-            .map(|e| first_line(&e.to_string())),
+            .map(|e| first_line(&e.to_string()))),
         "sh" | "bash" => {
             let mut cmd = Command::new("bash");
             cmd.arg("-n");
-            if let Some(path) = path {
-                cmd.arg(path);
-            } else {
-                cmd.stdin(std::process::Stdio::piped());
-            }
-            let mut child = cmd.stderr(std::process::Stdio::piped()).spawn().ok()?;
-            if path.is_none() {
-                if let Some(mut stdin) = child.stdin.take() {
-                    let _ = stdin.write_all(text.as_bytes());
-                }
-            }
-            let out = child.wait_with_output().ok()?;
-            (!out.status.success()).then(|| first_line(&String::from_utf8_lossy(&out.stderr)))
+            parser_error(cmd, text, path)
         }
-        _ => None,
+        _ => Ok(None),
     }
+}
+
+/// One subprocess parser over the file at `path`, or over `text` on its
+/// stdin when there is no file.
+fn parser_error(
+    mut cmd: Command,
+    text: &str,
+    path: Option<&Path>,
+) -> std::io::Result<Option<String>> {
+    let out = match path {
+        Some(path) => cmd.arg(path).output_bounded(LOCAL_SECS)?,
+        None => crate::bounded_cmd::output_with_timeout_stdin(cmd, LOCAL_SECS, text)?,
+    };
+    // Killed at the bound: the parser gave no verdict, not a parse error.
+    if out.status.code().is_none() {
+        return Err(std::io::Error::other("the parser was stopped at its bound"));
+    }
+    Ok((!out.status.success()).then(|| first_line(&String::from_utf8_lossy(&out.stderr))))
 }
 
 fn first_line(text: &str) -> String {

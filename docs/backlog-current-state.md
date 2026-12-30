@@ -28,4 +28,4 @@ Re-running the same manifest is idempotent. Already-migrated rows count as `unch
 
 ## Compatibility
 
-The command vocabulary is defined once in `crates/fno-agent/src/backlog/commands.rs`. Type the one-word form, such as `fno backlog done <id>`. The two-word form, such as `fno backlog move done`, still runs and goes away later. The `annotate` spellings refuse and name `note --blocking`.
+The command vocabulary is defined once in `crates/fno-agent/src/backlog/commands.rs`. Type the one-word form, such as `fno backlog done <id>`. The two-word form, such as `fno backlog move done`, refuses and names the one-word form. The `annotate` spellings refuse and name `note --blocking`.

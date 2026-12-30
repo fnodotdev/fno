@@ -6,6 +6,7 @@ fn input(seed: &str, node: Option<&str>) -> GateInput {
         substrate: "thread".to_string(),
         flags: Default::default(),
         route_provider: None,
+        harness: None,
         node: node.map(str::to_string),
         account: None,
         caller_session: None,

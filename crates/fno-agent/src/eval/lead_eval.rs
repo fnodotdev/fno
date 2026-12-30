@@ -1787,19 +1787,17 @@ fn run_arm(
                 continue;
             }
         };
-        let result = std::process::Command::new(
-            std::env::current_exe().unwrap_or_else(|_| PathBuf::from("fno-agent")),
-        )
-        .args([
-            "intel",
-            "--session",
-            session,
-            "--windows",
-            "--write",
-            root.to_string_lossy().as_ref(),
-        ])
-        .stdin(std::process::Stdio::null())
-        .output_bounded(LOCAL_SECS);
+        let result = std::process::Command::new(crate::agent_binary::resolve())
+            .args([
+                "intel",
+                "--session",
+                session,
+                "--windows",
+                "--write",
+                root.to_string_lossy().as_ref(),
+            ])
+            .stdin(std::process::Stdio::null())
+            .output_bounded(LOCAL_SECS);
         match result {
             Ok(output) if output.status.success() => wrote += 1,
             Ok(output) => {

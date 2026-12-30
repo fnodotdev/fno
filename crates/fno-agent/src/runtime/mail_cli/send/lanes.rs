@@ -1,5 +1,6 @@
 // Ported from the single-file draft of send.rs; split by question.
 use super::engine::*;
+use super::handover::{hand_over, Handed};
 use super::resolve::*;
 use super::verify::*;
 use super::*;
@@ -113,6 +114,26 @@ pub(super) fn durable_leg_story_or_none(
     }
     let suffix = recipient.map(live_miss_age_suffix);
     crate::mail_receipt::durable_leg_story(reason, suffix.as_deref(), recipient)
+}
+
+/// The live refusal of a send that nobody will deliver: a later try could
+/// clear it, and this session cannot reach the daemon to make one.
+fn stranded_reason(reason: Option<&str>) -> Option<&str> {
+    reason
+        .filter(|r| later_try_can_fix(r))
+        .filter(|_| crate::client::main_socket_closed(&AgentsHome::from_env()))
+}
+
+/// Whether a later try of the live leg could clear this refusal.
+pub(super) fn later_try_can_fix(reason: &str) -> bool {
+    reason.split(';').any(|token| {
+        pane_raw_retry_safe(token)
+            || matches!(
+                token,
+                "permission-denied" | "no-daemon" | "daemon-refused" | "user-typing" | "stop-hooks"
+            )
+            || token.starts_with("session-asking")
+    })
 }
 
 /// The stderr recovery ladder by arm.
@@ -790,7 +811,18 @@ machine, send to {token}@<host>."
             return Err(12);
         }
     };
-    if !bus_only {
+    let stranded = !bus_only
+        && !self_send
+        && stranded_reason(live_reason.as_deref().or(lane_state.reason())).is_some();
+    let handed = if stranded {
+        hand_over(&thread_id, args.subject, &recipient)
+    } else {
+        Handed::No
+    };
+    if matches!(handed, Handed::Done) {
+        return Ok(NameLane::Done);
+    }
+    if !bus_only && !stranded {
         warn_deferred(&recipient, false, live_reason.as_deref());
     }
     let hold_note = if bus_only {
@@ -803,7 +835,8 @@ machine, send to {token}@<host>."
             "DND (bus-only): recipient polls the bus at each turn boundary".to_string()
         })
     } else {
-        let story = durable_leg_story_or_none(live_reason.as_deref(), Some(&recipient));
+        let story = durable_leg_story_or_none(live_reason.as_deref(), Some(&recipient))
+            .filter(|_| !stranded);
         let mut reason = story.unwrap_or_else(|| {
             if self_send {
                 "self-send".to_string()
@@ -818,13 +851,19 @@ machine, send to {token}@<host>."
         }
         reason
     };
-    let window_tail = crate::mail_receipt::window_clause(owner_ttl_hours(owner));
+    // No process drains a stranded message, so it names no drain window.
+    let window_tail = if stranded {
+        String::new()
+    } else {
+        crate::mail_receipt::window_clause(owner_ttl_hours(owner))
+    };
     let mut hint = String::new();
     if hold_note.is_some() {
         hint = format!(" `fno mail admin withdraw {msg_id}` retracts it.");
     }
     if !self_send
         && !bus_only
+        && !stranded
         && provider.as_deref().map(Harness::parse) == Some(Harness::Codex)
         && codex_daemon_socket_absent()
     {
@@ -860,6 +899,16 @@ machine, send to {token}@<host>."
         {
             eprintln!("escalated to human ({recipient}) [{esc_reason}]");
         }
+    }
+    if stranded {
+        println!(
+            "{}",
+            crate::mail_receipt::nobody_delivers(&thread_id, &recipient)
+        );
+        if let Handed::Limited(line) = handed {
+            println!("{line}");
+        }
+        return Err(NOT_LANDED_EXIT);
     }
     if !bus_only && !self_send {
         // The terminal live-leg reason decides the live-drain receipt: an
@@ -1056,7 +1105,7 @@ pub(super) fn dispatch_send_to_project(
     }
     Err((
         format!(
-            "no live peer working on project {project:?}, and no drain reads a queued project note. Send to a session by name (`fno agent ls` lists them), or file the work as a backlog node."
+            "no live peer working on project {project:?}, and no drain reads a queued project note. Send to a session by name (`fno agent session list` lists them), or file the work as a backlog node."
         ),
         UNKNOWN_AGENT_EXIT,
     ))
@@ -1676,6 +1725,32 @@ pub(super) fn run_dispatch_then_name_lane(
                 }
                 return 0;
             }
+            let reason = result.reason.as_deref().or(result.state.reason());
+            if let Some(why) =
+                stranded_reason(reason).filter(|_| self_recipient(token, None, false).is_none())
+            {
+                let handed = hand_over(&result.msg_id, subject, token);
+                if matches!(handed, Handed::Done) {
+                    return 0;
+                }
+                println!(
+                    "{}",
+                    crate::mail_receipt::json_line(
+                        &result.msg_id,
+                        subject,
+                        token,
+                        &format!("queued (durable) [{why}]"),
+                    )
+                );
+                println!(
+                    "{}",
+                    crate::mail_receipt::nobody_delivers(&result.msg_id, token)
+                );
+                if let Handed::Limited(line) = handed {
+                    println!("{line}");
+                }
+                return NOT_LANDED_EXIT;
+            }
             warn_deferred(token, false, result.reason.as_deref());
             let age_target = token;
             let suffix = live_miss_age_suffix(age_target);
@@ -1897,7 +1972,7 @@ fn forced_pane_send(pane: ForcedPane) -> Result<NameLane, i32> {
         );
         return Err(1);
     }
-    let state = mail_inject_pane(entry, wrapped, None);
+    let state = mail_inject_pane(entry, wrapped, None, false);
     crate::mail_receipt::record(msg_id, &state, sender, recipient);
     if !state.reached() {
         release_budget(&reservation);

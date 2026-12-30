@@ -32,13 +32,26 @@ fn scoping_refusal_names_the_stage_and_the_flag() {
     let msg = scoping_refusal(&no_audience, stage).unwrap();
     assert!(msg.contains("--audience"), "{msg}");
 
+    // A project id that is an absolute path names its own persona directory,
+    // so the fixture needs no environment.
+    let home = tempfile::tempdir().unwrap();
     let coarse = serde_json::json!({
         "id": "x-a3",
         "audience": "customers",
-        "done_means": "green"
+        "done_means": "green",
+        "project": home.path()
     });
+    assert!(
+        scoping_refusal(&coarse, stage).is_none(),
+        "a project with no persona owes none"
+    );
+    std::fs::write(home.path().join("solo-operator.md"), "persona").unwrap();
     let msg = scoping_refusal(&coarse, stage).unwrap();
     assert!(msg.contains("customer:<persona>"), "{msg}");
+    std::fs::remove_file(home.path().join("solo-operator.md")).unwrap();
+    std::fs::create_dir(home.path().join("solo-founder")).unwrap();
+    std::fs::write(home.path().join("solo-founder/PERSONA.md"), "persona").unwrap();
+    assert!(scoping_refusal(&coarse, stage).is_some());
 
     let scoped = serde_json::json!({
         "id": "x-a4",
