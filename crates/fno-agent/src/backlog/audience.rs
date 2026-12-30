@@ -293,9 +293,11 @@ pub fn personas_in_scope(scope: &str) -> Vec<&str> {
 /// scoped - the move to ready, a blueprint, or a target start. `stage`
 /// names that moment in the refusal. `Some(text)` refuses; the caller adds
 /// its own prefix (`refused:` for the doors, the command name for init).
+/// A project with no persona on file owes none: `customers` stands as filed.
 pub fn scoping_refusal(entry: &Value, stage: &str) -> Option<String> {
     let id = str_field(entry, "id").unwrap_or("?");
-    let gaps = scoping_gaps(entry);
+    let project = str_field(entry, "project").unwrap_or("fno");
+    let gaps = scoping_gaps(entry, project);
     if gaps.is_empty() {
         return None;
     }
@@ -311,7 +313,18 @@ struct ScopingGap {
     update: &'static str,
 }
 
-fn scoping_gaps(entry: &Value) -> Vec<ScopingGap> {
+/// Whether a persona directory holds any persona, in either layout.
+fn holds_a_persona(dir: &std::path::Path) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|rows| {
+        rows.flatten().any(|row| {
+            let path = row.path();
+            path.join("PERSONA.md").is_file()
+                || (path.extension().is_some_and(|ext| ext == "md") && path.is_file())
+        })
+    })
+}
+
+fn scoping_gaps(entry: &Value, project_id: &str) -> Vec<ScopingGap> {
     let audience = audience_text(entry);
     let mut gaps = Vec::new();
     if is_blank(entry, "done_means") {
@@ -325,7 +338,7 @@ fn scoping_gaps(entry: &Value) -> Vec<ScopingGap> {
             needs: "--audience (internal or customer:<persona>) and --why",
             update: "audience=internal 'why=<reason for this audience>'",
         });
-    } else if is_coarse(audience) {
+    } else if is_coarse(audience) && holds_a_persona(&persona_dir(project_id)) {
         gaps.push(ScopingGap {
             needs: "an existing persona and job for --audience customers, plus --why",
             update: "'audience=customer:<persona>' 'job=<persona>/<job-slug>' 'why=<reason for this audience>'",
@@ -402,9 +415,12 @@ impl PlanScope {
     /// The scoping gate for a plan that mints its own node. No node exists to
     /// update yet, so the remedy is the plan. Every filing door needs a why,
     /// so a missing one refuses here too.
-    pub(crate) fn mint_refusal(&self, plan_path: &str) -> Option<String> {
+    pub(crate) fn mint_refusal(&self, plan_path: &str, project_id: &str) -> Option<String> {
         let row = json!({"audience": self.audience, "done_means": self.done_means});
-        let mut missing: Vec<&str> = scoping_gaps(&row).iter().map(|gap| gap.needs).collect();
+        let mut missing: Vec<&str> = scoping_gaps(&row, project_id)
+            .iter()
+            .map(|gap| gap.needs)
+            .collect();
         if self.why.is_none() && !missing.iter().any(|needs| needs.contains("--why")) {
             missing.push("--why (the goal behind the ask)");
         }

@@ -23,7 +23,7 @@ def run_native(*args: str, cwd=None) -> tuple[int, str, str]:
         [str(binary), *args],
         capture_output=True,
         text=True,
-        env={**os.environ, "FNO_TRACKER_BACKEND": "graph"},
+        env={**os.environ, "FNO_TRACKER_BACKEND": "graph", "FNO_FRONT_DOOR": "1"},
         cwd=None if cwd is None else str(cwd),
     )
     return proc.returncode, proc.stdout, proc.stderr

@@ -10,7 +10,6 @@
 .github/workflows/rust-ci.yml	1
 cli/src/fno/setup/assets/opencode/footnote.js	3
 cli/src/fno/setup/assets/pi/footnote.ts	4
-docs/HARNESSES.md	1
 docs/architecture/installed-fno-staleness.md	1
 docs/architecture/machine-footprint.md	1
 docs/architecture/multi-cli-hooks.md	1
@@ -76,8 +75,6 @@ scripts/ci/check-oos-tracked.sh	1
 scripts/ci/check-prescribed-commands.sh	1
 scripts/ci/command-collapse-map.tsv	1
 scripts/ci/preflight.sh	4
-scripts/ci/retired-commands.txt	2
-scripts/diagnostics/command-callers.py	1
 scripts/diagnostics/guard-corpus-sweep.py	2
 scripts/lib/auto-complete.sh	1
 scripts/lib/cargo-rustc-wrapper.sh	2
@@ -89,7 +86,7 @@ scripts/lib/worktree-lifecycle.sh	1
 scripts/lint/events-discipline.sh	1
 scripts/ops/install-journey.sh	3
 scripts/ops/mux-demo-snapshot.sh	1
-scripts/probes/phone-notice-noise-probe.sh	3
+scripts/probes/phone-notice-noise-probe.sh	2
 scripts/repro-arms-readout.sh	1
 scripts/run-target-loop.sh	4
 scripts/save-session.py	1
@@ -112,7 +109,7 @@ skills/target/evals/golden-review-before-pr.yaml	1
 skills/target/scripts/context-probe.sh	1
 skills/target/scripts/handoff.sh	3
 skills/target/scripts/lib/events.sh	1
-tests/ci/clippy-baseline.txt	5
+tests/ci/clippy-baseline.txt	4
 tests/ci/test_preflight.sh	1
 tests/ci/test_smoke_modes.sh	1
 tests/codex-shared-daemon-version-journey.sh	1
@@ -143,7 +140,6 @@ tests/py/unit/test_context_nudge_prescribed_commands.py	1
 tests/py/unit/test_init_harness_space_stub.py	1
 tests/py/unit/test_product_qualification_manifest.py	1
 tests/py/unit/test_resolve_executor_emit.py	1
-tests/release/plugin-install-proof.sh	1
 tests/smoke-target-shim.sh	4
 tests/smoke/repro_wake_resume_go.sh	1
 tests/target/test_handoff_ledger_record.sh	1

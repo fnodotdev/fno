@@ -1438,8 +1438,13 @@ pub(crate) fn preview_walk_with<P: Probes>(
     if let Some(reason) = probes.blocked_by(cwd, facts).fail_closed() {
         blockers.push(Blocker::held("blocked_by", reason));
     }
-    if let Some(reason) = probes.merge_freeze(cwd, facts).fail_closed() {
-        blockers.push(Blocker::held("merge_freeze", reason));
+    match probes.merge_freeze(cwd, facts) {
+        ProbeOutcome::Refused(reason) => blockers.push(Blocker::held("merge_freeze", reason)),
+        ProbeOutcome::Inconclusive(reason) => blockers.push(Blocker::unknown(
+            crate::merge_freeze::MERGE_FREEZE_UNREADABLE,
+            reason,
+        )),
+        ProbeOutcome::Clear => {}
     }
     if let Some(reason) = probes.rules(cwd, facts).fail_closed() {
         blockers.push(Blocker::held("rule", reason));

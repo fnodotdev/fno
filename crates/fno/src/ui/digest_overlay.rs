@@ -1438,7 +1438,13 @@ pub(crate) fn mux_restore_policy(cwd: &Path) -> MuxRestorePolicy {
             "resume" => MuxRestorePolicy::Resume,
             other => {
                 eprintln!(
-                    "fno mux: mux.restore.policy {other:?} is not hold|idle|resume; using hold"
+                    "fno mux: mux.restore.policy {other:?} is not hold|idle|resume; using hold; {} (add --local for a project file)",
+                    fno_proto::config_words::fix_clause(
+                        "mux.restore.policy",
+                        other,
+                        &["hold", "idle", "resume"],
+                        false,
+                    )
                 );
                 MuxRestorePolicy::Hold
             }

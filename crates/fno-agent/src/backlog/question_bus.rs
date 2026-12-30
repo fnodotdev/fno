@@ -1117,6 +1117,7 @@ fn tell_withdrawer(
         asker: session.clone(),
         session_id: Some(session),
         decision_id: String::new(),
+        from_user: false,
         caveat: None,
         body: Some(format!(
             "{host} did not take your withdrawal of {copy}: {why}. The question stays open."
@@ -1388,18 +1389,21 @@ fn write_status(me: &Host, outcome: &Result<Beat, String>) {
 /// cadence (`agents.remote.pull_interval_secs`), its one-in-flight gate and
 /// its `store.remote_url` check.
 pub fn tick(remote: &Remote) {
-    static SCHEMA: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
+    static SCHEMA: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    static LAST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
     let me = Host::live();
-    let outcome = match SCHEMA.get_or_init(|| ensure_schema(remote)) {
-        Err(e) => Err(e.clone()),
-        Ok(()) => beat(remote, &me),
-    };
+    let outcome = crate::mail_bus::once_ok(&SCHEMA, || ensure_schema(remote))
+        .and_then(|()| beat(remote, &me));
+    crate::mail_bus::say_on_change(
+        &LAST,
+        "question-bus",
+        outcome.as_ref().err().map(String::as_str),
+    );
     match &outcome {
         Ok(b) if b.copied + b.closed > 0 => {
             eprintln!("question-bus: copied {} closed {}", b.copied, b.closed)
         }
-        Ok(_) => {}
-        Err(e) => eprintln!("question-bus: {e}"),
+        _ => {}
     }
     if let Ok(b) = &outcome {
         if b.answers_refused + b.refusals_reported > 0 {

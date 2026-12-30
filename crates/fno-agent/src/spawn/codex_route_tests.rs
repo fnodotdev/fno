@@ -1,12 +1,17 @@
 use super::*;
 use std::path::PathBuf;
 
-/// A hermetic config anchor: `<dir>/.fno/config.toml` is the
-/// highest-priority candidate, so a fixture there outranks the operator's
-/// global config for every field it defines.
+/// A hermetic config anchor: `<dir>/.fno/config.toml` is pinned as the
+/// machine config, the one file that may define a provider.
 struct ConfigFixture {
     dir: PathBuf,
     _guard: std::sync::MutexGuard<'static, ()>,
+}
+
+impl Drop for ConfigFixture {
+    fn drop(&mut self) {
+        std::env::remove_var("FNO_CONFIG");
+    }
 }
 
 impl ConfigFixture {
@@ -38,6 +43,7 @@ fn fixture() -> ConfigFixture {
             .as_nanos()
     ));
     std::fs::create_dir_all(dir.join(".fno")).unwrap();
+    std::env::set_var("FNO_CONFIG", dir.join(".fno/config.toml"));
     ConfigFixture { dir, _guard: guard }
 }
 
@@ -243,5 +249,35 @@ fn a_declared_local_model_names_its_window_apps_off_and_the_harness_args() {
     );
     assert!(crate::spawn::codex_blank_slate::local_route_tokens(None, &[]).is_empty());
     std::env::remove_var("FNO_TEST_LOCAL_KEY");
+    let _ = std::fs::remove_dir_all(&fx.dir);
+}
+
+/// A provider only a project file defines refuses on every lane: none runs
+/// the spawn on a builtin endpoint or the primary model instead.
+#[test]
+fn a_project_only_provider_refuses_on_claude_codex_and_opencode() {
+    use crate::provider_route::{claude_route, ClaudeRoute, RouteCtx};
+    let fx = fixture();
+    std::env::remove_var("FNO_CONFIG");
+    let machine = fx.dir.join("machine/config.toml");
+    std::fs::create_dir_all(fx.dir.join("machine")).unwrap();
+    std::fs::write(&machine, "").unwrap();
+    std::env::set_var("FNO_GLOBAL_SETTINGS_PATH", &machine);
+    std::env::set_var("FNO_NO_CANONICAL_CONFIG", "1");
+    fx.write(&format!(
+        "{PROVIDER}\n[model_routing.providers.zai]\napi_key_env = \"FNO_TEST_ZAI_KEY\"\n"
+    ));
+    let codex = resolve_codex_route(fx.cwd(), "zai-openai", "m");
+    let refused = matches!(&codex, Err(CodexRouteError::Refused(note)) if note.contains("model_routing.providers"));
+    let key = |_: &str| Some("k".to_string());
+    let role = RouteCtx::Role("tidy".to_string());
+    let claude = claude_route(fx.cwd(), "zai", "glm-5.3", &role, &key);
+    let opencode = crate::opencode_local::resolve(fx.cwd(), "zai/glm-5.3", None, &key);
+    std::env::remove_var("FNO_GLOBAL_SETTINGS_PATH");
+    std::env::remove_var("FNO_NO_CANONICAL_CONFIG");
+    assert!(refused, "{codex:?}");
+    assert!(matches!(claude, ClaudeRoute::Refused { .. }), "{claude:?}");
+    let opencode_refused = matches!(&opencode, Err(e) if e.0.contains("model_routing.providers"));
+    assert!(opencode_refused, "{opencode:?}");
     let _ = std::fs::remove_dir_all(&fx.dir);
 }

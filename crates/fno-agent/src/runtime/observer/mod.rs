@@ -814,10 +814,7 @@ fn load_corpus(
 /// arms collapse into the same fault line naming the detail.
 fn judge_via_rust(argv: &[String]) -> Option<Value> {
     use std::os::unix::process::CommandExt;
-    let Ok(exe) = std::env::current_exe() else {
-        eprintln!("judge fault: fno-agent binary not found; run `fno update --rust`");
-        return None;
-    };
+    let exe = crate::agent_binary::resolve();
     let timeout: u64 = if argv.iter().any(|a| a == "--labels") {
         14400
     } else {

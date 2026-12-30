@@ -1,4 +1,5 @@
-//! A review, or a review record, that the harness's permission check refused.
+//! A review, a review record, or a merge call that the harness's permission
+//! check refused.
 //!
 //! The refused call never starts, so the review emitter cannot report it. A
 //! `PermissionDenied` hook writes the `review_refused` row instead, and this
@@ -41,6 +42,7 @@ pub enum Unread {
 pub enum Refused {
     Record,
     Review,
+    Merge,
 }
 
 impl Refused {
@@ -48,6 +50,7 @@ impl Refused {
         match self {
             Refused::Record => "record",
             Refused::Review => "review",
+            Refused::Merge => "merge",
         }
     }
 
@@ -55,6 +58,7 @@ impl Refused {
         match self {
             Refused::Record => "review record",
             Refused::Review => "review",
+            Refused::Merge => "merge",
         }
     }
 }
@@ -142,10 +146,15 @@ struct Rulings {
     decisions: Vec<Ruling>,
     #[serde(default)]
     damaged: u64,
+    truncated: Option<bool>,
 }
 
 #[derive(Deserialize)]
 struct Ruling {
+    decision_id: Option<String>,
+    subject: Option<String>,
+    supersedes: Option<String>,
+    superseded_by: Option<String>,
     ts: Option<String>,
     lane: Option<String>,
     lifecycle: Option<String>,
@@ -159,23 +168,63 @@ struct Ruling {
 fn allowed_at(cwd: &Path, subject: &str) -> Result<Option<i64>, Unread> {
     let bytes = crate::pr_admission::decisions_at(cwd, subject)
         .map_err(|e| Unread::Decisions(e.to_string()))?;
-    allowed_in(&bytes)
+    allowed_in(&bytes, subject)
 }
 
-fn allowed_in(payload: &[u8]) -> Result<Option<i64>, Unread> {
+fn allowed_in(payload: &[u8], subject: &str) -> Result<Option<i64>, Unread> {
     let rulings: Rulings =
         serde_json::from_slice(payload).map_err(|e| Unread::Decisions(e.to_string()))?;
     if rulings.damaged > 0 {
         return Err(Unread::Decisions("damaged rows".into()));
     }
-    // The newest answer decides, so a later "keep it refused" ends an allow.
-    let newest = rulings
-        .decisions
+    let on_subject = |r: &&Ruling| {
+        r.subject
+            .as_deref()
+            .is_some_and(|s| s.trim().eq_ignore_ascii_case(subject.trim()))
+    };
+    let here: Vec<&Ruling> = rulings.decisions.iter().filter(on_subject).collect();
+    let same = |a: Option<&str>, b: &str| a.is_some_and(|a| a.trim().eq_ignore_ascii_case(b));
+    // An answer superseded by a ruling on another subject still answers this
+    // one. The proof is a whole read in which no row on this subject is its
+    // superseder or names it in `supersedes`.
+    let replaced_elsewhere = |r: &Ruling| {
+        let (Some(id), Some(by)) = (r.decision_id.as_deref(), r.superseded_by.as_deref()) else {
+            return false;
+        };
+        let (id, by) = (id.trim(), by.trim());
+        rulings.truncated == Some(false)
+            && !id.is_empty()
+            && !by.is_empty()
+            && !here
+                .iter()
+                .any(|o| same(o.decision_id.as_deref(), by) || same(o.supersedes.as_deref(), id))
+    };
+    let answers: Vec<&Ruling> = here
         .iter()
+        .copied()
         .filter(|r| r.lane.as_deref() == Some("user") && r.proven != Some(false))
-        .filter(|r| matches!(r.lifecycle.as_deref(), None | Some("live" | "unscoped")))
+        .collect();
+    // The newest answer on this exact subject decides, so a later "keep it
+    // refused" ends an allow.
+    let newest = answers
+        .iter()
+        .filter(|r| match r.lifecycle.as_deref() {
+            Some("live" | "unscoped") => true,
+            Some("superseded") => replaced_elsewhere(**r),
+            _ => false,
+        })
         .filter_map(|r| Some((ms(r.ts.as_deref()?)?, r.decision.as_deref()?)))
         .max_by_key(|(at, _)| *at);
+    // A newer superseded answer that is not proven replaced elsewhere may be
+    // a "keep it refused" this read cannot rule out, so the refusal stands.
+    let doubt = answers.iter().any(|r| {
+        r.lifecycle.as_deref() == Some("superseded")
+            && !replaced_elsewhere(*r)
+            && newest.is_some_and(|(at, _)| r.ts.as_deref().and_then(ms).is_none_or(|t| t > at))
+    });
+    if doubt {
+        return Ok(None);
+    }
     Ok(newest
         .filter(|(_, answer)| {
             let word = answer.trim_start();
@@ -218,15 +267,18 @@ fn standing_with(
     passes.retain(|(_, data)| data.verdict.as_deref() == Some("pass"));
     let allowed = allowed(&subject(repo, branch))?;
     found.retain(|refusal| {
-        let answered = passes.iter().any(|(at, data)| {
-            if *at > refusal.at_ms {
-                refusal.refused == Refused::Record
-                    && !refusal.session.is_empty()
-                    && data.attester_session_id.as_deref() == Some(refusal.session.as_str())
-            } else {
-                head.is_some() && data.head_sha.as_deref() == head
-            }
-        });
+        // A refused merge has no record to redo: no pass answers it. Only the
+        // user's answer lifts it, below.
+        let answered = refusal.refused != Refused::Merge
+            && passes.iter().any(|(at, data)| {
+                if *at > refusal.at_ms {
+                    refusal.refused == Refused::Record
+                        && !refusal.session.is_empty()
+                        && data.attester_session_id.as_deref() == Some(refusal.session.as_str())
+                } else {
+                    head.is_some() && data.head_sha.as_deref() == head
+                }
+            });
         !answered && allowed.is_none_or(|at| at <= refusal.at_ms)
     });
     Ok(found)
@@ -259,7 +311,12 @@ pub fn emit_refusal(
     branch: &str,
 ) -> Option<String> {
     let standing = match state {
-        Ok(standing) => standing,
+        Ok(mut standing) => {
+            // A refused merge holds the merge doors, not the record gate: a
+            // pass may still be recorded, and it lifts nothing.
+            standing.retain(|r| r.refused != Refused::Merge);
+            standing
+        }
         Err(why) => {
             return Some(format!(
                 "whether a review record on this branch was refused is unknown: {why}."
@@ -288,7 +345,11 @@ pub fn emit_refusal(
 
 fn user_lift(repo: &str, branch: &str, what: &str) -> String {
     format!(
-        "To have it allowed, ask the user: the lead files fno inbox outstanding ask \"Allow the refused {what} on {branch}?\" --subject '{}' --option \"Allow it\" --option \"Keep it refused\" --scope internal --why \"<the check's reason>\". The user answers on the board or in chat. An answer that starts with Allow lifts it.",
+        "To have it allowed, ask the user: the lead files fno inbox outstanding ask \
+--node <node> --subject '{}' --question-file <file> --scope internal --why \"<the \
+check's reason>\". The question asks whether to allow the refused {what} on {branch}, \
+and its frontmatter carries class law-change and why_user law-change. The user \
+answers on the board or in chat. An answer that starts with Allow lifts it.",
         subject(repo, branch)
     )
 }
@@ -356,9 +417,13 @@ fn probe_with(
     match standing_with(journal, &repo, branch, Some(&facts.head_sha), &allowed) {
         Ok(refusals) if refusals.is_empty() => {}
         Ok(refusals) => {
-            let review = refusals.iter().any(|r| r.refused == Refused::Review);
-            let (what, again) = if review {
+            let (what, again) = if refusals.iter().any(|r| r.refused == Refused::Review) {
                 (Refused::Review, "")
+            } else if refusals.iter().any(|r| r.refused == Refused::Merge) {
+                // A refused merge lifts on the user's answer only, so the
+                // record door's read-again hint would promise a lift that
+                // never comes for the merge hold itself.
+                (Refused::Merge, "")
             } else {
                 (
                     Refused::Record,
@@ -468,6 +533,10 @@ const PR_LINE: &str = "Review record refused: a permission check refused a revie
 /// The same for a refused review, which the refused session cannot lift.
 const PR_REVIEW_LINE: &str = "Review refused: a permission check refused a review of this branch. The merge waits until a person allows it.";
 
+/// The same for a refused merge call. Public text: it says only that the
+/// merge stays held until a person answers.
+const PR_MERGE_LINE: &str = "Merge refused: a permission check refused a merge of this branch. The merge waits until a person allows it.";
+
 /// A refusal line as read back from a PR.
 struct Line {
     mark: String,
@@ -489,6 +558,7 @@ impl Refusal {
         let line = match self.refused {
             Refused::Record => PR_LINE,
             Refused::Review => PR_REVIEW_LINE,
+            Refused::Merge => PR_MERGE_LINE,
         };
         format!(
             "{line} (ref {} {})",
@@ -506,6 +576,7 @@ fn lines(text: &str) -> Vec<Line> {
             let line = line.trim_end();
             line.strip_prefix(PR_LINE)
                 .or_else(|| line.strip_prefix(PR_REVIEW_LINE))
+                .or_else(|| line.strip_prefix(PR_MERGE_LINE))
         })
         .map(|rest| {
             let named = rest.trim().strip_prefix("(ref ");

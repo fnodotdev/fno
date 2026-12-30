@@ -1024,7 +1024,14 @@ fn push_root(
 /// alone, since a registered-but-deleted path is exactly the lie the sweep
 /// must never create.
 fn registry_install_paths(home: &Path) -> Vec<PathBuf> {
-    let text = match std::fs::read_to_string(home.join(".claude/plugins/installed_plugins.json")) {
+    registry_install_paths_in(&home.join(".claude/plugins/installed_plugins.json"))
+}
+
+/// The same read against an explicit registry file, so the fresh-install
+/// reader can honor CLAUDE_CONFIG_DIR the way the session-start writer and
+/// the install door's own resolution do.
+pub(crate) fn registry_install_paths_in(registry: &Path) -> Vec<PathBuf> {
+    let text = match std::fs::read_to_string(registry) {
         Ok(text) => text,
         Err(_) => return Vec::new(),
     };
@@ -1194,7 +1201,7 @@ pub fn pack_status(harness: &str) -> Option<String> {
 }
 
 /// Where claude reads its plugins from: the install door's resolution.
-fn claude_config_dir() -> PathBuf {
+pub(crate) fn claude_config_dir() -> PathBuf {
     match std::env::var_os("CLAUDE_CONFIG_DIR") {
         Some(dir) if !dir.is_empty() => PathBuf::from(dir),
         _ => dirs_home().join(".claude"),
@@ -2527,7 +2534,7 @@ fn parse_plugin_install_args(args: &[String]) -> PluginInstallArgs {
                 parsed.hooks_status = true;
                 i += 1;
             }
-            "--check" | "--restage" => {
+            "--check" | "--restage" | "--refresh-tree" => {
                 if parsed.trust_hooks {
                     parsed.trust_hooks_check = true;
                 } else if parsed.mode.is_none() {
@@ -2629,6 +2636,12 @@ pub fn run_plugin_install(args: &[String]) -> i32 {
                 }
                 worst
             }
+        }
+        // The release's own plugin files follow the running build; `fno
+        // update` calls this after a swap.
+        Some("--refresh-tree") => {
+            crate::plugin_tree::refresh_installed();
+            0
         }
         // Deploy-only rebuild of an existing stage; fno update calls
         // this after a successful install.
@@ -3072,12 +3085,17 @@ fn run_pi_arm(harness: &str, status: bool, json: bool, extension_src: Option<&st
         if let Some(hint) = std::env::var_os("CLAUDE_PLUGIN_ROOT").filter(|h| !h.is_empty()) {
             adopt_plugin_root_hint(Path::new(&hint), &plugin_root_pointer());
         }
+        if crate::provider::plugin_root().is_none() {
+            if let Err(e) = crate::plugin_tree::ensure_for_sibling() {
+                eprintln!("plugin install {harness}: {e}");
+            }
+        }
     }
     let skills = match crate::provider::plugin_root() {
         Some(root) if root.join("skills").is_dir() => format!("{}/skills", root.display()),
         Some(root) => format!("unresolved: {} names no skills dir", root.display()),
-        None => "unresolved: no fno plugin tree yet; install Claude Code, then run \
-                 `fno config setup run --only harness-wiring`"
+        None => "unresolved: the plugin files are not on this machine; run \
+                 `fno config setup auto-wire` with network access"
             .to_string(),
     };
     if status {
@@ -3374,7 +3392,7 @@ fn prime_plugin_root_pointer(stage: &Path) {
     prime_plugin_root_pointer_at(stage, &plugin_root_pointer());
 }
 
-fn plugin_root_pointer() -> PathBuf {
+pub(crate) fn plugin_root_pointer() -> PathBuf {
     let anchor = match std::env::var_os("FNO_HOME") {
         Some(home) if !home.is_empty() => PathBuf::from(home),
         _ => state_root(),

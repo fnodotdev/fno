@@ -2102,7 +2102,7 @@ fn role_decisions_payload<P: GateReads>(probes: &P, cwd: &Path, node: &str) -> O
             "decisions",
             node,
             "--lane",
-            "unattributed",
+            "agent",
             "--state",
             "all",
             "--limit",

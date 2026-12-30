@@ -7,40 +7,53 @@
 //! a person answers (seen on the film HOME with
 //! `spawn -H opencode --as pane`, node opencode-pane-worker-stops).
 //!
-//! `OPENCODE_CONFIG` is precedence slot 3 in opencode's merge chain
-//! (global config, then it, then project configs): the grant is a floor a
-//! user's own project rules can still tighten. Best-effort by
-//! construction: a version that cannot be read or a write that fails
-//! leaves no env pair, which is exactly the pre-fix behavior (the ask a
-//! person can answer at the pane).
+//! `OPENCODE_CONFIG` is the explicit config source in opencode's merge
+//! chain: after the global config, before the project files (measured on
+//! 2.0.20 through the serve's `/api/config` source list). The grant is a
+//! floor a user's own project rules can still tighten, and that same order
+//! is why the doc carries permissions only: a typed model put here would
+//! lose to a project `model` key. The value rides `OPENCODE_CONFIG_CONTENT`
+//! instead, the one source that loads after every project file
+//! (`pane_spawn::simple::typed_model_env`). Best-effort by construction: a
+//! version that cannot be read or a write that fails leaves no env pair,
+//! which is exactly the pre-fix behavior (the ask a person can answer at
+//! the pane).
 
 use std::path::{Path, PathBuf};
 
 use serde_json::json;
 
-use crate::opencode_install::{classify_contract, OpencodeContract};
+use crate::opencode_install::OpencodeContract;
 use crate::opencode_serve::external_directory_patterns;
 
-/// The env pairs the opencode pane arm adds: `OPENCODE_CONFIG` naming the
+/// The env pair the opencode pane arm adds: `OPENCODE_CONFIG` naming the
 /// written grant file. Empty when the grant cannot be earned (see the
 /// module doc), so `make_plan`'s overlay composes unchanged either way.
 ///
-/// Detection reads the binary the pane LAUNCHES: the arm's argv is the
-/// contract's literal `opencode` (`interactive_create` tokens), and the
-/// env wrapper forwards PATH, so the pane shell and this process resolve
-/// the same binary. `opencode_install::opencode_bin` stays the INSTALL
-/// lane's resolver; its `FNO_OPENCODE_BIN` override never shapes a pane
-/// grant.
-pub(crate) fn pane_grant_env(cwd: &Path) -> Vec<(String, String)> {
-    pane_grant_env_with(cwd, "opencode")
+/// The contract rides in from `make_plan`'s one probe: the binary it reads
+/// is the pane's own argv[0] (the arm's argv is the contract's literal
+/// `opencode`, `interactive_create` tokens, and the env wrapper forwards
+/// PATH), so one `--version` start answers for the argv build, the typed
+/// ride and the grant both, and the answers cannot disagree.
+/// `opencode_install::opencode_bin` stays the INSTALL lane's resolver; its
+/// `FNO_OPENCODE_BIN` override never shapes a pane grant.
+pub(crate) fn pane_grant_env(
+    cwd: &Path,
+    classified: &(OpencodeContract, Option<String>),
+) -> Vec<(String, String)> {
+    pane_grant_env_with(cwd, classified)
 }
 
-/// The testable core: the same grant keyed to an explicit binary.
-fn pane_grant_env_with(cwd: &Path, bin: &str) -> Vec<(String, String)> {
-    let (contract, reported) = classify_contract(bin);
+/// The testable core: the same grant keyed to a caller-probed contract.
+fn pane_grant_env_with(
+    cwd: &Path,
+    classified: &(OpencodeContract, Option<String>),
+) -> Vec<(String, String)> {
+    let (contract, reported) = classified;
     if reported.is_none() {
         // A missing or silent binary proves no config shape; writing a
-        // guessed shape would be a guess, not a grant.
+        // guessed shape would be a guess, not a grant. Degrade to the
+        // ask-a-person behavior.
         return Vec::new();
     }
     // One canonical cwd spelling for the file key AND the patterns: a
@@ -50,7 +63,7 @@ fn pane_grant_env_with(cwd: &Path, bin: &str) -> Vec<(String, String)> {
     let resolved = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
     let patterns =
         external_directory_patterns(&resolved, &crate::claude_ask::state_dirs_from_env());
-    let doc = grant_document(contract, &patterns);
+    let doc = grant_document(*contract, &patterns);
     let path = grant_path(&resolved);
     if let Some(parent) = path.parent() {
         if std::fs::create_dir_all(parent).is_err() {
@@ -68,7 +81,9 @@ fn pane_grant_env_with(cwd: &Path, bin: &str) -> Vec<(String, String)> {
 /// resolves `permission.external_directory` with exactly these rules. 2.x
 /// reads the `permissions` rule list, the document shape
 /// `opencode_permission::user_rule_asks` flattens (`{action, resource,
-/// effect}`).
+/// effect}`). Permissions only: a typed model rides
+/// `OPENCODE_CONFIG_CONTENT`, never this doc - `OPENCODE_CONFIG` loads
+/// before the project files, so a project `model` key would override it.
 fn grant_document(contract: OpencodeContract, patterns: &[String]) -> serde_json::Value {
     match contract {
         OpencodeContract::V1 => {
@@ -81,17 +96,19 @@ fn grant_document(contract: OpencodeContract, patterns: &[String]) -> serde_json
                 "permission": {"external_directory": map},
             })
         }
-        OpencodeContract::V2 => json!({
-            "$schema": "https://opencode.ai/config.json",
-            "permissions": patterns
-                .iter()
-                .map(|p| json!({
-                    "action": "external_directory",
-                    "resource": p,
-                    "effect": "allow",
-                }))
-                .collect::<Vec<_>>(),
-        }),
+        OpencodeContract::V2 => {
+            json!({
+                "$schema": "https://opencode.ai/config.json",
+                "permissions": patterns
+                    .iter()
+                    .map(|p| json!({
+                        "action": "external_directory",
+                        "resource": p,
+                        "effect": "allow",
+                    }))
+                    .collect::<Vec<_>>(),
+            })
+        }
     }
 }
 

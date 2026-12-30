@@ -58,7 +58,7 @@ Where the loader looks, in order:
 
 1. Project root: `PRODUCT.md`
 2. `.agents/context/PRODUCT.md`
-3. `docs/PRODUCT.md`
+3. `<project>/docs/PRODUCT.md`
 
 To create one, run `/impeccable teach` in your project directory and follow the
 prompts. The file needs to be substantive (over 200 chars); a placeholder with
@@ -188,7 +188,7 @@ records `stages_run: [delight, polish, critique, harden]` and
 
 ## Configuration reference
 
-Settings live in `.fno/config.toml` under `config.executors.impeccable`:
+Settings live in the project file `.fno/config.toml` under `[executors.impeccable]`. Set one with `fno config set -l executors.impeccable.<key> <value>`. The executor reads no global value:
 
 | Key | Default | Effect |
 |-----|---------|--------|
@@ -196,6 +196,5 @@ Settings live in `.fno/config.toml` under `config.executors.impeccable`:
 | `critique_floor` | `25` | Score below this exits FAILED. Band between is DONE_WITH_CONCERNS. |
 | `max_iterations_per_task` | `8` | Total stage invocations across the full loop. Not per-stage. |
 | `backlog_filings_per_iteration` | `3` | Cap on latent backlog nodes filed per critique iteration. Overflow is folded into a single batch node. |
-| `auto_route_frontend` | `true` | When false, surface inference is disabled; tasks without an explicit executor default to `tdd`. |
 
-All keys are optional. Defaults apply when the key is absent.
+All keys are optional. An absent key takes its default. Surface inference is not a config key: `AUTO_ROUTE_FRONTEND=false` in the environment turns it off.

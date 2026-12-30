@@ -690,6 +690,11 @@ pub(crate) fn live_rows() -> Result<Vec<Value>, CoreError> {
     list_core(None, None, Some("live"), &mut None, false).map(|out| out.rows)
 }
 
+/// The `--lane user --state live` listing: the laws the ask gate matches.
+pub(crate) fn live_user_rows() -> Result<Vec<Value>, CoreError> {
+    list_core(None, Some("user"), Some("live"), &mut None, false).map(|out| out.rows)
+}
+
 /// One subject's `--state live` listing over injected store rows: the read
 /// the think-inspect receipt grounds its decisions section on.
 pub(crate) fn live_rows_over(

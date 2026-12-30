@@ -23,7 +23,7 @@ pub struct JsonOnly {
 /// binary. `--json` is the machine surface the Python adapter invokes with
 /// text summaries stay on stdout, one JSON object replaces them.
 #[derive(Parser, Debug)]
-#[command(name = "fno-agent restart", no_binary_name = true)]
+#[command(name = "fno restart", no_binary_name = true)]
 pub struct RestartArgs {
     /// Break-glass: SIGKILL the lockfile holder before any probe; plain restart drains gracefully
     #[arg(long)]
@@ -46,6 +46,9 @@ pub struct RestartArgs {
     /// Internal: run ONLY the stale-store-keeper cycle and print the keepers summary; never restarts the daemon or mux servers. The post-mux pass `fno restart --mux` drives after each kill.
     #[arg(long)]
     pub keepers_only: bool,
+    /// Internal: leave the Codex app-server as it is. For a caller whose time limit is shorter than the swap.
+    #[arg(long, hide = true)]
+    pub no_codex_swap: bool,
     #[command(flatten)]
     pub json: JsonOnly,
 }
@@ -138,7 +141,7 @@ pub struct ReviewSummaryArgs {
 /// provider payload and never parsed.
 #[derive(Parser, Debug, Default, PartialEq, Eq)]
 #[command(
-    name = "fno-agent spawn axes",
+    name = "fno agent admit axes",
     no_binary_name = true,
     disable_help_flag = true,
     disable_version_flag = true
@@ -256,7 +259,7 @@ impl SpawnAxes {
         let cmd = <Self as clap::CommandFactory>::command();
         let matches = cmd
             .try_get_matches_from(pairs)
-            .map_err(|e| refusal_line("fno-agent spawn", &e))?;
+            .map_err(|e| refusal_line("fno agent spawn", &e))?;
         let axes = SpawnAxes {
             route: matches.get_one::<String>("route").cloned(),
             account: matches.get_one::<String>("account").cloned(),

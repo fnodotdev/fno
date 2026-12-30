@@ -1,0 +1,9 @@
+# Read by the `cargo nextest` steps of cli-ci.yml, not by a local run: a loaded
+# laptop can push an honest test past the limit.
+#
+# A test that runs for five minutes is ended and fails by its name, and the
+# other tests still run. Without it, a test that waits on its own lock holds
+# the job until its cap, and a cancelled job names no test. The slowest test
+# that passes takes 101 seconds.
+[profile.default]
+slow-timeout = { period = "60s", terminate-after = 5 }

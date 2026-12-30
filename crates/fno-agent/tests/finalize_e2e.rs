@@ -174,14 +174,16 @@ fn setup(session_id: &str) -> Env {
 }
 
 fn run_finalize(env: &Env, reason: &str) -> std::process::Output {
-    run_finalize_in(env, &env.cwd, reason)
+    finalize_in(env, &env.cwd, reason)
+        .output()
+        .expect("run finalize")
 }
 
-/// Same env as `run_finalize`, but finalize's cwd is named by the caller
-/// (x-a150: the WIP-rescue tests target a linked worktree, not the fixture
-/// root).
-fn run_finalize_in(env: &Env, cwd: &Path, reason: &str) -> std::process::Output {
-    Command::new(BIN)
+/// Same env as `run_finalize`, but finalize's cwd is named by the caller: the
+/// WIP-rescue test targets a linked worktree, not the fixture root.
+fn finalize_in(env: &Env, cwd: &Path, reason: &str) -> Command {
+    let mut finalize = Command::new(BIN);
+    finalize
         .envs(fno_agent::test_run::self_owner_env())
         .arg("finalize")
         .arg("--state")
@@ -214,9 +216,8 @@ fn run_finalize_in(env: &Env, cwd: &Path, reason: &str) -> std::process::Output 
             ),
         )
         .env("GH_CALLS_LOG", &env.gh_calls)
-        .current_dir(cwd)
-        .output()
-        .expect("run finalize")
+        .current_dir(cwd);
+    finalize
 }
 
 /// Same as `run_finalize`, plus `--transcript` and the `fno` stub's env vars
@@ -786,10 +787,17 @@ fn finalize_never_arms_auto_merge_when_posture_refuses() {
 /// after `finalize` runs, not merely that some function returned a sha.
 #[test]
 fn finalize_wip_commits_a_dirty_worktree_at_any_terminal() {
+    a_dirty_worktree_is_saved("S-wip", false);
+    // The `.git` file of the worktree names another repository now. The person's
+    // config names the project, and the project's own list has the worktree.
+    a_dirty_worktree_is_saved("S-wip-listed", true);
+}
+
+fn a_dirty_worktree_is_saved(session: &str, names_another: bool) {
     // Runs in a LINKED worktree on a feature branch (x-a150): a bare `git
     // init` dir is its own canonical checkout on the default branch, where a
     // rescue must never move the branch (its own test below).
-    let env = setup("S-wip");
+    let env = setup(session);
     let git = |args: &[&str]| {
         Command::new("git")
             .args(args)
@@ -820,8 +828,33 @@ fn finalize_wip_commits_a_dirty_worktree_at_any_terminal() {
     fs::write(wt.join("committed.txt"), "changed mid-flight").unwrap();
     fs::write(wt.join("in_flight.txt"), "950 insertions worth").unwrap();
 
-    let out = run_finalize_in(&env, &wt, "NoProgress");
+    let link = fs::read(wt.join(".git")).unwrap();
+    if names_another {
+        git(&["init", "-q", "../other"]);
+        fs::write(wt.join(".git"), "gitdir: ../../other/.git\n").unwrap();
+    }
+    let config = env._tmp.path().join("config.toml");
+    let projects = format!("projects = [{{ path = {:?} }}]\n", env.cwd);
+    fs::write(&config, format!("[work.workspaces.t]\n{projects}")).unwrap();
+    let settings = config.with_file_name("settings.yaml");
+
+    // The prune check reads the same tree, and the work in it holds it.
+    let check = Command::new(BIN)
+        .arg("worktree-reapable")
+        .arg(&wt)
+        .env("FNO_AGENT_HOME", env._tmp.path().join("agents-home"))
+        .env("FNO_GLOBAL_SETTINGS_PATH", &settings)
+        .output()
+        .unwrap();
+    let line = String::from_utf8_lossy(&check.stdout);
+    assert!(line.contains("reason=modified-tracked"), "{check:?}");
+
+    let out = finalize_in(&env, &wt, "NoProgress")
+        .env("FNO_GLOBAL_SETTINGS_PATH", &settings)
+        .output()
+        .unwrap();
     assert!(out.status.success(), "{out:?}");
+    fs::write(wt.join(".git"), link).unwrap();
 
     let status = Command::new("git")
         .args(["status", "--porcelain"])

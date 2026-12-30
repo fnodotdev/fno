@@ -61,13 +61,39 @@ fn a_contradicting_ruling_under_a_node_subject_is_near_and_must_be_named() {
     );
     assert!(unnamed_near_refusal(&near, Some("D-AFB64731"), &[]).is_none());
     assert!(unnamed_near_refusal(&near, None, &["d-afb64731".into()]).is_none());
-    let (id, warning) = user_supersede_of(&near, &[]).expect("a user answer supersedes");
-    assert_eq!(id, "d-afb64731");
+}
+
+#[test]
+fn a_user_answer_supersedes_only_a_ruling_on_its_own_subject() {
+    let text = "Allow it to merge after the refused review record on this branch";
+    let row = |id: &str, subject: &str| {
+        json!({"decision_id": id, "subject": subject, "authority_source": "operator",
+                   "ts": "2026-12-29T06:52:46Z", "decision": text})
+    };
+    let pr_1909 = "review-refused:github.com/o/r#feature/x-932c";
+    let idx = decision_index::Index {
+        rows: vec![
+            row("D4500", "review-refused:github.com/o/r#feature/x-c844"),
+            row("D4401", pr_1909),
+        ],
+        damaged: 0,
+    };
+    let near = near_rulings(&idx, pr_1909, text, "global");
+    assert_eq!(near.len(), 2, "both read near by words");
+    let (id, warning) = user_supersede_of(&near, pr_1909, &[]);
+    assert_eq!(id.as_deref(), Some("D4401"));
+    let warning = warning.expect("the door warns");
     assert!(
-        warning.starts_with("warning: this answer supersedes d-afb64731"),
+        warning.starts_with("warning: this answer supersedes D4401")
+            && warning.contains("on other subjects still stand: D4500"),
         "{warning}"
     );
-    assert!(user_supersede_of(&near, &["d-afb64731".into()]).is_none());
+    let (id, warning) = user_supersede_of(&near, pr_1909, &["D4401".into()]);
+    assert_eq!(id, None, "the answer on another PR stays live");
+    assert_eq!(
+        warning.as_deref(),
+        Some("warning: near rulings on other subjects still stand: D4500")
+    );
 }
 
 #[test]

@@ -513,6 +513,9 @@ pub fn run(args: &[String]) -> i32 {
         eprintln!("usage: fno-agent evals candidates --traces");
         return 2;
     }
+    if crate::own_conversations::allowed_or_say("evals candidates --traces").is_none() {
+        return 1;
+    }
     match daily(
         &crate::evals_candidates::state_root(),
         &crate::evals::canonical_repo_root(),
@@ -685,7 +688,11 @@ fn retry_delay(failures: u32) -> std::time::Duration {
     std::time::Duration::from_secs((300u64 << failures.min(7)).min(6 * 3600))
 }
 
-pub fn maybe_tick(arm: &Arm, home: crate::paths::AgentsHome) {
+pub fn maybe_tick(
+    arm: &Arm,
+    home: crate::paths::AgentsHome,
+    _allowed: crate::own_conversations::Allowed,
+) {
     use std::sync::atomic::Ordering;
     let stamp = home.root().join("evals-traces.stamp");
     {

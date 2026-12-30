@@ -28,7 +28,7 @@ const KEEP_MS: i64 = 24 * 60 * 60_000;
 /// The gate's 240s queue plus startup: a refused call's own record is
 /// written inside this.
 const GATE_WAIT_MS: i64 = 5 * 60_000;
-const SENDER: &str = "fno-spawn-watch";
+const SENDER: &str = "fno/spawn-watch";
 
 /// A launch the caller waits on in its own Bash call (`codex exec`,
 /// `pi -p`) already answers it, so only detached launches are watched: a
@@ -67,7 +67,7 @@ struct Watch {
     closed: bool,
 }
 
-fn watch_dir(home: &AgentsHome) -> PathBuf {
+pub(crate) fn watch_dir(home: &AgentsHome) -> PathBuf {
     home.root().join("spawn-watch")
 }
 
@@ -85,7 +85,7 @@ pub(crate) fn caller_of(home: &AgentsHome, sid: &str) -> Option<String> {
 }
 
 /// The pending and the claimed copy of one launch share this key.
-fn record_key(r: &Record) -> String {
+pub(crate) fn record_key(r: &Record) -> String {
     use sha2::{Digest, Sha256};
     let at = r.launched_at_ms.to_string();
     let tail = r.launch.name.as_deref().unwrap_or(&r.launch.cwd);
@@ -245,6 +245,144 @@ pub fn settle_relayed(home: &AgentsHome, caller: Option<&str>, name: &str, host:
         &path,
         format!("relayed to {host}; its first turn is {host}'s own to judge"),
     );
+}
+
+/// The call's end, from the hook side. The PostToolUse front hands every
+/// finished foreground spawn call here, and each pending record of `caller`
+/// whose stored command equals `command` is judged on its own evidence: a
+/// launch the world cannot prove closes its watch now, so a refusal that
+/// never reached the gate (a parse, a trust preflight, a cross-repo check)
+/// never mails stalled. The evidence reads are the watcher's own - the
+/// registry row shape of find_row, stage's claim read - so a watch the
+/// judge would keep, this keeps.
+pub fn settle_ended_call(home: &AgentsHome, caller: &str, command: &str) {
+    if caller.is_empty() {
+        return;
+    }
+    // The writer truncates the stored command the same way, so equality
+    // holds for both halves of a payload-vs-stored comparison.
+    let command: String = command.chars().take(300).collect();
+    let now = crate::claims::now_ms();
+    let candidates = crate::launch_record::records(home.root(), now - HORIZON_MS);
+    let registry = match crate::state::load_registry(&home.registry_json()) {
+        Ok(registry) => registry,
+        // An unreadable registry proves nothing, so nothing closes.
+        Err(_) => return,
+    };
+    for (path, record) in &candidates {
+        if record.launcher_session != caller
+            || record.child_session.is_some()
+            || record.command != command
+        {
+            continue;
+        }
+        if !launch_absent(path, caller, &command, record, &registry, &candidates)
+            || notified_already(home, record)
+        {
+            continue;
+        }
+        close_watch(
+            home,
+            record,
+            path,
+            "the call ended before any launch".to_string(),
+        );
+    }
+}
+
+/// The launch-evidence rule for one record: true when nothing proves a
+/// launch. A record that names no harness reads as claude, the writer's own
+/// default for a spawn line without -H. The pi and omp one-shots mint no
+/// row and no head of their own, so no evidence test can tell their success
+/// from a refusal: their records never close, and the gap is named in the
+/// docs.
+fn launch_absent(
+    path: &Path,
+    caller: &str,
+    command: &str,
+    record: &Record,
+    registry: &state::Registry,
+    candidates: &[(PathBuf, Record)],
+) -> bool {
+    let harness = if record.launch.harness.is_empty() {
+        "claude"
+    } else {
+        record.launch.harness.as_str()
+    };
+    if harness == "pi" || harness == "omp" {
+        return false;
+    }
+    // A relay with no receipt keeps its watch on purpose: ssh can time out
+    // after the worker started on the other host, and settle_relayed closes
+    // only the calls that returned a receipt. The caller-typed marks are the
+    // ones the record can carry: a --machine pin in the command, or a --name
+    // whose @host half the record stores unstripped. An automatically placed
+    // spawn carries no such mark, and the docs name that gap.
+    if command.contains("--machine")
+        || record
+            .launch
+            .name
+            .as_deref()
+            .is_some_and(|n| n.contains('@'))
+    {
+        return false;
+    }
+    if record.launch_short_id.is_some() || record.child_session.is_some() {
+        return false;
+    }
+    // `--name redraw` draws a fresh person name, so the record stores the
+    // literal while the row, the claim and the twin carry the drawn name
+    // (spawn_promote's settle does the draw). Read it as no name, so the
+    // evidence checks match on their own fields alone.
+    let named = record
+        .launch
+        .name
+        .as_deref()
+        .filter(|n| !n.eq_ignore_ascii_case("redraw"));
+    if let Some(name) = named {
+        let root = crate::claims::global_claims_root();
+        let (held, _) = crate::claims::status(&format!("worker:{name}"), root.as_deref());
+        if held == crate::claims::ClaimState::Live {
+            return false;
+        }
+    }
+    let row_evidence = registry.entries.iter().any(|r| {
+        r.spawned_by_session.as_deref() == Some(caller)
+            && r.harness_name() == harness
+            && named.is_none_or(|n| r.name == n)
+            && millis(&r.created_at).is_some_and(|ms| ms >= record.launched_at_ms - 5_000)
+    });
+    if row_evidence {
+        return false;
+    }
+    // The twin: the launch machinery's own second record of this call (the
+    // native lane's dispatch record, the opencode serve's record), pending
+    // or claimed by now, born at or after this one. It keeps this record
+    // open with or without a launch head, because a started program with no
+    // head is exactly the hang that must still be mailed. An empty-session
+    // record is the serve's under a dropped edge: unattributable, so it
+    // counts, and the miss direction is a kept watch, never a closed one.
+    // The command test is what keeps two spawns of one call from holding
+    // each other open: both records then store the same text.
+    let twin = candidates.iter().any(|(twin_path, twin)| {
+        twin_path != path
+            && (twin.launcher_session == caller || twin.launcher_session.is_empty())
+            && twin.launched_at_ms >= record.launched_at_ms
+            && named.is_none_or(|n| twin.launch.name.as_deref() == Some(n))
+            && twin.command != command
+    });
+    !twin
+}
+
+/// A watch the watcher already notified keeps its record: the mail has gone
+/// out, and an answered stamp over it would lie about when it went. An
+/// unreadable watch proves nothing either way, so the record stays.
+fn notified_already(home: &AgentsHome, record: &Record) -> bool {
+    match read(&watch_dir(home).join(record_key(record))) {
+        Ok(Some(watch)) => watch.notified,
+        Ok(None) => false,
+        Err(_) => true,
+    }
 }
 
 /// Copy each recent launch record into a watch file, so the record's prune

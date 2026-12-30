@@ -49,7 +49,10 @@ fn an_unscoped_target_seed_refuses_even_when_it_matches_the_derived_command() {
         ("seed_index".into(), json!(2)),
         ("seed_form".into(), json!("positional")),
     ]);
-    let rows = [json!({"id":"x-1", "audience":"customers"})];
+    // An absolute project id names its own persona directory.
+    let personas = tempfile::tempdir().unwrap();
+    std::fs::write(personas.path().join("solo-operator.md"), "persona").unwrap();
+    let rows = [json!({"id":"x-1", "audience":"customers", "project": personas.path()})];
     let out = decide_in(&p, &rows);
     assert_eq!(out.get("action").and_then(Value::as_str), Some("refuse"));
     let message = out.get("message").and_then(Value::as_str).unwrap();

@@ -214,15 +214,15 @@ pub fn resolve_thread_posture(
             Some((sandbox, approval)) if !sandbox.is_empty() && !approval.is_empty() => {
                 let sandbox = CodexSandbox::parse(sandbox).ok_or_else(|| {
                     format!(
-                        "codex permission_mode {mode:?} names sandbox {sandbox:?}, which the \
-                         thread lane cannot resolve; use read-only, workspace-write, or \
+                        "codex permission_mode {mode:?} names sandbox {sandbox:?}, which \
+                         fno cannot resolve; use read-only, workspace-write, or \
                          danger-full-access"
                     )
                 })?;
                 let approval = CodexApproval::parse(approval).ok_or_else(|| {
                     format!(
-                        "codex permission_mode {mode:?} names approval {approval:?}, which the \
-                         thread lane cannot resolve; use untrusted, on-failure, on-request, \
+                        "codex permission_mode {mode:?} names approval {approval:?}, which \
+                         fno cannot resolve; use untrusted, on-failure, on-request, \
                          or never"
                     )
                 })?;
@@ -233,7 +233,7 @@ pub fn resolve_thread_posture(
                 })
             }
             _ => Err(format!(
-                "codex permission_mode {mode:?} unmappable on the thread lane; use a shortcut \
+                "codex permission_mode {mode:?} unmappable; use a shortcut \
                  (full-auto, yolo) or the <sandbox>:<approval> form \
                  (e.g. workspace-write:on-request); words from other harnesses do not \
                  map here, and codex reads agents.*.harness.codex.permission_mode"
@@ -245,6 +245,29 @@ pub fn resolve_thread_posture(
 #[cfg(test)]
 #[path = "codex_posture_tests.rs"]
 mod tests;
+
+/// The words of a codex passthrough that name its access, and the words left
+/// without them. The last `--permission-mode` wins, as on the thread lane.
+#[derive(Debug, Default)]
+pub(crate) struct TypedPosture<'a> {
+    pub yolo: Option<bool>,
+    pub mode: Option<&'a str>,
+    pub rest: Vec<String>,
+}
+
+pub(crate) fn typed_posture(passthrough: &[String]) -> TypedPosture<'_> {
+    let mut typed = TypedPosture::default();
+    let mut tokens = passthrough.iter();
+    while let Some(token) = tokens.next() {
+        match (token.as_str(), token.strip_prefix("--permission-mode=")) {
+            (_, Some(inline)) => typed.mode = Some(inline),
+            ("--yolo" | "--dangerously-bypass-approvals-and-sandbox", _) => typed.yolo = Some(true),
+            ("--permission-mode", _) => typed.mode = tokens.next().map(String::as_str),
+            _ => typed.rest.push(token.clone()),
+        }
+    }
+    typed
+}
 
 /// Whether a registry row's recorded posture names full access (v19): the
 /// resume lane applies it so a daemon restart cannot silently demote a yolo

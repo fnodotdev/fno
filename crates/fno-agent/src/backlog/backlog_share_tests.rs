@@ -170,11 +170,12 @@ fn a_close_on_a_primary_that_cannot_be_reached_is_not_claimed() {
         crate::backlog::database_path(&m.graph),
     )));
     add_node(&m, "x-1", "queued");
+    let waiting = outbox(&m);
     assert!(
-        !publish_close(&m.graph),
+        !publish_close(&m.graph, "x-1"),
         "the claim must fail closed on a primary that cannot be reached"
     );
-    assert_eq!(outbox(&m), 1, "the queued batch survives for the daemon");
+    assert_eq!(outbox(&m), waiting, "the queue stays for the daemon");
     route_to_primary(None);
 }
 
@@ -249,7 +250,7 @@ fn a_page_over_the_primary_reply_limit_halves_until_it_fits() {
 }
 
 #[test]
-fn a_stale_write_is_refused_and_an_unreachable_one_waits() {
+fn a_stale_write_keeps_the_peers_value_and_an_unreachable_one_waits() {
     let primary = test_primary::start();
     let (a, b) = (machine(), machine());
     on(&primary, &a);
@@ -264,16 +265,12 @@ fn a_stale_write_is_refused_and_an_unreachable_one_waits() {
 
     on(&primary, &b);
     retitle(&b, "x-1", "from b");
-    let refusal = flush(&b.graph).unwrap_err();
-    assert!(
-        refusal.starts_with(REFUSED) && refusal.contains("nodes row changed"),
-        "{refusal}"
-    );
+    flush(&b.graph).unwrap();
     assert_eq!(title(&b, "x-1").as_deref(), Some("from a"));
     assert_eq!(
         (found(&b, "a"), found(&b, "b")),
         (1, 0),
-        "the take-back moves the index with the row"
+        "the rebase moves the index with the row"
     );
     assert_eq!(outbox(&b), 0);
 
@@ -294,14 +291,15 @@ fn a_stale_write_is_refused_and_an_unreachable_one_waits() {
 /// same `decisions.seq`. A decision names no node, so the old take-back
 /// covered the whole batch: every flush after that reverted the
 /// machine's other writes and re-queued the clashing insert forever.
+fn decide(m: &Machine, id: &str) {
+    let event = json!({"type": "operator_decision", "source": "test",
+                       "data": {"decision_id": id, "decision": id}});
+    let connection = crate::backlog::open(&m.graph).unwrap();
+    crate::backlog::decisions::record(&connection, &event).unwrap();
+}
+
 #[test]
 fn two_writers_minting_one_decision_seq_both_land() {
-    fn decide(m: &Machine, id: &str) {
-        let event = json!({"type": "operator_decision", "source": "test",
-                               "data": {"decision_id": id, "decision": id}});
-        let connection = crate::backlog::open(&m.graph).unwrap();
-        crate::backlog::decisions::record(&connection, &event).unwrap();
-    }
     fn seq_of(connection: &Connection, id: &str) -> i64 {
         connection
             .query_row("SELECT seq FROM decisions WHERE event_id = ?1", [id], |r| {
@@ -350,13 +348,12 @@ fn two_writers_minting_one_decision_seq_both_land() {
     route_to_primary(None);
 }
 
-/// The silent take-back sequence: a landed add, a peer's change on the
-/// primary, a local update while the primary is unreachable, then a
-/// flush the primary refuses. The take-back must keep the refused
-/// statements for retry or inspection, and the notice must name what it
-/// reverted.
+/// A landed add, a peer's change on the primary, a local update while the
+/// primary is unreachable, then a flush the primary refuses. The refused
+/// statements stay for inspection, the field the peer left alone lands, and
+/// the status the peer moved stays the peer's.
 #[test]
-fn a_refused_flush_keeps_the_statements_and_the_notice_names_the_revert() {
+fn a_refused_flush_keeps_the_statements_and_lands_what_the_peer_left_alone() {
     let primary = test_primary::start();
     let a = machine();
     on(&primary, &a);
@@ -396,11 +393,10 @@ fn a_refused_flush_keeps_the_statements_and_the_notice_names_the_revert() {
     assert!(flush(&a.graph).unwrap_err().contains("is unreachable"));
     assert!(outbox(&a) > 0);
 
-    // The primary is back. Its refusal takes the row back to the peer's.
+    // The primary is back. It refuses the batch, and the rebase lands.
     on(&primary, &a);
-    let refusal = flush(&a.graph).unwrap_err();
+    flush(&a.graph).unwrap();
     route_to_primary(None);
-    assert!(refusal.starts_with(REFUSED), "{refusal}");
     let connection = crate::backlog::open(&a.graph).unwrap();
     let (plan_path, status): (Option<String>, String) = connection
         .query_row(
@@ -411,8 +407,7 @@ fn a_refused_flush_keeps_the_statements_and_the_notice_names_the_revert() {
         .unwrap();
     assert_eq!(
         (plan_path.as_deref(), status.as_str()),
-        (None, "blocked"),
-        "the update was taken back, so the writer must be told"
+        (Some("p.md"), "blocked"),
     );
     assert_eq!(outbox(&a), 0);
 
@@ -682,3 +677,620 @@ fn the_stale_row_guard_text_names_the_row_instead_of_the_check() {
     assert!(message.contains("pull_requests"), "{message}");
     assert!(!message.contains(CAS_GUARD), "{message}");
 }
+
+/// The store refuses an event whose source its schema does not name, and the
+/// emitter's caller only prints that. So both refusal events are stored here
+/// the way a refused flush sends them.
+#[test]
+fn a_refusal_is_stored_as_an_event_and_the_last_batches_are_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let emitter = crate::events::EventEmitter::new(dir.path().join("events.jsonl"), "backlog");
+    let refused = refused_flush_data(&[], "batch", "refused");
+    emitter.emit("backlog_refused_flush", &refused).unwrap();
+    let trimmed = trimmed_data(&[(1, "batch".into())], vec!["1 (batch)".into()]);
+    emitter.emit("backlog_refused_trimmed", &trimmed).unwrap();
+
+    let primary = test_primary::start();
+    let (a, b) = (machine(), machine());
+    on(&primary, &a);
+    seed(&a.graph).unwrap();
+    add_node(&a, "x-1", "first");
+    flush(&a.graph).unwrap();
+    on(&primary, &b);
+    sync(&b.graph).unwrap();
+    for round in 0..2 {
+        on(&primary, &a);
+        retitle(&a, "x-1", &format!("a {round}"));
+        flush(&a.graph).unwrap();
+        on(&primary, &b);
+        retitle(&b, "x-1", &format!("b {round}"));
+        flush(&b.graph).unwrap();
+    }
+    let kept: i64 = replica(&b.graph)
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM backlog_refused", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(kept, 2);
+    route_to_primary(None);
+}
+
+/// Another writer holds the primary's lock. The batch was not judged, so each
+/// change stays queued with its writer and lands when the lock is free.
+#[test]
+fn a_busy_primary_keeps_every_queued_change() {
+    let primary = test_primary::start();
+    let m = machine();
+    on(&primary, &m);
+    seed(&m.graph).unwrap();
+    add_node(&m, "x-1", "first");
+    flush(&m.graph).unwrap();
+    TEST_SESSION.with(|s| *s.borrow_mut() = Some("s-writer".to_string()));
+    retitle(&m, "x-1", "changed");
+    add_node(&m, "x-2", "second");
+    TEST_SESSION.with(|s| *s.borrow_mut() = None);
+    let waiting = outbox(&m);
+
+    let file = {
+        let db = primary.db.lock().unwrap();
+        db.busy_timeout(Duration::ZERO).unwrap();
+        db.path().unwrap().to_string()
+    };
+    let other = Connection::open(file).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let error = flush(&m.graph).unwrap_err();
+    assert!(error.contains("database is locked"), "{error}");
+    assert!(
+        !publish_close(&m.graph, "x-1"),
+        "a close that waits is not claimed"
+    );
+    publish_after_write(&m.graph).unwrap();
+    let connection = replica(&m.graph).unwrap();
+    assert_eq!(outbox(&m), waiting);
+    let sessions = queued(&connection, i64::MAX).unwrap();
+    assert!(sessions.iter().all(|q| q.writers() == ["s-writer"]));
+    assert_eq!(title(&m, "x-1").as_deref(), Some("changed"));
+
+    // The log tells it once, and only after an hour.
+    assert_eq!(busy_notice(&m.graph).unwrap(), None);
+    crate::backlog::stamp_meta(&connection, BUSY_SINCE, "0").unwrap();
+    let line = busy_notice(&m.graph).unwrap().unwrap();
+    assert!(
+        line.contains(&format!("{waiting} change(s) wait")),
+        "{line}"
+    );
+    assert_eq!(busy_notice(&m.graph).unwrap(), None);
+
+    other.execute_batch("ROLLBACK").unwrap();
+    flush(&m.graph).unwrap();
+    assert_eq!(outbox(&m), 0);
+    let landed: Vec<String> = {
+        let db = primary.db.lock().unwrap();
+        let mut statement = db.prepare("SELECT title FROM nodes ORDER BY id").unwrap();
+        let rows = statement.query_map([], |r| r.get(0)).unwrap();
+        rows.map(Result::unwrap).collect()
+    };
+    assert_eq!(landed, ["changed", "second"]);
+    assert_eq!(crate::backlog::meta(&connection, BUSY_SINCE).unwrap(), None);
+
+    // A request that is lost on the way judges no row either.
+    let lost = publish(&test_primary::dead(), "o", "b", &[]).err().unwrap();
+    assert!(keeps_outbox(&lost.message), "{}", lost.message);
+    route_to_primary(None);
+}
+
+/// Two machines that both hold node `x-1`, one primary.
+fn pair() -> (test_primary::Primary, Machine, Machine) {
+    let primary = test_primary::start();
+    let (a, b) = (machine(), machine());
+    let row = |id: &str| {
+        json!({"id": id, "slug": id, "title": "first", "type": "feature", "status": "idea",
+               "priority": "p2", "domain": "code", "created_at": "2026-01-01T00:00:00+00:00"})
+    };
+    crate::graph_store::seed_rows(&a.graph, &[row("x-1"), row("x-2")]).unwrap();
+    on(&primary, &a);
+    seed(&a.graph).unwrap();
+    on(&primary, &b);
+    sync(&b.graph).unwrap();
+    (primary, a, b)
+}
+
+/// One confirmed write of a session, the way `fno backlog note` saves: local
+/// only, sent by a later flush.
+fn write(primary: &test_primary::Primary, m: &Machine, id: &str, field: &str, value: Value) {
+    on(primary, m);
+    TEST_SESSION.with(|s| *s.borrow_mut() = Some("s-writer".to_string()));
+    let landed = crate::backlog::mutate_single_row(&m.graph, "node_update", |rows| {
+        for row in rows.iter_mut() {
+            if row.pointer("/id").and_then(Value::as_str) == Some(id) {
+                row[field] = value.clone();
+            }
+        }
+        Ok(true)
+    });
+    TEST_SESSION.with(|s| *s.borrow_mut() = None);
+    assert!(landed.unwrap());
+}
+
+fn beat(primary: &test_primary::Primary, m: &Machine) {
+    on(primary, m);
+    flush(&m.graph).unwrap();
+    sync(&m.graph).unwrap();
+}
+
+fn stored(m: &Machine, id: &str) -> Option<Value> {
+    let rows = crate::backlog::read_entries(&m.graph).unwrap();
+    rows.into_iter()
+        .find(|row| row.pointer("/id").and_then(Value::as_str) == Some(id))
+}
+
+fn mails(m: &Machine) -> Vec<(Option<String>, String)> {
+    let connection = replica(&m.graph).unwrap();
+    let mut statement = connection
+        .prepare("SELECT session, body FROM backlog_mail ORDER BY id")
+        .unwrap();
+    let rows = statement
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap();
+    rows.map(Result::unwrap).collect()
+}
+
+#[test]
+fn a_confirmed_note_and_field_land_on_top_of_a_peers_change() {
+    let (primary, a, b) = pair();
+    write(&primary, &b, "x-1", "rank", json!(1.0));
+    beat(&primary, &b);
+    // Three writes wait on A: an older one the peer also made, then newer ones.
+    write(&primary, &a, "x-1", "rank", json!(1.0));
+    let note = json!([{"text": "confirmed"}]);
+    write(&primary, &a, "x-1", "progress_notes", note);
+    write(&primary, &a, "x-1", "priority", json!("p1"));
+    beat(&primary, &a);
+    beat(&primary, &b);
+    for m in [&a, &b] {
+        let row = stored(m, "x-1").unwrap();
+        let read = |at: &str| row.pointer(at).cloned();
+        assert_eq!(read("/progress_notes/0/text"), Some(json!("confirmed")));
+        assert_eq!(read("/priority"), Some(json!("p1")));
+        assert_eq!(read("/rank"), Some(json!(1.0)));
+    }
+    assert_eq!(outbox(&a), 0);
+    assert!(mails(&a).is_empty());
+    route_to_primary(None);
+}
+
+#[test]
+fn a_value_the_peer_moved_first_stays_and_the_writer_gets_one_mail() {
+    let (primary, a, b) = pair();
+    write(&primary, &b, "x-1", "priority", json!("p0"));
+    beat(&primary, &b);
+    write(&primary, &a, "x-1", "priority", json!("p3"));
+    beat(&primary, &a);
+    let kept = stored(&a, "x-1").unwrap();
+    assert_eq!(kept.pointer("/priority"), Some(&json!("p0")));
+    let mails = mails(&a);
+    let [(Some(to), body)] = mails.as_slice() else {
+        panic!("one mail for one refusal: {mails:?}");
+    };
+    assert_eq!(to, "s-writer");
+    for part in ["x-1", "`p3`", "`p0`", "fno backlog update x-1 priority="] {
+        assert!(body.contains(part), "{part} is missing: {body}");
+    }
+    route_to_primary(None);
+}
+
+#[test]
+fn two_holds_bind_together_and_the_mail_names_the_other_machine() {
+    let (primary, a, b) = pair();
+    let hold = |why: &str| {
+        json!({"reason": why, "release_when": format!("{why} ends"), "set_by": why,
+               "review_on": "2027-01-01"})
+    };
+    write(&primary, &b, "x-1", "dispatch_hold", hold("theirs"));
+    beat(&primary, &b);
+    write(&primary, &a, "x-1", "dispatch_hold", hold("ours"));
+    beat(&primary, &a);
+    let row = stored(&a, "x-1").unwrap();
+    let release = row.pointer("/dispatch_hold/release_when");
+    let release = release.and_then(Value::as_str).unwrap_or_default();
+    for part in ["ours ends", "theirs ends"] {
+        assert!(release.contains(part), "{release}");
+    }
+    let mails = mails(&a);
+    let to: Vec<_> = mails.iter().map(|(to, _)| to.as_deref()).collect();
+    assert_eq!(to, [Some("s-writer"), None], "the writer and the lead");
+    let named = format!("the hold of machine {}", crate::claims::machine_id());
+    assert!(
+        mails.iter().all(|(_, body)| body.contains(&named)),
+        "{mails:?}"
+    );
+    route_to_primary(None);
+}
+
+#[test]
+fn a_node_that_keeps_failing_waits_and_the_rest_goes_on() {
+    let (primary, a, _b) = pair();
+    let refuse = format!(
+        "CREATE TRIGGER refuse BEFORE UPDATE ON {NODES} WHEN NEW.id = 'x-1'
+         BEGIN SELECT RAISE(ABORT, 'refused each time'); END;"
+    );
+    primary.db.lock().unwrap().execute_batch(&refuse).unwrap();
+    write(&primary, &a, "x-1", "title", json!("waits"));
+    write(&primary, &a, "x-2", "title", json!("lands"));
+    assert!(publish_close(&a.graph, "x-2"));
+    assert!(!publish_close(&a.graph, "x-1"), "its change still waits");
+    let on_primary = |id: &str| -> String {
+        let db = primary.db.lock().unwrap();
+        let sql = format!("SELECT title FROM {NODES} WHERE id = ?1");
+        db.query_row(&sql, [id], |r| r.get(0)).unwrap()
+    };
+    assert_eq!(
+        (on_primary("x-1"), on_primary("x-2")),
+        ("first".into(), "lands".into())
+    );
+    assert!(outbox(&a) > 0);
+
+    let connection = replica(&a.graph).unwrap();
+    connection
+        .execute("UPDATE backlog_waiting SET next_at = 0, since = 0", [])
+        .unwrap();
+    flush(&a.graph).unwrap();
+    assert_eq!(mails(&a).len(), 1, "an hour of waiting is told once");
+
+    // A batch lands without the waiting node, and its answer is lost. By the
+    // next flush that node is due again. The batch must still go as it was,
+    // or the primary takes the decision twice.
+    decide(&a, "d-1");
+    write(&primary, &a, "x-2", "title", json!("lands again"));
+    connection
+        .execute_batch("CREATE TEMP TABLE kept AS SELECT * FROM main.backlog_outbox")
+        .unwrap();
+    flush(&a.graph).unwrap();
+    connection
+        .execute_batch(&format!(
+            "INSERT OR IGNORE INTO main.backlog_outbox SELECT * FROM kept;
+             INSERT INTO graph_meta (key, value) SELECT '{SENDING}', MAX(id) FROM kept;
+             UPDATE backlog_waiting SET next_at = 0;"
+        ))
+        .unwrap();
+    write(&primary, &a, "x-2", "title", json!("the last one"));
+    assert!(publish_close(&a.graph, "x-2"));
+    assert_eq!(on_primary("x-2"), "the last one", "it goes in one flush");
+    let decisions: i64 = {
+        let db = primary.db.lock().unwrap();
+        let count = "SELECT COUNT(*) FROM decisions";
+        db.query_row(count, [], |r| r.get(0)).unwrap()
+    };
+    assert_eq!(decisions, 1);
+
+    let drop_it = "DROP TRIGGER refuse;";
+    primary.db.lock().unwrap().execute_batch(drop_it).unwrap();
+    connection
+        .execute("UPDATE backlog_waiting SET next_at = 0", [])
+        .unwrap();
+    flush(&a.graph).unwrap();
+    assert_eq!(on_primary("x-1"), "waits");
+    assert_eq!(outbox(&a), 0);
+    route_to_primary(None);
+}
+
+#[test]
+fn a_node_the_primary_lacks_is_judged_by_proof() {
+    let (primary, a, b) = pair();
+    // Deleted by a peer: the change log names it.
+    on(&primary, &b);
+    crate::backlog::mutate_single_row(&b.graph, "node_delete", |rows| {
+        rows.retain(|row| row.pointer("/id").and_then(Value::as_str) != Some("x-1"));
+        Ok(true)
+    })
+    .unwrap();
+    beat(&primary, &b);
+    write(&primary, &a, "x-1", "title", json!("too late"));
+    beat(&primary, &a);
+    assert!(stored(&a, "x-1").is_none());
+    assert_eq!(mails(&a).len(), 1);
+
+    // An old node the log does not name: nothing proves a delete.
+    let gone = format!("DELETE FROM {NODES} WHERE id = 'x-2'");
+    primary.db.lock().unwrap().execute(&gone, []).unwrap();
+    write(&primary, &a, "x-2", "title", json!("kept here"));
+    beat(&primary, &a);
+    let kept = stored(&a, "x-2").unwrap();
+    assert_eq!(kept.pointer("/title"), Some(&json!("kept here")));
+    assert_eq!(mails(&a).len(), 2);
+
+    // A node younger than the whole log never arrived: it is sent whole.
+    let (primary, a, b) = pair();
+    write(&primary, &a, "x-2", "title", json!("a log row"));
+    beat(&primary, &a);
+    let old = "UPDATE backlog_changes SET at = 0";
+    primary.db.lock().unwrap().execute(old, []).unwrap();
+    let mut young = stored(&a, "x-1").unwrap();
+    let now = json!(crate::graph_store::now_isoformat());
+    let fields = young.as_object_mut().unwrap();
+    for (name, value) in [
+        ("id", json!("x-3")),
+        ("slug", json!("x-3")),
+        ("created_at", now),
+    ] {
+        fields.insert(name.into(), value);
+    }
+    crate::backlog::mutate_single_row(&a.graph, "node_create", |rows| {
+        rows.push(young.clone());
+        Ok(true)
+    })
+    .unwrap();
+    replica(&a.graph)
+        .unwrap()
+        .execute("DELETE FROM backlog_outbox", [])
+        .unwrap();
+    write(&primary, &a, "x-3", "title", json!("arrives"));
+    beat(&primary, &a);
+    beat(&primary, &b);
+    let arrived = stored(&b, "x-3").unwrap();
+    assert_eq!(arrived.pointer("/title"), Some(&json!("arrives")));
+
+    // Any number of newer rows can name a deleted node as their parent. They
+    // do not hide the delete.
+    let (primary, a, b) = pair();
+    on(&primary, &b);
+    crate::backlog::mutate_single_row(&b.graph, "node_delete", |rows| {
+        rows.retain(|row| row.pointer("/id").and_then(Value::as_str) != Some("x-1"));
+        Ok(true)
+    })
+    .unwrap();
+    beat(&primary, &b);
+    let text = |value: &str| json!({"type": "text", "value": value});
+    let child = [text("x-9"), text("x-1")];
+    let ops = json!([{"op": "u", "t": "nodes", "c": ["id", "parent_id"],
+                      "o": child.clone(), "n": child}]);
+    {
+        let db = primary.db.lock().unwrap();
+        db.execute(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 50)
+             INSERT INTO backlog_changes (origin, batch, at, ops)
+             SELECT 'o', 'child-' || i, 0, ?1 FROM n",
+            [ops.to_string()],
+        )
+        .unwrap();
+        db.execute(old, []).unwrap();
+    }
+    write(&primary, &a, "x-1", "title", json!("too late"));
+    flush(&a.graph).unwrap();
+    assert!(stored(&a, "x-1").is_none(), "the delete stands");
+    let sql = format!("SELECT COUNT(*) FROM {NODES} WHERE id = 'x-1'");
+    let back: i64 = {
+        let db = primary.db.lock().unwrap();
+        db.query_row(&sql, [], |r| r.get(0)).unwrap()
+    };
+    assert_eq!(back, 0);
+    route_to_primary(None);
+}
+
+#[test]
+fn a_decision_the_primary_holds_does_not_stop_the_queue() {
+    let (primary, a, b) = pair();
+    // One ruling on `x-1`, with or without a known writer. `device` is the
+    // user's answer from a paired one.
+    let rule = |m: &Machine, id: &str, text: &str, by: &str, session: Option<&str>| {
+        on(&primary, m);
+        TEST_SESSION.with(|s| *s.borrow_mut() = session.map(str::to_string));
+        let device = (by == "device").then_some("device:phone");
+        let by = if device.is_some() { "operator" } else { by };
+        let event = json!({"type": "operator_decision", "source": "test",
+                           "data": {"decision_id": id, "decision": text, "subject": "x-1",
+                                    "authority_source": by, "attested_by": device}});
+        let connection = crate::backlog::open(&m.graph).unwrap();
+        crate::backlog::decisions::record(&connection, &event).unwrap();
+        TEST_SESSION.with(|s| *s.borrow_mut() = None);
+    };
+    let links = |connection: &Connection| -> String {
+        let sql = "SELECT group_concat(link, ';') FROM (SELECT node_id || event_id || seq
+                   || created_at AS link FROM node_decisions ORDER BY link)";
+        connection.query_row(sql, [], |r| r.get(0)).unwrap()
+    };
+    let ruling = |connection: &Connection, id: &str| -> String {
+        let sql = "SELECT json_extract(data, '$.decision') FROM decisions WHERE event_id = ?1";
+        connection.query_row(sql, [id], |r| r.get(0)).unwrap()
+    };
+    // A rules and sends. B rules on the same number, writes a title, and sends.
+    // Then all three stores agree, and B's title is there.
+    let clash = |id: &str, first: (&str, &str), second: (&str, &str), session: Option<&str>| {
+        rule(&a, id, first.0, first.1, Some("s-first"));
+        flush(&a.graph).unwrap();
+        rule(&b, id, second.0, second.1, session);
+        write(&primary, &b, "x-2", "title", json!(format!("beside {id}")));
+        beat(&primary, &b);
+        beat(&primary, &a);
+        assert_eq!((outbox(&a), outbox(&b)), (0, 0), "{id}");
+        let (on_a, on_b) = (replica(&a.graph).unwrap(), replica(&b.graph).unwrap());
+        let db = primary.db.lock().unwrap();
+        let sql = format!("SELECT title FROM {NODES} WHERE id = 'x-2'");
+        let title: String = db.query_row(&sql, [], |r| r.get(0)).unwrap();
+        assert_eq!(title, format!("beside {id}"));
+        let kept = ruling(&db, id);
+        for machine in [&on_a, &on_b] {
+            assert_eq!(ruling(machine, id), kept, "{id}");
+            assert_eq!(links(machine), links(&db), "{id}");
+        }
+        kept
+    };
+    // Each mail on B from the `from`th on: its reader, and that it names the
+    // node and the answer that is gone.
+    let told = |from: usize| -> Vec<Option<String>> {
+        let connection = replica(&b.graph).unwrap();
+        let sql = "SELECT session, node, body FROM backlog_mail ORDER BY id";
+        let mut statement = connection.prepare(sql).unwrap();
+        let rows = statement.query_map([], |r| {
+            let (node, body): (String, String) = (r.get(1)?, r.get(2)?);
+            assert!(node == "x-1" && body.contains("lost answer"), "{body}");
+            r.get(0)
+        });
+        rows.unwrap().map(Result::unwrap).skip(from).collect()
+    };
+    let (writer, lead) = (Some("s-writer".to_string()), None::<String>);
+    let (agent, user) = ("agent", "operator");
+
+    // The same ruling on both sides is no news.
+    let same = ("one answer", agent);
+    assert_eq!(clash("D1", same, same, Some("s-writer")), "one answer");
+    assert!(told(0).is_empty());
+    // The first one stays. The lead hears it even when no writer is known.
+    let (kept, lost) = (("first", agent), ("lost answer", agent));
+    assert_eq!(clash("D2", kept, lost, Some("s-writer")), "first");
+    assert_eq!(told(0), [writer.clone(), lead.clone()]);
+    assert_eq!(clash("D3", kept, lost, None), "first");
+    assert_eq!(told(2), [lead.clone()]);
+    // The user's answer replaces an agent's, and not another one of the user.
+    assert_eq!(clash("D4", lost, ("mine", user), None), "mine");
+    assert_eq!(told(3), [lead.clone()]);
+    let (kept, lost) = (("first", user), ("lost answer", user));
+    assert_eq!(clash("D5", kept, lost, Some("s-writer")), "first");
+    assert_eq!(told(4), [writer, lead.clone()]);
+    // From a paired device it replaces nothing, and the lead must ask the user.
+    let (kept, lost) = (("first", agent), ("lost answer", "device"));
+    assert_eq!(clash("D6", kept, lost, None), "first");
+    assert_eq!(told(6), [lead]);
+    let mail = mails(&b).pop().unwrap().1;
+    assert!(
+        mail.contains("from a paired device") && mail.contains("ask the user"),
+        "{mail}"
+    );
+    // It is the user's own answer all the same, so a later one leaves it.
+    assert_eq!(
+        clash("D7", ("first", "device"), ("lost answer", user), None),
+        "first"
+    );
+    route_to_primary(None);
+}
+
+/// Two machines that each change another child of one parent touch no common
+/// row, and each read still shows the children as they are.
+#[test]
+fn a_change_to_a_child_leaves_its_parents_row_alone() {
+    let (primary, a, b) = pair();
+    let set = |m: &Machine, id: &str, field: &str, value: &str| {
+        on(&primary, m);
+        crate::graph_store::mutate_rows(&m.graph, Duration::from_secs(5), None, None, |rows| {
+            for row in rows.iter_mut() {
+                if row.pointer("/id").and_then(Value::as_str) == Some(id) {
+                    row[field] = json!(value);
+                }
+            }
+            Ok(true)
+        })
+        .unwrap();
+    };
+    set(&a, "x-2", "parent", "x-1");
+    // A row that an older build saved holds a copy of the children.
+    shared_sql(
+        &a,
+        &format!(
+            "UPDATE {NODES} SET extras = json_set(extras, '$.children',
+                 json('[{{\"id\":\"x-2\",\"title\":\"stale\"}}]')) WHERE id = 'x-1'"
+        ),
+    );
+    beat(&primary, &a);
+    beat(&primary, &b);
+    let parent = |m: &Machine| -> (i64, String) {
+        let sql = format!("SELECT version, updated_at FROM {NODES} WHERE id = 'x-1'");
+        let connection = crate::backlog::open(&m.graph).unwrap();
+        connection
+            .query_row(&sql, [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+    };
+    let before = parent(&b);
+    set(&b, "x-2", "title", "renamed child");
+    assert_eq!(parent(&b), before);
+    beat(&primary, &a);
+    for m in [&a, &b] {
+        on(&primary, m);
+        let served = crate::graph_store::read_rows(&m.graph).unwrap();
+        for rows in [served, crate::backlog::read_entries(&m.graph).unwrap()] {
+            let titles: Vec<_> = rows
+                .iter()
+                .filter_map(|row| row.pointer("/children/0/title"))
+                .collect();
+            assert_eq!(titles, [&json!("renamed child")]);
+        }
+    }
+    // The parent's own write drops the old copy.
+    set(&a, "x-1", "title", "renamed parent");
+    let sql = format!(
+        "SELECT COUNT(*) FROM {NODES} WHERE json_extract(extras, '$.children') IS NOT NULL"
+    );
+    let held = primary.db.lock().unwrap();
+    let copies: i64 = held.query_row(&sql, [], |r| r.get(0)).unwrap();
+    assert_eq!(copies, 0);
+    drop(held);
+    route_to_primary(None);
+}
+
+/// Each machine closes one of a parent's last two children and does not know
+/// of the other close. The sync leaves the parent open. The next write that
+/// runs the rollup over the whole graph, such as a note on any node, closes it.
+#[test]
+fn a_parent_closes_when_two_machines_close_its_last_children() {
+    let (primary, a, b) = pair();
+    let edit = |m: &Machine, apply: &dyn Fn(&mut Vec<Value>)| {
+        on(&primary, m);
+        crate::graph_store::mutate_rows(&m.graph, Duration::from_secs(5), None, None, |rows| {
+            apply(rows);
+            Ok(true)
+        })
+        .unwrap();
+    };
+    let put = |rows: &mut Vec<Value>, id: &str, field: &str, value: &str| {
+        for row in rows.iter_mut() {
+            if row.pointer("/id").and_then(Value::as_str) == Some(id) {
+                row[field] = json!(value);
+            }
+        }
+    };
+    edit(&a, &|rows| {
+        for id in ["x-3", "x-4"] {
+            let mut row = rows.first().cloned().unwrap();
+            let fields = row.as_object_mut().unwrap();
+            for field in ["id", "slug"] {
+                fields.insert(field.into(), json!(id));
+            }
+            rows.push(row);
+        }
+        put(rows, "x-2", "parent", "x-1");
+        put(rows, "x-3", "parent", "x-1");
+    });
+    beat(&primary, &b);
+    beat(&primary, &a);
+    for (m, child) in [(&a, "x-2"), (&b, "x-3")] {
+        edit(m, &|rows| {
+            put(rows, child, "completed_at", "2026-02-01T00:00:00+00:00");
+            put(rows, child, "completion_note", "closed");
+        });
+    }
+    let status = |m: &Machine, id: &str| {
+        let row = stored(m, id).unwrap();
+        row.pointer("/status").cloned().unwrap()
+    };
+    for m in [&a, &b, &a] {
+        beat(&primary, m);
+    }
+    for m in [&a, &b] {
+        assert_eq!(
+            (status(m, "x-2"), status(m, "x-3")),
+            (json!("done"), json!("done"))
+        );
+    }
+    write(&primary, &b, "x-4", "rank", json!(1.0));
+    assert_eq!(status(&b, "x-1"), json!("done"));
+    beat(&primary, &b);
+    beat(&primary, &a);
+    assert_eq!(status(&a, "x-1"), json!("done"));
+    route_to_primary(None);
+}
+
+fn shared_sql(m: &Machine, sql: &str) {
+    let connection = crate::backlog::open(&m.graph).unwrap();
+    connection.execute_batch(sql).unwrap();
+}
+
+#[path = "backlog_share_check_tests.rs"]
+mod check_tests;

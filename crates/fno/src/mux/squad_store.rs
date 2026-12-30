@@ -571,7 +571,18 @@ pub fn load() -> Loaded {
 /// overridden; every caller treats that as "no fallback".
 #[cfg(not(test))]
 fn legacy_read() -> io::Result<String> {
+    if !legacy_fallback_for(SERVER_SCOPE.get().map(String::as_str)) {
+        return Err(io::ErrorKind::NotFound.into());
+    }
     crate::proto::legacy_sidecar("squads.json")
+}
+
+/// Only the default server may fall back to the pre-state-root
+/// `squads.json`: that file is the default server's store, so a named
+/// server reading it would restore another server's panes. A named store
+/// postdates the state-root move and has nothing to migrate.
+fn legacy_fallback_for(scope: Option<&str>) -> bool {
+    scope.is_none()
 }
 
 #[cfg(test)]
@@ -1276,6 +1287,16 @@ impl MemberEvidence {
                 .as_deref()
                 .or(row.claude_session_uuid.as_deref())
                 .or(row.session_id.as_deref());
+            // A pane the mux saw exit is tombstoned, so a dead pane row
+            // under an untombstoned member is a crash: the session can be
+            // resumed, and the row removes nothing.
+            if row.liveness == crate::agents_view::Liveness::Dead
+                && row.mux.is_some()
+                && row.harness.is_some()
+                && pair_session.is_some()
+            {
+                continue;
+            }
             match row.liveness {
                 crate::agents_view::Liveness::Alive => {
                     alive_names.insert(row.name.clone());

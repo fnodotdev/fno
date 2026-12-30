@@ -490,6 +490,25 @@ pub(crate) struct AttentionPayload {
 pub(crate) struct PromptParkedPayload {
     #[serde(default, deserialize_with = "opt_value_present")]
     pub(crate) rows: Option<Value>,
+    #[serde(default, deserialize_with = "opt_bool")]
+    pub(crate) server_reachable: Option<bool>,
+    #[serde(default, deserialize_with = "opt_bool")]
+    pub(crate) thread_reachable: Option<bool>,
+    #[serde(default, deserialize_with = "opt_bool")]
+    pub(crate) codex_reachable: Option<bool>,
+    #[serde(default, deserialize_with = "opt_vec_string")]
+    pub(crate) unread: Option<Vec<String>>,
+}
+
+/// One `prompt_parked` row's holder and which read produced it - the
+/// exit-detection gate a holder must clear is the one its own source owes
+/// (pane, thread or codex), never a blanket flag.
+#[derive(Deserialize, Default)]
+pub(crate) struct ParkedRowSource {
+    #[serde(default, deserialize_with = "opt_string")]
+    pub(crate) holder: Option<String>,
+    #[serde(default, deserialize_with = "opt_string")]
+    pub(crate) source: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -610,14 +629,8 @@ pub(crate) struct BeatData {
     pub(crate) capacity_disagree: Option<bool>,
     #[serde(default, deserialize_with = "opt_i64")]
     pub(crate) unparsed_lines: Option<i64>,
-    #[serde(default, deserialize_with = "opt_f64")]
-    pub(crate) refusal_rate: Option<f64>,
     #[serde(default, deserialize_with = "opt_bool")]
     pub(crate) load_discounted: Option<bool>,
-    #[serde(default, deserialize_with = "opt_bool")]
-    pub(crate) refusal_rate_rising: Option<bool>,
-    #[serde(default, deserialize_with = "opt_bool")]
-    pub(crate) refusal_rate_trend_unmeasured: Option<bool>,
     #[serde(default, deserialize_with = "opt_u64")]
     pub(crate) idle_subagents: Option<u64>,
     #[serde(default, deserialize_with = "opt_bool")]
@@ -638,8 +651,6 @@ pub(crate) struct BeatData {
     pub(crate) posture_drifted: Option<bool>,
     #[serde(default, deserialize_with = "opt_string")]
     pub(crate) change_appended_to: Option<String>,
-    #[serde(default, deserialize_with = "opt_string")]
-    pub(crate) harness: Option<String>,
     #[serde(default)]
     pub(crate) self_hold: Option<Value>,
     #[serde(default)]

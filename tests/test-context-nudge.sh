@@ -29,6 +29,8 @@
 # resting on it decorative; a fresh worktree once "passed" this suite having
 # run none of it.
 set -uo pipefail
+# The test drives fno-agent itself, so it stands for the front door.
+export FNO_FRONT_DOOR=1
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 HOOK="$REPO_ROOT/hooks/context-nudge.sh"

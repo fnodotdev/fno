@@ -1226,9 +1226,12 @@ fn fallback_links(candidates: &[PathBuf], size_key: &str) -> Vec<Value> {
         let Ok(raw) = std::fs::read_to_string(path) else {
             continue;
         };
-        let Ok(v) = serde_yaml_ng::from_str::<Value>(&raw) else {
+        let Ok(mut v) = serde_yaml_ng::from_str::<Value>(&raw) else {
             continue;
         };
+        if !crate::agents_config::is_machine_file(path) {
+            crate::trusted_config::strip_project_launch(path, &mut v);
+        }
         let Some(table) = v.get("agents").and_then(|a| a.get("fallback")) else {
             continue;
         };

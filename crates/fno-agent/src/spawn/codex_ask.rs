@@ -39,7 +39,11 @@ use std::time::{Duration, Instant};
 use crate::claude_ask::emit_event;
 use crate::paths::AgentsHome;
 use crate::provider::render_command_seed;
-use crate::state::{find_keyed_mut, load_registry, update_registry};
+use crate::runtime::headless_row::WatchStamp;
+use crate::state::{
+    finalize_create_row, find_keyed_mut, load_registry, teardown_turn_row, update_registry,
+    HeadlessResult,
+};
 use crate::AgentStatus;
 
 use super::name_collision::{self as spawn_collision, Resolution};
@@ -138,6 +142,9 @@ pub const WORKER_MEMORIES_KEY: &str = "features.memories";
 /// digest, which loads unrelated worktrees' history into every first turn
 /// and is project knowledge living outside the repo. The user's own codex
 /// sessions never pass through fno's launch argv, so they keep memory.
+/// Only `codex exec` takes this pair: a TUI that joins the shared server
+/// compares each command-line feature with the server and stops on a question
+/// when they differ.
 pub fn lean_worker_flags() -> Vec<String> {
     vec!["-c".to_string(), format!("{WORKER_MEMORIES_KEY}=false")]
 }
@@ -518,6 +525,9 @@ pub struct CodexResult {
     pub last_msg: String,
     /// Wall-clock elapsed ms.
     pub duration_ms: u64,
+    /// The child's pid, reported so the once lane's end write can adopt the
+    /// row it stamped pre-wait by name plus pid when no report joined it.
+    pub pid: Option<u32>,
 }
 
 /// Open the JSONL tee in append mode, creating parent dirs. Delegates to the
@@ -549,10 +559,19 @@ fn run_codex(
     agent_self: Option<&str>,
     bound_session_id: Option<&str>,
     route_env: &[(String, String)],
+    watch_stamp: Option<&WatchStamp>,
 ) -> Result<CodexResult, CodexAskError> {
     use std::process::{Command, Stdio};
 
     let started = Instant::now();
+    let _temp = crate::codex_profile::TempOf(argv);
+    let folder = popen_cwd.unwrap_or_else(|| Path::new("."));
+    if let Some(message) = crate::codex_profile::refusal(argv, folder) {
+        return Err(CodexAskError::Invocation {
+            exit_code: crate::sandbox_probe::EXIT_SANDBOX_UNREACHABLE,
+            message,
+        });
+    }
 
     // Open the tee BEFORE Popen so path/permission errors surface as
     // structured CodexAskError::TeeOpen rather than a raw panic.
@@ -560,8 +579,7 @@ fn run_codex(
 
     // QoS: every codex child is an fno-spawned worker process —
     // exec-wrap at background priority (identity when worker_qos=off).
-    let argv =
-        crate::spawn_gate::qos_wrap(popen_cwd.unwrap_or_else(|| Path::new(".")), argv.to_vec());
+    let argv = crate::spawn_gate::qos_wrap(folder, argv.to_vec());
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..]);
     // a resumed followup carries its route's env (key + provider
@@ -577,6 +595,9 @@ fn run_codex(
     crate::spawn::git_identity::stamp(&mut cmd);
     // The one-shot identity every consumer keys on.
     cmd.env("FNO_AGENT_SUBSTRATE", "headless");
+    // The watch opt-in is this spawn's alone, so the child never passes it
+    // on to a spawn of its own.
+    cmd.env_remove(crate::claude_ask::SHOW_ROW_ENV);
     // A `[sandbox] provider = "devcontainer"` spawn runs this lane in the sandbox.
     let mut cmd = crate::sandbox_launch::sandboxed(cmd);
     cmd.stdin(Stdio::null()); // LD11
@@ -606,6 +627,30 @@ fn run_codex(
     };
 
     let pid = child.id();
+
+    // The once lane's pre-wait stamp: the row this run made exists from the
+    // child's first second, carrying the watch opt-in and the pid, so a
+    // watched run shows in the mux while it lives. The ask and resume paths
+    // pass no stamp plan and touch no row.
+    if let Some(stamp) = watch_stamp {
+        crate::runtime::headless_row::stamp_spawn(
+            stamp.home,
+            stamp.name,
+            "codex",
+            &stamp.cwd.to_string_lossy(),
+            pid,
+            stamp.watch,
+            None,
+        );
+        crate::runtime::headless_exit_watch::arm(stamp.home, stamp.name, stamp.from_name, pid);
+    }
+    // A failed turn leaves no row: every post-spawn error return removes the
+    // stamp row (this name AND this pid) and disarms the exit watch first.
+    let settle_stamp = || {
+        if let Some(stamp) = watch_stamp {
+            crate::runtime::headless_row::remove_spawn_stamp(stamp.home, stamp.name, pid);
+        }
+    };
 
     // Forward operator Ctrl-C to the codex process group for the lifetime of
     // this call. Dropped at function end, after the child is
@@ -776,11 +821,13 @@ fn run_codex(
     // run is reported as an interrupt, not misclassified as a timeout or a
     // missing session id. Mirrors codex.py re-raising KeyboardInterrupt.
     if crate::subprocess_ask::ask_interrupted() {
+        settle_stamp();
         return Err(CodexAskError::Interrupted);
     }
 
     // Check timeout first (Python parity: raise CodexTimeoutError).
     if was_timed_out {
+        settle_stamp();
         return Err(CodexAskError::Timeout {
             timeout_sec: timeout.map(|d| d.as_secs_f64()).unwrap_or(0.0),
         });
@@ -791,11 +838,13 @@ fn run_codex(
         // LD14: surface observed types for forensics.
         types_seen.sort();
         types_seen.dedup();
+        settle_stamp();
         return Err(CodexAskError::NoSessionId { types_seen });
     }
 
     // SIGKILL escalation is always a failure (silent-failure-hunter row 4).
     if sigkill_escalated {
+        settle_stamp();
         return Err(CodexAskError::SigkillEscalated {
             partial_exit_code: exit_code,
         });
@@ -811,6 +860,7 @@ fn run_codex(
     // behavior for non-error stream ends.
     if let Some(err) = stream_read_error {
         if !broke_on_complete {
+            settle_stamp();
             return Err(CodexAskError::Invocation {
                 exit_code,
                 message: format!(
@@ -823,6 +873,7 @@ fn run_codex(
 
     // Non-zero exit with no captured reply is a hard failure.
     if exit_code != 0 && last_msg.is_empty() {
+        settle_stamp();
         return Err(CodexAskError::Invocation {
             exit_code,
             message: format!("see output.jsonl for details"),
@@ -836,11 +887,18 @@ fn run_codex(
         last_error_msg
     };
 
+    // The turn survived the wait, so the daemon must not keep speaking for
+    // the pid (zcode's success-path disarm).
+    if let Some(stamp) = watch_stamp {
+        crate::runtime::headless_exit_watch::disarm(stamp.home, stamp.name, pid);
+    }
+
     Ok(CodexResult {
         exit_code,
         session_id,
         last_msg: effective_last_msg,
         duration_ms,
+        pid: Some(pid),
     })
 }
 
@@ -854,6 +912,7 @@ fn run_codex(
 /// Spawn `codex exec --json -C <cwd> ...` and parse the JSONL stream.
 /// `agent_self` is the name of this agent (injected into spawn env for nested
 /// `fno mail ask` attribution).
+#[allow(clippy::too_many_arguments)]
 pub fn codex_create(
     cwd: &Path,
     prompt: &str,
@@ -867,6 +926,42 @@ pub fn codex_create(
     add_dir: Option<&str>,
     harness_args: &[String],
     route: Option<&crate::codex_route::CodexRoute>,
+) -> Result<CodexResult, CodexAskError> {
+    codex_create_with_stamp(
+        cwd,
+        prompt,
+        from_name,
+        yolo,
+        output_path,
+        timeout,
+        agent_self,
+        model,
+        reasoning_effort,
+        add_dir,
+        harness_args,
+        route,
+        None,
+    )
+}
+
+/// codex_create with the once lane's pre-wait stamp plan. Only the once
+/// dispatch passes a plan; every other caller (the parity, sigint and argv
+/// tests included) goes through `codex_create` and stamps nothing.
+#[allow(clippy::too_many_arguments)]
+fn codex_create_with_stamp(
+    cwd: &Path,
+    prompt: &str,
+    from_name: &str,
+    yolo: bool,
+    output_path: &Path,
+    timeout: Option<Duration>,
+    agent_self: Option<&str>,
+    model: Option<&str>,
+    reasoning_effort: Option<&str>,
+    add_dir: Option<&str>,
+    harness_args: &[String],
+    route: Option<&crate::codex_route::CodexRoute>,
+    watch_stamp: Option<&WatchStamp>,
 ) -> Result<CodexResult, CodexAskError> {
     let effective_prompt = render_command_seed(prompt, "codex");
     let full_prompt = inject_from_name(&effective_prompt, from_name);
@@ -922,6 +1017,7 @@ pub fn codex_create(
         agent_self,
         None,
         &route_env,
+        watch_stamp,
     )
 }
 
@@ -978,6 +1074,7 @@ pub fn codex_resume(
         agent_self,
         Some(session_id),
         &route_env,
+        None,
     )
 }
 
@@ -1237,7 +1334,7 @@ pub fn dispatch_codex_once(
     // a whitespace-only message is truthy and passes through unchanged
     // (sigma-review parity finding: trim() here would diverge).
     let effective_message = if message.is_empty() { "hello" } else { message };
-    let inner = dispatch_create(
+    let (inner, turn_sid) = dispatch_create(
         home,
         &events,
         &registry_path,
@@ -1254,23 +1351,24 @@ pub fn dispatch_codex_once(
         route,
     );
     if inner.exit_code != 0 {
-        // create failed; dispatch_create only writes the registry post-success,
-        // so no row was left behind (invariant pinned by test).
+        // create failed; the runner removed its pre-wait stamp row on every
+        // post-spawn error, so no row was left behind (invariant pinned by
+        // test).
         return inner;
     }
+    let turn_sid = turn_sid.unwrap_or_default();
 
-    // Capture session id from the registry row that dispatch_create wrote.
-    let session_or_short_id = load_registry(&registry_path)
-        .ok()
-        .and_then(|r| r.find(name).and_then(|e| e.codex_session_id.clone()))
-        .unwrap_or_default();
-
-    // Teardown: remove the registry row the create helper wrote.
+    // Teardown: remove the row this turn made. The turn's sid names it; the
+    // spawn name retires only a row holding no sid at all (the un-joined
+    // stamp row), so a stranger's live row under the name survives with its
+    // own session. The receipt's sid comes from the same removed row.
+    let mut session_or_short_id = None;
     let teardown_err = update_registry(&registry_path, |reg| {
-        reg.entries.retain(|e| e.name != name);
+        session_or_short_id = teardown_turn_row(reg, name, &turn_sid);
         true
     })
     .err();
+    let session_or_short_id = session_or_short_id.unwrap_or_default();
 
     let teardown_receipt = if let Some(e) = teardown_err {
         // AC2-FR: loud warning, row stays visible, exit 0 still.
@@ -1311,11 +1409,27 @@ fn dispatch_create(
     add_dir: Option<&str>,
     harness_args: &[String],
     route: Option<&crate::codex_route::CodexRoute>,
-) -> AskOutcome {
+) -> (AskOutcome, Option<String>) {
     let output_path = derive_log_path(home, name);
+    // The watch opt-in is this spawn's alone: the pre-wait stamp carries it
+    // on the row from birth, and the child never sees the variable
+    // (run_codex strips it before exec).
+    let watch_row = std::env::var(crate::claude_ask::SHOW_ROW_ENV)
+        .ok()
+        .as_deref()
+        == Some("1");
     let timeout_sec = timeout.unwrap_or(DEFAULT_FOLLOWUP_TIMEOUT);
+    // Only the once lane stamps pre-wait; the ask path never reaches
+    // dispatch_create.
+    let watch_stamp = WatchStamp {
+        home,
+        name,
+        cwd,
+        from_name,
+        watch: watch_row,
+    };
 
-    let result = match codex_create(
+    let result = match codex_create_with_stamp(
         cwd,
         message,
         from_name,
@@ -1328,6 +1442,7 @@ fn dispatch_create(
         add_dir,
         harness_args,
         route,
+        Some(&watch_stamp),
     ) {
         Ok(r) => r,
         Err(e) => {
@@ -1356,8 +1471,10 @@ fn dispatch_create(
             );
             // exit_code is already mapped to the user-visible code by
             // CodexAskError::exit_code() (NotFound -> 14, SigkillEscalated ->
-            // partial code, etc.). No further remap needed here.
-            return AskOutcome::err(msg, exit_code);
+            // partial code, etc.). No further remap needed here. The runner
+            // removed its stamp row on every post-spawn error, so nothing is
+            // left behind for the once lane to clean up.
+            return (AskOutcome::err(msg, exit_code), None);
         }
     };
 
@@ -1370,6 +1487,9 @@ fn dispatch_create(
     let session_id = result
         .session_id
         .expect("codex_create guarantees session_id on success (expect_session=true)");
+    let turn_pid = result
+        .pid
+        .expect("run_codex reports the child pid on success");
 
     // Build the registry entry.
     use crate::state::RegistryEntry;
@@ -1430,21 +1550,17 @@ fn dispatch_create(
         mcp_channel_id: None,
         host_mode: None, // codex ask = exec one-shot (not an interactive host)
         cc_session_id: None,
-        // Stamped Live at creation: the just-finished one-shot is momentarily
-        // live and immediately promotable/visible in `grid --all`, and the row
-        // records a resumable session (codex resume <uuid>). It is NOT a
-        // permanent Live: `reconcile` settles a finished ask to `Exited` by
-        // process-liveness alone (plan, Locked Decision #1 -- a
-        // surviving session file is "resumable", not "running", so it must not
-        // keep the row `live`). promote is unaffected because admit_promote
-        // admits a settled `Exited` exec source (see admit_promote_exited_source_
-        // is_promotable); the only post-reconcile change is that a settled ask
-        // drops out of `grid --all`'s alive-ish tiling (carveout cv-ba2b2048).
-        // Supersedes the earlier fu-663c8b "intentionally permanent-Live"
-        // rationale.
-        status: AgentStatus::Live,
+        // A finished one-shot: the pre-wait stamp row reads Exited with a
+        // Finished result at the end write, and the teardown removes the row
+        // moments later, so nothing promotes or reconciles it. The old
+        // Live-at-creation rationale (promote and `grid --all`, carveout
+        // cv-ba2b2048) died with the pre-wait stamp: the row no longer
+        // outlives the turn.
+        status: AgentStatus::Exited,
+        result: Some(HeadlessResult::Finished),
         last_message_at: None,
         created_at: now_iso(),
+        watch: watch_row,
         pid: None,
         pid_start_time: None,
         keeper_child_pid: None,
@@ -1465,12 +1581,7 @@ fn dispatch_create(
     };
 
     match update_registry(registry_path, |reg| {
-        if reg.find(name).is_some() {
-            false
-        } else {
-            reg.entries.push(new_entry.clone());
-            true
-        }
+        finalize_create_row(reg, name, &new_entry, &session_id, turn_pid, watch_row)
     }) {
         Ok(true) => {}
         Ok(false) => {
@@ -1484,12 +1595,15 @@ fn dispatch_create(
                     ("codex_session_id", session_id.clone().into()),
                 ],
             );
-            return AskOutcome::err(
-                format!(
-                    "agent {:?} already exists (registered concurrently); orphaned codex session: {:?}",
-                    name, session_id
+            return (
+                AskOutcome::err(
+                    format!(
+                        "agent {:?} already exists (registered concurrently); orphaned codex session: {:?}",
+                        name, session_id
+                    ),
+                    12,
                 ),
-                12,
+                None,
             );
         }
         Err(e) => {
@@ -1503,12 +1617,15 @@ fn dispatch_create(
                     ("codex_session_id", session_id.clone().into()),
                 ],
             );
-            return AskOutcome::err(
-                format!(
-                    "registry write failed: {}. orphaned codex session: {:?} (see output.jsonl)",
-                    e, session_id
+            return (
+                AskOutcome::err(
+                    format!(
+                        "registry write failed: {}. orphaned codex session: {:?} (see output.jsonl)",
+                        e, session_id
+                    ),
+                    12,
                 ),
-                12,
+                None,
             );
         }
     }
@@ -1528,7 +1645,12 @@ fn dispatch_create(
 
     // Codex create returns the reply verbatim (no short_id banner).
     // `kind="followup"` semantics: stdout = reply text, no trailing newline.
-    AskOutcome::ok_reply(result.last_msg)
+    // The turn sid rides beside the outcome so the once lane's teardown and
+    // receipt read the row this turn made, never the name.
+    (
+        AskOutcome::ok_reply(result.last_msg),
+        Some(session_id.clone()),
+    )
 }
 
 fn dispatch_resume(
@@ -1582,7 +1704,15 @@ fn dispatch_resume(
                 11,
             );
         }
-        c => PathBuf::from(c),
+        shown => match crate::launch_access::folder(&session_id, shown) {
+            Ok(folder) => PathBuf::from(folder),
+            Err(why) => {
+                return AskOutcome::err(
+                    format!("the folder of codex session {session_id} is unread ({why})"),
+                    11,
+                )
+            }
+        },
     };
 
     emit_event(

@@ -21,6 +21,13 @@ use serde_json::{json, Value};
 /// daemon's pull arm reads this exit as delivered for that reason.
 pub(crate) const NOT_LANDED_EXIT: i32 = 14;
 
+/// The permanent body refusal: the send gate will refuse the same bytes on
+/// every retry - over the size cap, a forged envelope tag, or a control body
+/// longer than the whole word budget. Distinct from exit 1 so
+/// the daemon's send verdict marks the row refused without a style-door
+/// consult; the exit-1 heuristic stays for older senders still emitting it.
+pub(crate) const PERMANENT_REFUSAL_EXIT: i32 = 15;
+
 /// The live-lane failure reasons: the recipient WAS live and reachable but
 /// the inject did not confirm. The durable preamble must not say "is not
 /// live" for these - the receipt names the real cause instead.
@@ -140,7 +147,7 @@ pub(crate) fn json_line_with_hold_pass(
 
 /// Why mail waits, and what a person does about it.
 fn why_it_waits(reason: &str, target: &str) -> Option<String> {
-    use crate::codex_inject::{NOT_REOPENED, NO_PROFILE, STOPPED};
+    use crate::codex_inject::{ACCESS_UNREAD, NOT_REOPENED, NO_PROFILE, STOPPED};
     let has = |token: &str| reason.split(';').any(|part| part == token);
     if has(LOOPS_PAUSED) {
         Some("a pause holds the recipient, so an automatic notice starts no turn".to_string())
@@ -152,6 +159,11 @@ fn why_it_waits(reason: &str, target: &str) -> Option<String> {
         Some(format!(
             "fno could not open the thread again with its recorded limits, so no turn started. Fix the cause that the send printed, then run `fno mail ask {target} \"...\"`"
         ))
+    } else if has(ACCESS_UNREAD) {
+        Some(
+            "codex does not confirm the access that this worker started with, so no turn started. The mail waits for the worker's next turn. To start one, open the worker and type there"
+                .to_string(),
+        )
     } else if reason.contains(NO_PROFILE) {
         Some("its sandbox setting was changed; a person must answer in the pane".to_string())
     } else {
@@ -262,6 +274,20 @@ pub(crate) fn not_landed(
 pub(crate) fn held_for_turn(msg_id: &str, target: &str) -> String {
     format!(
         "{msg_id} queued, not landed yet - the recipient is live and drains at its next turn boundary\n  verify later:           fno agent session peek {target} --grep {msg_id}"
+    )
+}
+
+/// The verdict for a send the daemon owns and has not delivered yet.
+pub(crate) fn daemon_took_it(msg_id: &str, target: &str) -> String {
+    format!(
+        "{msg_id} queued, not landed yet - the fno daemon took it and starts a turn when {target} is free. It tries for up to 1 hour. Do not send it again.\n  verify later:           fno agent session peek {target} --grep {msg_id}"
+    )
+}
+
+/// The verdict for a send that no process will deliver.
+pub(crate) fn nobody_delivers(msg_id: &str, target: &str) -> String {
+    format!(
+        "{msg_id} NOT LANDED - nobody will deliver this. This session cannot reach {target}. {target} sees it only when somebody starts its next turn.\n  do not wait for a reply. Tell the user, or run `fno doctor`, then:\n    fno mail admin withdraw {msg_id}\n    fno mail send {target} '<body>'"
     )
 }
 

@@ -195,6 +195,40 @@ fn public_advance_preserves_disabled_receipt_and_validates_flag_combinations() {
         events.len(),
         "explain must not emit decisions or take claims"
     );
+    // asked.status reads the stored word: an in_progress row is never
+    // admitted by select, so its drop is unrecorded and the status is all
+    // the explain says about it.
+    let w = World::new(json!([row("x-naca", json!({"status":"in_progress"}))]));
+    let out = w.run(
+        &[
+            "backlog",
+            "advance",
+            "--explain",
+            "--explain-node",
+            "x-naca",
+            "--json",
+        ],
+        None,
+    );
+    assert_eq!(
+        decode(&out).pointer("/asked/status"),
+        Some(&json!("in_progress"))
+    );
+    let out = w.run(
+        &[
+            "backlog",
+            "advance",
+            "--explain",
+            "--explain-node",
+            "x-naca",
+        ],
+        None,
+    );
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains(
+        "ASKED  x-naca: never a candidate (status in_progress, not ready and not cold-dispatchable)"
+    ));
+    assert_eq!(w.events().len(), 0, "explain must not emit decisions");
 }
 #[test]
 fn join_refusal_codes_have_one_outcome_event_and_do_not_launch() {

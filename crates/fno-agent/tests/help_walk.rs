@@ -9,6 +9,7 @@ use std::process::{Command, Stdio};
 fn run(bin: &str, args: &[&str]) -> std::process::Output {
     Command::new(bin)
         .args(args)
+        .env("FNO_FRONT_DOOR", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
