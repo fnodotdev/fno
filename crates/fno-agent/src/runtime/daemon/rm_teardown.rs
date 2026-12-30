@@ -57,11 +57,11 @@ async fn turn_out_of_reach(ctx: &Ctx, entry: &RegistryEntry) -> Option<String> {
     let thread = entry.harness_session_id.as_deref()?;
     match crate::codex_inject::thread_status(thread).await {
         Ok(status) if status == "active" => {
-            Some("turn-still-running: no turn id to interrupt".to_string())
+            Some("an active turn has no id to interrupt; retry after it ends".to_string())
         }
         Ok(_) => None,
         Err(reason) => Some(format!(
-            "turn-still-running unknown: codex thread status unreadable ({reason})"
+            "codex thread status unreadable ({reason}); retry when the app-server answers"
         )),
     }
 }
