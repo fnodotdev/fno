@@ -2426,9 +2426,9 @@ impl Core {
                         .unwrap_or_default(),
                     forked_from_session_id: joined_row
                         .and_then(|a| a.forked_from_session_id.clone()),
-                    // (v90) The seat's portal index, under the same one-row
-                    // rule the sideline marker wears.
+                    // (v90) The seat's portal index, as the sideline marks it.
                     portal: self.portal_marker(Some(pid)),
+                    host: Some(entry.pty.pane_host()),
                 }
             })
             .collect();
