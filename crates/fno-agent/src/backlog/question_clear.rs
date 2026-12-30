@@ -551,6 +551,7 @@ fn stored_id(asked: &Map<String, Value>, closed: &HashSet<String>, typed: &str) 
 /// Whether the caller can withdraw the question on a stated ground: its
 /// asker, the user, a lead whose scope holds its node, or the top lead when
 /// it names no node.
+#[allow(clippy::indexing_slicing)]
 fn check_withdrawer(
     req: &ClearRequest,
     caller: &ClearCaller,
@@ -731,6 +732,7 @@ enum CopyAct {
 /// Carry a withdrawal, or the user's answer given in chat, to the machine
 /// that asked. `None` for every other close: the user's board answer keeps
 /// its own lane, and an agent's answer never travels.
+#[allow(clippy::indexing_slicing)]
 fn act_on_copy(
     req: &ClearRequest,
     caller: &ClearCaller,
@@ -1046,6 +1048,7 @@ pub fn run_question_clear() -> i32 {
     0
 }
 
+#[allow(clippy::indexing_slicing)]
 pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
     let provable = match req.answer {
         Some(_) => provable(req),

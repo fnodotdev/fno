@@ -613,6 +613,7 @@ fn scheduler_mail(to: &str, body: String, style_exception: &str) -> Vec<String> 
 /// Ask the node's lead once whether each stale user-class ask still stands.
 /// The ask stays open on the user's board; `question-nudged.json` under the
 /// home records each id so a later sweep never repeats the message.
+#[allow(clippy::indexing_slicing)]
 fn nudge_stale_user_asks(
     home: &AgentsHome,
     emitter: &crate::events::EventEmitter,
@@ -747,6 +748,30 @@ It stays open. Re-ask with every field filled: fno inbox outstanding ask.",
     }
 }
 
+/// Close each fleet task whose node closed, and return the ids closed.
+fn close_tasks(index: &Path, ids: &[String], now: i64, errors: &mut Vec<String>) -> Vec<String> {
+    let mut closed = Vec::new();
+    for tid in ids {
+        match crate::provider_cap::append_questions_row(
+            index,
+            &json!({
+                "ts": crate::provider_cap::epoch_to_rfc3339(now),
+                "type": "fleet_task_closed",
+                "source": "daemon",
+                "data": {
+                    "task_id": tid,
+                    "reason": "node-closed",
+                    "closed_by": "question-sweep",
+                },
+            }),
+        ) {
+            Ok(()) => closed.push(tid.clone()),
+            Err(error) => errors.push(format!("task {tid}: {error}")),
+        }
+    }
+    closed
+}
+
 fn question_sweep_in_at(
     home: &AgentsHome,
     emitter: &crate::events::EventEmitter,
@@ -767,7 +792,7 @@ fn question_sweep_in_at(
     let settled = crate::needs::settled_questions(&facts.raw, &facts);
     let task_ids = crate::fleet_task::node_closed_task_ids(&facts.raw, &facts.statuses);
     let legacy_ids = crate::fleet_task::legacy_question_ids(&facts.raw);
-    let mut tasks_closed = Vec::new();
+    let mut tasks_closed: Vec<String> = Vec::new();
     let mut legacy_moved = Vec::new();
     // The reasons travel with the pairs: the fold owns which rule closed a
     // question and says so; this writer only records it.
@@ -802,24 +827,7 @@ fn question_sweep_in_at(
             &json!({"closed": 0, "tasks_closed": 0, "legacy_moved": 0, "outcome": "none"}),
         );
     } else {
-        for tid in &task_ids {
-            match crate::provider_cap::append_questions_row(
-                &index,
-                &json!({
-                    "ts": crate::provider_cap::epoch_to_rfc3339(now),
-                    "type": "fleet_task_closed",
-                    "source": "daemon",
-                    "data": {
-                        "task_id": tid,
-                        "reason": "node-closed",
-                        "closed_by": "question-sweep",
-                    },
-                }),
-            ) {
-                Ok(()) => tasks_closed.push(tid.clone()),
-                Err(error) => errors.push(format!("task {tid}: {error}")),
-            }
-        }
+        tasks_closed = close_tasks(&index, &task_ids, now, &mut errors);
         for qid in &legacy_ids {
             match crate::provider_cap::append_questions_row(
                 &index,

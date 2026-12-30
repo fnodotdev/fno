@@ -19,7 +19,7 @@ static EXPLICIT_PARENT: OnceLock<(String, Option<String>, Option<String>)> = Onc
 pub fn set_explicit_parent(session: &str, harness: Option<String>, cwd: Option<String>) {
     let session = session.trim();
     if !session.is_empty() {
-        let _ = EXPLICIT_PARENT.set((session.to_string(), harness, cwd));
+        EXPLICIT_PARENT.get_or_init(|| (session.to_string(), harness, cwd));
     }
 }
 

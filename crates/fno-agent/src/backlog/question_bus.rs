@@ -192,6 +192,7 @@ pub(crate) const TAKES_RULING: &str = "takes_ruling";
 
 /// What a ruling rules: the question, its options and its class. A climb or
 /// a new stamp leaves it unchanged.
+#[allow(clippy::indexing_slicing)]
 pub(crate) fn ruled_digest(data: &Value) -> String {
     use sha2::{Digest, Sha256};
     let ruled = json!([data["question"], data["options"], data["class"]]);
@@ -952,6 +953,7 @@ WHERE machine_id = ? AND question_id = ?"
 /// machine's own door. A chat answer records as unproven with the user's
 /// quote, because the relay row travels through stores a worker can write; a
 /// withdrawal closes with no answer.
+#[allow(clippy::indexing_slicing)]
 fn apply_relay(me: &Host, answerer: &str, record: &Value) -> Applied {
     let data = &record["data"];
     let (Some(origin_id), Ok(relay)) = (
@@ -1358,6 +1360,7 @@ FROM fleet_question WHERE machine_id != ?"
 
 /// Wake the lead of this machine a copied row newly names. The asking
 /// machine cannot reach it.
+#[allow(clippy::indexing_slicing)]
 fn wake_if_ours(me: &Host, id: &str, before: Option<&Value>, record: &Value) {
     let data = &record["data"];
     let rung = &data["rung"];

@@ -320,6 +320,7 @@ fn an_advisory_status_read_shares_one_graph_load_and_a_door_reads_the_store() {
 
 /// A merged merge question closes whatever its class, and an open one moves
 /// to a lead.
+#[allow(clippy::indexing_slicing)]
 fn closes_and_moves_merge_questions() {
     let home = tmp_home("merge");
     let row = |qid: &str, pr: u64| {

@@ -279,6 +279,7 @@ fn team_rung(team: &Team, machine: Option<&str>, interval: i64) -> Value {
 
 /// Whether the rung sits on another machine, where this one can neither
 /// wake it nor read its beat.
+#[allow(clippy::indexing_slicing)]
 pub(crate) fn rung_elsewhere(rung: &Value) -> bool {
     rung["machine"]
         .as_str()
@@ -399,6 +400,7 @@ pub(crate) fn lead_gone_for_a_day(home: &crate::paths::AgentsHome, now: i64) -> 
 /// Whether a row on another machine's rung stays there: its holder is still
 /// published, or the map does not read and the row moved within the last day.
 /// One missed bus pass moves nothing.
+#[allow(clippy::indexing_slicing)]
 pub(crate) fn held_far(home: &crate::paths::AgentsHome, data: &Value, now: i64) -> bool {
     if !rung_elsewhere(&data["rung"]) {
         return false;
@@ -663,6 +665,7 @@ pub(crate) fn needs_user(data: &Value, rules: &Rules) -> bool {
 }
 
 /// [`needs_user`] under the rules of the row's own directory.
+#[allow(clippy::indexing_slicing)]
 pub(crate) fn needs_user_here(data: &Value) -> bool {
     let cwd = Path::new(data["cwd"].as_str().unwrap_or(""));
     needs_user(data, &rules_for(cwd).unwrap_or_default())
@@ -795,6 +798,7 @@ pub(crate) fn blockers_with_no_lead(index: &Path) -> usize {
 
 /// The open merge questions no live lead holds, by number. They show on no
 /// board, so the outstanding listing counts them.
+#[allow(clippy::indexing_slicing)]
 pub(crate) fn merge_asks_with_no_lead(index: &Path) -> Vec<String> {
     let (asked, closed) = crate::question_intake::question_rows(index);
     let here = crate::claims::machine_id();
@@ -834,6 +838,7 @@ pub(crate) fn merge_asks_with_no_lead(index: &Path) -> Vec<String> {
 
 /// The rows of this machine that are due. A copy another machine asked
 /// climbs on that machine.
+#[allow(clippy::indexing_slicing)]
 fn due_rows<'a>(
     asked: &'a serde_json::Map<String, Value>,
     closed: &std::collections::HashSet<String>,
@@ -913,6 +918,7 @@ pub(crate) fn climb_unanswered(home: &crate::paths::AgentsHome, config_cwd: &Pat
 
 /// The world and `wake` are injected so a test stages the leads and records
 /// the wakes instead of sending them.
+#[allow(clippy::indexing_slicing)]
 fn climb_unanswered_with(
     home: &crate::paths::AgentsHome,
     now: i64,

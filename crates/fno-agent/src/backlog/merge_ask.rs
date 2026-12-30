@@ -325,6 +325,7 @@ pub(crate) fn on_the_users_board(raw: &str, settled: &[(String, String)]) -> Vec
 
 /// The open merge questions of this machine that the sweep moved and a lead
 /// rung still holds.
+#[allow(clippy::indexing_slicing)]
 pub(crate) fn held_by_a_lead(raw: &str, settled: &[(String, String)]) -> Vec<(String, Value)> {
     let (asked, closed) = crate::needs::open_question_rows(raw);
     let here = crate::claims::machine_id();

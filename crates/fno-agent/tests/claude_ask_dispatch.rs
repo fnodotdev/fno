@@ -242,6 +242,7 @@ fn spawn_receipt_marks_an_unrecorded_prompt_unverified() {
 }
 
 #[test]
+#[allow(clippy::indexing_slicing)]
 fn spawn_writes_python_readable_row_and_emits_done() {
     // Create-machinery coverage: dispatch_claude_spawn writes the registry row.
     let home = AgentsHome::at(tmpdir("create-home"));

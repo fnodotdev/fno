@@ -888,6 +888,7 @@ pub fn settle(promotion: Option<&Promotion>, exit: i32, name: &str) -> i32 {
     settle_within(promotion, exit, name, SUCCESSOR_ID_WAIT)
 }
 
+#[allow(clippy::indexing_slicing)]
 fn settle_within(
     promotion: Option<&Promotion>,
     exit: i32,

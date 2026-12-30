@@ -457,6 +457,7 @@ fn far(scope: &str, level: u8, session: &str) -> crate::remote_leads::RemoteLead
 /// The lead who started the asker is asked first, on any machine; then the
 /// node's lead on any machine; then the ladder as before.
 #[test]
+#[allow(clippy::indexing_slicing)]
 fn the_first_rung_is_the_parent_lead_then_the_node_lead_on_any_machine() {
     let cwd = Path::new("/a");
     let w = three_levels(&[("x-epic", 2, "s-local"), ("proj-b", 2, "s-b")]);
