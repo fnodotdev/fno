@@ -410,8 +410,10 @@ const NEVER_STARTED_EXT: &str = "nostart";
 
 /// Record a startup failure that happened before the command was spawned.
 fn never_started(sock: &std::path::Path, error: String) -> String {
-    let _ = std::fs::write(sock.with_extension(NEVER_STARTED_EXT), &error);
-    error
+    match std::fs::write(sock.with_extension(NEVER_STARTED_EXT), &error) {
+        Ok(()) => error,
+        Err(write) => format!("{error}; no never-started marker: {write}"),
+    }
 }
 
 /// The shared keeper state the threads touch.
@@ -633,10 +635,10 @@ pub fn run(cfg: KeeperConfig) -> Result<(), String> {
     if cfg.cwd.is_dir() {
         cmd.cwd(&cfg.cwd);
     }
-    let mut child = pair
-        .slave
-        .spawn_command(cmd)
-        .map_err(|e| never_started(&cfg.sock, format!("spawn {}: {e}", cfg.argv[0])))?;
+    let mut child = pair.slave.spawn_command(cmd).map_err(|e| {
+        let program = cfg.argv.first().map(String::as_str).unwrap_or_default();
+        never_started(&cfg.sock, format!("spawn {program}: {e}"))
+    })?;
     drop(pair.slave);
     // Take the single writer NOW: portable-pty allows exactly one
     // `take_writer` per master, and the Input arm reuses it for the pane's

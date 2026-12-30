@@ -803,8 +803,7 @@ impl PtyShell {
         std::fs::create_dir_all(&dir)
             .map_err(|e| PtyError::Spawn(format!("create keeper directory: {e}")))?;
         let sock_path = dir.join(format!("{session}-{pane_id}.sock"));
-        let never_started = sock_path.with_extension("nostart");
-        let _ = std::fs::remove_file(&never_started);
+        std::fs::remove_file(sock_path.with_extension("nostart")).ok();
         let mut keeper_child = launch_keeper(
             keeper_launch,
             &sock_path,
@@ -819,26 +818,11 @@ impl PtyShell {
         // The failure paths below kill and reap the keeper; a success hands
         // it to a waiter thread that reaps it when it exits.
         let cleanup = |mut child: std::process::Child| kill_and_reap(&mut child);
-        // A failure after the launch may have run the command, unless the
-        // keeper left proof that it failed before starting it.
-        let after_launch = |detail: String| match std::fs::read_to_string(&never_started) {
-            Ok(cause) => {
-                let _ = std::fs::remove_file(&never_started);
-                PtyError::Spawn(format!("{cause}; {detail}"))
-            }
-            Err(_) => PtyError::MayHaveRun(detail),
-        };
         let (stream, reply, ring, seed_buf) =
             match keeper_handshake(&sock_path, keeper_handshake_quiet(), false) {
                 Ok(Some(found)) => found,
                 Ok(None) => {
-                    let note = keeper_exit_note(&mut keeper_child, false);
-                    // Exit 2 is a refused command line, and also what a command
-                    // can return. The same flags with no command tell which.
-                    let refused_flags = matches!(
-                        keeper_child.try_wait(),
-                        Ok(Some(status)) if status.code() == Some(2)
-                    ) && keeper_refuses_flags(keeper_command(
+                    let probe = keeper_command(
                         keeper_launch,
                         &sock_path,
                         session,
@@ -848,21 +832,8 @@ impl PtyShell {
                         cwd,
                         &[],
                         env,
-                    ));
-                    cleanup(keeper_child);
-                    let detail = format!(
-                        "keeper at {} died before answering Identify ({}); its stderr \
-                     carries the startup error - a keeper binary from before \
-                     the pane lane exits on the unknown flags (check \
-                     FNO_AGENT_WORKER_BIN and the binary pairing)",
-                        sock_path.display(),
-                        note
                     );
-                    return Err(if refused_flags {
-                        PtyError::Spawn(detail)
-                    } else {
-                        after_launch(detail)
-                    });
+                    return Err(unanswered_keeper(keeper_child, probe, &sock_path));
                 }
                 Err(e) => {
                     let note = keeper_exit_note(
@@ -870,17 +841,19 @@ impl PtyShell {
                         matches!(e, HandshakeError::SocketEnded(_)),
                     );
                     cleanup(keeper_child);
-                    return Err(after_launch(format!("keeper handshake: {e}; {note}")));
+                    let detail = format!("keeper handshake: {e}; {note}");
+                    return Err(after_launch(&sock_path, detail));
                 }
             };
         // A fresh launch owns the seat by connect-before-bind; a held seat
         // here means another server is still attached to this pane's keeper.
         if !reply_holds_seat(&reply) {
             cleanup(keeper_child);
-            return Err(after_launch(format!(
+            let detail = format!(
                 "keeper at {} is already subscribed by another client",
                 sock_path.display()
-            )));
+            );
+            return Err(after_launch(&sock_path, detail));
         }
         let child_pid = reply
             .get("child_pid")
@@ -1338,6 +1311,48 @@ fn keeper_command(
     #[cfg(test)]
     cmd.envs(crate::test_owner::self_owner_env());
     cmd
+}
+
+/// The error for a launched keeper that failed. The command may have run,
+/// unless the keeper left proof that it failed before starting it.
+fn after_launch(sock_path: &std::path::Path, detail: String) -> PtyError {
+    let never_started = sock_path.with_extension("nostart");
+    match std::fs::read_to_string(&never_started) {
+        Ok(cause) => {
+            std::fs::remove_file(&never_started).ok();
+            PtyError::Spawn(format!("{cause}; {detail}"))
+        }
+        Err(_) => PtyError::MayHaveRun(detail),
+    }
+}
+
+/// A keeper whose socket never appeared. Reaps it and names what happened.
+fn unanswered_keeper(
+    mut child: std::process::Child,
+    probe: std::process::Command,
+    sock_path: &std::path::Path,
+) -> PtyError {
+    let note = keeper_exit_note(&mut child, false);
+    // Exit 2 is a refused command line, and also what a command can return.
+    // The same flags with no command tell which.
+    let refused_flags = matches!(
+        child.try_wait(),
+        Ok(Some(status)) if status.code() == Some(2)
+    ) && keeper_refuses_flags(probe);
+    kill_and_reap(&mut child);
+    let detail = format!(
+        "keeper at {} died before answering Identify ({}); its stderr \
+         carries the startup error - a keeper binary from before \
+         the pane lane exits on the unknown flags (check \
+         FNO_AGENT_WORKER_BIN and the binary pairing)",
+        sock_path.display(),
+        note
+    );
+    if refused_flags {
+        PtyError::Spawn(detail)
+    } else {
+        after_launch(sock_path, detail)
+    }
 }
 
 /// Whether this keeper image rejects the pane flags themselves. `probe` carries
