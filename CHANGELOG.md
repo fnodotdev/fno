@@ -37,7 +37,7 @@ Releases before 0.4.8 were built in a private repository. Their entries here sum
 
 ### Fixed
 
-* The notifications panel no longer opens by itself when you type to an agent. A row that shows `[HELD]` does not count as busy. A do-not-disturb you set yourself still opens the panel.
+* When you type to an agent, the notifications panel no longer opens by itself. A row that shows `[HELD]` does not count as busy. A do-not-disturb you set yourself still opens the panel.
 
 * Claude Code's plan mode works again after you install fno. Before, fno refused the plan file, and the approval screen showed no plan. A `docs/plans/` file of your own is also free in a project fno does not manage.
 
