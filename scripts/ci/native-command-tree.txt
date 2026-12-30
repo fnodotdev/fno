@@ -21,7 +21,7 @@ mux block pipe	leaf	visible	-	-
 mux command	leaf	visible	-	--empty-composer,--expect,--proof,--request-id,--text,--timeout-seconds
 mux diag	group	hidden	-	-
 mux diag rows	leaf	hidden	-	-
-mux diag stats	leaf	hidden	-	--json,-J
+mux diag stats	leaf	hidden	-	--json,--server,-J
 mux doctor	leaf	visible	-	--json,-J
 mux kill-server	leaf	visible	-	--all,--end-unkept,--json,-J,--stale-idle,--yes
 mux layout	group	visible	-	!--session,--json,--server
@@ -29,7 +29,7 @@ mux layout apply	leaf	visible	-	-
 mux layout get	leaf	visible	-	-
 mux layout graft	leaf	visible	-	-
 mux ls	leaf	visible	-	--json,-J
-mux notify	leaf	hidden	-	--json,-J
+mux notify	leaf	hidden	-	--json,--server,-J
 mux pane	group	visible	-	-
 mux pane break	leaf	visible	-	-
 mux pane claim	leaf	visible	-	-
