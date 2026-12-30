@@ -200,7 +200,7 @@ fn pr_watch_refresh_goldens() {
     // An update runs one drift-gated restart from this leaf, also with the
     // watcher disabled, and a failed restart does not fail the refresh.
     use std::os::unix::fs::PermissionsExt as _;
-    let case = &cases()[0];
+    let case = &cases().remove(0);
     let dir = write_case(&tmp.path().join("update"), case);
     let stub = dir.join("fno-agent");
     std::fs::write(&stub, "#!/bin/sh\necho \"$*\" >> \"$0.argv\"\nexit 1\n").unwrap();

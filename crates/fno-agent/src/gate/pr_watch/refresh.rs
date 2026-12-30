@@ -562,7 +562,9 @@ fn restart_after_update(fno_binary: &str) {
     }
     let mut cmd = std::process::Command::new(agent);
     cmd.args(["restart", "--if-drifted", "--no-codex-swap"]);
-    let _ = cmd.output_bounded(UPDATE_RESTART_SECS);
+    if let Err(error) = cmd.output_bounded(UPDATE_RESTART_SECS) {
+        eprintln!("pr-watch refresh: the daemon restart did not finish: {error}");
+    }
 }
 
 /// The leaf contract the Python `fno do pr watch refresh` command forwards
