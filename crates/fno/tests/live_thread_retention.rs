@@ -108,6 +108,7 @@ fn live_thread_identity_survives_store_gc_and_sideline_facts() {
         exited_age_s: None,
         person_park: None,
         on_screen: false,
+        open_prompt: false,
     };
     assert_eq!(gc_decide(&live, 900).0, GcAction::Keep);
     assert_eq!(

@@ -41,6 +41,7 @@ use crate::gc::{
     gc_decide, retire_rule, row_handle, row_label, tree_action, GcAction, GcRow, KeepReason,
     TreeAction,
 };
+use crate::gc_inventory::open_prompt;
 use crate::graph_store::{self, WorkState};
 use crate::node_route;
 use crate::paths::AgentsHome;
@@ -2910,6 +2911,7 @@ pub(crate) fn run_with_release(
                 .find(|park| park.is(sid))
                 .map(|park| park.on.clone()),
             on_screen: portals.shows(e),
+            open_prompt: open_prompt(e),
         };
         let (action, reason) = gc_decide(&row, grace_secs);
         if action == GcAction::Keep {

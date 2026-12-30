@@ -787,6 +787,11 @@ fn run_request(
     for entry in &rows {
         // The finished gate BEFORE any stop: a row that fails it stays, and
         // the completion is never reached, so the request retries it.
+        // An open prompt holds the row, and so the tree, until it is answered.
+        if crate::gc_inventory::open_prompt(entry) {
+            held_rows.push(format!("{}:open_prompt", entry.name));
+            continue;
+        }
         if !(seams.finished)(entry) {
             held_rows.push(format!("{}:still_writing", entry.name));
             continue;
