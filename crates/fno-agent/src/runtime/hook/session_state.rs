@@ -258,6 +258,19 @@ fn marker_sink(
     Some(tty)
 }
 
+/// True when delivered mail, not a typed Enter, started this turn.
+fn is_mail_turn(payload: &serde_json::Value) -> bool {
+    use serde::Deserialize;
+    #[derive(Deserialize)]
+    struct Turn {
+        prompt: Option<String>,
+    }
+    Turn::deserialize(payload)
+        .ok()
+        .and_then(|turn| turn.prompt)
+        .is_some_and(|prompt| crate::pane_claim::mail_started(&prompt))
+}
+
 /// True when the payload's codex rollout names a client with no terminal of
 /// its own (`codex exec`, the desktop app): it has no pane to mark.
 fn is_paneless_codex(payload: &serde_json::Value) -> bool {
@@ -813,10 +826,7 @@ fn mark_turn(harness: &str, ev: &HookEvent, decision: &Decision, payload: &serde
     if !markers.is_empty() {
         let resume = markers == [MARKER_RESUME];
         let paneless = !resume && is_paneless_codex(payload);
-        let by_mail = payload
-            .get("prompt")
-            .and_then(serde_json::Value::as_str)
-            .is_some_and(crate::pane_claim::mail_started);
+        let by_mail = is_mail_turn(payload);
         let sink = marker_sink(
             harness,
             &ev.session_id,
