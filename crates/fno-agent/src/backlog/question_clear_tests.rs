@@ -1666,7 +1666,6 @@ fn only_the_asking_process_withdraws_when_the_close_names_the_run() {
 /// user's quoted chat answer, never with a ruling of its own. A copy of
 /// another machine's question sends that answer there.
 #[test]
-#[allow(clippy::indexing_slicing)]
 fn the_rung_holder_passes_on_a_quoted_chat_answer_and_rules_no_user_only_class() {
     let chat = json!({"authority_source": "chat_attested", "decided_by": "user",
         "quote": "yes, do it"});
@@ -1700,15 +1699,22 @@ fn the_rung_holder_passes_on_a_quoted_chat_answer_and_rules_no_user_only_class()
             let caller = req.caller.as_mut().unwrap();
             caller.ancestry_handle = Some("01a0cbdd".into());
             caller.origin_beats = Some(yes);
-            let mut ask = ask_scoped("q-rung", "49a80492", "lane", "x-1", "2026-11-03T00:00:00Z");
-            ask["data"]["class"] = json!(class);
-            ask["data"]["rung"] = json!({"level": "lead", "holder_session": "sess-lead"});
-            if peer {
-                ask["data"]["origin_machine"] = json!("m-other");
-                ask["data"]["origin_question_id"] = json!("q-9");
-                ask["data"]["host"] = json!("hostb");
-                ask["data"]["takes_ruling"] = json!(true);
-            }
+            let ask = json!({
+                "ts": "2026-11-03T00:00:00Z",
+                "type": "operator_question",
+                "source": "test",
+                "data": {
+                    "question_id": "q-rung",
+                    "question": "do it?",
+                    "asker": "49a80492",
+                    "node": "x-1",
+                    "class": class,
+                    "rung": {"level": "lead", "holder_session": "sess-lead"},
+                    "origin_machine": peer.then_some("m-other"),
+                    "origin_question_id": peer.then_some("q-9"),
+                    "host": peer.then_some("hostb"),
+                },
+            });
             seed_question(&req, &ask);
 
             let result = run_clear(&req);
