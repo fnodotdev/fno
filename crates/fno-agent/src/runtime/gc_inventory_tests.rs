@@ -68,3 +68,20 @@ fn a_failed_source_read_is_reported_and_never_reads_as_empty() {
         .iter()
         .any(|s| s.registry_name == Some("w1".into())));
 }
+
+#[test]
+fn portal_seats_read_from_the_squad_store_name_the_shown_row() {
+    let root = tempfile::tempdir().unwrap();
+    let home = AgentsHome::at(root.path().join("agents"));
+    let shown = entry("reviewer", "codex", "sid-shown");
+    let other = entry("other", "codex", "sid-other");
+    assert!(!PortalSeats::read(&home).shows(&shown));
+    std::fs::write(
+        root.path().join("squads.json"),
+        r#"{"squads":[{"tab_trees":[{"tree":{"slot":"portal0"},"slots":[{"name":"portal0","binding":"shell","portal":{"index":0,"row":"sid-shown","session_id":"sid-shown"}}]}]}]}"#,
+    )
+    .unwrap();
+    let seats = PortalSeats::read(&home);
+    assert!(seats.shows(&shown));
+    assert!(!seats.shows(&other));
+}
