@@ -1661,3 +1661,70 @@ fn only_the_asking_process_withdraws_when_the_close_names_the_run() {
     let result = run_clear(&req);
     assert_ne!(result.exit_code, 0, "an exported id: {:?}", result.lines);
 }
+
+/// The lead on a question's rung closes a user-only class only with the
+/// user's quoted chat answer, never with a ruling of its own. A copy of
+/// another machine's question sends that answer there.
+#[test]
+fn the_rung_holder_passes_on_a_quoted_chat_answer_and_rules_no_user_only_class() {
+    let chat = json!({"authority_source": "chat_attested", "decided_by": "user",
+        "quote": "yes, do it"});
+    let blank = json!({"authority_source": "chat_attested", "decided_by": "user",
+        "quote": "  "});
+    let unquoted = json!({"authority_source": "chat_attested", "decided_by": "user"});
+    let role = json!({"authority_source": "role", "decided_by": "01a0cbdd"});
+    let agent = json!({"authority_source": "agent", "decided_by": "01a0cbdd"});
+    for class in [
+        "irreversible",
+        "money-security",
+        "outside-reach",
+        "taste",
+        "law-change",
+    ] {
+        // (case, provenance, copy of a peer's question, exit)
+        for (name, provenance, peer, code) in [
+            ("quoted chat", &chat, false, 0),
+            ("blank quote", &blank, false, 3),
+            ("no quote", &unquoted, false, 3),
+            ("role", &role, false, 3),
+            ("agent", &agent, false, 3),
+            ("quoted chat, copy", &chat, true, 0),
+            ("role, copy", &role, true, 3),
+            ("agent, copy", &agent, true, 3),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let mut req = request(&tmp, "q-rung", Some("yes"));
+            req.provenance = provenance.clone();
+            req.closed_by = Some("sess-lead".into());
+            let caller = req.caller.as_mut().unwrap();
+            caller.ancestry_handle = Some("01a0cbdd".into());
+            caller.origin_beats = Some(yes);
+            let ask = json!({
+                "ts": "2026-11-03T00:00:00Z",
+                "type": "operator_question",
+                "source": "test",
+                "data": {
+                    "question_id": "q-rung",
+                    "question": "do it?",
+                    "asker": "49a80492",
+                    "node": "x-1",
+                    "class": class,
+                    "rung": {"level": "lead", "holder_session": "sess-lead"},
+                    "origin_machine": peer.then_some("m-other"),
+                    "origin_question_id": peer.then_some("q-9"),
+                    "host": peer.then_some("hostb"),
+                },
+            });
+            seed_question(&req, &ask);
+
+            let result = run_clear(&req);
+
+            let case = format!("{class}, {name}: {:?}", result.lines);
+            assert_eq!(result.exit_code, code, "{case}");
+            let closes = rows(&req.index_path, &["operator_question_closed"]);
+            assert_eq!(closes.len(), usize::from(code == 0 && !peer), "{case}");
+            let relays = crate::question_bus::relays(&req.index_path, "q-rung");
+            assert_eq!(relays.len(), usize::from(code == 0 && peer), "{case}");
+        }
+    }
+}

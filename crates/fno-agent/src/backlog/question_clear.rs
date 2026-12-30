@@ -1184,6 +1184,8 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
                 .get("quote")
                 .and_then(Value::as_str)
                 .is_some_and(|quote| !quote.trim().is_empty());
+            // The user's own words passed on, never the agent's ruling.
+            let chat_quoted = authority == Some("chat_attested") && quoted;
             // A moot withdrawal outranks the rung: it closes as coordination,
             // never as an answer, so the deny classes do not bar it. The
             // lead's own moot withdrawal keeps priority over the
@@ -1242,7 +1244,7 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
                 && crate::question_intake::str_field(question_event, "subject")
                     .is_none_or(|subject| crate::question_sweep::head_scoped(subject).is_none())
                 && node.is_some_and(|node| scope_holds(req, &caller, node));
-            if (holds_rung || scope_lead) && req.answer.is_some() && !user_lane {
+            if (holds_rung || scope_lead) && req.answer.is_some() && !user_lane && !chat_quoted {
                 if let Some(class) = &denied {
                     refused += 1;
                     answer.lines.push(format!(
@@ -1252,7 +1254,7 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
                 }
             }
             let allowed = (if req.answer.is_some() {
-                (authority == Some("chat_attested") && quoted)
+                chat_quoted
                     || (own_ask && authority == Some("role") && caller.teamed)
                     || scope_lead
                     || (holds_rung && matches!(authority, Some("role") | Some("agent")))
