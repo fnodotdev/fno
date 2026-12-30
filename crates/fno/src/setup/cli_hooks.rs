@@ -345,16 +345,28 @@ fn render_json(path: &Path, data: &Value) -> std::io::Result<String> {
 /// Back up once, then write `data` into the file, keeping its layout. A file
 /// that already parses to `data` is left alone: no backup, no rewrite.
 pub(crate) fn write_json(path: &Path, data: &Value) -> std::io::Result<Option<PathBuf>> {
-    let unchanged = std::fs::read_to_string(path)
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .is_some_and(|existing| &existing == data);
-    if unchanged {
+    if holds(path, data) {
         return Ok(None);
     }
     let bak = backup(path)?;
     atomic_write(path, &render_json(path, data)?)?;
     Ok(bak)
+}
+
+/// `write_json` with no backup: in a user's project the copy would be an
+/// untracked file in their git tree.
+pub(crate) fn write_json_in_project(path: &Path, data: &Value) -> std::io::Result<()> {
+    if holds(path, data) {
+        return Ok(());
+    }
+    atomic_write(path, &render_json(path, data)?)
+}
+
+fn holds(path: &Path, data: &Value) -> bool {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .is_some_and(|existing| &existing == data)
 }
 
 fn kind(v: &Value) -> &'static str {

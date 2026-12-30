@@ -4,7 +4,7 @@
 //! in an OpenCode config. A switch writes, reads the state back, and reports
 //! what is true now, never what was asked for.
 
-use crate::cli_hooks::{atomic_write, env_path, load_settings, write_json};
+use crate::cli_hooks::{atomic_write, env_path, load_settings, write_json, write_json_in_project};
 use jsonc_parser::cst::CstRootNode;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
@@ -365,7 +365,7 @@ fn scan(project: &Path, homes: &Homes, read: &mut Read) {
 #[derive(Deserialize)]
 struct ClaudeRead {
     #[serde(default, rename = "skillOverrides")]
-    overrides: BTreeMap<String, String>,
+    overrides: BTreeMap<String, Value>,
 }
 
 #[derive(Default, Deserialize)]
@@ -404,7 +404,7 @@ struct OpencodeRule {
 #[derive(Default)]
 struct Configs {
     /// The files that set `skillOverrides`, the one that wins first.
-    claude: Vec<(PathBuf, BTreeMap<String, String>)>,
+    claude: Vec<(PathBuf, BTreeMap<String, Value>)>,
     codex_file: PathBuf,
     codex: Vec<CodexRule>,
     /// In the order OpenCode applies them: the last match wins.
@@ -562,8 +562,8 @@ impl Configs {
         for (file, overrides) in &self.claude {
             if let Some(value) = overrides.get(name) {
                 let state = match value.as_str() {
-                    "off" => State::Off,
-                    "on" => State::On,
+                    Some("off") => State::Off,
+                    Some("on") => State::On,
                     _ => State::Limited,
                 };
                 return (state, Some(file));
@@ -707,9 +707,14 @@ fn edit_claude(path: &Path, names: &[&str], value: Option<&str>) -> Result<(), S
     if overrides.is_empty() {
         without(&mut data, |key| key == "skillOverrides");
     }
-    write_json(path, &Value::Object(data))
-        .map(|_| ())
-        .map_err(|e| config_error(path, e))
+    let data = Value::Object(data);
+    // The local file sits in the user's project; the user file does not.
+    if path.ends_with(".claude/settings.local.json") {
+        write_json_in_project(path, &data)
+    } else {
+        write_json(path, &data).map(|_| ())
+    }
+    .map_err(|e| config_error(path, e))
 }
 
 /// Drop keys and keep the order of the rest.
@@ -1036,7 +1041,7 @@ mod tests {
         skill(homes.claude.join("skills"), "other");
         let user = homes.claude.join("settings.json");
         let before =
-            "{\n  \"model\": \"x\",\n  \"skillOverrides\": {\n    \"zed\": \"off\"\n  }\n}\n";
+            "{\n  \"model\": \"x\",\n  \"skillOverrides\": {\n    \"zed\": \"off\",\n    \"odd\": true\n  }\n}\n";
         put(&user, before);
         let linked = row(&project, &homes, "a");
         let off = switch(&project, &homes, &linked, Harness::Claude, false);
@@ -1063,8 +1068,17 @@ mod tests {
             );
         }
         assert_eq!(std::fs::read_to_string(&user).unwrap(), before);
-        // A project rule that says on beats the user file.
+        // A project skill writes the local file and leaves no copy beside it.
         let local = project.join(".claude/settings.local.json");
+        skill(project.join(".claude/skills"), "p");
+        put(&local, "{}\n");
+        let p = row(&project, &homes, "p");
+        assert_eq!(
+            switch(&project, &homes, &p, Harness::Claude, false),
+            Ok(State::Off)
+        );
+        assert!(!local.with_file_name("settings.local.json.fno-bak").exists());
+        // A project rule that says on beats the user file.
         put(&local, r#"{"skillOverrides":{"a":"on"}}"#);
         assert_eq!(
             switch(&project, &homes, &linked, Harness::Claude, false),
