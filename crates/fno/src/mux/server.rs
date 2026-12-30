@@ -1653,7 +1653,6 @@ pub(crate) struct Core {
     /// Per-pane claimed click pair; see [`Core::claim_click`]. Purged with
     /// the pane, `wheel_gate`'s pattern.
     click_claims: HashMap<u64, open_link::ClickClaim>,
-    /// Per-pane image references for `Frame.images` (v143).
     image_spots: image_spots::Spots,
     /// Failed `human_touch` emits (AC4-ERR): counted, never raised to the
     /// steering path; read by the scoreboard stats answer (v78).
@@ -7493,10 +7492,9 @@ impl Core {
             c.visible = frame_ids.iter().copied().collect();
             if reemit {
                 // Flush-then-re-emit: geometry changed, so queued frames are
-                // stale; re-seed every visible pane in one locked pass to
-                // match the Layout just sent. A focus-only push must NOT
-                // flush: a quiet pane's pending frame has no other copy, and
-                // clearing it blanked an idle shell until its next output.
+                // stale; re-seed all visible panes in one locked pass. A
+                // focus-only push must NOT flush: a quiet pane's pending frame
+                // has no other copy, so clearing it blanks an idle shell.
                 let mut d = c.dirty.lock().unwrap();
                 d.clear();
                 for pid in &frame_ids {
@@ -7776,8 +7774,7 @@ impl Core {
         self.image_spots.attach(pid, &mut frame, &self.self_tx);
         for c in &self.clients {
             if c.visible.contains(&pid) {
-                // Per viewing client, matching frames_emitted one for one, so
-                // composited and emitted stay comparable when clients share.
+                // Per viewing client, so this stays comparable to frames_emitted.
                 entry
                     .stats
                     .frames_composited
