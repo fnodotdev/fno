@@ -273,6 +273,28 @@ fn restore_hold_rows() {
     core.command(1, Command::FocusPane(resumed_pid));
     assert_eq!(core.next_pane_id, next, "a second focus spawns nothing");
 
+    // A bulk or gesture resume fills the other held seat too, so no plain
+    // shell stays beside the agent. A seat someone typed into is theirs.
+    let held_two = *core.held_workers.keys().next().unwrap();
+    core.touch_last_emit
+        .insert(held_two, std::time::Instant::now());
+    assert!(!core.seat_untouched(held_two));
+    core.touch_last_emit.clear();
+    core.staged_resume_argv = Some(vec!["/bin/cat".into(), "codex-session-two".into()]);
+    core.resume_one("t-codex-two", None, 1, (sid, tid), (24, 80), false);
+    assert!(
+        !core.panes.contains_key(&held_two),
+        "the held shell is gone"
+    );
+    assert_eq!(core.panes.len(), 2, "one pane per restored agent");
+
+    // The sweep marks a crashed row exited; it still owes the holder check.
+    let mut swept = exited_claude_row("t-swept", None);
+    swept.mux = Some(("main".into(), 900));
+    assert!(crate::mux::server::workspace_restore::crashed_pane_row(
+        &swept
+    ));
+
     // x-9052 AC2-HP / AC3-HP: a worker whose node is done-and-merged is
     // shipped work. It earns no held pane, no refused pane, and no shell
     // substitute; the receipt names it once.
