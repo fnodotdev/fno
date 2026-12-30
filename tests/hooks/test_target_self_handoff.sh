@@ -21,6 +21,8 @@
 # Self-contained: temp git repo + temp claims root. No real node/PR touched.
 
 set -uo pipefail
+# The test drives fno-agent itself, so it stands for the front door.
+export FNO_FRONT_DOOR=1
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"

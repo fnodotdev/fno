@@ -36,7 +36,8 @@ fn log_of(dir: &Path, name: &str) -> String {
 /// touches `counted` (the integration happened), so the receipt reads
 /// behind-before=3 behind-after=0 on an integrating push and 3/3 on one that
 /// integrates nothing. Write `docs-diff` to make `diff --name-only` report one
-/// path under `docs/`, so the push door owes its doc gates.
+/// path under `docs/`, so the push door owes its doc gates. The branch read
+/// (`branch --show-current`) answers `feature/x` unconditionally.
 fn stub_git(dir: &Path) {
     write_exec(
         dir,
@@ -45,6 +46,7 @@ fn stub_git(dir: &Path) {
 D="$(dirname "$0")"
 echo "git $*" >> "$D/git.log"
 case "$1" in
+  branch) echo feature/x; exit 0 ;;
   rev-parse)
     case "$2" in
       --abbrev-ref)
@@ -75,6 +77,9 @@ case "$1" in
     esac
     exit 0 ;;
   fetch) exit 0 ;;
+  ls-remote)
+    if [ "$2" = "--symref" ]; then printf 'ref: refs/heads/main\tHEAD\n'; fi
+    exit 0 ;;
   rebase)
     touch "$D/counted"
     exit 0 ;;
@@ -232,7 +237,7 @@ fn tmpdir() -> (tempfile::TempDir, PathBuf) {
 #[test]
 fn total_deadline_reports_the_stopped_step_and_heads() {
     let (_t, d) = tmpdir();
-    write_exec(&d, "git", "#!/bin/sh\ncase \"$1\" in\n  rev-parse) echo feedface00000 ;;\n  fetch) sleep 30 ;;\n  ls-remote) echo 'deadbeef00000 refs/heads/feature/x' ;;\nesac\n");
+    write_exec(&d, "git", "#!/bin/sh\ncase \"$1\" in\n  rev-parse) echo feedface00000 ;;\n  branch) echo feature/x; exit 0 ;;\n  fetch) sleep 30 ;;\n  ls-remote) echo 'deadbeef00000 refs/heads/feature/x' ;;\nesac\n");
     let started = std::time::Instant::now();
     let (code, out, err) = run_command(&d, &["--timeout", "5s"]);
     let receipt = format!("{out}\n{err}");
@@ -674,12 +679,19 @@ fn target_rows() {
     let remote = root.join("remote.git");
     let (code, out, err) = run_command_real(&a, &root);
     assert_eq!(code, 0, "first push: {out}\n{err}");
+    assert!(!err.contains("submodule"), "{err}");
+    // A person's setting for submodules: the push says that it left them out.
+    git_in(&a, &["config", "push.recurseSubmodules", "no"]);
+    git_in(&a, &["config", "submodule.recurse", "true"]);
     git_in(&a, &["checkout", "-b", "x-land", "origin/feature/x"]);
     commit_file(&a, "two.txt", "two\n", "two");
     let head = git_in(&a, &["rev-parse", "HEAD"]);
     let (code, out, err) = run_command_real(&a, &root);
     assert_eq!(code, 0, "{out}\n{err}");
     assert!(out.contains("ref=refs/heads/feature/x pushed=1"), "{out}");
+    let said = err.matches("submodules were not checked").count();
+    assert_eq!(said, 1, "{err}");
+    assert!(err.contains("submodule.recurse=true"), "{err}");
     assert_eq!(
         git_in(&remote, &["rev-parse", "refs/heads/feature/x"]).trim(),
         head.trim()

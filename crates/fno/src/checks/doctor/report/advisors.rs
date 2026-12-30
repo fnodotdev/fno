@@ -57,7 +57,10 @@ fn load_doctor_config() -> DoctorConfig {
         if let Some(v) = config_bool(doc.as_ref(), "auto_merge") {
             cfg.auto_merge = Some(v);
         }
-        if let Some(v) = config_string(doc.as_ref(), "auto_merge", "grant") {
+        if let Some(v) = config_string(doc.as_ref(), "auto_merge", "grant")
+            // A project file can withhold the grant and never give it.
+            .filter(|v| v != "dispatch" || crate::trusted_config::is_machine_file(&path))
+        {
             cfg.grant = Some(v);
         }
     }

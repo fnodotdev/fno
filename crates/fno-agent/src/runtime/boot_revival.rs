@@ -110,7 +110,7 @@ pub(crate) const SENDER: &str = "fno/boot-revival";
 
 /// macOS moves `kern.boottime` when the wall clock is stepped, so two reads
 /// in one boot can differ by a few seconds.
-const BOOT_DRIFT_S: u64 = 120;
+pub(crate) const BOOT_DRIFT_S: u64 = 120;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct ReceiptRow {
@@ -194,6 +194,7 @@ pub(crate) fn start(home: &AgentsHome) {
                     crate::reentry::ReentryTransition::Resume,
                     None,
                     None,
+                    Some(home),
                 )
             },
         ));
@@ -675,6 +676,7 @@ fn respawn_line(home: &AgentsHome, worker: &RegistryEntry) -> String {
         crate::reentry::ReentryTransition::Revive,
         None,
         None,
+        None,
     ) {
         return plan.argv.join(" ");
     }
@@ -982,6 +984,11 @@ pub(crate) fn revive_unattended(home: &AgentsHome, name: &str) -> ReceiptRow {
         return ReceiptRow::new(name, "failed", "autonomy.mode holds unattended restart");
     }
     if entry.harness_kind() == Harness::Claude {
+        crate::spawn::peak::warn_resume(crate::spawn::peak::entry_held(
+            std::path::Path::new(&entry.cwd),
+            &entry,
+            crate::spawn::peak::now_epoch(),
+        ));
         return revive(home, name);
     }
     revive_keeper(home, &entry)
@@ -1073,6 +1080,7 @@ pub(crate) fn revive(home: &AgentsHome, name: &str) -> ReceiptRow {
         crate::reentry::ReentryTransition::Resume,
         None,
         None,
+        Some(home),
     ) {
         Ok(plan) => match crate::resume_wake::run_and_confirm_respawn(
             &plan,
@@ -1298,6 +1306,7 @@ pub(crate) fn rerun_failed(home: &AgentsHome) -> i32 {
                 crate::reentry::ReentryTransition::Resume,
                 None,
                 None,
+                Some(home),
             )
         },
     );

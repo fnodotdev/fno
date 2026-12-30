@@ -31,6 +31,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 pub mod layout;
 pub use layout::{Axis, Dir, Node, PaneId, Rect, ShellActivity, TabId};
 
+/// The slot-policy word lists and the command that corrects a value outside one.
+pub mod config_words;
+
 /// The queue-load parser doctor and the spawn lane walk share.
 pub mod server_load;
 
@@ -56,6 +59,9 @@ pub mod feed;
 /// The one class-home resolver (cache/data/state precedence + platform
 /// defaults) both binaries share. std-only, so it needs no feature.
 pub mod homes;
+
+/// The one bounded read of a child's output, std-only, shared by `fno-agent` and `fno`.
+pub mod capture;
 
 pub mod git;
 
@@ -488,7 +494,12 @@ fn default_true() -> bool {
 /// floor stays 58.
 /// v141: `ServerMsg::WaitDone.exit_detail` ([`PaneExitDetail`], serde
 /// default), the real cause behind a `PaneExited` outcome; floor stays 58.
-pub const PROTO_VERSION: u32 = 141;
+/// v142: `AgentRow.command_code` (serde default), the row's dispatch
+/// command code the sideline renders as a mark instead of parsing the
+/// name; floor stays 58.
+/// v143: `PaneInfo.host` ([`PaneHost`], serde default), the server's own
+/// keeper fact per pane for the kill-server unkept check; floor stays 58.
+pub const PROTO_VERSION: u32 = 143;
 
 /// The first server that answers a thread placement check and reads a typed
 /// launch placement.
@@ -1181,7 +1192,7 @@ pub struct LayoutTreeChild {
 
 mod pane;
 mod slot;
-pub use pane::PaneInfo;
+pub use pane::{PaneHost, PaneInfo};
 pub use slot::{LayoutBinding, LayoutSlot, PortalSlot};
 
 /// A versioned anchored layout (v44): a typed [`LayoutTreeSpec`] plus
@@ -1575,6 +1586,14 @@ pub struct AgentRow {
     /// (v82) Served CHILD/PEER word; `child` nests, `peer`/absent renders flat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lineage_kind: Option<String>,
+    /// (v134) The row's dispatch command code, the code the name grammar
+    /// parses off the row's name (`t`, `bp`, `r`, `th`, `f`), stamped on the
+    /// registry row by the liveness sweep. The sideline renders the mark
+    /// glyph from this served fact instead of parsing the name string.
+    /// `None` on a name the grammar cannot parse (a bare pane, a shell).
+    /// Additive: `#[serde(default)]` keeps a v133 reader wire-tolerant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command_code: Option<String>,
     /// (v84) The registry NAME of the row `spawned_by_session` points at,
     /// derived once per row set server-side (agents_view::merge_rows).
     /// `None` when the edge names no row in the set or the id is claimed
@@ -1609,8 +1628,11 @@ pub struct AgentRow {
     /// the reachability probe at its last run - the one surface that never
     /// lied about a live session. `updated_at` is a registry stamp that
     /// reconciliation can refresh with no worker activity behind it; this
-    /// field is the honest age. `None` = the probe did not answer, and an
-    /// absent reading sorts youngest (never floats a row to the top).
+    /// field is the honest age. It is real time from the served
+    /// `last_event_at`, not the daemon's awake clock, so a session silent
+    /// across a reboot shows its whole silence. `None` = the probe did not
+    /// answer, and an absent reading sorts youngest (never floats a row to
+    /// the top).
     /// `#[serde(default)]` keeps a v47 reader wire-tolerant.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_activity_age_s: Option<u64>,
@@ -3723,7 +3745,7 @@ mod tests {
         // re-assert the same literal, which caught nothing a single pin does
         // not and turned every bump into a three-file edit; they now assert
         // only their own wire shapes.
-        assert_eq!(PROTO_VERSION, 141);
+        assert_eq!(PROTO_VERSION, 143);
         // v64 added `PanePlacement.portal` and `AgentRow.portal`.
         // Both are additive `#[serde(default)]` fields, so the floor does NOT
         // move with them - a v63 client still attaches. Pinned beside the

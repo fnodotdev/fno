@@ -99,35 +99,17 @@ If your plan lives alongside frontend tasks, the migration is still backend. Dec
 
 ## Disabling inference globally
 
-To turn off surface inference for the project, set in
-`.fno/config.toml`:
-
-```yaml
-config:
-  executors:
-    impeccable:
-      auto_route_frontend: false
-```
+To turn off surface inference, set `AUTO_ROUTE_FRONTEND=false` in the environment the plan runs in. `skills/execute/scripts/resolve-executor.sh` reads only the environment. No config key turns it off.
 
 Tasks without an explicit executor will default to `tdd` regardless of file paths. When the inference list causes friction, use this setting. For example, a project's `components/` directory can hold backend service definitions instead of React components.
 
 ## Tuning the critique loop
 
-The `impeccable` executor runs an inner loop that exits when the critique
-score crosses a threshold or when iteration count reaches a ceiling. Both
-are configurable per-project:
+The `impeccable` executor runs an inner loop. It exits once the critique score crosses a threshold, or once the iteration count reaches a ceiling. Both are set per project, in the project file only:
 
-```yaml
-config:
-  executors:
-    impeccable:
-      # Score threshold (out of 40). Loop exits SUCCESS at or above.
-      # Default 35.
-      critique_threshold: 35
-
-      # Per-task iteration ceiling. Loop exits FAILED at this iteration
-      # with reason=max_iterations_reached. Default 8.
-      max_iterations_per_task: 8
+```bash
+fno config set -l executors.impeccable.critique_target 35          # exits SUCCESS at or above; out of 40
+fno config set -l executors.impeccable.max_iterations_per_task 8   # exits FAILED here, reason=max_iterations_reached
 ```
 
 Higher threshold = stricter convergence, more iterations spent. Lower

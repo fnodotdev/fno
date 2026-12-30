@@ -73,7 +73,8 @@ fn lane_env(cwd: &Path, records: &[Record], id: &str) -> Option<BTreeMap<String,
         std::env::var(k).ok()
     }) {
         crate::provider_route::ClaudeRoute::Routed { env, .. } => Some(env),
-        crate::provider_route::ClaudeRoute::Skipped { .. } => None,
+        crate::provider_route::ClaudeRoute::Skipped { .. }
+        | crate::provider_route::ClaudeRoute::Refused { .. } => None,
     }
 }
 

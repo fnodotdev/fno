@@ -112,14 +112,14 @@ enum Role {
     /// `mux doctor [--json]`: read-only environment diagnostics (US6). The bool
     /// is `--json`.
     MuxDoctor(bool),
-    /// (v78) `mux diag stats [--json]`: server-instance telemetry (the human_touch
+    /// (v78) `mux diag stats [--server <n>] [--json]`: server-instance telemetry (the human_touch
     /// emission-failure counter with its measurement window). Hidden, read-only.
-    MuxStats(bool),
-    /// (v110) `mux notify <title> <message> [--json]`: one desktop
+    MuxStats(Option<String>, bool),
+    /// (v110) `mux notify <title> <message> [--server <n>] [--json]`: one desktop
     /// notification through every attached client's tty. Hidden transport for
     /// `fno notify`'s client-first leg; the receipt's `clients` count is the
     /// delivery verdict.
-    MuxNotify(String, String, bool),
+    MuxNotify(String, String, Option<String>, bool),
     /// `mux pane <command> ...`: the v4 script API. The operation is the typed
     /// tree's verdict; the argv is the re-sliced family tail. No TTY needed
     /// (control commands are scriptable one-shots).
@@ -431,6 +431,10 @@ enum Role {
     /// The command and its tail pass through byte-verbatim.
     MailUnread(Vec<OsString>),
     MailSent(Vec<OsString>),
+    /// `fno mail admin sent-remote`: the shared store's view of rows this
+    /// host sent, with refusal reasons. The fno-agent status leaf answers;
+    /// the front door owns the spelling.
+    MailSentRemote(Vec<OsString>),
     /// `fno mail view`: refused by name; the command is now `show`
     /// (no compat shell, the same rule as a removed mux command).
     MailViewRenamed,
@@ -1279,6 +1283,11 @@ fn classify_mail_show(args: &[OsString]) -> Option<Role> {
                 .chain(tail.to_vec())
                 .collect(),
         )),
+        "sent-remote" => Some(Role::MailSentRemote(
+            std::iter::once(OsString::from(command))
+                .chain(tail.to_vec())
+                .collect(),
+        )),
         "hold" | "hold-release" | "ack" => Some(Role::MailHold(
             std::iter::once(OsString::from(command))
                 .chain(tail.to_vec())
@@ -1757,14 +1766,15 @@ fn decide_role(args: &[OsString], is_tty: bool) -> Role {
             cli_args::MuxCmd::Ls { json } => Role::MuxLs(json.json),
             cli_args::MuxCmd::Doctor { json } => Role::MuxDoctor(json.json),
             cli_args::MuxCmd::Diag { op } => match op {
-                cli_args::DiagOp::Stats { json } => Role::MuxStats(json.json),
+                cli_args::DiagOp::Stats { server, json } => Role::MuxStats(server, json.json),
                 cli_args::DiagOp::Rows(t) => Role::MuxRows(t.tail),
             },
             cli_args::MuxCmd::Notify {
                 title,
                 message,
+                server,
                 json,
-            } => Role::MuxNotify(title, message, json.json),
+            } => Role::MuxNotify(title, message, server, json.json),
             cli_args::MuxCmd::KillServer {
                 name,
                 json,
@@ -1869,7 +1879,32 @@ fn decide_role(args: &[OsString], is_tty: bool) -> Role {
     }
 }
 
+/// Whether this image was started through a link named `fno-agent`. Older
+/// installs still link the `fno-agents` spelling.
+fn started_as_agent() -> bool {
+    let name = env::args_os().next().map(PathBuf::from);
+    name.as_deref()
+        .and_then(Path::file_name)
+        .is_some_and(|name| name == "fno-agent" || name == "fno-agents")
+}
+
 fn main() {
+    // Before every door: `fno-agent` has its own grammar, flags and counts.
+    if started_as_agent() {
+        // Before the agent runs: the first command an older updater starts from
+        // the files it placed, and the only one that costs these probes.
+        if env::args_os().skip(1).take(2).eq(["pr-watch", "refresh"]) {
+            fno::install::agent_link::join_own_build();
+        }
+        return fno_agent::client_main::main();
+    }
+    // Raise this process's own open-file soft limit once, here, before
+    // anything below spawns a thread or a child. The real daemon runs
+    // inside THIS process, through `agent internal runtime daemon` below
+    // (`run_runtime_lane`), never through fno-agent's own bin entry, so its
+    // raise call (crates/fno-agent/src/bin/client.rs) never reaches here on
+    // its own. See crates/fno-agent/src/spawn/subprocess_ask.rs.
+    fno_agent::spawn::subprocess_ask::raise_nofile_cap_for_children();
     fno_proto::git::know_projects(fno_agent::agents_config::projects);
     fno::chokepoint_events::install();
     let args = apply_isolation_flags(env::args_os().skip(1).collect());
@@ -1998,25 +2033,9 @@ fn front_door_argv(mut args: Vec<OsString>) -> Vec<OsString> {
         eprintln!("{line}");
         fno::cli_usage::exit(2);
     }
-    let moved = fno::command_names::rewrite_old(&mut args);
-    fno::command_names::route_agent_root(&mut args);
-    // `fno mail ...` is the agents mail group at the root: rewrite it to the
-    // nested spelling so every door below sees the argv it owns.
-    let mail_at = args
-        .iter()
-        .take_while(|a| *a == "-J" || *a == "--json")
-        .count();
-    if args.get(mail_at).and_then(|a| a.to_str()) == Some("mail") {
-        args.insert(mail_at, OsString::from("agents"));
-    }
-    // One line for an old spelling, before any door can answer or exit.
-    let nested = fno::agents_menu::moved_from(&args);
-    let moved = match (moved, nested) {
-        (Some(first), Some(next)) => Some(first.then(next)),
-        (first, next) => first.or(next),
-    };
-    if let Some(moved) = moved {
-        moved.tell();
+    // A typed old spelling refuses before any door can answer.
+    if fno::agents_menu::route(&mut args).is_some_and(|moved| moved.refuse()) {
+        fno::cli_usage::exit(2);
     }
     // The bridge: a wheel install that has not yet moved
     // runs the move here and execs the binary install's front door with this
@@ -2443,6 +2462,10 @@ fn run_mail_remote_role(role: Role) -> ControlFlow<(), Role> {
     }
 }
 
+const MAIL_SENT_REMOTE_USAGE: &str = "usage: fno mail admin sent-remote
+
+The shared store's status and refusal reasons for rows this host sent.";
+
 fn run_mail_role(role: Role) -> ControlFlow<(), Role> {
     match role {
         Role::MailPanePrepare(rest) => fno::cli_usage::exit(fno_agent_exec(
@@ -2498,6 +2521,23 @@ fn run_mail_role(role: Role) -> ControlFlow<(), Role> {
                 }
             }
         }
+        // The status read takes no arguments: help answers here, anything
+        // else is refused, and nothing forwards.
+        Role::MailSentRemote(rest) => match rest.get(1).and_then(|a| a.to_str()) {
+            None if rest.len() == 1 => fno::cli_usage::exit(fno_agent_exec(
+                "fno mail admin sent-remote",
+                &["mail-remote", "status"],
+                &[],
+            )),
+            Some("-h" | "--help") => {
+                println!("{MAIL_SENT_REMOTE_USAGE}");
+                fno::cli_usage::exit(0);
+            }
+            _ => {
+                eprintln!("{MAIL_SENT_REMOTE_USAGE}");
+                fno::cli_usage::exit(2);
+            }
+        },
         Role::MailViewRenamed => {
             eprintln!("fno mail view was renamed: use fno mail show");
             fno::cli_usage::exit(2);
@@ -2561,7 +2601,7 @@ fn run_agents_role(role: Role) -> ControlFlow<(), Role> {
                     "fno agent session status: requires the 'fno-agent' binary, which was not found \
                      (a runnable $FNO_AGENT_BIN, beside the front door, the dev target, PATH -- \
                      the default lookup deliberately skips a stale or non-executable override). \
-                     Get it via `pip install fno` (bundled), `cargo install fno-agent`, or \
+                     It installs beside `fno`: run `fno update`, `cargo install fno-agent`, or \
                      `cargo build --release -p fno-agent` plus `export FNO_AGENT_BIN=<path>`."
                 );
                 fno::cli_usage::exit(127);
@@ -2741,9 +2781,12 @@ fn run_mux_server_role(role: Role, env_session: Option<&str>) -> ControlFlow<(),
         }
         Role::MuxCommand(args) => exit_mux(mux_cli::command(args, env_session)),
         Role::MuxDoctor(json) => fno::cli_usage::exit(mux_cli::doctor(json)),
-        Role::MuxStats(json) => fno::cli_usage::exit(mux_cli::stats(json)),
-        Role::MuxNotify(title, message, json) => {
-            fno::cli_usage::exit(fno::notify_command::cli(&title, &message, json))
+        Role::MuxStats(server, json) => {
+            fno::cli_usage::exit(mux_cli::stats(server.as_deref(), json))
+        }
+        Role::MuxNotify(title, message, server, json) => {
+            let server = server.as_deref();
+            fno::cli_usage::exit(fno::notify_command::cli(&title, &message, server, json))
         }
         Role::MuxSnapshot(tail) => match fno::client::snapshot::parse(&tail) {
             Ok(args) => fno::cli_usage::exit(fno::client::snapshot::run(args)),
@@ -3128,6 +3171,14 @@ mod tests {
     #[test]
     fn proto_role_bare_tty_is_client() {
         assert_eq!(decide_role(&[], true), Role::Client(None));
+        assert_eq!(decide_role(&os(&["mux"]), true), Role::Client(None));
+        assert_eq!(decide_role(&os(&["mux"]), false), Role::NotTty);
+        for argv in [["mux", "--server", "w"], ["--server", "w", "mux"]] {
+            assert_eq!(
+                decide_role(&os(&argv), true),
+                Role::Client(Some("w".into()))
+            );
+        }
     }
     #[test]
     fn proto_role_mux_json_flag_on_scriptable_commands() {
@@ -3147,6 +3198,17 @@ mod tests {
         assert_eq!(
             decide_role(&os(&["mux", "doctor"]), false),
             Role::MuxDoctor(false)
+        );
+        assert_eq!(
+            decide_role(
+                &os(&["mux", "notify", "--server", "w", "t", "m", "--json"]),
+                false
+            ),
+            Role::MuxNotify("t".into(), "m".into(), Some("w".into()), true)
+        );
+        assert_eq!(
+            decide_role(&os(&["mux", "diag", "stats", "--server", "w"]), false),
+            Role::MuxStats(Some("w".into()), false)
         );
         assert_eq!(
             decide_role(&os(&["mux", "doctor", "--json"]), false),
@@ -3472,7 +3534,6 @@ mod tests {
         // after the cutover the classifier refuses it by name (AC1-ERR), so
         // the classifier-level pin covers the bare/unknown-family shapes.
         for bad in [
-            vec!["mux"],
             vec!["mux", "bogus"],
             vec!["mux", "pane"],
             vec!["mux", "block"],

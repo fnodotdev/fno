@@ -281,3 +281,36 @@ fn fresh_machine_stays_quiet_and_claims_one_install_line() {
     write_marker(root, "codex", "first-join", "command").unwrap();
     assert!(!quiet_hook(root));
 }
+
+#[test]
+fn a_spawned_row_marks_at_birth_and_other_origins_write_nothing() {
+    let _root = crate::paths::DeclaredRoot::declare("spawn-mark");
+    let _env = EnvClear::new(&[HOOK_CONTEXT_ENV, "FNO_AGENT_SELF"]);
+    let home = AgentsHome::from_env();
+    std::fs::create_dir_all(home.root()).unwrap();
+    let root = home.root();
+    let sid = "0f1e2d3c-aaaa-bbbb-cccc-000000000002";
+
+    // Admit arm: a row stamped origin "spawn" is marked the moment its
+    // session id is known, and the word is the Adopting "spawn".
+    mark_spawned_session(root, Some("spawn"), "codex", sid);
+    assert!(is_joined(root, "codex", sid));
+    let path = marker_path(root, "codex", sid).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "spawn");
+
+    // Withhold arms: operator, adopted and None are rows fno did not
+    // spawn (a person opened them), so nothing is written and no
+    // session directory appears. An empty session id writes nothing.
+    for (origin, suffix) in [
+        (Some("operator"), "op"),
+        (Some("adopted"), "ad"),
+        (None, "none"),
+    ] {
+        let arm_sid = format!("{sid}-{suffix}");
+        mark_spawned_session(root, origin, "codex", &arm_sid);
+        assert!(!is_joined(root, "codex", &arm_sid));
+        assert!(!root.join("sessions").join("codex").join(&arm_sid).exists());
+    }
+    mark_spawned_session(root, Some("spawn"), "codex", "");
+    assert!(marker_path(root, "codex", "").is_none());
+}

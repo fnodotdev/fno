@@ -262,100 +262,20 @@ fn set_reading(readings: &mut [Reading], r: Reading) {
     readings[i] = r;
 }
 
-// AC2: the handoff signal reads the true beat-to-beat direction. Two
-// consecutive rises trip it; one rise, flat, or falling does not; and the
-// baseline advances with every measured beat, so beats whose row never
-// journaled can never pin the comparison to a stale pair.
+// AC2: the refusal_rate reading reports the trailing-window count and
+// names the machine-load discount while it holds. A rate is a count over
+// a window, never a direction; the beat draws no conclusion from it.
 #[test]
 fn refusal_rows() {
-    // Two rises: 0.05 -> 0.10 -> 0.20 trips the signal.
-    let mut data: Map<String, Value> = Map::new();
-    data.insert("refusal_rate".into(), json!(0.20));
-    mark_refusal_rate_trend(&mut data, Some((0.10, false)), Some((0.05, false)));
-    assert_eq!(data.get("refusal_rate_rising"), Some(&json!(true)));
-    assert_eq!(
-        data.get("refusal_rate_trend_unmeasured"),
-        Some(&json!(false))
-    );
-
-    // One rise only: 0.10 -> 0.10 -> 0.20 (flat, then up).
-    mark_refusal_rate_trend(&mut data, Some((0.10, false)), Some((0.10, false)));
-    assert_eq!(data.get("refusal_rate_rising"), Some(&json!(false)));
-
-    // Falling into the current beat: 0.05 -> 0.30 -> 0.20.
-    mark_refusal_rate_trend(&mut data, Some((0.30, false)), Some((0.05, false)));
-    assert_eq!(data.get("refusal_rate_rising"), Some(&json!(false)));
-
-    // Missing history reads unmeasured, never a false positive.
-    mark_refusal_rate_trend(&mut data, None, None);
-    assert_eq!(data.get("refusal_rate_rising"), Some(&json!(false)));
-    assert_eq!(
-        data.get("refusal_rate_trend_unmeasured"),
-        Some(&json!(true))
-    );
-
-    // The filed defect: a falling series of unjournalled beats. Each
-    // beat's record advances the baseline, so the label follows the
-    // true direction instead of the same stale pair.
-    let dir = tempfile::tempdir().unwrap();
-    let trend = dir.path();
-    for (n, current) in [0.175, 0.165, 0.150].iter().enumerate() {
-        let (p1, p2) = crate::refusal_trend::priors(trend, "x-bbbb");
-        let mut data: Map<String, Value> = Map::new();
-        data.insert("refusal_rate".into(), json!(current));
-        mark_refusal_rate_trend(&mut data, p1, p2);
-        assert_eq!(
-            data.get("refusal_rate_rising"),
-            Some(&json!(false)),
-            "beat {n}: a falling series must not read RISING"
-        );
-        crate::refusal_trend::record(
-            trend,
-            "x-bbbb",
-            &format!("2026-09-15T10:0{n}:00Z"),
-            *current,
-            false,
-        );
-    }
-
     let readings = sample_readings(board7(), org4(), cap_ok(), workers3());
-    let mut data = build_data(&readings, "x-bbbb");
+    let data = build_data(&readings, "x-bbbb");
     assert_eq!(data.get("refusal_rate"), Some(&json!(0.05)));
-    data.insert("refusal_rate_rising".into(), json!(true));
     let lines = render_lines("x-bbbb", &readings, &data, &None, "", "no change");
     let line = lines
         .iter()
         .find(|l| l.starts_with("refusal_rate:"))
         .unwrap();
-    assert_eq!(
-        line,
-        "refusal_rate: 5.0% (5/100 last 100 calls) - RISING (handoff signal)"
-    );
-
-    // A missing prior pair is stated on the line, never silently blank.
-    let mut data = build_data(&readings, "x-bbbb");
-    data.insert("refusal_rate_trend_unmeasured".into(), json!(true));
-    let lines = render_lines("x-bbbb", &readings, &data, &None, "", "no change");
-    let line = lines
-        .iter()
-        .find(|l| l.starts_with("refusal_rate:"))
-        .unwrap();
-    assert_eq!(
-        line,
-        "refusal_rate: 5.0% (5/100 last 100 calls) - UNMEASURED (needs two prior beats)"
-    );
-
-    // A trend that crosses the machine-load discount reads unmeasured,
-    // never rising: the two rates count different refusal sets.
-    let mut data: Map<String, Value> = Map::new();
-    data.insert("refusal_rate".into(), json!(0.20));
-    data.insert("load_discounted".into(), json!(true));
-    mark_refusal_rate_trend(&mut data, Some((0.10, false)), Some((0.05, false)));
-    assert_eq!(data.get("refusal_rate_rising"), Some(&json!(false)));
-    assert_eq!(
-        data.get("refusal_rate_trend_unmeasured"),
-        Some(&json!(true))
-    );
+    assert_eq!(line, "refusal_rate: 5.0% (5/100 last 100 calls)");
 
     // While the discount holds, the line names it.
     let readings = sample_readings(board7(), org4(), cap_ok(), workers3());
@@ -410,13 +330,12 @@ fn refusal_rows() {
         "pushback: 1/2 routes overturned (1 self, 1 escalate, 3 asks) = 50.0%"
     );
 
+    // The beat draws no conclusion from the rate: a high count is a count,
+    // never an attention line.
     let mut data: Map<String, Value> = Map::new();
-    data.insert("refusal_rate_rising".into(), json!(true));
+    data.insert("refusal_rate".into(), json!(0.20));
     let change = derive_change(None, &data, "");
-    assert!(
-        change.starts_with("attention: refusal rate rising"),
-        "change: {change}"
-    );
+    assert!(!change.contains("refusal"), "change: {change}");
 }
 
 /// An idle scope holding unplanned work is never "no change": the

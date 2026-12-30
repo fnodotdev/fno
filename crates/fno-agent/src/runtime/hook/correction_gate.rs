@@ -3,9 +3,10 @@
 //! law, or a code, doc or gate change before this session's turn ends in a
 //! tracked project or a governed session. Elsewhere - untracked or
 //! unreadable tracking alike - it blocks only on the first queued turn that
-//! reads as a correction of fno itself ([`crate::correction_detect::about_fno`]):
-//! no machine is an exception, and the decision store never switches the
-//! block on. The refusal names the turn and the disposition commands, so
+//! reads as a correction of fno itself ([`crate::correction_detect::about_fno`]),
+//! and the decision store never switches the block on. A session fno has no
+//! part in is read only while `user.learn_from_conversations` is on, inside a
+//! tracked project too. The refusal names the turn and the disposition commands, so
 //! the block carries its own exit. Worker sessions are skipped (their
 //! queued turn is the dispatch prompt, not the operator talking), and an
 //! unreadable queue fails open.
@@ -30,6 +31,9 @@ pub(super) fn correction_gate(
     // The nudge's audience: a worker session reads as no queue.
     let home = crate::paths::AgentsHome::from_env();
     if crate::owner_ladder::role_now(session, &home, cwd) == crate::owner_ladder::Role::Worker {
+        return None;
+    }
+    if !crate::own_conversations::may_read(home.root(), session) {
         return None;
     }
     let capture_dir = crate::operator_turns::capture_dir(cwd)?;

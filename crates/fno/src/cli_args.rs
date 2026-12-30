@@ -74,7 +74,7 @@ pub enum MuxCmd {
         #[command(subcommand)]
         op: DiagOp,
     },
-    /// `mux notify <title> <message> [--json]` (hidden): one desktop
+    /// `mux notify <title> <message> [--server <n>] [--json]` (hidden): one desktop
     /// notification through every attached client's tty; the receipt's
     /// `clients` count is the delivery verdict (0 = none took it, so the
     /// caller - `fno notify` - falls back to osascript).
@@ -82,6 +82,9 @@ pub enum MuxCmd {
     Notify {
         title: String,
         message: String,
+        /// Server (socket session) this command addresses
+        #[arg(long, value_name = "NAME")]
+        server: Option<String>,
         #[command(flatten)]
         json: JsonOnly,
     },
@@ -388,9 +391,12 @@ impl AppView {
 /// under one group so the mux level-3 menu stays at its seeded size.
 #[derive(Debug, PartialEq, Eq, Subcommand)]
 pub enum DiagOp {
-    /// `mux diag stats [--json]`: the mux counters (hidden, read-only)
+    /// `mux diag stats [--server <n>] [--json]`: the mux counters (hidden, read-only)
     #[command(hide = true)]
     Stats {
+        /// Server (socket session) this command addresses
+        #[arg(long, value_name = "NAME")]
+        server: Option<String>,
         #[command(flatten)]
         json: JsonOnly,
     },
@@ -713,7 +719,7 @@ pub struct FnoRoot {
 /// The root subcommand set.
 #[derive(Subcommand, Debug)]
 pub enum RootCmd {
-    /// The native terminal multiplexer surface
+    /// The native terminal multiplexer surface; `fno mux` alone opens the same screen as `fno`
     Mux(MuxRoot),
     /// Print the mux binary's baked-in build rev
     Version {
@@ -862,6 +868,9 @@ fn root_flag_help(args: &[OsString]) -> Option<bool> {
 }
 
 pub fn classify(args: &[OsString]) -> FrontDoor {
+    if let Some(rest) = bare_mux(args) {
+        return classify(&rest);
+    }
     match args.first().and_then(|a| a.to_str()) {
         Some("--help" | "-h") => {
             return FrontDoor::RootHelp {
@@ -932,6 +941,31 @@ pub fn classify(args: &[OsString]) -> FrontDoor {
             }
         }
     }
+}
+
+/// `mux` with nothing but the attach flags is bare `fno`: the argv without the
+/// word, so both spellings take one start path.
+fn bare_mux(args: &[OsString]) -> Option<Vec<OsString>> {
+    let mut rest = Vec::new();
+    let mut seen = false;
+    let mut value_next = false;
+    for a in args {
+        if value_next {
+            value_next = false;
+        } else {
+            match a.to_str() {
+                Some("mux") if !seen => {
+                    seen = true;
+                    continue;
+                }
+                Some("--server" | "--session") => value_next = true,
+                Some(s) if s.starts_with("--server=") || s.starts_with("--session=") => {}
+                _ => return None,
+            }
+        }
+        rest.push(a.clone());
+    }
+    seen.then_some(rest)
 }
 
 /// The refusal for an argv no classifier claims: name the words and the help

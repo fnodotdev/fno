@@ -132,10 +132,10 @@ async fn cursor_keeper_stop_refuses_the_stamp_when_a_server_survives_the_reap() 
     };
     state::update_registry(&home.registry_json(), |r| {
         r.entries.push(cursor_thread_row(
-            "cur-hard",
-            "csess-2",
-            &sock,
-            Some(worker_pid),
+            "cur-hard", "csess-2", &sock,
+            // No keeper child: a live pid here would refuse the stop before
+            // the reap under test.
+            None,
         ));
     })
     .unwrap();

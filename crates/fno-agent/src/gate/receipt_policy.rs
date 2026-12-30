@@ -340,22 +340,11 @@ fn patch_identity(cwd: &Path, sha: &str, base_ref: &str) -> Option<Vec<String>> 
         return None;
     }
     let log = git_out(cwd, &["log", "--no-merges", "-p", &format!("{mb}..{sha}")])?;
-    let mut child = fno_proto::git::git_in(cwd)
-        .args(["patch-id", "--verbatim"])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .ok()?;
-    // Write the patch text from a thread: patch-id emits ids as it parses,
-    // so a long log can fill its stdout pipe while we are still writing
-    // stdin, and a same-thread write-then-read deadlocks on both pipes.
-    let mut stdin = child.stdin.take()?;
-    let log_bytes = log.into_bytes();
-    std::thread::spawn(move || {
-        use std::io::Write;
-        let _ = stdin.write_all(&log_bytes);
-    });
-    let out = child.wait_with_output().ok()?;
+    // The helper writes the patch text from its own thread: patch-id emits
+    // ids as it parses, so a same-thread write-then-read deadlocks.
+    let mut patch_id = fno_proto::git::git_in(cwd);
+    patch_id.args(["patch-id", "--verbatim"]);
+    let out = crate::bounded_cmd::output_with_timeout_stdin(patch_id, LOCAL_SECS, &log).ok()?;
     if !out.status.success() {
         return None;
     }

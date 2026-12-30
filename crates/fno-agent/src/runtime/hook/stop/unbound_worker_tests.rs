@@ -65,6 +65,38 @@ fn a_spawn_bound_worker_gets_a_start_remedy_but_a_visitor_does_not() {
     )
     .unwrap();
     assert!(reason("worker", dir.path()).is_some());
+    for (seed, remedy) in [
+        (Some("/fno:blueprint node-1234"), false),
+        (Some("$fno:think node-1234"), false),
+        (Some("/fno:review node-1234"), false),
+        (Some("/fno:target node-1234"), true),
+        (None, true),
+    ] {
+        if let Some(row) = data.entries.first_mut() {
+            row.spawn_payload = seed.map(str::to_owned);
+        }
+        crate::registry_store::replace_document(&registry, serde_json::to_value(&data).unwrap());
+        assert_eq!(reason("worker", dir.path()).is_some(), remedy, "{seed:?}");
+    }
+    // A node the session's own text or folder named is only a mention.
+    for (basis, seed, remedy) in [
+        ("first-turn", "What does task node-1234 say?", false),
+        ("first-turn", "Tidy the README, not node-1234.", false),
+        ("first-turn", "$fno:target node-1234", true),
+        ("first-turn", "/fno:target node-9999", false),
+        ("worktree", "What is this folder?", false),
+    ] {
+        if let Some(row) = data.entries.first_mut() {
+            row.node_basis = Some(basis.into());
+            row.spawn_payload = Some(seed.into());
+        }
+        crate::registry_store::replace_document(&registry, serde_json::to_value(&data).unwrap());
+        assert_eq!(
+            reason("worker", dir.path()).is_some(),
+            remedy,
+            "{basis} {seed}"
+        );
+    }
     if let Some(row) = data.entries.first_mut() {
         row.node_basis = Some("parent".into());
     }

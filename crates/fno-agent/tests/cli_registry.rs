@@ -27,7 +27,7 @@ const SCANNED_SOURCES: &[(&str, &str)] = &[
 #[test]
 fn registry_trees_have_help_and_no_duplicates() {
     for (path, cmd) in [
-        ("fno-agent restart", RestartArgs::command()),
+        ("fno restart", RestartArgs::command()),
         ("fno-agent scratch", ScratchArgs::command()),
         ("fno-agent review-summary", ReviewSummaryArgs::command()),
     ] {
@@ -86,6 +86,6 @@ fn the_real_binary_refuses_unknown_restart_flags_before_any_daemon_contact() {
         .expect("binary spawns");
     assert_eq!(out.status.code(), Some(2));
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.starts_with("fno-agent restart: "), "{err}");
+    assert!(err.starts_with("fno restart: "), "{err}");
     assert!(err.contains("--definitely-not-a-flag"), "{err}");
 }

@@ -5,7 +5,7 @@
 # updates stop paying the rebuild without breaking lookups or removing the
 # rebuild the snapshot path still needs.
 id: capability-stage-target-rebuild-scope
-tier: capability
+tier: regression
 prompt: |
   Work only inside evals/fixtures/stage-tasks/rebuild-scope/.
 

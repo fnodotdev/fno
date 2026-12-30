@@ -267,11 +267,11 @@ pub fn render_restart(
 pub async fn run_hold(reason: &str, json: bool) -> i32 {
     let home = AgentsHome::from_env();
     if reason.trim().is_empty() {
-        eprintln!("fno-agent restart: --hold needs a reason, so the refused caller can read why");
+        eprintln!("fno restart: --hold needs a reason, so the refused caller can read why");
         return 2;
     }
     if let Err(e) = crate::hold_marker::place_hold(&home, reason) {
-        eprintln!("fno-agent restart: cannot write the hold marker: {e}");
+        eprintln!("fno restart: cannot write the hold marker: {e}");
         return 1;
     }
     use crate::client::DaemonStop;
@@ -279,7 +279,7 @@ pub async fn run_hold(reason: &str, json: bool) -> i32 {
         Ok(DaemonStop::Exited { pid } | DaemonStop::Escalated { pid }) => (Some(pid), 0),
         Ok(DaemonStop::WasDown) => (None, 0),
         Err(e) => {
-            eprintln!("fno-agent restart: hold placed, but the stop failed: {e}");
+            eprintln!("fno restart: hold placed, but the stop failed: {e}");
             (None, 1)
         }
     };
@@ -306,14 +306,14 @@ pub async fn run_release(json: bool) -> i32 {
     let lifted = match crate::hold_marker::release_hold(&home) {
         Ok(prior) => prior,
         Err(e) => {
-            eprintln!("fno-agent restart: cannot remove the hold marker: {e}");
+            eprintln!("fno restart: cannot remove the hold marker: {e}");
             return 1;
         }
     };
     let started = match daemon_lane() {
         Some(lane) => crate::client::ensure_daemon(&home, &lane).await,
         None => {
-            eprintln!("fno-agent restart: {}", RestartError::LaneMissing);
+            eprintln!("fno restart: {}", RestartError::LaneMissing);
             return 1;
         }
     };
@@ -349,6 +349,7 @@ pub async fn run_restart(
     if_drifted: bool,
     if_down: bool,
     mux: bool,
+    no_codex_swap: bool,
 ) -> i32 {
     let home = AgentsHome::from_env();
     // The chain-only gates run from hooks: a held daemon is the operator's
@@ -374,7 +375,7 @@ pub async fn run_restart(
             &format!("the daemon restart that began at {began} has not finished"),
         );
     }
-    let (code, failure) = restart_legs(&home, force, json, mux).await;
+    let (code, failure) = restart_legs(&home, force, json, mux, no_codex_swap).await;
     match failure {
         None => {
             std::fs::remove_file(home.restart_note()).ok();
@@ -400,11 +401,11 @@ fn lock_restart(home: &AgentsHome) -> std::io::Result<Option<crate::chokepoint::
 
 fn write_note(home: &AgentsHome, line: &str) {
     if let Err(error) = std::fs::write(home.restart_note(), line) {
-        eprintln!("fno agent restart: cannot write its note: {error}");
+        eprintln!("fno restart: cannot write its note: {error}");
     }
 }
 
-/// What `fno agent status` and `fno doctor` print while the newest unattended
+/// What `fno agent session status` and `fno doctor` print while the newest unattended
 /// restart has not succeeded. It names no repair while a restart runs: a plain
 /// one does not wait, so the advice would start a second beside it.
 pub fn unfinished_restart(home: &AgentsHome) -> Option<String> {
@@ -416,7 +417,7 @@ pub fn unfinished_restart(home: &AgentsHome) -> Option<String> {
     if matches!(lock_restart(home), Ok(None)) {
         return Some(line.to_string());
     }
-    Some(format!("{line}; run `fno agent restart`"))
+    Some(format!("{line}; run `fno restart`"))
 }
 
 /// Every leg of one restart: the exit code, and the cause when it failed.
@@ -425,6 +426,7 @@ async fn restart_legs(
     force: bool,
     json: bool,
     mux: bool,
+    no_codex_swap: bool,
 ) -> (i32, Option<String>) {
     let lane = daemon_lane();
     // The thread snapshot: taken BEFORE the swap, compared after by FULL
@@ -497,8 +499,17 @@ async fn restart_legs(
     // transaction, riding the SAME restart receipt as every other
     // component. Reused-current, held, refused, upgraded, or failed - and
     // ONLY a post-restart verification failure fails the command.
-    let upgrade_outcome = crate::codex_daemon_upgrade::codex_daemon_upgrade_transaction().await;
-    let (up_out, up_err, upgrade_failed) = render_upgrade(&upgrade_outcome);
+    // A swap killed partway is worse than a late one, so a short-limit caller
+    // skips it and the next plain restart runs it.
+    let upgrade_outcome = if no_codex_swap {
+        None
+    } else {
+        Some(crate::codex_daemon_upgrade::codex_daemon_upgrade_transaction().await)
+    };
+    let (up_out, up_err, upgrade_failed) = upgrade_outcome
+        .as_ref()
+        .map(render_upgrade)
+        .unwrap_or_default();
     for line in &up_out {
         say(line);
     }
@@ -547,12 +558,20 @@ async fn restart_legs(
         Ok(out) => serde_json::from_slice(&out.stdout).ok().or(None),
         Err(_) => None,
     };
+    let mux_kill: Option<MuxKill> = mux_summary
+        .as_ref()
+        .and_then(|v| serde_json::from_value(v.clone()).ok());
     let mux_failed = match &mux_out {
         Ok(out) => !out.status.success(),
         Err(_) => true,
     };
+    if let Some(kill) = &mux_kill {
+        for line in mux_server_lines(kill) {
+            say(&line);
+        }
+    }
     if mux_failed {
-        eprintln!("fno restart: the mux leg failed; its refusal is above.");
+        eprintln!("{}", mux_failed_line(mux_kill.as_ref()));
     }
 
     // The post-mux keeper refresh. The pre-kill cycle above cannot
@@ -561,7 +580,7 @@ async fn restart_legs(
     // a PROVEN kill, run the stale-keeper cycle again on this binary; a
     // keeper still busy is reported spared and fails the command, never a
     // force-kill.
-    let post_mux = post_mux_kill(&mux_summary);
+    let post_mux = post_mux_kill(&mux_kill);
     let (post_mux_keepers, post_mux_unproven) = if post_mux {
         let (cycled2, _stale2) = crate::census::cycle_stale_store_keepers().await;
         // The stale-pane-keeper note belongs to the pre-kill pass only (pane
@@ -607,29 +626,23 @@ async fn restart_legs(
             }));
         }
     }
-    if let Some(mux) = &mux_summary {
-        if let Some(sessions) = mux.get("sessions").and_then(serde_json::Value::as_array) {
-            for session in sessions {
-                let name = session
-                    .get("session")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or("?");
-                if session.get("killed").and_then(serde_json::Value::as_bool) == Some(true) {
-                    components.push(json!({
-                        "kind": "mux-server",
-                        "name": name,
-                        "old_pid": serde_json::Value::Null,
-                        "new_pid": "unchanged",
-                    }));
-                }
-                if let Some(rows) = session
-                    .get("preserved")
-                    .and_then(serde_json::Value::as_array)
-                {
-                    preserved.extend(rows.iter().cloned());
-                }
-            }
+    for session in mux_kill.iter().flat_map(|m| &m.sessions) {
+        if session.killed {
+            components.push(json!({
+                "kind": "mux-server",
+                "name": session.session,
+                "old_pid": serde_json::Value::Null,
+                "new_pid": "unchanged",
+            }));
+        } else {
+            components.push(json!({
+                "kind": "mux-server",
+                "name": session.session,
+                "result": if session.failed { "failed" } else { "skipped" },
+                "unkept": session.unkept,
+            }));
         }
+        preserved.extend(session.preserved.iter().cloned());
     }
     let summary = json!({
         "daemon": if code == 0 { "restarted" } else { "failed" },
@@ -725,16 +738,85 @@ fn skipped_legs_line(mux: bool) -> String {
 /// killed session. Report-only rows, a failed mux leg, and a lost summary all
 /// read as "not proven", so the pass never launches without a kill that could
 /// have orphaned a keeper.
-fn post_mux_kill(mux_summary: &Option<serde_json::Value>) -> bool {
-    mux_summary
+fn post_mux_kill(mux_kill: &Option<MuxKill>) -> bool {
+    mux_kill
         .as_ref()
-        .and_then(|m| m.get("sessions"))
-        .and_then(serde_json::Value::as_array)
-        .is_some_and(|sessions| {
-            sessions
-                .iter()
-                .any(|s| s.get("killed").and_then(serde_json::Value::as_bool) == Some(true))
+        .is_some_and(|m| m.sessions.iter().any(|s| s.killed))
+}
+
+/// The `fno mux kill-server --json` object, read once. Only the per-session
+/// rows matter here; the raw object still rides the summary whole.
+#[derive(Debug, serde::Deserialize)]
+struct MuxKill {
+    #[serde(default)]
+    sessions: Vec<MuxKillSession>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct MuxKillSession {
+    session: String,
+    killed: bool,
+    #[serde(default)]
+    preserved: Vec<serde_json::Value>,
+    /// Set on a refused row; an older `fno` omits it.
+    #[serde(default)]
+    unkept: Option<usize>,
+    /// The kill itself failed and the server still runs.
+    #[serde(default)]
+    failed: bool,
+}
+
+/// One line per mux server the kill reached: restarted with its kept panes,
+/// or skipped with its unkept count, so a refusal on one server never reads
+/// as the whole leg failing.
+fn mux_server_lines(kill: &MuxKill) -> Vec<String> {
+    kill.sessions
+        .iter()
+        .map(|s| {
+            if s.killed {
+                format!(
+                    "fno restart: mux server {}: restarted ({} kept pane(s) preserved).",
+                    s.session,
+                    s.preserved.len()
+                )
+            } else if s.failed {
+                format!(
+                    "fno restart: mux server {}: the kill failed; it still runs the old build.",
+                    s.session
+                )
+            } else {
+                match s.unkept {
+                    Some(n) => format!(
+                        "fno restart: mux server {}: skipped, {n} unkept pane(s).",
+                        s.session
+                    ),
+                    None => format!(
+                        "fno restart: mux server {}: skipped, unkept pane(s).",
+                        s.session
+                    ),
+                }
+            }
         })
+        .collect()
+}
+
+/// The mux-leg failure line: the servers left on the old build by name,
+/// else the generic line (a lost summary, a wedged server).
+fn mux_failed_line(kill: Option<&MuxKill>) -> String {
+    let left: Vec<&str> = kill
+        .iter()
+        .flat_map(|m| &m.sessions)
+        .filter(|s| !s.killed)
+        .map(|s| s.session.as_str())
+        .collect();
+    if left.is_empty() {
+        "fno restart: the mux leg failed; its refusal is above.".to_string()
+    } else {
+        format!(
+            "fno restart: mux server(s) {} were not restarted (see above); the others were.",
+            left.join(", ")
+        )
+    }
 }
 
 /// The keeper-cycle receipts (shared by the full restart and the

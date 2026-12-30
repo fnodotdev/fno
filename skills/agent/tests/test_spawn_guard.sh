@@ -305,8 +305,9 @@ ok 'no-node -> launched' "$(field "$out")" 'launched'
 no  'no-node skipped guard' "$(calllog)" 'agents admit guard'
 
 # --- receipt SHAPE by substrate (x-61b7) -------------------------------------
-# The default/pane substrate is the owned-PTY daemon worker; derive_short_id()
-# (daemon.rs) hands it a NAME-SLUG short_id, not 8-hex. The guard must accept it.
+# The pane substrate is the owned-PTY daemon worker (the default is thread);
+# derive_short_id() (daemon.rs) hands it a NAME-SLUG short_id, not 8-hex. The
+# guard must accept it.
 DISP='{"verdict":"dispatchable","reservation_key":"dispatch:'"$NODE"'","reservation_holder":"dispatch-skill:1"}'
 
 # AC1-HP: a pane name-slug receipt -> launched (was a false `failed`).

@@ -407,6 +407,15 @@ fn relay_units_guard_their_contracts() {
     );
     assert_eq!(send_verdict(Some(1), 0, || true), SendVerdict::Refused);
     assert_eq!(send_verdict(Some(1), 0, || false), SendVerdict::Pending);
+    // The permanent refusal exits 15 with no consult at all: the budget
+    // refusal is ledger state, invisible to the body predicate, and the
+    // measured incident rode that gap for 89 retries.
+    assert_eq!(
+        send_verdict(Some(crate::mail_receipt::PERMANENT_REFUSAL_EXIT), 0, || {
+            false
+        }),
+        SendVerdict::Refused
+    );
     assert_eq!(
         send_verdict(Some(12), W, || unreachable!()),
         SendVerdict::Pending
@@ -625,5 +634,44 @@ fn specimen_x50cc_opencode_neighbour_handle_refuses() {
         resolve_from_name_with(Some(own_session), &self_handle),
         Ok(FromName::Given("ses_9f2c".to_string())),
         "the session's own ses_ handle still passes"
+    );
+}
+
+/// A store that is down at the first beat must not stay down for the
+/// process: the next beat against a reachable store runs the pull. The row
+/// is one the pull refuses without a send, so its mark is the proof.
+#[test]
+fn a_beat_after_an_unreachable_store_runs_the_pull() {
+    let _lock = crate::claims::test_env_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let home = tempfile::tempdir().unwrap();
+    let _home =
+        crate::claims::EnvVarGuard::set(crate::paths::HOME_ENV, home.path().to_str().unwrap());
+    let down = Remote::parse("http://127.0.0.1:1", None).expect("parses");
+    assert!(crate::mail_arm::beat(&down).is_err());
+
+    let primary = crate::store_remote::test_primary::start();
+    let remote = &primary.remote;
+    crate::mail_bus::ensure_schema(remote).unwrap();
+    remote
+        .execute(
+            "INSERT INTO fno_mail_bus (msg_id, from_id, from_host, to_name, to_host, payload, \
+created_at, expire_at, pubkey, sig) VALUES ('fmail-000000000001', 'u:other/x', 'sender', 'x', \
+?, 'hi', 0, 9999999999, 'k', 's')",
+            &[crate::store_remote::SqlValue::Text(
+                crate::name_ledger::local_bus_host(),
+            )],
+        )
+        .unwrap();
+    let outcome = crate::mail_arm::beat(remote).unwrap();
+    assert_eq!(outcome.failures, Vec::<String>::new());
+    let status = remote
+        .execute("SELECT status FROM fno_mail_bus", &[])
+        .unwrap();
+    let word = status.rows.first().and_then(|row| row.first());
+    assert_eq!(
+        word.and_then(crate::store_remote::SqlValue::text),
+        Some("refused")
     );
 }

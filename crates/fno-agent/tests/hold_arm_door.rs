@@ -7,7 +7,7 @@
 //! reachable at the boundary.
 
 use fno_agent::paths::AgentsHome;
-use fno_agent::runtime::mail_hold::{gate, run_mail_hold};
+use fno_agent::runtime::mail_hold::{gate, gate_with, run_mail_hold, spend_answer_pass};
 use fno_agent::runtime::state_layout::place_dir;
 use fno_mail::hold::{HoldStore, SetBy};
 use fno_mail::session::SessionId;
@@ -177,4 +177,90 @@ fn an_own_control_self_send_passes_a_conversation_hold() {
         !v.deliver,
         "without the stamp, another sender's prose queues mid-conversation"
     );
+}
+
+/// One question the session asked, and the decision that answered it under
+/// `authority`, in the stores the gate reads.
+fn seed_answer(qid: &str, session: &str, authority: &str) {
+    let now = chrono::Utc::now().to_rfc3339();
+    let ask = serde_json::json!({
+        "ts": now, "type": "operator_question", "source": "test",
+        "data": {"question_id": qid, "question": "which?", "asker": "worker",
+                 "session_id": session},
+    });
+    let questions = fno_agent::provider_cap::questions_path(&AgentsHome::from_env());
+    fno_agent::event_store::append_envelope(&questions, &ask.to_string(), None).unwrap();
+    let decision = serde_json::json!({
+        "ts": now, "type": "operator_decision", "source": "target",
+        "data": {"decision_id": format!("d-{}", &qid[2..]), "decision": "yes",
+                 "subject": format!("question:{qid}"), "question_id": qid,
+                 "question": "which?", "asked_by": "worker", "asked_at": now,
+                 "decided_by": "test", "authority_source": authority, "proven": true},
+    });
+    let graph = fno_agent::backlog::settings::graph_path();
+    fno_agent::backlog::api::decision_record(
+        &fno_agent::backlog::api::Store::new(&graph),
+        decision,
+    )
+    .unwrap();
+}
+
+/// Only the user's own stored answer passes a conversation hold. A value an
+/// agent sets by hand, an agent's answer, another session, a spent answer and
+/// an unsent line all wait, and a hold the user set keeps the answer too.
+#[test]
+fn only_the_users_answer_passes_a_conversation_hold() {
+    let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let tmp = tempfile::TempDir::new().unwrap();
+    pin_hold_env(tmp.path());
+    // The questions store sits beside the agents home, so nest it in the dir.
+    std::env::set_var("FNO_AGENT_HOME", tmp.path().join("agents"));
+    std::fs::create_dir_all(tmp.path().join("agents")).unwrap();
+    seed_registry_row("worker", SID);
+    assert_eq!(run_mail_hold(&["--session".into(), SID.into()]), 0);
+    let now = chrono::Utc::now();
+    // An agent sets the variable itself: a bare value passes nothing.
+    std::env::set_var("FNO_ANSWER_QUESTION", "q-aaaa0001");
+    assert!(!gate(SID, None, now).deliver);
+    std::env::set_var("FNO_ANSWER_QUESTION", SID);
+    assert!(!gate(SID, None, now).deliver);
+    std::env::remove_var("FNO_ANSWER_QUESTION");
+    seed_answer("q-aaaa0002", SID, "agent");
+    assert!(!gate_with(SID, None, now, Some("q-aaaa0002")).deliver);
+    seed_answer("q-aaaa0003", OTHER, "operator");
+    assert!(!gate_with(SID, None, now, Some("q-aaaa0003")).deliver);
+    seed_answer("q-aaaa0004", SID, "operator");
+    let answer = gate_with(SID, None, now, Some("q-aaaa0004"));
+    assert!(answer.deliver);
+    assert_eq!(answer.pass, Some("answer"));
+    // A typed, unsent line keeps the answer off the prompt, even one older
+    // than the ten-minute draft window of other mail.
+    let journal = AgentsHome::from_env().events_jsonl();
+    let witness = |kind: &str, field: &str, ms: i64| {
+        let row = serde_json::json!({
+            "mux_session": "main", "pane": 1, "via": "pane",
+            "resolution": "ok", "harness_session": SID, field: ms,
+        });
+        let serde_json::Value::Object(row) = row else {
+            unreachable!()
+        };
+        fno_agent::runtime::events::EventEmitter::new(&journal, "daemon")
+            .emit_fields(kind, row)
+            .unwrap();
+    };
+    witness(
+        "operator_typing",
+        "typed_ms",
+        now.timestamp_millis() - 3_600_000,
+    );
+    assert!(!gate_with(SID, None, now, Some("q-aaaa0004")).deliver);
+    witness("operator_submit", "submit_ms", now.timestamp_millis());
+    assert!(gate_with(SID, None, now, Some("q-aaaa0004")).deliver);
+    spend_answer_pass("q-aaaa0004");
+    assert!(!gate_with(SID, None, now, Some("q-aaaa0004")).deliver);
+    let code = run_mail_hold(&["--session".into(), SID.into(), "--on".into()]);
+    assert_eq!(code, 0);
+    seed_answer("q-aaaa0005", SID, "operator");
+    let dnd = gate_with(SID, None, chrono::Utc::now(), Some("q-aaaa0005"));
+    assert!(!dnd.deliver, "do-not-disturb keeps the answer");
 }

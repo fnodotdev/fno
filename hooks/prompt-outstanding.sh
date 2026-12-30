@@ -27,5 +27,5 @@ hook_overloaded && exit 0
 
 input="$(cat 2>/dev/null || true)"
 [[ -n "$input" ]] || exit 0
-printf '%s' "$input" | hook_run_optional fno-agent hook prompt 2>/dev/null
+printf '%s' "$input" 2>/dev/null | hook_run_optional fno-agent hook prompt 2>/dev/null
 exit 0

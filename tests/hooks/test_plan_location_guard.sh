@@ -59,19 +59,26 @@ EOF
 write_fake_fno "$PLANS"
 FAKE_PATH="$FAKEBIN:$PATH"
 
-# A no-op `fno-agent` keeps the suite hermetic: without it, a developer
+# A stub `fno-agent` keeps the suite hermetic: without it, a developer
 # machine's real binary would answer the plans-dirs command and the accepted set
-# would depend on the operator's config. Exit 60 names it loudly if a guard
-# ever starts treating a failing command as data. The K-series swaps this stub
-# for per-case doubles and restores it after.
+# would depend on the operator's config. It answers guard-scope with FAKE_SCOPE
+# (unset is no answer) and exits 60 for anything else, which names it loudly if
+# a guard ever starts treating a failing command as data. The K-series swaps
+# this stub for per-case doubles and restores it after.
 write_fake_agents() {
-    cat > "$FAKEBIN/fno-agent" <<EOF
+    cat > "$FAKEBIN/fno-agent" <<'EOF'
 #!/usr/bin/env bash
+if [[ "${1:-} ${2:-}" == "hook guard-scope" && -n "${FAKE_SCOPE:-}" ]]; then
+    echo "$FAKE_SCOPE"
+    exit 0
+fi
 exit 60
 EOF
     chmod +x "$FAKEBIN/fno-agent"
 }
 write_fake_agents
+# Pinned: the guard otherwise prefers a checkout build over PATH.
+export FNO_AGENT_BIN="$FAKEBIN/fno-agent"
 
 PLAN_FM='---\nnode: x-5349\nslug: some-plan\ntype: feature\nstatus: ready\n---\n\n# Plan\n'
 
@@ -120,6 +127,38 @@ expect "B1: docs/plans/ path blocked even without frontmatter" block \
 
 expect "B2: apply_patch Add File on a plans path blocked" block \
   "{\"tool_name\":\"Write\",\"tool_input\":{\"command\":\"*** Begin Patch\\n*** Add File: docs/plans/thing.md\\n*** End Patch\"}}"
+
+# ── L. condition B holds only where the write guard would ────────────────────
+export FAKE_SCOPE=open
+expect "L1: a person's own docs/plans file is free" approve \
+  "{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$TMP/repo/docs/plans/thing.md\",\"content\":\"# mine\\n\"}}"
+expect "L2: plan frontmatter stays blocked there" block \
+  "{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$TMP/repo/docs/plans/thing.md\",\"content\":\"$PLAN_FM\"}}"
+
+# Claude Code's own plan folder is free of B in a governed session too.
+FAKE_SCOPE=deny
+CC_HOME="$TMP/cc-home"
+CC_CFG="$TMP/cc-config"
+CC_OWN="$TMP/cc-own"
+mkdir -p "$CC_HOME/.claude/plans" "$CC_CFG" "$CC_OWN" "$TMP/cc-real"
+ln -s "$TMP/cc-real" "$CC_CFG/plans"
+ln -s "$TMP/repo/docs" "$CC_HOME/.claude/plans/out"
+printf '{"plansDirectory":"%s"}\n' "$CC_OWN/plans" > "$CC_HOME/.claude/settings.json"
+plain_write() { printf '{"tool_name":"Write","tool_input":{"file_path":"%s","content":"# plan"}}' "$1"; }
+
+HOME_SAVE="$HOME"
+export HOME="$CC_HOME"
+expect "L3: ~/.claude/plans is free" approve "$(plain_write "$CC_HOME/.claude/plans/a.md")"
+expect "L4: an absolute plansDirectory is free" approve "$(plain_write "$CC_OWN/plans/a.md")"
+expect "L5: a link out of the plan folder is judged where it lands" block \
+  "$(plain_write "$CC_HOME/.claude/plans/out/plans/a.md")"
+expect "L6: plan frontmatter stays blocked in the plan folder" block \
+  "{\"tool_name\":\"Write\",\"tool_input\":{\"file_path\":\"$CC_HOME/.claude/plans/a.md\",\"content\":\"$PLAN_FM\"}}"
+export CLAUDE_CONFIG_DIR="$CC_CFG"
+expect "L7: CLAUDE_CONFIG_DIR/plans is free, by its real path" approve "$(plain_write "$TMP/cc-real/plans/a.md")"
+expect "L8: ~/.claude/plans is not the folder then" block "$(plain_write "$CC_HOME/.claude/plans/a.md")"
+unset CLAUDE_CONFIG_DIR FAKE_SCOPE
+export HOME="$HOME_SAVE"
 
 # ── C. no false positives ────────────────────────────────────────────────────
 expect "C1: ordinary md write approved" approve \
@@ -181,6 +220,9 @@ git init -q -b main "$CANON" 2>/dev/null
 git -C "$CANON" config user.name t
 git -C "$CANON" config user.email t@t
 git -C "$CANON" commit -q --allow-empty -m init 2>/dev/null
+# The write guard holds a repo fno manages.
+mkdir -p "$CANON/.fno"
+printf '[project]\nid = "fixture"\n' > "$CANON/.fno/config.toml"
 CANON_BRANCH="$(git -C "$CANON" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "")"
 # A linked worktree of the SAME repo. The guard protects one root - the canonical
 # worktree of the session's own git common dir - so this is the cwd that is safe

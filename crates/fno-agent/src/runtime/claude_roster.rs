@@ -193,6 +193,13 @@ impl ClaudeAgentsSnapshot {
                 .all(|row| row.state.as_deref().is_some_and(is_terminal_roster_state))
     }
 
+    /// Some row the id names has not reached a terminal state.
+    pub(crate) fn lists_unfinished(&self, id: &str) -> bool {
+        self.rows_named(id)
+            .iter()
+            .any(|row| !row.state.as_deref().is_some_and(is_terminal_roster_state))
+    }
+
     /// The one gate for an absence check. A presence check needs no gate.
     pub fn is_known(&self) -> bool {
         matches!(self, Self::Known { .. })

@@ -44,7 +44,7 @@ const TERMINAL_STATES: &[&str] = &["stopped", "done", "completed", "exited", "ki
 const FINISHED_STATES: &[&str] = &["done", "completed", "exited", "killed"];
 const ACTIVE_STATES: &[&str] = &["working", "watching", "your-move"];
 
-const USAGE: &str = "usage: fno-agent backlog worked [--json]";
+const USAGE: &str = "usage: fno backlog worked [--json]";
 
 // ---------------------------------------------------------------------------
 // One fleet row

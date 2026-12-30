@@ -203,17 +203,15 @@ fn run_pass_with(
             report_skip(dry_run, row, "stopped");
             continue;
         }
-        let mut disabled: Vec<String> = [
-            ["recovery", "enabled"].as_slice(),
-            ["autonomy", "enabled"].as_slice(),
-        ]
-        .iter()
-        .filter(|keys| {
-            crate::agents_config::config_lookup(Path::new(&row.cwd), keys).and_then(|v| v.as_bool())
-                == Some(false)
-        })
-        .map(|keys| keys.join("."))
-        .collect();
+        let recovery =
+            crate::agents_config::config_lookup(Path::new(&row.cwd), &["recovery", "enabled"]);
+        let mut disabled: Vec<String> = Vec::new();
+        if recovery.and_then(|v| v.as_bool()) == Some(false) {
+            disabled.push("recovery.enabled".to_string());
+        }
+        if !crate::agents_config::autonomy_enabled(Path::new(&row.cwd)) {
+            disabled.push("autonomy.enabled".to_string());
+        }
         if !crate::autonomy_policy::restart_allowed(Path::new(&row.cwd)) {
             disabled.push("autonomy.mode".to_string());
         }
@@ -388,6 +386,12 @@ fn run_pass_with(
             })
         {
             report_skip(dry_run, row, "already_woken");
+            continue;
+        }
+        // Skipped before delivery, so no episode is journaled and the first
+        // pass after the window wakes it.
+        if crate::spawn::peak::entry_held(Path::new(&row.cwd), row, now / 1000).is_some() {
+            report_skip(dry_run, row, "provider_peak_hours");
             continue;
         }
         if dry_run {

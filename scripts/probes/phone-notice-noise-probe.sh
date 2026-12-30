@@ -87,7 +87,7 @@ command -v jq >/dev/null 2>&1 || {
 
 # Default window: the daemon start to now.
 if [ -z "$SINCE" ] && [ -z "$UNTIL" ]; then
-    start_us="$(fno-agent status --json 2>/dev/null | jq -r '.daemon.pid_start_time // empty')"
+    start_us="$(fno agent session status --json 2>/dev/null | jq -r '.daemon.pid_start_time // empty')"
     if [ -z "$start_us" ]; then
         echo "probe: no daemon and no --since; pass --since <iso>" >&2
         exit 2

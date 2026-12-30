@@ -703,13 +703,22 @@ struct YouEntry {
     /// holds them, so the projection names the count.
     #[serde(default)]
     gap_dropped: u64,
+    /// The transcript's size and mtime (ns) at cache time: a file that
+    /// still matches both is not opened again.
+    #[serde(default)]
+    size: u64,
+    #[serde(default)]
+    mtime_ns: u64,
 }
 
 /// Bumped 2026-11-21 to 6: items carry the gap band, so a cached walk
 /// computed before it holds no worker mail at all.
 /// Bumped to 7: the dispatch seed drops a spawned session's first user row,
 /// so entries computed before it carry an item the seeded walk never opens.
-const YOU_CACHE_VERSION: u32 = 7;
+/// Bumped to 8: codex hook prompts, skill bodies and shell echoes, fno
+/// daemon notices, `control:` relays and pasted mail read as machine rows,
+/// so entries computed before it hold them as asks.
+const YOU_CACHE_VERSION: u32 = 9;
 
 /// The loaded cache plus its lock discipline. `save` is best effort: an
 /// unwritable cache degrades the next projection to a full re-walk.
@@ -727,6 +736,9 @@ pub(crate) struct YouStore {
     /// The seeded sessions for this fold: see [`spawned_sessions`]. Empty
     /// keeps every first turn, the historical behavior.
     spawned: HashSet<String>,
+    /// An entry changed since the last write; an unchanged store is not
+    /// rewritten.
+    dirty: bool,
 }
 
 /// A trimmed reply keeps its head, which the 200-char excerpt reads, and
@@ -773,6 +785,7 @@ impl YouStore {
             trim,
             visited: Default::default(),
             spawned: Default::default(),
+            dirty: false,
         }
     }
 
@@ -794,7 +807,12 @@ impl YouStore {
                 .unwrap_or_default();
         };
         let size = meta.len();
+        let mtime_ns = mtime_ns(&meta);
         let entry = self.cache.entries.get(session);
+        if let Some(e) = entry.filter(|e| (e.size, e.mtime_ns) == (size, mtime_ns) && mtime_ns > 0)
+        {
+            return e.items.clone();
+        }
         let alive = entry.is_some_and(|e| {
             size >= e.offset
                 && crate::transcript_activity::head_sample(path, e.head_len).as_deref()
@@ -870,8 +888,11 @@ impl YouStore {
                 items: out.items.clone(),
                 open: out.tail,
                 gap_dropped,
+                size,
+                mtime_ns,
             },
         );
+        self.dirty = true;
         out.items
     }
 
@@ -881,19 +902,31 @@ impl YouStore {
     }
 
     /// Atomic save, mode 600. A read-only store (contended lock, no home)
-    /// saves nothing.
+    /// saves nothing, and neither does a run that changed no entry.
     pub(crate) fn save(&mut self) {
-        if !self.persist {
-            return;
-        }
         if self.trim {
             let cutoff = (chrono::Utc::now() - chrono::Duration::days(TRIM_KEEP_DAYS))
                 .format("%Y-%m-%dT%H:%M:%S")
                 .to_string();
             let visited = &self.visited;
+            let before = self.cache.entries.len();
             self.cache.entries.retain(|sid, e| {
                 visited.contains(sid) || e.items.last().is_some_and(|i| i.ts >= cutoff)
             });
+            self.dirty |= self.cache.entries.len() != before;
+        }
+        self.write();
+    }
+
+    /// A mid-walk save that prunes nothing: a read killed before its end
+    /// (the boards bound it) keeps the entries it already walked.
+    pub(crate) fn checkpoint(&mut self) {
+        self.write();
+    }
+
+    fn write(&mut self) {
+        if !self.persist || !self.dirty {
+            return;
         }
         let Ok(doc) = serde_json::to_vec(&self.cache) else {
             return;
@@ -901,7 +934,15 @@ impl YouStore {
         let Some(parent) = self.path.parent() else {
             return;
         };
-        let _ = std::fs::create_dir_all(parent);
+        // The store copies the operator's words out of the transcript
+        // store, so it keeps that store's modes: 0700 folder, 0600 file.
+        use std::os::unix::fs::PermissionsExt;
+        let private = std::fs::create_dir_all(parent).and_then(|()| {
+            std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))
+        });
+        if private.is_err() {
+            return;
+        }
         // Named after the cache file: two stores share one directory.
         let mut tmp = self.path.clone().into_os_string();
         tmp.push(".tmp");
@@ -920,8 +961,18 @@ impl YouStore {
         if f.write_all(&doc).is_err() {
             return;
         }
-        let _ = std::fs::rename(&tmp, &self.path);
+        if std::fs::rename(&tmp, &self.path).is_ok() {
+            self.dirty = false;
+        }
     }
+}
+
+/// A file's mtime in ns since the epoch, 0 when the platform gives none.
+fn mtime_ns(meta: &std::fs::Metadata) -> u64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX))
 }
 
 /// A walk from byte zero, with the count of gap entries no item holds.
@@ -982,6 +1033,28 @@ pub(crate) struct YouInputs<'a> {
     pub capture_dir: PathBuf,
 }
 
+/// The registry's display-name join, typed once (R1): session id to name.
+/// Rows missing either field drop out.
+fn registry_names(registry: &[Value]) -> std::collections::HashMap<String, String> {
+    registry
+        .iter()
+        .filter_map(|reg| {
+            let row: RegistryName = serde_json::from_value(reg.clone()).ok()?;
+            (!row.harness_session_id.is_empty() && !row.name.is_empty())
+                .then(|| (row.harness_session_id, row.name))
+        })
+        .collect()
+}
+
+/// The two registry fields the display-name joins read.
+#[derive(serde::Deserialize, Default)]
+struct RegistryName {
+    #[serde(default)]
+    harness_session_id: String,
+    #[serde(default)]
+    name: String,
+}
+
 /// One You row per session whose transcript carries typed turns inside the
 /// window, newest first: every registry-named claude session, plus every
 /// capture-dir session (`*.scan.json` names the transcript) the registry
@@ -1006,17 +1079,7 @@ pub(crate) fn project_you(inputs: &YouInputs) -> Vec<Value> {
         .unwrap_or(0);
     // Display names from the registry across every harness, keyed by session
     // id; the capture-dir leg falls back to the id's first eight chars.
-    let names: BTreeMap<&str, &str> = inputs
-        .registry
-        .iter()
-        .filter_map(|reg| {
-            let sid = reg.get("harness_session_id")?.as_str()?;
-            let name = reg.get("name")?.as_str()?;
-            (!sid.is_empty() && !name.is_empty())
-                .then(|| (sid, name))
-                .or(None)
-        })
-        .collect();
+    let names = registry_names(inputs.registry);
     // The walk list: registry claude rows first (the shape the Me rows have
     // always read), then capture-dir sessions the registry missed.
     let mut sessions: Vec<(String, PathBuf)> = Vec::new();
@@ -1041,7 +1104,8 @@ pub(crate) fn project_you(inputs: &YouInputs) -> Vec<Value> {
         }
     }
     for (sid, transcript) in capture_sessions(&inputs.capture_dir, now) {
-        if seen.insert(sid.clone()) {
+        let may_read = crate::own_conversations::may_read(&inputs.home_root, &sid);
+        if may_read && seen.insert(sid.clone()) {
             sessions.push((sid, transcript));
         }
     }
@@ -1384,6 +1448,10 @@ pub(crate) struct AskTurn {
     pub after_question: bool,
 }
 
+/// How often a long walk saves what it has: a cold 30-day reach measured
+/// 63 s, past the boards' 30 s bound on the read.
+const CHECKPOINT_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// The asks reached back to `since` (a `YYYY-MM-DD` date): every transcript
 /// on disk touched since the date, through the same splitter, keeping items
 /// stamped on or after it, oldest first. The walk advances a trimmed store
@@ -1401,13 +1469,26 @@ pub(crate) fn ask_turns_since(
     let lock = crate::gh_budget::FileLock::try_acquire(&crate::gh_budget::lock_path(cache_path));
     let persist = lock.is_ok();
     let mut store = YouStore::open_trimmed(cache_path.to_path_buf(), persist);
+    // Display names from the registry, keyed by session id: a turn's name is
+    // the session's registry handle, or empty when none stands - the id
+    // never reads as a name.
+    let names = registry_names(inputs.registry);
     store.with_spawned(spawned_sessions(inputs.registry));
     let mut turns: Vec<AskTurn> = Vec::new();
+    let mut saved_at = std::time::Instant::now();
     for (sid, path, project) in since_transcripts(&inputs.projects_dir, codex_dir, since_epoch) {
+        if !crate::own_conversations::may_read(&inputs.home_root, &sid) {
+            continue;
+        }
+        if saved_at.elapsed() >= CHECKPOINT_EVERY {
+            store.checkpoint();
+            saved_at = std::time::Instant::now();
+        }
         let acked = crate::operator_turns::read_acked_turn_ids(
             &crate::operator_turns::ledger_path(&inputs.capture_dir, &sid),
         )
         .unwrap_or_default();
+        let turn_name = names.get(sid.as_str()).cloned().unwrap_or_default();
         let mut asked = false;
         for item in store.advance(&path, &sid, &bus) {
             let after_question = std::mem::replace(&mut asked, ends_on_question(&item));
@@ -1416,7 +1497,7 @@ pub(crate) fn ask_turns_since(
             }
             turns.push(AskTurn {
                 session_id: sid.clone(),
-                name: sid.get(..8).unwrap_or(&sid).to_string(),
+                name: turn_name.clone(),
                 state: item_state(&item, &acked),
                 reply_excerpt: reply_excerpt(&item.end_reply, &item.reply_text),
                 turn_id: item.turn_id,

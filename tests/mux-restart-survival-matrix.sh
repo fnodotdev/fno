@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# The test drives fno-agent itself, so it stands for the front door.
+export FNO_FRONT_DOOR=1
 
 # The restart survival matrix: every kind of pane, view and daemon row,
 # measured across three restarts (the mux server alone, the agents daemon

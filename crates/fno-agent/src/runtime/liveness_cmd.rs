@@ -224,7 +224,7 @@ fn answer_row(
         "handle": handle,
         "name": row.map(|r| r.name.clone()),
         "transcript_path": row.and_then(|r| r.transcript_path.clone()),
-        "transcript_age_s": probe.and_then(|p| p.last_activity_age_s),
+        "transcript_age_s": probe.and_then(|p| p.real_age_now()),
         "transcript_age_basis": probe.and_then(|p| p.last_activity_basis.clone()),
         "pid": pid,
         "pid_alive": pid.map(|p| !crate::daemon::pid_is_gone(p)),

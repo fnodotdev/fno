@@ -1,5 +1,5 @@
-//! Refusal rate over the trailing N tool calls: the cheapest available proxy
-//! for context degradation, no model introspection needed. Feeds the
+//! Refusal rate over the trailing N tool calls: the share of those calls
+//! that were refused or failed. Feeds the
 //! `refusal_rate` reading in `lead_checkin.rs`.
 //!
 //! The bucket set is the union of the 7 patterns proven against a live
