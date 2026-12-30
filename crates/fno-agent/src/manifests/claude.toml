@@ -98,7 +98,8 @@ region = "bottom_non_empty_lines(8)"
 # match here would let an idle rule win while a menu is up - a false-ready. Both
 # cases is the safe direction (it can only make `blocked` fire more readily).
 gate = { all = [
-  { any = [ { contains = "enter to select" }, { contains = "Enter to select" } ] },
+  # "confirm" is the footer of "Exit plan mode?".
+  { any = [ { contains = "enter to select" }, { contains = "Enter to select" }, { contains = "enter to confirm" }, { contains = "Enter to confirm" } ] },
   { any = [ { contains = "esc to cancel" }, { contains = "Esc to cancel" } ] },
   { not = { any = [ { contains = "esc to interrupt" }, { contains = "Esc to interrupt" } ] } },
 ] }

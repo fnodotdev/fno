@@ -1092,6 +1092,13 @@ mod tests {
         for key in [&b"1"[..], b"h", b"\r"] {
             core.input_tail_at(pane, key, t0 + Duration::from_secs(10));
         }
+        show(
+            &mut core,
+            "Exit plan mode?\r\n\r\nClaude wants to exit plan mode\r\n\r\n\
+             \u{276f} 1. Yes, and switch to default\r\n  2. No\r\n\r\n\
+             enter to confirm \u{b7} esc to cancel\r\n",
+        );
+        core.input_tail_at(pane, b"1", t0 + Duration::from_secs(20));
         assert_eq!(journal_rows(&dir, "operator_typing").len(), 1);
         assert!(journal_rows(&dir, "operator_submit").is_empty());
         std::env::remove_var("FNO_AGENT_HOME");
