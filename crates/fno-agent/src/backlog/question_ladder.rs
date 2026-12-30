@@ -280,8 +280,8 @@ fn team_rung(team: &Team, machine: Option<&str>, interval: i64) -> Value {
 /// Whether the rung sits on another machine, where this one can neither
 /// wake it nor read its beat.
 pub(crate) fn rung_elsewhere(rung: &Value) -> bool {
-    rung.get("machine")
-        .and_then(Value::as_str)
+    rung["machine"]
+        .as_str()
         .is_some_and(|m| m != crate::claims::machine_id())
 }
 

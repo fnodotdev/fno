@@ -1271,10 +1271,7 @@ pub fn run_clear(req: &ClearRequest) -> ClearAnswer {
                     ));
                     continue;
                 }
-                let name = rung
-                    .get("holder_name")
-                    .and_then(Value::as_str)
-                    .filter(|_| holds_rung);
+                let name = rung["holder_name"].as_str().filter(|_| holds_rung);
                 ruled_by = Some(name.unwrap_or(agent).to_string());
             }
             if !allowed && lead_withdraw {

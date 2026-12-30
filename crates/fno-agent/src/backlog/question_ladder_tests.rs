@@ -468,10 +468,8 @@ fn the_first_rung_is_the_parent_lead_then_the_node_lead_on_any_machine() {
     let placed = |w: &World, r: &Reach| {
         let rung = place_in(w, cwd, Some("n-1"), Some("s-w"), None, r)?;
         Some((
-            rung.get("holder_session")?.as_str()?.to_string(),
-            rung.get("machine")
-                .and_then(Value::as_str)
-                .map(str::to_string),
+            rung["holder_session"].as_str()?.to_string(),
+            rung["machine"].as_str().map(str::to_string),
         ))
     };
     let here = |s: &str| Some((s.to_string(), None));

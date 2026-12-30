@@ -374,11 +374,11 @@ fn closes_and_moves_merge_questions() {
         &ladder,
     );
     let (asked, _) = crate::question_intake::question_rows(&index);
-    let back = asked.get("D2").and_then(|row| row.get("data")).unwrap();
+    let back = asked.get("D2").map(|row| &row["data"]).unwrap();
     assert_eq!(
         back.pointer("/rung/level").and_then(|v| v.as_str()),
         Some("user")
     );
     assert!(back.get(crate::merge_ask::STAMP).is_none());
-    assert!(back.get("why_user").is_some());
+    assert!(back["why_user"].is_string());
 }
