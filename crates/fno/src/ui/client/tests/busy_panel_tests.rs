@@ -65,6 +65,23 @@ fn busy_decisions_panel_clean_layout_moves_nothing() {
     view.layout.agents.push(held);
     bell::apply_busy_gate(&mut view);
     assert!(!view.bell.open, "a closed panel stays closed");
+
+    // The hold ends while its queued prompt waits.
+    let row = view.layout.agents.last_mut().expect("the held row");
+    row.held_conversation = false;
+    row.dnd = false;
+    bell::apply_busy_gate(&mut view);
+    assert!(
+        !view.bell.open,
+        "a queue left by the typing hold is not busy"
+    );
+
+    // It drains, and later mail on the same row counts again.
+    view.layout.agents.last_mut().expect("the row").mail_held = Some(0);
+    bell::apply_busy_gate(&mut view);
+    view.layout.agents.last_mut().expect("the row").mail_held = Some(1);
+    bell::apply_busy_gate(&mut view);
+    assert!(view.bell.open, "a fresh queue opens the panel");
 }
 
 // AC2-HP: a close during busy latches the force-open off for the rest of

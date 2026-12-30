@@ -55,6 +55,9 @@ pub(crate) struct Panel {
     /// not route to the panel and a click outside neither closes nor
     /// swallows, so a mid-typing reveal never steals input.
     pub(super) busy_revealed: bool,
+    /// Rows whose held-mail queue began under a typing hold. The queue can
+    /// outlast the hold, so it does not count until it drains.
+    typed_queue: std::collections::BTreeSet<String>,
 }
 
 /// The generation a decisions-board load answers with; the panel's own
@@ -159,6 +162,7 @@ impl Panel {
             busy_forced: false,
             busy_latch: false,
             busy_revealed: false,
+            typed_queue: std::collections::BTreeSet::new(),
         }
     }
 }
@@ -247,12 +251,16 @@ pub(crate) fn adopt(view: &mut View) {
 /// Busy mode's predicate: any agent row carrying busy state, the same
 /// fields the badges paint - a dnd hold (`[DND]`) or held mail
 /// (`[N queued]`). A `[HELD]` row never counts: the person's own typing
-/// arms that hold, so counting it opens the panel over every message.
+/// arms that hold, so counting it opens the panel over every message. A
+/// queue left over from that hold does not count either.
 fn layout_busy(view: &View) -> bool {
     view.layout
         .agents
         .iter()
-        .any(|a| !a.held_conversation && (a.dnd || a.mail_held.unwrap_or(0) > 0))
+        .filter(|a| !a.held_conversation)
+        .any(|a| {
+            a.dnd || (a.mail_held.unwrap_or(0) > 0 && !view.bell.typed_queue.contains(&a.name))
+        })
 }
 
 /// Busy mode shows the decisions side panel: while a row is busy,
@@ -262,6 +270,16 @@ fn layout_busy(view: &View) -> bool {
 /// clears; a panel the operator opened by hand never moves. Runs from the
 /// tick every frame, beside the bell's kick, reading in-memory state only.
 pub(crate) fn apply_busy_gate(view: &mut View) {
+    view.bell.typed_queue = view
+        .layout
+        .agents
+        .iter()
+        .filter(|a| {
+            a.held_conversation
+                || (a.mail_held.unwrap_or(0) > 0 && view.bell.typed_queue.contains(&a.name))
+        })
+        .map(|a| a.name.clone())
+        .collect();
     let busy = layout_busy(view);
     let was_busy = view.bell.busy_seen;
     view.bell.busy_seen = busy;
