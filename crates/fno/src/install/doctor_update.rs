@@ -1793,6 +1793,41 @@ fn chained_restart_if_drifted(binary: &Path, dry_run: bool) {
     }
 }
 
+/// The `--adopt` door's restart: swap a daemon that runs an older build, and
+/// return what the closing line adds when it could not.
+pub(crate) fn restart_after_adopt(agent: &Path) -> String {
+    let home = fno_agent::paths::AgentsHome::from_env();
+    if let Some(hold) = fno_agent::hold_marker::read_hold(&home) {
+        return adopt_restart_note(Some(&hold.reason), None, Ok(String::new()));
+    }
+    chained_restart_if_drifted(agent, false);
+    let failure = RESTART_FAILURE.get();
+    adopt_restart_note(None, failure, daemon_verdict(agent, failure))
+}
+
+/// Empty when the new daemon serves, or none runs.
+pub(crate) fn adopt_restart_note(
+    hold: Option<&str>,
+    failure: Option<&RestartFailure>,
+    verdict: Result<String, String>,
+) -> String {
+    if let Some(reason) = hold {
+        return format!(
+            " The daemon restart is held ({reason}). `fno restart --release` lifts the hold and starts the new daemon. Your agents keep running."
+        );
+    }
+    let line = match verdict {
+        Ok(_) if failure.is_none() => return String::new(),
+        Ok(line) | Err(line) => line,
+    };
+    let run = if line.contains("run `fno restart`") {
+        ""
+    } else {
+        " Run `fno restart`."
+    };
+    format!(" But {line}.{run} It restarts the daemon, and your agents keep running.")
+}
+
 /// Why the chained restart did not succeed.
 pub(crate) struct RestartFailure {
     line: String,

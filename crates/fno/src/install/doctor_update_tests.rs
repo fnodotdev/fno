@@ -763,6 +763,19 @@ fn a_restart_that_never_finishes_fails_the_closing_verdict_of_a_fresh_daemon() {
 
     let line = verdict_after("exit 0", ample).unwrap();
     assert_eq!(line, "daemon pid 7 runs the build on disk (abc123)");
+
+    // The adopt door's closing line: quiet on success, else the one command.
+    assert_eq!(adopt_restart_note(None, None, Ok(line)), "");
+    let held = adopt_restart_note(Some("incident"), None, Ok(String::new()));
+    assert!(held.contains("held (incident)"), "{held}");
+    assert!(held.contains("`fno restart --release`"), "{held}");
+    let old = adopt_restart_note(
+        None,
+        None,
+        Err("daemon pid 7 still runs an older build".into()),
+    );
+    assert!(old.contains("Run `fno restart`."), "{old}");
+    assert!(old.contains("agents keep running"), "{old}");
 }
 
 /// The update's own cleanup call: the argv the full cleanup limits, and the

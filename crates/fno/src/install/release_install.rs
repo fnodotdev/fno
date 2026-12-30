@@ -577,8 +577,11 @@ pub(crate) fn adopt_release(unpacked: &Path) -> i32 {
             ),
         }
     }
+    // The files are in place. A daemon that started on the older build keeps
+    // serving it while any agent is live, so swap it now.
+    let restart = crate::doctor_update::restart_after_adopt(&bin.join("fno-agent"));
     println!(
-        "fno update: done; {} runs {running}.",
+        "fno update: done; {} runs {running}.{restart}",
         bin.join(FRONT_DOOR).display()
     );
     0
@@ -726,8 +729,17 @@ pub(crate) fn update(channel: &InstallChannel, dry_run: bool, force: bool) -> i3
     // The new binary does it, so the pin names the release just installed.
     crate::doctor_update::move_codex_release_pin(&bin.join("fno-agent"));
     refresh_plugin_tree(&bin);
-    println!("fno update: done; {} runs {want}. Restart the daemon and mux to run the new code: fno restart --mux. This ends live mux sessions.", bin.join(FRONT_DOOR).display());
+    println!("{}", closing_lines(&bin.join(FRONT_DOOR), &want));
     0
+}
+
+/// What `fno update` prints last. The daemon restart keeps agents running, so
+/// it is the ask; the mux restart ends sessions, so it is optional.
+fn closing_lines(front_door: &Path, want: &str) -> String {
+    format!(
+        "fno update: optional: `fno restart --mux` also restarts the mux server. This ends live mux sessions.\nfno update: done; {} runs {want}. Run `fno restart` to run the new daemon. Your agents keep running.",
+        front_door.display()
+    )
 }
 
 fn floor_cache_path() -> PathBuf {
@@ -1034,6 +1046,12 @@ mod tests {
             ]
         );
         assert!(receipt_links("not toml [").is_empty());
+        // The update's last line asks for the restart that keeps agents.
+        let closing = closing_lines(Path::new("/b/fno"), "0.0.26");
+        let last = closing.lines().last().unwrap();
+        assert!(last.contains("Run `fno restart` to"), "{last}");
+        assert!(last.contains("agents keep running"), "{last}");
+        assert!(!last.contains("--mux"), "{last}");
     }
 
     /// A tiny two-commit git repo with one tag: the ordering-probe harness.
