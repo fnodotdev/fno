@@ -394,7 +394,8 @@ impl Core {
             &self.attached,
             &|a| self.worker_pane_for_agent(a),
         )
-        .map(|i| ("pane", &self.agents[i]))
+        .and_then(|i| self.agents.get(i))
+        .map(|a| ("pane", a))
         .or_else(|| {
             crate::thread_viewer::row_for_pane(&self.portals, pane, &self.agents)
                 .map(|a| ("portal", a))
