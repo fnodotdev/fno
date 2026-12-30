@@ -396,20 +396,35 @@ pub(crate) fn read_mux_members() -> Result<Vec<(String, String)>, String> {
 pub(crate) struct PortalSeats(Vec<fno_proto::PortalSlot>);
 
 impl PortalSeats {
-    /// Read the squad store under the state root that holds `home`. A
-    /// missing or unreadable store reads as no portal: a row keeps only on a
-    /// positive fact.
+    /// Read every squad store that can name a row of `home`: the default
+    /// server's `squads.json` and each named server's `squads.<name>.json`,
+    /// under the state root's mux folder and, for a `FNO_AGENT_HOME` mux,
+    /// beside the registry. A missing or unreadable store reads as no portal:
+    /// a row keeps only on a positive fact.
     pub(crate) fn read(home: &crate::paths::AgentsHome) -> Self {
-        let Some(root) = home.root().parent() else {
-            return Self::default();
-        };
-        let path = crate::state_layout::place(root, "squads.json");
-        std::fs::read_to_string(path)
-            .map(|raw| Self::parse(&raw))
-            .unwrap_or_default()
+        let mut dirs = vec![home.root().to_path_buf()];
+        if let Some(root) = home.root().parent() {
+            let store = crate::state_layout::place(root, "squads.json");
+            dirs.extend(store.parent().map(std::path::Path::to_path_buf));
+        }
+        let stores = dirs
+            .iter()
+            .filter_map(|dir| std::fs::read_dir(dir).ok())
+            .flat_map(|files| files.flatten())
+            .filter(|file| {
+                let name = file.file_name();
+                let name = name.to_string_lossy();
+                name.starts_with("squads.") && name.ends_with(".json")
+            });
+        Self(
+            stores
+                .filter_map(|file| std::fs::read_to_string(file.path()).ok())
+                .flat_map(|raw| Self::parse(&raw))
+                .collect(),
+        )
     }
 
-    fn parse(raw: &str) -> Self {
+    fn parse(raw: &str) -> Vec<fno_proto::PortalSlot> {
         #[derive(Default, serde::Deserialize)]
         struct Store {
             #[serde(default)]
@@ -431,15 +446,13 @@ impl PortalSeats {
             portal: Option<fno_proto::PortalSlot>,
         }
         let store: Store = serde_json::from_str(raw).unwrap_or_default();
-        Self(
-            store
-                .squads
-                .into_iter()
-                .flat_map(|squad| squad.tab_trees)
-                .flat_map(|tree| tree.slots)
-                .filter_map(|slot| slot.portal)
-                .collect(),
-        )
+        store
+            .squads
+            .into_iter()
+            .flat_map(|squad| squad.tab_trees)
+            .flat_map(|tree| tree.slots)
+            .filter_map(|slot| slot.portal)
+            .collect()
     }
 
     /// Does a portal show this row? The captured session id decides. A seat

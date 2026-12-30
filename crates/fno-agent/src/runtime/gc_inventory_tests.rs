@@ -76,8 +76,10 @@ fn portal_seats_read_from_the_squad_store_name_the_shown_row() {
     let shown = entry("reviewer", "codex", "sid-shown");
     let other = entry("other", "codex", "sid-other");
     assert!(!PortalSeats::read(&home).shows(&shown));
+    // A named server's store.
+    std::fs::create_dir_all(root.path().join("mux")).unwrap();
     std::fs::write(
-        root.path().join("squads.json"),
+        root.path().join("mux/squads.work.json"),
         r#"{"squads":[{"tab_trees":[{"tree":{"slot":"portal0"},"slots":[{"name":"portal0","binding":"shell","portal":{"index":0,"row":"sid-shown","session_id":"sid-shown"}}]}]}]}"#,
     )
     .unwrap();

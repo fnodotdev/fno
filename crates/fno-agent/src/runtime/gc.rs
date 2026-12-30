@@ -3566,10 +3566,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The measured failure (2026-12-27): a spawn row whose newest stop was
-    /// an open person park was reaped by the hourly clean-up, so the wake
-    /// its answer bought found no row. The keep holds the row while the
-    /// park is open; a withdrawn question releases it to the idle window.
     #[test]
     fn a_portal_keeps_a_quiet_row_until_its_work_is_done() {
         let shown = GcRow {
@@ -3601,6 +3597,10 @@ mod tests {
         assert_eq!(gc_decide(&exited, 900).0, GcAction::Retire);
     }
 
+    /// The measured failure (2026-12-27): a spawn row whose newest stop was
+    /// an open person park was reaped by the hourly clean-up, so the wake
+    /// its answer bought found no row. The keep holds the row while the
+    /// park is open; a withdrawn question releases it to the idle window.
     #[test]
     fn a_person_park_holds_the_row_until_its_question_closes() {
         use std::collections::HashMap;
