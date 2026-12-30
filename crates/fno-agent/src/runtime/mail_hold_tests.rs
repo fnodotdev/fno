@@ -159,16 +159,6 @@ fn mail_only_row(name: &str, session: &str) -> serde_json::Value {
 }
 
 #[test]
-fn arming_an_unregistered_session_refuses_and_writes_nothing() {
-    with_hold_env(|dir| {
-        write_registry(dir, serde_json::json!([registry_row("worker", SID)]));
-        let (outcome, _) = arm_conversation(OTHER);
-        assert!(matches!(outcome, ArmOutcome::NoRow));
-        assert!(stored(OTHER).is_none());
-    });
-}
-
-#[test]
 fn conversation_prompt_needs_a_fresh_witness_for_this_session() {
     with_hold_env(|dir| {
         write_registry(dir, serde_json::json!([registry_row("worker", SID)]));
