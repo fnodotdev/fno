@@ -13,6 +13,8 @@ struct PaneTransport {
     fno_id: Option<String>,
     hold_pass: bool,
     paste: bool,
+    /// The pane's harness; `None` for the interrupt key, which asks no screen.
+    submit_check: Option<String>,
 }
 
 /// Harnesses whose composer takes a bracketed paste.
@@ -31,6 +33,14 @@ pub(crate) fn pasted(line: &str) -> String {
 
 impl crate::claude_attach::ControlTransport for PaneTransport {
     fn send_line(&mut self, line: &str) -> io::Result<()> {
+        // Read again right before the submit: a screen can change after the text.
+        if let (true, Some(harness)) = (line == "\r", &self.submit_check) {
+            if !self.address.parse::<u64>().is_ok_and(|pane| {
+                crate::mail_cli::pane_prepare::takes_submit(&self.server, pane, harness)
+            }) {
+                return Err(io::Error::other("screen does not take text"));
+            }
+        }
         let framed = if self.paste {
             pasted(line)
         } else {
@@ -176,6 +186,7 @@ pub(crate) fn deliver_via_pane_state(
             .pass
             .is_some(),
         paste: takes_paste(&row_hosted),
+        submit_check: Some(row_hosted.clone()),
     };
     let typed_since = now_ms();
     let marker = typed_marker(text);
@@ -245,6 +256,7 @@ pub(crate) fn interrupt_via_pane(session: &str, address: &str) -> Result<(), &'s
         fno_id: Some(session.to_string()),
         hold_pass: false,
         paste: false,
+        submit_check: None,
     };
     use crate::claude_attach::ControlTransport as _;
     transport.send_line("\x1b").map_err(|_| "io-error")

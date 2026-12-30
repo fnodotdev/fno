@@ -9,11 +9,80 @@ use super::*;
 /// types, just framed for a keeper instead of a mux pane.
 struct KeeperTransport {
     stream: std::os::unix::net::UnixStream,
+    harness: String,
+}
+
+/// The keeper's replayed output as a screen. An Identify asks for the replay;
+/// no answer is no screen.
+fn keeper_screen(stream: &std::os::unix::net::UnixStream) -> Option<crate::screen::OwnedScreen> {
+    use crate::pane_keeper::{decode, encode, Decode, Frame};
+    use std::io::{Read, Write};
+    #[derive(serde::Deserialize)]
+    struct Size {
+        rows: u16,
+        cols: u16,
+    }
+    let mut stream = stream;
+    stream.write_all(&encode(&Frame::Identify)).ok()?;
+    stream
+        .set_read_timeout(Some(Duration::from_millis(200)))
+        .ok()?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    let mut grid: Option<crate::screen::TerminalGrid> = None;
+    let mut buf: Vec<u8> = Vec::new();
+    let mut chunk = [0u8; 8192];
+    while std::time::Instant::now() < deadline {
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            // Quiet after the reply: the replay is complete.
+            Err(_) if grid.is_some() => break,
+            Err(_) => continue,
+        }
+        loop {
+            match decode(&buf) {
+                Decode::NeedMore => break,
+                Decode::Violation(_) => return None,
+                Decode::Frame(frame, used) => {
+                    buf.drain(..used);
+                    match (frame, grid.as_mut()) {
+                        (Frame::IdentifyReply(json), _) => {
+                            let size: Size = serde_json::from_slice(&json).ok()?;
+                            grid = Some(crate::screen::TerminalGrid::new(size.rows, size.cols));
+                        }
+                        (Frame::Output(bytes), Some(grid)) => grid.feed(&bytes),
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    let _ = stream.set_read_timeout(None);
+    grid.map(|g| g.snapshot())
+}
+
+/// [`crate::mail_cli::pane_prepare::shows_composer`] for a keeper thread.
+/// `submit` asks only that nothing blocks: the composer now holds the text.
+fn keeper_takes_text(stream: &std::os::unix::net::UnixStream, harness: &str, submit: bool) -> bool {
+    let Some(screen) = keeper_screen(stream) else {
+        return false;
+    };
+    let Some(Ok(manifest)) = crate::manifest::load_manifest(harness, None) else {
+        return false;
+    };
+    if submit {
+        !manifest.any_blocked(&screen.view())
+    } else {
+        manifest.composer_open(&screen.view())
+    }
 }
 
 impl crate::claude_attach::ControlTransport for KeeperTransport {
     fn send_line(&mut self, line: &str) -> io::Result<()> {
         use std::io::Write;
+        if line == "\r" && !keeper_takes_text(&self.stream, &self.harness, true) {
+            return Err(io::Error::other("screen does not take text"));
+        }
         self.stream.write_all(&crate::pane_keeper::encode(
             &crate::pane_keeper::Frame::Input(line.as_bytes().to_vec()),
         ))?;
@@ -137,7 +206,13 @@ pub fn deliver_via_keeper_socket_in(
         // honest outcome, and the reason names why nothing was pasted.
         return Err(reason);
     }
-    let mut transport = KeeperTransport { stream };
+    if !keeper_takes_text(&stream, &target.hosted_harness, false) {
+        return Err("prompt-unread");
+    }
+    let mut transport = KeeperTransport {
+        stream,
+        harness: target.hosted_harness.clone(),
+    };
     let typed_since = now_ms();
     // The typed turn's opening line (unchanged by the one-line flattening)
     // is the content marker the confirm greps for: recorded verbatim once

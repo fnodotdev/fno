@@ -30,11 +30,13 @@ struct Script {
     accept_session: Option<String>,
     /// How long after the CR the acceptance lands.
     accept_delay_ms: u64,
-    /// Total `Output` bytes a background flooder streams from connect time.
+    /// Total `Output` bytes a background flooder streams from the submit on.
     /// The completion signal lands on this channel when the last byte is
     /// written; a budget-long flood only completes if the injector drains.
     flood_bytes: usize,
     flood_done: Option<std::sync::mpsc::Sender<()>>,
+    /// What an Identify replays; `None` is pi's open composer, `""` no answer.
+    screen: Option<&'static str>,
 }
 
 struct Rig {
@@ -103,6 +105,38 @@ fn record_turn(rig: &Rig, session: &str, text: &str) {
     writeln!(f, "{line}").unwrap();
 }
 
+/// The flood thread writes `flood_bytes` of Output with BLOCKING writes,
+/// exactly like the real keeper's pty-reader relay: if the injector stops
+/// draining, the writes stall mid-buffer and the completion signal never fires.
+fn spawn_flood(stream: &std::os::unix::net::UnixStream, script: &Script) {
+    let mut writer = stream.try_clone().unwrap();
+    let done = script.flood_done.clone();
+    let total = script.flood_bytes;
+    std::thread::spawn(move || {
+        use std::io::Write;
+        let frame_body = [0x20u8; 8192];
+        let mut written = 0usize;
+        while written < total {
+            let n = total - written;
+            let body = &frame_body[..n.min(frame_body.len())];
+            if writer
+                .write_all(&fno_agent::pane_keeper::encode(&Frame::Output(
+                    body.to_vec(),
+                )))
+                .is_err()
+            {
+                break;
+            }
+            written += body.len();
+        }
+        if written >= total {
+            if let Some(done) = done {
+                let _ = done.send(());
+            }
+        }
+    });
+}
+
 /// The fake keeper: binds `sock`, accepts the inject's connection, records
 /// every decoded frame, and plays `script` (paint on paste, acceptance on
 /// CR). Joining returns the frames in arrival order; an `Input` frame per
@@ -118,39 +152,8 @@ fn spawn_keeper(rig: &Rig, text: &str, script: Script) -> std::thread::JoinHandl
             let Ok((mut stream, _)) = listener.accept() else {
                 return Vec::new();
             };
-            // The flood thread writes `flood_bytes` of Output with BLOCKING
-            // writes, exactly like the real keeper's pty-reader relay: if the
-            // injector stops draining, the writes stall mid-buffer and the
-            // completion signal never fires.
-            if script.flood_bytes > 0 {
-                let mut writer = stream.try_clone().unwrap();
-                let done = script.flood_done.clone();
-                let total = script.flood_bytes;
-                std::thread::spawn(move || {
-                    use std::io::Write;
-                    let frame_body = [0x20u8; 8192];
-                    let mut written = 0usize;
-                    while written < total {
-                        let n = total - written;
-                        let body = &frame_body[..n.min(frame_body.len())];
-                        if writer
-                            .write_all(&fno_agent::pane_keeper::encode(&Frame::Output(
-                                body.to_vec(),
-                            )))
-                            .is_err()
-                        {
-                            break;
-                        }
-                        written += body.len();
-                    }
-                    if written >= total {
-                        if let Some(done) = done {
-                            let _ = done.send(());
-                        }
-                    }
-                });
-            }
             let mut frames: Vec<Frame> = Vec::new();
+            let mut flood = script.flood_bytes > 0;
             let mut buf: Vec<u8> = Vec::new();
             let mut chunk = [0u8; 8192];
             'outer: loop {
@@ -161,6 +164,20 @@ fn spawn_keeper(rig: &Rig, text: &str, script: Script) -> std::thread::JoinHandl
                         Decode::Frame(frame, used) => {
                             buf.drain(..used);
                             let is_cr = matches!(&frame, Frame::Input(b) if b.as_slice() == b"\r");
+                            if matches!(frame, Frame::Identify) {
+                                use std::io::Write;
+                                let screen = script.screen.unwrap_or("  1.0%/200k (auto)");
+                                if !screen.is_empty() {
+                                    for reply in [
+                                        Frame::IdentifyReply(br#"{"rows":24,"cols":80}"#.to_vec()),
+                                        Frame::Output(screen.as_bytes().to_vec()),
+                                    ] {
+                                        let _ = stream
+                                            .write_all(&fno_agent::pane_keeper::encode(&reply));
+                                    }
+                                }
+                                continue;
+                            }
                             frames.push(frame);
                             if matches!(&frames.last(), Some(Frame::Input(_))) && !is_cr {
                                 // The paste: the TUI paints the draft.
@@ -171,6 +188,9 @@ fn spawn_keeper(rig: &Rig, text: &str, script: Script) -> std::thread::JoinHandl
                                     ));
                                     let _ = stream.flush();
                                 }
+                            }
+                            if is_cr && std::mem::take(&mut flood) {
+                                spawn_flood(&stream, &script);
                             }
                             if is_cr {
                                 // The submit: acceptance lands after its delay.
@@ -346,4 +366,33 @@ fn unconfirmable_lane_keeps_draining_keeper_output() {
     // confirm_or_withdraw cadence no longer re-Enters per window.
     assert_eq!(submit_count(&handle.join().unwrap()), 3);
     std::fs::remove_dir_all(&rig.dir).ok();
+}
+
+#[test]
+fn a_screen_that_takes_keys_or_cannot_be_read_keeps_the_mail() {
+    for (tag, screen) in [
+        ("footer", "  enter select · esc back"),
+        ("unread", ""),
+    ] {
+        let rig = rig(tag);
+        row_for(&rig, "pi", "sess-keep");
+        let script = Script {
+            screen: Some(screen),
+            ..Default::default()
+        };
+        let handle = spawn_keeper(&rig, ENVELOPE, script);
+        let outcome = deliver_via_keeper_socket_in(
+            &rig.home,
+            Some(&fno_agent::pi::PiStore::cwd_scoped(rig.pi_root.clone())),
+            &rig.grok_root,
+            "sess-keep",
+            ENVELOPE,
+            2,
+            10,
+            0,
+        );
+        assert_eq!(outcome, Err("prompt-unread"), "{tag}");
+        assert_eq!(submit_count(&handle.join().unwrap()), 0, "{tag}");
+        std::fs::remove_dir_all(&rig.dir).ok();
+    }
 }

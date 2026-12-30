@@ -77,7 +77,7 @@ gate = { all = [
 ] }
 
 # The bordered composer above a two-line status bar, which idle_prompt's three
-# lines miss. A numbered row is a choice list, not the composer.
+# lines miss. A numbered row is not the composer.
 [[rule]]
 id = "bordered_composer"
 state = "idle"

@@ -340,10 +340,35 @@ pub(crate) fn shows_composer(session: &str, pane: u64, harness: &str) -> bool {
     })
 }
 
+/// True when the pane may still take the submit: a readable screen that no
+/// blocked rule matches. The composer holds the text now, so no idle rule is
+/// asked for.
+pub(crate) fn takes_submit(session: &str, pane: u64, harness: &str) -> bool {
+    let Ok(frame) = plain_frame(session, pane) else {
+        return false;
+    };
+    let Some(Ok(manifest)) = crate::manifest::load_manifest(harness, None) else {
+        return false;
+    };
+    !manifest.any_blocked(&crate::readiness::ScreenView {
+        visible_text: &frame,
+        cursor_row: 0,
+        cursor_col: 0,
+        osc_title: None,
+        osc_progress: None,
+    })
+}
+
 /// True when every pane the mux shows for claude `session` reads as an open
 /// composer: a write down its control socket lands on that same screen. No
 /// pane, no screen to protect.
 pub(crate) fn session_panes_take_text(session: &str) -> bool {
+    session_panes_all(session, |pane| shows_composer("", pane, "claude"))
+}
+
+/// `check` over each of `session's` panes. An unreadable answer from the mux
+/// fails; no mux binary means no pane.
+pub(crate) fn session_panes_all(session: &str, check: impl Fn(u64) -> bool) -> bool {
     #[derive(serde::Deserialize)]
     struct PaneRef {
         pane_id: u64,
@@ -352,13 +377,13 @@ pub(crate) fn session_panes_take_text(session: &str) -> bool {
         .iter()
         .map(|s| s.to_string())
         .collect();
-    let Ok(output) = run_mux_captured(&args, MUX_READ_TIMEOUT_S) else {
-        return true;
+    let output = match run_mux_captured(&args, MUX_READ_TIMEOUT_S) {
+        Ok(output) => output,
+        Err(err) => return err.contains("was not found on PATH"),
     };
-    serde_json::from_slice::<Vec<PaneRef>>(&output.stdout)
-        .unwrap_or_default()
-        .iter()
-        .all(|p| shows_composer("", p.pane_id, "claude"))
+    output.status.success()
+        && serde_json::from_slice::<Vec<PaneRef>>(&output.stdout)
+            .is_ok_and(|panes| panes.iter().all(|p| check(p.pane_id)))
 }
 
 /// The pane's manifest verdict as one state word, for callers that gate on
