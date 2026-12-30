@@ -536,10 +536,26 @@ fn retire_landed(
     typed.len()
 }
 
+/// A retry follows its try by minutes, so its digest sits near the end of a
+/// transcript that can be hundreds of MB.
+const DIGEST_TAIL_BYTES: u64 = 8 * 1024 * 1024;
+
+fn tail_of(path: &std::path::Path, bytes: u64) -> std::io::Result<String> {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+    let mut file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    file.seek(SeekFrom::Start(len.saturating_sub(bytes)))?;
+    let mut tail = Vec::new();
+    file.read_to_end(&mut tail)?;
+    Ok(String::from_utf8_lossy(&tail).into_owned())
+}
+
 /// Which of `ids` a held-mail digest in `transcript` names. Only digest rows
 /// count, so an id the session merely read elsewhere is still typed.
 fn typed_in_digest(transcript: &std::path::Path, ids: &[String]) -> HashSet<String> {
-    let text = std::fs::read_to_string(transcript).unwrap_or_default();
+    let text = tail_of(transcript, DIGEST_TAIL_BYTES).unwrap_or_default();
+    // Claude, codex and pi all write the middle dot raw: neither serde_json
+    // nor JSON.stringify escapes it.
     let digests: Vec<&str> = text
         .lines()
         .filter(|row| row.contains(" held messages · "))
