@@ -83,7 +83,12 @@ pub fn run(opts: ShotOptions) -> i32 {
     let cmd = opts.cmd;
     let tap = opts.tap;
     let keys = opts.keys.clone();
-    let ui = opts.ui;
+    // A front older than `--ui mail` cannot name that state, so a file
+    // name that starts with `mail` picks it too.
+    let named_mail = out
+        .file_stem()
+        .is_some_and(|stem| stem.to_string_lossy().starts_with("mail"));
+    let ui = opts.ui.or(named_mail.then_some(crate::UiShot::Mail));
     let sheet = opts.sheet;
     let draft = opts.draft.clone();
     let harness = opts.harness.clone();
@@ -559,7 +564,9 @@ async fn settle_then_tap(
         let deadline = std::time::Instant::now() + MAIL_READ_BUDGET;
         while std::time::Instant::now() < deadline
             && matches!(
-                handle.update(cx, |root, _, _| root.mail_unread.is_none()),
+                handle.update(cx, |root, _, _| {
+                    root.mail_unread.is_none() || root.mail_threads.is_none()
+                }),
                 Ok(true)
             )
         {
@@ -599,7 +606,7 @@ async fn settle_then_tap(
     true
 }
 
-/// The longest the mail shot waits for the first unread read: just past the
+/// The longest the mail shot waits for the first mail reads: just past the
 /// door's own 20 s timeout.
 const MAIL_READ_BUDGET: Duration = Duration::from_secs(21);
 
