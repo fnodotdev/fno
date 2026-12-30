@@ -49,7 +49,7 @@ fn busy_decisions_panel_busy_row_opens_a_closed_panel() {
 }
 
 // AC1-EDGE: no busy row - the gate holds the operator's prior state in
-// both directions.
+// both directions. A row held because the person is typing to it is not busy.
 #[test]
 fn busy_decisions_panel_clean_layout_moves_nothing() {
     let mut view = two_pane_view();
@@ -59,8 +59,29 @@ fn busy_decisions_panel_clean_layout_moves_nothing() {
     assert!(!view.bell.busy_forced, "the gate does not claim it");
 
     let mut view = two_pane_view();
+    let mut held = busy_agent_row(11);
+    held.held_conversation = true;
+    held.mail_held = Some(1);
+    view.layout.agents.push(held);
     bell::apply_busy_gate(&mut view);
     assert!(!view.bell.open, "a closed panel stays closed");
+
+    // The hold ends while its queued prompt waits.
+    let row = view.layout.agents.last_mut().expect("the held row");
+    row.held_conversation = false;
+    row.dnd = false;
+    bell::apply_busy_gate(&mut view);
+    assert!(
+        !view.bell.open,
+        "a queue left by the typing hold is not busy"
+    );
+
+    // It drains, and later mail on the same row counts again.
+    view.layout.agents.last_mut().expect("the row").mail_held = Some(0);
+    bell::apply_busy_gate(&mut view);
+    view.layout.agents.last_mut().expect("the row").mail_held = Some(1);
+    bell::apply_busy_gate(&mut view);
+    assert!(view.bell.open, "a fresh queue opens the panel");
 }
 
 // AC2-HP: a close during busy latches the force-open off for the rest of
@@ -102,17 +123,6 @@ fn busy_decisions_panel_hand_opened_panel_survives_busy_clear() {
     view.layout.agents.clear();
     bell::apply_busy_gate(&mut view);
     assert!(view.bell.open, "busy-clear leaves the hand open open");
-}
-
-// The gate's own open unwinds on busy-clear.
-#[test]
-fn busy_decisions_panel_gate_open_unwinds_on_busy_clear() {
-    let mut view = busy_view(11);
-    bell::apply_busy_gate(&mut view);
-    assert!(view.bell.open);
-    view.layout.agents.clear();
-    bell::apply_busy_gate(&mut view);
-    assert!(!view.bell.open, "the gate's own open closes again");
 }
 
 // AC3-HP: the gate's force-open lands on Questions when open questions

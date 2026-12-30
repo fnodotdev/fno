@@ -37,6 +37,8 @@ Releases before 0.4.8 were built in a private repository. Their entries here sum
 
 ### Fixed
 
+* When you type to an agent, the Questions panel no longer opens by itself. A row that shows `[HELD]` does not count as busy. A prompt left queued from that hold does not count either. A do-not-disturb you set yourself still opens the panel.
+
 * Claude Code's plan mode works again after you install fno. Before, fno refused the plan file, and the approval screen showed no plan. A `docs/plans/` file of your own is also free in a project fno does not manage.
 
 * OpenCode edits name their file to the guards. Before, a second OpenCode task was refused edits in its own task folder. A patch is judged once for each file it names.
