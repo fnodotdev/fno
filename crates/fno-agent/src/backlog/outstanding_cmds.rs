@@ -524,8 +524,8 @@ pub(crate) fn run_clear_cmd(args: &[String]) -> i32 {
     }
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let home = crate::paths::AgentsHome::from_env();
-    // A permission ask is answered at its approval or stays open: no answer to
-    // a mailbox and no withdrawal closes it from here.
+    // While a call waits on a permission ask, it is answered at its approval or
+    // stays open: no answer to a mailbox and no withdrawal closes it.
     let mut unanswered = 0;
     let text = answer_text.as_deref().filter(|_| ground.is_none());
     ids.retain(|id| {
