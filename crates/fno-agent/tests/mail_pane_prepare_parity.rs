@@ -563,7 +563,7 @@ fn a_portal_pane_sends_to_the_thread_it_shows() {
     write_registry(root, "claude");
     let path = root.join("agents-home").join("registry.json");
     let mut registry: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-    registry["agents"][0]["mux"] = Value::Null;
+    *registry.pointer_mut("/agents/0/mux").unwrap() = Value::Null;
     fs::write(&path, registry.to_string()).unwrap();
     let fno_bin = stub_fno_bin(root, &Receipt::Plain);
 
