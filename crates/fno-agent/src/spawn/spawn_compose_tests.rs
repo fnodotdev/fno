@@ -939,3 +939,84 @@ fn routing_detail_rides_verbose_and_billing_notes_always_print() {
     assert_eq!(run(false), vec![lines[1].to_string(), lines[2].to_string()]);
     assert_eq!(run(true), lines.map(str::to_string).to_vec());
 }
+
+/// The configured launch values become the tokens the typed flags produce. A
+/// typed flag wins, a value the harness cannot carry is named and left out,
+/// and an unknown harness refuses.
+#[test]
+fn configured_launch_defaults_reach_the_argv() {
+    let (guard, root, saved) = hermetic();
+    let run = |defaults: &str, tokens: &[&str]| -> Answer {
+        let argv: Vec<String> = std::iter::once("spawn".to_string())
+            .chain(tokens.iter().map(|t| t.to_string()))
+            .collect();
+        let scan = crate::spawn_admission::scan_projection(argv.get(1..).unwrap_or_default());
+        compose(&Inputs {
+            argv,
+            defaults: toml::Value::Table(defaults.parse().unwrap()),
+            profiles: toml::Value::Table(toml::map::Map::new()),
+            dispatch_commands: toml::Value::Table(toml::map::Map::new()),
+            roster: vec!["target".to_string()],
+            node_command: None,
+            env_node: None,
+            ambient_harness: "claude".to_string(),
+            apply_permission_builtin: true,
+            scan,
+            facts: serde_json::json!({"role_resolves": null}),
+            leads: toml::Value::Table(toml::map::Map::new()),
+            predecessor_model: None,
+            predecessor_harness: None,
+            hand_off_scope: None,
+            node: None,
+            node_row: None,
+            verbose: false,
+        })
+    };
+    let line = |a: &Answer| a.argv.join(" ");
+
+    let all =
+        "as = \"pane\"\nmodel = \"sonnet\"\neffort = \"low\"\npermission_mode = \"acceptEdits\"";
+    let a = run(all, &["--name", "w", "go"]);
+    assert_eq!(
+        line(&a),
+        "spawn --as pane --name w go -- --model sonnet --effort low --permission-mode acceptEdits",
+        "{:?}",
+        a.stderr
+    );
+
+    let codex =
+        "provider = \"codex\"\nas = \"pane\"\neffort = \"low\"\npermission_mode = \"acceptEdits\"";
+    let b = run(codex, &["--name", "w", "go"]);
+    assert_eq!(
+        line(&b),
+        "spawn --harness codex --as pane --name w go -- -c model_reasoning_effort=low",
+        "{:?}",
+        b.stderr
+    );
+    assert!(
+        b.stderr
+            .iter()
+            .any(|l| l.contains("permission_mode") && l.contains("not applied")),
+        "{:?}",
+        b.stderr
+    );
+
+    let typed = run(
+        all,
+        &[
+            "--name", "w", "--as", "thread", "go", "--", "--model", "opus", "--effort", "high",
+            "--yolo",
+        ],
+    );
+    assert_eq!(
+        line(&typed),
+        "spawn --name w --as thread go -- --model opus --effort high --yolo",
+        "{:?}",
+        typed.stderr
+    );
+
+    let unknown = run("provider = \"ghosth\"", &["--name", "w", "go"]);
+    assert_eq!(unknown.exit, 2, "{:?}", unknown.stderr);
+    drop(guard);
+    clear_hermetic(&root, saved);
+}

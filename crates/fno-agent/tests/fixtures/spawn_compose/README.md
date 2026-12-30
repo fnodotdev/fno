@@ -65,4 +65,4 @@ composition did not change. Declaring `footnote` a harness grew the same roster 
 
 ## Re-baseline after the spawn-axis retirement
 
-The spawn door now refuses the retired axes (`--provider`, `--model`, `--effort`, `--substrate`, `--permission-mode`, `--yolo`), and compose no longer reads the matching `agents.defaults` scalars. The `expect` blocks were re-captured from the Rust compose itself, because the Python leg is gone. The inputs are unchanged. Cases whose refusals came from a retired scalar now exit 0.
+The spawn door now refuses the retired axes (`--provider`, `--model`, `--effort`, `--substrate`, `--permission-mode`, `--yolo`), and these captures predate compose reading the matching `agents.defaults` scalars again as fenced harness tokens. No test loads them now; `spawn_compose_tests.rs` pins the current behavior. The `expect` blocks were re-captured from the Rust compose itself, because the Python leg is gone. The inputs are unchanged. Cases whose refusals came from a retired scalar now exit 0.
