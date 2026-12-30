@@ -360,7 +360,7 @@ fn merge_route_reads_the_auto_merge_switch_and_the_chain() {
     std::fs::create_dir_all(dir.join(".fno")).unwrap();
     let route = |config: &str| {
         std::fs::write(dir.join(".fno/config.toml"), config).unwrap();
-        merge_route(&home, dir, Some("n-1"), Some("s-w"), "")
+        merge_route(&home, dir, Some("n-1"), Some("s-w"), "", 5)
     };
     let on = "[auto_merge]\nenabled = true\n";
     assert_eq!(route(on), MergeRoute::User, "no lead on this machine");
@@ -379,6 +379,20 @@ fn merge_route_reads_the_auto_merge_switch_and_the_chain() {
     assert_ne!(route(on), MergeRoute::User);
     assert_eq!(route("[auto_merge]\nenabled = false\n"), MergeRoute::User);
     assert_eq!(route("[auto_merge\n"), MergeRoute::User, "unreadable");
+    for word in ["direct", "triage"] {
+        let off = format!("{on}[questions]\nroute = \"{word}\"\n");
+        assert_eq!(route(&off), MergeRoute::User, "ladder off: {word}");
+    }
+    // A hold the user set is theirs to lift; a team's is not.
+    let graph = dir.join("graph.json");
+    let held = |id: &str, set_by: &str| {
+        json!({"id": id, "title": "t", "status": "in_progress", "dispatch_hold": {
+            "reason": "r", "release_when": "w", "set_by": set_by, "review_on": "2099-01-01"}})
+    };
+    crate::graph_store::seed_rows(&graph, &[held("t-0001", "user"), held("t-0002", "team")])
+        .unwrap();
+    assert!(users_hold(dir, Some("t-0001"), 5, &graph));
+    assert!(!users_hold(dir, Some("t-0002"), 5, &graph));
 
     // Another machine's row counts only with no holder: its lead is not ours
     // to judge.

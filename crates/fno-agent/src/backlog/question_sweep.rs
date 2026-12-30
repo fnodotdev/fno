@@ -77,8 +77,14 @@ pub(crate) struct LadderDoors {
     pub merge: MergeRouteDoor,
 }
 
-pub(crate) type MergeRouteDoor =
-    fn(&AgentsHome, &Path, Option<&str>, Option<&str>, &str) -> crate::question_ladder::MergeRoute;
+pub(crate) type MergeRouteDoor = fn(
+    &AgentsHome,
+    &Path,
+    Option<&str>,
+    Option<&str>,
+    &str,
+    u64,
+) -> crate::question_ladder::MergeRoute;
 
 const LIVE_LADDER: LadderDoors = LadderDoors {
     on: crate::question_ladder::ladder_on,
@@ -471,6 +477,9 @@ fn move_merge_questions(
     let mut errors = Vec::new();
     let ts = crate::provider_cap::epoch_to_rfc3339(now);
     for (qid, mut data) in crate::merge_ask::on_the_users_board(&facts.raw, settled) {
+        let Some(pr) = crate::merge_ask::merge_ask(&data) else {
+            continue;
+        };
         let text = |key: &str| {
             let value = data.get(key).and_then(serde_json::Value::as_str);
             value.unwrap_or("").to_string()
@@ -482,9 +491,14 @@ fn move_merge_questions(
         let (node, session, why_user) = (text("node"), text("session_id"), text("why_user"));
         let some = |v: &str| Some(v.to_string()).filter(|v| !v.is_empty());
         let (node, session) = (some(&node), some(&session));
-        let crate::question_ladder::MergeRoute::Lead(rung) =
-            (ladder.merge)(home, &cwd, node.as_deref(), session.as_deref(), &why_user)
-        else {
+        let crate::question_ladder::MergeRoute::Lead(rung) = (ladder.merge)(
+            home,
+            &cwd,
+            node.as_deref(),
+            session.as_deref(),
+            &why_user,
+            pr,
+        ) else {
             continue;
         };
         if let Some(fields) = data.as_object_mut() {

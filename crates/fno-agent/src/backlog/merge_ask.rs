@@ -7,14 +7,16 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::path::Path;
 
-/// Words that say a permission check stopped the asker. Only the person can
-/// lift that, so the row is never a merge question.
-const REFUSAL_MARKS: [&str; 6] = [
+/// Words that say a permission check stopped the asker. Only the person lifts
+/// that, so such a row is never routed to a lead. `refused` alone is not one:
+/// the merge door says it when a lead's read is missing.
+const REFUSAL_MARKS: [&str; 7] = [
     "auto mode",
     "auto-mode",
-    "permission check",
-    "permission refus",
     "classifier",
+    "permission",
+    "harness",
+    "sandbox",
     "denied",
 ];
 
@@ -94,16 +96,6 @@ pub(crate) fn merge_ask(data: &Value) -> Option<u64> {
     {
         return None;
     }
-    let blocked = row
-        .context
-        .as_ref()
-        .map_or("", |c| trimmed(&c.blocked_because));
-    let stated = [title, trimmed(&row.why), trimmed(&row.why_user), blocked]
-        .join(" ")
-        .to_ascii_lowercase();
-    if REFUSAL_MARKS.iter().any(|mark| stated.contains(mark)) {
-        return None;
-    }
     let mut prs = crate::needs::named_prs(subject, true);
     for pr in crate::needs::named_prs(title, true) {
         if !prs.contains(&pr) {
@@ -114,6 +106,27 @@ pub(crate) fn merge_ask(data: &Value) -> Option<u64> {
         return None;
     };
     asks_to_merge(title, row.options.as_deref().unwrap_or_default()).then_some(*pr)
+}
+
+/// The row says a permission check stopped the asker. The route reads this and
+/// the close never does: a merged PR settles the question either way.
+pub(crate) fn names_a_refusal(data: &Value) -> bool {
+    let Ok(row) = AskRow::deserialize(data) else {
+        return false;
+    };
+    let blocked = row
+        .context
+        .as_ref()
+        .map_or("", |c| trimmed(&c.blocked_because));
+    let stated = [
+        trimmed(&row.question),
+        trimmed(&row.why),
+        trimmed(&row.why_user),
+        blocked,
+    ]
+    .join(" ")
+    .to_ascii_lowercase();
+    REFUSAL_MARKS.iter().any(|mark| stated.contains(mark))
 }
 
 /// The title holds one question, and that question is the merge itself.
@@ -302,6 +315,7 @@ pub(crate) fn on_the_users_board(raw: &str, settled: &[(String, String)]) -> Vec
                     Some(&data["rung"]).filter(|r| !r.is_null()),
                 )
                 && merge_ask(data).is_some()
+                && !names_a_refusal(data)
         })
         .collect();
     out.sort_by(|a, b| a.0.cmp(&b.0));

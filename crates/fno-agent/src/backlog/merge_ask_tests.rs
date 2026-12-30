@@ -21,6 +21,7 @@ fn row(question: &str, class: &str, why_user: &str) -> Value {
 fn a_merge_question_names_one_pr_and_settles_in_its_own_repo() {
     names_its_one_pr();
     leaves_what_the_user_owes();
+    a_refusal_keeps_the_route_and_not_the_close();
     settles_only_in_its_repo();
 }
 
@@ -74,24 +75,6 @@ fn leaves_what_the_user_owes() {
             ),
         ),
         (
-            "classifier refusal",
-            row("The classifier stopped the worker. Merge PR 8?", "", ""),
-        ),
-        ("denied in why", {
-            let mut d = row("Merge PR 9?", "", "");
-            d.as_object_mut()
-                .unwrap()
-                .insert("why".into(), json!("the merge was denied"));
-            d
-        }),
-        ("auto mode refusal in why", {
-            let mut d = row("Merge PR 1779?", "", "");
-            d.as_object_mut()
-                    .unwrap()
-                    .insert("why".into(), json!("auto mode blocked the merge"));
-            d
-        }),
-        (
             "two PRs",
             row(
                 "Do you approve the shots for PR 1435, so PR 1435 and then fno-web#434 can merge?",
@@ -120,6 +103,38 @@ fn leaves_what_the_user_owes() {
     ] {
         assert_eq!(merge_ask(&data), None, "{why}");
     }
+}
+
+/// A permission refusal is the user's to lift, so the row is never moved. It
+/// stays a merge question, so the merge still closes it.
+fn a_refusal_keeps_the_route_and_not_the_close() {
+    for why in [
+        "auto mode blocked the merge",
+        "the classifier stopped the worker",
+        "the merge was denied",
+        "the harness stopped the merge",
+        "the sandbox blocks it",
+        "it needs your permission",
+    ] {
+        let mut data = row("Merge PR 9?", "", "");
+        data.as_object_mut()
+            .unwrap()
+            .insert("why".into(), json!(why));
+        assert_eq!(merge_ask(&data), Some(9), "{why}");
+        assert!(names_a_refusal(&data), "{why}");
+        let stored = json!({"type": "operator_question", "data": {
+            "question_id": "D1", "question": "Merge PR 9?", "why": why}});
+        assert!(
+            on_the_users_board(&stored.to_string(), &[]).is_empty(),
+            "{why}"
+        );
+    }
+    let mut refused = row("Merge PR 9?", "", "");
+    refused
+        .as_object_mut()
+        .unwrap()
+        .insert("why".into(), json!("the merge door refused it"));
+    assert!(!names_a_refusal(&refused), "a lead's case");
 }
 
 fn settles_only_in_its_repo() {

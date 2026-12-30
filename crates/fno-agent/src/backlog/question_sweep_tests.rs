@@ -8,7 +8,7 @@ const TEST_LADDER: LadderDoors = LadderDoors {
     },
     wake: |_, _, _, _| {},
     mail: |_| 0,
-    merge: |_, _, _, _, _| {
+    merge: |_, _, _, _, _, _| {
         crate::question_ladder::MergeRoute::Lead(
             json!({"level": "lead", "holder_session": "lead-sid", "holder_name": "muriel"}),
         )

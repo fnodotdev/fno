@@ -917,7 +917,7 @@ with --question-file and --node together."
         .map(|o| o.text.as_str())
         .chain(req.options.iter().map(String::as_str))
         .collect();
-    let merge_pr = crate::merge_ask::merge_ask(&json!({
+    let probe = json!({
         "question": title_of(&req.question, &parsed.title),
         "subject": req.subject,
         "class": asked_class,
@@ -925,14 +925,17 @@ with --question-file and --node together."
         "why": req.why,
         "context": {"blocked_because": parsed.blocked_because},
         "options": offered,
-    }));
-    let route = merge_pr.map_or(crate::question_ladder::MergeRoute::User, |_| {
+    });
+    let merge_pr = crate::merge_ask::merge_ask(&probe);
+    let routed = merge_pr.filter(|_| !crate::merge_ask::names_a_refusal(&probe));
+    let route = routed.map_or(crate::question_ladder::MergeRoute::User, |pr| {
         crate::question_ladder::merge_route(
             home,
             &req.cwd.as_deref().map(PathBuf::from).unwrap_or_default(),
             node,
             req.session_id.as_deref(),
             parsed.why_user.trim(),
+            pr,
         )
     });
     let merge_is_the_teams = route != crate::question_ladder::MergeRoute::User;
@@ -1732,11 +1735,16 @@ would mint a second id for the same question."
         return answer;
     }
     if let Some(rung) = lead_rung {
+        let verb = if amend.is_some() {
+            "amended"
+        } else {
+            "recorded"
+        };
         let holder = rung["holder_name"]
             .as_str()
             .unwrap_or("the next lead that is live");
         answer.lines.push(format!(
-            "outstanding: recorded {shown}. A merge is the team's, so it sits with {holder}, \
+            "outstanding: {verb} {shown}. A merge is the team's, so it sits with {holder}, \
 not the user's board. To withdraw it yourself: fno inbox outstanding clear {shown}"
         ));
     } else if amend.is_some() {

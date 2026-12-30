@@ -223,8 +223,9 @@ fn place_in(
     Some(rung_json(&owner, level, interval))
 }
 
-/// Where a merge question goes. It reaches the user with auto-merge off, on a
-/// machine with no lead chain, or when a lead names a user-only reason.
+/// Where a merge question goes. It reaches the user with the ladder or
+/// auto-merge off, on a machine with no lead chain, under a hold the user set,
+/// or when a lead names a user-only reason.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum MergeRoute {
     /// It sits on this lead rung. A rung with no holder waits for a lead.
@@ -242,11 +243,16 @@ pub(crate) fn merge_route(
     node: Option<&str>,
     session: Option<&str>,
     why_user: &str,
+    pr: u64,
 ) -> MergeRoute {
     // With auto-merge off, or unreadable, the merge is the user's own act. A
     // removed worktree reads its repo's config from the nearest directory left.
     let repo = cwd.ancestors().find(|dir| dir.is_dir()).unwrap_or(cwd);
-    if !crate::agents_config::auto_merge_enabled(repo) || !has_lead_chain(home) {
+    if !ladder_on(repo)
+        || !crate::agents_config::auto_merge_enabled(repo)
+        || !has_lead_chain(home)
+        || users_hold(repo, node, pr, &crate::graph_get::default_graph_path())
+    {
         return MergeRoute::User;
     }
     match world(home, cwd) {
@@ -256,6 +262,16 @@ pub(crate) fn merge_route(
             MergeRoute::Lead(waiting_rung(cwd))
         }
     }
+}
+
+/// Whether the user holds this merge, so only they lift it: the node's
+/// `dispatch_hold`, or the live `pr-hold` of the PR.
+pub(crate) fn users_hold(cwd: &Path, node: Option<&str>, pr: u64, graph: &Path) -> bool {
+    use crate::pr_admission::{live_hold, HoldSetter};
+    node.is_some_and(|node| crate::question_intake::holds_set_by_user(node, graph))
+        || crate::finalize::repo_identity_from_git_remote(cwd)
+            .and_then(|repo| live_hold(cwd, repo.split_once('/')?.1, pr))
+            .is_some_and(|hold| hold.setter == HoldSetter::User)
 }
 
 /// Whether this machine names a lead at all, live or not. A registry that does
