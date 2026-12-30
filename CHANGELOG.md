@@ -18,7 +18,7 @@ Releases before 0.4.8 were built in a private repository. Their entries here sum
 
 ### Changed
 
-* Your configured spawn defaults now count. `provider`, `as`, `model`, `effort` and `permission_mode` under `agents.defaults` and `agents.profiles` reach `fno agent spawn` as if you had typed the flags, so values you set long ago start to apply. A typed flag still wins, and fno names each value it cannot apply. A project file can set only `effort` of these, and fno prints which file set it. A codex pane now takes `--effort`, and a typed `-c` is refused only for a key fno already sets.
+* Your configured spawn defaults now count. `provider`, `as`, `model`, `effort` and `permission_mode` under `agents.defaults` and `agents.profiles` reach `fno agent spawn` as if you had typed the flags, so values you set long ago start to apply. A typed flag still wins, and fno names each value it cannot apply. A project file can set only `effort` of these, and fno prints which file set it. A saved `permission_mode` that skips every check is named at launch, and a saved word the harness does not know is left out. A codex pane now takes `--effort`, and a typed `-c` is refused only for a key fno already sets.
 
 * Project config no longer changes agent launch protections. How an agent starts comes from your own config and the command you type. fno prints one line for each project setting it leaves out. To keep such a setting, put it in your own `~/.fno/config.toml`.
 

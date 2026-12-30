@@ -1010,6 +1010,19 @@ fn configured_launch_defaults_reach_the_argv() {
         foreign.stderr
     );
 
+    // A saved mode that skips every check is said at launch.
+    let skip = run(
+        "permission_mode = \"bypassPermissions\"",
+        &["--name", "w", "go"],
+    );
+    assert!(
+        skip.stderr
+            .iter()
+            .any(|l| l.contains("config.agents.defaults.permission_mode skips every")),
+        "{:?}",
+        skip.stderr
+    );
+
     let typed = run(
         all,
         &[

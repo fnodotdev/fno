@@ -337,6 +337,23 @@ fn foreign_word(harness: &str, mode: &str) -> Option<String> {
     })
 }
 
+/// Whether `mode` starts `harness` with no permission check at all.
+fn skips_all_checks(harness: &str, mode: &str) -> bool {
+    if matches!(
+        mode,
+        "bypassPermissions" | "yolo" | "danger-full-access:never"
+    ) {
+        return true;
+    }
+    let Ok(contract) = crate::harness_capabilities::HarnessContract::packaged() else {
+        return false;
+    };
+    let tokens = crate::codex_posture::permission_pane_tokens(harness, mode).unwrap_or_default();
+    contract.harness.get(harness).is_some_and(|row| {
+        !tokens.is_empty() && tokens.iter().all(|t| row.permission_bypass.contains(t))
+    })
+}
+
 fn permission_stage(stage: &Stage, seam: &mut Seam, harness: &str, substrate: &str) {
     if stage.scan.permission_value.is_some() || fenced_has(stage, seam, &PERMISSION_FLAGS, None) {
         return;
@@ -364,7 +381,15 @@ fn permission_stage(stage: &Stage, seam: &mut Seam, harness: &str, substrate: &s
         Ok(true) => fence(stage, seam, (harness, substrate), flag()),
     };
     match why {
-        None => seam.applied.push(json!(["permission_mode", mode, rung])),
+        None => {
+            if skips_all_checks(harness, &mode) {
+                seam.note(format!(
+                    "fno agent spawn: permission_mode {mode:?} from config.{rung}.permission_mode \
+                     skips every permission check"
+                ));
+            }
+            seam.applied.push(json!(["permission_mode", mode, rung]))
+        }
         Some(why) => skip(seam, &rung, "permission_mode", &mode, &why),
     }
 }
