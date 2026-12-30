@@ -184,11 +184,47 @@ fn fetch_ref(cwd: &Path, ref_name: &str, run: RunProbe) -> bool {
     .unwrap_or(false)
 }
 
+/// The commit `origin/<branch>` names now. Read each time, so a read after a
+/// fetch sees what the fetch wrote.
 fn rev(cwd: &Path, ref_name: &str, run: RunProbe) -> String {
-    run(&["git", "rev-parse", ref_name], cwd)
-        .filter(|r| r.ok)
-        .map(|r| r.stdout.trim().to_string())
+    crate::pr_worktree::ref_from_files(cwd, &format!("refs/remotes/{ref_name}"))
+        .or_else(|| {
+            run(&["git", "rev-parse", ref_name], cwd)
+                .filter(|r| r.ok)
+                .map(|r| r.stdout.trim().to_string())
+        })
         .unwrap_or_default()
+}
+
+/// Git's exit code for "is `old` in the history of `new`". That never changes
+/// for two commits, so one process asks once for each pair. A ref name can
+/// move and an error can pass, so neither is remembered.
+fn ancestry(cwd: &Path, old: &str, new: &str, run: RunProbe) -> Option<i32> {
+    type Known = std::collections::BTreeMap<(PathBuf, String, String), i32>;
+    static KNOWN: std::sync::Mutex<Known> = std::sync::Mutex::new(Known::new());
+    const KNOWN_CAP: usize = 256;
+    let ask = || {
+        run(&["git", "merge-base", "--is-ancestor", old, new], cwd).and_then(|answer| answer.code)
+    };
+    if ![old, new].into_iter().all(crate::pr_worktree::is_full_oid) {
+        return ask();
+    }
+    let repo = crate::paths::canonical_repo_root(cwd).unwrap_or_else(|| cwd.to_path_buf());
+    let key = (repo, old.to_string(), new.to_string());
+    let known = || KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    let _one = one_reader(&format!("ancestry {key:?}"));
+    if let Some(code) = known().get(&key) {
+        return Some(*code);
+    }
+    let code = ask();
+    if let Some(settled @ (0 | 1)) = code {
+        let mut known = known();
+        if known.len() >= KNOWN_CAP {
+            known.clear();
+        }
+        known.insert(key, settled);
+    }
+    code
 }
 
 /// `(pr_number, head_oid, failed)` of the newest MERGED PR whose head is the
@@ -273,9 +309,10 @@ pub(crate) fn default_branch_cached(cwd: &Path, slug: &str, run: RunProbe) -> Op
 
 fn lineage(cwd: &Path, facts: &PrFacts, run: RunProbe) -> (String, String) {
     let base_ref = facts.base_ref.as_str();
-    let slug = run(&["git", "remote", "get-url", "origin"], cwd)
-        .filter(|r| r.ok)
-        .and_then(|r| parse_origin_slug(r.stdout.trim()));
+    let asked = || run(&["git", "remote", "get-url", "origin"], cwd).filter(|r| r.ok);
+    let slug = crate::paths::configured_origin_url(cwd)
+        .or_else(|| asked().map(|r| r.stdout))
+        .and_then(|url| parse_origin_slug(url.trim()));
     let Some(slug) = slug else {
         return (
             "unknown".into(),
@@ -471,11 +508,7 @@ pub fn run_base_lineage_command(argv: &[String]) -> i32 {
         return 127;
     }
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let run = |args: &[&str], dir: &Path| {
-        let mut cmd = Command::new(args[0]);
-        cmd.args(&args[1..]).current_dir(dir);
-        run_probe(cmd)
-    };
+    let run = |args: &[&str], dir: &Path| run_probe(fno_proto::git::argv_in(args, dir));
     let base_ref = run(&["git", "remote", "get-url", "origin"], &cwd)
         .filter(|r| r.ok)
         .and_then(|r| parse_origin_slug(r.stdout.trim()))
@@ -524,12 +557,114 @@ pub fn run_base_lineage_command(argv: &[String]) -> i32 {
     }
 }
 
+/// Whether the merge-result walk may stand on refs this repo already holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RefReads {
+    /// Fetch the base every time: the answer decides a merge.
+    Live,
+    /// A preview. The base may be up to [`BASE_FRESH`] old.
+    Reuse,
+    /// The refs as they stand, with no fetch. It only warms the preview's
+    /// memo while a fetch runs beside it, and its answer decides nothing.
+    Held,
+}
+
+/// How long one base fetch serves previews. A pass over the open PRs asks for
+/// the same base once per PR, seconds apart, and so do the status reads of
+/// every worker on the repo, which share its refs: a stamp file carries the
+/// window between processes.
+const BASE_FRESH: Duration = Duration::from_secs(120);
+
+/// The answers some thread is reading now, by name.
+static READING: std::sync::Mutex<std::collections::BTreeSet<String>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+static READ: std::sync::Condvar = std::sync::Condvar::new();
+
+/// Held by the one thread that reads the answer named by its key.
+pub(crate) struct OneReader(String);
+
+impl Drop for OneReader {
+    fn drop(&mut self) {
+        READING
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.0);
+        READ.notify_all();
+    }
+}
+
+/// Wait until no other thread reads `key`, then hold it. A second asker finds
+/// the answer stored, so it looks there again before it reads.
+#[must_use]
+pub(crate) fn one_reader(key: &str) -> OneReader {
+    let mut reading = READING.lock().unwrap_or_else(|e| e.into_inner());
+    while reading.contains(key) {
+        reading = READ.wait(reading).unwrap_or_else(|e| e.into_inner());
+    }
+    reading.insert(key.to_string());
+    OneReader(key.to_string())
+}
+
+fn younger_than(path: &Path, max: Duration) -> bool {
+    std::fs::metadata(path)
+        .and_then(|meta| meta.modified())
+        .is_ok_and(|at| at.elapsed().is_ok_and(|age| age < max))
+}
+
+/// Whether `origin/<base>` here is already the commit the remote names. Asking
+/// costs a tenth of the CPU of a fetch that changes nothing. No answer is no.
+fn base_is_current(cwd: &Path, base: &str, run: RunProbe) -> bool {
+    let name = format!("refs/heads/{base}");
+    let remote = run(&["git", "ls-remote", "origin", &name], cwd)
+        .filter(|r| r.ok)
+        .and_then(|r| r.stdout.split_whitespace().next().map(str::to_string));
+    remote.is_some_and(|sha| sha == rev(cwd, &format!("origin/{base}"), run))
+}
+
+fn fetch_base(cwd: &Path, base: &str, reads: RefReads, run: RunProbe) -> bool {
+    type Fetched = std::collections::BTreeMap<(PathBuf, String), Instant>;
+    static FETCHED: std::sync::Mutex<Fetched> = std::sync::Mutex::new(Fetched::new());
+    let repo = crate::paths::canonical_repo_root(cwd).unwrap_or_else(|| cwd.to_path_buf());
+    let stamp = crate::agents_config::pr_status_cache_dir(&repo).map(|dir| {
+        let id = blake3::hash(format!("{}\n{base}", repo.display()).as_bytes()).to_hex();
+        dir.join(format!("base-fetch-{}", &id[..16]))
+    });
+    let key = (repo, base.to_string());
+    let fetched = || FETCHED.lock().unwrap_or_else(|e| e.into_inner());
+    // Two fetches of one ref race for its lock file and the loser fails, so a
+    // preview waits for the fetch in flight and then finds it young.
+    let _one = (reads == RefReads::Reuse).then(|| one_reader(&format!("{key:?}")));
+    if reads == RefReads::Reuse
+        && (fetched()
+            .get(&key)
+            .is_some_and(|at| at.elapsed() < BASE_FRESH)
+            || stamp
+                .as_deref()
+                .is_some_and(|stamp| younger_than(stamp, BASE_FRESH)))
+    {
+        return true;
+    }
+    let ok = base_is_current(cwd, base, run) || fetch_ref(cwd, base, run);
+    if ok {
+        if let Some(stamp) = stamp {
+            std::fs::write(stamp, b"").ok();
+        }
+        fetched().insert(key, Instant::now());
+    }
+    ok
+}
+
 /// The merge-result probe in process: the cheap ancestry answer first (the
 /// head already contains its base, so CI on the head IS the merge result),
-/// then the race-guarded pull-head fetch and the repo-wide script, exactly
-/// the spawned command's order.
-pub(crate) fn merge_result(cwd: &Path, facts: &PrFacts, run: RunProbe) -> ProbeOutcome {
-    let (verdict, reason) = merge_result_verdict(cwd, facts, run);
+/// then the head commit, fetched if this repo lacks it, and the repo-wide
+/// script.
+pub(crate) fn merge_result(
+    cwd: &Path,
+    facts: &PrFacts,
+    reads: RefReads,
+    run: RunProbe,
+) -> ProbeOutcome {
+    let (verdict, reason) = merge_result_verdict(cwd, facts, reads, run);
     match verdict.as_str() {
         "ok" => ProbeOutcome::Clear,
         "red" => ProbeOutcome::Refused(reason),
@@ -540,7 +675,12 @@ pub(crate) fn merge_result(cwd: &Path, facts: &PrFacts, run: RunProbe) -> ProbeO
 /// The same walk in the command's own vocabulary (`ok|red|unknown` plus the
 /// reason the Python command printed), so the standalone command and the in-process
 /// gate share one implementation.
-pub(crate) fn merge_result_verdict(cwd: &Path, facts: &PrFacts, run: RunProbe) -> (String, String) {
+pub(crate) fn merge_result_verdict(
+    cwd: &Path,
+    facts: &PrFacts,
+    reads: RefReads,
+    run: RunProbe,
+) -> (String, String) {
     let base = facts.base_ref.as_str();
     let head_oid = facts.head_sha.as_str();
     if base.is_empty() || head_oid.is_empty() {
@@ -549,91 +689,168 @@ pub(crate) fn merge_result_verdict(cwd: &Path, facts: &PrFacts, run: RunProbe) -
             "merge-result probe could not read the PR base/head".into(),
         );
     }
-    if !fetch_ref(cwd, base, run) {
+    if reads != RefReads::Held && !fetch_base(cwd, base, reads, run) {
         return (
             "unknown".into(),
             format!("could not fetch base branch '{base}'"),
         );
     }
-    let ancestor = run(
-        &[
-            "git",
-            "merge-base",
-            "--is-ancestor",
-            &format!("origin/{base}"),
-            head_oid,
-        ],
-        cwd,
-    );
-    if ancestor.map(|r| r.code == Some(0)).unwrap_or(false) {
+    let base_rev = format!("origin/{base}");
+    let base_oid = rev(cwd, &base_rev, run);
+    let base_commit = if base_oid.is_empty() {
+        &base_rev
+    } else {
+        &base_oid
+    };
+    let top = crate::paths::canonical_repo_root(cwd).map(|p| p.to_string_lossy().into_owned());
+    let settle = || settle_merge(cwd, base, base_commit, head_oid, reads, top.as_deref(), run);
+    // The answer that decides a merge is read in full each time.
+    if reads == RefReads::Live {
+        return settle();
+    }
+    let memo = crate::agents_config::pr_status_cache_dir(cwd)
+        .map(|dir| dir.join(format!("merge-result-{}.json", facts.number)));
+    let script = top
+        .as_deref()
+        .and_then(|top| std::fs::read(merge_script(top)).ok())
+        .unwrap_or_default();
+    match memo {
+        Some(memo) if !base_oid.is_empty() && !script.is_empty() => {
+            let script = blake3::hash(&script).to_hex();
+            remembered_merge(&memo, &format!("{base_oid} {head_oid} {script}"), settle)
+        }
+        _ => settle(),
+    }
+}
+
+/// The answer for one base commit and one head, asked of git and the script.
+fn settle_merge(
+    cwd: &Path,
+    base: &str,
+    base_commit: &str,
+    head_oid: &str,
+    reads: RefReads,
+    top: Option<&str>,
+    run: RunProbe,
+) -> (String, String) {
+    let ancestor = ancestry(cwd, base_commit, head_oid, run);
+    if ancestor == Some(0) {
         return (
             "ok".into(),
             format!("head already contains {base} - CI on the head is the merge result"),
         );
     }
-    let spec = format!("refs/pull/{}/head:refs/fno/merge-result/head", facts.number);
-    let fetched = run(
-        &[
-            "git",
-            "fetch",
-            "--no-tags",
-            "--no-write-fetch-head",
-            "origin",
-            &spec,
-        ],
-        cwd,
-    )
-    .filter(|r| r.ok)
-    .map(|_| rev(cwd, "refs/fno/merge-result/head", run))
-    .unwrap_or_default();
-    if fetched != head_oid {
-        return (
-            "unknown".into(),
-            format!(
-                "PR head moved during the probe ({} != {})",
-                &fetched[..8.min(fetched.len())],
-                &head_oid[..8.min(head_oid.len())]
-            ),
-        );
+    // Exit 1 is "not an ancestor", which git says only after it resolved both
+    // commits. A missing head exits 128, so 1 proves the head is already here.
+    let head_is_local = ancestor == Some(1);
+    if reads == RefReads::Held && !head_is_local {
+        return ("unknown".into(), "the PR head is not in this repo".into());
     }
-    let Some(top) =
-        crate::paths::canonical_repo_root(cwd).map(|p| p.to_string_lossy().into_owned())
-    else {
+    if !head_is_local {
+        // By its own id, into no ref: a ref that checks share would answer for
+        // whichever PR wrote it last.
+        let fetched = run(
+            &[
+                "git",
+                "fetch",
+                "--no-tags",
+                "--no-write-fetch-head",
+                "origin",
+                head_oid,
+            ],
+            cwd,
+        );
+        if !fetched.as_ref().is_some_and(|r| r.ok) {
+            let why = fetched.map(|r| r.stderr).unwrap_or_default();
+            return (
+                "unknown".into(),
+                format!(
+                    "could not fetch the PR head {head_oid}: {}",
+                    why.trim().lines().last().unwrap_or("git did not run")
+                ),
+            );
+        }
+    }
+    let Some(top) = top else {
         return (
             "unknown".into(),
             "could not resolve the canonical repo root for the merge-result script".into(),
         );
     };
-    run_merge_script(&top, &format!("origin/{base}"), head_oid, cwd)
+    let steps = (reads != RefReads::Live)
+        .then(|| crate::agents_config::pr_status_cache_dir(cwd))
+        .flatten()
+        .map(|dir| dir.join(crate::pr_status::memo::MERGE_STEPS));
+    // The script gets the commit the memo names: a fetch beside it can move
+    // the ref between the two reads.
+    run_merge_script(top, base_commit, head_oid, steps.as_deref(), cwd)
+}
+
+/// One preview's merge-result answer and the inputs it holds for.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct MergeMemo {
+    inputs: String,
+    verdict: String,
+    reason: String,
+}
+
+/// How long a preview reuses an answer: the lint tools can change under it.
+/// The script reuses the answer of one step for as long, so no lint answer is
+/// older than an hour.
+const MERGE_MEMO_MAX: Duration = Duration::from_secs(1_800);
+
+/// The answer for `inputs`, from `memo` when it holds one. The script's answer
+/// is a pure read of two commits, and a status read repeats it each minute
+/// while neither moves. An `unknown` is a fault and is not kept.
+fn remembered_merge(
+    memo: &Path,
+    inputs: &str,
+    merge: impl FnOnce() -> (String, String),
+) -> (String, String) {
+    let _one = one_reader(inputs);
+    let fresh = younger_than(memo, MERGE_MEMO_MAX);
+    let held = std::fs::read(memo)
+        .ok()
+        .filter(|_| fresh)
+        .and_then(|bytes| serde_json::from_slice::<MergeMemo>(&bytes).ok())
+        .filter(|held| held.inputs == inputs);
+    if let Some(held) = held {
+        return (held.verdict, held.reason);
+    }
+    let (verdict, reason) = merge();
+    if verdict != "unknown" {
+        let row = MergeMemo {
+            inputs: inputs.to_string(),
+            verdict: verdict.clone(),
+            reason: reason.clone(),
+        };
+        let staged = memo.with_extension(format!("{}.tmp", std::process::id()));
+        if serde_json::to_vec(&row).is_ok_and(|row| std::fs::write(&staged, row).is_ok()) {
+            std::fs::rename(&staged, memo).ok();
+        }
+    }
+    (verdict, reason)
+}
+
+fn merge_script(top: &str) -> PathBuf {
+    Path::new(top).join("scripts/ci/check-merge-result.sh")
 }
 
 /// The static step: the repo's own `check-merge-result.sh` (merge-tree +
-/// repo-wide ruff + mypy on the merged tree), bounded at the command's 180s and
-/// resolved against the canonical checkout's `cli/` the way the command does.
-fn run_merge_script(top: &str, base_rev: &str, head_oid: &str, cwd: &Path) -> (String, String) {
-    let script = PathBuf::from(top)
-        .join("scripts")
-        .join("ci")
-        .join("check-merge-result.sh");
-    let on_path = |tool: &str| {
-        std::env::var_os("PATH")
-            .map(|paths| std::env::split_paths(&paths).any(|dir| dir.join(tool).is_file()))
-            .unwrap_or(false)
-    };
-    let cli = PathBuf::from(top).join("cli");
-    let tool = |name: &str| {
-        if on_path(name) {
-            name.to_string()
-        } else {
-            format!("uv run --project {} {name}", cli.display())
-        }
-    };
+/// ruff over the merged tree's Python), bounded at the command's 180s.
+/// `steps` is where the script remembers the answer of each step.
+fn run_merge_script(
+    top: &str,
+    base_rev: &str,
+    head_oid: &str,
+    steps: Option<&Path>,
+    cwd: &Path,
+) -> (String, String) {
     let mut cmd = Command::new("bash");
-    cmd.arg(&script)
+    cmd.arg(merge_script(top))
         .args([top, base_rev, head_oid])
-        .current_dir(cwd)
-        .env("RUFF", tool("ruff"))
-        .env("MYPY", tool("mypy"));
+        .args(steps)
+        .current_dir(cwd);
     match probe_run(&mut cmd, Duration::from_secs(180)) {
         None => ("unknown".into(), "merge-result probe did not run".into()),
         Some(r) if r.code == Some(0) => {
@@ -673,7 +890,23 @@ fn run_merge_script(top: &str, base_rev: &str, head_oid: &str, cwd: &Path) -> (S
 pub(crate) const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(crate) fn run_probe(mut cmd: Command) -> Option<Run> {
-    probe_run(&mut cmd, PROBE_TIMEOUT)
+    curl_probe(&cmd).or_else(|| probe_run(&mut cmd, PROBE_TIMEOUT))
+}
+
+/// A plain `gh api` read answered with no gh process, or None for the spawn.
+fn curl_probe(cmd: &Command) -> Option<Run> {
+    if cmd.get_program() != "gh" {
+        return None;
+    }
+    let args: Vec<&str> = cmd.get_args().map(|a| a.to_str()).collect::<Option<_>>()?;
+    let cwd = cmd.get_current_dir().unwrap_or(Path::new("."));
+    let (ok, stdout, stderr) = crate::gate::gh_curl::get(cwd, &args, PROBE_TIMEOUT)?;
+    Some(Run {
+        ok,
+        code: Some(i32::from(!ok)),
+        stdout,
+        stderr,
+    })
 }
 
 /// The gate's slot plumbing outlives the probe bound: a worktree add of this
@@ -740,12 +973,11 @@ fn dispatch_hold_narrowed(
     // over the ladder's own read of an ancestor would drop the hold declared
     // there, and a node listed twice would read as two bindings.
     let mut seen: std::collections::HashSet<&str> = Default::default();
-    let entries: Vec<Value> = candidates
+    let entries: Vec<&Value> = candidates
         .iter()
         .chain(&slice)
         .chain(projection)
         .filter(|row| RowFacts::id_of(*row).is_none_or(|id| seen.insert(id)))
-        .cloned()
         .collect();
     dispatch_hold_rows_scoped(cwd, facts, &entries, disarm)
 }
@@ -889,35 +1121,33 @@ fn binding_candidates(graph_path: &Path, facts: &PrFacts) -> Option<Vec<Value>> 
 /// ladder walk are unit-testable without a graph on disk.
 #[cfg(test)]
 pub(crate) fn dispatch_hold_rows(root: &Path, facts: &PrFacts, entries: &[Value]) -> ProbeOutcome {
-    dispatch_hold_rows_scoped(root, facts, entries, true)
+    let entries: Vec<&Value> = entries.iter().collect();
+    dispatch_hold_rows_scoped(root, facts, &entries, true)
 }
 
 fn dispatch_hold_rows_scoped(
     root: &Path,
     facts: &PrFacts,
-    entries: &[Value],
+    entries: &[&Value],
     disarm: bool,
 ) -> ProbeOutcome {
     if entries.is_empty() {
         return ProbeOutcome::Clear;
     }
-    let mut by_id: std::collections::BTreeMap<String, Value> = Default::default();
-    for e in entries {
-        if let Some(id) = RowFacts::id_of(e) {
-            by_id.insert(id.to_string(), e.clone());
-        }
-    }
+    let by_id: std::collections::BTreeMap<&str, &Value> = entries
+        .iter()
+        .filter_map(|e| RowFacts::id_of(e).map(|id| (id, *e)))
+        .collect();
     // A graph that names no project for this root scopes nothing: every row
     // stays a candidate, never an assumed clear (`row_matches_project`).
     let canonical = crate::paths::canonical_repo_root(root).unwrap_or_else(|| root.to_path_buf());
-    let entry_refs: Vec<&Value> = entries.iter().collect();
-    let project = crate::backlog_ready::detect_project(&entry_refs, &canonical.to_string_lossy());
+    let project = crate::backlog_ready::detect_project(entries, &canonical.to_string_lossy());
     let keys = crate::org_board::prs::pr_binding_keys(
         facts.number as i64,
         &facts.head_ref,
         Some(&facts.url),
         facts.body.as_deref(),
-        &entries,
+        entries,
     );
     let mut seen: Vec<String> = Vec::new();
     let mut unavailable = None;

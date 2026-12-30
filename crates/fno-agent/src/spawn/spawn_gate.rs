@@ -308,7 +308,7 @@ pub fn parse_verdict_line(text: &str) -> Option<Verdict> {
 /// incident stop that holds spawns (or an unreadable incident state)
 /// refuses before the `FNO_SPAWN_GATE=0` operator bypass, before `--force`,
 /// and before any capacity math. Mail stays ungated so the incident can be
-/// announced and explained; `fno agent incident clear` reopens admission.
+/// announced and explained; `fno agent audit incident clear` reopens admission.
 fn fleet_incident_gate() -> Result<(), Refusal> {
     // A caller with no worker identity is the human's own typed command: their
     // call is the recovery path, so the stop holds agent fan-out only.
@@ -321,7 +321,7 @@ fn fleet_incident_gate() -> Result<(), Refusal> {
             eprintln!(
                 "refused: fleet incident stop is active (generation {}, reason: {}); \
                  in-flight workers continue, no new spawn is admitted. \
-                 Reopen with `fno agent incident clear --reason <text>`",
+                 Reopen with `fno agent audit incident clear --reason <text>`",
                 record.generation, record.reason
             );
             Err(Refusal::code(EXIT_FLEET_STOP)
@@ -865,7 +865,7 @@ fn node_occupied_refusal(node: &str, names: &[String]) -> Refusal {
             "node": node,
             "workers": names.join(", "),
             "remedy": format!(
-                "a live worker holds this node; peek it with `fno agent peek {peek}` and retask or reap it before spawning here"
+                "a live worker holds this node; peek it with `fno agent session peek {peek}` and retask or reap it before spawning here"
             ),
         }),
     )
@@ -1473,6 +1473,9 @@ pub struct GateInput {
     pub substrate: String,
     pub flags: GateFlags,
     pub route_provider: Option<String>,
+    /// The spawn's harness, when the caller names one. The account-login
+    /// probe is claude-only, so a named non-claude harness admits without it.
+    pub harness: Option<String>,
     pub node: Option<String>,
     pub account: Option<String>,
     pub caller_session: Option<String>,
@@ -1690,7 +1693,12 @@ fn decide_gate(
     if let Some(account) = input.account.as_deref() {
         let mut quota_warnings = Vec::new();
         check_account_quota_lock(config_cwd, account, &mut quota_warnings)?;
-        check_account_login(route_provider, account, &mut quota_warnings)?;
+        check_account_login(
+            input.harness.as_deref(),
+            route_provider,
+            account,
+            &mut quota_warnings,
+        )?;
         for w in &quota_warnings {
             eprintln!("{w}");
         }
@@ -2260,7 +2268,7 @@ fn decide_gate(
                                 (_, Some(was), _) => format!(
                                     "{slots}/{cap} ok (learned cap {was} yields: CPU and RAM have room)"
                                 ),
-                                _ => format!("{slots}/{cap} ok"),
+                                _ => crate::spawn_gate_slots::slots_ok(slots, cap),
                             };
                             axes_read.insert("slots".into(), serde_json::json!(slot_reading));
                             // Re-checked on dequeue for the same reason the RAM floor is: a
@@ -2515,7 +2523,7 @@ fn decide_gate(
             } else {
                 eprintln!(
                     "spawn-gate: {reason} after {}s held on {held_on}; \
-                     inspect live workers with `fno agent top`, or retry with --no-wait/--force",
+                     inspect live workers with `fno agent fleet top`, or retry with --no-wait/--force",
                     QUEUE_TIMEOUT.as_secs()
                 );
                 if held_on_cpu {
@@ -2796,7 +2804,7 @@ fn held_progress_line(admission: &AdmissionPayload, waited_secs: u64) -> String 
 #[derive(Debug, Default, Deserialize)]
 pub struct FootprintCausePayload {
     /// The Claude Code background daemon's idle pre-warm pool, for the
-    /// `fno agent status` machine line.
+    /// `fno agent session status` machine line.
     #[serde(default)]
     spare_pool_process_count: u64,
     #[serde(default)]
@@ -2811,17 +2819,6 @@ pub struct FootprintCausePayload {
     /// diet, law d-9d4e95e5).
     #[serde(default)]
     admission: Option<AdmissionPayload>,
-    /// Top fleet consumers by summed ps %cpu; the machine_watch escalation
-    /// names the first three by their own argv strings (AC7).
-    #[serde(default)]
-    pub(crate) top: Vec<TopConsumer>,
-}
-
-/// One `top` row of the footprint payload.
-#[derive(Debug, Clone, Deserialize)]
-pub struct TopConsumer {
-    #[serde(default)]
-    pub(crate) command: String,
 }
 
 /// The one spelling of the instrument warning: the condition, the probe's
@@ -2920,8 +2917,14 @@ pub fn machine_reading_notes() -> (Option<String>, Option<String>) {
             line
         })
         .or_else(|| Some(crate::machine_sample::no_row_footer()));
-    let keeper = payload.as_ref().and_then(|payload| {
-        let commands: Vec<String> = payload.top.iter().map(|c| c.command.clone()).collect();
+    // The payload's `top` names programs only, and the note needs argv[0] and
+    // the keeper flag, so it reads the process table itself.
+    let keeper = payload.as_ref().and_then(|_| {
+        let commands: Vec<String> = crate::census::process_table()
+            .0
+            .into_iter()
+            .map(|row| row.command)
+            .collect();
         crate::drift::keeper_path_note(&commands, std::env::current_exe().ok().as_deref())
     });
     (footer, keeper)

@@ -428,7 +428,7 @@ fn ack_accepts_an_open_turn_id() {
 }
 
 /// AC3-ERR: with no scan file the open set is empty, so an id the ledger has
-/// not acked is refused, and the refusal points at `fno inbox operator list`
+/// not acked is refused, and the refusal points at `fno inbox user list`
 /// to scan the queue. Ack never reads the transcript.
 #[test]
 fn ack_refuses_and_points_at_list_when_the_scan_file_is_absent() {

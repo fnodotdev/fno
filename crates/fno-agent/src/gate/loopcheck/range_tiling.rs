@@ -8,6 +8,7 @@ use std::path::Path;
 
 use super::{git_bounded, in_scope_chain, rounds_since_last_pass};
 use crate::review_freshness::FreshnessResolver;
+use crate::trust_coverage::{Commits, Known, Question};
 
 /// The union-of-ranges coverage answer over a branch's attestations: whether
 /// the `reviewed_base_sha..reviewed_head_sha` ranges on the branch's
@@ -117,8 +118,43 @@ pub fn compute_range_tiling(
     tiling.rounds_used = rounds_since_last_pass(events_text, head_branch, head_sha, None);
     tiling.rounds_exhausted = tiling.rounds_used >= max_rounds.max(1);
     tiling.rounds_max = max_rounds;
-    // The merge base decides where coverage must start. An unresolvable one
-    // answers the whole question fail-closed.
+    // Without them the whole question is answered fail-closed.
+    let Some(commits) = local_commits(git_bin, cwd, base_ref, head_sha) else {
+        return tiling;
+    };
+    let tiles = |commits: &Commits| {
+        let rounds = tiling.clone();
+        tile(
+            rounds,
+            commits,
+            events_text,
+            head_branch,
+            head_sha,
+            resolver,
+        )
+    };
+    let tiled = tiles(&commits);
+    let Some(resolver) = resolver.filter(|_| tiled.tiled) else {
+        return tiled;
+    };
+    let from = &commits.merge_base;
+    let Some(question) = Question::commits(cwd, &resolver.base_ref, from, head_sha) else {
+        return tiled;
+    };
+    // The local yes counts only over the commits that fno's own store lists.
+    let known = question
+        .remembered(cwd)
+        .or_else(|| resolver.ask(&question, head_sha));
+    match known {
+        Some(Known::Commits(proven)) if proven == commits => tiled,
+        Some(Known::Commits(proven)) => tiles(&proven),
+        _ => tiling,
+    }
+}
+
+/// The commits of `head_sha` as the repository at `cwd` lists them. The merge
+/// base decides where coverage must start.
+fn local_commits(git_bin: &str, cwd: &Path, base_ref: &str, head_sha: &str) -> Option<Commits> {
     let merge_out = git_bounded(git_bin, &["merge-base", head_sha, base_ref], cwd);
     let merge_base = merge_out
         .and_then(|o| {
@@ -128,25 +164,18 @@ pub fn compute_range_tiling(
                 None
             }
         })
-        .filter(|s| !s.is_empty());
-    let Some(merge_base) = merge_base else {
-        return tiling;
-    };
+        .filter(|s| !s.is_empty())?;
     let walk_spec = format!("{merge_base}..{head_sha}");
-    let Some(walk) = git_rev_list(git_bin, cwd, &["--ancestry-path", "--reverse", &walk_spec])
-    else {
-        return tiling;
-    };
-    let mut position: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
-    for (i, sha) in walk.iter().enumerate() {
-        position.insert(sha.as_str(), i);
-    }
+    let since = git_rev_list(git_bin, cwd, &["--ancestry-path", "--reverse", &walk_spec])?;
+    Some(Commits { merge_base, since })
+}
 
-    // The in-scope attestation ranges for this PR: same scoping rule the pass
-    // scan uses (branch field, with the legacy exact-head admission). Both
-    // verdicts count - a review that found bugs still READ its range, and the
-    // disposition gate (not coverage) is what its findings must satisfy.
-    // Collected through the ONE shared chain helper, not a fourth hand-copy.
+/// The in-scope attestation ranges for this PR: same scoping rule the pass
+/// scan uses (branch field, with the legacy exact-head admission). Both
+/// verdicts count - a review that found bugs still READ its range, and the
+/// disposition gate (not coverage) is what its findings must satisfy.
+/// Collected through the ONE shared chain helper, not a fourth hand-copy.
+fn attested_ranges(events_text: &str, head_branch: &str, head_sha: &str) -> Vec<(String, String)> {
     let mut ranges: Vec<(String, String)> = Vec::new();
     for val in in_scope_chain(events_text, head_branch, head_sha) {
         let range_base = val
@@ -164,6 +193,26 @@ pub fn compute_range_tiling(
         }
         ranges.push((range_base, range_head));
     }
+    ranges
+}
+
+/// Lay the attested ranges over `commits`. `tiling` brings the round budget.
+fn tile(
+    mut tiling: RangeTiling,
+    commits: &Commits,
+    events_text: &str,
+    head_branch: &str,
+    head_sha: &str,
+    resolver: Option<&FreshnessResolver>,
+) -> RangeTiling {
+    let Commits {
+        merge_base,
+        since: walk,
+    } = commits;
+    let mut position: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for (i, sha) in walk.iter().enumerate() {
+        position.insert(sha.as_str(), i);
+    }
 
     // A valid range's endpoints sit on the branch walk: its head at some
     // position, and its base either the merge base itself or a walk commit.
@@ -171,9 +220,9 @@ pub fn compute_range_tiling(
     // longer resolves - so the refusal names what fell out rather than
     // silently shrinking the chain.
     let mut valid: Vec<(usize, usize, String)> = Vec::new();
-    for (base, head) in ranges {
+    for (base, head) in attested_ranges(events_text, head_branch, head_sha) {
         let head_pos = position.get(head.as_str()).copied();
-        let base_pos = if base == merge_base {
+        let base_pos = if base == *merge_base {
             Some(usize::MAX) // sentinel: covers the walk from its first commit
         } else {
             position.get(base.as_str()).copied()

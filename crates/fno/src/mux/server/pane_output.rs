@@ -47,6 +47,9 @@ pub(super) fn drain_pty_output(
 ) -> bool {
     let mut drained = false;
     let mut touched = HashSet::new();
+    // A turn end has no row report behind it on a bare pane, so the drain
+    // itself must push the agent rows or the label waits on an unrelated push.
+    let mut turn_moved = false;
     let mut fired_notices: Vec<(u64, String)> = Vec::new();
     {
         let mut feed = |pid: u64, chunk: PaneChunk| {
@@ -61,7 +64,9 @@ pub(super) fn drain_pty_output(
                     }
                     if let Some(entry) = core.panes.get_mut(&pid) {
                         let t0 = Instant::now();
+                        let was = (entry.vt.turn_done(), entry.vt.agent_waiting());
                         entry.vt.feed(&bytes);
+                        turn_moved |= was != (entry.vt.turn_done(), entry.vt.agent_waiting());
                         // Notifications ride out of the pane at capture
                         // time: drained here so the queue never carries a
                         // live pane's notice across feeds, then re-emitted
@@ -121,6 +126,9 @@ pub(super) fn drain_pty_output(
         core.broadcast_pane(pid);
         core.shell_run_output(pid);
         core.note_pane_output(pid);
+    }
+    if turn_moved {
+        core.push_layout(false);
     }
     for (pid, body) in fired_notices {
         core.broadcast_pane_notice(pid, &body);

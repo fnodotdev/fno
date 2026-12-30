@@ -106,10 +106,22 @@ fn plan_docs(mut params: Value) -> Option<Value> {
 fn run_writer(command: &str, rest: &[String]) -> i32 {
     let params = json!({"op": "argv", "verb": command, "args": rest}); // verb-wording: allow (keeper argv key)
     let reply = plan_docs(params);
-    reply
+    let exit = reply
         .and_then(|r| r["exit"].as_i64())
         .map(|code| code as i32)
-        .unwrap_or(1)
+        .unwrap_or(1);
+    // `set-expected` writes a count, never a status.
+    if exit == 0 && command != "set-expected" && !has(rest, &["--dry-run"]) {
+        if let Some(plan) = flag(rest, "--plan-path") {
+            refresh_nodes(&[resolve_plan_arg(plan).display().to_string()]);
+        }
+    }
+    exit
+}
+
+/// A plan's status is an input to its node's: store the node's again.
+fn refresh_nodes(plans: &[String]) {
+    crate::backlog::write_scope::refresh_plans(&crate::backlog::settings::graph_path(), plans);
 }
 
 /// A relative path resolves against the repo root when the file exists
@@ -582,9 +594,14 @@ fn run_reconcile_status(rest: &[String]) -> i32 {
         }
     };
     let arrow = if apply { "->" } else { "would ->" };
+    let mut plans = Vec::new();
     for change in result["changes"].as_array().into_iter().flatten() {
         let cell = |i: usize| change[i].as_str().unwrap_or_default().to_string();
         println!("  {}: {} {arrow} {}", file_name(&cell(0)), cell(1), cell(2));
+        plans.push(cell(0));
+    }
+    if apply {
+        refresh_nodes(&plans);
     }
     for warn in result["warnings"].as_array().into_iter().flatten() {
         eprintln!("  ! {}", warn.as_str().unwrap_or_default());

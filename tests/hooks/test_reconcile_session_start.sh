@@ -447,22 +447,51 @@ grep -q "backlog capture tidy" "$FNO_CALL_LOG" \
 pass "chain: failed retro run is isolated; reconcile publish + tidy still run"
 
 # ============================================================================
-# AC3-UI: >=1 pending sentinel -> advisory line with the count renders.
-# AC3-EDGE: 0 pending sentinels -> silent (no advisory line).
+# AC3-UI: a sentinel past 24 hours means a stuck harvest, so the advisory
+# renders with the count and the oldest age. No readable age still renders.
+# AC3-EDGE: a sentinel under 24 hours, or none at all -> silent.
 # The pending dir is env-injected (RETRO_PENDING_DIR) so the test never touches
-# the real ~/.fno; a fresh stamp suppresses a fire during the render assertion.
+# the real ~/.fno. The throttle outlasts the epoch, so no case fires a sweep,
+# not even the one whose stat stub makes the stamp unreadable too.
 # ============================================================================
-log "advisory: pending sentinels render a count line"
 REPO_ADV="$WORK/repo-adv"; mkdir -p "$REPO_ADV/.fno"
 touch "$REPO_ADV/.fno/.reconcile-stamp"
 PENDING_DIR="$WORK/pending-adv"; mkdir -p "$PENDING_DIR"
-printf '{"node_id":"x-1111","pr_url":"https://github.com/o/r/pull/1"}' > "$PENDING_DIR/x-1111.json"
-printf '{"node_id":"x-2222","pr_url":"https://github.com/o/r/pull/2"}' > "$PENDING_DIR/x-2222.json"
-OUT=$(CLAUDE_PROJECT_DIR="$REPO_ADV" RETRO_PENDING_DIR="$PENDING_DIR" \
-      RECONCILE_THROTTLE_SECONDS=900 bash "$HOOK" 2>/dev/null)
-grep -q "retro: 2 sentinel(s) pending harvest" <<<"$OUT" \
-    || fail "advisory: missing '2 sentinel(s) pending harvest' line (got: $OUT)"
-pass "advisory: pending count line renders"
+# sentinel_aged <name> <hours>: BSD date reads -r EPOCH, GNU date -d @EPOCH.
+sentinel_aged() {
+    local at stamp
+    at=$(( $(date +%s) - $2 * 3600 ))
+    stamp=$(date -r "$at" +%Y%m%d%H%M.%S 2>/dev/null || date -d "@$at" +%Y%m%d%H%M.%S)
+    printf '{"node_id":"%s"}' "$1" > "$PENDING_DIR/$1.json"
+    touch -t "$stamp" "$PENDING_DIR/$1.json"
+}
+advisory() {
+    CLAUDE_PROJECT_DIR="$REPO_ADV" RETRO_PENDING_DIR="$PENDING_DIR" \
+        RECONCILE_THROTTLE_SECONDS=9999999999 bash "$HOOK" 2>/dev/null
+}
+
+log "advisory: a sentinel under 24 hours is silent"
+sentinel_aged x-1111 23
+OUT=$(advisory) || fail "advisory: hook failed on a young sentinel"
+grep -q "retro:" <<<"$OUT" && fail "advisory: a 23 h sentinel rendered (got: $OUT)"
+pass "advisory: a sentinel under 24 hours is silent"
+
+log "advisory: a sentinel past 24 hours renders with the oldest age"
+sentinel_aged x-2222 25
+sentinel_aged x-3333 50
+OUT=$(advisory) || fail "advisory: hook failed on an old sentinel"
+grep -q "2 sentinel(s) older than 24 h, the oldest 50 h" <<<"$OUT" \
+    || fail "advisory: old sentinels did not render with their age (got: $OUT)"
+pass "advisory: a sentinel past 24 hours renders with the oldest age"
+
+log "advisory: a sentinel with no readable age renders"
+rm -f "$PENDING_DIR/x-2222.json" "$PENDING_DIR/x-3333.json"
+NOSTAT_BIN="$WORK/no-stat-bin"; mkdir -p "$NOSTAT_BIN"
+printf '#!/bin/sh\nexit 1\n' > "$NOSTAT_BIN/stat"; chmod +x "$NOSTAT_BIN/stat"
+OUT=$(PATH="$NOSTAT_BIN:$PATH" advisory) || fail "advisory: hook failed on an unreadable age"
+grep -q "1 sentinel(s) with no readable age" <<<"$OUT" \
+    || fail "advisory: an unreadable age did not render (got: $OUT)"
+pass "advisory: a sentinel with no readable age renders"
 
 log "advisory: zero sentinels is silent"
 REPO_ADV0="$WORK/repo-adv0"; mkdir -p "$REPO_ADV0/.fno"
@@ -470,9 +499,52 @@ touch "$REPO_ADV0/.fno/.reconcile-stamp"
 EMPTY_DIR="$WORK/pending-empty"; mkdir -p "$EMPTY_DIR"
 OUT=$(CLAUDE_PROJECT_DIR="$REPO_ADV0" RETRO_PENDING_DIR="$EMPTY_DIR" \
       RECONCILE_THROTTLE_SECONDS=900 bash "$HOOK" 2>/dev/null)
-grep -q "pending harvest" <<<"$OUT" \
+grep -q "retro:" <<<"$OUT" \
     && fail "advisory: emitted a line with zero pending sentinels (got: $OUT)"
 pass "advisory: zero sentinels is silent"
+
+# ============================================================================
+# AC: the pr-watch self-heal block is Darwin-gated. Off macOS the status
+# verdict is always dead (the watcher's schedule is a macOS launchd agent and
+# no fallback scheduler exists) and the heal cure rides launchctl, so an
+# ungated block would fire a doomed heal on every session start. Off Darwin
+# the hook must not even call `fno do pr watch status`; on Darwin a dead
+# verdict fires the detached heal, logged by the fake fno.
+# ============================================================================
+log "heal-gate: fake fno answers a dead pr-watch status"
+cat > "$FAKEBIN/fno" <<'FAKE2'
+#!/usr/bin/env bash
+echo "$*" >> "$FNO_CALL_LOG"
+if [[ "${1:-}" == "do" && "${2:-}" == "pr" && "${3:-}" == "watch" && "${4:-}" == "status" ]]; then
+    echo '{"verdict":"dead","detail":"fixture: no plist","fix":"fno do pr watch install"}'
+fi
+if [[ "${1:-}" == "backlog" && "${2:-}" == "reconcile" ]]; then
+    echo '{"dry_run": false, "candidates": [], "closed": [], "failures": []}'
+fi
+FAKE2
+chmod +x "$FAKEBIN/fno"
+
+REPO_HEAL="$WORK/repo-heal"; mkdir -p "$REPO_HEAL/.fno"
+touch "$REPO_HEAL/.fno/.reconcile-stamp"
+: > "$FNO_CALL_LOG"
+OUT=$(CLAUDE_PROJECT_DIR="$REPO_HEAL" RECONCILE_THROTTLE_SECONDS=900 bash "$HOOK" 2>/dev/null)
+
+if [[ "$(uname -s)" == "Darwin" ]]; then
+    grep -q "do pr watch status" "$FNO_CALL_LOG" \
+        || fail "heal-gate: on Darwin the hook never asked pr-watch status (log: $(cat "$FNO_CALL_LOG"))"
+    grep -q "pr-watch: dead" <<<"$OUT" \
+        || fail "heal-gate: on Darwin a dead verdict printed no heal notice (got: $OUT)"
+    wait_for_log_line "do pr watch heal" \
+        || fail "heal-gate: on Darwin the detached heal never fired (log: $(cat "$FNO_CALL_LOG"))"
+    pass "heal-gate: Darwin asks status, prints the notice, fires the heal"
+else
+    if grep -q "do pr watch" "$FNO_CALL_LOG"; then
+        fail "heal-gate: off Darwin the hook still asked pr-watch (log: $(cat "$FNO_CALL_LOG"))"
+    fi
+    grep -q "pr-watch" <<<"$OUT" \
+        && fail "heal-gate: off Darwin the hook printed a pr-watch line (got: $OUT)"
+    pass "heal-gate: off Darwin the heal block is silent and fires nothing"
+fi
 
 echo "[reconcile-ss] all reconcile-session-start tests passed"
 exit 0

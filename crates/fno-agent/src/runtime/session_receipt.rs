@@ -216,7 +216,7 @@ fn age_s(started: f64, now: f64) -> u64 {
     (now - started).max(0.0).round() as u64
 }
 
-/// The short word for who woke a turn, as `fno agent top` prints it.
+/// The short word for who woke a turn, as `fno agent fleet top` prints it.
 pub(crate) fn wake_word(provenance: &str) -> &str {
     match provenance {
         p if p.starts_with("relay_") => "relay",
@@ -621,7 +621,7 @@ pub(crate) fn run(args: &[String]) -> i32 {
     0
 }
 
-/// The receipt fields `fno agent top` puts on a worker row: `denied` and
+/// The receipt fields `fno agent fleet top` puts on a worker row: `denied` and
 /// `last_turn`, each an `{"unmeasured": why}` object when the read failed.
 pub(crate) fn top_fields(reading: &Value) -> (Value, Value) {
     if let Some(basis) = reading["basis"]

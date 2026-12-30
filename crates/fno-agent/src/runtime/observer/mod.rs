@@ -15,7 +15,9 @@ mod fold;
 mod isolation;
 mod sweep_lock;
 
-pub(crate) use fold::{default_read_transcript, extract_skill_runs};
+pub(crate) use fold::{
+    calls_on_line, default_read_transcript, extract_skill_runs, typed_command, InvocationKind,
+};
 
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use serde_json::{json, Map, Value};
@@ -812,10 +814,7 @@ fn load_corpus(
 /// arms collapse into the same fault line naming the detail.
 fn judge_via_rust(argv: &[String]) -> Option<Value> {
     use std::os::unix::process::CommandExt;
-    let Ok(exe) = std::env::current_exe() else {
-        eprintln!("judge fault: fno-agent binary not found; run `fno doctor update --rust`");
-        return None;
-    };
+    let exe = crate::agent_binary::resolve();
     let timeout: u64 = if argv.iter().any(|a| a == "--labels") {
         14400
     } else {
@@ -1326,19 +1325,18 @@ fn replay_run(
     };
     let holder: &str = holder;
     let cleanup = |holder: &str| {
-        let _ = std::process::Command::new("git")
+        fno_proto::git::git_in(&repo_root)
             .args(["worktree", "remove", "--force"])
             .arg(&scratch)
-            .current_dir(&repo_root)
-            .output_bounded(LOCAL_SECS);
+            .output_bounded(LOCAL_SECS)
+            .ok();
         let _ = crate::claims::release(&claim_key, holder, None, None);
     };
 
     let ref_word = skill_ref.unwrap_or("HEAD").to_string();
     let run = |cmd: &[&str]| -> (i32, String, String) {
-        match std::process::Command::new("git")
+        match fno_proto::git::git_in(&repo_root)
             .args(cmd)
-            .current_dir(&repo_root)
             .output_bounded(LOCAL_SECS)
         {
             Ok(out) => (
@@ -1386,7 +1384,7 @@ fn replay_run(
     let scratch_str = scratch.display().to_string();
     let spawned = std::process::Command::new(crate::scrape::fno_bin())
         .args([
-            "agents",
+            "agent",
             "spawn",
             "--name",
             &spawn_name,

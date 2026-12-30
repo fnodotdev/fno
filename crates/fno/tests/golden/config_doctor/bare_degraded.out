@@ -1,3 +1,4 @@
+[doctor] <FIXTURE>/fake_home/.fno/config.toml: worktree.policy = 'sometimes' is not one of never|harness-native|external; correct it with: fno config unset worktree.policy
 [doctor] settings source: <FIXTURE>/fake_home/.fno/config.toml
 [doctor] schema_version: 1
 [doctor] state_dir: <FIXTURE>/state
@@ -16,11 +17,6 @@
   - wip_caps['later'] = 'five' is not a positive integer; column left uncapped
 
 Each column expects a positive integer (e.g. `now = 20`).
-
-[doctor] 1 worktree-policy issue(s):
-  - config.worktree.policy = 'sometimes' is not one of never | harness-native | external; worktree creation will refuse
-
-Valid policy values: never | harness-native | external.
 
 [doctor] 1 account / provider issue(s):
   - <FIXTURE>/fake_home/.fno/config.toml: accounts.quota is not a table (got str); it will be coerced to defaults

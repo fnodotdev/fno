@@ -19,7 +19,6 @@ fn script_for(command: &str) -> Option<&'static str> {
 /// The `resolve_repo_root` precedence (fno/paths.py:96): the
 /// `FNO_REPO_ROOT` pin, then `git rev-parse --show-toplevel`, then cwd.
 pub(crate) fn resolve_repo_root() -> PathBuf {
-    use std::process::Command;
     if let Some(pin) = std::env::var_os("FNO_REPO_ROOT") {
         let path = PathBuf::from(pin);
         if let Ok(resolved) = path.canonicalize() {
@@ -28,9 +27,8 @@ pub(crate) fn resolve_repo_root() -> PathBuf {
         return path;
     }
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    if let Ok(out) = Command::new("git")
+    if let Ok(out) = fno_proto::git::git_in(&cwd)
         .args(["rev-parse", "--show-toplevel"])
-        .current_dir(&cwd)
         .output_bounded(LOCAL_SECS)
     {
         if out.status.code() == Some(0) {
@@ -47,11 +45,11 @@ fn forward(command: &str, extra: &[String]) -> i32 {
     let script = resolve_repo_root().join(script_for(command).unwrap_or("build"));
     if !script.is_file() {
         // Capability-accurate degrade (US3 / AC3-ERR): bundling operates on
-        // the plugin's `skills/` source tree, which a bare `pip install fno`
+        // the plugin's `skills/` source tree, which a binary-only install
         // does not ship. Name the missing capability and the install path.
         eprintln!(
-            "fno doctor bundle {command}: needs the footnote plugin (skill sources), which \
-a bare `pip install fno` does not ship - there is no skills/ tree to bundle.\n\
+            "fno doctor bundle {command}: needs the footnote plugin (skill sources): there is no \
+skills/ tree on this machine to bundle.\n\
 Install the plugin and run from its checkout:\n  clone the footnote repo, then run \
 `claude --plugin-dir /path/to/footnote`\nOr set FNO_REPO_ROOT to an existing plugin \
 checkout. (resolved, not on disk: {})",

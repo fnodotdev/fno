@@ -391,6 +391,22 @@ pub(crate) fn events_paths(runs_journal: &Path) -> Vec<PathBuf> {
     paths
 }
 
+/// [`events_paths`] plus this repo's project journal, where reconcile records
+/// a merge no loop performed as a `human_touch`. A journal joins the list only
+/// when its store exists, so an unrelated cwd keeps the frozen coverage shape.
+pub(crate) fn touch_paths(events_paths: &[PathBuf], cwd: &Path) -> Vec<PathBuf> {
+    let mut paths = events_paths.to_vec();
+    for journal in [
+        crate::paths::checkout_journal(cwd),
+        crate::paths::project_journal(cwd),
+    ] {
+        if crate::event_store::store_path(&journal).is_file() {
+            paths.push(journal);
+        }
+    }
+    paths
+}
+
 /// `(event["data"] or {})` as a borrowed map.
 pub(crate) fn event_data(event: &Value) -> Map<String, Value> {
     event

@@ -2,7 +2,7 @@
 //!
 //! One native answer for every non-codex row: each id (a full uuid or the
 //! 8-hex short id the registry row carries) resolves against the claude
-//! projects store the way `fno agent peek` resolves. This used to be a
+//! projects store the way `fno agent session peek` resolves. This used to be a
 //! hidden Python command (`fno agent transcript-paths`) the sweep shelled
 //! out to; the resolver lives here now and the Python command is gone.
 
@@ -60,12 +60,20 @@ pub(crate) fn store_listing(projects_root: &Path) -> Vec<Hit> {
         .collect()
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Store folders this thread's walks visited.
+    pub(crate) static FOLDER_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 static STORE_DIRS: crate::stamp_cache::StampCache<Vec<Hit>> = crate::stamp_cache::StampCache::new();
 
 /// [`dir_listing`] through [`STORE_DIRS`]. The store holds thousands of
 /// project dirs and tens of thousands of transcripts; re-listing all of
 /// them on every daemon list call was most of its idle CPU.
 fn dir_listing_cached(dir: &Path) -> Vec<Hit> {
+    #[cfg(test)]
+    FOLDER_READS.with(|n| n.set(n.get() + 1));
     STORE_DIRS
         .get_or_read(dir, |d| Some(dir_listing(d)))
         .unwrap_or_default()
@@ -193,8 +201,8 @@ pub(crate) fn resolve_transcript(projects_root: &Path, id: &str) -> Option<PathB
 
 /// The provider-cap sweep's claude bridge: every non-codex row's id answered
 /// in one pass, keyed by the id the row itself carries. The store is walked
-/// once per batch and the listing shared; a miss re-walks once for that id,
-/// so a transcript written after the listing is still found. A resolved id
+/// once per batch and the listing shared; a miss is final for this pass, and
+/// the next sweep finds a transcript written since. A resolved id
 /// maps to its transcript path; an unresolved id is absent (the snapshot
 /// reads the named unknown). The `Result` keeps the sweep's failure
 /// contract: a broken resolver reads a named unknown, never a false "fine".
@@ -212,11 +220,7 @@ pub fn claude_transcript_paths(projects_root: PathBuf) -> ClaudePaths {
             if id.is_empty() {
                 continue;
             }
-            let path = match choose_from(&listing, id) {
-                Some(p) => Some(p),
-                None => choose_from(&store_listing(&projects_root), id),
-            };
-            if let Some(path) = path {
+            if let Some(path) = choose_from(&listing, id) {
                 out.insert(id.clone(), path.to_string_lossy().to_string());
             }
         }

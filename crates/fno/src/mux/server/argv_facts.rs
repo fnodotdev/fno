@@ -91,13 +91,13 @@ fn claude_token_index(argv: &[String]) -> Option<usize> {
 
 /// The inline settings blob a pane claude launches with: the theme plus
 /// fno's must-enable allow rows, so a pane worker on a config dir lacking
-/// them never meets the classifier on its own commands. The config
-/// `allow_rules.default = false` opt-out drops the rows, as it does for
+/// them never meets the classifier on its own commands. The machine
+/// config's `allow_rules.default = false` opt-out drops the rows, as it does for
 /// every other spawn lane. Claude Code still applies deny and ask first.
 fn pane_settings_blob(theme: &str) -> String {
     let opted_out = crate::config_defaults::lookup_value(
         Some(&crate::config_defaults::global_config_path()),
-        Some(&crate::config_defaults::project_config_path()),
+        None,
         "allow_rules.default",
     )
     .and_then(|v| v.as_bool())
@@ -327,7 +327,7 @@ pub(super) fn peek_argv(name: &str) -> Vec<String> {
     }
     vec![
         "fno".to_string(),
-        "agents".to_string(),
+        "agent".to_string(),
         "session".to_string(),
         "peek".to_string(),
         name.to_string(),
@@ -415,7 +415,7 @@ pub(super) fn locate_argv_with(
         ))
     ));
     lines.push(String::new());
-    lines.push(format!("what reaches it: fno agent mail send {}", row.name));
+    lines.push(format!("what reaches it: fno mail send {}", row.name));
     #[cfg(test)]
     capture_locate_screen(&lines);
     let mut argv = vec![

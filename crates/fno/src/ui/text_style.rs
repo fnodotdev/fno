@@ -91,7 +91,7 @@ impl TextStyle {
 }
 
 /// One styled segment.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct TSeg {
     pub(crate) text: String,
     pub(crate) role: TextStyle,

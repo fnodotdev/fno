@@ -112,6 +112,9 @@ pub fn run_capture(spec: &str) -> (i32, String, String) {
                 .filter_map(Value::as_str)
                 .map(str::to_string),
         );
+        if answer.get("refused").and_then(Value::as_bool) == Some(true) {
+            return failure(1, notes.join("; "));
+        }
         if let Some(route) = answer
             .get("route")
             .and_then(Value::as_object)

@@ -3069,7 +3069,7 @@ async fn probe_project_facts(
         ];
         let policy_argv = [
             fno,
-            "agents",
+            "agent",
             "workspace",
             "worktree",
             "policy",
@@ -4121,11 +4121,12 @@ pub(crate) fn picker_rows(
 }
 
 /// Split a capability launch_flags entry (`--agent <agent>`) into the flag
-/// spelling and whether it takes a value.
+/// spelling and whether it takes a value. An optional `[value]` adds the
+/// bare flag.
 fn split_flag_entry(entry: &str) -> (String, bool) {
-    match entry.split_once(" <") {
-        Some((flag, _)) => (flag.to_string(), true),
-        None => (entry.to_string(), false),
+    match entry.split_once(' ') {
+        Some((flag, value)) if flag.starts_with('-') => (flag.to_string(), value.starts_with('<')),
+        _ => (entry.to_string(), false),
     }
 }
 

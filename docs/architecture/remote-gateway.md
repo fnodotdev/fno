@@ -107,11 +107,19 @@ All of them sit under `~/.fno/agents/remote/`, a 0700 folder.
 | `gateway.log` | The launchd agent's log: one line per session |
 | `door-status.json`, `door.log` | The same two for the old door |
 
+## Desktop client
+
+The desktop app can watch a paired host through the gateway. Set up the host with `fno config remote enable`, then create an offer with `fno config remote pair`. Paste that link into Connect a host on the second Mac, compare the displayed code, and confirm on the host. The client verifies the TLS certificate for the tailnet name before it starts the Noise handshake.
+
+The app keeps a distinct device key per pairing in a 0600 file at `~/Library/Application Support/fno-app/remote-hosts.json`. It reuses the gateway client and presents the connection to its layout and chat readers as a local socket pair. Terminal input and local-machine actions are disabled for remote rows. When the user selects a row or resizes the app window, the host's mux focus and pane sizes do not change.
+
+Revoke with `fno config remote revoke <id>` on the host. The gateway closes the device's connections within 5 seconds. A revoked key stops client retries and needs a fresh pairing. See [Watch another Mac](../desktop-app.md#watch-another-mac) for the app steps.
+
 ## Device writes
 
 Gateway protocol 2 adds the `"Act"` target and retains the version 1 compatibility floor for existing reads. Each frame carries `{"id":"request-1","act":{"Answer":{"item":"q-example","option":2}}}` or a `Message` with `harness`, `session` and `text` fields. A message is limited to 400 characters. The gateway sets its sender to `device-<id>`. The reply is `Done` with a `Delivered`, `Queued` or `Answered` receipt, `Refused` with a reason, or `Unknown`. Queued mail is durable and has not yet reached the worker.
 
-The gateway reads the live grant for each request. Message scope follows the target chat registry row. Answer scope follows the asking session. A missing registry row requires `*`. An `answer` grant never permits a permission ask. A device answer records `sink: remote` and its device ID, and never records standing law or grants merge authority. The first answer stands. Later answers are superseded.
+The gateway reads the live grant for each request. Message scope follows the target chat registry row. Answer scope follows the asking session. A missing registry row requires `*`. An `answer` grant never permits a permission ask. A device answer records `sink: remote` and its device ID. It records a [trusted decision](authorized-merge.md#which-answers-prove-the-user), and never grants a merge, lifts a dispatch hold, retracts a ruling or supersedes one. The first answer stands. Later answers are superseded.
 
 A request ID belongs to one device and one body. A retry replays its saved receipt. Reusing the ID with a changed body is refused. The private ledger records admission before running the door. If the process dies before it saves the receipt, the result is `Unknown` and the request does not run again. Finished entries expire after seven days. Unfinished entries do not expire. Revoke ends an idle session within five seconds. An act already inside its door finishes and is audited. Audit rows contain metadata, never the message or answer text.
 

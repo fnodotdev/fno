@@ -82,9 +82,7 @@ pub fn classify_followup(candidate: &Candidate) -> &'static str {
 /// `spawned` decision counts as a dispatch: exit 0 also covers `noop` and
 /// `skipped`, which bump nothing.
 fn dispatch_think(node_id: &str, cwd: Option<&str>) -> bool {
-    let Ok(exe) = std::env::current_exe() else {
-        return false;
-    };
+    let exe = crate::agent_binary::resolve();
     let mut cmd = std::process::Command::new(exe);
     cmd.args(["think-dispatch", "--json", "--", node_id]);
     if let Some(dir) = cwd.filter(|d| !d.is_empty()) {

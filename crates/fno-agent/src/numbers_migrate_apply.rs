@@ -660,7 +660,7 @@ fn settle(
 ) -> Result<(), MigrateError> {
     let mut attempt = 1;
     loop {
-        match crate::backlog_share::flush(graph) {
+        match crate::backlog_share::flush_unchanged(graph) {
             Ok(_) => return Ok(()),
             Err(refusal)
                 if crate::backlog_share::is_stale_row_refusal(&refusal)

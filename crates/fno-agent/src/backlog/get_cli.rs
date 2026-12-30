@@ -15,7 +15,7 @@
 
 use serde_json::{json, Value};
 
-use super::node_ref::resolve_tiers;
+use super::node_ref::{resolve_node_token, Residency, ResolveMiss};
 use super::render::{py_json_compact, py_json_pretty, render_grouped};
 
 /// The unreadable-store exit: click reserves 2 for usage, so 3 is the first
@@ -204,73 +204,40 @@ pub fn run(tail: &[String]) -> i32 {
         return 2;
     };
     let graph_path = super::settings::graph_path();
-    // The light index answers the resolution tiers without assembling any
-    // node body: id, slug, archived flag, in store order.
-    let index = match super::read_resolution_index(&graph_path) {
-        Ok(rows) => rows,
-        Err(err) => {
+    // One ladder for reads and writes: the shared resolver answers the
+    // residency, and get's strict number-collision check reads the hit row
+    // before anything serves.
+    match resolve_node_token(&graph_path, args.id) {
+        Ok(resolved) => {
+            if args.render.strict
+                && resolved.residency == Residency::Live
+                && number_tier_only(&resolved.row, &resolved.id, args.id)
+            {
+                return refuse_number_collision(&resolved.id, args.id);
+            }
+            let served_from = match &resolved.residency {
+                Residency::ArchiveFile(file) => file.as_path(),
+                _ => graph_path.as_path(),
+            };
+            let archived = resolved.residency != Residency::Live;
+            let code = serve_loaded(served_from, &resolved.id, archived, &args.render, &args.id);
+            if !matches!(resolved.residency, Residency::ArchiveFile(_))
+                || code != GRAPH_UNREADABLE_EXIT
+            {
+                return code;
+            }
+            // An archive-file serve the file cannot carry degrades to the
+            // ordinary not-found line, the same degrade the old per-name
+            // loop had: never a harder error than no archive read at all.
+        }
+        Err(ResolveMiss::Unreadable { error }) => {
             eprintln!(
                 "Could not read the graph cleanly, so '{}' cannot be resolved: {}",
-                args.id, err
+                args.id, error
             );
             return GRAPH_UNREADABLE_EXIT;
         }
-    };
-    let live: Vec<Value> = index
-        .iter()
-        .filter(|r| r.get("archived_at").is_none())
-        .cloned()
-        .collect();
-    if let Some(hit) = resolve_tiers(&live, args.id) {
-        let id = hit
-            .get("id")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
-        if args.render.strict && number_tier_only(hit, &id, args.id) {
-            return refuse_number_collision(&id, args.id);
-        }
-        return serve_loaded(&graph_path, &id, false, &args.render, &args.id);
-    }
-    let archived: Vec<Value> = index
-        .iter()
-        .filter(|r| r.get("archived_at").is_some())
-        .cloned()
-        .collect();
-    if let Some(hit) = resolve_tiers(&archived, args.id) {
-        let id = hit
-            .get("id")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
-        return serve_loaded(&graph_path, &id, true, &args.render, &args.id);
-    }
-    // Rows the store ARCHIVED live in the SQLite archive (or the legacy
-    // JSON), not in the live store - the archived tier above only sees rows
-    // the store still carries. Resolve there before answering no, serving
-    // from the spelling that matched. The same shared reader the reaper's
-    // graph read uses; a failed archive read answers no rows, never an
-    // error. A serve the archive file cannot carry (a table the overlay
-    // reads that the archive lacks) degrades to the ordinary not-found
-    // line, never a harder error than no archive read at all.
-    let state_dir = super::settings::state_dir();
-    if let Some(state_dir) = state_dir.as_deref() {
-        for name in ["graph-archive.db", "graph-archive.json"] {
-            let rows = crate::graph_store::archive_rows_from(state_dir, name);
-            let Some(hit) = resolve_tiers(&rows, args.id) else {
-                continue;
-            };
-            let id = hit
-                .get("id")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string();
-            let archive_file = crate::graph_store::archive_file_path(state_dir, name);
-            let code = serve_loaded(&archive_file, &id, true, &args.render, &args.id);
-            if code != GRAPH_UNREADABLE_EXIT {
-                return code;
-            }
-        }
+        Err(_) => {}
     }
     let served = served_store_path(&graph_path);
     // The JSON-stdout contract: the default get render IS json, so a miss

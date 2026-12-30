@@ -16,6 +16,8 @@ pub(super) fn spawn_server(path: &Path, attaching: bool) -> Result<(), String> {
         .stdout(std::process::Stdio::null())
         .stderr(log);
     stamp_sandbox_owner(&mut cmd, attaching);
+    // A server outlives the look-only command that may have started it.
+    cmd.env_remove(crate::join_marker::NO_JOIN_ENV);
     // The pure-Rust server does not read config.toml. Resolve this once on the
     // client, which already pays for the bounded config lookup.
     if std::env::var_os("FNO_MUX_SHELL_INTEGRATION").is_none() && shell_integration_off() {

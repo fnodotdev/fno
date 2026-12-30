@@ -71,7 +71,7 @@ pub(crate) fn revive(
     {
         Some(row) => row,
         None => {
-            eprintln!("fno agent resume: row {row_name} is no longer in the registry");
+            eprintln!("fno agent session resume: row {row_name} is no longer in the registry");
             return 13;
         }
     };
@@ -118,7 +118,7 @@ where
     let (completed_argv, posture_word) = match revival_argv(harness, base_argv) {
         Ok(completed) => completed,
         Err(reason) => {
-            eprintln!("fno agent resume: {row_name}: {reason}");
+            eprintln!("fno agent session resume: {row_name}: {reason}");
             crate::resume_gate::release_revival_claims(session_id);
             return 13;
         }
@@ -132,14 +132,14 @@ where
             let answered = answered.as_deref().unwrap_or("");
             if answered == session_id {
                 println!(
-                    "fno agent resume: {row_name} is already live on its keeper at {}; \
+                    "fno agent session resume: {row_name} is already live on its keeper at {}; \
                      nothing was launched",
                     sock.display()
                 );
                 return 0;
             }
             eprintln!(
-                "fno agent resume: {row_name}: the keeper at {} answers session \
+                "fno agent session resume: {row_name}: the keeper at {} answers session \
                  {answered:?}, not the resumed {session_id:?}; nothing was launched",
                 sock.display()
             );
@@ -148,7 +148,7 @@ where
         }
         crate::daemon::KeeperProbe::Silent => {
             eprintln!(
-                "fno agent resume: {row_name}: the keeper at {} accepted the probe and \
+                "fno agent session resume: {row_name}: the keeper at {} accepted the probe and \
                  stayed silent; silence never proves death, so nothing was launched",
                 sock.display()
             );
@@ -163,7 +163,7 @@ where
         Some(lane) => lane,
         None => {
             eprintln!(
-                "fno agent resume: {row_name}: no fno image found; \
+                "fno agent session resume: {row_name}: no fno image found; \
                  install the runtime first"
             );
             crate::resume_gate::release_revival_claims(session_id);
@@ -197,7 +197,7 @@ where
     let (launched, outcome) = match launch_and_identify(&spec, &probe, launch) {
         Err(reason) => {
             eprintln!(
-                "fno agent resume: {row_name}: failed to launch the keeper on {}: {reason}; \
+                "fno agent session resume: {row_name}: failed to launch the keeper on {}: {reason}; \
                  see {}",
                 sock.display(),
                 keeper_log.display()
@@ -223,7 +223,7 @@ where
             ..
         } if s == session_id => {
             println!(
-                "fno agent resume: {row_name} is live on its keeper at {} \
+                "fno agent session resume: {row_name} is live on its keeper at {} \
                  (a concurrent resume revived it); nothing more was launched",
                 sock.display()
             );
@@ -235,7 +235,7 @@ where
         } => {
             kill(launched);
             eprintln!(
-                "fno agent resume: {row_name}: the keeper at {} answered session \
+                "fno agent session resume: {row_name}: the keeper at {} answered session \
                  {answered_sid:?} pid {answered_pid:?}, not this revival (pid {launched}); \
                  see {}",
                 sock.display(),
@@ -247,7 +247,7 @@ where
         IdentifyOutcome::TimedOut => {
             kill(launched);
             eprintln!(
-                "fno agent resume: {row_name}: the keeper at {} never answered Identify \
+                "fno agent session resume: {row_name}: the keeper at {} never answered Identify \
                  within {}s; see {}",
                 sock.display(),
                 IDENTIFY_WINDOW.as_secs(),
@@ -274,7 +274,7 @@ where
             Some("keeper-child-exited"),
         );
         eprintln!(
-            "fno agent resume: {row_name}: the {harness} child exited within {}s; the row \
+            "fno agent session resume: {row_name}: the {harness} child exited within {}s; the row \
              is unchanged. Last keeper.log line: {tail}",
             crate::pane_relaunch::PANE_PROOF_WINDOW.as_secs()
         );
@@ -321,7 +321,7 @@ where
     if let Err(reason) = flip_failure {
         kill(keeper_pid);
         eprintln!(
-            "fno agent resume: {row_name}: the keeper was stopped and the row left as the \
+            "fno agent session resume: {row_name}: the keeper was stopped and the row left as the \
              other writer left it: {reason}"
         );
         crate::resume_gate::release_revival_claims(session_id);
@@ -338,22 +338,31 @@ where
         None,
     );
     println!(
-        "fno agent resume: {row_name} is live on its keeper {} (keeper pid {keeper_pid}, \
+        "fno agent session resume: {row_name} is live on its keeper {} (keeper pid {keeper_pid}, \
          child pid {}, posture {posture_word}); fno mux thread {row_name} opens a view",
         sock.display(),
         outcome.child_pid
     );
     if let Some(text) = message.map(str::trim).filter(|t| !t.is_empty()) {
-        if let Err(reason) = crate::mail_inject::deliver_via_keeper_socket(
-            session_id,
-            text,
-            crate::mail_inject::DEFAULT_ATTEMPTS,
-            crate::mail_inject::DEFAULT_INTERVAL_MS,
-            crate::mail_inject::enter_delay_for_harness(harness),
-        ) {
+        // The revived TUI paints its composer a moment after it starts.
+        let painted_by = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let sent = loop {
+            let sent = crate::mail_inject::deliver_via_keeper_socket(
+                session_id,
+                text,
+                crate::mail_inject::DEFAULT_ATTEMPTS,
+                crate::mail_inject::DEFAULT_INTERVAL_MS,
+                crate::mail_inject::enter_delay_for_harness(harness),
+            );
+            if sent != Err("prompt-unread") || std::time::Instant::now() >= painted_by {
+                break sent;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        };
+        if let Err(reason) = sent {
             eprintln!(
-                "fno agent resume: revived {row_name}, but the message was not delivered: \
-                 {reason}; resend with fno agent mail send {row_name}"
+                "fno agent session resume: revived {row_name}, but the message was not delivered: \
+                 {reason}; resend with fno mail send {row_name}"
             );
             return 1;
         }

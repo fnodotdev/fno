@@ -276,9 +276,7 @@ fn update_modal_names_stale_processes_and_offers_restart() {
         "{body}"
     );
     assert!(
-        body.contains(
-            "restart detaches, runs `fno agent restart --mux` in the foreground, reattaches."
-        ),
+        body.contains("restart detaches, runs `fno restart --mux` in the foreground, reattaches."),
         "the modal names the flow the tap starts: {body}"
     );
     assert!(
@@ -552,7 +550,7 @@ fn sideline_menu_names_source_behind_origin() {
         "installed_rev": "aaa1111",
         "source_rev": "aaa1111",
         "guidance": "source checkout aaa1111 is 14 commit(s) behind origin/main bbb2222; \
-                     merged changes there are not installed. Sync it, then run fno doctor update",
+                     merged changes there are not installed. Sync it, then run fno update",
         "degraded": null,
         "running": [],
         "running_stale": 2,
@@ -744,7 +742,7 @@ fn update_modal_shows_version_and_pr_distance_or_falls_back() {
             source_prs_ahead: ahead,
             changelog: vec![],
             release_notes: None,
-            guidance: "update ready - detach, fno doctor update, reattach".into(),
+            guidance: "update ready - detach, fno update, reattach".into(),
             degraded: None,
             running: vec![],
             running_stale: 0,

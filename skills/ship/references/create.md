@@ -32,9 +32,12 @@ RESULT: BLOCKED step=<step-name> reason=<one line> draft=.fno/pr-body.md
 # Get branch name (rev-parse works on older Git and in detached HEAD)
 BRANCH=$(git rev-parse --abbrev-ref HEAD)
 
-# Resolve the base: $BASE if set and resolvable, else the first that resolves
+# Resolve the base: $BASE if set and resolvable, else the remote's own
+# default branch (the same ls-remote ask the push and create gates run),
+# else the first local fallback that resolves
 if [ -z "${BASE:-}" ] || ! git rev-parse --verify --quiet "$BASE" >/dev/null 2>&1; then
-  for cand in origin/main "$(git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null)" main master; do
+  asked=$(git ls-remote --symref origin HEAD 2>/dev/null | sed -n 's|^ref: refs/heads/||p' | cut -f1)
+  for cand in "origin/$asked" origin/main "$(git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null)" main master; do
     if git rev-parse --verify --quiet "$cand" >/dev/null 2>&1; then BASE="$cand"; break; fi
   done
 fi
@@ -108,7 +111,7 @@ fi
 } >> .fno/pr-body.md
 ```
 
-The test-delta output ends with the owner census. A branch that changed production files but neither cut a test declaration nor touched the owner test files prints `Owner tests unaudited: <files>`. That line is an obligation, not an audit. Before the PR opens, run `/fno:test-audit` prune mode over the named owner files. Then land cuts and regenerate the census with a fresh `fno agent internal target test-delta --base "$BASE"`. Or replace the line with the authored form `Audited owners: <file> (no cut: <why each owner survives the value bar>)`. An `Audited owners:` line already present means the diff itself carries the audit evidence. pr create refuses (exit 5) a code PR whose body has neither a cut nor the line.
+The test-delta output ends with the owner census. A branch that changed production files but neither cut a test declaration nor touched the owner test files prints `Owner tests unaudited: <files>`. That line is an obligation only in a repo that opted into the shrink-only rule, which is a repo carrying `docs/test-audit/scopes.tsv`. There, before the PR opens, run `/fno:test-audit` prune mode over the named owner files. Then land cuts and regenerate the census with a fresh `fno agent internal target test-delta --base "$BASE"`. Or replace the line with the authored form `Audited owners: <file> (no cut: <why each owner survives the value bar>)`. An `Audited owners:` line already present means the diff itself carries the audit evidence. pr create refuses (exit 5) a code PR whose body has neither a cut nor the line in such a repo. A repo without the table never opted in: the census line is informational there, and that project's tests are never cut.
 
 `.fno/pr-title.txt` and `.fno/pr-body.md` are the draft of record. Every later step reuses them.
 
@@ -355,10 +358,10 @@ if [[ $RC -eq 3 ]]; then
   echo "fail: duplicate PR: the refusal above names the twin, its branch and its author; pass --not-duplicate <n> ONLY when you have read the twin and it is genuinely not one" >&2
   exit 1
 elif [[ $RC -eq 5 ]]; then
-  echo "fail: audited-owners gate: the refusal names the owner test files; run /fno:test-audit prune on them, land cuts or the authored Audited owners line in .fno/pr-body.md, then rerun the create" >&2
+  echo "fail: audited-owners gate: the refusal names the owner test files; where docs/test-audit/scopes.tsv exists (the repo opted in), run /fno:test-audit prune on them, land cuts or the authored Audited owners line in .fno/pr-body.md, then rerun the create; a repo without the table never opted in, so record the refusal and stop, never cut that project's tests" >&2
   exit 1
 elif [[ $RC -eq 127 ]]; then
-  echo "fail: the fno binary predates pr create (exit 127); run fno doctor update --rust, then rerun" >&2
+  echo "fail: the fno binary predates pr create (exit 127); run fno update --rust, then rerun" >&2
   exit 1
 elif [[ $RC -ne 0 ]]; then
   echo "warn: pr create guard could not run (exit $RC); resolving by hand is a deliberate act" >&2
@@ -367,7 +370,7 @@ fi
 
 On body-check exit 1, follow the guard's own fix text and rerun the check. If the guard still refuses, end `RESULT: BLOCKED step=body-check reason=<the guard's fix text> draft=.fno/pr-body.md`. Never open the PR: the CI guards read the PR body field, so no commit can fix a body failure.
 
-On `fno do pr create` exit 3, the PR is NOT created: end `RESULT: BLOCKED step=create reason=duplicate of PR #<n> (<branch> by <author>) draft=.fno/pr-body.md`. Rerun with `--not-duplicate <n>` only after reading the twin and judging it not a duplicate. The command then proceeds past that PR. Exit 5 is the audited-owners gate: run the prune pass the refusal names and rerun. Exit 6 is the unknowns gate: the bound plan still has a `- [ ]` line under `## Unknowns`. Measure each one the refusal names, write `- [x] ... - settled: <finding>`, and rerun. Never delete a line to pass. Exit 7 is the sibling gate: another node of the same epic is on an open PR. A sibling PR merged in the last two hours also refuses. Add this work to that PR's branch. When the split is deliberate, write `Separate PR: <reason>` in the body and rerun. A session that cannot audit ends `RESULT: BLOCKED step=create reason=audited-owners gate refused an unaudited code PR draft=.fno/pr-body.md`. On exit 127 the deployed binary predates the guard, which is a repair, not a fallback: end `RESULT: BLOCKED step=create reason=binary predates pr create, run fno doctor update --rust draft=.fno/pr-body.md`. On any other nonzero, gh failed before a PR opened. End `RESULT: BLOCKED step=create reason=<command's message> draft=.fno/pr-body.md`.
+On `fno do pr create` exit 3, the PR is NOT created: end `RESULT: BLOCKED step=create reason=duplicate of PR #<n> (<branch> by <author>) draft=.fno/pr-body.md`. Rerun with `--not-duplicate <n>` only after reading the twin and judging it not a duplicate. The command then proceeds past that PR. Exit 5 is the audited-owners gate: run the prune pass the refusal names and rerun. Exit 6 is the unknowns gate: the bound plan still has a `- [ ]` line under `## Unknowns`. Measure each one the refusal names, write `- [x] ... - settled: <finding>`, and rerun. Never delete a line to pass. Exit 7 is the sibling gate: another node of the same epic is on an open PR. A sibling PR merged in the last two hours also refuses. Add this work to that PR's branch. When the split is deliberate, write `Separate PR: <reason>` in the body and rerun. A session that cannot audit ends `RESULT: BLOCKED step=create reason=audited-owners gate refused an unaudited code PR draft=.fno/pr-body.md`. On exit 127 the deployed binary predates the guard, which is a repair, not a fallback: end `RESULT: BLOCKED step=create reason=binary predates pr create, run fno update --rust draft=.fno/pr-body.md`. On any other nonzero, gh failed before a PR opened. End `RESULT: BLOCKED step=create reason=<command's message> draft=.fno/pr-body.md`.
 
 **Capture PR number** from the command's output URL (e.g., `/pull/105` → `105`).
 

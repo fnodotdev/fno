@@ -128,21 +128,81 @@ struct PrHeadView {
 }
 
 fn cwd_head(cwd: &Path) -> Option<String> {
-    let mut cmd = std::process::Command::new("git");
-    cmd.args(["rev-parse", "HEAD"]).current_dir(cwd);
+    let mut cmd = fno_proto::git::git_in(cwd);
+    cmd.args(["rev-parse", "HEAD"]);
     let o = crate::bounded_cmd::output_with_timeout(cmd, 10)?;
     o.status
         .success()
         .then(|| String::from_utf8_lossy(&o.stdout).trim().to_string())
 }
 
-/// The node's primary PR and its head oid, read in the repo its url names.
-fn node_pr_head(cwd: &Path, node_id: &str) -> PrHead {
+fn read_node(cwd: &Path, node_id: &str) -> Option<crate::backlog::api::Node> {
     let store = crate::backlog::api::Store::new(&crate::graph_get::graph_path_for(cwd));
-    let Some(node) = crate::backlog::api::node(&store, node_id).ok().flatten() else {
+    crate::backlog::api::node(&store, node_id).ok().flatten()
+}
+
+/// The checkout whose project names the vault mux dir: the node's own `cwd`
+/// when it still exists, else the process cwd. A worker that runs from job
+/// tmp sits inside the harness's home dir, itself a git repo, so the process
+/// cwd alone files the shots under that repo's remote slug.
+fn vault_anchor(cwd: &Path, node_cwd: Option<&str>) -> PathBuf {
+    match node_cwd.map(PathBuf::from).filter(|p| p.is_dir()) {
+        Some(p) => p,
+        None => cwd.to_path_buf(),
+    }
+}
+
+/// This machine's vault root, from the anchor's config or the home config.
+fn vault_root(anchor: &Path, home: Option<&Path>) -> Option<PathBuf> {
+    let mut candidates = vec![anchor.join(".fno/config.toml")];
+    if let Some(h) = home {
+        candidates.push(h.join(".fno/config.toml"));
+    }
+    let vault = crate::finalize::resolve_obsidian_vault(&candidates)?;
+    crate::finalize::resolve_vault_root(&vault, home)
+}
+
+/// Where the shots go.
+#[derive(Debug, PartialEq)]
+enum MuxDir {
+    /// The anchor is a harness folder and the node names its project: that
+    /// project's vault folder. A node's `cwd` written on another machine
+    /// names no folder here, so the anchor fell back to the job folder.
+    Project(PathBuf),
+    /// The anchor checkout names the folder.
+    Anchor,
+    /// A harness config folder is no checkout, it would name the vault
+    /// folder after itself, and the node names no project.
+    HarnessFolder,
+}
+
+/// `harness_dirs` are the harness config folders this machine knows, such as
+/// a job folder's root.
+fn pick_mux_dir(
+    project: Option<&str>,
+    vroot: Option<&Path>,
+    root: &Path,
+    harness_dirs: &[PathBuf],
+) -> MuxDir {
+    let in_harness = harness_dirs.iter().any(|d| {
+        root.starts_with(d) || std::fs::canonicalize(d).is_ok_and(|c| root.starts_with(c))
+    });
+    if !in_harness {
+        return MuxDir::Anchor;
+    }
+    let project = project.filter(|p| crate::finalize::valid_project_id(p));
+    match (project, vroot) {
+        (Some(p), Some(v)) => MuxDir::Project(v.join("internal").join(p).join("mux")),
+        _ => MuxDir::HarnessFolder,
+    }
+}
+
+/// The node's primary PR and its head oid, read in the repo its url names.
+fn node_pr_head(cwd: &Path, node_id: &str, node: Option<&crate::backlog::api::Node>) -> PrHead {
+    let Some(node) = node else {
         return PrHead::NoNode(node_id.to_string());
     };
-    let Some(pr) = node.primary_pr else {
+    let Some(pr) = node.primary_pr.as_ref() else {
         return PrHead::NoPr;
     };
     let Some(number) = pr.number.filter(|n| *n > 0).map(i64::unsigned_abs) else {
@@ -348,9 +408,10 @@ pub(crate) fn run_shot_save(args: &[String]) -> i32 {
         }
     };
     let cwd = std::env::current_dir().unwrap_or_default();
+    let record = read_node(&cwd, node);
     let pr = match flag {
         Some(_) => PrHead::NoPr,
-        None => node_pr_head(&cwd, node),
+        None => node_pr_head(&cwd, node, record.as_ref()),
     };
     let head = match pick_head(flag.as_deref(), cwd_head(&cwd).as_deref(), pr) {
         Ok(h) => h,
@@ -359,9 +420,24 @@ pub(crate) fn run_shot_save(args: &[String]) -> i32 {
             return 1;
         }
     };
-    let root = crate::paths::canonical_repo_root(&cwd).unwrap_or(cwd.clone());
+    let anchor = vault_anchor(&cwd, record.as_ref().and_then(|n| n.cwd.as_deref()));
+    let root = crate::paths::canonical_repo_root(&anchor).unwrap_or(anchor);
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    let dir = crate::escalation::vault_dir_with_home(&root, home.as_deref(), "mux");
+    let project = record.as_ref().and_then(|n| n.project.as_deref());
+    let vroot = vault_root(&root, home.as_deref());
+    let harness_dirs = crate::claude_config_tmp::claude_config_dirs();
+    let dir = match pick_mux_dir(project, vroot.as_deref(), &root, &harness_dirs) {
+        MuxDir::Project(dir) => dir,
+        MuxDir::Anchor => crate::escalation::vault_dir_with_home(&root, home.as_deref(), "mux"),
+        MuxDir::HarnessFolder => {
+            eprintln!(
+                "shot-save: {} is a harness folder, not a checkout, and node {node} names no \
+                 project; run from the project's checkout, or set the node's project",
+                root.display()
+            );
+            return 1;
+        }
+    };
     let staging = match std::fs::create_dir_all(staging_dir(&cwd)) {
         Ok(()) => Some(staging_dir(&cwd)),
         Err(e) => {

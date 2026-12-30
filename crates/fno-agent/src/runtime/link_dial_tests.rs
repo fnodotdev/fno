@@ -14,7 +14,7 @@ fn link_dial_redials_only_a_lost_connection_inside_the_budget() {
     }
     assert_eq!(at(Some(FAR_LEFT), SOON), Next::Done);
     for (code, says) in [
-        (FAR_USAGE, "fno doctor update"),
+        (FAR_USAGE, "fno update"),
         (FAR_GONE, "gone"),
         (13, "exit 13"),
     ] {

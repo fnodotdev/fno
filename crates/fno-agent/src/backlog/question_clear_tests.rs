@@ -16,6 +16,7 @@ fn request(tmp: &TempDir, qid: &str, answer: Option<&str>) -> ClearRequest {
         ground: None,
         caller: Some(ClearCaller::default()),
         home: Some(crate::paths::AgentsHome::at(tmp.path().join("fno/agents"))),
+        proven: true,
         journal_path: tmp.path().join("project/events.jsonl"),
         index_path: tmp.path().join("fno/questions.jsonl"),
         decisions_path: tmp.path().join("fno/decisions.jsonl"),
@@ -238,6 +239,138 @@ fn a_different_answer_refuses_unless_it_overrides_a_coordination_row() {
     let data: Value = serde_json::from_str(&live.2).unwrap();
     assert_eq!(data["decision"], "no");
     assert_eq!(data["authority_source"], "operator");
+}
+
+fn trusted_rulings(home: &Path) -> i64 {
+    let store = home.join("trust/trust.db");
+    if !store.exists() {
+        return 0;
+    }
+    rusqlite::Connection::open(store)
+        .unwrap()
+        .query_row("SELECT count(*) FROM rulings", [], |row| row.get(0))
+        .unwrap()
+}
+
+/// A worker can write the agent row and the answer the daemon replays over it.
+#[test]
+fn a_replayed_answer_closes_the_question_and_opens_no_gate() {
+    let env = crate::law_match::scope_tests::DoorEnv::new();
+    let grant = "merge-grant:footnote#2739@a29b38c37b18e737eaf850e8765920498287cabf";
+    for proven in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut req = request(&tmp, "q-replay", Some("Merge it now"));
+        req.proven = proven;
+        seed_question(&req, &ask("q-replay", "Merge it?", Some(grant), None));
+        recorded_decision(&req, "q-replay", "d-agent0001", "no", "agent");
+
+        let result = run_clear(&req);
+
+        assert_eq!(result.exit_code, 0, "{:?}", result.lines);
+        assert_eq!(result.closed.len(), 1);
+        let told = result.deliveries.first().expect("the asker is told");
+        assert_eq!(told.caveat, (!proven).then_some(Caveat::Unproven));
+        let decisions = graph_decisions(&req);
+        let user_grant = decisions.iter().any(|row| {
+            crate::decision_index::is_user_ruling(row)
+                && row.pointer("/subject").and_then(Value::as_str) == Some(grant)
+        });
+        assert_eq!(user_grant, proven, "{decisions:?}");
+        let unproven = decisions.iter().any(crate::decision_index::is_unproven);
+        assert_eq!(unproven, !proven, "{decisions:?}");
+        assert_eq!(trusted_rulings(env.0.path()), i64::from(proven));
+    }
+}
+
+/// A gate finds a ruling by its subject, and the asker typed the node.
+#[test]
+fn a_lane_that_may_not_grant_lands_no_answer_at_a_gate_subject() {
+    let _env = crate::law_match::scope_tests::DoorEnv::new();
+    let tmp = tempfile::tempdir().unwrap();
+    let mut req = request(&tmp, "q-node", Some("yes"));
+    let phone = json!({"authority_source": "operator", "attested_by": "device:phone"});
+    let chat = json!({"authority_source": "chat_attested", "quote": "yes"});
+    let board = json!({"authority_source": "operator"});
+    for node in [
+        "merge-grant:footnote#2739@a29b38c37b18e737eaf850e8765920498287cabf",
+        "Merge-Freeze:acme/app@pin",
+        "PR-HOLD:acme/app#7",
+        "pr-draft:acme/app#7",
+        "role-grant:lead",
+        "review-coverage-waiver",
+        "outside-contributions",
+        "x-ab12",
+        "t-7",
+    ] {
+        let question = ask("q-node", "Proceed?", None, Some(node));
+        for (claims, may_grant) in [(&phone, false), (&chat, false), (&board, true)] {
+            req.provenance = claims.clone();
+            let row = make_decision(&req, "q-node", &question, "yes").unwrap();
+            let lands = if may_grant || matches!(node, "x-ab12" | "t-7") {
+                node
+            } else {
+                "question:q-node"
+            };
+            assert_eq!(row.pointer("/data/subject"), Some(&json!(lands)), "{row}");
+        }
+    }
+    // A refused review record is the user's to allow, on the board or in chat.
+    let refused = "review-refused:github.com/o/r#b";
+    let question = ask("q-node", "Allow the record?", Some(refused), Some("x-ab12"));
+    let role = json!({"authority_source": "role"});
+    for (claims, lands) in [
+        (&board, refused),
+        (&chat, refused),
+        (&phone, "x-ab12"),
+        (&role, "x-ab12"),
+    ] {
+        req.provenance = claims.clone();
+        let row = make_decision(&req, "q-node", &question, "Allow the record").unwrap();
+        assert_eq!(row.pointer("/data/subject"), Some(&json!(lands)), "{row}");
+    }
+}
+
+/// The board records its ruling, then the daemon replays the same answer.
+#[test]
+fn a_replay_of_a_proven_grant_closes_it_and_keeps_the_proof() {
+    let _env = crate::law_match::scope_tests::DoorEnv::new();
+    let tmp = tempfile::tempdir().unwrap();
+    let mut req = request(&tmp, "q-board", Some("Merge it now"));
+    let grant = "merge-grant:footnote#2739@a29b38c37b18e737eaf850e8765920498287cabf";
+    let question = ask("q-board", "Merge it?", Some(grant), None);
+    seed_question(&req, &question);
+    let ruling = make_decision(&req, "q-board", &question, "Merge it now").unwrap();
+    record_decision_row(&req, ruling).unwrap();
+    req.proven = false;
+
+    let result = run_clear(&req);
+
+    assert_eq!(result.exit_code, 0, "{:?}", result.lines);
+    assert_eq!(result.closed.len(), 1);
+    assert!(result.deliveries.iter().all(|told| told.caveat.is_none()));
+    let granted = format!("operator merge grant recorded at {grant}");
+    assert!(
+        result.lines.iter().any(|line| line.contains(&granted)),
+        "{:?}",
+        result.lines
+    );
+    assert_eq!(graph_decisions(&req).len(), 1, "one answer, one ruling");
+}
+
+/// A request that says nothing about proof has none.
+#[test]
+fn a_request_with_no_proof_field_is_unproven() {
+    let request: ClearRequest = serde_json::from_value(json!({
+        "ids": ["q-1"], "journal_path": "", "index_path": "", "decisions_path": "",
+        "graph": "", "repo_root": "",
+        "provenance": {"authority_source": "operator", "decided_by": "operator"},
+    }))
+    .unwrap();
+    let demoted = provable(&request);
+    assert_eq!(
+        demoted.provenance,
+        json!({"authority_source": "unproven", "decided_by": "unattributed-caller"})
+    );
 }
 
 #[test]
@@ -1249,6 +1382,25 @@ fn a_lead_withdraws_on_a_stated_ground_and_a_refusal_names_the_check() {
             "a withdrawal is no ruling"
         );
     }
+
+    // A rung that names a session with no live team gives it no withdrawal.
+    let tmp = tempfile::tempdir().unwrap();
+    let mut req = request(&tmp, "q-held", None);
+    req.provenance = json!({});
+    req.ground = Some(expired("x"));
+    req.closed_by = Some("s-was-lead".into());
+    let caller = req.caller.as_mut().unwrap();
+    caller.ancestry_handle = Some("01a0cbdd".into());
+    caller.asker_live = Some(no);
+    let mut held = ask_from("q-held", "s-w", "which lane?");
+    held["data"]["rung"] = json!({"level": "lead", "holder_session": "s-was-lead"});
+    seed_question(&req, &held);
+    let result = run_clear(&req);
+    assert!(
+        result.lines[0].contains("holds no live team"),
+        "{:?}",
+        result.lines
+    );
 }
 
 /// On a copy, the user's chat answer and a withdrawal travel marked as what
@@ -1262,15 +1414,19 @@ fn a_copy_sends_the_chat_answer_and_the_withdrawal_and_refuses_an_agents_answer(
         "relayed_by": "01a0cbdd", "quote": "yes close"});
     let role = json!({"authority_source": "role", "decided_by": "01a0cbdd"});
     let unquoted = json!({"authority_source": "chat_attested", "decided_by": "user"});
-    // (provenance or a withdrawal, the origin beats, exit, relays, closes)
-    for (name, provenance, beats, code, relayed, closed) in [
-        ("chat", Some(&chat), true, 0, 1, 0),
-        ("chat, origin gone", Some(&chat), false, 0, 0, 1),
-        ("role", Some(&role), true, 3, 0, 0),
-        ("role, origin gone", Some(&role), false, 3, 0, 0),
-        ("no quote", Some(&unquoted), true, 3, 0, 0),
-        ("withdrawal", None, true, 0, 1, 0),
-        ("withdrawal, origin gone", None, false, 0, 0, 1),
+    // (provenance or a withdrawal, the origin beats, its build takes a
+    // ruling, exit, relays, closes)
+    for (name, provenance, beats, takes, code, relayed, closed) in [
+        ("chat", Some(&chat), true, false, 0, 1, 0),
+        ("chat, rung holder", Some(&chat), true, true, 0, 1, 0),
+        ("chat, origin gone", Some(&chat), false, false, 0, 0, 1),
+        ("role, old origin", Some(&role), true, false, 3, 0, 0),
+        ("role, no live role", Some(&role), true, true, 3, 0, 0),
+        ("role", Some(&role), true, true, 0, 1, 0),
+        ("role, origin gone", Some(&role), false, true, 3, 0, 0),
+        ("no quote", Some(&unquoted), true, true, 3, 0, 0),
+        ("withdrawal", None, true, false, 0, 1, 0),
+        ("withdrawal, origin gone", None, false, false, 0, 0, 1),
     ] {
         let tmp = tempfile::tempdir().unwrap();
         let mut req = request(&tmp, "q-9@hostb", provenance.map(|_| "yes"));
@@ -1293,7 +1449,16 @@ fn a_copy_sends_the_chat_answer_and_the_withdrawal_and_refuses_an_agents_answer(
         copy["data"]["origin_machine"] = json!("m-other");
         copy["data"]["origin_question_id"] = json!("q-9");
         copy["data"]["host"] = json!("hostb");
+        if takes {
+            copy["data"]["takes_ruling"] = json!(true);
+        }
+        if name == "chat, rung holder" {
+            copy["data"]["rung"] = json!({"level": "lead", "holder_session": "test-agent"});
+        }
         seed_question(&req, &copy);
+        if name == "role, no live role" {
+            req.caller.as_mut().unwrap().teamed = false;
+        }
 
         let result = run_clear(&req);
 
@@ -1311,6 +1476,14 @@ fn a_copy_sends_the_chat_answer_and_the_withdrawal_and_refuses_an_agents_answer(
                 assert_eq!(relayed_by.as_deref(), Some("01a0cbdd"));
             }
             (Some(Relay::Withdraw { expired, .. }), None) => assert!(*expired),
+            (
+                Some(Relay::Withdraw {
+                    reason,
+                    ruling: Some(_),
+                    ..
+                }),
+                Some(_),
+            ) => assert!(reason.starts_with("ruled by 01a0cbdd: yes"), "{reason}"),
             (None, _) => {}
             other => panic!("{name}: {other:?}"),
         }
@@ -1348,7 +1521,8 @@ fn clear_answer_line_pins_question_authority_and_quote() {
 }
 
 #[test]
-fn remote_answer_clear_delivers_without_a_decision_and_rejects_other_text() {
+fn a_raw_answer_row_closes_as_unproven_and_rejects_other_text() {
+    let env = crate::law_match::scope_tests::DoorEnv::new();
     for (options, option, words, expected) in [
         (json!([]), None, "chosen", "chosen"),
         (
@@ -1359,12 +1533,12 @@ fn remote_answer_clear_delivers_without_a_decision_and_rejects_other_text() {
         ),
         (json!(["chosen"]), Some(1), "", "chosen"),
     ] {
-        for authority in ["agent", "operator", "chat_attested", "role"] {
+        for sink in ["remote", "mux", "telegram"] {
             let tmp = tempfile::tempdir().unwrap();
-            let mut req = request(&tmp, "q-remote", Some("chosen"));
-            req.provenance = json!({"decided_by":"daemon","authority_source":authority});
+            let mut req = request(&tmp, "q-raw", Some("different"));
+            req.proven = false;
             req.closed_by = None;
-            let question = json!({"ts":"2026-12-22T00:00:00Z","type":"operator_question","source":"test","data":{"question_id":"q-remote","question":"which lane?","asker":"asking-worker","options":options}});
+            let question = json!({"ts":"2026-12-22T00:00:00Z","type":"operator_question","source":"test","data":{"question_id":"q-raw","question":"which lane?","asker":"asking-worker","options":options}});
             let file_answer = match option {
                 Some(n) => crate::attention_file::FileAnswer::Option(n),
                 None => crate::attention_file::FileAnswer::Words(words.to_string()),
@@ -1372,34 +1546,118 @@ fn remote_answer_clear_delivers_without_a_decision_and_rejects_other_text() {
             let home = req.home.as_ref().unwrap();
             req.index_path = crate::provider_cap::questions_path(home);
             seed_question(&req, &question);
+            // The row alone, as a worker that writes the journal leaves it.
             crate::attention_arm::append_answer_row_stamped(
                 home,
-                "q-remote",
-                "remote",
+                "q-raw",
+                sink,
                 &file_answer,
                 Some(words),
                 "sink",
                 "needs_door",
-                "phone",
+                sink,
                 None,
-                false,
+                crate::attention_arm::Lane::Elsewhere,
             )
             .unwrap();
-            req.answer = Some("different".into());
             assert_eq!(run_clear(&req).exit_code, 3);
             req.answer = Some(expected.into());
+
             let result = run_clear(&req);
+
             assert_eq!(result.exit_code, 0, "{:?}", result.lines);
             assert_eq!(result.closed.len(), 1);
-            let delivery = result.deliveries.first().expect("answer reaches asker");
-            assert_eq!(delivery.asker, "asking-worker");
-            assert!(delivery.body.as_deref().unwrap().contains("chosen"));
+            let told = result.deliveries.first().expect("the asker is told");
+            assert_eq!(told.asker, "asking-worker");
+            assert_eq!(told.caveat, Some(Caveat::Unproven));
             assert_eq!(
                 rows(&req.index_path, &["operator_question_closed"]).len(),
                 1
             );
-            assert!(rows(&req.decisions_path, &["operator_decision"]).is_empty());
-            assert!(graph_decisions(&req).is_empty());
+            let decisions = graph_decisions(&req);
+            assert_eq!(decisions.len(), 1, "{decisions:?}");
+            let row = decisions.first().unwrap();
+            assert!(crate::decision_index::is_unproven(row), "{row}");
+            assert_eq!(row.pointer("/decision"), Some(&json!(expected)));
+            assert_eq!(trusted_rulings(env.0.path()), 0);
         }
     }
+}
+
+/// Inside a target worktree the close carries the run id, so only the
+/// process's own session record proves the asker. A copied id never does.
+#[test]
+fn only_the_asking_process_withdraws_when_the_close_names_the_run() {
+    let asker = "b46339b3-ff15-47de-89b6-5dc7d39b0269";
+    let other = "469133f3-4ce2-4195-8275-955adb2ca285";
+
+    // What the process walk reads: the nearest harness's own record.
+    let tmp = tempfile::tempdir().unwrap();
+    for (pid, session) in [(20, asker), (40, other)] {
+        let record = json!({"sessionId": session}).to_string();
+        std::fs::write(tmp.path().join(format!("{pid}.json")), record).unwrap();
+    }
+    let table: BTreeMap<u32, ProcRow> = [
+        (20, 1, "claude bg-spare --bg-spare sock"),
+        (21, 20, "/bin/zsh -c run"),
+        (30, 21, "codex exec"),
+        (40, 21, "claude -p hi"),
+        (50, 21, "claude -p no-record"),
+    ]
+    .into_iter()
+    .map(|(pid, ppid, command)| {
+        let row = ProcRow {
+            pid,
+            ppid,
+            state: 'S',
+            elapsed_s: 0,
+            cpu_pct: 0.0,
+            rss_kb: 0,
+            command: command.to_string(),
+        };
+        (pid, row)
+    })
+    .collect();
+    let dirs = [tmp.path().to_path_buf()];
+    for (from, expected) in [(21, Some(asker)), (30, None), (40, Some(other)), (50, None)] {
+        let found = process_session(&table, from, &dirs);
+        assert_eq!(found.as_deref(), expected, "from pid {from}");
+    }
+
+    // What the door does with it. `typed` is an id the caller put in the
+    // request; the handle is what a copied env value resolves to.
+    for (name, process, typed, allowed) in [
+        ("the asker", Some(asker), None, true),
+        ("another session", Some(other), None, false),
+        ("copied env value", Some(other), Some("b46339b3"), false),
+        ("typed decided_by", None, Some(asker), false),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut req = request(&tmp, "q-run", None);
+        req.closed_by = Some("9463e795-8931-4e24-9316-382c8e125fe7".to_string());
+        req.provenance = match typed {
+            Some(id) => json!({"decided_by": id, "authority_source": "agent"}),
+            None => json!({}),
+        };
+        let caller = req.caller.as_mut().unwrap();
+        caller.ancestry_handle = Some("b46339b3".to_string());
+        caller.process_session = process.map(str::to_string);
+        seed_question(&req, &ask_with_session("q-run", "b46339b3", asker));
+        let result = run_clear(&req);
+        let closed = result.exit_code == 0;
+        assert_eq!(closed, allowed, "{name}: {:?}", result.lines);
+    }
+
+    // Outside a worktree the close carries an env id, which a session can
+    // export. Its own process record still names it.
+    let tmp = tempfile::tempdir().unwrap();
+    let mut req = request(&tmp, "q-run", None);
+    req.closed_by = Some(asker.to_string());
+    req.provenance = json!({});
+    let caller = req.caller.as_mut().unwrap();
+    caller.ancestry_handle = Some("b46339b3".to_string());
+    caller.process_record = Some(other.to_string());
+    seed_question(&req, &ask_with_session("q-run", "b46339b3", asker));
+    let result = run_clear(&req);
+    assert_ne!(result.exit_code, 0, "an exported id: {:?}", result.lines);
 }

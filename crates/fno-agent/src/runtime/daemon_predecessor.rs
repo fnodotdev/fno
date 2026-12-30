@@ -4,19 +4,24 @@
 //! stderr, and the arms the daemon carried (the evals gate among them) stop
 //! ticking until something starts a replacement. The replacement is the first
 //! witness: while it holds the supervisor lock, the lockfile still names the
-//! pid of the daemon that held it before, and `events.jsonl` still holds that
-//! daemon's last lines.
+//! pid of the daemon that held it before, and the agents event store still
+//! holds that daemon's last rows.
 //!
 //! The daemon is detached, so no parent survives to hand back an exit code.
 //! The event says so (`exit_code_recovered: false`) rather than guess one.
 
 use crate::paths::AgentsHome;
 use serde_json::{json, Value};
-use std::io::{Read, Seek, SeekFrom};
 use std::sync::OnceLock;
 
-/// How much of `events.jsonl` the clean-exit check reads from the end.
-const TAIL_BYTES: u64 = 512 * 1024;
+/// How many of the store's newest rows the last-proof-of-life read looks
+/// through. The start and exit rows are read by type, not from this window:
+/// a busy store adds thousands of rows an hour.
+const TAIL_ROWS: i64 = 2_000;
+
+/// How far back the start and exit rows are read. A predecessor started
+/// before it names no death, as a rotated log did.
+const LIFE_LOOKBACK_MS: i64 = 30 * 86_400_000;
 
 /// The previous lock holder, read before the new daemon overwrote the lockfile.
 #[derive(Debug, Clone, PartialEq)]
@@ -63,8 +68,9 @@ pub fn announce_start(home: &AgentsHome, emitter: &crate::events::EventEmitter) 
 /// a `daemon_started` in the events log with no `daemon_exited` after it.
 pub fn unexpected_death(home: &AgentsHome, new_pid: u32) -> Option<Value> {
     let pred = CAPTURED.get()?.as_ref()?;
-    let tail = read_tail(&home.events_jsonl())?;
-    payload_for(pred, &tail, new_pid, chrono::Utc::now())
+    let now = chrono::Utc::now();
+    let tail = read_tail(&home.events_jsonl(), now.timestamp_millis())?;
+    payload_for(pred, &tail, new_pid, now)
 }
 
 fn payload_for(
@@ -119,14 +125,28 @@ fn payload_for(
     Some(payload)
 }
 
-fn read_tail(path: &std::path::Path) -> Option<String> {
-    let mut file = std::fs::File::open(path).ok()?;
-    let len = file.metadata().ok()?.len();
-    file.seek(SeekFrom::Start(len.saturating_sub(TAIL_BYTES)))
-        .ok()?;
-    let mut raw = Vec::new();
-    file.read_to_end(&mut raw).ok()?;
-    Some(String::from_utf8_lossy(&raw).into_owned())
+/// The daemon rows the death check reads, oldest first: every start and exit
+/// row of the lookback, read by the type index however busy the store is,
+/// and the daemon's rows among the store's newest, which hold its last proof
+/// of life. No raw file is written beside the store any more.
+fn read_tail(journal: &std::path::Path, now_ms: i64) -> Option<String> {
+    use crate::event_store::{max_seq, query_events, EventQuery};
+    let lives = EventQuery {
+        types: vec!["daemon_started".to_string(), "daemon_exited".to_string()],
+        source: Some("daemon".to_string()),
+        since_ms: Some(now_ms - LIFE_LOOKBACK_MS),
+        ..Default::default()
+    };
+    let recent = EventQuery {
+        source: Some("daemon".to_string()),
+        after_seq: Some((max_seq(journal).ok()? - TAIL_ROWS).max(0)),
+        ..Default::default()
+    };
+    let mut rows = query_events(journal, &lives).ok()?;
+    rows.extend(query_events(journal, &recent).ok()?);
+    rows.sort_by_key(|row| row.seq);
+    rows.dedup_by_key(|row| row.seq);
+    Some(rows.into_iter().map(|row| row.line + "\n").collect())
 }
 
 #[cfg(test)]

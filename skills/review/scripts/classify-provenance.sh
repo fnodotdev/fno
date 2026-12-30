@@ -16,7 +16,9 @@
 # correctly) reads new (pre_existing false). Outside every range reads
 # pre-existing (true). A finding with no resolvable line reads new (false),
 # fail closed: only a positively-proven pre-existing line gets the tag. An
-# unresolvable base tags everything new and says so.
+# unresolvable base tags everything new and says so. A security finding with
+# no such proof either way reads null instead: the gate still blocks on it,
+# and the publisher keeps its text off a public PR.
 set -euo pipefail
 
 usage() {
@@ -70,9 +72,9 @@ if ! git -C "$REPO" rev-parse -q --verify "$BASE^{commit}" >/dev/null 2>&1; then
   jq -n --rawfile raw "$FINDINGS" '
     ($raw | fromjson | if type == "object" then .findings else . end)
     | if type != "array" then error("findings payload must be an array or {\"findings\": [...]}") end
-    | map(. + {pre_existing: false})
+    | map(. + {pre_existing: (if ((.category // "") | tostring | ascii_downcase) == "security" then null else false end)})
   ' > "$OUT" || { echo "classify-provenance: jq refused the payload" >&2; exit 1; }
-  NEW=$(jq '[.[] | select(.pre_existing == false)] | length' "$OUT")
+  NEW=$(jq '[.[] | select(.pre_existing != true)] | length' "$OUT")
   echo "provenance: $NEW new, 0 pre-existing"
   exit 0
 fi
@@ -80,7 +82,7 @@ fi
 append_ranges "$BASE...HEAD"
 append_ranges "HEAD"
 
-# pre_existing per finding: no resolvable line -> false; file with no
+# pre_existing per finding: no resolvable line -> false (security: null); file with no
 # changed hunk -> true; line inside a range -> false; outside all -> true.
 awk -F'\t' '{ printf "{\"p\": \"%s\", \"s\": %s, \"e\": %s}\n", $1, $2, $3 }' "$TMPD/ranges.tsv" | jq -s '.' > "$TMPD/ranges.json"
 
@@ -95,7 +97,8 @@ jq -n --rawfile raw "$FINDINGS" --slurpfile rows "$TMPD/ranges.json" '
       (.line | (tonumber? // -1)) as $l
       | (.file // "") as $p
       | [ $r[] | select(.p == $p) ] as $mine
-      | (if $l < 1 then false
+      | (if $l < 1 then
+          (if ((.category // "") | tostring | ascii_downcase) == "security" then null else false end)
         elif ($mine | length) == 0 then true
         else (any($mine[]; $l >= .s and $l <= .e) | not)
         end) as $pre
@@ -103,6 +106,6 @@ jq -n --rawfile raw "$FINDINGS" --slurpfile rows "$TMPD/ranges.json" '
     )
 ' > "$OUT" || { echo "classify-provenance: jq refused the payload" >&2; exit 1; }
 
-NEW=$(jq '[.[] | select(.pre_existing == false)] | length' "$OUT")
+NEW=$(jq '[.[] | select(.pre_existing != true)] | length' "$OUT")
 PRE=$(jq '[.[] | select(.pre_existing == true)] | length' "$OUT")
 echo "provenance: $NEW new, $PRE pre-existing"

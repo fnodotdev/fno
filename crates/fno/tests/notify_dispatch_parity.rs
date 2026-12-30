@@ -2,8 +2,7 @@
 //! `fno::notify_dispatch`. The goldens freeze the Python decision records:
 //! `{code, msg, title, message, pointer, local_tool, mux_clients,
 //! journal_ok, sink_routes}` as sort-keys JSON with Python's default `, ` and
-//! `: ` separators (out = record, err = msg, exit = code), plus the two
-//! front-door CLI bytes.
+//! `: ` separators (out = record, err = msg, exit = code).
 //!
 //! parity-stage: characterization
 //! parity-oracle: cli/src/fno/notify/_impl.py
@@ -13,12 +12,6 @@
 //! functions monkeypatched per case, exactly the seams
 //! `send_notification_seams` restores) instead of FNO_CAPTURE_GOLDEN=1.
 //! The oracle file is gone, so capture mode refuses. These bytes are final.
-//!
-//! The `fno notify` deprecated-move case asserts the stderr line byte-equal
-//! and the empty stdout; its exit code is the channel table's verdict on the
-//! capture host (an OS toast existed there), so the code itself is covered
-//! by the nine seam cases and not re-asserted here - a Linux runner without
-//! a notifier would answer 1 honestly and still be correct.
 
 use fno::notify_dispatch::send_notification_seams;
 use serde_json::{json, Map, Value};

@@ -75,7 +75,7 @@ fn pin(question: &str) -> String {
 fn journal_text(root: &Path) -> String {
     // Writes commit to the store beside the journal; the raw file is
     // never appended, so tests read committed rows.
-    crate::events::committed_journal_text(&root.join(".fno/events.jsonl"))
+    crate::events::committed_journal_text(&crate::paths::project_journal(root))
 }
 
 const QUESTION_FILE: &str = "\
@@ -285,6 +285,42 @@ fn a_none_class_does_not_mask_a_why_user_deny_class() {
 }
 
 #[test]
+fn a_review_refused_subject_is_the_users_to_answer_even_when_reversible() {
+    let home = tmp_home("review-refused");
+    let root = tmp_root("review-refused");
+    // The shape that refused before the subject check: a reversible file
+    // with no why_user, so only the review-refused subject makes the
+    // question the user's to answer. class law-change is one of the two
+    // classes whose ladder ends on the user's board.
+    let question = QUESTION_FILE
+        .replacen("recommend: 1\n", "recommend: 1\nclass: law-change\n", 1)
+        .replacen("## Reversible\ncostly\n", "## Reversible\nyes\n", 1);
+    let mut r = req(&question, &root);
+    r.node = Some("x-aaaa".to_string());
+    r.subject = Some("review-refused:acme/fno#feature-b".to_string());
+    let answer = run_intake(&r, &home);
+    assert_ne!(
+        answer.refusal.as_deref(),
+        Some("decide_yourself"),
+        "{:?}",
+        answer.lines
+    );
+    assert_eq!(answer.refusal, None, "lines: {:?}", answer.lines);
+    assert_eq!(answer.exit_code, 0, "lines: {:?}", answer.lines);
+    // The row carries the class the user rules, so the board reads it as
+    // the user's to answer.
+    let row: Value = journal_text(&root)
+        .lines()
+        .last()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .unwrap();
+    assert_eq!(
+        row.pointer("/data/class").and_then(Value::as_str),
+        Some("law-change")
+    );
+}
+
+#[test]
 fn only_a_user_set_hold_reads_as_the_users_to_lift() {
     let dir = tempfile::tempdir().unwrap();
     let graph = dir.path().join("graph.json");
@@ -309,6 +345,13 @@ fn only_a_user_set_hold_reads_as_the_users_to_lift() {
     assert!(super::holds_set_by_user("t-0001", &graph));
     assert!(!super::holds_set_by_user("t-0002", &graph));
     assert!(!super::holds_set_by_user("t-0003", &graph));
+    // The card about a hold lives as long as the hold that it names.
+    let key = super::node_hold("t-0001", &graph).unwrap().key();
+    let stands = |key: &str| super::node_hold_stands(key, &graph);
+    assert_eq!(stands(&key), Some(true));
+    assert_eq!(stands("hold-t-0001-00000000"), Some(false), "a new hold");
+    assert_eq!(stands("hold-t-0003-00000000"), Some(false), "a lifted hold");
+    assert_eq!(stands("hold-t-0009-00000000"), None, "no node answers");
 }
 
 fn junk_law() -> crate::law_match::LawRow {
@@ -840,11 +883,24 @@ fn an_ask_whose_subject_pr_merged_refuses_with_the_merge() {
         "title": "the paint",
         "merge_status": "merged",
         "pr_number": 3377,
+        "pr_url": "https://github.com/o/r/pull/3377",
         "additional_prs": []
     }));
+    // The merge counts only in the asker's own repo.
+    for argv in [
+        vec!["init", "-q"],
+        vec!["remote", "add", "origin", "https://github.com/o/r"],
+    ] {
+        let status = std::process::Command::new("git")
+            .args(&argv)
+            .current_dir(&root)
+            .status();
+        assert!(status.is_ok_and(|s| s.success()), "git {argv:?}");
+    }
     let index = root.join("questions.jsonl");
     let journal = root.join("journal").join("events.jsonl");
     let mut r = req(&pin("should we repaint the header?"), &root);
+    r.cwd = Some(root.display().to_string());
     r.subject = Some("paint re-ask PR 3377".to_string());
     r.node = Some("x-bbbb".to_string());
     r.ask = Some("finish the paint".to_string());

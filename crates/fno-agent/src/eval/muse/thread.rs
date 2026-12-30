@@ -196,7 +196,8 @@ pub fn dispatch_thread(
     }
     match load_registry(&home.registry_json()) {
         Ok(reg) if reg.find(name).is_some() => {
-            let msg = format!("agent {name} already exists; use 'fno agent rm {name}' first\n");
+            let msg =
+                format!("agent {name} already exists; use 'fno agent session rm {name}' first\n");
             return outcome(2, String::new(), msg);
         }
         Err(e) => return outcome(12, String::new(), format!("registry read failed: {e}\n")),
@@ -335,7 +336,9 @@ where
         .or(row.session_id.as_deref())
         .unwrap_or_default();
     let Some(socket) = host_socket(row) else {
-        eprintln!("fno agent resume: {row_name}: not a muse thread row; nothing was launched");
+        eprintln!(
+            "fno agent session resume: {row_name}: not a muse thread row; nothing was launched"
+        );
         return 13;
     };
     match probe(&socket) {
@@ -346,14 +349,14 @@ where
                 .unwrap_or("");
             if answered == sid {
                 println!(
-                    "fno agent resume: {row_name} is already live on its host at {}; \
+                    "fno agent session resume: {row_name} is already live on its host at {}; \
                      nothing was launched",
                     socket.display()
                 );
                 return 0;
             }
             eprintln!(
-                "fno agent resume: {row_name}: the host at {} answers session \
+                "fno agent session resume: {row_name}: the host at {} answers session \
                  {answered:?}, not the resumed {sid:?}; nothing was launched",
                 socket.display()
             );
@@ -361,7 +364,7 @@ where
         }
         MuseProbe::Unclear(why) => {
             eprintln!(
-                "fno agent resume: {row_name}: the host at {} accepted the probe \
+                "fno agent session resume: {row_name}: the host at {} accepted the probe \
                  and stayed silent ({why}); silence never proves death, so nothing \
                  was launched",
                 socket.display()
@@ -375,7 +378,7 @@ where
             let pid = match launch(row, message) {
                 Ok(pid) => pid,
                 Err(why) => {
-                    eprintln!("fno agent resume: {row_name}: {why}");
+                    eprintln!("fno agent session resume: {row_name}: {why}");
                     return 1;
                 }
             };
@@ -391,11 +394,11 @@ where
                 true
             });
             if !matches!(flipped, Ok(true)) {
-                eprintln!("fno agent resume: {row_name}: the registry row flip failed");
+                eprintln!("fno agent session resume: {row_name}: the registry row flip failed");
                 return 12;
             }
             println!(
-                "fno agent resume: {row_name} revived on a fresh muse host \
+                "fno agent session resume: {row_name} revived on a fresh muse host \
                  (pid {pid}, socket {})",
                 socket.display()
             );
@@ -414,7 +417,7 @@ pub fn revive(home: &AgentsHome, row_name: &str, cwd: &str, message: Option<&str
     {
         Some(row) => row,
         None => {
-            eprintln!("fno agent resume: row {row_name} is no longer in the registry");
+            eprintln!("fno agent session resume: row {row_name} is no longer in the registry");
             return 13;
         }
     };
@@ -430,7 +433,7 @@ pub fn revive(home: &AgentsHome, row_name: &str, cwd: &str, message: Option<&str
                 .unwrap_or_default();
             if sid.is_empty() {
                 return Err(format!(
-                    "fno agent resume: {}: the row has no recorded session id",
+                    "fno agent session resume: {}: the row has no recorded session id",
                     row.name
                 ));
             }
@@ -482,7 +485,7 @@ pub fn revive(home: &AgentsHome, row_name: &str, cwd: &str, message: Option<&str
             .ok()
             .and_then(|registry| registry.entries.into_iter().find(|e| e.name == row_name))
         else {
-            eprintln!("fno agent resume: {row_name}: host is live but its registry row is missing");
+            eprintln!("fno agent session resume: {row_name}: host is live but its registry row is missing");
             return 1;
         };
         let reply = deliver(&entry, text);
@@ -494,13 +497,13 @@ pub fn revive(home: &AgentsHome, row_name: &str, cwd: &str, message: Option<&str
             state: String,
         }
         let Ok(outcome) = serde_json::from_value::<ResumeDelivery>(reply.clone()) else {
-            eprintln!("fno agent resume: {row_name}: invalid delivery receipt: {reply}");
+            eprintln!("fno agent session resume: {row_name}: invalid delivery receipt: {reply}");
             return 1;
         };
         if outcome.state == "injected" {
-            eprintln!("fno agent resume: {row_name}: message injected; transcript confirmation is pending");
+            eprintln!("fno agent session resume: {row_name}: message injected; transcript confirmation is pending");
         } else if !outcome.delivered {
-            eprintln!("fno agent resume: {row_name}: message was not delivered: {reply}");
+            eprintln!("fno agent session resume: {row_name}: message was not delivered: {reply}");
             return 1;
         }
     }
@@ -548,7 +551,7 @@ pub fn deliver_rpc(home: &AgentsHome, req: &Request) -> Option<Response> {
     Some(Response::ok(req.id, deliver(entry, body)))
 }
 
-/// `fno agent ask` on a live muse thread row. None when the row has no
+/// `fno mail ask` on a live muse thread row. None when the row has no
 /// reachable host, so the caller falls back to the once lane's resume.
 pub fn maybe_ask_host(
     home: &crate::paths::AgentsHome,

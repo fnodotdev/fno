@@ -70,6 +70,7 @@ fn the_thread_flip_keeps_the_short_id_and_pid_the_attach_command_needs() {
     entry.pid = Some(4242);
     entry.pid_start_time = Some(99);
     entry.node = Some("x-node".to_string());
+    entry.harness_session_id = Some("sid-0".to_string());
 
     to_claude_thread(&mut entry, "newshort", Some(5150), "sid-1");
 
@@ -81,6 +82,10 @@ fn the_thread_flip_keeps_the_short_id_and_pid_the_attach_command_needs() {
     assert!(entry.mux.is_none());
     assert_eq!(entry.harness_session_id.as_deref(), Some("sid-1"));
     assert_eq!(entry.claude_session_uuid.as_deref(), Some("sid-1"));
+    // A wait recorded under the old id still finds the row, and a second flip
+    // to the same id adds nothing.
+    to_claude_thread(&mut entry, "newshort", Some(5150), "sid-1");
+    assert_eq!(entry.predecessor_session_ids, ["sid-0"]);
     // Birth facts the conversion observed nothing about stay put.
     assert_eq!(entry.name, "worker-one");
     assert_eq!(entry.node.as_deref(), Some("x-node"));

@@ -262,7 +262,7 @@ fn a_lapsed_hold_shows_the_whole_command_and_closes_its_question() {
         assert!(a.evidence.contains(&a.shown), "{}", a.evidence);
         assert!(a
             .evidence
-            .ends_with("fno agent ask w1 --answer allow_once|deny --approval per_1"));
+            .ends_with("fno mail ask w1 --answer allow_once|deny --approval per_1"));
         Answer::HoldForUser {
             question_id: Some("q-1".into()),
         }

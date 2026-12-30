@@ -23,16 +23,17 @@ lineup:
 | x-a003 | An active child | - | - | - | - | in_progress |
 quiet: none in scope
 territory: 3 scopes
-  epic-y rung 2 mission epic-y live 0/4
-  epic-z rung 2 mission epic-z live 0/4
-  fno rung 1 mission - live 0/4 leadless
+  epic-y rung 2 mission epic-y live 0 of team cap 4
+  epic-z rung 2 mission epic-z live 0 of team cap 4
+  fno rung 1 mission - live 0 of team cap 4 leadless
 READER FAILED capacity: gate payload did not parse: EOF while parsing a value at line 1 column 0: 
+slots: unknown (capacity unread)
 READER FAILED workers: every status_age_s is null
 worker activity unmeasured: every status_age_s is null
 READER FAILED subagents: no session id resolved from the ambient environment
 READER FAILED layout: layout unavailable: no stderr
 team: - teams, double-ruled 0, stale-teamed 1, manifest-splits -, disagreements -
-  stale team epic-y on lead-exited (stored status exited); fno agent rm lead-exited (tool-call reading: no transcript for session sess-exited)
+  stale team epic-y on lead-exited (stored status exited); fno agent session rm lead-exited (tool-call reading: no transcript for session sess-exited)
 READER FAILED posture: no session id resolved from the ambient environment
 review_board: none: make one from the Gus or Lara Visual Log, then post it with `fno backlog note <epic> "Review board: <slug>"`
 attention ledger: no merged PRs (0 asks, 0 merged), 0 repeated subject(s), 0 revert(s), 0 guard refusal(s)

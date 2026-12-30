@@ -7,6 +7,11 @@ REINJECT="$REPO_ROOT/hooks/target-postcompact-reinject.sh"
 TMP="$(mktemp -d -t target-postcompact-context-XXXXXX)"
 trap 'rm -rf "$TMP"' EXIT
 
+# Every resolve writes a diagnostic line (postcompact_log_resolution); pin it
+# to a scratch file so this suite never touches the real user's
+# ~/.fno/hook-logs.
+export FNO_POSTCOMPACT_SID_LOG="$TMP/sid-resolve.jsonl"
+
 SID="session-context-only"
 mkdir -p "$TMP/.fno"
 cat > "$TMP/.fno/target-state.md" <<EOF

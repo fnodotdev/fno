@@ -58,7 +58,7 @@ pub fn dispatch(
     }
 }
 
-/// `fno agent ask` on a footnote or muse row; None for any other harness.
+/// `fno mail ask` on a footnote or muse row; None for any other harness.
 pub fn maybe_run_ask(home: &AgentsHome, params: &Value, name: &str) -> Option<i32> {
     footnote::maybe_run_ask(home, params, name)
         .or_else(|| crate::muse::maybe_run_ask(home, params, name))

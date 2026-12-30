@@ -491,9 +491,20 @@ pub(crate) fn scan_back<T>(
     limit: u64,
     accept: &dyn Fn(&str) -> Option<T>,
 ) -> Option<T> {
+    let marker = regex::escape(std::str::from_utf8(marker).ok()?);
+    scan_back_for(path, before, &marker, limit, accept)
+}
+
+/// [`scan_back`] for the lines that the regex `marker` matches.
+pub(crate) fn scan_back_for<T>(
+    path: &Path,
+    before: u64,
+    marker: &str,
+    limit: u64,
+    accept: &dyn Fn(&str) -> Option<T>,
+) -> Option<T> {
     const CHUNK: u64 = 256 * 1024;
-    let finder =
-        regex::bytes::Regex::new(&regex::escape(std::str::from_utf8(marker).ok()?)).ok()?;
+    let finder = regex::bytes::Regex::new(marker).ok()?;
     let floor = before.saturating_sub(limit);
     let mut end = before;
     // Bytes of a line that straddles the chunk below, carried down.

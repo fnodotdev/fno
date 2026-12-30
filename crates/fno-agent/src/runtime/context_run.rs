@@ -17,7 +17,7 @@ use std::io::{Read, Write};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
@@ -78,6 +78,17 @@ struct CoreInput<'a> {
     /// The session's role, resolved by the caller from the payload session
     /// id. run_core never reads the ambient home for it, so tests inject.
     role: crate::owner_ladder::Role,
+    /// `None` (every existing caller): wait for every producer, as before.
+    /// `Some(d)`: wait at most `d` total for the whole group, then answer
+    /// with whichever producers already filled their slot. A straggler's
+    /// thread keeps running (bounded by its own `producer_bound`) with
+    /// nobody reading the result - the same tolerance the hook front
+    /// already extends to a leg that outruns its own timeout. Without this,
+    /// one slow producer holds back every other producer's already-finished
+    /// output (even one with a real side effect already committed, like a
+    /// mail drain that already advanced its read cursor) until its own
+    /// `producer_bound`, which can run well past a caller's own deadline.
+    group_deadline: Option<Duration>,
 }
 
 pub fn run_context_run(args: &[String]) -> i32 {
@@ -105,20 +116,31 @@ pub fn run_context_run(args: &[String]) -> i32 {
     }
     let mut group_name: Option<&str> = None;
     let mut plugin_root: Option<&str> = None;
+    let mut producer_bound_secs: Option<u64> = None;
+    let mut group_deadline_secs: Option<u64> = None;
     let mut rest = args.iter();
     while let Some(tok) = rest.next() {
         match tok.as_str() {
             "--group" => group_name = rest.next().map(String::as_str),
             "--plugin-root" => plugin_root = rest.next().map(String::as_str),
+            // Both override the live group's own tighter defaults below;
+            // every other caller leaves them unset and keeps today's
+            // behavior exactly (45s per producer, an unbounded group wait).
+            "--producer-bound-secs" => {
+                producer_bound_secs = rest.next().and_then(|v| v.parse().ok())
+            }
+            "--group-deadline-secs" => {
+                group_deadline_secs = rest.next().and_then(|v| v.parse().ok())
+            }
             other => {
                 eprintln!("context-run: unknown argument `{other}`");
-                eprintln!("usage: fno-agent context-run --group <name> --plugin-root <dir>");
+                eprintln!("usage: fno-agent context-run --group <name> --plugin-root <dir> [--producer-bound-secs <n>] [--group-deadline-secs <n>]");
                 return 2;
             }
         }
     }
     let (Some(group_name), Some(plugin_root)) = (group_name, plugin_root) else {
-        eprintln!("usage: fno-agent context-run --group <name> --plugin-root <dir>");
+        eprintln!("usage: fno-agent context-run --group <name> --plugin-root <dir> [--producer-bound-secs <n>] [--group-deadline-secs <n>]");
         return 2;
     };
 
@@ -144,9 +166,13 @@ pub fn run_context_run(args: &[String]) -> i32 {
         group_name,
         plugin_root: Path::new(plugin_root),
         payload,
-        producer_bound: Duration::from_secs(PRODUCER_BOUND_SECONDS),
+        producer_bound: producer_bound_secs.map_or(
+            Duration::from_secs(PRODUCER_BOUND_SECONDS),
+            Duration::from_secs,
+        ),
         native_bound: native_bound(),
         native_cmd: None,
+        group_deadline: group_deadline_secs.map(Duration::from_secs),
         host_dir: &host_dir,
         role,
     };
@@ -255,37 +281,54 @@ fn run_effective_window(args: &[String]) -> i32 {
     0
 }
 
-fn run_context_probe(args: &[String]) -> i32 {
-    let mut transcript = None;
-    let mut session = std::env::var("CODEX_THREAD_ID")
-        .or_else(|_| std::env::var("FNO_HARNESS_SESSION_ID"))
-        .unwrap_or_default();
-    let mut json_output = false;
-    let mut summary = false;
+struct ProbeArgs {
+    transcript: Option<String>,
+    session: String,
+    json_output: bool,
+    summary: bool,
+}
+
+fn parse_probe_args(args: &[String]) -> Result<ProbeArgs, i32> {
+    let mut parsed = ProbeArgs {
+        transcript: None,
+        session: std::env::var("CODEX_THREAD_ID")
+            .or_else(|_| std::env::var("FNO_HARNESS_SESSION_ID"))
+            .unwrap_or_default(),
+        json_output: false,
+        summary: false,
+    };
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
         if crate::json_output::is_flag(arg) {
-            json_output = true;
+            parsed.json_output = true;
             continue;
         }
         match arg.as_str() {
-            "--transcript" => transcript = rest.next().map(String::as_str),
-            "--summary" => summary = true,
-            "--session" => {
-                session = rest
-                    .next()
-                    .map(String::as_str)
-                    .unwrap_or_default()
-                    .to_string()
-            }
+            "--transcript" => parsed.transcript = rest.next().cloned(),
+            "--summary" => parsed.summary = true,
+            "--session" => parsed.session = rest.next().cloned().unwrap_or_default(),
             other => {
                 eprintln!("context-run --probe: unknown argument `{other}`");
-                return 2;
+                return Err(2);
             }
         }
     }
+    Ok(parsed)
+}
+
+fn run_context_probe(args: &[String]) -> i32 {
+    let probe = match parse_probe_args(args) {
+        Ok(probe) => probe,
+        Err(code) => return code,
+    };
+    let ProbeArgs {
+        transcript,
+        session,
+        json_output,
+        summary,
+    } = probe;
     let transcript = match transcript {
-        Some(t) => t.to_string(),
+        Some(t) => t,
         None => {
             // The deleted leg self-resolved the caller's transcript when the
             // flag was omitted (self_stamp's resolve_own_transcript): the
@@ -304,7 +347,12 @@ fn run_context_probe(args: &[String]) -> i32 {
         }
     };
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let payload = match transcript_reading(Path::new(transcript.as_str()), &session, &cwd) {
+    let payload = match transcript_reading(
+        Path::new(transcript.as_str()),
+        &session,
+        &cwd,
+        crate::context_window::env_max_context_tokens(),
+    ) {
         Ok(payload) => payload,
         Err(error) => {
             if error.starts_with("effective context window unreadable:") {
@@ -319,6 +367,7 @@ fn run_context_probe(args: &[String]) -> i32 {
             payload["window_measured_at"].as_str().unwrap_or("")
         ),
         Some("harness") => " [harness window]".to_string(),
+        Some("env") => format!(" [env {}]", crate::context_window::ENV_MAX_CONTEXT_TOKENS),
         _ => " [unmeasured default]".to_string(),
     };
     if summary {
@@ -367,6 +416,7 @@ pub(crate) fn transcript_reading(
     transcript: &Path,
     session: &str,
     cwd: &Path,
+    max_context_env: Option<String>,
 ) -> Result<Value, String> {
     let session = crate::context_window::rollout_session_id(transcript)
         .unwrap_or_else(|| session.to_string());
@@ -385,9 +435,18 @@ pub(crate) fn transcript_reading(
                 }
             }
         } else {
-            let reading = crate::context_window::window_reading(&usage.model, cwd);
+            let reading = crate::context_window::session_window_reading(
+                &usage.model,
+                cwd,
+                max_context_env.as_deref(),
+            );
+            let env_supplied = reading.evidence.as_deref().is_some_and(|evidence| {
+                evidence.starts_with(crate::context_window::ENV_MAX_CONTEXT_TOKENS)
+            });
             let source = if reading.measured_at.is_some() {
                 "measured"
+            } else if env_supplied {
+                "env"
             } else {
                 "unmeasured"
             };
@@ -612,6 +671,7 @@ fn run_core(input: &CoreInput) -> CoreOutput {
         .map(|_| Arc::new(std::sync::Mutex::new(None)))
         .collect();
     let mut handles = Vec::new();
+    let (done_tx, done_rx) = mpsc::channel::<()>();
     for (index, producer) in selected.iter().enumerate() {
         let payload_bytes = input.payload.clone();
         let bound = input.producer_bound;
@@ -619,14 +679,40 @@ fn run_core(input: &CoreInput) -> CoreOutput {
         let plugin_root = input.plugin_root.to_path_buf();
         let slot = Arc::clone(&slots[index]);
         let role_word = role.word().to_string();
+        let done_tx = done_tx.clone();
         handles.push(std::thread::spawn(move || {
             let out = run_producer(&producer, &payload_bytes, bound, &plugin_root, &role_word);
             *slot.lock().expect("producer result lock") = Some(out);
+            done_tx.send(()).ok();
         }));
     }
+    drop(done_tx);
+    // Started before `fetch_native_manifest` so that call's own time counts
+    // against `deadline` too - otherwise a slow native-manifest read would
+    // add its own time on top of the bounded wait below, past the caller's
+    // real budget.
+    let started = Instant::now();
     let native = fetch_native_manifest(input, &group.harness, &entry_state);
-    for handle in handles {
-        let _ = handle.join();
+    match input.group_deadline {
+        None => {
+            for handle in handles {
+                let _ = handle.join();
+            }
+        }
+        Some(deadline) => {
+            // Wait for every producer, but no longer than `deadline` in
+            // total: a straggler's slot stays `None` below and its thread
+            // is not awaited here - it is still bound by its own
+            // `producer_bound` inside `run_producer`/`wait_bounded`, which
+            // kills it on its own schedule; this loop just stops reading
+            // for it once the group's own budget runs out.
+            for _ in 0..handles.len() {
+                let left = deadline.saturating_sub(started.elapsed());
+                if done_rx.recv_timeout(left).is_err() {
+                    break;
+                }
+            }
+        }
     }
 
     let mut manifest: Vec<Value> = Vec::new();
@@ -648,20 +734,26 @@ fn run_core(input: &CoreInput) -> CoreOutput {
             .take()
             .unwrap_or_else(|| ProducerOut {
                 status: "unreadable".to_string(),
-                error: Some("runner lost the producer result".to_string()),
+                error: Some(if input.group_deadline.is_some() {
+                    "still running past the group's bounded wait".to_string()
+                } else {
+                    "runner lost the producer result".to_string()
+                }),
                 context: String::new(),
                 message: String::new(),
+                timed_out: false,
             });
         let text_len = out.context.len() + out.message.len();
-        let (status, error, bytes, content_hash) = if out.status == "observed" {
-            let mut hasher = Sha256::new();
-            hasher.update(out.context.as_bytes());
-            hasher.update(out.message.as_bytes());
-            let hash = format!("{:x}", hasher.finalize());
-            ("observed", None, text_len, Some(hash))
+        // A timed-out producer still reports its timeout in `status`/`error`
+        // below, but whatever it had already printed is delivered the same
+        // as an observed producer's text would be: the kill only cuts off
+        // whatever ran after the print, never the print itself.
+        let delivered = out.status == "observed" || (out.timed_out && text_len > 0);
+        let (status, error) = if out.status == "observed" {
+            ("observed", None)
         } else {
             let error = out.error.unwrap_or_else(|| "unobserved".to_string());
-            ("unreadable", Some(error), 0usize, None)
+            ("unreadable", Some(error))
         };
         if status != "observed" {
             errors.push(format!(
@@ -670,6 +762,14 @@ fn run_core(input: &CoreInput) -> CoreOutput {
                 error.clone().unwrap_or_else(|| "unobserved".to_string())
             ));
         }
+        let (bytes, content_hash) = if delivered {
+            let mut hasher = Sha256::new();
+            hasher.update(out.context.as_bytes());
+            hasher.update(out.message.as_bytes());
+            (text_len, Some(format!("{:x}", hasher.finalize())))
+        } else {
+            (0usize, None)
+        };
         manifest.push(json!({
             "source_id": producer.id,
             "carrier": producer.argv.join(" "),
@@ -679,7 +779,7 @@ fn run_core(input: &CoreInput) -> CoreOutput {
             "estimated_tokens": (bytes + 3) / 4,
             "content_hash": content_hash,
         }));
-        if status == "observed" {
+        if delivered {
             if producer.deliver && !out.context.is_empty() {
                 context_texts.push(out.context);
             }
@@ -705,6 +805,13 @@ struct ProducerOut {
     error: Option<String>,
     context: String,
     message: String,
+    /// Set only when a timeout killed the producer after it had already
+    /// printed something parseable: the manifest row still names the
+    /// timeout, but `context`/`message` carry what was printed, so a
+    /// producer that prints then does slower work (a mail drain that marks
+    /// mail read before running mail-teach) does not lose the printed text
+    /// to a sibling step that overran.
+    timed_out: bool,
 }
 
 fn run_producer(
@@ -742,16 +849,29 @@ fn run_producer(
                 error: Some(format!("spawn failed: {e}")),
                 context: String::new(),
                 message: String::new(),
+                timed_out: false,
             };
         }
     };
     let outcome = wait_bounded(&mut child, Some(payload.to_vec()), bound);
     if outcome.timed_out {
+        let error = Some(format!("timed out after {}s", bound.as_secs()));
+        // The kill lands after whatever the producer already printed, so
+        // `outcome.stdout` can still hold a complete directive (or plain
+        // text) from before the slow step that ran it past its bound.
+        // split_directive on a truncated kill mid-write (rare: a partial
+        // multi-byte UTF-8 sequence) returns Err, which falls through to
+        // the empty-text branch below unchanged.
+        let (context, message) = match split_directive(&outcome.stdout) {
+            Ok(parsed) => parsed,
+            Err(_) => (String::new(), String::new()),
+        };
         return ProducerOut {
             status: "unreadable".to_string(),
-            error: Some(format!("timed out after {}s", bound.as_secs())),
-            context: String::new(),
-            message: String::new(),
+            error,
+            context,
+            message,
+            timed_out: true,
         };
     }
     let rc = outcome.rc.unwrap_or(1);
@@ -761,6 +881,7 @@ fn run_producer(
             error: Some(format!("hook exited {rc}")),
             context: String::new(),
             message: String::new(),
+            timed_out: false,
         };
     }
     match split_directive(&outcome.stdout) {
@@ -769,12 +890,14 @@ fn run_producer(
             error: None,
             context,
             message,
+            timed_out: false,
         },
         Err(e) => ProducerOut {
             status: "unreadable".to_string(),
             error: Some(e),
             context: String::new(),
             message: String::new(),
+            timed_out: false,
         },
     }
 }
@@ -1037,7 +1160,7 @@ fn extract_cell_rows(
     Ok((public_rows, errors))
 }
 
-fn build_snapshot(
+pub(crate) fn build_snapshot(
     session_id: &str,
     harness: &str,
     entry_state: &str,

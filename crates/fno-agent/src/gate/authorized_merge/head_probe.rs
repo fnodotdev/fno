@@ -96,6 +96,7 @@ fn pulls_facts(payload: &Value, pr: u64) -> Result<PrFacts, String> {
             .get("auto_merge")
             .map(|v| !v.is_null())
             .unwrap_or(false),
+        comments: payload.pointer("/comments").and_then(Value::as_u64),
     })
 }
 

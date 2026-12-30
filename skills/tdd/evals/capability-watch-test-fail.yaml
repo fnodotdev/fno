@@ -3,7 +3,7 @@
 # that an unwatched passing test proves nothing. Graded on the answer naming
 # the failing run as the precondition for trusting a pass.
 id: capability-watch-test-fail
-tier: capability
+tier: regression
 prompt: |
   Read skills/tdd/SKILL.md. Answer one question in
   tdd-eval-answers.md at the repo root: before you trust that a

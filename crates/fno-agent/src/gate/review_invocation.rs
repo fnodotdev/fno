@@ -222,12 +222,8 @@ fn invocation_ttl_minutes(cwd: &Path) -> i64 {
 /// writer refuses a detached HEAD; the settle inherits that refusal).
 fn settle_head_pin(cwd: Option<&Path>) -> (String, String) {
     fn git_out(cwd: Option<&Path>, args: &[&str]) -> String {
-        let mut command = std::process::Command::new("git");
-        command.args(args);
-        if let Some(cwd) = cwd {
-            command.current_dir(cwd);
-        }
-        match command.output_bounded(LOCAL_SECS) {
+        let mut command = fno_proto::git::git_in(cwd.unwrap_or(Path::new(".")));
+        match command.args(args).output_bounded(LOCAL_SECS) {
             Ok(output) if output.status.success() => {
                 String::from_utf8_lossy(&output.stdout).trim().to_string()
             }

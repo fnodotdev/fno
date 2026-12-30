@@ -203,7 +203,7 @@ fi
 # A joined worker filters the pull to its own band. Neither env export
 # (FNO_WORKER_BAND, FNO_WORKER_NAME) reaches a daemon-forked worker, so the
 # fallback resolves the roster name from the registry binding (`fno agent
-# whoami`'s name field - the registry row resolve_task_holder also reads)
+# registry whoami`'s name field - the registry row resolve_task_holder also reads)
 # and looks up the band table the join brief carries. The brief exists only
 # in a joined worktree, which gates the whole path; a lone target matches no
 # row and stays unfiltered.
@@ -517,7 +517,7 @@ Load [state-formats.md](state-formats.md) for the STATE.md schema, task return c
 
 Before reporting completion:
 
-1. Spawn fno:verifier agent. It runs as this harness's own subagent at its cheap tier. A project can route it elsewhere. If `fno config get agents.profiles.verify-footnotes` prints a row, spawn that worker instead. The command is `fno agent spawn --as headless --name verify-<node> '/fno:verify-footnotes Section 3 for <plan path>, by references/intended-vs-implemented.md'`. The stage row picks its harness and model.
+1. Spawn fno:verifier agent. It runs as this harness's own subagent at its cheap tier. Your own config can route it elsewhere. If `fno config get agents.profiles.verify-footnotes` prints a row, spawn that worker instead. The command is `fno agent spawn --as headless --name verify-<node> '/fno:verify-footnotes Section 3 for <plan path>, by references/intended-vs-implemented.md'`. The stage row picks its harness and model.
 2. Pass plan path and STATE.md
 3. Wait for verification result
 4. Only report "done" if verification PASSES

@@ -701,8 +701,8 @@ pub(crate) fn tick(
         }
         _ => {}
     }
-    let ledger =
-        crate::evals_gate::history_rows(&ledger_path(&crate::evals_candidates::state_root()));
+    let ledger = ledger_path(&crate::evals_candidates::state_root());
+    let ledger = crate::evals_gate::history_rows(&ledger, &["cycle"]);
     let daily = cycle_usd(leg.repo);
     let lane = crate::evals_gate::config_lane(leg.repo);
     let lane_price = crate::evals_gate::lane_attempt_usd(leg.repo, &lane);
@@ -786,7 +786,8 @@ fn candidate_ref(
     tag: &str,
     edits: &[(std::path::PathBuf, Vec<u8>)],
 ) -> Result<String, ProposeError> {
-    let dir = std::env::temp_dir().join(format!("fno-propose-ref-{}", tag.replace('/', "-")));
+    let name = format!("fno-propose-ref-{}", tag.replace('/', "-"));
+    let dir = crate::paths_cli::job_worktrees(repo).join(name);
     let dir_s = dir.to_string_lossy().into_owned();
     // A stale tree from a crashed cycle; none is the usual case.
     drop(git_out(repo, &["worktree", "remove", "--force", &dir_s]));
@@ -1057,9 +1058,9 @@ fn prove_candidate(
         cluster.kind.replace('_', "-")
     );
     (doors.run)(&cand, variant, &sha)?;
-    let raw = crate::evals_gate::history_rows(c.history);
+    let raw = crate::evals_gate::history_rows(c.history, &[base_cohort, &cand]);
     assert_ledger(&raw, base_cohort, std::slice::from_ref(&cand), plan)?;
-    let rows = crate::evals_trend::read_rows(&c.history.to_string_lossy(), None, None);
+    let rows = crate::evals_trend::cohort_rows(c.history, &[base_cohort, &cand]);
     let held_rows: Vec<Row> = rows
         .iter()
         .filter(|r| split(&r.task_id) == Role::HeldOut)
@@ -1697,7 +1698,7 @@ pub(crate) struct Run<'a> {
 pub(crate) fn run_leg(r: &Run) -> i32 {
     let repo = r.leg.repo;
     let lane = crate::evals_gate::config_lane(repo);
-    let exe = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("fno-agent"));
+    let exe = crate::agent_binary::resolve();
     let cmd = evals_cmd(&exe, repo);
     let outcome = origin_main(repo).and_then(|sha| real_cycle(repo, &cmd, &lane, &sha, false));
     release_claim(&std::process::id().to_string(), r.leg.claims_root);
@@ -1733,7 +1734,7 @@ pub fn changes_cli(args: &[String]) -> i32 {
         return 2;
     };
     let lane = crate::evals_gate::config_lane(&repo);
-    let exe = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("fno-agent"));
+    let exe = crate::agent_binary::resolve();
     let cmd = evals_cmd(&exe, &repo);
     let root = crate::claims::global_claims_root();
     let holder = format!("drafts-changes:{}", std::process::id());

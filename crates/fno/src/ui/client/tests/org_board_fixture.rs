@@ -320,12 +320,12 @@ fn fleet_board_actions() {
     let at = "00000064@mac2";
     assert_eq!(
         b.plan(Act::View, "").unwrap().argv,
-        ["mux", "pane", "run", "fno", "agents", "session", "peek", at, "--follow"]
+        ["mux", "pane", "run", "fno", "agent", "session", "peek", at, "--follow"]
     );
     press(&mut view, b" ");
     let b = view.org_board.as_ref().unwrap();
     let q = b.queued.as_ref().expect("space queues a peek");
-    assert_eq!(q.argv, ["agents", "session", "peek", at, "-n", "40"]);
+    assert_eq!(q.argv, ["agent", "session", "peek", at, "-n", "40"]);
     press(&mut view, b"P");
     assert_eq!(
         notice(&view),
@@ -341,7 +341,7 @@ fn fleet_board_actions() {
     assert_eq!(
         q.argv,
         [
-            "agents",
+            "agent",
             "spawn",
             "--name",
             "@mac2",

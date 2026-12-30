@@ -18,11 +18,11 @@
 //! Event::Layout diff fires the toast. A closed question drops the field on
 //! the next pass, so the badge falls back without a TTL.
 //!
-//! Cadence and cost: 1s, stat-gated - the journal fold runs only when a
-//! journal file's (mtime, len) moved, so an idle pass is three stats plus a
-//! registry stat read.
+//! Cadence and cost: 1s. A pass reads the shared question snapshot, which
+//! takes only the event rows it has not seen, once per project.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -41,9 +41,6 @@ pub struct Arm {
     /// fnv1a of the last stamped set ("cwd:session" pairs, sorted); `None`
     /// until the first pass, which always writes (or confirms) the truth.
     last_set: Arc<Mutex<Option<u64>>>,
-    /// Journals' (mtime_nanos, len) digest from the last pass; `None` forces
-    /// the first fold.
-    last_journals: Arc<Mutex<Option<u64>>>,
 }
 
 impl Default for Arm {
@@ -52,9 +49,18 @@ impl Default for Arm {
             last_tick: Mutex::new(None),
             in_flight: Arc::new(AtomicBool::new(false)),
             last_set: Arc::new(Mutex::new(None)),
-            last_journals: Arc::new(Mutex::new(None)),
         }
     }
+}
+
+/// The harness sessions that have an ask open on the user's board.
+pub fn open_askers(text: &str, now: u64) -> BTreeSet<String> {
+    let no_notes: &[(String, String)] = &[];
+    crate::attention::project(text, no_notes, "", now)
+        .into_iter()
+        .filter(|item| item.state == "open")
+        .filter_map(|item| item.asker.and_then(|asker| asker.session_id))
+        .collect()
 }
 
 /// The open-question facts one pass needs, pure so the fold is unit-testable
@@ -63,29 +69,17 @@ impl Default for Arm {
 /// senior to every rung), so the stamp carries no exit filter itself.
 pub fn desired_stamps(
     rows: &[crate::runtime::state::RegistryEntry],
-    journals_by_cwd: &std::collections::HashMap<String, String>,
-    now: u64,
+    open_by_cwd: &HashMap<String, Rc<BTreeSet<String>>>,
 ) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     for row in rows {
         let Some(session) = row.harness_session_id.as_deref().filter(|s| !s.is_empty()) else {
             continue;
         };
-        let Some(text) = journals_by_cwd.get(row.cwd.as_str()) else {
-            continue;
-        };
-        let no_notes: &[(String, String)] = &[];
-        let open = crate::attention::project(text, no_notes, "", now)
-            .into_iter()
-            .any(|item| {
-                item.state == "open"
-                    && item
-                        .asker
-                        .as_ref()
-                        .and_then(|a| a.session_id.as_deref())
-                        .is_some_and(|sid| sid == session)
-            });
-        if open {
+        if open_by_cwd
+            .get(row.cwd.as_str())
+            .is_some_and(|open| open.contains(session))
+        {
             out.insert(format!("{}\u{1f}{}", row.cwd, session));
         }
     }
@@ -100,11 +94,10 @@ pub fn desired_stamps(
 pub fn apply_stamps(
     home: &AgentsHome,
     rows: &[crate::runtime::state::RegistryEntry],
-    journals_by_cwd: &std::collections::HashMap<String, String>,
-    now: u64,
+    open_by_cwd: &HashMap<String, Rc<BTreeSet<String>>>,
     last: &mut Option<u64>,
 ) -> bool {
-    let desired = desired_stamps(rows, journals_by_cwd, now);
+    let desired = desired_stamps(rows, open_by_cwd);
     let digest = {
         let mut h: u64 = 0xcbf29ce484222325;
         for pair in &desired {
@@ -154,84 +147,37 @@ pub fn apply_stamps(
     }
 }
 
-/// The journals' (mtime, len) digest: the stat gate that keeps an idle pass
-/// at a handful of stats. A vanished registry ends the pass.
-fn journals_mark(
-    home: &AgentsHome,
+/// The sessions with an open ask, for each folder a worker row names. Folders
+/// of one project share one read, and the shared snapshot reads only the rows
+/// it has not seen, so an idle pass parses no history.
+fn open_by_cwd(
     fno_dir: &std::path::Path,
-) -> (bool, Vec<std::path::PathBuf>, u64) {
-    let mut h: u64 = 0xcbf29ce484222325;
-    let mut cwds: Vec<std::path::PathBuf> = Vec::new();
-    let Ok(registry) = crate::runtime::state::load_registry(&home.registry_json()) else {
-        return (false, cwds, 0);
-    };
-    for entry in &registry.entries {
-        let cwd = entry.cwd.as_str();
-        let path = if cwd.is_empty() {
-            None
-        } else {
-            Some(std::path::PathBuf::from(cwd))
-        };
-        cwds.push(
-            crate::needs::question_journals(
-                &fno_dir,
-                &path.unwrap_or_else(|| fno_dir.to_path_buf()),
-            )
-            .first()
-            .cloned()
-            .unwrap_or_default(),
-        );
-    }
-    for path in cwds
-        .iter()
-        .chain(std::iter::once(&fno_dir.join("questions.jsonl")))
-        .chain(std::iter::once(&fno_dir.join("events.jsonl")))
-    {
-        let Ok(meta) = std::fs::metadata(path) else {
+    rows: &[crate::runtime::state::RegistryEntry],
+    now: u64,
+) -> HashMap<String, Rc<BTreeSet<String>>> {
+    let mut by_journals: HashMap<Vec<std::path::PathBuf>, Rc<BTreeSet<String>>> = HashMap::new();
+    let mut out = HashMap::new();
+    for row in rows {
+        if row.harness_session_id.as_deref().is_none_or(str::is_empty) || out.contains_key(&row.cwd)
+        {
             continue;
-        };
-        let mtime = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_nanos() as u64)
-            .unwrap_or(0);
-        for byte in [mtime, meta.len()].map(|v| v.to_le_bytes()) {
-            for b in byte {
-                h ^= u64::from(b);
-                h = h.wrapping_mul(0x100000001b3);
-            }
         }
-    }
-    (true, cwds, h)
-}
-
-/// Fold the open-question rows per distinct row cwd (plus the global pair),
-/// so a worktree worker reads the project journal its own ask filed into.
-fn fold_journals(
-    fno_dir: &std::path::Path,
-    cwds: &std::collections::BTreeSet<String>,
-) -> std::collections::HashMap<String, String> {
-    let mut journals_by_cwd: std::collections::HashMap<String, String> =
-        std::collections::HashMap::new();
-    for cwd in cwds {
-        let cwd_path = if cwd.is_empty() {
-            None
+        let cwd = if row.cwd.is_empty() {
+            fno_dir
         } else {
-            Some(std::path::Path::new(cwd))
+            std::path::Path::new(&row.cwd)
         };
-        let mut text = String::new();
-        for path in crate::needs::question_journals(fno_dir, cwd_path.unwrap_or(fno_dir)) {
-            if let Ok(content) = crate::event_store::journal_text_checked(
-                &path,
-                &crate::event_store::EventQuery::of_types(crate::needs::QUESTION_TYPES),
-            ) {
-                text.push_str(&content);
-            }
-        }
-        journals_by_cwd.insert(cwd.clone(), text);
+        let askers = by_journals
+            .entry(crate::needs::question_journals(fno_dir, cwd))
+            .or_insert_with_key(|journals| {
+                Rc::new(open_askers(
+                    &crate::needs::open_questions_raw(journals),
+                    now,
+                ))
+            });
+        out.insert(row.cwd.clone(), Rc::clone(askers));
     }
-    journals_by_cwd
+    out
 }
 
 pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
@@ -247,7 +193,6 @@ pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
     }
     let flag = Arc::clone(&arm.in_flight);
     let last_set = Arc::clone(&arm.last_set);
-    let last_journals = Arc::clone(&arm.last_journals);
     tokio::task::spawn_blocking(move || {
         let _gate = crate::runtime::arm_pass::Gate::new(flag, "question_stamp", interval);
         let fno_dir = home
@@ -255,33 +200,16 @@ pub fn maybe_tick(arm: &Arm, home: AgentsHome) {
             .parent()
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|| std::path::PathBuf::from(".fno"));
-        // Stat-gate: the fold costs file reads, so it runs only when a
-        // journal moved. The registry read is a stat too (version).
-        let (readable, _cwds, mark) = journals_mark(&home, &fno_dir);
-        if !readable {
-            return;
-        }
-        {
-            let mut last = last_journals.lock().unwrap_or_else(|e| e.into_inner());
-            if last.is_some_and(|prev| prev == mark) {
-                return;
-            }
-            *last = Some(mark);
-        }
-        // Fold, per distinct cwd, only the question rows.
         let Ok(registry) = crate::runtime::state::load_registry(&home.registry_json()) else {
             return;
         };
-        let mut fold_cwds: std::collections::BTreeSet<String> =
-            registry.entries.iter().map(|e| e.cwd.clone()).collect();
-        fold_cwds.insert(String::new());
-        let journals_by_cwd = fold_journals(&fno_dir, &fold_cwds);
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
+        let open = open_by_cwd(&fno_dir, &registry.entries, now);
         let mut last = last_set.lock().unwrap_or_else(|e| e.into_inner()).take();
-        let changed = apply_stamps(&home, &registry.entries, &journals_by_cwd, now, &mut last);
+        let changed = apply_stamps(&home, &registry.entries, &open, &mut last);
         *last_set.lock().unwrap_or_else(|e| e.into_inner()) = last;
         if changed {
             let journal = crate::loop_runtime::Journal::new_raw(

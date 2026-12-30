@@ -99,12 +99,24 @@ fn xml_escape(value: &str) -> String {
         .replace('\'', "&apos;")
 }
 
-/// The binary the plist execs when no `--fno-binary` names one: this
-/// fno-agent itself. It answers `do pr watch tick` natively (the `fno` front
-/// door only forwards that argv here), so the agent needs no porcelain
-/// lookup.
+/// The binary the plist execs when no `--fno-binary` names one: the `fno`
+/// beside this fno-agent, so the scheduled line is `fno do pr watch tick`,
+/// the spelling a person types.
 pub(crate) fn default_tick_binary() -> String {
-    crate::agent_binary::resolve().display().to_string()
+    front_beside(crate::agent_binary::resolve())
+        .display()
+        .to_string()
+}
+
+/// The `fno` in `agent`'s own directory. A partial install without one keeps
+/// `agent`, because a plist that names a missing file never ticks.
+fn front_beside(agent: PathBuf) -> PathBuf {
+    let front = agent.with_file_name("fno");
+    if front.is_file() {
+        front
+    } else {
+        agent
+    }
 }
 
 /// The fixed PATH an agent runs with: the fno binary's own dir when it carries
@@ -751,4 +763,18 @@ pub fn run_uninstall(args: &[String]) -> i32 {
     }
     println!("Watermark store preserved (reinstall picks up existing history).");
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::front_beside;
+
+    #[test]
+    fn the_tick_runs_fno_when_it_sits_beside_fno_agent() {
+        let dir = tempfile::tempdir().unwrap();
+        let agent = dir.path().join("fno-agent");
+        assert_eq!(front_beside(agent.clone()), agent);
+        std::fs::write(dir.path().join("fno"), "").unwrap();
+        assert_eq!(front_beside(agent), dir.path().join("fno"));
+    }
 }

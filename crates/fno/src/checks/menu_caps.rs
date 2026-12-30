@@ -21,6 +21,11 @@
 //!   counted from the table alone; the map's `agents` rows are the spellings
 //!   the table's own test places, and no Python registers them.
 //!
+//! It also holds each command to one live path: [`second_paths`] refuses two
+//! menu rows that run one command, and an old spelling that is still live or
+//! that names another old one. An old spelling that still runs is a `moved`
+//! row in `command-names.tsv` or an older spelling of a menu row.
+//!
 //! `scripts/ci/menu-caps-debt.tsv` names the groups that are over today. It
 //! is shrink-only: a group over the cap needs a row, may not pass its row's
 //! ceiling, may not sit below it (lower the row in the same change), and a
@@ -507,12 +512,73 @@ pub(crate) fn check_homes(
     }
 }
 
+/// Every second live path, each as its refusal. `menu` holds a live command's
+/// path and the words it runs, `live` the paths the name table lists, and
+/// `moved` its old spellings with their replacements.
+fn second_paths(
+    menu: &[(String, Vec<&str>)],
+    live: &[String],
+    moved: &[(&str, &str)],
+) -> Vec<String> {
+    let mut failures = Vec::new();
+    let mut runs: BTreeMap<&[&str], &str> = BTreeMap::new();
+    for (path, words) in menu {
+        if let Some(first) = runs.insert(words, path).filter(|first| first != path) {
+            failures.push(format!(
+                "`{path}` and `{first}` run one command. Keep one row, and list the other \
+                 path in the kept row's older spellings (crates/fno/src/cli/agents_menu.rs)."
+            ));
+        }
+    }
+    for (old, new) in moved {
+        let mut paths = menu.iter().map(|(path, _)| path).chain(live);
+        if paths.any(|path| path == old) {
+            failures.push(format!(
+                "`fno {old}` is a moved row of command-names.tsv and still a live path. Delete \
+                 the live one."
+            ));
+        }
+        let within = |row: &&(&str, &str)| format!("{new} ").starts_with(&format!("{} ", row.0));
+        if let Some((again, _)) = moved.iter().find(within) {
+            failures.push(format!(
+                "`fno {old}` moves to `fno {new}`, and `fno {again}` is itself old. Name the \
+                 live spelling."
+            ));
+        }
+    }
+    failures
+}
+
+/// [`second_paths`] over the compiled tables.
+fn check_one_path() -> Result<(), Vec<String>> {
+    let menu: Vec<(String, Vec<&str>)> = crate::agents_menu::walk(&crate::agents_menu::ROOT)
+        .into_iter()
+        .filter(|(_, node)| !node.retired && !node.legacy.is_empty())
+        .filter(|(_, node)| node.children.is_empty() && !node.pages_out)
+        .map(|(path, node)| {
+            let spelled = crate::agents_menu::spelled(&path);
+            let path = spelled.trim_start_matches("fno ").to_string();
+            (path, node.legacy.to_vec())
+        })
+        .collect();
+    let live: Vec<String> = crate::command_names::live_paths()
+        .into_iter()
+        .map(|path| path.join(" "))
+        .collect();
+    let failures = second_paths(&menu, &live, &crate::command_names::moved_rows());
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures)
+    }
+}
+
 const USAGE: &str = "usage: fno doctor lint menu-caps
 
 Counts every command, hidden included, at the first three levels of fno and
 fno-agent. Cap 13 at a root, 12 at levels two and three. Groups over the cap today are named in
-scripts/ci/menu-caps-debt.tsv, which may only shrink.
-Exit 0 ok, 1 a group over its cap or ceiling, 2 an input is missing.";
+scripts/ci/menu-caps-debt.tsv, which may only shrink. Refuses a second live path for one command.
+Exit 0 ok, 1 a refusal, 2 an input is missing.";
 
 /// The command: exit 0 ok, 1 refused, 2 unreadable input.
 pub fn run(args: &[std::ffi::OsString]) -> i32 {
@@ -542,7 +608,10 @@ pub fn run(args: &[std::ffi::OsString]) -> i32 {
     let homes = fno_agent_commands(&inputs.agents)
         .map_err(|e| vec![e])
         .and_then(|words| check_homes(&words, &menu_forwarded()));
-    match check(&counts, &inputs.debt).and_then(|line| homes.map(|()| line)) {
+    match check(&counts, &inputs.debt)
+        .and_then(|line| homes.map(|()| line))
+        .and_then(|line| check_one_path().map(|()| line))
+    {
         Ok(line) => {
             println!("{line}");
             0
@@ -651,6 +720,25 @@ mod tests {
         assert!(
             matches!(homes.as_slice(), [only] if only.contains("`zz-homeless`")),
             "{homes:?}"
+        );
+
+        // One live path for each command: the compiled tables hold it, and
+        // each kind of second path refuses by name.
+        assert_eq!(check_one_path(), Ok(()));
+        let row = |path: &str, runs| (path.to_string(), vec![runs]);
+        let twins = [row("agent fleet top", "top"), row("agent audit top", "top")];
+        let found = second_paths(&twins, &[], &[]);
+        assert!(
+            matches!(found.as_slice(), [only] if only.contains("`agent fleet top`")),
+            "{found:?}"
+        );
+        let live = ["update".to_string(), "doctor update".to_string()];
+        let moved = [("doctor update", "update"), ("up", "doctor update --now")];
+        let found = second_paths(&[], &live, &moved);
+        assert!(
+            matches!(found.as_slice(), [still, chained]
+                if still.contains("still a live path") && chained.contains("is itself old")),
+            "{found:?}"
         );
     }
 }

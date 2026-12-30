@@ -170,6 +170,54 @@ fn a_join_registers_only_on_a_law_trigger_and_escalates() {
     assert_eq!(word, "fno-me");
 }
 
+/// Mail then Target: an ordinary adopting skill must not strand a later
+/// Governed one at the old word (the join_marker.rs:122 bug this plan
+/// fixes), the escalation registers no second row, and a later mail never
+/// downgrades the marker back to Adopting.
+#[test]
+fn an_adopting_marker_escalates_to_a_governed_one_and_never_downgrades() {
+    let _root = crate::paths::DeclaredRoot::declare("join-governed-escalation");
+    let _env = EnvClear::new(&[HOOK_CONTEXT_ENV, "FNO_AGENT_SELF"]);
+    let home = AgentsHome::from_env();
+    std::fs::create_dir_all(home.root()).unwrap();
+    let sid = "0f1e2d3c-aaaa-bbbb-cccc-000000000004";
+
+    assert_eq!(
+        join(home.root(), "claude", sid, "skill:mail"),
+        Ok(JoinOutcome::Joined)
+    );
+    assert_eq!(rows_for(sid), 1, "the first adopting word registers");
+    let word = std::fs::read_to_string(marker_path(home.root(), "claude", sid).unwrap()).unwrap();
+    assert_eq!(word, "skill:mail");
+
+    assert_eq!(
+        join(home.root(), "claude", sid, "skill:target"),
+        Ok(JoinOutcome::Joined),
+        "a Governed word over an Adopting one escalates, not AlreadyJoined"
+    );
+    let word = std::fs::read_to_string(marker_path(home.root(), "claude", sid).unwrap()).unwrap();
+    assert_eq!(
+        word, "skill:target",
+        "skill:mail then skill:target must not stay stuck at skill:mail"
+    );
+    assert_eq!(
+        rows_for(sid),
+        1,
+        "the escalation to Governed registers no second row"
+    );
+
+    assert_eq!(
+        join(home.root(), "claude", sid, "skill:mail"),
+        Ok(JoinOutcome::AlreadyJoined)
+    );
+    let word = std::fs::read_to_string(marker_path(home.root(), "claude", sid).unwrap()).unwrap();
+    assert_eq!(
+        word, "skill:target",
+        "a later mail never downgrades a Governed marker"
+    );
+    assert_eq!(rows_for(sid), 1);
+}
+
 #[test]
 fn session_join_gates_the_preamble() {
     let _root = crate::paths::DeclaredRoot::declare("session-join-due");
@@ -193,14 +241,7 @@ fn session_join_gates_the_preamble() {
     };
     let t1 = boundary(1_000);
 
-    // AC4: an unjoined session reads due only while NO session on the
-    // machine has joined (the fresh-install window); one joined marker
-    // anywhere closes it. All three asserts read only: the window must
-    // not stamp, so AC3's joined flow below stamps fresh at its own
-    // first call.
-    assert!(preamble_due(root, "codex", sid, Some(&t1), false));
-    assert!(preamble_due(root, "codex", sid, Some(&t1), false));
-    write_marker(root, "claude", "s-window-closer", "command").unwrap();
+    // AC4: an unjoined session is never due, on a fresh machine too.
     assert!(!preamble_due(root, "codex", sid, Some(&t1), false));
 
     // AC3: joined, taught once, due once more after a newer boundary.
@@ -223,19 +264,53 @@ fn session_join_gates_the_preamble() {
 }
 
 #[test]
-fn fresh_install_reads_due_until_any_join() {
+fn fresh_machine_stays_quiet_and_claims_one_install_line() {
     let _root = crate::paths::DeclaredRoot::declare("fresh-window");
     let _env = EnvClear::new(&[HOOK_CONTEXT_ENV, "FNO_AGENT_SELF"]);
     let home = AgentsHome::from_env();
     let root = home.root();
 
-    // No sessions tree at all: the install window is open and an
-    // unjoined session reads due.
-    assert!(!any_joined(root));
-    assert!(preamble_due(root, "claude", "fresh-1", None, false));
+    assert!(!preamble_due(root, "claude", "fresh-1", None, false));
+    assert!(!quiet_hook(root), "a call outside a hook is never quieted");
+    std::env::set_var(HOOK_CONTEXT_ENV, "1");
+    assert!(quiet_hook(root));
+    assert!(claim_install_line(root));
+    assert!(!claim_install_line(root));
 
-    // A joined marker for ANY harness closes the window for everyone.
+    // A joined marker for ANY harness ends the quiet for everyone.
     write_marker(root, "codex", "first-join", "command").unwrap();
-    assert!(any_joined(root));
-    assert!(!preamble_due(root, "claude", "fresh-2", None, false));
+    assert!(!quiet_hook(root));
+}
+
+#[test]
+fn a_spawned_row_marks_at_birth_and_other_origins_write_nothing() {
+    let _root = crate::paths::DeclaredRoot::declare("spawn-mark");
+    let _env = EnvClear::new(&[HOOK_CONTEXT_ENV, "FNO_AGENT_SELF"]);
+    let home = AgentsHome::from_env();
+    std::fs::create_dir_all(home.root()).unwrap();
+    let root = home.root();
+    let sid = "0f1e2d3c-aaaa-bbbb-cccc-000000000002";
+
+    // Admit arm: a row stamped origin "spawn" is marked the moment its
+    // session id is known, and the word is the Adopting "spawn".
+    mark_spawned_session(root, Some("spawn"), "codex", sid);
+    assert!(is_joined(root, "codex", sid));
+    let path = marker_path(root, "codex", sid).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "spawn");
+
+    // Withhold arms: operator, adopted and None are rows fno did not
+    // spawn (a person opened them), so nothing is written and no
+    // session directory appears. An empty session id writes nothing.
+    for (origin, suffix) in [
+        (Some("operator"), "op"),
+        (Some("adopted"), "ad"),
+        (None, "none"),
+    ] {
+        let arm_sid = format!("{sid}-{suffix}");
+        mark_spawned_session(root, origin, "codex", &arm_sid);
+        assert!(!is_joined(root, "codex", &arm_sid));
+        assert!(!root.join("sessions").join("codex").join(&arm_sid).exists());
+    }
+    mark_spawned_session(root, Some("spawn"), "codex", "");
+    assert!(marker_path(root, "codex", "").is_none());
 }

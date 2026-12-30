@@ -8,9 +8,21 @@ Releases before 0.4.8 were built in a private repository. Their entries here sum
 
 ### Added
 
+* Added the setting `user.learn_from_conversations`, off by default. While it is off, fno keeps no words from the agent conversations it did not start and where no fno command or skill ran. Before, the background service read every Claude Code and Codex conversation on the computer and kept short quotes of the messages where you corrected an agent. While it is off, such a conversation also has no row in the You view or the Requests list, and no stop on an open correction. To turn it on, run `fno config set user.learn_from_conversations true` in your own terminal. Turning it off deletes nothing. PRIVACY.md lists what is read, what is kept, and how to delete it.
+
+* fno no longer saves a readable copy of each Claude Code or pi session by itself. The new setting `user.save_conversations` is off by default, for every session. Claude Code and pi keep their own file of each conversation, so the copy was a duplicate. If you want copies that stay after they clean up, run `fno config set user.save_conversations true` in your own terminal. fno deletes none of the copies you have in `~/.fno/db/saved-sessions/`.
+
+* Setup now says that it approved fno's own hooks in Codex, and where the approvals are.
+
 * Added the attention ledger: `fno inbox attention-ledger` reports the week's orchestration tax. The lead checkin shows the numbers as one line. The weekly report lands under the vault reports dir.
 
 ### Changed
+
+* After fno update, run fno restart once, not fno restart --mux, which ends live mux sessions. Your agents keep running.
+
+* Project config no longer changes agent launch protections. How an agent starts comes from your own config and the command you type. fno prints one line for each project setting it leaves out. To keep such a setting, put it in your own `~/.fno/config.toml`.
+
+* `fno backlog update` reads only the rows and plans its change can affect. A write that lost a race repeats only that small read. Before, each update read the whole backlog and opened every plan file. After a hand edit moves a plan to ready, its node is offered at once.
 
 * A claude worker on a local provider now auto-compacts near 130K tokens. Local means a loopback, private-network or `.local` base URL. `model_routing.extra_env` still overrides it.
 
@@ -21,15 +33,242 @@ Releases before 0.4.8 were built in a private repository. Their entries here sum
 * The builtin visual paint list covers the desktop app. An `fno-app` UI PR now carries the same look evidence a mux client PR takes. The CI selector answers paint the same way. The gate list also re-reads `crates/fno/src/ui/band_remap.rs` after the module regroup renamed it. The CI list had tracked the rename and the gate list had not.
 * Renamed `fno-agents` to `fno-agent`: the crate, the three binaries (`fno-agent`, `fno-agent-daemon`, `fno-agent-worker`), the release tarballs and the `FNO_AGENT_*` env vars. The `fno agents` command group is now `fno agent`. The old names still work for one release. `fno agents` is a hidden alias. The installer and `fno update` link each `fno-agents*` name to its new binary. In each fno binary, a set `FNO_AGENTS_*` var fills its unset `FNO_AGENT_*` name. Shell hooks read only the new names.
 
+* The stranded sweep no longer pushes a branch, to any remote. It pushed idle branches with unfinished work and no PR, also to a public origin. It now keeps each such head under a local `refs/fno/salvage/` ref. The cost: fno makes no off-machine copy of unfinished work. To get one, push the branch yourself. `fno doctor` names the dead git key `fno.salvageRemoteMirror` and the command that removes it.
+
 ### Fixed
 
+* Claude Code's plan mode works again after you install fno. Before, fno refused the plan file, and the approval screen showed no plan. A `docs/plans/` file of your own is also free in a project fno does not manage.
+
+* OpenCode edits name their file to the guards. Before, a second OpenCode task was refused edits in its own task folder. A patch is judged once for each file it names.
+
+* An answer to a question from OpenCode is never typed into another agent's pane. When an answer cannot be delivered, fno says it did not arrive and to type it in the agent's window. When fno sends it but cannot confirm it, fno says so and asks you to look in the window first.
+
+* Known issue: an answer to a question from OpenCode still does not reach OpenCode. Type it in the OpenCode window.
+
+* One Claude session row with no id no longer stops revival, removal and cleanup for good. If the row has a session id, fno names it by that. If it has none, it holds these jobs back only while its process is alive. A warning names the row and its account. Before, the main account dropped such a row without a word. A live session then read as gone.
+* The automatic WIP commit at the end of a session leaves out build and package folders. It takes at most 500 new files and 20 MB. One such commit held 14,331 files of a cargo home. The files stay on disk, and the commit message counts them.
+* Every line a daemon arm types into a session now starts with the sender and mail id header. `fno agent session resume --from-name` adds it, and so do the codex wakes and the fleet all-clear.
 * A daemon wake that falls back to `resume` now starts with the sender and mail id header. It landed as bare text and read as words the user typed. A wake for a withdrawn question carries the closer's reason. A session whose node is done gets no wake.
 * Fixed the merge door's main-repair exemption. A PR whose own node carries the `main-repair` tag merges through a red main again. The hold's graph slice returned a tags-less projection row for the node. The gate refused the PR while naming that same tagged node as the declared repair lane.
 * `fno inbox operator ack` and `fno inbox user ack` now refuse an unknown turn id. A typo exited 0 and wrote a ledger row that disposed nothing. The ask read as done while the real turn stayed pending. The refusal names the unknown id and lists the nearest open turn ids.
+* `fno doctor` and `fno config setup run` no longer name `launchctl` off macOS. fno raises its own open-file limit once, at start, so every worker and thread it runs already sees it. When the machine's own ceiling is too low, a fix still shows up, and it now works on Linux.
+* Off macOS, the PR-watcher's arm rows and `fno doctor` no longer name `launchd` or offer its macOS-only repair. Both now say plainly that the PR watcher's schedule exists on macOS only.
 
 ## Preview releases (0.0.x)
 
 The public repository restarts the version line at 0.0.x. The private-repository previews below ran 0.1.0 to 0.4.9. Decision D3437 (2026-11-16) postponed the v0.1.0 public launch, so releases continue on v0.0.x stamps of current code.
+
+## [0.0.25] - 2026-12-27
+
+fno is now one program, so an install takes less space. An old spelling of a command no longer runs: it stops and names the new one. The machines that share a backlog no longer undo each other's changes. A worker keeps the access it was started with. On Linux, sandboxed Codex workers run commands again.
+
+### Smaller
+
+- A release holds one program, `fno`. `fno-agent` is now a link to it, and works as before. On Apple silicon, an install goes from 135 MB to 116 MB. On an Intel Mac, it goes from 156 MB to 132 MB. On Linux it goes from 164 MB to 138 MB (x64) and from 133 MB to 112 MB (arm64). The download is about 23% smaller, for example 49 MB instead of 64 MB on Apple silicon. On an Intel Mac, each start of `fno-agent` takes 2 to 4 ms longer (#1848, #1877).
+- The plugin for Claude Code and Codex goes from 21 MB to 8 MB. It carries only the docs pages that its own files name (#1828).
+
+### One spelling for each command
+
+- An old spelling that you type now stops, prints the new one and runs nothing. The calls that fno's own hooks and apps make still work (#1861).
+- Usage and error lines name the command that you can type (#1871).
+- `fno doctor` names a scheduled macOS job that still uses an old spelling, with the command that rewrites it (#1861).
+
+### A backlog shared by several machines
+
+- A change that fno confirmed stays. Before, a change by another command or machine to the same item was able to erase it. A busy main machine was too (#1831, #1834, #1837, #1839).
+- When two machines change the same field, the first value stays. The session that wrote the other value gets a mail with both (#1837).
+- Changing one item no longer changes the stored status of another, or rewrites its parent (#1833, #1842).
+- `fno agent claim backlog check` names the rows that only one machine holds. With `--send`, it sends the ones that nothing contradicts (#1841).
+
+### Workers
+
+- A Claude or Codex worker keeps the access it was started with, also after a restart or new mail. If that access is unknown, the session does not start, and you see the reason (#1838, #1840, #1843).
+- Sandboxed Codex workers on Linux run their commands again. They failed since 0.0.22 (#1850).
+- Sandboxed Codex workers reach fewer local sockets, on macOS and Linux. Each one has its own temp folder, in `$TMPDIR` (#1829, #1835, #1851).
+- If Codex cannot run commands on your Linux machine, the start of a worker says so, with the reason. `fno doctor` prints the fix (#1854).
+- `/fno:` commands work in a headless OpenCode worker, also with OpenCode 2.x (#1832).
+- A Codex pane that you start with `--yolo` or `--permission-mode` opens. Before, it closed at once (#1854).
+- `fno agent session resume` prints the folder it chose. If the old folder is gone, it uses the checkout above it, or else the folder that fno recorded (#1872).
+- While a pull request of a worker is open, a worker that waits for your answer stays in the list. fno no longer wakes it for nothing (#1860, #1862, #1867, #1874).
+
+### Reviews and merges
+
+- If Claude Code's permission check refuses a review or its record, `fno do pr merge` refuses the merge. To clear a refused record, the same session reviews again, or you allow it. Only you can clear a refused review (#1817, #1821, #1825).
+- When you approve a screen in the chat, the pull request no longer asks you again (#1869).
+- A hold on one pull request no longer ends because another pull request of the same item merged (#1824).
+- `fno do pr push` no longer stops a slow push after 5 minutes. The whole command has 15, and `--timeout` can raise that (#1857).
+
+### The mux and the web page
+
+- A new board, Thoughts, ranks what you asked for across your sessions. It shows how often you asked and what came of it. You find it in the mux HQ feed and on the `/hq` web page (#485).
+- Worker rows show a mark for the kind of work. Token counts use one format. The empty prompt names its pickers (#535).
+- A second mux server restores only its own workspaces, and `fno restart --mux` reports each server by name (#1866).
+
+### Install and Linux
+
+- If the installer finds no agent program, it says so and names three: Claude Code, Codex and OpenCode. It ends with one next step (#1847).
+- On Linux, setup and `fno doctor` no longer suggest macOS tools. fno raises its own limit for open files (#1847, #1853).
+
+### Experimental features
+
+Two features are still in progress, and both are off. Turn one on in the mux: open the menu, choose settings, then the Experimental tab. Your choice is saved.
+
+- Pane share: copy a link that lets another person watch one pane.
+- Other machines: the sidebar groups your sessions by machine and shows the ones on your other machines.
+
+### Before you update
+
+- Change old command spellings in your scripts first. An old spelling there stops with exit code 2 and runs nothing (#1861).
+- For a sandboxed Codex worker, `/tmp` is read-only. Temp files go in `$TMPDIR`. Docker, tmux and Postgres by its socket do not answer it. On Linux, neither do Podman and `systemctl --user`, and `git gc` fails there (#1835, #1851).
+- A sandboxed worker reads review results only for projects in your fno config. Add your main checkout under `work.workspaces` in `~/.fno/config.toml`, or run `fno config setup run`. Without that, its review coverage reads "not measured" (#1852).
+- A Claude session whose settings file is gone does not start again. The message names the file (#1843).
+
+### Known limits
+
+- On Ubuntu 24.04 with its default settings, Codex's own sandbox cannot start. `fno doctor` prints the fix.
+- The schedule that watches pull requests runs on macOS only (#1853).
+- An OpenCode worker starts and does its task, but fno does not list it or send it mail yet.
+
+## [0.0.24] - 2026-12-26
+
+On a Mac, fno takes about a quarter less space on disk. Old spellings of a command now tell you the new one. fno tracks work only in projects where you chose it, and looking at fno no longer changes your session. From a phone on your tailnet, you can read chats and answer questions. Much of the rest makes workers, mail and cleanup do what they say.
+
+### Smaller and quieter
+
+- The two binaries together go from 184 MB to 135 MB on Apple silicon, and from 203 MB to 156 MB on an Intel Mac. On Linux they go from 180 MB to 164 MB (x64) and from 146 MB to 133 MB (arm64). Every build is now stripped, and its symbols ship as a separate file. The download changes little (#1726).
+- The plugin for Claude Code and Codex is now a copy of 21 MB without the source code and the tests. Before, it was the whole repository, 106 MB (#1745).
+- `fno --help`, `--version`, `update`, `doctor`, `config` and setup no longer join your session. On a machine where nobody has used fno yet, the hooks add nothing to the agent's context. You see one install line, once (#1743).
+- A rule that only informs prints once per session. It prints again when its words change, after a compaction, or when you switch projects (#1724).
+
+### Choose what fno tracks
+
+- fno files work items by itself only in a project where you turned tracking on, or in work you start with a command such as `/fno:target`. Installing fno, using the mux or sending mail does not turn it on (#1747).
+- The working-style step of setup asks two questions, not four. Its default agent is one that you picked or that is on your machine (#1746).
+
+### One spelling for each command
+
+- An old spelling that worked in 0.0.23 prints the new one, then runs as before. For example, `fno backlog move done` says that it is now `fno backlog done`. Old spellings go away after one release (#1723).
+- `fno whoami guide`, `fno whoami status` and `fno whoami --json` now answer. Before, the first gave an error and the other two printed something else (#1752).
+
+### Small tasks take a shorter path
+
+- `/fno:target` on a small task that is fully specified reads one short reference. Review and the finish checks stay the same (#1757).
+- `fno do target start` ends with what is still owed and the one next step (#1750). `fno do pr status` also names one next step (#1760).
+- A length that you ask Blueprint for is now a limit (#1798).
+
+### Pull requests and merges
+
+- `fno do pr status` does less work each time. It starts fewer programs, and it remembers answers that did not change (#1782, #1787, #1793).
+- The settings that decide whether a pull request may merge come from your main checkout, then from your global settings. A worker's own copy does not change them (#1783, #1786).
+- A pull request that a worker opens is linked to its work item at once (#1788).
+- fno finds a plan by its name when the plan was written on another machine (#1761).
+
+### Workers and mail
+
+- A Claude worker in the background no longer opens a question that nobody can see (#1758).
+- Mail opens a quiet Codex worker again. A worker that you stopped stays stopped until you open it with `fno mail ask` or `fno agent session resume` (#1729).
+- Mail reaches a session that moved to another machine (#1784, #1795). Mail or a reply to a session that fno has no record of is refused, and no longer reads as delivered (#1780, #1784).
+- A notice about an idle pull request goes to the project's lead, or to its owner when there is no lead (#1789).
+- When fno picks a machine for a new worker and that machine refuses the login, the worker starts on this one. A machine that you name still gives an error (#1741).
+- `fno mux pane wait --json` tells success, failure and unknown apart (#1765).
+
+### Cleanup and the daemon
+
+- Finished Claude sessions leave the agent list sooner. A session whose last message asks you a question stays for up to 72 hours (#1744, #1775, #1781, #1797).
+- Cleanup right after a merge keeps a worktree that holds a second repository, unless that repository is in an ignored folder (#1773).
+- After a reboot, fno's own timer no longer cuts off the start of the daemon (#1640).
+- The mux looks in far fewer folders for chat history (#1737).
+- `fno uninstall` waits a moment for a program that is still closing, so a clean uninstall no longer reports an error (#1755).
+- Setup tries the Claude Code plugin install a second time after a failure. If it still fails, setup names the step and the command that finishes it later (#1806).
+- A new or compacted session no longer shows the start notices of another session (#1769).
+
+### The mux
+
+- The backlog board has one Project label that says which projects you see (#1564).
+- Chat previews in Messages show bold text and code as such (#1506).
+
+### Read and answer from your phone
+
+- `/phone/app` shows your open questions first, then your sessions. You can answer a question, and read a chat from this computer. Permission requests are still answered at the computer, and you cannot send messages to agents from the page yet (#1595).
+- The page is off until you set it up. The phone and the computer must be on the same Tailscale network. Add the phone's Tailscale login to `web.invites` as an owner with scope `*`, start `fno mux serve --web --attention-api`, and publish it with `tailscale serve`. Once it runs, `fno mux serve --web --status` prints the address to open. The [web view guide](https://github.com/fnodotdev/fno/blob/main/docs/guides/web-view.md#use-it-from-your-phone) has the commands.
+
+### Experimental features
+
+Two features are still in progress, and both are off. Turn one on in the mux: open the menu, choose settings, then the Experimental tab. Your choice is saved.
+
+- Pane share: copy a link that lets another person watch one pane.
+- Other machines: the sidebar groups your sessions by machine and shows the ones on your other machines.
+
+### Before you update
+
+- If fno filed work items for you in a project where you never chose tracking, it stops now, unless a work item there has a linked pull request. To turn tracking on, set `project.id` or `backlog.id_prefix` in the project's `.fno/config.toml` (#1747).
+- If you use an old command spelling in a script, change it now. It still runs in this release (#1723).
+- If your Git settings ask for submodules, fno leaves them alone. A checkout by fno does not update submodule files, so run `git submodule update`. `fno do pr push` prints a line that says it did not check them (#1805).
+- A merge now stops when the plan of the work item is not on this machine. Before, that was only a warning (#1761).
+- In a repository that lies inside another one, fno's Git stops at a setting that fno does not know. It names the folder and the setting (#1774).
+- To install the small plugin in Codex, use `codex plugin marketplace add fnodotdev/fno --sparse .agents/plugins`. Without `--sparse`, Codex downloads the whole repository (#1745).
+
+### Known limits
+
+- On Linux, a sandboxed Codex worker cannot run any command. This started in 0.0.22, and the next release fixes it. Ubuntu 24.04 is an exception: with its default settings, Codex's own sandbox cannot start there, and the next release does not change that. Until then, also on Ubuntu 24.04, `fno agent spawn -H codex --as headless --yolo "<task>"` works. That worker has no sandbox, so use it only for a task that you trust with your whole account.
+
+## [0.0.23] - 2026-12-25
+
+52 merged pull requests since v0.0.22. This is a small release that makes everyday work more reliable. `fno do pr status` answers much faster. A Codex worker keeps working after fno or Codex updates itself. `fno uninstall` leaves nothing behind. Your question list holds only what you can answer. Much of the rest makes the daemon's background jobs finish in the time they get.
+
+### Pull requests and CI (about 8 PRs)
+
+- `fno do pr status` answers from its cache in about 0.15 seconds. Before, it took about 1.5. A full read of a large PR went from 21 seconds to under 9 (#1698, #1721).
+- Fixed: a PR sometimes read as green before all its CI runs had started (#1676).
+- Fixed: fno tests how a PR merges with main. For a PR behind main, that test answered `unknown` and stopped nothing (#1714).
+- After a daemon restart, fno no longer reads every open green PR again (#1704).
+
+### Codex (about 5 PRs)
+
+- A worker with limited permissions now keeps working after an update of fno. It resumes and takes mail as before (#1697, #1718).
+- When Codex restarts its server, an open worker pane comes back by itself, with the text you had typed (#1707).
+- A worker with limited permissions can no longer change repository settings (#1667).
+
+### Questions, mail and leads (about 10 PRs)
+
+- A worker that is blocked asks its lead. It no longer puts a card on your list that you cannot act on (#1691). After you lift a hold, the card about it closes (#1696).
+- A worker that waits on your answer no longer sends reminders to its lead (#1720). A worker that resumes under a new session id still gets its wake-up (#1713).
+- fno stops mailing a session that is gone. One had 248 copies of the same two questions (#1670, #1701).
+- A lead's check-in names everything that is missing in one message. It offers outside work only after the lead's own work has an answer (#1699, #1703).
+
+### Agents and sessions (about 7 PRs)
+
+- `fno agent session resume --route` moves a session to another model, or brings it back on its old one. Before, a failed move sometimes left it stopped (#1690).
+- A new worker that takes over unfinished work now owns it fully, so its own finish checks apply (#1717).
+- fno no longer pushes unfinished work from an idle worktree. It keeps a local copy in Git, under `refs/fno/salvage/` (#1694).
+- The watchdog no longer wakes a session that waits on a person. It now finishes the restarts that it starts (#1680, #1715).
+- This machine no longer shows as offline on the fleet map while it is up (#1675).
+
+### Install, update and uninstall (about 6 PRs)
+
+- `fno uninstall` now also removes Claude's copy of the plugin, fno's cache folder, and a background agent on macOS. CI runs a full install, uninstall and reinstall on clean Linux and macOS machines (#1716).
+- A lead or you can hold all automatic updates on a machine. Your own `fno update` shows the hold and still runs (#1722).
+- An update installs the plugin from the same build as the binary. Before, new scripts sometimes ran beside an old binary and failed (#1681).
+- Stable releases publish written notes, and will not start without them (#1711).
+
+### Less work in the background (about 15 PRs)
+
+- The worktree cleanup gets through its whole list. On one Mac with 599 worktrees it had not finished since 5 December (#1671, #1719).
+- The size limit on Rust build folders works again, also with cargo 1.100. It keeps a folder that a build is using. One run removes at most 24 GB (#1677, #1683, #1692).
+- The daemon keeps fewer copies of rules, questions and check-ins in memory (#1685, #1687). A backlog pass that changes nothing writes nothing (#1705).
+- `fno doctor` shows the last finished pass of each daemon job. Before, it called jobs late that were on time (#1688).
+
+### Experimental features
+
+Two features are still in progress, and both are off. Turn one on in the mux: open the menu, choose settings, then the Experimental tab. Your choice is saved.
+
+- Pane share: copy a link that lets another person watch one pane.
+- Other machines: the sidebar groups your sessions by machine and shows the ones on your other machines.
+
+### Before you update
+
+- `fno backlog intake` needs `audience`, `why` and `done_means` in the frontmatter of a plan that makes a new item. It names what is missing (#1712).
+- Help and docs now teach one spelling for each command, for example `fno mail`, `fno update` and `fno restart`. The old spellings still work in this release (#1695).
 
 ## [0.0.17] - 2026-11-20
 

@@ -84,10 +84,17 @@ macro_rules! lenient_object {
             pub extra: Map<String, Value>,
         }
 
+        impl $name {
+            /// The JSON keys the typed fields read, in field order.
+            pub const KEYS: &'static [&'static str] = &[$( $key, )*];
+        }
+
         impl From<Map<String, Value>> for $name {
             fn from(mut m: Map<String, Value>) -> Self {
                 $( let $field = take_field!($($take)?; $ty, &mut m, $key); )*
-                Self { $( $field, )* extra: m }
+                // The leftover map keeps the room of every taken key, about
+                // 6 KB a row, so the leftovers move to a map of their own.
+                Self { $( $field, )* extra: m.into_iter().collect() }
             }
         }
 
@@ -425,6 +432,7 @@ lenient_object! {
         pr_number: u64 = "pr_number",
         pr_url: String = "pr_url",
         merge_status: String = "merge_status",
+        merged_at: String = "merged_at",
         additional_prs: Vec<PrRef> = "additional_prs" => take_list,
         progress_notes: Vec<ProgressNote> = "progress_notes" => take_list,
         decisions: Vec<Value> = "decisions",
@@ -602,6 +610,37 @@ pub fn rows_from_values(values: Vec<Value>) -> Vec<NodeRow> {
             _ => None,
         })
         .collect()
+}
+
+/// Rows read straight off a reply, one at a time, so the reply never stands
+/// in memory as a value tree. A non-object element drops, as in
+/// [`rows_from_values`], and null reads as no rows.
+#[derive(Debug, Clone, Default)]
+pub struct Rows(pub Vec<NodeRow>);
+
+impl<'de> Deserialize<'de> for Rows {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct RowsVisitor;
+        impl<'de> serde::de::Visitor<'de> for RowsVisitor {
+            type Value = Rows;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an array of rows")
+            }
+            fn visit_unit<E>(self) -> Result<Rows, E> {
+                Ok(Rows::default())
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Rows, A::Error> {
+                let mut rows = Vec::new();
+                while let Some(row) = seq.next_element::<Value>()? {
+                    if let Value::Object(m) = row {
+                        rows.push(NodeRow::from(m));
+                    }
+                }
+                Ok(Rows(rows))
+            }
+        }
+        d.deserialize_any(RowsVisitor)
+    }
 }
 
 /// The rows as the JSON array the keeper reads.

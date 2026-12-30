@@ -341,7 +341,7 @@ fn unrecorded_decision_hold(
     Some(QuestionGateStop::Block {
         reason: format!(
             "a decided question has no decision record ({names}); record it with \
-             `fno backlog decide <node> \"...\" --question-id <number>` \
+             `fno inbox decide <node> \"...\" --question-id <number>` \
              (the gate matches on the question id; a re-run of the clear is a \
              no-op once the question is closed) \
              so the decision survives this session"

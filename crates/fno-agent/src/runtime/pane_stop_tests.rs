@@ -325,6 +325,23 @@ fn x58a5_holder_from_lsof_covers_every_branch() {
     ));
 }
 
+#[test]
+fn only_a_silent_exit_one_reads_as_no_holder() {
+    assert_eq!(super::lsof_read(Some(1), b"", b""), LsofRead::Empty);
+    let denied = b"lsof: status error on /x: Permission denied\n";
+    for code in [Some(1), Some(2), None] {
+        let read = super::lsof_read(code, b"", denied);
+        assert!(matches!(read, LsofRead::Failed(_)), "{code:?}: {read:?}");
+    }
+}
+
+#[test]
+fn rows_lsof_could_not_read_still_count_as_listed() {
+    let unreadable = b"p12\nfcwd\nn/proc/12/cwd (readlink: Permission denied)\n";
+    assert!(super::names_a_path(unreadable));
+    assert!(!super::names_a_path(b"p12\n"));
+}
+
 /// Positive control, macOS: the test process holds a tempfile open, and
 /// a real `lsof -F p` read names this test's own pid as the holder.
 /// Proves the lsof seam reads the real tool, not just the parser.

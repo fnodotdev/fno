@@ -197,9 +197,14 @@ fn sender_id<'a>(run: &'a str, harness_session: Option<&'a str>) -> &'a str {
 }
 
 pub(crate) fn node_is_deferred(cwd: &Path, node: Option<&str>) -> bool {
+    node_reads(cwd, node, crate::backlog::model::Status::Deferred)
+}
+
+/// True when the graph answers and the node's status is `want`.
+fn node_reads(cwd: &Path, node: Option<&str>, want: crate::backlog::model::Status) -> bool {
     let Some(id) = node else { return false };
     let store = crate::backlog::api::Store::new(&crate::graph_get::graph_path_for(cwd));
-    matches!(crate::backlog::api::node(&store, id), Ok(Some(n)) if n.status == crate::backlog::model::Status::Deferred)
+    matches!(crate::backlog::api::node(&store, id), Ok(Some(n)) if n.status == want)
 }
 
 /// A live decision row names this node: the lead already ruled on the
@@ -666,25 +671,21 @@ fn file_user_question(
     }
     let what = format!("A {} help has no answer: {reason}", class.as_str());
     let why = format!("a help from run {run} at ladder rung {ladder_pos} needs an owner");
-    match node {
-        Some(node) => {
-            let key = format!("help:{run}:{}", class.as_str());
-            let blocker = crate::question_ladder::Blocker {
-                node,
-                key: &key,
-                what: &what,
-                because: &because,
-                unblock: "Rule the help, or clear what it names",
-                tried: "The route went to every rung the records name, and nobody read it.",
-                why: &why,
-            };
-            let runner: burn_watch::Runner = &mut run_fno;
-            if let Err(e) = crate::question_ladder::raise_blocker(cwd, &blocker, runner) {
-                eprintln!("help-router: {why}, but the question was not filed: {e}");
-                return false;
-            }
-        }
-        None => eprintln!("help-router: {why}, but it names no node, so no question holds it"),
+    let key = question_key(run, node, class, reason);
+    let blocker = crate::question_ladder::Blocker {
+        node,
+        key: &key,
+        what: &what,
+        because: &because,
+        unblock: "Rule the help, or clear what it names",
+        tried: "The route went to every rung the records name, and nobody read it.",
+        why: &why,
+        user_hold: None,
+    };
+    let runner: burn_watch::Runner = &mut run_fno;
+    if let Err(e) = crate::question_ladder::raise_blocker(cwd, &blocker, runner) {
+        eprintln!("help-router: {why}, but the question was not filed: {e}");
+        return false;
     }
     emit_help_route(
         cwd,
@@ -701,6 +702,22 @@ fn file_user_question(
         turn_key,
     );
     true
+}
+
+/// The key that makes one help one question. The ask door tells rows apart by
+/// node, so a help with no node is keyed on its session and its reason.
+fn question_key(run: &str, node: Option<&str>, class: HelpClass, reason: &str) -> String {
+    let what = match node {
+        Some(_) => class.as_str().to_string(),
+        None => crate::loopcheck::digest8(&row_text(reason)),
+    };
+    format!("help:{run}:{what}")
+}
+
+/// Text as a route row stores it. A climb reads the reason off its row, so a
+/// key made from the reason itself cuts it the same way.
+fn row_text(text: &str) -> String {
+    text.chars().take(500).collect()
 }
 
 fn parse_ts(raw: &str) -> Option<i64> {
@@ -769,6 +786,13 @@ fn act_on_route_row(
             let beat = crate::question_ladder::holder_beat(&teams, to, &journals);
             let interval = crate::lead_verdict_inputs::checkin_interval_secs(config_cwd);
             if unanswered(row_ts(row), beat, interval, now) {
+                // The ask door refuses a question on a done node every time,
+                // so a climb there would repeat on each sweep for good.
+                let done = crate::backlog::model::Status::Done;
+                if node_reads(config_cwd, route_key(row).node, done) {
+                    follow_up(home, row, "closed", row_ladder(row), None);
+                    return;
+                }
                 // The ruling check runs at climb time: a ruling recorded
                 // while the row waited still holds the climb.
                 if node_ruled(row.pointer("/node").and_then(Value::as_str)) {
@@ -869,7 +893,7 @@ fn climb(
                 key.turn,
                 text,
                 key.node,
-                "",
+                key.reason,
                 None,
             );
             let _ = wake(&sid, &body);
@@ -877,16 +901,12 @@ fn climb(
         // The question files first: a row that says it climbed while nothing
         // was filed would retire the help for good.
         _ => {
+            let reason = match key.reason {
+                "" => "nobody on the ladder read it",
+                reason => reason,
+            };
             if file_user_question(
-                config_cwd,
-                run,
-                key.node,
-                key.class,
-                "nobody on the ladder read it",
-                None,
-                0,
-                next,
-                key.turn,
+                config_cwd, run, key.node, key.class, reason, None, 0, next, key.turn,
             ) {
                 follow_up(home, row, "climbed", next, None);
             }
@@ -928,6 +948,9 @@ struct RouteKey<'a> {
     node: Option<&'a str>,
     class: HelpClass,
     turn: &'a str,
+    /// Not part of the sweep's key. It rides along so that a later climb and
+    /// its question still say what the session asked.
+    reason: &'a str,
 }
 
 fn route_key(row: &Value) -> RouteKey<'_> {
@@ -944,6 +967,10 @@ fn route_key(row: &Value) -> RouteKey<'_> {
         ),
         turn: row
             .pointer("/data/turn")
+            .and_then(Value::as_str)
+            .unwrap_or(""),
+        reason: row
+            .pointer("/data/reason")
             .and_then(Value::as_str)
             .unwrap_or(""),
     }
@@ -970,6 +997,7 @@ fn follow_up_row(
         "to": to,
         "ladder": ladder,
         "turn": key.turn,
+        "reason": key.reason,
     });
     if let Some((kind, leg)) = delivery {
         if let Some(obj) = data.as_object_mut() {
@@ -994,7 +1022,7 @@ fn follow_up_row(
 }
 
 /// Write the row that follows `row` in the journal the sweep reads, so it
-/// supersedes `row` there: `read`, `ruled`, `climbed` or `fired`. Everything
+/// supersedes `row` there: `read`, `ruled`, `closed`, `climbed` or `fired`. Everything
 /// but `route`, `ladder` and `delivery` copies from `row`, and a climb to a
 /// new holder names it through [`follow_up_to`]. False when
 /// nothing landed: the row it failed to retire stays eligible, and the next
@@ -1077,14 +1105,13 @@ fn emit_help_route(
     ladder_pos: u64,
     turn_key: &str,
 ) {
-    let cap = |s: &str| -> String { s.chars().take(500).collect() };
     let mut data = json!({
         "class": class.as_str(),
-        "reason": cap(reason),
+        "reason": row_text(reason),
         "rung": rung,
         "route": route_kind,
-        "to": cap(to),
-        "turn": cap(turn_key),
+        "to": row_text(to),
+        "turn": row_text(turn_key),
     });
     if let Some((kind, leg)) = delivery {
         data["delivery"] = json!(kind);

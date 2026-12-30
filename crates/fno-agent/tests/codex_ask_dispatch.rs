@@ -324,20 +324,21 @@ fn codex_once_happy_path_replies_tees_records_and_tears_down() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn codex_resume_reuses_registry_reasoning_effort() {
+fn codex_resume_reuses_registry_effort_in_the_folder_of_the_session() {
     let home = AgentsHome::at(tmpdir("r-effort-home"));
     let bin_dir = tmpdir("r-effort-bin");
     let cwd = tmpdir("r-effort-cwd");
-    let argv_dump = cwd.join("resume-argv.txt");
-    let argv_dump_str = argv_dump.to_string_lossy().to_string();
+    let session_id = "ddddeeee-1111-2222-3333-444455556669";
+    let (ran_in, codex_home) = (tmpdir("r-effort-ran-in"), tmpdir("r-effort-codex"));
+    let sessions = codex_home.join("sessions/2026/12/26");
+    fs::create_dir_all(&sessions).unwrap();
+    let turn = serde_json::json!({"type": "turn_context", "payload": {
+        "cwd": ran_in, "sandbox_policy": {"type": "workspace-write"}}});
+    let file = format!("rollout-2026-12-26T01-00-00-{session_id}.jsonl");
+    fs::write(sessions.join(file), format!("{turn}\n")).unwrap();
     install_fake_codex(&bin_dir);
 
-    seed_codex_registry(
-        &home,
-        "effort-agent",
-        "ddddeeee-1111-2222-3333-444455556669",
-        cwd.to_str().unwrap(),
-    );
+    seed_codex_registry(&home, "effort-agent", session_id, cwd.to_str().unwrap());
     let registry_path = home.registry_json();
     let body = registry_text(&registry_path).unwrap();
     fno_agent::registry_store::seed_raw(
@@ -359,12 +360,14 @@ fn codex_resume_reuses_registry_reasoning_effort() {
         Some(Duration::from_secs(10)),
         &[
             ("FAKE_CODEX_REPLY", "resumed reply"),
-            ("FAKE_CODEX_ARGV_DUMP", argv_dump_str.as_str()),
+            // A relative path, so the file lands in the folder codex runs in.
+            ("FAKE_CODEX_ARGV_DUMP", "resume-argv.txt"),
+            ("CODEX_HOME", codex_home.to_str().unwrap()),
         ],
     );
 
     assert_eq!(outcome.exit_code, 0, "stderr: {}", outcome.stderr);
-    let argv = fs::read_to_string(argv_dump).unwrap();
+    let argv = fs::read_to_string(ran_in.join("resume-argv.txt")).unwrap();
     assert!(argv.contains("-c\nmodel_reasoning_effort=low\n"), "{argv}");
 }
 

@@ -335,6 +335,9 @@ fn ritual_matches_python_goldens() {
     ritual_cases.sort_by_key(|entry| entry["slug"].as_str().unwrap_or("").to_string());
     assert_eq!(ritual_cases.len(), 8, "the ritual corpus is eight cases");
 
+    // Every case runs before the test fails, so one run prints every mismatch.
+    let mut mismatches: Vec<String> = Vec::new();
+
     for entry in ritual_cases {
         let slug = entry["slug"].as_str().expect("case slug").to_string();
         let case_dir = PathBuf::from(entry["dir"].as_str().expect("case dir"));
@@ -391,15 +394,29 @@ fn ritual_matches_python_goldens() {
             .expect("pr-watch ritual runs");
         let got_out = mask(&String::from_utf8_lossy(&out.stdout), &case_dir);
         let want_out = golden(&slug, "out").unwrap_or_else(|| panic!("[{slug}] no frozen golden"));
-        assert_eq!(got_out, want_out, "[{slug}] stdout");
+        if got_out != want_out {
+            mismatches.push(format!(
+                "[{slug}] stdout\n--- golden:\n{want_out}\n--- got:\n{got_out}"
+            ));
+        }
         let got_err = mask(&String::from_utf8_lossy(&out.stderr), &case_dir);
         let want_err = golden(&slug, "err").unwrap_or_default();
-        assert_eq!(got_err, want_err, "[{slug}] stderr");
+        if got_err != want_err {
+            mismatches.push(format!(
+                "[{slug}] stderr\n--- golden:\n{want_err}\n--- got:\n{got_err}"
+            ));
+        }
         let want_exit: i32 = golden(&slug, "exit")
             .unwrap_or_else(|| panic!("[{slug}] no frozen exit"))
             .trim()
             .parse()
             .expect("exit golden parses");
-        assert_eq!(out.status.code(), Some(want_exit), "[{slug}] exit");
+        let got_exit = out.status.code();
+        if got_exit != Some(want_exit) {
+            mismatches.push(format!(
+                "[{slug}] exit: golden {want_exit}, got {got_exit:?}"
+            ));
+        }
     }
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
 }

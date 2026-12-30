@@ -39,11 +39,11 @@ fn a_thread_spawn_launches_proves_and_pastes() {
     let (dir, home) = home();
     let sock = dir.path().join("mux").join("threads").join("wk-pi.sock");
     std::fs::create_dir_all(sock.parent().unwrap()).unwrap();
-    // The paint rides escape-wrapped characters: the match proves the
-    // ANSI strip, not just the frame decode.
+    // pi's API-key status bar (no cost, no subscription tag), escape-wrapped:
+    // the match proves the ANSI strip, not just the frame decode.
     let keeper = Arc::new(FakeKeeper::new(
         &sock,
-        b"\x1b[1m(\x1b[0msu\x1b[2mb\x1b[0m) composer ready".to_vec(),
+        b"\x1b[1m0.0%\x1b[0m/1\x1b[2m.0\x1b[0mM (auto)".to_vec(),
     ));
     {
         let k = Arc::clone(&keeper);
@@ -269,6 +269,8 @@ fn a_spawn_takes_over_the_row_the_session_hook_registered_first() {
                 harness: Some("pi".into()),
                 harness_session_id: Some(SID.to_string()),
                 model: Some("hook-model".into()),
+                node: Some("x-cf00".into()),
+                node_basis: Some("first-turn".into()),
                 cwd: "/tmp".into(),
                 created_at: "2026-10-20T00:00:00Z".into(),
                 ..Default::default()
@@ -301,6 +303,7 @@ fn a_spawn_takes_over_the_row_the_session_hook_registered_first() {
     assert_eq!(row.short_id, SID[..8]);
     assert_eq!(row.origin.as_deref(), Some("spawn"));
     assert_eq!(row.model.as_deref(), Some("hook-model"));
+    assert_eq!(row.node_basis.as_deref(), Some("first-turn"));
     assert_eq!(row.created_at, "2026-10-20T00:00:00Z");
     assert_eq!(row.pid, Some(4242));
 }

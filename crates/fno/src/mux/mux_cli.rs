@@ -63,8 +63,9 @@ use crate::server::lifecycle_target::pane_table_host;
 use crate::pane_send_audit::{pane_send_is_control_only, PaneSendAudit};
 use crate::proto::{
     self, err_code, read_msg_sync, write_msg_sync, BlockSel, ClientMsg, ControlCommand,
-    LayoutScope, PanePlacement, PaneTarget, PlacementFallback, ServerMsg, SquadLayout,
-    TabPaneOccupant, TabSel, WaitOutcome, BUILD_VERSION, DEFAULT_SESSION, PROTO_VERSION,
+    LayoutScope, PaneExitDetail, PanePlacement, PaneTarget, PlacementFallback, ServerMsg,
+    SquadLayout, TabPaneOccupant, TabSel, WaitOutcome, BUILD_VERSION, DEFAULT_SESSION,
+    PROTO_VERSION,
 };
 use crate::review_invocation::{append_review_invocation, review_invocation_command};
 use crate::tree::Dir;
@@ -87,8 +88,8 @@ use block_args::{parse_block_annotate, parse_block_args};
 use clap::Parser as _;
 use pane_args::resolve_run_cwd;
 pub use pane_args::{
-    parse_pane_args, ParsedPane, PANE_LS_IDENTITY_HELP, PANE_REFERENCE_USAGE, PANE_RUN_WORKER_HELP,
-    PANE_SEND_RAW_HELP,
+    pane_exit_fields, parse_pane_args, ParsedPane, PANE_LS_IDENTITY_HELP, PANE_REFERENCE_USAGE,
+    PANE_RUN_WORKER_HELP, PANE_SEND_RAW_HELP, PANE_WAIT_EXIT_HELP,
 };
 pub(crate) use pane_keeper_list::pane_keeper_list;
 pub use server_axis::{
@@ -656,7 +657,7 @@ fn refusal(context: &str, reason: &str, sock: &Path) -> KillOutcome {
         path: KillPath::Unrecoverable,
         note: format!(
             "fno: {context}\nfno: {reason}\n     next: kill -9 $(lsof -t -U {}) 2>/dev/null; \
-             rm -f {rm}\n     then: fno doctor update && fno agent restart && fno",
+             rm -f {rm}\n     then: fno update && fno restart && fno",
             fno_agent::client_commands::shlex_quote(&sock.to_string_lossy()),
         ),
     }
@@ -1221,8 +1222,8 @@ pub fn doctor(json: bool) -> i32 {
 }
 
 /// `fno mux diag stats` body lives in server_stats, beside its answer.
-pub fn stats(json: bool) -> i32 {
-    crate::server_stats::cli(json)
+pub fn stats(server: Option<&str>, json: bool) -> i32 {
+    crate::server_stats::cli(server, json)
 }
 
 // ---------------------------------------------------------------------------
@@ -1691,7 +1692,7 @@ pub const EXIT_NO_SERVER: i32 = 24; // thread: no live mux server to drive
 
 /// The shared exit-17 line for a paneless row: the peek route every
 /// paneless row has, plus the drive route when the row's tier is Drive (an
-/// attach id on a live row - `fno agent attach` opens the dedicated thread
+/// attach id on a live row - `fno agent session attach` opens the dedicated thread
 /// pane). One builder so `where`, `view`, and `focus` cannot drift into
 /// saying different things about the same row. The absence of a pane is not
 /// evidence of headlessness and not evidence of death; the line that reports
@@ -1712,13 +1713,13 @@ fn paneless_route_hint(command: &str, row: &crate::agents_view::RegistryAgent) -
         // its own (agents_view.rs's own doc comment on attach_id) - an
         // exited Drive-tier row falls through to the plain follow hint.
         crate::proto::Reach::Drive if !row.exited => format!(
-            "{command}: {name} hosts no live pane (fno_id_state: {state}); follow it with: fno agent session peek {name} --follow, or drive it: fno agent attach {name}"
+            "{command}: {name} hosts no live pane (fno_id_state: {state}); follow it with: fno agent session peek {name} --follow, or drive it: fno agent session attach {name}"
         ),
         // Locate never has a transcript reader (that's the whole reason it's
         // Locate, not Follow) - a peek --follow hint here is a route
         // guaranteed to fail. Point at the one route that actually works.
         crate::proto::Reach::Locate => format!(
-            "{command}: {name} hosts no live pane (fno_id_state: {state}); open it with: fno agent attach {name}"
+            "{command}: {name} hosts no live pane (fno_id_state: {state}); open it with: fno agent session attach {name}"
         ),
         _ => format!(
             "{command}: {name} hosts no live pane (fno_id_state: {state}); follow it with: fno agent session peek {name} --follow"
@@ -1927,6 +1928,8 @@ pub enum PaneCmd {
         hand_off_to: Option<String>,
         expected_child_pid: Option<u32>,
     },
+    /// A pane, its child's pid, and the pane that takes its seat.
+    Replace(u64, u32, u64),
     Claim {
         pane: u64,
         pid: u32,
@@ -2471,20 +2474,20 @@ fn load_anchored_spec_file(path: &str) -> Result<crate::proto::AnchoredLayoutSpe
 }
 
 /// `fno mux layout graft --at current|<pane> (--spec <file> | --template <name>
-/// --slot <b>...) [--workspace <name>] [--focus]` (v44).
+/// --slot <b>... | --layout <pack>/<id>) [--workspace <name>] [--focus]` (v44).
 fn layout_graft_cli(
     session: Option<&str>,
     env_session: Option<&str>,
     json: bool,
     rest: &[String],
 ) -> i32 {
-    use crate::proto::{AnchoredLayoutSpec, ControlCommand, LayoutSlot};
-    use crate::templates::template_to_tree;
+    use crate::proto::ControlCommand;
 
     let mut at_raw: Option<String> = None;
     let mut template = None;
     let mut slot_bindings: Vec<crate::proto::LayoutBinding> = Vec::new();
     let mut spec_file = None;
+    let mut layout_target = None;
     let mut squad = None;
     let mut focus = false;
     let mut i = 0;
@@ -2503,6 +2506,7 @@ fn layout_graft_cli(
                 }
                 "--slot" => slot_bindings.push(graft_slot::parse_graft_slot(&val(&mut i)?)?),
                 "--spec" => spec_file = Some(val(&mut i)?),
+                "--layout" => layout_target = Some(val(&mut i)?),
                 "--workspace" | "--squad" | "-s" => squad = Some(val(&mut i)?),
                 "--focus" => focus = true,
                 other => return Err(format!("unknown flag: {other}")),
@@ -2540,49 +2544,11 @@ fn layout_graft_cli(
         },
     };
 
-    let spec = match spec_file {
-        Some(f) => {
-            if template.is_some() || !slot_bindings.is_empty() {
-                eprintln!("fno mux layout graft: --spec cannot combine with --template/--slot");
-                return EXIT_USAGE;
-            }
-            match load_anchored_spec_file(&f) {
-                Ok(s) => s,
-                Err(e) => {
-                    eprintln!("fno mux layout graft: {e}");
-                    return EXIT_USAGE;
-                }
-            }
-        }
-        None => {
-            let Some(t) = template else {
-                eprintln!(
-                    "fno mux layout graft: needs --template <name> (+ --slot ...) or --spec <file>"
-                );
-                return EXIT_USAGE;
-            };
-            if slot_bindings.len() < 2 {
-                eprintln!("fno mux layout graft: a graft needs at least two --slot bindings");
-                return EXIT_USAGE;
-            }
-            let names: Vec<String> = (0..slot_bindings.len()).map(|i| format!("s{i}")).collect();
-            let tree = match template_to_tree(t, &names) {
-                Ok(tree) => tree,
-                Err(e) => {
-                    eprintln!("fno mux layout graft: {e}");
-                    return EXIT_USAGE;
-                }
-            };
-            let slots = names
-                .iter()
-                .zip(slot_bindings)
-                .map(|(n, b)| LayoutSlot::new(n.clone(), b))
-                .collect();
-            AnchoredLayoutSpec {
-                version: 1,
-                tree,
-                slots,
-            }
+    let spec = match graft_slot::resolve_spec(spec_file, template, slot_bindings, layout_target) {
+        Ok(spec) => spec,
+        Err(e) => {
+            eprintln!("fno mux layout graft: {e}");
+            return EXIT_USAGE;
         }
     };
 
@@ -3441,14 +3407,11 @@ pub(crate) fn dispatch(session: &str, sock: &Path, json: bool, cmd: PaneCmd) -> 
             hand_off_to,
             expected_child_pid,
         } => (
-            match expected_child_pid {
-                Some(expected_child_pid) => ControlCommand::PaneKillChecked {
-                    pane,
-                    expected_child_pid,
-                    hand_off_to,
-                },
-                None => ControlCommand::PaneKill { pane, hand_off_to },
-            },
+            pane_args::kill_command(pane, hand_off_to, expected_child_pid),
+            CONTROL_TIMEOUT,
+        ),
+        PaneCmd::Replace(pane, child, with) => (
+            pane_args::replace_command(pane, child, with),
             CONTROL_TIMEOUT,
         ),
         PaneCmd::Claim { pane, pid } => (
@@ -3909,31 +3872,11 @@ fn render_reply(
             }
             EXIT_OK
         }
-        ServerMsg::WaitDone { outcome } => {
-            let word = match outcome {
-                WaitOutcome::Quiet => "quiet",
-                WaitOutcome::Matched => "matched",
-                WaitOutcome::Timeout => "timeout",
-                WaitOutcome::PaneExited => "exited",
-                WaitOutcome::CommandDone { .. } => "command-done",
-            };
-            // --command-done that settled some other way = the pane emitted no
-            // OSC 133 D (markerless); surface the degradation, never silently.
-            let degraded =
-                command_done_requested && !matches!(outcome, WaitOutcome::CommandDone { .. });
-            if json {
-                let mut obj = serde_json::json!({ "outcome": word });
-                if let WaitOutcome::CommandDone { exit } = outcome {
-                    obj["exit"] = serde_json::json!(exit);
-                }
-                if degraded {
-                    obj["degraded"] =
-                        serde_json::json!("no OSC 133 markers; settled by quiet/timeout");
-                }
-                println!("{obj}");
-            } else {
-                println!("{word}");
-            }
+        ServerMsg::WaitDone {
+            outcome,
+            exit_detail,
+        } => {
+            pane_args::render_wait_done(json, outcome, exit_detail, command_done_requested);
             wait_exit_code(outcome)
         }
         ServerMsg::TabList { tabs } => {
@@ -4674,6 +4617,11 @@ mod tests {
         assert!(group.contains("--raw"), "{group}");
         assert!(group.contains("<fno_mail>"), "{group}");
         assert!(group.contains("option prompt"), "{group}");
+        assert!(group.contains("exit_status"), "{group}");
+        assert!(
+            group.contains("thread worker"),
+            "the help names the completion surface pane wait cannot answer: {group}"
+        );
         let tail = parse_pane_args(&op_of("run"), &os(&["--help"])).unwrap_err();
         for help in [group, tail] {
             assert!(help.contains("--worker"), "{help}");
@@ -5256,18 +5204,11 @@ mod tests {
         // A fake renderer that refuses the way the style gate does: a nonzero
         // exit with a stderr line. FNO_BIN is the seam prepare_pane_bytes
         // already exposes for a test or a split install.
-        let script = std::env::temp_dir().join(format!(
-            "fno-fake-renderer-{}-{}.sh",
-            std::process::id(),
-            line!()
-        ));
-        std::fs::write(
-            &script,
+        let script = crate::write_exec_stub(
+            &std::env::temp_dir(),
+            &format!("fno-fake-renderer-{}-{}.sh", std::process::id(), line!()),
             "#!/bin/sh\necho 'pane send refused: rule 1' >&2\nexit 1\n",
-        )
-        .unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let fno_bin_guard_lock = FNO_BIN_GUARD.lock().unwrap_or_else(|p| p.into_inner());
         let payload = b"you should fix this; it breaks.".to_vec();
         let send_cmd = |raw: bool| PaneCmd::Send {
@@ -5433,7 +5374,7 @@ mod tests {
         );
         let dnd = ServerMsg::Err {
             code: err_code::TARGET_DND,
-            msg: "target is DND; use fno agent mail send to queue durable".into(),
+            msg: "target is DND; use fno mail send to queue durable".into(),
         };
         assert_eq!(render_reply(dnd, false, false, None), EXIT_TARGET_DND);
         let identity = ServerMsg::Err {

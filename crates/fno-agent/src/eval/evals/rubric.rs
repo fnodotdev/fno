@@ -229,7 +229,7 @@ fn judge_argv(
     name: &str,
 ) -> Vec<String> {
     let mut argv = vec![
-        "agents".into(),
+        "agent".into(),
         "spawn".into(),
         "--name".into(),
         name.to_string(),

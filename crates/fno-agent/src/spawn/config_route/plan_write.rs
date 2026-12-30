@@ -1,4 +1,4 @@
-//! Scope-local route write plans. The front applies them through config set/unset.
+//! Route write plans for the machine config. The front applies them through config set/unset.
 
 use super::*;
 use crate::client_commands::py_repr_str;
@@ -26,14 +26,23 @@ fn plan(args: &[String]) -> Result<Value, (i32, String)> {
             _ => words.push(arg.as_str()),
         }
     }
-    let target = scope_path(scope)?;
+    if scope == "project" {
+        // A project roles table takes no effect, so there is no one role to edit in it.
+        let refusal = if op == "unset" {
+            "no role in a project file takes effect. Remove them all: fno config unset model_routing.roles --local".to_string()
+        } else {
+            crate::trusted_config::project_launch_refusal(&["model_routing.roles".to_string()])
+        };
+        return Err((1, format!("route {op}: {refusal}\n")));
+    }
+    let target = global_path()?;
     if op == "init" && words.is_empty() {
         return Ok(json!({"action": "init", "path": target, "scope": scope}));
     }
     if !matches!(op, "set" | "unset") || words.len() != if op == "set" { 2 } else { 1 } {
         return Err((
             2,
-            "route: usage: set ROLE PROVIDER/MODEL | unset ROLE | init [--local|--global]\n".into(),
+            "route: usage: set ROLE PROVIDER/MODEL | unset ROLE | init\n".into(),
         ));
     }
     let name = words[0].trim().to_lowercase();
@@ -106,23 +115,9 @@ fn plan(args: &[String]) -> Result<Value, (i32, String)> {
     }))
 }
 
-fn scope_path(scope: &str) -> Result<PathBuf, (i32, String)> {
-    let path = if scope == "global" {
-        crate::agents_config::global_config_path()
-            .ok_or_else(|| (1, "error: HOME is unset\n".into()))?
-    } else {
-        let cwd = std::env::current_dir().map_err(|e| (1, format!("error: {e}\n")))?;
-        let root = std::env::var_os("FNO_REPO_ROOT")
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| {
-                cwd.ancestors()
-                    .find(|p| p.join(".git").exists())
-                    .map(Path::to_path_buf)
-            })
-            .unwrap_or(cwd);
-        root.join(".fno/config.toml")
-    };
+fn global_path() -> Result<PathBuf, (i32, String)> {
+    let path = crate::agents_config::global_config_path()
+        .ok_or_else(|| (1, "error: HOME is unset\n".into()))?;
     if path.is_symlink() {
         std::fs::canonicalize(&path)
             .map_err(|e| (1, format!("error: cannot read {}: {e}\n", path.display())))

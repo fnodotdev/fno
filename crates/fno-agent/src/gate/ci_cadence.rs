@@ -146,6 +146,17 @@ pub(crate) fn decide(
     if payload.get("verdict").and_then(Value::as_str) != Some("red") || failing.is_empty() {
         return Verdict::Pending;
     }
+    // The ci-required aggregate only sums up the rows beside it, so a red
+    // with other failing rows is judged on those.
+    let named: Vec<&(String, Option<u64>)> = failing
+        .iter()
+        .filter(|(name, _)| name != crate::pr_status::AGGREGATE_JOB)
+        .collect();
+    let failing: Vec<&(String, Option<u64>)> = if named.is_empty() {
+        failing.iter().collect()
+    } else {
+        named
+    };
     // An outside hold: every failing check names a row whose fix lands
     // outside this PR. Cancelling the head's own runs would stop the tests
     // that are not the problem, and waking the pusher to "fix it" is advice
@@ -239,6 +250,21 @@ fn wake_frame(pr: u64, sha: &str, offset_s: i64, failing: &[&str]) -> String {
 pub(crate) fn body_hold_wake_text(pr: u64, sha: &str, offset_s: i64, failing: &[&str]) -> String {
     format!(
         "{} Nothing was cancelled: the fix is a PR body edit, so the runs still testing the head keep running. Run `fno do pr closure-trailer` and append the printed Fixes line to the PR body.",
+        wake_frame(pr, sha, offset_s, failing)
+    )
+}
+
+/// The main-carried variant of `wake_text`: every failing check also fails
+/// on main, so no run was cancelled and a push to this branch cannot heal
+/// the red.
+pub(crate) fn main_carried_wake_text(
+    pr: u64,
+    sha: &str,
+    offset_s: i64,
+    failing: &[&str],
+) -> String {
+    format!(
+        "{} Nothing was cancelled: main fails the same checks, so the runs still testing the head keep running. Fix main or wait for it, and read the log with `fno do pr logs {pr}` for any failure that is the PR's own.",
         wake_frame(pr, sha, offset_s, failing)
     )
 }
@@ -360,13 +386,29 @@ fn open_pr(cwd: &Path, slug: &str, branch: &str) -> Result<Option<u64>, String> 
         .and_then(Value::as_u64))
 }
 
+/// The facts [`decide`] reads, from the PR's head read. A head that moved, or
+/// a PR that is not open, ends the series and needs no CI read. None is a read
+/// that failed, which says nothing about the PR.
+fn facts(
+    sha: &str,
+    head: Option<Value>,
+    ci: impl FnOnce(&Value) -> Option<Value>,
+) -> Option<Value> {
+    let head = head?;
+    let word = |pointer: &str| head.pointer(pointer).and_then(Value::as_str).unwrap_or("");
+    if word("/head_sha") == sha && word("/state") == "OPEN" {
+        return ci(&head);
+    }
+    Some(json!({"head": word("/head_sha"), "pr_state": word("/state")}))
+}
+
 /// Read one push at one offset and act. Returns the outcome word and the
 /// fields its journal row carries.
 fn check_one(
     push: &Push,
     offset_s: i64,
     checks: &[Check],
-    flakes: &HashSet<String>,
+    journal: &Path,
     runner: crate::burn_watch::Runner<'_>,
 ) -> (&'static str, Map<String, Value>) {
     let mut fields = Map::new();
@@ -397,15 +439,24 @@ fn check_one(
     // names keeps the ambient origin.
     let node_repo = crate::gate::loopcheck::pr_read::session_node_pr_repo(cwd, pr);
     let (head, _) = crate::pr_status::cache::head_read_in(cwd, pr, node_repo.as_deref());
-    let block = head.unwrap_or_else(|| json!({"head_sha": ""}));
-    let (_, payload, _, _) = crate::pr_status::cache::cached_status_in(
-        &push.cwd,
-        pr,
-        false,
-        Some(&block),
-        true,
-        node_repo.as_deref(),
-    );
+    let payload = facts(&push.sha, head, |head| {
+        // A watcher often holds a fresh row for this head. Without one, CI is
+        // read alone: the full status read also builds the merge preview.
+        let repo = node_repo.as_deref();
+        if let Some((_, row, _, _)) =
+            crate::pr_status::cache::fresh_tick(cwd, pr, Some(&push.sha), repo)
+        {
+            return Some(row);
+        }
+        let slug = repo.filter(|r| !r.is_empty()).unwrap_or(&slug);
+        let ci = crate::pr_status::cache::ci_read(cwd, slug, pr, head.pointer("/pulls"))?;
+        let green = ci.verdict == "green";
+        Some(json!({"head": ci.head, "pr_state": "OPEN", "verdict": ci.verdict, "green": green}))
+    });
+    let Some(payload) = payload else {
+        fields.insert("reason".into(), json!("GitHub did not answer"));
+        return ("unreadable", fields);
+    };
     let (mut failing, mut in_flight) = (Vec::new(), false);
     if payload.get("verdict").and_then(Value::as_str) == Some("red") {
         match crate::pr_push::read_checks_rows("gh", cwd, &push.sha) {
@@ -436,15 +487,18 @@ fn check_one(
         .iter()
         .any(|c| c.sha == push.sha && c.branch == push.branch && c.outcome == "flake_rerun");
     let names: Vec<&str> = failing.iter().map(|(n, _)| n.as_str()).collect();
+    // Only a red weighs the flake ledger, and the fold reads all of it.
+    let mut flakes = HashSet::new();
     if !names.is_empty() {
         fields.insert("failing".into(), json!(names));
+        flakes = flake_checks(journal, cwd);
     }
     match decide(
         &push.sha,
         &payload,
         &failing,
         in_flight,
-        flakes,
+        &flakes,
         rerun_before,
     ) {
         Verdict::Pending => ("pending", fields),
@@ -539,7 +593,14 @@ fn check_one(
                 crate::agents_config::config_lookup(cwd, &["pr", "cancel_red_run"])
                     .and_then(|v| v.as_bool())
                     .unwrap_or(true);
-            let text = wake_text(pr, &push.sha, offset_s, &names, cancel_enabled);
+            let text = if cancelled
+                .iter()
+                .any(|line| line.ends_with(crate::pr_status::wait::MAIN_CARRIED_NOTE))
+            {
+                main_carried_wake_text(pr, &push.sha, offset_s, &names)
+            } else {
+                wake_text(pr, &push.sha, offset_s, &names, cancel_enabled)
+            };
             let (delivered, via) =
                 crate::burn_watch::wake_with_text(sid, false, &text, "ci-cadence", runner);
             fields.insert("session_id".into(), json!(sid));
@@ -565,8 +626,7 @@ pub(crate) fn run_pass(home: &AgentsHome) -> Result<(), String> {
     let emitter = crate::events::EventEmitter::new(path.clone(), "daemon");
     let mut runner = crate::burn_watch::run_command;
     for (push, offset_s) in due {
-        let flakes = flake_checks(&path, Path::new(&push.cwd));
-        let (outcome, mut fields) = check_one(&push, offset_s, &checks, &flakes, &mut runner);
+        let (outcome, mut fields) = check_one(&push, offset_s, &checks, &path, &mut runner);
         fields.insert("branch".into(), json!(push.branch));
         fields.insert("sha".into(), json!(push.sha));
         fields.insert("offset_s".into(), json!(offset_s));

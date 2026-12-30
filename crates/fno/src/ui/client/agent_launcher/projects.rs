@@ -147,7 +147,10 @@ pub fn add_project(path: &str) -> Result<ConfigProject, AddProjectError> {
         let why = String::from_utf8_lossy(&out.stderr);
         return Err(AddProjectError(format!(
             "fno config set refused: {}",
-            why.lines().next().unwrap_or("no reason given")
+            why.lines()
+                // A project setting left out is named first, and is no refusal.
+                .find(|line| !line.contains(" ignored: "))
+                .unwrap_or("no reason given")
         )));
     }
     Ok(ConfigProject {
@@ -158,8 +161,8 @@ pub fn add_project(path: &str) -> Result<ConfigProject, AddProjectError> {
 }
 
 fn toplevel(path: &str) -> Option<String> {
-    let out = std::process::Command::new("git")
-        .args(["-C", path, "rev-parse", "--show-toplevel"])
+    let out = fno_proto::git::git_at(path)
+        .args(["rev-parse", "--show-toplevel"])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())

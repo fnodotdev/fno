@@ -8,8 +8,11 @@
 # .github/workflows/install-channels.yml. Prints one line per unproven
 # command; exits 1 when any exists, 0 when all are proven.
 #
+# It also refuses, anywhere in the tree, an install line that names fno.sh
+# without https://.
+#
 # Run:  bash scripts/ci/check-readme-install-commands.sh [--self-test]
-# Exit: 0 clean, 1 an unproven command. --self-test plants violations in a
+# Exit: 0 clean, 1 an unproven command or a bare install line. --self-test plants violations in a
 # throwaway tree and watches the gate fail first (positive control).
 
 set -euo pipefail
@@ -81,6 +84,22 @@ check_readme_install() {
   echo "every README install command is proven by an expect: pass matrix row"
 }
 
+check_install_scheme() {
+  local root="$1" hits rc=0
+  # A fetch command whose fno.sh argument has no https:// in front of it.
+  hits="$(git -C "$root" grep --untracked -nIE \
+    "(curl|wget)([^|]*[[:space:]'\"=])?(http://)?fno\.sh(/install\.sh)?([^[:alnum:]._/-]|\$)")" || rc=$?
+  case "$rc" in
+    0)
+      printf '%s\n' "$hits"
+      echo "install lines must read https://fno.sh"
+      return 1
+      ;;
+    1) echo "every fno.sh install line uses https" ;;
+    *) echo "install line scan failed: git grep exited $rc"; return 1 ;;
+  esac
+}
+
 if [ "${1:-}" = "--self-test" ]; then
   tmp="$(mktemp -d)"
   trap 'rm -rf "$tmp"' EXIT
@@ -95,7 +114,7 @@ if [ "${1:-}" = "--self-test" ]; then
   mkdir -p "$tmp/t1/.github/workflows"
   printf '%s\n' '## Install' '' '```' 'npm install -g fno' '```' > "$tmp/t1/README.md"
   printf '%s\n' '- id: fno-sh-served' '  expect: pass' \
-    "  readme: ['curl -fsSL fno.sh | sh']" \
+    "  readme: ['curl -fsSL https://fno.sh | sh']" \
     > "$tmp/t1/.github/workflows/install-channels.yml"
   if out="$(check_readme_install "$tmp/t1/README.md" "$tmp/t1/.github/workflows/install-channels.yml" 2>&1)"; then
     echo "FAIL: self-test T1: the unproven command must be refused" >&2
@@ -111,9 +130,9 @@ if [ "${1:-}" = "--self-test" ]; then
 
   # T2 admit: the README command the pass row proves.
   mkdir -p "$tmp/t2/.github/workflows"
-  printf '%s\n' '## Install' '' '```' 'curl -fsSL fno.sh | sh' '```' > "$tmp/t2/README.md"
+  printf '%s\n' '## Install' '' '```' 'curl -fsSL https://fno.sh | sh' '```' > "$tmp/t2/README.md"
   printf '%s\n' '- id: fno-sh-served' '  expect: pass' \
-    "  readme: ['curl -fsSL fno.sh | sh']" \
+    "  readme: ['curl -fsSL https://fno.sh | sh']" \
     > "$tmp/t2/.github/workflows/install-channels.yml"
   if ! out="$(check_readme_install "$tmp/t2/README.md" "$tmp/t2/.github/workflows/install-channels.yml" 2>&1)"; then
     echo "FAIL: self-test T2: the proven command must pass:" >&2
@@ -126,11 +145,11 @@ if [ "${1:-}" = "--self-test" ]; then
   # both lines reduce to the proven command.
   mkdir -p "$tmp/t3/.github/workflows"
   printf '%s\n' '## Install' '' '```' \
-    'Shell: curl -fsSL fno.sh | sh' \
-    'curl -fsSL fno.sh | sh # the one-liner' \
+    'Shell: curl -fsSL https://fno.sh | sh' \
+    'curl -fsSL https://fno.sh | sh # the one-liner' \
     '```' > "$tmp/t3/README.md"
   printf '%s\n' '- id: fno-sh-served' '  expect: pass' \
-    "  readme: ['curl -fsSL fno.sh | sh']" \
+    "  readme: ['curl -fsSL https://fno.sh | sh']" \
     > "$tmp/t3/.github/workflows/install-channels.yml"
   if ! out="$(check_readme_install "$tmp/t3/README.md" "$tmp/t3/.github/workflows/install-channels.yml" 2>&1)"; then
     echo "FAIL: self-test T3: label prefix and trailing comment must normalize away:" >&2
@@ -142,9 +161,9 @@ if [ "${1:-}" = "--self-test" ]; then
   # T4 no-pass-row: a matrix whose only row is expect: fail proves nothing,
   # so even a proven-looking README must be refused.
   mkdir -p "$tmp/t4/.github/workflows"
-  printf '%s\n' '## Install' '' '```' 'curl -fsSL fno.sh | sh' '```' > "$tmp/t4/README.md"
+  printf '%s\n' '## Install' '' '```' 'curl -fsSL https://fno.sh | sh' '```' > "$tmp/t4/README.md"
   printf '%s\n' '- id: fno-sh-served' '  expect: fail' \
-    "  readme: ['curl -fsSL fno.sh | sh']" \
+    "  readme: ['curl -fsSL https://fno.sh | sh']" \
     > "$tmp/t4/.github/workflows/install-channels.yml"
   if out="$(check_readme_install "$tmp/t4/README.md" "$tmp/t4/.github/workflows/install-channels.yml" 2>&1)"; then
     echo "FAIL: self-test T4: a matrix with no pass row must be refused" >&2
@@ -158,9 +177,37 @@ if [ "${1:-}" = "--self-test" ]; then
   esac
   refused=$((refused + 1))
 
+  # T5 refuse, then T6 admit: the install line without and with https://.
+  # The host is a variable so this file does not trip its own scan.
+  host='fno.sh'
+  git init -q "$tmp/t5"
+  printf 'curl -fsSL %s | sh\ncurl -fsSL %s/install.sh | sh\n' "$host" "$host" > "$tmp/t5/doc.md"
+  if out="$(check_install_scheme "$tmp/t5" 2>&1)"; then
+    echo "FAIL: self-test T5: the bare install line must be refused" >&2
+    exit 1
+  fi
+  case "$out" in
+    *"doc.md:1:"*"doc.md:2:"*) ;;
+    *) echo "FAIL: self-test T5: refusal did not name the line:" >&2
+       printf '%s\n' "$out" >&2
+       exit 1 ;;
+  esac
+  refused=$((refused + 1))
+
+  printf 'curl -fsSL https://%s | sh\n' "$host" > "$tmp/t5/doc.md"
+  if ! out="$(check_install_scheme "$tmp/t5" 2>&1)"; then
+    echo "FAIL: self-test T6: the https install line must pass:" >&2
+    printf '%s\n' "$out" >&2
+    exit 1
+  fi
+  passed=$((passed + 1))
+
   echo "self-test: ok ($refused refused, $passed passed)"
   exit 0
 fi
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-check_readme_install "$ROOT/README.md" "$ROOT/.github/workflows/install-channels.yml"
+status=0
+check_readme_install "$ROOT/README.md" "$ROOT/.github/workflows/install-channels.yml" || status=1
+check_install_scheme "$ROOT" || status=1
+exit "$status"

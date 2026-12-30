@@ -31,7 +31,6 @@
 
 use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// Parsed kill_criteria entry. Empty fields are preserved (the bash read -r
 /// keeps empty name/predicate/reason and validates them in the main loop).
@@ -108,8 +107,7 @@ struct RunOutput {
 /// `git rev-parse --show-toplevel`, falling back to cwd (mirrors the bash
 /// `git rev-parse --show-toplevel 2>/dev/null || pwd`).
 fn git_root(git_bin: &str) -> PathBuf {
-    let out = Command::new(git_bin)
-        .args(["rev-parse", "--show-toplevel"])
+    let out = fno_proto::git::tool_in(git_bin, &["rev-parse", "--show-toplevel"], ".")
         .output_bounded(LOCAL_SECS);
     match out {
         Ok(o) if o.status.success() => {
@@ -931,8 +929,7 @@ fn has_double_ext(base: &str, mids: &[&str], exts: &[&str]) -> bool {
 // ── git shellouts (test-overridable via --git-bin / FNO_KILLCHECK_GIT_BIN) ─────
 
 fn git_show_toplevel(git_bin: &str) -> Option<PathBuf> {
-    let out = Command::new(git_bin)
-        .args(["rev-parse", "--show-toplevel"])
+    let out = fno_proto::git::tool_in(git_bin, &["rev-parse", "--show-toplevel"], ".")
         .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {
@@ -948,9 +945,8 @@ fn git_show_toplevel(git_bin: &str) -> Option<PathBuf> {
 
 /// Resolve the diff baseline: `@{u}` merge-base, then origin/main|master|HEAD.
 fn resolve_baseline(git_bin: &str, root: &Path) -> Option<String> {
-    let upstream = Command::new(git_bin)
-        .current_dir(root)
-        .args(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"])
+    let args = ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"];
+    let upstream = fno_proto::git::tool_in(git_bin, &args, root)
         .output_bounded(LOCAL_SECS)
         .ok()
         .filter(|o| o.status.success())
@@ -973,9 +969,7 @@ fn resolve_baseline(git_bin: &str, root: &Path) -> Option<String> {
 }
 
 fn git_merge_base(git_bin: &str, root: &Path, a: &str, b: &str) -> Option<String> {
-    let out = Command::new(git_bin)
-        .current_dir(root)
-        .args(["merge-base", a, b])
+    let out = fno_proto::git::tool_in(git_bin, &["merge-base", a, b], root)
         .output_bounded(LOCAL_SECS)
         .ok()?;
     if !out.status.success() {
@@ -990,10 +984,7 @@ fn git_merge_base(git_bin: &str, root: &Path, a: &str, b: &str) -> Option<String
 }
 
 fn git_diff_name_only(git_bin: &str, root: &Path, args: &[&str]) -> String {
-    let out = Command::new(git_bin)
-        .current_dir(root)
-        .args(args)
-        .output_bounded(LOCAL_SECS);
+    let out = fno_proto::git::tool_in(git_bin, args, root).output_bounded(LOCAL_SECS);
     match out {
         Ok(o) => {
             let mut s = String::from_utf8_lossy(&o.stdout).into_owned();
@@ -1007,9 +998,7 @@ fn git_diff_name_only(git_bin: &str, root: &Path, args: &[&str]) -> String {
 }
 
 fn git_status_porcelain(git_bin: &str, root: &Path) -> String {
-    let out = Command::new(git_bin)
-        .current_dir(root)
-        .args(["status", "--porcelain"])
+    let out = fno_proto::git::tool_in(git_bin, &["status", "--porcelain"], root)
         .output_bounded(LOCAL_SECS);
     match out {
         Ok(o) => String::from_utf8_lossy(&o.stdout).into_owned(),

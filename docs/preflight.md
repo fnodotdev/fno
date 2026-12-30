@@ -8,9 +8,9 @@ This is a different thing from the environment preflight (`fno do target` Step 3
 
 ### `fno doctor test smoke` - the step registry
 
-One ordered list of the cli-ci smoke job's test and lint steps is code-owned in `crates/fno-agent/src/gate/test_smoke_registry.rs` (`STRUCTURAL_STEPS`) plus auto-discovered owned shell harnesses. The workflow calls `fno agent audit test-run doctor smoke` from eight full-gate matrix legs: four `smoke-pytest` legs and four `smoke-rest` legs. A third job named `smoke` aggregates both matrices into the required check. `fno doctor test smoke` is the same runner locally, so there is no second list to drift. Environment provisioning (checkout, Python/uv setup, the Rust toolchain install, the cargo cache, the system PyYAML install) stays in the workflow yaml. Those are CI-runner concerns, and that divergence is deliberate. Everything a test needs at run time (the `fno-agent` debug build) lives in the runner.
+One ordered list of the cli-ci smoke job's test and lint steps is code-owned in `crates/fno-agent/src/gate/test_smoke_registry.rs` (`STRUCTURAL_STEPS`) plus auto-discovered owned shell harnesses. The workflow calls `fno agent audit test-run doctor smoke` from the four `smoke-rest` legs. `tests-py` runs pytest, and `smoke-stress` runs the stress harness. A job named `smoke` aggregates all three into the required check. `fno doctor test smoke` is the same runner locally, so there is no second list to drift. Environment provisioning (checkout, Python/uv setup, the Rust toolchain install, the cargo cache, the system PyYAML install) stays in the workflow yaml. Those are CI-runner concerns, and that divergence is deliberate. Everything a test needs at run time (the `fno-agent` debug build) lives in the runner.
 
-Coverage boundary: the `smoke-pytest` and `smoke-rest` matrices are the full-gate shards on main and pull requests. `changed-smoke` has `if: github.event_name == 'pull_request'`, so it is skipped on main and its changed-subset selector never supplies main-branch coverage.
+Coverage boundary: `tests-py`, `smoke-stress` and the `smoke-rest` matrix are the full-gate jobs on main and pull requests. `changed-smoke` has `if: github.event_name == 'pull_request'`, so it is skipped on main and its changed-subset selector never supplies main-branch coverage.
 
 Modes:
 
@@ -68,11 +68,11 @@ Every executing run (not `--list`, which is a dry run) writes `.fno/changed-last
 
 ### Full-gate sharding and the changed-smoke boundary
 
-The full gate uses four pytest legs and four rest legs. `smoke-pytest` selects `Sync + build` and the pytest registry step in every leg, and exports `FNO_PYTEST_SHARD=I/4` only while that pytest step runs. `smoke-rest` selects the complementary non-pytest registry and splits it by measured weight: each step, heaviest first, goes to the lightest leg. The weights live in `scripts/ci/smoke-step-seconds.tsv`, and an unlisted step counts 2 seconds. The runner repeats `Sync + build` in every leg. It adds `Build the debug binary (for journey tests)` to legs with later Rust steps, preserving binary-absent ordering before that build.
+The full gate uses one pytest job, one stress job and four rest legs. `smoke-rest` skips pytest and the stress harness. It splits the rest of the registry by measured weight: each step, heaviest first, goes to the lightest leg. The stress harness builds its own test binaries, so `smoke-stress` runs it without the smoke setup. The weights live in `scripts/ci/smoke-step-seconds.tsv`, and an unlisted step counts 2 seconds. The runner adds `Build the debug binary (for journey tests)` to legs with later Rust steps, preserving binary-absent ordering before that build.
 
 The `smoke` aggregator is the required check. It asserts that every matrix lane result is `success`, with one exception. When the lane was off or the selector itself was cancelled, a skipped leg on a pull request passes. In both cases the shards skip with nothing real to aggregate. A single failed, cancelled, or missing leg otherwise keeps the required check non-green.
 
-`changed-smoke` remains early, partial feedback for pull requests only. It is skipped on main. No test reached only through its `--changed` selector is counted as main coverage. Widening that selector can widen the existing out-of-tree coverage hole. Main coverage comes from all `smoke-pytest` and `smoke-rest` matrix legs through the `smoke` aggregator.
+`changed-smoke` remains early, partial feedback for pull requests only. It is skipped on main. No test reached only through its `--changed` selector is counted as main coverage. Widening that selector can widen the existing out-of-tree coverage hole. Main coverage comes from `tests-py`, `smoke-stress` and all `smoke-rest` legs through the `smoke` aggregator.
 
 ### `scripts/ci/preflight.sh` - the hermetic runner
 

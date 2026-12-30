@@ -192,6 +192,41 @@ fn all_lanes_unknown_refuses_as_unknown_not_exhausted() {
     );
 }
 
+/// AC6/AC7: after a refresh that did not answer the refusal says so, and
+/// without a refresh in the chain the text is the plain one.
+#[test]
+fn unknown_refusal_names_the_refresh_that_did_not_answer() {
+    let _env = CapacityEnv::new(&state_json(Some(&stale_codex_row())));
+    let _stub = crate::route_capacity::RefreshStub::install(|| None);
+    let out = resolve_slot_payload(&slot_env_payload(json!({
+        "lanes_raw": ["codex-luna"],
+        "capacity_refresh": true,
+    })));
+    assert_eq!(
+        out.pointer("/refusal_terminal/class"),
+        Some(&json!("unknown-refuse")),
+        "{out}"
+    );
+    let text = out
+        .pointer("/refusal_terminal/text")
+        .and_then(Value::as_str)
+        .unwrap();
+    assert!(
+        text.contains("the usage refresh in this call did not answer in time"),
+        "terminal: {text}"
+    );
+    assert!(
+        text.contains("fno config accounts usage --refresh"),
+        "terminal: {text}"
+    );
+    let plain = resolve_slot_payload(&slot_env_payload(json!({"lanes_raw": ["codex-luna"]})));
+    let text = plain
+        .pointer("/refusal_terminal/text")
+        .and_then(Value::as_str)
+        .unwrap();
+    assert!(!text.contains("in this call"), "terminal: {text}");
+}
+
 #[test]
 fn gathered_full_vendor_lane_is_skipped_using_its_count() {
     let env = CapacityEnv::new(&state_json(None));

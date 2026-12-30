@@ -998,7 +998,7 @@ fn render_board_targets(targets: &[RenderTarget], vault: Option<String>) -> usiz
             // tick retries after the update.
             eprintln!(
                 "Warning: local board render skipped: the installed fno predates \
-                 the local-snapshot door; run `fno doctor update --rust`"
+                 the local-snapshot door; run `fno update --rust`"
             );
             return 0;
         }
@@ -1965,8 +1965,8 @@ fn render_public_backlog_html(project: &str, out: &str) -> bool {
             let mut err = String::from_utf8_lossy(&done.stderr).trim().to_string();
             if err.contains("unknown field") {
                 err.push_str(
-                    " (the installed fno predates the public board render; run `fno doctor \
-                     update --rust`)",
+                    " (the installed fno predates the public board render; run `fno update \
+                     --rust`)",
                 );
             }
             eprintln!(

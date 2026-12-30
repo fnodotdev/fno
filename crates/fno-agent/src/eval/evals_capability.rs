@@ -136,7 +136,16 @@ pub(crate) fn tick(
         }
         _ => {}
     }
-    let rows = crate::evals_gate::history_rows(leg.history);
+    // Most passes end here, on the last leg row alone.
+    let last = crate::evals_gate::newest_row(leg.history, COHORT_PREFIX, |r| row_ts(r).is_some());
+    if last
+        .and_then(|row| row_ts(&row))
+        .is_some_and(|ts| (now - ts).num_days() < leg.window_days)
+    {
+        return "fresh";
+    }
+    let today = now.format("%Y-%m-%d").to_string();
+    let rows = crate::evals_gate::history_rows(leg.history, &[COHORT_PREFIX, &today]);
     let daily = crate::evals_gate::config_daily_usd(leg.repo);
     let lane = crate::evals_gate::config_lane(leg.repo);
     let lane_price = |l: &str| crate::evals_gate::lane_attempt_usd(leg.repo, l);
@@ -260,7 +269,7 @@ pub(crate) fn run(r: &Run) -> i32 {
         eprintln!("evals capability leg failed ({code:?}): {why}");
         return 0;
     }
-    let rows: Vec<Value> = crate::evals_gate::history_rows(r.leg.history)
+    let rows: Vec<Value> = crate::evals_gate::history_rows(r.leg.history, &[&cohort])
         .into_iter()
         .filter(|row| row_cohort(row) == cohort)
         .filter(|row| row_ts(row).is_some_and(|ts| ts >= r.started))
@@ -367,7 +376,8 @@ pub(crate) fn open_graduation(
         return Ok(None);
     }
     let tasks = leg_tasks(repo);
-    let rows = crate::evals_gate::history_rows(history);
+    let names: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let rows = crate::evals_gate::history_rows(history, &names);
     let mut edits: Vec<(PathBuf, String)> = Vec::new();
     let mut body = String::from("These capability tasks passed their last three full runs. This PR retags each to `tier: regression`.\n\n");
     for id in ids {

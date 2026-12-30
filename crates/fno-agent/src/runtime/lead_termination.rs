@@ -138,7 +138,7 @@ pub(crate) fn stand_down_gate(
     Some(StandDownGate {
         reading: format!("operator stand-down turn {turn_id} unacked"),
         message: format!(
-            "operator stand-down turn {turn_id} is unacked: \"{excerpt}\". Answer it as a verdict on this lead, then run fno inbox operator ack {turn_id} --outcome <nothing|law:<id>|node:<id>> --why \"<your verdict>\""
+            "operator stand-down turn {turn_id} is unacked: \"{excerpt}\". Answer it as a verdict on this lead, then run fno inbox user ack {turn_id} --outcome <nothing|law:<id>|node:<id>> --why \"<your verdict>\""
         ),
     })
 }
@@ -455,7 +455,8 @@ impl GateProbe {
     pub(crate) fn owner(&self) -> String {
         match self.reason.as_deref() {
             Some("fleet-stop" | "fleet-stop-unavailable") => {
-                "fno agent incident status; fno agent incident clear --reason <text>".into()
+                "fno agent audit incident status; fno agent audit incident clear --reason <text>"
+                    .into()
             }
             Some("max_live" | "lead_share") => {
                 "live workers exiting (`fno agent admit status` slot_rows)".into()
@@ -476,7 +477,7 @@ impl GateProbe {
 pub(crate) fn probe_dispatch_capacity(fno_bin: &str, cwd: &Path) -> Result<GateProbe, String> {
     let out = crate::loopcheck::bounded_read(
         std::ffi::OsStr::new(fno_bin),
-        &["agents", "admit", "status"],
+        &["agent", "admit", "status"],
         cwd,
         "spawn gate status",
         crate::loopcheck::stopgate_read_timeout(),

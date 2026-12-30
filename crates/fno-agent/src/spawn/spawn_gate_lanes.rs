@@ -646,23 +646,22 @@ pub(crate) fn provider_live_count_with_questions(
             if row.pid_start_time.is_none() {
                 // A pid without its incarnation token: a decided death skips,
                 // and the pane probe settles everything else. An undecidable
-                // pid does NOT fault here - the pane gets the chance first,
-                // exactly as the Python counter ordered it.
-                if pid_liveness(pid, None) == Ok(false) {
+                // pid does NOT fault here - the pane gets the chance first.
+                let alive = pid_liveness(pid, None);
+                if alive == Ok(false) {
                     continue;
                 }
-                match pane_state(row)? {
-                    Some(true) => {
-                        count += 1;
-                        counted_names.push(row.name.clone());
-                    }
-                    Some(false) => {}
-                    None => {
-                        return Err(format!(
-                            "process incarnation token missing for {}",
-                            row.name
-                        ))
-                    }
+                let live = match pane_state(row)? {
+                    Some(pane) => pane,
+                    // With no pane to ask, a live pid holds its seat: a
+                    // recycled pid over-counts until the sweep drops the row,
+                    // which errs toward the cap, never past it.
+                    None if alive == Ok(true) => true,
+                    None => return Err(format!("process incarnation unreadable for {}", row.name)),
+                };
+                if live {
+                    count += 1;
+                    counted_names.push(row.name.clone());
                 }
                 continue;
             }
@@ -1013,7 +1012,7 @@ pub(crate) fn check_registry_schema(
         "spawn-gate: shared agent registry at {} was written by {writer_rev} with \
          schema_version={on_disk} and min_writer_version={min_writer}; this reader is \
          {reader_rev} and understands schema_version={understood}. Refusing to spawn; \
-         upgrade this fno with fno doctor update.",
+         upgrade this fno with fno update.",
         registry_path.display(),
     ));
     let data_dir = registry_path.parent().unwrap_or_else(|| Path::new("."));
@@ -1047,7 +1046,7 @@ pub(crate) fn check_registry_schema(
             "understood": understood,
             "writer_rev": writer_rev,
             "reader_rev": reader_rev,
-            "remedy": "fno doctor update",
+            "remedy": "fno update",
         }),
     ))
 }
@@ -1104,11 +1103,13 @@ pub(crate) fn quota_lock_refusal(account: &str, resets_at: f64) -> crate::spawn_
 /// their order live in [`check_account_login_with`]; this wrapper binds the
 /// production reader and probe so tests can inject both.
 pub(crate) fn check_account_login(
+    harness: Option<&str>,
     route_provider: Option<&str>,
     account: &str,
     warnings: &mut Vec<String>,
 ) -> Result<(), crate::spawn_gate::Refusal> {
     check_account_login_with(
+        harness,
         route_provider,
         account,
         crate::reentry::account_binding,
@@ -1122,12 +1123,16 @@ pub(crate) fn check_account_login(
 /// injected, so
 /// a test never shells out. Rules, in order:
 /// 1. no account or `default`: admit, nothing is called (the quota lock's rule).
-/// 2. a route to any provider other than anthropic: admit, nothing is called
+/// 2. a named harness other than claude: admit, nothing is called - the probe
+///    is claude-only; an opencode, codex or gemini worker authenticates with
+///    its own config, never the slot's login. An unnamed harness keeps the
+///    older rules, so a caller that cannot name its harness is probed as before.
+/// 3. a route to any provider other than anthropic: admit, nothing is called
 ///    - a routed worker authenticates with the route's key, not the slot's login.
-/// 3. an unreadable binding: admit; the Python seam's own resolver owns that
+/// 4. an unreadable binding: admit; the Python seam's own resolver owns that
 ///    refusal and runs before the gate.
-/// 4. a binding with no config dir (an api-key lane): admit, nothing to probe.
-/// 5. a readable config dir: probe it. Logged in: admit. A logged-out verdict
+/// 5. a binding with no config dir (an api-key lane): admit, nothing to probe.
+/// 6. a readable config dir: probe it. Logged in: admit. A logged-out verdict
 ///    refuses with the quota lock's exit code and a receipt naming the
 ///    account, the dir and the login command. An INCONCLUSIVE probe (timeout,
 ///    unparseable output, a non-auth error) pushes a note and admits - a
@@ -1137,6 +1142,7 @@ pub(crate) fn check_account_login(
 /// result returns, so launch-time picking sees the refusal without paying
 /// for another probe; an inconclusive one records nothing.
 pub(crate) fn check_account_login_with(
+    harness: Option<&str>,
     route_provider: Option<&str>,
     account: &str,
     binding: impl Fn(&str) -> Result<Option<String>, String>,
@@ -1147,6 +1153,9 @@ pub(crate) fn check_account_login_with(
     use crate::claude_login::Login;
     use crate::spawn_gate::{Refusal, EXIT_PROVIDER_CAP};
     if account.is_empty() || account == "default" {
+        return Ok(());
+    }
+    if harness.is_some_and(|h| h != "claude") {
         return Ok(());
     }
     if route_provider.is_some_and(|p| p != "anthropic") {

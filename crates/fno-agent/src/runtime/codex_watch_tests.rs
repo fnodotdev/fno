@@ -357,3 +357,35 @@ fn roster_gates_codex_watches_only() {
         "{data}"
     );
 }
+
+#[test]
+fn a_running_check_spares_the_ci_read_until_it_finishes() {
+    let unsettled = Unsettled::default();
+    let reads = std::cell::Cell::new(0);
+    let poll = |running: Option<bool>, settled: bool| {
+        let read = || {
+            reads.set(reads.get() + 1);
+            Some(crate::pr_status::cache::CiRead {
+                head: "abc".to_string(),
+                verdict: String::from(if settled { "green" } else { "pending" }),
+                settled,
+            })
+        };
+        let running = |head: &str| {
+            assert_eq!(head, "abc");
+            running
+        };
+        let answer = poll_ci(&unsettled, "o/r", 42, running, read).unwrap();
+        (answer.settled, reads.get())
+    };
+    assert_eq!(poll(None, false), (false, 1), "the first poll reads CI");
+    assert_eq!(poll(Some(true), true), (false, 1), "a check still runs");
+    assert_eq!(poll(None, false), (false, 2), "no answer proves nothing");
+    assert_eq!(poll(Some(false), true), (true, 3), "the checks finished");
+    let old = Instant::now().checked_sub(CI_READ_MAX).unwrap();
+    unsettled
+        .lock()
+        .unwrap()
+        .insert(("o/r".to_string(), 42), ("abc".to_string(), old));
+    assert_eq!(poll(Some(true), true), (true, 4), "an old answer expires");
+}

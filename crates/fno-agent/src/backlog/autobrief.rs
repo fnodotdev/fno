@@ -240,7 +240,7 @@ fn envelope(node: &Value, tag: &str, details_block: &str, tail_block: &str) -> S
 
     let mut body = vec![format!("<fno_spawn {}>", attrs.join(" "))];
     if let Some(h) = &handle {
-        body.push(format!("reply: fno agent mail send {h}"));
+        body.push(format!("reply: fno mail send {h}"));
     }
     if let Some(note) = route_note {
         body.push(note);

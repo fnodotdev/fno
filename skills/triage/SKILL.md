@@ -11,7 +11,7 @@ allowed-tools: Read
 
 # Triage
 
-Propose an optimal ordering for pending specs on `~/.fno/graph.json`
+Propose an optimal ordering for pending specs in the backlog graph
 based on dependencies, sequencing, priority versus project goals, and
 duplicate detection.
 
@@ -107,8 +107,9 @@ translate positional words into the equivalent flag:
      to flip the node to `status: ready`. Scoping gates the flip: a
      customer node names its `customer:<persona>` and every node carries
      `done-means` before the move to ready (the blueprint and a target
-     start refuse the same way), so set them with
-     `fno backlog update <id> done_means=...` when the flip is
+     start refuse the same way), so set `audience:`, `why:` and
+     `done_means:` in the plan's frontmatter, or run
+     `fno backlog update <id> done_means=...`, when the flip is
      part of the pass.
 
    If `candidates` is empty AND `ideas` is empty, print "no pending
@@ -238,7 +239,7 @@ translate positional words into the equivalent flag:
    fno backlog triage apply /tmp/triage-cleaned.json [--pick id1,id2]
    ```
 
-   Apply runs inside a single `locked_mutate_graph()` so `graph.md`
+   Apply is one graph transaction, so `graph.md`
    re-renders once with all mutations. Report the applied count plus any
    flagged duplicates for the user to resolve manually.
 

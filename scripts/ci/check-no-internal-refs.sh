@@ -44,7 +44,8 @@
 #   scan: a node id inside a test fixture string is data, not a
 #   shipped breadcrumb (the same convention cli/tests/ and tests/ already
 #   had by omission). A test path is one containing /tests/ or /test/, or a
-#   basename starting test_ or ending _tests.rs or _test.py.
+#   basename starting test_, named exactly tests.rs (the Rust `mod tests`
+#   submodule-file convention), or ending _tests.rs or _test.py.
 #   Also never scanned: tests/, cli/tests/, .claude/.
 #
 # Allowlist (scanned-but-exempt)
@@ -185,7 +186,7 @@ is_test_path() {
         */tests/*|*/test/*) return 0 ;;
     esac
     case "$base" in
-        test_*|*_tests.rs|*_test.py) return 0 ;;
+        test_*|tests.rs|*_tests.rs|*_test.py) return 0 ;;
     esac
     return 1
 }
@@ -257,7 +258,8 @@ NAME_ALLOWLIST=(
     # given names that merely collide with barred terms. The lists are data, not
     # a reference.
     crates/fno-agent/src/backlog/style_words.txt
-    crates/fno-agent/src/backlog/style_protect.txt
+    crates/fno-agent/src/backlog/style_protect_split.txt
+    crates/fno-agent/tests/fixtures/style_protect.txt
 )
 
 competitor_terms=$(printf '%s' "$COMPETITOR_TERMS_B64" | base64 -d 2>/dev/null)

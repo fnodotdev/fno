@@ -3,8 +3,8 @@
 //! on the target, and only then retire the source.
 
 use super::{
-    login, read_rows_on, run_cmd, run_cmds, sh_quote, ssh_argv, ssh_cmd, Cmd, MoveError, MovePlan,
-    Shell, Step,
+    carry, guard, login, read_rows_on, run_cmd, run_cmds, sh_quote, ssh_argv, ssh_cmd, Cmd,
+    MoveError, MovePlan, Shell, Step,
 };
 use std::time::Duration;
 
@@ -24,23 +24,31 @@ fn holder(plan: &MovePlan) -> String {
     format!("target-session:{}", plan.session_id)
 }
 
-/// The registry name `adopt` gives a session: `cc-<first eight id chars>`.
-fn adopted_name(plan: &MovePlan) -> String {
-    format!("cc-{}", plan.session_id.chars().take(8).collect::<String>())
+/// Write the source's row on the target, under the source name, with the
+/// route file it names.
+pub fn target_row_cmds(plan: &MovePlan) -> Vec<Cmd> {
+    let mut cmds = carry::route_cmds(plan);
+    cmds.push(ssh_cmd(&plan.host, &login(&guard::adopt_remote(plan))));
+    cmds
 }
 
-/// Register the session on the target under the source name.
-pub fn target_row_cmds(plan: &MovePlan) -> Vec<Cmd> {
-    let adopt = format!("fno agent registry adopt {}", plan.session_id);
-    let rename = format!(
-        "fno agent registry rename {} {}",
-        adopted_name(plan),
-        sh_quote(&plan.name)
-    );
-    vec![
-        ssh_cmd(&plan.host, &login(&adopt)),
-        ssh_cmd(&plan.host, &login(&rename)),
-    ]
+/// Write the row, then read the target's list back: a success line is not
+/// proof of a row.
+fn target_row(plan: &MovePlan, shell: &dyn Shell) -> Result<(), MoveError> {
+    let step = Step::TargetRow;
+    run_cmds(shell, step, &target_row_cmds(plan))?;
+    let rows = read_rows_on(shell, &plan.host).map_err(|e| MoveError::failed(step, e.0))?;
+    let stored = rows.iter().any(|r| {
+        r.name == plan.name && r.harness_session_id.as_deref() == Some(plan.session_id.as_str())
+    });
+    if stored {
+        Ok(())
+    } else {
+        Err(MoveError::failed(
+            step,
+            format!("{} lists no row {} after adopt", plan.host, plan.name),
+        ))
+    }
 }
 
 /// Take over each `node:` claim on the target from the same holder string.
@@ -73,7 +81,7 @@ pub fn resume_cmd(plan: &MovePlan) -> Cmd {
 /// revive it. The claims moved at handover: releasing them by the shared
 /// holder string would drop the target's.
 pub fn retire_cmd(plan: &MovePlan) -> Cmd {
-    fno_local(&["agents", "session", "rm", &plan.name, "--force"])
+    fno_local(&["agent", "session", "rm", &plan.name, "--force"])
 }
 
 /// The target lists the session live under the same name and id, and its
@@ -129,10 +137,10 @@ pub(super) fn run(plan: &MovePlan, step: Step, shell: &dyn Shell) -> Result<(), 
         Step::StopSource => run_cmd(
             shell,
             step,
-            &fno_local(&["agents", "session", "stop", &plan.name]),
+            &fno_local(&["agent", "session", "stop", &plan.name]),
         )
         .map(drop),
-        Step::TargetRow => run_cmds(shell, step, &target_row_cmds(plan)),
+        Step::TargetRow => target_row(plan, shell),
         Step::ClaimsHandover => run_cmds(shell, step, &claims_cmds(plan)),
         Step::Resume => run_cmd(shell, step, &resume_cmd(plan)).map(drop),
         Step::Verify => verify(plan, shell, VERIFY_POLLS, &|| {

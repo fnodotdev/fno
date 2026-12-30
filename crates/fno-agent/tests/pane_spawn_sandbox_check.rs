@@ -63,7 +63,7 @@ fn a_required_provider_refuses_the_pane_spawn_at_the_sandbox_door() {
     let (code, stderr) = run_spawn("[sandbox]\nprovider = \"docker\"\n", "codex", "refused");
     assert_eq!(code, Some(2), "stderr: {stderr}");
     assert!(
-        stderr.contains("fno-agent spawn: [sandbox]"),
+        stderr.contains("fno agent spawn: [sandbox]"),
         "the sandbox door must refuse the pane spawn: {stderr}"
     );
     assert!(

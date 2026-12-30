@@ -7,7 +7,7 @@
 //! # Surface
 //!
 //! `fno-agent rename retask <worker> --node <id> [--model M] [--effort E]
-//! [--registry PATH] [--json]` — the Python `fno agent retask` shim execs
+//! [--registry PATH] [--json]` — the Python `fno agent registry retask` shim execs
 //! this form. `fno-agent rename` with no argv was the old payload door; it
 //! is gone with its only producer.
 //!
@@ -445,7 +445,7 @@ fn parse_args(args: &[String]) -> Result<CliArgs, String> {
         }
     }
     if worker.is_empty() {
-        return Err("usage: fno-agent rename retask <worker> --node <id> [--model M] [--effort E] [--registry PATH]".to_string());
+        return Err("usage: fno agent registry retask <worker> --node <id> [--model M] [--effort E] [--registry PATH]".to_string());
     }
     if node.is_empty() {
         return Err("retask needs --node".to_string());

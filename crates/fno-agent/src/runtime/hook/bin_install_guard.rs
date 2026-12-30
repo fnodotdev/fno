@@ -10,7 +10,7 @@
 //! build replaced the live binary in place, and macOS SIGKILLed every
 //! launch fleet-wide (exit 137) until the file was swapped to a fresh
 //! inode. The refusal names the two safe doors: pin a local build with
-//! `FNO_AGENT_FRONT`, or deploy for real with `fno doctor update`.
+//! `FNO_AGENT_FRONT`, or deploy for real with `fno update`.
 //!
 //! Parse-only like the backlog impostor guard: no subprocess, and it fails
 //! OPEN on anything it cannot resolve (no HOME, a relative destination, a
@@ -23,7 +23,7 @@ use std::path::PathBuf;
 use super::lead_guard::lex;
 use super::test_run_guard::{basename, head_of, stages};
 
-const REASON: &str = "[fno bin-install guard] `{cmd}` writes a locally built binary onto the deployed fno or fno-agent in the cargo bin dir. On 2026-09-26 19:45:34Z a worker replayed the CI command-matrix step (`cp target/debug/fno-agent \"$HOME/.cargo/bin/\"`) locally; the debug build replaced the live binary in place and macOS then SIGKILLed every launch fleet-wide (exit 137) until the file was swapped to a fresh inode. The daemons now run inside the fno image, so a stray `fno` on PATH ahead of the deployed one becomes every lane's launch target. For a local run, build in your checkout and pin it: `export FNO_AGENT_FRONT=\"$PWD/crates/fno-agent/target/debug/fno-agent\"` - readers resolve through it and the deployed copy is untouched. A real deploy goes through `fno doctor update`.";
+const REASON: &str = "[fno bin-install guard] `{cmd}` writes a locally built binary onto the deployed fno or fno-agent in the cargo bin dir. On 2026-09-26 19:45:34Z a worker replayed the CI command-matrix step (`cp target/debug/fno-agent \"$HOME/.cargo/bin/\"`) locally; the debug build replaced the live binary in place and macOS then SIGKILLed every launch fleet-wide (exit 137) until the file was swapped to a fresh inode. The daemons now run inside the fno image, so a stray `fno` on PATH ahead of the deployed one becomes every lane's launch target. For a local run, build in your checkout and pin it: `export FNO_AGENT_FRONT=\"$PWD/crates/fno-agent/target/debug/fno-agent\"` - readers resolve through it and the deployed copy is untouched. A real deploy goes through `fno update`.";
 
 /// The copy family whose last positional (or `-t`) is a destination.
 const COPY_HEADS: &[&str] = &["cp", "mv", "install", "ditto", "rsync"];

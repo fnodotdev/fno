@@ -2,7 +2,7 @@
 //!
 //! Three stop answerers decided "this pane worker stopped" and none asked
 //! the process: the reap asked a roster or a worker socket that never held
-//! the pane, and `fno agent rm` killed the row's STORED pane id and read a
+//! the pane, and `fno agent session rm` killed the row's STORED pane id and read a
 //! missing pane as absent - while a server that re-adopts a keeper re-mints
 //! pane ids, so the stored id is not an address for a process. One helper
 //! answers the question the same way for every caller: verify the row's
@@ -10,7 +10,9 @@
 //! only. Extracted from daemon.rs under the file-budget gate; `run_mux_pane_kill`
 //! and `mux_pane_is_absent` moved with the code that uses them.
 
-use crate::bounded_cmd::{OutputBounded, LOCAL_SECS};
+use crate::bounded_cmd::{
+    output_with_timeout_result, output_with_timeout_stdin, OutputBounded, LOCAL_SECS,
+};
 use crate::pid::{Pid, SignalResult};
 use crate::state::RegistryEntry;
 use std::time::Duration;
@@ -102,7 +104,7 @@ pub(crate) fn requires_pane_stop(e: &RegistryEntry) -> bool {
                 && e.harness_session_id.as_deref().is_none_or(str::is_empty)))
 }
 
-/// The one pane-stop body, shared by the reap and `fno agent rm`. Resolves
+/// The one pane-stop body, shared by the reap and `fno agent session rm`. Resolves
 /// the process to end once, then requires both its death and removal of
 /// any pane still hosting that child.
 pub(crate) fn stop_pane_process_confirmed_with(
@@ -543,7 +545,7 @@ pub(crate) enum LsofRead {
 }
 
 /// The one pane-stop precheck, shared by the real stop, the reap dry run,
-/// `fno agent rm`, and the merge trigger. A map of [`resolve_stop_target`],
+/// `fno agent session rm`, and the merge trigger. A map of [`resolve_stop_target`],
 /// so a dry run can never answer differently from the real stop.
 pub(crate) fn precheck_pane_stop_with(e: &RegistryEntry, seams: &PaneStopSeams) -> PanePrecheck {
     match resolve_stop_target(e, seams) {
@@ -558,10 +560,12 @@ pub(crate) fn precheck_pane_stop(e: &RegistryEntry) -> PanePrecheck {
     precheck_pane_stop_with(e, &production_seams())
 }
 
-/// One `lsof -F p` read of one rollout path.
+/// One `lsof -F p` read of one rollout path. `-w` drops the mount warnings a
+/// Linux user always gets (a real error on the path still prints); `-nP` skips
+/// name lookups that outlast the restore budget.
 fn lsof_holders(path: &std::path::Path) -> LsofRead {
     let Ok(output) = std::process::Command::new("lsof")
-        .args(["-F", "p", "--"])
+        .args(["-w", "-nP", "-F", "p", "--"])
         .arg(path)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -569,18 +573,23 @@ fn lsof_holders(path: &std::path::Path) -> LsofRead {
     else {
         return LsofRead::Failed("lsof failed to start".into());
     };
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        if output.status.code() == Some(1) && output.stdout.is_empty() && stderr.trim().is_empty() {
+    lsof_read(output.status.code(), &output.stdout, &output.stderr)
+}
+
+/// The exit-to-answer mapping of [`lsof_holders`].
+fn lsof_read(code: Option<i32>, stdout: &[u8], stderr: &[u8]) -> LsofRead {
+    if code != Some(0) {
+        let stderr = String::from_utf8_lossy(stderr);
+        if code == Some(1) && stdout.is_empty() && stderr.trim().is_empty() {
             return LsofRead::Empty;
         }
         return LsofRead::Failed(format!(
             "lsof exited {}: {}",
-            output.status.code().unwrap_or(-1),
+            code.unwrap_or(-1),
             stderr.trim()
         ));
     }
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = String::from_utf8_lossy(stdout);
     let pids: Vec<u32> = stdout
         .lines()
         .filter_map(|line| line.strip_prefix('p'))
@@ -637,33 +646,48 @@ fn holder_from_lsof(reads: &[(std::path::PathBuf, LsofRead)]) -> SessionHolder {
     SessionHolder::NotHeld(format!("no live process holds codex rollout {file}"))
 }
 
+/// Who holds the rollout file of codex session `sid` open. A codex server
+/// keeps it open for as long as it has the thread loaded.
+pub(crate) fn codex_rollout_holder(sid: &str) -> SessionHolder {
+    let mut index = crate::gc_inventory::HarnessStoreIndex::default();
+    let paths = match index.matches_id("codex", sid) {
+        Some(paths) if !paths.is_empty() => paths,
+        _ => {
+            return SessionHolder::Unmeasured(format!("no codex rollout located for session {sid}"))
+        }
+    };
+    let reads: Vec<(std::path::PathBuf, LsofRead)> = paths
+        .iter()
+        .map(|path| (path.clone(), lsof_holders(path)))
+        .collect();
+    holder_from_lsof(&reads)
+}
+
+/// True when `lsof` lists open files of `pid`. A process with no listing at
+/// all would otherwise read as holding nothing. Neither asks nor signals it.
+/// No `-w` here: without it Linux lsof also lists the rows it cannot read, so
+/// another user's server still reads as listed. A normal other user cannot
+/// write this session's rollout, so that server is no second writer.
+pub(crate) fn open_files_readable(pid: u32) -> bool {
+    std::process::Command::new("lsof")
+        .args(["-nP", "-a", "-p", &pid.to_string(), "-F", "n"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .output_bounded(LOCAL_SECS)
+        .is_ok_and(|o| o.status.success() && names_a_path(&o.stdout))
+}
+
+/// True when `lsof -F n` output holds a path row, an unreadable one included.
+fn names_a_path(stdout: &[u8]) -> bool {
+    stdout.split(|b| *b == b'\n').any(|l| l.starts_with(b"n/"))
+}
+
 /// Whether a live process still holds the row's harness session, answered
 /// by the row's own harness. Reached only for pane rows whose pid
 /// already reads gone or recycled, so the hot path spawns nothing new.
 fn session_holder_live(e: &RegistryEntry) -> SessionHolder {
     match e.harness_name() {
-        "codex" => {
-            let sid = e.harness_session_id.as_deref().unwrap_or("");
-            let mut index = crate::gc_inventory::HarnessStoreIndex::default();
-            let paths = match index.matches(e) {
-                None => {
-                    return SessionHolder::Unmeasured(format!(
-                        "no codex rollout located for session {sid}"
-                    ))
-                }
-                Some(p) if p.is_empty() => {
-                    return SessionHolder::Unmeasured(format!(
-                        "no codex rollout located for session {sid}"
-                    ))
-                }
-                Some(p) => p,
-            };
-            let reads: Vec<(std::path::PathBuf, LsofRead)> = paths
-                .iter()
-                .map(|path| (path.clone(), lsof_holders(path)))
-                .collect();
-            holder_from_lsof(&reads)
-        }
+        "codex" => codex_rollout_holder(e.harness_session_id.as_deref().unwrap_or("")),
         "claude" => {
             // Claude's own per-process records answer for interactive
             // sessions the bg-only roster cannot see; the roster read
@@ -814,12 +838,23 @@ pub(crate) struct FnoRun {
 /// stderr, because several callers treat "the command refused" as data rather
 /// than as a failure of their own.
 pub(crate) fn run_fno(args: &[&str]) -> Result<FnoRun, String> {
-    let output = std::process::Command::new(crate::scrape::fno_bin())
-        .args(args)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .output_bounded(LOCAL_SECS)
-        .map_err(|error| format!("fno {} failed to start: {error}", args.join(" ")))?;
+    run_fno_with(args, None)
+        .map_err(|error| format!("fno {} failed to start: {error}", args.join(" ")))
+}
+
+/// The `fno` that [`run_fno`] starts, for a pane that must start the same one.
+pub(crate) fn fno_program() -> std::ffi::OsString {
+    crate::scrape::fno_bin()
+}
+
+/// [`run_fno`], with `input` on stdin.
+pub(crate) fn run_fno_with(args: &[&str], input: Option<&str>) -> std::io::Result<FnoRun> {
+    let mut cmd = std::process::Command::new(fno_program());
+    cmd.args(args);
+    let output = match input {
+        Some(input) => output_with_timeout_stdin(cmd, LOCAL_SECS, input),
+        None => output_with_timeout_result(cmd, LOCAL_SECS),
+    }?;
     Ok(FnoRun {
         ok: output.status.success(),
         stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
@@ -852,13 +887,34 @@ fn pane_list_checked(session: Option<&str>) -> Result<Vec<PaneSighting>, MuxCall
 }
 
 fn pane_list_for_session(session: &str) -> Result<Vec<PaneSighting>, MuxCallError> {
+    Ok(listed_panes(session)?
+        .into_iter()
+        .map(|pane| PaneSighting {
+            session: session.to_string(),
+            pane_id: pane.pane_id,
+            child_pid: pane.child_pid,
+        })
+        .collect())
+}
+
+/// One `pane ls` row, as far as a stop reads it.
+#[derive(serde::Deserialize)]
+pub(crate) struct ListedPane {
+    pub pane_id: u64,
+    #[serde(default)]
+    pub child_pid: Option<u32>,
+    #[serde(default)]
+    pub fno_id: Option<String>,
+}
+
+pub(crate) fn listed_panes(session: &str) -> Result<Vec<ListedPane>, MuxCallError> {
     if let Some(panes) = crate::runtime::mux_client::pane_ls(Some(session)) {
         return Ok(panes
             .into_iter()
-            .map(|pane| PaneSighting {
-                session: session.to_string(),
+            .map(|pane| ListedPane {
                 pane_id: pane.pane_id,
                 child_pid: pane.child_pid,
+                fno_id: pane.fno_id,
             })
             .collect());
     }
@@ -869,24 +925,8 @@ fn pane_list_for_session(session: &str) -> Result<Vec<PaneSighting>, MuxCallErro
         }
         return Err(format!("pane listing for {session} failed: {}", run.stderr).into());
     }
-    let panes: Vec<serde_json::Value> = serde_json::from_slice(&run.stdout)
-        .map_err(|err| format!("pane listing for {session} is unreadable: {err}"))?;
-    panes
-        .into_iter()
-        .map(|pane| {
-            Ok(PaneSighting {
-                session: session.to_string(),
-                pane_id: pane
-                    .get("pane_id")
-                    .and_then(serde_json::Value::as_u64)
-                    .ok_or_else(|| format!("pane listing for {session} names no pane id"))?,
-                child_pid: pane
-                    .get("child_pid")
-                    .and_then(serde_json::Value::as_u64)
-                    .and_then(|pid| u32::try_from(pid).ok()),
-            })
-        })
-        .collect()
+    serde_json::from_slice(&run.stdout)
+        .map_err(|err| format!("pane listing for {session} is unreadable: {err}").into())
 }
 
 /// Session names for the all-sessions listing: the `*.sock` stems of the mux
@@ -929,40 +969,30 @@ fn mux_session_names() -> Vec<String> {
 /// not on the pane.
 fn run_mux_pane_kill(session: &str, pane_id: u64, child_pid: u32) -> Result<bool, String> {
     let pane_id = pane_id.to_string();
-    let mut child = std::process::Command::new(crate::scrape::fno_bin())
-        .args(["mux", "pane", "kill", "--server", session, &pane_id])
-        .args(["--expect-child-pid", &child_pid.to_string()])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|error| format!("mux pane kill failed to start: {error}"))?;
-    let deadline = std::time::Instant::now() + crate::daemon::CASCADE_TIMEOUT;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) if status.success() => return Ok(true),
-            Ok(Some(status)) => {
-                let code = status.code().unwrap_or(-1);
-                let output = child.wait_with_output().ok();
-                let detail = output
-                    .as_ref()
-                    .map(|output| String::from_utf8_lossy(&output.stderr).to_ascii_lowercase())
-                    .unwrap_or_default();
-                if mux_pane_is_absent(&detail) {
-                    return Ok(false);
-                }
-                return Err(format!("mux pane kill exited {code}: {}", detail.trim()));
-            }
-            Ok(None) if std::time::Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("mux pane kill timed out".into());
-            }
-            Err(error) => return Err(format!("mux pane kill wait failed: {error}")),
-        }
+    use crate::bounded_cmd::OutputBounded;
+    // `fno mux` can start a mux server that keeps the pipes: they get one
+    // second after the exit, and a kill that exited 0 is done.
+    let output = fno_proto::capture::settled(
+        std::process::Command::new(crate::scrape::fno_bin())
+            .args(["mux", "pane", "kill", "--server", session, &pane_id])
+            .args(["--expect-child-pid", &child_pid.to_string()])
+            .output_bounded_after(
+                crate::daemon::CASCADE_TIMEOUT.as_secs(),
+                Duration::from_secs(1),
+            ),
+    )
+    .map_err(|error| format!("mux pane kill failed to run: {error}"))?;
+    if output.status.success() {
+        return Ok(true);
     }
+    let Some(code) = output.status.code() else {
+        return Err("mux pane kill timed out".into());
+    };
+    let detail = String::from_utf8_lossy(&output.stderr).to_ascii_lowercase();
+    if mux_pane_is_absent(&detail) {
+        return Ok(false);
+    }
+    Err(format!("mux pane kill exited {code}: {}", detail.trim()))
 }
 
 /// The absence vocabulary the kill cascade and the pane probe both trust.

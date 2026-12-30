@@ -21,6 +21,8 @@ mod gateway_acts;
 #[cfg(feature = "web")]
 mod gateway_bridge;
 #[cfg(feature = "app")]
+pub mod gateway_dial;
+#[cfg(feature = "app")]
 pub mod gateway_link;
 #[cfg(feature = "web")]
 mod gateway_reads;
@@ -34,6 +36,8 @@ pub mod mux_link;
 pub mod observe;
 #[cfg(feature = "app")]
 pub mod org_root;
+#[cfg(feature = "web")]
+mod phone;
 #[cfg(feature = "app")]
 pub(crate) mod screen;
 #[cfg(feature = "web")]

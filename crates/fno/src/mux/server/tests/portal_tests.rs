@@ -34,7 +34,12 @@ fn a_stale_mux_ref_on_a_live_attachable_row_is_dropped_on_intake() {
     let mut no_attach = bg_row("no-attach", "/tmp/seen", None);
     no_attach.mux = Some((sess.clone(), 9_999_997));
 
-    core.set_agent_rows(vec![stale, hosted, gone, no_attach]);
+    // A hand-opened agent that quit back to the pane's shell.
+    let mut quit = bg_row("quit", "/tmp/seen", None);
+    quit.mux = Some((sess.clone(), p1));
+    quit.exited = true;
+
+    core.set_agent_rows(vec![stale, hosted, gone, no_attach, quit]);
 
     let mux_of = |name: &str| {
         core.agents
@@ -44,6 +49,7 @@ fn a_stale_mux_ref_on_a_live_attachable_row_is_dropped_on_intake() {
             .expect("row present")
     };
     assert_eq!(mux_of("stale"), None, "the dead ref is dropped");
+    assert_eq!(mux_of("quit"), None, "the shell keeps its own pane");
     assert_eq!(mux_of("hosted"), Some((sess.clone(), p1)));
     assert_eq!(mux_of("gone"), Some((sess.clone(), 9_999_998)));
     assert_eq!(mux_of("no-attach"), Some((sess, 9_999_997)));
@@ -803,7 +809,7 @@ fn thread_pane_open_rows() {
         .any(|t| t.contains("already showing")));
     core.reap_pane(pid);
 
-    // The TUI door keys the slot by the attach id; `fno agent attach`
+    // The TUI door keys the slot by the attach id; `fno agent session attach`
     // keys it by the registry name. Same row, so "show me": no respawn,
     // no repoint - reaching the row either way must never kill the viewer
     // the operator may be typing into.
@@ -1031,7 +1037,7 @@ fn thread_pane_tier_rows() {
         peek_argv("codex-row"),
         vec![
             "fno".to_string(),
-            "agents".into(),
+            "agent".into(),
             "session".into(),
             "peek".into(),
             "codex-row".into(),
@@ -1062,7 +1068,7 @@ fn thread_pane_tier_rows() {
     assert!(screen.contains("cwd:       /tmp/gem cwd"), "names the cwd");
     assert!(screen.contains("no live viewport"), "says why");
     assert!(
-        screen.contains("fno agent mail send gem-row'$(reboot)'"),
+        screen.contains("fno mail send gem-row'$(reboot)'"),
         "names the route that reaches it"
     );
 
@@ -2086,6 +2092,7 @@ async fn portal_ctl_claude_row_replies_the_landing_not_the_fallback() {
             env: vec![],
             config_dir: None,
             plan_ms: 0,
+            peak_until: None,
         }),
     });
 
@@ -2584,7 +2591,7 @@ fn held_fill_refusal_rows() {
         refusals[0]
     );
     assert!(
-        refusals[0].contains("fno agent register"),
+        refusals[0].contains("fno agent registry register"),
         "one action is named: {}",
         refusals[0]
     );
@@ -2886,6 +2893,7 @@ fn portal_revive_key_swaps_the_verdict_argv_into_the_parked_seat() {
         env: Vec::new(),
         config_dir: None,
         plan_ms: 0,
+        peak_until: None,
     };
     core.reentry_verdict = Some(verdict);
     core.finish_seat_revive(client_id, seat);

@@ -9,7 +9,6 @@ use serde_json::{json, Value};
 use std::ffi::OsStr;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -37,13 +36,103 @@ fn parse_worktrees(stdout: &str) -> Vec<(PathBuf, Option<String>)> {
     entries
 }
 
+/// The checkout on `branch` as git's own files name it: `Some(None)` when no
+/// checkout is on it, None when the files are not the plain layout and git
+/// has to answer.
+pub(crate) fn resolve_from_files(cwd: &Path, branch: &str) -> Option<Option<PathBuf>> {
+    let (root, common) = plain_layout(cwd)?;
+    let want = format!("ref: refs/heads/{branch}");
+    let on_branch = |dir: &Path| {
+        let head = std::fs::read_to_string(dir.join("HEAD")).ok()?;
+        Some(head.trim_end() == want)
+    };
+    if on_branch(&common)? {
+        return Some(Some(root));
+    }
+    for admin in linked_admin_dirs(&common)? {
+        if !on_branch(&admin)? {
+            continue;
+        }
+        let path = checkout_of(&admin)?;
+        if path.is_dir() {
+            return Some(Some(path));
+        }
+    }
+    Some(None)
+}
+
+/// Every checkout of the repo that exists on disk, the main one first. None
+/// when git has to answer, as in [`resolve_from_files`].
+pub(crate) fn paths_from_files(cwd: &Path) -> Option<Vec<PathBuf>> {
+    let (root, common) = plain_layout(cwd)?;
+    let mut paths = vec![root];
+    for admin in linked_admin_dirs(&common)? {
+        paths.push(checkout_of(&admin)?);
+    }
+    paths.retain(|path| path.is_dir());
+    Some(paths)
+}
+
+/// The commit that the full ref `name` holds now, from its own file or its
+/// packed line. None when git has to answer: no such ref, or a symbolic one.
+pub(crate) fn ref_from_files(cwd: &Path, name: &str) -> Option<String> {
+    let (_, common) = plain_layout(cwd)?;
+    // Git writes the packed line before it removes the ref's file, so this
+    // order never misses a ref that is packed between the two reads.
+    let oid = match std::fs::read_to_string(common.join(name)) {
+        Ok(text) => text.trim_end().to_string(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            std::fs::read_to_string(common.join("packed-refs"))
+                .ok()?
+                .lines()
+                .filter_map(|line| line.split_once(' '))
+                .find(|(_, packed)| *packed == name)
+                .map(|(oid, _)| oid.to_string())?
+        }
+        Err(_) => return None,
+    };
+    is_full_oid(&oid).then_some(oid)
+}
+
+pub(crate) fn is_full_oid(text: &str) -> bool {
+    matches!(text.len(), 40 | 64) && text.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// The main checkout and its `.git` folder, when that folder holds the refs
+/// as plain files.
+fn plain_layout(cwd: &Path) -> Option<(PathBuf, PathBuf)> {
+    let root = crate::paths::canonical_repo_root(cwd)?;
+    let common = root.join(".git");
+    (common.join("HEAD").is_file() && !common.join("reftable").exists()).then_some((root, common))
+}
+
+fn linked_admin_dirs(common: &Path) -> Option<Vec<PathBuf>> {
+    match std::fs::read_dir(common.join("worktrees")) {
+        Ok(entries) => entries
+            .map(|entry| entry.ok().map(|entry| entry.path()))
+            .collect(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Some(Vec::new()),
+        Err(_) => None,
+    }
+}
+
+fn checkout_of(admin: &Path) -> Option<PathBuf> {
+    let dot_git = std::fs::read_to_string(admin.join("gitdir")).ok()?;
+    let dot_git = Path::new(dot_git.trim_end());
+    dot_git
+        .is_absolute()
+        .then(|| dot_git.parent().map(Path::to_path_buf))?
+}
+
 pub fn resolve(cwd: &Path, branch: &str) -> Result<PathBuf, String> {
     if branch.trim().is_empty() {
         return Err("PR head branch is empty".to_string());
     }
-    let output = Command::new("git")
+    if let Some(found) = resolve_from_files(cwd, branch) {
+        return found.ok_or_else(|| format!("no local worktree on PR branch {branch}"));
+    }
+    let output = fno_proto::git::git_in(cwd)
         .args(["worktree", "list", "--porcelain"])
-        .current_dir(cwd)
         .output_bounded(LOCAL_SECS)
         .map_err(|err| format!("git worktree list could not run: {err}"))?;
     if !output.status.success() {
@@ -92,21 +181,29 @@ pub(crate) fn resolve_pr_with_timeout(
     }
     let pinned = crate::loopcheck::pr_read::session_node_pr_repo(cwd, pr.parse().unwrap_or(0));
     let query = pulls_query(pinned.as_deref(), pr);
-    let out = crate::loopcheck::bounded_read(
-        OsStr::new(gh_bin),
-        &["api", query.as_str()],
-        cwd,
-        "pr-worktree",
-        timeout,
-    )
-    .map_err(|err| crate::loopcheck::bounded_read_diagnostic("pr-worktree", &err))?;
-    if !out.status.success() {
-        return Err(format!(
-            "gh api pulls/{pr} failed: {}",
-            String::from_utf8_lossy(&out.stderr_tail).trim()
-        ));
+    let args = ["api", query.as_str()];
+    let (ok, body, err) = match crate::gate::pr_push::curl_read(gh_bin, &args, cwd, timeout) {
+        Some(answer) => answer,
+        None => {
+            let out = crate::loopcheck::bounded_read(
+                OsStr::new(gh_bin),
+                &args,
+                cwd,
+                "pr-worktree",
+                timeout,
+            )
+            .map_err(|err| crate::loopcheck::bounded_read_diagnostic("pr-worktree", &err))?;
+            (
+                out.status.success(),
+                String::from_utf8_lossy(&out.stdout).into_owned(),
+                String::from_utf8_lossy(&out.stderr_tail).into_owned(),
+            )
+        }
+    };
+    if !ok {
+        return Err(format!("gh api pulls/{pr} failed: {}", err.trim()));
     }
-    let pulls: Value = serde_json::from_slice(&out.stdout)
+    let pulls: Value = serde_json::from_str(&body)
         .map_err(|err| format!("gh api pulls/{pr} returned unreadable JSON: {err}"))?;
     let branch = pulls
         .pointer("/head/ref")

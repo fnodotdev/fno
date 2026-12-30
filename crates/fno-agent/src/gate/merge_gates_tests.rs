@@ -334,7 +334,7 @@ fn the_carry_maps_absent_declined_clear_ask_and_warn_over_the_paint_diff() {
             self.1
                 .clone()
                 .map(|text| (Some(0), text.into_bytes(), Vec::new()))
-                .ok_or_else(|| "no fno route".to_string())
+                .ok_or_else(|| "no fno config accounts route".to_string())
         }
     }
     let tmp = std::env::temp_dir().join(format!("xc-map-{}", std::process::id()));
@@ -551,4 +551,56 @@ fn a_visual_log_entry_holds_until_an_approve_at_its_head() {
     // A node with no notes, or no node bound, holds nothing.
     assert!(open_entry_hold(Some(&json!({})), 627, &["a.rs"]).is_none());
     assert!(open_entry_hold(None, 627, &["a.rs"]).is_none());
+}
+
+#[test]
+fn role_approvals_read_through_the_real_decision_lane_map() {
+    // Serves the rows of one lane exactly as the decisions door does: the
+    // row's own `decision_lane` must equal the `--lane` the gate asked for.
+    struct LaneFake(Vec<Value>);
+    impl GateReads for LaneFake {
+        fn gh_read(&self, _cwd: &Path, _args: &[String]) -> Result<(bool, String), String> {
+            Err("no gh".to_string())
+        }
+        fn fno_read(
+            &self,
+            _cwd: &Path,
+            args: &[String],
+        ) -> Result<(Option<i32>, Vec<u8>, Vec<u8>), String> {
+            let lane = args
+                .iter()
+                .position(|a| a == "--lane")
+                .and_then(|i| args.get(i + 1))
+                .ok_or("no --lane")?;
+            let rows: Vec<&Value> = self
+                .0
+                .iter()
+                .filter(|r| crate::decision_index::decision_lane(r) == lane.as_str())
+                .collect();
+            let body = json!({"decisions": rows}).to_string();
+            Ok((Some(0), body.into_bytes(), Vec::new()))
+        }
+    }
+    let head = "a".repeat(40);
+    let pushed = "b".repeat(40);
+    let row = |authority: &str, head: &str, rationale: &str| {
+        json!({
+            "subject": "x-look", "authority_source": authority, "lifecycle": "live",
+            "decision": format!("Approved: PR 535 at {head} as built"),
+            "rationale": rationale,
+        })
+    };
+    let tmp = std::env::temp_dir().join(format!("xc-lane-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let clears = |rows: Vec<Value>, head: &str| {
+        let fake = LaneFake(rows);
+        role_chat_clears_pr(&fake, &tmp, 535, head, "x-look")
+    };
+    let chat = "user in chat: approved the look";
+    assert!(clears(vec![row("role", &head, chat)], &head));
+    assert!(!clears(vec![row("role", &head, chat)], &pushed));
+    assert!(!clears(vec![row("role", &head, "no attestation")], &head));
+    // An agent-authority row lands in the same lane and never clears.
+    assert!(!clears(vec![row("agent", &head, chat)], &head));
+    let _ = std::fs::remove_dir_all(&tmp);
 }

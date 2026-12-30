@@ -152,7 +152,7 @@ fn lanes(
             )
             .map_err(|e| e.message)?;
             let argv = [
-                "agents",
+                "agent",
                 "workspace",
                 "worktree",
                 "ensure",

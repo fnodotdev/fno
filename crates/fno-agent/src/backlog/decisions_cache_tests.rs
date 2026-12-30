@@ -7,7 +7,7 @@ fn argv(parts: &[&str]) -> Vec<String> {
 #[test]
 fn parses_the_gate_argv_shapes() {
     let held = argv(&[
-        "backlog",
+        "inbox",
         "decisions",
         "pr-hold:o/r#7",
         "--lane",
@@ -23,7 +23,7 @@ fn parses_the_gate_argv_shapes() {
     assert_eq!(q.limit, 0);
 
     let lane_only = argv(&[
-        "backlog",
+        "inbox",
         "decisions",
         "--lane",
         "law",
@@ -37,7 +37,7 @@ fn parses_the_gate_argv_shapes() {
     assert_eq!(q.subject, None);
     assert_eq!(q.limit, 0);
 
-    let dash_j = argv(&["backlog", "decisions", "x", "-J"]);
+    let dash_j = argv(&["inbox", "decisions", "x", "-J"]);
     let q = parse_query(&dash_j).expect("the machine-output twin spelling parses");
     assert_eq!(q.subject, Some("x"));
 }
@@ -46,12 +46,12 @@ fn parses_the_gate_argv_shapes() {
 fn non_decisions_or_human_argv_answers_none() {
     assert!(parse_query(&argv(&["doctor", "test"])).is_none());
     assert!(
-        parse_query(&argv(&["backlog", "decisions", "x", "--lane", "law"])).is_none(),
+        parse_query(&argv(&["inbox", "decisions", "x", "--lane", "law"])).is_none(),
         "no --json falls through to the CLI"
     );
     assert!(
         parse_query(&argv(&[
-            "backlog",
+            "inbox",
             "decisions",
             "x",
             "--json",
@@ -62,7 +62,7 @@ fn non_decisions_or_human_argv_answers_none() {
         "an --output ask renders through the CLI"
     );
     assert!(
-        parse_query(&argv(&["backlog", "decisions", "x", "--wat", "--json"])).is_none(),
+        parse_query(&argv(&["inbox", "decisions", "x", "--wat", "--json"])).is_none(),
         "an unknown flag refuses at the CLI"
     );
 }
@@ -155,7 +155,7 @@ fn cache_render_parity_with_the_full_read() {
         }),
     ];
     let held = argv(&[
-        "backlog",
+        "inbox",
         "decisions",
         "pr-hold:o/r#7",
         "--lane",
@@ -299,6 +299,64 @@ fn advisory_closure_reuses_rows_but_exact_reads_observe_closure() {
     );
 }
 
+/// The narrow closure read keeps the same decisions as the full rows, for
+/// each way a node closes, and it sees a node closed just now.
+#[test]
+fn the_closure_read_expires_the_same_decisions_as_the_full_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let graph = dir.path().join("graph.json");
+    let node = |id: &str, facts: Value| {
+        let mut row = json!({"id": id, "slug": id, "title": "n", "type": "feature", "status": "idea", "priority": "p2"});
+        let facts = facts.as_object().expect("facts are an object").clone();
+        row.as_object_mut().expect("a row object").extend(facts);
+        row
+    };
+    let at = "2026-12-19T00:00:00Z";
+    let mut rows = vec![
+        node("x-0001", json!({})),
+        node("x-0002", json!({"completed_at": at})),
+        node("x-0003", json!({"superseded_by": "x-0001"})),
+        node(
+            "x-0004",
+            json!({"superseded_by": "x-0001", "supersession": {"successor": "x-0001"}}),
+        ),
+        node(
+            "x-0005",
+            json!({"superseded_by": "x-0001", "supersession": {"successor": "x-0001", "verified_at": at}}),
+        ),
+        // No title: the store carries these two rows raw.
+        json!({"id": "x-0006", "status": "idea", "completed_at": format!("deferred:{at}")}),
+        json!({"id": "x-0007", "status": "done", "completed_at": at}),
+    ];
+    let held = |narrow: bool| -> Vec<String> {
+        let mut index = crate::decision_index::Index {
+            rows: (1..=7)
+                .map(|n| json!({"subject": "topic", "expiry_ref": {"kind": "node", "node_id": format!("x-000{n}")}}))
+                .collect(),
+            damaged: 0,
+        };
+        if narrow {
+            crate::decision_index::drop_expired(&mut index, &graph);
+        } else {
+            let full = crate::graph_store::read_rows(&graph).unwrap();
+            crate::decision_index::drop_expired_in(&mut index, &full);
+        }
+        index
+            .rows
+            .iter()
+            .filter_map(|row| row.pointer("/expiry_ref/node_id"))
+            .map(Value::to_string)
+            .collect()
+    };
+    crate::graph_store::seed_rows(&graph, &rows).unwrap();
+    assert_eq!(held(true), held(false));
+    assert_eq!(held(true), ["\"x-0001\"", "\"x-0004\""]);
+
+    *rows.first_mut().expect("a first row") = node("x-0001", json!({"completed_at": at}));
+    crate::graph_store::seed_rows(&graph, &rows).unwrap();
+    assert_eq!(held(true), ["\"x-0004\""]);
+}
+
 #[test]
 fn cached_closed_verdict_does_not_expire_a_hold_after_reopening() {
     let dir = tempfile::tempdir().unwrap();
@@ -341,7 +399,7 @@ fn advisory_render_cannot_hide_a_reopened_hold_from_authorization() {
         "data":{"decision_id":"d-00000077", "subject":"pr-hold:o/r#77", "decision":"hold", "lane":"law", "scope":"internal", "authority_source":"operator", "expiry_ref":{"kind":"node", "node_id":"x-0001"}}
     })).unwrap();
     let args = argv(&[
-        "backlog",
+        "inbox",
         "decisions",
         "pr-hold:o/r#77",
         "--state",

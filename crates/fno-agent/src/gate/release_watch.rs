@@ -152,18 +152,24 @@ fn head_lead_scope() -> Option<String> {
     (scopes.len() == 1).then(|| scopes.remove(0))
 }
 
-/// Mail the head lead. With no head lead, or a refused send, file one fleet
-/// task instead, so it lands on the lead board. True when either landed.
-fn mail_head_lead(root: &Path, key: &str, text: &str, url: &str) -> bool {
+/// One mail to the head lead, signed `sender`. False when no single head lead
+/// is live or the send was refused.
+pub(crate) fn mail_head_lead(sender: &str, text: &str) -> bool {
     // The running fno-agent owns mail send; under cargo test it is the harness.
     let exe = (!cfg!(test)).then(crate::agent_binary::resolve);
-    let sent = head_lead_scope().zip(exe).is_some_and(|(scope, exe)| {
+    head_lead_scope().zip(exe).is_some_and(|(scope, exe)| {
         let mut cmd = std::process::Command::new(exe);
-        cmd.args(["mail", "send", "--from-name", SENDER])
+        cmd.args(["mail", "send", "--from-name", sender])
             .args(["--origin", "scheduler", "--to-lead", &scope, text])
             .stdin(std::process::Stdio::null());
         crate::bounded_cmd::output_with_timeout(cmd, 30).is_some_and(|o| o.status.success())
-    });
+    })
+}
+
+/// Mail the head lead. With no head lead, or a refused send, file one fleet
+/// task instead, so it lands on the lead board. True when either landed.
+fn mail_or_file(root: &Path, key: &str, text: &str, url: &str) -> bool {
+    let sent = mail_head_lead(SENDER, text);
     let Some(home) = crate::paths::AgentsHome::from_env_opt().filter(|_| !sent) else {
         return sent;
     };
@@ -219,7 +225,7 @@ pub(crate) fn pass(
     if !marked(&mail_key) {
         let text =
             format!("{SENDER_LINE} {body} Read it: gh run view {id} --log-failed --repo {slug}");
-        if mail_head_lead(root, &key, &text, &url) {
+        if mail_or_file(root, &key, &text, &url) {
             mark_once(path, &mail_key, &token);
         }
     }

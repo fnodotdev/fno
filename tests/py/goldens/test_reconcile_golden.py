@@ -17,7 +17,7 @@ def test_reconcile_refuses_to_query_a_pr_without_repo_context(tmp_path):
     code, out, err = door(root, ["reconcile"], path_prepend=stub)
     assert code == 4, err
     assert "ledger harvest" not in out
-    assert "status drift x-bbb88000: stored in_progress, derived in_review (not written)\n" in out
+    assert "status drift x-bbb88000: stored in_progress, derived in_review (written)\n" in out
     assert "1 node(s) could not be resolved:\n" in err
     assert "PR #2703: no repo context (pr_url unparseable and cwd unset);" in err
     assert "refusing to query to avoid a wrong-repo match" in err

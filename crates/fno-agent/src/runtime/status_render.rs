@@ -7,6 +7,7 @@
 use serde_json::{json, Value};
 
 use crate::paths::AgentsHome;
+use crate::runtime::arm_pass::served::{self, JobPass};
 use crate::spawn_gate::machine_reading_notes;
 
 /// The control-plane arms rows from the arm journals plus the pr_watch tick
@@ -75,6 +76,23 @@ pub fn arms_for_status(
     Vec<crate::tick_ledger::ArmStatus>,
     crate::tick_ledger::TickTrace,
 ) {
+    let (mut arms, trace) = folded_arms(home, result);
+    if let Some(passes) = result
+        .pointer("/arm_passes")
+        .and_then(|v| serde_json::from_value::<Vec<JobPass>>(v.clone()).ok())
+    {
+        served::overlay(&mut arms, &passes);
+    }
+    (arms, trace)
+}
+
+fn folded_arms(
+    home: &AgentsHome,
+    result: &Value,
+) -> (
+    Vec<crate::tick_ledger::ArmStatus>,
+    crate::tick_ledger::TickTrace,
+) {
     if let Some(fold) = result
         .get("arms_fold")
         .and_then(|v| serde_json::from_value::<crate::tick_ledger::ArmFoldServed>(v.clone()).ok())
@@ -96,7 +114,7 @@ pub fn print_status_human(result: &Value, arms: &[crate::tick_ledger::ArmStatus]
         println!("  {}", arm.line);
     }
     // The readout teaches its own detail command (the loops table).
-    println!("  loop detail: fno agent loops table");
+    println!("  loop detail: fno agent loop control table");
     if let Some(stuck) = result.get("stuck_work") {
         for line in crate::stuck_work::render_lines(stuck) {
             println!("{line}");
