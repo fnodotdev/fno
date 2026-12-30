@@ -40,6 +40,10 @@ fn pr_create_on_a_node_branch_notices_a_missing_closure_marker() {
         Verdict::Allow
     ));
     assert!(matches!(
+        verdict("gh pr create -t t --body \"Fixes x-2 (x-c99b)\""),
+        Verdict::Allow
+    ));
+    assert!(matches!(
         verdict("gh pr create -t t --body \"FNO_PR_CLOSURE_OK=1\""),
         Verdict::Warn(_)
     ));

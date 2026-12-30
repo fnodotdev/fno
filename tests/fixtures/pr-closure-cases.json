@@ -149,6 +149,40 @@
       "claims": [
         "x-5166"
       ]
+    },
+    {
+      "body": "Fixes x-2 (x-c99b)\n",
+      "labels": {},
+      "claims": [
+        "x-c99b"
+      ]
+    },
+    {
+      "body": "Fixes x-2\n",
+      "labels": {
+        "x-2": "x-c99b"
+      },
+      "claims": [
+        "x-c99b"
+      ]
+    },
+    {
+      "body": "Fixes x-2\n",
+      "labels": {},
+      "claims": []
+    },
+    {
+      "body": "Fixes x-3\nRetarget x-2 x-3 msg-447f8f\n",
+      "labels": {
+        "x-2": "x-aaaa",
+        "x-3": "x-bbbb"
+      },
+      "claims": [
+        "x-bbbb"
+      ],
+      "retargeted_from": [
+        "x-aaaa"
+      ]
     }
   ]
 }

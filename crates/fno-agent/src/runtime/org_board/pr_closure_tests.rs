@@ -78,6 +78,11 @@ fn render_emits_only_the_new_spelling_and_round_trips() {
         "Fixes x-aaaa"
     );
     assert_eq!(render_with(Vec::<String>::new(), &none), "");
+    // A new board's numbers are shorter than an id: the line render writes
+    // for one reads back with no store to resolve it.
+    let line = render_with(["x-c99b"], &|_| Some("x-2".to_string()));
+    assert_eq!(line, "Fixes x-2 (x-c99b)");
+    assert_eq!(parse_with(&line, &none), vec!["x-c99b"]);
 }
 
 #[test]

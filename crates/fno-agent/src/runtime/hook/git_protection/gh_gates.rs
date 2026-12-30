@@ -46,7 +46,7 @@ pub(super) fn strip_gh_global_opts(argv: &[String]) -> Vec<String> {
 fn closure_marker() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
-        Regex::new(r"(?i)CLOSURE_TRAILER|Backlog-Closure|Fixes\s+[a-z][a-z0-9]{0,7}-?[0-9a-f]{4,8}")
+        Regex::new(r"(?i)CLOSURE_TRAILER|Backlog-Closure|Fixes\s+[a-z][a-z0-9]{0,7}(?:-?[0-9a-f]{4,8}|-[0-9]+)")
             .expect("static regex")
     })
 }

@@ -12,7 +12,9 @@
 //! token is not a node id, the line is prose and claims nothing. A number's
 //! annotation tail, `(<hash>)`, is skipped rather than poisoning the line:
 //! render writes `Fixes x-5555 (x-aaaa)`, and the number token resolves to
-//! the same hash the tail names. The LAST matching line wins; a prose line
+//! the same hash the tail names. A short number (`x-2`) is not an id shape, so
+//! it claims its tail's hash, or with no tail the node the resolver maps it
+//! to. The LAST matching line wins; a prose line
 //! is not a match and never erases an earlier good one.
 //!
 //! A body may also carry ONE approval hand-off line, `Retarget <from> <to>
@@ -73,29 +75,58 @@ fn parse_line_tokens_with(
 ) -> Option<Vec<String>> {
     let id_re = regex::Regex::new(&format!("^{NODE_ID_BODY}$")).expect("static regex");
     let mut ids: Vec<String> = Vec::new();
-    for token in rest
+    let mut tokens = rest
         .split(|c: char| c == ',' || c.is_whitespace())
         .filter(|t| !t.is_empty())
-    {
+        .peekable();
+    while let Some(token) = tokens.next() {
         // The number's annotation tail, `(<hash>)`: a reader of the number
         // form skips it instead of poisoning the line as prose. The number
-        // token beside it resolves to the same node, so the pair reads as
-        // one claim.
-        if let Some(inner) = token.strip_prefix('(').and_then(|t| t.strip_suffix(')')) {
+        // token beside it names the same node, so the pair reads as one
+        // claim.
+        if let Some(inner) = tail_inner(token) {
             if !id_re.is_match(inner) {
                 return None;
             }
             continue;
         }
-        if !id_re.is_match(token) {
-            return None;
-        }
-        let id = resolve(token).unwrap_or_else(|| token.to_string());
+        // A short number's own tail is the durable key: it reads the same on
+        // a machine whose board numbers differ, or that holds no store.
+        let tail = tokens
+            .peek()
+            .copied()
+            .and_then(tail_inner)
+            .filter(|t| !id_re.is_match(token) && id_re.is_match(t));
+        let id = match tail {
+            Some(hash) if crate::numbers::reads_as_node_number(token) => hash.to_string(),
+            _ => node_token(token, &id_re, resolve)?,
+        };
         if !ids.iter().any(|i| i == &id) {
             ids.push(id);
         }
     }
     Some(ids)
+}
+
+/// The inside of a `(...)` annotation tail.
+fn tail_inner(token: &str) -> Option<&str> {
+    token.strip_prefix('(')?.strip_suffix(')')
+}
+
+/// The node one typed token names. An id keeps its raw text when the resolver
+/// does not know it. A short number counts only when the resolver maps it.
+fn node_token(
+    token: &str,
+    id_re: &regex::Regex,
+    resolve: &dyn Fn(&str) -> Option<String>,
+) -> Option<String> {
+    if id_re.is_match(token) {
+        Some(resolve(token).unwrap_or_else(|| token.to_string()))
+    } else if crate::numbers::reads_as_node_number(token) {
+        resolve(token)
+    } else {
+        None
+    }
 }
 
 /// Well-formed node ids claimed by the LAST well-formed closure line of
@@ -179,18 +210,15 @@ pub(crate) fn retarget_with(
         ) else {
             continue;
         };
-        if tokens.len() != 3
-            || !id_re.is_match(from)
-            || !id_re.is_match(to)
-            || from == to
-            || !approval_re.is_match(approval)
-        {
+        if tokens.len() != 3 || !approval_re.is_match(approval) {
             continue;
         }
-        // A number token resolves to the hash it names; an unresolvable one
-        // keeps its raw text, the same fail-open the closure line reads with.
-        let from = resolve(from).unwrap_or_else(|| from.to_string());
-        let to = resolve(to).unwrap_or_else(|| to.to_string());
+        let (Some(from), Some(to)) = (
+            node_token(from, &id_re, resolve),
+            node_token(to, &id_re, resolve),
+        ) else {
+            continue;
+        };
         if from == to {
             continue;
         }
