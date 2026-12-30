@@ -767,6 +767,8 @@ const PROTECTED_AGENTS: &[&str] = &[
     "main",
     "machine_key.pk8",
     "machine_pins.json",
+    "machine_pins.lock",
+    "machine_pins_confirmed.json",
     "remote",
     "sandboxed.sock",
     "supervisor.sock",

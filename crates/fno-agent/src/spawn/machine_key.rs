@@ -6,6 +6,11 @@
 //! key for that host is refused until the user re-pins it. A key changes
 //! only when the user rotates it (`fno-agent mail-remote key rotate`).
 //!
+//! A pin the user stands behind is also listed in a second file, the
+//! confirmed pins: the user's `key pin` writes it, and the first use of a key
+//! by mail does not. The question bus reads only confirmed keys. Every
+//! read-change-write of either file holds one lock.
+//!
 //! The same module mints the per-machine store token: an EdDSA JWT signed by
 //! one key the user holds, which sqld checks with `--auth-jwt-key-file`.
 //! sqld ignores `sub` and grants full access to a token with no access
@@ -15,13 +20,15 @@
 //! machine key. A machine that holds its own certificate signs the wide law
 //! it records, and binds peer wide law only when that user key proves it.
 
+use crate::backlog::api::ApiError;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use base64::Engine;
 use ring::rand::SystemRandom;
 use ring::signature::{Ed25519KeyPair, KeyPair, UnparsedPublicKey, ED25519};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 
 pub fn key_path(root: &Path) -> PathBuf {
@@ -184,29 +191,203 @@ fn load_pins(path: &Path) -> Result<Pins, String> {
     }
 }
 
-fn save_pins(path: &Path, pins: &Pins) -> Result<(), String> {
+fn save_json<T: serde::Serialize>(path: &Path, value: &T) -> Result<(), String> {
     let tmp = path.with_extension("json.new");
-    let body = serde_json::to_string_pretty(pins).map_err(|e| e.to_string())?;
+    let body = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
     std::fs::write(&tmp, body)
         .and_then(|()| std::fs::rename(&tmp, path))
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// Pin `public_key` for `host`, replacing any earlier pin. The user's
-/// re-pin after a rotation, and the first-use write.
+/// The confirmed pins beside `pins_file`. A build that predates it never
+/// reads or writes it.
+pub fn confirmed_path(pins_file: &Path) -> PathBuf {
+    pins_file.with_file_name("machine_pins_confirmed.json")
+}
+
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+struct Confirmed {
+    /// Host to the key the user stands behind.
+    #[serde(default)]
+    confirmed: Pins,
+    /// Hosts the user removed; their rows stop counting as waiting.
+    #[serde(default)]
+    forgotten: BTreeSet<String>,
+    /// Hosts confirmed by the first read that the user has not heard of yet.
+    #[serde(default)]
+    unannounced: BTreeSet<String>,
+}
+
+/// Hold the one lock of both pin files. It releases when the file closes.
+fn lock(pins_file: &Path) -> Result<std::fs::File, ApiError> {
+    let path = pins_file.with_file_name("machine_pins.lock");
+    let failed = |e: std::io::Error| ApiError(format!("{}: {e}", path.display()));
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(failed)?;
+    // SAFETY: flock is an advisory-lock syscall on the descriptor this
+    // function just opened; it touches no memory.
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } < 0 {
+        return Err(failed(std::io::Error::last_os_error()));
+    }
+    Ok(file)
+}
+
+fn load_confirmed(pins_file: &Path) -> Result<Option<Confirmed>, ApiError> {
+    let path = confirmed_path(pins_file);
+    let failed = |e: String| ApiError(format!("{}: {e}", path.display()));
+    match std::fs::read_to_string(&path) {
+        Ok(text) => serde_json::from_str(&text)
+            .map(Some)
+            .map_err(|e| failed(e.to_string())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(failed(e.to_string())),
+    }
+}
+
+/// The confirmed pins, made on the first read from every pin that stands
+/// then. Call it with the lock held. The file existing means that is done, so
+/// a file that does not parse is a fault and is never made again.
+fn confirmed_locked(pins_file: &Path) -> Result<Confirmed, ApiError> {
+    if let Some(found) = load_confirmed(pins_file)? {
+        return Ok(found);
+    }
+    let pins = load_pins(pins_file).map_err(ApiError)?;
+    let made = Confirmed {
+        unannounced: pins.keys().cloned().collect(),
+        confirmed: pins,
+        forgotten: BTreeSet::new(),
+    };
+    save_json(&confirmed_path(pins_file), &made).map_err(ApiError)?;
+    Ok(made)
+}
+
+/// Both pin files as one read, for a reader that admits confirmed keys only.
+pub(crate) struct Trusted {
+    pins: Pins,
+    confirmed: Confirmed,
+}
+
+impl Trusted {
+    pub(crate) fn pin_of(&self, host: &str) -> Option<&str> {
+        self.pins.get(host).map(String::as_str)
+    }
+
+    /// Whether `host`'s current pin is one the user stands behind.
+    pub(crate) fn confirmed_host(&self, host: &str) -> bool {
+        self.pin_of(host).is_some() && self.confirmed.confirmed.get(host) == self.pins.get(host)
+    }
+
+    /// Whether `key` is the confirmed pin of any host. A renamed machine
+    /// keeps its key.
+    pub(crate) fn confirmed_key(&self, key: &str) -> bool {
+        self.confirmed
+            .confirmed
+            .iter()
+            .any(|(host, held)| held == key && self.pin_of(host) == Some(key))
+    }
+
+    pub(crate) fn forgotten(&self, host: &str) -> bool {
+        self.confirmed.forgotten.contains(host)
+    }
+
+    pub(crate) fn unannounced(&self) -> Vec<String> {
+        self.confirmed.unannounced.iter().cloned().collect()
+    }
+}
+
+/// Read both pin files, making the confirmed pins on the first call. Reading
+/// never pins.
+pub(crate) fn trusted(pins_file: &Path) -> Result<Trusted, ApiError> {
+    let confirmed = match load_confirmed(pins_file)? {
+        Some(found) => found,
+        None => {
+            let _lock = lock(pins_file)?;
+            confirmed_locked(pins_file)?
+        }
+    };
+    let pins = load_pins(pins_file).map_err(ApiError)?;
+    Ok(Trusted { pins, confirmed })
+}
+
+/// The user heard which hosts the first read confirmed.
+pub(crate) fn announced(pins_file: &Path) -> Result<(), ApiError> {
+    let _lock = lock(pins_file)?;
+    let mut confirmed = confirmed_locked(pins_file)?;
+    confirmed.unannounced.clear();
+    save_json(&confirmed_path(pins_file), &confirmed).map_err(ApiError)
+}
+
+/// Pin `public_key` for `host` and confirm it, replacing any earlier pin: the
+/// user's own act.
 pub fn pin(pins_file: &Path, host: &str, public_key: &str) -> Result<(), String> {
     if B64.decode(public_key).map(|k| k.len()) != Ok(32) {
         return Err(format!(
             "{public_key:?} is not a base64url Ed25519 public key"
         ));
     }
+    let _lock = lock(pins_file).map_err(|e| e.0)?;
+    let mut confirmed = confirmed_locked(pins_file).map_err(|e| e.0)?;
     let mut pins = load_pins(pins_file)?;
     pins.insert(host.to_string(), public_key.to_string());
-    save_pins(pins_file, &pins)
+    save_json(pins_file, &pins)?;
+    confirmed
+        .confirmed
+        .insert(host.to_string(), public_key.to_string());
+    confirmed.forgotten.remove(host);
+    save_json(&confirmed_path(pins_file), &confirmed)
+}
+
+/// Remove both pins of `host` and remember it, so its rows stop counting as
+/// waiting. A later `pin` clears that.
+pub(crate) fn forget(pins_file: &Path, host: &str) -> Result<(), ApiError> {
+    let _lock = lock(pins_file)?;
+    let mut confirmed = confirmed_locked(pins_file)?;
+    let mut pins = load_pins(pins_file).map_err(ApiError)?;
+    pins.remove(host);
+    save_json(pins_file, &pins).map_err(ApiError)?;
+    confirmed.confirmed.remove(host);
+    confirmed.unannounced.remove(host);
+    confirmed.forgotten.insert(host.to_string());
+    save_json(&confirmed_path(pins_file), &confirmed).map_err(ApiError)
+}
+
+fn other_key(host: &str, pinned: &str, public_key: &str) -> Refusal {
+    Refusal::Untrusted(format!(
+        "{host} is pinned to key {} but this row carries key {}. If {host} rotated its \
+         key, re-pin it here: fno-agent mail-remote key pin {host} {public_key}",
+        fingerprint(pinned),
+        fingerprint(public_key)
+    ))
+}
+
+/// Pin the first key seen for `host`, unconfirmed. The confirmed pins are
+/// made before it, so a first use is never among them.
+fn first_use(pins_file: &Path, host: &str, public_key: &str) -> Result<Trust, Refusal> {
+    let store = |e: ApiError| Refusal::Store(e.0);
+    let _lock = lock(pins_file).map_err(store)?;
+    if let Err(e) = confirmed_locked(pins_file) {
+        if !confirmed_path(pins_file).exists() {
+            return Err(store(e));
+        }
+    }
+    let mut pins = load_pins(pins_file).map_err(Refusal::Store)?;
+    match pins.get(host) {
+        Some(key) if key == public_key => Ok(Trust::Pinned),
+        Some(key) => Err(other_key(host, key, public_key)),
+        None => {
+            pins.insert(host.to_string(), public_key.to_string());
+            save_json(pins_file, &pins).map_err(Refusal::Store)?;
+            Ok(Trust::FirstUse)
+        }
+    }
 }
 
 /// Decide whether a row from `host` is trusted. `signed` is the row's
-/// public key and signature over `bytes`.
+/// public key and signature over `bytes`. An unknown key is pinned.
 pub fn check(
     pins_file: &Path,
     host: &str,
@@ -232,16 +413,8 @@ pub fn check(
     }
     match pinned {
         Some(key) if key == public_key => Ok(Trust::Pinned),
-        Some(key) => Err(Refusal::Untrusted(format!(
-            "{host} is pinned to key {} but this row carries key {}. If {host} rotated its \
-             key, re-pin it here: fno-agent mail-remote key pin {host} {public_key}",
-            fingerprint(key),
-            fingerprint(public_key)
-        ))),
-        None => {
-            pin(pins_file, host, public_key).map_err(Refusal::Store)?;
-            Ok(Trust::FirstUse)
-        }
+        Some(key) => Err(other_key(host, key, public_key)),
+        None => first_use(pins_file, host, public_key),
     }
 }
 
@@ -376,7 +549,7 @@ fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
-const USAGE: &str = "usage: fno-agent mail-remote key <show|rotate|pin <host> <public-key>|token <user-key-file> <machine>|certify <user-key-file> <user> <machine-public-key>|cert <certificate>>";
+const USAGE: &str = "usage: fno-agent mail-remote key <show|rotate|pin <host> <public-key>|forget <host>|token <user-key-file> <machine>|certify <user-key-file> <user> <machine-public-key>|cert <certificate>>";
 
 /// `fno-agent mail-remote key ...`: read, rotate and pin machine keys, mint
 /// a machine's store token, and mint and install user certificates.
@@ -393,9 +566,14 @@ pub fn run(args: &[String]) -> i32 {
                 fingerprint(&key.public_key())
             );
             out.push_str(&cert_line(&root, &key.public_key()));
+            let trusted = trusted(&pins_path(&root)).ok();
             for (host, key) in &pins {
+                let mark = match &trusted {
+                    Some(t) if t.confirmed_host(host) => "",
+                    _ => ", not confirmed",
+                };
                 out.push_str(&format!(
-                    "pinned {host}: {key} (key {})\n",
+                    "pinned {host}: {key} (key {}{mark})\n",
                     fingerprint(key)
                 ));
             }
@@ -429,6 +607,13 @@ pub fn run(args: &[String]) -> i32 {
             let host = fno_mail::address::normalize_host(host);
             pin(&pins_path(&root), &host, public_key)
                 .map(|()| format!("pinned {host} to key {}\n", fingerprint(public_key)))
+        }
+        ["forget", host] => {
+            let host = fno_mail::address::normalize_host(host);
+            home.ensure_root()
+                .map_err(|e| e.to_string())
+                .and_then(|()| forget(&pins_path(&root), &host).map_err(|e| e.0))
+                .map(|()| format!("forgot {host}\n"))
         }
         ["token", user_key, machine] => {
             let path = Path::new(user_key);
