@@ -332,6 +332,14 @@ fn worker_node(ask: &ThreadAsk) -> Option<String> {
 
 /// File the hold as an outstanding ask from the worker's cwd.
 fn file_hold(ask: &ThreadAsk) -> Result<String, HoldError> {
+    match crate::outstanding_cmds::file_ask(hold_filing(ask, worker_node(ask)), &ask.cwd) {
+        (0, Some(qid)) => Ok(qid),
+        (code, _) => Err(HoldError { code }),
+    }
+}
+
+/// The question a held call files.
+fn hold_filing(ask: &ThreadAsk, node: Option<String>) -> crate::outstanding_cmds::AskFiling {
     let who = ask.worker.as_deref().unwrap_or(&ask.session_id);
     let action = visible(&ask.action);
     let text = format!(
@@ -360,14 +368,16 @@ fn file_hold(ask: &ThreadAsk) -> Result<String, HoldError> {
         reversible: "no",
         meanwhile: "the worker holds and the session can keep other work moving",
     });
-    let filing = crate::outstanding_cmds::AskFiling {
-        permission_hold: true,
+    crate::outstanding_cmds::AskFiling {
+        // With no node, only a transport that lists its asks files one: an
+        // unlisted agent has no row to answer at, so its call is refused.
+        permission_hold: ask.listed,
         text: file,
         template: false,
         ask: Some("the user answers it at the owning session".to_string()),
         options: Vec::new(),
         blocks: Vec::new(),
-        node: worker_node(ask),
+        node,
         // One question per request: the intake amends an open question that
         // carries the same subject and node.
         subject: Some(format!("{who}{SUBJECT_MARK}{}", ask.request_id)),
@@ -378,10 +388,6 @@ fn file_hold(ask: &ThreadAsk) -> Result<String, HoldError> {
         )),
         job: Vec::new(),
         images: Vec::new(),
-    };
-    match crate::outstanding_cmds::file_ask(filing, &ask.cwd) {
-        (0, Some(qid)) => Ok(qid),
-        (code, _) => Err(HoldError { code }),
     }
 }
 
