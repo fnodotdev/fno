@@ -73,6 +73,17 @@ fn leaves_what_the_user_owes() {
                 "money-security",
             ),
         ),
+        (
+            "classifier refusal",
+            row("The classifier stopped the worker. Merge PR 8?", "", ""),
+        ),
+        ("denied in why", {
+            let mut d = row("Merge PR 9?", "", "");
+            d.as_object_mut()
+                .unwrap()
+                .insert("why".into(), json!("the merge was denied"));
+            d
+        }),
         ("auto mode refusal in why", {
             let mut d = row("Merge PR 1779?", "", "");
             d.as_object_mut()
@@ -130,8 +141,23 @@ fn settles_only_in_its_repo() {
 
     let mut read = RungFacts::default();
     read.pr_open.insert(("/repo".into(), 1281), false);
+    read.repos.insert("/repo".into(), "github.com/o/new".into());
+    assert!(!settled(1281, &data, &nodes, &read), "node repo unknown");
+    read.pr_repos
+        .insert("x-a".into(), vec!["github.com/o/new".into()]);
     assert!(
         settled(1281, &data, &nodes, &read),
         "read closed through cwd"
+    );
+    // The same number in this repo says nothing about a node of another.
+    read.pr_repos
+        .insert("x-a".into(), vec!["github.com/o/web".into()]);
+    assert!(!settled(1281, &data, &nodes, &read), "node of another repo");
+    read.pr_repos.clear();
+    read.node_cwds.insert("x-a".into(), "/web".into());
+    read.repos.insert("/web".into(), "github.com/o/web".into());
+    assert!(
+        !settled(1281, &data, &nodes, &read),
+        "project of another repo"
     );
 }

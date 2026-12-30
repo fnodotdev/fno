@@ -5,14 +5,17 @@
 
 use serde::Deserialize;
 use serde_json::Value;
+use std::path::Path;
 
 /// Words that say a permission check stopped the asker. Only the person can
 /// lift that, so the row is never a merge question.
-const REFUSAL_MARKS: [&str; 4] = [
+const REFUSAL_MARKS: [&str; 6] = [
     "auto mode",
     "auto-mode",
     "permission check",
     "permission refus",
+    "classifier",
+    "denied",
 ];
 
 /// The fields of a stored question row this reads. A row that does not parse is
@@ -193,8 +196,9 @@ fn offers_merge(options: &[Offered]) -> bool {
 }
 
 /// The merge a row asks for already happened, or the PR closed, in the repo
-/// the row was asked from. Either the REST read through the asker's cwd says
-/// so, or one of the row's nodes records that PR merged in that same repo.
+/// the row was asked from. Either one of the row's nodes records that PR
+/// merged in that repo, or the REST read through the asker's cwd says so and no
+/// node points at another repo.
 pub(crate) fn settled(
     pr: u64,
     data: &Value,
@@ -202,41 +206,68 @@ pub(crate) fn settled(
     facts: &crate::question_sweep::RungFacts,
 ) -> bool {
     let cwd = crate::needs::row_cwd(data);
-    if facts.pr_open.get(&(cwd.to_string(), pr)) == Some(&false) {
-        return true;
-    }
     let Some(repo) = facts.repos.get(cwd) else {
         return false;
     };
-    nodes.iter().any(|node| {
+    let merged = nodes.iter().any(|node| {
         facts
             .merged_repos
             .get(node)
             .is_some_and(|merged| merged.iter().any(|(p, r)| *p == pr && r == repo))
-    })
+    });
+    // The same number is another PR in another repo, so the cwd's answer
+    // counts only when every node is known to sit in the cwd's repo.
+    merged
+        || (facts.pr_open.get(&(cwd.to_string(), pr)) == Some(&false)
+            && nodes.iter().all(|node| sits_in(node, repo, facts)))
 }
 
-/// The repo of each cwd a merge question was asked from. A removed worktree
-/// reads from its nearest directory that still exists.
-pub(crate) fn repos_of(raw: &str) -> std::collections::BTreeMap<String, String> {
-    let (asked, closed) = crate::needs::open_question_rows(raw);
-    let mut out = std::collections::BTreeMap::new();
-    for (qid, data) in &asked {
-        let cwd = crate::needs::row_cwd(data);
-        if cwd.is_empty() || closed.contains(qid) || merge_ask(data).is_none() {
-            continue;
-        }
-        if out.contains_key(cwd) {
-            continue;
-        }
-        let dir = std::path::Path::new(cwd)
-            .ancestors()
-            .find(|dir| dir.is_dir());
-        if let Some(repo) = dir.and_then(crate::finalize::repo_identity_from_git_remote) {
-            out.insert(cwd.to_string(), repo);
-        }
+/// Whether the node is known to sit in `repo`: every PR URL it carries names
+/// it, or, with no PR stamped, its project checkout does. Unknown is no.
+fn sits_in(node: &str, repo: &str, facts: &crate::question_sweep::RungFacts) -> bool {
+    match facts.pr_repos.get(node).filter(|repos| !repos.is_empty()) {
+        Some(repos) => repos.iter().all(|r| r == repo),
+        None => facts
+            .node_cwds
+            .get(node)
+            .and_then(|cwd| facts.repos.get(cwd))
+            .is_some_and(|r| r == repo),
     }
-    out
+}
+
+/// The repo of each cwd an open merge question was asked from, and of each
+/// project checkout its nodes name. A removed worktree reads from its nearest
+/// directory that still exists.
+pub(crate) fn repos_of(
+    raw: &str,
+    node_cwds: &std::collections::BTreeMap<String, String>,
+) -> std::collections::BTreeMap<String, String> {
+    let (asked, closed) = crate::needs::open_question_rows(raw);
+    let mut cwds = std::collections::BTreeSet::new();
+    for (qid, data) in &asked {
+        if closed.contains(qid) || merge_ask(data).is_none() {
+            continue;
+        }
+        cwds.insert(crate::needs::row_cwd(data).to_string());
+        cwds.extend(
+            crate::needs::question_nodes(data)
+                .iter()
+                .filter_map(|node| node_cwds.get(node).cloned()),
+        );
+    }
+    cwds.into_iter()
+        .filter(|cwd| !cwd.is_empty())
+        .filter_map(|cwd| {
+            let repo = repo_of(Path::new(&cwd))?;
+            Some((cwd, repo))
+        })
+        .collect()
+}
+
+/// `host/owner/repo` of the checkout at `cwd`.
+pub(crate) fn repo_of(cwd: &Path) -> Option<String> {
+    let dir = cwd.ancestors().find(|dir| dir.is_dir())?;
+    crate::finalize::repo_identity_from_git_remote(dir)
 }
 
 /// The hop action that records the sweep's move off the user's board, so it

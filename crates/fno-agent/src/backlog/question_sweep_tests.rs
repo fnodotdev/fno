@@ -42,6 +42,8 @@ fn fixture_read(
         statuses: statuses.iter().cloned().collect(),
         merged_prs: Default::default(),
         merged_repos: Default::default(),
+        pr_repos: Default::default(),
+        node_cwds: Default::default(),
         repos: Default::default(),
         raw: raw.as_str().into(),
         ..Default::default()
@@ -62,6 +64,8 @@ fn fixture_read_merged(
             statuses: statuses.iter().cloned().collect(),
             merged_prs,
             merged_repos: Default::default(),
+            pr_repos: Default::default(),
+            node_cwds: Default::default(),
             repos: Default::default(),
             raw: raw.as_str().into(),
             ..Default::default()

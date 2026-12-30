@@ -130,7 +130,11 @@ pub(crate) struct RungFacts {
     /// node id -> (merged PR, `host/owner/repo` of its URL), so a merge
     /// question matches the repo as well as the number.
     pub merged_repos: std::collections::BTreeMap<String, Vec<(u64, String)>>,
-    /// asker cwd -> `host/owner/repo`, for the open merge questions.
+    /// node id -> the repo of every PR URL it carries, merged or not.
+    pub pr_repos: std::collections::BTreeMap<String, Vec<String>>,
+    /// node id -> its project checkout.
+    pub node_cwds: std::collections::BTreeMap<String, String>,
+    /// cwd -> `host/owner/repo`, for the open merge questions.
     pub repos: std::collections::BTreeMap<String, String>,
     /// (asker cwd, PR) -> open, for the PRs a closing door read. The hot
     /// attention read leaves this empty: an unread PR only keeps a row open.
@@ -152,6 +156,8 @@ impl RungFacts {
             && self.titles == other.titles
             && self.merged_prs == other.merged_prs
             && self.merged_repos == other.merged_repos
+            && self.pr_repos == other.pr_repos
+            && self.node_cwds == other.node_cwds
     }
 }
 
@@ -221,7 +227,7 @@ pub(crate) fn with_answers(
         .map(|path| crate::question_probe::load_cache(&path))
         .unwrap_or_default();
     facts.decided = decided_keys();
-    facts.repos = crate::merge_ask::repos_of(&facts.raw);
+    facts.repos = crate::merge_ask::repos_of(&facts.raw, &facts.node_cwds);
     facts
 }
 
@@ -253,6 +259,7 @@ fn status_rows(graph: &Path, ids: Option<Vec<String>>) -> Option<Vec<serde_json:
                     "title",
                     "pr_number",
                     "pr_url",
+                    "cwd",
                     "merge_status",
                     "additional_prs",
                 ]
@@ -292,6 +299,7 @@ struct RungRow {
     merge_status: Option<String>,
     pr_number: Option<u64>,
     pr_url: Option<String>,
+    cwd: Option<String>,
     additional_prs: Option<Vec<LaterPr>>,
 }
 
@@ -320,6 +328,18 @@ fn rung_facts(rows: Option<std::sync::Arc<Vec<serde_json::Value>>>) -> RungFacts
             // additional_prs and feed the same rule.
             let repo =
                 |url: Option<&str>| url.and_then(crate::merge_grant::qualified_repo_from_pr_url);
+            let stamped: Vec<String> = row
+                .additional_prs
+                .iter()
+                .flatten()
+                .map(|item| item.url.as_deref())
+                .chain([row.pr_url.as_deref()])
+                .filter_map(repo)
+                .collect();
+            facts.pr_repos.insert(id.to_string(), stamped);
+            if let Some(cwd) = row.cwd {
+                facts.node_cwds.insert(id.to_string(), cwd);
+            }
             let mut merged: Vec<(u64, Option<String>)> = Vec::new();
             if row.merge_status.as_deref() == Some("merged") {
                 if let Some(pr) = row.pr_number {

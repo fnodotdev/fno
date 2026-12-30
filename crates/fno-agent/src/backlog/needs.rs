@@ -963,6 +963,8 @@ pub(crate) fn read_items(home: &AgentsHome, cwd: &Path) -> ItemsRead {
             titles: facts.titles,
             merged_prs: facts.merged_prs,
             merged_repos: facts.merged_repos,
+            pr_repos: facts.pr_repos,
+            node_cwds: facts.node_cwds,
             repos: facts.repos,
             ..Default::default()
         }),
@@ -2018,7 +2020,7 @@ pub(crate) fn stale_user_asks(
 }
 
 /// A question's node set: the `node` field plus every `blocks` entry.
-fn question_nodes(data: &Value) -> Vec<String> {
+pub(crate) fn question_nodes(data: &Value) -> Vec<String> {
     let mut nodes: Vec<String> = data
         .get("node")
         .and_then(Value::as_str)

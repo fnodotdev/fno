@@ -1276,7 +1276,7 @@ already waits ({}). Answer it or clear it; the asker amends it with a \
         let mut facts = crate::question_sweep::read_closed_rung_facts(&cwd, home);
         let merged = merge_pr.and_then(|pr| {
             let row = json!({"cwd": req.cwd});
-            if let Some(repo) = crate::finalize::repo_identity_from_git_remote(&cwd) {
+            if let Some(repo) = crate::merge_ask::repo_of(&cwd) {
                 facts
                     .repos
                     .insert(crate::needs::row_cwd(&row).to_string(), repo);
