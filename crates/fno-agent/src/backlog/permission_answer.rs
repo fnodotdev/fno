@@ -7,6 +7,21 @@
 
 use crate::paths::AgentsHome;
 
+/// What the answer door said when it refused, in its own words.
+#[derive(Debug, PartialEq)]
+pub(crate) struct DoorRefusal(String);
+
+/// Why an inbox answer to a permission ask was not sent.
+#[derive(Debug, PartialEq, thiserror::Error)]
+pub(crate) enum AnswerError {
+    #[error("no call waits on this question any more")]
+    NothingWaits,
+    #[error("answer allow_once or deny. Or run: {command}")]
+    BadChoice { command: String },
+    #[error("{why}\nAnswer it at your terminal: {command}")]
+    Refused { why: String, command: String },
+}
+
 /// The worker that waits, and the token of the call it waits on. Both come from
 /// the holder's own record, never from the question's words.
 fn waiting(home: &AgentsHome, question_id: &str) -> Option<(String, String)> {
@@ -32,7 +47,11 @@ fn waiting(home: &AgentsHome, question_id: &str) -> Option<(String, String)> {
 }
 
 /// `None` when `id` is no permission ask: the ordinary close handles it.
-pub(crate) fn answer(home: &AgentsHome, id: &str, text: &str) -> Option<Result<String, String>> {
+pub(crate) fn answer(
+    home: &AgentsHome,
+    id: &str,
+    text: &str,
+) -> Option<Result<String, AnswerError>> {
     let qid = crate::numbers::resolve('q', id).unwrap_or_else(|| id.to_string());
     let index = crate::provider_cap::questions_path(home);
     let open = crate::outstanding::read_open_questions(&index).ok()?;
@@ -44,30 +63,30 @@ pub(crate) fn answer(home: &AgentsHome, id: &str, text: &str) -> Option<Result<S
     marked.then(|| send(waiting(home, &qid), text.trim(), &run_door))
 }
 
-fn run_door(argv: &[String]) -> Result<String, String> {
+fn run_door(argv: &[String]) -> Result<String, DoorRefusal> {
     let out = std::process::Command::new(crate::mail_cli::send_raw::agents_binary())
         .args(argv)
         .output()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| DoorRefusal(e.to_string()))?;
     let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).trim().to_string();
     if out.status.success() {
         Ok(text(&out.stdout))
     } else {
-        Err(text(&out.stderr))
+        Err(DoorRefusal(text(&out.stderr)))
     }
 }
 
 fn send(
     waiting: Option<(String, String)>,
     choice: &str,
-    door: &dyn Fn(&[String]) -> Result<String, String>,
-) -> Result<String, String> {
+    door: &dyn Fn(&[String]) -> Result<String, DoorRefusal>,
+) -> Result<String, AnswerError> {
     let Some((worker, token)) = waiting else {
-        return Err("no call waits on this question any more".to_string());
+        return Err(AnswerError::NothingWaits);
     };
     let command = crate::thread_permission::answer_command(&worker, "allow_once|deny", &token);
     if !matches!(choice, "allow_once" | "deny") {
-        return Err(format!("answer allow_once or deny. Or run: {command}"));
+        return Err(AnswerError::BadChoice { command });
     }
     let argv = [
         "mail",
@@ -79,7 +98,7 @@ fn send(
         &token,
     ]
     .map(str::to_string);
-    door(&argv).map_err(|why| format!("{why}\nAnswer it at your terminal: {command}"))
+    door(&argv).map_err(|DoorRefusal(why)| AnswerError::Refused { why, command })
 }
 
 #[cfg(test)]
@@ -101,15 +120,17 @@ mod tests {
         );
 
         // A caller the door refuses gets the command, and no other path.
-        let refused = send(held(), "allow_once", &|_| Err("only the user".to_string()));
-        let line = refused.unwrap_err();
+        let refused = send(held(), "allow_once", &|_| {
+            Err(DoorRefusal("only the user".to_string()))
+        });
+        let line = refused.unwrap_err().to_string();
         assert!(line.contains("only the user"), "{line}");
         assert!(
             line.contains("fno mail ask w1 --answer allow_once|deny --approval tok"),
             "{line}"
         );
 
-        let never = |_: &[String]| -> Result<String, String> { panic!("nothing to send") };
+        let never = |_: &[String]| -> Result<String, DoorRefusal> { panic!("nothing to send") };
         assert!(send(None, "deny", &never).is_err());
         assert!(send(held(), "allow_always", &never).is_err());
     }
