@@ -260,16 +260,17 @@ async fn stop_body(ctx: &Ctx, req: &Request) -> (Response, Option<RegistryEntry>
             if let Some(thread) = rm_teardown::codex_thread_id(&entry) {
                 let turn = crate::codex_inject::thread_turn(thread, &mut read_budget).await;
                 if turn == Ok(crate::codex_inject::ThreadTurn::Quiet) {
-                    ended = Ok("no-turn: re-attach refused".to_string());
+                    ended = Ok("no-turn: the server says that no turn runs".to_string());
                 }
             }
         }
         let interrupt_report = match ended {
             Ok(report) => report,
-            // Keep the handle and leave the row non-terminal. The actor still
-            // holds the interrupt handle for the live turn, so a retry can
-            // reach it, and a terminal row would also make the thread
-            // invisible to `codex_thread_recovery_candidate`.
+            // Leave the row non-terminal: a terminal row would make the thread
+            // invisible to `codex_thread_recovery_candidate`. A turn that did
+            // not settle keeps its handle, so a retry can reach it. The
+            // refusal of the last read has dropped the handle, so the next
+            // stop re-attaches from the row.
             Err(interrupt_report) => {
                 let _ = ctx.emitter.emit(
                     "agent_stop_refused",
