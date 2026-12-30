@@ -1128,7 +1128,8 @@ async fn forced_codex_stop_preserves_a_recent_typed_turn() {
 
 /// A stored-exited thread row answers by what the shared server says. A thread
 /// it no longer holds is over, a quiet held one stops, a running turn is
-/// interrupted first, and a turn with no id or an unreadable server refuses.
+/// interrupted first, and a turn with no id or a server that does not answer
+/// refuses.
 /// Two threads: the loaded read blocks its caller, and the fake server runs on
 /// this runtime.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1221,15 +1222,37 @@ async fn a_stored_exited_thread_row_is_proved_by_the_shared_server() {
         })
         .await;
     }
-    // No server listens: the reading fails, so nothing is stopped or released.
+    // A missing or refused socket is a server that is gone, so the row is over.
+    // A server that accepts and does not answer refuses.
     let _guard = crate::path_test_guard();
-    let home = tmp_home("noserver");
-    let _codex = crate::claims::EnvVarGuard::set("CODEX_HOME", home.root().to_str().unwrap());
-    let ctx = test_ctx(home.clone(), PathBuf::from("/nonexistent"));
-    let row = thread_entry("t", AgentStatus::Exited, None);
-    state::update_registry(&home.registry_json(), |registry| registry.entries.push(row)).unwrap();
-    let stop = handle_stop(&ctx, &Request::new(1, "agent.stop", json!({"name": "t"}))).await;
-    let message = &stop.error().expect("an unreadable server refuses").message;
-    assert!(message.contains("no claim was released"), "{message}");
-    std::fs::remove_dir_all(home.root()).ok();
+    for tag in ["nosock", "refused", "silent"] {
+        let home = short_home(tag);
+        let _codex = crate::claims::EnvVarGuard::set("CODEX_HOME", home.root().to_str().unwrap());
+        let control = home.root().join("app-server-control");
+        std::fs::create_dir_all(&control).unwrap();
+        let sock = control.join("app-server-control.sock");
+        // A dropped listener leaves its socket file, which refuses. A held one
+        // connects and never answers.
+        let listener =
+            (tag != "nosock").then(|| std::os::unix::net::UnixListener::bind(&sock).unwrap());
+        let held = listener.filter(|_| tag == "silent");
+        let ctx = test_ctx(home.clone(), PathBuf::from("/nonexistent"));
+        let row = thread_entry("t", AgentStatus::Exited, None);
+        state::update_registry(&home.registry_json(), |registry| registry.entries.push(row))
+            .unwrap();
+        let stop = handle_stop(&ctx, &Request::new(1, "agent.stop", json!({"name": "t"}))).await;
+        if tag == "silent" {
+            let message = &stop.error().expect(tag).message;
+            assert!(message.contains("no claim was released"), "{message}");
+        } else {
+            let result = stop.result().expect(tag);
+            assert_eq!(
+                result.get("already_exited"),
+                Some(&json!(true)),
+                "{tag}: {result}"
+            );
+        }
+        drop(held);
+        std::fs::remove_dir_all(home.root()).ok();
+    }
 }

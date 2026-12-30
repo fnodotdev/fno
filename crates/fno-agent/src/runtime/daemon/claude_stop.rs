@@ -422,12 +422,11 @@ pub(super) fn exited_row_verdict(
                 Ok(true) => {
                     return ExitedRowVerdict::Live(format!("codex has thread {thread} loaded"))
                 }
-                Ok(false) => {}
+                // A missing or refused socket: the server and its turns are
+                // gone.
+                Ok(false) | Err("no-daemon") => {}
                 Err(reason) => {
-                    unreadable = Some(format!(
-                        "codex's loaded threads did not answer ({reason}); \
-                         `codex app-server daemon start` brings the server up"
-                    ));
+                    unreadable = Some(format!("codex's loaded threads did not answer ({reason})"));
                 }
             },
         }
