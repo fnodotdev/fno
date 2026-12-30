@@ -1698,6 +1698,18 @@ impl HeldFold {
     }
 }
 
+/// A question that asks for one PR's merge is moot once that PR merged or
+/// closed in the asker's repo, whatever class it holds.
+fn merge_ask_reason(
+    data: &Value,
+    nodes: &[String],
+    facts: &crate::question_sweep::RungFacts,
+) -> Option<String> {
+    let pr = crate::merge_ask::merge_ask(data)
+        .filter(|pr| crate::merge_ask::settled(*pr, data, nodes, facts))?;
+    Some(format!("pr-merged: PR {pr} merged or closed"))
+}
+
 /// Rule 5 of the fold: a live decision names this ask by question id, or
 /// by its exact subject (no node id) when the decision is newer than the ask.
 /// A user-class ask waits for the user, so a decision someone else filed
@@ -1812,15 +1824,7 @@ pub(crate) fn settled_questions(
                 break;
             }
         }
-        // 1b. A question that asks for this PR's merge is moot once the PR
-        // merged or closed in the asker's repo, whatever class it holds.
-        if reason.is_none() {
-            if let Some(pr) = crate::merge_ask::merge_ask(data)
-                .filter(|pr| crate::merge_ask::settled(*pr, data, &nodes, facts))
-            {
-                reason = Some(format!("pr-merged: PR {pr} merged or closed"));
-            }
-        }
+        reason = reason.or_else(|| merge_ask_reason(data, &nodes, facts));
         // 2. superseded: a newer open ask in this head family on this
         // node. The map holds the family's newest, so any other id it
         // holds is newer than this row.

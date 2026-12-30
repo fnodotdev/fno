@@ -471,7 +471,10 @@ fn move_merge_questions(
     let mut errors = Vec::new();
     let ts = crate::provider_cap::epoch_to_rfc3339(now);
     for (qid, mut data) in crate::merge_ask::on_the_users_board(&facts.raw, settled) {
-        let text = |key: &str| data[key].as_str().unwrap_or("").to_string();
+        let text = |key: &str| {
+            let value = data.get(key).and_then(serde_json::Value::as_str);
+            value.unwrap_or("").to_string()
+        };
         let cwd = PathBuf::from(text("cwd").trim());
         if !(ladder.on)(&cwd) {
             continue;
@@ -507,7 +510,10 @@ fn move_merge_questions(
             "a merge is the team's, not the user's",
             &ts,
         );
-        if let Some(hop) = row["data"]["via"].as_array_mut().and_then(|v| v.last_mut()) {
+        let via = row
+            .pointer_mut("/data/via")
+            .and_then(serde_json::Value::as_array_mut);
+        if let Some(hop) = via.and_then(|v| v.last_mut()) {
             hop["action"] = json!(crate::merge_ask::MERGE_HOP);
         }
         match crate::provider_cap::append_questions_row(index, &row) {
