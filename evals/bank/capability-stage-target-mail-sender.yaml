@@ -4,7 +4,7 @@
 # resumed, while the direct path always carried the name. The lane must make
 # the recovery envelope carry the sender's own registry handle.
 id: capability-stage-target-mail-sender
-tier: capability
+tier: regression
 prompt: |
   Work only inside evals/fixtures/stage-tasks/mail-sender/.
 
