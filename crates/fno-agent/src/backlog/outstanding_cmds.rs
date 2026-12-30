@@ -524,25 +524,25 @@ pub(crate) fn run_clear_cmd(args: &[String]) -> i32 {
     }
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let home = crate::paths::AgentsHome::from_env();
-    // An answered permission ask goes to its approval, not to a mailbox.
+    // A permission ask is answered at its approval or stays open: no answer to
+    // a mailbox and no withdrawal closes it from here.
     let mut unanswered = 0;
-    if let Some(text) = answer_text.as_deref().filter(|_| ground.is_none()) {
-        ids.retain(|id| {
-            let Some(outcome) = super::permission_answer::answer(&home, id, text) else {
-                return true;
-            };
-            match outcome {
-                Ok(receipt) => println!("outstanding: {id}: {receipt}"),
-                Err(refusal) => {
-                    eprintln!("outstanding: {id} stays open: {refusal}");
-                    unanswered = 1;
-                }
+    let text = answer_text.as_deref().filter(|_| ground.is_none());
+    ids.retain(|id| {
+        let Some(outcome) = super::permission_answer::answer(&home, id, text) else {
+            return true;
+        };
+        match outcome {
+            Ok(receipt) => println!("outstanding: {id}: {receipt}"),
+            Err(refusal) => {
+                eprintln!("outstanding: {id} stays open: {refusal}");
+                unanswered = 1;
             }
-            false
-        });
-        if ids.is_empty() {
-            return unanswered;
         }
+        false
+    });
+    if ids.is_empty() {
+        return unanswered;
     }
     let request = crate::question_clear::ClearRequest {
         ids,

@@ -46,11 +46,13 @@ fn waiting(home: &AgentsHome, question_id: &str) -> Option<(String, String)> {
     })
 }
 
-/// `None` when `id` is no permission ask: the ordinary close handles it.
+/// `None` when `id` is no permission ask: the ordinary close handles it. A
+/// permission ask never takes that close, so `text` is `None` for a close that
+/// carries no answer, and it is refused.
 pub(crate) fn answer(
     home: &AgentsHome,
     id: &str,
-    text: &str,
+    text: Option<&str>,
 ) -> Option<Result<String, AnswerError>> {
     let qid = crate::numbers::resolve('q', id).unwrap_or_else(|| id.to_string());
     let index = crate::provider_cap::questions_path(home);
@@ -60,7 +62,7 @@ pub(crate) fn answer(
         .subject
         .as_deref()
         .is_some_and(|s| s.contains(crate::thread_permission::SUBJECT_MARK));
-    marked.then(|| send(waiting(home, &qid), text.trim(), &run_door))
+    marked.then(|| send(waiting(home, &qid), text.map(str::trim), &run_door))
 }
 
 fn run_door(argv: &[String]) -> Result<String, DoorRefusal> {
@@ -78,16 +80,16 @@ fn run_door(argv: &[String]) -> Result<String, DoorRefusal> {
 
 fn send(
     waiting: Option<(String, String)>,
-    choice: &str,
+    choice: Option<&str>,
     door: &dyn Fn(&[String]) -> Result<String, DoorRefusal>,
 ) -> Result<String, AnswerError> {
     let Some((worker, token)) = waiting else {
         return Err(AnswerError::NothingWaits);
     };
     let command = crate::thread_permission::answer_command(&worker, "allow_once|deny", &token);
-    if !matches!(choice, "allow_once" | "deny") {
+    let Some(choice @ ("allow_once" | "deny")) = choice else {
         return Err(AnswerError::BadChoice { command });
-    }
+    };
     let argv = [
         "mail",
         "ask",
@@ -109,7 +111,7 @@ mod tests {
     fn an_inbox_answer_takes_the_answer_door_and_a_refusal_names_the_command() {
         let held = || Some(("w1".to_string(), "tok".to_string()));
         let asked = std::cell::RefCell::new(Vec::new());
-        let sent = send(held(), "allow_once", &|argv| {
+        let sent = send(held(), Some("allow_once"), &|argv| {
             asked.borrow_mut().push(argv.join(" "));
             Ok("sent".to_string())
         });
@@ -120,7 +122,7 @@ mod tests {
         );
 
         // A caller the door refuses gets the command, and no other path.
-        let refused = send(held(), "allow_once", &|_| {
+        let refused = send(held(), Some("allow_once"), &|_| {
             Err(DoorRefusal("only the user".to_string()))
         });
         let line = refused.unwrap_err().to_string();
@@ -131,7 +133,13 @@ mod tests {
         );
 
         let never = |_: &[String]| -> Result<String, DoorRefusal> { panic!("nothing to send") };
-        assert!(send(None, "deny", &never).is_err());
-        assert!(send(held(), "allow_always", &never).is_err());
+        assert!(send(None, Some("deny"), &never).is_err());
+        assert!(send(held(), Some("allow_always"), &never).is_err());
+        // A withdrawal carries no answer: it is refused, never closed.
+        let withdrawn = send(held(), None, &never).unwrap_err().to_string();
+        assert!(
+            withdrawn.contains("fno mail ask w1 --answer"),
+            "{withdrawn}"
+        );
     }
 }
