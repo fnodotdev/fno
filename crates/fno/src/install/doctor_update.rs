@@ -412,13 +412,8 @@ fn install_newest_published_arm(
         }
     };
     let newest_rev = match crate::update_prebuilt::newest_published(platform) {
-        Ok(Some(rev)) => rev,
-        Ok(None) => {
-            return wait(format!("no published build for {platform} at all"));
-        }
-        Err(why) => {
-            return wait(format!("cannot list the published builds ({why})"));
-        }
+        Ok(rev) => rev,
+        Err(why) => return wait(why),
     };
     let got12: String = newest_rev.chars().take(12).collect();
     let eta = subtree.and_then(|rev| publish_eta(repo, rev));
@@ -557,9 +552,7 @@ fn resolve_last_green(
         }
         return Ok(Some((rev, crates)));
     }
-    let published = crate::update_prebuilt::newest_published(platform)
-        .map_err(|why| format!("cannot list the published builds ({why})"))?
-        .ok_or_else(|| format!("no published build for {platform} at all"))?;
+    let published = crate::update_prebuilt::newest_published(platform)?;
     if rust_subtree_rev(source).as_deref() == Some(published.as_str()) {
         return Ok(None);
     }
@@ -1793,6 +1786,34 @@ fn chained_restart_if_drifted(binary: &Path, dry_run: bool) {
     }
 }
 
+/// What the `--adopt` door's closing line adds. The swap already restarted a
+/// drifted daemon through `pr-watch refresh`, so this only reads the result.
+pub(crate) fn adopt_closing_note(agent: &Path) -> String {
+    let home = fno_agent::paths::AgentsHome::from_env();
+    if let Some(hold) = fno_agent::hold_marker::read_hold(&home) {
+        return adopt_restart_note(Some(&hold.reason), None);
+    }
+    adopt_restart_note(None, daemon_verdict(agent, None).err().as_deref())
+}
+
+/// Empty when there is no hold and no problem to report.
+pub(crate) fn adopt_restart_note(hold: Option<&str>, problem: Option<&str>) -> String {
+    if let Some(reason) = hold {
+        return format!(
+            " The daemon restart is held ({reason}). `fno restart --release` lifts the hold and starts the new daemon. Your agents keep running."
+        );
+    }
+    let Some(line) = problem else {
+        return String::new();
+    };
+    let run = if line.contains("run `fno restart`") {
+        ""
+    } else {
+        " Run `fno restart`."
+    };
+    format!(" But {line}.{run} It restarts the daemon, and your agents keep running.")
+}
+
 /// Why the chained restart did not succeed.
 pub(crate) struct RestartFailure {
     line: String,
@@ -1802,6 +1823,10 @@ pub(crate) struct RestartFailure {
 
 /// Set for the whole run by `--no-restart`.
 static NO_RESTART: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+/// Whether this run was started with `--no-restart`.
+pub(crate) fn no_restart() -> bool {
+    NO_RESTART.get().is_some()
+}
 static RESTART_FAILURE: std::sync::OnceLock<RestartFailure> = std::sync::OnceLock::new();
 
 pub(crate) fn restart_failure(

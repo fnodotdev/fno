@@ -20,6 +20,8 @@ Releases before 0.4.8 were built in a private repository. Their entries here sum
 
 * Your configured spawn defaults now count. `provider`, `as`, `model`, `effort` and `permission_mode` under `agents.defaults` and `agents.profiles` reach `fno agent spawn` as if you had typed the flags, so values you set long ago start to apply. A typed flag still wins, and fno names each value it cannot apply. A project file can set only `effort` of these, and fno prints which file set it. A saved `permission_mode` that skips every check is named at launch, and a saved word the harness does not know is left out. A codex pane now takes `--effort`, and a typed `-c` is refused only for a key fno already sets.
 
+* After fno update, run fno restart once, not fno restart --mux, which ends live mux sessions. Your agents keep running.
+
 * Project config no longer changes agent launch protections. How an agent starts comes from your own config and the command you type. fno prints one line for each project setting it leaves out. To keep such a setting, put it in your own `~/.fno/config.toml`.
 
 * `fno backlog update` reads only the rows and plans its change can affect. A write that lost a race repeats only that small read. Before, each update read the whole backlog and opened every plan file. After a hand edit moves a plan to ready, its node is offered at once.
@@ -36,6 +38,8 @@ Releases before 0.4.8 were built in a private repository. Their entries here sum
 * The stranded sweep no longer pushes a branch, to any remote. It pushed idle branches with unfinished work and no PR, also to a public origin. It now keeps each such head under a local `refs/fno/salvage/` ref. The cost: fno makes no off-machine copy of unfinished work. To get one, push the branch yourself. `fno doctor` names the dead git key `fno.salvageRemoteMirror` and the command that removes it.
 
 ### Fixed
+
+* Claude Code's plan mode works again after you install fno. Before, fno refused the plan file, and the approval screen showed no plan. A `docs/plans/` file of your own is also free in a project fno does not manage.
 
 * OpenCode edits name their file to the guards. Before, a second OpenCode task was refused edits in its own task folder. A patch is judged once for each file it names.
 

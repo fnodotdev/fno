@@ -391,6 +391,85 @@ pub(crate) fn read_mux_members() -> Result<Vec<(String, String)>, String> {
     Ok(out)
 }
 
+/// The portals the mux persisted: each names the session it shows.
+#[derive(Default)]
+pub(crate) struct PortalSeats(Vec<fno_proto::PortalSlot>);
+
+impl PortalSeats {
+    /// Read every squad store that can name a row of `home`: the default
+    /// server's `squads.json` and each named server's `squads.<name>.json`,
+    /// under the state root's mux folder and, for a `FNO_AGENT_HOME` mux,
+    /// beside the registry. A missing or unreadable store reads as no portal:
+    /// a row keeps only on a positive fact.
+    pub(crate) fn read(home: &crate::paths::AgentsHome) -> Self {
+        let mut dirs = vec![home.root().to_path_buf()];
+        if let Some(root) = home.root().parent() {
+            let store = crate::state_layout::place(root, "squads.json");
+            dirs.extend(store.parent().map(std::path::Path::to_path_buf));
+        }
+        let stores = dirs
+            .iter()
+            .filter_map(|dir| std::fs::read_dir(dir).ok())
+            .flat_map(|files| files.flatten())
+            .filter(|file| {
+                let name = file.file_name();
+                let name = name.to_string_lossy();
+                name.starts_with("squads.") && name.ends_with(".json")
+            });
+        Self(
+            stores
+                .filter_map(|file| std::fs::read_to_string(file.path()).ok())
+                .flat_map(|raw| Self::parse(&raw))
+                .collect(),
+        )
+    }
+
+    fn parse(raw: &str) -> Vec<fno_proto::PortalSlot> {
+        #[derive(Default, serde::Deserialize)]
+        struct Store {
+            #[serde(default)]
+            squads: Vec<Squad>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Squad {
+            #[serde(default)]
+            tab_trees: Vec<Tree>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Tree {
+            #[serde(default)]
+            slots: Vec<Slot>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Slot {
+            #[serde(default)]
+            portal: Option<fno_proto::PortalSlot>,
+        }
+        let store: Store = serde_json::from_str(raw).unwrap_or_default();
+        store
+            .squads
+            .into_iter()
+            .flat_map(|squad| squad.tab_trees)
+            .flat_map(|tree| tree.slots)
+            .filter_map(|slot| slot.portal)
+            .collect()
+    }
+
+    /// Does a portal show this row? The captured session id decides. A seat
+    /// captured before its row resolved carries none, so its row key does.
+    pub(crate) fn shows(&self, row: &crate::state::RegistryEntry) -> bool {
+        let sid = row.harness_session_id.as_deref().filter(|s| !s.is_empty());
+        self.0.iter().any(|seat| match seat.session_id.as_deref() {
+            Some(shown) => sid == Some(shown),
+            None => {
+                sid == Some(seat.row.as_str())
+                    || seat.row == row.name
+                    || (!row.short_id.is_empty() && seat.row == row.short_id)
+            }
+        })
+    }
+}
+
 /// The mux squad store, under `mux/` in the state root once the server
 /// migrates it, else the legacy root spelling.
 fn squads_path() -> PathBuf {

@@ -143,9 +143,13 @@ async fn stop_body(ctx: &Ctx, req: &Request) -> (Response, Option<RegistryEntry>
     // confirmed stop; `Gone` keeps the already-exited answer quiet recovery
     // and the claims release read; `CannotRead` never answers `stopped`.
     let mut exited_live: Option<String> = None;
+    let mut verdict_took = std::time::Duration::ZERO;
     let mut pane_child_runs = false;
     if entry.status == AgentStatus::Exited {
-        match off_executor(|| claude_stop::exited_row_verdict(&ctx.home, &entry)) {
+        let asked = std::time::Instant::now();
+        let verdict = off_executor(|| claude_stop::exited_row_verdict(&ctx.home, &entry));
+        verdict_took = asked.elapsed();
+        match verdict {
             claude_stop::ExitedRowVerdict::Gone => {
                 // An exited agent needs no stop work. (Pre-G4 this also force-cleared a
                 // lingering WebSocket driver; the drive surface was retired at G4.)
@@ -242,12 +246,31 @@ async fn stop_body(ctx: &Ctx, req: &Request) -> (Response, Option<RegistryEntry>
         // The interrupt IS the stop now. There is no child to kill: the
         // shared daemon owns the thread, so a turn that survives the bounded
         // settle keeps running there, and the report below says exactly that.
-        let interrupt_report = match rm_teardown::end_codex_thread_confirmed(ctx, &entry).await {
+        // The verdict's read and every read below share one time limit.
+        let mut read_budget = crate::codex_inject::THREAD_READ_LIMIT.saturating_sub(verdict_took);
+        let mut ended =
+            rm_teardown::end_codex_thread_confirmed(ctx, &entry, &mut read_budget).await;
+        // A finished worker can keep its thread loaded after its folder is
+        // gone, and no re-attach works then. A stored-exited row still stops
+        // when the server says that no turn runs.
+        if ended.is_err()
+            && exited_live.is_some()
+            && !ctx.codex_threads.lock().await.contains_key(&name)
+        {
+            if let Some(thread) = rm_teardown::codex_thread_id(&entry) {
+                let turn = crate::codex_inject::thread_turn(thread, &mut read_budget).await;
+                if turn == Ok(crate::codex_inject::ThreadTurn::Quiet) {
+                    ended = Ok("no-turn: the server says that no turn runs".to_string());
+                }
+            }
+        }
+        let interrupt_report = match ended {
             Ok(report) => report,
-            // Keep the handle and leave the row non-terminal. The actor still
-            // holds the interrupt handle for the live turn, so a retry can
-            // reach it, and a terminal row would also make the thread
-            // invisible to `codex_thread_recovery_candidate`.
+            // Leave the row non-terminal: a terminal row would make the thread
+            // invisible to `codex_thread_recovery_candidate`. A turn that did
+            // not settle keeps its handle, so a retry can reach it. The
+            // refusal of the last read has dropped the handle, so the next
+            // stop re-attaches from the row.
             Err(interrupt_report) => {
                 let _ = ctx.emitter.emit(
                     "agent_stop_refused",

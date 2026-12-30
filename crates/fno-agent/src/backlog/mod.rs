@@ -179,6 +179,7 @@ pub mod lint_registry;
 pub mod list_render;
 pub mod list_row;
 pub mod live_store_fence;
+pub(crate) mod merge_ask;
 pub mod needs;
 pub(crate) mod needs_rpc;
 pub mod node_bind;

@@ -2203,14 +2203,6 @@ impl Drop for ShellRc {
     }
 }
 
-/// Probe one keeper socket with a short timeout and return its Identify
-/// reply (keeper pid, child pid, argv, cwd). `None` = nothing lives behind
-/// the socket, or it never answered inside the bound. Shared by
-/// `pane keeper list` and the kill policy's kept/unkept measurement.
-pub fn keeper_identify(sock: &std::path::Path) -> Option<serde_json::Value> {
-    keeper_identify_over(std::os::unix::net::UnixStream::connect(sock).ok()?)
-}
-
 /// What one keeper socket answered. `Gone`: nothing listens behind it, so no
 /// session runs there. `Silent`: something connected or the connect failed for
 /// another reason, and no Identify reply came inside the bound, so the keeper

@@ -254,12 +254,13 @@ fn an_endpoint_delivery_row_never_reenters_the_ladder() {
     record_answer("q-row");
     mark_endpoint_delivery(
         "q-row",
+        "held",
         "the answer endpoint's own send accepted (typed (pane 3))",
         Some("s1"),
     );
     sync_questions();
-    assert!(delivered_row_exists("q-row"));
-    assert!(!delivered_row_exists("q-absent"));
+    assert_eq!(delivered_outcome("q-row").as_deref(), Some("held"));
+    assert_eq!(delivered_outcome("q-absent"), None);
     let mut io = FakeIo {
         posture: String::new(),
         clears: 0,

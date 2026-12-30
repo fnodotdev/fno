@@ -47,6 +47,20 @@ fn record_worker_member_keeps_repeated_names_as_distinct_members() {
     assert!(members.iter().all(|m| m.harness_session_id.is_some()));
     let seat = ("claude".to_string(), "session-two".to_string());
     assert_eq!(core.worker_session_pane.get(&seat), Some(&new));
+
+    // The seat's row is gone and two others share the name: the stored
+    // session id still finds its member.
+    for (row, id) in core
+        .agents
+        .iter_mut()
+        .zip(["session-three", "session-four"])
+    {
+        row.harness_session_id = Some(id.into());
+    }
+    core.record_worker_member(7, "reused-name", new, "/repo", Some("session-two"));
+
+    let members = core.squad_members.get(&7).unwrap();
+    assert_eq!(members.len(), 2, "{members:?}");
 }
 
 #[test]

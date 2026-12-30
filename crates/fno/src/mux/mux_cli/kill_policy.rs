@@ -13,16 +13,55 @@ pub(crate) struct PaneSnapshot {
     pub(crate) child_pid: Option<u32>,
     pub(crate) name: Option<String>,
     pub(crate) session_id: Option<String>,
-    /// Live keeper pid at this pane's id. `None` = unkept: nothing holds
-    /// this pane's pty master across a server death.
-    pub(crate) keeper_pid: Option<u32>,
+    pub(crate) keeper: PaneKeeper,
     /// The operator portal this pane seats, when it is a portal's seat.
     pub(crate) portal: Option<u8>,
 }
 
+/// Who holds a pane's pty master across a server death.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PaneKeeper {
+    /// A keeper answered with its pid.
+    Live(u32),
+    /// A keeper socket that gave no answer inside the probe bound. The keeper
+    /// may still hold the pane, so the pane is never called unkept.
+    Silent,
+    /// Nothing listens: the pane dies with the server.
+    Unkept,
+}
+
+impl PaneKeeper {
+    /// `None` = nothing lives behind the socket, a dead leftover.
+    fn probe(sock: &Path) -> Option<PaneKeeper> {
+        #[derive(serde::Deserialize)]
+        struct Identity {
+            keeper_pid: u32,
+        }
+        match crate::pty::keeper_probe(sock) {
+            crate::pty::KeeperProbe::Gone => None,
+            crate::pty::KeeperProbe::Silent => Some(PaneKeeper::Silent),
+            crate::pty::KeeperProbe::Reply(reply) => Some(
+                serde_json::from_value::<Identity>(reply)
+                    .map_or(PaneKeeper::Silent, |i| PaneKeeper::Live(i.keeper_pid)),
+            ),
+        }
+    }
+}
+
 impl PaneSnapshot {
     pub(crate) fn is_kept(&self) -> bool {
-        self.keeper_pid.is_some()
+        self.keeper != PaneKeeper::Unkept
+    }
+
+    /// What the kill says about a pane it left to a silent keeper.
+    pub(crate) fn silent_note(&self) -> Option<String> {
+        (self.keeper == PaneKeeper::Silent).then(|| {
+            format!(
+                "{}: its keeper did not answer. The pane was not ended. A later server start \
+                 re-adopts it if the keeper answers then; `fno mux pane keeper list` shows it",
+                self.describe()
+            )
+        })
     }
 
     /// The one-line refusal form: pane id, child pid, command, and the
@@ -46,7 +85,11 @@ impl PaneSnapshot {
         serde_json::json!({
             "pane_id": self.pane_id,
             "child_pid": self.child_pid,
-            "keeper_pid": self.keeper_pid,
+            "keeper_pid": match self.keeper {
+                PaneKeeper::Live(pid) => Some(pid),
+                PaneKeeper::Silent | PaneKeeper::Unkept => None,
+            },
+            "keeper_silent": self.keeper == PaneKeeper::Silent,
             "portal": self.portal,
             "name": self.name,
             "session_id": self.session_id,
@@ -65,20 +108,19 @@ pub(crate) fn measure_panes(session: &str) -> Result<Vec<PaneSnapshot>, String> 
         Ok(ServerMsg::PaneList { panes }) => panes,
         _ => return Err("the server answered no pane ls".into()),
     };
-    // Live keeper sockets by pane id. A socket nobody lives behind is not a
-    // keeper: it is a dead leftover, and its pane reads unkept.
-    let mut keepers: std::collections::HashMap<u64, u32> = std::collections::HashMap::new();
-    for (key, path) in crate::pty::keeper_sockets(session) {
-        if let Some(reply) = crate::pty::keeper_identify(&path) {
-            if let Some(pid) = reply.get("keeper_pid").and_then(serde_json::Value::as_u64) {
-                keepers.insert(key, pid as u32);
-            }
-        }
-    }
+    // Keeper sockets by pane id. A socket nobody listens on is not a keeper:
+    // it is a dead leftover, and its pane reads unkept.
+    let keepers: std::collections::HashMap<u64, PaneKeeper> = crate::pty::keeper_sockets(session)
+        .into_iter()
+        .filter_map(|(key, path)| Some((key, PaneKeeper::probe(&path)?)))
+        .collect();
     Ok(panes
         .into_iter()
         .map(|p| PaneSnapshot {
-            keeper_pid: keepers.get(&p.pane_id).copied(),
+            keeper: keepers
+                .get(&p.pane_id)
+                .copied()
+                .unwrap_or(PaneKeeper::Unkept),
             session_id: p.harness_session_id.clone().or_else(|| p.fno_id.clone()),
             child_pid: p.child_pid,
             name: p.name,
@@ -255,7 +297,7 @@ mod tests {
             child_pid: Some(7),
             name: Some("sh".into()),
             session_id: None,
-            keeper_pid: None,
+            keeper: PaneKeeper::Unkept,
             portal,
         }
     }
@@ -279,20 +321,18 @@ mod tests {
     }
 
     #[test]
-    fn partition_sorts_the_five_row_shapes() {
-        let rows = vec![
-            row("idle", "live", true, 0),
-            row("busy", "live", true, 2),
-            row("cur", "live", false, 1),
-            row("stuck", "wedged", false, 0),
-            row("dead", "stale", false, 0),
-        ];
-        let p = partition(&rows);
-        assert_eq!(p.stale_idle, vec!["idle".to_string()]);
-        assert_eq!(p.stale_with_panes, vec!["busy".to_string()]);
-        assert_eq!(p.current_live, vec!["cur".to_string()]);
-        assert_eq!(p.wedged.len(), 1);
-        assert_eq!(p.other, vec!["dead".to_string()]);
+    fn a_silent_keeper_socket_is_never_called_unkept() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sock = dir.path().join("main-1.sock");
+        // Listening, so the probe connects, and no reply ever comes.
+        let listener = std::os::unix::net::UnixListener::bind(&sock).expect("bind");
+        let mut pane = snap(1, None);
+        pane.keeper = PaneKeeper::probe(&sock).expect("a live listener is a keeper");
+        assert_eq!(pane.keeper, PaneKeeper::Silent);
+        assert!(pane.is_kept());
+        assert!(pane.silent_note().is_some());
+        drop(listener);
+        assert_eq!(PaneKeeper::probe(&sock), None, "no listener, no keeper");
     }
 
     #[test]
@@ -325,6 +365,10 @@ mod tests {
             row("dead", "stale", false, 0),
         ];
         let p = partition(&rows);
+        assert_eq!(p.stale_with_panes, vec!["busy".to_string()]);
+        assert_eq!(p.current_live, vec!["cur".to_string()]);
+        assert_eq!(p.wedged.len(), 1);
+        assert_eq!(p.other, vec!["dead".to_string()]);
         let mut targets = selector_targets(Selector::All, &p);
         targets.sort();
         assert_eq!(
@@ -412,6 +456,9 @@ pub fn kill_server(session: &str, json: bool, end_unkept: bool, yes: bool) -> i3
                 }
                 None => (Vec::new(), Vec::new(), true),
             };
+            for note in measured.iter().flatten().filter_map(|p| p.silent_note()) {
+                eprintln!("fno: {note}");
+            }
             let mut note = outcome.note.clone();
             if unmeasured {
                 note.push_str(" (the pane set was unmeasured)");
@@ -441,7 +488,7 @@ pub fn kill_server(session: &str, json: bool, end_unkept: bool, yes: bool) -> i3
                         pane["keeper_pid"]
                             .as_u64()
                             .map(|p| p.to_string())
-                            .unwrap_or_else(|| "?".into()),
+                            .unwrap_or_else(|| "silent".into()),
                         pane["name"].as_str().unwrap_or("unnamed"),
                     );
                 }
@@ -575,6 +622,9 @@ pub fn kill_selector(selector: kill_policy::Selector, json: bool) -> i32 {
                     "failed": true,
                 }));
             continue;
+        }
+        for note in measured.iter().flatten().filter_map(|p| p.silent_note()) {
+            eprintln!("fno: {note}");
         }
         let (preserved, ended) = match &measured {
             Some(panes) => (
