@@ -535,6 +535,7 @@ async fn a_stored_exited_pane_row_is_proved_by_its_pane_child() {
         }
         std::fs::remove_dir_all(home.root()).ok();
     }
+    assert_the_shared_probe_reads_the_keeper();
 }
 
 /// A file standing in for a keeper socket made before this boot.
@@ -548,12 +549,9 @@ fn old_socket(home: &AgentsHome) -> std::path::PathBuf {
 }
 
 /// The probe the other pane readers share: a server that says nothing, or
-/// that lost the pane, is not proof while a keeper holds a child.
-#[test]
-fn the_pane_probe_reads_absent_only_when_no_keeper_holds_a_child() {
-    let _env = crate::claims::test_env_lock()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
+/// that lost the pane, is not proof while a keeper holds a child. The caller
+/// holds the env lock.
+fn assert_the_shared_probe_reads_the_keeper() {
     let sleep = OwnedSleep::spawn();
     let held = format!(
         "printf '%s' '[{{\"session\":\"main\",\"pane_key\":\"7\",\"child_pid\":{}}}]'",
