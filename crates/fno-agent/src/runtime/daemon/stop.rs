@@ -217,17 +217,26 @@ async fn stop_body(ctx: &Ctx, req: &Request) -> (Response, Option<RegistryEntry>
         } else {
             stop_refusal_detail::pane_verdict(&entry)
         };
+        let orphaned = (probe != PaneProbe::Absent)
+            .then(|| {
+                off_executor(|| {
+                    stop_refusal_detail::orphaned_pane_refusal(&name, &mux.session, mux.pane_id)
+                })
+            })
+            .flatten();
         return (
             Response::err(
                 req.id,
                 ErrorCode::InvalidParams,
-                stop_refusal_detail::pane_row_refusal(
-                    &name,
-                    &mux.session,
-                    mux.pane_id,
-                    probe,
-                    precheck.as_ref(),
-                ),
+                orphaned.unwrap_or_else(|| {
+                    stop_refusal_detail::pane_row_refusal(
+                        &name,
+                        &mux.session,
+                        mux.pane_id,
+                        probe,
+                        precheck.as_ref(),
+                    )
+                }),
             ),
             Some(entry),
         );

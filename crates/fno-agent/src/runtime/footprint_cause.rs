@@ -961,7 +961,13 @@ pub(crate) fn bg_socket_pid_map(deadline: Option<Instant>) -> BTreeMap<String, u
         return BTreeMap::new();
     }
     socks.sort();
-    let mut argv: Vec<String> = vec!["-F".into(), "pfn".into(), "--".into()];
+    let mut argv: Vec<String> = vec![
+        "-w".into(),
+        "-nP".into(),
+        "-F".into(),
+        "pfn".into(),
+        "--".into(),
+    ];
     argv.extend(socks.iter().map(|p| p.display().to_string()));
     let Ok(out) = std::process::Command::new("lsof")
         .args(&argv)
@@ -1044,7 +1050,7 @@ fn codex_rollout_pid_map(
     if codex_pids.is_empty() {
         return out;
     }
-    let mut argv: Vec<String> = vec!["-F".into(), "pfn".into()];
+    let mut argv: Vec<String> = vec!["-w".into(), "-nP".into(), "-F".into(), "pfn".into()];
     for pid in &codex_pids {
         argv.push("-p".into());
         argv.push(pid.clone());

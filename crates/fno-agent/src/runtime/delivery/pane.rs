@@ -12,10 +12,41 @@ struct PaneTransport {
     address: String,
     fno_id: Option<String>,
     hold_pass: bool,
+    paste: bool,
+    /// The pane's harness; `None` for the interrupt key, which asks no screen.
+    submit_check: Option<String>,
+}
+
+/// Harnesses whose composer takes a bracketed paste.
+pub(crate) fn takes_paste(harness: &str) -> bool {
+    matches!(harness, "claude" | "codex")
+}
+
+/// `line` as one bracketed paste, so that no screen reads it as single keys. A
+/// line of control bytes (clear, submit, withdraw) stays as it is.
+pub(crate) fn pasted(line: &str) -> String {
+    if line.chars().all(char::is_control) {
+        return line.to_string();
+    }
+    format!("\x1b[200~{line}\x1b[201~")
 }
 
 impl crate::claude_attach::ControlTransport for PaneTransport {
     fn send_line(&mut self, line: &str) -> io::Result<()> {
+        // Read again before the submit and any other control bytes: a screen
+        // can change after the text.
+        if let (true, Some(harness)) = (line.chars().all(char::is_control), &self.submit_check) {
+            if !self.address.parse::<u64>().is_ok_and(|pane| {
+                crate::mail_cli::pane_prepare::takes_submit(&self.server, pane, harness)
+            }) {
+                return Err(io::Error::other("screen does not take text"));
+            }
+        }
+        let framed = if self.paste {
+            pasted(line)
+        } else {
+            line.to_string()
+        };
         let mut cmd = std::process::Command::new(crate::scrape::fno_bin());
         cmd.args([
             "mux",
@@ -42,7 +73,7 @@ impl crate::claude_attach::ControlTransport for PaneTransport {
             .stdin
             .take()
             .expect("piped stdin")
-            .write_all(line.as_bytes())?;
+            .write_all(framed.as_bytes())?;
         let status = child.wait()?;
         if status.success() {
             Ok(())
@@ -82,6 +113,32 @@ pub(super) fn unconfirmable_pane_refusal(
         Ok("idle" | "working") => None,
         Ok("blocked") => Some("pane-blocked"),
         _ => Some("pane-not-ready"),
+    }
+}
+
+/// The turn record a pending-store harness has made for `session`, once it exists.
+fn pending_file(
+    harness: &str,
+    session: &str,
+    pi_store: Option<&crate::pi::PiStore>,
+    cwd: &Path,
+) -> Option<PathBuf> {
+    match harness {
+        "claude" => crate::claude_drive::find_transcript_in(
+            &crate::claude_drive::claude_projects_dir(),
+            session,
+        ),
+        "codex" => crate::codex_store::codex_rollout_path(None, session),
+        "footnote" => crate::footnote_harness::transcript::find_session_dir(
+            &crate::footnote_harness::transcript::sessions_root(),
+            session,
+        )
+        .map(|dir| crate::footnote_harness::transcript::transcript_file(&dir, session)),
+        "pi" => match crate::pi::lookup_sessions_in(pi_store?, cwd, session) {
+            crate::pi::SessionLookup::One { file } => Some(file),
+            _ => None,
+        },
+        _ => None,
     }
 }
 
@@ -136,6 +193,13 @@ pub(crate) fn deliver_via_pane_state(
             return Err(reason);
         }
     }
+    // `prompt-unread` is never retried through the raw door.
+    if !pane_id
+        .parse::<u64>()
+        .is_ok_and(|pane| crate::mail_cli::pane_prepare::shows_composer(server, pane, &row_hosted))
+    {
+        return Err("prompt-unread");
+    }
     let mut transport = PaneTransport {
         server: server.to_string(),
         address: pane_id.to_string(),
@@ -148,6 +212,8 @@ pub(crate) fn deliver_via_pane_state(
         hold_pass: crate::mail_hold::gate(session, Some(text), chrono::Utc::now())
             .pass
             .is_some(),
+        paste: takes_paste(&row_hosted),
+        submit_check: Some(row_hosted.clone()),
     };
     let typed_since = now_ms();
     let marker = typed_marker(text);
@@ -156,6 +222,7 @@ pub(crate) fn deliver_via_pane_state(
         text,
         &composer_clear_keys_for(&row_hosted, session),
         Duration::from_millis(enter_delay_ms),
+        || person_typed_since(&AgentsHome::from_env().events_jsonl(), session, typed_since),
     )
     .map_err(|e| match e {
         DriveError::UnsafeText => "unsafe-text",
@@ -177,27 +244,7 @@ pub(crate) fn deliver_via_pane_state(
                 landing_after(path, &marker, *baseline, running.as_deref()).unwrap_or(None)
             }
             LaneConfirm::PendingStore { harness } => {
-                let file = match harness.as_str() {
-                    "claude" => crate::claude_drive::find_transcript_in(
-                        &crate::claude_drive::claude_projects_dir(),
-                        session,
-                    ),
-                    "codex" => crate::codex_store::codex_rollout_path(None, session),
-                    "footnote" => crate::footnote_harness::transcript::find_session_dir(
-                        &crate::footnote_harness::transcript::sessions_root(),
-                        session,
-                    )
-                    .map(|dir| crate::footnote_harness::transcript::transcript_file(&dir, session)),
-                    "pi" => {
-                        pi_store.as_ref().and_then(|store| {
-                            match crate::pi::lookup_sessions_in(store, &confirm_cwd, session) {
-                                crate::pi::SessionLookup::One { file } => Some(file),
-                                _ => None,
-                            }
-                        })
-                    }
-                    _ => None,
-                };
+                let file = pending_file(harness, session, pi_store.as_ref(), &confirm_cwd);
                 file.and_then(|f| landing_after(&f, &marker, 0, None).ok().flatten())
             }
             LaneConfirm::Unconfirmable => None,
@@ -216,6 +263,8 @@ pub(crate) fn interrupt_via_pane(session: &str, address: &str) -> Result<(), &'s
         address: pane_id.to_string(),
         fno_id: Some(session.to_string()),
         hold_pass: false,
+        paste: false,
+        submit_check: None,
     };
     use crate::claude_attach::ControlTransport as _;
     transport.send_line("\x1b").map_err(|_| "io-error")

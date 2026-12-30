@@ -111,6 +111,7 @@ pub use spawn::self_identity;
 // The flat `crate::<module>` paths stay valid: each module moved into a
 // group directory is re-exported here under its old name.
 
+pub(crate) use backlog::merge_ask;
 pub(crate) use backlog::owner_ladder;
 pub use backlog::{
     active_backlog, additional_prs, announce, ask_surface, backlog_ready, backlog_share,

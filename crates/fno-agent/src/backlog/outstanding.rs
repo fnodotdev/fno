@@ -138,6 +138,8 @@ pub struct Outstanding {
     /// Worker blockers that wait for a lead to be live. The user answers none
     /// of them, so they show as one count.
     pub blockers_with_no_lead: usize,
+    /// Merge questions no live lead holds, by number.
+    pub merge_asks_with_no_lead: Vec<String>,
 }
 
 impl Outstanding {
@@ -146,6 +148,7 @@ impl Outstanding {
             && self.questions.is_empty()
             && self.queued.is_empty()
             && self.blockers_with_no_lead == 0
+            && self.merge_asks_with_no_lead.is_empty()
             && self.captures.is_empty()
             && self.lane.is_empty()
             && self.verdicts.is_empty()
@@ -225,6 +228,15 @@ impl Outstanding {
             map.insert(
                 "blockers_with_no_lead".into(),
                 json!(self.blockers_with_no_lead),
+            );
+        }
+        if let Some(map) = out
+            .as_object_mut()
+            .filter(|_| !self.merge_asks_with_no_lead.is_empty())
+        {
+            map.insert(
+                "merge_asks_with_no_lead".into(),
+                json!(self.merge_asks_with_no_lead),
             );
         }
         out
@@ -819,6 +831,7 @@ pub fn collect(src: &Sources, verdicts: Result<Vec<Value>, String>) -> Result<Ou
             .map(|waiting| waiting.title)
             .collect(),
         blockers_with_no_lead: crate::question_ladder::blockers_with_no_lead(&src.questions),
+        merge_asks_with_no_lead: crate::question_ladder::merge_asks_with_no_lead(&src.questions),
         questions,
     })
 }
@@ -996,6 +1009,16 @@ pub fn render(o: &Outstanding, ctx: &RenderCtx) -> String {
         lines.push(format!(
             "{} waiting for the next live lead. Nothing for you to answer.",
             plural(o.blockers_with_no_lead as u64, "worker blocker")
+        ));
+        lines.push(String::new());
+    }
+
+    if !o.merge_asks_with_no_lead.is_empty() {
+        lines.push(format!(
+            "{} with no live lead: {}. Answer one with: fno inbox outstanding clear <number> \
+--answer \"<ruling>\"",
+            plural(o.merge_asks_with_no_lead.len() as u64, "merge question"),
+            o.merge_asks_with_no_lead.join(", ")
         ));
         lines.push(String::new());
     }

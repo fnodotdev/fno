@@ -373,6 +373,7 @@ mod tests {
             forked_from_session_id: None,
             name: None,
             portal: None,
+            host: None,
         }
     }
 

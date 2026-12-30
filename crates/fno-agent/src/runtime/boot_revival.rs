@@ -110,7 +110,7 @@ pub(crate) const SENDER: &str = "fno/boot-revival";
 
 /// macOS moves `kern.boottime` when the wall clock is stepped, so two reads
 /// in one boot can differ by a few seconds.
-const BOOT_DRIFT_S: u64 = 120;
+pub(crate) const BOOT_DRIFT_S: u64 = 120;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct ReceiptRow {

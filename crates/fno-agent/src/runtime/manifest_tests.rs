@@ -253,6 +253,97 @@ fn bundled_manifests_all_parse() {
 // badging `idle` while a prompt is up would be a false-ready (forbidden).
 #[test]
 fn ac_e6_5_claude_permission_prompt_outranks_idle_box() {
+    // Footers measured on live screens that take keys; an idle footer is not one.
+    for (agent, footer, blocked) in [
+        (
+            "claude",
+            "↓ to navigate · ↑ to switch tabs · esc to go back",
+            true,
+        ),
+        (
+            "claude",
+            "↑/↓ to navigate · enter to open · esc to close",
+            true,
+        ),
+        ("claude", "↓ to navigate · / to search · n to close", true),
+        ("codex", "enter select · esc back", true),
+        ("claude", "enter to save · esc\n  to cancel", true),
+        ("codex", "t trust all · enter review · esc close", true),
+        ("codex", "← for agents · ? for shortcuts", false),
+        ("claude", "⏵⏵ auto mode on (shift+tab to cycle)", false),
+    ] {
+        let screen = crate::readiness::ScreenView {
+            visible_text: footer,
+            cursor_row: 0,
+            cursor_col: 0,
+            osc_title: Some("\u{2802} working"),
+            osc_progress: None,
+        };
+        assert_eq!(bundled(agent).any_blocked(&screen), blocked, "{footer}");
+    }
+    // Only an open composer takes text; an unread screen keeps the mail.
+    let rule = "─".repeat(40);
+    for (agent, frame, open) in [
+        (
+            "claude",
+            format!("{rule}\n❯ \n{rule}\n  status\n  ⏵⏵ auto"),
+            true,
+        ),
+        (
+            "codex",
+            format!("{rule}\n› Ask Codex to do anything\n{rule}\n  model\n  ← for agents"),
+            true,
+        ),
+        // 53 columns, with a person's status line that wraps.
+        (
+            "codex",
+            format!("{rule}\n› Ask Codex to do anything\n{rule}\n  model · dir\n  · main\n  · Context 100% left\n  · limit 90%\n  ← for agents"),
+            true,
+        ),
+        // No border line, and a status line that wraps.
+        (
+            "codex",
+            "› Ask Codex to do anything\n  model · ~/work/my-online-shop\n  -with-stock\n  · main\n  ← for agents".to_string(),
+            true,
+        ),
+        // A sent message in the history is not the composer.
+        (
+            "codex",
+            "› fix the build\n  one\n  two\n  three\n  four".to_string(),
+            false,
+        ),
+        (
+            "codex",
+            "  Select Model\n› 1. one\n  2. two\n  enter select · esc back".to_string(),
+            false,
+        ),
+        (
+            "claude",
+            "  Settings\n  ❯ Model\n  esc to close".to_string(),
+            false,
+        ),
+        ("claude", String::new(), false),
+    ] {
+        let screen = crate::readiness::ScreenView {
+            visible_text: &frame,
+            cursor_row: 0,
+            cursor_col: 0,
+            osc_title: None,
+            osc_progress: None,
+        };
+        assert_eq!(bundled(agent).composer_open(&screen), open, "{frame}");
+    }
+    // Both rules match this footer; the form rule must name it.
+    let manifest = bundled("claude");
+    let form = crate::readiness::ScreenView {
+        visible_text: "enter to select · esc to cancel",
+        cursor_row: 0,
+        cursor_col: 0,
+        osc_title: None,
+        osc_progress: None,
+    };
+    let winner = manifest.evaluate(&form).map(|v| v.rule_id);
+    assert_eq!(winner, Some("live_blocked_form"));
     let m = bundled("claude");
     // A permission prompt with the composer box still rendered below it.
     let screen = "do you want to proceed?\n\

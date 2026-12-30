@@ -165,6 +165,7 @@ fn a_member_joins_an_adopted_keeper_by_session_id_before_name() {
             argv: argv.into_iter().map(String::from).collect(),
             cwd: "/tmp".into(),
             placed: false,
+            row_sessions: Vec::new(),
         }
     };
     let member = |session: Option<&str>| crate::squad_store::StoredMember {
@@ -183,7 +184,20 @@ fn a_member_joins_an_adopted_keeper_by_session_id_before_name() {
         keeper(1, Some("sess-other")),
         keeper(2, None),
         keeper(3, Some("sess-1")),
+        keeper(4, Some("sess-launch")),
     ];
+    // The session id changed mid-run: only the row naming pane 4 on this
+    // server knows the new one.
+    let row = |server: &str, pane| {
+        let mut row = bg_row("w", "/tmp", None);
+        row.harness_session_id = Some("sess-new".into());
+        row.mux = Some((server.to_string(), pane));
+        row
+    };
+    let rows = [row("elsewhere", 1), row(&core.session_name, 4)];
+    core.note_row_sessions(&rows);
+    let changed = member(Some("sess-new"));
+    assert_eq!(core.take_adopted_for_member(&changed), Some(4));
 
     let ours = member(Some("sess-1"));
     assert_eq!(core.take_adopted_for_member(&ours), Some(3));
@@ -235,6 +249,22 @@ fn keeper_readopt_adopts_at_a_fresh_unreconciled_id_when_the_birth_id_is_taken()
     assert!(
         core.panes[&pane].unreconciled,
         "a fresh-id adoption is marked unreconciled"
+    );
+    let hosts: std::collections::HashMap<u64, _> = core
+        .pane_infos_with_agents(&[])
+        .into_iter()
+        .map(|p| (p.pane_id, p.host))
+        .collect();
+    assert_eq!(
+        hosts.get(&pane).cloned().flatten(),
+        Some(crate::proto::PaneHost::Keeper {
+            sock: sock.to_string_lossy().into_owned()
+        }),
+        "the listing names the socket the keeper was born on"
+    );
+    assert_eq!(
+        hosts.get(&squatter).cloned().flatten(),
+        Some(crate::proto::PaneHost::Inline)
     );
     let notices = drain_notices(&mut rx).join("\n");
     assert!(

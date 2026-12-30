@@ -474,6 +474,7 @@ fn restore_hold_rows() {
         ],
         cwd: origin_str.clone(),
         placed: false,
+        row_sessions: Vec::new(),
     });
     let _known = KnownWorkersGuard;
     set_known_workers(&["t-live-one"]);
