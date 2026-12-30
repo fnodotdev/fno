@@ -237,6 +237,10 @@ pub(crate) fn nofile_limit() -> libc::rlim_t {
 
 #[derive(Debug, thiserror::Error)]
 pub enum PtyError {
+    /// A keeper was launched with the command and then could not be reached:
+    /// the command may have run, so no caller may start it again.
+    #[error("the command may have run, so it was not run again: {0}")]
+    MayHaveRun(String),
     #[error("failed to open pty: {0}")]
     OpenPty(String),
     #[error(
@@ -799,6 +803,8 @@ impl PtyShell {
         std::fs::create_dir_all(&dir)
             .map_err(|e| PtyError::Spawn(format!("create keeper directory: {e}")))?;
         let sock_path = dir.join(format!("{session}-{pane_id}.sock"));
+        let never_started = sock_path.with_extension("nostart");
+        let _ = std::fs::remove_file(&never_started);
         let mut keeper_child = launch_keeper(
             keeper_launch,
             &sock_path,
@@ -813,13 +819,22 @@ impl PtyShell {
         // The failure paths below kill and reap the keeper; a success hands
         // it to a waiter thread that reaps it when it exits.
         let cleanup = |mut child: std::process::Child| kill_and_reap(&mut child);
+        // A failure after the launch may have run the command, unless the
+        // keeper left proof that it failed before starting it.
+        let after_launch = |detail: String| match std::fs::read_to_string(&never_started) {
+            Ok(cause) => {
+                let _ = std::fs::remove_file(&never_started);
+                PtyError::Spawn(format!("{cause}; {detail}"))
+            }
+            Err(_) => PtyError::MayHaveRun(detail),
+        };
         let (stream, reply, ring, seed_buf) =
             match keeper_handshake(&sock_path, keeper_handshake_quiet(), false) {
                 Ok(Some(found)) => found,
                 Ok(None) => {
                     let note = keeper_exit_note(&mut keeper_child, false);
                     cleanup(keeper_child);
-                    return Err(PtyError::Spawn(format!(
+                    return Err(after_launch(format!(
                         "keeper at {} died before answering Identify ({}); its stderr \
                      carries the startup error - a keeper binary from before \
                      the pane lane exits on the unknown flags (check \
@@ -834,14 +849,14 @@ impl PtyShell {
                         matches!(e, HandshakeError::SocketEnded(_)),
                     );
                     cleanup(keeper_child);
-                    return Err(PtyError::Spawn(format!("keeper handshake: {e}; {note}")));
+                    return Err(after_launch(format!("keeper handshake: {e}; {note}")));
                 }
             };
         // A fresh launch owns the seat by connect-before-bind; a held seat
         // here means another server is still attached to this pane's keeper.
         if !reply_holds_seat(&reply) {
             cleanup(keeper_child);
-            return Err(PtyError::Spawn(format!(
+            return Err(after_launch(format!(
                 "keeper at {} is already subscribed by another client",
                 sock_path.display()
             )));
@@ -854,7 +869,9 @@ impl PtyShell {
             if let Some(pid) = child_pid {
                 if let Err(error) = permit.record_child(pid) {
                     cleanup(keeper_child);
-                    return Err(PtyError::Spawn(format!("admission marker failed: {error}")));
+                    return Err(PtyError::MayHaveRun(format!(
+                        "admission marker failed: {error}"
+                    )));
                 }
             }
         }

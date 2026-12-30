@@ -1016,7 +1016,14 @@ pub(crate) fn open_in(view: &mut View, squad: u64) {
     // would hide it while it holds the keyboard.
     view.sideline_view = crate::view_store::SidelineView::Agents;
     let mut launcher = match view.launcher_closed.remove(&squad) {
-        Some(l) => l,
+        Some(mut l) => {
+            // Shell mode rides a retained draft only with a line to show, so
+            // the next prompt never runs as a command unasked.
+            if l.shell && l.draft.message.is_empty() {
+                l.shell = false;
+            }
+            l
+        }
         None => Launcher {
             squad,
             draft: fresh_draft(view, squad),
