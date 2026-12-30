@@ -387,67 +387,19 @@ pub(crate) fn release(session_id: &str, held_for_s: i64, clear: bool) -> (Value,
     } else if held_count > 0 {
         match (&entry, &sid) {
             (Some(entry), Some(sid)) => {
-                let messages: Vec<HeldMessage> = merged
-                    .iter()
-                    .map(|m| HeldMessage {
-                        sender: str_field(m, "from", "?"),
-                        sent_at: str_field(m, "ts", ""),
-                        id: str_field(m, "id", "?"),
-                        body: str_field(m, "body", ""),
-                    })
-                    .collect();
-                let digest = render_held_release(&HeldRelease {
+                match deliver_batch(
+                    &entry.harness,
+                    sid,
+                    &merged,
                     held_for_s,
-                    harness: entry.harness.clone(),
-                    messages,
-                });
-                let turn = crate::mail_envelope::render_at(
-                    &json!({"mode": "held-release", "body": digest}),
-                    &AgentsHome::shared_registry_json(),
-                )
-                .and_then(|framed| TurnText::held_release(&framed).map_err(|e| e.to_string()));
-                match turn {
-                    Ok(turn) => {
-                        let ids: Vec<String> =
-                            merged.iter().map(|m| str_field(m, "id", "?")).collect();
-                        // The prompt drain stops at a marked row, so it
-                        // never renders what is being typed.
-                        for id in &ids {
-                            crate::mail_inflight::mark(&drain_id, id);
-                        }
-                        let state = deliver_held(sid, &turn);
-                        if state.reached() {
-                            outcome = "delivered".to_string();
-                            for form in &forms {
-                                for id in &ids {
-                                    crate::mail_notify_self::advance_main_cursor(
-                                        &bus, &msgs, form, id,
-                                    );
-                                }
-                            }
-                            for m in &merged {
-                                // Without the state row a sender's retry
-                                // would type this message a second time.
-                                crate::mail_receipt::record(
-                                    &str_field(m, "id", "?"),
-                                    &state,
-                                    &str_field(m, "from", "?"),
-                                    &drain_id,
-                                );
-                                crate::mail_notify_self::emit_marker(handle, m, "printed");
-                            }
-                        } else {
-                            for id in &ids {
-                                crate::mail_inflight::unmark(&drain_id, id);
-                            }
-                            outcome = "inject-missed".to_string();
-                            miss_reason = state.reason().map(|r| truncate_160(r.to_string()));
-                        }
-                    }
-                    Err(exc) => {
+                    handle,
+                    &bus,
+                    &msgs,
+                ) {
+                    Ok(()) => outcome = "delivered".to_string(),
+                    Err(reason) => {
                         outcome = "inject-missed".to_string();
-                        miss_reason =
-                            Some(truncate_160(format!("deliver-raised:ValueError: {exc}")));
+                        miss_reason = reason;
                     }
                 }
             }
@@ -469,6 +421,68 @@ pub(crate) fn release(session_id: &str, held_for_s: i64, clear: bool) -> (Value,
         "hold_cleared": hold_cleared,
     });
     (result, more)
+}
+
+/// Type one digest of `merged` into `sid` and, once it reached the recipient,
+/// retire its rows. `Err` carries the lane's reason for the miss.
+fn deliver_batch(
+    harness: &Option<String>,
+    sid: &str,
+    merged: &[Value],
+    held_for_s: i64,
+    handle: &str,
+    bus: &std::path::Path,
+    msgs: &[Value],
+) -> Result<(), Option<String>> {
+    let messages: Vec<HeldMessage> = merged
+        .iter()
+        .map(|m| HeldMessage {
+            sender: str_field(m, "from", "?"),
+            sent_at: str_field(m, "ts", ""),
+            id: str_field(m, "id", "?"),
+            body: str_field(m, "body", ""),
+        })
+        .collect();
+    let digest = render_held_release(&HeldRelease {
+        held_for_s,
+        harness: harness.clone(),
+        messages,
+    });
+    let turn = crate::mail_envelope::render_at(
+        &json!({"mode": "held-release", "body": digest}),
+        &AgentsHome::shared_registry_json(),
+    )
+    .and_then(|framed| TurnText::held_release(&framed).map_err(|e| e.to_string()))
+    .map_err(|e| Some(truncate_160(format!("deliver-raised:ValueError: {e}"))))?;
+    let ids: Vec<String> = merged.iter().map(|m| str_field(m, "id", "?")).collect();
+    // The prompt drain stops at a marked row, so it never renders what is
+    // being typed.
+    for id in &ids {
+        crate::mail_inflight::mark(sid, id);
+    }
+    let state = deliver_held(sid, &turn);
+    if !state.reached() {
+        for id in &ids {
+            crate::mail_inflight::unmark(sid, id);
+        }
+        return Err(state.reason().map(|r| truncate_160(r.to_string())));
+    }
+    let form = crate::spawn_context::session_identity_key(sid);
+    for id in &ids {
+        crate::mail_notify_self::advance_main_cursor(bus, msgs, &form, id);
+    }
+    for m in merged {
+        // Without the state row a sender's retry would type this message a
+        // second time.
+        crate::mail_receipt::record(
+            &str_field(m, "id", "?"),
+            &state,
+            &str_field(m, "from", "?"),
+            sid,
+        );
+        crate::mail_notify_self::emit_marker(handle, m, "printed");
+    }
+    Ok(())
 }
 
 /// The release marker, in the hybrid row shape the deleted Python emitter
