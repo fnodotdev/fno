@@ -86,23 +86,29 @@ region = "bottom_non_empty_lines(3)"
 skip_state_update = true
 gate = { contains = "(END)" }
 
-# A live selection menu ("esc to cancel" + either "enter to select" or a
-# selected numbered option) that is NOT the mid-turn interrupt line. Below
-# permission_prompt: a permission box matches this too and keeps its own id. Scoped to the bottom status region so a menu quoted
-# up in scrollback does not match.
+# A live selection menu that is NOT the mid-turn interrupt line. Below
+# permission_prompt: a permission box matches this too and keeps its own id.
+# Two arms. "enter to select" + "esc to cancel" within the last 8 lines. Or a
+# selected numbered option anywhere above an "esc to cancel" that stands on one
+# of the last 3 lines: a long menu keeps its option far above the footer, and a
+# menu quoted in scrollback has the composer below it.
 [[rule]]
 id = "live_blocked_form"
 state = "blocked"
 priority = 955
-region = "bottom_non_empty_lines(8)"
+region = "bottom_non_empty_lines(40)"
 # Case-tolerant: claude's exact casing is unpinned (header carveout) and a missed
 # match here would let an idle rule win while a menu is up - a false-ready. Both
 # cases is the safe direction (it can only make `blocked` fire more readily).
 gate = { all = [
-  # The option line covers footers that say "submit" or "confirm".
-  { any = [ { contains = "enter to select" }, { contains = "Enter to select" }, { line_regex = '^\s*\x{276f}\s*[0-9]\.' } ] },
-  { any = [ { contains = "esc to cancel" }, { contains = "Esc to cancel" } ] },
-  { not = { any = [ { contains = "esc to interrupt" }, { contains = "Esc to interrupt" } ] } },
+  { any = [
+    { all = [
+      { regex = '[Ee]nter to select[^\n]*(\n[^\n]*){0,7}\z' },
+      { regex = '[Ee]sc to cancel[^\n]*(\n[^\n]*){0,7}\z' },
+    ] },
+    { regex = '(?ms)^\s*\x{276f}\s*[0-9]\..*[Ee]sc to cancel[^\n]*(?-s:(\n.*){0,2})\z' },
+  ] },
+  { not = { regex = '[Ee]sc to interrupt[^\n]*(\n[^\n]*){0,7}\z' } },
 ] }
 
 # Idle composer box: a line in the box body starts with ❯ and is not a select
