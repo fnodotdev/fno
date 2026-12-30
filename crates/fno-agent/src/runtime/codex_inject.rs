@@ -1642,12 +1642,19 @@ struct ListedTurn {
 }
 
 /// Read the thread's status and, when a turn can run, the id of that turn.
-/// `Err` is a server that did not answer inside `limit`, or a status word this
-/// build does not know.
-pub async fn thread_turn(thread_id: &str, limit: Duration) -> Result<ThreadTurn, &'static str> {
-    tokio::time::timeout(limit, read_thread_turn(thread_id))
+/// The read takes its time out of `budget`. `Err("no-daemon")` is a missing or
+/// refused socket. Every other `Err` is a server that did not answer in time,
+/// or a status word this build does not know.
+pub async fn thread_turn(
+    thread_id: &str,
+    budget: &mut Duration,
+) -> Result<ThreadTurn, &'static str> {
+    let asked = std::time::Instant::now();
+    let read = tokio::time::timeout(*budget, read_thread_turn(thread_id))
         .await
-        .unwrap_or(Err("io-error"))
+        .unwrap_or(Err("io-error"));
+    *budget = budget.saturating_sub(asked.elapsed());
+    read
 }
 
 async fn read_thread_turn(thread_id: &str) -> Result<ThreadTurn, &'static str> {

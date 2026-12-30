@@ -1162,6 +1162,7 @@ async fn a_stored_exited_thread_row_is_proved_by_the_shared_server() {
             true,
             Some("stopped"),
         ),
+        ("deadunread", true, "paused", None, true, None),
         ("lostid", true, "active", None, true, None),
         ("strangeword", true, "paused", None, true, None),
     ];
@@ -1188,7 +1189,7 @@ async fn a_stored_exited_thread_row_is_proved_by_the_shared_server() {
             row.cwd = cwd.to_string_lossy().into_owned();
             state::update_registry(&home.registry_json(), |registry| registry.entries.push(row))
                 .unwrap();
-            if tag == "deadactor" {
+            if tag.starts_with("dead") {
                 ctx.codex_threads.lock().await.insert(
                     "t".into(),
                     std::sync::Arc::new(crate::codex_thread::CodexThreadActor::with_dead_actor()),

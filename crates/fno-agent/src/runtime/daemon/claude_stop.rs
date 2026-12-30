@@ -416,13 +416,9 @@ pub(super) fn exited_row_verdict(
     // above can speak for it. Loaded is not a running turn: it sends the stop
     // down the normal path, which reads whether a turn runs.
     if super::is_codex_thread_entry(entry) {
-        let thread = entry
-            .harness_session_id
-            .as_deref()
-            .or(entry.codex_session_id.as_deref())
-            .filter(|s| !s.is_empty());
-        if let Some(thread) = thread {
-            match crate::codex_inject::thread_loaded(thread) {
+        match super::rm_teardown::codex_thread_id(entry) {
+            None => unreadable = Some("the row names no codex thread id".to_string()),
+            Some(thread) => match crate::codex_inject::thread_loaded(thread) {
                 Ok(true) => {
                     return ExitedRowVerdict::Live(format!("codex has thread {thread} loaded"))
                 }
@@ -433,7 +429,7 @@ pub(super) fn exited_row_verdict(
                          `codex app-server daemon start` brings the server up"
                     ));
                 }
-            }
+            },
         }
     }
     // The claude legs: does any account root's roster host the session, and

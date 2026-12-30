@@ -26,7 +26,7 @@ use crate::AgentStatus;
 pub(crate) async fn end_codex_thread_confirmed(
     ctx: &Ctx,
     entry: &RegistryEntry,
-    read_limit: Duration,
+    read_budget: &mut Duration,
 ) -> Result<String, String> {
     let hosted = ctx.codex_threads.lock().await.get(&entry.name).cloned();
     // A dropped connection with an approval pending means codex still runs the
@@ -41,10 +41,20 @@ pub(crate) async fn end_codex_thread_confirmed(
                 format!("thread not hosted here and the re-attach refused: {reason}")
             })?;
     }
-    if let Some(why) = adopt_running_turn(ctx, entry, read_limit).await {
+    if let Some(why) = adopt_running_turn(ctx, entry, read_budget).await {
         return Err(why);
     }
     end_codex_thread(ctx, &entry.name).await
+}
+
+/// The thread a codex row names, the one id every stop read asks about.
+pub(super) fn codex_thread_id(entry: &RegistryEntry) -> Option<&str> {
+    let named = |id: &&str| !id.is_empty();
+    entry
+        .harness_session_id
+        .as_deref()
+        .filter(named)
+        .or_else(|| entry.codex_session_id.as_deref().filter(named))
 }
 
 /// The actor knows only the turns it started, and a re-attach brings back no
@@ -53,7 +63,7 @@ pub(crate) async fn end_codex_thread_confirmed(
 async fn adopt_running_turn(
     ctx: &Ctx,
     entry: &RegistryEntry,
-    read_limit: Duration,
+    read_budget: &mut Duration,
 ) -> Option<String> {
     let mut handle = ctx.codex_threads.lock().await.get(&entry.name).cloned()?;
     // A pending approval names its turn, so the interrupt reaches that one.
@@ -62,19 +72,28 @@ async fn adopt_running_turn(
     {
         return None;
     }
-    let thread = entry.harness_session_id.as_deref()?;
-    let turn = crate::codex_inject::thread_turn(thread, read_limit).await;
+    let Some(thread) = codex_thread_id(entry) else {
+        return Some("the row names no thread id, so nothing says that no turn runs".to_string());
+    };
+    let turn = crate::codex_inject::thread_turn(thread, read_budget).await;
     if handle.is_gone() {
         // A dead actor interrupts nothing, so a running turn needs a new one.
-        // With no answer, the lost connection reads as before: the server and
-        // its turns are gone.
-        if !matches!(turn, Ok(ThreadTurn::Running(_))) {
-            return None;
+        // A missing or refused socket means that the server and its turns are
+        // gone. Any other failed read says nothing.
+        match turn {
+            Ok(ThreadTurn::Quiet) | Err("no-daemon") => return None,
+            Err(_) => {}
+            Ok(ThreadTurn::Running(_)) => {
+                handle = match super::codex_thread_resume::ensure_codex_thread_handle(ctx, entry)
+                    .await
+                {
+                    Ok(handle) => handle,
+                    Err(reason) => {
+                        return Some(format!("a turn runs and the re-attach refused: {reason}"))
+                    }
+                };
+            }
         }
-        handle = match super::codex_thread_resume::ensure_codex_thread_handle(ctx, entry).await {
-            Ok(handle) => handle,
-            Err(reason) => return Some(format!("a turn runs and the re-attach refused: {reason}")),
-        };
     }
     match turn {
         Ok(ThreadTurn::Quiet) => None,
@@ -150,7 +169,8 @@ pub(crate) async fn codex_rm_refusal(
     force: bool,
 ) -> Option<String> {
     let name = entry.name.clone();
-    if let Err(interrupt_report) = end_codex_thread_confirmed(ctx, entry, THREAD_READ_LIMIT).await {
+    let mut budget = THREAD_READ_LIMIT;
+    if let Err(interrupt_report) = end_codex_thread_confirmed(ctx, entry, &mut budget).await {
         if !force {
             return Some(format!(
                 "agent {name}: the codex thread did not confirm teardown \

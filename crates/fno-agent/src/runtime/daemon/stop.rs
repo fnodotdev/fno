@@ -246,9 +246,10 @@ async fn stop_body(ctx: &Ctx, req: &Request) -> (Response, Option<RegistryEntry>
         // The interrupt IS the stop now. There is no child to kill: the
         // shared daemon owns the thread, so a turn that survives the bounded
         // settle keeps running there, and the report below says exactly that.
-        // The verdict's read and this one share one time limit.
-        let read_limit = crate::codex_inject::THREAD_READ_LIMIT.saturating_sub(verdict_took);
-        let mut ended = rm_teardown::end_codex_thread_confirmed(ctx, &entry, read_limit).await;
+        // The verdict's read and every read below share one time limit.
+        let mut read_budget = crate::codex_inject::THREAD_READ_LIMIT.saturating_sub(verdict_took);
+        let mut ended =
+            rm_teardown::end_codex_thread_confirmed(ctx, &entry, &mut read_budget).await;
         // A finished worker can keep its thread loaded after its folder is
         // gone, and no re-attach works then. A stored-exited row still stops
         // when the server says that no turn runs.
@@ -256,8 +257,8 @@ async fn stop_body(ctx: &Ctx, req: &Request) -> (Response, Option<RegistryEntry>
             && exited_live.is_some()
             && !ctx.codex_threads.lock().await.contains_key(&name)
         {
-            if let Some(thread) = entry.harness_session_id.as_deref() {
-                let turn = crate::codex_inject::thread_turn(thread, read_limit).await;
+            if let Some(thread) = rm_teardown::codex_thread_id(&entry) {
+                let turn = crate::codex_inject::thread_turn(thread, &mut read_budget).await;
                 if turn == Ok(crate::codex_inject::ThreadTurn::Quiet) {
                     ended = Ok("no-turn: re-attach refused".to_string());
                 }
