@@ -7,12 +7,20 @@
 use super::{cfg_str, lane_value, picked_harness, Seam, Stage, LANE_EXCLUSIVE};
 use serde_json::{json, Value};
 
-const PERMISSION_FLAGS: [&str; 5] = [
+/// Every spelling a harness reads as its permission posture. Two of them on
+/// one argv is a harness parse error.
+const PERMISSION_FLAGS: [&str; 11] = [
     "--permission-mode",
     "--yolo",
     "-Y",
     "--dangerously-bypass-approvals-and-sandbox",
     "--dangerously-skip-permissions",
+    "--sandbox",
+    "-s",
+    "--ask-for-approval",
+    "-a",
+    "--full-auto",
+    "--approval-mode",
 ];
 
 /// Whether this spawn takes configured values at all. An `--argv` payload is a
