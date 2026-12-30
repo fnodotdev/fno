@@ -399,5 +399,15 @@ mod tests {
                 raw: serde_json::json!({"kind": "poll_vote", "n": 2})
             }
         );
+
+        // An origin a build does not know, such as `mail` before this one,
+        // turns the whole user message into an unknown row, never an error.
+        let newer_origin = r#"{"seq":1,"source":{"type":"row","id":"r"},"body":{"kind":"user_message","id":"u","origin":{"telex":{}},"parts":[]}}"#;
+        let event: ChatEvent = serde_json::from_str(newer_origin).unwrap();
+        assert!(
+            matches!(event.body, ChatBody::Unknown { ref name, .. } if name == "user_message"),
+            "{:?}",
+            event.body
+        );
     }
 }

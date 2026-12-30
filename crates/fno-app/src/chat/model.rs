@@ -197,6 +197,34 @@ pub struct MailTurn {
     pub at_ms: Option<i64>,
 }
 
+/// One held-mail release: its own row id, the count its framing line
+/// declares, and the send window it names.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Held {
+    pub key: String,
+    pub count: usize,
+    pub window: String,
+}
+
+impl Held {
+    fn of(row_id: &str) -> Option<Held> {
+        let (count, window, key) = fno_mail::delivered::parse_held_row_id(row_id)?;
+        Some(Held {
+            key: key.to_string(),
+            count,
+            window: window.to_string(),
+        })
+    }
+
+    /// The release's one group line.
+    pub fn line(&self) -> String {
+        format!(
+            "{} mails held during Do Not Disturb · {} · released",
+            self.count, self.window
+        )
+    }
+}
+
 /// The mail body without its delivered header: the open card's body and the
 /// summary cut read past the header, never paint it. Some harnesses take the
 /// whole turn on one line, so the body can start on the header's own line. A
@@ -273,6 +301,8 @@ pub enum Item {
     /// card alone.
     MailBand {
         turns: Vec<MailTurn>,
+        /// Set when the band is one held-mail release.
+        held: Option<Held>,
     },
     Text {
         part: String,
@@ -413,12 +443,18 @@ impl Conversation {
     /// Fold a mail turn into the trailing band, opening a new one when the
     /// previous row is not a band: any non-mail row between two mails splits
     /// the band, the same gap rule the mux You thread folds by.
-    fn mail_band_push(&mut self, turn: MailTurn) -> usize {
-        if let Some(Item::MailBand { turns }) = self.items.last_mut() {
-            turns.push(turn);
-            return self.items.len() - 1;
+    fn mail_band_push(&mut self, turn: MailTurn, release: Option<Held>) -> usize {
+        if let Some(Item::MailBand { turns, held }) = self.items.last_mut() {
+            // A release keeps its own band: it never absorbs other mail.
+            if *held == release {
+                turns.push(turn);
+                return self.items.len() - 1;
+            }
         }
-        self.items.push(Item::MailBand { turns: vec![turn] });
+        self.items.push(Item::MailBand {
+            turns: vec![turn],
+            held: release,
+        });
         self.items.len() - 1
     }
 
@@ -473,17 +509,21 @@ impl Conversation {
     /// instead and answers `Err` with that band's index.
     fn user_item(
         &mut self,
+        row_id: &str,
         origin: UserOrigin,
         content: Content,
         at_ms: Option<i64>,
     ) -> Result<Item, usize> {
         match origin {
-            UserOrigin::Mail { sender, id } => Err(self.mail_band_push(MailTurn {
-                sender,
-                id,
-                content,
-                at_ms,
-            })),
+            UserOrigin::Mail { sender, id } => Err(self.mail_band_push(
+                MailTurn {
+                    sender,
+                    id,
+                    content,
+                    at_ms,
+                },
+                Held::of(row_id),
+            )),
             UserOrigin::Meta => Ok(Item::User {
                 content,
                 meta: true,
@@ -499,8 +539,8 @@ impl Conversation {
         self.events = event.seq + 1;
         let at_ms = event.at_ms;
         let item = match event.body {
-            ChatBody::UserMessage { origin, parts, .. } => {
-                match self.user_item(origin, Content::of(&parts), at_ms) {
+            ChatBody::UserMessage { id, origin, parts } => {
+                match self.user_item(&id, origin, Content::of(&parts), at_ms) {
                     Ok(item) => item,
                     Err(row) => return Some(row),
                 }
@@ -644,7 +684,7 @@ mod tests {
             conv.push(serde_json::from_value(line).unwrap());
         }
         assert_eq!(conv.items.len(), 3);
-        let Item::MailBand { turns } = &conv.items[0] else {
+        let Item::MailBand { turns, .. } = &conv.items[0] else {
             panic!("first row must be a band");
         };
         assert_eq!(turns.len(), 3);
@@ -663,7 +703,27 @@ mod tests {
             assert_eq!(body_without_header(turn), body, "{turn:?}");
         }
         assert!(matches!(&conv.items[1], Item::User { meta: false, .. }));
-        assert!(matches!(&conv.items[2], Item::MailBand { turns } if turns.len() == 1));
+        assert!(matches!(&conv.items[2], Item::MailBand { turns, .. } if turns.len() == 1));
+
+        let held_id =
+            |n| fno_mail::delivered::held_row_id(2, "sent 1:00 to 2:00 · held 9m", "r", n);
+        for (seq, n) in [(5u64, 0), (6, 1)] {
+            let body = json!({"kind": "user_message", "id": held_id(n), "origin": {"mail": {"sender": "a", "id": ""}}, "parts": [{"type": "text", "text": "x"}]});
+            let line = json!({"seq": seq, "source": {"type": "line", "offset": seq}, "body": body});
+            conv.push(serde_json::from_value(line).unwrap());
+        }
+        let Item::MailBand {
+            turns,
+            held: Some(held),
+        } = &conv.items[3]
+        else {
+            panic!("a release is its own band");
+        };
+        assert_eq!(turns.len(), 2);
+        assert_eq!(
+            held.line(),
+            "2 mails held during Do Not Disturb · sent 1:00 to 2:00 · held 9m · released"
+        );
     }
 
     #[test]

@@ -158,6 +158,8 @@ pub enum Reply {
     /// The user's unread rows, `None` when the read broke: the badge hides
     /// on a broken read rather than showing a lying zero.
     MailUnread(Option<Vec<fno::app_api::mail_door::UnreadRow>>),
+    /// The newest bus messages for the thread list, `None` when the read broke.
+    MailThreads(Option<Vec<fno::app_api::mail_door::UnreadRow>>),
     /// The chat composer's mail-door send verdict for session `to`, echoed
     /// back so a reply for a chat the window has since left is dropped
     /// rather than applied to whatever chat now shows.
@@ -358,6 +360,10 @@ impl Poller {
                             // broken read sends None and the badge hides.
                             let unread = fno::app_api::mail_door::unread(None).await;
                             if out.send(Reply::MailUnread(unread)).is_err() {
+                                return;
+                            }
+                            let threads = fno::app_api::mail_door::threads().await;
+                            if out.send(Reply::MailThreads(threads)).is_err() {
                                 return;
                             }
                         }

@@ -93,6 +93,143 @@ pub fn body_holds_header_line(body: &str) -> bool {
     body.lines().any(is_header_line)
 }
 
+/// The count a held-release framing line declares: `3 held messages · sent
+/// 17:24 to 18:23 · held 9m`. No `@`, no backticks, never a header itself.
+pub fn held_release_count(line: &str) -> Option<usize> {
+    let rest = line.trim().strip_suffix('m')?;
+    let mut parts = rest.split(" · ");
+    let (head, sent, held) = (parts.next()?, parts.next()?, parts.next()?);
+    if parts.next().is_some() {
+        return None;
+    }
+    let held_ok = held
+        .strip_prefix("held ")
+        .is_some_and(|h| !h.is_empty() && h.chars().all(|c| c.is_ascii_digit()));
+    let (count, tail) = head.split_once(" held messages")?;
+    if !held_ok
+        || !sent.starts_with("sent ")
+        || !tail.is_empty()
+        || count.is_empty()
+        || !count.chars().all(|c| c.is_ascii_digit())
+    {
+        return None;
+    }
+    count.parse().ok().filter(|count| *count > 0)
+}
+
+/// The repeats a fold line accounts for: `` `fno-lead-wake x26, newest 119m` ``,
+/// with an optional `, ids a,b` list. The backticked span covers the whole
+/// line, so it never reads as a header or a framing line.
+pub fn held_release_fold_count(line: &str) -> Option<usize> {
+    let inner = line.trim().strip_prefix('`')?.strip_suffix('`')?;
+    if inner.contains('`') {
+        return None;
+    }
+    let (summary, ids) = inner
+        .split_once(", ids ")
+        .map_or((inner, None), |(summary, ids)| (summary, Some(ids)));
+    let rest = summary.strip_suffix('m')?;
+    let (head, newest) = rest.split_once(", newest ")?;
+    let (name, count) = head.split_once(" x")?;
+    if name.is_empty() || name.chars().any(|c| c.is_whitespace()) {
+        return None;
+    }
+    let digits = |value: &str| !value.is_empty() && value.chars().all(|c| c.is_ascii_digit());
+    if !digits(count) || !digits(newest) {
+        return None;
+    }
+    let count: usize = count.parse().ok().filter(|count| *count > 0)?;
+    if ids.is_some_and(|ids| {
+        ids.split(',')
+            .any(|id| id.is_empty() || id.chars().any(char::is_whitespace))
+            || ids.split(',').count() != count
+    }) {
+        return None;
+    }
+    Some(count)
+}
+
+/// One held mail inside a release turn. A fold line reads as one entry from
+/// its name, with no id to reply to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldMail {
+    pub sender: String,
+    pub id: String,
+    pub body: String,
+}
+
+/// A whole held-release turn: what the framing line says and every mail in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldRelease {
+    pub count: usize,
+    /// The framing line after the count: `sent 17:24 to 18:23 · held 9m`.
+    pub window: String,
+    pub mails: Vec<HeldMail>,
+}
+
+/// Read a held-release turn. `None` unless the mails and fold lines account
+/// for exactly the declared count, so a turn that only looks like one stays
+/// an ordinary turn.
+pub fn held_release(text: &str) -> Option<HeldRelease> {
+    let mut lines = text.lines();
+    let first = lines.next()?;
+    let count = held_release_count(first)?;
+    let window = first.trim().split_once(" · ")?.1.to_string();
+    let mut mails: Vec<HeldMail> = Vec::new();
+    let (mut accounted, mut folding) = (0, false);
+    for line in lines {
+        if let Some(repeats) = held_release_fold_count(line) {
+            let inner = line.trim().trim_matches('`');
+            let summary = inner.split(", ids ").next().unwrap_or(inner);
+            let (name, rest) = summary.split_once(" x")?;
+            mails.push(HeldMail {
+                sender: name.to_string(),
+                id: String::new(),
+                body: format!("x{rest}"),
+            });
+            accounted += repeats;
+            folding = true;
+        } else if folding {
+            return None;
+        } else if let Some(header) = header_of(line) {
+            let (_, tail) = split_header_span(line.trim())?;
+            mails.push(HeldMail {
+                sender: header.sender,
+                id: header.id,
+                body: tail.trim_start().trim_start_matches('⏎').trim().to_string(),
+            });
+            accounted += 1;
+        } else {
+            let mail = mails.last_mut()?;
+            if held_release_count(line).is_some() {
+                return None;
+            }
+            if !mail.body.is_empty() {
+                mail.body.push('\n');
+            }
+            mail.body.push_str(line);
+        }
+    }
+    (accounted == count).then_some(HeldRelease {
+        count,
+        window,
+        mails,
+    })
+}
+
+/// The row id one held mail streams under, so a client can keep a release's
+/// mails together. `base` is the release turn's own row id.
+pub fn held_row_id(count: usize, window: &str, base: &str, n: usize) -> String {
+    format!("held\u{1f}{count}\u{1f}{window}\u{1f}{base}\u{1f}{n}")
+}
+
+/// The count, window and release row id a [`held_row_id`] carries.
+pub fn parse_held_row_id(id: &str) -> Option<(usize, &str, &str)> {
+    let mut parts = id.strip_prefix("held\u{1f}")?.split('\u{1f}');
+    let count = parts.next()?.parse().ok()?;
+    Some((count, parts.next()?, parts.next()?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -131,5 +268,22 @@ mod tests {
         assert!(!body_holds_header_line(
             "lead in\nwords then `@a · fmail-0badc0de1234`\ntrail"
         ));
+
+        let release = "3 held messages · sent 17:24 to 18:23 · held 9m\n\
+            `@a · fmail-0badc0de1234`\none\ntwo\n`wake x2, newest 5m`";
+        let held = held_release(release).unwrap();
+        assert_eq!(held.window, "sent 17:24 to 18:23 · held 9m");
+        assert_eq!((held.count, held.mails.len()), (3, 2));
+        assert_eq!(held.mails[0].body, "one\ntwo");
+        assert_eq!(
+            (held.mails[1].sender.as_str(), held.mails[1].id.as_str()),
+            ("wake", "")
+        );
+        assert!(held_release(&release.replace("3 held", "4 held")).is_none());
+        let row = held_row_id(3, &held.window, "u1", 0);
+        assert_eq!(
+            parse_held_row_id(&row),
+            Some((3, held.window.as_str(), "u1"))
+        );
     }
 }

@@ -1204,21 +1204,43 @@ impl crate::window::Root {
                 "Merged the base; ready for your pass.",
             ),
         ];
+        let row = |from: &str, to: &str, id: &str, body: &str| UnreadRow {
+            id: id.into(),
+            thread: format!("thread-{id}"),
+            from: from.into(),
+            to: to.into(),
+            kind: "note".into(),
+            ts: "2026-12-19T09:00:00Z".into(),
+            in_reply_to: None,
+            body: body.into(),
+        };
+        // The focused demo agent, so its section has a thread.
+        let focused = self
+            .layout
+            .agents
+            .iter()
+            .find(|a| a.pane_id == Some(self.layout.focus))
+            .map_or_else(|| "zenobia".to_string(), |a| a.name.clone());
         self.mail_unread = Some(
             mails
                 .iter()
-                .map(|(from, id, body)| UnreadRow {
-                    id: (*id).into(),
-                    thread: format!("thread-{id}"),
-                    from: (*from).into(),
-                    to: "you".into(),
-                    kind: "note".into(),
-                    ts: "2026-12-19T09:00:00Z".into(),
-                    in_reply_to: None,
-                    body: (*body).into(),
-                })
+                .map(|(from, id, body)| row(from, "fno", id, body))
                 .collect(),
         );
+        let mut threads = self.mail_unread.clone().unwrap_or_default();
+        threads.push(row(
+            "candor",
+            &focused,
+            "fmail-4d5e6f7a8b9c",
+            "Your branch is behind main.",
+        ));
+        threads.push(row(
+            "atticus",
+            "candor",
+            "fmail-5e6f7a8b9c0d",
+            "Taking the docs PR.",
+        ));
+        self.mail_threads = Some(threads);
         for (from, id, body) in mails.iter().take(2) {
             let seq = self.chat.conv.events;
             self.chat.conv.push(ChatEvent {
@@ -1237,7 +1259,29 @@ impl crate::window::Root {
                 },
             });
         }
-        let band = self.chat.conv.items.len().saturating_sub(1);
+        // A held release under the live band: its one group line, opened.
+        let window = "sent 17:24 to 18:23 · held 9m";
+        for (n, (from, id, body)) in mails.iter().enumerate() {
+            let seq = self.chat.conv.events;
+            self.chat.conv.push(ChatEvent {
+                seq,
+                at_ms: Some(1_766_134_800_000 + seq as i64 * 60_000),
+                source: SourceRef::Line { offset: seq },
+                body: ChatBody::UserMessage {
+                    id: fno_mail::delivered::held_row_id(mails.len(), window, "shot", n),
+                    origin: UserOrigin::Mail {
+                        sender: (*from).into(),
+                        id: (*id).into(),
+                    },
+                    parts: vec![ContentPart::Text {
+                        text: (*body).into(),
+                    }],
+                },
+            });
+        }
+        let release = self.chat.conv.items.len().saturating_sub(1);
+        self.chat.conv.band_open.insert(release);
+        let band = release.saturating_sub(1);
         self.chat.conv.band_open.insert(band);
         self.chat.conv.mail_open.insert((band, 0));
         self.chat.list.reset(self.chat.conv.items.len());

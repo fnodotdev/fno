@@ -224,10 +224,27 @@ pub struct UnreadRow {
 /// empty-as-success: a name with no mail reads as `Some` of an empty list.
 pub async fn unread(name: Option<&str>) -> Option<Vec<UnreadRow>> {
     let name = name.unwrap_or("fno").to_string();
-    let rows = tokio::task::spawn_blocking(move || crate::mail_unread::rows(&name))
-        .await
-        .ok()?;
-    serde_json::from_value(serde_json::Value::Array(rows)).ok()
+    read_rows(move || crate::mail_unread::rows(&name)).await
+}
+
+/// The newest bus messages between any two names, for the thread list.
+pub async fn threads() -> Option<Vec<UnreadRow>> {
+    const RECENT: usize = 200;
+    read_rows(|| crate::mail_unread::recent_rows(RECENT)).await
+}
+
+/// Raw bus rows through the CLI's own row renderer, which fills the keys a
+/// row may omit (`thread` falls back to the id).
+async fn read_rows(
+    read: impl FnOnce() -> Vec<serde_json::Value> + Send + 'static,
+) -> Option<Vec<UnreadRow>> {
+    tokio::task::spawn_blocking(move || {
+        let rows = read();
+        let refs: Vec<&serde_json::Value> = rows.iter().collect();
+        serde_json::from_str(&crate::bus_read::json_array(&refs)).ok()
+    })
+    .await
+    .ok()?
 }
 
 #[cfg(test)]

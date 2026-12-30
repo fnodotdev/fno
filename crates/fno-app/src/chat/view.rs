@@ -12,7 +12,7 @@ use gpui::{
 
 use super::field::Field;
 use super::markdown::{Block, Inline, Runs};
-use super::model::{Ask, Choice, Content, Item, MailTurn, Picture};
+use super::model::{Ask, Choice, Content, Held, Item, MailTurn, Picture};
 use super::{Closed, EMPTY_AFTER};
 use crate::find;
 use crate::mail_act::MailAct;
@@ -463,14 +463,21 @@ fn notice_fold(
 
 /// One mail band: the count line when the run holds several turns, then each
 /// turn as a folded card that opens into the body and a Reply action.
-fn mail_band(root: &Root, ix: usize, turns: &[MailTurn], cx: &mut Context<Root>) -> AnyElement {
+fn mail_band(
+    root: &Root,
+    ix: usize,
+    turns: &[MailTurn],
+    held: Option<&Held>,
+    cx: &mut Context<Root>,
+) -> AnyElement {
     let p = root.palette;
     let conv = &root.chat.conv;
     let open = conv.band_open.contains(&ix);
     let mut d = div().flex().flex_col().gap_1();
     // A run of one renders as the card alone; a longer run shows the count
-    // line first, expandable.
-    if turns.len() > 1 {
+    // line first, expandable. A held release always shows its group line.
+    let grouped = turns.len() > 1 || held.is_some();
+    if grouped {
         let marker = if open { "▾" } else { "▸" };
         d = d.child(
             clickable(
@@ -480,10 +487,13 @@ fn mail_band(root: &Root, ix: usize, turns: &[MailTurn], cx: &mut Context<Root>)
                 cx,
             )
             .text_color(rgb(p.muted))
-            .child(format!("{marker} {}", super::model::band_line(turns))),
+            .child(format!(
+                "{marker} {}",
+                held.map_or_else(|| super::model::band_line(turns), Held::line)
+            )),
         );
     }
-    if turns.len() == 1 || open {
+    if !grouped || open {
         for (mi, t) in turns.iter().enumerate() {
             d = d.child(mail_card(root, ix, mi, t, cx));
         }
@@ -529,23 +539,28 @@ fn mail_card(root: &Root, ix: usize, mi: usize, t: &MailTurn, cx: &mut Context<R
                 .flex()
                 .flex_col()
                 .gap_1()
-                .child(
-                    div()
-                        .text_color(rgb(p.muted))
-                        .child(format!("{} · {}", when, t.id)),
-                )
+                .child(div().text_color(rgb(p.muted)).child(if t.id.is_empty() {
+                    when.clone()
+                } else {
+                    format!("{} · {}", when, t.id)
+                }))
                 .child(div().text_color(rgb(p.fg)).child(body.to_string()))
-                .child(
-                    div().flex().flex_row().pt_1().child(
-                        ui::button(
-                            ElementId::NamedInteger("mail-reply".into(), mail_id),
-                            "Reply",
-                            ui::Button::Primary,
-                            &p,
-                        )
-                        .on_click(cx.listener(move |root, _, _, cx| root.act(reply.clone(), cx))),
-                    ),
-                ),
+                // A fold line names no message, so it has nothing to answer.
+                .when(!t.id.is_empty(), |d| {
+                    d.child(
+                        div().flex().flex_row().pt_1().child(
+                            ui::button(
+                                ElementId::NamedInteger("mail-reply".into(), mail_id),
+                                "Reply",
+                                ui::Button::Primary,
+                                &p,
+                            )
+                            .on_click(
+                                cx.listener(move |root, _, _, cx| root.act(reply.clone(), cx)),
+                            ),
+                        ),
+                    )
+                }),
         )
     })
 }
@@ -563,7 +578,7 @@ fn row(root: &mut Root, ix: usize, _window: &mut Window, cx: &mut Context<Root>)
             let hl = find::chat_ranges(root.find.as_ref(), ix, 0, content.text.len());
             bubble(content, false, p, &hl).into_any_element()
         }
-        Item::MailBand { turns } => mail_band(root, ix, turns, cx),
+        Item::MailBand { turns, held } => mail_band(root, ix, turns, held.as_ref(), cx),
         Item::Text { .. } => {
             markdown(ix, item.blocks().unwrap_or_default(), p.fg, root).into_any_element()
         }

@@ -336,7 +336,12 @@ impl SessionReader {
             Source::Store(store) => store.poll()?,
         };
         let mut out = Vec::with_capacity(mapped.len());
-        for (source, mut item) in mapped {
+        let split = mapped.into_iter().flat_map(|(source, item)| {
+            split_held(item)
+                .into_iter()
+                .map(move |item| (source.clone(), item))
+        });
+        for (source, mut item) in split {
             if !self.whole_images {
                 cap_images(&mut item.body);
             }
@@ -416,6 +421,39 @@ pub(crate) fn typed_or_mail(text: &str) -> UserOrigin {
         },
         None => UserOrigin::Typed,
     }
+}
+
+/// A held-release turn as one mail turn per held mail, so every client paints
+/// senders; the row ids keep the release together. Any other body passes.
+fn split_held(item: Mapped) -> Vec<Mapped> {
+    let held = match &item.body {
+        ChatBody::UserMessage {
+            id,
+            origin: UserOrigin::Typed,
+            parts,
+        } => fno_mail::delivered::held_release(first_text(parts)).map(|held| (id.clone(), held)),
+        _ => None,
+    };
+    let Some((base, held)) = held else {
+        return vec![item];
+    };
+    held.mails
+        .into_iter()
+        .enumerate()
+        .map(|(n, mail)| {
+            Mapped::new(
+                item.at_ms,
+                ChatBody::UserMessage {
+                    id: fno_mail::delivered::held_row_id(held.count, &held.window, &base, n),
+                    origin: UserOrigin::Mail {
+                        sender: mail.sender,
+                        id: mail.id,
+                    },
+                    parts: vec![ContentPart::Text { text: mail.body }],
+                },
+            )
+        })
+        .collect()
 }
 
 /// The first text part's text, for origin classification on a parts list.
