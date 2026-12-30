@@ -5929,7 +5929,7 @@
    "wizard": "never",
    "question": "",
    "default_source": "default",
-   "doc": "Let fno learn from your own agent conversations. Off by default. While on, the background service reads the conversation files of every agent CLI on this machine, older ones too, and keeps short quotes of the messages where you correct an agent. The You view and the Requests list then cover every session. If a registered project holds evals/bank, fno sends quotes to a model that labels them, and drafts eval cases from the quotes of that repository into a pull request there. While off, fno does none of this in a session it did not start and where no fno command or skill ran. PRIVACY.md lists what is read and kept. Read from the global config only. Only you turn it on, with `fno config set user.learn_from_conversations true` in your own terminal or mux pane. Turning it off is open to any caller, and it deletes nothing already kept.",
+   "doc": "Let F[no] learn from your own agent conversations. Off by default. While on, the background service reads the conversation files of every agent CLI on this machine, older ones too, and keeps short quotes of the messages where you correct an agent. The You view and the Requests list then cover every session. If a registered project holds evals/bank, F[no] sends quotes to a model that labels them, and drafts eval cases from the quotes of that repository into a pull request there. While off, F[no] does none of this in a session it did not start and where no F[no] command or skill ran. PRIVACY.md lists what is read and kept. Read from the global config only. Only you turn it on, with `fno config set user.learn_from_conversations true` in your own terminal or mux pane. Turning it off is open to any caller, and it deletes nothing already kept.",
    "edit": "toggle"
   },
   {
@@ -5940,7 +5940,7 @@
    "wizard": "never",
    "question": "",
    "default_source": "default",
-   "doc": "Keep a readable copy of each Claude Code or pi session in ~/.fno/db/saved-sessions, written at compaction and at the end. Off by default, for every session. Both keep their own file of the conversation, so this is a second copy. It stays after they clean up their files, and fno never deletes it. Read from the global config only. Only you turn it on, with `fno config set user.save_conversations true` in your own terminal or mux pane. Turning it off is open to any caller, and it deletes no copy.",
+   "doc": "Keep a readable copy of each Claude Code or pi session in ~/.fno/db/saved-sessions, written at compaction and at the end. Off by default, for every session. Both keep their own file of the conversation, so this is a second copy. It stays after they clean up their files, and F[no] never deletes it. Read from the global config only. Only you turn it on, with `fno config set user.save_conversations true` in your own terminal or mux pane. Turning it off is open to any caller, and it deletes no copy.",
    "edit": "toggle"
   },
   {

@@ -764,11 +764,11 @@ fn update_modal_shows_version_and_pr_distance_or_falls_back() {
     let has = |probe: UpdateProbe, want: &str| headers(probe).iter().any(|h| h == want);
     assert!(has(
         ready(Some("0.4.1"), Some(2)).into(),
-        "fno 0.4.1 at af56e2f24e, main is 2 PRs ahead"
+        "F[no] 0.4.1 at af56e2f24e, main is 2 PRs ahead"
     ));
     assert!(has(
         ready(Some("0.4.1"), Some(1)).into(),
-        "fno 0.4.1 at af56e2f24e, main is 1 PR ahead"
+        "F[no] 0.4.1 at af56e2f24e, main is 1 PR ahead"
     ));
     for fallback in [
         ready(None, None),
