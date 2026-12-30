@@ -314,9 +314,11 @@ fn turn_claim(
     claim
 }
 
-/// True when the prompt opens with the delivered-mail header.
+/// True when the prompt opens with the delivered-mail header, or is a held
+/// digest, whose first line counts its messages.
 pub(crate) fn mail_started(prompt: &str) -> bool {
-    fno_mail::turn::TurnText::parse(prompt).is_ok()
+    let first = prompt.lines().next().unwrap_or_default();
+    first.contains(" held messages \u{b7} ") || fno_mail::turn::TurnText::parse(prompt).is_ok()
 }
 
 fn daemon_hosted(harness: &str) -> bool {

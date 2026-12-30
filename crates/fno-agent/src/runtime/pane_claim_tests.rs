@@ -240,5 +240,8 @@ fn a_daemon_hosted_codex_binds_the_one_free_tui_pane() {
     assert_eq!(turn(false, Some(claim(13, true))), Some(13), "Enter wins");
     std::fs::remove_file(super::claim_path(&session_id).expect("claim path")).ok();
     assert!(super::mail_started("`@harper \u{b7} fmail-1`\nhello"));
+    assert!(super::mail_started(
+        "3 held messages \u{b7} sent 17:24 \u{b7} held 9m\nbody"
+    ));
     assert!(!super::mail_started("fix the build"));
 }
