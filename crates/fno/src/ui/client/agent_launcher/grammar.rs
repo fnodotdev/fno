@@ -430,5 +430,7 @@ mod tests {
             let (text, hits) = parse(prose, &vocab);
             assert_eq!((text.as_str(), hits.len()), (prose, 0), "{prose}");
         }
+        // An optional value slot is not part of a flag's name.
+        assert!(names("--debug [filter]", "debug"));
     }
 }
