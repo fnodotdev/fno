@@ -121,8 +121,7 @@ impl Core {
             // placeholder leaf) buffers the bytes for replay at registration
             // instead of dropping them on the missing pane entry.
             if self.write_user_burst(focus, &bytes, Some(id)) {
-                self.composer
-                    .note_user_input(focus, now, super::human_input::is_submit(&bytes));
+                self.note_composer_input(focus, now, &bytes);
             }
             self.input_tail(focus, &bytes);
         }
@@ -211,8 +210,7 @@ impl Core {
         }
         match self.pane_send(pane, bytes, false, Some(expected_identity), agents, true) {
             ServerMsg::Ok => {
-                self.composer
-                    .note_user_input(pane, now, super::human_input::is_submit(bytes));
+                self.note_composer_input(pane, now, bytes);
                 let scrolled = self.panes.get_mut(&pane).is_some_and(|entry| {
                     if entry.vt.display_offset() == 0 {
                         false

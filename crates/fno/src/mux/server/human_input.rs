@@ -155,6 +155,32 @@ pub(super) fn has_human_keystroke(bytes: &[u8]) -> bool {
     false
 }
 
+/// The fields of a screen verdict the draft rule reads (R1).
+#[derive(serde::Deserialize)]
+struct ScreenVerdict {
+    #[serde(default)]
+    rule_id: Option<String>,
+}
+
+/// Does `screen` show an approval prompt of `harness`? The readiness
+/// manifest names the prompt. The selected-option marker is required too:
+/// it keeps prompt words quoted in a transcript from reading as a prompt,
+/// and spares every other keystroke the manifest load. Any doubt reads
+/// false, so the key counts as a draft.
+fn shows_permission_prompt(harness: &str, screen: &str) -> bool {
+    let selected = screen.lines().any(|line| {
+        line.trim_start()
+            .strip_prefix(|c: char| c == '\u{276f}' || c == '\u{203a}')
+            .is_some_and(|rest| rest.trim_start().starts_with(|c: char| c.is_ascii_digit()))
+    });
+    selected
+        && fno_agent::runtime::manifest::evaluate_screen_json(harness, screen)
+            .ok()
+            .and_then(|v| serde_json::from_value::<ScreenVerdict>(v).ok())
+            .and_then(|v| v.rule_id)
+            .is_some_and(|rule| rule == "permission_prompt" || rule == "approval_prompt")
+}
+
 /// The `operator_submit` journal row: where and when a human pressed Enter.
 /// No typed text is ever recorded. Pure so tests can assert the envelope.
 fn submit_row(
@@ -337,6 +363,48 @@ impl Core {
         );
     }
 
+    /// True when a key typed into `pane` now answers a permission prompt
+    /// and never reaches the composer. Read off the grid at the keystroke:
+    /// the hook's blocked badge stays up until the approved tool ends, and
+    /// text typed in that stretch is a real draft.
+    fn permission_prompt_up(&self, pane: u64) -> bool {
+        let Some(harness) = self.bound_agent(pane).and_then(|a| a.harness.as_deref()) else {
+            return false;
+        };
+        self.panes.get(&pane).is_some_and(|entry| {
+            shows_permission_prompt(harness, &crate::vt::frame_text(&entry.vt.frame()))
+        })
+    }
+
+    /// Open or end the composer latch for bytes just written to `pane`. A
+    /// prompt's key leaves it as it was: an earlier draft is still unsent.
+    pub(super) fn note_composer_input(&mut self, pane: u64, now: Instant, bytes: &[u8]) {
+        if !self.permission_prompt_up(pane) {
+            self.composer.note_user_input(pane, now, is_submit(bytes));
+        }
+    }
+
+    /// The registry row behind `pane`: by mux ref, then attach, else its
+    /// portal row, with the `via` that found it.
+    fn bound_row(&self, pane: u64) -> Option<(&'static str, &crate::agents_view::RegistryAgent)> {
+        super::agent_rows_join::bind_agent_to_pane(
+            &self.agents,
+            &self.session_name,
+            pane,
+            &self.attached,
+            &|a| self.worker_pane_for_agent(a),
+        )
+        .map(|i| ("pane", &self.agents[i]))
+        .or_else(|| {
+            crate::thread_viewer::row_for_pane(&self.portals, pane, &self.agents)
+                .map(|a| ("portal", a))
+        })
+    }
+
+    fn bound_agent(&self, pane: u64) -> Option<&crate::agents_view::RegistryAgent> {
+        self.bound_row(pane).map(|(_, a)| a)
+    }
+
     /// One `operator_submit` witness row for a human Enter on `pane`: bind
     /// the pane to its registry row (mux ref, then attach), else its portal
     /// row, and append one line to the agents journal. No row (a
@@ -388,24 +456,9 @@ impl Core {
     /// `operator_typing`): bind the pane to its registry row (mux ref, then
     /// attach), else its portal row.
     fn witness_row(&self, pane: u64, kind: &str) -> serde_json::Value {
-        let bound = super::agent_rows_join::bind_agent_to_pane(
-            &self.agents,
-            &self.session_name,
-            pane,
-            &self.attached,
-            &|a| self.worker_pane_for_agent(a),
-        )
-        .map(|i| &self.agents[i]);
-        let portal_bound = bound
-            .is_none()
-            .then(|| crate::thread_viewer::row_for_pane(&self.portals, pane, &self.agents))
-            .flatten();
-        let (via, resolution, agent) = match bound {
-            Some(a) => ("pane", "ok", Some(a)),
-            None => match portal_bound {
-                Some(a) => ("portal", "ok", Some(a)),
-                None => ("shell", "unresolved", None),
-            },
+        let (via, resolution, agent) = match self.bound_row(pane) {
+            Some((via, a)) => (via, "ok", Some(a)),
+            None => ("shell", "unresolved", None),
         };
         let (harness_session, harness, fno_id) = match agent {
             Some(a) => (
@@ -460,6 +513,16 @@ impl Core {
     /// sleeping out a real coalesce window on a loaded machine.
     pub(super) fn input_tail_at(&mut self, focus: u64, bytes: &[u8], now: Instant) {
         if !has_human_keystroke(bytes) {
+            return;
+        }
+        // A prompt takes the key, so it is neither a draft nor a submit: a
+        // submit row here would end a draft typed before the prompt. The
+        // burst is backdated so the next composer key opens its own.
+        if self.permission_prompt_up(focus) {
+            self.touch(focus, "inject", true);
+            if let Some(ended) = now.checked_sub(TOUCH_COALESCE_WINDOW) {
+                self.touch_last_emit.insert(focus, ended);
+            }
             return;
         }
         // One verdict per burst drives touch, typing witness and the burst
@@ -981,6 +1044,37 @@ mod tests {
             2,
             "a burst past the window opens a new one"
         );
+        std::env::remove_var("FNO_AGENT_HOME");
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_key_on_a_permission_prompt_writes_no_witness_row() {
+        let (guard, dir) = witness_env("prompt");
+        let mut core = typing_client_core();
+        core.shells = vec!["/bin/cat".into()];
+        core.next_pane_id = 7;
+        let pane = core.spawn_pane(24, 80, "/fixture").unwrap();
+        let t0 = Instant::now();
+        let show = |core: &mut super::super::Core, screen: &str| {
+            let entry = core.panes.get_mut(&pane).unwrap();
+            entry.vt.feed(b"\x1b[2J\x1b[H");
+            entry.vt.feed(screen.as_bytes());
+        };
+        show(
+            &mut core,
+            "Do you want to proceed?\r\n \u{276f} 1. Yes\r\n   2. No\r\n",
+        );
+        core.input_tail_at(pane, b"1", t0);
+        core.input_tail_at(pane, b"\r", t0);
+        assert!(journal_rows(&dir, "operator_typing").is_empty());
+        assert!(journal_rows(&dir, "operator_submit").is_empty());
+        // The words with no prompt on screen: unknown still counts, and the
+        // key right after the answer is inside the old burst window.
+        show(&mut core, "Do you want to proceed?\r\n\u{276f} \r\n");
+        core.input_tail_at(pane, b"x", t0 + Duration::from_secs(1));
+        assert_eq!(journal_rows(&dir, "operator_typing").len(), 1);
         std::env::remove_var("FNO_AGENT_HOME");
         drop(guard);
         let _ = std::fs::remove_dir_all(&dir);
