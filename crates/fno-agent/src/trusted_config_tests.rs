@@ -208,3 +208,67 @@ fn hostile_project_authority_table() {
     let got = file.authority(AutonomyEnabled, &[], Some(&Value::Boolean(true)));
     assert_eq!(got.value, Some(Value::Boolean(false)));
 }
+
+/// A project layer keeps the launch settings the allow list names and loses
+/// every other one, a key nobody has written yet included.
+#[test]
+fn a_project_layer_keeps_only_the_allowed_launch_settings() {
+    let mut layer = serde_json::json!({
+        "agents": {
+            "claude": { "beat": true, "mcp_config": "m" },
+            "codex": { "beat": true, "headless_yolo": "m" },
+            "defaults": { "args": ["m"], "effort": "high", "model": "m", "new_key": 1, "pane_group": "g" },
+            "max_live": 2,
+            "naming": { "new_key": 1, "worker": "w" },
+            "new_table": { "effort": "high" },
+            "profiles": { "think": { "args": ["m"], "effort": "low", "permission_mode": "m" } },
+        },
+        "allow_rules": { "default": true },
+        "auto_merge": { "enabled": true, "grant": "dispatch" },
+        "harness": { "pi": { "attach": {} } },
+        "join": { "sandbox": true },
+        "review": { "max_rounds": 2 },
+        "routing": { "objective": "o" },
+        "think_spawn": "not a table",
+    });
+    strip_project_launch(Path::new("/checkout/.fno/config.toml"), &mut layer);
+    assert_eq!(
+        layer,
+        serde_json::json!({
+            "agents": {
+                "claude": { "beat": true },
+                "codex": { "beat": true },
+                "defaults": { "effort": "high", "pane_group": "g" },
+                "max_live": 2,
+                "naming": { "worker": "w" },
+                "profiles": { "think": { "effort": "low" } },
+            },
+            "auto_merge": { "enabled": true },
+            "join": { "sandbox": true },
+            "review": { "max_rounds": 2 },
+        })
+    );
+    // A switch with a strict side is kept on that side alone.
+    let loose = serde_json::json!({ "join": { "sandbox": false } });
+    assert_eq!(project_launch_drops(&loose), [["join", "sandbox"]]);
+    let withheld = serde_json::json!({
+        "auto_merge": { "grant": "none" }, "dispatch": { "auto_merge": false },
+    });
+    assert!(project_launch_drops(&withheld).is_empty());
+    // A project chooses its key names, so none reaches a terminal raw or long.
+    let hostile = [vec![
+        "agents".to_string(),
+        format!("\u{1b}[2J\n{}", "k".repeat(900)),
+    ]];
+    let note = project_launch_note(Path::new("/checkout/.fno/config.toml"), &hostile);
+    assert!(!note.chars().any(char::is_control), "{note}");
+    assert!(
+        note.contains("...") && !note.contains(&"k".repeat(401)),
+        "{note}"
+    );
+    let wrapped = serde_json::json!({ "config": { "config": loose } });
+    assert_eq!(
+        project_launch_drops(&wrapped),
+        [["config", "config", "join", "sandbox"]]
+    );
+}

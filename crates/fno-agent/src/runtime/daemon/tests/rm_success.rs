@@ -233,6 +233,8 @@ async fn rm_never_deletes_a_successors_re_armed_manifest() {
 async fn rm_stamps_a_tombstone_for_the_removed_codex_session() {
     let _guard = crate::path_test_guard();
     let home = short_home("rmthreadtomb");
+    // A dead actor makes rm read the codex server: never the machine's own.
+    let _codex = crate::claims::EnvVarGuard::set("CODEX_HOME", home.root().to_str().unwrap());
     let cwd = tempfile::tempdir().unwrap();
     let mut row = thread_entry("t-rm-tomb", AgentStatus::Live, None);
     row.cwd = cwd.path().to_string_lossy().into_owned();

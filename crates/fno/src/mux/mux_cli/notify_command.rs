@@ -1,4 +1,4 @@
-//! `fno mux notify <title> <message> [--json]`: one desktop notification
+//! `fno mux notify <title> <message> [--server <n>] [--json]`: one desktop notification
 //! through every ATTACHED client's tty, over one control roundtrip. The
 //! receipt's `clients` count is the delivery verdict - 0 means no attached
 //! client took the notice, which is `fno notify`'s signal to fall back to
@@ -12,11 +12,11 @@ use crate::proto::{self, ControlCommand, ServerMsg};
 /// Run one notify delivery and print the receipt. Registered in `lib.rs`
 /// beside the other mux one-shots (`server_stats`), not inside `mux_cli.rs`:
 /// that file is over the line budget and may only shrink.
-pub fn cli(title: &str, message: &str, json: bool) -> i32 {
-    // Same resolution every mux one-shot uses: FNO_SERVER, else legacy
+pub fn cli(title: &str, message: &str, server: Option<&str>, json: bool) -> i32 {
+    // Same resolution every mux one-shot uses: --server, else FNO_SERVER, else legacy
     // FNO_SESSION, else the default session - never FNO_MUX_SESSION, which
     // nothing sets (a codex round on this PR).
-    let session = resolve_session(None, env_server().as_deref());
+    let session = resolve_session(server, env_server().as_deref());
     let sock = match proto::socket_path(&session) {
         Ok(p) => p,
         Err(e) => {

@@ -99,6 +99,12 @@ pub struct Behavior {
     /// The ids `thread/loaded/list` answers with. Empty models an app-server
     /// hosting nothing.
     pub loaded_ids: Vec<String>,
+    /// A turn that another client runs on the thread. `thread/turns/list`
+    /// names it, and `turn/interrupt` ends it.
+    pub outside_turn: Option<String>,
+    /// A turn that starts while `outside_turn` is interrupted: once that
+    /// interrupt has arrived, `thread/turns/list` names this one.
+    pub follow_turn: Option<String>,
     /// The `status.type` every `thread/read` answer carries. `idle` is the
     /// safe-to-upgrade shape; `active` and `systemError` are the refusal
     /// shapes the upgrade transaction must hold on.
@@ -165,6 +171,8 @@ impl Default for Behavior {
             login: None,
             unacked_turn_start: false,
             silent_turn_start: false,
+            outside_turn: None,
+            follow_turn: None,
             failed_turns: 0,
             fail_archive: false,
             approvals: Vec::new(),
@@ -259,6 +267,18 @@ impl Behavior {
     /// Close the connection on `turn/start` without answering.
     pub fn with_unacked_turn_start(mut self) -> Self {
         self.unacked_turn_start = true;
+        self
+    }
+
+    /// Another client runs `turn_id` on the thread.
+    pub fn with_outside_turn(mut self, turn_id: &str) -> Self {
+        self.outside_turn = Some(turn_id.to_string());
+        self
+    }
+
+    /// `turn_id` starts while the outside turn is interrupted.
+    pub fn with_follow_turn(mut self, turn_id: &str) -> Self {
+        self.follow_turn = Some(turn_id.to_string());
         self
     }
 
@@ -667,6 +687,39 @@ async fn serve(conn: UnixStream, home: std::path::PathBuf, behavior: Behavior) {
                     }
                     _ => continue,
                 }
+            }
+            Some("thread/turns/list") => {
+                let interrupted = behavior.received.lock().is_ok_and(|frames| {
+                    frames.iter().any(|frame| {
+                        frame.pointer("/method").and_then(Value::as_str) == Some("turn/interrupt")
+                    })
+                });
+                let running = match &behavior.follow_turn {
+                    Some(next) if interrupted => Some(next),
+                    _ => behavior.outside_turn.as_ref(),
+                };
+                let data = match running {
+                    Some(turn) => json!([{"id": turn, "status": "inProgress", "items": []}]),
+                    None => json!([]),
+                };
+                json!({"id": id, "result": {"data": data, "nextCursor": null}})
+            }
+            Some("turn/interrupt")
+                if behavior.outside_turn.as_deref()
+                    == msg.pointer("/params/turnId").and_then(Value::as_str)
+                    && behavior.outside_turn.is_some() =>
+            {
+                if send(&mut sink, json!({"id": id, "result": {}}))
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                completed(
+                    behavior.outside_turn.as_deref().unwrap_or(""),
+                    "interrupted",
+                    "",
+                )
             }
             Some("turn/interrupt") => match (pending.is_some(), behavior.interrupt) {
                 (true, Interrupt::AckThenComplete(delay)) => {

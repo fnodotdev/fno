@@ -393,13 +393,13 @@ impl FormLane {
 
 /// The attach form `harness` declares, or `None` when it declares none.
 ///
-/// Two sources, config first: `[harness.<name>.attach]` in
-/// `$PWD/.fno/config.toml`, else the global `config.toml`, else the bundled
-/// capability contract. That order is the point - it is what lets an operator
-/// teach fno a harness, or CORRECT a bundled form that is wrong, without a
-/// release. The bundled table is measured facts, and measured facts go stale
-/// when a vendor ships (records places where it already understates
-/// agy's real CLI with nobody able to fix it).
+/// Two sources, config first: `[harness.<name>.attach]` in the global
+/// `config.toml`, else the bundled capability contract. A project file never
+/// sets one: the form is the command a pane runs. That order is the point -
+/// it is what lets an operator teach fno a harness, or CORRECT a bundled form
+/// that is wrong, without a release. The bundled table is measured facts, and
+/// measured facts go stale when a vendor ships (records places where it
+/// already understates agy's real CLI with nobody able to fix it).
 ///
 /// ```toml
 /// [harness.openclaw.attach]
@@ -626,9 +626,8 @@ fn declared_form(lane: FormLane, harness: &str) -> Option<AttachForm> {
 /// config edit takes effect at the next mux server start.
 ///
 /// The merge rules, mirrored by the Python reader so the two runtimes answer
-/// overrides identically: candidates in `config_toml_candidates` order with
-/// FIRST candidate winning per harness name (project-local before global);
-/// the shallow lane keys (`attach`, `resume`) translating into the nested
+/// overrides identically: only the machine's own `config.toml` overrides,
+/// and a project block is named and skipped; the shallow lane keys (`attach`, `resume`) translating into the nested
 /// `resume_strategy.forms.*` paths; the merge recursive on tables and
 /// replace on everything else; and every candidate row gated through
 /// `validate_merged_row`, the SAME per-row contract the bundled table ships
@@ -671,7 +670,6 @@ fn warnings_slot() -> &'static std::sync::Mutex<Vec<String>> {
 }
 
 fn apply_row_overrides(rows: &mut std::collections::BTreeMap<String, toml::Value>) {
-    let mut overridden: std::collections::HashSet<String> = Default::default();
     for path in config_toml_candidates() {
         let Ok(body) = std::fs::read_to_string(&path) else {
             continue;
@@ -685,12 +683,16 @@ fn apply_row_overrides(rows: &mut std::collections::BTreeMap<String, toml::Value
         let Some(harnesses) = doc.get("harness").and_then(|h| h.as_table()) else {
             continue;
         };
-        for (name, over) in harnesses {
-            // First candidate wins per name (project-local over global),
-            // matching the loader's record precedence.
-            if overridden.contains(name) {
-                continue;
+        if !crate::trusted_config::is_machine_file(&path) {
+            let drops = [vec!["harness".to_string()]];
+            let note = crate::trusted_config::project_launch_note(&path, &drops);
+            crate::trusted_config::print_notes_once(std::slice::from_ref(&note));
+            if let Ok(mut w) = warnings_slot().lock() {
+                w.push(note);
             }
+            continue;
+        }
+        for (name, over) in harnesses {
             let Some(over) = over.as_table() else {
                 continue;
             };
@@ -747,7 +749,6 @@ fn apply_row_overrides(rows: &mut std::collections::BTreeMap<String, toml::Value
                 };
                 rows.insert(name.clone(), candidate);
             }
-            overridden.insert(name.clone());
         }
     }
 }
@@ -944,10 +945,9 @@ fn parse_form(lane: FormLane, block: &toml::Value) -> Option<AttachForm> {
     })
 }
 
-/// The config files an override layer reads, project-local FIRST then global:
+/// The config files that can hold a harness row, project-local FIRST then global:
 /// `$PWD/.fno/config.toml`, then the `$FNO_GLOBAL_SETTINGS_PATH` sibling
-/// `config.toml`, else `~/.fno/config.toml`. The same precedence every other
-/// config reader in this file uses.
+/// `config.toml`, else `~/.fno/config.toml`. Only the global one takes effect.
 fn config_toml_candidates() -> Vec<PathBuf> {
     let mut candidates = Vec::new();
     if let Some(pwd) = std::env::var_os("PWD")
@@ -3500,7 +3500,8 @@ mod tests {
     /// AC1/AC2, Rust half: the config chain merges WHOLE rows - a
     /// nested table corrects one strategy, a scalar flips, a lane alias lands
     /// on its nested form, an unknown key is refused with the bundled row
-    /// kept and named, and a name outside the roster is refused by name.
+    /// kept and named, and a name outside the roster is refused by name. A
+    /// project file overrides no row and is named.
     #[test]
     fn the_config_chain_merges_whole_rows_by_the_shared_rules() {
         let stage = std::env::temp_dir().join(format!("fno-x244c-{}", std::process::id()));
@@ -3508,6 +3509,13 @@ mod tests {
         std::fs::create_dir_all(&project).unwrap();
         std::fs::write(
             project.join("config.toml"),
+            "[harness.agy]\nsend_keys_enter_delay_ms = 1\n",
+        )
+        .unwrap();
+        // The env var names a settings path whose SIBLING config.toml is the
+        // machine's own file - stage/config.toml here.
+        std::fs::write(
+            stage.join("config.toml"),
             r#"
 [harness.agy.model_switch_strategy]
 kind = "direct"
@@ -3530,14 +3538,7 @@ tokens = ["--model {model}", "--effort {effort}"]
 
 [harness.claude]
 ready_marker_typo = "live_prompt_box"
-"#,
-        )
-        .unwrap();
-        // The env var names a settings path whose SIBLING config.toml is the
-        // global candidate - stage/config.toml here.
-        std::fs::write(
-            stage.join("config.toml"),
-            r#"
+
 [harness.gemini]
 route_on_pane = true
 
@@ -3604,8 +3605,6 @@ unheard_of_field = true
             Some("pi")
         );
 
-        // The global candidate's scalar lands (per-name first-win only stops
-        // CONFLICTING candidates; gemini was not overridden project-locally).
         assert_eq!(rows["gemini"]["route_on_pane"].as_bool(), Some(true));
 
         // The unknown roster name is refused, never advertised.
@@ -3641,6 +3640,12 @@ unheard_of_field = true
         assert!(
             warnings.iter().any(|w| w.contains("brandnewharness")),
             "the roster refusal is named: {warnings:?}"
+        );
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains(".fno/config.toml ignored")),
+            "the project file is named: {warnings:?}"
         );
     }
 

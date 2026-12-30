@@ -304,3 +304,108 @@ fn an_unread_registry_places_nothing() {
     let placed = place_class(root.path(), Some("n-1"), Some("s-w"), Some("gate-override"));
     assert!(placed.is_err(), "{placed:?}");
 }
+
+/// A merge question goes to a lead: the node's, else the top one, else it
+/// waits. Only a lead's own user-only reason sends it to the user.
+#[test]
+fn a_merge_question_climbs_the_lead_chain_and_never_reaches_the_user() {
+    let cwd = Path::new("/a");
+    let holder = |route: &MergeRoute| match route {
+        MergeRoute::Lead(rung) => rung
+            .get("holder_session")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        _ => None,
+    };
+    // No beat anywhere and no lead on the node: the top lead holds it.
+    let w = three_levels(&[("proj-b", 2, "s-b"), ("", 0, "s-top")]);
+    let route = merge_route_in(&w, cwd, Some("n-1"), Some("s-w"), "irreversible");
+    assert_eq!(holder(&route).as_deref(), Some("s-top"));
+    // A chain with nobody live waits.
+    let empty = three_levels(&[]);
+    let route = merge_route_in(&empty, cwd, Some("n-1"), Some("s-w"), "");
+    assert!(matches!(route, MergeRoute::Lead(_)));
+    assert_eq!(holder(&route), None);
+    // The top lead runs its own merge, and asks the user only for a refusal.
+    let top = three_levels(&[("", 0, "s-top")]);
+    assert_eq!(
+        merge_route_in(&top, cwd, Some("n-1"), Some("s-top"), "irreversible"),
+        MergeRoute::Own
+    );
+    assert_eq!(
+        merge_route_in(&top, cwd, Some("n-1"), Some("s-top"), "outside-reach"),
+        MergeRoute::User
+    );
+    merge_route_reads_the_auto_merge_switch_and_the_chain();
+    // A held merge row is never due for the user's board.
+    let data = with(
+        held_by("s-top", "", "gate-override"),
+        "question",
+        json!("Merge PR 5 at 05ea5bc?"),
+    );
+    // Only the stamp changes the rules: the same text unstamped keeps them.
+    assert!(on_board(&data, "2026-01-01T00:00:00Z", i64::MAX / 2));
+    let data = with(data, crate::merge_ask::STAMP, json!(true));
+    assert!(!needs_user(&data, &Rules::default()));
+    assert!(!on_board(&data, "2026-01-01T00:00:00Z", i64::MAX / 2));
+}
+
+/// The user keeps the merge question with auto-merge off or unreadable, and on
+/// a machine with no lead. Only a lead chain with auto-merge on takes it.
+fn merge_route_reads_the_auto_merge_switch_and_the_chain() {
+    let root = crate::paths::DeclaredRoot::declare("question-merge-switch");
+    let home = crate::paths::AgentsHome::from_env();
+    home.ensure_root().unwrap();
+    let dir = root.path();
+    std::fs::create_dir_all(dir.join(".fno")).unwrap();
+    let route = |config: &str| {
+        std::fs::write(dir.join(".fno/config.toml"), config).unwrap();
+        merge_route(&home, dir, Some("n-1"), Some("s-w"), "", 5)
+    };
+    let on = "[auto_merge]\nenabled = true\n";
+    assert_eq!(route(on), MergeRoute::User, "no lead on this machine");
+    let mut lead = crate::state::RegistryEntry::default();
+    lead.name = "lead-s-1".into();
+    lead.harness_session_id = Some("s-1".into());
+    lead.status = crate::AgentStatus::Live;
+    lead.role_scope = Some("proj-a".into());
+    lead.role_level = Some(1);
+    let mut registry = crate::state::Registry::default();
+    registry.entries.push(lead);
+    crate::registry_store::seed_raw(
+        &home.registry_json(),
+        serde_json::to_vec(&registry).unwrap(),
+    );
+    assert_ne!(route(on), MergeRoute::User);
+    assert_eq!(route("[auto_merge]\nenabled = false\n"), MergeRoute::User);
+    assert_eq!(route("[auto_merge\n"), MergeRoute::User, "unreadable");
+    for word in ["direct", "triage"] {
+        let off = format!("{on}[questions]\nroute = \"{word}\"\n");
+        assert_eq!(route(&off), MergeRoute::User, "ladder off: {word}");
+    }
+    // A hold the user set is theirs to lift; a team's is not.
+    let graph = dir.join("graph.json");
+    let held = |id: &str, set_by: &str| {
+        json!({"id": id, "title": "t", "status": "in_progress", "dispatch_hold": {
+            "reason": "r", "release_when": "w", "set_by": set_by, "review_on": "2099-01-01"}})
+    };
+    crate::graph_store::seed_rows(&graph, &[held("t-0001", "user"), held("t-0002", "team")])
+        .unwrap();
+    assert!(users_hold(dir, Some("t-0001"), 5, &graph));
+    assert!(!users_hold(dir, Some("t-0002"), 5, &graph));
+
+    // Another machine's row counts only with no holder: its lead is not ours
+    // to judge.
+    let index = crate::provider_cap::questions_path(&home);
+    for (qid, holder) in [("q-held", json!("s-far")), ("q-unheld", Value::Null)] {
+        let row = json!({"ts": "2026-12-30T00:00:00Z", "type": "operator_question",
+            "source": "target", "data": {"question_id": qid, "question": "Merge PR 5?",
+                "origin_machine": "another-machine", "team_merge": true,
+                "rung": {"level": "lead", "holder_session": holder}}});
+        crate::provider_cap::append_questions_row(&index, &row).unwrap();
+    }
+    assert_eq!(
+        merge_asks_with_no_lead(&index),
+        vec![crate::numbers::display("q-unheld")]
+    );
+}

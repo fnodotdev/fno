@@ -73,6 +73,20 @@ impl Core {
         self.agents = rows;
     }
 
+    /// Name an attached pane whose lookup missed when it was opened: a cold
+    /// restore reads only the roster, and a registry-only id misses there.
+    fn name_unnamed_attached_panes(&mut self) {
+        for (id, pid) in &self.attached {
+            let row = self
+                .agents
+                .iter()
+                .find(|a| a.attach_id.as_ref() == Some(id));
+            if let (Some(row), Some(entry)) = (row, self.panes.get_mut(pid)) {
+                entry.name.get_or_insert_with(|| row.name.clone());
+            }
+        }
+    }
+
     /// The `CoreMsg::AgentRows` arm body: adopt the fresh row set, repaint the
     /// sideline, and drain what the new registry read unblocks.
     pub(super) fn apply_agent_rows(
@@ -107,6 +121,7 @@ impl Core {
             }
         }
         self.set_agent_rows(rows);
+        self.name_unnamed_attached_panes();
         self.branch_by_cwd = branches;
         self.tail_by_session = tails;
         self.ctx_by_session = ctx;

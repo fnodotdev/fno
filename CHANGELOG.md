@@ -18,6 +18,10 @@ Releases before 0.4.8 were built in a private repository. Their entries here sum
 
 ### Changed
 
+* After fno update, run fno restart once, not fno restart --mux, which ends live mux sessions. Your agents keep running.
+
+* Project config no longer changes agent launch protections. How an agent starts comes from your own config and the command you type. fno prints one line for each project setting it leaves out. To keep such a setting, put it in your own `~/.fno/config.toml`.
+
 * `fno backlog update` reads only the rows and plans its change can affect. A write that lost a race repeats only that small read. Before, each update read the whole backlog and opened every plan file. After a hand edit moves a plan to ready, its node is offered at once.
 
 * A claude worker on a local provider now auto-compacts near 130K tokens. Local means a loopback, private-network or `.local` base URL. `model_routing.extra_env` still overrides it.
@@ -35,9 +39,13 @@ Releases before 0.4.8 were built in a private repository. Their entries here sum
 
 * A second OpenCode tab in one folder, and a new session in a tab, now read Work during a job and Done after it. fno starts its OpenCode 2.x panes with `--standalone`, so each pane has its own server.
 
+* Claude Code's plan mode works again after you install fno. Before, fno refused the plan file, and the approval screen showed no plan. A `docs/plans/` file of your own is also free in a project fno does not manage.
+
 * OpenCode edits name their file to the guards. Before, a second OpenCode task was refused edits in its own task folder. A patch is judged once for each file it names.
 
 * An answer to a question from OpenCode is never typed into another agent's pane. When an answer cannot be delivered, fno says it did not arrive and to type it in the agent's window. When fno sends it but cannot confirm it, fno says so and asks you to look in the window first.
+
+* Known issue: an answer to a question from OpenCode still does not reach OpenCode. Type it in the OpenCode window.
 
 * One Claude session row with no id no longer stops revival, removal and cleanup for good. If the row has a session id, fno names it by that. If it has none, it holds these jobs back only while its process is alive. A warning names the row and its account. Before, the main account dropped such a row without a word. A live session then read as gone.
 * The automatic WIP commit at the end of a session leaves out build and package folders. It takes at most 500 new files and 20 MB. One such commit held 14,331 files of a cargo home. The files stay on disk, and the commit message counts them.

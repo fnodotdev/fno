@@ -44,7 +44,7 @@ The pane substrate (the default) is the great equalizer: all eight declared harn
 
 ## The undeclared lane
 
-`fno agent spawn -H <name> --as pane "<seed>" -- <init flags>` hosts any CLI binary on PATH under a name no capability row carries. The name must match `^[a-z][a-z0-9._-]{0,31}$` and must resolve on PATH, and each failed check refuses by naming it. fno is the viewport for the result. The harness gets a mux pane, a registry row, mail by pane-send, and the Drive viewport the moment `.fno/config.toml` declares `[harness.<name>.attach]`. That config block is the only further step. No code change, no roster edit.
+`fno agent spawn -H <name> --as pane "<seed>" -- <init flags>` hosts any CLI binary on PATH under a name no capability row carries. The name must match `^[a-z][a-z0-9._-]{0,31}$` and must resolve on PATH, and each failed check refuses by naming it. fno is the viewport for the result. The harness gets a mux pane, a registry row, mail by pane-send, and the Drive viewport the moment your own `~/.fno/config.toml` declares `[harness.<name>.attach]`. That config block is the only further step. No code change, no roster edit.
 
 The lane withholds what needs the vendor's own protocol: a thread lane, steering, and `fno mail ask`. Capability lookups answer "undeclared" by name through `capabilities_or_undeclared`. The strict reader `capabilities()` still raises, so an unmeasured harness never inherits claude's defaults. The one default that is not a measurement is `submit_keys=enter`. A harness that submits on something else produces a visibly unsubmitted pane, which mux reports. It never produces a wrong answer attributed to the worker.
 

@@ -896,6 +896,16 @@ impl PtyShell {
         }
     }
 
+    /// The wire spelling of who holds this pane's master.
+    pub fn pane_host(&self) -> crate::proto::PaneHost {
+        match self.keeper_socket_path() {
+            Some(sock) => crate::proto::PaneHost::Keeper {
+                sock: sock.to_string_lossy().into_owned(),
+            },
+            None => crate::proto::PaneHost::Inline,
+        }
+    }
+
     pub fn write_input(&self, bytes: &[u8]) -> Result<(), PtyError> {
         match self {
             PtyShell::Local(local) => local.write_input(bytes),
@@ -2201,14 +2211,6 @@ impl Drop for ShellRc {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.dir);
     }
-}
-
-/// Probe one keeper socket with a short timeout and return its Identify
-/// reply (keeper pid, child pid, argv, cwd). `None` = nothing lives behind
-/// the socket, or it never answered inside the bound. Shared by
-/// `pane keeper list` and the kill policy's kept/unkept measurement.
-pub fn keeper_identify(sock: &std::path::Path) -> Option<serde_json::Value> {
-    keeper_identify_over(std::os::unix::net::UnixStream::connect(sock).ok()?)
 }
 
 /// What one keeper socket answered. `Gone`: nothing listens behind it, so no

@@ -597,7 +597,8 @@ async fn steer_flow(
         panes
             .into_iter()
             .find(|p| p.pane_id == pane)
-            .and_then(|p| p.harness_session_id)
+            // A portal pane has no bound row, only the joined `fno_id`.
+            .and_then(|p| p.harness_session_id.or(p.fno_id))
     });
     let (state, verdict) = match agent {
         None => (
