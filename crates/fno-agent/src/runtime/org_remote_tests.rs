@@ -57,7 +57,8 @@ fn org_remote_units_guard_their_contracts() {
                 },
             )
         };
-        let table = [row(9, 1, parent), row(1, 0, "/sbin/launchd")].into();
+        let table: std::collections::BTreeMap<_, _> =
+            [row(9, 1, parent), row(1, 0, "/sbin/launchd")].into();
         crate::spawn_context::ancestry_names_sshd_from_table(&table, &|_| None, 9)
     };
     assert!(over_ssh("sshd-session: u@notty"));
