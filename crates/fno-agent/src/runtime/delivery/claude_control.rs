@@ -201,6 +201,9 @@ pub fn deliver_via_control_sock_state(
     steer: bool,
 ) -> Result<DeliveryState, &'static str> {
     let (sock, short, transcript) = resolve_target_in(session, daemon_dir, projects_base)?;
+    if crate::mail_cli::pane_prepare::session_takes_keys(session) {
+        return Err("option-prompt");
+    }
     let auth = read_control_key_in(daemon_dir);
 
     let mut transport = UnixControlTransport::connect(&sock).map_err(|_| "io-error")?;

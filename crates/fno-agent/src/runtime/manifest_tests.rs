@@ -280,6 +280,17 @@ fn ac_e6_5_claude_permission_prompt_outranks_idle_box() {
         };
         assert_eq!(bundled(agent).any_blocked(&screen), blocked, "{footer}");
     }
+    // A selection menu matches both rules; the menu rule must name it.
+    let manifest = bundled("claude");
+    let menu = crate::readiness::ScreenView {
+        visible_text: "enter to select · esc to cancel",
+        cursor_row: 0,
+        cursor_col: 0,
+        osc_title: None,
+        osc_progress: None,
+    };
+    let winner = manifest.evaluate(&menu).map(|v| v.rule_id);
+    assert_eq!(winner, Some("live_blocked_form"));
     let m = bundled("claude");
     // A permission prompt with the composer box still rendered below it.
     let screen = "do you want to proceed?\n\

@@ -262,16 +262,18 @@ fn identity_receipt_frame(
 /// identity: an unattributed pane is not proof the pane is idle, so an
 /// unreadable frame still refuses.
 fn plain_frame(session: &str, pane: u64) -> Result<String, String> {
-    let args: Vec<String> = vec![
+    let mut args: Vec<String> = vec![
         "mux".into(),
         "pane".into(),
         "read".into(),
-        "--server".into(),
-        session.to_string(),
         pane.to_string(),
         "--lines".into(),
         GATE_FRAME_LINES.into(),
     ];
+    // Empty names the default server.
+    if !session.is_empty() {
+        args.extend(["--server".into(), session.to_string()]);
+    }
     let output = run_mux_captured(&args, MUX_READ_TIMEOUT_S)
         .map_err(|err| format!("pane {pane} frame unreadable ({err}); refusing to type blind"))?;
     if !output.status.success() {
@@ -299,6 +301,26 @@ pub(crate) fn takes_keys(session: &str, pane: u64, harness: &str) -> bool {
         osc_title: None,
         osc_progress: None,
     })
+}
+
+/// [`takes_keys`] over each pane the mux shows for claude `session`: a write
+/// down its control socket lands on that same screen. No pane, no screen.
+pub(crate) fn session_takes_keys(session: &str) -> bool {
+    #[derive(serde::Deserialize)]
+    struct PaneRef {
+        pane_id: u64,
+    }
+    let args: Vec<String> = ["mux", "pane", "ls", "--json", "--fno-id", session]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let Ok(output) = run_mux_captured(&args, MUX_READ_TIMEOUT_S) else {
+        return false;
+    };
+    serde_json::from_slice::<Vec<PaneRef>>(&output.stdout)
+        .unwrap_or_default()
+        .iter()
+        .any(|p| takes_keys("", p.pane_id, "claude"))
 }
 
 /// The pane's manifest verdict as one state word, for callers that gate on

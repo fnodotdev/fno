@@ -107,7 +107,7 @@ gate = { all = [
 [[rule]]
 id = "key_footer"
 state = "blocked"
-priority = 955
+priority = 951
 region = "bottom_non_empty_lines(2)"
 gate = { all = [
   { regex = '(?i)\besc (to go back|to close|to cancel|back|close|skip)\b|\bn to close\b' },
