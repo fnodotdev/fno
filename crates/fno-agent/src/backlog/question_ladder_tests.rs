@@ -304,3 +304,44 @@ fn an_unread_registry_places_nothing() {
     let placed = place_class(root.path(), Some("n-1"), Some("s-w"), Some("gate-override"));
     assert!(placed.is_err(), "{placed:?}");
 }
+
+/// A merge question goes to a lead: the node's, else the top one, else it
+/// waits. Only a lead's own user-only reason sends it to the user.
+#[test]
+fn a_merge_question_climbs_the_lead_chain_and_never_reaches_the_user() {
+    let cwd = Path::new("/a");
+    let holder = |route: &MergeRoute| match route {
+        MergeRoute::Lead(rung) => rung
+            .get("holder_session")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        _ => None,
+    };
+    // No beat anywhere and no lead on the node: the top lead holds it.
+    let w = three_levels(&[("proj-b", 2, "s-b"), ("", 0, "s-top")]);
+    let route = merge_route_in(&w, cwd, Some("n-1"), Some("s-w"), "irreversible");
+    assert_eq!(holder(&route).as_deref(), Some("s-top"));
+    // A chain with nobody live waits.
+    let empty = three_levels(&[]);
+    let route = merge_route_in(&empty, cwd, Some("n-1"), Some("s-w"), "");
+    assert!(matches!(route, MergeRoute::Lead(_)));
+    assert_eq!(holder(&route), None);
+    // The top lead runs its own merge, and asks the user only for a refusal.
+    let top = three_levels(&[("", 0, "s-top")]);
+    assert_eq!(
+        merge_route_in(&top, cwd, Some("n-1"), Some("s-top"), "irreversible"),
+        MergeRoute::Own
+    );
+    assert_eq!(
+        merge_route_in(&top, cwd, Some("n-1"), Some("s-top"), "outside-reach"),
+        MergeRoute::User
+    );
+    // A held merge row is never due for the user's board.
+    let data = with(
+        held_by("s-top", "", "gate-override"),
+        "question",
+        json!("Merge PR 5 at 05ea5bc?"),
+    );
+    assert!(!needs_user(&data, &Rules::default()));
+    assert!(!on_board(&data, "2026-01-01T00:00:00Z", i64::MAX / 2));
+}

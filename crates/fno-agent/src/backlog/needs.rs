@@ -962,6 +962,8 @@ pub(crate) fn read_items(home: &AgentsHome, cwd: &Path) -> ItemsRead {
             statuses: facts.statuses,
             titles: facts.titles,
             merged_prs: facts.merged_prs,
+            merged_repos: facts.merged_repos,
+            repos: facts.repos,
             ..Default::default()
         }),
     }
@@ -1727,6 +1729,8 @@ fn decided_reason(
 ///    P and the subject names P (`PR P` or `#P` in the text, so a
 ///    head-scoped subject about another PR never closes). Ignores
 ///    `why_user`.
+///    A question that asks for one PR's merge (`merge_ask`) also closes
+///    under `pr-merged` once that PR merged or closed in the asker's repo.
 /// 2. `superseded` - the subject is head-scoped and another open question
 ///    with the same `node` field and family re-asked at a different head
 ///    later (ties break on the larger id). Ignores `why_user`.
@@ -1804,6 +1808,15 @@ pub(crate) fn settled_questions(
             if let Some(pr) = prs.iter().find(|pr| subject_names_pr(subject, **pr)) {
                 reason = Some(format!("pr-merged: PR {pr} merged (node {n})"));
                 break;
+            }
+        }
+        // 1b. A question that asks for this PR's merge is moot once the PR
+        // merged or closed in the asker's repo, whatever class it holds.
+        if reason.is_none() {
+            if let Some(pr) = crate::merge_ask::merge_ask(data)
+                .filter(|pr| crate::merge_ask::settled(*pr, data, &nodes, facts))
+            {
+                reason = Some(format!("pr-merged: PR {pr} merged or closed"));
             }
         }
         // 2. superseded: a newer open ask in this head family on this
@@ -1907,13 +1920,21 @@ pub(crate) fn prs_to_read(
     let mut reads = std::collections::BTreeSet::new();
     for (qid, data) in &asked {
         let nodes = question_nodes(data);
-        // A user-class ask never reaches the node-closed rule, so the
-        // sweep reads no PR on its behalf.
-        if closed.contains(qid) || user_owed(data) || closed_node(&nodes, facts).is_none() {
+        if closed.contains(qid) {
             continue;
         }
         let cwd = row_cwd(data);
         if cwd.is_empty() {
+            continue;
+        }
+        if let Some(pr) = crate::merge_ask::merge_ask(data) {
+            if !crate::merge_ask::settled(pr, data, &nodes, facts) {
+                reads.insert((cwd.to_string(), pr));
+            }
+        }
+        // A user-class ask never reaches the node-closed rule, so the
+        // sweep reads no PR on its behalf.
+        if user_owed(data) || closed_node(&nodes, facts).is_none() {
             continue;
         }
         for pr in question_prs(data) {
@@ -2076,7 +2097,7 @@ fn user_only(data: &Value) -> bool {
     )
 }
 
-fn row_cwd(data: &Value) -> &str {
+pub(crate) fn row_cwd(data: &Value) -> &str {
     data.get("cwd").and_then(Value::as_str).unwrap_or("").trim()
 }
 
@@ -2139,7 +2160,7 @@ fn pr_settled(
 
 /// Every PR number `text` names: `PR P` with any page separator, and `#P`
 /// when `bare_hash` allows it.
-fn named_prs(text: &str, bare_hash: bool) -> Vec<u64> {
+pub(crate) fn named_prs(text: &str, bare_hash: bool) -> Vec<u64> {
     let bytes = text.as_bytes();
     let mut prs = Vec::new();
     for i in 0..bytes.len() {
